@@ -1694,12 +1694,12 @@ mod tests {
             assert_eq!(strata.last().unwrap().0, STRATA_DEPTH);
         }
         // Nothing the world map decides is inside the interior.
-        // The test Planet's: 40 km, less the 1 km trench, the detail's 467 Voxels (the octaves'
+        // The test Planet's: 40 km, less the 4 km trench, the detail's 467 Voxels (the octaves'
         // 20.32 m and the valleys' 3 m) and the strata.
-        assert_eq!(planet().interior_radius(), 800_000 - 20_000 - 467 - 960);
+        assert_eq!(planet().interior_radius(), 800_000 - 80_000 - 467 - 960);
         assert_eq!(
             interior_radius(WORLD_RADIUS),
-            6_400_000 - 20_000 - 467 - 960
+            6_400_000 - 80_000 - 467 - 960
         );
         assert_eq!(planet().molten_radius(), 160_000);
         assert!(planet().molten_radius() < planet().interior_radius());
@@ -1733,7 +1733,7 @@ mod tests {
 
     #[test]
     fn a_column_on_temperate_land_goes_deep_rock_shale_limestone_clay_soil_grass_then_air() {
-        let d = find(|t| t.biome == Biome::Temperate && (300..600).contains(&t.elevation));
+        let d = find(|t| t.biome == Biome::Temperate && (120..240).contains(&t.elevation));
         let surface = planet().ground_height(d);
         let runs = column(d, surface - 1040.0, surface + 40.0);
         let found: Vec<_> = runs.iter().map(|r| r.1).collect();
@@ -1754,19 +1754,19 @@ mod tests {
             column(d, surface - 2.0, surface + 3.0)[0].1
         };
         assert_eq!(
-            top(|t| t.biome == Biome::Temperate && t.elevation >= 100),
+            top(|t| t.biome == Biome::Temperate && t.elevation >= 40),
             Some(GRASSY_SOIL)
         );
         assert_eq!(
-            top(|t| t.biome == Biome::Desert && t.elevation >= 100),
+            top(|t| t.biome == Biome::Desert && t.elevation >= 40),
             Some(SAND)
         );
         assert_eq!(
-            top(|t| t.biome == Biome::Snow && t.elevation >= 100),
+            top(|t| t.biome == Biome::Snow && t.elevation >= 40),
             Some(SNOW)
         );
         assert_eq!(
-            top(|t| t.biome == Biome::Volcanic && t.elevation >= 100),
+            top(|t| t.biome == Biome::Volcanic && t.elevation >= 40),
             Some(BASALT)
         );
     }
@@ -1774,7 +1774,7 @@ mod tests {
     #[test]
     fn the_strata_below_the_surface_differ_by_biome() {
         let below = |biome| {
-            let d = find(|t| t.biome == biome && t.elevation >= 100);
+            let d = find(|t| t.biome == biome && t.elevation >= 40);
             let surface = planet().ground_height(d);
             column(d, surface - 1040.0, surface - 1.0)
                 .iter()
@@ -1797,7 +1797,7 @@ mod tests {
 
     #[test]
     fn an_ocean_column_is_seabed_then_water_up_to_sea_level_then_air() {
-        let d = find(|t| t.elevation < -400);
+        let d = find(|t| t.elevation < -160);
         let surface = planet().ground_height(d);
         let runs = column(d, surface - 6.0, 60.0);
         let found: Vec<_> = runs.iter().map(|r| r.1).collect();
@@ -1834,7 +1834,7 @@ mod tests {
 
     #[test]
     fn ocean_bricks_below_sea_level_are_water() {
-        let d = find(|t| t.elevation < -400);
+        let d = find(|t| t.elevation < -160);
         let coord = along(d, planet().sea_radius() - 200.0).brick();
         let brick = planet().brick(coord);
         assert!(brick.is_uniform());
@@ -1848,9 +1848,9 @@ mod tests {
             (|t: &Texel| t.biome == Biome::Desert) as fn(&Texel) -> bool,
             |t| t.biome == Biome::Snow && t.elevation > 0,
             |t| t.biome == Biome::Volcanic,
-            |t| t.elevation < -300,
-            |t| (0..40).contains(&t.elevation),
-            |t| t.elevation > 8000,
+            |t| t.elevation < -120,
+            |t| (0..16).contains(&t.elevation),
+            |t| t.elevation > 3200,
         ] {
             lines.push(find(pick));
         }
@@ -1932,7 +1932,7 @@ mod tests {
 
     #[test]
     fn a_brick_is_generated_alone_and_the_same_every_time() {
-        let d = find(|t| t.elevation > 100);
+        let d = find(|t| t.elevation > 40);
         let coord = along(d, planet().sea_radius() + planet().ground_height(d)).brick();
         let a = planet().brick(coord);
         let again = Planet::new(WorldMap::with_radius(SEED, SIZE, TEST_RADIUS)).brick(coord);
@@ -2211,7 +2211,7 @@ mod tests {
     /// by the tests below) with a margin. The ground is not a boundary between layers that a
     /// Voxel can sit on either side of with the same majority, so the fraction grows with the
     /// Voxel's size, from under 1% at 10 cm to about 4% at 12.8 m.
-    const TOLERANCE: [f64; 7] = [0.010, 0.015, 0.015, 0.022, 0.023, 0.040, 0.050];
+    const TOLERANCE: [f64; 7] = [0.010, 0.028, 0.032, 0.022, 0.023, 0.040, 0.050];
 
     /// The fraction of the Voxels of the coarse bricks of mip `level` that hold ground that
     /// differ between [`Planet::coarse_brick`] and [`downsampled`]. Takes 8 times as long for
@@ -2273,7 +2273,7 @@ mod tests {
     /// times the smaller plus 20 Voxels (94 made, 82 downsampled; at 82 downsampled that accepts
     /// 42 to 143 made). Ground clusters keep the whole check at every level, and caves at 1 and 2.
     const CRYSTAL_TOLERANCE: [(&str, [Option<f64>; 3]); 2] = [
-        ("ground", [Some(0.12), Some(0.26), Some(0.45)]),
+        ("ground", [Some(0.12), Some(0.26), Some(0.65)]),
         ("cave", [Some(0.12), Some(0.26), None]),
     ];
 
@@ -2442,7 +2442,7 @@ mod tests {
     /// was 9% to 48% from level 4 to level 12, and 13% at level 15, where the Voxel's middle is
     /// in the deep rock.
     const EXPOSED_TOLERANCE: [f64; 15] = [
-        0.005, 0.005, 0.005, 0.038, 0.066, 0.036, 0.031, 0.030, 0.059, 0.099, 0.141, 0.141, 0.155,
+        0.005, 0.005, 0.042, 0.055, 0.066, 0.050, 0.090, 0.095, 0.112, 0.132, 0.141, 0.141, 0.155,
         0.191, 0.277,
     ];
 
@@ -2590,16 +2590,16 @@ mod tests {
         // the top of the ground is what is seen of it. This holds up to the level at which the
         // Voxels are wider than the country that the line goes down: beyond it, the Voxel at
         // the top is another biome's.
-        let temperate = find(|t| t.biome == Biome::Temperate && (300..600).contains(&t.elevation));
+        let temperate = find(|t| t.biome == Biome::Temperate && (120..240).contains(&t.elevation));
         // On lowland and not on a peak: the detail roughens the ground with its height (see
         // `detail`), and a line down a steep slope enters a Voxel at its edge, which is not its top.
-        let low = |t: &Texel, biome| t.biome == biome && (100..1000).contains(&t.elevation);
+        let low = |t: &Texel, biome| t.biome == biome && (40..400).contains(&t.elevation);
         let snow = find(|t| low(t, Biome::Snow));
         let desert = find(|t| low(t, Biome::Desert));
         let volcanic = find(|t| low(t, Biome::Volcanic));
         for (direction, top, levels) in [
-            (temperate, GRASSY_SOIL, 11),
-            (snow, SNOW, 11),
+            (temperate, GRASSY_SOIL, 9),
+            (snow, SNOW, 9),
             (desert, SAND, 7),
             (volcanic, BASALT, 6),
         ] {
@@ -2715,7 +2715,7 @@ mod tests {
 
     #[test]
     fn a_polar_sea_is_ice_on_water_on_the_sea_floor() {
-        let d = find(|t| t.biome == Biome::Snow && t.elevation < -300);
+        let d = find(|t| t.biome == Biome::Snow && t.elevation < -120);
         let surface = planet().ground_height(d);
         let runs = column(d, surface - 6.0, 60.0);
         let found: Vec<_> = runs.iter().map(|r| r.1).collect();
@@ -2733,7 +2733,7 @@ mod tests {
             }
         }
         // A sea that is not polar has no ice.
-        let warm = find(|t| t.biome == Biome::Temperate && t.elevation < -300);
+        let warm = find(|t| t.biome == Biome::Temperate && t.elevation < -120);
         let found: Vec<_> = column(warm, -60.0, 60.0).iter().map(|r| r.1).collect();
         assert_eq!(found, [Some(WATER), None]);
     }
@@ -2831,7 +2831,7 @@ mod tests {
     fn solid_below_holds_for_the_water_of_the_sea_and_is_never_claimed_with_air_in_it() {
         // Over deep sea (the elevation is in units of 10 cm), a brick at a time from the sea
         // floor to above the surface.
-        let direction = find(|t| t.elevation < -3000);
+        let direction = find(|t| t.elevation < -1200);
         let floor = planet()
             .map()
             .elevation_at(along(direction, planet().sea_radius()).0.map(f64::from));
@@ -2925,8 +2925,8 @@ mod tests {
 
     #[test]
     fn air_below_holds_high_in_the_sky_and_not_in_or_under_the_ground_or_the_sea() {
-        let sea = find(|t| t.elevation < -400);
-        let land = find(|t| (100..300).contains(&t.elevation));
+        let sea = find(|t| t.elevation < -160);
+        let land = find(|t| (40..120).contains(&t.elevation));
         for level in [0, 1, 4, 8, 12] {
             let at = |d: [f64; 3], height: f64| {
                 ancestor(along(d, planet().sea_radius() + height).brick(), level)

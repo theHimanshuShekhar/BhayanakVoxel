@@ -44,7 +44,7 @@ use machine::{par_chunks, par_pieces};
 use super::*;
 use crate::GENERATOR_VERSION;
 
-const MAGIC: [u8; 8] = *b"BVXWMAP1";
+const MAGIC: [u8; 8] = *b"BVXWMAP2";
 const HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
 const TEXEL_BYTES: usize = 8;
 /// Bytes read and decoded at a time.
@@ -131,7 +131,7 @@ pub fn path_in(dir: &Path, seed: u64) -> PathBuf {
 /// the share of the ocean, the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 14] = [
+    let numbers: [u64; 15] = [
         u64::from(ELEVATION_CELL),
         u64::from(ELEVATION_OCTAVES),
         u64::from(CLIMATE_CELL),
@@ -144,6 +144,7 @@ pub fn params_hash() -> u64 {
         PEAK_UNITS as u64,
         TRENCH_UNITS as u64,
         ELEVATION_UNITS_PER_METRE as u64,
+        LATTICE_POINTS_PER_METRE as u64,
         VOXELS_PER_METRE.to_bits(),
         i64::from(SEA_LEVEL) as u64,
     ];

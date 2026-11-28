@@ -14,10 +14,11 @@
 //! slice, and the only radius constant in this crate.
 //!
 //! The map is the same whatever the size of a Voxel (ADR 0007): sizes are in metres, and the
-//! noise is sampled on a lattice of fixed 10 cm spacing ([`ELEVATION_UNITS_PER_METRE`]), not on
-//! Voxels. Elevations are stored in the same 10 cm units, which an `i16` holds to 3.27 km (a 5 cm
-//! Voxel would not hold the 2 km peak); [`WorldMap::elevation_at`] and
-//! [`WorldMap::elevation_range`] give them in Voxels.
+//! noise is sampled on a lattice of fixed 10 cm spacing ([`LATTICE_POINTS_PER_METRE`]), not on
+//! Voxels. Elevations are stored in units of 25 cm ([`ELEVATION_UNITS_PER_METRE`]), which an `i16`
+//! holds to 8.19 km (a 5 cm Voxel would not hold the 8 km peak); [`WorldMap::elevation_at`] and
+//! [`WorldMap::elevation_range`] give them in Voxels. The two are separate constants (#287), so
+//! that the noise does not move when the storage unit does.
 //!
 //! It follows the crate's rules. Randomness is `value_noise` of an integer point on the sphere,
 //! so the six faces meet without a seam, and the floats used are only `+ - * /`, `sqrt` and
@@ -41,12 +42,21 @@ pub mod cache;
 
 use super::{corner_value, value_noise};
 
-/// Elevations in the map's texels are whole numbers of this many to the metre: 10 cm, whatever
-/// the size of a Voxel. An `i16` holds 3.27 km of them, enough for the 2 km peak.
-pub const ELEVATION_UNITS_PER_METRE: i32 = 10;
+/// Elevations in the map's texels are whole numbers of this many to the metre: 25 cm, whatever
+/// the size of a Voxel (#287; it was 10 cm). An `i16` holds 8.19 km of them, enough for the 8 km
+/// peak, and far finer than a texel of 245 m needs.
+pub const ELEVATION_UNITS_PER_METRE: i32 = 4;
 
-/// Voxels in one elevation unit: 2 for 5 cm Voxels, a whole number so that converting is exact.
+/// The noise's lattice has this many points to the metre: 10 cm, whatever the size of a Voxel and
+/// the unit that elevations are stored in. The cells of the noise are powers of two of its spacing
+/// (see [`ELEVATION_CELL`]), so changing it moves every feature of the map.
+pub const LATTICE_POINTS_PER_METRE: i32 = 10;
+
+/// Voxels in one elevation unit: 5 for 5 cm Voxels, a whole number so that converting is exact.
 const VOXELS_PER_UNIT: f64 = VOXELS_PER_METRE / ELEVATION_UNITS_PER_METRE as f64;
+
+/// Voxels in one point of the noise's lattice: 2 for 5 cm Voxels.
+pub(crate) const VOXELS_PER_POINT: f64 = VOXELS_PER_METRE / LATTICE_POINTS_PER_METRE as f64;
 
 /// Whole Voxels in `metres`, rounded to the nearest: the way the generator turns a size in metres
 /// into the integer it works with.
@@ -78,14 +88,15 @@ pub const TEST_RADIUS: i32 = WORLD_RADIUS / 8;
 /// Texels along a face of a test Planet's world map: an eighth of [`WORLD_MAP_SIZE`].
 pub const TEST_MAP_SIZE: u32 = WORLD_MAP_SIZE / 8;
 
-/// Elevation of the sea surface. Texel elevations are in units of 10 cm above or below it.
+/// Elevation of the sea surface. Texel elevations are in units of 25 cm above or below it.
 pub const SEA_LEVEL: i16 = 0;
 
-/// Height of the highest peak above sea level, in Voxels (2 km).
-pub const PEAK: i32 = voxels(2_000.0);
+/// Height of the highest peak above sea level, in Voxels (8 km, #287; it was 2 km). With
+/// [`TRENCH`] it makes a ground column about 12 km tall.
+pub const PEAK: i32 = voxels(8_000.0);
 
-/// Depth of the deepest trench below sea level, in Voxels (1 km).
-pub const TRENCH: i32 = voxels(1_000.0);
+/// Depth of the deepest trench below sea level, in Voxels (4 km, #287; it was 1 km).
+pub const TRENCH: i32 = voxels(4_000.0);
 
 /// The extent of the ground above and below sea level, in Voxels: [`PEAK`] and [`TRENCH`] for the
 /// map the Planet is made with, and what the bench's `--peak-m` and `--trench-m` make of them (#242,
@@ -122,8 +133,8 @@ impl Default for Relief {
 }
 
 /// [`PEAK`] and [`TRENCH`] in the map's elevation units.
-const PEAK_UNITS: i32 = units(2_000.0);
-const TRENCH_UNITS: i32 = units(1_000.0);
+const PEAK_UNITS: i32 = units(8_000.0);
+const TRENCH_UNITS: i32 = units(4_000.0);
 
 /// Radius of the sphere that the noise is sampled on, in lattice points, for a Planet of
 /// `radius` Voxels: the radius in the lattice's 10 cm spacing. The cells of the noise are powers
@@ -131,6 +142,13 @@ const TRENCH_UNITS: i32 = units(1_000.0);
 /// fixed size in metres, not a share of the radius: a bigger Planet has more continents, not
 /// bigger ones.
 const fn lattice_radius(radius: i32) -> i32 {
+    (radius as f64 / VOXELS_PER_POINT + 0.5) as i32
+}
+
+/// The radius of sea level for a Planet of `radius` Voxels in elevation units (25 cm): what the
+/// erosion's slope limit and the roughness's slope are measured against, as they are of heights
+/// in the same units.
+const fn unit_radius(radius: i32) -> i32 {
     (radius as f64 / VOXELS_PER_UNIT + 0.5) as i32
 }
 
@@ -185,7 +203,7 @@ impl Regions {
 /// One texel of the world map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Texel {
-    /// Height above [`SEA_LEVEL`] after erosion, in units of 10 cm
+    /// Height above [`SEA_LEVEL`] after erosion, in units of 25 cm
     /// ([`ELEVATION_UNITS_PER_METRE`]); negative on the sea floor.
     pub elevation: i16,
     /// Height lost to erosion, in the same units: negative where eroded material settled.
@@ -332,8 +350,8 @@ impl WorldMap {
     /// is a value passed to the generator, so that there can be Planets of different radii in one
     /// process. The size in metres of continents, peaks and everything else is the same
     /// whatever the radius; the climate's latitude bands and the erosion's slope limit are what
-    /// scale with it. Panics if `size` is 0 or `radius` is too small to hold the 2 km peak or too
-    /// big for the coordinates (`i32` Voxels, and 10 cm lattice points).
+    /// scale with it. Panics if `size` is 0 or `radius` is too small to hold the 8 km peak and the
+    /// 4 km trench or too big for the coordinates (`i32` Voxels, and 10 cm lattice points).
     pub fn with_radius(seed: u64, size: u32, radius: i32) -> WorldMap {
         Self::with_threads(seed, size, radius, machine::threads()).0
     }
@@ -366,6 +384,7 @@ impl WorldMap {
             }
         };
         let noise = lattice_radius(radius);
+        let units = unit_radius(radius);
         let count = 6 * (size as usize).pow(2);
         let mut raw = vec![0; count];
         par_fill(&mut raw, PIECE, threads, |index| {
@@ -377,7 +396,7 @@ impl WorldMap {
         drop(raw);
         let normalise_took = lap();
         let mut eroded = base.clone();
-        erode(&mut eroded, size, noise, threads);
+        erode(&mut eroded, size, units, threads);
         let erode_took = lap();
         let blank = Texel {
             elevation: 0,
@@ -400,7 +419,7 @@ impl WorldMap {
                 erosion: (i32::from(base[index]) - i32::from(elevation)) as i16,
                 biome,
                 regions: regions(seed, noise, direction),
-                rough: roughness(slope(&eroded, size, noise, index), biome, drainage[index]),
+                rough: roughness(slope(&eroded, size, units, index), biome, drainage[index]),
                 drainage: drainage[index],
             }
         });
@@ -1002,10 +1021,10 @@ fn normalise(raw: &[i32], size: u32, threads: usize) -> Vec<i16> {
 /// build: the texels away from a face's edge, which are nearly all, read their neighbours by
 /// index (#264: 14.6 s of the 23.7 s of the build at eight threads, in a kernel of 28 ns a texel
 /// that split the index and walked the cube's edges for each of four neighbours).
-fn erode(heights: &mut Vec<i16>, size: u32, noise: i32, threads: usize) {
+fn erode(heights: &mut Vec<i16>, size: u32, radius_units: i32, threads: usize) {
     // A slope of 0.2 (11 degrees) across one texel, which is a quarter of the circumference of
-    // sea level (pi / 2 of the radius, 251,327 units at 16 km), divided by `size`, wide.
-    let quarter = i64::from(noise) * 1_570_796 / 1_000_000;
+    // sea level (pi / 2 of the radius, in the heights' own units) divided by `size`, wide.
+    let quarter = i64::from(radius_units) * 1_570_796 / 1_000_000;
     let talus = (quarter / i64::from(size)) as i32 / 5;
     let moved = |from: i32, to: i32| (from - to - talus).max(0) / 8;
     let width = size as usize;
@@ -1056,8 +1075,8 @@ fn erode(heights: &mut Vec<i16>, size: u32, noise: i32, threads: usize) {
 const ERODE_ROWS: usize = 8;
 
 /// The steepest slope from texel `index` to one of its four neighbours: the rise over the run,
-/// where a texel is `noise * pi / 2 / size` lattice points wide (10 cm, as the elevation's units).
-fn slope(heights: &[i16], size: u32, noise: i32, index: usize) -> f64 {
+/// where a texel is `radius_units * pi / 2 / size` elevation units wide (25 cm, as the heights').
+fn slope(heights: &[i16], size: u32, radius_units: i32, index: usize) -> f64 {
     let (face, i, j) = split(size, index);
     let here = i32::from(heights[index]);
     let rise = (0..4)
@@ -1067,7 +1086,7 @@ fn slope(heights: &[i16], size: u32, noise: i32, index: usize) -> f64 {
         })
         .max()
         .unwrap_or(0);
-    let run = f64::from(noise) * std::f64::consts::FRAC_PI_2 / f64::from(size);
+    let run = f64::from(radius_units) * std::f64::consts::FRAC_PI_2 / f64::from(size);
     f64::from(rise) / run
 }
 
@@ -1262,21 +1281,23 @@ mod tests {
         assert_ne!(again.content_hash(), other.content_hash());
     }
 
-    /// The hashes of the maps of the build before its stages were parallel (#264), which was one
-    /// thread for the histogram and the drainage and a kernel that walked the cube's edges for
-    /// every neighbour: the parallel build is bit for bit the same.
-    const BEFORE_264: [(u64, u32, u64); 4] = [
-        (SEED, 64, 0x8222_ab37_26df_da0d),
-        (SEED, 128, 0x4fce_04bc_dcd3_8b06),
-        (SEED, 256, 0xb40f_552e_b256_1b1a),
+    /// The hashes of the maps of generator version 8 (#287: the 12 km column and 25 cm elevation
+    /// units). They were version 7's, which were the hashes of the build before its stages were
+    /// parallel (#264: one thread for the histogram and the drainage and a kernel that walked the
+    /// cube's edges for every neighbour), until the column changed every height: the parallel
+    /// build is the serial one's, bit for bit, and these are what both make now.
+    const HASHES: [(u64, u32, u64); 4] = [
+        (SEED, 64, 0x9551_7810_46ae_6a37),
+        (SEED, 128, 0xd33b_8542_43e0_a051),
+        (SEED, 256, 0x8dec_7662_818b_7076),
         // A size that is not a multiple of a piece's rows, so that pieces start inside a face.
-        (7, 100, 0x5e7e_830c_b341_63c0),
+        (7, 100, 0xb466_3d9f_5239_a447),
     ];
 
     #[test]
-    fn the_map_is_the_same_at_1_4_and_all_threads_and_as_before_the_build_was_parallel() {
+    fn the_map_is_the_same_at_1_4_and_all_threads_and_as_the_hashes_hold() {
         let all = machine::threads().max(8);
-        for (seed, size, expected) in BEFORE_264 {
+        for (seed, size, expected) in HASHES {
             for threads in [1, 4, all] {
                 let (map, times) = WorldMap::with_threads(seed, size, TEST_RADIUS, threads);
                 assert_eq!(
@@ -1342,7 +1363,7 @@ mod tests {
             *slot = raw_elevation(SEED, noise, centre(size, face, i, j));
         }
         let mut eroded = normalise(&raw, size, 3);
-        erode(&mut eroded, size, noise, 3);
+        erode(&mut eroded, size, unit_radius(TEST_RADIUS), 3);
         let ramp: Vec<i16> = (0..count).map(|k| ((k % 9_000) as i16) / 3 - 100).collect();
         let mut pit = vec![5i16; count];
         pit[count / 2] = -50;
@@ -1421,15 +1442,15 @@ mod tests {
     }
 
     #[test]
-    fn peaks_reach_about_two_kilometres_and_trenches_about_one() {
+    fn peaks_reach_about_eight_kilometres_and_trenches_about_four() {
         let elevations: Vec<i16> = all_texels(map()).map(|(.., t)| t.elevation).collect();
         let (low, high) = (
             *elevations.iter().min().unwrap(),
             *elevations.iter().max().unwrap(),
         );
-        // Units of 10 cm: 20,000 is 2 km. Erosion shaves the highest peak a little.
-        assert!((17_000..=20_000).contains(&high), "highest {high}");
-        assert!((-10_000..=-8_500).contains(&low), "lowest {low}");
+        // Units of 25 cm: 32,000 is 8 km. Erosion may shave the highest peak a little.
+        assert!((27_200..=32_000).contains(&high), "highest {high}");
+        assert!((-16_000..=-13_600).contains(&low), "lowest {low}");
     }
 
     #[test]

@@ -1094,7 +1094,7 @@ pub(super) mod tests {
                 for j in 0..map.size() {
                     for i in 0..map.size() {
                         let t = map.texel(face, i, j);
-                        if t.elevation < 20 || !t.regions.contains(Regions::CRYSTAL_CAVES) {
+                        if t.elevation < 8 || !t.regions.contains(Regions::CRYSTAL_CAVES) {
                             continue;
                         }
                         let d = map.texel_direction(face, i, j);
@@ -1433,7 +1433,7 @@ pub(super) mod tests {
         for face in 0..6 {
             for i in (0..map.size()).step_by(3) {
                 let t = map.texel(face, i, i);
-                if t.elevation >= 20 && t.regions.contains(Regions::CRYSTAL_CAVES) {
+                if t.elevation >= 8 && t.regions.contains(Regions::CRYSTAL_CAVES) {
                     unlit +=
                         usize::from(!planet.sunlit_at(map.texel_direction(face, i, i)).is_lit());
                 }
@@ -1480,25 +1480,36 @@ pub(super) mod tests {
         let planet = planet();
         let scan = scan();
         let (mut narrow, mut wide) = (0, 0);
-        for site in scan.cave.iter() {
-            for tube in planet.caves.near(site.anchor, site.anchor, 100.0) {
-                let (on_axis, radius) = tube.at(0.5);
-                if planet.terrain_sized(on_axis, 1.0).is_some() {
-                    continue;
+        // The tubes round the sites, and a few chambers from anywhere on the Planet: chambers are
+        // rare, and which are near a site depends on the ground the sites stand on.
+        let reach = f64::from(planet.max_radius());
+        let chambers = planet
+            .caves
+            .tubes_in([-reach; 3], [reach; 3])
+            .into_iter()
+            .filter(|tube| tube.at(0.5).1 >= v(2.8))
+            .take(20);
+        let near_sites = scan
+            .cave
+            .iter()
+            .flat_map(|site| planet.caves.near(site.anchor, site.anchor, 100.0));
+        for tube in near_sites.chain(chambers) {
+            let (on_axis, radius) = tube.at(0.5);
+            if planet.terrain_sized(on_axis, 1.0).is_some() {
+                continue;
+            }
+            let axis = unit(minus(tube.b, tube.a)).unwrap();
+            let across = unit(cross(axis, [0.0, 1.0, 0.0]))
+                .or_else(|| unit(cross(axis, [1.0, 0.0, 0.0])))
+                .unwrap();
+            if radius < v(1.6) {
+                narrow += 1;
+                for normal in [across, cross(axis, across)] {
+                    assert!(planet.room_at(on_axis, normal) != Room::Open, "{radius}");
                 }
-                let axis = unit(minus(tube.b, tube.a)).unwrap();
-                let across = unit(cross(axis, [0.0, 1.0, 0.0]))
-                    .or_else(|| unit(cross(axis, [1.0, 0.0, 0.0])))
-                    .unwrap();
-                if radius < v(1.6) {
-                    narrow += 1;
-                    for normal in [across, cross(axis, across)] {
-                        assert!(planet.room_at(on_axis, normal) != Room::Open, "{radius}");
-                    }
-                } else if radius >= v(2.8) {
-                    wide += 1;
-                    assert_eq!(planet.room_at(on_axis, across), Room::Open, "{radius}");
-                }
+            } else if radius >= v(2.8) {
+                wide += 1;
+                assert_eq!(planet.room_at(on_axis, across), Room::Open, "{radius}");
             }
         }
         assert!(narrow > 0 && wide > 0, "{narrow} narrow, {wide} wide tubes");
@@ -1617,7 +1628,7 @@ pub(super) mod tests {
             for j in (0..map.size()).step_by(4) {
                 for i in (0..map.size()).step_by(4) {
                     let t = map.texel(face, i, j);
-                    if t.elevation < 20 || t.regions.contains(Regions::CRYSTAL_CAVES) {
+                    if t.elevation < 8 || t.regions.contains(Regions::CRYSTAL_CAVES) {
                         continue;
                     }
                     let up = unit(map.texel_direction(face, i, j)).unwrap();
@@ -1724,8 +1735,18 @@ pub(super) mod tests {
         // Sunlit crystal country that is above the sea but less than `LAND_MIN` above it: low
         // ground is a beach or a shore, where the rules want no clusters. Boxes round such
         // places hold no ground cluster whose anchor is that low, and the rules would make some
-        // there without the gate: there are lit places enough to hold candidates.
-        let planet = planet();
+        // there without the gate: there are lit places enough to hold candidates. On the map read
+        // at a quarter of the height (the 3 km column that the Planet had until #287): at 12 km a
+        // beach of 2 m is a quarter as wide, and no lit crystal country is that low.
+        let squashed = Planet::new(
+            WorldMap::with_radius(
+                planet().map().seed(),
+                planet().map().size(),
+                planet().map().radius(),
+            )
+            .with_relief(crate::world_map::Relief::of_metres(2_000.0, 1_000.0)),
+        );
+        let planet = &squashed;
         let map = planet.map();
         let mut low_lit = Vec::new();
         for face in 0..6 {

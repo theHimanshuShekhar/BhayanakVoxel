@@ -4419,9 +4419,11 @@ mod tests {
         assert!(low.over.contains(&"spawn_ring") && low.over.contains(&"frame_time"));
         // And over the low end's limit it fires.
         let slower = run_with(|r| r.cold_start.time_to_control_s = 6.01);
-        assert!(gates(&[slower], &BUDGETS, true)
-            .over
-            .contains(&"time_to_control"));
+        assert!(
+            gates(&[slower], &BUDGETS, true)
+                .over
+                .contains(&"time_to_control")
+        );
     }
 
     #[test]
