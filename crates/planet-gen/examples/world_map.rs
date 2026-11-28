@@ -17,7 +17,10 @@
 use std::path::Path;
 use std::time::Instant;
 
-use planet_gen::world_map::{Biome, Regions, SEA_LEVEL, Texel, WorldMap};
+use brick_store::VOXELS_PER_METRE;
+use planet_gen::world_map::{
+    Biome, ELEVATION_UNITS_PER_METRE, PEAK, Regions, SEA_LEVEL, TRENCH, Texel, WorldMap,
+};
 
 const FACE_PIXELS: u32 = 512;
 
@@ -40,23 +43,43 @@ fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     std::array::from_fn(|k| (f64::from(a[k]) + (f64::from(b[k]) - f64::from(a[k])) * t) as u8)
 }
 
+/// Metres in `units` of the map's elevations and erosion ([`ELEVATION_UNITS_PER_METRE`] to the
+/// metre).
+fn metres(units: i16) -> f64 {
+    f64::from(units) / f64::from(ELEVATION_UNITS_PER_METRE)
+}
+
+/// The peak and the trench in metres: what the colours are scaled by, so that the images keep
+/// their look when the relief changes (#287 made it four times as tall).
+fn peak_m() -> f64 {
+    f64::from(PEAK) / VOXELS_PER_METRE
+}
+
+fn trench_m() -> f64 {
+    f64::from(TRENCH) / VOXELS_PER_METRE
+}
+
 fn elevation_colour(texel: Texel) -> Rgb {
-    let e = f64::from(texel.elevation);
+    let e = metres(texel.elevation);
+    // Ocean runs to the trench; land is lowland to a fifth of the peak, then hills up to three
+    // fifths, then rock whitening to snow at the peak.
+    let high = e / peak_m();
     if texel.is_ocean() {
-        mix([70, 130, 210], [8, 16, 70], -e / 10_000.0)
-    } else if e < 4_000.0 {
-        mix([60, 140, 60], [170, 150, 90], e / 4_000.0)
-    } else if e < 12_000.0 {
-        mix([170, 150, 90], [130, 130, 130], (e - 4_000.0) / 8_000.0)
+        mix([70, 130, 210], [8, 16, 70], -e / trench_m())
+    } else if high < 0.2 {
+        mix([60, 140, 60], [170, 150, 90], high / 0.2)
+    } else if high < 0.6 {
+        mix([170, 150, 90], [130, 130, 130], (high - 0.2) / 0.4)
     } else {
-        mix([130, 130, 130], [255, 255, 255], (e - 12_000.0) / 8_000.0)
+        mix([130, 130, 130], [255, 255, 255], (high - 0.6) / 0.4)
     }
 }
 
-/// Red where erosion took height away, blue where it laid it down.
+/// Red where erosion took height away, blue where it laid it down: full at a fortieth of the
+/// peak (50 m at the old 2 km relief, 200 m at 8 km).
 fn erosion_colour(texel: Texel) -> Rgb {
-    let e = f64::from(texel.erosion);
-    let strength = e.abs() / 500.0;
+    let e = metres(texel.erosion);
+    let strength = e.abs() / (peak_m() / 40.0);
     mix(
         [235, 235, 235],
         if e > 0.0 {
