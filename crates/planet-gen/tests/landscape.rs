@@ -152,7 +152,12 @@ fn sea_plus(height: f64) -> f64 {
 #[test]
 fn caves_are_under_land_within_300_m_of_the_ground_and_a_few_metres_across() {
     let spawn = planet().spawn(100);
-    let reach = 400_000.0;
+    // The box goes 12 km (240,000 Voxels) each way from the Spawn. A tube opens to the surface
+    // where the ground comes down to it, and the 8 km relief puts the ground well above most of
+    // them: 2 km each way (40,000, what this had at the 2 km relief) finds 3 mouths, and so do
+    // 8 km and less; 10 km finds 5 or more, and 12 km is the margin. The caves are made as asked
+    // for, so the search takes 0.3 s.
+    let reach = 240_000.0;
     let mouths = planet().cave_mouths(spawn.map(|c| c - reach), spawn.map(|c| c + reach));
     assert!(mouths.len() >= 5, "{} mouths", mouths.len());
     let mut widest = 0;
