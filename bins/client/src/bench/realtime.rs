@@ -1359,7 +1359,8 @@ pub struct Gates {
 ///
 /// `low_end` is whether the runs were on the low-end profile ([`machine::Profile::is_low_end`]):
 /// they are held to `low_end_time_to_control_s` where the others are held to `time_to_control_s`
-/// (#247), and every other gate is the same.
+/// (#247) and to `low_end_spawn_ring_s` where the others are held to `spawn_ring_s` (#287), and
+/// every other gate is the same.
 pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> Gates {
     let paths = || runs.iter().flat_map(|r| &r.paths);
     let worst = |values: &mut dyn Iterator<Item = f64>| values.fold(0.0, f64::max);
@@ -1423,7 +1424,11 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
     };
     let spawn_ring_s = Limit {
         worst: worst(&mut runs.iter().map(|r| r.cold_start.spawn_ring_s)),
-        limit: budgets.spawn_ring_s,
+        limit: if low_end {
+            budgets.low_end_spawn_ring_s
+        } else {
+            budgets.spawn_ring_s
+        },
     };
     let time_to_control_s = Limit {
         worst: worst(&mut runs.iter().map(|r| r.cold_start.time_to_control_s)),
@@ -3958,6 +3963,7 @@ mod tests {
         spawn_ring_s: 2.0,
         time_to_control_s: 2.0,
         low_end_time_to_control_s: 6.0,
+        low_end_spawn_ring_s: 5.0,
         settle_s: 30.0,
         gi_mean_ms: 1.5,
         gi_p99_ms: 3.0,
@@ -4400,6 +4406,22 @@ mod tests {
     }
 
     #[test]
+    fn a_low_end_run_is_held_to_its_own_spawn_ring_and_the_others_to_the_ring_of_the_4090() {
+        let runs = [run_with(|r| r.cold_start.spawn_ring_s = 4.0)];
+        let (default, low) = (gates(&runs, &BUDGETS, false), gates(&runs, &BUDGETS, true));
+        // The limits are the budgets' own: 2 s for the default profile, 5 s for the low end.
+        assert_eq!(default.spawn_ring_s.limit, BUDGETS.spawn_ring_s);
+        assert_eq!(low.spawn_ring_s.limit, BUDGETS.low_end_spawn_ring_s);
+        assert_ne!(default.spawn_ring_s.limit, low.spawn_ring_s.limit);
+        assert_eq!(default.spawn_ring_s.worst, low.spawn_ring_s.worst);
+        // 4 s is over the one and within the other, and 5.01 s is over both.
+        assert_eq!(default.over, ["spawn_ring"]);
+        assert!(low.over.is_empty());
+        let slower = [run_with(|r| r.cold_start.spawn_ring_s = 5.01)];
+        assert_eq!(gates(&slower, &BUDGETS, true).over, ["spawn_ring"]);
+    }
+
+    #[test]
     fn a_low_end_run_is_held_to_its_own_time_to_control_and_to_nothing_else_looser() {
         let slow = run_with(|r| {
             r.cold_start.time_to_control_s = 3.0;
@@ -4415,8 +4437,10 @@ mod tests {
         assert_eq!(low.time_to_control_s.limit, 6.0);
         assert!(default.over.contains(&"time_to_control"));
         assert!(!low.over.contains(&"time_to_control"));
-        assert_eq!(default.spawn_ring_s.limit, low.spawn_ring_s.limit);
-        assert!(low.over.contains(&"spawn_ring") && low.over.contains(&"frame_time"));
+        assert!(low.over.contains(&"frame_time"));
+        // The ring of 2.5 s is over 2 s on the default profile and within 5 s on the low end.
+        assert!(default.over.contains(&"spawn_ring"));
+        assert!(!low.over.contains(&"spawn_ring"));
         // And over the low end's limit it fires.
         let slower = run_with(|r| r.cold_start.time_to_control_s = 6.01);
         assert!(
