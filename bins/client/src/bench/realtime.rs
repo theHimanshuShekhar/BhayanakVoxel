@@ -5626,7 +5626,17 @@ mod tests {
             script.stream_slice = Duration::from_millis(ms);
         }
         for run in 1..=runs {
-            let built = build_full(&GenHooks::default()).expect("the full-size Planet builds");
+            // `PEAK_M` and `TRENCH_M` stretch the ground as `--peak-m` and `--trench-m` do (#242);
+            // `GEN_EXTRA_US` is `--gen-extra-us`.
+            let env = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok());
+            let hooks = GenHooks {
+                extra_us: env("GEN_EXTRA_US").map(|v| v as u32),
+                relief_m: match (env("PEAK_M"), env("TRENCH_M")) {
+                    (None, None) => None,
+                    (peak, trench) => Some((peak.unwrap_or(8000.0), trench.unwrap_or(4000.0))),
+                },
+            };
+            let built = build_full(&hooks).expect("the full-size Planet builds");
             let report = one_run(built, &mut NoGpu, &script, BUDGETS.frame_time_p99_ms)
                 .unwrap_or_else(|stopped| {
                     panic!("the run stopped at {}: {}", stopped.step, stopped.error)
