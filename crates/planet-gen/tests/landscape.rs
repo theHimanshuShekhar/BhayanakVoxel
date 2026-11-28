@@ -1,5 +1,5 @@
 //! The Planet's landscape holds the metric claims of ADR 0008 at the real radius, sampled at
-//! fixed places: the sea is at sea level, nothing is higher than about 2 km, caves are as big as
+//! fixed places: the sea is at sea level, nothing is higher than about 8 km, caves are as big as
 //! they are said to be, there are many continents, and the Spawn is on land. The world map is a
 //! coarse one (256 texels a face) of the same Planet: its noise is the same, only sampled at fewer
 //! places.
@@ -124,7 +124,7 @@ fn the_ground_is_at_the_same_height_in_metres_as_the_generator_says_to_a_voxel()
 }
 
 #[test]
-fn nothing_is_higher_than_about_two_kilometres_or_lower_than_about_a_kilometre_down() {
+fn nothing_is_higher_than_about_eight_kilometres_or_lower_than_about_four_kilometres_down() {
     let map = planet().map();
     let (mut highest, mut lowest) = (f64::MIN, f64::MAX);
     for face in 0..6 {
@@ -136,11 +136,11 @@ fn nothing_is_higher_than_about_two_kilometres_or_lower_than_about_a_kilometre_d
             }
         }
     }
-    // The map's peaks are 2 km at most, and the detail adds 20 m to them.
-    assert!(highest / VOXELS_PER_METRE <= 2_020.0, "{highest}");
-    assert!(highest / VOXELS_PER_METRE >= 1_500.0, "{highest}");
-    assert!(lowest / VOXELS_PER_METRE >= -1_020.0, "{lowest}");
-    assert!(lowest / VOXELS_PER_METRE <= -800.0, "{lowest}");
+    // The map's peaks are 8 km at most (the tall relief, #287), and the detail adds 20 m to them.
+    assert!(highest / VOXELS_PER_METRE <= 8_020.0, "{highest}");
+    assert!(highest / VOXELS_PER_METRE >= 6_000.0, "{highest}");
+    assert!(lowest / VOXELS_PER_METRE >= -4_020.0, "{lowest}");
+    assert!(lowest / VOXELS_PER_METRE <= -3_200.0, "{lowest}");
     // And no Voxel is out of the radius that the Planet says holds all of it.
     assert!(sea_plus(highest) <= f64::from(planet().max_radius()));
 }
@@ -152,7 +152,7 @@ fn sea_plus(height: f64) -> f64 {
 #[test]
 fn caves_are_under_land_within_300_m_of_the_ground_and_a_few_metres_across() {
     let spawn = planet().spawn(100);
-    let reach = 40_000.0;
+    let reach = 400_000.0;
     let mouths = planet().cave_mouths(spawn.map(|c| c - reach), spawn.map(|c| c + reach));
     assert!(mouths.len() >= 5, "{} mouths", mouths.len());
     let mut widest = 0;
