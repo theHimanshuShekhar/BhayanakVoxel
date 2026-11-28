@@ -86,7 +86,9 @@ fn along(site: &CrystalSite, length: f64) -> [f64; 3] {
 fn slope(planet: &Planet, sites: &[CrystalSite]) -> Keyframe {
     let site = sites
         .iter()
-        .filter(|s| s.place == Place::Ground)
+        // Not white (Material 62): white has no hue for the check below to find, and the longest
+        // of the ground clusters of the 12 km column (#287) is one.
+        .filter(|s| s.place == Place::Ground && s.material.0 != 62)
         .max_by(|a, b| {
             a.length
                 .total_cmp(&b.length)
@@ -238,8 +240,9 @@ fn mse(a: &Image, b: &Image) -> f64 {
 
 /// Whether the middle of the view, where the camera looks (at the middle of the cluster), is
 /// a crystal's colour: some pixel within 8 of the centre has its brightest and dimmest channels
-/// 100 or more apart, which a deep crystal hue reaches (115 to 118 in the views) and the grass,
-/// the rock and the sky of the views do not (at most 62 over nine tenths of the image). It
+/// 64 or more apart, which a crystal hue reaches (115 to 118 in the views before the 12 km column
+/// of #287, 70 to 90 in the paler views of it) and the grass, the rock and the sky of the views
+/// do not (at most 62 over nine tenths of the image). It
 /// is not a glow test: at 1.5 under the AgX-like curve a hue's emission is not brighter than
 /// the ground.
 fn crystal_at_the_centre(image: &Image) -> bool {
@@ -248,7 +251,7 @@ fn crystal_at_the_centre(image: &Image) -> bool {
         (-8..=8).any(|dx| {
             let at = ((cy + dy) as usize * image.width as usize + (cx + dx) as usize) * 4;
             let rgb = &image.rgba[at..at + 3];
-            rgb.iter().max().unwrap() - rgb.iter().min().unwrap() >= 100
+            rgb.iter().max().unwrap() - rgb.iter().min().unwrap() >= 64
         })
     })
 }
@@ -283,7 +286,7 @@ fn a_cluster_on_a_sunlit_slope_and_a_crystal_cave_match_the_approved_images() {
         assert!(
             crystal_at_the_centre(image),
             "{name}: no crystal colour at the centre (a crystal may be there but too grey or white for \
-this check, which wants a spread of 100 between the brightest and dimmest channel)"
+this check, which wants a spread of 64 between the brightest and dimmest channel)"
         );
         let error = mse(image, &read_png(&path));
         if error > MAX_MSE {
@@ -471,7 +474,9 @@ fn crystal_hue_sheet() {
     // The row: eight clusters 1.15 m apart across the slope's, seen from 7 m off.
     let site = sites
         .iter()
-        .filter(|s| s.place == Place::Ground)
+        // Not white (Material 62): white has no hue for the check below to find, and the longest
+        // of the ground clusters of the 12 km column (#287) is one.
+        .filter(|s| s.place == Place::Ground && s.material.0 != 62)
         .max_by(|a, b| {
             a.length
                 .total_cmp(&b.length)
