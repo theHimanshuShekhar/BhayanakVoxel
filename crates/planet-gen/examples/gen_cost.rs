@@ -1,0 +1,348 @@
+//! The generator bench (#247, #287): what generating the spawn ring costs per brick, on one
+//! thread, in µs. It is the measure that the terrain build is held to: the tickets of the terrain
+//! build (#238) may add about 30 µs a brick to today's terrain at the tall relief, and each one
+//! posts its figure from this bench, against the baseline in `docs/terrain.md`.
+//!
+//! `cargo run --release -p planet-gen --example gen_cost -- [OPTIONS]`
+//!
+//! * `--peak-m M`, `--trench-m M`: the relief, in metres (default the tall relief, 8000 and 4000).
+//!   A relief that is not the map's own is today's map stretched to it (`WorldMap::with_relief`,
+//!   the same hook as the real-time bench's), so a cost at another relief can be read too.
+//! * `--runs N`: how many times each set is generated (default 5); the figure is the median.
+//! * `--reach VOXELS`: the ring's radius (default 400, the client's 20 m ring: `SPAWN_REACH`).
+//! * `--size TEXELS`: the world map's texels a face (default 2048, the real Planet).
+//! * `--seed N`: the world map's seed (default the client's).
+//! * `--stride K`: generate every K-th brick of each set, for a quick look (default 1: the whole
+//!   set, which is the figure that is gated; the count printed is of the bricks made).
+//! * `--json PATH`: also write the figures to a file, for a PR to paste.
+//! * `--no-cache`: build the world map instead of reading it from the cache folder
+//!   (`BHAYANAK_CACHE_DIR`; `BHAYANAK_NO_MAP_CACHE=1` turns it off).
+//!
+//! **The sets** are the bricks that `Planet::crust_around` asks the generator for, air included
+//! (`Planet::crust_coords`), in its order, made with `Planet::brick` on the calling thread:
+//!
+//! 1. **the spawn ring**, at the Spawn (`Planet::spawn`): the gated figure;
+//! 2. **a range**, at the world map's highest texel: the dearest ground a flight crosses;
+//! 3. **a coast**, at the land texel in the middle of the land that has sea beside it (in the map's
+//!    order): a ring half land and half sea.
+//!
+//! The second and the third are fixed by the map and not gated (spec, "Decided with the owner"
+//! 8). A build ticket that makes a cost depend on where the ring is reads all three.
+//!
+//! The time is wall time on one thread of whatever else the machine is doing: run it on a quiet
+//! machine, and read the spread with the median. `--profile low-end` does not apply (the bench is
+//! on one thread either way).
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use brick_store::VOXELS_PER_METRE;
+use planet_gen::planet::Planet;
+use planet_gen::world_map::cache;
+use planet_gen::world_map::{Relief, SEA_LEVEL, WORLD_RADIUS, WorldMap};
+
+/// The client's seed (`bins/client`).
+const SEED: u64 = 0xB4A7_A9AC;
+
+struct Options {
+    peak_m: f64,
+    trench_m: f64,
+    runs: usize,
+    reach: i32,
+    size: u32,
+    seed: u64,
+    stride: usize,
+    json: Option<PathBuf>,
+    cache: bool,
+}
+
+fn parse() -> Options {
+    let mut options = Options {
+        peak_m: 8_000.0,
+        trench_m: 4_000.0,
+        runs: 5,
+        reach: (20.0 * VOXELS_PER_METRE) as i32,
+        size: 2048,
+        seed: SEED,
+        stride: 1,
+        json: None,
+        cache: true,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| {
+            args.next()
+                .unwrap_or_else(|| panic!("{name} needs a value"))
+        };
+        match arg.as_str() {
+            "--peak-m" => options.peak_m = value("--peak-m").parse().expect("--peak-m metres"),
+            "--trench-m" => {
+                options.trench_m = value("--trench-m").parse().expect("--trench-m metres");
+            }
+            "--runs" => options.runs = value("--runs").parse().expect("--runs N"),
+            "--reach" => options.reach = value("--reach").parse().expect("--reach VOXELS"),
+            "--size" => options.size = value("--size").parse().expect("--size TEXELS"),
+            "--seed" => options.seed = value("--seed").parse().expect("--seed N"),
+            "--stride" => options.stride = value("--stride").parse().expect("--stride K"),
+            "--json" => options.json = Some(value("--json").into()),
+            "--no-cache" => options.cache = false,
+            other => panic!("`{other}` is not an option (see the top of examples/gen_cost.rs)"),
+        }
+    }
+    assert!(
+        options.runs > 0 && options.stride > 0,
+        "--runs and --stride are at least 1"
+    );
+    options
+}
+
+/// A set of bricks and what generating it cost, per run, in µs a brick.
+struct Measured {
+    name: &'static str,
+    /// The ground at the ring's middle: its height above sea level, in metres.
+    height_m: f64,
+    bricks: usize,
+    /// The bricks of the full set, and what the sample (`--stride`) took of them.
+    full: usize,
+    micros: Vec<f64>,
+}
+
+impl Measured {
+    fn sorted(&self) -> Vec<f64> {
+        let mut sorted = self.micros.clone();
+        sorted.sort_by(f64::total_cmp);
+        sorted
+    }
+
+    fn median(&self) -> f64 {
+        let sorted = self.sorted();
+        let mid = sorted.len() / 2;
+        if sorted.len() % 2 == 1 {
+            sorted[mid]
+        } else {
+            (sorted[mid - 1] + sorted[mid]) / 2.0
+        }
+    }
+
+    fn mean(&self) -> f64 {
+        self.micros.iter().sum::<f64>() / self.micros.len() as f64
+    }
+
+    fn least(&self) -> f64 {
+        self.micros.iter().copied().fold(f64::INFINITY, f64::min)
+    }
+
+    fn most(&self) -> f64 {
+        self.micros.iter().copied().fold(0.0, f64::max)
+    }
+}
+
+/// Generates `coords` (every `stride`-th) on this thread `runs` times.
+fn measure(
+    planet: &Planet,
+    name: &'static str,
+    at: [f64; 3],
+    reach: i32,
+    runs: usize,
+    stride: usize,
+) -> Measured {
+    let length = at.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let height_m = (length - planet.sea_radius()) / VOXELS_PER_METRE;
+    let all = planet.crust_coords(at, reach);
+    let coords: Vec<_> = all.iter().copied().step_by(stride).collect();
+    let mut micros = Vec::with_capacity(runs);
+    for run in 0..runs {
+        let started = Instant::now();
+        for &coord in &coords {
+            std::hint::black_box(planet.brick(coord));
+        }
+        let took = started.elapsed().as_secs_f64() * 1e6;
+        micros.push(took / coords.len() as f64);
+        eprintln!("  {name}, run {}: {:.2} us a brick", run + 1, micros[run]);
+    }
+    Measured {
+        name,
+        height_m,
+        bricks: coords.len(),
+        full: all.len(),
+        micros,
+    }
+}
+
+/// The ground above the texel `(face, i, j)`: on the ray from the centre, at the height that the
+/// Planet says.
+fn ground_of(planet: &Planet, face: usize, i: u32, j: u32) -> [f64; 3] {
+    let direction = planet.map().texel_direction(face, i, j);
+    let length = direction.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let up = direction.map(|d| d / length);
+    let radius = planet.sea_radius() + planet.ground_height(up);
+    up.map(|u| u * radius)
+}
+
+/// The texel of the highest elevation (the first in the map's order), and the land texel in the
+/// middle of the coastal ones in the map's order, both of whole-map scans on one thread (a few
+/// tens of ms at 2048).
+fn fixed_places(map: &WorldMap) -> ((usize, u32, u32), (usize, u32, u32)) {
+    let size = map.size();
+    let mut highest = (0, 0, 0);
+    let mut high = i16::MIN;
+    let mut coast = Vec::new();
+    for face in 0..6 {
+        for j in 0..size {
+            for i in 0..size {
+                let texel = map.texel(face, i, j);
+                if texel.elevation > high {
+                    high = texel.elevation;
+                    highest = (face, i, j);
+                }
+                if texel.elevation < SEA_LEVEL || i == 0 || j == 0 || i + 1 == size || j + 1 == size
+                {
+                    continue;
+                }
+                let sea_beside = [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)]
+                    .into_iter()
+                    .any(|(a, b)| map.texel(face, a, b).elevation < SEA_LEVEL);
+                if sea_beside {
+                    coast.push((face, i, j));
+                }
+            }
+        }
+    }
+    let coast = coast.get(coast.len() / 2).copied().unwrap_or(highest);
+    (highest, coast)
+}
+
+fn main() {
+    let options = parse();
+    let started = Instant::now();
+    let dir = if options.cache {
+        cache::default_dir()
+    } else {
+        None
+    };
+    let loaded = cache::load_or_build(
+        dir.as_deref(),
+        options.seed,
+        options.size,
+        WORLD_RADIUS,
+        machine::threads(),
+    );
+    println!(
+        "world map of {} texels a face, {:?}, in {:.1?} ({:.1?} wall)",
+        options.size,
+        loaded.outcome,
+        loaded.took,
+        started.elapsed()
+    );
+    let wanted = Relief::of_metres(options.peak_m, options.trench_m);
+    let map = if wanted == loaded.map.relief() {
+        loaded.map
+    } else {
+        loaded.map.with_relief(wanted)
+    };
+    let relief = map.relief();
+    println!(
+        "relief: peak {} m, trench {} m ({})",
+        options.peak_m,
+        options.trench_m,
+        if relief == Relief::DEFAULT {
+            "the map's own"
+        } else {
+            "stretched"
+        }
+    );
+    let (highest, coast) = fixed_places(&map);
+    let planet = Planet::new(map);
+    let spawn = planet.spawn(options.reach);
+    let places = [
+        ("spawn ring", spawn),
+        ("range", ground_of(&planet, highest.0, highest.1, highest.2)),
+        ("coast", ground_of(&planet, coast.0, coast.1, coast.2)),
+    ];
+    println!(
+        "generating on one thread, {} runs of each set, ring of {} m{}",
+        options.runs,
+        f64::from(options.reach) / VOXELS_PER_METRE,
+        if options.stride > 1 {
+            format!(", every {}th brick", options.stride)
+        } else {
+            String::new()
+        }
+    );
+    let measured: Vec<Measured> = places
+        .into_iter()
+        .map(|(name, at)| {
+            measure(
+                &planet,
+                name,
+                at,
+                options.reach,
+                options.runs,
+                options.stride,
+            )
+        })
+        .collect();
+    println!();
+    println!("set          bricks     median us  mean us  least   most    height");
+    for m in &measured {
+        println!(
+            "{:<12} {:>9}  {:>9.2}  {:>7.2}  {:>5.2}  {:>5.2}  {:>6.0} m{}",
+            m.name,
+            m.full,
+            m.median(),
+            m.mean(),
+            m.least(),
+            m.most(),
+            m.height_m,
+            if m.name == "spawn ring" {
+                "  <- gated"
+            } else {
+                ""
+            }
+        );
+    }
+    if let Some(path) = &options.json {
+        std::fs::write(path, json(&options, &measured)).expect("write --json");
+        println!("figures written to {}", path.display());
+    }
+}
+
+/// The figures as JSON, by hand: this crate has no serializer.
+fn json(options: &Options, measured: &[Measured]) -> String {
+    let list = |values: &[f64]| {
+        values
+            .iter()
+            .map(|v| format!("{v:.3}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let sets: Vec<String> = measured
+        .iter()
+        .map(|m| {
+            format!(
+                "    {{\"name\": \"{}\", \"bricks\": {}, \"bricks_made\": {}, \"ground_height_m\": {:.1}, \"us_per_brick\": {{\"median\": {:.3}, \"mean\": {:.3}, \"least\": {:.3}, \"most\": {:.3}, \"runs\": [{}]}}}}",
+                m.name,
+                m.full,
+                m.bricks,
+                m.height_m,
+                m.median(),
+                m.mean(),
+                m.least(),
+                m.most(),
+                list(&m.micros),
+            )
+        })
+        .collect();
+    format!(
+        "{{\n  \"seed\": {},\n  \"map_size\": {},\n  \"peak_m\": {},\n  \"trench_m\": {},\n  \"reach_voxels\": {},\n  \"threads\": 1,\n  \"runs\": {},\n  \"stride\": {},\n  \"generator_version\": {},\n  \"sets\": [\n{}\n  ]\n}}\n",
+        options.seed,
+        options.size,
+        options.peak_m,
+        options.trench_m,
+        options.reach,
+        options.runs,
+        options.stride,
+        planet_gen::GENERATOR_VERSION,
+        sets.join(",\n"),
+    )
+}

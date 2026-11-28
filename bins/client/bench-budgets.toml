@@ -99,14 +99,20 @@ camera_soft_miss_frames = 0
 # 2 d0 once the follow fixes land (docs/agents/benchmarking.md).
 scene_lag_d0_max = 8.0
 # The spawn ring (#168): seconds to make the 20 m of full detail round the Spawn, where the player
-# has control (ADR 0009).
-spawn_ring_s = 2.0
+# has control (ADR 0009). 4.5 s since #247 (owner, 2026-11-28; it was 2 s): the terrain build may
+# spend about 30 us a brick of generation, and on the 4090 the ring reaches 4.5 s at about 38 us.
+spawn_ring_s = 4.5
 # Time to control as the player sees it (#220): seconds from the world map being ready to the window
 # opening: the ring, the part of the Guard that a camera within 2 km of the Spawn could see (so that
 # nothing visible past the ring is sky), and the first scene. The rest of the Guard is made after
-# the window is open. 2 s is the owner's number for the 4090 at full size (it was 4.3 s with the
-# whole Guard: #168).
-time_to_control_s = 2.0
+# the window is open. 5 s is the owner's number for the 4090 at full size (#247, 2026-11-28; it was
+# 2 s from #220, and 4.3 s with the whole Guard: #168). On the 4090 it is the lowest of the limits
+# that set the generation budget: control reaches 5 s at about +30 us a brick.
+time_to_control_s = 5.0
+# The same, for a run on the low-end profile (`--profile low-end`: 4 threads, 5 GiB, no ray queries;
+# #247). The generator is the same on every machine (ADR 0003), so a low-end PC pays for the terrain
+# with time: 15 s, and it must never fail, stall or run out of memory.
+low_end_time_to_control_s = 15.0
 # Settle time (#168): seconds from the camera stopping after a flight at 50 m/s to a scene that is at
 # the camera, has no soft miss and has nothing left to look at again for the bands. Main's value on
 # the 4090 is 47.8 s; this is that plus 15%. A run that has not settled at the cap (120 s) is over

@@ -477,3 +477,19 @@ fn the_process_is_held_to_the_processor_it_is_pinned_to() {
     assert_eq!(now, 1usize << allowed[0]);
     assert_eq!(mask(), before);
 }
+
+#[test]
+fn a_profile_is_low_end_when_it_has_no_more_threads_than_the_reference() {
+    assert!(Profile::LOW_END.is_low_end());
+    assert!(Profile::LOW_END.limited_to(big()).is_low_end());
+    assert!(!big().is_low_end());
+    let threads = |threads| Profile { threads, ..big() };
+    assert!(threads(2).is_low_end() && threads(4).is_low_end());
+    assert!(!threads(5).is_low_end());
+    // Less memory alone is not the low end: it makes the start coarser, not slower.
+    let little_memory = Profile {
+        memory: Profile::LOW_END.memory,
+        ..big()
+    };
+    assert!(!little_memory.is_low_end());
+}

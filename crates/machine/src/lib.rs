@@ -75,6 +75,15 @@ impl Profile {
         }
     }
 
+    /// Whether this is the low end or less: no more threads than [`Profile::LOW_END`]'s
+    /// (`--profile low-end` on any machine, or a PC that small). Start-up generation is spread
+    /// over the threads, so it is the thread count that sets how long the start takes (less memory
+    /// only makes the start coarser, which is quicker); the benchmark holds such a run to the low
+    /// end's own start-up limit (#247).
+    pub fn is_low_end(&self) -> bool {
+        self.threads <= Self::LOW_END.threads
+    }
+
     /// This profile in one line, for the log and the benchmark's notes.
     pub fn describe(&self) -> String {
         format!(

@@ -1134,12 +1134,9 @@ impl Planet {
         top + self.crystal_reach(0, low, high_corner)
     }
 
-    /// The bricks of [`Planet::region_around`] and what that store reads where it holds none.
-    fn region_bricks(
-        &self,
-        spawn: [f64; 3],
-        reach: i32,
-    ) -> (RegionSource, Vec<(BrickCoord, Brick)>) {
+    /// The region round `spawn`: the cylinder of bricks that [`Planet::region_bricks`] makes and
+    /// the box of brick coordinates that holds it.
+    fn region(&self, spawn: [f64; 3], reach: i32) -> Region {
         let (low, high) = self.heights_near(spawn, reach);
         let up = spawn.map(|c| c / distance(spawn));
         // Along `up`, from two bricks below the lowest strata (the sphere curves up at the sides
@@ -1155,20 +1152,55 @@ impl Planet {
             }))
         };
         let (min, max) = (corner(f64::min, -across), corner(f64::max, across));
-        let source = RegionSource {
-            planet: self.clone(),
-            up,
-            bottom,
-            across,
-        };
-        let found = par_bricks(min, max, |coord| {
-            let (along, sideways) = source.place(coord);
-            if along < bottom || along > top || sideways > across * across {
+        Region {
+            source: RegionSource {
+                planet: self.clone(),
+                up,
+                bottom,
+                across,
+            },
+            top,
+            min,
+            max,
+        }
+    }
+
+    /// The bricks of [`Planet::region_around`] and what that store reads where it holds none.
+    fn region_bricks(
+        &self,
+        spawn: [f64; 3],
+        reach: i32,
+    ) -> (RegionSource, Vec<(BrickCoord, Brick)>) {
+        let region = self.region(spawn, reach);
+        let found = par_bricks(region.min, region.max, |coord| {
+            if !region.contains(coord) {
                 return None;
             }
             Some(self.brick(coord)).filter(|brick| !brick.is_air())
         });
-        (source, found)
+        (region.source, found)
+    }
+
+    /// The coordinates of the bricks that [`Planet::crust_around`] asks the generator for, in
+    /// the order of its pieces: every brick of the region round `spawn`, air included (a brick
+    /// that comes out as air is not stored, but it was generated). Nothing is generated here. The
+    /// generator bench times [`Planet::brick`] over them on one thread: the ring is the work that
+    /// start-up waits for, and its cost per brick is the budget of the terrain (#247).
+    pub fn crust_coords(&self, spawn: [f64; 3], reach: i32) -> Vec<BrickCoord> {
+        let region = self.region(spawn, reach);
+        let (min, max) = (region.min.0, region.max.0);
+        let mut coords = Vec::new();
+        for x in min[0]..=max[0] {
+            for y in min[1]..=max[1] {
+                for z in min[2]..=max[2] {
+                    let coord = BrickCoord([x, y, z]);
+                    if region.contains(coord) {
+                        coords.push(coord);
+                    }
+                }
+            }
+        }
+        coords
     }
 
     /// The spawn ring: the full crust at level 0 within `reach` Voxels of the line from the
@@ -1456,6 +1488,25 @@ impl BrickSource for PlanetSource {
         cell: BrickCoord,
     ) -> Vec<(usize, BrickCoord, Brick, bool)> {
         self.planet.guard_cell(first..=top, top, cell)
+    }
+}
+
+/// The region round a point of the ground ([`Planet::region`]): its source, the distance of its top
+/// along the axis, and the box of brick coordinates that holds it.
+struct Region {
+    source: RegionSource,
+    top: f64,
+    min: BrickCoord,
+    max: BrickCoord,
+}
+
+impl Region {
+    /// Whether the brick at `coord` is in the region's cylinder, which is what is generated.
+    fn contains(&self, coord: BrickCoord) -> bool {
+        let (along, sideways) = self.source.place(coord);
+        !(along < self.source.bottom
+            || along > self.top
+            || sideways > self.source.across * self.source.across)
     }
 }
 
@@ -2967,6 +3018,32 @@ mod tests {
         let far = along([0.3, 0.8, 0.5], radius).brick();
         assert_eq!(*crust.brick_at(0, far), planet().brick(far));
         assert!(crust.source_solid_below(0, along(spawn, radius - 600.0).brick()));
+    }
+
+    #[test]
+    fn the_crust_coords_are_the_bricks_the_ring_asks_for_and_the_ring_keeps_those_that_are_not_air()
+    {
+        let spawn = planet().spawn(SPAWN_REACH);
+        let coords = planet().crust_coords(spawn, SPAWN_REACH);
+        // No brick twice, in the order of the pieces (a column at a time, `z` fastest).
+        assert!(coords.windows(2).all(|w| w[0].0 < w[1].0), "x, y, z order");
+        let kept: Vec<BrickCoord> = coords
+            .iter()
+            .copied()
+            .filter(|&c| !planet().brick(c).is_air())
+            .collect();
+        let region = planet().region_around(spawn, SPAWN_REACH);
+        // The ring holds exactly the bricks of the coordinates that are not air, and asked for
+        // more than it holds (the air above the ground, and what the shortcuts said is air).
+        assert_eq!(region.len(), kept.len());
+        assert!(coords.len() > kept.len());
+        for &coord in kept.iter().step_by(37) {
+            assert_eq!(*region.brick_at(0, coord), planet().brick(coord));
+        }
+        // Another ring is another set.
+        let elsewhere = planet().crust_coords(spawn.map(|c| -c), SPAWN_REACH);
+        assert_ne!(coords, elsewhere);
+        assert!(!elsewhere.is_empty());
     }
 
     #[test]
