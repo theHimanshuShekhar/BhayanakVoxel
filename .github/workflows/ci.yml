@@ -20,7 +20,7 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-nextest
       # lavapipe is a software Vulkan driver, so render tests can create a device without a GPU.
@@ -62,7 +62,7 @@ jobs:
         shard: [1, 2, 3, 4, 5]
         of: [5]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-nextest
       - name: Install lavapipe
@@ -85,7 +85,7 @@ jobs:
           GOLDEN_FAILURE_DIR: ${{ github.workspace }}/golden-failures
       - name: Upload golden image failures
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: golden-image-failures-${{ matrix.shard }}
           path: golden-failures
@@ -104,7 +104,7 @@ jobs:
         os: [ubuntu-24.04, windows-2025-vs2026]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       # A line of the list that matches no test is a stale line: this job fails. The Linux leg
       # checks, since the `priority::` test is Linux's only.
@@ -157,7 +157,7 @@ jobs:
           - label: 3/3
             partition: hash:3/3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The one `nextest -p ... -p client` run resolves the crates' features differently from the old two
       # `cargo test` commands (it builds windows-sys, egui-winit and ctrlc again), so it has a cache of its
       # own: rust-cache would otherwise match the old `windows-tests` key and never save this build.
@@ -198,10 +198,10 @@ jobs:
   windows-client:
     runs-on: windows-2025-vs2026
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - run: cargo build --release -p client
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: client-windows
           path: target/release/client.exe
@@ -225,7 +225,7 @@ jobs:
             flags: --release
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: ${{ matrix.profile }}
