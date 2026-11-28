@@ -33,7 +33,7 @@ use super::{Hue, Place, SHOTS, Shot, Stamp};
 use crate::bench::write_png;
 
 /// Voxels round a shot's place that the level 0 ring holds: 30 m.
-const RING: i32 = (30.0 * VOXELS_PER_METRE) as i32;
+pub(super) const RING: i32 = (30.0 * VOXELS_PER_METRE) as i32;
 
 /// The sun's elevation in a shot's own frame, in degrees (hero light B's).
 const SUN_ELEVATION: f64 = 8.0;
@@ -49,7 +49,7 @@ const STRIP_SHOTS: [&str; 2] = ["forest floor", "canyon with haze"];
 
 /// The caves are lit by their crystals alone: four times the samples (the Reference samples the
 /// crystals directly since #54, and the light that reaches the far side of a cave takes more).
-const CAVE_SPP_FACTOR: u32 = 4;
+pub(super) const CAVE_SPP_FACTOR: u32 = 4;
 
 /// The day sheet's shots (#203): a meadow on the ground, the Zoom's far end (from orbit) and a crystal
 /// cave, at each of [`day_times`].
@@ -83,7 +83,12 @@ Reference view at sun elevations of -12, -4, 0, 8, 25 and 60 degrees, untinted a
 (on lavapipe: client lookdev --out DIR --atmosphere --size 480x270 --spp 16)\n  \
 --shot: only the shots whose name has NAME in it (e.g. --shot canyon --shot forest), for a quick look\n  \
 --untinted: the other sheets (and the stills) with the physical atmosphere and no hero tint\n  \
-a smoke test on any device: client lookdev --out DIR --short";
+--tour (#288): instead of all of the above, the tour of shots that every terrain step is judged by: each shot\n  \
+searches the world map for its feature (orbit, a range, a valley floor, a canyon rim, a crystal cave...) and\n  \
+frames it; a shot whose feature is not there is reported and the tour goes on. Writes tour.png (a sheet), a PNG of\n  \
+each shot and features.txt, 1280x720 at noon (the sun 60 degrees up), the Primary image settled and the Reference\n  \
+(on the 4090: client.exe lookdev --tour --out DIR; --shot NAME for some; on lavapipe: --tour --size 480x270 --spp 16)\n  \
+a smoke test on any device: client lookdev --out DIR --short (with --tour: the tour on the test Planet)";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,12 +174,15 @@ pub struct Options {
     pub untinted: bool,
     /// Only the shots whose names contain one of these (all of them if there are none).
     pub only: Vec<String>,
+    /// The look-dev tour (#288), in place of everything else: `lookdev::tour` searches the world map
+    /// for each shot's feature and renders what it finds.
+    pub tour: bool,
     /// A smoke test: the test Planet (the shots' places are not there: the images are of nothing
     /// in particular), two shots, tiny.
     pub short: bool,
 }
 
-fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
+pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
         out: PathBuf::new(),
         size: (1280, 720),
@@ -186,6 +194,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
         gi: false,
         untinted: false,
         only: Vec::new(),
+        tour: false,
         short: false,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
@@ -212,6 +221,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
             "--day" => options.day = true,
             "--gi" => options.gi = true,
             "--untinted" => options.untinted = true,
+            "--tour" => options.tour = true,
             "--shot" => options.only.push(value("a name")?),
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -219,6 +229,13 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
     }
     if !have_out {
         return Err(format!("--out is required\n{USAGE}"));
+    }
+    if options.tour
+        && (options.atmosphere || options.day || options.gi || options.compare.is_some())
+    {
+        return Err(format!(
+            "--tour is a sheet of its own: not with --atmosphere, --day, --gi or --compare\n{USAGE}"
+        ));
     }
     if options.short {
         options.size = (64, 36);
@@ -236,7 +253,11 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
 /// Runs `client lookdev` with the arguments after `lookdev`.
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     match parse(args) {
-        Ok(options) => match run(&options) {
+        Ok(options) => match if options.tour {
+            super::tour::run(&options)
+        } else {
+            run(&options)
+        } {
             Ok(_) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("lookdev: {e}");
@@ -261,7 +282,7 @@ fn sun_for(camera: &Camera) -> Sun {
 }
 
 /// [`sun_for`] at another elevation (degrees), under the same rules.
-fn sun_at(camera: &Camera, elevation: f64) -> Sun {
+pub(super) fn sun_at(camera: &Camera, elevation: f64) -> Sun {
     let up = camera.horizon_up;
     let forward = camera.forward();
     let tilt = dot(forward, up);
@@ -1127,7 +1148,7 @@ fn still_camera(shot: &Shot) -> Camera {
 /// history, so that the history is full of the sun's samples.
 const SETTLE_FRAMES: u32 = 32;
 
-fn settle_frames(options: &Options) -> u32 {
+pub(super) fn settle_frames(options: &Options) -> u32 {
     if options.short { 2 } else { SETTLE_FRAMES }
 }
 
@@ -1299,6 +1320,24 @@ mod tests {
         assert!(parse(args(&["--out", "d", "--size", "big"])).is_err());
         assert!(parse(args(&["--out", "d", "--spp", "0"])).is_err());
         assert!(parse(args(&["--out", "d", "--nope"])).is_err());
+    }
+
+    #[test]
+    fn the_tour_flag_makes_the_tour_and_is_a_sheet_of_its_own() {
+        let o = parse(args(&["--out", "d", "--tour"])).unwrap();
+        assert!(o.tour && !o.short);
+        assert_eq!((o.size, o.spp), ((1280, 720), 64));
+        assert!(!parse(args(&["--out", "d"])).unwrap().tour);
+        let o = parse(args(&[
+            "--out", "d", "--tour", "--shot", "orbit", "--short",
+        ]))
+        .unwrap();
+        assert!(o.tour && o.short && o.only == ["orbit"]);
+        for other in ["--atmosphere", "--day", "--gi"] {
+            let e = parse(args(&["--out", "d", "--tour", other])).unwrap_err();
+            assert!(e.contains("--tour is a sheet of its own"), "{other}: {e}");
+        }
+        assert!(parse(args(&["--out", "d", "--tour", "--compare", "old"])).is_err());
     }
 
     #[test]
