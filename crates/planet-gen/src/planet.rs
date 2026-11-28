@@ -2428,21 +2428,23 @@ mod tests {
 
     /// Most of the exposed Voxels of the coarse bricks that hold ground whose Material may differ
     /// from the pyramid's for the eight bricks one level finer that [`Planet::coarse_brick`]
-    /// makes, as a fraction, at levels 1, 2, ...: the numbers measured (printed by the test
-    /// below) with a quarter more. The Voxels that are not exposed take the Material at their
-    /// middles, as the pyramid's buried ones take the most common of theirs, and are not what
-    /// this is about. It is one step from the finer level, as `ORBIT_TOLERANCE` is, and a Voxel
-    /// that is air in the pyramid and solid in the Planet counts against it.
+    /// makes, as a fraction, at levels 1, 2, ...: the limits the pyramid had before the 12 km
+    /// column (#287), which the numbers measured now (printed by the test below) are inside, but
+    /// at levels 7 and 8, where the measured 4.4% and 4.9% are over the old 3.1% and 3.0%: the
+    /// limits there are those numbers with a quarter more. The Voxels that are not exposed take
+    /// the Material at their middles, as the pyramid's buried ones take the most common of theirs,
+    /// and are not what this is about. It is one step from the finer level, as `ORBIT_TOLERANCE`
+    /// is, and a Voxel that is air in the pyramid and solid in the Planet counts against it.
     ///
-    /// The fraction grows with the level, from none at levels 1 to 3 to 22% at level 15, because
-    /// a Voxel then is wider than the ground's relief and the strata, and the two choices differ
-    /// in what they look at: the Voxel's top for one, and for the other the Voxels of the finer
-    /// level that have air beside them, which are lower where the ground slopes or is under
-    /// the Voxel's top (a coarse Voxel's neighbour is far off). Without the surface rule it
-    /// was 9% to 48% from level 4 to level 12, and 13% at level 15, where the Voxel's middle is
-    /// in the deep rock.
+    /// The fraction grows with the level, from under half a percent at levels 1 to 3 to 11% at
+    /// level 15 (its limit is 28%), because a Voxel then is wider than the ground's relief and
+    /// the strata, and the two choices differ in what they look at: the Voxel's top for one, and
+    /// for the other the Voxels of the finer level that have air beside them, which are lower
+    /// where the ground slopes or is under the Voxel's top (a coarse Voxel's neighbour is far
+    /// off). Without the surface rule it was 9% to 48% from level 4 to level 12, and 13% at
+    /// level 15, where the Voxel's middle is in the deep rock.
     const EXPOSED_TOLERANCE: [f64; 15] = [
-        0.005, 0.005, 0.042, 0.055, 0.066, 0.050, 0.090, 0.095, 0.112, 0.132, 0.141, 0.141, 0.155,
+        0.005, 0.005, 0.005, 0.038, 0.066, 0.036, 0.055, 0.061, 0.059, 0.099, 0.141, 0.141, 0.155,
         0.191, 0.277,
     ];
 
