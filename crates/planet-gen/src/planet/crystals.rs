@@ -639,16 +639,27 @@ impl Planet {
     }
 
     /// How far above the ground a Voxel of the brick or box from `low` to `high` of mip `level`
-    /// may be and still be a cluster's: [`REACH`] if clusters can be there, which is where the box
-    /// is within the reach of crystal country and a level that has them, and 0 if not: a cluster
-    /// grows on ground that is in the country and its edge is up to [`REACH`] to the side of it
-    /// (the box is grown by that, as [`Planet::crystal_at`] has it).
+    /// may be and still be a cluster's: [`REACH`] if a cluster can be there, and 0 if not. A
+    /// cluster grows on ground that is in the country and its edge is up to [`REACH`] to the side
+    /// of it (the box is grown by that, as [`Planet::crystal_at`] has it), so the box must be in
+    /// reach of the country and of a level that has clusters; and then a cluster must have a
+    /// Voxel in it, which it does only within its own `bound` of its anchor, as
+    /// [`Planet::plant_crystals`] has it (the box grown by a Voxel of the level, for the middles
+    /// of the Voxels at its edge). A brick in the country with no cluster that near has none:
+    /// the country is most of the land of a region, and its clusters are few.
     pub(super) fn crystal_reach(&self, level: usize, low: [f64; 3], high: [f64; 3]) -> f64 {
-        let (low, high) = (low.map(|c| c - REACH), high.map(|c| c + REACH));
-        if level > MAX_LEVEL || !self.crystal_country(&Self::box_points(low, high)) {
+        let (wide_low, wide_high) = (low.map(|c| c - REACH), high.map(|c| c + REACH));
+        if level > MAX_LEVEL || !self.crystal_country(&Self::box_points(wide_low, wide_high)) {
             return 0.0;
         }
-        REACH
+        let size = f64::from(1u32 << level);
+        let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
+        let reached = self
+            .clusters_near(wide_low, wide_high)
+            .iter()
+            .flat_map(|cube| cube.iter())
+            .any(|c| c.reaches(near_low, near_high));
+        if reached { REACH } else { 0.0 }
     }
 
     /// The material of the ground or the caves at `point`, a Voxel `size` Voxels wide, without a
@@ -1788,13 +1799,14 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_brick_just_outside_the_crystal_country_has_the_reach_of_a_cluster_that_grows_in_it() {
+    fn a_brick_just_outside_the_crystal_country_has_the_reach_of_a_cluster_anchored_within_reach() {
         // A cluster grows on ground in the country and its edge is up to `REACH` outside: the
         // reach of a brick that none of its own corners and middle is in the country for, but a
-        // `REACH` away is, is `REACH`; and the reach of one a good way off is 0.
+        // `REACH` away is, is `REACH` if a cluster has a Voxel in it and 0 if none can; and the
+        // reach of one a good way off is 0.
         let planet = planet();
         let scan = scan();
-        let mut found = 0;
+        let (mut with, mut without) = (0, 0);
         for site in scan.ground.iter().step_by(7) {
             let up = unit(site.anchor).unwrap();
             let (ahead, aside) = tangents(up);
@@ -1828,36 +1840,97 @@ pub(super) mod tests {
                     let middle = plus(site.anchor, direction, outside + gap + 4.0);
                     (middle.map(|c| c - 4.0), middle.map(|c| c + 4.0))
                 };
+                let in_country = |(low, high): ([f64; 3], [f64; 3])| {
+                    Planet::box_points(low, high).iter().any(|p| {
+                        planet
+                            .map()
+                            .sample(*p)
+                            .regions
+                            .contains(Regions::CRYSTAL_CAVES)
+                    })
+                };
                 let (low, high) = brick_at(10.0);
-                if Planet::box_points(low, high).iter().any(|p| {
-                    planet
-                        .map()
-                        .sample(*p)
-                        .regions
-                        .contains(Regions::CRYSTAL_CAVES)
-                }) {
+                if in_country((low, high)) {
                     continue;
                 }
-                found += 1;
                 // 10 Voxels from the edge, in `REACH` (48): not in the country, but a cluster of
-                // the country's last ground can reach it.
-                assert_eq!(planet.crystal_reach(0, low, high), REACH);
+                // the country's last ground can reach it, if one has a Voxel in the brick (the
+                // box grown by a Voxel, as the sampled middles are): its own bound from its
+                // anchor, worked out here from the anchors and the bounds.
+                let reached = planet
+                    .clusters_near(low.map(|c| c - REACH), high.map(|c| c + REACH))
+                    .iter()
+                    .flat_map(|cube| cube.iter())
+                    .any(|c| {
+                        let gap: [f64; 3] = std::array::from_fn(|a| {
+                            c.anchor[a].clamp(low[a] - 1.0, high[a] + 1.0) - c.anchor[a]
+                        });
+                        distance(gap) <= c.bound
+                    });
+                assert_eq!(
+                    planet.crystal_reach(0, low, high),
+                    if reached { REACH } else { 0.0 }
+                );
+                if reached {
+                    with += 1;
+                } else {
+                    without += 1;
+                }
                 // 4 times `REACH` from it: nothing is in reach, and no level changes that.
-                let (far_low, far_high) = brick_at(4.0 * REACH);
-                if !Planet::box_points(far_low, far_high).iter().any(|p| {
-                    planet
-                        .map()
-                        .sample(*p)
-                        .regions
-                        .contains(Regions::CRYSTAL_CAVES)
-                }) {
-                    assert_eq!(planet.crystal_reach(0, far_low, far_high), 0.0);
+                let far = brick_at(4.0 * REACH);
+                if !in_country(far) {
+                    assert_eq!(planet.crystal_reach(0, far.0, far.1), 0.0);
                 }
                 // A level above the clusters' has no reach, whatever is round it.
                 assert_eq!(planet.crystal_reach(MAX_LEVEL + 1, low, high), 0.0);
             }
         }
-        assert!(found >= 3, "{found} edges of the country");
+        assert!(
+            with + without >= 3,
+            "{} edges of the country",
+            with + without
+        );
+        assert!(without >= 1, "no edge brick without a cluster in reach");
+    }
+
+    #[test]
+    fn a_brick_with_a_cluster_anchor_in_it_has_the_reach_and_one_in_the_country_with_none_near_has_none()
+     {
+        // The anchor's own brick is in reach, at every level that has clusters. A brick of the
+        // country with no cluster anchored within `REACH` of it has no reach, which is most of the
+        // country's ground (the clusters are a few in the cubes of sites).
+        let planet = planet();
+        let scan = scan();
+        for site in scan.all().step_by(5) {
+            for level in 0..=MAX_LEVEL {
+                let width = f64::from(8u32 << level);
+                let low = site.anchor.map(|c| (c / width).floor() * width);
+                let high = low.map(|c| c + width);
+                assert_eq!(planet.crystal_reach(level, low, high), REACH, "{level}");
+            }
+        }
+        // Bricks on a line of country, a brick apart, from each site: those with no anchor in the
+        // box grown by `REACH` have none; there are some (the countries are wide).
+        let mut empty = 0;
+        for site in scan.ground.iter().step_by(11) {
+            let (ahead, _) = tangents(unit(site.anchor).unwrap());
+            for i in 1..60 {
+                let middle = plus(site.anchor, ahead, f64::from(i) * 8.0);
+                let (low, high) = (middle.map(|c| c - 4.0), middle.map(|c| c + 4.0));
+                let (wide_low, wide_high) = (low.map(|c| c - REACH), high.map(|c| c + REACH));
+                if !planet.crystal_country(&Planet::box_points(wide_low, wide_high)) {
+                    break;
+                }
+                if planet.crystal_sites(wide_low, wide_high).is_empty() {
+                    assert_eq!(planet.crystal_reach(0, low, high), 0.0, "{i}");
+                    empty += 1;
+                }
+            }
+        }
+        assert!(
+            empty >= 10,
+            "{empty} bricks of the country with no cluster near"
+        );
     }
 
     #[test]
