@@ -55,7 +55,7 @@ fn sites(planet: &Planet) -> Vec<CrystalSite> {
         for j in 0..map.size() {
             for i in 0..map.size() {
                 let t = map.texel(face, i, j);
-                if t.elevation < 20 || !t.regions.contains(Regions::CRYSTAL_CAVES) {
+                if t.elevation < 8 || !t.regions.contains(Regions::CRYSTAL_CAVES) {
                     continue;
                 }
                 let d = map.texel_direction(face, i, j);

@@ -786,7 +786,7 @@ fn crystal_cave(t: &Tour) -> Result<Found, String> {
             .filter(|&i| {
                 let texel = map.texel(face, i, j);
                 texel.regions.contains(Regions::CRYSTAL_CAVES)
-                    && texel.elevation >= 40
+                    && texel.elevation >= 16
                     && texel.biome != Biome::Snow
             })
             .map(|i| (face, i, j))
