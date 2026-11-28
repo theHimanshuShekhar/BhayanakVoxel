@@ -434,6 +434,14 @@ Pointer. `--gen-extra-us`, `--peak-m` and `--trench-m` (#242) give the headroom 
 Pointer. The 320 km world map took 24 s to build before #264 and takes 11 s on 8 threads of the dev box. The low-end profile (4 threads, 5 GiB free, 4 GB of video memory, no ray queries) starts at LOD bias 1.5; the default 1.0 needs 9.7 GiB free. Text: [reference](bench-report-reference.md#the-machine-profile-and-the-world-map-cache-264).
 
 
+### 2026-11-28, #287: the 12 km column, the start-up gates, and the soft misses on `flight at 2 m`
+
+Pointer. The column is now 8 km of peak and 4 km of trench (`Relief::DEFAULT`), elevation in 25 cm units, generator 8 (`BVXWMAP2`); the goldens were regenerated deliberately. Time to control is gated at 5.0 s (low end 15.0 s, `low_end_time_to_control_s`) and the spawn ring at 4.5 s. The generator's cost is `cargo run --release -p planet-gen --example gen_cost`: on the dev box (one thread, loaded) the spawn ring's level-0 bricks take 3.28 µs a brick as a median (3.26 to 3.33), the range set 4.45 and the coast set 4.58. The owner's 25 to 35 µs a brick for the terrain sits on top of that.
+
+**Soft misses on `flight at 2 m` (57 to 65 frames at the tall relief on the 4090, 28 to 108 on the low end at the old relief; the gate is zero).** Profiled on the dev box (no GPU, loaded, so an A/B between reliefs is noisy): the scene thread (follow, pack, reband) is saturated, and the loader is held back by `MAX_AHEAD = 512` because the frame thread's take-in is what lets it run on, so the camera's misses are on the lag side and not the loader side. The generator is not the cause: at 3.3 µs a brick it is far from the cost of taking a brick in. **Not fixed in #287.** What would fix it: a cheaper or parallel take-in and follow on the scene thread (see `resource-audit.md`, the first row of "Not fixed"), or a retune of ADR 0009's speed curve, which is the owner's decision. The runs that decide it are on the 4090: `client bench --streaming --real-time` at the default relief and with `--profile low-end`, and one with `--peak-m 2000 --trench-m 1000` for the A/B.
+
+**The Guard** (`examples/guard_size.rs`), measured again at the new column: level 13 has 412 111 bricks, 51.9 MiB with handles, built in 5.3 s at a load of 13 on the dev box.
+
 ### Gate and budget timeline, compiled 2026-11-28
 
 From the entries above, the commits of `bins/client/bench-budgets.toml` and `streaming-counts.golden`, and the issues. Dates are of the commit or the decision.
