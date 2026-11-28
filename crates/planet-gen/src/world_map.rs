@@ -1481,10 +1481,12 @@ mod tests {
                 Biome::Desert => assert!(!texel.is_ocean() && latitude < 0.75, "{latitude}"),
                 Biome::Volcanic => assert!(!texel.is_ocean()),
                 _ if latitude > 0.92 => assert_eq!(texel.biome, Biome::Snow, "pole {latitude}"),
-                Biome::Snow => assert!(latitude > 0.4 || texel.elevation > 4_000),
+                Biome::Snow => {
+                    assert!(latitude > 0.4 || i32::from(texel.elevation) > units(400.0));
+                }
                 Biome::Temperate => {}
             }
-            if latitude < 0.15 && texel.elevation < 5_000 {
+            if latitude < 0.15 && i32::from(texel.elevation) < units(500.0) {
                 assert_ne!(texel.biome, Biome::Snow, "snow at the equator");
             }
         }
