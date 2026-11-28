@@ -17,8 +17,9 @@ fn point(i: u64, extent: f64) -> [f64; 3] {
     [0, 1, 2].map(|a| (unit(i * 3 + a) * 2.0 - 1.0) * extent)
 }
 
+/// A lattice point in `(-extent, extent)³`, negative as often as not.
 fn lattice_point(i: u64, extent: i32) -> [i32; 3] {
-    [0, 1, 2].map(|a| (mix(i * 3 + a) >> 33) as i32 % extent)
+    [0, 1, 2].map(|a| (mix(i * 3 + a) >> 32) as u32 as i32 % extent)
 }
 
 fn norm(v: [f64; 3]) -> f64 {
@@ -184,6 +185,10 @@ fn the_value_is_within_its_bound_at_the_worst_corners_and_at_random() {
 fn the_noise_is_the_same_on_the_lattice_and_between_lattice_points() {
     for cell in [1, 2, 16, 64, 1024] {
         let mut cache = GradientCache::default();
+        let negative = (0..2000u64)
+            .filter(|&i| lattice_point(i, 1 << 20)[0] < 0)
+            .count();
+        assert!(negative > 800 && negative < 1200, "{negative}");
         for i in 0..2000u64 {
             let p = lattice_point(i, 1 << 20);
             let uncached = lattice_gradient(3, p, cell, &mut GradientCache::default());
@@ -736,4 +741,244 @@ fn nested_splines_evaluate_continuously_and_their_bounds_hold_over_boxes() {
             }
         }
     }
+}
+
+#[test]
+fn the_lattice_and_float_paths_agree_for_negative_and_extreme_points() {
+    let extremes = [
+        i32::MIN,
+        i32::MIN + 1,
+        -(1 << 30) - 1,
+        -1,
+        0,
+        1,
+        (1 << 30) + 1,
+        i32::MAX - 1,
+        i32::MAX,
+    ];
+    for cell in [1, 2, 64, 1 << 20] {
+        for (n, &x) in extremes.iter().enumerate() {
+            let p = [x, extremes[(n + 3) % 9], extremes[(n + 7) % 9]];
+            let float = p.map(|c| f64::from(c) / f64::from(cell));
+            let lattice = lattice_gradient(7, p, cell, &mut GradientCache::default());
+            assert_eq!(
+                lattice.to_bits(),
+                gradient(7, float).to_bits(),
+                "{p:?} cell {cell}"
+            );
+            assert!(lattice.abs() <= VALUE_BOUND);
+        }
+    }
+    // A box at the edge of the range is bounded, not wild.
+    let fbm = LatticeFbm::new(1, &[(1, 1.0)]);
+    let (lo, hi) = fbm.bounds([i32::MAX - 3, 0, 0], [i32::MAX, 3, 3]);
+    assert!(
+        lo >= -fbm.max_value() && hi <= fbm.max_value() && lo <= hi,
+        "{lo} {hi}"
+    );
+}
+
+#[test]
+fn a_cache_keeps_to_its_seed_and_an_empty_lattice_cache_cannot_be_made() {
+    let p = [100, -200, 300];
+    let mut shared = GradientCache::default();
+    let a = lattice_gradient(1, p, 8, &mut shared);
+    let b = lattice_gradient(2, p, 8, &mut shared);
+    assert_eq!(
+        a.to_bits(),
+        lattice_gradient(1, p, 8, &mut GradientCache::default()).to_bits()
+    );
+    assert_eq!(
+        b.to_bits(),
+        lattice_gradient(2, p, 8, &mut GradientCache::default()).to_bits()
+    );
+    assert_ne!(a.to_bits(), b.to_bits());
+    // A cache of the wrong shape is refused, not read as zero octaves.
+    let fbm = LatticeFbm::new(3, &[(64, 1.0), (16, 1.0)]);
+    let other = LatticeFbm::new(3, &[(64, 1.0)]);
+    let result = std::panic::catch_unwind(|| other.value(p, &mut fbm.cache()));
+    assert!(result.is_err());
+}
+
+// ---- the pieces of the bounds, as arithmetic ----
+
+#[test]
+fn the_half_diagonal_of_a_box_is_half_the_length_of_its_diagonal() {
+    assert_eq!(half_diagonal([0.0; 3], [1.0; 3]), 3f64.sqrt() * 0.5);
+    assert_eq!(half_diagonal([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]), 0.0);
+    assert_eq!(half_diagonal([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]), 1.0);
+    assert_eq!(half_diagonal([0.0; 3], [2.0, 3.0, 6.0]), 3.5);
+}
+
+#[test]
+fn centre_plus_gradient_is_the_value_plus_and_minus_the_gradient_times_the_half_diagonal() {
+    let (lo, hi) = centre_plus_gradient(0.25, 4.0, 0.5);
+    assert!((lo - (0.25 - 2.0)).abs() < 1e-8 && lo <= 0.25 - 2.0, "{lo}");
+    assert!((hi - (0.25 + 2.0)).abs() < 1e-8 && hi >= 0.25 + 2.0, "{hi}");
+}
+
+#[test]
+fn the_greatest_gradient_of_a_sum_of_octaves_is_the_sum_of_amplitude_times_frequency() {
+    let fbm = Fbm::new(1, 0.5, 3, 0.5, false);
+    // 1 · 0.5 + 0.5 · 1 + 0.25 · 2.
+    let want = (0.5 + 0.5 + 0.5) * GRADIENT_BOUND;
+    assert!((fbm.max_gradient() - want).abs() < 1e-6 && fbm.max_gradient() >= want);
+    assert!((fbm.max_value() - 1.75 * VALUE_BOUND).abs() < 1e-6);
+    // A mirrored noise has the same bounds.
+    let mirrored = Fbm::new(1, -0.5, 3, 0.5, false);
+    assert_eq!(mirrored.max_gradient(), fbm.max_gradient());
+    // Per lattice point: amplitude over the cell.
+    let lattice = LatticeFbm::new(1, &[(256, 24.0), (64, 8.0), (16, 2.0)]);
+    let want = (24.0 / 256.0 + 8.0 / 64.0 + 2.0 / 16.0) * GRADIENT_BOUND;
+    assert!((lattice.max_gradient() - want).abs() < 1e-6 && lattice.max_gradient() >= want);
+    assert!((lattice.max_value() - 34.0 * VALUE_BOUND).abs() < 1e-6);
+}
+
+#[test]
+fn a_negative_frequency_gives_sound_bounds() {
+    for rotated in [false, true] {
+        let fbm = Fbm::new(5, -0.5, 3, 0.5, rotated);
+        assert!(fbm.max_gradient() > 0.0 && fbm.max_value() > 0.0);
+        let (low, high) = ([0.1, 0.2, 0.3], [3.1, 3.2, 3.3]);
+        let (lo, hi) = fbm.bounds(low, high);
+        assert!(lo < hi, "{lo} {hi}");
+        assert_eq!(
+            escapes((lo, hi), low, high, 2000, 5, |p| fbm.value(p)),
+            None
+        );
+    }
+}
+
+#[test]
+fn the_float_fbm_bound_is_not_below_the_change_along_the_steepest_direction() {
+    // Sampling hashed points sees a bound only about 2x too small, and a sum of equal octaves has
+    // a gradient far under its bound. The steepest direction at the centre is where a bound that
+    // is too small is caught, in a box small enough for the gradient to be nearly constant (a cube
+    // of side `size` holds the point `size / 2` from its centre along any unit vector). A single
+    // octave and one that rises with frequency come near the bound, so they catch it.
+    let size = 1e-3;
+    for (octaves, gain, rotated) in [(1, 0.5, false), (3, 2.0, true), (6, 0.5, true)] {
+        let fbm = Fbm::new(21, 0.05, octaves, gain, rotated);
+        for b in 0..8000u64 {
+            let c = point(b, 200.0);
+            let (v, g) = fbm.value_gradient(c);
+            let len = norm(g);
+            if len < 1e-9 {
+                continue;
+            }
+            let (lo, hi) = fbm.bounds(c.map(|x| x - size / 2.0), c.map(|x| x + size / 2.0));
+            // The change is nearly |g| size / 2: the bound has at least that.
+            assert!(
+                hi - v >= 0.99 * len * size / 2.0,
+                "{octaves} octaves at {c:?}: {}",
+                hi - v
+            );
+            assert!(v - lo >= 0.99 * len * size / 2.0);
+            let step = g.map(|x| x / len * size / 2.0);
+            for sign in [-1.0, 1.0] {
+                let w = fbm.value([0, 1, 2].map(|a| c[a] + sign * step[a]));
+                assert!(w >= lo && w <= hi, "{w} not in [{lo}, {hi}] at {c:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_warps_greatest_displacement_is_the_strength_times_the_fbms_greatest_value_times_root_three()
+{
+    let warp = Warp::new(31, 0.4, [3, 3], [2.0, -3.0]);
+    // The second level's fBm has 3 octaves of gain ½: 1.75 · VALUE_BOUND.
+    let want = 3.0 * 1.75 * VALUE_BOUND * 3f64.sqrt();
+    assert!((warp.max_displacement() - want).abs() < 1e-6 && warp.max_displacement() >= want);
+}
+
+#[test]
+fn the_fold_reaches_its_peak_at_two_thirds_and_the_bounds_say_so() {
+    // Over |w| ≤ M the fold is −1 at 0, and 1 at ⅔ when M reaches it.
+    assert_eq!(fold_bounds(0.5).1, fold(0.5));
+    assert_eq!(fold_bounds(2.0 / 3.0).1, 1.0);
+    assert_eq!(fold_bounds(1.5).1, 1.0);
+    for step in 0..400 {
+        let m = f64::from(step) * 0.005;
+        let (lo, hi) = fold_bounds(m);
+        let (mut seen_lo, mut seen_hi) = (f64::MAX, f64::MIN);
+        for k in 0..=2000 {
+            let w = m * f64::from(k) / 2000.0;
+            for w in [w, -w] {
+                seen_lo = seen_lo.min(fold(w));
+                seen_hi = seen_hi.max(fold(w));
+            }
+        }
+        assert!(
+            lo <= seen_lo + 1e-12 && hi >= seen_hi - 1e-12,
+            "M {m}: [{lo}, {hi}] vs [{seen_lo}, {seen_hi}]"
+        );
+        // And it is tight: the extremes are reached to the grid's resolution.
+        assert!(
+            seen_lo - lo < 0.02 && hi - seen_hi < 0.02,
+            "M {m}: [{lo}, {hi}] vs [{seen_lo}, {seen_hi}]"
+        );
+    }
+}
+
+#[test]
+fn the_ridges_bounds_are_the_folds_plus_the_details_weighted_range() {
+    let ridges = ridges();
+    let (lo, hi) = ridges.bounds();
+    let (flo, fhi) = fold_bounds(ridges.base.max_value());
+    let d = 0.6 * ridges.detail.max_value();
+    assert_eq!((lo, hi), (flo - d, fhi + d));
+}
+
+// ---- pchip's own slopes ----
+
+#[test]
+fn pchip_accepts_the_end_slope_it_clamps_to_three_times_the_secant() {
+    // `3 * m` over the secant rounds to just over 3 in a division.
+    let s = Spline::pchip(0, &[(0.0, 0.0), (1.0, 0.1), (2.0, -0.9)]).expect("a valid PCHIP");
+    assert_eq!(s.eval(&[1.0]), 0.1);
+    let s = Spline::pchip(0, &[(0.0, 0.0), (1.0, -0.1), (2.0, 0.9)]).expect("a valid PCHIP");
+    assert_eq!(s.eval(&[2.0]), 0.9);
+}
+
+#[test]
+fn pchip_never_refuses_its_own_slopes_on_random_knots_with_turns() {
+    let mut turning = 0;
+    for i in 0..6000u64 {
+        let n = 3 + (i % 6) as usize;
+        let mut at = 0.0;
+        let points: Vec<(f64, f64)> = (0..n as u64)
+            .map(|k| {
+                at += 0.1 + unit(i * 64 + k);
+                (at, (unit(i * 64 + k + 32) * 2.0 - 1.0) * 3.0)
+            })
+            .collect();
+        let s = Spline::pchip(0, &points).unwrap_or_else(|e| panic!("{points:?}: {e:?}"));
+        turning += usize::from(
+            points
+                .windows(3)
+                .any(|w| (w[1].1 - w[0].1) * (w[2].1 - w[1].1) < 0.0),
+        );
+        for w in points.windows(2) {
+            let (lo, hi) = (w[0].1.min(w[1].1), w[0].1.max(w[1].1));
+            for k in 0..=20 {
+                let v = s.eval(&[w[0].0 + (w[1].0 - w[0].0) * f64::from(k) / 20.0]);
+                assert!(
+                    v >= lo - 1e-12 && v <= hi + 1e-12,
+                    "{v} outside [{lo}, {hi}]"
+                );
+            }
+        }
+    }
+    assert!(turning > 3000, "{turning}");
+}
+
+#[test]
+fn the_check_is_exact_at_the_edge_of_the_box_and_refuses_what_is_beyond_it() {
+    let at = |a: f64, b: f64| Spline::new(0, vec![knot(0.0, 0.0, a), knot(0.3, 0.1, b)]);
+    // 3 · secant, however it rounds.
+    let secant = 0.1 / 0.3;
+    assert!(at(3.0 * secant, 3.0 * secant).is_ok());
+    assert!(at(3.0 * secant * (1.0 + 1e-12), 0.0).is_err());
+    assert!(at(0.0, -1e-300).is_err());
 }

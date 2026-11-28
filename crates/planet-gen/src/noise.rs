@@ -214,10 +214,11 @@ fn cell_value_d(grads: [u8; 8], f: [f64; 3]) -> ValueGradient {
     )
 }
 
-/// The lattice cell of a float point and the fraction in it. Inputs beyond ±2³⁰ are clamped, which
-/// is defined and deterministic.
+/// The lattice cell of a float point and the fraction in it. `floor` is exact, and so is the
+/// subtraction for any finite point (past 2⁵² every point is a lattice point); the cast saturates,
+/// which is defined and deterministic. A point that is not finite is not supported.
 fn split(p: [f64; 3]) -> ([i64; 3], [f64; 3]) {
-    let floor = p.map(|c| c.clamp(-1.073_741_824e9, 1.073_741_824e9).floor());
+    let floor = p.map(f64::floor);
     let lattice = floor.map(|c| c as i64);
     (lattice, [p[0] - floor[0], p[1] - floor[1], p[2] - floor[2]])
 }
@@ -234,11 +235,12 @@ pub fn gradient_d(seed: u64, p: [f64; 3]) -> ValueGradient {
     cell_value_d(corner_gradients(seed, lattice), f)
 }
 
-/// The last lattice cell of one octave and its eight corner gradients, so that neighbouring
-/// points, which nearly always share a cell, hash its corners once instead of once each. It only
-/// saves work: results are identical with or without it.
+/// The last lattice cell of one octave of one noise and its eight corner gradients, so that
+/// neighbouring points, which nearly always share a cell, hash its corners once instead of once
+/// each. It only saves work: results are identical with or without it, and a cache used with
+/// another seed than it last saw starts again, not reads the wrong corners.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct GradientCache(Option<([i32; 3], [u8; 8])>);
+pub struct GradientCache(Option<(u64, [i32; 3], [u8; 8])>);
 
 /// The cell, fraction and corner gradients of an integer lattice point (`cell` a power of two).
 fn lattice_cell(
@@ -253,10 +255,10 @@ fn lattice_cell(
     let inverse = 1.0 / f64::from(cell);
     let f = point.map(|p| f64::from(p & (cell - 1)) * inverse);
     let grads = match cache.0 {
-        Some((cached, grads)) if cached == lattice => grads,
+        Some((cached_seed, cached, grads)) if cached_seed == seed && cached == lattice => grads,
         _ => {
             let grads = corner_gradients(seed, lattice.map(i64::from));
-            cache.0 = Some((lattice, grads));
+            cache.0 = Some((seed, lattice, grads));
             grads
         }
     };
@@ -264,7 +266,7 @@ fn lattice_cell(
 }
 
 /// Gradient noise at an integer lattice point, with a cell of `cell` points (a power of two, so
-/// the fraction is exact). The same bits as [`gradient`] at `point / cell`.
+/// the fraction is exact). The same bits as [`gradient`] at `point / cell`, for every `i32` point.
 pub fn lattice_gradient(seed: u64, point: [i32; 3], cell: i32, cache: &mut GradientCache) -> f64 {
     let (grads, f) = lattice_cell(seed, point, cell, cache);
     cell_value(grads, f)
@@ -437,7 +439,7 @@ impl Fbm {
         let sum: f64 = self
             .octaves
             .iter()
-            .map(|o| o.amplitude.abs() * o.frequency)
+            .map(|o| o.amplitude.abs() * o.frequency.abs())
             .sum();
         sum * GRADIENT_BOUND * (1.0 + SLACK)
     }
@@ -465,7 +467,8 @@ pub struct LatticeFbm {
 }
 
 /// One [`GradientCache`] per octave of a [`LatticeFbm`].
-#[derive(Clone, Debug, Default)]
+/// It is made by [`LatticeFbm::cache`] and used with the same fBm: there is no empty one.
+#[derive(Clone, Debug)]
 pub struct LatticeCache(Vec<GradientCache>);
 
 impl LatticeFbm {
@@ -487,6 +490,7 @@ impl LatticeFbm {
     }
 
     pub fn value(&self, point: [i32; 3], cache: &mut LatticeCache) -> f64 {
+        assert_eq!(cache.0.len(), self.octaves.len(), "a cache of another fBm");
         let mut total = 0.0;
         for (k, (&(cell, amplitude), cached)) in (0u64..).zip(self.octaves.iter().zip(&mut cache.0))
         {
@@ -497,6 +501,7 @@ impl LatticeFbm {
 
     /// The value and its gradient per lattice point.
     pub fn value_gradient(&self, point: [i32; 3], cache: &mut LatticeCache) -> ValueGradient {
+        assert_eq!(cache.0.len(), self.octaves.len(), "a cache of another fBm");
         let (mut total, mut grad) = (0.0, [0.0; 3]);
         for (k, (&(cell, amplitude), cached)) in (0u64..).zip(self.octaves.iter().zip(&mut cache.0))
         {
@@ -754,18 +759,21 @@ impl Spline {
         for (segment, pair) in knots.windows(2).enumerate() {
             if let (Child::Value(y0), Child::Value(y1)) = (&pair[0].child, &pair[1].child) {
                 let secant = (y1 - y0) / (pair[1].at - pair[0].at);
-                let (alpha, beta) = if secant == 0.0 {
-                    // A flat segment is monotone only with flat ends.
-                    let flat = |m: f64| if m == 0.0 { 0.0 } else { f64::INFINITY };
-                    (flat(pair[0].slope), flat(pair[1].slope))
-                } else {
-                    (pair[0].slope / secant, pair[1].slope / secant)
+                // `0 ≤ slope / secant ≤ 3` without the division, which rounds: a slope of exactly
+                // `3 · secant` (the one PCHIP clamps to) is on the edge and must pass.
+                let inside = |m: f64| {
+                    if secant == 0.0 {
+                        m == 0.0
+                    } else {
+                        (m == 0.0 || (m > 0.0) == (secant > 0.0)) && m.abs() <= 3.0 * secant.abs()
+                    }
                 };
-                if !(0.0..=3.0).contains(&alpha) || !(0.0..=3.0).contains(&beta) {
+                if !inside(pair[0].slope) || !inside(pair[1].slope) {
+                    let ratio = |m: f64| if secant == 0.0 { f64::NAN } else { m / secant };
                     return Err(SplineError::SlopeBreaksMonotone {
                         segment,
-                        alpha,
-                        beta,
+                        alpha: ratio(pair[0].slope),
+                        beta: ratio(pair[1].slope),
                     });
                 }
             }
