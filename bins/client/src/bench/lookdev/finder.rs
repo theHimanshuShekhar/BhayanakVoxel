@@ -562,7 +562,7 @@ fn meadow(planet: &Planet, spots: &[Spot], not_near: [f64; 3]) -> (Found, [f64; 
         .iter()
         .filter(|s| {
             s.texel.biome == Biome::Temperate
-                && (10.0..60.0).contains(&s.metres())
+                && (10.0..240.0).contains(&s.metres())
                 && s.fields.rough < 0.4
                 && s.fields.drainage < 0.1
                 && length(plus(s.ground(planet), not_near, -1.0)) > 1000.0 * VPM

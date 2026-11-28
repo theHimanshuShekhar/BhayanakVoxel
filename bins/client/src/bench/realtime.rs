@@ -3487,7 +3487,7 @@ impl GenHooks {
         self.extra_us.map(ExtraCost::new)
     }
 
-    /// The relief the run asked for, if it is not today's.
+    /// The relief the run asked for, if it is not the map's own.
     pub fn asked_relief(&self) -> Option<Relief> {
         self.relief_m
             .map(|(peak, trench)| Relief::of_metres(peak, trench))
@@ -4649,7 +4649,7 @@ mod tests {
                 "runs"
             ]
         );
-        // No hook (#242): nothing asked, nothing measured, and today's 2 km and 1 km.
+        // No hook (#242): nothing asked, nothing measured, and the map's own 8 km and 4 km (#287).
         assert_eq!(json["gen_extra_us_asked"], 0);
         assert!(json["gen_extra_us_measured"].is_null() && json["gen_extra_bricks"].is_null());
         assert_eq!(
@@ -4664,9 +4664,9 @@ mod tests {
             ]
         );
         assert_eq!(json["relief"]["stretched"], false);
-        assert_eq!(json["relief"]["peak_m"], 2000.0);
-        assert_eq!(json["relief"]["trench_m"], 1000.0);
-        assert_eq!(json["relief"]["column_m"], 3000.0);
+        assert_eq!(json["relief"]["peak_m"], 8000.0);
+        assert_eq!(json["relief"]["trench_m"], 4000.0);
+        assert_eq!(json["relief"]["column_m"], 12000.0);
         // No ray backend was asked for (#236): `rt` is null until `with_rt` says which ran.
         assert!(json["rt"].is_null());
         assert_eq!(json["mode"], "real-time");
@@ -5373,32 +5373,32 @@ mod tests {
 
     #[test]
     fn the_relief_report_is_the_planets_extent_and_says_whether_it_was_stretched() {
-        let today = GenHooks::default().report(WORLD_RADIUS);
-        assert!(!today.stretched);
+        let own = GenHooks::default().report(WORLD_RADIUS);
+        assert!(!own.stretched);
         assert_eq!(
-            (today.peak_m, today.trench_m, today.column_m),
-            (2000.0, 1000.0, 3000.0)
-        );
-        // Asking for today's values is not a stretch.
-        let same = GenHooks {
-            extra_us: None,
-            relief_m: Some((2000.0, 1000.0)),
-        };
-        assert_eq!(same.report(WORLD_RADIUS), today);
-        let tall = GenHooks {
-            extra_us: Some(100),
-            relief_m: Some((8000.0, 4000.0)),
-        }
-        .report(WORLD_RADIUS);
-        assert!(tall.stretched);
-        assert_eq!(
-            (tall.peak_m, tall.trench_m, tall.column_m),
+            (own.peak_m, own.trench_m, own.column_m),
             (8000.0, 4000.0, 12000.0)
         );
+        // Asking for the map's own values is not a stretch.
+        let same = GenHooks {
+            extra_us: None,
+            relief_m: Some((8000.0, 4000.0)),
+        };
+        assert_eq!(same.report(WORLD_RADIUS), own);
+        let short = GenHooks {
+            extra_us: Some(100),
+            relief_m: Some((2000.0, 1000.0)),
+        }
+        .report(WORLD_RADIUS);
+        assert!(short.stretched);
+        assert_eq!(
+            (short.peak_m, short.trench_m, short.column_m),
+            (2000.0, 1000.0, 3000.0)
+        );
         // The highest radius is the peak and what stands on it, the interior's the trench and the
-        // strata and the detail: 6 km higher and 3 km lower than today's, to the Voxel.
-        assert!((tall.max_radius_above_sea_m - today.max_radius_above_sea_m - 6000.0).abs() < 0.1);
-        assert!((tall.interior_below_sea_m - today.interior_below_sea_m - 3000.0).abs() < 0.1);
+        // strata and the detail: 6 km lower and 3 km higher than the map's own, to the Voxel.
+        assert!((own.max_radius_above_sea_m - short.max_radius_above_sea_m - 6000.0).abs() < 0.1);
+        assert!((own.interior_below_sea_m - short.interior_below_sea_m - 3000.0).abs() < 0.1);
     }
 
     /// The real-time mode on the test Planet with both hooks on: every path runs on the stretched
@@ -5408,7 +5408,7 @@ mod tests {
     fn the_real_time_run_with_both_hooks_on_the_test_planet_completes_and_charges_the_bricks() {
         let hooks = GenHooks {
             extra_us: Some(25),
-            relief_m: Some((8000.0, 4000.0)),
+            relief_m: Some((2000.0, 1000.0)),
         };
         let built = build_test(&hooks).expect("the stretched test Planet builds");
         // The spawn is on land, above sea, and the camera over it.
@@ -5746,7 +5746,7 @@ mod tests {
             extra_us: env("GEN_EXTRA_US").map(|v| v as u32),
             relief_m: match (env("PEAK_M"), env("TRENCH_M")) {
                 (None, None) => None,
-                (peak, trench) => Some((peak.unwrap_or(2000.0), trench.unwrap_or(1000.0))),
+                (peak, trench) => Some((peak.unwrap_or(8000.0), trench.unwrap_or(4000.0))),
             },
         };
         // The map is made (or read) first, so that the sampling begins at the load.

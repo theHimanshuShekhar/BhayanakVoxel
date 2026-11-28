@@ -10,7 +10,7 @@ This is where the wayfinder map "Terrain: a Tectonic- and Terralith-like Planet"
 
 The Planet keeps its 320 km radius, its 5 cm Voxels and its 6 × 2048² world map of about 245 m a texel. What changes is everything that the world map holds and everything a brick makes from it.
 
-- **Scale** (#243). There are 4–8 continents of 200–600 km, with island arcs and archipelagos between them. About 55% of the Planet is ocean. Typical ranges reach 2–5 km, with valleys 1–3 km below their ridgelines. Only the greatest range or two reach 6–8 km. Open ocean is 1.5–3 km deep, and trenches reach 4 km. The ground column is about 12 km tall, 4× today's 3 km.
+- **Scale** (#243). There are 4–8 continents of 200–600 km, with island arcs and archipelagos between them. About 55% of the Planet is ocean. Typical ranges reach 2–5 km, with valleys 1–3 km below their ridgelines. Only the greatest range or two reach 6–8 km. Open ocean is 1.5–3 km deep, and trenches reach 4 km. The ground column is about 12 km tall, 4× the 3 km it was before #287.
 - **Shape model** (#246, C2). Plates set the continents and the lines of the big ranges. Splines and ridge noise shape the land within the plates. Coasts are warped by noise. Stream-power erosion carves the valleys.
 - **Relief plus Formations** (#244, ADR 0012). The Relief, one height per place, covers the whole Planet. Formations add to it or carve from it only where a Landform, Biome or Landmark asks. Carving wins. Every shape has a proven per-brick bound and a declared reach.
 - **Landform, then Biome** (#245, #249). The shape fields choose a Landform family. The Climate then chooses a Biome from those the family allows. There are 42 Biomes in two waves, plus about six Cave Biomes, all in one data table.
@@ -87,9 +87,9 @@ A brick is still a function of the seed, the world map and its coordinate alone 
 
 ### Scale and storage (#243, #246)
 
-- `PEAK` becomes 8 km and `TRENCH` 4 km. That makes a ground column about 12 km tall, which reaches `Planet::max_radius`, `interior_radius`, the Guard, the LOD bands (ADR 0009) and the `ground_range` shortcuts.
-- **Elevation storage.** Today's `i16` in 10 cm units stops at 3.27 km. The spec uses an `i16` in **25 cm** units, which holds ±8.19 km, as the prototype did (#246). See "Decided with the owner".
-- **The noise lattice keeps its 10 cm spacing.** `ELEVATION_UNITS_PER_METRE` names both the storage unit and the lattice today (`detail.rs`'s `VOXELS_PER_POINT`). The two become separate constants, so the noise does not move when the storage unit does.
+- **Done in #287:** `PEAK` is 8 km and `TRENCH` 4 km (`Relief::DEFAULT`; `with_relief` and `--peak-m`/`--trench-m` stay for the bench). That makes a ground column about 12 km tall, which reaches `Planet::max_radius`, `interior_radius`, the Guard, the LOD bands (ADR 0009) and the `ground_range` shortcuts.
+- **Elevation storage** (done in #287). The old `i16` in 10 cm units stopped at 3.27 km. It is now an `i16` in **25 cm** units, which holds ±8.19 km, as the prototype did (#246). See "Decided with the owner".
+- **The noise lattice keeps its 10 cm spacing** (done in #287). `ELEVATION_UNITS_PER_METRE` (4, the storage unit) and `LATTICE_POINTS_PER_METRE` (10, `detail.rs`'s `VOXELS_PER_POINT`) are separate constants, so the noise does not move when the storage unit does. The cache's magic is `BVXWMAP2`, and `GENERATOR_VERSION` is 8: the goldens were regenerated on purpose (the column is four times as tall and the erosion is read in the new unit).
 - **The texel record** grows from today's 8 bytes (201 MB on disk at 2048²). The target is at most **16 bytes a texel** (about 400 MB). Anything that can be derived cheaply from stored fields per brick is derived, not stored: the Biome blend weights, and the Formation allowances where the family, slope and Biome give them. The low-end profile's memory is measured with the full map (see "Determinism and the whole machine").
 
 | Field | Size | From |
