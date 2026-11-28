@@ -18,7 +18,7 @@ The 4090 is the gate, and it is slow (the real-time run takes tens of minutes). 
 | Shaders, passes, the tracer, the scene's GPU layout, GPU uploads | `needs-benchmark`: its own 4090 run of `client bench` before merge. |
 | The loader, prefetch, eviction, the scene thread's streaming | `needs-stream-bench`: its own 4090 run of `client bench --streaming --real-time` before merge. |
 | Both kinds of change | Both labels. One real-time run answers both. |
-| A terrain or generator PR | Merges on green CI, plus the dev box's generation cost in µs per brick staying within the budget of #247. The measure arrives with the first terrain build ticket; this file names its command when it exists. |
+| A terrain or generator PR | Merges on green CI, plus the dev box's generation cost in µs per brick staying within the budget of #247: `cargo run --release -p planet-gen --example gen_cost -- --json out.json` (one thread, the spawn ring's level-0 bricks at the tall relief; median and spread, plus a range and a coast set that are read and not gated). The PR posts its median against the baseline in `docs/terrain.md` ("Cost budget and the measure"). |
 | Any other PR, including CPU-only work that is performance-sensitive (brick packing, the sim hot path) | Merges on green CI. The bench measures GPU passes and cannot see CPU-only work: CI targets and tests guard its throughput. |
 
 **A group run, in place of a run for each PR.** Once per group of 3 to 4 merged tickets, and at the end of a wave, the orchestrator runs `client bench --streaming --real-time` on the 4090 against `main`. It is not run for each PR.
