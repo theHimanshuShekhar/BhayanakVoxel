@@ -30,7 +30,7 @@ use std::path::PathBuf;
 
 use brick_store::{VOXELS_PER_METRE, VoxelCoord};
 use planet_gen::planet::{CrystalSite, Place, Planet, tangents};
-use planet_gen::world_map::{Biome, Regions};
+use planet_gen::world_map::{Biome, Family, Regions};
 
 use self::world::{Survey, V3, World, add, dot, frame, lat_lon, mul, norm};
 use super::run::Options;
@@ -249,11 +249,11 @@ pub fn find(world: &World) -> Vec<Report> {
 
 // The shared inputs --------------------------------------------------------------------------
 
-/// The biggest land mass: land nodes (the ground above sea level) joined to the ones within 3.2 km,
-/// which are the eight round a node of a lattice 2 km apart.
+/// The biggest land mass: land nodes (the map's family is not the ocean's, #290) joined to the
+/// ones within 3.2 km, which are the eight round a node of a lattice 2 km apart.
 fn biggest_continent(survey: &Survey) -> Option<Continent> {
     let n = survey.len();
-    let land: Vec<bool> = survey.height.iter().map(|&h| h > 0.0).collect();
+    let land: Vec<bool> = survey.family.iter().map(|&f| f != Family::Ocean).collect();
     let nodes: Vec<usize> = (0..n).collect();
     // The land nodes that are within 3.2 km and have a higher index: each joined pair once.
     let links: Vec<Vec<u32>> = machine::par_map(&nodes, world::PIECE, survey.world.threads, |&k| {
@@ -314,10 +314,13 @@ fn biggest_continent(survey: &Survey) -> Option<Continent> {
     })
 }
 
-/// The highest node, refined on the map's own texels: a square of 24 km round it, every 250 m.
+/// The highest node of the Range family (the greatest range's summit), refined on the map's own
+/// texels: a square of 24 km round it, every 250 m.
 fn highest_peak(survey: &Survey) -> Option<Peak> {
     let w = survey.world;
-    let (top, height, ()) = survey.best(survey.len(), |k| Some((survey.height[k], ())))?;
+    let (top, height, ()) = survey.best(survey.len(), |k| {
+        (survey.family[k] == Family::Range).then_some((survey.height[k], ()))
+    })?;
     if height <= 0.0 {
         return None;
     }
@@ -447,7 +450,8 @@ fn range_at_dusk(t: &Tour) -> Result<Found, String> {
 // 4. A valley floor --------------------------------------------------------------------------
 
 /// A valley floor looking up at the peaks: near the greatest range and the other high ones (up to
-/// four, 150 km apart), the low ground with the most relief to the top within 22 km.
+/// four, 150 km apart), the map's valley ground (family) with the most relief to the top within
+/// 22 km.
 fn valley_floor(t: &Tour) -> Result<Found, String> {
     let (w, s) = (t.world, &t.survey);
     let peak = t.peak.as_ref().ok_or("there is no land on the map")?;
@@ -461,12 +465,12 @@ fn valley_floor(t: &Tour) -> Result<Found, String> {
             centres.push(d);
         }
     }
-    // Low ground: over the coast's 30 m, and under a share of the relief.
+    // The map's valley family, over the coast's 30 m and under a share of the relief.
     let floor = 30.0..w.relief(2_600.0);
     let candidates: Vec<usize> = centres
         .iter()
         .flat_map(|&c| s.near(c, 70.0))
-        .filter(|&k| floor.contains(&s.height[k]))
+        .filter(|&k| s.family[k] == Family::Valley && floor.contains(&s.height[k]))
         .collect();
     let best = s.best(candidates.len(), |n| {
         let k = candidates[n];
@@ -625,7 +629,8 @@ fn canyon_rim(t: &Tour) -> Result<Found, String> {
 
 // 7. A cliff coast ---------------------------------------------------------------------------
 
-/// A cliff coast: land that ends in the sea within 250 m, the highest at its edge. Along each of
+/// A cliff coast: land of the coast or range family that ends in the sea within 250 m, the highest
+/// at its edge. Along each of
 /// eight bearings from a node, in steps of 250 m up to 3 km, the first step that is under the sea
 /// is the sea and the one before it the cliff's top. From 1.2 km offshore, 80 m up.
 fn cliff_coast(t: &Tour) -> Result<Found, String> {
@@ -634,7 +639,9 @@ fn cliff_coast(t: &Tour) -> Result<Found, String> {
     // which is a 22 degree slope over the 250 m step.
     let enough = w.relief(400.0).max(100.0);
     let best = s.best(s.len(), |k| {
-        if s.height[k] <= 0.0 {
+        // From a node that is land of the map's coast or range family, which is where land
+        // ends in the sea.
+        if s.height[k] <= 0.0 || !matches!(s.family[k], Family::Coast | Family::Range) {
             return None;
         }
         let d = s.dirs[k];
@@ -679,15 +686,15 @@ fn cliff_coast(t: &Tour) -> Result<Found, String> {
 
 // 8. A plateau's edge ------------------------------------------------------------------------
 
-/// A plateau's edge: high, flat ground that ends in a drop to lowland (not the sea), seen from the
-/// lowland 12 km out, 300 m up.
+/// A plateau's edge: ground of the plateau family, flat, that ends in a drop to lowland (not the
+/// sea), seen from the lowland 12 km out, 300 m up.
 fn plateau_edge(t: &Tour) -> Result<Found, String> {
     let (w, s) = (t.world, &t.survey);
     let (lo, hi) = (w.relief(700.0), w.relief(4_800.0));
     let (flat, drop, far_drop) = (w.relief(150.0), w.relief(500.0), w.relief(800.0));
     let best = s.best(s.len(), |k| {
         let h = s.height[k];
-        if !(lo..hi).contains(&h) {
+        if s.family[k] != Family::Plateau || !(lo..hi).contains(&h) {
             return None;
         }
         let d = s.dirs[k];
