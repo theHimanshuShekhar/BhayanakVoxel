@@ -17,9 +17,9 @@
 
 use std::sync::Mutex;
 
+use crate::brick::Brick;
 use crate::coord::BrickCoord;
 use crate::lod::BrickSource;
-use crate::brick::Brick;
 
 /// Slots for each thread of the machine.
 const SLOTS_PER_THREAD: usize = 1 << 16;
@@ -87,7 +87,10 @@ impl<S: BrickSource> Memoized<S> {
             h = (h.rotate_left(21) ^ u64::from(c as u32)).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
         }
         let h = h ^ (h >> 29);
-        ((h >> 32) as usize % SHARDS, h as usize & (self.per_shard - 1))
+        (
+            (h >> 32) as usize % SHARDS,
+            h as usize & (self.per_shard - 1),
+        )
     }
 
     /// The answer in the table for `which` (0 for `solid_below`, 2 for `air_below`, the bit of

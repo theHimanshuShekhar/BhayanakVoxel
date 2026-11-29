@@ -55,11 +55,7 @@ impl GroundReport {
     /// The ground at `spawn` (a point from the Planet's centre, at any height) and under each of
     /// `flights`: a name and the points of the path, each a point from the centre at any height.
     /// Every flight has at least one point.
-    pub fn of(
-        map: &WorldMap,
-        spawn: [f64; 3],
-        flights: &[(&'static str, Vec<[f64; 3]>)],
-    ) -> Self {
+    pub fn of(map: &WorldMap, spawn: [f64; 3], flights: &[(&'static str, Vec<[f64; 3]>)]) -> Self {
         let (face, i, j) = map.locate(spawn);
         let texel = map.texel(face, i, j);
         let up = unit(spawn);
@@ -175,8 +171,14 @@ mod tests {
             &map,
             map.texel_direction(country.0, country.1, country.2),
             &[
-                ("country", vec![map.texel_direction(country.0, country.1, country.2)]),
-                ("plain", vec![map.texel_direction(plain.0, plain.1, plain.2)]),
+                (
+                    "country",
+                    vec![map.texel_direction(country.0, country.1, country.2)],
+                ),
+                (
+                    "plain",
+                    vec![map.texel_direction(plain.0, plain.1, plain.2)],
+                ),
                 (
                     "both",
                     vec![
@@ -228,10 +230,7 @@ mod tests {
         // Seed 12 of the test map is one whose Spawn moves with the relief (found by a scan of
         // seeds 1 to 39 at four reliefs: only this one, at 12 km).
         assert!(
-            far(
-                unit(spawn_on(12, None)),
-                unit(spawn_on(12, Some(tall)))
-            ),
+            far(unit(spawn_on(12, None)), unit(spawn_on(12, Some(tall)))),
             "the Spawn of seed 12 did not move with the relief: the generator changed, and the \
              seed that shows a Spawn that is picked again has to be found again"
         );

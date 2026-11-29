@@ -200,13 +200,12 @@ impl<'a> Reads<'a> {
             return;
         }
         let store = self.store;
-        let made = machine::par_map_with(
-            &missing,
-            PREFETCH_PIECE,
-            threads,
-            machine::worker_start(),
-            |&c| store.brick_at(0, c).into_owned(),
-        );
+        // At the priority of this thread, not the workers' (`machine::worker_start`): the frame
+        // thread waits for these, and threads that the loader's workers outrank, or share the
+        // cores with, would be what it waits behind.
+        let made = machine::par_map(&missing, PREFETCH_PIECE, threads, |&c| {
+            store.brick_at(0, c).into_owned()
+        });
         for (coord, brick) in missing.into_iter().zip(made) {
             cache.keep(coord, brick);
         }

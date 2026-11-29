@@ -6008,8 +6008,15 @@ mod tests {
         // tid -> (name, utime + stime in ticks of 10 ms)
         let threads = || -> BTreeMap<u32, (String, u64)> {
             let mut all = BTreeMap::new();
-            for entry in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
-                let Some(tid) = entry.file_name().to_str().and_then(|t| t.parse::<u32>().ok())
+            for entry in std::fs::read_dir("/proc/self/task")
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let Some(tid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|t| t.parse::<u32>().ok())
                 else {
                     continue;
                 };
@@ -6041,14 +6048,19 @@ mod tests {
         let mut no_gpu = NoGpu;
         let mut session = Session::new(world, &mut no_gpu, BUDGETS.frame_time_p99_ms);
         let course = Course::of(&setup.spawn);
-        eprintln!("GROUND {}", course.ground(&setup.map, script.flight).summary());
+        eprintln!(
+            "GROUND {}",
+            course.ground(&setup.map, script.flight).summary()
+        );
         session
             .cold_start(&setup, &script)
             .unwrap_or_else(|e| panic!("the cold start stopped: {e}"));
         let spawn = setup.spawn;
         let cap = script.between_cap;
         let speed = FLIGHT_METRES_PER_SECOND * VOXELS_PER_METRE;
-        session.settle(&spawn, cap, "the cold start").expect("settles");
+        session
+            .settle(&spawn, cap, "the cold start")
+            .expect("settles");
         for name in FLIGHTS.iter().filter(|n| wanted.iter().any(|w| w == **n)) {
             let before = threads();
             let began = Instant::now();
@@ -6091,22 +6103,51 @@ mod tests {
                 e.1 = e.1.max(seconds);
                 e.2 += 1;
             }
-            eprintln!("PATH {name}: {wall:.1} s wall, frame cpu p99 {:.2} ms (mean {:.2}, worst {:.2}), soft-miss frames {} (lag {}, loader {}), lag max {:.2} d0",
-                path.frame_cpu.p99_ms, path.frame_cpu.mean_ms, path.frame_cpu.worst_ms,
-                path.camera_soft_miss_frames, path.camera_soft_miss_lag_side, path.camera_soft_miss_loader_side,
-                path.scene_lag_d0_max);
-            eprintln!("  loader: generated {} arrived {} queue mean {:.0} max {}, generating {:.1} s held back {:.1} s",
-                path.generated_bricks, path.arrived_bricks, path.loader_queue_mean, path.loader_queue_max,
-                path.loader_generating_s, path.loader_held_back_s);
+            eprintln!(
+                "PATH {name}: {wall:.1} s wall, frame cpu p99 {:.2} ms (mean {:.2}, worst {:.2}), soft-miss frames {} (lag {}, loader {}), lag max {:.2} d0",
+                path.frame_cpu.p99_ms,
+                path.frame_cpu.mean_ms,
+                path.frame_cpu.worst_ms,
+                path.camera_soft_miss_frames,
+                path.camera_soft_miss_lag_side,
+                path.camera_soft_miss_loader_side,
+                path.scene_lag_d0_max
+            );
+            eprintln!(
+                "  loader: generated {} arrived {} queue mean {:.0} max {}, generating {:.1} s held back {:.1} s",
+                path.generated_bricks,
+                path.arrived_bricks,
+                path.loader_queue_mean,
+                path.loader_queue_max,
+                path.loader_generating_s,
+                path.loader_held_back_s
+            );
             let t = &path.scene_thread;
-            eprintln!("  scene thread: follow {:.0} ms, pack {:.0} (request {:.0}, receive {:.0}, hold {:.0}, arrive {:.0}), reband {:.0}, upload {:.0}, evict {:.0}, coarse {:.0}, hole scan {:.0}",
-                t.follow_ms, t.pack_ms, t.pack_request_ms, t.pack_receive_ms, t.pack_hold_ms, t.pack_arrive_ms,
-                t.reband_ms, t.upload_ms, t.evict_ms, t.coarse_ms, t.hole_scan_ms);
-            eprintln!("  CPU by thread name over the path (seconds; busiest thread; threads; cores of wall):");
+            eprintln!(
+                "  scene thread: follow {:.0} ms, pack {:.0} (request {:.0}, receive {:.0}, hold {:.0}, arrive {:.0}), reband {:.0}, upload {:.0}, evict {:.0}, coarse {:.0}, hole scan {:.0}",
+                t.follow_ms,
+                t.pack_ms,
+                t.pack_request_ms,
+                t.pack_receive_ms,
+                t.pack_hold_ms,
+                t.pack_arrive_ms,
+                t.reband_ms,
+                t.upload_ms,
+                t.evict_ms,
+                t.coarse_ms,
+                t.hole_scan_ms
+            );
+            eprintln!(
+                "  CPU by thread name over the path (seconds; busiest thread; threads; cores of wall):"
+            );
             let mut names: Vec<_> = by_name.into_iter().collect();
             names.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
             for (name, (seconds, busiest, n)) in names.iter().take(8) {
-                eprintln!("    {name:<18} {seconds:>7.2} s  busiest {busiest:>6.2} s ({:>4.0}%)  {n:>3} threads  {:>5.2} cores", busiest / wall * 100.0, seconds / wall);
+                eprintln!(
+                    "    {name:<18} {seconds:>7.2} s  busiest {busiest:>6.2} s ({:>4.0}%)  {n:>3} threads  {:>5.2} cores",
+                    busiest / wall * 100.0,
+                    seconds / wall
+                );
             }
             session.settle(&spawn, cap, name).expect("settles");
         }
