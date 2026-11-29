@@ -1,19 +1,26 @@
-//! The taller ground column of the bench (#242, `--peak-m` and `--trench-m`): the test Planet's
-//! map with its heights stretched to peaks of 8 km and trenches of 4 km, four times today's
-//! 2 km and 1 km. Everything derived from the range has to follow it, and the shortcuts that
-//! rest on the bounds (a brick that is all sky, all sea, one layer or deep rock is not worked out
-//! Voxel by Voxel) must still be right on the steeper ground.
+//! The ground column: the test Planet's map has peaks of 8 km and trenches of 4 km, a column of
+//! about 12 km (#287), where it had 2 km and 1 km until then. The bench's hook (#242, `--peak-m`
+//! and `--trench-m`, `WorldMap::with_relief`) still stretches the map to another relief, and the
+//! old one is the `short()` Planet here. Everything derived from the range has to follow it,
+//! and the shortcuts that rest on the bounds (a brick that is all sky, all sea, one layer or deep
+//! rock is not worked out Voxel by Voxel) must still be right on the steep ground.
 
 use super::*;
 use crate::world_map::{PEAK, Relief, TRENCH};
 
-/// The test Planet's map, stretched to the 12 km column of the ticket.
+/// The test Planet, whose own relief is the 12 km column.
 fn tall() -> &'static Planet {
-    static TALL: OnceLock<Planet> = OnceLock::new();
-    TALL.get_or_init(|| {
+    planet()
+}
+
+/// The test Planet's map read at the 3 km column that was the default before #287 (2 km peaks and
+/// 1 km trenches), a quarter of the height, by the bench's hook.
+fn short() -> &'static Planet {
+    static SHORT: OnceLock<Planet> = OnceLock::new();
+    SHORT.get_or_init(|| {
         Planet::new(
             WorldMap::with_radius(SEED, SIZE, TEST_RADIUS)
-                .with_relief(Relief::of_metres(8_000.0, 4_000.0)),
+                .with_relief(Relief::of_metres(2_000.0, 1_000.0)),
         )
     })
 }
@@ -29,7 +36,7 @@ fn texel_by(rank: impl Fn(&Texel) -> i32) -> [f64; 3] {
 }
 
 /// Directions to try the bounds in: the highest peak, the deepest trench, the steepest ground
-/// (of the stretched planet: where its elevation changes most between two texels) and the spawn.
+/// (of the tall planet: where its elevation changes most between two texels) and the spawn.
 fn places() -> Vec<[f64; 3]> {
     let map = tall().map();
     let (mut steepest, mut at) = (0.0, [0.0; 3]);
@@ -56,47 +63,44 @@ fn places() -> Vec<[f64; 3]> {
 }
 
 #[test]
-fn a_stretched_map_reads_every_height_four_times_as_high_or_deep_and_keeps_its_texels() {
-    let (default, stretched) = (planet(), tall());
+fn a_squashed_map_reads_every_height_a_quarter_as_high_or_deep_and_keeps_its_texels() {
+    let (default, short) = (tall(), short());
     assert_eq!(
         default.map().content_hash(),
-        stretched.map().content_hash(),
+        short.map().content_hash(),
         "only the reading of the heights is stretched, not the texels"
     );
     assert_eq!(default.map().relief(), Relief::DEFAULT);
-    assert_eq!(
-        stretched.map().relief(),
-        Relief::of_metres(8_000.0, 4_000.0)
-    );
+    assert_eq!(short.map().relief(), Relief::of_metres(2_000.0, 1_000.0));
     let mut seen = (f64::MAX, f64::MIN);
     for face in 0..6 {
         for j in (0..SIZE).step_by(7) {
             for i in (0..SIZE).step_by(7) {
-                let d = stretched.map().texel_direction(face, i, j);
-                // Four is a power of two, so the products are exact.
-                let (a, b) = (
-                    default.map().elevation_at(d),
-                    stretched.map().elevation_at(d),
-                );
-                assert_eq!(b, a * 4.0, "{d:?}");
-                seen = (seen.0.min(b), seen.1.max(b));
+                let d = default.map().texel_direction(face, i, j);
+                // A quarter is a power of two, so the products are exact.
+                let (a, b) = (default.map().elevation_at(d), short.map().elevation_at(d));
+                assert_eq!(b, a * 0.25, "{d:?}");
+                seen = (seen.0.min(a), seen.1.max(a));
             }
         }
     }
     assert!(seen.0 < 0.0 && seen.1 > 0.0, "{seen:?}");
-    // The highest point of the map is its peak, and the lowest its trench.
-    let relief = stretched.map().relief();
-    let (low, high) = stretched
-        .map()
-        .elevation_range(&[[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]);
-    assert_eq!(
-        (low, high),
-        (-f64::from(relief.trench), f64::from(relief.peak))
-    );
-    let top = stretched
+    // The highest point of the map is its peak, and the lowest its trench, at either relief.
+    for planet in [default, short] {
+        let relief = planet.map().relief();
+        let (low, high) = planet
+            .map()
+            .elevation_range(&[[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]);
+        assert_eq!(
+            (low, high),
+            (-f64::from(relief.trench), f64::from(relief.peak))
+        );
+    }
+    let relief = default.map().relief();
+    let top = default
         .map()
         .elevation_at(texel_by(|t| i32::from(t.elevation)));
-    let bottom = stretched
+    let bottom = default
         .map()
         .elevation_at(texel_by(|t| -i32::from(t.elevation)));
     assert!(
@@ -111,56 +115,56 @@ fn a_stretched_map_reads_every_height_four_times_as_high_or_deep_and_keeps_its_t
 
 #[test]
 fn what_is_derived_from_the_range_follows_the_relief() {
-    let relief = tall().map().relief();
-    let (default, stretched) = (planet(), tall());
+    let (default, short) = (tall(), short());
+    for planet in [default, short] {
+        let relief = planet.map().relief();
+        assert_eq!(
+            planet.max_radius(),
+            max_radius_for(TEST_RADIUS, relief),
+            "the highest radius"
+        );
+        assert_eq!(
+            planet.interior_radius(),
+            interior_radius_for(TEST_RADIUS, relief),
+            "the interior's radius"
+        );
+    }
+    // 6 km higher and 3 km lower than the Planet of the old relief, to the Voxel.
+    let old = short.map().relief();
+    assert_eq!(default.max_radius() - short.max_radius(), PEAK - old.peak);
     assert_eq!(
-        stretched.max_radius(),
-        max_radius_for(TEST_RADIUS, relief),
-        "the highest radius"
+        short.interior_radius() - default.interior_radius(),
+        TRENCH - old.trench
     );
-    assert_eq!(
-        stretched.interior_radius(),
-        interior_radius_for(TEST_RADIUS, relief),
-        "the interior's radius"
-    );
-    // 6 km higher and 3 km lower than the default Planet, to the Voxel.
-    assert_eq!(
-        stretched.max_radius() - default.max_radius(),
-        relief.peak - PEAK
-    );
-    assert_eq!(
-        default.interior_radius() - stretched.interior_radius(),
-        relief.trench - TRENCH
-    );
-    assert_eq!(stretched.molten_radius(), default.molten_radius());
-    // The default Planet's are unchanged: the constants' own.
+    assert_eq!(default.molten_radius(), short.molten_radius());
+    // The default Planet's are the constants' own.
     assert_eq!(default.max_radius(), max_radius(TEST_RADIUS));
     assert_eq!(default.interior_radius(), interior_radius(TEST_RADIUS));
     // No ground is above the highest radius, or below the interior's, at the extremes of the map.
-    let sea = stretched.sea_radius();
+    let sea = default.sea_radius();
     for d in places() {
-        let ground = sea + stretched.ground_height(d);
-        assert!(ground < f64::from(stretched.max_radius()), "{d:?} {ground}");
+        let ground = sea + default.ground_height(d);
+        assert!(ground < f64::from(default.max_radius()), "{d:?} {ground}");
         assert!(
-            ground > f64::from(stretched.interior_radius()),
+            ground > f64::from(default.interior_radius()),
             "{d:?} {ground}"
         );
     }
-    // A brick above the old highest radius has ground in it on the stretched Planet, and is
-    // not claimed to be sky.
+    // A brick above the old highest radius has ground in it on the tall Planet, and is not
+    // claimed to be sky.
     let peak = texel_by(|t| i32::from(t.elevation));
-    let height = stretched.ground_height(peak);
+    let height = default.ground_height(peak);
     assert!(
-        height > f64::from(default.max_radius() - default.radius()),
+        height > f64::from(short.max_radius() - short.radius()),
         "{height}"
     );
     let coord = along(peak, sea + height - 4.0).brick();
-    assert!(!stretched.brick(coord).is_air());
-    assert!(!stretched.air_below(0, coord));
+    assert!(!default.brick(coord).is_air());
+    assert!(!default.air_below(0, coord));
 }
 
 #[test]
-fn the_default_relief_is_what_the_planet_always_had() {
+fn the_default_relief_is_the_12_km_column_and_a_map_that_was_never_stretched_reads_as_it_is() {
     // The constants, as a value, and a map that was never stretched reads as it did.
     assert_eq!(
         Relief::DEFAULT,
@@ -171,10 +175,11 @@ fn the_default_relief_is_what_the_planet_always_had() {
     );
     assert_eq!(Relief::default(), Relief::DEFAULT);
     assert_eq!(
-        Relief::of_metres(2_000.0, 1_000.0),
+        Relief::of_metres(8_000.0, 4_000.0),
         Relief::DEFAULT,
-        "2 km and 1 km are the constants"
+        "8 km and 4 km are the constants (#287)"
     );
+    assert_ne!(Relief::of_metres(2_000.0, 1_000.0), Relief::DEFAULT);
     let unstretched = Planet::new(WorldMap::with_radius(SEED, SIZE, TEST_RADIUS));
     let same =
         Planet::new(WorldMap::with_radius(SEED, SIZE, TEST_RADIUS).with_relief(Relief::DEFAULT));
@@ -193,11 +198,11 @@ fn a_relief_taller_than_the_planet_is_refused() {
         .with_relief(Relief::of_metres(30_000.0, 20_000.0));
 }
 
-/// The bounds on the ground over a brick, on the stretched Planet, around the highest peak, the
+/// The bounds on the ground over a brick, on the tall Planet, around the highest peak, the
 /// deepest trench, the steepest slope and the spawn: every one of the 512 Voxels' heights is
 /// within them. They are the bounds that the shortcuts of `terrain` rest on.
 #[test]
-fn the_bounds_on_the_ground_over_a_brick_hold_on_the_stretched_planet() {
+fn the_bounds_on_the_ground_over_a_brick_hold_on_the_tall_planet() {
     let mut bricks = 0;
     for place in places() {
         let ground = tall().ground_height(place);
@@ -231,11 +236,11 @@ fn the_bounds_on_the_ground_over_a_brick_hold_on_the_stretched_planet() {
     assert!(bricks > 1000, "{bricks}");
 }
 
-/// No brick is declared empty, solid or one layer wrongly: a brick over the steepest stretched
+/// No brick is declared empty, solid or one layer wrongly: a brick over the steepest tall
 /// ground, and the bricks about the peak, the trench and the spawn, are their Voxels, whichever
 /// shortcut decided them.
 #[test]
-fn bricks_over_the_stretched_ground_are_what_their_voxels_are() {
+fn bricks_over_the_tall_ground_are_what_their_voxels_are() {
     let mut mixed = 0;
     for place in places() {
         let ground = tall().ground_height(place);
@@ -253,12 +258,12 @@ fn bricks_over_the_stretched_ground_are_what_their_voxels_are() {
     assert!(mixed > 100, "{mixed}");
 }
 
-/// What `solid_below` and `air_below` claim is true on the stretched Planet: a brick is claimed
+/// What `solid_below` and `air_below` claim is true on the tall Planet: a brick is claimed
 /// air all the way down, or solid all the way down, only if every Voxel of level 0 under it
 /// (a lattice of them for the big ones) is, over the peak, the trench, the steepest ground and the
 /// spawn, from deep under the ground to over it.
 #[test]
-fn solid_below_and_air_below_are_never_wrongly_claimed_on_the_stretched_planet() {
+fn solid_below_and_air_below_are_never_wrongly_claimed_on_the_tall_planet() {
     let (mut solid, mut air) = (0, 0);
     for place in places() {
         let surface = tall().ground_height(place);
@@ -300,17 +305,17 @@ fn solid_below_and_air_below_are_never_wrongly_claimed_on_the_stretched_planet()
     assert!(solid > 20 && air > 20, "{solid} solid, {air} air");
 }
 
-/// The Guard of the stretched Planet is every brick of its levels that is neither air nor
-/// interior, as it is on the default one: its box is the stretched Planet's highest radius.
+/// The Guard of the tall Planet is every brick of its levels that is neither air nor
+/// interior, as it is on the default one: its box is the tall Planet's highest radius.
 #[test]
-fn the_guard_of_the_stretched_planet_covers_its_taller_column() {
+fn the_guard_of_the_tall_planet_covers_its_taller_column() {
     // A level where the test Planet's Guard is a few hundred cells, as the client's is at its top.
     let top = 14;
-    let cells_default = planet().guard_cells(top).len();
+    let cells_short = short().guard_cells(top).len();
     let cells_tall = tall().guard_cells(top).len();
     assert!(
-        cells_tall > cells_default,
-        "{cells_tall} cells, {cells_default}"
+        cells_tall > cells_short,
+        "{cells_tall} cells, {cells_short} at the old relief"
     );
     // The cell a little under the peak is one of the Guard, and holds ground.
     let peak = texel_by(|t| i32::from(t.elevation));

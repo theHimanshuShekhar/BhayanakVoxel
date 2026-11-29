@@ -599,7 +599,13 @@ fn the_spawn_moves_to_clear_ground_when_the_first_spot_is_by_a_cave() {
     const REACH: i32 = 4000;
     let mut moved = 0;
     for seed in 1..=60 {
-        let planet = Planet::new(WorldMap::with_radius(seed, 128, TEST_RADIUS));
+        // Read at the 3 km column that the Planet had before #287: with 12 km of ground a ring of
+        // 200 m that is gentle (40 m of relief) is too rare on a map of 128 texels for the 60 seeds
+        // to have one each. The Spawn's rules do not depend on the relief.
+        let planet = Planet::new(
+            WorldMap::with_radius(seed, 128, TEST_RADIUS)
+                .with_relief(crate::world_map::Relief::of_metres(2_000.0, 1_000.0)),
+        );
         let first = planet.spawn_where(REACH, |_| true);
         if planet.clear_of_caves(first, REACH) {
             continue;

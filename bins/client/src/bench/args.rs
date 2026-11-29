@@ -56,10 +56,11 @@ Options:
                    count; the report's `gen_extra_us_asked` and `gen_extra_us_measured` say what it
                    was and what each charge really took
   --peak-m M       With --real-time, the highest the ground goes above sea level, in metres
-                   [default: 2000]; --trench-m M the deepest below it [default: 1000]: today's
-                   map with its heights stretched to them (#242, a cost proxy for a taller ground
-                   column, not a new terrain), the Guard, bands' and bounds' extents following. The
-                   report's `relief` says what ran. Either alone changes only that side
+                   [default: 8000]; --trench-m M the deepest below it [default: 4000]: the map
+                   with its heights stretched to them (#242, a cost proxy for another height of
+                   ground, as the map's own is the 12 km column of #287), the Guard, bands' and
+                   bounds' extents following. The report's `relief` says what ran. Either alone
+                   changes only that side
   --no-convergence Leave out the convergence phase (ADR 0005), which otherwise runs last of the
                    timed phases: the Reference view on two still views (the reference golden's,
                    and a pit lit by bounce light) at the output resolution, scored with FLIP and
@@ -404,10 +405,10 @@ fn stream_slice_ms(text: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("`{text}` is not a slice in milliseconds like 32 (1 to 1000)"))
 }
 
-/// The map's peak and trench today, in metres: what `--peak-m` and `--trench-m` leave of the other
-/// when only one is said.
-pub const TODAYS_PEAK_M: f64 = 2_000.0;
-pub const TODAYS_TRENCH_M: f64 = 1_000.0;
+/// The map's own peak and trench, in metres (the 12 km column of #287, `Relief::DEFAULT`): what
+/// `--peak-m` and `--trench-m` leave of the other when only one is said.
+pub const TODAYS_PEAK_M: f64 = 8_000.0;
+pub const TODAYS_TRENCH_M: f64 = 4_000.0;
 
 /// `--gen-extra-us`: microseconds a brick, from 0 (the hook on, charging nothing) to a millisecond:
 /// a brick costs 50 to 130 µs today, and a millisecond each is several times more than any terrain
@@ -597,11 +598,11 @@ mod tests {
         ]);
         assert_eq!(args.gen_extra_us, Some(100));
         assert_eq!(args.relief_m, Some((8000.0, 4000.0)));
-        // Either alone leaves the other as today's, in either order.
-        let args = run(&["--streaming", "--real-time", "--peak-m", "8000"]);
-        assert_eq!(args.relief_m, Some((8000.0, 1000.0)));
-        let args = run(&["--streaming", "--real-time", "--trench-m", "4000"]);
+        // Either alone leaves the other as the map's own, in either order.
+        let args = run(&["--streaming", "--real-time", "--peak-m", "2000"]);
         assert_eq!(args.relief_m, Some((2000.0, 4000.0)));
+        let args = run(&["--streaming", "--real-time", "--trench-m", "1000"]);
+        assert_eq!(args.relief_m, Some((8000.0, 1000.0)));
         let args = run(&[
             "--streaming",
             "--real-time",

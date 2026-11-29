@@ -56,7 +56,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 7);
+    assert_eq!(GENERATOR_VERSION, 8);
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn golden_brick_hashes() {
 /// map's algorithm is the same at every size.
 const WORLD_MAP_SIZE: u32 = 128;
 
-const WORLD_MAP_HASH: u64 = 0xede22622e083246e;
+const WORLD_MAP_HASH: u64 = 0x877b11ec7f0c6883;
 
 #[test]
 fn golden_world_map_hash() {
@@ -97,84 +97,83 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([797329, 0, 0], Solid, 0xd97e511494bfdb25),
     // Temperate land, from the sky down: air, the ground, the strata and the boundaries between
     // them, and deep rock.
-    ([561945, -556104, -123944], Air, 0x6ab05ef9aa8b9b25),
-    ([561928, -556087, -123940], Air, 0x6ab05ef9aa8b9b25),
-    ([561927, -556086, -123939], Mixed, 0x3820a68bdb2d0b98),
-    ([561924, -556083, -123939], Solid, 0xb3c594f58463b525),
-    ([561917, -556076, -123937], Solid, 0x6fa64afc62031525),
-    ([561901, -556060, -123934], Solid, 0xe0e4f56507851525),
-    ([561866, -556026, -123926], Solid, 0x4d3463ca4f10d325),
-    ([561831, -555991, -123918], Solid, 0xd97e511494bfdb25),
+    ([562415, -556568, -124046], Air, 0x6ab05ef9aa8b9b25),
+    ([562397, -556551, -124043], Air, 0x6ab05ef9aa8b9b25),
+    ([562396, -556550, -124042], Mixed, 0x511e59ee88642b94),
+    ([562393, -556547, -124042], Solid, 0xb3c594f58463b525),
+    ([562386, -556540, -124040], Solid, 0x6fa64afc62031525),
+    ([562370, -556525, -124037], Solid, 0xe0e4f56507851525),
+    ([562336, -556490, -124029], Solid, 0x4d3463ca4f10d325),
+    ([562300, -556455, -124021], Solid, 0xd97e511494bfdb25),
     // The other biomes: sand over sandstone, snow over ice over gravel over granite, basalt
     // and obsidian.
-    ([465127, -460292, 460291], Air, 0x6ab05ef9aa8b9b25),
-    ([465124, -460290, 460289], Mixed, 0xcede855b7676189f),
-    ([465124, -460289, 460288], Mixed, 0x2296a661a21c0c5b),
-    ([465121, -460287, 460286], Solid, 0x0dc0fd820e036725),
-    ([465102, -460268, 460267], Solid, 0xe0e4f56507851525),
-    ([-42509, 597474, 530484], Mixed, 0xd49fabaa6128e4cd),
-    ([-42509, 597473, 530483], Solid, 0xd53a9d8b6953b525),
-    ([-42508, 597470, 530480], Solid, 0xfeb0233604966725),
-    ([-42508, 597462, 530474], Solid, 0x4a6835539d1e5b25),
-    ([750916, 88868, -261321], Mixed, 0x24026bfc631ccee1),
-    ([750915, 88868, -261321], Mixed, 0x1c319a37e57ab965),
-    ([750911, 88868, -261319], Solid, 0xfc11e2d7244c1525),
-    ([750902, 88867, -261316], Solid, 0x3725155588c5a725),
+    ([465218, -460382, 460382], Air, 0x6ab05ef9aa8b9b25),
+    ([465215, -460380, 460379], Mixed, 0x7527ea74cee5f4a0),
+    ([465212, -460377, 460376], Solid, 0x0dc0fd820e036725),
+    ([465193, -460358, 460357], Solid, 0xe0e4f56507851525),
+    ([-42528, 597743, 530723], Mixed, 0x4fa983bb6a90777b),
+    ([-42528, 597742, 530722], Mixed, 0xb4d728314bca5abe),
+    ([-42528, 597739, 530719], Solid, 0xfeb0233604966725),
+    ([-42527, 597731, 530713], Solid, 0x4a6835539d1e5b25),
+    ([751026, 88881, -261359], Mixed, 0x6b2f174ca5162d49),
+    ([751025, 88881, -261359], Solid, 0x3725155588c5a725),
+    ([751021, 88880, -261357], Solid, 0xfc11e2d7244c1525),
+    ([751012, 88879, -261354], Solid, 0x3725155588c5a725),
     // The ocean: water, the sea's surface and the sea floor, and a coast.
     ([477786, -472820, 433781], Air, 0x6ab05ef9aa8b9b25),
     ([477785, -472818, 433780], Mixed, 0x953d0eba638c3059),
     ([477784, -472818, 433779], Mixed, 0x186070a4213aa719),
-    ([477781, -472815, 433777], Solid, 0xb812ab782d86a725),
-    ([477654, -472689, 433661], Solid, 0xb812ab782d86a725),
-    ([477651, -472686, 433658], Mixed, 0xf4ffb8168d9ef27d),
-    ([477642, -472678, 433651], Mixed, 0x8e1e5cee9c627b59),
-    ([579413, -549531, -47919], Mixed, 0xca14562806125509),
+    ([477782, -472815, 433776], Solid, 0xb812ab782d86a725),
+    ([477258, -472297, 433301], Solid, 0xb812ab782d86a725),
+    ([477255, -472294, 433298], Mixed, 0x6c194a3da93642a7),
+    ([477247, -472286, 433291], Solid, 0x6fa64afc62031525),
+    ([579413, -549531, -47920], Mixed, 0x874e84d3448acd79),
     ([579409, -549527, -47919], Solid, 0xb812ab782d86a725),
-    ([579405, -549523, -47919], Mixed, 0x09007cb03f42ae25),
-    ([579404, -549522, -47919], Mixed, 0x4ef8adcb3acea6a5),
-    ([579377, -549497, -47917], Solid, 0xe0e4f56507851525),
+    ([579392, -549510, -47918], Mixed, 0xcedf4cee11d7595a),
+    ([579391, -549509, -47918], Mixed, 0xdfe8aec454e163c7),
+    ([579364, -549484, -47916], Solid, 0xe0e4f56507851525),
     // A polar sea, from the water below to the air above: the water, the ice over it, and the
     // air over that.
     ([-76546, 720066, 340124], Air, 0x6ab05ef9aa8b9b25),
-    ([-76543, 720044, 340113], Mixed, 0x457e0c3801f2d705),
+    ([-76543, 720044, 340114], Mixed, 0xd2842f1c8ce88c59),
     ([-76543, 720043, 340113], Mixed, 0xd22c45472bc84845),
     ([-76543, 720039, 340111], Solid, 0xb812ab782d86a725),
-    ([-76465, 719308, 339766], Mixed, 0x6521bc940d41b845),
-    ([-76465, 719307, 339765], Mixed, 0x88a829fac1cd2dbd),
+    ([-76231, 717108, 338727], Mixed, 0x21a649a2f12cb8fe),
+    ([-76231, 717107, 338726], Mixed, 0x810521630d0b5f25),
     // Caves (#46), at a few of the mouths on this map and under it: the sky above a mouth, bricks
     // that are mostly cave, one wholly cave under the ground (air, where the strata would be), and
     // the strata below, which the caves did not change.
-    ([-525047, -40094, -602822], Air, 0x6ab05ef9aa8b9b25),
-    ([-525027, -40093, -602799], Mixed, 0xf072cfcfab6b67c2),
-    ([-525024, -40092, -602795], Mixed, 0x02bb810749dea28f),
-    ([-525017, -40092, -602788], Solid, 0x6fa64afc62031525),
-    ([-525006, -40091, -602775], Solid, 0xe0e4f56507851525),
-    ([-525520, -36417, -602551], Mixed, 0x2e6ffbc64f5aeac4),
-    ([-525516, -36417, -602547], Mixed, 0x3cefdea05c39c52f),
-    ([-525510, -36416, -602540], Solid, 0x6fa64afc62031525),
+    ([-518940, -47858, -609813], Air, 0x6ab05ef9aa8b9b25),
+    ([-518921, -47856, -609797], Mixed, 0x4b2289fbfe2a1986),
+    ([-518922, -47861, -609799], Mixed, 0x1ceb3df5fa9f6208),
+    ([-518917, -47855, -609786], Solid, 0x6fa64afc62031525),
+    ([-518903, -47854, -609769], Solid, 0xe0e4f56507851525),
+    ([-518345, -45716, -610733], Mixed, 0x65632a9241743eec),
+    ([-518346, -45719, -610735], Mixed, 0xd81ebc5e2ed63dc5),
+    ([-518341, -45716, -610722], Solid, 0x6fa64afc62031525),
     // Chambers, which are wide enough to be seen from further away: bricks wholly cave.
-    ([-525030, -40093, -602803], Air, 0x6ab05ef9aa8b9b25),
-    ([-525029, -40093, -602801], Air, 0x6ab05ef9aa8b9b25),
-    ([-525616, -36904, -602447], Air, 0x6ab05ef9aa8b9b25),
+    ([-518919, -47834, -609790], Air, 0x6ab05ef9aa8b9b25),
+    ([-518919, -47833, -609790], Air, 0x6ab05ef9aa8b9b25),
+    ([-518343, -45688, -610724], Air, 0x6ab05ef9aa8b9b25),
 ];
 
 /// Boxes of Voxels from the centre, a few caves' cubes each, that [`CAVES_GOLDEN`] hashes the
 /// tubes of: around the mouths and chambers of the bricks above.
 const CAVES_BOXES: [([f64; 3], [f64; 3]); 2] = [
     (
-        [-4_205_000.0, -325_000.0, -4_825_000.0],
-        [-4_195_000.0, -315_000.0, -4_819_000.0],
+        [-4_156_413.0, -387_847.0, -4_881_376.0],
+        [-4_146_413.0, -377_847.0, -4_875_376.0],
     ),
     (
-        [-4_212_000.0, -307_000.0, -4_820_000.0],
-        [-4_202_000.0, -297_000.0, -4_814_000.0],
+        [-4_151_806.0, -370_731.0, -4_888_862.0],
+        [-4_141_806.0, -360_731.0, -4_882_862.0],
     ),
 ];
 
 /// The hash of the tubes of the caves that the walk makes in each of the boxes above: the tubes
 /// themselves, so that a change to the walk, or to the floats under it, shows here before it
 /// shows in the bricks.
-const CAVES_GOLDEN: [u64; 2] = [0xe4f7f97ece129d52, 0x9142e30d27d0ba6d];
+const CAVES_GOLDEN: [u64; 2] = [0x2fca4557eaff4687, 0x9c0452fb03931213];
 
 #[test]
 fn golden_caves_hash() {
@@ -189,10 +188,10 @@ fn golden_caves_hash() {
 /// Voxels around the ground that the region golden covers, and the ground: the temperate land
 /// above, at the corner of its brick (which is within a brick of the ground).
 const REGION_REACH: i32 = 80;
-const REGION_GROUND: [f64; 3] = [4495423.0, -4448687.0, -991514.0];
+const REGION_GROUND: [f64; 3] = [4499175.0, -4452399.0, -992338.0];
 
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0x0f28c8881c179c12;
+const REGION_HASH: u64 = 0x08131af007ca23e8;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -201,9 +200,9 @@ fn planet() -> &'static Planet {
 
 /// The Spawn of this seed, to the bit (`f64::to_bits`): the same on every machine.
 const SPAWN_BITS: [u64; 3] = [
-    4703913670304689464,
-    4705621307742087906,
-    13929261612330084643,
+    4703914955577245351,
+    4705622922597792275,
+    13929263278962894745,
 ];
 
 #[test]
@@ -250,35 +249,35 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // Temperate land, from 5 cm Voxels up to orbit: a brick is 1.6 km across at level 12, 13 km at
     // level 15, 410 km at level 20, and at level 24 a Voxel is 840 km, which is wider than the
     // Planet, so it is air.
-    (2, [561927, -556086, -123939], Mixed, 0x0f378879a006f5c6),
-    (4, [561927, -556086, -123939], Mixed, 0x5a28a0091bad5de5),
-    (6, [561927, -556086, -123939], Mixed, 0xf2aef99fe28e91fd),
-    (9, [561927, -556086, -123939], Mixed, 0xfe60650dc66833de),
-    (12, [561927, -556086, -123939], Mixed, 0x7259d47049be4e17),
-    (15, [561927, -556086, -123939], Mixed, 0xe8a7b3a620a80f1f),
-    (20, [561927, -556086, -123939], Mixed, 0x9774d318bb5f099b),
-    (24, [561927, -556086, -123939], Air, 0x6ab05ef9aa8b9b25),
+    (2, [562396, -556550, -124042], Mixed, 0x6898e36fd2996299),
+    (4, [562396, -556550, -124042], Mixed, 0x1b0d6c2531648444),
+    (6, [562396, -556550, -124042], Mixed, 0x63184cc0b85d0fe7),
+    (9, [562396, -556550, -124042], Mixed, 0x1964039f7451def2),
+    (12, [562396, -556550, -124042], Mixed, 0x00fefe40ea946fe2),
+    (15, [562396, -556550, -124042], Mixed, 0xf575608dfb393351),
+    (20, [562396, -556550, -124042], Mixed, 0x9774d318bb5f099b),
+    (24, [562396, -556550, -124042], Air, 0x6ab05ef9aa8b9b25),
     // The other biomes, the sky above the land, the ocean, a coast and a polar sea.
-    (3, [-42509, 597474, 530484], Mixed, 0xea41b4d1fd30541c),
-    (7, [-42509, 597474, 530484], Mixed, 0xd2f302f9e001b9e5),
-    (3, [750916, 88868, -261321], Mixed, 0xe829656474495aa0),
-    (7, [750916, 88868, -261321], Mixed, 0x304345c720bc18ef),
-    (4, [465124, -460290, 460289], Mixed, 0x1e7f5d704794c8a7),
-    (3, [561928, -556087, -123940], Mixed, 0x071785966fafcb01),
+    (3, [-42528, 597743, 530723], Mixed, 0xa89f05e276693319),
+    (7, [-42528, 597743, 530723], Mixed, 0x535c9238b5f51d83),
+    (3, [751026, 88881, -261359], Mixed, 0x03a8aa954b2a6444),
+    (7, [751026, 88881, -261359], Mixed, 0xe60809bf63ef49df),
+    (4, [465215, -460380, 460379], Mixed, 0x8dfdac1ff1bf6fbf),
+    (3, [562397, -556551, -124043], Mixed, 0x4057c29d20b562fc),
     (5, [477785, -472818, 433780], Mixed, 0x8e2fc5bdf13d90ed),
-    (10, [477785, -472818, 433780], Mixed, 0xa22e1b1d935144e3),
-    (5, [579413, -549531, -47919], Mixed, 0x09dff683a48d9f53),
-    (2, [-76543, 720044, 340113], Mixed, 0xd2842f1c8ce88c59),
-    (4, [-76543, 720044, 340113], Mixed, 0x73f6800a14c645a1),
-    (8, [-76543, 720044, 340113], Mixed, 0xb28b4226ba8e5c69),
+    (10, [477785, -472818, 433780], Mixed, 0x93c68ab81738db30),
+    (5, [579413, -549531, -47920], Mixed, 0x2f2fdbe1b3186441),
+    (2, [-76543, 720044, 340114], Mixed, 0xd2842f1c8ce88c59),
+    (4, [-76543, 720044, 340114], Mixed, 0x73f6800a14c645a1),
+    (8, [-76543, 720044, 340114], Mixed, 0xb28b4226ba8e5c69),
     // Under the caves: a Voxel is a cave at the levels where a tube holds most of it, and not
     // from level 8, so these differ from what the ground makes at levels 1 to 4 and not at 8.
-    (2, [-525027, -40093, -602799], Mixed, 0x3ac6e2afd67a39a2),
-    (3, [-525027, -40093, -602799], Mixed, 0x29557f09a5031cf3),
-    (4, [-525027, -40093, -602799], Mixed, 0x12bdeae2412203f6),
-    (3, [-525024, -40092, -602795], Mixed, 0x2d04929c47734155),
-    (3, [-525520, -36417, -602551], Mixed, 0x1b8d337d68897977),
-    (8, [-525027, -40093, -602799], Mixed, 0x5b5c8f7e71601a08),
+    (2, [-518921, -47856, -609797], Mixed, 0x4e75c934174ffef4),
+    (3, [-518921, -47856, -609797], Mixed, 0xbbe5b6d3bc52d21b),
+    (4, [-518921, -47856, -609797], Mixed, 0x65c549c2d42f7336),
+    (3, [-518922, -47861, -609799], Mixed, 0x69d8e09ae0a72b89),
+    (3, [-518345, -45716, -610733], Mixed, 0x85180e66b43be6c7),
+    (8, [-518921, -47856, -609797], Mixed, 0xe79400483707d299),
     // The core's edge. The molten core is 64 km, 1 280 000 Voxels, from the centre, which is
     // brick 92 376 along each axis of a diagonal (`under` is a brick of level 0). The level 2
     // brick over brick 92 364 is wholly inside it (molten core), the one over 92 368 is across
@@ -291,7 +290,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (2, [92376, 92376, 92376], Solid, 0xd97e511494bfdb25),
     (6, [92376, 92376, 92376], Mixed, 0x99eba5730a5ffae1),
     (11, [92376, 92376, 92376], Mixed, 0xd7e1d9ad7b8617ef),
-    (6, [460334, 460334, 460334], Solid, 0xd97e511494bfdb25),
+    (6, [455000, 455000, 455000], Solid, 0xd97e511494bfdb25),
     (7, [300000, 300000, 300000], Solid, 0xd97e511494bfdb25),
     (5, [200000, 200000, 200000], Solid, 0xd97e511494bfdb25),
 ];
@@ -317,20 +316,20 @@ fn golden_coarse_brick_hashes() {
 /// sunlit slopes of the crystal country, two of cave clusters on the walls of its caves.
 const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [
     (
-        [4053047.0, -3127893.0, -3846507.0],
-        [4055607.0, -3125333.0, -3843947.0],
+        [4037109.0, -3192646.0, -3836653.0],
+        [4039669.0, -3190086.0, -3834093.0],
     ),
     (
-        [4465126.0, 2479178.0, 3875657.0],
-        [4467686.0, 2481738.0, 3878217.0],
+        [4008835.0, -3170005.0, -3894227.0],
+        [4011395.0, -3167445.0, -3891667.0],
     ),
     (
-        [4048918.0, -3126975.0, -3845084.0],
-        [4054038.0, -3121855.0, -3839964.0],
+        [4494293.0, 2465166.0, 3902224.0],
+        [4499413.0, 2470286.0, 3907344.0],
     ),
     (
-        [6027223.0, -34088.0, 2186107.0],
-        [6032343.0, -28968.0, 2191227.0],
+        [6070251.0, -49845.0, 2226443.0],
+        [6075371.0, -44725.0, 2231563.0],
     ),
 ];
 
@@ -338,10 +337,10 @@ const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [
 /// place them (sunlit slope, cave wall, room), the dice that shape them and the floats under all
 /// of it, before they are in any brick.
 const CRYSTALS_GOLDEN: [(usize, u64); 4] = [
-    (13, 0xadeeccbc49f92239),
-    (30, 0xc35f95872a6da761),
-    (94, 0x1d5d6102a39d1400),
-    (199, 0xa0d5dd4ee121e488),
+    (17, 0x2c725ff28b4f1625),
+    (16, 0x20512f3cb65ca5a6),
+    (266, 0x5a10820c89c3485b),
+    (233, 0x34bc057e75e9751a),
 ];
 
 #[test]
@@ -368,23 +367,23 @@ fn golden_crystal_clusters_hash() {
 #[rustfmt::skip]
 const CRYSTAL_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     // Ground clusters.
-    (0, [506859, -390762, -480607], 281, 0xbdf4f6f5b90d66a5),
-    (1, [253429, -195381, -240304], 70, 0x3e39d75a8eb4ba1d),
-    (2, [126714, -97691, -120152], 10, 0x28cd5d6de31d9d23),
-    (3, [63357, -48846, -60076], 1, 0x46d1d6578c5721fd),
-    (0, [558183, 310020, 484772], 208, 0xb889c231dcecf84f),
-    (1, [279091, 155010, 242386], 81, 0x9ceed0592982c3a2),
-    (2, [139545, 77505, 121193], 10, 0xaf483873d23927cd),
-    (3, [69772, 38752, 60596], 4, 0x39aa46a41f585eec),
+    (0, [504893, -398920, -479311], 204, 0x0875fa9d353166dd),
+    (1, [252446, -199460, -239656], 41, 0x77ebb3edeced5e0c),
+    (2, [126223, -99730, -119828], 14, 0xdac1489bb5e07464),
+    (3, [63111, -49865, -59914], 2, 0xbcdd9b6b22eef333),
+    (0, [501224, -395944, -486760], 109, 0x982965285a8b3079),
+    (1, [250612, -197972, -243380], 44, 0xf653cbad122d9f5f),
+    (2, [125306, -98986, -121690], 6, 0x12b9fe81d06b74d6),
+    (3, [62653, -49493, -60845], 1, 0x998efeaa5a48bf2a),
     // Cave clusters.
-    (0, [506360, -390856, -480242], 198, 0xc48a8ec6d55c68e1),
-    (1, [253180, -195428, -240121], 126, 0x3fe0914bcd790015),
-    (2, [126590, -97714, -120061], 21, 0x6bd081cf11a0ec39),
-    (3, [63295, -48857, -60031], 1, 0x7c1d04334ad00073),
-    (0, [753501, -4257, 273558], 231, 0xb8ea16c0d103c099),
-    (1, [376750, -2129, 136779], 100, 0xe2dc2ce996ea2933),
-    (2, [188375, -1065, 68389], 19, 0x7b7f579c6fefecab),
-    (3, [94187, -533, 34194], 3, 0x7c6dec85075e4f65),
+    (0, [561932, 308492, 488153], 180, 0x2c050cd089492917),
+    (1, [280966, 154246, 244076], 88, 0x9cef53e2f0a75757),
+    (2, [140483, 77123, 122038], 20, 0x9b6ba61c50165159),
+    (3, [70241, 38561, 61019], 2, 0x873f47042c0b7a43),
+    (0, [758873, -6183, 278520], 226, 0x7a94c58a7348d02b),
+    (1, [379436, -3092, 139260], 131, 0x169ae07e444f4eb2),
+    (2, [189718, -1546, 69630], 17, 0x5b9fc78f78f6353e),
+    (3, [94859, -773, 34815], 2, 0x8c8c3d38581bcf57),
 ];
 
 #[test]

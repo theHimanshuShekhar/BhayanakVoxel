@@ -1151,7 +1151,7 @@ pub struct ColdStart {
     pub guard_cells_at_control: u32,
     /// The real time to control: from the world map being ready to the window opening (`load`
     /// returning: the ring, the Guard's visible part and the first scene, which is when `main`
-    /// opens it). **The `time_to_control_s` gate is on this**, 2 s since #220.
+    /// opens it). **The `time_to_control_s` gate is on this**: 5 s, and 15 s on the low-end profile (#247).
     pub time_to_control_s: f64,
     /// From the start of the load to the first frame with level 0 under the camera: one ray from
     /// the camera straight down hits the ground at level 0. This is **not** the spec's time to
@@ -1356,7 +1356,12 @@ pub struct Gates {
 }
 
 /// Holds `runs` to `budgets`: the worst of the runs for each gate.
-pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets) -> Gates {
+///
+/// `low_end` is whether the runs were on the low-end profile ([`machine::Profile::is_low_end`]):
+/// they are held to `low_end_time_to_control_s` where the others are held to `time_to_control_s`
+/// (#247) and to `low_end_spawn_ring_s` where the others are held to `spawn_ring_s` (#287), and
+/// every other gate is the same.
+pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> Gates {
     let paths = || runs.iter().flat_map(|r| &r.paths);
     let worst = |values: &mut dyn Iterator<Item = f64>| values.fold(0.0, f64::max);
     let frame_time_p99_ms = Limit {
@@ -1419,11 +1424,19 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets) -> Gates {
     };
     let spawn_ring_s = Limit {
         worst: worst(&mut runs.iter().map(|r| r.cold_start.spawn_ring_s)),
-        limit: budgets.spawn_ring_s,
+        limit: if low_end {
+            budgets.low_end_spawn_ring_s
+        } else {
+            budgets.spawn_ring_s
+        },
     };
     let time_to_control_s = Limit {
         worst: worst(&mut runs.iter().map(|r| r.cold_start.time_to_control_s)),
-        limit: budgets.time_to_control_s,
+        limit: if low_end {
+            budgets.low_end_time_to_control_s
+        } else {
+            budgets.time_to_control_s
+        },
     };
     let unsettled = paths().any(|p| p.settle.is_some_and(|s| !s.settled));
     let settle_s = Limit {
@@ -1636,7 +1649,7 @@ impl RealTimeReport {
             deterministic: false,
             planet,
             d0,
-            gates: gates(&runs, budgets),
+            gates: gates(&runs, budgets, machine::profile().is_low_end()),
             runs,
             min,
             max,
@@ -3479,7 +3492,7 @@ impl GenHooks {
         self.extra_us.map(ExtraCost::new)
     }
 
-    /// The relief the run asked for, if it is not today's.
+    /// The relief the run asked for, if it is not the map's own.
     pub fn asked_relief(&self) -> Option<Relief> {
         self.relief_m
             .map(|(peak, trench)| Relief::of_metres(peak, trench))
@@ -3949,6 +3962,8 @@ mod tests {
         scene_lag_d0_max: 8.0,
         spawn_ring_s: 2.0,
         time_to_control_s: 2.0,
+        low_end_time_to_control_s: 6.0,
+        low_end_spawn_ring_s: 5.0,
         settle_s: 30.0,
         gi_mean_ms: 1.5,
         gi_p99_ms: 3.0,
@@ -4194,7 +4209,7 @@ mod tests {
     }
 
     fn over(runs: &[RunReport]) -> Vec<&'static str> {
-        gates(runs, &BUDGETS).over
+        gates(runs, &BUDGETS, false).over
     }
 
     #[test]
@@ -4268,7 +4283,7 @@ mod tests {
         assert_eq!(over(std::slice::from_ref(&none_in_a_run)), ["holes"]);
         let none_in_a_path = run_with(|r| r.paths[1].hole_looks = 0);
         assert_eq!(over(std::slice::from_ref(&none_in_a_path)), ["holes"]);
-        let g = gates(std::slice::from_ref(&none_in_a_path), &BUDGETS);
+        let g = gates(std::slice::from_ref(&none_in_a_path), &BUDGETS, false);
         assert_eq!(g.hole_looks_fewest_in_a_path, 0);
         assert_eq!(g.hole_looks_fewest_in_a_run, 12);
         assert_eq!(
@@ -4314,7 +4329,7 @@ mod tests {
             run_with(|r| r.paths[1].frame_time.p99_ms = 20.0),
             run_with(|r| r.paths[1].frame_time.p99_ms = 10.0),
         ];
-        let gates = gates(&runs, &BUDGETS);
+        let gates = gates(&runs, &BUDGETS, false);
         assert_eq!(gates.frame_time_p99_ms.worst, 20.0);
         assert_eq!(gates.over, ["frame_time"]);
     }
@@ -4388,6 +4403,51 @@ mod tests {
         assert!(over(&[run_with(|r| r.cold_start.spawn_ring_s = 2.0)]).is_empty());
         // The Guard's visible part after the ring is in the time to control, not in this.
         assert!(over(&[run_with(|r| r.cold_start.guard_s = 1.0)]).is_empty());
+    }
+
+    #[test]
+    fn a_low_end_run_is_held_to_its_own_spawn_ring_and_the_others_to_the_ring_of_the_4090() {
+        let runs = [run_with(|r| r.cold_start.spawn_ring_s = 4.0)];
+        let (default, low) = (gates(&runs, &BUDGETS, false), gates(&runs, &BUDGETS, true));
+        // The limits are the budgets' own: 2 s for the default profile, 5 s for the low end.
+        assert_eq!(default.spawn_ring_s.limit, BUDGETS.spawn_ring_s);
+        assert_eq!(low.spawn_ring_s.limit, BUDGETS.low_end_spawn_ring_s);
+        assert_ne!(default.spawn_ring_s.limit, low.spawn_ring_s.limit);
+        assert_eq!(default.spawn_ring_s.worst, low.spawn_ring_s.worst);
+        // 4 s is over the one and within the other, and 5.01 s is over both.
+        assert_eq!(default.over, ["spawn_ring"]);
+        assert!(low.over.is_empty());
+        let slower = [run_with(|r| r.cold_start.spawn_ring_s = 5.01)];
+        assert_eq!(gates(&slower, &BUDGETS, true).over, ["spawn_ring"]);
+    }
+
+    #[test]
+    fn a_low_end_run_is_held_to_its_own_time_to_control_and_to_nothing_else_looser() {
+        let slow = run_with(|r| {
+            r.cold_start.time_to_control_s = 3.0;
+            r.cold_start.spawn_ring_s = 2.5;
+            r.paths[0].frame_time.p99_ms = 20.0;
+        });
+        let runs = std::slice::from_ref(&slow);
+        // On the default profile 3 s is over 2 s; on the low end it is within 6 s. The ring's limit,
+        // the frame gate and the rest do not move.
+        let default = gates(runs, &BUDGETS, false);
+        let low = gates(runs, &BUDGETS, true);
+        assert_eq!(default.time_to_control_s.limit, 2.0);
+        assert_eq!(low.time_to_control_s.limit, 6.0);
+        assert!(default.over.contains(&"time_to_control"));
+        assert!(!low.over.contains(&"time_to_control"));
+        assert!(low.over.contains(&"frame_time"));
+        // The ring of 2.5 s is over 2 s on the default profile and within 5 s on the low end.
+        assert!(default.over.contains(&"spawn_ring"));
+        assert!(!low.over.contains(&"spawn_ring"));
+        // And over the low end's limit it fires.
+        let slower = run_with(|r| r.cold_start.time_to_control_s = 6.01);
+        assert!(
+            gates(&[slower], &BUDGETS, true)
+                .over
+                .contains(&"time_to_control")
+        );
     }
 
     #[test]
@@ -4613,7 +4673,7 @@ mod tests {
                 "runs"
             ]
         );
-        // No hook (#242): nothing asked, nothing measured, and today's 2 km and 1 km.
+        // No hook (#242): nothing asked, nothing measured, and the map's own 8 km and 4 km (#287).
         assert_eq!(json["gen_extra_us_asked"], 0);
         assert!(json["gen_extra_us_measured"].is_null() && json["gen_extra_bricks"].is_null());
         assert_eq!(
@@ -4628,9 +4688,9 @@ mod tests {
             ]
         );
         assert_eq!(json["relief"]["stretched"], false);
-        assert_eq!(json["relief"]["peak_m"], 2000.0);
-        assert_eq!(json["relief"]["trench_m"], 1000.0);
-        assert_eq!(json["relief"]["column_m"], 3000.0);
+        assert_eq!(json["relief"]["peak_m"], 8000.0);
+        assert_eq!(json["relief"]["trench_m"], 4000.0);
+        assert_eq!(json["relief"]["column_m"], 12000.0);
         // No ray backend was asked for (#236): `rt` is null until `with_rt` says which ran.
         assert!(json["rt"].is_null());
         assert_eq!(json["mode"], "real-time");
@@ -5337,32 +5397,32 @@ mod tests {
 
     #[test]
     fn the_relief_report_is_the_planets_extent_and_says_whether_it_was_stretched() {
-        let today = GenHooks::default().report(WORLD_RADIUS);
-        assert!(!today.stretched);
+        let own = GenHooks::default().report(WORLD_RADIUS);
+        assert!(!own.stretched);
         assert_eq!(
-            (today.peak_m, today.trench_m, today.column_m),
-            (2000.0, 1000.0, 3000.0)
-        );
-        // Asking for today's values is not a stretch.
-        let same = GenHooks {
-            extra_us: None,
-            relief_m: Some((2000.0, 1000.0)),
-        };
-        assert_eq!(same.report(WORLD_RADIUS), today);
-        let tall = GenHooks {
-            extra_us: Some(100),
-            relief_m: Some((8000.0, 4000.0)),
-        }
-        .report(WORLD_RADIUS);
-        assert!(tall.stretched);
-        assert_eq!(
-            (tall.peak_m, tall.trench_m, tall.column_m),
+            (own.peak_m, own.trench_m, own.column_m),
             (8000.0, 4000.0, 12000.0)
         );
+        // Asking for the map's own values is not a stretch.
+        let same = GenHooks {
+            extra_us: None,
+            relief_m: Some((8000.0, 4000.0)),
+        };
+        assert_eq!(same.report(WORLD_RADIUS), own);
+        let short = GenHooks {
+            extra_us: Some(100),
+            relief_m: Some((2000.0, 1000.0)),
+        }
+        .report(WORLD_RADIUS);
+        assert!(short.stretched);
+        assert_eq!(
+            (short.peak_m, short.trench_m, short.column_m),
+            (2000.0, 1000.0, 3000.0)
+        );
         // The highest radius is the peak and what stands on it, the interior's the trench and the
-        // strata and the detail: 6 km higher and 3 km lower than today's, to the Voxel.
-        assert!((tall.max_radius_above_sea_m - today.max_radius_above_sea_m - 6000.0).abs() < 0.1);
-        assert!((tall.interior_below_sea_m - today.interior_below_sea_m - 3000.0).abs() < 0.1);
+        // strata and the detail: 6 km lower and 3 km higher than the map's own, to the Voxel.
+        assert!((own.max_radius_above_sea_m - short.max_radius_above_sea_m - 6000.0).abs() < 0.1);
+        assert!((own.interior_below_sea_m - short.interior_below_sea_m - 3000.0).abs() < 0.1);
     }
 
     /// The real-time mode on the test Planet with both hooks on: every path runs on the stretched
@@ -5372,7 +5432,7 @@ mod tests {
     fn the_real_time_run_with_both_hooks_on_the_test_planet_completes_and_charges_the_bricks() {
         let hooks = GenHooks {
             extra_us: Some(25),
-            relief_m: Some((8000.0, 4000.0)),
+            relief_m: Some((2000.0, 1000.0)),
         };
         let built = build_test(&hooks).expect("the stretched test Planet builds");
         // The spawn is on land, above sea, and the camera over it.
@@ -5590,7 +5650,17 @@ mod tests {
             script.stream_slice = Duration::from_millis(ms);
         }
         for run in 1..=runs {
-            let built = build_full(&GenHooks::default()).expect("the full-size Planet builds");
+            // `PEAK_M` and `TRENCH_M` stretch the ground as `--peak-m` and `--trench-m` do (#242);
+            // `GEN_EXTRA_US` is `--gen-extra-us`.
+            let env = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok());
+            let hooks = GenHooks {
+                extra_us: env("GEN_EXTRA_US").map(|v| v as u32),
+                relief_m: match (env("PEAK_M"), env("TRENCH_M")) {
+                    (None, None) => None,
+                    (peak, trench) => Some((peak.unwrap_or(8000.0), trench.unwrap_or(4000.0))),
+                },
+            };
+            let built = build_full(&hooks).expect("the full-size Planet builds");
             let report = one_run(built, &mut NoGpu, &script, BUDGETS.frame_time_p99_ms)
                 .unwrap_or_else(|stopped| {
                     panic!("the run stopped at {}: {}", stopped.step, stopped.error)
@@ -5710,7 +5780,7 @@ mod tests {
             extra_us: env("GEN_EXTRA_US").map(|v| v as u32),
             relief_m: match (env("PEAK_M"), env("TRENCH_M")) {
                 (None, None) => None,
-                (peak, trench) => Some((peak.unwrap_or(2000.0), trench.unwrap_or(1000.0))),
+                (peak, trench) => Some((peak.unwrap_or(8000.0), trench.unwrap_or(4000.0))),
             },
         };
         // The map is made (or read) first, so that the sampling begins at the load.

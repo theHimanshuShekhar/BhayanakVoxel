@@ -238,16 +238,16 @@ fn the_range_is_aimed_at_the_highest_node_of_the_map_or_a_peak_near_it() {
 
 #[test]
 fn what_counts_as_a_range_or_a_canyon_follows_the_maps_relief() {
-    // A height written for the prototype's 8 km relief is the same share of this map's peak:
-    // today's 2 km relief makes a quarter of it, and a taller map's own the whole.
-    let today = World::new(planet(), 1);
-    assert!((today.relief(8_000.0) - 2_000.0).abs() < 1e-9);
-    assert!((today.relief(500.0) - 125.0).abs() < 1e-9);
-    let tall = Planet::new(
-        WorldMap::for_tests(crate::SEED).with_relief(Relief::of_metres(8_000.0, 4_000.0)),
+    // A height written for the prototype's 8 km relief is the same share of this map's peak: the
+    // old 2 km relief makes a quarter of it, and the map's own (8 km since #287) the whole.
+    let short = Planet::new(
+        WorldMap::for_tests(crate::SEED).with_relief(Relief::of_metres(2_000.0, 1_000.0)),
     );
-    let tall = World::new(&tall, 1);
-    assert!((tall.relief(500.0) - 500.0).abs() < 1e-9);
+    let short = World::new(&short, 1);
+    assert!((short.relief(8_000.0) - 2_000.0).abs() < 1e-9);
+    assert!((short.relief(500.0) - 125.0).abs() < 1e-9);
+    let own = World::new(planet(), 1);
+    assert!((own.relief(500.0) - 500.0).abs() < 1e-9);
 }
 
 #[test]

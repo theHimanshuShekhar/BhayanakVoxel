@@ -84,7 +84,7 @@ fn site(planet: &Planet) -> ([f64; 3], [f64; 3]) {
         for j in 0..map.size() {
             for i in 0..map.size() {
                 let texel = map.texel(face, i, j);
-                if i32::from(texel.elevation) < 400 {
+                if i32::from(texel.elevation) < 160 {
                     continue;
                 }
                 let direction = map.texel_direction(face, i, j);

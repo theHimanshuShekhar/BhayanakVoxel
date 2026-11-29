@@ -10,7 +10,7 @@ This is where the wayfinder map "Terrain: a Tectonic- and Terralith-like Planet"
 
 The Planet keeps its 320 km radius, its 5 cm Voxels and its 6 × 2048² world map of about 245 m a texel. What changes is everything that the world map holds and everything a brick makes from it.
 
-- **Scale** (#243). There are 4–8 continents of 200–600 km, with island arcs and archipelagos between them. About 55% of the Planet is ocean. Typical ranges reach 2–5 km, with valleys 1–3 km below their ridgelines. Only the greatest range or two reach 6–8 km. Open ocean is 1.5–3 km deep, and trenches reach 4 km. The ground column is about 12 km tall, 4× today's 3 km.
+- **Scale** (#243). There are 4–8 continents of 200–600 km, with island arcs and archipelagos between them. About 55% of the Planet is ocean. Typical ranges reach 2–5 km, with valleys 1–3 km below their ridgelines. Only the greatest range or two reach 6–8 km. Open ocean is 1.5–3 km deep, and trenches reach 4 km. The ground column is about 12 km tall, 4× the 3 km it was before #287.
 - **Shape model** (#246, C2). Plates set the continents and the lines of the big ranges. Splines and ridge noise shape the land within the plates. Coasts are warped by noise. Stream-power erosion carves the valleys.
 - **Relief plus Formations** (#244, ADR 0012). The Relief, one height per place, covers the whole Planet. Formations add to it or carve from it only where a Landform, Biome or Landmark asks. Carving wins. Every shape has a proven per-brick bound and a declared reach.
 - **Landform, then Biome** (#245, #249). The shape fields choose a Landform family. The Climate then chooses a Biome from those the family allows. There are 42 Biomes in two waves, plus about six Cave Biomes, all in one data table.
@@ -87,9 +87,9 @@ A brick is still a function of the seed, the world map and its coordinate alone 
 
 ### Scale and storage (#243, #246)
 
-- `PEAK` becomes 8 km and `TRENCH` 4 km. That makes a ground column about 12 km tall, which reaches `Planet::max_radius`, `interior_radius`, the Guard, the LOD bands (ADR 0009) and the `ground_range` shortcuts.
-- **Elevation storage.** Today's `i16` in 10 cm units stops at 3.27 km. The spec uses an `i16` in **25 cm** units, which holds ±8.19 km, as the prototype did (#246). See "Decided with the owner".
-- **The noise lattice keeps its 10 cm spacing.** `ELEVATION_UNITS_PER_METRE` names both the storage unit and the lattice today (`detail.rs`'s `VOXELS_PER_POINT`). The two become separate constants, so the noise does not move when the storage unit does.
+- **Done in #287:** `PEAK` is 8 km and `TRENCH` 4 km (`Relief::DEFAULT`; `with_relief` and `--peak-m`/`--trench-m` stay for the bench). That makes a ground column about 12 km tall, which reaches `Planet::max_radius`, `interior_radius`, the Guard, the LOD bands (ADR 0009) and the `ground_range` shortcuts.
+- **Elevation storage** (done in #287). The old `i16` in 10 cm units stopped at 3.27 km. It is now an `i16` in **25 cm** units, which holds ±8.19 km, as the prototype did (#246). See "Decided with the owner".
+- **The noise lattice keeps its 10 cm spacing** (done in #287). `ELEVATION_UNITS_PER_METRE` (4, the storage unit) and `LATTICE_POINTS_PER_METRE` (10, `detail.rs`'s `VOXELS_PER_POINT`) are separate constants, so the noise does not move when the storage unit does. The cache's magic is `BVXWMAP2`, and `GENERATOR_VERSION` is 8: the goldens were regenerated on purpose (the column is four times as tall and the erosion is read in the new unit).
 - **The texel record** grows from today's 8 bytes (201 MB on disk at 2048²). The target is at most **16 bytes a texel** (about 400 MB). Anything that can be derived cheaply from stored fields per brick is derived, not stored: the Biome blend weights, and the Formation allowances where the family, slope and Biome give them. The low-end profile's memory is measured with the full map (see "Determinism and the whole machine").
 
 | Field | Size | From |
@@ -446,10 +446,13 @@ The Spawn moves when this lands, so the bench paths that start there and the gol
 
   It replaces #166's +10% rule for this effort.
 - **No fixed shares.** Each ticket measures its own cost and posts it, with what is left of the total.
-- **The measure** is a generator bench: the spawn ring's bricks at the tall relief, generated on one thread, in µs per brick (#247). It arrives in the first build ticket with a baseline of today's terrain, and every later ticket reports against that baseline. It runs on the dev box, which is what a ticket's merge is judged by (#238's loop).
+- **The measure** is a generator bench: the spawn ring's bricks at the tall relief, generated on one thread, in µs per brick (#247). It arrived in #287 as `crates/planet-gen/examples/gen_cost.rs`, with a baseline of today's terrain, and every later ticket reports against that baseline. It runs on the dev box, which is what a ticket's merge is judged by (#238's loop).
+  - **Run it:** `cargo run --release -p planet-gen --example gen_cost -- --json out.json` on a quiet box (`uptime` beside it). It makes the bricks that `Planet::crust_around` asks the generator for at the Spawn's 20 m ring, air included (`Planet::crust_coords`), with `Planet::brick` on one thread, five times, and prints the **median** and the mean, least and most of the runs. The default relief is the map's own, the tall one; `--peak-m` and `--trench-m` stretch it (the bench's hook) and `--reach`, `--size`, `--seed`, `--stride` and `--runs` change the rest.
+  - **Three sets.** The **spawn ring** is the one that is gated. A **range** (at the map's highest texel) and a **coast** (the land texel in the middle of the land that has sea beside it) are fixed by the map and read, not gated: a ticket whose cost depends on where the ring is reads all three.
+  - **The baseline** (#287, the generator at version 8, today's terrain on the 12 km column, the dev box's one thread, 2048² map, seed `0xB4A7A9AC`, five runs): the spawn ring (1 475 367 bricks, the ground at 62 m) **3.28 µs a brick** (median; mean 3.29, runs 3.26 to 3.33); the range (1 482 561 bricks, 7 968 m) 4.45 µs (4.40 to 4.50); the coast (1 522 845 bricks) 4.58 µs (4.55 to 4.59). Both figures were taken on a loaded dev box, and later tickets A/B their base against their head back to back, not against these. Before the column, generator 7 on the old 2 km map stretched to the tall relief (`--peak-m 8000 --trench-m 4000`, the #242 hook) took 3.21 µs on the ring (3.19 to 3.22; 1 302 543 bricks, the ground at 167 m, which is a different Spawn), 4.55 on the range and 3.40 on the coast. The terrain build's total of 25–35 µs is on top of 3.3 µs: **a build's figure is the baseline plus what it adds.**
 - **The start-up gates** change in the first build ticket (owner, 2026-11-28):
   - on the default profile, time to control ≤ **5 s** (from 2 s, #220) and spawn ring ≤ **4.5 s** (from 2 s);
-  - on the low-end profile, time to control ≤ **15 s**, a new limit. It must never fail, stall or run out of memory.
+  - on the low-end profile, time to control ≤ **15 s**, a new limit, and spawn ring ≤ **13.5 s** (`low_end_spawn_ring_s`, owner, 2026-11-29, #287: it keeps the time to control the binding gate on the low end, as on the 4090). It must never fail, stall or run out of memory.
   - Flying keeps the zero camera-soft-miss gate. The frame gates, holes, scene memory and settle are unchanged.
 - **When a ticket goes over:**
   1. Optimise first: proven bounds that skip bricks, cheaper noise, caching per column.

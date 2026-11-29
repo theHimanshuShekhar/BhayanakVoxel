@@ -503,10 +503,19 @@ fn steep_points(planet: &Planet, spots: &[Spot]) -> Vec<(f64, [f64; 3], [f64; 3]
 fn cliff(planet: &Planet, steep: &[(f64, [f64; 3], [f64; 3])]) -> Found {
     let (height, top, foot, way) = steep
         .iter()
-        .take(60)
+        .take(600)
         .map(|&(_, p, w)| {
             let (h, top, foot) = face(planet, p, w);
             (h, top, foot, w)
+        })
+        // The camera stands back from the foot by the face's height and a little, and the stamps
+        // at the top and the foot must be within 60 m of it: a face whose top is further than
+        // 55 m from where the camera stands is left out (with the 12 km column of #287 a face can
+        // be a long slope, 100 m of fall over 300 m).
+        .filter(|&(height, top, foot, way)| {
+            let stand = (1.1 * height + 6.0).max(12.0);
+            let from = along(planet, foot, way, stand);
+            length(plus(top, from, -1.0)) <= 55.0 * VPM
         })
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .expect("steep ground");
@@ -562,7 +571,7 @@ fn meadow(planet: &Planet, spots: &[Spot], not_near: [f64; 3]) -> (Found, [f64; 
         .iter()
         .filter(|s| {
             s.texel.biome == Biome::Temperate
-                && (10.0..60.0).contains(&s.metres())
+                && (10.0..240.0).contains(&s.metres())
                 && s.fields.rough < 0.4
                 && s.fields.drainage < 0.1
                 && length(plus(s.ground(planet), not_near, -1.0)) > 1000.0 * VPM

@@ -231,12 +231,23 @@ mod tests {
     #[test]
     fn the_shots_are_on_the_320_km_planet() {
         let radius = f64::from(WORLD_RADIUS);
-        let relief = f64::from(PEAK) + 100.0 * VOXELS_PER_METRE;
+        // The shots keep to the 2 km (and a hundred metres of sky) that the ground was before the
+        // 12 km column (#287): a bound of the ground's own height, 8 km, would be four times
+        // looser. The one shot that is made for the tall relief is the sunlit cliff, which is
+        // about 4.5 km up; it is held to the peak.
+        let sky = 100.0 * VOXELS_PER_METRE;
+        let old_peak = 2_000.0 * VOXELS_PER_METRE;
+        let relief = sky + old_peak;
         for shot in SHOTS.iter().filter(|s| s.name != "pull-out to the Planet") {
+            let reach = if shot.name == "sunlit cliff" {
+                f64::from(PEAK)
+            } else {
+                old_peak
+            };
             for key in shot.keys {
                 let from_centre = length(key.position);
                 assert!(
-                    (from_centre - radius).abs() < relief,
+                    (from_centre - radius).abs() < sky + reach,
                     "{}: {:.0} m from the centre, the sea is {:.0} m",
                     shot.name,
                     from_centre / VOXELS_PER_METRE,
