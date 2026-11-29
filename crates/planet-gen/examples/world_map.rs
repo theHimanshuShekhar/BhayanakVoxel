@@ -1,12 +1,14 @@
 //! Generates a world map and dumps its layers as PNGs for the dev to eyeball, then prints how
-//! long it took and what it covers.
+//! long it took and what it covers: the ocean share, the land masses, the greatest summit, the
+//! massifs over 6 km, and the shares of the Landform families (the figures #290 reports).
 //!
 //! `cargo run --release -p planet-gen --example world_map -- [SIZE] [OUT_DIR] [SEED]`
 //!
 //! SIZE is the texels along a face (default 2048, the real Planet); OUT_DIR defaults to
-//! `world-map`. Each layer is drawn as the unfolded cube, with +y (north) on top, in the
-//! cross of faces below, at no more than 512 pixels a face. Neighbouring faces meet without a
-//! seam, which is how to see that the map has none.
+//! `world-map`. Each layer (elevation, the Landform family, the plates, erosion, biomes, regions)
+//! is drawn as the unfolded cube, with +y (north) on top, in the cross of faces below, at no more
+//! than 512 pixels a face. Neighbouring faces meet without a seam, which is how to see that the
+//! map has none.
 //!
 //! ```text
 //!        +y
@@ -19,7 +21,8 @@ use std::time::Instant;
 
 use brick_store::VOXELS_PER_METRE;
 use planet_gen::world_map::{
-    Biome, ELEVATION_UNITS_PER_METRE, PEAK, Regions, SEA_LEVEL, TRENCH, Texel, WorldMap,
+    Biome, ELEVATION_UNITS_PER_METRE, Family, PEAK, Regions, SEA_LEVEL, TRENCH, Texel,
+    WORLD_RADIUS, WorldMap,
 };
 
 const FACE_PIXELS: u32 = 512;
@@ -126,7 +129,50 @@ fn region_colour(texel: Texel) -> Rgb {
     rgb
 }
 
+/// The Landform family's colour (the prototype's palette), shaded a little by the height so that
+/// the ranges' ridges read.
+fn family_colour(texel: Texel) -> Rgb {
+    let base: Rgb = match texel.family {
+        Family::Range => [150, 80, 60],
+        Family::Plateau => [230, 190, 80],
+        Family::Canyon => [190, 50, 70],
+        Family::Valley => [60, 160, 90],
+        Family::Plains => [190, 215, 120],
+        Family::Coast => [240, 140, 200],
+        Family::Ocean => [30, 55, 110],
+    };
+    if texel.is_ocean() {
+        return mix(base, [8, 16, 50], -metres(texel.elevation) / trench_m());
+    }
+    mix(
+        base,
+        [255, 255, 255],
+        0.35 * metres(texel.elevation) / peak_m(),
+    )
+}
+
+/// A colour for a plate: hashed from its number, brighter if it is continental.
+fn plate_colour((plate, continental): (u8, bool)) -> Rgb {
+    let h = u32::from(plate).wrapping_mul(0x9E37_79B1) >> 8;
+    let c: Rgb = [
+        (h & 255) as u8,
+        ((h >> 8) & 255) as u8,
+        ((h >> 16) & 255) as u8,
+    ];
+    if continental {
+        mix(c, [255, 255, 255], 0.35)
+    } else {
+        mix(c, [0, 0, 40], 0.55)
+    }
+}
+
 fn dump(map: &WorldMap, path: &Path, colour: fn(Texel) -> Rgb) {
+    dump_with(map, path, |_, texel| colour(texel));
+}
+
+/// A layer that is not a texel's: `colour(index, texel)` with the texel's index (face by face,
+/// row by row).
+fn dump_with(map: &WorldMap, path: &Path, colour: impl Fn(usize, Texel) -> Rgb) {
     let face = map.size().min(FACE_PIXELS);
     let (width, height) = (4 * face, 3 * face);
     let mut pixels = vec![0u8; (width * height * 3) as usize];
@@ -135,7 +181,10 @@ fn dump(map: &WorldMap, path: &Path, colour: fn(Texel) -> Rgb) {
             for px in 0..face {
                 let s = 2.0 * (f64::from(px) + 0.5) / f64::from(face) - 1.0;
                 let t = 1.0 - 2.0 * (f64::from(py) + 0.5) / f64::from(face);
-                let rgb = colour(map.sample(cube_point((cx, cy), s, t)));
+                let direction = cube_point((cx, cy), s, t);
+                let (which, i, j) = map.locate(direction);
+                let index = index_of(map.size(), which, i, j);
+                let rgb = colour(index, map.texel(which, i, j));
                 let at = (((cy * face + py) * width + cx * face + px) * 3) as usize;
                 pixels[at..at + 3].copy_from_slice(&rgb);
             }
@@ -152,6 +201,225 @@ fn dump(map: &WorldMap, path: &Path, colour: fn(Texel) -> Rgb) {
         .unwrap();
 }
 
+fn index_of(size: u32, face: usize, i: u32, j: u32) -> usize {
+    (face * size as usize + j as usize) * size as usize + i as usize
+}
+
+fn split(size: u32, index: usize) -> (usize, u32, u32) {
+    let size = size as usize;
+    let (face, rest) = (index / (size * size), index % (size * size));
+    (face, (rest % size) as u32, (rest / size) as u32)
+}
+
+/// Labels the connected texels (four neighbours, across face edges) for which `mask` holds, by
+/// union-find with the lower index the root: a label for each texel of the mask (`u32::MAX` for
+/// the rest).
+fn label(map: &WorldMap, mask: &[bool]) -> Vec<u32> {
+    let size = map.size();
+    let mut parent: Vec<u32> = (0..mask.len() as u32).collect();
+    fn root(parent: &mut [u32], mut k: u32) -> u32 {
+        while parent[k as usize] != k {
+            parent[k as usize] = parent[parent[k as usize] as usize];
+            k = parent[k as usize];
+        }
+        k
+    }
+    for index in 0..mask.len() {
+        if !mask[index] {
+            continue;
+        }
+        let (face, i, j) = split(size, index);
+        for side in [1, 3] {
+            let (f, a, b) = map.neighbour(face, i, j, side);
+            let other = index_of(size, f, a, b);
+            if mask[other] {
+                let (x, y) = (
+                    root(&mut parent, index as u32),
+                    root(&mut parent, other as u32),
+                );
+                parent[x.max(y) as usize] = x.min(y);
+            }
+        }
+    }
+    (0..mask.len())
+        .map(|k| {
+            if mask[k] {
+                root(&mut parent, k as u32)
+            } else {
+                u32::MAX
+            }
+        })
+        .collect()
+}
+
+/// How many steps (of four-neighbour moves, across face edges) each texel is from a texel of
+/// `seed`, up to `depth`: `u32::MAX` beyond it.
+fn reach_of(map: &WorldMap, seed: &[bool], depth: u32) -> Vec<u32> {
+    let size = map.size();
+    let mut reach: Vec<u32> = seed.iter().map(|&s| if s { 0 } else { u32::MAX }).collect();
+    let mut frontier: Vec<usize> = (0..seed.len()).filter(|&k| seed[k]).collect();
+    for d in 1..=depth {
+        let mut next = Vec::new();
+        for &k in &frontier {
+            let (face, i, j) = split(size, k);
+            for side in 0..4 {
+                let (f, a, b) = map.neighbour(face, i, j, side);
+                let other = index_of(size, f, a, b);
+                if reach[other] == u32::MAX {
+                    reach[other] = d;
+                    next.push(other);
+                }
+            }
+        }
+        frontier = next;
+    }
+    reach
+}
+
+/// What the PR reports of a map (#290).
+fn report(map: &WorldMap) {
+    let size = map.size();
+    let count = 6 * (size as usize).pow(2);
+    let radius_km = f64::from(map.radius()) / VOXELS_PER_METRE / 1000.0;
+    let weight: Vec<f64> = (0..count)
+        .map(|k| {
+            let (_, i, j) = split(size, k);
+            map.texel_area(i, j)
+        })
+        .collect();
+    let total: f64 = weight.iter().sum();
+    let planet_km2 = 4.0 * std::f64::consts::PI * radius_km * radius_km;
+    let km2 = |w: f64| w / total * planet_km2;
+    let texels: Vec<Texel> = (0..count)
+        .map(|k| {
+            let (face, i, j) = split(size, k);
+            map.texel(face, i, j)
+        })
+        .collect();
+    let share = |pick: &dyn Fn(&Texel) -> bool| {
+        (0..count)
+            .filter(|&k| pick(&texels[k]))
+            .map(|k| weight[k])
+            .sum::<f64>()
+            / total
+    };
+    let ocean = share(&|t| t.is_ocean());
+    let land: f64 = 1.0 - ocean;
+    println!(
+        "ocean {:.1}% of the area, land {:.1}%",
+        ocean * 100.0,
+        land * 100.0
+    );
+    let top = texels.iter().map(|t| t.elevation).max().unwrap();
+    let bottom = texels.iter().map(|t| t.elevation).min().unwrap();
+    println!(
+        "greatest summit {:.0} m, deepest trench {:.0} m",
+        metres(top),
+        -metres(bottom)
+    );
+    // Land masses.
+    let is_land: Vec<bool> = texels.iter().map(|t| !t.is_ocean()).collect();
+    let labels = label(map, &is_land);
+    let mut area = std::collections::BTreeMap::<u32, f64>::new();
+    for k in 0..count {
+        if labels[k] != u32::MAX {
+            *area.entry(labels[k]).or_default() += weight[k];
+        }
+    }
+    let mut masses: Vec<f64> = area.values().map(|&w| km2(w)).collect();
+    masses.sort_by(|a, b| b.total_cmp(a));
+    let continents = masses.iter().filter(|&&a| a >= 50_000.0).count();
+    let islands = masses
+        .iter()
+        .filter(|&&a| (1_000.0..50_000.0).contains(&a))
+        .count();
+    println!(
+        "{continents} continents (land masses of 50 000 km2 or more), {islands} islands of 1 000 to 50 000 km2, {} smaller",
+        masses.len() - continents - islands
+    );
+    // Continents proper: the land with its necks narrower than 30 km cut (eroded 15 km, labelled).
+    {
+        let texel_km = std::f64::consts::FRAC_PI_2 * radius_km / f64::from(size);
+        let depth = (15.0 / texel_km).ceil() as u32;
+        let sea: Vec<bool> = is_land.iter().map(|&l| !l).collect();
+        let from_sea = reach_of(map, &sea, depth);
+        let core: Vec<bool> = from_sea.iter().map(|&r| r == u32::MAX).collect();
+        let pieces = label(map, &core);
+        let mut area = std::collections::BTreeMap::<u32, f64>::new();
+        for k in 0..count {
+            if pieces[k] != u32::MAX {
+                *area.entry(pieces[k]).or_default() += weight[k];
+            }
+        }
+        let mut big: Vec<f64> = area.values().map(|&w| km2(w)).collect();
+        big.sort_by(|a, b| b.total_cmp(a));
+        println!(
+            "{} continents once the necks under 30 km are cut (cores over 20 000 km2), the cores' km2: {}",
+            big.iter().filter(|&&a| a >= 20_000.0).count(),
+            big.iter()
+                .take(10)
+                .map(|a| format!("{a:.0}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    let top_masses: Vec<String> = masses.iter().take(8).map(|a| format!("{a:.0}")).collect();
+    println!("the biggest land masses, km2: {}", top_masses.join(", "));
+    // Massifs: the texels over 6 km, joined across 40 km.
+    let high = 6_000.0 * f64::from(ELEVATION_UNITS_PER_METRE);
+    let hot: Vec<usize> = (0..count)
+        .filter(|&k| f64::from(texels[k].elevation) > high)
+        .collect();
+    let texel_km = std::f64::consts::FRAC_PI_2 * radius_km / f64::from(size);
+    let depth = (40.0 / texel_km) as u32;
+    let mut reach = vec![u32::MAX; count];
+    let mut frontier: Vec<usize> = hot.clone();
+    for &k in &hot {
+        reach[k] = 0;
+    }
+    for d in 1..=depth {
+        let mut next = Vec::new();
+        for &k in &frontier {
+            let (face, i, j) = split(size, k);
+            for side in 0..4 {
+                let (f, a, b) = map.neighbour(face, i, j, side);
+                let other = index_of(size, f, a, b);
+                if reach[other] == u32::MAX {
+                    reach[other] = d;
+                    next.push(other);
+                }
+            }
+        }
+        frontier = next;
+    }
+    let near: Vec<bool> = reach.iter().map(|&r| r != u32::MAX).collect();
+    let massifs = label(map, &near);
+    let mut ids: Vec<u32> = hot.iter().map(|&k| massifs[k]).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    println!(
+        "{} massifs over 6 km ({} texels over 6 km, {:.4}% of the land)",
+        ids.len(),
+        hot.len(),
+        100.0 * hot.iter().map(|&k| weight[k]).sum::<f64>() / total / land
+    );
+    println!("land shares of the families:");
+    for family in Family::ALL {
+        if family == Family::Ocean {
+            continue;
+        }
+        println!(
+            "  {family:?} {:.1}% of the land",
+            100.0 * share(&|t| t.family == family) / land
+        );
+    }
+    println!(
+        "ocean family {:.1}% of the area",
+        100.0 * share(&|t| t.family == Family::Ocean)
+    );
+    let _ = (WORLD_RADIUS, SEA_LEVEL);
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let size: u32 = args.next().map_or(2048, |s| s.parse().expect("SIZE"));
@@ -164,34 +432,90 @@ fn main() {
     let map = WorldMap::generate(seed, size);
     println!("{size}^2 x 6 texels in {:.1?}", started.elapsed());
 
-    let count = |pred: &dyn Fn(Texel) -> bool| {
-        let mut n = 0u64;
-        for face in 0..6 {
-            for j in 0..size {
-                for i in 0..size {
-                    n += u64::from(pred(map.texel(face, i, j)));
-                }
-            }
-        }
-        100.0 * n as f64 / (6.0 * f64::from(size) * f64::from(size))
-    };
     println!("hash {:#018x}", map.content_hash());
-    println!(
-        "ocean {:.1}% of texels (SEA_LEVEL {SEA_LEVEL})",
-        count(&|t| t.is_ocean())
-    );
+    report(&map);
     for (name, biome) in [
         ("temperate", Biome::Temperate),
         ("desert", Biome::Desert),
         ("snow", Biome::Snow),
         ("volcanic", Biome::Volcanic),
     ] {
-        println!("{name} {:.1}% of texels", count(&|t| t.biome == biome));
+        let n = (0..6)
+            .flat_map(|f| (0..size).flat_map(move |j| (0..size).map(move |i| (f, i, j))))
+            .filter(|&(f, i, j)| map.texel(f, i, j).biome == biome)
+            .count();
+        println!(
+            "{name} {:.1}% of texels",
+            100.0 * n as f64 / (6.0 * f64::from(size) * f64::from(size))
+        );
     }
 
+    {
+        let mut rough: Vec<u8> = Vec::new();
+        for face in 0..6 {
+            for j in 0..size {
+                for i in 0..size {
+                    let t = map.texel(face, i, j);
+                    if !t.is_ocean() {
+                        rough.push(t.rough);
+                    }
+                }
+            }
+        }
+        rough.sort_unstable();
+        let at = |q: f64| rough[((rough.len() - 1) as f64 * q) as usize];
+        println!(
+            "land rough (of 255) at 5/25/50/75/95/99%: {} {} {} {} {} {}",
+            at(0.05),
+            at(0.25),
+            at(0.5),
+            at(0.75),
+            at(0.95),
+            at(0.99)
+        );
+    }
+    {
+        // The steepest of the four steps of a land texel, as a rise over the run (the input of
+        // the map's roughness, which is `slope / 0.12` cut to one).
+        let units =
+            f64::from(map.radius()) * f64::from(ELEVATION_UNITS_PER_METRE) / VOXELS_PER_METRE;
+        let run = units * std::f64::consts::FRAC_PI_2 / f64::from(size);
+        let mut slopes: Vec<f64> = Vec::new();
+        for face in 0..6 {
+            for j in 0..size {
+                for i in 0..size {
+                    let t = map.texel(face, i, j);
+                    if t.is_ocean() {
+                        continue;
+                    }
+                    let rise = (0..4)
+                        .map(|side| {
+                            let (f, a, b) = map.neighbour(face, i, j, side);
+                            (i32::from(t.elevation) - i32::from(map.texel(f, a, b).elevation)).abs()
+                        })
+                        .max()
+                        .unwrap();
+                    slopes.push(f64::from(rise) / run);
+                }
+            }
+        }
+        slopes.sort_by(|a, b| a.total_cmp(b));
+        let at = |q: f64| slopes[((slopes.len() - 1) as f64 * q) as usize];
+        println!(
+            "land slope at 5/25/50/75/90/95/99%: {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} {:.3}",
+            at(0.05),
+            at(0.25),
+            at(0.5),
+            at(0.75),
+            at(0.9),
+            at(0.95),
+            at(0.99)
+        );
+    }
     std::fs::create_dir_all(&out).unwrap();
     for (name, colour) in [
         ("elevation", elevation_colour as fn(Texel) -> Rgb),
+        ("family", family_colour),
         ("erosion", erosion_colour),
         ("biomes", biome_colour),
         ("regions", region_colour),
@@ -200,4 +524,8 @@ fn main() {
         dump(&map, &path, colour);
         println!("wrote {}", path.display());
     }
+    let plates = WorldMap::plate_ids(seed, size, map.radius());
+    let path = Path::new(&out).join("plates.png");
+    dump_with(&map, &path, |index, _| plate_colour(plates[index]));
+    println!("wrote {}", path.display());
 }

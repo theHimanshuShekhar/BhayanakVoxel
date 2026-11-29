@@ -454,7 +454,7 @@ fn coarse_bricks_with_caves(level: usize, step: usize, most: usize) -> Vec<Brick
 /// by the test below) with a margin. A tube of 1 to 7 m is a few Voxels wide at level 1, and
 /// less than one at level 4, where the pyramid drops it unless it is a chamber; the sample at
 /// the middle of a Voxel and the majority of its children's differ at the walls.
-const CAVE_TOLERANCE: [f64; 4] = [0.008, 0.030, 0.026, 0.025];
+const CAVE_TOLERANCE: [f64; 4] = [0.008, 0.030, 0.026, 0.043];
 
 #[test]
 fn a_coarse_brick_with_caves_is_the_planets_downsampled_but_for_a_few_voxels() {

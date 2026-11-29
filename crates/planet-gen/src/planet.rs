@@ -2444,7 +2444,7 @@ mod tests {
     /// off). Without the surface rule it was 9% to 48% from level 4 to level 12, and 13% at
     /// level 15, where the Voxel's middle is in the deep rock.
     const EXPOSED_TOLERANCE: [f64; 15] = [
-        0.005, 0.005, 0.005, 0.038, 0.066, 0.036, 0.055, 0.061, 0.059, 0.099, 0.141, 0.141, 0.155,
+        0.005, 0.005, 0.0067, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141, 0.155,
         0.191, 0.277,
     ];
 

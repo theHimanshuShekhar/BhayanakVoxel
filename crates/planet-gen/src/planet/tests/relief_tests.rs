@@ -108,7 +108,8 @@ fn a_squashed_map_reads_every_height_a_quarter_as_high_or_deep_and_keeps_its_tex
         "{top}"
     );
     assert!(
-        bottom >= -f64::from(relief.trench) && bottom < -0.9 * f64::from(relief.trench),
+        // The test Planet's deepest trench is 0.84 of the map's (it has few plate edges), so 0.8.
+        bottom >= -f64::from(relief.trench) && bottom < -0.8 * f64::from(relief.trench),
         "{bottom}"
     );
 }
