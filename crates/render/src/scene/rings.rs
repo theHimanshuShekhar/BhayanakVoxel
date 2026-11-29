@@ -1632,6 +1632,8 @@ impl Scene {
         read: Option<&HashMap<BrickCoord, Brick>>,
     ) -> Result<(), RingsFull> {
         let found = self.find_region(level, key);
+        let old_entries = found.map(|index| self.region_entries(index));
+        let old_at = |bit: usize| old_entries.as_ref().and_then(|e| e[bit]);
         // The words of the bricks that are to be mixed, end to end, and what each touched brick is
         // to be.
         let mut words = std::mem::take(&mut self.rings.as_mut().expect("a scene of rings").scratch);
@@ -1667,10 +1669,7 @@ impl Scene {
             };
             wanted.push((bit, want));
         }
-        // The bricks that are to be something else than they are. Only the bricks that are touched
-        // are looked up (a rank in the region's mask), not all 512 of them: most regions are
-        // written for a few bricks (#309).
-        let old_at = |bit: usize| found.and_then(|index| self.region_entry(index, bit));
+        // The bricks that are to be something else than they are.
         wanted.retain(|(bit, want)| {
             let old = old_at(*bit);
             match want {
@@ -1681,7 +1680,7 @@ impl Scene {
                 }
             }
         });
-        let result = self.write_region(level, key, found, &wanted, &words);
+        let result = self.write_region(level, key, found, old_entries.as_deref(), &wanted, &words);
         words.clear();
         self.rings.as_mut().expect("a scene of rings").scratch = words;
         result
@@ -1753,7 +1752,13 @@ impl Scene {
     /// brick whose tight box is not inside the one it had. A region that is one Material has the
     /// box of its whole 64 Voxels, which nothing it holds afterwards can be outside of. False is
     /// exact; true is allowed to be more than there is.
-    fn box_may_grow(&self, found: Option<usize>, changed: &[(usize, Want)], words: &[u32]) -> bool {
+    fn box_may_grow(
+        &self,
+        found: Option<usize>,
+        old: Option<&[Option<u32>]>,
+        changed: &[(usize, Want)],
+        words: &[u32],
+    ) -> bool {
         let uniform = found.is_some_and(|index| {
             self.regions[index * REGION_WORDS + REGION_FIRST_REF] & SOLID_FLAG != 0
         });
@@ -1763,7 +1768,7 @@ impl Scene {
         const WHOLE: ([u8; 3], [u8; 3]) = ([0; 3], [7; 3]);
         let tight = |mask: Option<&[u32]>| mask.and_then(crate::hw::tight_box).unwrap_or(WHOLE);
         changed.iter().any(|(bit, want)| {
-            let before = found.and_then(|index| self.region_entry(index, *bit));
+            let before = old.and_then(|entries| entries[*bit]);
             match (want, before) {
                 (Want::Absent, _) => false,
                 (_, None) => true,
@@ -1791,6 +1796,7 @@ impl Scene {
         level: usize,
         key: [i32; 3],
         found: Option<usize>,
+        old: Option<&[Option<u32>]>,
         changed: &[(usize, Want)],
         words: &[u32],
     ) -> Result<(), RingsFull> {
@@ -1798,30 +1804,30 @@ impl Scene {
             return Ok(());
         }
         self.patch().touched.insert((level, key));
-        if self.box_may_grow(found, changed, words) {
+        if self.box_may_grow(found, old, changed, words) {
             self.patch().grown.insert((level, key));
         }
         // The usual case: the same bricks are in the region, and some of them read differently, with
         // the words they had or none. Then the list of entries stays where it is, and only those
         // words are written, where they were.
-        let old_at = |bit: usize| found.and_then(|index| self.region_entry(index, bit));
-        let stays = |&(bit, ref want): &(usize, Want)| match (want, old_at(bit)) {
+        let stays = |&(bit, ref want): &(usize, Want)| match (want, old.and_then(|e| e[bit])) {
             (Want::Absent, _) | (_, None) => false,
             (Want::Solid(_), Some(_)) => true,
             (Want::Mixed(range), Some(entry)) => {
                 entry & SOLID_FLAG == 0 && self.mixed_words(entry) == range.len()
             }
         };
-        if let Some(index) = found {
+        if let (Some(index), Some(old)) = (found, old) {
             let uniform = self.regions[index * REGION_WORDS + REGION_FIRST_REF] & SOLID_FLAG != 0;
             if !uniform && changed.iter().all(stays) {
                 let first_ref = self.regions[index * REGION_WORDS + REGION_FIRST_REF] as usize;
+                let rank = |bit: usize| old[..bit].iter().filter(|e| e.is_some()).count();
                 for (bit, want) in changed {
-                    let before = self.region_entry(index, *bit).expect("the brick is there");
+                    let before = old[*bit].expect("the brick is there");
                     match want {
                         Want::Solid(entry) => {
                             self.release_brick(before);
-                            let at = first_ref + self.region_rank(index, *bit);
+                            let at = first_ref + rank(*bit);
                             self.brick_refs[at] = *entry;
                             self.patch().brick_refs.push(at..at + 1);
                         }
@@ -1845,8 +1851,7 @@ impl Scene {
         let moves = changed
             .iter()
             .any(|change| matches!(change.1, Want::Mixed(_)) && !stays(change));
-        let old_all: Vec<Option<u32>> =
-            found.map_or_else(|| vec![None; 512], |index| self.region_entries(index));
+        let old_all: Vec<Option<u32>> = old.map_or_else(|| vec![None; 512], <[_]>::to_vec);
         let mut new = old_all.clone();
         for (bit, want) in changed {
             new[*bit] = match want {
@@ -1911,26 +1916,6 @@ impl Scene {
         patch.regions.insert(index);
         patch.table.extend(new_slot);
         Ok(())
-    }
-
-    /// How many bricks of the region record at `index` come before the one at mask bit `bit`: its
-    /// place in the region's list of entries.
-    fn region_rank(&self, index: usize, bit: usize) -> usize {
-        let record = &self.regions[index * REGION_WORDS..][..REGION_WORDS];
-        let below: u32 = record[..bit / 32].iter().map(|w| w.count_ones()).sum();
-        (below + (record[bit / 32] & ((1u32 << (bit % 32)) - 1)).count_ones()) as usize
-    }
-
-    /// The `brick_refs` entry of the brick at mask bit `bit` of the region record at `index`, if
-    /// it has one: what [`Scene::region_entries`] has at `bit`, without making all 512.
-    fn region_entry(&self, index: usize, bit: usize) -> Option<u32> {
-        let record = &self.regions[index * REGION_WORDS..][..REGION_WORDS];
-        let first_ref = record[REGION_FIRST_REF];
-        if first_ref & SOLID_FLAG != 0 {
-            return Some(first_ref);
-        }
-        (record[bit / 32] >> (bit % 32) & 1 != 0)
-            .then(|| self.brick_refs[first_ref as usize + self.region_rank(index, bit)])
     }
 
     /// The `brick_refs` entry of each of the 512 bricks of the region record at `index`, in one
