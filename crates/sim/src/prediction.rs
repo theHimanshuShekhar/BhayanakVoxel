@@ -9,10 +9,11 @@
 //! in the same way.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-use brick_store::{BrickCoord, BrickStore};
+use brick_store::{Brick, BrickCoord, BrickStore};
 use net::{BodyState, ClientMessage, EditOp, Leash, MoveInput, RejectReason, ServerMessage};
 
 use crate::{
@@ -82,6 +83,23 @@ fn read(store: &SharedStore) -> RwLockReadGuard<'_, BrickStore> {
     store.read().expect("the store's lock is not poisoned")
 }
 
+/// Fewest bricks that [`Predictor::warm_for`] makes on other threads: fewer are made by the plan
+/// itself, which is a millisecond or two.
+#[cfg(not(test))]
+const WARM_FROM: usize = 64;
+#[cfg(test)]
+const WARM_FROM: usize = 4;
+
+/// Bricks in a piece of the bricks that [`Predictor::warm_for`] makes: a fixed number, whatever
+/// the number of threads.
+const WARM_PIECE: usize = 8;
+
+/// The bricks that an Edit reads, being made on other threads (see [`Predictor::warm_for`]).
+struct Warming {
+    op: EditOp,
+    made: Receiver<Vec<(BrickCoord, Brick)>>,
+}
+
 pub struct Predictor {
     store: SharedStore,
     next_client_seq: u64,
@@ -114,6 +132,8 @@ pub struct Predictor {
     cache: BrickCache,
     /// Whether Edits leave the store's coarse levels to the caller: see [`Predictor::defer_lod`].
     lod_deferred: bool,
+    /// The bricks that the ghost's Edit reads, being made: see [`Predictor::warm_for`].
+    warming: Option<Warming>,
 }
 
 impl Predictor {
@@ -139,6 +159,7 @@ impl Predictor {
             budget: EditBudget::full(),
             cache: BrickCache::new(),
             lod_deferred: false,
+            warming: None,
         }
     }
 
@@ -378,6 +399,78 @@ impl Predictor {
         )
     }
 
+    /// Whether the bricks that `op` reads where the store holds none are made, for a caller that
+    /// does not wait for them (the ghost, which is made again for each new aim, on the frame
+    /// thread). If there are few to make it says yes, and the plan makes them. If there are many
+    /// (the largest Brush at the Spawn reads some 700 bricks of ground the generator makes at 40
+    /// microseconds a brick, 13 to 18 ms on the dev box, which a frame cannot spare, #309) it
+    /// makes them on the machine's threads but one, at the lowest priority, starts them on the
+    /// first call and says no until the next call after they are done, which puts them in the cache
+    /// that [`Predictor::plan_bricks`] reads. A brick is what the store reads whichever thread makes
+    /// it, so the plan is the same, and only when the caller has it is not. A call for another
+    /// `op` lets the bricks of the last be dropped when they are done.
+    pub fn warm_for(&mut self, op: &EditOp) -> bool {
+        if let Some(warming) = &self.warming {
+            if warming.op != *op {
+                self.warming = None;
+            } else {
+                return match warming.made.try_recv() {
+                    Err(TryRecvError::Empty) => false,
+                    Ok(bricks) => {
+                        for (coord, brick) in bricks {
+                            self.cache.keep(coord, brick);
+                        }
+                        self.warming = None;
+                        true
+                    }
+                    // The thread is gone without saying: the plan makes them.
+                    Err(TryRecvError::Disconnected) => {
+                        self.warming = None;
+                        true
+                    }
+                };
+            }
+        }
+        let coords = crate::brush::bricks_read(op);
+        let missing = {
+            let store = read(&self.store);
+            Reads::new(&store)
+                .with_ground(&self.ground)
+                .with_cache(&mut self.cache)
+                .missing(&coords)
+        };
+        if missing.len() < WARM_FROM {
+            return true;
+        }
+        let (send, made) = std::sync::mpsc::channel();
+        let store = Arc::clone(&self.store);
+        let started = std::thread::Builder::new()
+            .name("ghost bricks".into())
+            .spawn(move || {
+                if let Some(start) = machine::worker_start() {
+                    start();
+                }
+                let bricks = machine::par_map_with(
+                    &missing,
+                    WARM_PIECE,
+                    machine::bulk_threads(),
+                    machine::worker_start(),
+                    // The lock is taken for each brick: a writer (the scene thread taking in what
+                    // the loader made) is never kept waiting for the whole.
+                    |&coord| read(&store).brick_at(0, coord).into_owned(),
+                );
+                let _ = send.send(missing.into_iter().zip(bricks).collect());
+            });
+        if started.is_err() {
+            return true;
+        }
+        self.warming = Some(Warming {
+            op: op.clone(),
+            made,
+        });
+        false
+    }
+
     /// Whether an Edit that changes `voxels` Voxels is within what this client counts that the
     /// server will let it change.
     pub fn can_change(&self, voxels: usize) -> bool {
@@ -587,7 +680,7 @@ impl Predictor {
 mod tests {
     use super::*;
     use crate::apply;
-    use brick_store::{Brick, Material, VoxelCoord};
+    use brick_store::{Material, VoxelCoord};
     use net::RejectReason;
 
     const STONE: Material = Material(7);
@@ -1284,5 +1377,71 @@ mod tests {
         assert!(client.take_fill_time() > Duration::ZERO);
         assert_eq!(client.take_fill_time(), Duration::ZERO);
         assert!(client.ground().covers(&far));
+    }
+
+    /// Stone below y = 0 and a rough top at y = 0: a brick that the source makes, as the store
+    /// reads one that it does not hold.
+    #[derive(Debug)]
+    struct Hills;
+
+    impl brick_store::BrickSource for Hills {
+        fn brick(&self, _level: usize, coord: BrickCoord) -> Brick {
+            match coord.0[1] {
+                ..0 => Brick::solid(STONE),
+                0 => {
+                    let mut brick = Brick::AIR;
+                    for x in 0..8u8 {
+                        for z in 0..8u8 {
+                            let height =
+                                1 + (i32::from(x) + i32::from(z) + coord.0[0]).rem_euclid(5);
+                            for y in 0..height as u8 {
+                                brick.set([x, y, z], Some(STONE));
+                            }
+                        }
+                    }
+                    brick
+                }
+                _ => Brick::AIR,
+            }
+        }
+    }
+
+    fn hills_predictor() -> Predictor {
+        let mut store = BrickStore::new();
+        store.set_source(Hills);
+        Predictor::new(store)
+    }
+
+    #[test]
+    fn the_bricks_an_edit_reads_are_made_on_other_threads_and_the_plan_is_what_it_is_without() {
+        let big = EditOp::dig_sphere(VoxelCoord([20, 3, 20]), 40);
+        let mut warmed = hills_predictor();
+        // Many bricks are missing: the first call starts them and says no, and a call says yes
+        // once they are in the cache.
+        assert!(
+            !warmed.warm_for(&big),
+            "the bricks are made, not waited for"
+        );
+        let began = Instant::now();
+        while !warmed.warm_for(&big) {
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "the bricks are made"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // They are in the cache now, so that nothing is missing, and the plan is what it is
+        // where nothing was made ahead.
+        assert!(warmed.warm_for(&big));
+        let mut plain = hills_predictor();
+        assert_eq!(warmed.plan_bricks(&big), plain.plan_bricks(&big));
+        // An Edit that reads few bricks is made by its plan, at once.
+        let small = EditOp::dig_sphere(VoxelCoord([4, 4, 4]), 1);
+        assert!(hills_predictor().warm_for(&small));
+        // A call for another Edit drops the one that was being made.
+        let mut moved = hills_predictor();
+        assert!(!moved.warm_for(&big));
+        assert!(moved.warm_for(&small));
+        assert!(moved.warming.is_none());
     }
 }

@@ -1259,10 +1259,18 @@ impl World {
         let stale = self.ghost.as_ref().is_none_or(|g| g.op != op || g.dirty);
         let waiting = self.ghost.is_some() && self.ghost_next.is_some_and(|next| now < next);
         if stale && !waiting {
-            let started = std::time::Instant::now();
-            let plan = self.predictor.plan_bricks(&op);
-            self.ghost = Some(Ghost::new(op, &plan));
-            self.ghost_next = Some(now + started.elapsed() * GHOST_BACKOFF);
+            // With a scene thread the frame thread does not make the bricks that the ghost reads
+            // when there are many: they are made on other threads, and the ghost is made when
+            // they are there, a few frames on, with what was shown before kept until then, if it
+            // is for this aim (#309).
+            if self.worker.is_none() || self.predictor.warm_for(&op) {
+                let started = std::time::Instant::now();
+                let plan = self.predictor.plan_bricks(&op);
+                self.ghost = Some(Ghost::new(op, &plan));
+                self.ghost_next = Some(now + started.elapsed() * GHOST_BACKOFF);
+            } else if self.ghost.as_ref().is_some_and(|g| g.op != op) {
+                self.ghost = None;
+            }
         }
         if let Some(ghost) = &mut self.ghost {
             // Grey if the server is known to turn it down: for what the op says, or for the

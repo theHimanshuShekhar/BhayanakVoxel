@@ -84,7 +84,7 @@ impl BrickCache {
 
     /// Keeps `brick` as the brick at `coord`, which the store reads as it does where it holds none
     /// (as [`Self::get`] makes it), if the cache does not have it.
-    fn keep(&mut self, coord: BrickCoord, brick: Brick) {
+    pub(crate) fn keep(&mut self, coord: BrickCoord, brick: Brick) {
         if self.has(coord) {
             return;
         }
@@ -182,12 +182,13 @@ impl<'a> Reads<'a> {
         self.prefetch_by(coords, machine::bulk_threads());
     }
 
-    /// [`Self::prefetch`] on `threads` threads.
-    fn prefetch_by(&mut self, coords: &[BrickCoord], threads: usize) {
-        let Some(cache) = self.cache.as_deref_mut() else {
-            return;
+    /// The bricks of `coords` that no read would find (not held, not in the character's ground,
+    /// not cached): those that a read makes. Empty without a cache, which keeps none of them.
+    pub fn missing(&self, coords: &[BrickCoord]) -> Vec<BrickCoord> {
+        let Some(cache) = self.cache.as_deref() else {
+            return Vec::new();
         };
-        let missing: Vec<BrickCoord> = coords
+        coords
             .iter()
             .copied()
             .filter(|&c| {
@@ -195,10 +196,18 @@ impl<'a> Reads<'a> {
                     && !self.ground.is_some_and(|g| g.get(c).is_some())
                     && !cache.has(c)
             })
-            .collect();
+            .collect()
+    }
+
+    /// [`Self::prefetch`] on `threads` threads.
+    fn prefetch_by(&mut self, coords: &[BrickCoord], threads: usize) {
+        let missing = self.missing(coords);
         if missing.len() < PREFETCH_FROM {
             return;
         }
+        let Some(cache) = self.cache.as_deref_mut() else {
+            return;
+        };
         let store = self.store;
         // At the priority of this thread, not the workers' (`machine::worker_start`): the frame
         // thread waits for these, and threads that the loader's workers outrank, or share the
@@ -824,6 +833,48 @@ pub fn plan_bricks(store: &BrickStore, op: &EditOp) -> Plan {
     plan_bricks_from(&mut Reads::new(store), op)
 }
 
+/// The bricks that a Dig, a Place or a Flatten of `op` reads: those of the box the Brush is in that
+/// the shape reaches. None for a Smooth, which reads them through a snapshot, and for an `op` that
+/// is no Brush. What the ghost has made ahead of its plan (see [`crate::Predictor::warm_for`]).
+pub fn bricks_read(op: &EditOp) -> Vec<BrickCoord> {
+    match Footprint::of(op) {
+        Some(footprint) if op.mode != EditMode::Smooth => reached_bricks(&footprint),
+        _ => Vec::new(),
+    }
+}
+
+/// The corners, from the Brush's centre, of what is looked at of the brick at `origin`: its box
+/// cut by the one the Brush is in (`first` to `last`).
+fn corners_of(footprint: &Footprint, first: Vec3, last: Vec3, origin: Vec3) -> (Vec3, Vec3) {
+    let from_centre = |a: usize, voxel: i64| voxel - footprint.centre[a];
+    (
+        std::array::from_fn(|a| from_centre(a, origin[a].max(first[a]))),
+        std::array::from_fn(|a| {
+            from_centre(a, (origin[a] + i64::from(BRICK_SIZE) - 1).min(last[a]))
+        }),
+    )
+}
+
+/// The bricks of the box that `footprint` is in that its shape reaches, in coordinate order.
+fn reached_bricks(footprint: &Footprint) -> Vec<BrickCoord> {
+    let (first, last) = footprint.bounds();
+    let (low, high) = bricks_of(first, last);
+    let mut reached = Vec::new();
+    for x in low[0]..=high[0] {
+        for y in low[1]..=high[1] {
+            for z in low[2]..=high[2] {
+                let coord = BrickCoord([x, y, z]);
+                let (near, far) =
+                    corners_of(footprint, first, last, coord.origin().0.map(i64::from));
+                if !footprint.misses(near, far) {
+                    reached.push(coord);
+                }
+            }
+        }
+    }
+    reached
+}
+
 /// [`plan_bricks`], reading the Planet as `reads` says (see [`Reads`]).
 ///
 /// A Dig or a Place works on the brick's occupancy, a word of 64 Voxels at a time: the candidates
@@ -847,31 +898,11 @@ pub fn plan_bricks_from(reads: &mut Reads, op: &EditOp) -> Plan {
     let mut plan = Plan::default();
     let (low, high) = bricks_of(first, last);
     // The corners, from the Brush's centre, of what is looked at of the brick at `origin`.
-    let corners = |origin: Vec3| -> (Vec3, Vec3) {
-        let from_centre = |a: usize, voxel: i64| voxel - footprint.centre[a];
-        (
-            std::array::from_fn(|a| from_centre(a, origin[a].max(first[a]))),
-            std::array::from_fn(|a| {
-                from_centre(a, (origin[a] + i64::from(BRICK_SIZE) - 1).min(last[a]))
-            }),
-        )
-    };
+    let corners = |origin: Vec3| corners_of(&footprint, first, last, origin);
     // The bricks that a Dig, a Place or a Flatten reads, which are made on several threads first
     // if the store does not hold them (a Smooth reads them through its snapshot).
     if snapshot.is_none() {
-        let mut reached = Vec::new();
-        for x in low[0]..=high[0] {
-            for y in low[1]..=high[1] {
-                for z in low[2]..=high[2] {
-                    let coord = BrickCoord([x, y, z]);
-                    let (near, far) = corners(coord.origin().0.map(i64::from));
-                    if !footprint.misses(near, far) {
-                        reached.push(coord);
-                    }
-                }
-            }
-        }
-        reads.prefetch(&reached);
+        reads.prefetch(&reached_bricks(&footprint));
     }
     for x in low[0]..=high[0] {
         for y in low[1]..=high[1] {
