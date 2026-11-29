@@ -3,6 +3,7 @@
 mod brick;
 mod coord;
 mod lod;
+mod memo;
 mod store;
 
 pub use brick::{BRICK_VOXELS, Brick, BrickView, Material, VoxelMask};
@@ -11,4 +12,5 @@ pub use lod::{
     BrickSource, Interior, children_from, children_generated, children_to_generate,
     children_with_solid,
 };
+pub use memo::{Memoized, slots_for};
 pub use store::{BrickStore, Budget, Candidate, LodRefresh, LodWork, TableSize};

@@ -445,6 +445,61 @@ fn probe_children(store: &BrickStore, level: usize, coord: BrickCoord) -> Vec<(B
         .collect()
 }
 
+/// Fewest bricks to be split that [`warm_source`] is shared among threads for: below it a thread
+/// (about 50 microseconds) costs more than the answers it works out for the scene thread (about
+/// 40 queries of a microsecond or two for each brick).
+#[cfg(not(test))]
+const WARM_FROM: usize = 32;
+#[cfg(test)]
+const WARM_FROM: usize = 2;
+
+/// Bricks in a piece of [`warm_source`]: a fixed number, whatever the number of threads.
+const WARM_PIECE: usize = 8;
+
+/// Asks the source what [`decide`] is about to ask of it for each of `keys` that is to be split:
+/// whether each brick under it that the store does not hold is solid all the way down, and has
+/// nothing but air under it, and whether each brick beside those is solid all the way down. The
+/// source's answers are what takes the time of a split (a microsecond or two each, 1.5 to 2 s of
+/// the scene thread's 9 s in a flight at 2 m, #309), and each is the same however and by whom it is
+/// asked ([`brick_store::Memoized`]), so they are worked out here on the machine's threads but
+/// one, in pieces of [`WARM_PIECE`] bricks, and the scene thread finds them in the table when it
+/// decides. What is drawn does not depend on whether this is done, or on how many threads do it.
+fn warm_source(store: &BrickStore, keys: &[Key]) {
+    warm_source_by(store, keys, machine::bulk_threads());
+}
+
+/// [`warm_source`] on `threads` threads.
+fn warm_source_by(store: &BrickStore, keys: &[Key], threads: usize) {
+    if keys.len() < WARM_FROM {
+        return;
+    }
+    let _ = machine::par_map_with(
+        keys,
+        WARM_PIECE,
+        threads,
+        machine::worker_start(),
+        |&(level, coord)| {
+            if level == 0 || !store.children_resident(level, coord) {
+                return;
+            }
+            let below = level - 1;
+            for child in coord.children() {
+                if !store.holds(below, child) {
+                    store.source_solid_below(below, child);
+                    if below > 0 {
+                        store.may_have_ground_below(below, child);
+                    }
+                }
+                for n in faces(child).filter(|n| n.parent() != coord) {
+                    if !store.holds(below, n) {
+                        store.source_solid_below(below, n);
+                    }
+                }
+            }
+        },
+    );
+}
+
 /// What a brick of `level` that is to be split is split into, given that it is `p`.
 ///
 /// The bricks under it that are in the tree. If there are none because they are all buried, it is
@@ -1911,6 +1966,13 @@ impl Selection {
     pub fn arrived(&mut self, store: &BrickStore, parents: impl IntoIterator<Item = Key>) -> Diff {
         let mut diff = Diff::default();
         let mut beside = Vec::new();
+        let parents: Vec<Key> = parents.into_iter().collect();
+        let splitting: Vec<Key> = parents
+            .iter()
+            .copied()
+            .filter(|key| self.waiting.contains(key) && self.drawn_split(*key, None))
+            .collect();
+        warm_source(store, &splitting);
         for key in parents {
             if self.waiting.remove(&key) {
                 // It was whole as a new brick that the rule splits is, so it is split as one is.
@@ -2263,6 +2325,17 @@ impl Selection {
         owed.extend(flips);
         // What changes, but not because of the flip, is revisited now, as it is when
         // there is no flip: the camera's move is not held back by a flip (#213).
+        let splitting: Vec<Key> = changing
+            .iter()
+            .filter(|(stamp, key)| {
+                self.nodes
+                    .get(key)
+                    .is_some_and(|n| n.stamp == *stamp && n.state == State::Whole)
+                    && self.drawn_split(*key, Some(false))
+            })
+            .map(|&(_, key)| key)
+            .collect();
+        warm_source(store, &splitting);
         for (stamp, key) in changing {
             if self.nodes.get(&key).is_some_and(|n| n.stamp == stamp) {
                 self.revisit(store, key, &mut diff);

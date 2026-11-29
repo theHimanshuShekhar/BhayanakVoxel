@@ -555,7 +555,8 @@ impl BrickStore {
     /// pyramid to match. Set it before holding bricks that depend on it.
     pub fn set_source(&mut self, source: impl BrickSource + 'static) {
         static SOURCES: AtomicU64 = AtomicU64::new(0);
-        self.source = Some(Arc::new(source));
+        // Every thread that asks the source shares what it is told (see [`crate::Memoized`]).
+        self.source = Some(Arc::new(crate::memo::Memoized::new(source)));
         self.source_id = SOURCES.fetch_add(1, Ordering::Relaxed) + 1;
         self.build_lod(self.coarse.len());
     }
