@@ -62,7 +62,7 @@ prints the profile it runs with on its first line (`machine: ...`).
 | 4 | `look_at_due`, `holes`, `par_map` and `map_shared`, `crates/render/src/scene/select.rs` | `MOST_THREADS = 4` (and half the machine's) for the look at due entries; `PARALLEL_FROM` 32 768; the holes: every thread walked the whole table to take every n-th node (more threads were no faster); a share a thread, so a share with a slow node left the rest idle | all `bulk_threads()`; pieces of a fixed 2 048 entries (`LOOK_PIECE`), the next free thread takes the next, results in piece order; `PARALLEL_FROM` is two pieces; the holes list the split keys in one pass and share them in pieces | 3 threads | 31 on a 32-thread machine, not 4. **Not measured on the 4090** |
 | 5 | `par_bricks` (the spawn ring, `generate_region`, `generate_planet`, `Planet::guard`) and `Planet::guard_in` (the Guard's cells), `planet-gen` | slabs of constant x (about a hundred for the spawn ring, so that a slab that held the surface left the others idle at the end) | columns of constant x and y, the next free thread takes the next; a cell a piece in `guard_in`. Output in the order of x, y, z whatever the threads (it was in no order) | `threads()` = 4 | all `threads()` |
 | 6 | `loader::workers_for`, `GUARD_WORKERS` | `cores − 2`; the Guard's background share 2 workers whatever the workers | `workers_for` is `machine::loader_workers_for`, so a constrained profile gets 2 workers on 4 threads; the Guard's share is `max(2, workers / 3)` (`guard_share`) | 2 workers; the Guard has all but one when the queue is empty, one beside it | 30 workers on a 32-thread machine, 10 on the Guard beside the queue (was 2) |
-| 7 | **Not fixed:** `Selection::arrived` and `Scene::arrive`, the scene thread's tree update (`select.rs`, `rings.rs`) | 43 to 54 s of the shot fill's 92 to 131 s, on one core: `decide` for each brick that arrived and its children was 43 s of the 131 s of the full-size fill (2.8 million decisions, 15 µs) | **A parallel plan was tried (#269) and reverted: it did not help on the 4090 and cost the frame thread** (follow-up 1) | | follow-up 1 below |
+| 7 | **Not fixed:** `Selection::arrived` and `Scene::arrive`, the scene thread's tree update (`select.rs`, `rings.rs`) | 43 to 54 s of the shot fill's 92 to 131 s, on one core: `decide` for each brick that arrived and its children was 43 s of the 131 s of the full-size fill (2.8 million decisions, 15 µs) | **A parallel plan was tried (#269) and reverted: it did not help on the 4090 and cost the frame thread** (follow-up 1). #309: the source's answers are shared by every thread (`brick_store::Memoized`, below), 43% of the scene thread's source queries hit it and `decide` fell from 12.6 to 9.3 µs a call on the dev box | | follow-up 1 below |
 | 10 | The start of the load (`load`, `crust_around`, `Scene::pack_rings`' buffers, `BrickStore::build_lod`) | 1.77 to 1.88 s to control on the dev box (the spawn ring 0.85 to 0.93 s and 0.92 to 1.00 s of setup, on one thread): the ring's table grew a dozen times over its 1.1 million bricks, `build_lod(0)` collected 1.1 million keys to remake no level, and the scene's two buffers (813 MiB at full size) were written on one thread | **1.41 to 1.53 s** (the ring 0.81 to 0.90 s, the setup 0.60 to 0.63 s): the ring's store reserves room for what it found before inserting (about 0.1 s), `build_lod(0)` returns at once (80 ms), and the buffers are made in pieces of 1 MiB on `bulk_threads()` (`rings::extended`, 0.3 s; the threads run `worker_start`, so they stay under the frame thread; `make_room` uses it, and the frame thread's copy, `mirror`, is the code it was; **a buffer that grows now keeps the old one beside the new until it is copied, where `resize` could move it in place on Linux: about 400 MiB more at the peak of the load at full size**). The same words | the same pieces on 3 threads | the load's remaining serial setup is listed in follow-up 8 |
 | 8 | The LOD bias the client starts at, `bias_for` in `bins/client/src/main.rs` | 1.0 whatever the memory | 1.0 where the machine has the room (the peak is estimated as `MEMORY_FIXED` 830 MiB + `MEMORY_SCALED` 8030 MiB / bias², fitted to the 4090's measurements, and may be 90% of the memory: **9.7 GiB free**; the 4090's 18.7 GiB has the room); coarser in the square root of the shortfall, up to 3.0, below that. The tables (`room_for`, `budget_for`, `expected_words`) scale with `d0²`, so a larger bias is a smaller resident set. A multiple of 0.05. **The report says it** (`machine.profile.starting_bias`) and a full-size real-time run of the default profile that did not start at 1.0 has `starting_bias` in `gates.over`: the gates are budgeted for 1.0 | the low-end reference (5 GiB) gets **1.5** (estimated peak 4.3 GiB, 86% of it; it was 1.35 and peaked at 5228 MiB, over the 5 GiB, before the 4090 run recalibrated the estimate); never fails, never below the Guard and the ring | the ceiling is the default 1.0: spending spare memory and GPU on quality is #230's |
 | 9 | The constrained profile's ray queries, `request_gpu_for` in `crates/render/src/lib.rs` | the adapter's | `ray_queries = false` removes `EXPERIMENTAL_RAY_QUERY` from the requested features and the experimental opt-in from the device, as the compute setting does (#260), so the compute tracer runs on any machine | the compute tracer | the adapter's |
@@ -130,6 +130,70 @@ planning is made parallel again, it has to run on `bulk_threads()` (the one trie
 crossing's p99 doubling is also the thing to look at in `make_room`'s threaded `extended` (a rebuild
 calls it), which stayed.
 
+## The scene thread on `flight at 2 m`, and the answers every thread shares (#309)
+
+At the default relief the 4090 missed 64 frames of `flight at 2 m` (9 lag side, 55 loader side) and
+182 on the low-end profile (all loader side). The scene thread is the loader's one consumer
+(ADR 0006), so a soft miss on the loader side is the scene thread falling behind the take-in.
+Profile: `a_full_size_flight_at_2_m_with_no_gpu_reports_the_cpu_by_thread`
+(`bins/client/src/bench/realtime.rs`, ignored, Linux; the full-size run with no GPU at the
+`Spawn` of the 12 km column, `PATHS="flight at 2 m"`, the process's threads sampled from
+`/proc/self/task/*/stat`, the scene thread's phases timed with `CLOCK_THREAD_CPUTIME_ID`, 1.9 µs a
+probe, which is why those figures are not in the tree). **The dev box (8 threads) was shared with
+other agents the whole time, at a load of 8 to 50: a run's miss count says who else was running as
+much as what the code does (a build with the memo gave 15 misses on a quiet box and 403 on a loaded one), so
+the CPU per call is the figure to read, and the 4090 decides.**
+
+Where the scene thread's CPU went in 10 s of the flight (one run each, quiet box, the table's
+shares are what carries over to other runs): `Selection::update` (the follow) 3.9 s,
+`relook_some` (the reband) 3.5 s, `arrived` 1.7 s, and under `show_diff` 3.7 s for 1 598 arrivals
+(2.3 ms each): `apply`'s repack of a region 2.8 s (75%), `sync_header` 0.57 s (15%), `take_patch`
+0.17 s. The scene thread was at 86% of a core: it is the bottleneck, and it is one thread.
+
+What `MAX_AHEAD` does (jobs the loader may be ahead of the take-in, 512): 128, 512 and 2 048 gave
+20, 15 and 361 misses at the default profile and 393, 445 and 423 on the low-end profile (one run
+each, with the memo below, on a shared box), so the knob does not explain the misses; it is a symptom (a longer queue is more bricks generated that the scene
+thread is not yet ready to take) and is not changed.
+
+What changed:
+
+- **`brick_store::Memoized`** (`crates/brick-store/src/memo.rs`): the source's answers
+  (`solid_below`, `air_below`, `clusters_near`, ...) are pure functions of the brick, and every
+  thread asked them again (the store's `remembered` was one thread's, for `solid_below` only; a
+  plan on fresh threads asked twice as often, follow-up 1). They are one direct-mapped table of
+  64 mutex-guarded shards, with 2^16 slots a thread of the machine (`slots_for(machine::threads())`)
+  between a floor of 2^18 slots (4 MiB; a 4-thread machine is at it) and a ceiling of 2^21 (32 MiB;
+  32 threads), allocated on first use. The table is a cache of pure functions, so a hit changes no
+  answer (a test holds the memo to the source) and the
+  goldens and the determinism hashes are unchanged. It hit 43% of the queries of the flight
+  (645 k of 1.5 million) and `decide` went from 12.6 to 9.3 µs a call.
+- **One walk of the stuck set** in `Selection::nearest_stuck_in_full` (it walked it twice).
+- **The bench reports its ground** (`streaming_real_time.runs[].ground`, schema 39): at the default
+  relief a stretched Spawn is re-picked (seed 12 at 12 km: face 5, texel [452, 551], 65 m,
+  roughness 0.82, crystal country, and `flight at 2 m` is 76% crystal country), and the report
+  says it, so that a number is read against its ground.
+- **The Edit's ghost no longer makes its bricks on the frame thread** (`Predictor::warm_for`,
+  called by `World::show_ghost_at` when the scene worker exists). The largest Edit at the Spawn
+  reads about 700 level-0 bricks the store does not hold, at about 40 µs a brick the generator
+  makes them on the frame thread, 13 to 18 ms against the real-thread test's 10 ms. Now a plan that
+  reads 16 or more such bricks has them made on `bulk_threads()` (fixed pieces of 4 through
+  `machine::par_map_with`, at the lowest priority, started by a thread of its own), and the ghost
+  is made on the first call after they are in the cache; what was shown before stays until then if
+  it is for the same aim. A brick is what the store reads whichever thread makes it, so the plan
+  is the one the serial path makes (a test holds the plan and the cache equal with and without
+  the warming; the prefetch's own test holds them equal at 1, 4 and all threads). Making them in pieces on the frame thread itself (`Reads::prefetch`,
+  the path with no scene worker) gave 4.7 to 5.5 ms on 8 CPUs and 12 to 18 ms on 4, which is why
+  the frame thread no longer waits for them. The test's figures, three runs each on the dev box:
+  the frame thread's part of the ghost 3.1 to 4.2 ms, the read of the store 0.7 to 1.1 ms, at 8 CPUs
+  and under `taskset -c 0-3`.
+
+What is not done, and its measured cost: **the write amplification of `show_diff`**. A region the
+scene thread changes by a brick has all its bricks written to a new run (`write_run`); that is
+75% of `show_diff`. Writing only the touched bricks was tried (a lookup of only those) and gained
+nothing measured, and the writes into the shared buffers are the reason a parallel `show_diff`
+is a plan and an apply (follow-up 1). It is the next cost of the scene thread's; the 4090 run of
+this PR says whether it is still the one that matters.
+
 ## Not fixed: what is not cheap, and what it measured
 
 For the owner. None is filed (the ticket said to list them).
@@ -142,9 +206,8 @@ For the owner. None is filed (the ticket said to list them).
    thread's p99 up 0.5 to 3.9 ms). What would take the work off the core without that cost: a pool
    of threads that lives between batches (`unsafe` for the borrow, which the workspace has only in
    `priority.rs`, or the store and tree behind `Arc`), planning the next batch while the tree takes
-   the last (the tree split from the plan, a larger change to ADR 0006), a per-process cache of
-   the source's answers instead of the per-thread `remembered` (a plan on fresh threads asked twice
-   as often), and `show_diff` per region on threads (it writes into the shared buffers, so it is a
+   the last (the tree split from the plan, a larger change to ADR 0006), (the per-process cache of
+   the source's answers instead of the per-thread `remembered` is done, #309, below), and `show_diff` per region on threads (it writes into the shared buffers, so it is a
    plan and an apply too). A look at the neighbours on threads was also tried and dropped: 5% of
    the calls reached 2 048 bricks. A round of 4 000 instead of 400 took the fill from 110 s to
    92.65 s (the part of `arrive` that grows with the number of rounds falls) but it changes the

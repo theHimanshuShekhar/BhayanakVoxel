@@ -4756,6 +4756,7 @@ mod tests {
                 "cold_start",
                 "edit_latency",
                 "edit_not_made",
+                "ground",
                 "hole_looks",
                 "holes",
                 "memory",

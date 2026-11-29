@@ -361,6 +361,14 @@ generation. Today's 2 km and 1 km is the default and a test holds it bit for bit
 says what ran (`peak_m`, `trench_m`, `column_m`, `max_radius_above_sea_m`,
 `interior_below_sea_m`, `stretched`).
 
+**`ground` (#309): the ground a real-time run was on.** `streaming_real_time.runs[].ground` says where
+the Spawn is and what the flights fly over, so that a run's misses can be read against its ground
+and a stretched relief's re-picked Spawn is not mistaken for a regression: `spawn` (`direction`,
+the unit vector from the centre; `face`, `texel`, `elevation_m`, `crystal_country`, `rough`) and,
+for each flight, `flights[]` (`name`, `samples`, `crystal_country_share`, `mean_rough`). It is a
+function of the world map and the paths' geometry and nothing else, it is reported and not gated,
+and the run prints the same as one line (`real time: Spawn toward ...`).
+
 **Together** (`--streaming --real-time --gen-extra-us 100 --peak-m 8000 --trench-m 4000`) the
 charge is on every brick of the taller column.
 
@@ -1712,7 +1720,7 @@ rays; those that need ray queries skip themselves, printing why, where there are
 
 ```
 {
-  "schema_version": 38,
+  "schema_version": 39,
   "build":   { "version", "commit" },          // commit: CI builds only, else null; on a PR
                                                // build it is GitHub's merge commit, not the head
   "machine": { "gpu", "device_type", "driver", "driver_info", "backend", "os", "arch",

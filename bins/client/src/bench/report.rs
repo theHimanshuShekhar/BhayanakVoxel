@@ -242,7 +242,11 @@ use super::stream::StreamReport;
 /// full-size real-time run of the default profile that started at another bias (a machine with under
 /// 9.7 GiB free starts coarser) has `starting_bias` in `streaming_real_time.gates.over`. Nothing else is
 /// changed.
-pub const SCHEMA_VERSION: u32 = 38;
+///
+/// 39 (#309) adds `streaming_real_time.runs[].ground`: the Spawn's direction, face, texel, height,
+/// crystal country and roughness, and for each flight the share of its points in crystal country
+/// and their mean roughness. Reported and not gated; nothing else is changed.
+pub const SCHEMA_VERSION: u32 = 39;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -775,7 +779,7 @@ mod tests {
                 "streaming_real_time"
             ]
         );
-        assert_eq!(json["schema_version"], 38);
+        assert_eq!(json["schema_version"], 39);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);
