@@ -17,6 +17,7 @@ mod convergence;
 mod crystals;
 mod daycycle;
 mod edits;
+mod ground;
 #[cfg(test)]
 mod landscape;
 pub(crate) mod lookdev;

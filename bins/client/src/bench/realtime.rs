@@ -56,6 +56,9 @@ use serde_json::Value;
 use sim::Predictor;
 
 use super::budget::{EXIT_OVER_BUDGET, StreamingBudgets};
+use super::ground::GroundReport;
+#[cfg(test)]
+use super::ground::SpawnGround;
 use super::process;
 use super::rt::{AccelSummary, HwFrame, PathHardware};
 use super::stream::{
@@ -1291,6 +1294,10 @@ pub struct RunReport {
     /// (or its driver) idling between frames, which the game's own frames do too; one that is the
     /// same is the work. Not gated, and not one of `paths`.
     pub unpaced_control: PathReport,
+    /// The ground the run was on (#309): the Spawn's direction, and the share of each flight in
+    /// crystal country and its mean roughness. Reported, not gated; it says what ground the other
+    /// numbers were taken on.
+    pub ground: GroundReport,
 }
 
 /// A measure against what it is held to.
@@ -1778,6 +1785,8 @@ struct Setup {
     ring: Duration,
     guard: Duration,
     guard_cells: (usize, usize),
+    /// The world map of the run, with its relief, for the report of its ground.
+    map: Arc<WorldMap>,
 }
 
 /// The Planet of the client, at full size: made as `main.rs` makes it.
@@ -1825,6 +1834,7 @@ fn build_full(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
                 loaded.guard_cells.0 + loaded.guard_cells.1,
                 loaded.guard_cells.0,
             ),
+            map: loaded.map,
         },
     })
 }
@@ -1840,6 +1850,7 @@ fn build_test(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
         bands,
         start,
         sea,
+        map,
     } = test_planet_with(hooks.asked_relief(), extra.clone());
     // The budget of the client's constants, for this `d0`, over the spawn ring that is held as well
     // (it is not scaled with `d0`).
@@ -1872,6 +1883,7 @@ fn build_test(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
             ring: Duration::ZERO,
             guard: Duration::ZERO,
             guard_cells: (0, 0),
+            map,
         },
     })
 }
@@ -2451,13 +2463,41 @@ impl Course {
         }
     }
 
-    /// The camera `metres` along `direction` from the Spawn, over the sphere the Spawn is on, at
-    /// the height of a 2 m flight and `extra` Voxels above that.
-    fn along(&self, world: &World, direction: [f64; 3], metres: f64, extra: f64) -> Camera {
+    /// The ground of the paths (#309): the Spawn and, for each of [`FLIGHTS`], what it flies over,
+    /// a point a metre along the flights that go anywhere (`flight` long, at
+    /// [`FLIGHT_METRES_PER_SECOND`]); the take-off and the turn stay over the Spawn.
+    fn ground(&self, map: &WorldMap, flight: Duration) -> GroundReport {
+        let metres = (FLIGHT_METRES_PER_SECOND * flight.as_secs_f64()).floor() as usize;
+        let along = |direction: [f64; 3]| -> Vec<[f64; 3]> {
+            (0..=metres)
+                .map(|m| self.on_sphere(direction, m as f64))
+                .collect()
+        };
+        let over_the_spawn = || vec![self.spawn.position];
+        GroundReport::of(
+            map,
+            self.spawn.position,
+            &[
+                (FLIGHTS[0], along(self.ahead)),
+                (FLIGHTS[1], along(self.right)),
+                (FLIGHTS[2], over_the_spawn()),
+                (FLIGHTS[3], over_the_spawn()),
+            ],
+        )
+    }
+
+    /// The point `metres` along `direction` from the Spawn, over the sphere the Spawn is on.
+    fn on_sphere(&self, direction: [f64; 3], metres: f64) -> [f64; 3] {
         let flat: [f64; 3] = std::array::from_fn(|a| {
             self.spawn.position[a] + direction[a] * metres * VOXELS_PER_METRE
         });
-        let on = flat.map(|c| c / norm(flat) * self.radius);
+        flat.map(|c| c / norm(flat) * self.radius)
+    }
+
+    /// The camera `metres` along `direction` from the Spawn, over the sphere the Spawn is on, at
+    /// the height of a 2 m flight and `extra` Voxels above that.
+    fn along(&self, world: &World, direction: [f64; 3], metres: f64, extra: f64) -> Camera {
+        let on = self.on_sphere(direction, metres);
         let at = over_the_ground(&world.store(), on);
         let length = norm(at);
         Camera {
@@ -3316,6 +3356,8 @@ impl<'a> Session<'a> {
     /// The paths, in order, and what they and the run cost.
     fn paths(&mut self, setup: &Setup, script: &Script) -> Result<RunReport, Box<dyn Error>> {
         let course = Course::of(&setup.spawn);
+        let ground = course.ground(&setup.map, script.flight);
+        eprintln!("real time: {}", ground.summary());
         let (cold_start, cold) = self.cold_start(setup, script)?;
         let mut paths = vec![cold];
         let sizing = self.sizing(setup)?;
@@ -3406,6 +3448,7 @@ impl<'a> Session<'a> {
             sizing,
             still_after_flight,
             unpaced_control,
+            ground,
         })
     }
 
@@ -4203,6 +4246,17 @@ mod tests {
                 holes_after_catch_up: 0,
             },
             unpaced_control: path("unpaced control", 5.0, 3.0, 0),
+            ground: GroundReport {
+                spawn: SpawnGround {
+                    direction: [0.0, 0.0, 1.0],
+                    face: 4,
+                    texel: [1024, 1024],
+                    elevation_m: 60.0,
+                    crystal_country: false,
+                    rough: 0.5,
+                },
+                flights: Vec::new(),
+            },
         };
         change(&mut run);
         run
@@ -5919,6 +5973,142 @@ mod tests {
         eprintln!("CPU seconds by thread name over the run (live threads only):");
         for (name, seconds) in names.iter().take(8) {
             eprintln!("  {name:<20} {seconds:>8.1} s");
+        }
+    }
+
+    /// The flight at 2 m and the vertical take-off at full size with no GPU, each with the CPU of
+    /// every thread of the process over the path (#309, Linux): what the scene thread and the
+    /// loader's workers did while the camera flew, and the scene thread's time by phase. The cold
+    /// start comes first (the fill takes about 2 minutes on the dev box), then each path with a
+    /// settle between.
+    ///
+    /// `GEN_EXTRA_US`, `PEAK_M` and `TRENCH_M` are the bench's hooks; `BHAYANAK_PROFILE=low-end`
+    /// is `--profile low-end`; `PATHS` is a comma list of the paths to fly (default
+    /// `flight at 2 m,vertical take-off`); `cargo test --release -p client --bin client -- --ignored
+    /// --nocapture a_full_size_flight_at_2_m`
+    #[test]
+    #[ignore = "generates the full-size world map and takes minutes: a profile, not a test"]
+    #[cfg(target_os = "linux")]
+    fn a_full_size_flight_at_2_m_with_no_gpu_reports_the_cpu_by_thread() {
+        use std::collections::BTreeMap;
+        let env = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok());
+        let hooks = GenHooks {
+            extra_us: env("GEN_EXTRA_US").map(|v| v as u32),
+            relief_m: match (env("PEAK_M"), env("TRENCH_M")) {
+                (None, None) => None,
+                (peak, trench) => Some((peak.unwrap_or(8000.0), trench.unwrap_or(4000.0))),
+            },
+        };
+        let wanted: Vec<String> = std::env::var("PATHS")
+            .unwrap_or_else(|_| "flight at 2 m,vertical take-off".to_string())
+            .split(',')
+            .map(str::to_string)
+            .collect();
+        let _ = crate::world_map();
+        // tid -> (name, utime + stime in ticks of 10 ms)
+        let threads = || -> BTreeMap<u32, (String, u64)> {
+            let mut all = BTreeMap::new();
+            for entry in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+                let Some(tid) = entry.file_name().to_str().and_then(|t| t.parse::<u32>().ok())
+                else {
+                    continue;
+                };
+                let Ok(text) = std::fs::read_to_string(entry.path().join("stat")) else {
+                    continue;
+                };
+                let (Some(open), Some(close)) = (text.find('('), text.rfind(')')) else {
+                    continue;
+                };
+                let rest: Vec<&str> = text[close + 2..].split_whitespace().collect();
+                let (Some(user), Some(system)) = (
+                    rest.get(11).and_then(|v| v.parse::<u64>().ok()),
+                    rest.get(12).and_then(|v| v.parse::<u64>().ok()),
+                ) else {
+                    continue;
+                };
+                all.insert(tid, (text[open + 1..close].to_string(), user + system));
+            }
+            all
+        };
+        let built = build_full(&hooks).expect("the full-size Planet builds");
+        eprintln!("PROFILE {}", built.setup.map.relief().peak);
+        let mut script = Script::full();
+        script.stream_slice = crate::scene_worker::BACKED_UP_SLICE;
+        let Built { world, setup, .. } = built;
+        world.set_backed_up_slice(script.stream_slice);
+        world.count_soft_misses();
+        world.measure_scene_thread();
+        let mut no_gpu = NoGpu;
+        let mut session = Session::new(world, &mut no_gpu, BUDGETS.frame_time_p99_ms);
+        let course = Course::of(&setup.spawn);
+        eprintln!("GROUND {}", course.ground(&setup.map, script.flight).summary());
+        session
+            .cold_start(&setup, &script)
+            .unwrap_or_else(|e| panic!("the cold start stopped: {e}"));
+        let spawn = setup.spawn;
+        let cap = script.between_cap;
+        let speed = FLIGHT_METRES_PER_SECOND * VOXELS_PER_METRE;
+        session.settle(&spawn, cap, "the cold start").expect("settles");
+        for name in FLIGHTS.iter().filter(|n| wanted.iter().any(|w| w == **n)) {
+            let before = threads();
+            let began = Instant::now();
+            let path = match *name {
+                "flight at 2 m" => session.path(name, script.flight, |world: &World, t: f64| {
+                    course.along(world, course.ahead, FLIGHT_METRES_PER_SECOND * t, 0.0)
+                }),
+                "flight at 50 m" => session.path(name, script.flight, |world: &World, t: f64| {
+                    course.along(
+                        world,
+                        course.right,
+                        FLIGHT_METRES_PER_SECOND * t,
+                        HIGH_METRES * VOXELS_PER_METRE,
+                    )
+                }),
+                "vertical take-off" => session.path(name, script.take_off, |_, t| Camera {
+                    position: std::array::from_fn(|a| {
+                        spawn.position[a] + spawn.horizon_up[a] * speed * t
+                    }),
+                    ..spawn
+                }),
+                other => panic!("no profile of {other}"),
+            }
+            .unwrap_or_else(|e| panic!("{name} stopped: {e}"));
+            let wall = began.elapsed().as_secs_f64();
+            let after = threads();
+            // CPU seconds over the path by thread name (loader workers grouped), and the busiest
+            // thread of each name.
+            let mut by_name: BTreeMap<String, (f64, f64, usize)> = BTreeMap::new();
+            for (tid, (name, ticks)) in &after {
+                let was = before.get(tid).map_or(0, |(_, t)| *t);
+                let seconds = ticks.saturating_sub(was) as f64 / 100.0;
+                let key = if name.starts_with("ring loader") {
+                    "ring loader".to_string()
+                } else {
+                    name.clone()
+                };
+                let e = by_name.entry(key).or_default();
+                e.0 += seconds;
+                e.1 = e.1.max(seconds);
+                e.2 += 1;
+            }
+            eprintln!("PATH {name}: {wall:.1} s wall, frame cpu p99 {:.2} ms (mean {:.2}, worst {:.2}), soft-miss frames {} (lag {}, loader {}), lag max {:.2} d0",
+                path.frame_cpu.p99_ms, path.frame_cpu.mean_ms, path.frame_cpu.worst_ms,
+                path.camera_soft_miss_frames, path.camera_soft_miss_lag_side, path.camera_soft_miss_loader_side,
+                path.scene_lag_d0_max);
+            eprintln!("  loader: generated {} arrived {} queue mean {:.0} max {}, generating {:.1} s held back {:.1} s",
+                path.generated_bricks, path.arrived_bricks, path.loader_queue_mean, path.loader_queue_max,
+                path.loader_generating_s, path.loader_held_back_s);
+            let t = &path.scene_thread;
+            eprintln!("  scene thread: follow {:.0} ms, pack {:.0} (request {:.0}, receive {:.0}, hold {:.0}, arrive {:.0}), reband {:.0}, upload {:.0}, evict {:.0}, coarse {:.0}, hole scan {:.0}",
+                t.follow_ms, t.pack_ms, t.pack_request_ms, t.pack_receive_ms, t.pack_hold_ms, t.pack_arrive_ms,
+                t.reband_ms, t.upload_ms, t.evict_ms, t.coarse_ms, t.hole_scan_ms);
+            eprintln!("  CPU by thread name over the path (seconds; busiest thread; threads; cores of wall):");
+            let mut names: Vec<_> = by_name.into_iter().collect();
+            names.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
+            for (name, (seconds, busiest, n)) in names.iter().take(8) {
+                eprintln!("    {name:<18} {seconds:>7.2} s  busiest {busiest:>6.2} s ({:>4.0}%)  {n:>3} threads  {:>5.2} cores", busiest / wall * 100.0, seconds / wall);
+            }
+            session.settle(&spawn, cap, name).expect("settles");
         }
     }
 

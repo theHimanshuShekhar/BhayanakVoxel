@@ -463,6 +463,8 @@ struct Loaded {
     guard_cells: (usize, usize),
     /// Sea level's distance from the centre, in Voxels (the horizon cap's sphere).
     sea: f64,
+    /// The world map the Planet was made from: the bench reports the ground of its paths from it.
+    map: std::sync::Arc<WorldMap>,
 }
 
 /// The Planet's spawn ring as the client and the in-process server each hold it, before the
@@ -686,6 +688,7 @@ fn load(
         guard_took,
         guard_cells,
         sea: planet.sea_radius(),
+        map: planet.shared_map(),
     })
 }
 
