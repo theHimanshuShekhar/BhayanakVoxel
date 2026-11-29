@@ -464,10 +464,7 @@ impl Predictor {
         if started.is_err() {
             return true;
         }
-        self.warming = Some(Warming {
-            op: op.clone(),
-            made,
-        });
+        self.warming = Some(Warming { op: *op, made });
         false
     }
 
