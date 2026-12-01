@@ -119,7 +119,7 @@ The table is a plan. The tickets may move a field if a measurement says so, and 
 
 ### Built in #290: plates, splines and the family field
 
-`crates/planet-gen/src/world_map/plates.rs` (stage 1, `BuildTimes::plates`) and `landform.rs` (stage 2, `BuildTimes::shape`) are the prototype's model ported on #289's toolkit. `GENERATOR_VERSION` is 9, the cache's magic `BVXWMAP3` (10 bytes a texel), and `Texel` has `family` (`Family`: range, plateau, canyon, valley, plains, coast, ocean; volcanic arrives with #257) and `variant`.
+`crates/planet-gen/src/world_map/plates.rs` (stage 1, `BuildTimes::plates`) and `landform.rs` (stage 2, `BuildTimes::shape`) are the prototype's model ported on #289's toolkit. `GENERATOR_VERSION` is 9, the cache's magic `BVXWMAP3` (10 bytes a texel), and `Texel` has `family` (`Family`: range, plateau, canyon, valley, plains, coast, ocean; volcanic arrives with #299) and `variant`.
 
 - **Stage 1** gives each texel its plate fields in 16 bits each: coast, range, plateau, rift, arc, trench, ridge and convergence. The plates are hashed best-candidate sites (the number follows the area: 2 on the test Planet, 36 at the real radius), 48% of them continental, with 8 reference continents grown from seeds and a 60 km strait between touching ones. About 52 noise calls a texel, so it is the dearest stage.
 - **Stage 2** ranks the fields by area-weighted integer histograms (the same at any thread count), puts the two giants (collisions) and the splines on top, and gives the land its ridges, hills, canyons, valleys and plateaus. The sea early-outs to the sea-floor terms, which give the same heights. The normalise then sets the ocean to 55%, squeezing the peaks and trenches into the 8 km and 4 km the relief allows.

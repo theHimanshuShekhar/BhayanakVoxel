@@ -329,6 +329,14 @@ fn report(map: &WorldMap) {
     let mut masses: Vec<f64> = area.values().map(|&w| km2(w)).collect();
     masses.sort_by(|a, b| b.total_cmp(a));
     let continents = masses.iter().filter(|&&a| a >= 50_000.0).count();
+    // The prototype's measure (#246): land masses of 20 000 km2 or more, and the share of the
+    // land that the greatest of them is (a supercontinent is a large share).
+    let land_km2 = masses.iter().sum::<f64>();
+    println!(
+        "{} continents of 20 000 km2 or more (the prototype's measure), the largest is {:.1}% of the land",
+        masses.iter().filter(|&&a| a >= 20_000.0).count(),
+        100.0 * masses.first().copied().unwrap_or(0.0) / land_km2.max(1.0)
+    );
     let islands = masses
         .iter()
         .filter(|&&a| (1_000.0..50_000.0).contains(&a))
@@ -418,6 +426,66 @@ fn report(map: &WorldMap) {
         100.0 * share(&|t| t.family == Family::Ocean)
     );
     let _ = (WORLD_RADIUS, SEA_LEVEL);
+}
+
+/// Land within 2 texels of a plate edge: its share of the land and of the texels steeper than 45
+/// degrees (a jump across the plates' edges would put steep texels there, #290 review).
+fn steep_at_edges(map: &WorldMap, plates: &[(u8, bool)]) {
+    let size = map.size();
+    let count = 6 * (size as usize).pow(2);
+    let edge: Vec<bool> = (0..count)
+        .map(|k| {
+            let (f, i, j) = split(size, k);
+            (0..4).any(|side| {
+                let (f2, a, b) = map.neighbour(f, i, j, side);
+                plates[index_of(size, f2, a, b)].0 != plates[k].0
+            })
+        })
+        .collect();
+    let reach = reach_of(map, &edge, 2);
+    // Inland only: the coast's own steps (and a coast is where a continent's plate ends) are not
+    // what the plates' edges do.
+    let sea: Vec<bool> = (0..count)
+        .map(|k| {
+            let (f, i, j) = split(size, k);
+            map.texel(f, i, j).is_ocean()
+        })
+        .collect();
+    let from_sea = reach_of(map, &sea, 3);
+    let units = f64::from(map.radius()) * f64::from(ELEVATION_UNITS_PER_METRE) / VOXELS_PER_METRE;
+    let run = units * std::f64::consts::FRAC_PI_2 / f64::from(size);
+    let (mut land, mut near_land, mut steep, mut near_steep) = (0.0, 0.0, 0.0, 0.0);
+    for k in 0..count {
+        let (f, i, j) = split(size, k);
+        let t = map.texel(f, i, j);
+        if t.is_ocean() || from_sea[k] != u32::MAX {
+            continue;
+        }
+        let w = map.texel_area(i, j);
+        // Steps to land only: the coast's drop to the sea floor is not a jump of the fields.
+        let rise = (0..4)
+            .filter_map(|side| {
+                let (f2, a, b) = map.neighbour(f, i, j, side);
+                let o = map.texel(f2, a, b);
+                (!o.is_ocean()).then(|| (i32::from(t.elevation) - i32::from(o.elevation)).abs())
+            })
+            .max()
+            .unwrap_or(0);
+        let is_steep = f64::from(rise) / run > 1.0;
+        let near = reach[k] != u32::MAX;
+        land += w;
+        steep += if is_steep { w } else { 0.0 };
+        if near {
+            near_land += w;
+            near_steep += if is_steep { w } else { 0.0 };
+        }
+    }
+    println!(
+        "inland (3+ texels from the sea) land within 2 texels of a plate edge: {:.2}% of it, holding {:.1}% of the texels over 45 degrees (which are {:.2}% of the land)",
+        100.0 * near_land / land,
+        100.0 * near_steep / steep.max(1e-9),
+        100.0 * steep / land
+    );
 }
 
 fn main() {
@@ -525,6 +593,7 @@ fn main() {
         println!("wrote {}", path.display());
     }
     let plates = WorldMap::plate_ids(seed, size, map.radius());
+    steep_at_edges(&map, &plates);
     let path = Path::new(&out).join("plates.png");
     dump_with(&map, &path, |index, _| plate_colour(plates[index]));
     println!("wrote {}", path.display());
