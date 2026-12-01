@@ -9,11 +9,12 @@
 //! in the same way.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-use brick_store::{Brick, BrickCoord, BrickStore};
+use brick_store::{Brick, BrickCoord, BrickSource, BrickStore};
 use net::{BodyState, ClientMessage, EditOp, Leash, MoveInput, RejectReason, ServerMessage};
 
 use crate::{
@@ -94,10 +95,109 @@ const WARM_FROM: usize = 4;
 /// the number of threads.
 const WARM_PIECE: usize = 8;
 
-/// The bricks that an Edit reads, being made on other threads (see [`Predictor::warm_for`]).
-struct Warming {
-    op: EditOp,
-    made: Receiver<Vec<(BrickCoord, Brick)>>,
+/// A job for [`Warmer`]: the bricks to make with the source, which is a handle that needs no lock
+/// on the store.
+struct WarmJob {
+    id: u64,
+    source: Arc<dyn BrickSource>,
+    coords: Vec<BrickCoord>,
+}
+
+/// What a [`WarmJob`] made: the bricks it got to, which are all of them unless it was stopped.
+struct WarmDone {
+    id: u64,
+    bricks: Vec<(BrickCoord, Brick)>,
+}
+
+/// One thread, kept for the life of the [`Predictor`], that makes the bricks of an Edit's ghost
+/// (see [`Predictor::warm_for`]): it takes one job at a time, the newest if several are waiting,
+/// and makes it on the machine's threads but one, at the lowest priority.
+struct Warmer {
+    jobs: Sender<WarmJob>,
+    done: Receiver<WarmDone>,
+    /// The id of the newest job: a job that is not the newest makes no more bricks.
+    newest: Arc<AtomicU64>,
+    next_id: u64,
+    /// The job being made, and the Edit it is for.
+    inflight: Option<(u64, EditOp)>,
+}
+
+impl Warmer {
+    fn spawn() -> Option<Self> {
+        let (jobs, job_rx) = std::sync::mpsc::channel::<WarmJob>();
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let newest = Arc::new(AtomicU64::new(0));
+        let seen = Arc::clone(&newest);
+        std::thread::Builder::new()
+            .name("ghost bricks".into())
+            .spawn(move || {
+                if let Some(start) = machine::worker_start() {
+                    start();
+                }
+                while let Ok(mut job) = job_rx.recv() {
+                    while let Ok(newer) = job_rx.try_recv() {
+                        job = newer;
+                    }
+                    if seen.load(Ordering::Acquire) != job.id {
+                        continue;
+                    }
+                    // No lock on the store is held here: a thread that the loader's workers
+                    // outrank, preempted while it held one, would keep the scene thread's writer
+                    // waiting, and the frame thread's read behind that writer (#309).
+                    let made = machine::par_map_with(
+                        &job.coords,
+                        WARM_PIECE,
+                        machine::bulk_threads(),
+                        machine::worker_start(),
+                        |&coord| {
+                            (seen.load(Ordering::Relaxed) == job.id)
+                                .then(|| job.source.brick(0, coord))
+                        },
+                    );
+                    let bricks = job
+                        .coords
+                        .iter()
+                        .copied()
+                        .zip(made)
+                        .filter_map(|(coord, brick)| Some((coord, brick?)))
+                        .collect();
+                    if done_tx.send(WarmDone { id: job.id, bricks }).is_err() {
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            jobs,
+            done,
+            newest,
+            next_id: 0,
+            inflight: None,
+        })
+    }
+
+    fn submit(
+        &mut self,
+        op: EditOp,
+        source: Arc<dyn BrickSource>,
+        coords: Vec<BrickCoord>,
+    ) -> bool {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.newest.store(id, Ordering::Release);
+        if self.jobs.send(WarmJob { id, source, coords }).is_err() {
+            return false;
+        }
+        self.inflight = Some((id, op));
+        true
+    }
+}
+
+impl Drop for Warmer {
+    fn drop(&mut self) {
+        // What is being made stops at its next piece, and the thread ends when its jobs do.
+        self.newest.store(u64::MAX, Ordering::Release);
+    }
 }
 
 pub struct Predictor {
@@ -132,8 +232,8 @@ pub struct Predictor {
     cache: BrickCache,
     /// Whether Edits leave the store's coarse levels to the caller: see [`Predictor::defer_lod`].
     lod_deferred: bool,
-    /// The bricks that the ghost's Edit reads, being made: see [`Predictor::warm_for`].
-    warming: Option<Warming>,
+    /// The thread that makes the bricks that the ghost's Edit reads: see [`Predictor::warm_for`].
+    warmer: Option<Warmer>,
 }
 
 impl Predictor {
@@ -159,7 +259,7 @@ impl Predictor {
             budget: EditBudget::full(),
             cache: BrickCache::new(),
             lod_deferred: false,
-            warming: None,
+            warmer: None,
         }
     }
 
@@ -401,71 +501,73 @@ impl Predictor {
 
     /// Whether the bricks that `op` reads where the store holds none are made, for a caller that
     /// does not wait for them (the ghost, which is made again for each new aim, on the frame
-    /// thread). If there are few to make it says yes, and the plan makes them. If there are many
-    /// (the largest Brush at the Spawn reads some 700 bricks of ground the generator makes at 40
-    /// microseconds a brick, 13 to 18 ms on the dev box, which a frame cannot spare, #309) it
-    /// makes them on the machine's threads but one, at the lowest priority, starts them on the
-    /// first call and says no until the next call after they are done, which puts them in the cache
-    /// that [`Predictor::plan_bricks`] reads. A brick is what the store reads whichever thread makes
-    /// it, so the plan is the same, and only when the caller has it is not. A call for another
-    /// `op` lets the bricks of the last be dropped when they are done.
+    /// thread). If there are few to generate it says yes, and the plan makes them. If there are
+    /// many (the largest Brush at the Spawn reads some 700 bricks of ground the generator makes at
+    /// 40 microseconds a brick, 13 to 18 ms on the dev box, which a frame cannot spare, #309) it
+    /// has them made on the machine's threads but one, at the lowest priority, and says no until a
+    /// call after they are done, which puts them in the cache that [`Predictor::plan_bricks`]
+    /// reads.
+    ///
+    /// One thread, kept, makes them, one job at a time, and holds no lock on the store (it makes
+    /// them with the store's source, after one short look at which bricks the store would
+    /// generate). A call for another `op` while a job is being made waits for it, and then makes
+    /// the bricks of that `op` that the cache lacks: the bricks of every job are kept, whichever
+    /// `op` it was for, so that an aim that moves a little is near what was made for the last. A
+    /// brick is what the store reads whichever thread makes it, so the plan is the same.
     pub fn warm_for(&mut self, op: &EditOp) -> bool {
-        if let Some(warming) = &self.warming {
-            if warming.op != *op {
-                self.warming = None;
-            } else {
-                return match warming.made.try_recv() {
-                    Err(TryRecvError::Empty) => false,
-                    Ok(bricks) => {
-                        for (coord, brick) in bricks {
+        if let Some(warmer) = &mut self.warmer {
+            loop {
+                match warmer.done.try_recv() {
+                    Ok(done) => {
+                        for (coord, brick) in done.bricks {
                             self.cache.keep(coord, brick);
                         }
-                        self.warming = None;
-                        true
+                        if warmer
+                            .inflight
+                            .as_ref()
+                            .is_some_and(|(id, _)| *id == done.id)
+                        {
+                            warmer.inflight = None;
+                        }
                     }
+                    Err(TryRecvError::Empty) => break,
                     // The thread is gone without saying: the plan makes them.
                     Err(TryRecvError::Disconnected) => {
-                        self.warming = None;
-                        true
+                        self.warmer = None;
+                        return true;
                     }
-                };
+                }
+            }
+            if warmer.inflight.is_some() {
+                return false;
             }
         }
         let coords = crate::brush::bricks_read(op);
-        let missing = {
+        let (missing, source) = {
             let store = read(&self.store);
-            Reads::new(&store)
+            let missing = Reads::new(&store)
                 .with_ground(&self.ground)
                 .with_cache(&mut self.cache)
-                .missing(&coords)
+                .missing(&coords);
+            (missing, store.source())
+        };
+        let Some(source) = source else {
+            return true;
         };
         if missing.len() < WARM_FROM {
             return true;
         }
-        let (send, made) = std::sync::mpsc::channel();
-        let store = Arc::clone(&self.store);
-        let started = std::thread::Builder::new()
-            .name("ghost bricks".into())
-            .spawn(move || {
-                if let Some(start) = machine::worker_start() {
-                    start();
-                }
-                let bricks = machine::par_map_with(
-                    &missing,
-                    WARM_PIECE,
-                    machine::bulk_threads(),
-                    machine::worker_start(),
-                    // The lock is taken for each brick: a writer (the scene thread taking in what
-                    // the loader made) is never kept waiting for the whole.
-                    |&coord| read(&store).brick_at(0, coord).into_owned(),
-                );
-                let _ = send.send(missing.into_iter().zip(bricks).collect());
-            });
-        if started.is_err() {
-            return true;
+        if self.warmer.is_none() {
+            self.warmer = Warmer::spawn();
         }
-        self.warming = Some(Warming { op: *op, made });
-        false
+        let sent = self
+            .warmer
+            .as_mut()
+            .is_some_and(|warmer| warmer.submit(*op, source, missing));
+        if !sent {
+            self.warmer = None;
+        }
+        !sent
     }
 
     /// Whether an Edit that changes `voxels` Voxels is within what this client counts that the
@@ -1435,10 +1537,65 @@ mod tests {
         // An Edit that reads few bricks is made by its plan, at once.
         let small = EditOp::dig_sphere(VoxelCoord([4, 4, 4]), 1);
         assert!(hills_predictor().warm_for(&small));
-        // A call for another Edit drops the one that was being made.
-        let mut moved = hills_predictor();
-        assert!(!moved.warm_for(&big));
-        assert!(moved.warm_for(&small));
-        assert!(moved.warming.is_none());
+    }
+
+    /// Calls `warm_for` until it says yes.
+    fn warmed_up(predictor: &mut Predictor, op: &EditOp) {
+        let began = Instant::now();
+        while !predictor.warm_for(op) {
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "the bricks are made"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn what_was_made_for_one_aim_is_kept_for_the_next_and_only_one_job_runs_at_a_time() {
+        let a = EditOp::dig_sphere(VoxelCoord([20, 3, 20]), 40);
+        let b = EditOp::dig_sphere(VoxelCoord([60, 3, 20]), 40);
+        let mut predictor = hills_predictor();
+        assert!(!predictor.warm_for(&a));
+        // Another aim while the first is made: it waits, and starts no second job.
+        assert!(!predictor.warm_for(&b));
+        assert_eq!(
+            predictor.warmer.as_ref().map(|w| w.next_id),
+            Some(1),
+            "one job at a time"
+        );
+        warmed_up(&mut predictor, &b);
+        // The bricks of the job for `a` are in the cache, though `b` was asked for since, and the
+        // job for `b` made what was left.
+        let kept = predictor.cache.len();
+        assert!(kept > 0);
+        let coords = crate::brush::bricks_read(&a);
+        let store = read(&predictor.store);
+        let lacks = Reads::new(&store)
+            .with_cache(&mut predictor.cache)
+            .missing(&coords);
+        drop(store);
+        assert!(
+            lacks.len() < coords.len(),
+            "{} of {}",
+            lacks.len(),
+            coords.len()
+        );
+        warmed_up(&mut predictor, &a);
+        assert!(predictor.cache.len() >= kept);
+        // The plan for either is what it is where nothing was made ahead.
+        for op in [&a, &b] {
+            assert_eq!(predictor.plan_bricks(op), hills_predictor().plan_bricks(op));
+        }
+    }
+
+    #[test]
+    fn a_job_makes_no_bricks_for_a_predictor_that_is_gone() {
+        let a = EditOp::dig_sphere(VoxelCoord([20, 3, 20]), 40);
+        let mut predictor = hills_predictor();
+        assert!(!predictor.warm_for(&a));
+        let newest = Arc::clone(&predictor.warmer.as_ref().unwrap().newest);
+        drop(predictor);
+        assert_eq!(newest.load(Ordering::Acquire), u64::MAX);
     }
 }

@@ -1858,6 +1858,8 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     let (mut store, mut ghost, mut look) = (0f64, 0f64, 0f64);
     let mut shown = 0;
     let mut clicks = Vec::new();
+    // The most frames after a click that the ghost took to show.
+    let mut latest = 0;
     for n in 0..8 {
         let mode = if n % 2 == 0 {
             EditMode::Dig
@@ -1875,18 +1877,29 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         clicks.push(ms(started));
         // The frames after: each reads the store as the character does, makes the ghost of the
         // next click, and looks at the scene, as the frame does, with the time of a frame between.
-        for _ in 0..6 {
+        // Six frames are timed, and then the frames go on until the ghost is there, up to a
+        // second: it is made on other threads, a few frames after the click, and must come.
+        let mut appeared = None;
+        for frame in 0..64 {
+            if frame >= 6 && appeared.is_some() {
+                break;
+            }
             let asked = Instant::now();
             drop(world.store());
             store = store.max(ms(asked));
             let asked = Instant::now();
             world.show_ghost(&aim, &tool(mode));
             ghost = ghost.max(ms(asked));
+            if appeared.is_none() && world.ghost().is_some() {
+                appeared = Some(frame + 1);
+            }
             let asked = Instant::now();
             world.recentre(aim.position).unwrap();
             look = look.max(ms(asked));
             std::thread::sleep(Duration::from_millis(16));
         }
+        let appeared = appeared.unwrap_or_else(|| panic!("no ghost after 64 frames (Edit {n})"));
+        latest = latest.max(appeared);
         let after = crate::world::centre_hit(world.scene(), &aim).map(|h| h.t);
         shown += usize::from(before != after);
     }
@@ -1895,7 +1908,8 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     eprintln!(
         "frame thread, 8 Edits of a cube of {radius}, in ms: click median {median:.2} worst \
          {worst:.2}; the worst read of the store {store:.2}, look at the scene (the wait for the \
-         Edit, and the paste) {look:.2}, ghost made after a click {ghost:.2}"
+         Edit, and the paste) {look:.2}, ghost made after a click {ghost:.2}, shown at the \
+         latest {latest} frames after it"
     );
     assert!(shown >= 6, "the Edits show: {shown} of 8");
     if release {

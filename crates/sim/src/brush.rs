@@ -183,7 +183,9 @@ impl<'a> Reads<'a> {
     }
 
     /// The bricks of `coords` that no read would find (not held, not in the character's ground,
-    /// not cached): those that a read makes. Empty without a cache, which keeps none of them.
+    /// not cached) and that a read makes with the source: not those that the store reads as air
+    /// without generating them (see [`BrickStore::unheld_is_made`]), which cost nothing. Empty
+    /// without a cache, which keeps none of them.
     pub fn missing(&self, coords: &[BrickCoord]) -> Vec<BrickCoord> {
         let Some(cache) = self.cache.as_deref() else {
             return Vec::new();
@@ -195,6 +197,7 @@ impl<'a> Reads<'a> {
                 self.store.brick(c).is_none()
                     && !self.ground.is_some_and(|g| g.get(c).is_some())
                     && !cache.has(c)
+                    && self.store.unheld_is_made(0, c)
             })
             .collect()
     }

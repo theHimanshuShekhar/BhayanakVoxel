@@ -354,6 +354,8 @@ pub struct World {
     ghost: Option<Ghost>,
     /// Not before this is the ghost made again for a new Edit: see [`GHOST_BACKOFF`].
     ghost_next: Option<std::time::Instant>,
+    /// When the ghost that is being waited for was first asked for: see [`World::show_ghost`].
+    ghost_began: Option<std::time::Instant>,
     /// Time spent running inputs again after the server and the prediction differed, since
     /// [`World::take_resim`].
     resim: std::time::Duration,
@@ -498,6 +500,7 @@ impl World {
             still_hold: StillHold::default(),
             ghost: None,
             ghost_next: None,
+            ghost_began: None,
             resim: std::time::Duration::ZERO,
             unshown_edit: None,
             edit_ticket: 0,
@@ -1253,6 +1256,7 @@ impl World {
     fn show_ghost_at(&mut self, camera: &Camera, tool: &Tool, now: std::time::Instant) {
         let Some(op) = self.aim(camera, tool) else {
             self.ghost = None;
+            self.ghost_began = None;
             return;
         };
         let foreseen = self.predictor.foresee(&op);
@@ -1260,16 +1264,17 @@ impl World {
         let waiting = self.ghost.is_some() && self.ghost_next.is_some_and(|next| now < next);
         if stale && !waiting {
             // With a scene thread the frame thread does not make the bricks that the ghost reads
-            // when there are many: they are made on other threads, and the ghost is made when
-            // they are there, a few frames on, with what was shown before kept until then, if it
-            // is for this aim (#309).
+            // when there are many: they are made on another thread, and the ghost is made when
+            // they are there, a few frames on. The ghost that was shown stays until then, for the
+            // aim it was made for (#309).
+            let began = *self.ghost_began.get_or_insert(std::time::Instant::now());
             if self.worker.is_none() || self.predictor.warm_for(&op) {
-                let started = std::time::Instant::now();
                 let plan = self.predictor.plan_bricks(&op);
                 self.ghost = Some(Ghost::new(op, &plan));
-                self.ghost_next = Some(now + started.elapsed() * GHOST_BACKOFF);
-            } else if self.ghost.as_ref().is_some_and(|g| g.op != op) {
-                self.ghost = None;
+                // The back-off is of the time it took from the first ask to the ghost, which is
+                // the bricks' too: what is made for a ghost is not made again at once.
+                self.ghost_next = Some(now + began.elapsed() * GHOST_BACKOFF);
+                self.ghost_began = None;
             }
         }
         if let Some(ghost) = &mut self.ghost {
@@ -1282,6 +1287,7 @@ impl World {
     /// Stops showing the ghost.
     pub fn hide_ghost(&mut self) {
         self.ghost = None;
+        self.ghost_began = None;
     }
 
     /// The Voxels the next click would change, as [`World::show_ghost`] last found them.
