@@ -294,18 +294,19 @@ fn there_are_many_islands_of_30_km_or_more() {
 /// 256 and 512, 29.3% at 1024 and 32.7% at 2048, two masses of 99.8 and 88.4 thousand km² joined
 /// by a neck of less than a texel at 256. The model with the plates' views mixed at their edges
 /// (#290's review) has the same count at every size, but a map of 1024 is the one that agrees
-/// with 2048 to a tenth of a point on all three seeds (largest share at 256, 512, 1024 and 2048:
-/// seed 3030886828 20.6, 20.6, 20.5, 20.5%; seed 7 41.9, 41.4, 40.3, 40.3%; seed 123456789 26.4,
-/// 26.7, 26.7, 26.7%), at about a quarter of the cost of 2048.
+/// with 2048 to a tenth of a point on all three seeds (largest share at 256, 512, 1024 and 2048
+/// at the continental share 0.48 and plateau push 0.5: seed 3030886828 28.7, 28.6, 28.4, 28.3%;
+/// seed 7 27.0, 26.6, 34.8, 34.7%; seed 123456789 26.5, 26.4, 26.2, 26.1%), at about a quarter of
+/// the cost of 2048.
 const CONTINENT_MAP_SIZE: u32 = 1024;
 
 /// The owner's decision of 2026-11-29 (ADR 0008): 4 to 8 continents on a seed, and no
 /// supercontinent (one test a seed, so that they run side by side). A continent is a land mass of 20 000 km² or more (the prototype's measure),
 /// and the claim is held on the three seeds the ticket's measures were made on, on the map of
-/// [`CONTINENT_MAP_SIZE`]: 8, 6 and 6 continents, the largest 20.5%, 40.3% and 26.7% of the land.
-/// Other seeds are not held to it: of eighteen seeds at 1024, 12 have 4 to 8 continents and a
-/// largest of at most 42% (`docs/terrain.md`), where two continental groups fuse at a neck, which
-/// is a known limit of the model.
+/// [`CONTINENT_MAP_SIZE`]: 6, 6 and 5 continents, the largest 28.4%, 34.8% and 26.2% of the land
+/// (7.2 points under the bound at the least). Other seeds are not held to it: of eighteen seeds at
+/// 1024, 15 have 4 to 8 continents and a largest of at most 42% (`docs/terrain.md`), where two
+/// continental groups fuse at a neck, which is a known limit of the model.
 fn four_to_eight_continents_and_no_supercontinent(seed: u64) {
     let areas = land_masses(&WorldMap::generate(seed, CONTINENT_MAP_SIZE));
     let land: f64 = areas.iter().sum();
