@@ -214,8 +214,9 @@ impl<'a> Reads<'a> {
         let store = self.store;
         // At the priority of this thread, not the workers' (`machine::worker_start`): the frame
         // thread waits for these, and threads that the loader's workers outrank, or share the
-        // cores with, would be what it waits behind.
-        let made = machine::par_map(&missing, PREFETCH_PIECE, threads, |&c| {
+        // cores with, would be what it waits behind. It is one of the threads itself, so that on
+        // a machine with no core to spare for the others it makes the pieces they are late for.
+        let made = machine::par_map_joined(&missing, PREFETCH_PIECE, threads, |&c| {
             store.brick_at(0, c).into_owned()
         });
         for (coord, brick) in missing.into_iter().zip(made) {

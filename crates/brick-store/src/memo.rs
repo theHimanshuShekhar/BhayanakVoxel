@@ -12,7 +12,7 @@
 //! It is a cache of pure functions, so what any thread is told is what asking would have told it,
 //! whatever was asked before and by whom: nothing that is generated or drawn depends on it.
 //! The table is direct-mapped (a brick takes the slot of the one that had it), split into shards
-//! with a lock each so that the threads that ask rarely wait for each other, and its size is read
+//! with a lock each that no thread waits for (a taken shard is a miss), and its size is read
 //! from the machine: a share for each thread, between a floor and a ceiling.
 
 use std::sync::Mutex;
@@ -105,8 +105,15 @@ impl<S: BrickSource> Memoized<S> {
         let (shard, at) = self.place(level, coord);
         let known = 1 << which;
         let said = 2 << which;
+        // No thread waits for a lock here: a thread that is held up while it has a shard (the
+        // loader's workers run at the lowest priority) would hold up whichever thread wants the
+        // shard, and the frame thread's click and the scene thread are among them. A shard that
+        // is taken is a miss (the answer is worked out, which is what a miss costs) and the answer
+        // is not kept (#309).
         {
-            let table = self.shards[shard].lock().unwrap_or_else(|e| e.into_inner());
+            let Some(table) = self.try_shard(shard) else {
+                return ask();
+            };
             if let Some(slot) = table.get(at)
                 && slot.bits & USED != 0
                 && slot.level as usize == level
@@ -118,7 +125,9 @@ impl<S: BrickSource> Memoized<S> {
         }
         // Not under the lock: the answer takes a microsecond or two, and may use this table again.
         let answer = ask();
-        let mut table = self.shards[shard].lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut table) = self.try_shard(shard) else {
+            return answer;
+        };
         if table.is_empty() {
             table.resize(self.per_shard, Slot::default());
         }
@@ -132,6 +141,15 @@ impl<S: BrickSource> Memoized<S> {
         }
         slot.bits |= known | if answer { said } else { 0 };
         answer
+    }
+
+    /// The shard `shard`, if no other thread has it at this moment.
+    fn try_shard(&self, shard: usize) -> Option<std::sync::MutexGuard<'_, Vec<Slot>>> {
+        match self.shards[shard].try_lock() {
+            Ok(table) => Some(table),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
     }
 }
 
@@ -239,13 +257,19 @@ mod tests {
             handle.join().unwrap();
         }
         // Four threads asked about different bricks (their z differs), 8 000 in all, each once.
-        let before = memo.inner().solid_asks.load(Ordering::Relaxed);
-        assert!(before <= 8000);
-        for t in 0..4 {
-            for x in 0..2000 {
-                memo.solid_below(0, BrickCoord([x, x / 7, t]));
+        // An answer is not kept when its shard was taken at that moment, so a few are asked
+        // again by a pass that nobody else disturbs, and kept by it.
+        assert!(memo.inner().solid_asks.load(Ordering::Relaxed) <= 8000);
+        let pass = || {
+            for t in 0..4 {
+                for x in 0..2000 {
+                    memo.solid_below(0, BrickCoord([x, x / 7, t]));
+                }
             }
-        }
+        };
+        pass();
+        let before = memo.inner().solid_asks.load(Ordering::Relaxed);
+        pass();
         // The table is direct-mapped: a few bricks that share a slot are asked again, the rest
         // (all but 1%) are not.
         let again = memo.inner().solid_asks.load(Ordering::Relaxed) - before;
@@ -260,5 +284,22 @@ mod tests {
         assert_eq!(slots_for(32), MOST_SLOTS);
         assert_eq!(slots_for(1024), MOST_SLOTS);
         assert_eq!(slots_for(usize::MAX), MOST_SLOTS);
+    }
+
+    #[test]
+    fn a_shard_that_another_thread_holds_is_not_waited_for_and_the_answer_is_what_asking_says() {
+        let memo = Memoized::with_slots(Counting::default(), 1 << 20);
+        let coord = BrickCoord([3, 4, 5]);
+        let (shard, _) = memo.place(1, coord);
+        let held = memo.shards[shard].lock().unwrap();
+        // A blocking lock would never return here: this thread holds it.
+        assert_eq!(memo.solid_below(1, coord), truth(1, coord).0);
+        assert_eq!(memo.air_below(1, coord), truth(1, coord).1);
+        drop(held);
+        // Nothing was kept while it was held: the next ask works it out and keeps it.
+        let asked = memo.inner().solid_asks.load(Ordering::Relaxed);
+        assert_eq!(memo.solid_below(1, coord), truth(1, coord).0);
+        assert_eq!(memo.solid_below(1, coord), truth(1, coord).0);
+        assert_eq!(memo.inner().solid_asks.load(Ordering::Relaxed), asked + 1);
     }
 }

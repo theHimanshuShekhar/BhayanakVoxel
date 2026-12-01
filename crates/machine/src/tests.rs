@@ -392,6 +392,33 @@ fn par_map_and_par_fill_do_not_depend_on_the_threads_or_the_piece_size() {
 }
 
 #[test]
+fn par_map_joined_is_par_map_whatever_the_threads_and_the_piece_size() {
+    let items: Vec<u32> = (0..2_003).collect();
+    let serial: Vec<u64> = items.iter().map(|&n| uneven(n as usize % 9)).collect();
+    for (piece, threads) in [(1, 1), (4, 2), (16, 4), (64, 3), (4096, 16), (100_000, 8)] {
+        let got = par_map_joined(&items, piece, threads, |&n| uneven(n as usize % 9));
+        assert_eq!(got, serial, "pieces of {piece}, {threads} threads");
+    }
+    assert!(par_map_joined(&[] as &[u32], 4, 4, |&n| n).is_empty());
+    // The caller is one of the threads: the others wait for it to have made a piece, so it does
+    // (it would not if it only waited for them), and the pieces come back in order.
+    let caller = std::thread::current().id();
+    let caller_ran = std::sync::atomic::AtomicBool::new(false);
+    let ran = par_map_joined(&[0u8, 1, 2, 3, 4, 5, 6, 7], 1, 4, |&n| {
+        if std::thread::current().id() == caller {
+            caller_ran.store(true, std::sync::atomic::Ordering::Release);
+        } else {
+            while !caller_ran.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+        }
+        n
+    });
+    assert_eq!(ran, [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert!(caller_ran.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[test]
 fn ranges_cover_a_length_in_pieces_of_a_fixed_size() {
     let r: Vec<_> = ranges(10, 4).collect();
     assert_eq!(r, [0..4, 4..8, 8..10]);
