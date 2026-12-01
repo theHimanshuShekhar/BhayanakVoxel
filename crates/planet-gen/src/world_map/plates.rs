@@ -526,6 +526,9 @@ mod tests {
     /// a Fibonacci spiral on the sphere, each stepped `step_km` along the tangent: where the step
     /// changes the plate, the step is bisected to the edge and the fields on both sides of it
     /// are compared. Also the number of such crossings.
+    /// The test places its points with `sin` and `cos`, which differ by a last bit between
+    /// platforms; the crossings it counts are bounded, not pinned, so that does not matter here.
+    #[allow(clippy::disallowed_methods)]
     fn edge_jumps(seed: u64, radius_km: f64, points: usize, step_km: f64) -> ([f64; 8], usize) {
         let (plates, warp) = plates_with_warp(seed, radius_km);
         let warped = |p: [f64; 3]| {
