@@ -1851,9 +1851,12 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
     fill(&mut world, camera.position);
     let radius = if release { sim::MAX_BRUSH_RADIUS } else { 12 };
-    // Before each Edit the camera stands this far from the ground along the first view: a Place
-    // sits on the face it hits and reaches 2R + 1 out from it, so it stops 16 Voxels short of the
-    // camera, and its centre (2R + 1 + 16 + R + 1 = 138 at most) is within the aim's reach.
+    // Before each Edit the camera stands this far from the ground along the first view. A Place
+    // is centred R + 1 out from the face it hits and turned to the local up, so how far it
+    // reaches towards the camera depends on that turn: at this Spawn it stops about 45 Voxels
+    // short, and a model of every turn and face at the Spawn's pitch never has it enclose the
+    // camera (1 Voxel short at the worst, #290's review). Every centre is within the aim's reach
+    // (138 at most, of 150). The asserts below hold that the camera is in the open.
     let gap = 2.0 * f32::from(radius) + 17.0;
     let tool = |mode| Tool {
         mode,
@@ -1869,10 +1872,10 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     // The most frames after a click that the ghost took to show.
     let mut latest = 0;
     for n in 0..8 {
-        // Two Digs to a Place: a Dig takes the ground R + 1 away and a Place brings it 2R + 1
-        // nearer, so the ground is never nearer than it was and at most 2R + 4 further (one Dig
-        // and one Place in turn would bring it R nearer each time, over the camera and the
-        // character).
+        // Two Digs to a Place: a Dig takes the ground about R + 1 away and a Place brings it about
+        // 2R + 1 nearer, so a Place lands on ground dug twice and leaves more room in front of the
+        // camera (about 46 Voxels after a Place at this Spawn, against about 17 with one Dig and
+        // one Place in turn).
         let mode = if n % 3 == 2 {
             EditMode::Place
         } else {
@@ -1925,7 +1928,7 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         let after = crate::world::centre_hit(world.scene(), &aim).map(|h| h.t);
         assert!(
             after.is_some_and(|t| t > 1.0),
-            "Edit {n} left the camera in the open: {after:?}"
+            "after Edit {n} the camera is buried (t at most 1) or looks at no ground: {after:?}"
         );
         shown += usize::from(before != after);
     }

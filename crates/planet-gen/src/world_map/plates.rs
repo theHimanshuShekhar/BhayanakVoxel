@@ -691,7 +691,7 @@ mod tests {
     /// reach. The plate's view is compared (`as_if_in`, in f64, bisected to 3 km / 2^40 of the
     /// reach), where the other plates' terms are continuous and cancel out. Cut off hard (until
     /// round 3 of #290) the convergence jumped there by up to 0.44 and `range x conv` by 0.18, over
-    /// about 68 000 crossings of each seed (the plateau belt's tail, 0.03, is hidden by the nearer
+    /// about 68 000 crossings of each seed (the plateau belt's tail, 0.018 at the push of 0.5, is hidden by the nearer
     /// plates' belts in these samples, as it is in the map). Faded to exactly zero, the worst
     /// jump is what a slope makes of the bisection's gap: at most 2.6e-11 km in the coast (slope
     /// up to 11 km/km, the warp's) and 3.3e-13 in the other fields (slope under 1 a km); the
