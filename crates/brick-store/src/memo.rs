@@ -267,8 +267,14 @@ mod tests {
                 }
             }
         };
+        let threaded = memo.inner().solid_asks.load(Ordering::Relaxed);
         pass();
         let before = memo.inner().solid_asks.load(Ordering::Relaxed);
+        // What the threads asked while they competed was kept: the undisturbed pass asks again
+        // only for the answers dropped at a taken shard and for bricks that share a slot, a few
+        // in a hundred, not the 8 000 a memo that kept nothing then would.
+        let first = before - threaded;
+        assert!(first < 800, "{first} of 8000 asked again after the threads");
         pass();
         // The table is direct-mapped: a few bricks that share a slot are asked again, the rest
         // (all but 1%) are not.

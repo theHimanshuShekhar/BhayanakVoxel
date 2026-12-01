@@ -249,6 +249,13 @@ pub struct Predictor {
     warmed: Option<EditOp>,
 }
 
+/// Whether `a` and `b` are Edits of the same tool: the same mode, Brush, Material and alignment,
+/// wherever they are. A ghost may trail the aim with an Edit of the same tool a little way off,
+/// never with one of another (#309).
+pub fn same_tool(a: &EditOp, b: &EditOp) -> bool {
+    a.mode == b.mode && a.brush == b.brush && a.material == b.material && a.alignment == b.alignment
+}
+
 impl Predictor {
     /// `store` is the client's Planet, generated from the same seed as the server's.
     pub fn new(store: BrickStore) -> Self {
@@ -607,12 +614,7 @@ impl Predictor {
     /// only an Edit of the same tool as `op` (the same mode, Brush, material and alignment), so
     /// that what trails `op` is never a different kind of Edit; anything else is `None`.
     pub fn take_warmed(&mut self, op: &EditOp) -> Option<EditOp> {
-        self.warmed.take().filter(|warmed| {
-            warmed.mode == op.mode
-                && warmed.brush == op.brush
-                && warmed.material == op.material
-                && warmed.alignment == op.alignment
-        })
+        self.warmed.take().filter(|warmed| same_tool(warmed, op))
     }
 
     /// Whether an Edit that changes `voxels` Voxels is within what this client counts that the

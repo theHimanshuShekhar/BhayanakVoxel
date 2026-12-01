@@ -1261,6 +1261,17 @@ impl World {
             self.ghost_began = None;
             return;
         };
+        // A ghost of another tool (the player changed the mode, the Brush, the Material or the
+        // alignment) is not what a click does now: it goes at once, whatever the back-off, and
+        // the ghost is made again for the tool. A change of tool is rare, so skipping the
+        // back-off for it costs little (#309).
+        if self
+            .ghost
+            .as_ref()
+            .is_some_and(|g| !sim::same_tool(&g.op, &op))
+        {
+            self.ghost = None;
+        }
         let foreseen = self.predictor.foresee(&op);
         let stale = self.ghost.as_ref().is_none_or(|g| g.op != op || g.dirty);
         let waiting = self.ghost.is_some() && self.ghost_next.is_some_and(|next| now < next);
@@ -1866,6 +1877,43 @@ mod tests {
         let up = Camera::looking_at([4016.5, 16.5, 20.5], [4016.5, 100.0, 20.5]);
         world.show_ghost_at(&up, &tool, later(82));
         assert!(world.ghost().is_none());
+    }
+
+    #[test]
+    fn a_ghost_of_another_tool_goes_at_once_whatever_the_back_off() {
+        let (mut world, _server) = world();
+        let tool = Tool::default();
+        let start = std::time::Instant::now();
+        let later = |millis| start + std::time::Duration::from_millis(millis);
+        world.show_ghost_at(&camera(), &tool, start);
+        assert_eq!(world.ghost().unwrap().op.mode, tool.mode);
+        // The back-off has not run out, and the player changes the tool: the ghost is never of
+        // the old one.
+        world.ghost_next = Some(later(80));
+        let place = Tool {
+            mode: EditMode::Place,
+            ..tool
+        };
+        assert_ne!(place.mode, tool.mode);
+        world.show_ghost_at(&camera(), &place, later(40));
+        assert!(
+            world.ghost().is_none_or(|g| g.op.mode == EditMode::Place),
+            "a ghost of the old tool while the back-off runs"
+        );
+        // A new size is another Brush: the same.
+        world.show_ghost_at(&camera(), &place, later(200));
+        let bigger = Tool {
+            radius: place.radius + 4,
+            ..place
+        };
+        world.ghost_next = Some(later(400));
+        world.show_ghost_at(&camera(), &bigger, later(240));
+        assert!(
+            world
+                .ghost()
+                .is_none_or(|g| sim::same_tool(&g.op, &world.aim(&camera(), &bigger).unwrap())),
+            "a ghost of the old Brush while the back-off runs"
+        );
     }
 
     #[test]
