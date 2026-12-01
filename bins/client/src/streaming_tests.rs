@@ -1944,7 +1944,7 @@ fn the_ghost_stays_up_while_the_aim_sweeps_and_is_for_the_aim_when_it_rests() {
         },
         ..Tool::default()
     };
-    let step = 0.4 * VOXELS_PER_METRE as f64;
+    let step = 0.4 * VOXELS_PER_METRE;
     // The first ghost may take a few frames; after it, there is one at every frame.
     let mut up = false;
     let mut ops = std::collections::BTreeSet::new();
