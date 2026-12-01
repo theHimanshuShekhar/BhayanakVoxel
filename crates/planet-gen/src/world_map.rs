@@ -219,7 +219,7 @@ pub enum Family {
     Plateau,
     /// A narrow cut through a tableland or upland. #291's erosion refines it.
     Canyon,
-    /// A broad cut along the foot of a range, or a rift. #291's erosion refines it.
+    /// A broad cut along the foot of a range. #291's erosion refines it.
     Valley,
     /// Lowland, and the plains of the continents' middles.
     Plains,

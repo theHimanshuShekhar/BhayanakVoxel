@@ -11,8 +11,8 @@
 //! between two plates is **converging**, **separating** or **subducting** by their motions: the
 //! relative velocity along the line between their sites. A converging edge between continents
 //! raises a range, one between a continent and an ocean raises a coast range and a trench, between
-//! oceans the overriding plate gets an island arc and the other a trench; a separating edge opens
-//! a rift on land and a ridge at sea.
+//! oceans the overriding plate gets an island arc and the other a trench; a separating edge between oceans
+//! raises a ridge at sea (the prototype's C2 has no rift on land, so neither has this).
 //!
 //! The sites, which plates are continental, and the motions are made once, serially, from the seed
 //! with a small private generator (a few hundred draws, so not a stage that scales); what a point
@@ -20,7 +20,7 @@
 
 use machine::par_fill;
 
-use super::landform::bell;
+use super::landform::{bell, smoothstep};
 use super::{PIECE, area_weights, centre, join, split, step};
 use crate::noise::Warp;
 
@@ -40,13 +40,26 @@ pub const MAX_PLATES: usize = 255;
 const PROBE: u32 = 64;
 
 /// The share of the Planet's area that the continental plates are grown to (the prototype's `LP_T`).
-const CONTINENTAL_SHARE: f64 = 0.48;
+const CONTINENTAL_SHARE: f64 = 0.65;
 
 /// Continents of the reference Planet: the continental plates are grown from this many seeds.
 const REFERENCE_CONTINENTS: f64 = 8.0;
 
 /// How wide a strait is between two continents that touch, in km (the prototype's `LP_S`).
 const STRAIT_KM: f64 = 60.0;
+
+/// How much deeper the strait is at the very edge between two continents, in km of the distance to
+/// the coast, and the width of that deepening (sigma of its bell, km). The coast's noise moves a
+/// coast by 50 km or more, which closes a plain strait of 60 km (so two continents were one land
+/// mass); the deepening is what the noise cannot close, and it is narrow so that it takes little
+/// land from the continents (a wide one lowers the sea level that keeps 55% of the Planet ocean
+/// and the land creeps over the oceanic plates and joins the continents again). #290's
+/// measurements are in `docs/terrain.md`.
+const STRAIT_DEEPENING_KM: f64 = 150.0;
+const STRAIT_DEEPENING_WIDTH_KM: f64 = 40.0;
+
+/// The width over which a term that only one side of an edge has rises from zero at the edge, in km.
+const EDGE_RAMP_KM: f64 = 30.0;
 
 /// The farthest from an edge that it is felt, in km.
 const EDGE_REACH_KM: f64 = 380.0;
@@ -134,8 +147,6 @@ pub struct PlateOut {
     pub range: f32,
     /// A plateau on the overriding plate, behind a collision.
     pub plateau: f32,
-    /// The rift where two continental plates separate.
-    pub rift: f32,
     /// An island arc, on the overriding oceanic plate at a subduction.
     pub arc: f32,
     /// A trench, where a plate is overridden.
@@ -322,8 +333,10 @@ impl Plates {
             if other_continental != own_continental {
                 coast = coast.min(db);
             } else if own_continental && self.group[j] != self.group[own] {
-                // Touching continents get a strait between them.
-                coast = coast.min(db - STRAIT_KM);
+                // Touching continents get a strait between them, deepest at the edge.
+                coast = coast.min(
+                    db - STRAIT_KM - STRAIT_DEEPENING_KM * bell(db, 0.0, STRAIT_DEEPENING_WIDTH_KM),
+                );
             }
             if db > EDGE_REACH_KM {
                 continue;
@@ -334,20 +347,26 @@ impl Plates {
             let conv = (dot(sub(v_own, v_j), t) / 1.25).clamp(-1.0, 1.0);
             let over = self.rank[own] > self.rank[j];
             let (closing, opening) = (conv.max(0.0), (-conv).max(0.0));
+            // Terms that only one side of an edge has are zero at the edge, so that the fields
+            // are continuous across it (a jump there is a cliff along the plates' edge).
+            let off_edge = |width: f64| smoothstep(0.0, width, db);
             match (own_continental, other_continental) {
                 (true, true) => {
                     out.range = out.range.max((closing * bell(db, 0.0, 52.0)) as f32);
                     if over {
-                        out.plateau = out.plateau.max((closing * bell(db, 150.0, 85.0)) as f32);
+                        out.plateau = out
+                            .plateau
+                            .max((closing * bell(db, 150.0, 85.0) * off_edge(EDGE_RAMP_KM)) as f32);
                     }
-                    out.rift = out.rift.max((opening * bell(db, 0.0, 26.0)) as f32);
                     out.conv = out.conv.max(closing as f32);
                 }
                 (true, false) => {
-                    out.range = out.range.max((closing * bell(db, 40.0, 38.0)) as f32);
-                    out.plateau = out
-                        .plateau
-                        .max((0.7 * closing * bell(db, 150.0, 80.0)) as f32);
+                    out.range = out
+                        .range
+                        .max((closing * bell(db, 40.0, 38.0) * off_edge(EDGE_RAMP_KM)) as f32);
+                    out.plateau = out.plateau.max(
+                        (0.7 * closing * bell(db, 150.0, 80.0) * off_edge(EDGE_RAMP_KM)) as f32,
+                    );
                     out.conv = out.conv.max((0.7 * closing) as f32);
                 }
                 (false, true) => {

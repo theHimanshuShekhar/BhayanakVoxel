@@ -16,7 +16,7 @@
 //! **The stages**, each timed in [`Times`]:
 //! 1. *plates*: the plates ([`Plates::new`]) and, for every texel, what the plates make of it, with
 //!    the noise fields that the next stages need (coast, arcs, erosion field, plateau selector),
-//!    kept as 16-bit numbers (26 bytes a texel) between the stages;
+//!    kept as 16-bit numbers (24 bytes a texel) between the stages;
 //! 2. *shape*: the continentalness is calibrated so that 55% of the area is below zero, and the
 //!    other two fields are made uniform on `[-1, 1]` (the rank of a value among the area is a
 //!    lookup in a histogram); then each texel's height, Landform family and variant follow from the
@@ -34,7 +34,8 @@ use machine::{par_fill, par_fold};
 
 use super::plates::{PlateOut, Plates, dot, length, scale, sub};
 use super::{
-    PEAK_UNITS, PIECE, TRENCH_UNITS, area_weights, centre, split, units as elevation_units,
+    ELEVATION_UNITS_PER_METRE, PEAK_UNITS, PIECE, TRENCH_UNITS, area_weights, centre, split,
+    units as elevation_units,
 };
 use crate::noise::{Fbm, Ridges, Spline, Warp, salt};
 
@@ -135,6 +136,8 @@ struct Noises {
     /// Moves the coasts, the archipelagos' chains.
     coast: Warp,
     coast_noise: Field,
+    /// Moves the chains of islands (their own, as the prototype's: the coast's warp is not).
+    chain_warp: Warp,
     arc_line: Field,
     arc_mask: Field,
     arc_patch: Field,
@@ -164,6 +167,7 @@ impl Noises {
             plates: Warp::new(salt(s, 1), 1.0 / 240.0, [2, 3], [40.0, 90.0]),
             coast: Warp::new(salt(s, 2), 1.0 / 250.0, [1, 3], [50.0, 55.0]),
             coast_noise: Field::new(s, 3, 115.0, 4, 0.5),
+            chain_warp: Warp::new(salt(s, 21), 1.0 / 190.0, [1, 1], [10.0, 70.0]),
             arc_line: Field::new(s, 4, 165.0, 2, 0.4),
             arc_mask: Field::new(s, 5, 90.0, 2, 0.5),
             arc_patch: Field::new(s, 6, 85.0, 2, 0.5),
@@ -294,7 +298,7 @@ impl Rank {
 // ---------------------------------------------------------------------------------------------
 // Stage 1: the plates and the noise fields.
 
-/// What stage 1 keeps of a texel: 16-bit numbers, so that the model at the map's size needs 26
+/// What stage 1 keeps of a texel: 16-bit numbers, so that the model at the map's size needs 24
 /// bytes a texel between the stages (`size`² × 6 texels).
 #[derive(Clone, Copy, Debug, Default)]
 struct Cell {
@@ -307,7 +311,7 @@ struct Cell {
     plateau_noise: i16,
     /// In 1/65535, each: the chains of islands the noise makes, the plates' own island arc (and
     /// the arc cut to patches), a trench, a mid-ocean ridge, a collision belt, a plateau behind
-    /// it, a rift, and how hard the plates collide.
+    /// it, and how hard the plates collide.
     chains: u16,
     island: u16,
     arc: u16,
@@ -315,7 +319,6 @@ struct Cell {
     ridge: u16,
     range: u16,
     plateau: u16,
-    rift: u16,
     conv: u16,
 }
 
@@ -362,7 +365,10 @@ impl Model {
         let out: PlateOut = self.plates.at(n.plates.apply(p, up));
         let q = n.coast.apply(p, up);
         let wander = n.coast_noise.at(q);
-        let line = 1.0 - (n.arc_line.at(q) * 3.6).abs().min(1.0);
+        let line = 1.0
+            - (n.arc_line.at(n.chain_warp.apply(p, up)) * 3.6)
+                .abs()
+                .min(1.0);
         let chains = smoothstep(0.78, 0.93, line) * smoothstep(-0.25, 0.08, n.arc_mask.at(p));
         let patch = smoothstep(-0.12, 0.2, n.arc_patch.at(p));
         let u = n.upland.apply(p, up);
@@ -378,7 +384,6 @@ impl Model {
             ridge: unit16(f64::from(out.ridge)),
             range: unit16(f64::from(out.range)),
             plateau: unit16(f64::from(out.plateau)),
-            rift: unit16(f64::from(out.rift)),
             conv: unit16(f64::from(out.conv)),
         }
     }
@@ -404,7 +409,12 @@ fn island_band(base: f64, edge: (f64, f64)) -> f64 {
 fn raw_continentalness(cell: &Cell, spread: f64) -> f64 {
     let base = base_field(cell, spread);
     let band = island_band(base, (-0.6, -0.3));
-    base + 1.5 * band * from16(cell.chains) + 2.0 * from16(cell.island)
+    // The plates' island arcs lift themselves clear of the sea, but not in the shallows by a
+    // coast: there an arc is a bridge that joins two continents (the prototype's arcs did not
+    // fade, and 4 to 8 continents became 2 or 3 land masses; #290's measurements are in
+    // `docs/terrain.md`).
+    let offshore = 1.0 - smoothstep(-0.6, -0.3, base);
+    base + 1.5 * band * from16(cell.chains) + 2.0 * from16(cell.island) * offshore
 }
 
 /// How the model sees a cell once the fields are calibrated.
@@ -416,7 +426,6 @@ struct Fields {
     trench: f64,
     ridge: f64,
     range: f64,
-    rift: f64,
     conv: f64,
 }
 
@@ -448,7 +457,7 @@ impl Ranks {
         let e0 = -1.0 + 2.0 * self.e.of(from_signed16(cell.erosion));
         let e = (e0 * 0.8 - 1.5 * belt * (0.5 + 0.5 * conv) + 0.1).clamp(-2.2, 1.0);
         let p0 = -1.0 + 2.0 * self.plateau.of(from_signed16(cell.plateau_noise));
-        let plateau_selector = (p0 + 0.2 * from16(cell.plateau)).clamp(-1.0, 1.4);
+        let plateau_selector = (p0 + PLATEAU_PUSH * from16(cell.plateau)).clamp(-1.0, 1.4);
         Fields {
             c,
             e,
@@ -457,7 +466,6 @@ impl Ranks {
             trench: from16(cell.trench),
             ridge: from16(cell.ridge),
             range: belt,
-            rift: from16(cell.rift),
             conv,
         }
     }
@@ -469,10 +477,16 @@ struct Giants {
     at: [[f64; 3]; 2],
 }
 
+/// How much the plateau's belt behind a collision pushes the plateau selector (the prototype's
+/// `LP_PW`).
+const PLATEAU_PUSH: f64 = 1.2;
+/// The crest of a range is cut to this height, in metres (the prototype's `min(4600)`).
+const CREST_CAP: f64 = 4600.0;
+
 /// How far a giant range reaches, in km (sigma of its bell).
 const GIANT_REACH_KM: f64 = 85.0;
 /// The height a giant range adds to its crest, in metres.
-const GIANT_HEIGHT: f64 = 7400.0;
+const GIANT_HEIGHT: f64 = 4700.0;
 
 impl Giants {
     /// The weight of the giants at a point: 1 at the middle of one.
@@ -520,7 +534,7 @@ fn shape(model: &Model, giants: &Giants, f: &Fields, p: [f64; 3], up: [f64; 3]) 
     // Ridges, from #289's slope-warped folded noise, as a share of the crest's height.
     let ridge_value = n.ridges.value(p, up);
     let rid = pow_1_25(((ridge_value + 1.2) / 1.4).clamp(0.0, 1.0));
-    let amp = n.amplitude.eval(&[e]).min(3600.0);
+    let amp = n.amplitude.eval(&[e]).min(CREST_CAP);
     let giant_weight = giants.near(up, model.radius_km) * f.range.sqrt().min(1.0);
     let giant = GIANT_HEIGHT * giant_weight * (0.15 + 0.85 * rid) * smoothstep(0.0, 0.08, c);
     let crest = mt * amp * (0.06 + 0.94 * rid) + giant;
@@ -538,10 +552,10 @@ fn shape(model: &Model, giants: &Giants, f: &Fields, p: [f64; 3], up: [f64; 3]) 
         pm.max(0.7 * smoothstep(0.3, 0.7, c) * (1.0 - mt)),
     ) * gate;
     let canyon = cmask * (1.0 - smoothstep(0.0, 0.05, cg.abs()));
-    // Valleys: broad cuts along the foot and through the middle of the ranges, and rifts.
+    // Valleys: broad cuts along the foot and through the middle of the ranges.
     let vg = n.valley_line.at(n.valley_warp.apply(p, up));
     let vmask = smoothstep(0.03, 0.2, rugged * inland) * (1.0 - smoothstep(0.55, 0.95, mt));
-    let valley = (vmask * (1.0 - smoothstep(0.0, 0.06, vg.abs()))).max(f.rift * land);
+    let valley = vmask * (1.0 - smoothstep(0.0, 0.06, vg.abs()));
     let base = n.base.eval(&[c]);
     let hills = n.hills_fine.at(p) + 1.6 * n.hills_broad.at(p);
     let rough = 70.0 + 220.0 * (1.0 - smoothstep(-0.3, 0.2, e));
@@ -747,8 +761,10 @@ fn find_giants(model: &Model, cells: &[Cell], ranks: &Ranks) -> Giants {
 /// The shift that puts [`OCEAN_SHARE`] of the area below sea level, and the soft limits of the
 /// summit and the trench: elevation in units of 25 cm.
 fn place_sea(shaped: &[Shaped], weights: &[u32], threads: usize) -> Vec<i16> {
+    // The elevation is an `i16`: the histogram of the heights is over what one holds, and the
+    // limit is applied to the heights that are brought to sea level, after the shift.
     const LIMIT: i32 = 1 << 15;
-    let units = |h: f32| ((f64::from(h) * 4.0).round() as i32).clamp(-LIMIT + 1, LIMIT - 1);
+    let raw = |h: f32| (f64::from(h) * f64::from(ELEVATION_UNITS_PER_METRE)).round() as i32;
     let face = weights.len();
     let parts = par_fold(
         shaped.len().div_ceil(PIECE),
@@ -756,10 +772,11 @@ fn place_sea(shaped: &[Shaped], weights: &[u32], threads: usize) -> Vec<i16> {
         || (vec![0u64; 2 * LIMIT as usize], i32::MAX, i32::MIN),
         |(area, lo, hi), piece| {
             for index in piece * PIECE..((piece + 1) * PIECE).min(shaped.len()) {
-                let u = units(shaped[index].height);
-                area[(u + LIMIT) as usize] += u64::from(weights[index % face]);
-                *lo = (*lo).min(u);
-                *hi = (*hi).max(u);
+                let r = raw(shaped[index].height);
+                area[(r.clamp(-LIMIT + 1, LIMIT - 1) + LIMIT) as usize] +=
+                    u64::from(weights[index % face]);
+                *lo = (*lo).min(r);
+                *hi = (*hi).max(r);
             }
         },
     );
@@ -795,13 +812,13 @@ fn place_sea(shaped: &[Shaped], weights: &[u32], threads: usize) -> Vec<i16> {
     };
     let mut out = vec![0i16; shaped.len()];
     par_fill(&mut out, PIECE, threads, |index| {
-        let v = units(shaped[index].height) - sea;
+        let v = raw(shaped[index].height) - sea;
         let e = if v >= 0 {
             squeeze(v, peak_knee, PEAK_UNITS, top)
         } else {
             -squeeze(-v, trench_knee, TRENCH_UNITS, bottom)
         };
-        e as i16
+        e.clamp(-LIMIT + 1, LIMIT - 1) as i16
     });
     out
 }
