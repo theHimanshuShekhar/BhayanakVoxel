@@ -40,7 +40,7 @@ pub const MAX_PLATES: usize = 255;
 const PROBE: u32 = 64;
 
 /// The share of the Planet's area that the continental plates are grown to (the prototype's `LP_T`).
-const CONTINENTAL_SHARE: f64 = 0.65;
+const CONTINENTAL_SHARE: f64 = 0.48;
 
 /// Continents of the reference Planet: the continental plates are grown from this many seeds.
 const REFERENCE_CONTINENTS: f64 = 8.0;
