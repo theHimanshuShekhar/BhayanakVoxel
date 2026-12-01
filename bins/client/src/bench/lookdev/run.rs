@@ -535,7 +535,17 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         let t = Instant::now();
         eprintln!("[{n}] {}: building the place", shot.name);
         let site = shot.keys[0].position;
-        let mut store = planet.crust_around(site, RING, crate::RING_LEVELS - 1);
+        // The full run's ring is the shot's own place. A short run's sites are in empty space,
+        // above whatever the test Planet has in that direction: where that is deep sea, a ring
+        // about it is a column of water 2.7 km tall at a slant, whose bounding box has 32 billion
+        // bricks (it took 461 s to make the first shot's, after #290 moved the test Planet's
+        // sea), so the short run's ring is the test Planet's Spawn, as every other test's is.
+        let ring_at = if options.short {
+            planet.spawn(RING)
+        } else {
+            site
+        };
+        let mut store = planet.crust_around(ring_at, RING, crate::RING_LEVELS - 1);
         crate::loader::hold_guard(&mut store, &planet, guard_first);
         let written = place_stamps(&mut store, shot);
         let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
