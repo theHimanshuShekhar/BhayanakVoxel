@@ -96,7 +96,7 @@ Reported and not gated: the time to level 0 under the camera, the scene thread's
 
 ## The machine profile and the world map cache
 
-The client and the bench size their threads and memory from the machine (`crates/machine`; `docs/perf/resource-audit.md`). Every run prints `machine: ...` first. The 320 km world map takes 23 to 28 s to build cold on the dev box's 8 threads (40 s on `--profile low-end`; it was 11 s on a quiet box and 18 s on a loaded one before #290) and is cached in a file afterwards (`BHAYANAK_CACHE_DIR` sets the folder, `BHAYANAK_NO_MAP_CACHE=1` turns the cache off). A report that wants the cold figure runs `client map-build` first, or runs with `BHAYANAK_NO_MAP_CACHE=1`.
+The client and the bench size their threads and memory from the machine (`crates/machine`; `docs/perf/resource-audit.md`). Every run prints `machine: ...` first. The 320 km world map takes 25 to 27 s to build cold on the dev box's 8 threads (36 to 37 s on `--profile low-end`; it was 12.5 to 14 s, and 21 s on the low end, before #290) and is cached in a file afterwards (`BHAYANAK_CACHE_DIR` sets the folder, `BHAYANAK_NO_MAP_CACHE=1` turns the cache off). A report that wants the cold figure runs `client map-build` first, or runs with `BHAYANAK_NO_MAP_CACHE=1`.
 
 ## The dev box's streaming run with no GPU
 
