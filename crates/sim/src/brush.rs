@@ -1578,6 +1578,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_brick_that_the_store_reads_as_air_without_generating_it_is_not_missing() {
+        // Streaming: under a brick whose children are resident a brick that is not held is air.
+        let mut store = rough_store();
+        store.stream_from(1);
+        let (a, b) = (BrickCoord([250, 0, -38]), BrickCoord([250, 1, -38]));
+        let mut cache = BrickCache::new();
+        let reads = Reads::new(&store).with_cache(&mut cache);
+        assert_eq!(
+            reads.missing(&[a, b]),
+            vec![a, b],
+            "not resident: they are made"
+        );
+        store.set_children_resident(1, a.parent());
+        let reads = Reads::new(&store).with_cache(&mut cache);
+        // `Rough` proves nothing solid, so what is under a resident brick is air that costs
+        // nothing: not missing, though no read finds it in the cache.
+        assert_eq!(reads.missing(&[a, b]), Vec::<BrickCoord>::new());
+        assert_eq!(reads.missing(&[BrickCoord([900, 0, 0])]).len(), 1);
+    }
+
     /// The bricks that a Dig, a Place or a Flatten of `op` reaches: those of the box the Brush is
     /// in, which is more than it reads, and all that a test of the prefetch needs of them.
     fn bricks_of_op(op: &EditOp) -> Vec<BrickCoord> {

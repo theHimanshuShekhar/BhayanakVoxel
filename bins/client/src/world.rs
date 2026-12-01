@@ -1265,12 +1265,19 @@ impl World {
         if stale && !waiting {
             // With a scene thread the frame thread does not make the bricks that the ghost reads
             // when there are many: they are made on another thread, and the ghost is made when
-            // they are there, a few frames on. The ghost that was shown stays until then, for the
-            // aim it was made for (#309).
+            // they are there, a few frames on. The ghost that was shown stays until then. An aim
+            // that moves on faster than that gets the ghost of where it was when the bricks
+            // were done, which trails it, and not none (#309).
             let began = *self.ghost_began.get_or_insert(std::time::Instant::now());
-            if self.worker.is_none() || self.predictor.warm_for(&op) {
-                let plan = self.predictor.plan_bricks(&op);
-                self.ghost = Some(Ghost::new(op, &plan));
+            let ready = self.worker.is_none() || self.predictor.warm_for(&op);
+            let made_for = if ready {
+                Some(op)
+            } else {
+                self.predictor.take_warmed()
+            };
+            if let Some(made_for) = made_for {
+                let plan = self.predictor.plan_bricks(&made_for);
+                self.ghost = Some(Ghost::new(made_for, &plan));
                 // The back-off is of the time it took from the first ask to the ghost, which is
                 // the bricks' too: what is made for a ghost is not made again at once.
                 self.ghost_next = Some(now + began.elapsed() * GHOST_BACKOFF);

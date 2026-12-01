@@ -234,6 +234,8 @@ pub struct Predictor {
     lod_deferred: bool,
     /// The thread that makes the bricks that the ghost's Edit reads: see [`Predictor::warm_for`].
     warmer: Option<Warmer>,
+    /// The Edit whose bricks the last job made, until [`Predictor::take_warmed`] takes it.
+    warmed: Option<EditOp>,
 }
 
 impl Predictor {
@@ -260,6 +262,7 @@ impl Predictor {
             cache: BrickCache::new(),
             lod_deferred: false,
             warmer: None,
+            warmed: None,
         }
     }
 
@@ -514,6 +517,9 @@ impl Predictor {
     /// the bricks of that `op` that the cache lacks: the bricks of every job are kept, whichever
     /// `op` it was for, so that an aim that moves a little is near what was made for the last. A
     /// brick is what the store reads whichever thread makes it, so the plan is the same.
+    ///
+    /// An aim that moves on faster than a job is made would never be the one a job finished for:
+    /// [`Predictor::take_warmed`] says which `op` the last job was for, whose plan is cheap now.
     pub fn warm_for(&mut self, op: &EditOp) -> bool {
         if let Some(warmer) = &mut self.warmer {
             loop {
@@ -527,7 +533,7 @@ impl Predictor {
                             .as_ref()
                             .is_some_and(|(id, _)| *id == done.id)
                         {
-                            warmer.inflight = None;
+                            self.warmed = warmer.inflight.take().map(|(_, op)| op);
                         }
                     }
                     Err(TryRecvError::Empty) => break,
@@ -568,6 +574,12 @@ impl Predictor {
             self.warmer = None;
         }
         !sent
+    }
+
+    /// The Edit that the last job made the bricks of, if there is one that has not been taken: its
+    /// plan reads only what is in the cache (see [`Predictor::warm_for`]).
+    pub fn take_warmed(&mut self) -> Option<EditOp> {
+        self.warmed.take()
     }
 
     /// Whether an Edit that changes `voxels` Voxels is within what this client counts that the
@@ -1564,7 +1576,19 @@ mod tests {
             Some(1),
             "one job at a time"
         );
-        warmed_up(&mut predictor, &b);
+        // While `b` is asked for, the job that finishes is the one for `a`: that is the Edit
+        // whose plan is cheap, for an aim that has moved on.
+        let began = Instant::now();
+        let mut finished = None;
+        while !predictor.warm_for(&b) {
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "the bricks are made"
+            );
+            finished = finished.or(predictor.take_warmed());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(finished.is_none_or(|op| op == a));
         // The bricks of the job for `a` are in the cache, though `b` was asked for since, and the
         // job for `b` made what was left.
         let kept = predictor.cache.len();

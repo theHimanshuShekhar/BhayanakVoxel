@@ -2212,6 +2212,32 @@ mod tests {
     }
 
     #[test]
+    fn only_a_brick_that_reads_with_the_source_costs_what_a_brick_does() {
+        let mut store = BrickStore::new();
+        // No source: nothing is made.
+        assert!(!store.unheld_is_made(0, BrickCoord([0, 5, 0])));
+        store.set_source(Counting::default());
+        store.build_lod(2);
+        let (above, below) = (BrickCoord([0, 5, 0]), BrickCoord([0, -5, 0]));
+        // A store that does not stream reads everything it does not hold with the source.
+        assert!(store.unheld_is_made(0, above) && store.unheld_is_made(0, below));
+        // One that streams reads what is under a brick whose children are resident as air, and
+        // makes only what the source proves solid below.
+        store.stream_from(1);
+        assert!(
+            store.unheld_is_made(0, above),
+            "its children are not resident"
+        );
+        store.set_children_resident(1, above.parent());
+        store.set_children_resident(1, below.parent());
+        assert!(!store.unheld_is_made(0, above));
+        assert!(store.unheld_is_made(0, below));
+        let asked = |store: &BrickStore, c| store.brick_at(0, c).into_owned();
+        assert_eq!(asked(&store, above), Brick::AIR);
+        assert_eq!(asked(&store, below), Brick::solid(ROCK));
+    }
+
+    #[test]
     fn a_store_that_streams_does_not_generate_to_know_whether_a_neighbour_is_full() {
         use std::sync::atomic::Ordering::Relaxed;
 
