@@ -477,9 +477,11 @@ struct Giants {
     at: [[f64; 3]; 2],
 }
 
-/// How much the plateau's belt behind a collision pushes the plateau selector (the prototype's
-/// `LP_PW`).
-const PLATEAU_PUSH: f64 = 1.2;
+/// How much the plateau's belt behind a collision pushes the plateau selector. The prototype's
+/// `LP_PW` is 1.2, which gives 13 to 18% of the land in the port; the owner fitted this one so
+/// that plateaus are about 10% of the land (the median of 18 seeds is 10.2% at 0.5, 7.0 to 16.2%;
+/// `docs/terrain.md`, ADR 0008, 2026-12-02).
+const PLATEAU_PUSH: f64 = 0.5;
 /// The crest of a range is cut to this height, in metres (the prototype's `min(4600)`).
 const CREST_CAP: f64 = 4600.0;
 
