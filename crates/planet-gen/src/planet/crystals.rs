@@ -1522,6 +1522,19 @@ pub(super) mod tests {
             if radius < v(1.6) && depth < v(5.0) {
                 continue;
             }
+            // A narrow passage whose neighbour in the chain is a wide one (within 4 m of its
+            // middle) has room in front of it: the ball fits in the neighbour. That is a chamber
+            // beside a passage, not a passage (#290: one such tube, 1.46 m wide, with a 2.2 m
+            // one next to it, 219 m under a mountain).
+            if radius < v(1.6)
+                && planet
+                    .caves
+                    .near(on_axis, on_axis, v(4.0))
+                    .iter()
+                    .any(|other| other.at(0.5).1 >= v(1.6))
+            {
+                continue;
+            }
             if radius < v(1.6) {
                 narrow += 1;
                 for normal in [across, cross(axis, across)] {
