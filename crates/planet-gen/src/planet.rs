@@ -2601,7 +2601,8 @@ mod tests {
         // On lowland and not on a peak, and flat: the detail roughens the ground with its height
         // (see `detail`), and a line down a steep slope enters a Voxel at its edge, which is not
         // its top.
-        let low = |t: &Texel, biome| t.biome == biome && (40..400).contains(&t.elevation) && flat(t);
+        let low =
+            |t: &Texel, biome| t.biome == biome && (40..400).contains(&t.elevation) && flat(t);
         let snow = find(|t| low(t, Biome::Snow));
         let desert = find(|t| low(t, Biome::Desert));
         let volcanic = find(|t| low(t, Biome::Volcanic));
