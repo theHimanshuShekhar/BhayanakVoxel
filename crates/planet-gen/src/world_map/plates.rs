@@ -61,6 +61,10 @@ const STRAIT_DEEPENING_WIDTH_KM: f64 = 40.0;
 /// The width over which a term that only one side of an edge has rises from zero at the edge, in km.
 const EDGE_RAMP_KM: f64 = 30.0;
 
+/// How far from an edge the two plates' views of a point are mixed, as the difference of the
+/// point's distances to their sites in km (about twice the distance to the edge, near it).
+const BLEND_KM: f64 = 60.0;
+
 /// The farthest from an edge that it is felt, in km.
 const EDGE_REACH_KM: f64 = 380.0;
 
@@ -305,6 +309,16 @@ impl Plates {
 
     /// What the plates make of `warped`: the point, in km from the centre, that the edges' warp
     /// moved a texel's position to.
+    ///
+    /// Every field is continuous across every edge. The terms of the pairs `own`-`other` are
+    /// (they are zero at the edge or the same on both sides), but the terms of the plates around
+    /// are measured from `own`'s bisectors, and those differ on the two sides of an edge (a
+    /// range, a plateau, the distance to a coast of a third plate: cliffs along the plates'
+    /// edges). So within [`BLEND_KM`] of an edge (in the difference of the distances to the
+    /// two sites) the point is worked out as each of the nearby plates would, as if it were in
+    /// that plate, and the results are mixed by a smooth weight of that difference, the same
+    /// whichever of the plates the point is in; far from every edge it is the plate's own, as it
+    /// was.
     pub fn at(&self, warped: [f64; 3]) -> PlateOut {
         let n = self.sites.len();
         let up = normalise(warped);
@@ -317,7 +331,48 @@ impl Plates {
                 own = i;
             }
         }
-        let mut out = PlateOut::default();
+        let near = d2[own].sqrt();
+        let reach = (near + BLEND_KM) * (near + BLEND_KM);
+        let mut total = 0.0f64;
+        let mut sum = [0.0f64; 7];
+        for j in 0..n {
+            if d2[j] >= reach && j != own {
+                continue;
+            }
+            let weight = if j == own {
+                1.0
+            } else {
+                1.0 - smoothstep(0.0, BLEND_KM, d2[j].sqrt() - near)
+            };
+            if weight <= 0.0 {
+                continue;
+            }
+            let out = self.as_if_in(j, &d2[..n], up);
+            total += weight;
+            for (s, v) in sum.iter_mut().zip(out) {
+                *s += weight * v;
+            }
+        }
+        let [coast, range, plateau, arc, trench, ridge, conv] = sum.map(|v| (v / total) as f32);
+        PlateOut {
+            coast,
+            range,
+            plateau,
+            arc,
+            trench,
+            ridge,
+            conv,
+        }
+    }
+
+    /// What the plates make of a point if it were in plate `own`: `d2` the squared distances from
+    /// the point to the sites, `up` its direction. The values, in the order of [`PlateOut`]'s
+    /// fields. Continuous in the point for a given `own`, also where `own` is not the nearest
+    /// plate (the distance to an edge is then negative).
+    fn as_if_in(&self, own: usize, d2: &[f64], up: [f64; 3]) -> [f64; 7] {
+        let n = self.sites.len();
+        let (mut range, mut plateau, mut arc, mut trench, mut ridge, mut conv_out) =
+            (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
         let mut coast = f64::MAX;
         let own_continental = self.continental[own];
         let v_own = cross(self.motion[own], up);
@@ -341,50 +396,69 @@ impl Plates {
             if db > EDGE_REACH_KM {
                 continue;
             }
+            // The relative velocity of the two plates along the line between their sites, at the
+            // point: `(motion_own - motion_j) × up` along the tangent towards `j`. The tangent is
+            // `towards` less its part along `up`, and `(a × up) · up = 0`, so the dot product
+            // with the whole of `towards` is the one with the tangent.
             let towards = sub(self.sites[j], self.sites[own]);
-            let t = normalise(sub(towards, scale(up, dot(towards, up))));
-            let v_j = cross(self.motion[j], up);
-            let conv = (dot(sub(v_own, v_j), t) / 1.25).clamp(-1.0, 1.0);
+            let along = dot(towards, up);
+            let tangent = (dot(towards, towards) - along * along).max(1e-300).sqrt();
+            let relative = cross(sub(self.motion[own], self.motion[j]), up);
+            let conv = (dot(relative, towards) / (tangent * 1.25)).clamp(-1.0, 1.0);
             let over = self.rank[own] > self.rank[j];
             let (closing, opening) = (conv.max(0.0), (-conv).max(0.0));
-            // Terms that only one side of an edge has are zero at the edge, so that the fields
-            // are continuous across it (a jump there is a cliff along the plates' edge).
+            // Terms that only one side of an edge has are zero at the edge, so that the pair's
+            // terms are continuous across it. A term is a product with `closing` or `opening`,
+            // so it is not worked out when that is zero.
             let off_edge = |width: f64| smoothstep(0.0, width, db);
             match (own_continental, other_continental) {
                 (true, true) => {
-                    out.range = out.range.max((closing * bell(db, 0.0, 52.0)) as f32);
-                    if over {
-                        out.plateau = out
-                            .plateau
-                            .max((closing * bell(db, 150.0, 85.0) * off_edge(EDGE_RAMP_KM)) as f32);
+                    if closing > 0.0 {
+                        range = range.max(closing * bell(db, 0.0, 52.0));
+                        if over {
+                            plateau = plateau
+                                .max(closing * bell(db, 150.0, 85.0) * off_edge(EDGE_RAMP_KM));
+                        }
+                        conv_out = conv_out.max(closing);
                     }
-                    out.conv = out.conv.max(closing as f32);
                 }
                 (true, false) => {
-                    out.range = out
-                        .range
-                        .max((closing * bell(db, 40.0, 38.0) * off_edge(EDGE_RAMP_KM)) as f32);
-                    out.plateau = out.plateau.max(
-                        (0.7 * closing * bell(db, 150.0, 80.0) * off_edge(EDGE_RAMP_KM)) as f32,
-                    );
-                    out.conv = out.conv.max((0.7 * closing) as f32);
+                    if closing > 0.0 {
+                        range = range.max(closing * bell(db, 40.0, 38.0) * off_edge(EDGE_RAMP_KM));
+                        plateau = plateau
+                            .max(0.7 * closing * bell(db, 150.0, 80.0) * off_edge(EDGE_RAMP_KM));
+                        conv_out = conv_out.max(0.7 * closing);
+                    }
                 }
                 (false, true) => {
-                    out.trench = out.trench.max((closing * bell(db, 22.0, 30.0)) as f32);
+                    if closing > 0.0 {
+                        trench = trench.max(closing * bell(db, 22.0, 30.0));
+                    }
                 }
                 (false, false) => {
-                    if over {
-                        out.arc = out.arc.max((closing * bell(db, 72.0, 17.0)) as f32);
-                    } else {
-                        out.trench = out.trench.max((closing * bell(db, 20.0, 28.0)) as f32);
+                    if closing > 0.0 {
+                        if over {
+                            arc = arc.max(closing * bell(db, 72.0, 17.0));
+                        } else {
+                            trench = trench.max(closing * bell(db, 20.0, 28.0));
+                        }
                     }
-                    out.ridge = out.ridge.max((opening * bell(db, 0.0, 45.0)) as f32);
+                    if opening > 0.0 {
+                        ridge = ridge.max(opening * bell(db, 0.0, 45.0));
+                    }
                 }
             }
         }
         let signed = if own_continental { coast } else { -coast };
-        out.coast = signed.clamp(-COAST_LIMIT_KM, COAST_LIMIT_KM) as f32;
-        out
+        [
+            signed.clamp(-COAST_LIMIT_KM, COAST_LIMIT_KM),
+            range,
+            plateau,
+            arc,
+            trench,
+            ridge,
+            conv_out,
+        ]
     }
 }
 
@@ -427,4 +501,112 @@ fn probe(sites: &[[f64; 3]], radius_km: f64, warp: &Warp, threads: usize) -> (Ve
         }
     }
     (area, adjacent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world_map::landform::plates_with_warp;
+
+    /// The fields of a [`PlateOut`] that a cliff would show in, and `range` times `conv` (the
+    /// crest of a range is made from both).
+    fn fields(o: PlateOut) -> [f64; 8] {
+        [
+            f64::from(o.coast),
+            f64::from(o.range),
+            f64::from(o.plateau),
+            f64::from(o.arc),
+            f64::from(o.trench),
+            f64::from(o.ridge),
+            f64::from(o.conv),
+            f64::from(o.range) * f64::from(o.conv),
+        ]
+    }
+
+    /// The largest jump of each field across an edge between two plates, over `points` points of
+    /// a Fibonacci spiral on the sphere, each stepped `step_km` along the tangent: where the step
+    /// changes the plate, the step is bisected to the edge and the fields on both sides of it
+    /// are compared. Also the number of such crossings.
+    fn edge_jumps(seed: u64, radius_km: f64, points: usize, step_km: f64) -> ([f64; 8], usize) {
+        let (plates, warp) = plates_with_warp(seed, radius_km);
+        let warped = |p: [f64; 3]| {
+            let up = normalise(p);
+            warp.apply(scale(up, radius_km), up)
+        };
+        let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
+        let mut worst = [0.0f64; 8];
+        let mut crossings = 0;
+        for k in 0..points {
+            let z = 1.0 - 2.0 * (k as f64 + 0.5) / points as f64;
+            let r = (1.0 - z * z).sqrt();
+            let a = golden * k as f64;
+            let up = [r * a.cos(), r * a.sin(), z];
+            // A tangent that is not along a meridian or parallel, so that every kind of edge is
+            // crossed.
+            let axis = if z.abs() < 0.9 {
+                [0.0, 0.0, 1.0]
+            } else {
+                [1.0, 0.0, 0.0]
+            };
+            let e = normalise(cross(axis, up));
+            let n = cross(up, e);
+            let angle = a * 0.37;
+            let dir = add(scale(e, angle.cos()), scale(n, angle.sin()));
+            let (mut lo, mut hi) = (up, normalise(add(up, scale(dir, step_km / radius_km))));
+            let (a_plate, b_plate) = (plates.plate_of(warped(lo)), plates.plate_of(warped(hi)));
+            if a_plate == b_plate {
+                continue;
+            }
+            for _ in 0..40 {
+                let mid = normalise(add(lo, hi));
+                if plates.plate_of(warped(mid)) == a_plate {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            crossings += 1;
+            let (x, y) = (fields(plates.at(warped(lo))), fields(plates.at(warped(hi))));
+            for f in 0..8 {
+                worst[f] = worst[f].max((x[f] - y[f]).abs());
+            }
+        }
+        (worst, crossings)
+    }
+
+    /// No field jumps across an edge between two plates, on three seeds at the reference radius.
+    /// The jump is what the f32 outputs make of two values that are 1e-11 km apart: at most one
+    /// ulp of the field's greatest value (420 km for the coast, 1 for the others). Before the
+    /// plates' views were mixed near an edge (#290's review) the worst jumps were 210 km in the
+    /// coast and 0.5 to 1.0 in every other field, on 8 500 to 8 800 crossings of 400 000 points of each
+    /// seed; now the worst is 6e-8, which is under that ulp, and the tolerance is the ulp (3.1e-5
+    /// km, 1.2e-7) and not 1.25 times 6e-8, which a different rounding would break.
+    #[test]
+    fn no_field_jumps_across_an_edge_between_two_plates() {
+        const ULP: [f64; 8] = [
+            3.1e-5, 1.2e-7, 1.2e-7, 1.2e-7, 1.2e-7, 1.2e-7, 1.2e-7, 1.2e-7,
+        ];
+        const NAMES: [&str; 8] = [
+            "coast",
+            "range",
+            "plateau",
+            "arc",
+            "trench",
+            "ridge",
+            "conv",
+            "range x conv",
+        ];
+        for seed in [3_030_886_828u64, 7, 123_456_789] {
+            let (worst, crossings) = edge_jumps(seed, 320.0, 150_000, 3.0);
+            assert!(crossings > 2_000, "seed {seed}: only {crossings} crossings");
+            for f in 0..8 {
+                assert!(
+                    worst[f] <= ULP[f],
+                    "seed {seed}: {} jumps by {:e} across an edge ({crossings} crossings)",
+                    NAMES[f],
+                    worst[f]
+                );
+            }
+        }
+    }
 }

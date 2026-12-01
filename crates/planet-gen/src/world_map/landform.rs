@@ -828,6 +828,15 @@ const PEAK_KNEE: f64 = 4_000.0;
 /// Depths from which a trench that is over the map's is squeezed up to it, in metres.
 const TRENCH_KNEE: f64 = 2_500.0;
 
+/// The plates of a Planet of `radius_km` for `seed` with the warp that moves their edges, as the
+/// build makes them (for the plates' tests).
+#[cfg(test)]
+pub(super) fn plates_with_warp(seed: u64, radius_km: f64) -> (Plates, Warp) {
+    let noises = Noises::new(seed);
+    let plates = Plates::new(seed, radius_km, &noises.plates, machine::threads());
+    (plates, noises.plates)
+}
+
 /// A texel's plate and whether it is continental, for the debug images: the plates as the model
 /// finds them.
 pub fn plate_ids(seed: u64, size: u32, radius_voxels: i32, threads: usize) -> Vec<(u8, bool)> {
