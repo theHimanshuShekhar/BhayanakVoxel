@@ -330,6 +330,11 @@ fn ray_through(from: [f64; 3], to: [f64; 3]) -> Ray {
 /// of level 0, as the ground in reach is in the game (its d0 is 51 m); the bands of these tests
 /// are shorter. The rings are made for it.
 fn up_close(world: &mut World, camera: &Camera) -> Camera {
+    close_to_ground(world, camera, 8.0)
+}
+
+/// As [`up_close`], `gap` Voxels from the ground.
+fn close_to_ground(world: &mut World, camera: &Camera, gap: f32) -> Camera {
     let reach = within_reach(world, camera);
     let distance = crate::world::centre_hit(world.scene(), &reach)
         .expect("ground")
@@ -337,7 +342,7 @@ fn up_close(world: &mut World, camera: &Camera) -> Camera {
     let forward = reach.forward();
     let close = Camera {
         position: std::array::from_fn(|a| {
-            reach.position[a] + forward[a] * f64::from(distance - 8.0)
+            reach.position[a] + forward[a] * f64::from(distance - gap)
         }),
         ..reach
     };
@@ -1845,8 +1850,10 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     let release = !cfg!(debug_assertions);
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
     fill(&mut world, camera.position);
-    let aim = up_close(&mut world, &camera);
     let radius = if release { sim::MAX_BRUSH_RADIUS } else { 12 };
+    // Far enough back that a Place does not bury the camera, and near enough that the floor of a
+    // dig is still in reach.
+    let aim = close_to_ground(&mut world, &camera, radius as f32 + 16.0);
     let tool = |mode| Tool {
         mode,
         shape: Shape::Cube,
