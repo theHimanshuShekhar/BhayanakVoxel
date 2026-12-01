@@ -375,7 +375,6 @@ impl Plates {
             (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
         let mut coast = f64::MAX;
         let own_continental = self.continental[own];
-        let v_own = cross(self.motion[own], up);
         for j in 0..n {
             if j == own {
                 continue;

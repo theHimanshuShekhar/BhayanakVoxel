@@ -1259,12 +1259,12 @@ mod tests {
     /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
     /// multiple of a piece's rows, so that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0xd493_7f05_4352_5d86),
-        (SEED, 128, TEST_RADIUS, 0xeb56_21d2_afb2_26d8),
-        (SEED, 256, TEST_RADIUS, 0x0dde_c311_f249_4e10),
-        (7, 100, TEST_RADIUS, 0xac27_1a40_d048_0e6b),
-        (SEED, 100, WORLD_RADIUS, 0x8c2b_a005_3c51_bcfb),
-        (7, 64, WORLD_RADIUS / 2, 0xebe9_4eb5_d6bf_6a32),
+        (SEED, 64, TEST_RADIUS, 0x65ac_2f2f_21fc_e243),
+        (SEED, 128, TEST_RADIUS, 0x7700_f267_b1da_9f4e),
+        (SEED, 256, TEST_RADIUS, 0xb442_7b5d_4f26_93ab),
+        (7, 100, TEST_RADIUS, 0x8805_83b1_fa42_e71d),
+        (SEED, 100, WORLD_RADIUS, 0xa0d8_6fd7_dac5_5ff7),
+        (7, 64, WORLD_RADIUS / 2, 0x0f87_3bff_1690_69c4),
     ];
 
     #[test]
