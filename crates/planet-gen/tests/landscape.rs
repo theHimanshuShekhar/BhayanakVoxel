@@ -280,11 +280,6 @@ fn there_are_many_islands_of_30_km_or_more() {
         .map(|&a| equivalent_diameter(a))
         .collect();
     diameters.sort_by(f64::total_cmp);
-    eprintln!(
-        "PROBE masses {} median {}",
-        diameters.len(),
-        diameters[diameters.len() / 2]
-    );
     assert!(diameters.len() >= MASSES, "{}: {areas:?}", diameters.len());
     let median = diameters[diameters.len() / 2];
     assert!(MEDIAN_DIAMETER_KM.contains(&median), "{median} km");
@@ -295,13 +290,13 @@ fn there_are_many_islands_of_30_km_or_more() {
 
 /// The map the continents are counted on. The count has to be of the map the game has (2048
 /// texels a face), where a neck of land a few km wide joins two masses that a coarser map cuts:
-/// seed 7 had a largest mass (before the plates' edges were mixed, 02500cd) of 17.3% of the land at 256 and 512 and 29.3% at 1024
-/// and 32.7% at 2048, two masses of 99.8 and 88.4 thousand km² joined by a neck of less than a
-/// texel at 256. The model with the plates' views mixed at their edges (#290's review) has the same
-/// count at every size, but a map of 1024 is the one that agrees with 2048 to a tenth of
-/// a point on all three seeds (largest share at 256, 512, 1024 and 2048: seed 3030886828 20.6,
-/// 20.6, 20.5, 20.5%; seed 7 41.9, 41.4, 40.3, 40.3%; seed 123456789 26.4, 26.7, 26.7, 26.7%),
-/// at about a sixteenth of the cost of 2048.
+/// before the plates' edges were mixed (02500cd) seed 7 had a largest mass of 17.3% of the land at
+/// 256 and 512, 29.3% at 1024 and 32.7% at 2048, two masses of 99.8 and 88.4 thousand km² joined
+/// by a neck of less than a texel at 256. The model with the plates' views mixed at their edges
+/// (#290's review) has the same count at every size, but a map of 1024 is the one that agrees
+/// with 2048 to a tenth of a point on all three seeds (largest share at 256, 512, 1024 and 2048:
+/// seed 3030886828 20.6, 20.6, 20.5, 20.5%; seed 7 41.9, 41.4, 40.3, 40.3%; seed 123456789 26.4,
+/// 26.7, 26.7, 26.7%), at about a quarter of the cost of 2048.
 const CONTINENT_MAP_SIZE: u32 = 1024;
 
 /// The owner's decision of 2026-11-29 (ADR 0008): 4 to 8 continents on a seed, and no
