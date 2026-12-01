@@ -555,7 +555,8 @@ impl BrickStore {
     /// pyramid to match. Set it before holding bricks that depend on it.
     pub fn set_source(&mut self, source: impl BrickSource + 'static) {
         static SOURCES: AtomicU64 = AtomicU64::new(0);
-        self.source = Some(Arc::new(source));
+        // Every thread that asks the source shares what it is told (see [`crate::Memoized`]).
+        self.source = Some(Arc::new(crate::memo::Memoized::new(source)));
         self.source_id = SOURCES.fetch_add(1, Ordering::Relaxed) + 1;
         self.build_lod(self.coarse.len());
     }
@@ -1260,22 +1261,23 @@ impl BrickStore {
         solid != was_solid
     }
 
+    /// Whether reading the brick at `coord` of mip `level`, which is not held, makes it with the
+    /// source (generating it), and not as air: only these cost what a brick costs. In a store that
+    /// streams, the bricks under a parent whose children are resident are all held but the air, and
+    /// what the source proves solid (which includes the buried ones that
+    /// [`crate::children_to_generate`] leaves out): to read the rest is not to generate them.
+    pub fn unheld_is_made(&self, level: usize, coord: BrickCoord) -> bool {
+        self.source.is_some()
+            && !(self.streaming.is_some()
+                && self.children_resident(level + 1, coord.parent())
+                && !self.source_solid_below(level, coord))
+    }
+
     /// What the brick at `coord` of mip `level` reads as where none is held there.
     fn unheld(&self, level: usize, coord: BrickCoord) -> Brick {
         match &self.source {
-            // In a store that streams, the bricks under a parent whose children are resident are all
-            // held but the air, and what the source proves solid (which includes the buried ones
-            // that [`crate::children_to_generate`] leaves out): to read the rest is not to
-            // generate them.
-            Some(source)
-                if self.streaming.is_some()
-                    && self.children_resident(level + 1, coord.parent())
-                    && !self.source_solid_below(level, coord) =>
-            {
-                Brick::AIR
-            }
-            Some(source) => source.brick(level, coord),
-            None => Brick::AIR,
+            Some(source) if self.unheld_is_made(level, coord) => source.brick(level, coord),
+            _ => Brick::AIR,
         }
     }
 
@@ -2207,6 +2209,32 @@ mod tests {
         let sizes = store.table_sizes();
         let level_0 = sizes.iter().find(|t| t.name == "store level 0 bricks");
         assert!(level_0.is_some_and(|t| t.capacity >= 1000));
+    }
+
+    #[test]
+    fn only_a_brick_that_reads_with_the_source_costs_what_a_brick_does() {
+        let mut store = BrickStore::new();
+        // No source: nothing is made.
+        assert!(!store.unheld_is_made(0, BrickCoord([0, 5, 0])));
+        store.set_source(Counting::default());
+        store.build_lod(2);
+        let (above, below) = (BrickCoord([0, 5, 0]), BrickCoord([0, -5, 0]));
+        // A store that does not stream reads everything it does not hold with the source.
+        assert!(store.unheld_is_made(0, above) && store.unheld_is_made(0, below));
+        // One that streams reads what is under a brick whose children are resident as air, and
+        // makes only what the source proves solid below.
+        store.stream_from(1);
+        assert!(
+            store.unheld_is_made(0, above),
+            "its children are not resident"
+        );
+        store.set_children_resident(1, above.parent());
+        store.set_children_resident(1, below.parent());
+        assert!(!store.unheld_is_made(0, above));
+        assert!(store.unheld_is_made(0, below));
+        let asked = |store: &BrickStore, c| store.brick_at(0, c).into_owned();
+        assert_eq!(asked(&store, above), Brick::AIR);
+        assert_eq!(asked(&store, below), Brick::solid(ROCK));
     }
 
     #[test]

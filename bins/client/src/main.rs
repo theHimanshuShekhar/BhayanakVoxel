@@ -463,6 +463,8 @@ struct Loaded {
     guard_cells: (usize, usize),
     /// Sea level's distance from the centre, in Voxels (the horizon cap's sphere).
     sea: f64,
+    /// The world map the Planet was made from: the bench reports the ground of its paths from it.
+    map: std::sync::Arc<WorldMap>,
 }
 
 /// The Planet's spawn ring as the client and the in-process server each hold it, before the
@@ -686,6 +688,7 @@ fn load(
         guard_took,
         guard_cells,
         sea: planet.sea_radius(),
+        map: planet.shared_map(),
     })
 }
 
@@ -1063,7 +1066,9 @@ impl App {
     }
 
     /// Shows what a click would change, while the character has the mouse. It is the Edit's own
-    /// list of Voxels, so it is what the click does.
+    /// list of Voxels, so it is what the click does once it is up to date; while the bricks it
+    /// reads are being made, or the aim moves faster than they are, it shows the last Edit made
+    /// the ghost of, a little way off (see `World::show_ghost`).
     fn aim(&mut self) {
         let aimed = self.walking && self.grabbed;
         match &mut self.world {

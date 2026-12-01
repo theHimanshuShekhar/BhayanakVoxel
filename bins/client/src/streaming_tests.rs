@@ -1858,6 +1858,8 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     let (mut store, mut ghost, mut look) = (0f64, 0f64, 0f64);
     let mut shown = 0;
     let mut clicks = Vec::new();
+    // The most frames after a click that the ghost took to show.
+    let mut latest = 0;
     for n in 0..8 {
         let mode = if n % 2 == 0 {
             EditMode::Dig
@@ -1875,18 +1877,34 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         clicks.push(ms(started));
         // The frames after: each reads the store as the character does, makes the ghost of the
         // next click, and looks at the scene, as the frame does, with the time of a frame between.
-        for _ in 0..6 {
+        // Six frames are timed, and then the frames go on until the ghost is there, up to a
+        // second: it is made on other threads, a few frames after the click, and must come.
+        let mut appeared = None;
+        for frame in 0..64 {
+            if frame >= 6 && appeared.is_some() {
+                break;
+            }
             let asked = Instant::now();
             drop(world.store());
             store = store.max(ms(asked));
             let asked = Instant::now();
             world.show_ghost(&aim, &tool(mode));
             ghost = ghost.max(ms(asked));
+            // The ghost that counts is the one for the current aim and up to date, not the last.
+            if appeared.is_none()
+                && world
+                    .ghost()
+                    .is_some_and(|g| !g.dirty && Some(g.op) == world.aim(&aim, &tool(mode)))
+            {
+                appeared = Some(frame + 1);
+            }
             let asked = Instant::now();
             world.recentre(aim.position).unwrap();
             look = look.max(ms(asked));
             std::thread::sleep(Duration::from_millis(16));
         }
+        let appeared = appeared.unwrap_or_else(|| panic!("no ghost after 64 frames (Edit {n})"));
+        latest = latest.max(appeared);
         let after = crate::world::centre_hit(world.scene(), &aim).map(|h| h.t);
         shown += usize::from(before != after);
     }
@@ -1895,7 +1913,8 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     eprintln!(
         "frame thread, 8 Edits of a cube of {radius}, in ms: click median {median:.2} worst \
          {worst:.2}; the worst read of the store {store:.2}, look at the scene (the wait for the \
-         Edit, and the paste) {look:.2}, ghost made after a click {ghost:.2}"
+         Edit, and the paste) {look:.2}, ghost made after a click {ghost:.2}, shown at the \
+         latest {latest} frames after it"
     );
     assert!(shown >= 6, "the Edits show: {shown} of 8");
     if release {
@@ -1906,6 +1925,64 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         assert!(store < 2.0 && look < 6.0, "a wait: {store} and {look}");
         assert!(ghost < 10.0, "the ghost: {ghost}");
     }
+}
+
+/// A large Brush swept over ground that nothing has made bricks for: the ghost is there at every
+/// frame (the last one stays while the bricks of the next are made on another thread, #309), it
+/// follows the aim as the bricks come, and when the aim rests it is the one for where it rests.
+#[test]
+fn the_ghost_stays_up_while_the_aim_sweeps_and_is_for_the_aim_when_it_rests() {
+    use crate::tool::Tool;
+    use net::{EditMode, Shape};
+
+    let (mut world, _server, camera) = spawned_world(Run::Threads(2));
+    fill(&mut world, camera.position);
+    let mut aim = up_close(&mut world, &camera);
+    let (_, right) = tangents(aim.horizon_up);
+    let tool = Tool {
+        mode: EditMode::Dig,
+        shape: Shape::Cube,
+        radius: if cfg!(debug_assertions) {
+            12
+        } else {
+            sim::MAX_BRUSH_RADIUS
+        },
+        ..Tool::default()
+    };
+    let step = 0.4 * VOXELS_PER_METRE;
+    // The first ghost may take a few frames; after it, there is one at every frame.
+    let mut up = false;
+    let mut ops = std::collections::BTreeSet::new();
+    let mut last_aimed = aim;
+    for _ in 0..80 {
+        aim.position = std::array::from_fn(|a| aim.position[a] + step * right[a]);
+        world.show_ghost(&aim, &tool);
+        // Where the ground is not in reach there is nothing to aim at, and no ghost.
+        if world.aim(&aim, &tool).is_none() {
+            break;
+        }
+        last_aimed = aim;
+        up |= world.ghost().is_some();
+        if up {
+            let ghost = world.ghost().expect("the last ghost stays");
+            ops.insert(format!("{:?}", ghost.op));
+        }
+        world.recentre(aim.position).unwrap();
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    assert!(up, "a ghost shows during the sweep");
+    assert!(ops.len() > 1, "the ghost follows the aim: {}", ops.len());
+    // At rest the ghost is the one for the aim, once the bricks are made.
+    let aim = last_aimed;
+    let want = world.aim(&aim, &tool).expect("something is aimed at");
+    for _ in 0..200 {
+        world.show_ghost(&aim, &tool);
+        if world.ghost().is_some_and(|g| g.op == want) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    panic!("the ghost is not for the aim after the aim rests");
 }
 
 /// A world like [`spawned_world`] whose store has the `budget`.

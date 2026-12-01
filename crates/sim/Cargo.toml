@@ -6,6 +6,8 @@ publish.workspace = true
 
 [dependencies]
 brick-store.workspace = true
+# The bricks an Edit reads that the store does not hold are made on the machine's threads.
+machine.workspace = true
 # Placing needs the Material table, to turn down a Material that it does not define.
 materials.workspace = true
 net.workspace = true

@@ -24,7 +24,7 @@ pub use edit::{
 };
 pub use ground::{Footing, Ground};
 pub use movement::{ConfigError, Movement, MovementConfig};
-pub use prediction::{Predictor, SharedStore};
+pub use prediction::{Predictor, SharedStore, same_tool};
 pub use server::{Outcome, Server, ServerHandle, TICK_RATE_HZ, spawn};
 pub use world_clock::{DEFAULT_DAY_LENGTH_SECONDS, WorldClock};
 

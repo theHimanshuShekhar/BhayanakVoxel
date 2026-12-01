@@ -3,3 +3,7 @@ name = "brick-store"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+# The size of the shared answer table (`memo`) is read from the machine.
+machine.workspace = true
