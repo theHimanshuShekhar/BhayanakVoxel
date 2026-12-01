@@ -65,8 +65,13 @@ const EDGE_RAMP_KM: f64 = 30.0;
 /// point's distances to their sites in km (about twice the distance to the edge, near it).
 const BLEND_KM: f64 = 60.0;
 
-/// The farthest from an edge that it is felt, in km.
+/// The farthest from an edge that it is felt, in km: a plate's terms are exactly zero from here.
 const EDGE_REACH_KM: f64 = 380.0;
+
+/// How far before [`EDGE_REACH_KM`] a plate's terms start to fade out, in km. A cut-off at the
+/// reach left the tail of the plateau belts (0.03 of the selector, about 50 m of height) and the
+/// convergence (a whole 1 for a closing pair) to jump there; the terms fade smoothly to zero.
+const EDGE_FADE_KM: f64 = 80.0;
 
 /// The signed distance to the coast is cut to this, in km.
 pub const COAST_LIMIT_KM: f64 = 420.0;
@@ -392,7 +397,9 @@ impl Plates {
                     db - STRAIT_KM - STRAIT_DEEPENING_KM * bell(db, 0.0, STRAIT_DEEPENING_WIDTH_KM),
                 );
             }
-            if db > EDGE_REACH_KM {
+            // Every term of the pair fades to exactly zero at the reach, so no field jumps there.
+            let reach = 1.0 - smoothstep(EDGE_REACH_KM - EDGE_FADE_KM, EDGE_REACH_KM, db);
+            if reach <= 0.0 {
                 continue;
             }
             // The relative velocity of the two plates along the line between their sites, at the
@@ -405,7 +412,7 @@ impl Plates {
             let relative = cross(sub(self.motion[own], self.motion[j]), up);
             let conv = (dot(relative, towards) / (tangent * 1.25)).clamp(-1.0, 1.0);
             let over = self.rank[own] > self.rank[j];
-            let (closing, opening) = (conv.max(0.0), (-conv).max(0.0));
+            let (closing, opening) = (conv.max(0.0) * reach, (-conv).max(0.0) * reach);
             // Terms that only one side of an edge has are zero at the edge, so that the pair's
             // terms are continuous across it. A term is a product with `closing` or `opening`,
             // so it is not worked out when that is zero.
@@ -522,39 +529,44 @@ mod tests {
         ]
     }
 
+    /// Point `k` of `points` on a Fibonacci spiral on the sphere, and the point `step_km` away
+    /// from it along a tangent that is not along a meridian or parallel (so that every kind of
+    /// edge is crossed). The test places its points with `sin` and `cos`, which differ by a last
+    /// bit between platforms; the crossings it counts are bounded, not pinned, so that does not
+    /// matter here.
+    #[allow(clippy::disallowed_methods)]
+    fn spiral_step(k: usize, points: usize, radius_km: f64, step_km: f64) -> ([f64; 3], [f64; 3]) {
+        let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
+        let z = 1.0 - 2.0 * (k as f64 + 0.5) / points as f64;
+        let r = (1.0 - z * z).sqrt();
+        let a = golden * k as f64;
+        let up = [r * a.cos(), r * a.sin(), z];
+        let axis = if z.abs() < 0.9 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let e = normalise(cross(axis, up));
+        let n = cross(up, e);
+        let angle = a * 0.37;
+        let dir = add(scale(e, angle.cos()), scale(n, angle.sin()));
+        (up, normalise(add(up, scale(dir, step_km / radius_km))))
+    }
+
     /// The largest jump of each field across an edge between two plates, over `points` points of
     /// a Fibonacci spiral on the sphere, each stepped `step_km` along the tangent: where the step
     /// changes the plate, the step is bisected to the edge and the fields on both sides of it
     /// are compared. Also the number of such crossings.
-    /// The test places its points with `sin` and `cos`, which differ by a last bit between
-    /// platforms; the crossings it counts are bounded, not pinned, so that does not matter here.
-    #[allow(clippy::disallowed_methods)]
     fn edge_jumps(seed: u64, radius_km: f64, points: usize, step_km: f64) -> ([f64; 8], usize) {
         let (plates, warp) = plates_with_warp(seed, radius_km);
         let warped = |p: [f64; 3]| {
             let up = normalise(p);
             warp.apply(scale(up, radius_km), up)
         };
-        let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
         let mut worst = [0.0f64; 8];
         let mut crossings = 0;
         for k in 0..points {
-            let z = 1.0 - 2.0 * (k as f64 + 0.5) / points as f64;
-            let r = (1.0 - z * z).sqrt();
-            let a = golden * k as f64;
-            let up = [r * a.cos(), r * a.sin(), z];
-            // A tangent that is not along a meridian or parallel, so that every kind of edge is
-            // crossed.
-            let axis = if z.abs() < 0.9 {
-                [0.0, 0.0, 1.0]
-            } else {
-                [1.0, 0.0, 0.0]
-            };
-            let e = normalise(cross(axis, up));
-            let n = cross(up, e);
-            let angle = a * 0.37;
-            let dir = add(scale(e, angle.cos()), scale(n, angle.sin()));
-            let (mut lo, mut hi) = (up, normalise(add(up, scale(dir, step_km / radius_km))));
+            let (mut lo, mut hi) = spiral_step(k, points, radius_km, step_km);
             let (a_plate, b_plate) = (plates.plate_of(warped(lo)), plates.plate_of(warped(hi)));
             if a_plate == b_plate {
                 continue;
@@ -571,6 +583,67 @@ mod tests {
             let (x, y) = (fields(plates.at(warped(lo))), fields(plates.at(warped(hi))));
             for f in 0..8 {
                 worst[f] = worst[f].max((x[f] - y[f]).abs());
+            }
+        }
+        (worst, crossings)
+    }
+
+    /// The largest jump of each field of a plate's view of a point (`as_if_in`) across the
+    /// reach of another plate ([`EDGE_REACH_KM`] from the edge between them), the number of such
+    /// crossings, over `points` points of the spiral, each stepped `step_km` along the tangent:
+    /// where the step crosses a reach, it is bisected to the reach and the fields on both sides of
+    /// it are compared. The other plates' terms are continuous there and cancel out, so a jump
+    /// is the faded plate's own.
+    fn reach_jumps(seed: u64, radius_km: f64, points: usize, step_km: f64) -> ([f64; 8], usize) {
+        let (plates, warp) = plates_with_warp(seed, radius_km);
+        let n = plates.sites.len();
+        let warped = |p: [f64; 3]| {
+            let up = normalise(p);
+            warp.apply(scale(up, radius_km), up)
+        };
+        let d2_of = |w: [f64; 3]| -> Vec<f64> {
+            plates
+                .sites
+                .iter()
+                .map(|s| {
+                    let d = sub(w, *s);
+                    dot(d, d)
+                })
+                .collect()
+        };
+        let db_of = |d2: &[f64], own: usize, j: usize| {
+            (d2[j] - d2[own]) / (2.0 * plates.apart[own * n + j])
+        };
+        let view = |p: [f64; 3], own: usize| {
+            let w = warped(p);
+            let o = plates.as_if_in(own, &d2_of(w), normalise(w));
+            [o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[1] * o[6]]
+        };
+        let mut worst = [0.0f64; 8];
+        let mut crossings = 0;
+        for k in 0..points {
+            let (lo, hi) = spiral_step(k, points, radius_km, step_km);
+            let (d_lo, d_hi) = (d2_of(warped(lo)), d2_of(warped(hi)));
+            let own = (0..n).fold(0, |b, i| if d_lo[i] < d_lo[b] { i } else { b });
+            for j in (0..n).filter(|&j| j != own) {
+                let side = |d2: &[f64]| db_of(d2, own, j) > EDGE_REACH_KM;
+                if side(&d_lo) == side(&d_hi) {
+                    continue;
+                }
+                let (mut a, mut b) = (lo, hi);
+                for _ in 0..40 {
+                    let mid = normalise(add(a, b));
+                    if side(&d2_of(warped(mid))) == side(&d_lo) {
+                        a = mid;
+                    } else {
+                        b = mid;
+                    }
+                }
+                crossings += 1;
+                let (x, y) = (view(a, own), view(b, own));
+                for f in 0..8 {
+                    worst[f] = worst[f].max((x[f] - y[f]).abs());
+                }
             }
         }
         (worst, crossings)
@@ -605,6 +678,47 @@ mod tests {
                 assert!(
                     worst[f] <= ULP[f],
                     "seed {seed}: {} jumps by {:e} across an edge ({crossings} crossings)",
+                    NAMES[f],
+                    worst[f]
+                );
+            }
+        }
+    }
+
+    /// No field jumps where a plate's reach ends ([`EDGE_REACH_KM`]), on three seeds. The reach is
+    /// never met on the 320 km Planet (the greatest distance to an edge is 342 km over 24 seeds),
+    /// so this runs on a Planet of 640 km, where a plate has 144 neighbours and most are out of
+    /// reach. The plate's view is compared (`as_if_in`, in f64, bisected to 3 km / 2^40 of the
+    /// reach), where the other plates' terms are continuous and cancel out. Cut off hard (until
+    /// round 3 of #290) the convergence jumped there by up to 0.44 and `range x conv` by 0.18, over
+    /// about 68 000 crossings of each seed (the plateau belt's tail, 0.03, is hidden by the nearer
+    /// plates' belts in these samples, as it is in the map). Faded to exactly zero, the worst
+    /// jump is what a slope makes of the bisection's gap: at most 2.6e-11 km in the coast (slope
+    /// up to 11 km/km, the warp's) and 3.3e-13 in the other fields (slope under 1 a km); the
+    /// tolerances are 1e-10 and 1e-12.
+    #[test]
+    fn no_field_jumps_at_the_reach_of_a_plate() {
+        const NAMES: [&str; 8] = [
+            "coast",
+            "range",
+            "plateau",
+            "arc",
+            "trench",
+            "ridge",
+            "conv",
+            "range x conv",
+        ];
+        for seed in [3_030_886_828u64, 7, 123_456_789] {
+            let (worst, crossings) = reach_jumps(seed, 640.0, 50_000, 3.0);
+            assert!(
+                crossings > 10_000,
+                "seed {seed}: only {crossings} crossings"
+            );
+            for f in 0..8 {
+                let tolerance = if f == 0 { 1e-10 } else { 1e-12 };
+                assert!(
+                    worst[f] <= tolerance,
+                    "seed {seed}: {} jumps by {:e} at a reach ({crossings} crossings)",
                     NAMES[f],
                     worst[f]
                 );
