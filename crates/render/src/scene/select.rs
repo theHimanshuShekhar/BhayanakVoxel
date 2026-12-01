@@ -1097,18 +1097,22 @@ impl Selection {
     fn nearest_stuck_in_full(&mut self) -> [Option<f64>; LEVELS] {
         let (bands, camera) = (self.bands, self.camera);
         let nodes = &self.nodes;
-        self.stuck.retain(|key| {
-            nodes
-                .get(key)
-                .is_some_and(|n| n.state == State::Whole && n.draws)
-        });
         let mut nearest = [None::<f64>; LEVELS];
-        for &(level, coord) in &self.stuck {
+        // One walk of the set, not two: it runs for each batch the scene packs
+        // (`Scene::sync_header`, about 0.5 ms for 4 000 stuck bricks, #309).
+        self.stuck.retain(|&(level, coord)| {
+            if !nodes
+                .get(&(level, coord))
+                .is_some_and(|n| n.state == State::Whole && n.draws)
+            {
+                return false;
+            }
             let d = brick_distance(camera, level, coord);
             if d < bands.clear_radius(level) && nearest[level].is_none_or(|n| d < n) {
                 nearest[level] = Some(d);
             }
-        }
+            true
+        });
         nearest
     }
 

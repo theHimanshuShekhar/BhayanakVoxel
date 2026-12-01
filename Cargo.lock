@@ -194,6 +194,9 @@ dependencies = [
 [[package]]
 name = "brick-store"
 version = "0.1.0"
+dependencies = [
+ "machine",
+]
 
 [[package]]
 name = "bumpalo"
@@ -2156,6 +2159,7 @@ name = "sim"
 version = "0.1.0"
 dependencies = [
  "brick-store",
+ "machine",
  "materials",
  "net",
  "planet-gen",

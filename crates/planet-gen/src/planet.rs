@@ -434,6 +434,12 @@ impl Planet {
         &self.map
     }
 
+    /// The world map, shared: for a reader that outlives the Planet's move into a loader (the
+    /// bench's report of its ground, #309).
+    pub fn shared_map(&self) -> Arc<WorldMap> {
+        self.map.clone()
+    }
+
     /// Distance of sea level from the centre, in Voxels: the radius the Planet was made with.
     pub fn radius(&self) -> i32 {
         self.map.radius()

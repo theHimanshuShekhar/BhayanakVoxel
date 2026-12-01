@@ -237,9 +237,11 @@ impl StillCuts {
     }
 }
 
-/// A ghost that took some time to make is not made again for a new Edit for this many times as
-/// long, and the last one is shown until then: so the frame thread spends at most a ninth of its
-/// time on it, whatever the Brush, while the cursor moves.
+/// A ghost that took some time to make (from the first ask for it to its being shown, which is
+/// the bricks' time too) is not made again for a new Edit until this many times as long after,
+/// and the last one is shown until then: so the ghost's own work is not asked for again at once,
+/// whatever the Brush, while the cursor moves. After a ghost made from a job the wait is at
+/// least this many frames, about eight.
 const GHOST_BACKOFF: u32 = 8;
 
 /// The bricks that [`World::take_edited`] keeps, the newest.
@@ -354,6 +356,8 @@ pub struct World {
     ghost: Option<Ghost>,
     /// Not before this is the ghost made again for a new Edit: see [`GHOST_BACKOFF`].
     ghost_next: Option<std::time::Instant>,
+    /// When the ghost that is being waited for was first asked for: see [`World::show_ghost`].
+    ghost_began: Option<std::time::Instant>,
     /// Time spent running inputs again after the server and the prediction differed, since
     /// [`World::take_resim`].
     resim: std::time::Duration,
@@ -498,6 +502,7 @@ impl World {
             still_hold: StillHold::default(),
             ghost: None,
             ghost_next: None,
+            ghost_began: None,
             resim: std::time::Duration::ZERO,
             unshown_edit: None,
             edit_ticket: 0,
@@ -1253,20 +1258,51 @@ impl World {
     fn show_ghost_at(&mut self, camera: &Camera, tool: &Tool, now: std::time::Instant) {
         let Some(op) = self.aim(camera, tool) else {
             self.ghost = None;
+            self.ghost_began = None;
             return;
         };
+        // A ghost of another tool (the player changed the mode, the Brush, the Material or the
+        // alignment) is not what a click does now: it goes at once, whatever the back-off, and
+        // the ghost is made again for the tool. A change of tool is rare, so skipping the
+        // back-off for it costs little (#309).
+        if self
+            .ghost
+            .as_ref()
+            .is_some_and(|g| !sim::same_tool(&g.op, &op))
+        {
+            self.ghost = None;
+        }
         let foreseen = self.predictor.foresee(&op);
         let stale = self.ghost.as_ref().is_none_or(|g| g.op != op || g.dirty);
         let waiting = self.ghost.is_some() && self.ghost_next.is_some_and(|next| now < next);
         if stale && !waiting {
-            let started = std::time::Instant::now();
-            let plan = self.predictor.plan_bricks(&op);
-            self.ghost = Some(Ghost::new(op, &plan));
-            self.ghost_next = Some(now + started.elapsed() * GHOST_BACKOFF);
+            // With a scene thread the frame thread does not make the bricks that the ghost reads
+            // when there are many: they are made on another thread, and the ghost is made when
+            // they are there, a few frames on. The ghost that was shown stays until then. An aim
+            // that moves on faster than that gets the ghost of where it was when the bricks
+            // were done, which trails it, and not none (#309).
+            let began = *self.ghost_began.get_or_insert(std::time::Instant::now());
+            let ready = self.worker.is_none() || self.predictor.warm_for(&op);
+            let made_for = if ready {
+                Some(op)
+            } else {
+                self.predictor.take_warmed(&op)
+            };
+            if let Some(made_for) = made_for {
+                let plan = self.predictor.plan_bricks(&made_for);
+                self.ghost = Some(Ghost::new(made_for, &plan));
+                // The back-off is of the time it took from the first ask to the ghost, which is
+                // the bricks' too: what is made for a ghost is not made again at once.
+                self.ghost_next = Some(now + began.elapsed() * GHOST_BACKOFF);
+                self.ghost_began = None;
+            }
         }
         if let Some(ghost) = &mut self.ghost {
-            // Grey if the server is known to turn it down: for what the op says, or for the
-            // Voxels that the ghost shows it would change.
+            // Grey if the server is known to turn it down: for what the current op says, or for
+            // the Voxels that the ghost shows it would change. While the ghost trails the aim
+            // (it is of an Edit of the same tool, a little way off), the second is the count of
+            // the Edit that trails: the best that is known of the current one until its plan
+            // is made, and the first is of the current op, which is what a click does.
             ghost.blocked = foreseen.is_err() || !self.predictor.can_change(ghost.changed);
         }
     }
@@ -1274,6 +1310,7 @@ impl World {
     /// Stops showing the ghost.
     pub fn hide_ghost(&mut self) {
         self.ghost = None;
+        self.ghost_began = None;
     }
 
     /// The Voxels the next click would change, as [`World::show_ghost`] last found them.
@@ -1840,6 +1877,43 @@ mod tests {
         let up = Camera::looking_at([4016.5, 16.5, 20.5], [4016.5, 100.0, 20.5]);
         world.show_ghost_at(&up, &tool, later(82));
         assert!(world.ghost().is_none());
+    }
+
+    #[test]
+    fn a_ghost_of_another_tool_goes_at_once_whatever_the_back_off() {
+        let (mut world, _server) = world();
+        let tool = Tool::default();
+        let start = std::time::Instant::now();
+        let later = |millis| start + std::time::Duration::from_millis(millis);
+        world.show_ghost_at(&camera(), &tool, start);
+        assert_eq!(world.ghost().unwrap().op.mode, tool.mode);
+        // The back-off has not run out, and the player changes the tool: the ghost is never of
+        // the old one.
+        world.ghost_next = Some(later(80));
+        let place = Tool {
+            mode: EditMode::Place,
+            ..tool
+        };
+        assert_ne!(place.mode, tool.mode);
+        world.show_ghost_at(&camera(), &place, later(40));
+        assert!(
+            world.ghost().is_none_or(|g| g.op.mode == EditMode::Place),
+            "a ghost of the old tool while the back-off runs"
+        );
+        // A new size is another Brush: the same.
+        world.show_ghost_at(&camera(), &place, later(200));
+        let bigger = Tool {
+            radius: place.radius + 4,
+            ..place
+        };
+        world.ghost_next = Some(later(400));
+        world.show_ghost_at(&camera(), &bigger, later(240));
+        assert!(
+            world
+                .ghost()
+                .is_none_or(|g| sim::same_tool(&g.op, &world.aim(&camera(), &bigger).unwrap())),
+            "a ghost of the old Brush while the back-off runs"
+        );
     }
 
     #[test]

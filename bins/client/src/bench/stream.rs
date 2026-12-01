@@ -753,6 +753,8 @@ pub(super) struct TestPlanet {
     pub(super) start: Start,
     /// Sea level's distance from the centre, in Voxels.
     pub(super) sea: f64,
+    /// The world map the Planet was made from, for the report of the ground (#309).
+    pub(super) map: std::sync::Arc<WorldMap>,
 }
 
 /// The test Planet (see [`TestPlanet`]), which the stepped and the real-time modes both start from.
@@ -803,6 +805,7 @@ pub(super) fn test_planet_with(
         bands,
         start,
         sea: planet.sea_radius(),
+        map: planet.shared_map(),
     }
 }
 

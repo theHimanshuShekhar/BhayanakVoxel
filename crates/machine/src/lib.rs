@@ -705,6 +705,57 @@ pub fn par_map<T: Sync, R: Send>(
     par_map_with(items, piece, threads, None, f)
 }
 
+/// [`par_map`] with the calling thread as one of the `threads`, at its own priority: it takes
+/// pieces as the others do, so a caller that must not wait for the machine (the frame thread)
+/// is not idle while the others start, and when they are slow to get a core (an oversubscribed
+/// machine) it has made the pieces they had not taken by then. The others are `threads - 1`
+/// threads that run no `start` (they are at the caller's priority). The result is that of
+/// [`par_map`].
+pub fn par_map_joined<T: Sync, R: Send>(
+    items: &[T],
+    piece: usize,
+    threads: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let piece = piece.max(1);
+    let pieces = items.len().div_ceil(piece);
+    let threads = threads.clamp(1, pieces.max(1));
+    let work = |n: usize| {
+        items[n * piece..((n + 1) * piece).min(items.len())]
+            .iter()
+            .map(&f)
+            .collect::<Vec<R>>()
+    };
+    if threads == 1 {
+        return (0..pieces).flat_map(work).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let take = || {
+        let mut mine = Vec::new();
+        loop {
+            let n = next.fetch_add(1, Ordering::Relaxed);
+            if n >= pieces {
+                break mine;
+            }
+            mine.push((n, work(n)));
+        }
+    };
+    let mut made: Vec<(usize, Vec<R>)> = std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..threads).map(|_| scope.spawn(take)).collect();
+        let mut all = take();
+        for helper in helpers {
+            all.extend(
+                helper
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+            );
+        }
+        all
+    });
+    made.sort_unstable_by_key(|&(n, _)| n);
+    made.into_iter().flat_map(|(_, part)| part).collect()
+}
+
 /// [`par_map`] in which each thread runs `start` first, if there is one.
 pub fn par_map_with<T: Sync, R: Send>(
     items: &[T],
