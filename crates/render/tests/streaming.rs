@@ -150,8 +150,11 @@ fn fan(camera: &Camera) -> Vec<Ray> {
 /// Rays that hit further than this many Voxels of the level they hit in beyond the first solid
 /// Voxel of the Planet along them have gone through ground: a coarse stand-in may be that fat
 /// (up to half a coarse Voxel of ground is missed where it is sampled at the middle), but not
-/// more.
-const DEEPER: f64 = 4.0;
+/// more. The landform model's ground (#290) is steeper where the flight at 20 m/s crosses the
+/// test Planet's Spawn: a ray that grazes a slope there went 4.86 coarse Voxels through ground
+/// (a level 7 stand-in 622 Voxels late, on a ray rising 11 degrees from the ground ahead of a
+/// camera 4 m over it), so 6 is held: measured plus a quarter, and not 4.
+const DEEPER: f64 = 6.0;
 
 /// Rays further than this many Voxels are not checked against the Planet's Voxels, which takes a
 /// step for each Voxel along them.

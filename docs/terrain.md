@@ -110,10 +110,10 @@ The table is a plan. The tickets may move a field if a measurement says so, and 
 ### Landform model (#246)
 
 - **C2: plates plus splines, with noise-warped coasts.**
-- **Plates** are hashed, each with a motion. Converging edges raise ranges. Separating edges open rifts on land and ridges at sea. Subducting edges make island arcs, trenches and arc volcanoes.
+- **Plates** are hashed, each with a motion. Converging edges raise ranges. Separating edges open ridges at sea (the prototype has no rift valley on land, and the build had a cut of its own that #290's review took out). Subducting edges make island arcs, trenches and arc volcanoes.
 - **Splines and ridge noise** shape the land within and along the plates, Tectonic's way: continentalness, erosion and ridge fields through monotone splines. The same values choose the Landform family, so the shape seen from orbit matches the family on the ground.
 - **Coasts** are noise-warped, with archipelagos and island arcs between continents.
-- **The prototype's figures** are aims, not gates, and they depend on the seed. They are 5 continents, about 55% ocean, the greatest range at about 8.1 km, one or two massifs above 6 km, and plateaus at about 10% of the land.
+- **The prototype's figures** are aims, not gates, and they depend on the seed. They are 5 continents, about 55% ocean, the greatest range at about 8.1 km, one or two massifs above 6 km, and plateaus at about 10% of the land. **The continents are the owner's decision of 2026-11-29: 4 to 8 per seed (land masses of 20 000 km² or more) and no supercontinent** (ADR 0008).
 - **Sizes stay metric at any radius** (ADR 0008). The number of plates follows the Planet's area, with a floor of two, so a bigger Planet has more continents, not bigger ones. The 40 km test Planet (`TEST_RADIUS`, which 22 test files use) gets two plates, land and sea (about 55% ocean), still has a Spawn, and still has about 55% ocean after the normalise stage.
 - **The prototype's code** is on the throwaway branch `prototype/landform-model` at 330ff37 (`crates/planet-gen/src/landform_proto/`). The build ports it, made deterministic and parallel. It is not merged as it is.
 
@@ -121,22 +121,50 @@ The table is a plan. The tickets may move a field if a measurement says so, and 
 
 `crates/planet-gen/src/world_map/plates.rs` (stage 1, `BuildTimes::plates`) and `landform.rs` (stage 2, `BuildTimes::shape`) are the prototype's model ported on #289's toolkit. `GENERATOR_VERSION` is 9, the cache's magic `BVXWMAP3` (10 bytes a texel), and `Texel` has `family` (`Family`: range, plateau, canyon, valley, plains, coast, ocean; volcanic arrives with #299) and `variant`.
 
-- **Stage 1** gives each texel its plate fields in 16 bits each: coast, range, plateau, rift, arc, trench, ridge and convergence. The plates are hashed best-candidate sites (the number follows the area: 2 on the test Planet, 36 at the real radius), 48% of them continental, with 8 reference continents grown from seeds and a 60 km strait between touching ones. About 52 noise calls a texel, so it is the dearest stage.
+- **Stage 1** gives each texel its plate fields in 16 bits each: coast, range, plateau, arc, trench, ridge and convergence. The plates are hashed best-candidate sites (the number follows the area: 2 on the test Planet, 36 at the real radius), 65% of the area continental (the prototype's compact default was 48%, its full one 58%; see "Where #290 differs from the prototype"), with 8 reference continents grown from seeds and a 60 km strait between touching ones. About 52 noise calls a texel, so it is the dearest stage.
 - **Stage 2** ranks the fields by area-weighted integer histograms (the same at any thread count), puts the two giants (collisions) and the splines on top, and gives the land its ridges, hills, canyons, valleys and plateaus. The sea early-outs to the sea-floor terms, which give the same heights. The normalise then sets the ocean to 55%, squeezing the peaks and trenches into the 8 km and 4 km the relief allows.
 - **Determinism.** Only `+ - * /`, `sqrt` and integer hashing; the Gaussian is `bell`. Pieces are of a fixed size and reduced in piece order. The map hash is the same at 1, 4 and all threads, at the test radius and at the real one (`the_map_is_the_same_at_1_4_and_all_threads_and_as_the_hashes_hold`).
 - **The family** is the shape's own: range where the ridge noise and the plates raise it, plateau on the plateau fields' tops, canyon and valley where the cut noises win, coast within a few km of the sea, plains elsewhere and ocean below the sea. The tour's searches read it (`Survey::family`).
 - **`rough`** is retuned for the new slopes (`roughness()`: the steepest at 0.2). Land slope at 2048² is 0.004, 0.013, 0.036, 0.092, 0.232, 0.345 and 0.715 at the 5th, 25th, 50th, 75th, 90th, 95th and 99th percentile, and `rough` (of 255) is 49, 61, 74, 108, 186 and 207 at the 5th, 25th, 50th, 75th, 95th and 99th.
-- **What the aims came to** (the full map, `cargo run --release -p planet-gen --example world_map -- 2048 out/<seed> <seed>`; the aims are not gates):
+- **What the aims came to** (the full map, `cargo run --release -p planet-gen --example world_map -- 2048 out/<seed> <seed>`; the aims are not gates, except the owner's 4 to 8 continents of 2026-11-29). Before is the first head of #290 (6d83ab8) and after is the review's; both are measured by the same example, back to back, on the same box:
 
-  | Seed | Ocean | Summit / trench | Continents ≥ 50 000 km² (necks under 30 km cut) | Massifs over 6 km | Range / plateau / canyon / valley / plains / coast |
-  |---|---|---|---|---|---|
-  | `0xB4A7A9AC` (the client's) | 55.1% | 7 890 m / 3 984 m | 2 (3) | 3 | 30.4 / 12.2 / 2.0 / 1.8 / 44.2 / 9.4 % of the area |
-  | 7 | 55.1% | 8 000 m / 3 976 m | 3 (4) | 2 | 27.4 / 12.2 / 1.8 / 3.0 / 46.9 / 8.6 |
-  | 123456789 | 55.2% | 8 000 m / 3 940 m | 2 (3) | 2 | 34.8 / 7.2 / 1.5 / 5.2 / 39.5 / 11.8 |
+  | Seed | | Ocean | Summit / trench | Continents ≥ 20 000 km² (≥ 50 000) | Largest mass, share of the land | Massifs over 6 km | Range / plateau / canyon / valley / plains / coast, % of the land |
+  |---|---|---|---|---|---|---|---|
+  | `0xB4A7A9AC` = 3030886828 (the client's) | before | 55.1% | 7 890 m / 3 984 m | 3 (2) | 65.8% | 3 | 30.4 / 12.2 / 2.0 / 1.8 / 44.2 / 9.4 |
+  | | after | 55.1% | 7 997 m / 3 895 m | **7** (3) | **32.3%** | 3 | 36.6 / 16.7 / 2.2 / 1.7 / 36.2 / 6.5 |
+  | 7 | before | 55.1% | 8 000 m / 3 976 m | 4 (3) | 51.6% | 2 | 27.4 / 12.2 / 1.8 / 3.0 / 46.9 / 8.6 |
+  | | after | 55.1% | 8 000 m / 3 990 m | **7** (3) | **32.7%** | 2 | 29.3 / 20.4 / 2.2 / 2.1 / 39.2 / 6.9 |
+  | 123456789 | before | 55.2% | 8 000 m / 3 940 m | 2 (2) | 52.9% | 2 | 34.8 / 7.2 / 1.5 / 5.2 / 39.5 / 11.8 |
+  | | after | 55.1% | 8 000 m / 3 993 m | **6** (3) | **26.6%** | 3 | 37.0 / 15.4 / 2.6 / 2.1 / 35.6 / 7.2 |
 
-  Islands of 1 000 to 50 000 km²: 11, 17 and 16. The raw continent count is below the 4–8 aim because thin necks fuse land masses (the "necks cut" count, which erodes the land by 15 km and counts the cores of 20 000 km² or more, is closer); the range share is high (27–35% of the area) and the plateau share is 7–12% of the area. These are the figures to tune in a later pass, with the 4090's tour sheet.
+  Islands of 1 000 to 50 000 km² after: 24, 21 and 21 (before 11, 17 and 16). The land masses of 20 000 km² or more, in km², largest first: 186 587, 86 128, 73 587, 45 602, 35 521, 31 915, 25 589 (seed 3030886828); 189 004, 127 454, 52 600, 45 101, 40 849, 29 002, 23 478 (seed 7); 153 870, 121 347, 92 974, 39 921, 34 475, 30 874 (seed 123456789). **Honest misses** against the prototype's other aims: the range share is 29–37% of the land (it was 27–35%), and **the plateau share is 15–20%, above the aim of about 10%** (it was 7–12%): the restored push of 1.2 puts more land on plateaus. Both are figures to tune in the group's later pass, with the 4090's tour sheet. **Where the claim stops:** on the 256 map of nineteen other seeds, 4 to 8 continents hold on all of them, but two (seeds 3 and 5) have a largest mass of 68% and 56% of the land, where two groups of continental plates fuse at a neck.
 - **The build** at 2048² on the 8-thread dev box (loaded): plates 10–13 s, shape 5.4–5.7 s, normalise 0.1 s, erode 3–5 s, drainage 0.4–0.6 s, texels 3.3–4 s, 23–28 s in all (base 18 s), at 465–620% CPU and a peak of 835 MiB (base 366 MiB). On `--profile low-end` (4 threads): plates 17.6 s, shape 10.8 s, erode 5.8 s, texels 4.6 s, 40 s in all at 339% and the same 835 MiB (base 18.5 s and 348 MiB). Both are well inside the 2 minutes. The follow-up is to run the model at 1024² and upsample, as the prototype did (about 4× less work), if the build time matters (`docs/perf/resource-audit.md`).
 - **The Spawn** moved, because the land did: from -18.9° N, -64.6° E (61.5 m, in crystal country) to 5.7° N, -152.7° E (90 m, Temperate, family coast, not in crystal country).
+
+### Where #290 differs from the prototype (review, 2026-11-29)
+
+The review asked for the prototype's constants back, or a measurement for each change. **All four are the prototype's again**, and none needed a deviation:
+
+| Constant | The first head | Now (the prototype's) |
+|---|---|---|
+| plateau push (`PLATEAU_PUSH`, `LP_PW`) | 0.2 | 1.2 |
+| crest cap (`CREST_CAP`, `LP_AMPCAP`) | 3 600 | 4 600 |
+| giant height (`GIANT_HEIGHT`, `LP_G`) | 7 400 | 4 700 |
+| rift valley cut (`.max(f.rift * land)`) | on | removed (the prototype has none, and the field is gone from the plates) |
+
+With the new continents the three seeds have 3, 2 and 3 massifs over 6 km and summits of 7 997, 8 000 and 8 000 m, which is the prototype's "one or two massifs above 6 km" and its 8.1 km. (Restoring the giant height alone on the first head's continents took the client's seed to 5 969 m and no massif; with the continents of this model it is a range of over 6 km again.) The plateau push is what raises the plateau share to 15–20% of the land.
+
+**What differs from the prototype now, and what it was measured by.** Everything below is measured at 1024² on sixteen seeds with the count of the seeds that have 4 to 8 continents and a largest mass of at most 45% of the land (the owner's decision of 2026-11-29: 4 to 8 continents and no supercontinent). The first head had 3, 4 and 2 continents and a largest of 66%, 52% and 53% on the three seeds.
+
+- **Where the land fused.** Four things joined continents, and they were isolated one at a time on the three seeds:
+  - *The coast's noise* (`wander`, weight 0.25, about ±53 km) closes a 60 km strait between two continents that touch. A strait of 120 km, with the same noise, left 4, 2 and 3 continents (largest 62%, 81% and 56%): the noise is not what a wider strait outruns, so the strait is deepened instead (below).
+  - *The plate arcs* (`2.0 × island`, the island arcs) bridge the continents. With them off (`LP_ISL=0`) the seeds have 4, 5 and 4 continents (largest 59%, 40%, 57%). The archipelagos are wanted, so the arc lift is faded near coasts instead: `2.0 × island × (1 - smoothstep(-0.6, -0.3, base))`, so arcs rise in open sea and not against a continent's shore.
+  - *The island chains* (`1.5 × band × chains`) are not the cause: with the chains off the seeds have 3, 4 and 1 continents (largest 69%, 55% and 93%), worse than with them. **The chains are on their own warp again**, as the prototype has them (the first head built them on the coast's warp): the coast's warp gave 3, 4 and 2 continents (largest 66%, 52%, 53%) and their own warp 4, 5 and 2 (67%, 42%, 53%) in the same runs, within the noise of a seed.
+  - *The calibration to 55% ocean* makes the land spill over the oceanic plates whenever land is taken away elsewhere, so a wide carve at a strait backfires: an earlier, wider carve (a strait of 90 km with a deepening, share 0.48) left 2 continents and 85% of the land in one mass on the client's seed and 3 and 57% on seed 7, and the deepening of width 40 km gives the 7, 7 and 6 continents above. So the strait is deepened by `150 km × bell(distance to the edge, 0, 40 km)` (`STRAIT_DEEPENING_KM`, `STRAIT_DEEPENING_WIDTH_KM`) on top of the 60 km strait: narrow, so it takes little land from the continents.
+- **The continental share is 0.65** (`CONTINENTAL_SHARE`; the prototype's compact default 0.48 and its full one 0.58). Of the sixteen seeds, 14 have 4 to 8 continents and a largest of at most 45% with 0.65; 11 do with 0.72, and the first head's 0.48 left the client's seed with 3 and 66%. The two that do not (seeds 3 and 18 of the sweep) fuse two groups of continental plates that touch (68% and 62% of the land in one mass): a limit of the model that the test (`landscape.rs`) does not hold other seeds to.
+- **The plates' edges are continuous.** The range and plateau terms of a plate edge were one-sided (the plate on one side had them and the other did not), which made a jump at the edge. They are now ramped over 30 km (`EDGE_RAMP_KM`, `smoothstep(0, 30 km, distance to the edge)`), so they are zero on the edge and the fields meet. Measured as the share of the inland land (3 or more texels from the sea, steps to land neighbours only) within 2 texels of a plate edge, and of the texels over 45° that fall in it: before 1.22%, 1.24% and 1.21% of the inland land holding 10.0%, 16.9% and 17.2% of the texels over 45° (which are 0.20%, 0.24% and 0.37% of the land); after 1.12%, 1.03% and 1.12% holding 6.3%, 7.0% and 10.3% (0.37%, 0.63% and 0.50% of the land). The review's figure (1.34% of the land holding 14.3%) counted the coasts too. A plate edge is where a range rises, so some excess steepness is the range and not a jump; the `world_map` example prints the figure (`steep_at_edges`).
+- **The ground's Spawn** (the full 2048² maps, `Planet::spawn(100)`): the client's seed 3030886828 is at -33.2° N, 68.1° E, 82.4 m, Temperate, family Plains, in crystal country; seed 7 at -2.2° N, -37.7° E, 82.6 m, Temperate, Coast, not in crystal country; seed 123456789 at -3.5° N, -71.7° E, 61.6 m, Temperate, Range, not in crystal country.
+- **Not changed here:** the map's size (2048²) and its 835 MiB peak. The owner put both into group A's later optimisation pass (run the model at 1024² and upsample, as the prototype did).
 
 ### Noise toolkit (#240)
 

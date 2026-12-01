@@ -460,33 +460,6 @@ fn face(planet: &Planet, at: [f64; 3], way: [f64; 3]) -> (f64, [f64; 3], [f64; 3
     (drop_of(top, foot), top, foot)
 }
 
-/// The most of a face that a shot of a cliff shows, in metres.
-const FACE_M: f64 = 8.0;
-
-/// The part of a face that falls away from `at` along `way`, `metres` tall at the most: the points
-/// `metres / 2` over and under `at` along it (or where it ends, if it is shorter), and the drop
-/// between them. For a face taller than that, the steep middle of it.
-fn middle_of(
-    planet: &Planet,
-    at: [f64; 3],
-    way: [f64; 3],
-    metres: f64,
-) -> ([f64; 3], [f64; 3], f64) {
-    let walk = |sign: f64| {
-        let mut p = at;
-        // In steps of 25 cm: a face here can fall 2.5 m for each metre along it.
-        for _ in 0..800 {
-            if ((length(at) - length(p)) / VPM).abs() >= metres / 2.0 {
-                break;
-            }
-            p = along(planet, p, way, sign * 0.25);
-        }
-        p
-    };
-    let (top, foot) = (walk(-1.0), walk(1.0));
-    (top, foot, (length(top) - length(foot)) / VPM)
-}
-
 /// The steep points of the roughest high ground that is not snow: a fall of over 3 m in 5 m, on
 /// a lattice 4 m apart about each of the 1500 roughest spots of the map. With the fall in metres,
 /// and the way it falls, steepest first.
@@ -526,28 +499,24 @@ fn steep_points(planet: &Planet, spots: &[Spot]) -> Vec<(f64, [f64; 3], [f64; 3]
     steep
 }
 
-/// The tallest steep face: of the steepest points (see `steep_points`), the one whose face (see
-/// `face`) is tallest.
+/// The tallest steep face that fits: of every 11th of the steep points (see `steep_points`, 86 148
+/// on the Planet of generator 9, of which 1 807 of 7 832 here have a face that fits), the one whose
+/// face (see `face`) is tallest. The steepest points are not taken first any more: the 6 000
+/// steepest are on mountainsides whose faces are 144 to 286 m tall (the face walks stop at
+/// 80 m either way), and none of them fits.
 fn cliff(planet: &Planet, steep: &[(f64, [f64; 3], [f64; 3])]) -> Found {
     let (height, top, foot, way) = steep
         .iter()
-        .take(600)
+        .step_by(11)
         .map(|&(_, p, w)| {
             let (h, top, foot) = face(planet, p, w);
-            // The ground of generator 9 has mountainsides that fall 100 to 400 m in one face
-            // (#290). The camera stands back from the face and the stamps at its top and foot
-            // must be within 60 m of it, so a face taller than `FACE_M` is cut to the steep
-            // middle of that height, about the steep point.
-            if h > FACE_M {
-                let (top, foot, h) = middle_of(planet, p, w, FACE_M);
-                return (h, top, foot, w);
-            }
             (h, top, foot, w)
         })
         // The camera stands back from the foot by the face's height and a little, and the stamps
         // at the top and the foot must be within 60 m of it: a face whose top is further than
-        // 55 m from where the camera stands is left out (with the 12 km column of #287 a face can
-        // be a long slope, 100 m of fall over 300 m).
+        // 55 m from where the camera stands is left out, so that the face shown is a whole one and
+        // not a piece cut to a height (the ground of generator 9 has mountainsides that fall 100
+        // to 400 m in one face, taller than any camera can stand back from within 60 m).
         .filter(|&(height, top, foot, way)| {
             let stand = (1.1 * height + 6.0).max(12.0);
             let from = along(planet, foot, way, stand);
