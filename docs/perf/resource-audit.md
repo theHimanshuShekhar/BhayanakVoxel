@@ -162,7 +162,7 @@ What changed:
   `remembered` was one thread's, for `solid_below` only; a plan on fresh threads asked twice as
   often, follow-up 1). Only these two are remembered: `brick` and `guard_cell` are passed to the
   source, and `clusters_near` is not remembered (it is a method of the crystal generator in `planet-gen`,
-  not of the source's trait). They are one direct-mapped table of 64 mutex-guarded shards, with 2^16
+  not of the source's trait). They are one direct-mapped table of 64 shards, each behind a mutex that **no thread waits for** (`try_lock`: a taken shard is a miss, the answer is worked out and not kept; the loader's workers run at the lowest priority and a preempted one holding a shard would hold up the frame thread or the scene thread, #309 review), with 2^16
   slots a thread of the machine (`slots_for(machine::threads())`, 16 bytes a slot) between a floor
   of 2^18 slots (4 MiB; a 4-thread machine is at it) and a ceiling of 2^21 (32 MiB; 32 threads),
   allocated on first use. The table is a cache of pure functions, so a hit changes no answer (a test
@@ -206,7 +206,8 @@ What changed:
     the ghost (the bricks' time included).
   - `Reads::prefetch` (the plan of a click, and of the ghost with no scene worker) starts at **16
     bricks**, in pieces of 4 on `bulk_threads()` at the frame thread's own priority, because the
-    frame thread waits for it. It gave 4.7 to 5.5 ms on 8 CPUs and 12 to 18 ms on 4 for the ghost,
+    frame thread waits for it; the frame thread is one of the threads (`machine::par_map_joined`),
+    so that it makes the pieces that the others are late to take instead of idling at the join. It gave 4.7 to 5.5 ms on 8 CPUs and 12 to 18 ms on 4 for the ghost,
     which is why the ghost no longer waits for it.
 
   A brick is what the store reads whichever thread makes it, so the plan is the one the serial
@@ -218,6 +219,53 @@ What changed:
   0.7 / 1.0 on the PR before, and 0.7 / 0.9 / 12.0 / 0.8 / 0.8 / 0.6 here. The outliers are on all
   three at the same loads (a thread woken under that load waits a time slice), so the figure is read
   at a quiet box.
+
+**The click under heavy load (#309 review, dev box, 8 CPUs).** The real-thread test's click median
+(limit 5.0 ms) on `main`, on the PR before this fix (bfd5c65) and with it, interleaved, 8 rounds
+each, with 16 busy-loop processes (`while :; do :; done`, started and killed by the script, PIDs
+kept) on top of the other agents' load (the box at 11 to 40 during the runs; a ghost made after a
+click is 10 to 50 ms and the test fails on every run, as it is not built for this load): click
+median in ms, main 6.69 / 2.83 / 13.59 / 14.20 / 6.89 / 5.53 / 3.31 / 2.77 (median 6.1), before
+14.66 / 19.19 / 6.17 / 18.58 / 9.74 / 13.77 / 6.70 / 8.43 (11.8), after 10.67 / 14.08 / 29.21 /
+12.68 / 4.00 / 9.34 / 9.92 / 8.06 (10.3). **The gap to `main` at this load is not closed, and the
+runs do not say it is the memo.** The frame thread's plan in a click, read from
+`/proc/thread-self/schedstat` (CPU, run delay; the rest of the wall is blocked), summed over the 8
+clicks, 6 rounds each at 12 busy loops, before / after: wall 46.0 / 29.8, 65.8 / 67.2, 45.6 / 64.7,
+42.7 / 46.0, 69.3 / 42.2, 76.0 / 80.7 ms; **blocked** 14.1 / 9.0, 18.6 / 24.5, 10.7 / 10.1, 11.8 /
+10.7, 20.6 / 7.3, 14.3 / 8.3 ms (median 14.2 before, 9.9 after); CPU 16 to 24 ms either way; run
+delay 4 to 51 ms. A variant that took the shards with `try_lock` alone (before the change to
+the prefetch) had the same blocked time as the mutex (8.5 / 8.5, 17.0 / 5.6, 41.0 / 40.6 ms, mutex
+/ `try_lock`): the memo's locks are not what the frame thread waits for; what it waits for is the
+join of the prefetch's threads, and a thread of the 7 that is not given a core for a time slice
+(which at a load of 3 to 4 times the cores is milliseconds) holds it. A serial prefetch removed
+the blocked time (1 to 7 ms) and added the same in run delay (12 to 75 ms) and CPU (20 to 25 ms):
+no better in the click median (13.96 / 12.68 / 10.44 / 4.77 / 10.10 / 9.39 ms against 10.65 / 16.44 /
+8.11 / 12.93 / 15.58 / 12.71 for the prefetch on threads, 6 rounds at 16 busy loops). `main`'s
+plan in the clicks after the first is 1 to 3.5 ms of CPU where the cache has what the last Edit read;
+the PR's is the same CPU, and a few ms more where the thread join is. Both changes are kept (no
+thread waits for a lock of the memo, which cannot be worse; the frame thread makes pieces itself,
+which cut the blocked time by about a third at the median and the click median by about 1.5 ms,
+inside the noise) and **the remaining difference at a load of 3 to 4 times the cores is not
+reduced**: at a load of about 9 on 8 CPUs the PR was 0.2 to 0.4 ms above `main`. A click whose
+ghost is up does not prefetch (its bricks are in the cache: `missing=0`); the test hides the ghost
+before each click, which is what makes it the worst case.
+
+**Run delay, low-end `flight at 2 m` (#309 review).** `taskset -c 0-3`,
+`BHAYANAK_PROFILE=low-end`, the full-size no-GPU run, two runs, the box at a load of 10 to 11
+(other agents' threads share these 4 CPUs). The test now prints, for each thread name, the run
+delay (the second field of `/proc/PID/task/TID/schedstat`: the time the thread was runnable and
+waiting for a core) next to its CPU. Over the 10.1 s of the flight, run 1 / run 2: **the scene
+thread** 8.48 / 8.34 s of CPU (84 / 83%) and 0.34 / 0.49 s of run delay (3 / 5%), so it is
+87 / 88% on a core or waiting for one, and the other 12 to 13% it is neither (blocked, for the
+loader's results or a lock); **the one loader worker** 5.90 / 5.34 s of CPU (59 / 53%), run delay
+0.87 / 2.22 s (9 / 22%), and `loader_held_back_s` 3.2 / 2.5 s (32 / 25%): 59 + 9 + 32 = 100% and
+53 + 22 + 25 = 100%. So the loader worker's idle time is `MAX_AHEAD` holding it back (the scene
+thread is behind) and, for 9 to 22%, waiting for a core, not waiting for the scene thread for
+work; the scene thread is not waiting for a core for more than 3 to 5% of the time. The floor on
+this profile is the scene thread's own CPU (83 to 84%, with `follow` and `reband` 8.0 to 8.7 s of
+it); soft misses 476 / 478 (loader side 428 / 455). Run delay includes the other agents' load on
+these CPUs, so the loader's 9 to 22% is an upper bound of what the 4 CPUs of a quiet machine
+would cost it.
 
 **The low-end floor, and what is not done.** `--profile low-end` (4 threads: `taskset -c 0-3`,
 `BHAYANAK_PROFILE=low-end`; one loader worker) on the full-size no-GPU `flight at 2 m`, two runs

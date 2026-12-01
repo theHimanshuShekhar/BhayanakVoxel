@@ -6006,8 +6006,9 @@ mod tests {
             .map(str::to_string)
             .collect();
         let _ = crate::world_map();
-        // tid -> (name, utime + stime in ticks of 10 ms)
-        let threads = || -> BTreeMap<u32, (String, u64)> {
+        // tid -> (name, utime + stime in ticks of 10 ms, the time it was runnable and waiting for a
+        // core in ns: the second field of `schedstat`)
+        let threads = || -> BTreeMap<u32, (String, u64, u64)> {
             let mut all = BTreeMap::new();
             for entry in std::fs::read_dir("/proc/self/task")
                 .into_iter()
@@ -6034,7 +6035,14 @@ mod tests {
                 ) else {
                     continue;
                 };
-                all.insert(tid, (text[open + 1..close].to_string(), user + system));
+                let delay = std::fs::read_to_string(entry.path().join("schedstat"))
+                    .ok()
+                    .and_then(|t| t.split_whitespace().nth(1)?.parse::<u64>().ok())
+                    .unwrap_or(0);
+                all.insert(
+                    tid,
+                    (text[open + 1..close].to_string(), user + system, delay),
+                );
             }
             all
         };
@@ -6090,10 +6098,13 @@ mod tests {
             let after = threads();
             // CPU seconds over the path by thread name (loader workers grouped), and the busiest
             // thread of each name.
-            let mut by_name: BTreeMap<String, (f64, f64, usize)> = BTreeMap::new();
-            for (tid, (name, ticks)) in &after {
-                let was = before.get(tid).map_or(0, |(_, t)| *t);
+            // The run delay is the time the threads were runnable and waited for a core: with the
+            // CPU it says whether a thread that is not at 100% waited for a core or for work.
+            let mut by_name: BTreeMap<String, (f64, f64, usize, f64, f64)> = BTreeMap::new();
+            for (tid, (name, ticks, delay)) in &after {
+                let (was, delayed) = before.get(tid).map_or((0, 0), |(_, t, d)| (*t, *d));
                 let seconds = ticks.saturating_sub(was) as f64 / 100.0;
+                let delay_s = delay.saturating_sub(delayed) as f64 / 1e9;
                 let key = if name.starts_with("ring loader") {
                     "ring loader".to_string()
                 } else {
@@ -6101,8 +6112,12 @@ mod tests {
                 };
                 let e = by_name.entry(key).or_default();
                 e.0 += seconds;
-                e.1 = e.1.max(seconds);
+                if seconds > e.1 {
+                    e.1 = seconds;
+                    e.4 = delay_s;
+                }
                 e.2 += 1;
+                e.3 += delay_s;
             }
             eprintln!(
                 "PATH {name}: {wall:.1} s wall, frame cpu p99 {:.2} ms (mean {:.2}, worst {:.2}), soft-miss frames {} (lag {}, loader {}), lag max {:.2} d0",
@@ -6139,15 +6154,16 @@ mod tests {
                 t.hole_scan_ms
             );
             eprintln!(
-                "  CPU by thread name over the path (seconds; busiest thread; threads; cores of wall):"
+                "  CPU by thread name over the path (seconds; busiest thread; threads; cores of wall; run delay: all of the name's threads, and the busiest's):"
             );
             let mut names: Vec<_> = by_name.into_iter().collect();
             names.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
-            for (name, (seconds, busiest, n)) in names.iter().take(8) {
+            for (name, (seconds, busiest, n, delay, busiest_delay)) in names.iter().take(8) {
                 eprintln!(
-                    "    {name:<18} {seconds:>7.2} s  busiest {busiest:>6.2} s ({:>4.0}%)  {n:>3} threads  {:>5.2} cores",
+                    "    {name:<18} {seconds:>7.2} s  busiest {busiest:>6.2} s ({:>4.0}%)  {n:>3} threads  {:>5.2} cores  run delay {delay:>6.2} s (busiest {busiest_delay:>5.2} s, {:>4.0}% of wall)",
                     busiest / wall * 100.0,
-                    seconds / wall
+                    seconds / wall,
+                    busiest_delay / wall * 100.0
                 );
             }
             session.settle(&spawn, cap, name).expect("settles");
