@@ -1851,9 +1851,10 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
     fill(&mut world, camera.position);
     let radius = if release { sim::MAX_BRUSH_RADIUS } else { 12 };
-    // Far enough back that a Place does not bury the camera, and near enough that the floor of a
-    // dig is still in reach.
-    let aim = close_to_ground(&mut world, &camera, radius as f32 + 16.0);
+    // Before each Edit the camera stands this far from the ground along the first view: a Place
+    // sits on the face it hits and reaches 2R + 1 out from it, so it stops 16 Voxels short of the
+    // camera, and its centre (2R + 1 + 16 + R + 1 = 138 at most) is within the aim's reach.
+    let gap = 2.0 * f32::from(radius) + 17.0;
     let tool = |mode| Tool {
         mode,
         shape: Shape::Cube,
@@ -1868,17 +1869,26 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     // The most frames after a click that the ghost took to show.
     let mut latest = 0;
     for n in 0..8 {
-        let mode = if n % 2 == 0 {
-            EditMode::Dig
-        } else {
+        // Two Digs to a Place: a Dig takes the ground R + 1 away and a Place brings it 2R + 1
+        // nearer, so the ground is never nearer than it was and at most 2R + 4 further (one Dig
+        // and one Place in turn would bring it R nearer each time, over the camera and the
+        // character).
+        let mode = if n % 3 == 2 {
             EditMode::Place
+        } else {
+            EditMode::Dig
         };
+        let aim = close_to_ground(&mut world, &camera, gap);
         // The allowance is a tick's credit at a time: a rest of 10 seconds fills it.
         for _ in 0..600 {
             world.walk(net::MoveInput::default()).unwrap();
         }
         world.hide_ghost();
         let before = crate::world::centre_hit(world.scene(), &aim).map(|h| h.t);
+        assert!(
+            before.is_some_and(|t| (t - gap).abs() < 2.0),
+            "the camera stands {gap} Voxels from the ground before Edit {n}: {before:?}"
+        );
         let started = Instant::now();
         world.edit(&aim, &tool(mode)).unwrap();
         clicks.push(ms(started));
@@ -1913,6 +1923,10 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         let appeared = appeared.unwrap_or_else(|| panic!("no ghost after 64 frames (Edit {n})"));
         latest = latest.max(appeared);
         let after = crate::world::centre_hit(world.scene(), &aim).map(|h| h.t);
+        assert!(
+            after.is_some_and(|t| t > 1.0),
+            "Edit {n} left the camera in the open: {after:?}"
+        );
         shown += usize::from(before != after);
     }
     clicks.sort_by(f64::total_cmp);

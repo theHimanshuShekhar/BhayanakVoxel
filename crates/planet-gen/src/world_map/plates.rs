@@ -69,7 +69,7 @@ const BLEND_KM: f64 = 60.0;
 const EDGE_REACH_KM: f64 = 380.0;
 
 /// How far before [`EDGE_REACH_KM`] a plate's terms start to fade out, in km. A cut-off at the
-/// reach left the tail of the plateau belts (0.03 of the selector, about 50 m of height) and the
+/// reach left the tail of the plateau belts (0.018 of the selector at the push of 0.5) and the
 /// convergence (a whole 1 for a closing pair) to jump there; the terms fade smoothly to zero.
 const EDGE_FADE_KM: f64 = 80.0;
 
@@ -654,8 +654,8 @@ mod tests {
     /// ulp of the field's greatest value (420 km for the coast, 1 for the others). Before the
     /// plates' views were mixed near an edge (#290's review) the worst jumps were 210 km in the
     /// coast and 0.5 to 1.0 in every other field, on 8 500 to 8 800 crossings of 400 000 points of each
-    /// seed; now the worst is 6e-8, which is under that ulp, and the tolerance is the ulp (3.1e-5
-    /// km, 1.2e-7) and not 1.25 times 6e-8, which a different rounding would break.
+    /// seed; now it is 0 in every field but the coast and 6e-11 km in the coast, under that ulp, and
+    /// the tolerance is the ulp (3.1e-5 km, 1.2e-7), which a different rounding would not break.
     #[test]
     fn no_field_jumps_across_an_edge_between_two_plates() {
         const ULP: [f64; 8] = [
