@@ -237,9 +237,11 @@ impl StillCuts {
     }
 }
 
-/// A ghost that took some time to make is not made again for a new Edit for this many times as
-/// long, and the last one is shown until then: so the frame thread spends at most a ninth of its
-/// time on it, whatever the Brush, while the cursor moves.
+/// A ghost that took some time to make (from the first ask for it to its being shown, which is
+/// the bricks' time too) is not made again for a new Edit until this many times as long after,
+/// and the last one is shown until then: so the ghost's own work is not asked for again at once,
+/// whatever the Brush, while the cursor moves. After a ghost made from a job the wait is at
+/// least this many frames, about eight.
 const GHOST_BACKOFF: u32 = 8;
 
 /// The bricks that [`World::take_edited`] keeps, the newest.
@@ -1273,7 +1275,7 @@ impl World {
             let made_for = if ready {
                 Some(op)
             } else {
-                self.predictor.take_warmed()
+                self.predictor.take_warmed(&op)
             };
             if let Some(made_for) = made_for {
                 let plan = self.predictor.plan_bricks(&made_for);
@@ -1285,8 +1287,11 @@ impl World {
             }
         }
         if let Some(ghost) = &mut self.ghost {
-            // Grey if the server is known to turn it down: for what the op says, or for the
-            // Voxels that the ghost shows it would change.
+            // Grey if the server is known to turn it down: for what the current op says, or for
+            // the Voxels that the ghost shows it would change. While the ghost trails the aim
+            // (it is of an Edit of the same tool, a little way off), the second is the count of
+            // the Edit that trails: the best that is known of the current one until its plan
+            // is made, and the first is of the current op, which is what a click does.
             ghost.blocked = foreseen.is_err() || !self.predictor.can_change(ghost.changed);
         }
     }

@@ -1890,7 +1890,12 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
             let asked = Instant::now();
             world.show_ghost(&aim, &tool(mode));
             ghost = ghost.max(ms(asked));
-            if appeared.is_none() && world.ghost().is_some() {
+            // The ghost that counts is the one for the current aim and up to date, not the last.
+            if appeared.is_none()
+                && world
+                    .ghost()
+                    .is_some_and(|g| !g.dirty && Some(g.op) == world.aim(&aim, &tool(mode)))
+            {
                 appeared = Some(frame + 1);
             }
             let asked = Instant::now();

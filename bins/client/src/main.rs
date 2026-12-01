@@ -1066,7 +1066,9 @@ impl App {
     }
 
     /// Shows what a click would change, while the character has the mouse. It is the Edit's own
-    /// list of Voxels, so it is what the click does.
+    /// list of Voxels, so it is what the click does once it is up to date; while the bricks it
+    /// reads are being made, or the aim moves faster than they are, it shows the last Edit made
+    /// the ghost of, a little way off (see `World::show_ghost`).
     fn aim(&mut self) {
         let aimed = self.walking && self.grabbed;
         match &mut self.world {

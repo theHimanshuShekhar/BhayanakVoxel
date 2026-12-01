@@ -139,6 +139,17 @@ impl Warmer {
                         job = newer;
                     }
                     if seen.load(Ordering::Acquire) != job.id {
+                        // Stopped before it began: it still says so, with no bricks, so that
+                        // the Predictor does not wait for it for ever.
+                        if done_tx
+                            .send(WarmDone {
+                                id: job.id,
+                                bricks: Vec::new(),
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
                         continue;
                     }
                     // No lock on the store is held here: a thread that the loader's workers
@@ -519,12 +530,25 @@ impl Predictor {
     /// brick is what the store reads whichever thread makes it, so the plan is the same.
     ///
     /// An aim that moves on faster than a job is made would never be the one a job finished for:
-    /// [`Predictor::take_warmed`] says which `op` the last job was for, whose plan is cheap now.
+    /// [`Predictor::take_warmed`] says which `op` a job finished for in this call, whose plan is
+    /// cheap now. It is only for the call that follows this one, and only if this one said no.
     pub fn warm_for(&mut self, op: &EditOp) -> bool {
+        // What an earlier call found is not for this one, and a yes makes the plan for `op`
+        // itself, which is better than any Edit that trails it.
+        self.warmed = None;
+        let ready = self.warm_step(op);
+        if ready {
+            self.warmed = None;
+        }
+        ready
+    }
+
+    fn warm_step(&mut self, op: &EditOp) -> bool {
         if let Some(warmer) = &mut self.warmer {
             loop {
                 match warmer.done.try_recv() {
                     Ok(done) => {
+                        let made = !done.bricks.is_empty();
                         for (coord, brick) in done.bricks {
                             self.cache.keep(coord, brick);
                         }
@@ -533,7 +557,9 @@ impl Predictor {
                             .as_ref()
                             .is_some_and(|(id, _)| *id == done.id)
                         {
-                            self.warmed = warmer.inflight.take().map(|(_, op)| op);
+                            let for_op = warmer.inflight.take().map(|(_, op)| op);
+                            // A job that was stopped made nothing: no plan is cheap for it.
+                            self.warmed = for_op.filter(|_| made);
                         }
                     }
                     Err(TryRecvError::Empty) => break,
@@ -576,10 +602,17 @@ impl Predictor {
         !sent
     }
 
-    /// The Edit that the last job made the bricks of, if there is one that has not been taken: its
-    /// plan reads only what is in the cache (see [`Predictor::warm_for`]).
-    pub fn take_warmed(&mut self) -> Option<EditOp> {
-        self.warmed.take()
+    /// The Edit that a job made the bricks of in the last [`Predictor::warm_for`] call, if that
+    /// call said no and a job finished in it: its plan reads only what is in the cache. It is
+    /// only an Edit of the same tool as `op` (the same mode, Brush, material and alignment), so
+    /// that what trails `op` is never a different kind of Edit; anything else is `None`.
+    pub fn take_warmed(&mut self, op: &EditOp) -> Option<EditOp> {
+        self.warmed.take().filter(|warmed| {
+            warmed.mode == op.mode
+                && warmed.brush == op.brush
+                && warmed.material == op.material
+                && warmed.alignment == op.alignment
+        })
     }
 
     /// Whether an Edit that changes `voxels` Voxels is within what this client counts that the
@@ -1585,7 +1618,7 @@ mod tests {
                 began.elapsed() < Duration::from_secs(30),
                 "the bricks are made"
             );
-            finished = finished.or(predictor.take_warmed());
+            finished = finished.or(predictor.take_warmed(&b));
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(finished.is_none_or(|op| op == a));
@@ -1611,6 +1644,65 @@ mod tests {
         for op in [&a, &b] {
             assert_eq!(predictor.plan_bricks(op), hills_predictor().plan_bricks(op));
         }
+    }
+
+    #[test]
+    fn what_a_job_finished_for_is_not_offered_to_a_later_aim_that_needs_a_job() {
+        let a = EditOp::dig_sphere(VoxelCoord([20, 3, 20]), 40);
+        let far = EditOp::dig_sphere(VoxelCoord([200, 3, 200]), 40);
+        let mut p = hills_predictor();
+        warmed_up(&mut p, &a);
+        // The job for `a` finished in a call that said yes: it is not for any later aim.
+        assert!(!p.warm_for(&far));
+        assert_eq!(p.take_warmed(&far), None);
+    }
+
+    #[test]
+    fn a_trailing_edit_is_of_the_tool_of_the_aim_it_trails() {
+        let a = EditOp::dig_sphere(VoxelCoord([20, 3, 20]), 40);
+        let mut place = EditOp::dig_sphere(VoxelCoord([200, 3, 200]), 40);
+        place.mode = net::EditMode::Place;
+        let same_tool = EditOp::dig_sphere(VoxelCoord([200, 3, 200]), 40);
+        let mut p = hills_predictor();
+        // The job for `a` finishes while another aim is asked for, which needs a job of its own.
+        assert!(!p.warm_for(&a));
+        let began = Instant::now();
+        let mut got = None;
+        while got.is_none() {
+            assert!(began.elapsed() < Duration::from_secs(30));
+            assert!(!p.warm_for(&place) || p.warmer.is_none());
+            got = p.warmed;
+            if got.is_none() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        // A Dig does not trail a Place, and the same tool does trail.
+        assert_eq!(p.take_warmed(&place), None);
+        p.warmed = Some(a);
+        assert_eq!(p.take_warmed(&same_tool), Some(a));
+    }
+
+    #[test]
+    fn a_job_that_was_stopped_before_it_began_is_still_answered() {
+        let warmer = Warmer::spawn().unwrap();
+        let store = hills_predictor().store;
+        let source = read(&store).source().unwrap();
+        // A newer job is the one to make, so this one is skipped: the thread says so, or an
+        // `inflight` that waits for it would never clear.
+        warmer.newest.store(7, Ordering::Release);
+        warmer
+            .jobs
+            .send(WarmJob {
+                id: 1,
+                source,
+                coords: vec![BrickCoord([0, 0, 0])],
+            })
+            .unwrap();
+        let done = warmer
+            .done
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the thread answers");
+        assert_eq!((done.id, done.bricks.len()), (1, 0));
     }
 
     #[test]
