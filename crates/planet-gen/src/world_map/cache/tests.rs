@@ -60,7 +60,7 @@ fn a_map_of_more_than_one_piece_of_bytes_comes_back_texel_for_texel() {
     // 128 texels a face is 1 376 256 bytes: more than two threads' pieces of the encoding, which the
     // texel's size does not divide, so a piece that did not start on a texel would shift the rest.
     let map = WorldMap::with_threads(SEED, 128, TEST_RADIUS, 4).0;
-    assert!(6 * 128 * 128 * TEXEL_BYTES > 2 * ENCODE_PIECE);
+    const { assert!(6 * 128 * 128 * TEXEL_BYTES > 2 * ENCODE_PIECE) };
     let dir = Dir::new();
     store(&dir.0, &map).unwrap();
     let back = load(&dir.0, SEED, 128, TEST_RADIUS).expect("a hit");

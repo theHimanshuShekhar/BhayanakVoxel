@@ -59,8 +59,6 @@ pub(super) struct Basins {
     pub pit_height: Vec<i32>,
     /// The height the water of each basin rises to.
     pub level: Vec<i32>,
-    /// The height of the pass that each basin spills over.
-    pub pass: Vec<i32>,
     /// Where each basin spills into (0 is the sea; a root has itself).
     pub parent: Vec<u32>,
 }
@@ -276,7 +274,6 @@ pub(super) fn fill(h: &[i32], grid: Grid, threads: usize, want_basins: bool) -> 
         at[b as usize] += 1;
     }
     let mut parent: Vec<u32> = (0..basins as u32).collect();
-    let mut pass = vec![i32::MIN; basins];
     let mut level = vec![i32::MIN; basins];
     let mut seen = vec![false; basins];
     // The roots: the sea, then the lowest pit of each part that the sea does not reach (a map with
@@ -302,7 +299,6 @@ pub(super) fn fill(h: &[i32], grid: Grid, threads: usize, want_basins: bool) -> 
                 if !seen[c as usize] {
                     seen[c as usize] = true;
                     parent[c as usize] = b as u32;
-                    pass[c as usize] = w;
                     level[c as usize] = w.max(level[b]);
                     order.push(c);
                 }
@@ -344,7 +340,6 @@ pub(super) fn fill(h: &[i32], grid: Grid, threads: usize, want_basins: bool) -> 
             id,
             pit_height,
             level,
-            pass,
             parent,
         }
     });
@@ -613,7 +608,7 @@ pub fn route(elevation: &[i16], size: u32, weights: &[u32], threads: usize) -> R
             if surface[n as usize] < 0 {
                 return;
             }
-            let part = (u64::from(mine) * u64::from(share) >> 16) as u32;
+            let part = ((u64::from(mine) * u64::from(share)) >> 16) as u32;
             area[n as usize].fetch_add(part, Ordering::Relaxed);
             if waiting[n as usize].fetch_sub(1, Ordering::AcqRel) == 1 {
                 next.push(n);

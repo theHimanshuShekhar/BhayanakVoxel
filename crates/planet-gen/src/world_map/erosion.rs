@@ -83,7 +83,7 @@ pub(super) fn run(
             fine: fine_steps,
         } => {
             let factor = 4u32;
-            if size % factor == 0 && size / factor >= 16 {
+            if size.is_multiple_of(factor) && size / factor >= 16 {
                 let size_c = size / factor;
                 let grid_c = Grid::new(size_c);
                 let (mut hc, upc, unitc) = downsample(&h, uplift, &units, size, factor, threads);
