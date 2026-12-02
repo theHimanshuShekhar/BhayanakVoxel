@@ -934,6 +934,12 @@ impl WorldMap {
         locate(self.size, self.node_of(face, f64::from(i), f64::from(j)))
     }
 
+    /// A texel's elevation in Voxels as the map reads it, stretched to the relief (see
+    /// [`WorldMap::with_relief`]).
+    pub(crate) fn elevation_of(&self, texel: &Texel) -> f64 {
+        self.stretched(texel.elevation_voxels())
+    }
+
     /// The level of a lake of `units` elevation units, in Voxels above sea level, stretched as
     /// the elevations are.
     pub(crate) fn lake_level(&self, units: i16) -> f64 {

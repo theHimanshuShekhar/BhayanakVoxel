@@ -24,7 +24,7 @@
 //! **The Relief near a river:** the detail is damped towards the channel (the valley the river
 //! made is smooth), the channel is cut through it ([`Near::shape`]): a parabola of water, banks
 //! that rise to meet the Relief, steeper for the narrow rivers (a gorge), and where the Relief
-//! dips below the water beside the channel a lip holds the water.
+//! dips below the water beside the channel a levee holds the water.
 //!
 //! **At coarse levels** (ADR 0002, ADR 0012, #266) a Voxel is a sample `size` Voxels wide, and:
 //!
@@ -316,11 +316,12 @@ impl Near {
         let reach = REACH * VPM / self.planet;
         let size_m = size / VPM;
         let (elev_m, detail_m) = (elevation / VPM, detail / VPM);
-        let mut found: [Found; MAX_FOUND] = [Found::NONE; MAX_FOUND];
-        let mut count = 0;
         let mut mask: f64 = 0.0;
-        let mut channel = f64::INFINITY;
-        let mut water = f64::NEG_INFINITY;
+        let mut carve = 0.0_f64;
+        let mut levee = f64::NEG_INFINITY;
+        // Where channels overlap (a junction) the water is at the lowest of their surfaces, so
+        // that it has no step at the edge of one channel's disc about the end of another.
+        let mut water = f64::INFINITY;
         let mut bank = false;
         for e in &self.edges {
             if chord(dir, e.centre) > e.radius + reach {
@@ -344,38 +345,33 @@ impl Near {
                 continue;
             }
             let inner = (hw_e * 1.4 + 3.0).min(outer - 20.0);
-            mask = mask.max(1.0 - smoothstep(inner, outer, s));
+            let fade = 1.0 - smoothstep(inner, outer, s);
+            mask = mask.max(fade);
             // The narrow rivers have steep banks: a gorge's walls.
             let wall = (8.0 / (2.0 * hw)).clamp(0.35, 2.5);
             let floor = if s < hw_e {
                 let q = s / hw_e;
-                water = water.max(w);
+                water = water.min(w);
                 w - hd * (1.0 - q * q)
             } else {
                 w + wall * (s - hw_e)
             };
-            channel = channel.min(floor);
+            // The cut fades out between the inner and outer reach, so that a gorge whose walls
+            // are higher than the reach has no cliff where its carving ends.
+            carve = carve.min((floor - elev_m).min(0.0) * fade);
             if s < hw_e * 1.6 + 1.5 {
                 bank = true;
             }
-            if count < MAX_FOUND {
-                found[count] = Found { s, hw_e, w };
-                count += 1;
-            }
+            // A levee holds the water where the Relief dips below it beside the channel: the bank
+            // rises to 15 cm above the water and falls away from there at a slope of a half. It
+            // is a ramp, so that the ground has no wall where it starts or ends, and it fades
+            // out for a river at sea level, which has nothing to hold.
+            let high = w + 0.15 - 3.0 * (1.0 - smoothstep(0.3, 1.5, w));
+            levee = levee.max(floor.min(high - 0.5 * (s - hw_e).max(0.0)));
         }
-        let mut ground = elev_m + detail_m * (1.0 - mask);
-        if channel.is_finite() {
-            // Where the Relief dips below the water beside the channel, a lip holds it.
-            let mut lip = f64::NEG_INFINITY;
-            for f in &found[..count] {
-                if f.s >= f.hw_e && f.s < 5.0 * f.hw_e + 4.0 && f.w > 0.3 && ground > f.w - 2.0 {
-                    lip = lip.max(f.w + 0.15);
-                }
-            }
-            ground = ground.min(channel);
-            if lip.is_finite() {
-                ground = ground.max(lip.min(channel));
-            }
+        let mut ground = elev_m + detail_m * (1.0 - mask) + carve;
+        if levee.is_finite() {
+            ground = ground.max(levee);
         }
         // A lake: the water of the nearest lake texel within reach, over the Relief.
         let mut nearest: Option<(f64, f64)> = None;
@@ -386,7 +382,11 @@ impl Near {
                 nearest = Some((d, level));
             }
         }
-        let mut surface = water * VPM;
+        let mut surface = if water.is_finite() {
+            water * VPM
+        } else {
+            f64::NEG_INFINITY
+        };
         if let Some((_, level)) = nearest {
             surface = surface.max(level);
             if ground * VPM < level + VPM {
@@ -422,25 +422,6 @@ impl Near {
         })
     }
 }
-
-/// What the loop over the edges keeps of one that reaches the point, for the lip.
-#[derive(Clone, Copy)]
-struct Found {
-    s: f64,
-    hw_e: f64,
-    w: f64,
-}
-
-impl Found {
-    const NONE: Found = Found {
-        s: 0.0,
-        hw_e: 0.0,
-        w: 0.0,
-    };
-}
-
-/// The most edges a point keeps for its lip: a junction has a handful.
-const MAX_FOUND: usize = 12;
 
 impl Edge {
     /// The edge from the texel `(f, i, j)` to its receiver, if it is wide enough for a level whose
@@ -478,22 +459,32 @@ impl Edge {
             map.node_of(face, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER)
         };
         let (pa, pb) = (node(f, i, j), node(rf, ri, rj));
-        // Can it reach the brick at all? The meander moves it up to 80 m off the chord.
+        // Can it reach the brick at all? The spline bulges off the chord by up to a third of its
+        // length and the meander moves it up to 80 m more: a generous cap, to skip most edges
+        // before they are made; the edge's own cap is made from its points.
         let planet = f64::from(map.radius());
-        let radius = chord(pa, pb) / 2.0 + 80.0 * VPM / planet;
+        let radius = chord(pa, pb) * 0.85 + 80.0 * VPM / planet;
         let mid = norm(add(pa, pb));
         if chord(mid, centre) > radius + reach {
             return None;
         }
-        // The water's surface: the Relief at the node less a drop, at the sea 0, at a lake its
-        // level; it never rises downstream.
-        let level_a = map.elevation_at(pa) - drop(hw_a) * VPM;
+        // The water's surface: its texel's elevation less a drop (not the Relief at the node, which
+        // rides up the valley's side where the node is moved across it: the channel is cut
+        // deeper there, a gorge, and the water stays level with the texel's own floor); at the sea
+        // 0, at a lake its level. It never rises downstream, so the texels' elevations, which
+        // fall along the receivers, give a surface that falls downhill.
+        let level_a = if a.lake != NO_LAKE {
+            // A river that leaves a lake starts at the lake's own level.
+            map.lake_level(a.lake)
+        } else {
+            map.elevation_of(&a) - drop(hw_a) * VPM
+        };
         let level_b = if ocean {
             0.0
         } else if b.lake != NO_LAKE {
             map.lake_level(b.lake)
         } else {
-            map.elevation_at(pb) - drop(hw_b) * VPM
+            map.elevation_of(&b) - drop(hw_b) * VPM
         }
         .min(level_a);
         let tangent = |face: usize, i: u32, j: u32, code: u8, toward: [f64; 3]| {
@@ -550,6 +541,9 @@ impl Edge {
         }
         let c = norm(sum);
         let r = pts.iter().map(|&p| chord(p, c)).fold(0.0, f64::max);
+        if chord(c, centre) > r + reach {
+            return None;
+        }
         Some(Edge {
             pts,
             hw: [hw_a, hw_b],
@@ -560,18 +554,388 @@ impl Edge {
     }
 
     /// The distance in metres from `dir` (a unit direction, on a Planet `planet` Voxels in radius) to
-    /// the polyline, and how far along the edge the nearest point is, from 0 to 1.
+    /// the polyline, and how far along the edge the point is, from 0 to 1. That is the point's
+    /// place along the straight chord between the edge's ends, not that of the nearest point of the
+    /// polyline: the nearest point jumps from one stretch of the polyline to another across the
+    /// inside of a bend, and the water's level, which falls along the edge, would step there.
     fn nearest(&self, dir: [f64; 3], planet: f64) -> (f64, f64) {
-        let mut best = (f64::INFINITY, 0.0);
-        for (k, seg) in self.pts.windows(2).enumerate() {
+        let mut best = f64::INFINITY;
+        for seg in self.pts.windows(2) {
             let d = sub(seg[1], seg[0]);
             let u = (dot(sub(dir, seg[0]), d) / dot(d, d)).clamp(0.0, 1.0);
             let e = sub(dir, add(seg[0], mul(d, u)));
-            let dist2 = dot(e, e);
-            if dist2 < best.0 {
-                best = (dist2, (k as f64 + u) / PARTS as f64);
+            best = best.min(dot(e, e));
+        }
+        let chord = sub(self.pts[PARTS], self.pts[0]);
+        let t = (dot(sub(dir, self.pts[0]), chord) / dot(chord, chord)).clamp(0.0, 1.0);
+        (best.sqrt() * planet / VPM, t)
+    }
+}
+
+impl Near {
+    /// For the tests: the middle of each edge (a unit direction), its width in metres there and
+    /// the water's level in Voxels above sea level.
+    #[cfg(test)]
+    fn middles(&self) -> Vec<([f64; 3], f64, f64)> {
+        self.edges
+            .iter()
+            .map(|e| {
+                let p = e.pts[PARTS / 2];
+                let t = e.nearest(p, self.planet).1;
+                (
+                    p,
+                    e.hw[0] + (e.hw[1] - e.hw[0]) * t,
+                    e.level[0] + (e.level[1] - e.level[0]) * t,
+                )
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::OnceLock;
+
+    use super::*;
+    use crate::world_map::{TEST_MAP_SIZE, TEST_RADIUS};
+
+    fn map() -> &'static WorldMap {
+        static MAP: OnceLock<WorldMap> = OnceLock::new();
+        MAP.get_or_init(|| WorldMap::with_radius(0xB4A7_A9AC, TEST_MAP_SIZE, TEST_RADIUS))
+    }
+
+    /// Texels that start a river edge, in the map's order.
+    fn river_texels(least: u8) -> Vec<(usize, u32, u32)> {
+        let map = map();
+        let mut out = Vec::new();
+        for f in 0..6 {
+            for j in 0..map.size() {
+                for i in 0..map.size() {
+                    let t = map.texel(f, i, j);
+                    if t.drainage >= least && t.lake == NO_LAKE && t.receiver != NO_RECEIVER {
+                        out.push((f, i, j));
+                    }
+                }
             }
         }
-        (best.0.sqrt() * planet / VPM, best.1)
+        out
+    }
+
+    /// The elevation, and the shape of the ground with no detail, at the unit direction `dir`.
+    fn shaped(near: &Near, dir: [f64; 3], size: f64) -> (f64, Shaped) {
+        let elevation = map().fields_at(dir).elevation;
+        (elevation, near.shape(dir, elevation, 0.0, size))
+    }
+
+    fn near_at(dir: [f64; 3], size: f64) -> Option<Near> {
+        Near::build(map(), &[dir], size)
+    }
+
+    #[test]
+    fn the_width_is_twice_the_prototypes_and_about_a_hundred_metres_at_the_biggest_mouths() {
+        // About 5 m where a river starts, 100 to 115 m at the top of the drainage code.
+        assert!(
+            (4.5..6.0).contains(&width(THRESHOLD)),
+            "{}",
+            width(THRESHOLD)
+        );
+        assert!((100.0..120.0).contains(&width(255)), "{}", width(255));
+        // 16 steps of the code is a doubling of the area: a factor of the root of 2.
+        assert!((width(176) / width(160) - 2f64.sqrt()).abs() < 1e-9);
+        assert!(depth(width(255) / 2.0) <= 12.0 && depth(1.0) < 1.0);
+    }
+
+    #[test]
+    fn the_flow_code_is_decoded_to_the_direction_it_was_made_from() {
+        use crate::world_map::routing::quantise_direction;
+        for (x, y) in [
+            (1.0, 0.0),
+            (0.0, 1.0),
+            (-1.0, 0.0),
+            (0.0, -1.0),
+            (0.7, -0.3),
+            (-0.4, 0.9),
+        ] {
+            let (dx, dy) = flow_direction(quantise_direction(x, y));
+            let (a, b) = (dx.hypot(dy), (x as f64).hypot(y));
+            let cos = (dx * x + dy * y) / (a * b);
+            assert!(cos > 0.98, "{x} {y}: {dx} {dy}");
+        }
+    }
+
+    #[test]
+    fn a_river_is_cut_below_the_ground_and_filled_with_water_between_its_banks() {
+        let mut checked = 0;
+        for (f, i, j) in river_texels(160).into_iter().step_by(37).take(12) {
+            let near = near_at(map().texel_direction(f, i, j), 1.0).expect("a river is near");
+            for (mid, hw, level) in near.middles() {
+                let (elevation, on) = shaped(&near, mid, 1.0);
+                // On the centreline: water, and the bed under it.
+                assert!(on.water >= level - 1.0, "{} {}", on.water, level);
+                let bed = elevation + on.offset;
+                assert!(bed < level - 1.0 || hw < 0.5, "bed {bed} water {level}");
+                // Well off it (beyond everything the river does) is the ground as it is.
+                let across = norm(cross(
+                    mid,
+                    sub(near.edges[0].pts[PARTS], near.edges[0].pts[0]),
+                ));
+                let metres = f64::from(map().radius()) / VPM;
+                let far = norm(add(mid, mul(across, 300.0 / metres)));
+                let Some(around) = near_at(far, 1.0) else {
+                    continue;
+                };
+                let (_, off) = shaped(&around, far, 1.0);
+                if around.lakes.is_empty()
+                    && around
+                        .edges
+                        .iter()
+                        .all(|edge| edge.nearest(far, f64::from(map().radius())).0 > REACH)
+                {
+                    assert!(off.offset.abs() < 1e-6 && off.water == f64::NEG_INFINITY);
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 12, "{checked}");
+    }
+
+    #[test]
+    fn the_ground_and_the_water_are_continuous_along_across_and_between_texels_and_faces() {
+        let metres = f64::from(map().radius()) / VPM;
+        let step = 0.25 / metres;
+        let (mut pairs, mut seams) = (0, 0);
+        // Every river edge's points, across it, along it: the points a quarter metre apart, each
+        // with the rivers made for its own texel, differ by no more than the steepest bank and
+        // the ground's own slope allow.
+        for (f, i, j) in river_texels(112).into_iter().step_by(11) {
+            let Some(near) = near_at(map().texel_direction(f, i, j), 1.0) else {
+                continue;
+            };
+            for edge in &near.edges {
+                for k in 0..=PARTS {
+                    for (offset, along) in [
+                        (0.0, 0.0),
+                        (6.0, 0.0),
+                        (-25.0, 0.0),
+                        (80.0, 0.0),
+                        (0.0, 1.0),
+                    ] {
+                        let p = edge.pts[k];
+                        let tangent = norm(sub(
+                            edge.pts[(k + 1).min(PARTS)],
+                            edge.pts[k.saturating_sub(1)],
+                        ));
+                        let side = norm(cross(p, tangent));
+                        let a = norm(add(
+                            add(p, mul(side, offset / metres)),
+                            mul(tangent, along * 40.0 / metres),
+                        ));
+                        let b = norm(add(a, mul(side, step)));
+                        let c = norm(add(a, mul(tangent, step)));
+                        let ga = near_at(a, 1.0).map(|n| shaped(&n, a, 1.0));
+                        for q in [b, c] {
+                            let gq = near_at(q, 1.0).map(|n| shaped(&n, q, 1.0));
+                            if let (Some((ea, sa)), Some((eq, sq))) = (&ga, &gq) {
+                                let (ha, hq) = (ea + sa.offset, eq + sq.offset);
+                                // Voxels over a quarter metre: a slope of 4 is 5 Voxels a Voxel.
+                                assert!(
+                                    (ha - hq).abs() <= 4.0 * 0.25 * VPM,
+                                    "{ha} {hq} at {offset} {along}"
+                                );
+                                // Where a lake is near, a river may fall into it over a step at the
+                                // texel border: the stepped, downhill-falling surface the ticket
+                                // asks for, so only rivers are held to the small step.
+                                if near.lakes.is_empty()
+                                    && sa.water > f64::NEG_INFINITY
+                                    && sq.water > f64::NEG_INFINITY
+                                {
+                                    // The surface is stepped where two edges meet: a ledge of a
+                                    // couple of metres at most on a steep river's fall, never a wall.
+                                    assert!(
+                                        (sa.water - sq.water).abs() < 2.5 * VPM,
+                                        "{} {} lakes {} edges {} at {offset} {along} k {k} of {f} {i} {j}",
+                                        sa.water,
+                                        sq.water,
+                                        near.lakes.len(),
+                                        near.edges.len()
+                                    );
+                                }
+                                pairs += 1;
+                                if map().locate(a) != map().locate(q) {
+                                    seams += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            pairs > 1000 && seams > 10,
+            "{pairs} pairs, {seams} across a texel"
+        );
+    }
+
+    #[test]
+    fn rivers_are_continuous_across_the_seams_of_the_cube() {
+        // River edges that start on an outermost ring of a face: sampled on both sides of the
+        // seam, the same point has the same ground whichever face's texels the box is made of.
+        let n = map().size();
+        let metres = f64::from(map().radius()) / VPM;
+        let mut checked = 0;
+        for (f, i, j) in river_texels(THRESHOLD) {
+            if !(i < 3 || j < 3 || i + 3 >= n || j + 3 >= n) {
+                continue;
+            }
+            let Some(near) = near_at(map().texel_direction(f, i, j), 1.0) else {
+                continue;
+            };
+            for edge in &near.edges {
+                let p = edge.pts[PARTS / 2];
+                for shift in [-30.0, 0.0, 30.0, 90.0] {
+                    let tangent = norm(sub(edge.pts[PARTS], edge.pts[0]));
+                    let a = norm(add(p, mul(norm(cross(p, tangent)), shift / metres)));
+                    // A box that holds the point and a wide span around it finds the same ground.
+                    let wide: Vec<[f64; 3]> = (0..8)
+                        .map(|k| {
+                            let s = [(k & 1) as f64 - 0.5, ((k >> 1) & 1) as f64 - 0.5];
+                            let t = norm(cross(a, tangent));
+                            norm(add(
+                                a,
+                                add(
+                                    mul(tangent, s[0] * 900.0 / metres),
+                                    mul(t, s[1] * 900.0 / metres),
+                                ),
+                            ))
+                        })
+                        .chain([a])
+                        .collect();
+                    let (Some(one), Some(many)) = (near_at(a, 1.0), Near::build(map(), &wide, 1.0))
+                    else {
+                        continue;
+                    };
+                    let elevation = map().fields_at(a).elevation;
+                    let (x, y) = (
+                        one.shape(a, elevation, 0.0, 1.0),
+                        many.shape(a, elevation, 0.0, 1.0),
+                    );
+                    assert_eq!(x.offset, y.offset, "{f} {i} {j}");
+                    assert_eq!(x.water, y.water);
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 40, "{checked}");
+    }
+
+    #[test]
+    fn a_river_is_drawn_at_a_level_exactly_while_it_is_an_eighth_of_a_voxel_wide() {
+        let sea = f64::from(map().radius());
+        let mut tried = 0;
+        for (f, i, j) in river_texels(THRESHOLD).into_iter().step_by(53).take(40) {
+            let Some(base) = near_at(map().texel_direction(f, i, j), 1.0) else {
+                continue;
+            };
+            for (n, (mid, hw, level)) in base.middles().into_iter().enumerate() {
+                for l in 0..=17 {
+                    let size = f64::from(1u32 << l);
+                    // Another river within the Voxel would show it.
+                    let crowded =
+                        base.edges.iter().enumerate().any(|(m, e)| {
+                            m != n && e.nearest(mid, sea).0 <= size / VPM / 2.0 + 140.0
+                        });
+                    if crowded {
+                        continue;
+                    }
+                    let point = mul(mid, sea + level);
+                    // The Voxel is at the river's water, so it is a Voxel of the river's height.
+                    let near = Near::build(map(), &[point], size);
+                    let shown = near.as_ref().is_some_and(|n| n.crosses(point, level, size));
+                    // The nearest point of the polyline is not exactly this middle, so the
+                    // width there is a little off: only a river whose width is clearly on one side
+                    // of the cutoff is held to it.
+                    let (w, cutoff) = (2.0 * hw, size / VPM / 8.0);
+                    if w > cutoff * 1.15 {
+                        assert!(shown, "level {l}: {w} m wide, cutoff {cutoff} m");
+                        tried += 1;
+                    } else if w < cutoff / 1.15 {
+                        assert!(!shown, "level {l}: {w} m wide, cutoff {cutoff} m");
+                        tried += 1;
+                    }
+                }
+            }
+        }
+        assert!(tried > 400, "{tried}");
+    }
+
+    #[test]
+    fn the_bounds_hold_over_the_boxes_near_rivers_and_lakes() {
+        let metres = f64::from(map().radius()) / VPM;
+        let sea = f64::from(map().radius());
+        let lakes: Vec<_> = {
+            let m = map();
+            let mut v = Vec::new();
+            for f in 0..6 {
+                for j in 0..m.size() {
+                    for i in 0..m.size() {
+                        if m.texel(f, i, j).lake != NO_LAKE {
+                            v.push(m.texel_direction(f, i, j));
+                        }
+                    }
+                }
+            }
+            v
+        };
+        let mut checked = 0;
+        let rivers: Vec<_> = river_texels(THRESHOLD)
+            .into_iter()
+            .step_by(29)
+            .take(30)
+            .map(|(f, i, j)| map().texel_direction(f, i, j))
+            .collect();
+        for centre in rivers
+            .into_iter()
+            .chain(lakes.into_iter().step_by(41).take(20))
+        {
+            for (width, size) in [(3.0, 1.0), (20.0, 4.0), (200.0, 16.0), (900.0, 64.0)] {
+                let (t1, t2) = crate::planet::tangents(centre);
+                let corners: Vec<[f64; 3]> = (0..8)
+                    .map(|k| {
+                        let (a, b) = ((k & 1) as f64 - 0.5, ((k >> 1) & 1) as f64 - 0.5);
+                        norm(add(
+                            centre,
+                            add(mul(t1, a * width / metres), mul(t2, b * width / metres)),
+                        ))
+                    })
+                    .collect();
+                let Some(near) = Near::build(map(), &corners, size) else {
+                    continue;
+                };
+                for k in 0..=12 {
+                    for l in 0..=12 {
+                        let (a, b) = (f64::from(k) / 12.0 - 0.5, f64::from(l) / 12.0 - 0.5);
+                        let p = norm(add(
+                            centre,
+                            add(mul(t1, a * width / metres), mul(t2, b * width / metres)),
+                        ));
+                        let elevation = map().fields_at(p).elevation;
+                        let s = near.shape(p, elevation, 0.0, size);
+                        let ground = elevation + s.offset;
+                        // The bed and the lip bound what the channel does to the Relief.
+                        assert!(
+                            ground >= elevation.min(near.low) - 1e-6
+                                && ground <= elevation.max(near.high) + 1e-6,
+                            "{ground} not in {} {} of {elevation}",
+                            near.low,
+                            near.high
+                        );
+                        assert!(s.water <= near.water + 1e-6, "{} {}", s.water, near.water);
+                        let _ = sea;
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 2000, "{checked}");
     }
 }
