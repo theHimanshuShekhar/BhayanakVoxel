@@ -1874,6 +1874,7 @@ impl Tracer {
             camera.position,
         );
         let key = self.settle_key(camera, sun);
+        self.note_clouds(camera, &key, target.reference_size);
         self.write_uniforms(queue, camera, &key, (first, CENTRE, samples), 0);
         self.encode_atmosphere(
             device,
@@ -1894,6 +1895,7 @@ impl Tracer {
             &target.reference_hdr.view,
             target,
         );
+        self.clouds_reference(device, queue, profiler, encoder, target, first, samples);
         self.encode_reference_post(device, queue, profiler, encoder, target, first);
         samples
     }
@@ -1918,12 +1920,17 @@ impl Tracer {
         } else {
             Metering::Hold
         };
+        let guard = self.clouds.lock().unwrap();
+        let hdr = match guard.as_deref().and_then(|c| c.reference_image()) {
+            Some(image) if self.cloud_view.is_some() => image,
+            _ => &target.reference_hdr,
+        };
         self.post.encode(
             device,
             queue,
             profiler,
             encoder,
-            &target.reference_hdr,
+            hdr,
             &target.reference_scratch,
             &target.reference,
             self.stages,
@@ -2946,6 +2953,99 @@ impl Tracer {
             planet_radius_m: self.ground_level / brick_store::VOXELS_PER_METRE,
             internal,
         });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn clouds_reference(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        first: u32,
+        samples: u32,
+    ) {
+        let Some(view) = &self.cloud_view else { return };
+        if target.reference_size != target.resolution.internal {
+            return;
+        }
+        // The G-buffer through the centre of each pixel: where the cloud's rays end.
+        self.dispatch(
+            device,
+            profiler,
+            encoder,
+            "primary",
+            &self.primary,
+            target.resolution.internal,
+            &target.lit_hdr.view,
+            target,
+        );
+        let settings = CloudSettings {
+            grid: false,
+            shadows: false,
+            ..self.cloud_settings
+        };
+        let mut guard = self.clouds.lock().unwrap();
+        let clouds = guard.get_or_insert_with(|| Box::new(Clouds::new(device)));
+        clouds.set_reference_batch(first, samples, first + samples);
+        clouds.prepare(
+            device,
+            queue,
+            profiler,
+            encoder,
+            view,
+            &settings,
+            &self.camera_buffer,
+        );
+        clouds.encode_reference(
+            device,
+            profiler,
+            encoder,
+            &self.atmosphere,
+            &self.camera_buffer,
+            &target.gbuffer,
+            &target.reference_hdr,
+            target.reference_size,
+        );
+    }
+
+    /// SPIKE (#323): the bounce probe over the last Primary frame's G-buffer (`rays` a hit).
+    pub fn encode_cloud_bounce(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        rays: u32,
+    ) {
+        let Some(view) = &self.cloud_view else { return };
+        let settings = CloudSettings {
+            grid: false,
+            shadows: false,
+            ..self.cloud_settings
+        };
+        let mut guard = self.clouds.lock().unwrap();
+        let clouds = guard.get_or_insert_with(|| Box::new(Clouds::new(device)));
+        clouds.set_reference_batch(0, rays, 0);
+        clouds.prepare(
+            device,
+            queue,
+            profiler,
+            encoder,
+            view,
+            &settings,
+            &self.camera_buffer,
+        );
+        clouds.encode_bounce(
+            device,
+            profiler,
+            encoder,
+            &self.camera_buffer,
+            &target.gbuffer,
+            target.resolution.internal,
+        );
     }
 
     fn clouds_prepare(

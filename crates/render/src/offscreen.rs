@@ -670,6 +670,36 @@ impl Offscreen {
         self.tracer.probe_clouds(&self.device, &self.queue, points)
     }
 
+    /// SPIKE (#323): runs the bounce probe over the G-buffer of the last Primary frame, `rays` cosine
+    /// rays from each terrain hit, and returns the pass's GPU time in milliseconds.
+    pub fn cloud_bounce_probe(&mut self, rays: u32) -> Option<f64> {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        self.profiler.begin_frame();
+        self.tracer.encode_cloud_bounce(
+            &self.device,
+            &self.queue,
+            &mut self.profiler,
+            &mut encoder,
+            &self.target,
+            rays,
+        );
+        self.profiler.resolve(&mut encoder);
+        self.queue.submit([encoder.finish()]);
+        self.profiler.collect(&self.device, true);
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("device poll failed");
+        let frame = self.profiler.times_of_this_frame()?;
+        let timings = self.profiler.timings();
+        frame
+            .passes
+            .iter()
+            .find(|&&(pass, _)| timings.passes()[pass].name == "ref_bounce")
+            .map(|&(_, ms)| ms)
+    }
+
     /// SPIKE (#323): bytes of GPU memory the clouds hold.
     pub fn cloud_bytes(&self) -> u64 {
         self.tracer.cloud_bytes()

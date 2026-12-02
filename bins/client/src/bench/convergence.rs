@@ -32,7 +32,7 @@
 //! real GPU only, and by one ignored test.
 
 mod gi;
-mod score;
+pub(crate) mod score;
 mod shadows;
 mod still;
 mod views;

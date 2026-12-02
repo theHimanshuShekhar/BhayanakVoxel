@@ -99,6 +99,10 @@ struct CloudU {
 @group(1) @binding(29) var<storage, read> probe_in: array<vec4<f32>>;
 @group(1) @binding(30) var noise_w: texture_storage_3d<rgba8unorm, write>;
 @group(1) @binding(31) var<storage, read_write> probe_out: array<vec4<f32>>;
+@group(1) @binding(32) var<storage, read_write> ref_acc: array<vec4<f32>>;
+@group(1) @binding(33) var<storage, read> ref_acc_r: array<vec4<f32>>;
+@group(1) @binding(34) var ref_hdr_in: texture_2d<f32>;
+@group(1) @binding(35) var ref_out_w: texture_storage_2d<rgba16float, write>;
 
 const PI = 3.14159265358979;
 const VOXELS_PER_METRE = 20.0;
@@ -120,6 +124,16 @@ const C_GRID_HITS = 10u;
 const C_IMPOSTOR_RAYS = 11u;
 const C_CLOUD_PIXELS = 12u;
 const C_HIST_NEW = 13u;
+// The Reference's.
+const C_R_RAYS = 16u;
+const C_R_NULL = 17u;
+const C_R_REAL = 18u;
+const C_R_RATIO_STEPS = 19u;
+const C_R_COLLISIONS_MAX = 20u;
+const C_R_BOUNCE_RAYS = 21u;
+const C_R_BOUNCE_STEPS = 22u;
+const C_R_BOUNCE_LIVE = 24u;
+const C_R_SHADOW_RAYS = 25u;
 
 fn counters_on() -> bool {
     return (cu.cfg.w & 1u) != 0u;
@@ -924,4 +938,236 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let p = probe_in[id.x].xyz;
     probe_out[id.x] = vec4<f32>(ext_at(p, true), light_od(p), ext_at(p, false), 0.0);
+}
+
+// ------------------------------------------------------------------------------------------
+// The Reference's clouds: delta tracking along the camera ray (the first real collision is where
+// the cloud scatters the key light and the sky into the pixel), and ratio tracking toward the key
+// light for each octave of the shared single-scatter model. Each pixel's accumulator holds the sums
+// of the cloud's radiance and of the transmittance estimate (1 where the ray passes with no real
+// collision); the image is `L_cloud + T * L_surface` with the Reference's own surface image, which
+// is unbiased since the two estimators are independent.
+
+var<private> rng_state: u32;
+
+fn rnd() -> f32 {
+    rng_state = rng_state * 747796405u + 2891336453u;
+    var w = ((rng_state >> ((rng_state >> 28u) + 4u)) ^ rng_state) * 277803737u;
+    w = (w >> 22u) ^ w;
+    return f32(w >> 8u) / 16777216.0;
+}
+
+fn exp_free_path(majorant: f32) -> f32 {
+    return -log(max(1.0 - rnd(), 1.0e-7)) / majorant;
+}
+
+// Transmittance of each octave from `p` towards the key light, by ratio tracking through each
+// layer's shell with that layer's majorant.
+fn ref_octave_transmittance(p: vec3<f32>) -> vec4<f32> {
+    var tk = vec4<f32>(1.0);
+    let radius = cu.key_dir.w;
+    let octaves = cu.cfg.y;
+    var steps = 0u;
+    for (var i = 0u; i < layer_count(); i++) {
+        let l = layer_of(i);
+        let seg = shell_seg(p, cu.key_dir.xyz, radius + l.base, radius + l.top);
+        if seg.y <= seg.x {
+            continue;
+        }
+        var t = seg.x;
+        for (var n = 0u; n < 4096u; n++) {
+            t += exp_free_path(l.scale);
+            if t >= seg.y {
+                break;
+            }
+            steps += 1u;
+            let r = clamp(ext_at(p + cu.key_dir.xyz * t, true) / l.scale, 0.0, 1.0);
+            var a = 1.0;
+            for (var k = 0u; k < octaves; k++) {
+                tk[k] *= 1.0 - a * r;
+                a *= 0.45;
+            }
+        }
+    }
+    count(C_R_RATIO_STEPS, steps);
+    count(C_R_SHADOW_RAYS, 1u);
+    return tk;
+}
+
+fn ref_scatter(tk: vec4<f32>, cos_t: f32) -> f32 {
+    var s = 0.0;
+    var b = 1.0;
+    var c = 1.0;
+    for (var k = 0u; k < cu.cfg.y; k++) {
+        let ph = mix(hg(cos_t, 0.75 * c), hg(cos_t, -0.25 * c), 0.3);
+        s += b * ph * tk[k];
+        b *= 0.62;
+        c *= 0.5;
+    }
+    return s;
+}
+
+@compute @workgroup_size(8, 8)
+fn ref_cloud(@builtin(global_invocation_id) id: vec3<u32>) {
+    let full = vec2<u32>(cu.sizes.zw);
+    if id.x >= full.x || id.y >= full.y {
+        return;
+    }
+    let first = bitcast<u32>(cu.extra.x);
+    let n = bitcast<u32>(cu.extra.y);
+    let idx = id.y * full.x + id.x;
+    var acc = vec4<f32>(0.0);
+    if first != 0u {
+        acc = ref_acc[idx];
+    }
+    let size = vec2<f32>(full);
+    let centre = vec2<f32>(id.xy) + 0.5;
+    let rd = pixel_dir(centre, size);
+    let t_max = hit_distance(id.xy);
+    let uv = centre / size;
+    let ro = cu.cam.xyz;
+    let radius = cu.key_dir.w;
+    let amb_top = sky_table(0.97);
+    let amb_hor = sky_table(0.08);
+    let cos_t = dot(rd, cu.key_dir.xyz);
+    // The layers' segments, nearest first.
+    var seg_a = vec2<f32>(0.0, -1.0);
+    var seg_b = vec2<f32>(0.0, -1.0);
+    var layer_a = 0u;
+    var layer_b = 0u;
+    for (var i = 0u; i < layer_count(); i++) {
+        let l = layer_of(i);
+        var s = shell_seg(ro, rd, radius + l.base, radius + l.top);
+        s.y = min(s.y, t_max);
+        if s.y > s.x {
+            if seg_a.y <= seg_a.x {
+                seg_a = s;
+                layer_a = i;
+            } else {
+                seg_b = s;
+                layer_b = i;
+            }
+        }
+    }
+    if seg_b.y > seg_b.x && seg_b.x < seg_a.x {
+        let s = seg_a;
+        seg_a = seg_b;
+        seg_b = s;
+        let k = layer_a;
+        layer_a = layer_b;
+        layer_b = k;
+    }
+    let entered = seg_a.y > seg_a.x;
+    for (var s = 0u; s < n; s++) {
+        rng_state = hash_u(vec3<u32>(id.x, id.y, first + s)) ^ 0x9e3779b9u;
+        var collided = false;
+        var nulls = 0u;
+        var reals = 0u;
+        var l_out = vec3<f32>(0.0);
+        for (var si = 0u; si < 2u && !collided; si++) {
+            let seg = select(seg_a, seg_b, si == 1u);
+            let ls = layer_of(select(layer_a, layer_b, si == 1u));
+            if seg.y <= seg.x {
+                continue;
+            }
+            var t = seg.x;
+            for (var k = 0u; k < 4096u; k++) {
+                t += exp_free_path(ls.scale);
+                if t >= seg.y {
+                    break;
+                }
+                let p = ro + rd * t;
+                let sigma = ext_at(p, true);
+                if rnd() * ls.scale < sigma {
+                    // A real collision: the key light by ratio tracking, and the sky.
+                    reals += 1u;
+                    let tk = ref_octave_transmittance(p);
+                    let hf = clamp((length(p) - radius - ls.base) / (ls.top - ls.base), 0.0, 1.0);
+                    let direct = cu.key_rad.xyz * PI * ref_scatter(tk, cos_t) * key_visible(p);
+                    let ambient = mix(amb_hor * 1.1, amb_top * 1.9, hf) * mix(0.55, 1.0, hf);
+                    l_out = hazed_cloud(direct + ambient, 0.0, t, rd, uv);
+                    collided = true;
+                    break;
+                }
+                nulls += 1u;
+            }
+        }
+        if collided {
+            acc = vec4<f32>(acc.xyz + l_out, acc.w);
+        } else {
+            acc.w += 1.0;
+        }
+        if counters_on() && entered {
+            atomicAdd(&counters[C_R_RAYS], 1u);
+            atomicAdd(&counters[C_R_NULL], nulls);
+            atomicAdd(&counters[C_R_REAL], reals);
+            atomicMax(&counters[C_R_COLLISIONS_MAX], nulls + reals);
+        }
+    }
+    ref_acc[idx] = acc;
+}
+
+@compute @workgroup_size(8, 8)
+fn ref_composite(@builtin(global_invocation_id) id: vec3<u32>) {
+    let full = vec2<u32>(cu.sizes.zw);
+    if id.x >= full.x || id.y >= full.y {
+        return;
+    }
+    let total = f32(max(bitcast<u32>(cu.extra.z), 1u));
+    let a = ref_acc_r[id.y * full.x + id.x] / total;
+    let surf = textureLoad(ref_hdr_in, id.xy, 0);
+    textureStore(ref_out_w, id.xy, vec4<f32>(a.xyz + a.w * surf.xyz, surf.w));
+}
+
+// The bounce probe: from each terrain hit, a cosine-weighted ray over the hemisphere, ratio tracked
+// through the layers: what the Reference's bounce rays would pay in low cloud (a bounce ray's
+// transmittance is the product over both layers). The work is kept alive by a sum of the results.
+@compute @workgroup_size(8, 8)
+fn ref_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
+    let full = vec2<u32>(cu.sizes.zw);
+    if id.x >= full.x || id.y >= full.y {
+        return;
+    }
+    let t_max = hit_distance(id.xy);
+    if t_max >= NO_DEPTH {
+        return;
+    }
+    let n = bitcast<u32>(cu.extra.y);
+    let centre = vec2<f32>(id.xy) + 0.5;
+    let rd = pixel_dir(centre, vec2<f32>(full));
+    let p = cu.cam.xyz + rd * t_max;
+    let up = normalize(p);
+    var tx = normalize(cross(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(up.y) > 0.9), up));
+    let ty = cross(up, tx);
+    let radius = cu.key_dir.w;
+    var live = 0.0;
+    for (var s = 0u; s < n; s++) {
+        rng_state = hash_u(vec3<u32>(id.x, id.y, 7919u + s));
+        let r1 = rnd();
+        let r2 = rnd() * 6.2831853;
+        let rr = sqrt(r1);
+        let dir = normalize(tx * (rr * cos(r2)) + ty * (rr * sin(r2)) + up * sqrt(max(1.0 - r1, 0.0)));
+        var trans = 1.0;
+        var steps = 0u;
+        for (var i = 0u; i < layer_count(); i++) {
+            let l = layer_of(i);
+            let seg = shell_seg(p, dir, radius + l.base, radius + l.top);
+            if seg.y <= seg.x {
+                continue;
+            }
+            var t = seg.x;
+            for (var k = 0u; k < 4096u; k++) {
+                t += exp_free_path(l.scale);
+                if t >= seg.y {
+                    break;
+                }
+                steps += 1u;
+                trans *= 1.0 - clamp(ext_at(p + dir * t, true) / l.scale, 0.0, 1.0);
+            }
+        }
+        live += trans;
+        atomicAdd(&counters[C_R_BOUNCE_RAYS], 1u);
+        atomicAdd(&counters[C_R_BOUNCE_STEPS], steps);
+    }
+    atomicAdd(&counters[C_R_BOUNCE_LIVE], u32(live * 16.0));
 }

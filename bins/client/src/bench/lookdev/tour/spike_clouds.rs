@@ -19,6 +19,7 @@ use super::world::{V3, World, add, mul, norm};
 use super::{Found, Spot, find};
 use crate::bench::args::{Args, CloudArgs};
 use crate::bench::caves;
+use crate::bench::convergence::score;
 use crate::bench::lookdev::run::{RING, sun_at};
 use crate::bench::path::{CameraPath, Keyframe};
 use crate::bench::write_png;
@@ -576,6 +577,33 @@ pub fn run(args: &Args, c: &CloudArgs) -> Result<u8, Box<dyn Error>> {
                 mean(&m.cloud_ms).map(|v| (v * 100.0).round() / 100.0)
             );
         }
+        let mut reference_json = Value::Null;
+        if c.reference {
+            let full = cfgs.last().map(|(_, s)| *s).unwrap_or(base);
+            let full = CloudSettings {
+                regime: case.regime,
+                cover: case.cover,
+                base_offset_m: ground_m as f32,
+                ..full
+            };
+            let spp = c.truth_spp.unwrap_or(if args.short { 256 } else { 8192 });
+            eprintln!("   the Reference's curve with clouds ({spp} sample truth)...");
+            let with = reference_curve(
+                gpu,
+                &camera,
+                full,
+                spp,
+                size,
+                Some(&out.join(format!("{}-reference.png", case.name))),
+            );
+            eprintln!("   the Reference's curve with clouds off (the surface's own noise)...");
+            let without = reference_curve(gpu, &camera, CloudSettings::OFF, spp, size, None);
+            let counters = reference_counters(gpu, &camera, full, 4);
+            eprintln!("   reference: {}", with["curve"]);
+            eprintln!("   no clouds: {}", without["curve"]);
+            reference_json =
+                json!({"with_clouds": with, "clouds_off": without, "counters": counters});
+        }
         // The pictures: clouds off, and on at the last configuration, after the history has settled.
         gpu.set_clouds(CloudSettings::OFF);
         gpu.reset_accumulation();
@@ -617,6 +645,7 @@ pub fn run(args: &Args, c: &CloudArgs) -> Result<u8, Box<dyn Error>> {
                 - f64::from(planet.sea_radius() as f32) / 20.0 - ground_m),
             "baseline_off": off.json(frames as usize),
             "configs": configs_json,
+            "reference": reference_json,
         }));
     }
     let report = json!({
@@ -650,6 +679,122 @@ pub fn run(args: &Args, c: &CloudArgs) -> Result<u8, Box<dyn Error>> {
     )?;
     eprintln!("wrote {}", out.join("report.json").display());
     Ok(0)
+}
+
+/// The mean of what a pass took over the samples drawn after `from` entries of its history.
+fn pass_mean_since(gpu: &Offscreen, name: &str, from: usize) -> Option<f64> {
+    let h = gpu.timings().pass(name)?.times.history();
+    mean(h.get(from..).unwrap_or(&[]))
+}
+
+fn history_len(gpu: &Offscreen, name: &str) -> usize {
+    gpu.timings()
+        .pass(name)
+        .map_or(0, |p| p.times.history().len())
+}
+
+/// FLIP of the Reference at 1, 4, 16 and 64 samples against the truth of `truth_spp`, with the
+/// clouds as `cfg` has them (or off), and what the Reference's cloud estimator cost.
+fn reference_curve(
+    gpu: &mut Offscreen,
+    camera: &Camera,
+    cfg: CloudSettings,
+    truth_spp: u32,
+    size: (u32, u32),
+    png: Option<&Path>,
+) -> Value {
+    let began = Instant::now();
+    gpu.set_clouds(cfg);
+    gpu.reset_accumulation();
+    let before = history_len(gpu, "ref_clouds");
+    let before_surface = history_len(gpu, "reference");
+    let checkpoints: Vec<u32> = [1, 4, 16, 64]
+        .into_iter()
+        .filter(|&c| c <= truth_spp)
+        .collect();
+    let mut images = Vec::new();
+    let mut n = 0u32;
+    for &cp in &checkpoints {
+        while n < cp {
+            gpu.reference_sample(camera);
+            n += 1;
+        }
+        images.push((cp, gpu.render_reference(camera, 0)));
+    }
+    let cloud_ms = pass_mean_since(gpu, "ref_clouds", before);
+    let composite_ms = pass_mean_since(gpu, "ref_clouds_composite", 0);
+    let surface_ms = pass_mean_since(gpu, "reference", before_surface);
+    while n < truth_spp {
+        gpu.reference_sample(camera);
+        n += 1;
+    }
+    let truth = gpu.render_reference(camera, 0);
+    if let Some(png) = png {
+        let _ = write_png(png, &truth);
+    }
+    let rgb = |i: &Image| score::rgb_of_rgba(&i.rgba);
+    let dims = (truth.width as usize, truth.height as usize);
+    let curve: Vec<Value> = images
+        .iter()
+        .map(|(cp, img)| {
+            let f = score::flip(&rgb(&truth), &rgb(img), dims).ok();
+            json!({"samples": cp, "flip_mean": f.map(|f| f.mean), "flip_p99": f.map(|f| f.p99)})
+        })
+        .collect();
+    let _ = size;
+    json!({
+        "truth_samples": truth_spp,
+        "curve": curve,
+        "cloud_ms_per_sample": cloud_ms,
+        "cloud_composite_ms": composite_ms,
+        "surface_reference_ms_per_sample": surface_ms,
+        "wall_s": began.elapsed().as_secs_f64(),
+    })
+}
+
+/// What the Reference's cloud estimator counted over a few samples, and the bounce probe's cost.
+fn reference_counters(
+    gpu: &mut Offscreen,
+    camera: &Camera,
+    cfg: CloudSettings,
+    bounce_rays: u32,
+) -> Value {
+    let cfg = CloudSettings {
+        counters: true,
+        ..cfg
+    };
+    gpu.set_clouds(cfg);
+    gpu.reset_accumulation();
+    for _ in 0..4 {
+        gpu.reference_sample(camera);
+    }
+    let c = gpu.read_cloud_counters().unwrap_or_default().raw;
+    let f = |k: usize| f64::from(c[k]);
+    let per = |a: usize, b: usize| (c[b] > 0).then(|| f(a) / f(b));
+    // The bounce probe needs a Primary frame's G-buffer, and its own counting.
+    for i in 0..3 {
+        gpu.set_clouds(CloudSettings {
+            time_s: i as f32 / 60.0,
+            ..cfg
+        });
+        gpu.draw_upscaled_timed(camera);
+    }
+    let bounce_ms = gpu.cloud_bounce_probe(bounce_rays);
+    let b = gpu.read_cloud_counters().unwrap_or_default().raw;
+    let fb = |k: usize| f64::from(b[k]);
+    json!({
+        "camera_rays_in_layers": c[Counters::R_RAYS],
+        "null_collisions_per_ray": per(Counters::R_NULL, Counters::R_RAYS),
+        "real_collisions_per_ray": per(Counters::R_REAL, Counters::R_RAYS),
+        "collisions_worst": c[Counters::R_COLLISIONS_MAX],
+        "ratio_steps_per_shadow_ray": per(Counters::R_RATIO_STEPS, Counters::R_SHADOW_RAYS),
+        "bounce": {
+            "rays_per_hit": bounce_rays,
+            "gpu_ms": bounce_ms,
+            "rays": b[Counters::R_BOUNCE_RAYS],
+            "ratio_steps_per_ray": (b[Counters::R_BOUNCE_RAYS] > 0).then(|| fb(Counters::R_BOUNCE_STEPS) / fb(Counters::R_BOUNCE_RAYS)),
+        },
+    })
 }
 
 /// Orbit and a full Zoom descent as one path: the cost along it, and the fade sweep.

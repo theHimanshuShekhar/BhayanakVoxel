@@ -158,7 +158,7 @@ impl Counters {
     pub const R_BOUNCE_RAYS: usize = 21;
     pub const R_BOUNCE_STEPS: usize = 22;
     pub const R_MAJORANT_CELLS: usize = 23;
-    pub const R_TRUTH_EVENTS: usize = 24;
+    pub const R_BOUNCE_LIVE: usize = 24;
     pub const R_SHADOW_RAYS: usize = 25;
 }
 
@@ -421,6 +421,12 @@ impl Kernel {
 }
 
 /// The resources that depend on the sizes.
+struct RefTargets {
+    size: (u32, u32),
+    acc: wgpu::Buffer,
+    out: Plane,
+}
+
 struct Targets {
     low: (u32, u32),
     full: (u32, u32),
@@ -468,6 +474,12 @@ pub struct Clouds {
     resolve_kernel: Kernel,
     composite_kernel: Kernel,
     probe_kernel: Kernel,
+    ref_kernel: Kernel,
+    ref_comp_kernel: Kernel,
+    bounce_kernel: Kernel,
+    reference: Option<RefTargets>,
+    ref_ready: bool,
+    ref_extra: [u32; 3],
     uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
     counters: wgpu::Buffer,
@@ -613,6 +625,32 @@ impl Clouds {
                 buf(31, false),
             ],
         );
+        let ref_kernel = Kernel::new(
+            device,
+            &module,
+            "ref_cloud",
+            &with_atmo(vec![
+                uni(0),
+                uni(2),
+                uint2(3),
+                tex3(21),
+                samp(22),
+                buf(23, false),
+                buf(32, false),
+            ]),
+        );
+        let ref_comp_kernel = Kernel::new(
+            device,
+            &module,
+            "ref_composite",
+            &[uni(2), buf(33, true), tex2(34, false), store2(35, rgba16)],
+        );
+        let bounce_kernel = Kernel::new(
+            device,
+            &module,
+            "ref_bounce",
+            &[uni(0), uni(2), uint2(3), tex3(21), samp(22), buf(23, false)],
+        );
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("clouds"),
             size: size_of::<CloudUniform>() as u64,
@@ -646,6 +684,12 @@ impl Clouds {
             resolve_kernel,
             composite_kernel,
             probe_kernel,
+            ref_kernel,
+            ref_comp_kernel,
+            bounce_kernel,
+            reference: None,
+            ref_ready: false,
+            ref_extra: [0; 3],
             uniform,
             sampler,
             counters,
@@ -851,7 +895,12 @@ impl Clouds {
             prev_right: prev.right,
             prev_up: prev.up,
             prev_fwd: prev.fwd,
-            extra: [0.0; 4],
+            extra: [
+                f32::from_bits(self.ref_extra[0]),
+                f32::from_bits(self.ref_extra[1]),
+                f32::from_bits(self.ref_extra[2]),
+                0.0,
+            ],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.prev = Some(now);
@@ -1051,6 +1100,135 @@ impl Clouds {
         );
         self.which = hist_out;
         self.frame = self.frame.wrapping_add(1);
+    }
+
+    /// What the Reference's next batch is: the index of its first sample, how many it takes, and
+    /// the total after it. Set before [`Clouds::prepare`] writes the uniform.
+    pub fn set_reference_batch(&mut self, first: u32, samples: u32, total: u32) {
+        self.ref_extra = [first, samples, total];
+    }
+
+    /// The Reference's clouds: `samples` more per pixel into the accumulator (reset when the batch
+    /// is the first), then the composite over `surface` (the Reference's own mean) into an image of
+    /// its own, which the display transform reads in place of `surface`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_reference(
+        &mut self,
+        device: &wgpu::Device,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        atmosphere: &AtmosphereTables,
+        camera_buffer: &wgpu::Buffer,
+        gbuffer: &Plane,
+        surface: &Plane,
+        size: (u32, u32),
+    ) {
+        if self.reference.as_ref().is_none_or(|r| r.size != size) {
+            self.reference = Some(RefTargets {
+                size,
+                acc: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("cloud reference accumulation"),
+                    size: u64::from(size.0) * u64::from(size.1) * 16,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }),
+                out: Plane::new(
+                    device,
+                    "cloud reference image",
+                    size,
+                    wgpu::TextureFormat::Rgba16Float,
+                ),
+            });
+        }
+        let r = self.reference.as_ref().unwrap();
+        {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud reference"),
+                layout: &self.ref_kernel.layout,
+                entries: &[
+                    buffer_entry(0, camera_buffer),
+                    buffer_entry(2, &self.uniform),
+                    view_entry(3, &gbuffer.view),
+                    view_entry(21, &self.noise.view),
+                    wgpu::BindGroupEntry {
+                        binding: 22,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    buffer_entry(23, &self.counters),
+                    buffer_entry(32, &r.acc),
+                ]
+                .into_iter()
+                .chain(atmosphere.entries())
+                .collect::<Vec<_>>(),
+            });
+            let mut pass = profiler.compute_pass(encoder, "ref_clouds");
+            pass.set_pipeline(&self.ref_kernel.pipeline);
+            pass.set_bind_group(1, &group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+        }
+        {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud reference composite"),
+                layout: &self.ref_comp_kernel.layout,
+                entries: &[
+                    buffer_entry(2, &self.uniform),
+                    buffer_entry(33, &r.acc),
+                    view_entry(34, &surface.view),
+                    view_entry(35, &r.out.view),
+                ],
+            });
+            let mut pass = profiler.compute_pass(encoder, "ref_clouds_composite");
+            pass.set_pipeline(&self.ref_comp_kernel.pipeline);
+            pass.set_bind_group(1, &group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+        }
+        self.ref_ready = true;
+    }
+
+    /// The Reference's image with the clouds in it, once a batch has made one.
+    pub fn reference_image(&self) -> Option<&Plane> {
+        self.reference
+            .as_ref()
+            .filter(|_| self.ref_ready)
+            .map(|r| &r.out)
+    }
+
+    /// Forgets the Reference's image (the clouds went off, or the view started over).
+    pub fn forget_reference(&mut self) {
+        self.ref_ready = false;
+    }
+
+    /// The bounce probe: `rays` cosine-weighted rays from each terrain hit of the G-buffer,
+    /// ratio-tracked through the layers (see `ref_bounce`). Set the rays with
+    /// [`Clouds::set_reference_batch`] (the second) before [`Clouds::prepare`].
+    pub fn encode_bounce(
+        &self,
+        device: &wgpu::Device,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        camera_buffer: &wgpu::Buffer,
+        gbuffer: &Plane,
+        size: (u32, u32),
+    ) {
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cloud bounce probe"),
+            layout: &self.bounce_kernel.layout,
+            entries: &[
+                buffer_entry(0, camera_buffer),
+                buffer_entry(2, &self.uniform),
+                view_entry(3, &gbuffer.view),
+                view_entry(21, &self.noise.view),
+                wgpu::BindGroupEntry {
+                    binding: 22,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                buffer_entry(23, &self.counters),
+            ],
+        });
+        let mut pass = profiler.compute_pass(encoder, "ref_bounce");
+        pass.set_pipeline(&self.bounce_kernel.pipeline);
+        pass.set_bind_group(1, &group, &[]);
+        pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
     }
 
     /// The counters of the last frame drawn with counting on.

@@ -173,6 +173,9 @@ mod tests {
             "resolve_pass",
             "composite_pass",
             "probe",
+            "ref_cloud",
+            "ref_composite",
+            "ref_bounce",
         ] {
             assert!(names.iter().any(|n| n == k), "{k} in {names:?}");
         }
