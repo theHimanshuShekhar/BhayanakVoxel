@@ -1856,7 +1856,9 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     // reaches towards the camera depends on that turn: at this Spawn it stops about 45 Voxels
     // short, and a model of every turn and face at the Spawn's pitch never has it enclose the
     // camera (1 Voxel short at the worst, #290's review). Every centre is within the aim's reach
-    // (138 at most, of 150). The asserts below hold that the camera is in the open.
+    // (138 at most, of 150). The asserts below hold that the camera is in the open, and that it
+    // stands the gap from the ground to 3.1 Voxels: the eroded Spawn of #291 slopes more than
+    // #290's, and the worst of the eight Edits is 2.47 off (the bound is that and a quarter).
     let gap = 2.0 * f32::from(radius) + 17.0;
     let tool = |mode| Tool {
         mode,
@@ -1889,7 +1891,7 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         world.hide_ghost();
         let before = crate::world::centre_hit(world.scene(), &aim).map(|h| h.t);
         assert!(
-            before.is_some_and(|t| (t - gap).abs() < 2.0),
+            before.is_some_and(|t| (t - gap).abs() < 3.1),
             "the camera stands {gap} Voxels from the ground before Edit {n}: {before:?}"
         );
         let started = Instant::now();
