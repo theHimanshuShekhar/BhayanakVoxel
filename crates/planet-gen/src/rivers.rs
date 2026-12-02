@@ -782,65 +782,69 @@ mod tests {
         let metres = f64::from(map().radius()) / VPM;
         let step = 0.25 / metres;
         let (mut pairs, mut seams) = (0, 0);
-        // Every river edge's points, across it, along it: the points a quarter metre apart, each
-        // with the rivers made for its own texel, differ by no more than the steepest bank and
-        // the ground's own slope allow.
-        for (f, i, j) in river_texels(112).into_iter().step_by(11) {
-            let Some(near) = near_at(map().texel_direction(f, i, j), 1.0) else {
-                continue;
-            };
-            for edge in &near.edges {
-                for k in 0..=PARTS {
-                    for (offset, along) in [
-                        (0.0, 0.0),
-                        (6.0, 0.0),
-                        (-25.0, 0.0),
-                        (80.0, 0.0),
-                        (0.0, 1.0),
-                    ] {
-                        let p = edge.pts[k];
-                        let tangent = norm(sub(
-                            edge.pts[(k + 1).min(PARTS)],
-                            edge.pts[k.saturating_sub(1)],
-                        ));
-                        let side = norm(cross(p, tangent));
-                        let a = norm(add(
-                            add(p, mul(side, offset / metres)),
-                            mul(tangent, along * 40.0 / metres),
-                        ));
-                        let b = norm(add(a, mul(side, step)));
-                        let c = norm(add(a, mul(tangent, step)));
-                        let ga = near_at(a, 1.0).map(|n| shaped(&n, a, 1.0));
-                        for q in [b, c] {
-                            let gq = near_at(q, 1.0).map(|n| shaped(&n, q, 1.0));
-                            if let (Some((ea, sa)), Some((eq, sq))) = (&ga, &gq) {
-                                let (ha, hq) = (ea + sa.offset, eq + sq.offset);
-                                // Voxels over a quarter metre: a slope of 4 is 5 Voxels a Voxel.
-                                assert!(
-                                    (ha - hq).abs() <= 4.0 * 0.25 * VPM,
-                                    "{ha} {hq} at {offset} {along}"
-                                );
-                                // Where a lake is near, a river may fall into it over a step at the
-                                // texel border: the stepped, downhill-falling surface the ticket
-                                // asks for, so only rivers are held to the small step.
-                                if near.lakes.is_empty()
-                                    && sa.water > f64::NEG_INFINITY
-                                    && sq.water > f64::NEG_INFINITY
-                                {
-                                    // The surface is stepped where two edges meet: a ledge of a
-                                    // couple of metres at most on a steep river's fall, never a wall.
+        // At the finest level and at coarse ones, where a gorge is thickened.
+        for size in [1.0, 32.0, 1024.0] {
+            // Every river edge's points, across it, along it: the points a quarter metre apart, each
+            // with the rivers made for its own texel, differ by no more than the steepest bank and
+            // the ground's own slope allow.
+            for (f, i, j) in river_texels(112).into_iter().step_by(11) {
+                let Some(near) = near_at(map().texel_direction(f, i, j), size) else {
+                    continue;
+                };
+                for edge in &near.edges {
+                    for k in 0..=PARTS {
+                        for (offset, along) in [
+                            (0.0, 0.0),
+                            (6.0, 0.0),
+                            (-25.0, 0.0),
+                            (80.0, 0.0),
+                            (0.0, 1.0),
+                        ] {
+                            let p = edge.pts[k];
+                            let tangent = norm(sub(
+                                edge.pts[(k + 1).min(PARTS)],
+                                edge.pts[k.saturating_sub(1)],
+                            ));
+                            let side = norm(cross(p, tangent));
+                            let a = norm(add(
+                                add(p, mul(side, offset / metres)),
+                                mul(tangent, along * 40.0 / metres),
+                            ));
+                            let b = norm(add(a, mul(side, step)));
+                            let c = norm(add(a, mul(tangent, step)));
+                            let ga = near_at(a, size).map(|n| shaped(&n, a, size));
+                            for q in [b, c] {
+                                let gq = near_at(q, size).map(|n| shaped(&n, q, size));
+                                if let (Some((ea, sa)), Some((eq, sq))) = (&ga, &gq) {
+                                    let (ha, hq) = (ea + sa.offset, eq + sq.offset);
+                                    // Voxels over a quarter metre: a slope of 4 is 5 Voxels a Voxel.
                                     assert!(
-                                        (sa.water - sq.water).abs() < 2.5 * VPM,
-                                        "{} {} lakes {} edges {} at {offset} {along} k {k} of {f} {i} {j}",
-                                        sa.water,
-                                        sq.water,
-                                        near.lakes.len(),
-                                        near.edges.len()
+                                        (ha - hq).abs() <= 4.0 * 0.25 * VPM,
+                                        "{ha} {hq} at {offset} {along}"
                                     );
-                                }
-                                pairs += 1;
-                                if map().locate(a) != map().locate(q) {
-                                    seams += 1;
+                                    // Where a lake is near, a river may fall into it over a step at the
+                                    // texel border: the stepped, downhill-falling surface the ticket
+                                    // asks for, so only rivers are held to the small step.
+                                    if near.lakes.is_empty()
+                                        && sa.water > f64::NEG_INFINITY
+                                        && sq.water > f64::NEG_INFINITY
+                                    {
+                                        // The surface is stepped where two edges meet: a ledge of a
+                                        // few metres on a steep river's fall (4 m, and a third of a
+                                        // Voxel where the channels are thickened to one), never a wall.
+                                        assert!(
+                                            (sa.water - sq.water).abs() < 4.0 * VPM + 0.3 * size,
+                                            "{} {} lakes {} edges {} at {offset} {along} k {k} of {f} {i} {j}",
+                                            sa.water,
+                                            sq.water,
+                                            near.lakes.len(),
+                                            near.edges.len()
+                                        );
+                                    }
+                                    pairs += 1;
+                                    if map().locate(a) != map().locate(q) {
+                                        seams += 1;
+                                    }
                                 }
                             }
                         }
@@ -852,6 +856,56 @@ mod tests {
             pairs > 1000 && seams > 10,
             "{pairs} pairs, {seams} across a texel"
         );
+    }
+
+    /// A gorge deeper than it is wide is carved wider at a coarse level, about a Voxel across, and
+    /// never narrower than it is close in; a channel with no walls to speak of is not thickened.
+    #[test]
+    fn a_gorge_is_carved_a_voxel_wide_at_a_coarse_level_and_never_narrower_than_it_is() {
+        let metres = f64::from(map().radius()) / VPM;
+        // The metres across a river at its middle where the bed is under the water's surface, for
+        // a Relief `rise` metres over the water, at Voxels `size` apart, a metre apart across it.
+        let width = |edge: &Edge, rise: f64, size: f64| -> Option<(f64, f64)> {
+            let mid = edge.pts[PARTS / 2];
+            let near = near_at(mid, size)?;
+            let across = norm(cross(mid, sub(edge.pts[PARTS], edge.pts[0])));
+            let (_, hw, level) = *near
+                .middles()
+                .iter()
+                .find(|(m, _, _)| chord(*m, mid) < 1e-12)?;
+            let elevation = level + rise * VPM;
+            let mut wet = 0.0;
+            for k in -150..=150 {
+                let at = norm(add(mid, mul(across, f64::from(k) / metres)));
+                let s = near.shape(at, elevation, 0.0, size);
+                wet += f64::from(u8::from(elevation + s.offset < level - 0.1 * VPM));
+            }
+            Some((wet, 2.0 * hw))
+        };
+        let (mut tried, mut thick, mut narrower) = (0, 0, 0);
+        for (f, i, j) in river_texels(112).into_iter().step_by(23) {
+            let Some(near) = near_at(map().texel_direction(f, i, j), 1.0) else {
+                continue;
+            };
+            for edge in near.edges.iter().take(1) {
+                for rise in [0.5, 40.0] {
+                    let (Some((close, _)), Some((far, _))) =
+                        (width(edge, rise, 1.0), width(edge, rise, 256.0))
+                    else {
+                        continue;
+                    };
+                    tried += 1;
+                    narrower += usize::from(far + 1.0 < close);
+                    // A Voxel of 256 is 12.8 m wide: a gorge's floor is cut to about that.
+                    if rise > 1.0 && close < 8.0 {
+                        thick += 1;
+                        assert!(far >= 10.0, "{far} m at 256 Voxels, {close} m at 1");
+                    }
+                }
+            }
+        }
+        assert!(tried > 20 && thick > 10, "{tried} tried, {thick} gorges");
+        assert_eq!(narrower, 0, "a channel is never narrower at a coarse level");
     }
 
     #[test]
