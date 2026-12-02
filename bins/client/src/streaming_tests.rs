@@ -512,15 +512,15 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 9 (the plates and splines, #290, the review's continents, the plates' edges mixed, the plateau push 0.5 and the faded reach: the
+    // The counts are those of the test Planet's ground of generator 10 (the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1341, 1571, 1546, 1529, 1556, 1577, 1705, 1591, 1550, 1575, 1571, 1504, 1526, 1563, 412, 0,
+        1270, 1481, 1532, 1537, 1513, 1556, 1636, 1503, 1530, 1585, 1602, 1512, 1504, 1565, 413, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1874, 1495, 1539, 1563, 1562, 1609, 1766, 1584, 1549, 1575, 1571, 1504, 1526, 1563, 412, 0,
+        1810, 1490, 1493, 1475, 1527, 1574, 1613, 1508, 1529, 1585, 1602, 1512, 1504, 1565, 413, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -1856,7 +1856,9 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     // reaches towards the camera depends on that turn: at this Spawn it stops about 45 Voxels
     // short, and a model of every turn and face at the Spawn's pitch never has it enclose the
     // camera (1 Voxel short at the worst, #290's review). Every centre is within the aim's reach
-    // (138 at most, of 150). The asserts below hold that the camera is in the open.
+    // (138 at most, of 150). The asserts below hold that the camera is in the open, and that it
+    // stands the gap from the ground to 3.1 Voxels: the eroded Spawn of #291 slopes more than
+    // #290's, and the worst of the eight Edits is 2.47 off (the bound is that and a quarter).
     let gap = 2.0 * f32::from(radius) + 17.0;
     let tool = |mode| Tool {
         mode,
@@ -1889,7 +1891,7 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         world.hide_ghost();
         let before = crate::world::centre_hit(world.scene(), &aim).map(|h| h.t);
         assert!(
-            before.is_some_and(|t| (t - gap).abs() < 2.0),
+            before.is_some_and(|t| (t - gap).abs() < 3.1),
             "the camera stands {gap} Voxels from the ground before Edit {n}: {before:?}"
         );
         let started = Instant::now();

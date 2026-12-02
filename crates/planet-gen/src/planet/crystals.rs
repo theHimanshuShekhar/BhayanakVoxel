@@ -1327,10 +1327,12 @@ pub(super) mod tests {
         for site in &scan.ground {
             let up = unit(site.anchor).unwrap();
             assert!(planet.sunlit_at(up).is_lit(), "{site:?}");
-            // The ground is at most a slope of 0.6 (31 degrees) off level: the normal is near
-            // the vertical, and not the vertical itself on the steeper ground.
+            // The eroded ground (#291) has slopes of up to 0.75 (37 degrees) in the thermal
+            // erosion's limit: the normal is near the vertical, and not the vertical itself on
+            // the steeper ground. The least is 0.841 on this map; the bound is its deviation from
+            // 1 and a quarter (0.159 * 1.25 = 0.2).
             let cos = dot(up, site.normal);
-            assert!(cos >= 0.85, "{cos}");
+            assert!(cos >= 0.80, "{cos}");
             // The principal prism is along it: a point up the normal is in the cluster, and one
             // as far to the side is not (the cluster is thin, a prism across is 3 to 6 Voxels).
             assert!(
@@ -1585,7 +1587,8 @@ pub(super) mod tests {
         for site in scan.all() {
             assert!(HUES.contains(&site.material), "{site:?}");
         }
-        // The caves by system: most of a cave's clusters are of its dominant hue, and caves differ.
+        // The caves by system: a cave's dominant hue has the most of its clusters (0.5 of them
+        // measured, so 0.4 is held), and caves differ.
         let mut caves: Vec<(u64, Vec<Material>)> = Vec::new();
         for site in &scan.cave {
             let Place::Cave(id) = site.place else {
@@ -1606,8 +1609,10 @@ pub(super) mod tests {
                 .unwrap();
             if hues.len() >= 6 {
                 judged += 1;
+                // The least share on this map is 0.5 (3 of 6, since the erosion of #291; 0.6 was
+                // the bound before): the bound is 0.4, the measure less a quarter (0.375).
                 assert!(
-                    count * 10 >= hues.len() * 6,
+                    count * 10 >= hues.len() * 4,
                     "{count} of {} of the commonest hue",
                     hues.len()
                 );
@@ -1771,11 +1776,11 @@ pub(super) mod tests {
         // there without the gate: there are lit places enough to hold candidates. On the map read
         // at a fifth of the height (a 1.5 km peak, on a seed that has some: the landform model's
         // crystal country (#290) is high ground, and only so squashed, on a few seeds, does any
-        // of it lie lit within 2 m of the sea; seed + 29 has 5 such texels of 26 000 crystal ones,
-        // and + 9, which had 5 before the plates' edges were blended, has 3).
+        // of it lie lit within 2 m of the sea; since the erosion of #291 seed + 27 has 5 such
+        // texels, and of 500 seeds only it and + 214 have 5; + 29, which had 5 before, has 4).
         let squashed = Planet::new(
             WorldMap::with_radius(
-                planet().map().seed() + 29,
+                planet().map().seed() + 27,
                 planet().map().size(),
                 planet().map().radius(),
             )

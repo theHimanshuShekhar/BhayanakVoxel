@@ -4,7 +4,9 @@
 //! It is a cube-sphere: six faces of `size` x `size` texels (2048 for the real Planet, about
 //! 240 m a texel at the 320 km radius of ADR 0008). Each texel holds its elevation, how much
 //! erosion changed it, its biome, its landform [`Family`] and variant, and its fantasy-region
-//! masks. Sea level is the constant [`SEA_LEVEL`], and rivers and lakes are not here yet (M1b).
+//! masks, and where the water goes: the receiver it drains to, its flow direction, its drainage area
+//! and the level of the lake it is under (#291, `world_map/routing.rs`). Sea level is the constant
+//! [`SEA_LEVEL`].
 //! It keeps what is large: continents, ranges, climate and biomes. What is finer than a texel
 //! is made per brick, from the map's height (`crate::detail`).
 //!
@@ -38,15 +40,20 @@
 //! must bump [`GENERATOR_VERSION`](crate::GENERATOR_VERSION), which also keys the map's cache on
 //! disk (with saves), and update the golden hash in `tests/golden.rs`.
 
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use brick_store::VOXELS_PER_METRE;
-use machine::{par_chunks, par_fill, par_pieces};
+use machine::{par_chunks, par_fill};
 
 pub mod cache;
+mod erosion;
+mod grid;
 mod landform;
 mod plates;
+pub mod routing;
+
+pub use erosion::{Change, ErosionMode, StreamParts};
+pub use routing::{NO_LAKE, NO_RECEIVER};
 
 use super::value_noise;
 
@@ -273,10 +280,23 @@ pub struct Texel {
     /// smoothed) and the drainage (smoother in a valley). See `detail`.
     pub rough: u8,
     /// How much water drains through this texel: 16 times the log base 2 of the texels that drain
-    /// into it (itself included, flowing downhill to the lowest of four neighbours), 0 on the sea
-    /// and where nothing drains in, at most 255 (about 60,000 texels). The ground is cut into
-    /// gullies where it is high. See `detail`.
+    /// into it (itself included; each texel splits its water among all its lower neighbours by
+    /// slope to the fourth power, MFD, #291), 0 on the sea and where nothing drains in, at most 255
+    /// (about 60,000 texels). The ground is cut into gullies where it is high. See `detail`.
     pub drainage: u8,
+    /// The dominant receiver (#291): which of the eight neighbours the most water leaves toward,
+    /// 0 to 3 for `i - 1`, `i + 1`, `j - 1` and `j + 1` and 4 to 7 for the diagonals (see
+    /// [`WorldMap::neighbour8`]), or [`NO_RECEIVER`] on the sea and at a sink. Following it from any
+    /// land texel reaches the sea.
+    pub receiver: u8,
+    /// The mean direction the water leaves the texel in, quantised to 256 steps round the compass
+    /// of `(i, j)` (a pseudo-angle: 0 to 63 is `+i` turning to `+j`, then `-i`, then `-j`), 0 where
+    /// nothing flows. The direction of the stream's tangent for the channels (#292).
+    pub flow: u8,
+    /// The level of the lake that covers the texel, in the units of [`Texel::elevation`], or
+    /// [`NO_LAKE`]: a closed basin deeper than 1 m and larger than a few texels fills to its spill
+    /// height (#291).
+    pub lake: i16,
 }
 
 /// The fields of the map that the detail is shaped by, at a point: interpolated between the
@@ -354,7 +374,7 @@ pub const PIECE: usize = 1 << 13;
 
 /// How long each stage of a build took, and on how many threads (the audit of #264, and what
 /// `client map-build` prints).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct BuildTimes {
     /// The plates, and what they and the noise make of every texel (#290).
     pub plates: Duration,
@@ -363,9 +383,15 @@ pub struct BuildTimes {
     /// Placing sea level so that about 55% of the area is ocean, and the summit and the trench at
     /// the map's peak and trench.
     pub normalise: Duration,
-    /// Thermal erosion.
+    /// Stream-power erosion (#291).
+    pub stream: Duration,
+    /// What the stream stage's steps spent on each part (summed over the steps).
+    pub stream_parts: erosion::StreamParts,
+    /// Thermal erosion, the slope limit that follows it.
     pub erode: Duration,
-    /// The area that drains through each texel.
+    /// The lakes: the basin graph and the fill (#291).
+    pub lakes: Duration,
+    /// The receivers and the MFD area that drains through each texel (#291).
     pub drainage: Duration,
     /// Biome, regions and roughness of every texel.
     pub texels: Duration,
@@ -425,10 +451,28 @@ impl WorldMap {
         radius: i32,
         threads: usize,
     ) -> (WorldMap, BuildTimes) {
-        Self::generate_on(seed, size, radius, threads)
+        Self::generate_on(seed, size, radius, threads, ErosionMode::DEFAULT)
     }
 
-    fn generate_on(seed: u64, size: u32, radius: i32, threads: usize) -> (WorldMap, BuildTimes) {
+    /// [`WorldMap::with_threads`] with another way to run the stream-power erosion (#291): for
+    /// the example that measures the modes against each other. The map is not the Planet's.
+    pub fn with_erosion(
+        seed: u64,
+        size: u32,
+        radius: i32,
+        threads: usize,
+        mode: ErosionMode,
+    ) -> (WorldMap, BuildTimes) {
+        Self::generate_on(seed, size, radius, threads, mode)
+    }
+
+    fn generate_on(
+        seed: u64,
+        size: u32,
+        radius: i32,
+        threads: usize,
+        mode: ErosionMode,
+    ) -> (WorldMap, BuildTimes) {
         assert!(size > 0, "a world map needs at least one texel");
         assert!(
             radius > PEAK + TRENCH && i64::from(radius) < i64::from(i32::MAX) / 2,
@@ -452,11 +496,16 @@ impl WorldMap {
                 elevation: base,
                 family,
                 variant,
+                uplift,
             },
             shaped,
         ) = landform::build(seed, size, radius, threads);
         lap();
-        let mut eroded = base.clone();
+        let weights = area_weights(size, threads);
+        let (mut eroded, stream_parts) =
+            erosion::run(&base, &uplift, size, &weights, threads, mode);
+        drop(uplift);
+        let stream_took = lap();
         erode(&mut eroded, size, units, threads);
         let erode_took = lap();
         let blank = Texel {
@@ -468,36 +517,58 @@ impl WorldMap {
             variant: 0,
             rough: 0,
             drainage: 0,
+            receiver: NO_RECEIVER,
+            flow: 0,
+            lake: NO_LAKE,
         };
-        let drainage = drainage(&eroded, size, threads);
-        let drainage_took = lap();
+        let routed = routing::route(&eroded, size, &weights, threads);
+        drop(weights);
+        lap();
         let mut texels = vec![blank; count];
         par_fill(&mut texels, PIECE, threads, |index| {
             let (face, i, j) = split(size, index);
             let direction = centre(size, face, i, j);
             let elevation = eroded[index];
             let biome = biome(seed, noise, direction, elevation);
+            let family = if elevation < SEA_LEVEL {
+                Family::Ocean
+            } else {
+                reclassify(
+                    &eroded,
+                    size,
+                    index,
+                    Family::from_number(family[index]).unwrap_or(Family::Plains),
+                    routed.drainage[index],
+                )
+            };
             Texel {
                 elevation,
                 erosion: (i32::from(base[index]) - i32::from(elevation)) as i16,
                 biome,
                 regions: regions(seed, noise, direction),
-                family: if elevation < SEA_LEVEL {
-                    Family::Ocean
-                } else {
-                    Family::from_number(family[index]).unwrap_or(Family::Plains)
-                },
+                family,
                 variant: variant[index],
-                rough: roughness(slope(&eroded, size, units, index), biome, drainage[index]),
-                drainage: drainage[index],
+                rough: roughness(
+                    slope(&eroded, size, units, index),
+                    biome,
+                    family,
+                    routed.drainage[index],
+                ),
+                drainage: routed.drainage[index],
+                receiver: routed.receiver[index],
+                flow: routed.flow[index],
+                lake: routed.lake[index],
             }
         });
         let times = BuildTimes {
             plates: shaped.plates,
             shape: shaped.shape,
             normalise: shaped.normalise,
+            stream: stream_took,
+            stream_parts,
             erode: erode_took,
-            drainage: drainage_took,
+            lakes: routed.lakes,
+            drainage: routed.drainage_took,
             texels: lap(),
             total: started.elapsed(),
             threads,
@@ -671,6 +742,25 @@ impl WorldMap {
         step(self.size, face, i, j, side)
     }
 
+    /// The neighbour of `(face, i, j)` in `slot` 0 to 7, as [`Texel::receiver`] says: 0 to 3 are
+    /// [`WorldMap::neighbour`]'s sides, 4 to 7 the diagonals `(-1, -1)`, `(+1, -1)`, `(-1, +1)`
+    /// and `(+1, +1)`. `None` where the texel has no such neighbour (a diagonal of a texel on the
+    /// outermost ring of its face: the routing runs on four neighbours there).
+    pub fn neighbour8(
+        &self,
+        face: usize,
+        i: u32,
+        j: u32,
+        slot: usize,
+    ) -> Option<(usize, u32, u32)> {
+        assert!(face < 6 && i < self.size && j < self.size && slot < 8);
+        let n = grid::Grid::new(self.size).neighbours(join(self.size, face, i, j))[slot];
+        (n != grid::NONE).then(|| {
+            let (f, a, b) = split(self.size, n as usize);
+            (f, a, b)
+        })
+    }
+
     /// The share of the Planet's area that texel `(i, j)` of any face covers, in `[0, 1]`: the
     /// texels' areas differ by up to a factor of two, and the map's totals are weighted by them.
     pub fn texel_area(&self, i: u32, j: u32) -> f64 {
@@ -820,6 +910,7 @@ impl WorldMap {
         let texels = self.texels.iter().flat_map(|texel| {
             let [e0, e1] = texel.elevation.to_le_bytes();
             let [r0, r1] = texel.erosion.to_le_bytes();
+            let [l0, l1] = texel.lake.to_le_bytes();
             [
                 e0,
                 e1,
@@ -831,6 +922,10 @@ impl WorldMap {
                 texel.drainage,
                 texel.family as u8,
                 texel.variant,
+                texel.receiver,
+                texel.flow,
+                l0,
+                l1,
             ]
         });
         for byte in self.size.to_le_bytes().into_iter().chain(texels) {
@@ -988,6 +1083,9 @@ fn area_weights(size: u32, threads: usize) -> Vec<u32> {
 /// build: the texels away from a face's edge, which are nearly all, read their neighbours by
 /// index (#264: 14.6 s of the 23.7 s of the build at eight threads, in a kernel of 28 ns a texel
 /// that split the index and walked the cube's edges for each of four neighbours).
+///
+/// It is the slope limit after the stream power erosion of #291 (`world_map/erosion.rs`), which
+/// carves the valleys: this pass only keeps what that left from standing steeper than the talus.
 fn erode(heights: &mut Vec<i16>, size: u32, radius_units: i32, threads: usize) {
     // A slope of 0.2 (11 degrees) across one texel, which is a quarter of the circumference of
     // sea level (pi / 2 of the radius, in the heights' own units) divided by `size`, wide.
@@ -1063,7 +1161,7 @@ fn slope(heights: &[i16], size: u32, radius_units: i32, index: usize) -> f64 {
 /// at the full size, so a tenth of it is at the top; the old terrain, on the 12 km column, was
 /// over 0.12 nearly everywhere, and this one is over it on a fifth of the land). Only sums,
 /// products and quotients, so the same on every machine.
-fn roughness(slope: f64, biome: Biome, drainage: u8) -> u8 {
+fn roughness(slope: f64, biome: Biome, family: Family, drainage: u8) -> u8 {
     let steep = (slope / 0.2).min(1.0);
     let biome = match biome {
         Biome::Volcanic => 1.0,
@@ -1072,117 +1170,74 @@ fn roughness(slope: f64, biome: Biome, drainage: u8) -> u8 {
         Biome::Desert => 0.65,
     };
     let valley = 1.0 - 0.5 * f64::from(drainage) / 255.0;
-    ((0.3 + 0.7 * steep) * biome * valley * 255.0 + 0.5) as u8
+    // The families that the erosion and the landform model make smooth (#291): a valley's floor
+    // and a tableland's top; a canyon's walls are as rough as the slope says.
+    let family = match family {
+        Family::Valley | Family::Plateau => 0.85,
+        Family::Plains | Family::Coast => 0.92,
+        _ => 1.0,
+    };
+    ((0.3 + 0.7 * steep) * biome * valley * family * 255.0 + 0.5) as u8
 }
 
-/// How much water drains through each texel: land flows to its lowest neighbour (of four, the
-/// first on a tie) if that is lower than it, so the texels' areas add up from the high ground
-/// down to the sea or to a pit. The log of the area in texels, 16 to the doubling (the log is
-/// from the integer's bits, not a function that machines differ on): 0 for a texel that nothing
-/// drains into, and on the sea. A proxy for the large drainage, at the map's texel: the map has
-/// no rivers (M1b-1).
-///
-/// The flow makes a forest: each texel has at most one receiver, which is strictly lower, so a
-/// texel's area is the sum of its donors' and the order of the sums is free. It is worked out in
-/// rounds from the leaves (texels nothing flows into): a round adds the area of each texel that
-/// is ready (all its donors have added theirs) to its receiver's, and the receivers that have then
-/// had every donor are the next round. A round is shared among the threads when it is long, and
-/// done here when it is short (a river's last stretch is a round of one texel for thousands of
-/// rounds). The areas are integers, added in any order to the same sum; this is the same result
-/// as taking the texels highest first, which was one thread and 1.4 s (#264).
-fn drainage(heights: &[i16], size: u32, threads: usize) -> Vec<u8> {
-    drainage_with(heights, size, threads, SHARED_FROM)
-}
+/// How far a texel is looked at from either side to find the walls of a channel, in texels: 10 is
+/// 2.5 km at 2048. The thermal pass before the classification keeps the slope under 0.2, which is
+/// 49 m a texel along an axis, so a wall of [`CANYON_WALLS`] along an axis is at least 6 texels
+/// away (7 with the first of them in the channel's bed) and the diagonals' are farther, a
+/// wider cut than the first reach of 4 (#291 review: only the diagonals could ever qualify, and
+/// the canyon family was 0.04% of the land).
+pub const WALL_REACH: usize = 10;
+/// The drainage (16 x log2 of the texels) at which a texel is in a channel that a valley or a canyon
+/// can be: 96 is 64 texels and 112 is 128.
+const VALLEY_DRAINAGE: u8 = 96;
+const CANYON_DRAINAGE: u8 = 112;
+/// How far the ground rises on both sides of a channel within [`WALL_REACH`] texels: 60 m for a
+/// valley, 250 m for a canyon.
+const VALLEY_WALLS: i32 = units(60.0);
+const CANYON_WALLS: i32 = units(250.0);
 
-/// Texels of a round below which the round is not shared among threads.
-const SHARED_FROM: usize = 4 * PIECE;
-
-/// [`drainage`], with the rounds of `shared_from` texels or more shared among the threads (the
-/// tests lower it to reach that branch on a small map).
-fn drainage_with(heights: &[i16], size: u32, threads: usize, shared_from: usize) -> Vec<u8> {
-    const NONE: u32 = u32::MAX;
-    let count = heights.len();
-    let mut receiver = vec![NONE; count];
-    par_fill(&mut receiver, PIECE, threads, |index| {
-        let here = heights[index];
-        if here < SEA_LEVEL {
-            return NONE;
-        }
-        let (face, i, j) = split(size, index);
-        let mut lowest = (here, NONE);
-        for side in 0..4 {
-            let (f, i, j) = step(size, face, i, j, side);
-            let at = join(size, f, i, j);
-            if heights[at] < lowest.0 {
-                lowest = (heights[at], at as u32);
-            }
-        }
-        lowest.1
-    });
-    // Donors still to add their area, per texel: the neighbours whose receiver it is.
-    let mut waiting = vec![0u8; count];
-    par_fill(&mut waiting, PIECE, threads, |index| {
-        let (face, i, j) = split(size, index);
-        (0..4)
-            .filter(|&side| {
-                let (f, i, j) = step(size, face, i, j, side);
-                receiver[join(size, f, i, j)] == index as u32
-            })
-            .count() as u8
-    });
-    let waiting: Vec<AtomicU8> = waiting.into_iter().map(AtomicU8::new).collect();
-    let area: Vec<AtomicU32> = (0..count).map(|_| AtomicU32::new(1)).collect();
-    // A texel is ready when nothing is waited for. Those that flow nowhere add to nothing.
-    let ready = |range: std::ops::Range<usize>| -> Vec<u32> {
-        range
-            .filter(|&t| waiting[t].load(Ordering::Relaxed) == 0 && receiver[t] != NONE)
-            .map(|t| t as u32)
-            .collect()
-    };
-    let first = par_pieces(count.div_ceil(PIECE), threads, |n| {
-        ready(n * PIECE..((n + 1) * PIECE).min(count))
-    });
-    let mut round: Vec<u32> = first.into_iter().flatten().collect();
-    // Adds the area of `t` to its receiver's and says whether that was the receiver's last donor
-    // and it flows on. The area read is final: every donor of `t` has added its own.
-    let push = |t: u32, out: &mut Vec<u32>| {
-        let r = receiver[t as usize];
-        area[r as usize].fetch_add(area[t as usize].load(Ordering::Relaxed), Ordering::Relaxed);
-        if waiting[r as usize].fetch_sub(1, Ordering::AcqRel) == 1 && receiver[r as usize] != NONE {
-            out.push(r);
-        }
-    };
-    while !round.is_empty() {
-        round = if round.len() < shared_from {
-            let mut next = Vec::new();
-            for &t in &round {
-                push(t, &mut next);
-            }
-            next
-        } else {
-            let pieces = round.len().div_ceil(PIECE);
-            let parts = par_pieces(pieces, threads, |n| {
-                let mut next = Vec::new();
-                for &t in &round[n * PIECE..((n + 1) * PIECE).min(round.len())] {
-                    push(t, &mut next);
-                }
-                next
-            });
-            parts.into_iter().flatten().collect()
+/// The family of a land texel once the land is eroded (#291): a canyon is a channel (where much
+/// drains) with walls that rise `CANYON_WALLS` on both sides, a valley one with walls of
+/// `VALLEY_WALLS`, so they follow the carved land and not the noise lines of the shape stage. The
+/// other families are the landform model's, but for the model's own canyons and valleys that the
+/// eroded land does not bear out, which are what their height says: a range high up, a coast at the
+/// sea, plains between. Texels near a face's edge keep the model's family.
+fn reclassify(heights: &[i16], size: u32, index: usize, model: Family, drainage: u8) -> Family {
+    let (_, i, j) = split(size, index);
+    let (i, j, s) = (i as usize, j as usize, size as usize);
+    let here = i32::from(heights[index]);
+    let carved = matches!(model, Family::Canyon | Family::Valley);
+    if i >= WALL_REACH && j >= WALL_REACH && i + WALL_REACH < s && j + WALL_REACH < s {
+        // The rise on both sides, along the axes and the diagonals: the greatest of the lesser.
+        let reach = WALL_REACH as isize;
+        let at = |di: isize, dj: isize| {
+            i32::from(heights[(index as isize + dj * s as isize + di) as usize])
         };
-    }
-    let mut out = vec![0u8; count];
-    par_fill(&mut out, PIECE, threads, |index| {
-        let (a, h) = (area[index].load(Ordering::Relaxed), heights[index]);
-        if h < SEA_LEVEL || a < 2 {
-            return 0;
+        let walls = [(reach, 0), (0, reach), (reach, reach), (reach, -reach)]
+            .into_iter()
+            .map(|(a, b)| (at(a, b) - here).min(at(-a, -b) - here))
+            .max()
+            .unwrap_or(0);
+        if drainage >= CANYON_DRAINAGE && walls >= CANYON_WALLS {
+            return Family::Canyon;
         }
-        let shift = a.leading_zeros();
-        let whole = 31 - shift;
-        let part = ((a << shift) >> 27) & 15;
-        (whole * 16 + part).min(255) as u8
-    });
-    out
+        if drainage >= VALLEY_DRAINAGE && walls >= VALLEY_WALLS {
+            return Family::Valley;
+        }
+    } else if !carved {
+        return model;
+    }
+    if carved {
+        if here >= units(1200.0) {
+            Family::Range
+        } else if here < units(30.0) {
+            Family::Coast
+        } else {
+            Family::Plains
+        }
+    } else {
+        model
+    }
 }
 
 /// The biome at a texel: cold at the poles and on high ground, dry in a band of subtropical
@@ -1251,7 +1306,8 @@ mod tests {
         assert_ne!(again.content_hash(), other.content_hash());
     }
 
-    /// The hashes of the maps of generator version 9 (#290: the landform model, with its plates
+    /// The hashes of the maps of generator version 10 (#291: the stream-power erosion, the basin
+    /// graph's lakes and the MFD routing; version 9's were #290's landform model, with its plates
     /// and splines, in place of the old noise continents). Version 8's (#287: the 12 km column and
     /// 25 cm elevation units) were the hashes of the build before its stages were parallel (#264),
     /// until the column changed every height: the parallel build is the serial one's, bit for
@@ -1259,12 +1315,12 @@ mod tests {
     /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
     /// multiple of a piece's rows, so that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0x77b6_c3a7_3dee_69e6),
-        (SEED, 128, TEST_RADIUS, 0x3e22_9bd2_e377_680b),
-        (SEED, 256, TEST_RADIUS, 0xb3ac_67dc_d188_9438),
-        (7, 100, TEST_RADIUS, 0x54a6_11d9_11b6_e390),
-        (SEED, 100, WORLD_RADIUS, 0x4cad_fe67_e760_415a),
-        (7, 64, WORLD_RADIUS / 2, 0xb998_62cf_2225_b94c),
+        (SEED, 64, TEST_RADIUS, 0x8bab_cdd1_7a82_ce29),
+        (SEED, 128, TEST_RADIUS, 0xeea8_b2ec_57fe_b01a),
+        (SEED, 256, TEST_RADIUS, 0x6ce0_a4d9_df67_7e78),
+        (7, 100, TEST_RADIUS, 0xaded_a4ef_0943_3f07),
+        (SEED, 100, WORLD_RADIUS, 0x7f16_ab2f_1cde_2f6d),
+        (7, 64, WORLD_RADIUS / 2, 0xfa4e_53c7_d38f_8cbd),
     ];
 
     #[test]
@@ -1283,113 +1339,292 @@ mod tests {
         }
     }
 
-    /// The drainage as it was before it was parallel: the texels highest first (a counting sort of
-    /// the heights, a texel's order among equals its index), each adding its area to its lowest
-    /// lower neighbour's.
-    fn drainage_highest_first(heights: &[i16], size: u32) -> Vec<u8> {
-        let count = heights.len();
-        let mut order: Vec<usize> = (0..count).collect();
-        order.sort_by_key(|&i| std::cmp::Reverse(heights[i]));
-        let mut area = vec![1u32; count];
-        for index in order {
-            let here = heights[index];
-            if here < SEA_LEVEL {
-                continue;
-            }
-            let (face, i, j) = split(size, index);
-            let mut lowest = (here, usize::MAX);
-            for side in 0..4 {
-                let (f, i, j) = step(size, face, i, j, side);
-                let at = join(size, f, i, j);
-                if heights[at] < lowest.0 {
-                    lowest = (heights[at], at);
-                }
-            }
-            if lowest.1 != usize::MAX {
-                area[lowest.1] = area[lowest.1].saturating_add(area[index]);
-            }
-        }
-        area.iter()
-            .zip(heights)
-            .map(|(&a, &h)| {
-                if h < SEA_LEVEL || a < 2 {
-                    return 0;
-                }
-                let shift = a.leading_zeros();
-                let whole = 31 - shift;
-                let part = ((a << shift) >> 27) & 15;
-                (whole * 16 + part).min(255) as u8
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_drainage_of_rounds_is_that_of_the_texels_highest_first() {
-        // The eroded heights of a real map, and a flat plain with a pit and a ramp, which makes
-        // long rounds of one texel and a round of thousands.
-        let size = 64u32;
+    /// What the routing promises of `map` (#291), checked from its texels alone: every land texel's
+    /// receivers lead to the sea, with no cycle, and the water surface never rises along them;
+    /// every lake is under a level that is higher than its ground, whose rim is at least that high
+    /// all round, and at which it spills over a rim texel. Returns the
+    /// lake bodies (of equal level, joined by their eight neighbours) and the texels under them.
+    fn check_the_routing(map: &WorldMap) -> (usize, usize) {
+        let size = map.size();
         let count = 6 * (size as usize).pow(2);
-        let mut eroded = landform::build(SEED, size, TEST_RADIUS, 3).0.elevation;
-        erode(&mut eroded, size, unit_radius(TEST_RADIUS), 3);
-        let ramp: Vec<i16> = (0..count).map(|k| ((k % 9_000) as i16) / 3 - 100).collect();
-        let mut pit = vec![5i16; count];
-        pit[count / 2] = -50;
-        for heights in [eroded, ramp, vec![5; count], pit] {
-            let expected = drainage_highest_first(&heights, size);
-            for threads in [1, 4, 8] {
-                assert_eq!(
-                    drainage(&heights, size, threads),
-                    expected,
-                    "{threads} threads"
-                );
-                // With every round shared among the threads, as the big ones are (this map is
-                // under `SHARED_FROM`, so the rounds above are all done on one).
-                for shared_from in [1, 2, 64] {
-                    assert_eq!(
-                        drainage_with(&heights, size, threads, shared_from),
-                        expected,
-                        "{threads} threads, rounds of {shared_from} or more shared"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_big_rounds_of_a_map_over_the_threshold_are_shared_and_give_the_same_drainage() {
-        // A checkerboard of land at two heights: every high texel drains to a low neighbour and
-        // nothing drains to it, so the first round is all of them, about half of 98 304 texels,
-        // which is over `SHARED_FROM` and takes the parallel branch with no help from the test.
-        let size = 128u32;
-        let count = 6 * (size as usize).pow(2);
-        let board: Vec<i16> = (0..count)
-            .map(|index| {
-                let (_, i, j) = split(size, index);
-                SEA_LEVEL + if (i + j) % 2 == 0 { 100 } else { 0 }
+        let index = |f: usize, i: u32, j: u32| {
+            (f * size as usize + j as usize) * size as usize + i as usize
+        };
+        let texel_of = |k: usize| {
+            let (f, rest) = (k / (size as usize).pow(2), k % (size as usize).pow(2));
+            (
+                f,
+                (rest % size as usize) as u32,
+                (rest / size as usize) as u32,
+            )
+        };
+        let texels: Vec<Texel> = (0..count)
+            .map(|k| {
+                let (f, i, j) = texel_of(k);
+                map.texel(f, i, j)
             })
             .collect();
-        let leaves = board
-            .iter()
-            .enumerate()
-            .filter(|&(index, &h)| {
-                let (face, i, j) = split(size, index);
-                h > SEA_LEVEL
-                    && (0..4).all(|side| {
-                        let (f, i, j) = step(size, face, i, j, side);
-                        board[join(size, f, i, j)] < h
-                    })
-            })
-            .count();
-        assert!(leaves > SHARED_FROM, "{leaves} texels in the first round");
-        let expected = drainage_highest_first(&board, size);
-        assert!(expected.iter().any(|&d| d > 0));
-        for threads in [1, 4, 8] {
-            assert_eq!(
-                drainage(&board, size, threads),
-                expected,
-                "{threads} threads"
+        let step = |k: usize, slot: usize| {
+            let (f, i, j) = texel_of(k);
+            map.neighbour8(f, i, j, slot)
+                .map(|(f, i, j)| index(f, i, j))
+        };
+        // The height of the water or the ground of every texel once the basins are filled to their
+        // spill heights, the pits that are no lake (a puddle, or a few texels) included.
+        let heights: Vec<i32> = texels.iter().map(|t| i32::from(t.elevation)).collect();
+        let surface = {
+            let mut surface = vec![0; count];
+            let scratch = routing::Scratch::new(count);
+            routing::fill(
+                &heights,
+                grid::Grid::new(size),
+                4,
+                &scratch,
+                &mut surface,
+                false,
+            );
+            surface
+        };
+        let water = |k: usize| surface[k];
+        for (k, t) in texels.iter().enumerate() {
+            if t.lake != NO_LAKE {
+                assert_eq!(
+                    i32::from(t.lake),
+                    surface[k],
+                    "the lake is at the water's height"
+                );
+            }
+        }
+        // Every land texel reaches the sea: 0 not seen, 1 on the path being walked, 2 reaches it.
+        let mut state = vec![0u8; count];
+        for start in 0..count {
+            if texels[start].is_ocean() || state[start] == 2 {
+                continue;
+            }
+            let mut path = vec![start];
+            state[start] = 1;
+            loop {
+                let here = *path.last().unwrap();
+                let slot = texels[here].receiver;
+                assert_ne!(slot, NO_RECEIVER, "texel {here} is a sink");
+                let next = step(here, usize::from(slot)).expect("a receiver is a neighbour");
+                assert!(
+                    water(next) <= water(here),
+                    "the water rises from {} to {} (texel {:?} slot {slot}, ground {} to {}, lakes {} {}, {} drainage, {} to {} neighbours)",
+                    water(here),
+                    water(next),
+                    texel_of(here),
+                    texels[here].elevation,
+                    texels[next].elevation,
+                    texels[here].lake,
+                    texels[next].lake,
+                    texels[here].drainage,
+                    (0..8).filter(|&s| step(here, s).is_some()).count(),
+                    (0..8).filter(|&s| step(next, s).is_some()).count()
+                );
+                if texels[next].is_ocean() || state[next] == 2 {
+                    break;
+                }
+                assert_eq!(state[next], 0, "the receivers cycle at texel {next}");
+                state[next] = 1;
+                path.push(next);
+            }
+            for k in path {
+                state[k] = 2;
+            }
+        }
+        // The lakes.
+        let mut seen = vec![false; count];
+        let (mut bodies, mut wet) = (0, 0);
+        for start in 0..count {
+            let level = texels[start].lake;
+            if level == NO_LAKE || seen[start] {
+                continue;
+            }
+            bodies += 1;
+            seen[start] = true;
+            let mut stack = vec![start];
+            let mut spills = false;
+            while let Some(k) = stack.pop() {
+                wet += 1;
+                assert!(
+                    level > texels[k].elevation,
+                    "the lake is not over its ground"
+                );
+                for slot in 0..8 {
+                    let Some(n) = step(k, slot) else { continue };
+                    if texels[n].lake == level {
+                        if !seen[n] {
+                            seen[n] = true;
+                            stack.push(n);
+                        }
+                    } else {
+                        assert_eq!(texels[n].lake, NO_LAKE, "two lake levels touch");
+                        assert!(
+                            texels[n].elevation >= level,
+                            "the lake of level {level} has a rim of {}",
+                            texels[n].elevation
+                        );
+                        spills |= texels[n].elevation == level;
+                    }
+                }
+            }
+            assert!(
+                spills,
+                "the lake of level {level} has no spill texel at its level"
             );
         }
+        (bodies, wet)
+    }
+
+    #[test]
+    fn every_land_texel_drains_to_the_sea_and_every_lake_is_at_its_spill_height() {
+        let (bodies, wet) = check_the_routing(map());
+        assert!(bodies > 0 && wet > 0, "{bodies} lakes of {wet} texels");
+    }
+
+    #[test]
+    fn the_routing_holds_on_a_512_map_at_the_real_radius() {
+        let map = WorldMap::with_radius(SEED, 512, WORLD_RADIUS);
+        let (bodies, wet) = check_the_routing(&map);
+        assert!(bodies > 10 && wet > 100, "{bodies} lakes of {wet} texels");
+    }
+
+    #[test]
+    fn the_routing_and_its_integer_drainage_areas_are_the_same_at_1_4_and_all_threads() {
+        let map = map();
+        let elevation: Vec<i16> = all_texels(map).map(|(.., t)| t.elevation).collect();
+        let all = machine::threads().max(8);
+        let first = routing::route(&elevation, SIZE, &area_weights(SIZE, 1), 1);
+        for threads in [4, all] {
+            let again = routing::route(&elevation, SIZE, &area_weights(SIZE, threads), threads);
+            assert_eq!(first.stats, again.stats, "{threads} threads");
+            assert_eq!(first.receiver, again.receiver, "{threads} threads");
+            assert_eq!(first.flow, again.flow, "{threads} threads");
+            assert_eq!(first.drainage, again.drainage, "{threads} threads");
+            assert_eq!(first.lake, again.lake, "{threads} threads");
+        }
+        // And they are what the map holds.
+        for (k, (.., t)) in all_texels(map).enumerate() {
+            let index = k;
+            assert_eq!(
+                (t.receiver, t.flow, t.drainage, t.lake),
+                (
+                    first.receiver[index],
+                    first.flow[index],
+                    first.drainage[index],
+                    first.lake[index]
+                )
+            );
+        }
+        assert!(
+            first.stats.lakes > 0 && first.stats.sinks == 0,
+            "{:?}",
+            first.stats
+        );
+    }
+
+    #[test]
+    fn both_erosion_modes_make_the_same_map_at_1_and_4_threads() {
+        for mode in [
+            ErosionMode::Amplify { steps: 3 },
+            ErosionMode::CoarseToFine { coarse: 4, fine: 2 },
+        ] {
+            let one = WorldMap::with_erosion(SEED, 64, TEST_RADIUS, 1, mode).0;
+            let four = WorldMap::with_erosion(SEED, 64, TEST_RADIUS, 4, mode).0;
+            assert_eq!(one.content_hash(), four.content_hash(), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_erosion_is_the_same_at_1_2_and_64_threads_with_every_round_shared() {
+        // Rounds of two texels or more take the crew, in pieces of three: the parallel branch of
+        // the area and the solve on a map that is small.
+        let size = 64;
+        let landform = landform::build(SEED, size, TEST_RADIUS, 2).0;
+        let weights = area_weights(size, 2);
+        for mode in [
+            ErosionMode::Amplify { steps: 3 },
+            ErosionMode::CoarseToFine { coarse: 3, fine: 2 },
+        ] {
+            let (want, _) = erosion::run(
+                &landform.elevation,
+                &landform.uplift,
+                size,
+                &weights,
+                1,
+                mode,
+            );
+            for threads in [1, 2, 64] {
+                for share in [
+                    routing::Share::DEFAULT,
+                    routing::Share { from: 2, piece: 3 },
+                    routing::Share { from: 1, piece: 1 },
+                ] {
+                    let (got, _) = erosion::run_with(
+                        &landform.elevation,
+                        &landform.uplift,
+                        size,
+                        &weights,
+                        threads,
+                        mode,
+                        share,
+                    );
+                    assert!(got == want, "{mode:?}, {threads} threads, {share:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_canyon_is_found_in_every_direction_at_the_steepest_slope_the_thermal_pass_leaves() {
+        // A channel with walls of slope 0.2 (49 m a texel, the thermal pass's limit): along an
+        // axis its walls reach `CANYON_WALLS` 6 texels away, and no axis wall within 4 texels
+        // could (#291 review: the first reach found canyons along the diagonals only).
+        let size = 64u32;
+        let wall = units(49.0);
+        let channel = |across: &dyn Fn(i32, i32) -> i32| -> Vec<i16> {
+            let mut heights = vec![0i16; 6 * (size as usize).pow(2)];
+            for j in 0..size as i32 {
+                for i in 0..size as i32 {
+                    heights[(j as usize) * size as usize + i as usize] =
+                        (across(i - 32, j - 32) * wall).clamp(0, 30_000) as i16;
+                }
+            }
+            heights
+        };
+        let at = (32 * size + 32) as usize;
+        for (name, heights) in [
+            ("along j", channel(&|di, _| di.abs())),
+            ("along i", channel(&|_, dj| dj.abs())),
+            ("along the diagonal", channel(&|di, dj| (di - dj).abs() / 2)),
+            (
+                "along the other diagonal",
+                channel(&|di, dj| (di + dj).abs() / 2),
+            ),
+        ] {
+            assert_eq!(
+                reclassify(&heights, size, at, Family::Plains, CANYON_DRAINAGE),
+                Family::Canyon,
+                "a channel {name}"
+            );
+            assert_eq!(
+                reclassify(&heights, size, at, Family::Plains, VALLEY_DRAINAGE),
+                Family::Valley,
+                "a channel {name}, with less drained"
+            );
+            assert_eq!(
+                reclassify(&heights, size, at, Family::Plains, 0),
+                Family::Plains,
+                "a channel {name}, with nothing drained"
+            );
+        }
+        // Walls of 4 texels, at the steepest slope, are not a canyon.
+        let shallow = channel(&|di, _| di.abs().min(4));
+        assert_ne!(
+            reclassify(&shallow, size, at, Family::Plains, CANYON_DRAINAGE),
+            Family::Canyon
+        );
     }
 
     #[test]
@@ -1424,12 +1659,38 @@ mod tests {
     }
 
     #[test]
-    fn erosion_only_moves_height_around() {
+    fn erosion_cuts_the_slopes_and_the_collision_belts_raise_the_high_ground() {
+        // Stream power carries the land to the sea, so the Planet's total height is not kept (the
+        // thermal erosion alone kept it, before #291); what it does is cut the slopes and the
+        // valleys' walls, and raise the belts where plates collide.
         let map = map();
-        let moved: i64 = all_texels(map).map(|(.., t)| i64::from(t.erosion)).sum();
-        assert_eq!(moved, 0, "erosion changed the Planet's total height");
-        assert!(all_texels(map).any(|(.., t)| t.erosion > 0));
-        assert!(all_texels(map).any(|(.., t)| t.erosion < 0));
+        let (mut cut, mut raised) = (Vec::new(), Vec::new());
+        for (.., t) in all_texels(map) {
+            if t.is_ocean() {
+                continue;
+            }
+            match t.erosion.cmp(&0) {
+                std::cmp::Ordering::Greater => cut.push(i32::from(t.elevation)),
+                std::cmp::Ordering::Less => raised.push(i32::from(t.elevation)),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        // The belts raise 376 texels of this map above where the plates put them (coarse to fine,
+        // #291; amplify's 20 steps raised more): the bound is that less a quarter.
+        assert!(
+            cut.len() > 1000 && raised.len() > 282,
+            "{} cut, {} raised",
+            cut.len(),
+            raised.len()
+        );
+        let mean = |v: &[i32]| v.iter().map(|&h| i64::from(h)).sum::<i64>() / v.len() as i64;
+        // The raised land is the belts' high ground, and the cut land the lower slopes round it.
+        assert!(
+            mean(&raised) > mean(&cut),
+            "cut land averages {}, raised {}",
+            mean(&cut),
+            mean(&raised)
+        );
     }
 
     #[test]

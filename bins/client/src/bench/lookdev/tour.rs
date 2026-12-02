@@ -30,7 +30,7 @@ use std::path::PathBuf;
 
 use brick_store::{VOXELS_PER_METRE, VoxelCoord};
 use planet_gen::planet::{CrystalSite, Place, Planet, tangents};
-use planet_gen::world_map::{Biome, Family, Regions};
+use planet_gen::world_map::{Biome, ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, Regions};
 
 use self::world::{Survey, V3, World, add, dot, frame, lat_lon, mul, norm};
 use super::run::Options;
@@ -181,7 +181,7 @@ const SHOTS: [Shot; 14] = [
     },
     Shot {
         name: "lake",
-        subject: "the biggest lake from 500 m above its shore, looking across it (#206)",
+        subject: "the biggest lake from 500 m above its shore, looking across it (#206, #291)",
         search: lake,
     },
 ];
@@ -765,9 +765,95 @@ fn underground_river(_: &Tour) -> Result<Found, String> {
     not_yet("underground river", "#300")
 }
 
-/// Lakes fill to their spill height with the stream-power erosion (#291).
-fn lake(_: &Tour) -> Result<Found, String> {
-    not_yet("lake", "#291")
+/// The biggest lake (#291): a body of water is the texels under a lake (the map's `lake` level) that
+/// are joined by a side or a corner at the same level (a lake is one level; two that touch at
+/// different levels are two), and the one with the most of them is seen from 500 m above the shore
+/// farthest from its middle, looking at the middle of the water.
+fn lake(t: &Tour) -> Result<Found, String> {
+    let (w, map) = (t.world, t.world.map);
+    let size = map.size() as usize;
+    // The lake texels, a row at a time.
+    let rows = machine::par_pieces(6 * size, w.threads, |row| {
+        let (face, j) = (row / size, (row % size) as u32);
+        (0..size as u32)
+            .filter(|&i| map.texel(face, i, j).lake != NO_LAKE)
+            .map(|i| (face, i, j))
+            .collect::<Vec<_>>()
+    });
+    let mut wet: Vec<(usize, u32, u32)> = rows.into_iter().flatten().collect();
+    // The rows came a row at a time, so sort them into the order of `(face, i, j)` for the search.
+    wet.sort_unstable();
+    if wet.is_empty() {
+        return Err("no lake: no basin is deeper than 1 m and wider than 6 texels".into());
+    }
+    // Union-find over the sorted texels, the smaller index the root, joining the texels of a level.
+    let mut parent: Vec<u32> = (0..wet.len() as u32).collect();
+    fn root(parent: &mut [u32], mut k: u32) -> u32 {
+        while parent[k as usize] != k {
+            parent[k as usize] = parent[parent[k as usize] as usize];
+            k = parent[k as usize];
+        }
+        k
+    }
+    for (k, &(face, i, j)) in wet.iter().enumerate() {
+        let level = map.texel(face, i, j).lake;
+        for slot in 0..8 {
+            let Some(next) = map.neighbour8(face, i, j, slot) else {
+                continue;
+            };
+            if let Ok(m) = wet.binary_search(&next)
+                && map.texel(next.0, next.1, next.2).lake == level
+            {
+                let (a, b) = (root(&mut parent, k as u32), root(&mut parent, m as u32));
+                parent[a.max(b) as usize] = a.min(b);
+            }
+        }
+    }
+    let mut count = vec![0usize; wet.len()];
+    for k in 0..wet.len() {
+        count[root(&mut parent, k as u32) as usize] += 1;
+    }
+    // The most texels; a tie goes to the lowest root.
+    let (id, texels) =
+        count.iter().enumerate().fold(
+            (0, 0),
+            |best, (k, &c)| if c > best.1 { (k, c) } else { best },
+        );
+    let members: Vec<usize> = (0..wet.len())
+        .filter(|&k| root(&mut parent, k as u32) as usize == id)
+        .collect();
+    let direction = |k: usize| map.texel_direction(wet[k].0, wet[k].1, wet[k].2);
+    let middle = norm(
+        members
+            .iter()
+            .fold([0.0; 3], |sum, &k| add(sum, direction(k))),
+    );
+    // The shore: the member farthest from the middle (the first, if two are as far).
+    let mut shore = (members[0], f64::MIN);
+    for &k in &members {
+        let far = -dot(direction(k), middle);
+        if far > shore.1 {
+            shore = (k, far);
+        }
+    }
+    let (face, i, j) = wet[shore.0];
+    let level = f64::from(map.texel(face, i, j).lake) / f64::from(ELEVATION_UNITS_PER_METRE);
+    let (s, m) = (direction(shore.0), middle);
+    let km2 = texels as f64 * w.area_km2() / (6.0 * (size * size) as f64);
+    let bodies = count.iter().filter(|&&c| c > 0).count();
+    Ok(Found {
+        note: format!(
+            "{texels} texels (about {km2:.0} km2) under a lake at {level:.0} m, at {}; {bodies} lakes of {} texels in all",
+            degrees(m),
+            wet.len()
+        ),
+        camera: Spot::Map(s, 500.0),
+        target: Spot::Sea(m, level),
+        site: Spot::Eye(s, 0.0),
+        sun: Sun::Elevation(NOON),
+        haze: Some(0.015),
+        cave: false,
+    })
 }
 
 // 12. A crystal cave -------------------------------------------------------------------------

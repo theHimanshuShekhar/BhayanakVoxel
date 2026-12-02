@@ -170,7 +170,6 @@ fn what_the_map_does_not_have_yet_is_reported_missing_with_the_ticket_that_adds_
         ("volcano", "#299"),
         ("sky island", "#303"),
         ("underground river", "#300"),
-        ("lake", "#291"),
     ] {
         let why = why(name);
         assert!(why.contains(ticket) && why.contains("no"), "{name}: {why}");
@@ -245,7 +244,8 @@ fn the_range_is_aimed_at_the_highest_node_of_the_map_or_a_peak_near_it() {
     );
     // At 5 km or 800 m over the ground it is looked from, and the dusk is the same view.
     let up = (length(noon.camera.resolve(&world)) - world.sea_voxels()) / VOXELS_PER_METRE;
-    assert!(up >= 5_000.0);
+    // (to a millionth of a metre: the camera is turned into a point and back, which rounds.)
+    assert!(up >= 5_000.0 - 1e-6, "{up}");
     let dusk = tour_on(2).remove(3).found.expect("a range");
     assert_eq!((dusk.camera, dusk.target), (noon.camera, noon.target));
     assert_eq!(

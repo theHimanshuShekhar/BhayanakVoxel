@@ -471,7 +471,8 @@ fn flying_at_20_m_per_s_leaves_no_hole_in_the_ground_ahead_of_the_camera() {
             checked += not_deeper_than_the_planet(&scene, &rays, &format!("frame {frame}"));
         }
     }
-    // (1 111 on the 40 km Planet's ground: the terrain around the Spawn has fewer rays reaching it
-    // than the smooth sphere's 1 500+.)
-    assert!(checked > 1000, "{checked} rays compared with the Planet");
+    // (901 on the 40 km Planet's eroded ground (#291), 1 111 on generator 9's: the terrain around
+    // the Spawn has fewer rays reaching it than the smooth sphere's 1 500+. The bound is the count
+    // less a ninth.)
+    assert!(checked > 800, "{checked} rays compared with the Planet");
 }

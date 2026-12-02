@@ -20,9 +20,10 @@ use std::path::Path;
 use std::time::Instant;
 
 use brick_store::VOXELS_PER_METRE;
+use planet_gen::world_map::ErosionMode;
 use planet_gen::world_map::{
-    Biome, ELEVATION_UNITS_PER_METRE, Family, PEAK, Regions, SEA_LEVEL, TRENCH, Texel,
-    WORLD_RADIUS, WorldMap,
+    Biome, ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, NO_RECEIVER, PEAK, Regions, SEA_LEVEL,
+    TRENCH, Texel, WORLD_RADIUS, WorldMap,
 };
 
 const FACE_PIXELS: u32 = 512;
@@ -92,6 +93,72 @@ fn erosion_colour(texel: Texel) -> Rgb {
         },
         strength,
     )
+}
+
+/// The drainage: the land in grey by height, and the water that drains through a texel in blue
+/// from a fortieth of the texels' log to the most (16 per doubling: 96 is 64 texels, 160 about a
+/// thousand).
+fn drainage_colour(texel: Texel) -> Rgb {
+    if texel.is_ocean() {
+        return mix(
+            [20, 40, 90],
+            [8, 16, 50],
+            -metres(texel.elevation) / trench_m(),
+        );
+    }
+    let grey = 60.0 + 150.0 * (metres(texel.elevation) / peak_m()).sqrt().min(1.0);
+    let land = [grey as u8; 3];
+    let d = f64::from(texel.drainage);
+    if d < 64.0 {
+        land
+    } else {
+        mix(
+            land,
+            [30, 120, 255],
+            0.35 + 0.65 * ((d - 64.0) / 120.0).min(1.0),
+        )
+    }
+}
+
+/// The dominant receiver: a hue for each of the eight directions, bright where much drains and
+/// dark where little does, so that the grain of the routing and its grid bias show.
+fn receiver_colour(texel: Texel) -> Rgb {
+    if texel.is_ocean() {
+        return [15, 25, 60];
+    }
+    let hues: [Rgb; 8] = [
+        [255, 70, 70],
+        [70, 255, 255],
+        [255, 255, 70],
+        [70, 70, 255],
+        [255, 150, 60],
+        [60, 255, 120],
+        [255, 90, 255],
+        [140, 200, 90],
+    ];
+    if texel.receiver == NO_RECEIVER {
+        return [255, 255, 255];
+    }
+    let hue = hues[usize::from(texel.receiver)];
+    mix(
+        [20, 20, 20],
+        hue,
+        0.35 + 0.65 * f64::from(texel.drainage) / 255.0,
+    )
+}
+
+/// The lakes: cyan by the lake's depth over the ground, on land in grey by height.
+fn lake_colour(texel: Texel) -> Rgb {
+    if texel.is_ocean() {
+        return [25, 40, 90];
+    }
+    let grey = 60.0 + 150.0 * (metres(texel.elevation) / peak_m()).sqrt().min(1.0);
+    let land = [grey as u8; 3];
+    if texel.lake == NO_LAKE {
+        return land;
+    }
+    let depth = metres(texel.lake - texel.elevation.min(texel.lake));
+    mix([140, 240, 255], [0, 60, 220], depth / 60.0)
 }
 
 fn biome_colour(texel: Texel) -> Rgb {
@@ -488,6 +555,237 @@ fn steep_at_edges(map: &WorldMap, plates: &[(u8, bool)]) {
     );
 }
 
+/// What the PR reports of the erosion and the routing (#291): how far the land was cut and raised,
+/// the lakes, and the river heads and texels at a few thresholds of the drainage.
+fn erosion_report(map: &WorldMap) {
+    let size = map.size();
+    let count = 6 * (size as usize).pow(2);
+    let texels: Vec<Texel> = (0..count)
+        .map(|k| {
+            let (face, i, j) = split(size, k);
+            map.texel(face, i, j)
+        })
+        .collect();
+    let mut cut: Vec<i16> = texels
+        .iter()
+        .filter(|t| !t.is_ocean())
+        .map(|t| t.erosion)
+        .collect();
+    cut.sort_unstable();
+    let at = |q: f64| metres(cut[((cut.len() - 1) as f64 * q) as usize]);
+    println!(
+        "land erosion (m, + cut, - raised) at 0/1/5/25/50/75/95/99/100%: {:.0} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0}",
+        at(0.0),
+        at(0.01),
+        at(0.05),
+        at(0.25),
+        at(0.5),
+        at(0.75),
+        at(0.95),
+        at(0.99),
+        at(1.0)
+    );
+    // Lakes: a body of water is the texels under a lake that touch, by a side or a corner, at the
+    // same level (the routing's own lakes: a lake that another spills into rises with it and is
+    // one body). The pieces of four-connected texels, which are more of them, are given to compare.
+    let mask: Vec<bool> = texels.iter().map(|t| t.lake != NO_LAKE).collect();
+    let pieces = label(map, &mask)
+        .iter()
+        .filter(|&&l| l != u32::MAX)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let mut parent: Vec<u32> = (0..count as u32).collect();
+    fn root(parent: &mut [u32], mut k: u32) -> u32 {
+        while parent[k as usize] != k {
+            parent[k as usize] = parent[parent[k as usize] as usize];
+            k = parent[k as usize];
+        }
+        k
+    }
+    for k in (0..count).filter(|&k| mask[k]) {
+        let (face, i, j) = split(size, k);
+        for slot in 0..8 {
+            if let Some((f, a, b)) = map.neighbour8(face, i, j, slot) {
+                let other = index_of(size, f, a, b);
+                if mask[other] && texels[other].lake == texels[k].lake {
+                    let (x, y) = (root(&mut parent, k as u32), root(&mut parent, other as u32));
+                    parent[x.max(y) as usize] = x.min(y);
+                }
+            }
+        }
+    }
+    // Each body's texels and its depth: the water's level over the lowest ground under it.
+    let mut bodies = std::collections::BTreeMap::<u32, (usize, i16, i16)>::new();
+    for k in (0..count).filter(|&k| mask[k]) {
+        let e = bodies
+            .entry(root(&mut parent, k as u32))
+            .or_insert((0, texels[k].lake, i16::MAX));
+        e.0 += 1;
+        e.2 = e.2.min(texels[k].elevation);
+    }
+    let mut sizes: Vec<usize> = bodies.values().map(|b| b.0).collect();
+    let mut depths: Vec<f64> = bodies.values().map(|b| metres(b.1 - b.2)).collect();
+    sizes.sort_unstable();
+    depths.sort_unstable_by(f64::total_cmp);
+    let q = |v: &[f64], p: f64| v[((v.len() - 1) as f64 * p) as usize];
+    let sizes_f: Vec<f64> = sizes.iter().map(|&n| n as f64).collect();
+    println!(
+        "lakes: {} bodies of water at one level (8-connected; {pieces} pieces of 4-connected texels), {} texels under a lake, the biggest {:?} texels",
+        bodies.len(),
+        mask.iter().filter(|&&m| m).count(),
+        sizes.iter().rev().take(6).collect::<Vec<_>>()
+    );
+    println!(
+        "  size (texels) at 0/25/50/75/90/99/100%: {:.0} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0}; depth (m) at the same: {:.1} {:.1} {:.1} {:.1} {:.1} {:.1} {:.1}",
+        q(&sizes_f, 0.0),
+        q(&sizes_f, 0.25),
+        q(&sizes_f, 0.5),
+        q(&sizes_f, 0.75),
+        q(&sizes_f, 0.9),
+        q(&sizes_f, 0.99),
+        q(&sizes_f, 1.0),
+        q(&depths, 0.0),
+        q(&depths, 0.25),
+        q(&depths, 0.5),
+        q(&depths, 0.75),
+        q(&depths, 0.9),
+        q(&depths, 0.99),
+        q(&depths, 1.0),
+    );
+    for (name, threshold) in [
+        ("a river (16 x log2 >= 96, 64 texels)", 96u8),
+        ("a big river (>= 160, 1000 texels)", 160),
+    ] {
+        let river = |t: &Texel| !t.is_ocean() && t.drainage >= threshold;
+        let mut heads = 0usize;
+        let mut total = 0usize;
+        for k in 0..count {
+            if !river(&texels[k]) {
+                continue;
+            }
+            total += 1;
+            let (face, i, j) = split(size, k);
+            // A head has no river texel draining into it: none of its neighbours has it as receiver.
+            let fed = (0..8).any(|slot| {
+                map.neighbour8(face, i, j, slot).is_some_and(|(f, a, b)| {
+                    let other = texels[index_of(size, f, a, b)];
+                    river(&other)
+                        && other.receiver != NO_RECEIVER
+                        && map.neighbour8(f, a, b, usize::from(other.receiver))
+                            == Some((face, i, j))
+                })
+            });
+            heads += usize::from(!fed);
+        }
+        println!("{name}: {total} texels, {heads} heads");
+    }
+    // The walls of the channels: the rise to both sides within `WALL_REACH` texels, for the texels where
+    // enough drains (what the family's canyons and valleys are judged by).
+    for threshold in [96u8, 112] {
+        let mut walls: Vec<i32> = Vec::new();
+        let s = size as usize;
+        let r = planet_gen::world_map::WALL_REACH;
+        for k in 0..count {
+            let (_, i, j) = split(size, k);
+            let (i, j) = (i as usize, j as usize);
+            if texels[k].is_ocean()
+                || texels[k].drainage < threshold
+                || i < r
+                || j < r
+                || i + r >= s
+                || j + r >= s
+            {
+                continue;
+            }
+            let here = i32::from(texels[k].elevation);
+            let at = |di: isize, dj: isize| {
+                i32::from(texels[(k as isize + dj * s as isize + di) as usize].elevation)
+            };
+            walls.push(
+                [
+                    (r as isize, 0),
+                    (0, r as isize),
+                    (r as isize, r as isize),
+                    (r as isize, -(r as isize)),
+                ]
+                .into_iter()
+                .map(|(a, b)| (at(a, b) - here).min(at(-a, -b) - here))
+                .max()
+                .unwrap(),
+            );
+        }
+        walls.sort_unstable();
+        let q = |p: f64| f64::from(walls[((walls.len() - 1) as f64 * p) as usize]) / 4.0;
+        println!(
+            "walls (m) within {r} texels, drainage >= {threshold}: {} texels, at 25/50/75/90/99/100%: {:.0} {:.0} {:.0} {:.0} {:.0} {:.0}",
+            walls.len(),
+            q(0.25),
+            q(0.5),
+            q(0.75),
+            q(0.9),
+            q(0.99),
+            q(1.0)
+        );
+    }
+    let sinks = texels
+        .iter()
+        .filter(|t| !t.is_ocean() && t.receiver == NO_RECEIVER)
+        .count();
+    println!("land texels with no receiver: {sinks}");
+}
+
+/// A hillshaded crop of one face at the texels' own size, with rivers in blue and lakes in cyan:
+/// `CROP=face:x:y:width` (default the face with the most land, its middle).
+fn crop(map: &WorldMap, spec: &str, path: &Path) {
+    let size = map.size();
+    let v: Vec<u32> = spec.split(':').map(|x| x.parse().unwrap()).collect();
+    let (face, x0, y0, w) = (v[0] as usize, v[1], v[2], v[3]);
+    let run = f64::from(map.radius()) * f64::from(ELEVATION_UNITS_PER_METRE) / VOXELS_PER_METRE
+        * std::f64::consts::FRAC_PI_2
+        / f64::from(size);
+    let at =
+        |i: u32, j: u32| f64::from(map.texel(face, i.min(size - 1), j.min(size - 1)).elevation);
+    let mut pixels = vec![0u8; (w * w * 3) as usize];
+    for y in 0..w {
+        for x in 0..w {
+            let (i, j) = ((x0 + x).min(size - 2).max(1), (y0 + y).min(size - 2).max(1));
+            let t = map.texel(face, i, j);
+            let gx = (at(i + 1, j) - at(i - 1, j)) / (2.0 * run);
+            let gy = (at(i, j + 1) - at(i, j - 1)) / (2.0 * run);
+            let shade =
+                ((-gx * 0.6 - gy * 0.6 + 0.6) / (gx * gx + gy * gy + 1.0).sqrt()).clamp(0.0, 1.0);
+            let h = (metres(t.elevation) / peak_m()).clamp(0.0, 1.0);
+            let base: Rgb = if t.is_ocean() {
+                [30, 60, 120]
+            } else {
+                mix([90, 140, 80], [230, 230, 230], h.sqrt())
+            };
+            let s = 0.3 + 0.7 * shade;
+            let mut rgb: Rgb = base.map(|c| (f64::from(c) * s) as u8);
+            if !t.is_ocean() && t.lake != NO_LAKE {
+                rgb = [60, 190, 255];
+            } else if !t.is_ocean() && t.drainage >= 96 {
+                rgb = mix(
+                    rgb,
+                    [20, 80, 255],
+                    0.5 + 0.5 * ((f64::from(t.drainage) - 96.0) / 80.0).min(1.0),
+                );
+            }
+            let k = ((y * w + x) * 3) as usize;
+            pixels[k..k + 3].copy_from_slice(&rgb);
+        }
+    }
+    let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    let mut encoder = png::Encoder::new(file, w, w);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let size: u32 = args.next().map_or(2048, |s| s.parse().expect("SIZE"));
@@ -497,11 +795,35 @@ fn main() {
         .map_or(0xB4A7_A9AC, |s| s.parse().expect("SEED"));
 
     let started = Instant::now();
-    let map = WorldMap::generate(seed, size);
-    println!("{size}^2 x 6 texels in {:.1?}", started.elapsed());
+    // `EROSION=amplify:20` or `EROSION=coarse:60:3` runs the other modes (#291).
+    let mode = std::env::var("EROSION").ok().map(|v| {
+        let n: Vec<usize> = v.split(':').skip(1).map(|x| x.parse().unwrap()).collect();
+        if v.starts_with("amplify") {
+            ErosionMode::Amplify { steps: n[0] }
+        } else {
+            ErosionMode::CoarseToFine {
+                coarse: n[0],
+                fine: n[1],
+            }
+        }
+    });
+    let (map, stages) = WorldMap::with_erosion(
+        seed,
+        size,
+        WORLD_RADIUS,
+        machine::threads(),
+        mode.unwrap_or(ErosionMode::DEFAULT),
+    );
+    let mut printed = stages.clone();
+    printed.stream_parts.change.clear();
+    println!(
+        "{size}^2 x 6 texels in {:.1?}: {printed:.2?}",
+        started.elapsed()
+    );
 
     println!("hash {:#018x}", map.content_hash());
     report(&map);
+    erosion_report(&map);
     for (name, biome) in [
         ("temperate", Biome::Temperate),
         ("desert", Biome::Desert),
@@ -581,10 +903,16 @@ fn main() {
         );
     }
     std::fs::create_dir_all(&out).unwrap();
+    if let Ok(spec) = std::env::var("CROP") {
+        crop(&map, &spec, &Path::new(&out).join("crop.png"));
+    }
     for (name, colour) in [
         ("elevation", elevation_colour as fn(Texel) -> Rgb),
         ("family", family_colour),
         ("erosion", erosion_colour),
+        ("drainage", drainage_colour),
+        ("receivers", receiver_colour),
+        ("lakes", lake_colour),
         ("biomes", biome_colour),
         ("regions", region_colour),
     ] {

@@ -32,8 +32,9 @@ pub use caves::Tube;
 /// Planet of ADR 0008: a different world map, detail made per brick, caves made on demand, and
 /// the Planet's radius a value passed to the generator. 6 has continents of 30 to 60 km (a ball
 /// to a 52 km cell) and the detail shaped by the map's slope, biome and drainage as well as its
-/// height.
-pub const GENERATOR_VERSION: u32 = 9;
+/// height. 10 has the stream-power erosion, the lakes at their spill height and the MFD routing
+/// (#291): the map's heights, family and drainage changed.
+pub const GENERATOR_VERSION: u32 = 10;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

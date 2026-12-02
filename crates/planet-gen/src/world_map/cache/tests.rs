@@ -56,6 +56,18 @@ fn a_cached_map_is_bit_identical_to_a_fresh_build() {
 }
 
 #[test]
+fn a_map_of_more_than_one_piece_of_bytes_comes_back_texel_for_texel() {
+    // 128 texels a face is 1 376 256 bytes: more than two threads' pieces of the encoding, which the
+    // texel's size does not divide, so a piece that did not start on a texel would shift the rest.
+    let map = WorldMap::with_threads(SEED, 128, TEST_RADIUS, 4).0;
+    const { assert!(6 * 128 * 128 * TEXEL_BYTES > 2 * ENCODE_PIECE) };
+    let dir = Dir::new();
+    store(&dir.0, &map).unwrap();
+    let back = load(&dir.0, SEED, 128, TEST_RADIUS).expect("a hit");
+    same(&map, &back);
+}
+
+#[test]
 fn the_second_launch_reads_the_map_and_the_first_builds_and_writes_it() {
     let dir = Dir::new();
     let first = load_or_build(Some(&dir.0), SEED, SIZE, TEST_RADIUS, 4);
@@ -229,6 +241,35 @@ fn the_file_is_the_same_whatever_the_threads_that_wrote_and_read_it() {
         );
     }
     assert!(files.windows(2).all(|w| w[0] == w[1]));
+}
+
+#[test]
+fn the_key_knows_the_erosion_mode_that_a_probe_of_16_texels_cannot_show() {
+    // Every mode runs a map this small at full size, so amplify's 20 steps and coarse to fine's
+    // 17 and 3 make the same probe, and a cache of the one was read for the other (#291, round 2):
+    // the mode is in the key beside the probe.
+    use erosion::{ErosionMode, key_of};
+    let amplify = key_of(ErosionMode::Amplify { steps: 20 });
+    let coarse = key_of(ErosionMode::CoarseToFine {
+        coarse: 17,
+        fine: 3,
+    });
+    assert_ne!(amplify, coarse);
+    assert_ne!(
+        coarse,
+        key_of(ErosionMode::CoarseToFine {
+            coarse: 18,
+            fine: 3
+        })
+    );
+    assert_ne!(
+        coarse,
+        key_of(ErosionMode::CoarseToFine {
+            coarse: 17,
+            fine: 4
+        })
+    );
+    assert_eq!(erosion::key(), key_of(ErosionMode::DEFAULT));
 }
 
 #[test]

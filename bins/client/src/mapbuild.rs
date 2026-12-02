@@ -48,8 +48,15 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     );
     let cold = cold.elapsed();
     println!(
-        "world map built cold on {threads} threads in {cold:.2?}: plates {:.2?}, shape {:.2?}, normalise {:.2?}, erode {:.2?}, drainage {:.2?}, texels {:.2?}",
-        stages.plates, stages.shape, stages.normalise, stages.erode, stages.drainage, stages.texels
+        "world map built cold on {threads} threads in {cold:.2?}: plates {:.2?}, shape {:.2?}, normalise {:.2?}, stream {:.2?}, erode {:.2?}, lakes {:.2?}, drainage {:.2?}, texels {:.2?}",
+        stages.plates,
+        stages.shape,
+        stages.normalise,
+        stages.stream,
+        stages.erode,
+        stages.lakes,
+        stages.drainage,
+        stages.texels
     );
     let hash = map.content_hash();
     println!("content hash {hash:#018x}");

@@ -5228,6 +5228,17 @@ mod tests {
         let world = World::new(scene, Predictor::new(store), client);
         let mut gpu = NoGpu;
         let mut session = Session::new(world, &mut gpu, BUDGETS.frame_time_p99_ms);
+        // The scene has only the coarse levels over the camera (no loader has made the bricks
+        // between them and the ring), whose ground is above the camera's where the eroded ground
+        // falls away under the Spawn: the camera is lifted over it, 60 m, to look down at it.
+        let up = {
+            let length = spawn.position.iter().map(|c| c * c).sum::<f64>().sqrt();
+            spawn.position.map(|c| c / length)
+        };
+        let spawn = Camera {
+            position: std::array::from_fn(|a| spawn.position[a] + up[a] * 240.0),
+            ..spawn
+        };
         let aim = within_reach(&session.world, &spawn).expect("the Spawn looks at the ground");
         let tool = Tool::default();
         let mut made = 0;

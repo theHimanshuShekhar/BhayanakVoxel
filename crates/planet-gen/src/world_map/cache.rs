@@ -9,14 +9,15 @@
 //!
 //! * **The key** is the seed, [`GENERATOR_VERSION`], the map's size and radius, and [`build_key`]:
 //!   the hash of a tiny map (16 texels along a face) made by the build itself at the radius, with
-//!   [`params_hash`] (its main constants) mixed in. The tiny map is made with the noise's salts, the
+//!   [`params_hash`] (its main constants, and the erosion's mode, which a probe of 16 texels cannot
+//!   show) mixed in. The tiny map is made with the noise's salts, the
 //!   erosion, the normalisation, the biomes and the drainage as they are, so a change to **any
 //!   input of the build** that reaches a texel is another key even if [`GENERATOR_VERSION`] was not
 //!   bumped for it, and nothing stale is loaded. (It is a few milliseconds a launch, and a probe
 //!   of 16 texels cannot show a change that only reaches texels it has not got, such as a rule for
 //!   a feature smaller than 1/16 of a face: bump the version for that, as for any change.) A file
 //!   with any other key is not used.
-//! * **The file** is a header (magic, the key), the texels (10 bytes each, little-endian) and a
+//! * **The file** is a header (magic, the key), the texels (14 bytes each, little-endian) and a
 //!   checksum of them, which is made in fixed pieces of [`CHECKSUM_PIECE`] bytes combined in
 //!   order, so it is the same however many threads made it. A file that is missing, is short or
 //!   long, has another key, a texel that cannot be, or a wrong checksum is **a miss**, and the map
@@ -30,7 +31,7 @@
 //! Writing is to a temporary file in the same folder and a rename, so a launch that is killed
 //! in the middle leaves the old file or none, not half of one; a write that fails (a read-only
 //! disk, no room) is said and costs nothing, as the map is made. A temporary file that a killed
-//! launch left (201 MB) is deleted by the next write once it is [`STALE_TEMPORARY`] old, and the
+//! launch left (352 MB) is deleted by the next write once it is [`STALE_TEMPORARY`] old, and the
 //! folder keeps the [`MOST_MAPS`] maps used last (a hit counts as a use) and deletes the rest, so it
 //! cannot grow with every seed that was ever played.
 
@@ -44,14 +45,17 @@ use machine::{par_chunks, par_pieces};
 use super::*;
 use crate::GENERATOR_VERSION;
 
-const MAGIC: [u8; 8] = *b"BVXWMAP3";
+const MAGIC: [u8; 8] = *b"BVXWMAP4";
 const HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
-const TEXEL_BYTES: usize = 10;
+const TEXEL_BYTES: usize = 14;
 /// Bytes read and decoded at a time.
 const CHUNK: usize = 8 << 20;
+/// Bytes a thread encodes at a time: a whole number of texels, so that a piece starts on a texel.
+const ENCODE_PIECE: usize = (1 << 19) / TEXEL_BYTES * TEXEL_BYTES;
 /// Bytes of a piece of the checksum.
 pub const CHECKSUM_PIECE: usize = 1 << 20;
-/// The maps (a file each, about 201 MB at the real size) that the folder keeps: the ones used last.
+/// The maps (a file each, about 352 MB at the real size: 14 bytes a texel) that the folder keeps: the
+/// ones used last.
 pub const MOST_MAPS: usize = 3;
 /// How old a temporary file of a write must be to be one that a launch that was killed left.
 pub const STALE_TEMPORARY: Duration = Duration::from_secs(5 * 60);
@@ -131,7 +135,7 @@ pub fn path_in(dir: &Path, seed: u64) -> PathBuf {
 /// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 12] = [
+    let numbers: [u64; 13] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
         landform::OCEAN_SHARE.to_bits(),
@@ -144,6 +148,7 @@ pub fn params_hash() -> u64 {
         u64::from(landform::model_size(PROBE.1)),
         PROBE.0,
         u64::from(plates::MAX_PLATES as u32),
+        erosion::key(),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }
@@ -229,6 +234,7 @@ fn header_of(seed: u64, size: u32, radius: i32, build: u64) -> [u8; HEADER] {
 fn encode(texel: &Texel) -> [u8; TEXEL_BYTES] {
     let [e0, e1] = texel.elevation.to_le_bytes();
     let [r0, r1] = texel.erosion.to_le_bytes();
+    let [l0, l1] = texel.lake.to_le_bytes();
     [
         e0,
         e1,
@@ -240,6 +246,10 @@ fn encode(texel: &Texel) -> [u8; TEXEL_BYTES] {
         texel.drainage,
         texel.family.number(),
         texel.variant,
+        texel.receiver,
+        texel.flow,
+        l0,
+        l1,
     ]
 }
 
@@ -255,6 +265,9 @@ fn decode(bytes: &[u8]) -> Option<Texel> {
         return None;
     }
     let family = Family::from_number(bytes[8])?;
+    if bytes[10] > 7 && bytes[10] != NO_RECEIVER {
+        return None;
+    }
     Some(Texel {
         elevation: i16::from_le_bytes([bytes[0], bytes[1]]),
         erosion: i16::from_le_bytes([bytes[2], bytes[3]]),
@@ -264,6 +277,9 @@ fn decode(bytes: &[u8]) -> Option<Texel> {
         variant: bytes[9],
         rough: bytes[6],
         drainage: bytes[7],
+        receiver: bytes[10],
+        flow: bytes[11],
+        lake: i16::from_le_bytes([bytes[12], bytes[13]]),
     })
 }
 
@@ -338,6 +354,9 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         variant: 0,
         rough: 0,
         drainage: 0,
+        receiver: NO_RECEIVER,
+        flow: 0,
+        lake: NO_LAKE,
     };
     let mut texels = vec![blank; count];
     // The file is read a chunk at a time, and each chunk is checked in pieces and decoded on all
@@ -403,7 +422,7 @@ pub fn store_on(threads: usize, dir: &Path, map: &WorldMap) -> io::Result<()> {
         let mut buffer = vec![0u8; CHUNK];
         for texels in map.texels.chunks(CHUNK / TEXEL_BYTES) {
             let bytes = &mut buffer[..texels.len() * TEXEL_BYTES];
-            par_chunks(bytes, 1 << 19, threads, |from, part| {
+            par_chunks(bytes, ENCODE_PIECE, threads, |from, part| {
                 for (k, slot) in part.as_chunks_mut::<TEXEL_BYTES>().0.iter_mut().enumerate() {
                     *slot = encode(&texels[from / TEXEL_BYTES + k]);
                 }

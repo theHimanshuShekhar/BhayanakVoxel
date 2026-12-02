@@ -54,6 +54,11 @@ const VIEWS: [(&str, f64, f64); 3] = [
     ("20km", 20_000.0, 40.0),
 ];
 
+/// The steepest that the site's ground may be, in degrees over 20 m: the eroded ground has walls
+/// of 70 degrees and more (canyon rims, #291), and a camera that stands at the top of one sees
+/// sky and a far plain, not ground with relief in it.
+const MAX_SLOPE_DEGREES: f64 = 45.0;
+
 /// How far the ground falls, in Voxels, in the steepest of four directions 20 m from `at`.
 fn drop(planet: &Planet, at: [f64; 3]) -> f64 {
     let (ahead, aside) = tangents(unit(at));
@@ -74,10 +79,12 @@ fn drop(planet: &Planet, at: [f64; 3]) -> f64 {
 /// has nothing to show: of the map's texels that are land 40 m or more above the sea, the one whose
 /// ground falls most in 20 m (taken at the texel's middle and at a lattice of 49 points 40 m
 /// apart around it, since the detail's relief is finer than a texel), and then the steepest of
-/// that lattice. The way is the one of sixteen along which the ground falls away from the site
+/// that lattice, neither steeper than [`MAX_SLOPE_DEGREES`]. The way is the one of sixteen along which the ground falls away from the site
 /// (the lowest mean height over the next 0.4 to 3 km, with land the whole way), so that the ground
 /// recedes below the camera to the horizon and the camera does not face the hill it is on.
 fn site(planet: &Planet) -> ([f64; 3], [f64; 3]) {
+    let too_steep =
+        |fall: f64| (fall / (20.0 * VOXELS_PER_METRE)).atan().to_degrees() > MAX_SLOPE_DEGREES;
     let map = planet.map();
     let mut best = (f64::MIN, [0.0; 3]);
     for face in 0..6 {
@@ -91,7 +98,7 @@ fn site(planet: &Planet) -> ([f64; 3], [f64; 3]) {
                 let radius = planet.sea_radius() + planet.ground_height(direction);
                 let at: [f64; 3] = direction.map(|d| d * radius / unit_length(direction));
                 let steep = drop(planet, at);
-                if steep > best.0 {
+                if steep > best.0 && !too_steep(steep) {
                     best = (steep, at);
                 }
             }
@@ -108,7 +115,7 @@ fn site(planet: &Planet) -> ([f64; 3], [f64; 3]) {
             let height = planet.ground_height(around);
             let at = unit(around).map(|u| u * (planet.sea_radius() + height));
             let steep = drop(planet, at);
-            if steep > top.0 {
+            if steep > top.0 && !too_steep(steep) {
                 top = (steep, at);
             }
         }

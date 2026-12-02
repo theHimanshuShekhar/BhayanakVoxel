@@ -81,6 +81,9 @@ struct Shaped {
     height: f32,
     family: u8,
     variant: u8,
+    /// How hard the plates push the land up here, as a share of 255: the collision belts
+    /// (`range`, harder where `conv` says the plates collide hardest). The erosion's uplift.
+    uplift: u8,
 }
 
 /// How long the stages of the model took.
@@ -98,6 +101,8 @@ pub struct Landform {
     pub elevation: Vec<i16>,
     pub family: Vec<u8>,
     pub variant: Vec<u8>,
+    /// The uplift of each texel (see [`Shaped::uplift`]): the plates' collision belts.
+    pub uplift: Vec<u8>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -526,6 +531,7 @@ fn shape(model: &Model, giants: &Giants, f: &Fields, p: [f64; 3], up: [f64; 3]) 
             height: h as f32,
             family: COAST,
             variant: (variant * 255.0 + 0.5) as u8,
+            uplift: 0,
         };
     }
     let land = smoothstep(-0.02, 0.05, c);
@@ -588,10 +594,12 @@ fn shape(model: &Model, giants: &Giants, f: &Fields, p: [f64; 3], up: [f64; 3]) 
         PLAINS
     };
     let variant = ((n.variant.at(p) / 0.8) * 0.5 + 0.5).clamp(0.0, 1.0);
+    let uplift = (f.range * (0.5 + 0.5 * f.conv)).clamp(0.0, 1.0) * land;
     Shaped {
         height: h as f32,
         family,
         variant: (variant * 255.0 + 0.5) as u8,
+        uplift: (uplift * 255.0 + 0.5) as u8,
     }
 }
 
@@ -674,15 +682,17 @@ pub fn build(seed: u64, size: u32, radius_voxels: i32, threads: usize) -> (Landf
 
     let normalise_started = Instant::now();
     let elevation = place_sea(&shaped, &weights, threads);
-    let (family, variant) = (
+    let (family, variant, uplift) = (
         shaped.iter().map(|s| s.family).collect(),
         shaped.iter().map(|s| s.variant).collect(),
+        shaped.iter().map(|s| s.uplift).collect(),
     );
     (
         Landform {
             elevation,
             family,
             variant,
+            uplift,
         },
         Times {
             plates: plates_took,

@@ -67,7 +67,7 @@ prints the profile it runs with on its first line (`machine: ...`).
 | 8 | The LOD bias the client starts at, `bias_for` in `bins/client/src/main.rs` | 1.0 whatever the memory | 1.0 where the machine has the room (the peak is estimated as `MEMORY_FIXED` 830 MiB + `MEMORY_SCALED` 8030 MiB / bias², fitted to the 4090's measurements, and may be 90% of the memory: **9.7 GiB free**; the 4090's 18.7 GiB has the room); coarser in the square root of the shortfall, up to 3.0, below that. The tables (`room_for`, `budget_for`, `expected_words`) scale with `d0²`, so a larger bias is a smaller resident set. A multiple of 0.05. **The report says it** (`machine.profile.starting_bias`) and a full-size real-time run of the default profile that did not start at 1.0 has `starting_bias` in `gates.over`: the gates are budgeted for 1.0 | the low-end reference (5 GiB) gets **1.5** (estimated peak 4.3 GiB, 86% of it; it was 1.35 and peaked at 5228 MiB, over the 5 GiB, before the 4090 run recalibrated the estimate); never fails, never below the Guard and the ring | the ceiling is the default 1.0: spending spare memory and GPU on quality is #230's |
 | 9 | The constrained profile's ray queries, `request_gpu_for` in `crates/render/src/lib.rs` | the adapter's | `ray_queries = false` removes `EXPERIMENTAL_RAY_QUERY` from the requested features and the experimental opt-in from the device, as the compute setting does (#260), so the compute tracer runs on any machine | the compute tracer | the adapter's |
 | 11 | The world map's plates and shape stages (#290), `world_map/plates.rs`, `landform.rs` | the old shape stage: **12.5 to 14 s in all** at 2048² on 8 threads (75 s of CPU, 540% of a core), **365 MiB** peak; 21 s, 70 s of CPU and 347 MiB on 4 pinned processors | **plates 10.7 s and shape 5.5 s, 25 to 27 s in all** on the shared dev box (136 to 165 s of CPU, 440 to 540% of a core; **788 MiB** peak: the stage's `Cell`s of 16-bit fields for 25 million texels). Every stage is in fixed pieces on `machine::par_*`, reduced in piece order; the same hash at 1, 4 and 8 threads. The sea early-outs to the sea-floor terms (the same heights). CPU adds up: 130 s of CPU over 4 processors is 33 s, and the low end took 36 to 37 s at 350% | **36 to 37 s, 350% of the 4 pinned processors, 787 MiB** (plates 16.6 to 17.3 s, shape 5.7 to 5.8 s): in the 5 GiB, and under the 2 minutes. Never fails | all threads, to the pieces |
-
+| 12 | The world map's stream-power erosion, lakes and routing (#291), `world_map/erosion.rs`, `routing.rs` | no such stage: **20.1 s** in all at 2048² on 8 threads (base `ac9a2c5`, generator 9), 788 MiB; 35.1 s on 4 pinned processors | **stream 2.4 s, lakes 0.3 s, drainage 0.7 s: 22.6 s in all** on 8 threads (167 s of CPU, 2 s of it system, 847 MiB; owner's coarse to fine, 17 + 3 steps, 2026-12-02), 37.8 s on 4 threads, 141.6 s on 1; amplify 20 on equal terms 30.6 s (stream 10.3 s, 224 s of CPU, 787 MiB). Every phase is in fixed pieces on `machine::par_*` or a `machine::Crew` that stays for the stage (the rounds of the levels), reduced in order, with integer heights and areas; the same hash at 1, 4 and 8 threads, and the map at 1, 2 and 64 threads with every round shared. **The stream stage scales 4.1 to 4.3 times** from 1 thread to 8 (round 1: 2.8; its 16.9 s of system time is 2.0 s now) and runs at 545 to 745% of 8 cores (round 1: 340 to 370%). Not cheap: area and solve scale 3.6 and 3.9 times (memory-bound rounds), follow-up 10 below | **56.6 s, 4 processors, never fails** | all threads, to the pieces |
 Rows 1 to 3 are what the owner saw: the load, and the look-dev's shot build.
 
 The 4090 PC (16 threads) measured this branch (56a26fb) against `main` (89273fd), back to back, default profile, all gates passing, two runs: Guard 16.0 s to 8.4 s; the map at launch 15.5 to 16.0 s to 6.8 s cold and 0.09 to 0.12 s from the cache; time to control 1.10 s to 1.10 and 1.14 s; scene lag d0 max 1.49 to 1.46 to 1.52; frame time p99 9.78 ms to 9.62 to 10.4 ms; fill 119 s to 120 s; `resident_peak_mib` 8508 to 8607 to 8377 to 8850. `map-build`: 6.50 s cold on 16 threads, 23.1 s cold on 4 pinned threads, 81 ms from the cache, the same hash. During the load 15 threads ran at about 40% and one, the scene thread (follow-up 1 below), at 100%. The low-end profile (pinned to CPUs 0 to 3, bias 1.35) completed with no holes, over its soft-miss and time-to-control gates (108 frames, 2.25 s; #230 sets those), and its `resident_peak_mib` of 4941 to 5228 was over the 5 GiB: the memory model of item 8 was recalibrated from it (see the checklist below).
@@ -355,6 +355,28 @@ For the owner. None is filed (the ticket said to list them).
    about 4× less work in those two stages (a saving of about 12 s on 8 threads and 17 s on the low
    end); it changes the coasts a little and so every golden, which is why #290 did not do it. The `Cell`s could also be released after the
    shape stage, which would lower the peak (not measured).
+
+10. **The stream-power erosion scales 4.1 to 4.3 times, not 8 (#291, round 2):** the `stream` stage is
+    2.4 s of the 22.6 s of a cold full-size build on 8 threads (10.0 s on 1: 4.1 times; amplify's
+    20 steps, on equal terms, 10.3 s against 44.2 s: 4.3 times), at 545 to 745% of the 8 cores
+    (round 1: 17.3 s of 38.5 s, 340 to 370%, 2.8 times, 16.9 s of system time). The parts, 1 thread
+    / 8 threads, amplify's 20 steps: fill 14.5 / 3.0 s (4.9 times), receivers 4.8 / 1.05 s
+    (4.6 times), levels 4.6 / 0.86 s, area 9.9 / 2.75 s (3.6 times), solve 10.1 / 2.6 s
+    (3.9 times); round 1 was 17.4 / 4.1, 5.7 / 1.8, 6.7 / 3.1, 8.3 / 3.7 and 8.4 / 3.7 s. The levels
+    pass is now the area pass's first round (it was 3.1 s), the step's
+    arrays are allocated once and reset by `par_fill`, and the rounds run on a `machine::Crew`.
+    **Corrected figures** (round 1 said): of 1 180 levels, 1 080 are small, but they hold about
+    0.98 million texels a step, 1.27 s in all, not 4.2 million of the 11.3 million land texels.
+    **Follow-up:** the area and solve rounds are memory-bound and keep a level's order; the basins of
+    the river systems as the unit of work, and the basin graph's spanning tree in parallel
+    (Borůvka), would take them further. A guess of 1.5 times on the stage, under 1 s of the cold
+    build now; it is a cold start only (the map is cached), so the owner decides.
+11. **The build's peak is 847 MiB (#291, round 2):** 837 to 847 MiB in the default mode, 787 MiB
+    in amplify's, 786 MiB on 1 thread; round 1's was 874 MiB and the target 806 MiB. `route` drops its
+    copy of the heights, the basin ids and the fill's arrays as it goes. The step's arrays are 572 MB
+    held for the stage. **Follow-up:** the client's own run was measured by the review at about 100 MB
+    above the build's peak; its cause is not traced here (the map is 352 MB at 14 bytes a texel and
+    stays for the game), so it is the owner's to look at, and so is lowering the arrays of the stage.
 
 ## What the 4090 run has to report
 
