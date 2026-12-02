@@ -417,6 +417,10 @@ pub struct WorldMap {
     stretch: (f64, f64),
     /// Face by face, each row by row (`i` fastest).
     texels: Vec<Texel>,
+    /// The texels with a river or a lake within [`WET_REACH`] texels: derived from the texels
+    /// (not stored, not hashed), so that a brick far from any water is known to be in one lookup
+    /// (#292).
+    wet: Vec<u64>,
 }
 
 impl WorldMap {
@@ -579,6 +583,7 @@ impl WorldMap {
             radius,
             relief: Relief::DEFAULT,
             stretch: (1.0, 1.0),
+            wet: wet_mask(size, &texels, threads),
             texels,
         };
         (map, times)
@@ -904,6 +909,13 @@ impl WorldMap {
         })
     }
 
+    /// Whether a river or a lake may be within [`WET_REACH`] texels of the texel `(face, i, j)`:
+    /// false is exact for a texel that is not within [`WET_REACH`] of a face's edge.
+    pub(crate) fn wet_near(&self, face: usize, i: u32, j: u32) -> bool {
+        let at = join(self.size, face, i, j);
+        self.wet[at / 64] >> (at % 64) & 1 != 0
+    }
+
     /// What the river channels read of the map's geometry (#292, `rivers.rs`): the face and
     /// position in texels, `(face, x, y)`, of the ray along `direction`. See [`position`].
     pub(crate) fn position_of(&self, direction: [f64; 3]) -> (usize, f64, f64) {
@@ -915,23 +927,14 @@ impl WorldMap {
     /// outside the face is still a place on the sphere, which the channels need for the nodes of
     /// texels across a seam.
     pub(crate) fn node_of(&self, face: usize, fi: f64, fj: f64) -> [f64; 3] {
-        let [n, u, v] = FACES[face].map(|axis| axis.map(f64::from));
-        let c = |k: f64| (2.0 * k + 1.0) / f64::from(self.size) - 1.0;
-        let (a, b) = (warp(c(fi)), warp(c(fj)));
-        let cube: [f64; 3] = std::array::from_fn(|k| n[k] + a * u[k] + b * v[k]);
-        let length = (cube[0] * cube[0] + cube[1] * cube[1] + cube[2] * cube[2]).sqrt();
-        cube.map(|c| c / length)
+        node(self.size, face, fi, fj)
     }
 
     /// The texel `(i, j)` of `face`, where either may be a few beyond the face's edge: the texel
     /// that the face's plane continued puts there, on the adjacent face. Inside the face it is
     /// `(face, i, j)`.
     pub(crate) fn resolve(&self, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
-        let n = self.size as i32;
-        if (0..n).contains(&i) && (0..n).contains(&j) {
-            return (face, i as u32, j as u32);
-        }
-        locate(self.size, self.node_of(face, f64::from(i), f64::from(j)))
+        resolve(self.size, face, i, j)
     }
 
     /// A texel's elevation in Voxels as the map reads it, stretched to the relief (see
@@ -1042,6 +1045,60 @@ fn position(size: u32, direction: [f64; 3]) -> (usize, f64, f64) {
     let depth = dot(n);
     let along = |axis: [f64; 3]| (unwarp(dot(axis) / depth) + 1.0) / 2.0 * f64::from(size);
     (face, along(u), along(v))
+}
+
+/// The unit direction at the fractional texel coordinates `(fi, fj)` of `face`
+/// (see [`WorldMap::node_of`]).
+fn node(size: u32, face: usize, fi: f64, fj: f64) -> [f64; 3] {
+    let [n, u, v] = FACES[face].map(|axis| axis.map(f64::from));
+    let c = |k: f64| (2.0 * k + 1.0) / f64::from(size) - 1.0;
+    let (a, b) = (warp(c(fi)), warp(c(fj)));
+    let cube: [f64; 3] = std::array::from_fn(|k| n[k] + a * u[k] + b * v[k]);
+    let length = (cube[0] * cube[0] + cube[1] * cube[1] + cube[2] * cube[2]).sqrt();
+    cube.map(|c| c / length)
+}
+
+/// See [`WorldMap::resolve`].
+fn resolve(size: u32, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
+    let n = size as i32;
+    if (0..n).contains(&i) && (0..n).contains(&j) {
+        return (face, i as u32, j as u32);
+    }
+    locate(size, node(size, face, f64::from(i), f64::from(j)))
+}
+
+/// How many texels from a texel a river or a lake is looked for by [`WorldMap::wet_near`]: the
+/// two texels around a brick's box that the river scan reads, and one for the brick's own span.
+pub(crate) const WET_REACH: i32 = 3;
+
+/// The texels that have a river's start or a lake within [`WET_REACH`] texels (see
+/// [`WorldMap::wet_near`]), one bit each, in the order of [`join`]. The same at any thread count:
+/// bits are only ever set.
+fn wet_mask(size: u32, texels: &[Texel], threads: usize) -> Vec<u64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let bits: Vec<AtomicU64> = (0..texels.len().div_ceil(64))
+        .map(|_| AtomicU64::new(0))
+        .collect();
+    let rows = 6 * size as usize;
+    machine::par_pieces(rows, threads, |row| {
+        let (face, j) = (row / size as usize, (row % size as usize) as i32);
+        for i in 0..size as i32 {
+            let texel = &texels[join(size, face, i as u32, j as u32)];
+            if texel.lake == NO_LAKE
+                && !(texel.drainage >= crate::rivers::THRESHOLD && texel.receiver != NO_RECEIVER)
+            {
+                continue;
+            }
+            for dj in -WET_REACH..=WET_REACH {
+                for di in -WET_REACH..=WET_REACH {
+                    let (f, a, b) = resolve(size, face, i + di, j + dj);
+                    let at = join(size, f, a, b);
+                    bits[at / 64].fetch_or(1 << (at % 64), Ordering::Relaxed);
+                }
+            }
+        }
+    });
+    bits.into_iter().map(AtomicU64::into_inner).collect()
 }
 
 fn locate(size: u32, direction: [f64; 3]) -> (usize, u32, u32) {
@@ -1373,6 +1430,46 @@ mod tests {
         (SEED, 100, WORLD_RADIUS, 0x7f16_ab2f_1cde_2f6d),
         (7, 64, WORLD_RADIUS / 2, 0xfa4e_53c7_d38f_8cbd),
     ];
+
+    /// The bits of the texels with water near them are the same at any thread count, and are
+    /// set exactly where a river's start or a lake is within [`WET_REACH`] texels (inside a face).
+    #[test]
+    fn the_wet_bits_are_the_same_at_1_4_and_all_threads_and_are_where_the_water_is() {
+        let m = map();
+        let alone = wet_mask(m.size, &m.texels, 1);
+        for threads in [4, machine::threads(), 3 * machine::threads()] {
+            assert_eq!(
+                wet_mask(m.size, &m.texels, threads),
+                alone,
+                "{threads} threads"
+            );
+        }
+        assert_eq!(alone, m.wet);
+        let n = m.size as i32;
+        let wet = |i: i32, j: i32, f: usize| {
+            let t = m.texel(f, i as u32, j as u32);
+            t.lake != NO_LAKE
+                || (t.drainage >= crate::rivers::THRESHOLD && t.receiver != NO_RECEIVER)
+        };
+        let (mut set, mut clear) = (0, 0);
+        for f in 0..6 {
+            for j in WET_REACH..n - WET_REACH {
+                for i in WET_REACH..n - WET_REACH {
+                    let near = (-WET_REACH..=WET_REACH)
+                        .any(|dj| (-WET_REACH..=WET_REACH).any(|di| wet(i + di, j + dj, f)));
+                    // A texel with water within reach in its face has the bit; one with none in
+                    // its face may have it from the next face over.
+                    if near {
+                        assert!(m.wet_near(f, i as u32, j as u32), "{f} {i} {j}");
+                        set += 1;
+                    } else {
+                        clear += usize::from(!m.wet_near(f, i as u32, j as u32));
+                    }
+                }
+            }
+        }
+        assert!(set > 100 && clear > 100, "{set} set, {clear} clear");
+    }
 
     #[test]
     fn the_map_is_the_same_at_1_4_and_all_threads_and_as_the_hashes_hold() {

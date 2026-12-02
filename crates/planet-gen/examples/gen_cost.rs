@@ -104,6 +104,11 @@ struct Measured {
     bricks: usize,
     /// The bricks of the full set, and what the sample (`--stride`) took of them.
     full: usize,
+    /// How many of the bricks made have a river or a lake that can reach them (#292).
+    near_water: usize,
+    /// What finding the rivers and lakes that can reach a brick cost alone, in µs a brick, as the
+    /// median of the runs: the part of the cost that every brick pays for them.
+    scan_micros: f64,
     micros: Vec<f64>,
 }
 
@@ -160,11 +165,26 @@ fn measure(
         micros.push(took / coords.len() as f64);
         eprintln!("  {name}, run {}: {:.2} us a brick", run + 1, micros[run]);
     }
+    let mut scans: Vec<f64> = (0..runs)
+        .map(|_| {
+            let started = Instant::now();
+            for &coord in &coords {
+                std::hint::black_box(planet.water_near(0, coord));
+            }
+            started.elapsed().as_secs_f64() * 1e6 / coords.len() as f64
+        })
+        .collect();
+    scans.sort_by(f64::total_cmp);
     Measured {
         name,
         height_m,
         bricks: coords.len(),
         full: all.len(),
+        scan_micros: scans[scans.len() / 2],
+        near_water: coords
+            .iter()
+            .filter(|&&coord| planet.water_near(0, coord))
+            .count(),
         micros,
     }
 }
@@ -283,10 +303,12 @@ fn main() {
         })
         .collect();
     println!();
-    println!("set          bricks     median us  mean us  least   most    height");
+    println!(
+        "set          bricks     median us  mean us  least   most    height  with water near  of it: the scan us"
+    );
     for m in &measured {
         println!(
-            "{:<12} {:>9}  {:>9.2}  {:>7.2}  {:>5.2}  {:>5.2}  {:>6.0} m{}",
+            "{:<12} {:>9}  {:>9.2}  {:>7.2}  {:>5.2}  {:>5.2}  {:>6.0} m  {:>5.1}%  {:>17.2}{}",
             m.name,
             m.full,
             m.median(),
@@ -294,6 +316,8 @@ fn main() {
             m.least(),
             m.most(),
             m.height_m,
+            100.0 * m.near_water as f64 / m.bricks as f64,
+            m.scan_micros,
             if m.name == "spawn ring" {
                 "  <- gated"
             } else {
@@ -320,11 +344,13 @@ fn json(options: &Options, measured: &[Measured]) -> String {
         .iter()
         .map(|m| {
             format!(
-                "    {{\"name\": \"{}\", \"bricks\": {}, \"bricks_made\": {}, \"ground_height_m\": {:.1}, \"us_per_brick\": {{\"median\": {:.3}, \"mean\": {:.3}, \"least\": {:.3}, \"most\": {:.3}, \"runs\": [{}]}}}}",
+                "    {{\"name\": \"{}\", \"bricks\": {}, \"bricks_made\": {}, \"ground_height_m\": {:.1}, \"near_water\": {}, \"scan_us_per_brick\": {:.3}, \"us_per_brick\": {{\"median\": {:.3}, \"mean\": {:.3}, \"least\": {:.3}, \"most\": {:.3}, \"runs\": [{}]}}}}",
                 m.name,
                 m.full,
                 m.bricks,
                 m.height_m,
+                m.near_water,
+                m.scan_micros,
                 m.median(),
                 m.mean(),
                 m.least(),

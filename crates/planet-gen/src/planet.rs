@@ -654,6 +654,14 @@ impl Planet {
         Some(at_depth(strata(biome(), height < 0.0), depth))
     }
 
+    /// Whether a river or a lake can reach the brick at `coord` of mip `level`, or the Voxels
+    /// beside it: the bricks that pay for the channels (#292). For the generation cost measure
+    /// (`examples/gen_cost.rs`), which says what share of its bricks they are.
+    pub fn water_near(&self, level: usize, coord: BrickCoord) -> bool {
+        let samples = Samples::new(level, coord);
+        Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).is_some()
+    }
+
     /// Generates the brick at `coord`, from nothing but the world map and the coordinate.
     ///
     /// Most bricks are decided without looking at their Voxels: those in the interior by their

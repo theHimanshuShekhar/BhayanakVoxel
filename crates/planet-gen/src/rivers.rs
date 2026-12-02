@@ -45,7 +45,7 @@
 use brick_store::VOXELS_PER_METRE as VPM;
 
 use crate::hash;
-use crate::world_map::{NO_LAKE, NO_RECEIVER, WorldMap};
+use crate::world_map::{NO_LAKE, NO_RECEIVER, WET_REACH, WorldMap};
 
 /// The drainage code (16 times the log base 2 of the texels that drain through) from which a
 /// texel's river is drawn: 128 texels, about 6.5 km², where a river is about 5 m wide.
@@ -210,8 +210,33 @@ impl Near {
     /// The rivers and lakes that can reach the points in the hull of `corners` (unit-less points
     /// of a brick, any radius), for Voxels `size` apart: `None` where there is none.
     pub fn build(map: &WorldMap, corners: &[[f64; 3]], size: f64) -> Option<Near> {
+        Near::scan(map, corners, size, true)
+    }
+
+    /// [`Near::build`], which skips the scan for the bricks that the map's bits say have no water
+    /// near them if `quick`: a test holds it to the scan it skips.
+    fn scan(map: &WorldMap, corners: &[[f64; 3]], size: f64, quick: bool) -> Option<Near> {
         let n = map.size() as i32;
         let cutoff = size / VPM * CUTOFF;
+        // A brick far smaller than a texel, over a texel with no river or lake within the scan
+        // below (from the map's bit for it): there is nothing to find, from one lookup, which is
+        // nearly every brick. The brick's corners are within a texel of the first's, which is
+        // not near a face's edge, where the scan would leave the face.
+        if let Some(&first) = corners.first().filter(|_| quick) {
+            let texel_chord = std::f64::consts::FRAC_PI_2 / f64::from(map.size());
+            let (f, x, y) = map.position_of(first);
+            let (i, j) = (x as i32, y as i32);
+            let inside = |k: i32| (WET_REACH..n - WET_REACH).contains(&k);
+            if inside(i)
+                && inside(j)
+                && !map.wet_near(f, i as u32, j as u32)
+                && corners
+                    .iter()
+                    .all(|&c| chord(norm(c), norm(first)) <= 0.25 * texel_chord)
+            {
+                return None;
+            }
+        }
         // The texel box of each face the corners are on.
         let mut boxes: Vec<(usize, i32, i32, i32, i32)> = Vec::with_capacity(2);
         let mut centre = [0.0; 3];
@@ -650,6 +675,52 @@ mod tests {
         // 16 steps of the code is a doubling of the area: a factor of the root of 2.
         assert!((width(176) / width(160) - 2f64.sqrt()).abs() < 1e-9);
         assert!(depth(width(255) / 2.0) <= 12.0 && depth(1.0) < 1.0);
+    }
+
+    /// The bricks that the map's bits skip have nothing near them: over hashed bricks of every
+    /// level up to 8, the quick answer is the scan's.
+    #[test]
+    fn the_bits_of_the_map_skip_only_the_bricks_with_no_water_near_them() {
+        let (mut skipped, mut found) = (0, 0);
+        let n = map().size();
+        let wet = river_texels(THRESHOLD);
+        let (mut h, mut next) = (0x292u64, move |h: &mut u64| {
+            *h = hash(*h, [1, 2, 3]);
+            *h
+        });
+        for _ in 0..6000 {
+            let (f, i, j) = (
+                next(&mut h) as usize % 6,
+                (next(&mut h) % u64::from(n)) as u32,
+                (next(&mut h) % u64::from(n)) as u32,
+            );
+            // Near water a good part of the time, and near a face's edge now and then.
+            let (f, i, j) = if next(&mut h) % 2 == 0 {
+                wet[next(&mut h) as usize % wet.len()]
+            } else {
+                (f, i, j)
+            };
+            let level = (next(&mut h) % 9) as usize;
+            let size = f64::from(1u32 << level);
+            let middle = map().texel_direction(f, i, j);
+            let at: [f64; 3] = std::array::from_fn(|a| {
+                middle[a] * f64::from(map().radius()) + (next(&mut h) % 4001) as f64 / 40.0 - 50.0
+            });
+            let corners: Vec<[f64; 3]> = (0..8)
+                .map(|k| {
+                    std::array::from_fn(|a| at[a] + if k >> a & 1 == 0 { -4.0 } else { 3.0 } * size)
+                })
+                .collect();
+            let quick = Near::scan(map(), &corners, size, true);
+            let slow = Near::scan(map(), &corners, size, false);
+            assert_eq!(quick.is_some(), slow.is_some(), "{f} {i} {j} level {level}");
+            skipped += usize::from(quick.is_none());
+            found += usize::from(quick.is_some());
+        }
+        assert!(
+            skipped > 1000 && found > 500,
+            "{skipped} skipped, {found} found"
+        );
     }
 
     #[test]
