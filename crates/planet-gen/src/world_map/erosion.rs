@@ -20,10 +20,12 @@
 //! **Uplift** is the plates' collision belts (`docs/terrain.md`, "Decided with the owner" 5): the
 //! landform model's `uplift` field, so the ranges stay where the plates put them.
 //!
-//! **Modes** ([`ErosionMode`]): *amplify* runs the steps on the map's own heights; *coarse to
-//! fine* runs many steps on a map a quarter of the size, adds what they changed (smoothly upsampled)
-//! to the fine heights, and runs a few steps there. `docs/perf` and the PR say which the build
-//! uses and why.
+//! **Modes** ([`ErosionMode`]): *coarse to fine* (the build's, the owner's decision of 2026-12-02)
+//! runs most steps on a map a quarter of the size, adds what they changed (smoothly upsampled) to
+//! the fine heights, and runs a few steps there; *amplify* runs all the steps on the map's own
+//! heights. With `F = K dt sqrt(texels)` a step is the same physical `K dt` at any texel size, so
+//! the two modes are compared at the same total erosion time (17 + 3 steps against 20): the
+//! coarse steps cost a sixteenth of a fine one. `docs/terrain.md` has the measurements.
 
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -86,8 +88,14 @@ pub enum ErosionMode {
 }
 
 impl ErosionMode {
-    /// What the build uses.
-    pub const DEFAULT: ErosionMode = ErosionMode::Amplify { steps: 20 };
+    /// What the build uses: 17 steps at a quarter of the size, then 3 at the map's, which is 20
+    /// steps of erosion time, as amplify's 20. **The coarse phase is not at a steady state**, and
+    /// cannot be at this `KDT` and uplift without the ranges going: the land outside the collision
+    /// belts has no uplift and lowers for as long as it runs (`docs/terrain.md`, "Erosion").
+    pub const DEFAULT: ErosionMode = ErosionMode::CoarseToFine {
+        coarse: 17,
+        fine: 3,
+    };
 }
 
 /// `K dt` of a step: `F = K dt sqrt(texels that drain through)` for a river, whatever the size of
@@ -150,12 +158,17 @@ pub(super) fn run_with(
     let units = routing::area_units(weights);
     let mut h: Vec<i32> = vec![0; count];
     par_fill(&mut h, PIECE, threads, |t| i32::from(base[t]) * FINE);
-    let (coarse, fine_steps) = match mode {
+    let (mut coarse, mut fine_steps) = match mode {
         ErosionMode::Amplify { steps } => (0, steps),
         ErosionMode::CoarseToFine { coarse, fine } => (coarse, fine),
     };
     let factor = 4u32;
-    if coarse > 0 && size.is_multiple_of(factor) && size / factor >= 16 {
+    if !(size.is_multiple_of(factor) && size / factor >= 16) {
+        // A map too small to have a coarse one (the tests') takes the coarse steps at its own
+        // size: the same erosion time.
+        (coarse, fine_steps) = (0, coarse + fine_steps);
+    }
+    if coarse > 0 {
         let size_c = size / factor;
         let grid_c = Grid::new(size_c);
         let (mut hc, upc, unitc) = downsample(&h, uplift, &units, size, factor, threads);
