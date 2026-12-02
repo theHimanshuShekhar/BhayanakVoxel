@@ -533,15 +533,29 @@ impl Planet {
         size: f64,
         near: Option<&Near>,
     ) -> (f64, f64) {
+        let (low, high, _) = self.ground_range_water(corners, size, near);
+        (low, high)
+    }
+
+    /// [`Planet::ground_range_near`], and the highest the water of a river or lake can be over
+    /// the box, from the bounds of the channels that can reach this box in particular
+    /// ([`Near::bounds`]), not of everything near the brick: negative infinity if there is none.
+    fn ground_range_water(
+        &self,
+        corners: &[[f64; 3]],
+        size: f64,
+        near: Option<&Near>,
+    ) -> (f64, f64, f64) {
         let fields = self.map.field_range(corners);
         let (low, high) = fields.elevation;
         let (below, above) = self.detail.bounds(corners, size, fields);
-        match near {
-            None => (low + below, high + above),
-            Some(near) => (
-                (low + below.min(0.0)).min(near.low),
-                (high + above.max(0.0)).max(near.high),
+        match near.map(|near| near.bounds(corners)) {
+            Some(b) if b.reached => (
+                (low + below.min(0.0)).min(b.low),
+                (high + above.max(0.0)).max(b.high),
+                b.water,
             ),
+            _ => (low + below, high + above, f64::NEG_INFINITY),
         }
     }
 
@@ -744,7 +758,8 @@ impl Planet {
             Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
         let sealed = || level == 0 || self.sealed(&samples, river.as_deref());
         // Every Voxel is in the hull of the corners, so the ground under it is within these.
-        let (low, high) = self.ground_range_near(&corners, samples.size, river.as_deref());
+        let (low, high, river_water) =
+            self.ground_range_water(&corners, samples.size, river.as_deref());
         // The brick's Voxels are between these many Voxels below the ground.
         let shallowest = sea + low - far - SLACK;
         let deepest = sea + high - near + SLACK;
@@ -758,8 +773,7 @@ impl Planet {
         if deepest <= 0.0 {
             // All above the ground: sky, or sea if it is below sea level, or the water of a river
             // or lake that is near.
-            let water = river.as_ref().map_or(f64::NEG_INFINITY, |r| r.water);
-            if (low >= 0.0 || near >= sea) && near > sea + water + SLACK {
+            if (low >= 0.0 || near >= sea) && near > sea + river_water + SLACK {
                 return Brick::AIR;
             }
             // All water, unless it reaches the ice on a polar sea.
@@ -923,12 +937,12 @@ impl Planet {
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
         let texel = self.single_texel(&corners)?;
-        let (low, high) = self.ground_range_near(&corners, samples.size, near);
+        let (low, high, water) = self.ground_range_water(&corners, samples.size, near);
         Some(GroundBounds {
             low,
             high,
-            water: near.map_or(f64::NEG_INFINITY, |n| n.water),
-            bank: if near.is_some() {
+            water,
+            bank: if near.is_some_and(|n| n.bounds(&corners).reached) {
                 rivers::BANK_DEPTH
             } else {
                 0.0

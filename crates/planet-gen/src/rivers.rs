@@ -35,9 +35,10 @@
 //! * a coarse Voxel that a river crosses takes the water Material, and its shape does not change
 //!   ([`Near::crosses`]).
 //!
-//! **Bounds:** [`Near`] knows, for the edges and lakes that can reach a brick, the lowest the
-//! ground can be, the highest, and the highest water ([`Near::low`], [`Near::high`],
-//! [`Near::water`]), so the shortcuts of `planet` hold with a river near. A brick with none
+//! **Bounds:** [`Near::bounds`] knows, for the edges and lakes that can reach a brick's box, the
+//! lowest the ground can be, the highest, and the highest water, from the box's own distance
+//! from each edge and place along it, so the shortcuts of `planet` hold with a river near and
+//! a brick a few widths from a channel is decided as if there were none. A brick with none
 //! near has no [`Near`] and costs one lookup (the map's bit for its texel, `WorldMap::wet_near`)
 //! where no river or lake is within three texels, and the scan of the texels where one is.
 //!
@@ -187,12 +188,6 @@ pub(crate) struct Near {
     /// The sea's radius in Voxels, which turns a distance on the unit sphere into one in Voxels
     /// whatever the radius of the point, so that a direction can be asked as well as a point.
     planet: f64,
-    /// The lowest bed of any edge, in Voxels above sea level (infinite with no edge).
-    pub low: f64,
-    /// The highest the ground can be raised by a lip: the highest water and 15 cm.
-    pub high: f64,
-    /// The highest the water is: a river's or a lake's surface (negative infinity with none).
-    pub water: f64,
 }
 
 /// What one channel does to the ground at a point it reaches: how much of it (1 in the channel
@@ -214,6 +209,20 @@ impl Reach {
         levee: 0.0,
         core: 0.0,
     };
+}
+
+/// What the edges and lakes of a [`Near`] can do to the points of one brick (see
+/// [`Near::bounds`]), in Voxels above sea level.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bounds {
+    /// Whether any edge or lake can reach the brick at all.
+    pub reached: bool,
+    /// The lowest a channel's bed can be there (infinite if none can be reached).
+    pub low: f64,
+    /// The highest a levee's lip or a lake's rim can raise the ground (negative infinity if none).
+    pub high: f64,
+    /// The highest the water can be there (negative infinity if there is none).
+    pub water: f64,
 }
 
 /// What the rivers and lakes do at a point.
@@ -331,15 +340,6 @@ impl Near {
         if edges.is_empty() && lakes.is_empty() {
             return None;
         }
-        let (mut low, mut top) = (f64::INFINITY, f64::NEG_INFINITY);
-        for e in &edges {
-            let hw_max = e.hw[0].max(e.hw[1]);
-            low = low.min(e.level[0].min(e.level[1]) - depth(hw_max) * VPM);
-            top = top.max(e.level[0].max(e.level[1]));
-        }
-        for &(_, level) in &lakes {
-            top = top.max(level);
-        }
         Some(Near {
             edges,
             lakes,
@@ -347,10 +347,80 @@ impl Near {
             size,
             texel_chord,
             planet,
-            low,
-            high: top + 0.15 * VPM,
-            water: top,
         })
+    }
+
+    /// The bounds that the edges and lakes put on the points in the hull of `corners` (a brick's
+    /// corners, any radius): for each edge, the hull's distance from it and its
+    /// place along it are intervals (the distance is 1-Lipschitz, the place is a projection on
+    /// the chord), and the edge adds only what it can reach there: the water's surface over the
+    /// part of the chord the hull is over, the bed only if the hull can be in the channel, the
+    /// levee's lip as it falls from the channel at half a metre a metre, and the water only
+    /// over the channel. A brick far from a river by a few channels' widths is decided by the
+    /// ground's own bounds (#292).
+    pub fn bounds(&self, corners: &[[f64; 3]]) -> Bounds {
+        let mut centre = [0.0; 3];
+        for &c in corners {
+            centre = add(centre, norm(c));
+        }
+        let centre = norm(centre);
+        let metres = self.planet / VPM;
+        let rho = corners
+            .iter()
+            .map(|&c| chord(norm(c), centre))
+            .fold(0.0, f64::max);
+        let size_m = self.size / VPM;
+        let (mut low, mut water) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut reached, mut lip) = (false, f64::NEG_INFINITY);
+        for e in &self.edges {
+            if chord(centre, e.centre) > e.radius + rho + REACH / metres {
+                continue;
+            }
+            let (s_c, t_c) = e.nearest(centre, self.planet);
+            let s_lo = (s_c - rho * metres).max(0.0);
+            let len = chord(e.pts[0], e.pts[PARTS]).max(1e-12);
+            let (t_lo, t_hi) = ((t_c - rho / len).max(0.0), (t_c + rho / len).min(1.0));
+            let hw_max =
+                (e.hw[0] + (e.hw[1] - e.hw[0]) * t_lo).max(e.hw[0] + (e.hw[1] - e.hw[0]) * t_hi);
+            // Narrower than this level's cutoff all along the stretch: it fills in.
+            if 2.0 * hw_max < size_m * CUTOFF {
+                continue;
+            }
+            let hw_e = hw_max.max(0.5 * size_m).min(THICK_MAX.max(hw_max));
+            let outer = (hw_e * 2.5 + 30.0).min(REACH);
+            if s_lo >= outer {
+                continue;
+            }
+            let (w_hi, w_lo) = (e.level_at(t_lo) / VPM, e.level_at(t_hi) / VPM);
+            reached = true;
+            let in_channel = s_lo < hw_e;
+            low = low.min(if in_channel {
+                w_lo - depth(hw_max)
+            } else {
+                w_lo
+            });
+            lip = lip.max(w_hi + 0.15 - 0.5 * (s_lo - hw_e).max(0.0));
+            if in_channel {
+                water = water.max(w_hi * VPM);
+            }
+        }
+        for &(c, level) in &self.lakes {
+            let d_lo = (chord(centre, c) - rho).max(0.0) * metres;
+            let edge_m = LAKE_REACH * self.texel_chord * metres;
+            if d_lo < edge_m + REACH {
+                reached = true;
+                lip = lip.max(level / VPM + 0.15);
+            }
+            if d_lo < edge_m {
+                water = water.max(level);
+            }
+        }
+        Bounds {
+            reached,
+            low: low * VPM,
+            high: lip * VPM,
+            water,
+        }
     }
 
     /// Whether this was made for the texel that `direction` is over, at Voxels `size` apart.
@@ -1197,7 +1267,6 @@ mod tests {
     #[test]
     fn the_bounds_hold_over_the_boxes_near_rivers_and_lakes() {
         let metres = f64::from(map().radius()) / VPM;
-        let sea = f64::from(map().radius());
         let lakes: Vec<_> = {
             let m = map();
             let mut v = Vec::new();
@@ -1237,6 +1306,8 @@ mod tests {
                 let Some(near) = Near::build(map(), &corners, size) else {
                     continue;
                 };
+                // The bounds of this box in particular, in Voxels above sea level.
+                let bounds = near.bounds(&corners);
                 for k in 0..=12 {
                     for l in 0..=12 {
                         let (a, b) = (f64::from(k) / 12.0 - 0.5, f64::from(l) / 12.0 - 0.5);
@@ -1249,14 +1320,18 @@ mod tests {
                         let ground = elevation + s.offset;
                         // The bed and the lip bound what the channel does to the Relief.
                         assert!(
-                            ground >= elevation.min(near.low) - 1e-6
-                                && ground <= elevation.max(near.high) + 1e-6,
+                            ground >= elevation.min(bounds.low) - 1e-6
+                                && ground <= elevation.max(bounds.high) + 1e-6,
                             "{ground} not in {} {} of {elevation}",
-                            near.low,
-                            near.high
+                            bounds.low,
+                            bounds.high
                         );
-                        assert!(s.water <= near.water + 1e-6, "{} {}", s.water, near.water);
-                        let _ = sea;
+                        assert!(
+                            s.water <= bounds.water + 1e-6,
+                            "{} {}",
+                            s.water,
+                            bounds.water
+                        );
                         checked += 1;
                     }
                 }

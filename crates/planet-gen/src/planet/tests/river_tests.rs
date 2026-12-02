@@ -46,7 +46,7 @@ fn ancestor_of(coord: BrickCoord, levels: usize) -> BrickCoord {
 }
 
 /// The bounds that `terrain` is given for the brick, and the rivers it found for it.
-fn bounds_and_near(samples: &Samples) -> ((f64, f64), Option<Rc<Near>>) {
+fn bounds_and_near(samples: &Samples) -> ((f64, f64, f64), Option<Rc<Near>>) {
     let corners: [[f64; 3]; 8] =
         std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
     let near = Near::build(
@@ -56,7 +56,7 @@ fn bounds_and_near(samples: &Samples) -> ((f64, f64), Option<Rc<Near>>) {
     )
     .map(Rc::new);
     (
-        planet().ground_range_near(&corners, samples.size, near.as_deref()),
+        planet().ground_range_water(&corners, samples.size, near.as_deref()),
         near,
     )
 }
@@ -70,7 +70,7 @@ fn the_bounds_over_bricks_near_rivers_and_lakes_hold_at_every_level() {
     for level in 0..=8usize {
         for coord in bricks_near_water(level, 60, level as i32) {
             let samples = Samples::new(level, coord);
-            let ((low, high), near) = bounds_and_near(&samples);
+            let ((low, high, river_water), near) = bounds_and_near(&samples);
             let mut cache = detail::Cache::for_brick(samples.size).with_near(near.clone());
             with_river += usize::from(near.is_some());
             for k in 0..512usize {
@@ -84,14 +84,13 @@ fn the_bounds_over_bricks_near_rivers_and_lakes_hold_at_every_level() {
                     low - 1e-6 <= h && h <= high + 1e-6,
                     "level {level} {coord:?} {local:?}: {h} not in {low}..{high}"
                 );
-                if let Some(near) = &near {
+                if near.is_some() {
                     if relief.water > f64::NEG_INFINITY {
                         wet += 1;
                         assert!(
-                            relief.water <= near.water + 1e-6,
-                            "level {level} {coord:?}: water {} over {}",
-                            relief.water,
-                            near.water
+                            relief.water <= river_water + 1e-6,
+                            "level {level} {coord:?}: water {} over {river_water}",
+                            relief.water
                         );
                     }
                     cut += usize::from(relief.offset < -1.0);
