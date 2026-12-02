@@ -1207,7 +1207,7 @@ mod tests {
     /// continents, "7760e8249a9fd6a7" until the plates' edges were mixed and "33aec78ad8b84e4e"
     /// until the continental share 0.48, the plateau push 0.5 and the faded reach (#290), and "c4e41a8e2d25a78a"
     /// until the eroded ground (#291, generator 10), and "8ed55705dccab73b" until that ground was
-    /// eroded coarse to fine, "8f36257fd1fe6f65" until the rivers and lakes (#292, generator 11), "c655ab5b8be3c438" until their final ground (per-brick bounds, levees faded and floors cut last); the speed
+    /// eroded coarse to fine, "8f36257fd1fe6f65" until the rivers and lakes (#292, generator 11), "c655ab5b8be3c438" until their final ground (per-brick bounds, levees faded and floors cut last), "a82f9dbc11f6f30d" until the climate and the Biome table (#293, generator 13); the speed
     /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following).
     const BEFORE_SPEED_SCALING: &str = "a82f9dbc11f6f30d";
 

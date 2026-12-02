@@ -512,7 +512,7 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 11 (the rivers and lakes of #292 change one brick of the stand at level 6, 1636 to 1635, where the coarse tint and the carved gorge move a Voxel's solidity or a bound; the walk's levels 5 and 6, 1574 and 1613, are 1573 and 1612; that was the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
+    // The counts are those of the test Planet's ground of generator 13 (the climate and the Biome table of #293 change most levels, the Spawn is another; before it, generator 11's rivers and lakes of #292 change one brick of the stand at level 6, 1636 to 1635, where the coarse tint and the carved gorge move a Voxel's solidity or a bound; the walk's levels 5 and 6, 1574 and 1613, are 1573 and 1612; that was the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
