@@ -1180,14 +1180,19 @@ fn roughness(slope: f64, biome: Biome, family: Family, drainage: u8) -> u8 {
     ((0.3 + 0.7 * steep) * biome * valley * family * 255.0 + 0.5) as u8
 }
 
-/// How far a texel is looked at from either side to find the walls of a channel, in texels.
-const WALL_REACH: usize = 4;
+/// How far a texel is looked at from either side to find the walls of a channel, in texels: 10 is
+/// 2.5 km at 2048. The thermal pass before the classification keeps the slope under 0.2, which is
+/// 49 m a texel along an axis, so a wall of [`CANYON_WALLS`] along an axis is at least 6 texels
+/// away (7 with the first of them in the channel's bed) and the diagonals' are farther, a
+/// wider cut than the first reach of 4 (#291 review: only the diagonals could ever qualify, and
+/// the canyon family was 0.04% of the land).
+pub const WALL_REACH: usize = 10;
 /// The drainage (16 x log2 of the texels) at which a texel is in a channel that a valley or a canyon
 /// can be: 96 is 64 texels and 112 is 128.
 const VALLEY_DRAINAGE: u8 = 96;
 const CANYON_DRAINAGE: u8 = 112;
-/// How far the ground rises on both sides of a channel within [`WALL_REACH`] texels (about 1 km at
-/// 2048): 60 m for a valley, 250 m for a canyon.
+/// How far the ground rises on both sides of a channel within [`WALL_REACH`] texels: 60 m for a
+/// valley, 250 m for a canyon.
 const VALLEY_WALLS: i32 = units(60.0);
 const CANYON_WALLS: i32 = units(250.0);
 
@@ -1569,6 +1574,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_canyon_is_found_in_every_direction_at_the_steepest_slope_the_thermal_pass_leaves() {
+        // A channel with walls of slope 0.2 (49 m a texel, the thermal pass's limit): along an
+        // axis its walls reach `CANYON_WALLS` 6 texels away, and no axis wall within 4 texels
+        // could (#291 review: the first reach found canyons along the diagonals only).
+        let size = 64u32;
+        let wall = units(49.0);
+        let channel = |across: &dyn Fn(i32, i32) -> i32| -> Vec<i16> {
+            let mut heights = vec![0i16; 6 * (size as usize).pow(2)];
+            for j in 0..size as i32 {
+                for i in 0..size as i32 {
+                    heights[(j as usize) * size as usize + i as usize] =
+                        (across(i - 32, j - 32) * wall).clamp(0, 30_000) as i16;
+                }
+            }
+            heights
+        };
+        let at = (32 * size + 32) as usize;
+        for (name, heights) in [
+            ("along j", channel(&|di, _| di.abs())),
+            ("along i", channel(&|_, dj| dj.abs())),
+            ("along the diagonal", channel(&|di, dj| (di - dj).abs() / 2)),
+            (
+                "along the other diagonal",
+                channel(&|di, dj| (di + dj).abs() / 2),
+            ),
+        ] {
+            assert_eq!(
+                reclassify(&heights, size, at, Family::Plains, CANYON_DRAINAGE),
+                Family::Canyon,
+                "a channel {name}"
+            );
+            assert_eq!(
+                reclassify(&heights, size, at, Family::Plains, VALLEY_DRAINAGE),
+                Family::Valley,
+                "a channel {name}, with less drained"
+            );
+            assert_eq!(
+                reclassify(&heights, size, at, Family::Plains, 0),
+                Family::Plains,
+                "a channel {name}, with nothing drained"
+            );
+        }
+        // Walls of 4 texels, at the steepest slope, are not a canyon.
+        let shallow = channel(&|di, _| di.abs().min(4));
+        assert_ne!(
+            reclassify(&shallow, size, at, Family::Plains, CANYON_DRAINAGE),
+            Family::Canyon
+        );
     }
 
     #[test]
