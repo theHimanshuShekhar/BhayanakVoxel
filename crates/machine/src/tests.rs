@@ -520,3 +520,48 @@ fn a_profile_is_low_end_when_it_has_no_more_threads_than_the_reference() {
     };
     assert!(!little_memory.is_low_end());
 }
+
+#[test]
+fn a_crew_runs_every_piece_of_every_round_once_whatever_the_threads() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    for threads in [1, 2, 7, 64] {
+        // Each round adds `job * piece` to its own slot, so a piece run twice, or not at all, or in
+        // the wrong round, changes the sums.
+        let slots: Vec<AtomicU64> = (0..300).map(|_| AtomicU64::new(0)).collect();
+        with_crew(
+            threads,
+            |round: usize, piece: usize| {
+                slots[round].fetch_add((round * piece) as u64 + 1, Ordering::Relaxed);
+            },
+            |crew| {
+                assert_eq!(crew.threads(), threads);
+                for round in 0..300 {
+                    crew.run(round, round % 40);
+                }
+            },
+        );
+        for (round, slot) in slots.iter().enumerate() {
+            let pieces = (round % 40) as u64;
+            let want: u64 = (0..pieces).map(|p| round as u64 * p + 1).sum();
+            assert_eq!(
+                slot.load(Ordering::Relaxed),
+                want,
+                "{threads} threads, round {round}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_crew_raises_the_panic_of_a_piece_and_can_be_left() {
+    let ran = std::panic::catch_unwind(|| {
+        with_crew(
+            4,
+            |(): (), piece: usize| {
+                assert!(piece != 5, "piece five");
+            },
+            |crew| crew.run((), 20),
+        );
+    });
+    assert!(ran.is_err());
+}

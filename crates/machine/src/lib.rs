@@ -21,6 +21,12 @@
 //!   tail), and the results come back in piece order, whatever thread ran what. A function that is
 //!   a pure function of its piece's index therefore gives the same answer on 1, 4 or all of the
 //!   threads, which ADR 0003 needs.
+//! * [`with_crew`] is the same for work that comes in thousands of small rounds: its threads are
+//!   spawned once for the whole job and each round is handed to them, so a round costs a few
+//!   microseconds and not the spawn of a thread each.
+
+mod crew;
+pub use crew::{Crew, with_crew};
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};

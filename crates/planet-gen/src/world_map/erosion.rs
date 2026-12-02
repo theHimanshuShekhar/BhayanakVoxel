@@ -25,24 +25,63 @@
 //! to the fine heights, and runs a few steps there. `docs/perf` and the PR say which the build
 //! uses and why.
 
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
-use machine::{par_chunks, par_fill};
+use machine::{par_chunks, par_fill, par_pieces};
 
 use super::grid::{Grid, NONE};
-use super::routing::{self, each, expand};
+use super::routing::{self, Scratch, Share, rounds, rounds_back};
 use super::{PIECE, join, step};
 
 /// Heights in the solver are whole numbers of this many to a storage unit.
 const FINE: i32 = 16;
+
+/// How long the parts of the steps took, summed over the steps (what the PR measures at 1 and at
+/// all threads), and how far each step moved the land.
+#[derive(Clone, Debug, Default)]
+pub struct StreamParts {
+    /// The basin fill.
+    pub fill: Duration,
+    /// The receivers.
+    pub receivers: Duration,
+    /// Resetting the area and the heights the solve starts from, counting each texel's donors and
+    /// finding the first round (one parallel pass; it was the levels' breadth first walk, which
+    /// the rounds of `area` now make).
+    pub levels: Duration,
+    /// The rounds from the leaves down the river trees, which add the drainage area of each texel
+    /// to its receiver's and leave the order that the solve goes back through.
+    pub area: Duration,
+    /// The implicit solve (the rounds backwards) and the write back.
+    pub solve: Duration,
+    /// The mean change of a land texel's height in each step, in metres, step by step in the order
+    /// they ran (the coarse steps first), each as `(mean, greatest)`: it goes toward 0 as the land
+    /// comes to its steady state, where the uplift and the rivers' cutting balance.
+    pub change: Vec<Change>,
+}
+
+/// How far one step moved the land, over its land texels, in metres.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Change {
+    /// The mean of the heights' change, signed: what the step took off the land (negative) or put
+    /// on it, which is 0 where the uplift and the cutting balance.
+    pub net: f64,
+    /// The mean of the change's size.
+    pub mean: f64,
+    /// The greatest change.
+    pub greatest: f64,
+    /// The mean height of the land after the step.
+    pub height: f64,
+}
 
 /// How the erosion is run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErosionMode {
     /// `steps` steps on the map's own heights.
     Amplify { steps: usize },
-    /// `coarse` steps on a map a quarter of the size (an eighth of its texels' count is not
-    /// needed: a sixteenth), then `fine` steps at the map's size.
+    /// `coarse` steps on a map a quarter of the size, then `fine` steps at the map's size: the
+    /// coarse steps' changes (smoothly upsampled) are added to the fine heights.
     CoarseToFine { coarse: usize, fine: usize },
 }
 
@@ -57,6 +96,30 @@ const KDT: f64 = 0.03;
 /// The most that a texel of the strongest collision belt rises in a step, in metres.
 const UPLIFT_METRES: f64 = 6.0;
 
+/// The arrays of a step, allocated once for the run: the receivers, the surface, the donors a
+/// texel waits for, the order of the texels, and the fill's two arrays, which the step uses again
+/// as the drainage area (`scratch.roots`) and the heights it is solving for (`scratch.levels`)
+/// once the fill is done with them.
+struct Work {
+    surface: Vec<i32>,
+    receiver: Vec<u32>,
+    scratch: Scratch,
+    waiting: Vec<AtomicU8>,
+    order: RwLock<Vec<u32>>,
+}
+
+impl Work {
+    fn new(count: usize) -> Work {
+        Work {
+            surface: vec![0; count],
+            receiver: vec![0; count],
+            scratch: Scratch::new(count),
+            waiting: (0..count).map(|_| AtomicU8::new(0)).collect(),
+            order: RwLock::new(Vec::new()),
+        }
+    }
+}
+
 /// The map's heights after `mode`'s erosion. `uplift` is the plates' collision belts, a byte a
 /// texel, and `weights` the texels' areas of a face (`area_weights`).
 pub(super) fn run(
@@ -66,44 +129,60 @@ pub(super) fn run(
     weights: &[u32],
     threads: usize,
     mode: ErosionMode,
-) -> Vec<i16> {
+) -> (Vec<i16>, StreamParts) {
+    run_with(base, uplift, size, weights, threads, mode, Share::DEFAULT)
+}
+
+/// [`run`] with the rounds of the river trees shared as `share` says (the tests make it small, so
+/// that a small map takes the shared path).
+pub(super) fn run_with(
+    base: &[i16],
+    uplift: &[u8],
+    size: u32,
+    weights: &[u32],
+    threads: usize,
+    mode: ErosionMode,
+    share: Share,
+) -> (Vec<i16>, StreamParts) {
+    let mut parts = StreamParts::default();
     let fine = Grid::new(size);
     let count = fine.count();
     let units = routing::area_units(weights);
     let mut h: Vec<i32> = vec![0; count];
     par_fill(&mut h, PIECE, threads, |t| i32::from(base[t]) * FINE);
-    match mode {
-        ErosionMode::Amplify { steps } => {
-            for _ in 0..steps {
-                step_once(&mut h, uplift, &units, fine, threads);
-            }
+    let (coarse, fine_steps) = match mode {
+        ErosionMode::Amplify { steps } => (0, steps),
+        ErosionMode::CoarseToFine { coarse, fine } => (coarse, fine),
+    };
+    let factor = 4u32;
+    if coarse > 0 && size.is_multiple_of(factor) && size / factor >= 16 {
+        let size_c = size / factor;
+        let grid_c = Grid::new(size_c);
+        let (mut hc, upc, unitc) = downsample(&h, uplift, &units, size, factor, threads);
+        let before = hc.clone();
+        let mut work = Work::new(hc.len());
+        for _ in 0..coarse {
+            step_once(
+                &mut hc, &upc, &unitc, grid_c, threads, share, &mut work, &mut parts,
+            );
         }
-        ErosionMode::CoarseToFine {
-            coarse,
-            fine: fine_steps,
-        } => {
-            let factor = 4u32;
-            if size.is_multiple_of(factor) && size / factor >= 16 {
-                let size_c = size / factor;
-                let grid_c = Grid::new(size_c);
-                let (mut hc, upc, unitc) = downsample(&h, uplift, &units, size, factor, threads);
-                let before = hc.clone();
-                for _ in 0..coarse {
-                    step_once(&mut hc, &upc, &unitc, grid_c, threads);
+        drop(work);
+        let delta: Vec<i32> = hc.iter().zip(&before).map(|(a, b)| a - b).collect();
+        let up = upsample(&delta, size_c, size, factor, threads);
+        par_chunks(&mut h, PIECE, threads, |from, chunk| {
+            for (k, slot) in chunk.iter_mut().enumerate() {
+                if *slot >= 0 {
+                    *slot = (*slot + up[from + k]).max(0);
                 }
-                let delta: Vec<i32> = hc.iter().zip(&before).map(|(a, b)| a - b).collect();
-                let up = upsample(&delta, size_c, size, factor, threads);
-                par_chunks(&mut h, PIECE, threads, |from, chunk| {
-                    for (k, slot) in chunk.iter_mut().enumerate() {
-                        if *slot >= 0 {
-                            *slot = (*slot + up[from + k]).max(0);
-                        }
-                    }
-                });
             }
-            for _ in 0..fine_steps {
-                step_once(&mut h, uplift, &units, fine, threads);
-            }
+        });
+    }
+    if fine_steps > 0 {
+        let mut work = Work::new(count);
+        for _ in 0..fine_steps {
+            step_once(
+                &mut h, uplift, &units, fine, threads, share, &mut work, &mut parts,
+            );
         }
     }
     let mut out = vec![0i16; count];
@@ -114,107 +193,158 @@ pub(super) fn run(
             ((h[t] + FINE / 2).div_euclid(FINE)).clamp(0, i32::from(i16::MAX)) as i16
         }
     });
-    out
+    (out, parts)
 }
 
-/// One step: the basins filled, the receivers, the levels, the area and the implicit solve.
-fn step_once(h: &mut [i32], uplift: &[u8], units: &[u8], grid: Grid, threads: usize) {
+/// One step: the basins filled, the receivers, the area that drains through each texel, and the
+/// implicit solve. The area is summed in rounds from the leaves of the river trees (a texel is in
+/// the round after the last of its donors), and the solve goes back through the same rounds, so a
+/// texel's receiver is always done before it.
+fn step_once(
+    h: &mut [i32],
+    uplift: &[u8],
+    units: &[u8],
+    grid: Grid,
+    threads: usize,
+    share: Share,
+    work: &mut Work,
+    parts: &mut StreamParts,
+) {
+    let mut lap = {
+        let mut last = Instant::now();
+        move || {
+            let now = Instant::now();
+            let took = now - last;
+            last = now;
+            took
+        }
+    };
     let count = h.len();
     let face = units.len();
-    let surface = routing::fill(h, grid, threads, false).surface;
-    let receiver = routing::receivers(&surface, grid, threads);
-    // The levels: the land texels that drain into the sea (or have nowhere to), then the texels
-    // that drain into those, and so on. A texel is the receiver of its donors alone, so no texel
-    // is in two levels.
-    let first: Vec<u32> = machine::par_pieces(count.div_ceil(PIECE), threads, |piece| {
-        (piece * PIECE..((piece + 1) * PIECE).min(count))
-            .filter(|&t| {
-                surface[t] >= 0 && (receiver[t] == NONE || surface[receiver[t] as usize] < 0)
-            })
-            .map(|t| t as u32)
-            .collect::<Vec<u32>>()
-    })
-    .into_iter()
-    .flatten()
-    .collect();
-    let mut order = first;
-    let mut bounds = vec![0usize, order.len()];
-    loop {
-        let (a, b) = (bounds[bounds.len() - 2], bounds[bounds.len() - 1]);
-        let next = expand(&order[a..b], threads, |t, out| {
-            for n in grid.neighbours(t as usize) {
-                if n != NONE && receiver[n as usize] == t {
-                    out.push(n);
-                }
-            }
-        });
-        if next.is_empty() {
-            break;
-        }
-        order.extend(next);
-        bounds.push(order.len());
-    }
-    // The area that drains through each texel, from the last level to the first: each texel
-    // adds its donors', which are all final.
-    let area: Vec<AtomicU32> = (0..count).map(|_| AtomicU32::new(0)).collect();
-    for k in (0..bounds.len() - 1).rev() {
-        each(&order[bounds[k]..bounds[k + 1]], threads, |t| {
-            let t = t as usize;
-            let mut a = u32::from(units[t % face]);
-            for n in grid.neighbours(t) {
-                if n != NONE && receiver[n as usize] == t as u32 {
-                    a += area[n as usize].load(Ordering::Relaxed);
-                }
-            }
-            area[t].store(a, Ordering::Relaxed);
-        });
-    }
-    // The heights the solve starts from: the old ones and the uplift.
+    routing::fill(h, grid, threads, &work.scratch, &mut work.surface, false);
+    parts.fill += lap();
+    routing::receivers(&work.surface, grid, threads, &mut work.receiver);
+    parts.receivers += lap();
+    let (surface, receiver) = (&work.surface[..], &work.receiver[..]);
+    let (area, new, waiting) = (&work.scratch.roots, &work.scratch.levels, &work.waiting);
+    let old: &[i32] = h;
+    // Each texel's area and the height the solve starts from (the old one and the uplift), the
+    // donors it waits for (the neighbours whose receiver it is), and the first round: the land
+    // texels that nothing drains into.
     let rise =
         ((UPLIFT_METRES * f64::from(super::ELEVATION_UNITS_PER_METRE)) * f64::from(FINE)) as i32;
-    let mut start = vec![0i32; count];
-    {
-        let h: &[i32] = h;
-        par_fill(&mut start, PIECE, threads, |t| {
-            if h[t] < 0 {
-                h[t]
+    let firsts: Vec<Vec<u32>> = par_pieces(count.div_ceil(PIECE), threads, |piece| {
+        let mut leaves = Vec::new();
+        for t in piece * PIECE..((piece + 1) * PIECE).min(count) {
+            let here = old[t];
+            let start = if here < 0 {
+                here
             } else {
-                h[t] + i32::from(uplift[t]) * rise / 255
-            }
-        });
-    }
-    let new: Vec<AtomicI32> = start.into_iter().map(AtomicI32::new).collect();
-    let c = KDT / 4.0;
-    for k in 0..bounds.len() - 1 {
-        each(&order[bounds[k]..bounds[k + 1]], threads, |t| {
-            let t = t as usize;
-            let r = receiver[t];
-            if r == NONE {
-                return;
-            }
-            let r = r as usize;
-            let up = new[t].load(Ordering::Relaxed);
-            let lower = if surface[r] < 0 {
-                0
-            } else if surface[r] > h[r] {
-                // The receiver is under a lake: the water is the base level.
-                surface[r]
-            } else {
-                new[r].load(Ordering::Relaxed)
+                here + i32::from(uplift[t]) * rise / 255
             };
-            if up <= lower {
-                return;
+            new[t].store(start, Ordering::Relaxed);
+            area[t].store(u32::from(units[t % face]), Ordering::Relaxed);
+            if surface[t] < 0 {
+                continue;
             }
-            let f = c * f64::from(area[t].load(Ordering::Relaxed)).sqrt();
-            let solved = (f64::from(up) + f * f64::from(lower)) / (1.0 + f);
-            new[t].store((solved + 0.5) as i32, Ordering::Relaxed);
-        });
+            let donors = grid
+                .neighbours(t)
+                .iter()
+                .filter(|&&n| n != NONE && receiver[n as usize] == t as u32)
+                .count() as u8;
+            waiting[t].store(donors, Ordering::Relaxed);
+            if donors == 0 {
+                leaves.push(t as u32);
+            }
+        }
+        leaves
+    });
+    {
+        let mut order = work.order.write().unwrap_or_else(|e| e.into_inner());
+        order.clear();
+        for leaves in &firsts {
+            order.extend_from_slice(leaves);
+        }
     }
-    par_chunks(h, PIECE, threads, |from, chunk| {
-        for (k, slot) in chunk.iter_mut().enumerate() {
-            *slot = new[from + k].load(Ordering::Relaxed);
+    drop(firsts);
+    parts.levels += lap();
+    // The rounds: each texel adds the area that drains through it to its receiver's, and the
+    // texel whose last donor it was is in the next round. The areas are integers, so the sums are
+    // the same in any order.
+    let bounds = rounds(&work.order, true, count, threads, share, |t, next| {
+        let t = t as usize;
+        let r = receiver[t];
+        if r == NONE || surface[r as usize] < 0 {
+            return;
+        }
+        let mine = area[t].load(Ordering::Relaxed);
+        area[r as usize].fetch_add(mine, Ordering::Relaxed);
+        if waiting[r as usize].fetch_sub(1, Ordering::AcqRel) == 1 {
+            next.push(r);
         }
     });
+    parts.area += lap();
+    let c = KDT / 4.0;
+    rounds_back(&work.order, &bounds, threads, share, |t| {
+        let t = t as usize;
+        let r = receiver[t];
+        if r == NONE {
+            return;
+        }
+        let r = r as usize;
+        let up = new[t].load(Ordering::Relaxed);
+        let lower = if surface[r] < 0 {
+            0
+        } else if surface[r] > old[r] {
+            // The receiver is under a lake: the water is the base level.
+            surface[r]
+        } else {
+            new[r].load(Ordering::Relaxed)
+        };
+        if up <= lower {
+            return;
+        }
+        let f = c * f64::from(area[t].load(Ordering::Relaxed)).sqrt();
+        let solved = (f64::from(up) + f * f64::from(lower)) / (1.0 + f);
+        new[t].store((solved + 0.5) as i32, Ordering::Relaxed);
+    });
+    // The heights are the solved ones; how far the land moved is summed in whole numbers.
+    let (moved, net, greatest, land, total) = (
+        AtomicU64::new(0),
+        AtomicI64::new(0),
+        AtomicU32::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    );
+    par_chunks(h, PIECE, threads, |from, chunk| {
+        let (mut sum, mut signed, mut most, mut lands, mut height) = (0u64, 0i64, 0u32, 0u64, 0u64);
+        for (k, slot) in chunk.iter_mut().enumerate() {
+            let now = new[from + k].load(Ordering::Relaxed);
+            if *slot >= 0 {
+                let d = now.abs_diff(*slot);
+                sum += u64::from(d);
+                signed += i64::from(now) - i64::from(*slot);
+                most = most.max(d);
+                lands += 1;
+                height += now.max(0) as u64;
+            }
+            *slot = now;
+        }
+        moved.fetch_add(sum, Ordering::Relaxed);
+        net.fetch_add(signed, Ordering::Relaxed);
+        greatest.fetch_max(most, Ordering::Relaxed);
+        land.fetch_add(lands, Ordering::Relaxed);
+        total.fetch_add(height, Ordering::Relaxed);
+    });
+    let metre = f64::from(super::ELEVATION_UNITS_PER_METRE) * f64::from(FINE);
+    let lands = land.load(Ordering::Relaxed).max(1) as f64;
+    parts.change.push(Change {
+        net: net.load(Ordering::Relaxed) as f64 / lands / metre,
+        mean: moved.load(Ordering::Relaxed) as f64 / lands / metre,
+        greatest: f64::from(greatest.load(Ordering::Relaxed)) / metre,
+        height: total.load(Ordering::Relaxed) as f64 / lands / metre,
+    });
+    parts.solve += lap();
 }
 
 /// The map a `factor`th of the size: the mean height of each block of texels, the greatest uplift

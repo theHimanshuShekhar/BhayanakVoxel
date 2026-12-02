@@ -756,8 +756,10 @@ fn main() {
         machine::threads(),
         mode.unwrap_or(ErosionMode::DEFAULT),
     );
+    let mut printed = stages.clone();
+    printed.stream_parts.change.clear();
     println!(
-        "{size}^2 x 6 texels in {:.1?}: {stages:.2?}",
+        "{size}^2 x 6 texels in {:.1?}: {printed:.2?}",
         started.elapsed()
     );
 

@@ -52,7 +52,7 @@ mod landform;
 mod plates;
 pub mod routing;
 
-pub use erosion::ErosionMode;
+pub use erosion::{Change, ErosionMode, StreamParts};
 pub use routing::{NO_LAKE, NO_RECEIVER};
 
 use super::value_noise;
@@ -374,7 +374,7 @@ pub const PIECE: usize = 1 << 13;
 
 /// How long each stage of a build took, and on how many threads (the audit of #264, and what
 /// `client map-build` prints).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct BuildTimes {
     /// The plates, and what they and the noise make of every texel (#290).
     pub plates: Duration,
@@ -385,6 +385,8 @@ pub struct BuildTimes {
     pub normalise: Duration,
     /// Stream-power erosion (#291).
     pub stream: Duration,
+    /// What the stream stage's steps spent on each part (summed over the steps).
+    pub stream_parts: erosion::StreamParts,
     /// Thermal erosion, the slope limit that follows it.
     pub erode: Duration,
     /// The lakes: the basin graph and the fill (#291).
@@ -500,7 +502,8 @@ impl WorldMap {
         ) = landform::build(seed, size, radius, threads);
         lap();
         let weights = area_weights(size, threads);
-        let mut eroded = erosion::run(&base, &uplift, size, &weights, threads, mode);
+        let (mut eroded, stream_parts) =
+            erosion::run(&base, &uplift, size, &weights, threads, mode);
         drop(uplift);
         let stream_took = lap();
         erode(&mut eroded, size, units, threads);
@@ -562,6 +565,7 @@ impl WorldMap {
             shape: shaped.shape,
             normalise: shaped.normalise,
             stream: stream_took,
+            stream_parts,
             erode: erode_took,
             lakes: routed.lakes,
             drainage: routed.drainage_took,
@@ -1363,7 +1367,19 @@ mod tests {
         // The height of the water or the ground of every texel once the basins are filled to their
         // spill heights, the pits that are no lake (a puddle, or a few texels) included.
         let heights: Vec<i32> = texels.iter().map(|t| i32::from(t.elevation)).collect();
-        let surface = routing::fill(&heights, grid::Grid::new(size), 4, false).surface;
+        let surface = {
+            let mut surface = vec![0; count];
+            let scratch = routing::Scratch::new(count);
+            routing::fill(
+                &heights,
+                grid::Grid::new(size),
+                4,
+                &scratch,
+                &mut surface,
+                false,
+            );
+            surface
+        };
         let water = |k: usize| surface[k];
         for (k, t) in texels.iter().enumerate() {
             if t.lake != NO_LAKE {
@@ -1512,6 +1528,46 @@ mod tests {
             let one = WorldMap::with_erosion(SEED, 64, TEST_RADIUS, 1, mode).0;
             let four = WorldMap::with_erosion(SEED, 64, TEST_RADIUS, 4, mode).0;
             assert_eq!(one.content_hash(), four.content_hash(), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_erosion_is_the_same_at_1_2_and_64_threads_with_every_round_shared() {
+        // Rounds of two texels or more take the crew, in pieces of three: the parallel branch of
+        // the area and the solve on a map that is small.
+        let size = 64;
+        let landform = landform::build(SEED, size, TEST_RADIUS, 2).0;
+        let weights = area_weights(size, 2);
+        for mode in [
+            ErosionMode::Amplify { steps: 3 },
+            ErosionMode::CoarseToFine { coarse: 3, fine: 2 },
+        ] {
+            let (want, _) = erosion::run(
+                &landform.elevation,
+                &landform.uplift,
+                size,
+                &weights,
+                1,
+                mode,
+            );
+            for threads in [1, 2, 64] {
+                for share in [
+                    routing::Share::DEFAULT,
+                    routing::Share { from: 2, piece: 3 },
+                    routing::Share { from: 1, piece: 1 },
+                ] {
+                    let (got, _) = erosion::run_with(
+                        &landform.elevation,
+                        &landform.uplift,
+                        size,
+                        &weights,
+                        threads,
+                        mode,
+                        share,
+                    );
+                    assert!(got == want, "{mode:?}, {threads} threads, {share:?}");
+                }
+            }
         }
     }
 
