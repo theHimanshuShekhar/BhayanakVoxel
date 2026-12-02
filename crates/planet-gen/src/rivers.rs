@@ -38,7 +38,8 @@
 //! **Bounds:** [`Near`] knows, for the edges and lakes that can reach a brick, the lowest the
 //! ground can be, the highest, and the highest water ([`Near::low`], [`Near::high`],
 //! [`Near::water`]), so the shortcuts of `planet` hold with a river near. A brick with none
-//! near has no [`Near`] and costs the scan of the texels.
+//! near has no [`Near`] and costs one lookup (the map's bit for its texel, `WorldMap::wet_near`)
+//! where no river or lake is within three texels, and the scan of the texels where one is.
 //!
 //! The floats are `+ - * /` and `sqrt` only (ADR 0003), so the same on every machine.
 

@@ -836,12 +836,28 @@ fn main() {
         mode.unwrap_or(ErosionMode::DEFAULT),
     );
     let mut printed = stages.clone();
-    printed.stream_parts.change.clear();
+    let change = std::mem::take(&mut printed.stream_parts.change);
     println!(
         "{size}^2 x 6 texels in {:.1?}: {printed:.2?}",
         started.elapsed()
     );
 
+    // Where the land is in the erosion: its mean height after the last step, and the mean and
+    // greatest change of the last, and of the step 10 before it (0 is a steady state, #292).
+    if let (Some(last), Some(before)) = (change.last(), change.get(change.len().saturating_sub(11)))
+    {
+        println!(
+            "land after {} steps: mean height {:.1} m; the last step moved it {:.3} m net, {:.3} m on average and {:.1} m at the most; 10 steps before, {:.3} / {:.3} / {:.1}",
+            change.len(),
+            last.height,
+            last.net,
+            last.mean,
+            last.greatest,
+            before.net,
+            before.mean,
+            before.greatest
+        );
+    }
     println!("hash {:#018x}", map.content_hash());
     report(&map);
     erosion_report(&map);
