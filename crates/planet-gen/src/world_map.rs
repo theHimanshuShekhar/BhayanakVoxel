@@ -1484,23 +1484,24 @@ mod tests {
         assert_ne!(again.content_hash(), other.content_hash());
     }
 
-    /// The hashes of the maps of generator version 12 (#292: the canyon's walls at 120 m, which
-    /// changes the family of the texels and nothing else of the map). Version 10's (#291: the
-    /// stream-power erosion, the basin graph's lakes and the MFD routing) stood through version 11,
-    /// which has the walls at 250 m; version 9's were #290's landform model, with its plates
-    /// and splines, in place of the old noise continents). Version 8's (#287: the 12 km column and
+    /// The hashes of the maps of generator version 13 (#293: the climate and the Biome table, whose
+    /// texels hold a Biome, a temperature and a moisture; version 12's (#292) had the canyon's
+    /// walls at 120 m, and version 10's (#291: the stream-power erosion, the basin graph's lakes
+    /// and the MFD routing) stood through version 11, which had the walls at 250 m; version 9's
+    /// were #290's landform model, with its plates and splines, in place of the old noise
+    /// continents). Version 8's (#287: the 12 km column and
     /// 25 cm elevation units) were the hashes of the build before its stages were parallel (#264),
     /// until the column changed every height: the parallel build is the serial one's, bit for
     /// bit, and these are what both make now. The last two are at the reference radius, where the
     /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
     /// multiple of a piece's rows, so that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0xe97c_dca5_2030_f89d),
-        (SEED, 128, TEST_RADIUS, 0x0434_6e53_f5f7_326e),
-        (SEED, 256, TEST_RADIUS, 0x677b_c3a7_2fa8_7323),
-        (7, 100, TEST_RADIUS, 0x9fb7_af39_c199_54fb),
-        (SEED, 100, WORLD_RADIUS, 0xe42d_ba7f_61da_125b),
-        (7, 64, WORLD_RADIUS / 2, 0xe6a0_15c6_549e_48d0),
+        (SEED, 64, TEST_RADIUS, 0x081e_b742_dd47_22aa),
+        (SEED, 128, TEST_RADIUS, 0x0f41_4484_d445_e288),
+        (SEED, 256, TEST_RADIUS, 0x1892_d7ca_ab70_ff40),
+        (7, 100, TEST_RADIUS, 0x2fe5_df25_d27f_7c10),
+        (SEED, 100, WORLD_RADIUS, 0x39c8_cf1b_2fae_222c),
+        (7, 64, WORLD_RADIUS / 2, 0xd295_0394_1117_d618),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are
@@ -2049,10 +2050,11 @@ mod tests {
         // Along one range the Biome changes with the latitude: the same ground height at the
         // equator and at 60 degrees falls in different Biomes, and so does the same place high and
         // low (the lapse rate), at a moisture where nothing else decides.
-        let at = |sine: f64, metres: f64| {
+        let with = |sine: f64, metres: f64, moisture: f64| {
             let t = biomes::temperature_byte(climate::temperature(sine, metres));
-            table.choose(Family::Range, 0, t, biomes::moisture_byte(0.5))
+            table.choose(Family::Range, 0, t, biomes::moisture_byte(moisture))
         };
+        let at = |sine: f64, metres: f64| with(sine, metres, 0.7);
         let along: std::collections::BTreeSet<BiomeId> =
             (0..=10).map(|k| at(f64::from(k) / 10.0, 1500.0)).collect();
         assert!(along.len() >= 3, "{along:?}");
@@ -2060,8 +2062,8 @@ mod tests {
         // The snowline is about 5 km at the equator: an 8 km tropical summit is above it and is
         // the cold range Biome, snow over ice; its foot is not.
         let glacial = table.find("Glacial peaks").unwrap();
-        assert_eq!(at(0.0, 8000.0), glacial);
-        assert_ne!(at(0.0, 300.0), glacial);
+        assert_eq!(with(0.0, 8000.0, 0.4), glacial);
+        assert_ne!(with(0.0, 300.0, 0.4), glacial);
         assert_eq!(table.get(glacial).surface, Material(14));
     }
 
