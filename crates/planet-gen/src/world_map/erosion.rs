@@ -151,8 +151,8 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
             kdt_milli,
             floor_mm,
             ..
-        } => [u64::from(kdt_milli), u64::from(floor_mm)],
-        _ => [0, 0],
+        } => vec![u64::from(kdt_milli), u64::from(floor_mm)],
+        _ => Vec::new(),
     };
     // The probe of the cache's key is too small to take the coarse path, so a change to it
     // (`downsample`, `upsample`, the coarse texels' area) needs `GENERATOR_VERSION` raised; the
@@ -166,7 +166,7 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
         u64::from(COARSE_FACTOR),
     ]
     .into_iter()
-    .chain(tuned.into_iter().filter(|&t| t != 0))
+    .chain(tuned)
     .fold(0xcbf2_9ce4_8422_2325u64, |h, w| {
         (h ^ w).wrapping_mul(0x0000_0100_0000_01b3)
     })
@@ -551,4 +551,35 @@ fn upsample(delta: &[i32], size_c: u32, size: u32, factor: u32, threads: usize) 
         }
     });
     out
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    /// A tuned mode's key tells its values apart, a zero among them (`{kdt 15, floor 0}` and
+    /// `{kdt 0, floor 15}` are two maps), and the default's key is the one it always was.
+    #[test]
+    fn a_tuned_mode_has_a_key_for_each_of_its_values_zero_or_not() {
+        let tuned = |kdt_milli, floor_mm| ErosionMode::Tuned {
+            coarse: 17,
+            fine: 3,
+            kdt_milli,
+            floor_mm,
+        };
+        let keys = [
+            key_of(tuned(15, 0)),
+            key_of(tuned(0, 15)),
+            key_of(tuned(0, 0)),
+            key_of(tuned(15, 15)),
+            key_of(tuned(30, 0)),
+            key_of(ErosionMode::DEFAULT),
+        ];
+        for (i, a) in keys.iter().enumerate() {
+            for b in &keys[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        assert_eq!(key_of(ErosionMode::DEFAULT), key());
+    }
 }
