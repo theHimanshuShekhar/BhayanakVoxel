@@ -1779,13 +1779,27 @@ mod tests {
 
     #[test]
     fn the_strata_below_the_surface_differ_by_biome() {
+        // The first texel of the biome whose column is solid down to 260 m: a cave or a lake's
+        // basin can be under the first.
         let below = |biome| {
-            let d = find(|t| t.biome == biome && t.elevation >= 40);
-            let surface = planet().ground_height(d);
-            column(d, surface - 1040.0, surface - 1.0)
-                .iter()
-                .map(|r| r.1.unwrap())
-                .collect::<Vec<_>>()
+            let map = planet().map();
+            (0..6)
+                .flat_map(|f| {
+                    (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
+                })
+                .filter(|&(f, i, j)| {
+                    let t = map.texel(f, i, j);
+                    t.biome == biome && t.elevation >= 40
+                })
+                .find_map(|(f, i, j)| {
+                    let d = map.texel_direction(f, i, j);
+                    let surface = planet().ground_height(d);
+                    column(d, surface - 1040.0, surface - 1.0)
+                        .iter()
+                        .map(|r| r.1)
+                        .collect::<Option<Vec<_>>>()
+                })
+                .expect("the test map has such a column")
         };
         let all = [
             Biome::Temperate,
@@ -2601,10 +2615,11 @@ mod tests {
         // the top of the ground is what is seen of it. This holds up to the level at which the
         // Voxels are wider than the country that the line goes down: beyond it, the Voxel at
         // the top is another biome's.
-        let flat = |t: &Texel| t.rough < 60;
+        let flat = |t: &Texel| t.rough < 100;
         let temperate =
             find(|t| t.biome == Biome::Temperate && (120..240).contains(&t.elevation) && flat(t));
-        // On lowland and not on a peak, and flat: the detail roughens the ground with its height
+        // On lowland and not on a peak, and flat (the eroded land has no volcanic texel under 70
+        // of 255 rough, #291): the detail roughens the ground with its height
         // (see `detail`), and a line down a steep slope enters a Voxel at its edge, which is not
         // its top.
         let low =

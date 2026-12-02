@@ -807,15 +807,20 @@ fn lake(t: &Tour) -> Result<Found, String> {
         count[root(&mut parent, k as u32) as usize] += 1;
     }
     // The most texels; a tie goes to the lowest root.
-    let (id, texels) = count
-        .iter()
-        .enumerate()
-        .fold((0, 0), |best, (k, &c)| if c > best.1 { (k, c) } else { best });
+    let (id, texels) =
+        count.iter().enumerate().fold(
+            (0, 0),
+            |best, (k, &c)| if c > best.1 { (k, c) } else { best },
+        );
     let members: Vec<usize> = (0..wet.len())
         .filter(|&k| root(&mut parent, k as u32) as usize == id)
         .collect();
     let direction = |k: usize| map.texel_direction(wet[k].0, wet[k].1, wet[k].2);
-    let middle = norm(members.iter().fold([0.0; 3], |sum, &k| add(sum, direction(k))));
+    let middle = norm(
+        members
+            .iter()
+            .fold([0.0; 3], |sum, &k| add(sum, direction(k))),
+    );
     // The shore: the member farthest from the middle (the first, if two are as far).
     let mut shore = (members[0], f64::MIN);
     for &k in &members {

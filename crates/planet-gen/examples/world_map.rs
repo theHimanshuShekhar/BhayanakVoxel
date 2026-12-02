@@ -20,11 +20,11 @@ use std::path::Path;
 use std::time::Instant;
 
 use brick_store::VOXELS_PER_METRE;
+use planet_gen::world_map::ErosionMode;
 use planet_gen::world_map::{
     Biome, ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, NO_RECEIVER, PEAK, Regions, SEA_LEVEL,
     TRENCH, Texel, WORLD_RADIUS, WorldMap,
 };
-use planet_gen::world_map::ErosionMode;
 
 const FACE_PIXELS: u32 = 512;
 
@@ -566,12 +566,24 @@ fn erosion_report(map: &WorldMap) {
             map.texel(face, i, j)
         })
         .collect();
-    let mut cut: Vec<i16> = texels.iter().filter(|t| !t.is_ocean()).map(|t| t.erosion).collect();
+    let mut cut: Vec<i16> = texels
+        .iter()
+        .filter(|t| !t.is_ocean())
+        .map(|t| t.erosion)
+        .collect();
     cut.sort_unstable();
     let at = |q: f64| metres(cut[((cut.len() - 1) as f64 * q) as usize]);
     println!(
         "land erosion (m, + cut, - raised) at 0/1/5/25/50/75/95/99/100%: {:.0} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0}",
-        at(0.0), at(0.01), at(0.05), at(0.25), at(0.5), at(0.75), at(0.95), at(0.99), at(1.0)
+        at(0.0),
+        at(0.01),
+        at(0.05),
+        at(0.25),
+        at(0.5),
+        at(0.75),
+        at(0.95),
+        at(0.99),
+        at(1.0)
     );
     // Lakes: connected texels under a lake, four neighbours.
     let mask: Vec<bool> = texels.iter().map(|t| t.lake != NO_LAKE).collect();
@@ -588,7 +600,10 @@ fn erosion_report(map: &WorldMap) {
         mask.iter().filter(|&&m| m).count(),
         &biggest[..biggest.len().min(6)]
     );
-    for (name, threshold) in [("a river (16 x log2 >= 96, 64 texels)", 96u8), ("a big river (>= 160, 1000 texels)", 160)] {
+    for (name, threshold) in [
+        ("a river (16 x log2 >= 96, 64 texels)", 96u8),
+        ("a big river (>= 160, 1000 texels)", 160),
+    ] {
         let river = |t: &Texel| !t.is_ocean() && t.drainage >= threshold;
         let mut heads = 0usize;
         let mut total = 0usize;
@@ -620,7 +635,13 @@ fn erosion_report(map: &WorldMap) {
         for k in 0..count {
             let (_, i, j) = split(size, k);
             let (i, j) = (i as usize, j as usize);
-            if texels[k].is_ocean() || texels[k].drainage < threshold || i < 4 || j < 4 || i + 4 >= s || j + 4 >= s {
+            if texels[k].is_ocean()
+                || texels[k].drainage < threshold
+                || i < 4
+                || j < 4
+                || i + 4 >= s
+                || j + 4 >= s
+            {
                 continue;
             }
             let here = i32::from(texels[k].elevation);
@@ -639,7 +660,13 @@ fn erosion_report(map: &WorldMap) {
         let q = |p: f64| f64::from(walls[((walls.len() - 1) as f64 * p) as usize]) / 4.0;
         println!(
             "walls (m) within 4 texels, drainage >= {threshold}: {} texels, at 25/50/75/90/99/100%: {:.0} {:.0} {:.0} {:.0} {:.0} {:.0}",
-            walls.len(), q(0.25), q(0.5), q(0.75), q(0.9), q(0.99), q(1.0)
+            walls.len(),
+            q(0.25),
+            q(0.5),
+            q(0.75),
+            q(0.9),
+            q(0.99),
+            q(1.0)
         );
     }
     let sinks = texels
@@ -658,7 +685,8 @@ fn crop(map: &WorldMap, spec: &str, path: &Path) {
     let run = f64::from(map.radius()) * f64::from(ELEVATION_UNITS_PER_METRE) / VOXELS_PER_METRE
         * std::f64::consts::FRAC_PI_2
         / f64::from(size);
-    let at = |i: u32, j: u32| f64::from(map.texel(face, i.min(size - 1), j.min(size - 1)).elevation);
+    let at =
+        |i: u32, j: u32| f64::from(map.texel(face, i.min(size - 1), j.min(size - 1)).elevation);
     let mut pixels = vec![0u8; (w * w * 3) as usize];
     for y in 0..w {
         for x in 0..w {
@@ -666,7 +694,8 @@ fn crop(map: &WorldMap, spec: &str, path: &Path) {
             let t = map.texel(face, i, j);
             let gx = (at(i + 1, j) - at(i - 1, j)) / (2.0 * run);
             let gy = (at(i, j + 1) - at(i, j - 1)) / (2.0 * run);
-            let shade = ((-gx * 0.6 - gy * 0.6 + 0.6) / (gx * gx + gy * gy + 1.0).sqrt()).clamp(0.0, 1.0);
+            let shade =
+                ((-gx * 0.6 - gy * 0.6 + 0.6) / (gx * gx + gy * gy + 1.0).sqrt()).clamp(0.0, 1.0);
             let h = (metres(t.elevation) / peak_m()).clamp(0.0, 1.0);
             let base: Rgb = if t.is_ocean() {
                 [30, 60, 120]
@@ -678,7 +707,11 @@ fn crop(map: &WorldMap, spec: &str, path: &Path) {
             if !t.is_ocean() && t.lake != NO_LAKE {
                 rgb = [60, 190, 255];
             } else if !t.is_ocean() && t.drainage >= 96 {
-                rgb = mix(rgb, [20, 80, 255], 0.5 + 0.5 * ((f64::from(t.drainage) - 96.0) / 80.0).min(1.0));
+                rgb = mix(
+                    rgb,
+                    [20, 80, 255],
+                    0.5 + 0.5 * ((f64::from(t.drainage) - 96.0) / 80.0).min(1.0),
+                );
             }
             let k = ((y * w + x) * 3) as usize;
             pixels[k..k + 3].copy_from_slice(&rgb);
@@ -688,7 +721,11 @@ fn crop(map: &WorldMap, spec: &str, path: &Path) {
     let mut encoder = png::Encoder::new(file, w, w);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
 }
 
 fn main() {
@@ -706,7 +743,10 @@ fn main() {
         if v.starts_with("amplify") {
             ErosionMode::Amplify { steps: n[0] }
         } else {
-            ErosionMode::CoarseToFine { coarse: n[0], fine: n[1] }
+            ErosionMode::CoarseToFine {
+                coarse: n[0],
+                fine: n[1],
+            }
         }
     });
     let (map, stages) = WorldMap::with_erosion(
@@ -716,7 +756,10 @@ fn main() {
         machine::threads(),
         mode.unwrap_or(ErosionMode::DEFAULT),
     );
-    println!("{size}^2 x 6 texels in {:.1?}: {stages:.2?}", started.elapsed());
+    println!(
+        "{size}^2 x 6 texels in {:.1?}: {stages:.2?}",
+        started.elapsed()
+    );
 
     println!("hash {:#018x}", map.content_hash());
     report(&map);

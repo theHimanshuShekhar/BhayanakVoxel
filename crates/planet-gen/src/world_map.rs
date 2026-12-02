@@ -1292,7 +1292,8 @@ mod tests {
         assert_ne!(again.content_hash(), other.content_hash());
     }
 
-    /// The hashes of the maps of generator version 9 (#290: the landform model, with its plates
+    /// The hashes of the maps of generator version 10 (#291: the stream-power erosion, the basin
+    /// graph's lakes and the MFD routing; version 9's were #290's landform model, with its plates
     /// and splines, in place of the old noise continents). Version 8's (#287: the 12 km column and
     /// 25 cm elevation units) were the hashes of the build before its stages were parallel (#264),
     /// until the column changed every height: the parallel build is the serial one's, bit for
@@ -1300,12 +1301,12 @@ mod tests {
     /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
     /// multiple of a piece's rows, so that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0x77b6_c3a7_3dee_69e6),
-        (SEED, 128, TEST_RADIUS, 0x3e22_9bd2_e377_680b),
-        (SEED, 256, TEST_RADIUS, 0xb3ac_67dc_d188_9438),
-        (7, 100, TEST_RADIUS, 0x54a6_11d9_11b6_e390),
-        (SEED, 100, WORLD_RADIUS, 0x4cad_fe67_e760_415a),
-        (7, 64, WORLD_RADIUS / 2, 0xb998_62cf_2225_b94c),
+        (SEED, 64, TEST_RADIUS, 0x9e47_7656_f50d_e3eb),
+        (SEED, 128, TEST_RADIUS, 0x4215_a480_503c_1067),
+        (SEED, 256, TEST_RADIUS, 0x0fe7_5fc7_0e77_b838),
+        (7, 100, TEST_RADIUS, 0x3044_0ff9_e2b0_dd1e),
+        (SEED, 100, WORLD_RADIUS, 0x7f14_68fa_a314_18ea),
+        (7, 64, WORLD_RADIUS / 2, 0xef50_ba1b_a392_1099),
     ];
 
     #[test]
@@ -1356,12 +1357,36 @@ mod tests {
     }
 
     #[test]
-    fn erosion_only_moves_height_around() {
+    fn erosion_cuts_the_slopes_and_the_collision_belts_raise_the_high_ground() {
+        // Stream power carries the land to the sea, so the Planet's total height is not kept (the
+        // thermal erosion alone kept it, before #291); what it does is cut the slopes and the
+        // valleys' walls, and raise the belts where plates collide.
         let map = map();
-        let moved: i64 = all_texels(map).map(|(.., t)| i64::from(t.erosion)).sum();
-        assert_eq!(moved, 0, "erosion changed the Planet's total height");
-        assert!(all_texels(map).any(|(.., t)| t.erosion > 0));
-        assert!(all_texels(map).any(|(.., t)| t.erosion < 0));
+        let (mut cut, mut raised) = (Vec::new(), Vec::new());
+        for (.., t) in all_texels(map) {
+            if t.is_ocean() {
+                continue;
+            }
+            match t.erosion.cmp(&0) {
+                std::cmp::Ordering::Greater => cut.push(i32::from(t.elevation)),
+                std::cmp::Ordering::Less => raised.push(i32::from(t.elevation)),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        assert!(
+            cut.len() > 1000 && raised.len() > 1000,
+            "{} cut, {} raised",
+            cut.len(),
+            raised.len()
+        );
+        let mean = |v: &[i32]| v.iter().map(|&h| i64::from(h)).sum::<i64>() / v.len() as i64;
+        // The raised land is the belts' high ground, and the cut land the lower slopes round it.
+        assert!(
+            mean(&raised) > mean(&cut),
+            "cut land averages {}, raised {}",
+            mean(&cut),
+            mean(&raised)
+        );
     }
 
     #[test]
