@@ -55,10 +55,8 @@ fn bounds_and_near(samples: &Samples) -> ((f64, f64, f64), Option<Rc<Near>>) {
         samples.size,
     )
     .map(Rc::new);
-    (
-        planet().ground_range_water(&corners, samples.size, near.as_deref()),
-        near,
-    )
+    let b = planet().ground_range_water(&corners, samples.size, near.as_deref());
+    ((b.low, b.high, b.water), near)
 }
 
 /// The ground and the water at every Voxel of a brick are within the bounds it is given, over
@@ -324,4 +322,47 @@ fn the_water_of_a_lake_ends_against_a_bank_and_not_a_wall() {
     );
     assert!(w.profiles > 30, "{} profiles", w.profiles);
     assert_eq!((w.steps, w.walls), (0, 0), "worst {:?}", w.worst);
+}
+
+/// A river's bricks are decided by the bounds, as far as the bricks around a place with none are,
+/// and not worked out Voxel by Voxel (#292): the bounds of each channel are over the brick's own
+/// distance from it and place along it, and the floor in the channel, the banks' pull and the
+/// levees' lips are what it can do there. A ring of bricks about a big river had better than half
+/// of them evaluated when the bounds were those of everything the scan found, at about 28 times
+/// the cost of a brick with none near.
+#[test]
+fn the_bricks_around_a_river_are_decided_by_bounds_and_not_worked_out() {
+    let map = planet().map();
+    let mut rivers = Vec::new();
+    for f in 0..6 {
+        for j in 0..map.size() {
+            for i in 0..map.size() {
+                let t = map.texel(f, i, j);
+                if t.drainage >= 160 && t.receiver != NO_RECEIVER && t.lake == NO_LAKE {
+                    rivers.push((f, i, j));
+                }
+            }
+        }
+    }
+    assert!(rivers.len() > 20, "{}", rivers.len());
+    let (mut made, mut evaluated) = (0, 0);
+    for &(f, i, j) in rivers.iter().step_by(rivers.len() / 6) {
+        let up = map.texel_direction(f, i, j);
+        let length = up.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let up = up.map(|c| c / length);
+        let at = up.map(|c| c * (planet().sea_radius() + planet().ground_height(up)));
+        let before = EVALUATED.with(|made| made.get());
+        let coords = planet().crust_coords(at, 160);
+        for &coord in &coords {
+            std::hint::black_box(planet().brick(coord));
+        }
+        made += coords.len();
+        evaluated += EVALUATED.with(|made| made.get()) - before;
+    }
+    let share = evaluated as f64 / made as f64;
+    assert!(made > 20_000, "{made}");
+    assert!(
+        share < 0.2,
+        "{evaluated} of {made} bricks worked out: {share:.3}"
+    );
 }

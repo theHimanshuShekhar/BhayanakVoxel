@@ -211,15 +211,15 @@ impl Reach {
     };
 }
 
-/// What the edges and lakes of a [`Near`] can do to the points of one brick (see
-/// [`Near::bounds`]), in Voxels above sea level.
+/// The range of the ground and the water over the points of one brick, with the edges and lakes
+/// of a [`Near`] (see [`Near::bounds`]), in Voxels above sea level.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bounds {
     /// Whether any edge or lake can reach the brick at all.
     pub reached: bool,
-    /// The lowest a channel's bed can be there (infinite if none can be reached).
+    /// The lowest the ground can be there (the base's if none can be reached).
     pub low: f64,
-    /// The highest a levee's lip or a lake's rim can raise the ground (negative infinity if none).
+    /// The highest the ground can be there (the base's if none can be reached).
     pub high: f64,
     /// The highest the water can be there (negative infinity if there is none).
     pub water: f64,
@@ -350,15 +350,25 @@ impl Near {
         })
     }
 
-    /// The bounds that the edges and lakes put on the points in the hull of `corners` (a brick's
-    /// corners, any radius): for each edge, the hull's distance from it and its
-    /// place along it are intervals (the distance is 1-Lipschitz, the place is a projection on
-    /// the chord), and the edge adds only what it can reach there: the water's surface over the
-    /// part of the chord the hull is over, the bed only if the hull can be in the channel, the
-    /// levee's lip as it falls from the channel at half a metre a metre, and the water only
-    /// over the channel. A brick far from a river by a few channels' widths is decided by the
-    /// ground's own bounds (#292).
-    pub fn bounds(&self, corners: &[[f64; 3]]) -> Bounds {
+    /// The range the ground can be in over the points in the hull of `corners` (a brick's
+    /// corners, any radius), given the ranges of the map's elevation and of the detail there (in
+    /// Voxels), and the highest the water can be. The detail is damped by the most fade of any
+    /// channel, which is an interval too, so the ground before the cuts is the elevation and the
+    /// detail's range times the range of what is left of it. For each edge the hull's distance from it and its place along it are intervals
+    /// (the distance is 1-Lipschitz, the place is a projection on the chord), and the edge adds
+    /// only what it can do there: the water's surface over the part of the chord the hull is
+    /// over, the floor at the lowest and the highest it can be at that distance (the bed in the
+    /// channel, rising from the water at the wall's slope beside it), the pull of the cut by the
+    /// least fade it has there and its push by the most, the levee's lip as it falls from the
+    /// channel at half a metre a metre, and the water only over the channel. A brick far from a
+    /// river by a few channels' widths is decided by the ground's own bounds, and one wholly in a
+    /// channel by its floor (#292).
+    pub fn bounds(
+        &self,
+        corners: &[[f64; 3]],
+        elevation: (f64, f64),
+        detail: (f64, f64),
+    ) -> Bounds {
         let mut centre = [0.0; 3];
         for &c in corners {
             centre = add(centre, norm(c));
@@ -370,18 +380,34 @@ impl Near {
             .map(|&c| chord(norm(c), centre))
             .fold(0.0, f64::max);
         let size_m = self.size / VPM;
-        let (mut low, mut water) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut water = f64::NEG_INFINITY;
         let (mut reached, mut lip) = (false, f64::NEG_INFINITY);
+        // What each channel that can reach the hull does: the least and the most fade it has, and
+        // the lowest and the highest its floor is. The lowest floor of a channel's core, and the
+        // highest the floor of one channel that holds the whole hull in its core.
+        let mut reaching: Vec<(f64, f64, f64, f64)> = Vec::new();
+        let (mut mask_lo, mut mask_hi) = (0.0_f64, 0.0_f64);
+        let (mut core_floor, mut cap) = (f64::INFINITY, f64::INFINITY);
+        // How much of the channel's cut a point at distance `s` has, for a channel whose half-width
+        // with a gorge is `hw_e`.
+        let fade = |hw_e: f64, s: f64| {
+            let outer = (hw_e * 2.5 + 30.0).min(REACH);
+            let inner = (hw_e * 1.4 + 3.0).min(outer - 20.0);
+            1.0 - smoothstep(inner, outer, s)
+        };
         for e in &self.edges {
             if chord(centre, e.centre) > e.radius + rho + REACH / metres {
                 continue;
             }
             let (s_c, t_c) = e.nearest(centre, self.planet);
-            let s_lo = (s_c - rho * metres).max(0.0);
+            let (s_lo, s_hi) = ((s_c - rho * metres).max(0.0), s_c + rho * metres);
             let len = chord(e.pts[0], e.pts[PARTS]).max(1e-12);
             let (t_lo, t_hi) = ((t_c - rho / len).max(0.0), (t_c + rho / len).min(1.0));
-            let hw_max =
-                (e.hw[0] + (e.hw[1] - e.hw[0]) * t_lo).max(e.hw[0] + (e.hw[1] - e.hw[0]) * t_hi);
+            let (hw_a, hw_b) = (
+                e.hw[0] + (e.hw[1] - e.hw[0]) * t_lo,
+                e.hw[0] + (e.hw[1] - e.hw[0]) * t_hi,
+            );
+            let (hw_min, hw_max) = (hw_a.min(hw_b), hw_a.max(hw_b));
             // Narrower than this level's cutoff all along the stretch: it fills in.
             if 2.0 * hw_max < size_m * CUTOFF {
                 continue;
@@ -394,12 +420,47 @@ impl Near {
             let (w_hi, w_lo) = (e.level_at(t_lo) / VPM, e.level_at(t_hi) / VPM);
             reached = true;
             let in_channel = s_lo < hw_e;
-            low = low.min(if in_channel {
-                w_lo - depth(hw_max)
+            // The floor beside the channel rises from the water at the wall's slope, which is
+            // least where the channel is widest, and most where it is narrowest.
+            let wall_lo = (4.0 / hw_max).clamp(0.35, 2.5);
+            let wall_hi = (4.0 / hw_min.max(1e-9)).clamp(0.35, 2.5);
+            // In the channel the floor is the bed's parabola below the water: `hd` deep at the
+            // centreline and none at the bank, `w - hd * (1 - q * q)` at `q` of the way to it.
+            let q_lo = s_lo / hw_e;
+            let q_hi = (s_hi / hw_min.max(1e-9)).min(1.0);
+            let floor_lo = if in_channel {
+                w_lo - depth(hw_max) * (1.0 - q_lo * q_lo)
             } else {
-                w_lo
-            });
-            lip = lip.max(w_hi + 0.15 - 0.5 * (s_lo - hw_e).max(0.0));
+                w_lo + wall_lo * (s_lo - hw_e)
+            };
+            let floor_hi = if s_hi < hw_min {
+                w_hi - depth(hw_min) * (1.0 - q_hi * q_hi)
+            } else {
+                w_hi + wall_hi * (s_hi - hw_min).max(0.0)
+            };
+            // The cut takes the ground down by the fade of the channel times how far the floor
+            // is below it, so the ground is no lower than the base by the most fade and the
+            // lowest floor, and no higher than the base's top by the least fade and the highest
+            // floor against the base's bottom (a channel narrower than the cutoff cuts nothing).
+            let fade_hi = fade(hw_e, s_lo);
+            let fade_lo = if 2.0 * hw_min >= size_m * CUTOFF {
+                fade(hw_min, s_hi)
+            } else {
+                0.0
+            };
+            mask_lo = mask_lo.max(fade_lo);
+            mask_hi = mask_hi.max(fade_hi);
+            reaching.push((fade_lo, fade_hi, floor_lo, floor_hi));
+            if s_lo < hw_e * 1.5 + 2.0 {
+                core_floor = core_floor.min(floor_lo);
+            }
+            // Wholly in the core of this channel, at full strength: whatever the banks and
+            // levees do, the ground there is its floor or lower, which is under the water.
+            if s_hi <= hw_min && hw_min <= 60.0 && 2.0 * hw_min >= size_m * CUTOFF {
+                cap = cap.min(w_hi);
+            }
+            // A levee is at most its channel's own floor there.
+            lip = lip.max(floor_hi.min(w_hi + 0.15 - 0.5 * (s_lo - hw_e).max(0.0)));
             if in_channel {
                 water = water.max(w_hi * VPM);
             }
@@ -415,10 +476,36 @@ impl Near {
                 water = water.max(level);
             }
         }
+        let (elev_lo, elev_hi) = (elevation.0 / VPM, elevation.1 / VPM);
+        let (detail_lo, detail_hi) = (detail.0 / VPM, detail.1 / VPM);
+        if !reached {
+            return Bounds {
+                reached,
+                low: (elev_lo + detail_lo) * VPM,
+                high: (elev_hi + detail_hi) * VPM,
+                water,
+            };
+        }
+        // The detail left after the damping is the detail times between 1 less the most fade and
+        // 1 less the least.
+        let (left_lo, left_hi) = (1.0 - mask_hi, 1.0 - mask_lo);
+        let damped = [
+            detail_lo * left_lo,
+            detail_lo * left_hi,
+            detail_hi * left_lo,
+            detail_hi * left_hi,
+        ];
+        let base_lo = elev_lo + damped.iter().copied().fold(f64::INFINITY, f64::min);
+        let base_hi = elev_hi + damped.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let (mut carved, mut pull) = (base_hi, 0.0_f64);
+        for (fade_lo, fade_hi, floor_lo, floor_hi) in reaching {
+            pull = pull.min(fade_hi * (floor_lo - base_hi).min(0.0));
+            carved = carved.min(base_hi + fade_lo * (floor_hi - base_lo).min(0.0));
+        }
         Bounds {
             reached,
-            low: low * VPM,
-            high: lip * VPM,
+            low: (base_lo + pull).min(core_floor) * VPM,
+            high: carved.max(lip).min(cap) * VPM,
             water,
         }
     }
@@ -1307,7 +1394,8 @@ mod tests {
                     continue;
                 };
                 // The bounds of this box in particular, in Voxels above sea level.
-                let bounds = near.bounds(&corners);
+                let fields = map().field_range(&corners);
+                let bounds = near.bounds(&corners, fields.elevation, (0.0, 0.0));
                 for k in 0..=12 {
                     for l in 0..=12 {
                         let (a, b) = (f64::from(k) / 12.0 - 0.5, f64::from(l) / 12.0 - 0.5);

@@ -533,8 +533,8 @@ impl Planet {
         size: f64,
         near: Option<&Near>,
     ) -> (f64, f64) {
-        let (low, high, _) = self.ground_range_water(corners, size, near);
-        (low, high)
+        let b = self.ground_range_water(corners, size, near);
+        (b.low, b.high)
     }
 
     /// [`Planet::ground_range_near`], and the highest the water of a river or lake can be over
@@ -545,17 +545,18 @@ impl Planet {
         corners: &[[f64; 3]],
         size: f64,
         near: Option<&Near>,
-    ) -> (f64, f64, f64) {
+    ) -> rivers::Bounds {
         let fields = self.map.field_range(corners);
         let (low, high) = fields.elevation;
         let (below, above) = self.detail.bounds(corners, size, fields);
-        match near.map(|near| near.bounds(corners)) {
-            Some(b) if b.reached => (
-                (low + below.min(0.0)).min(b.low),
-                (high + above.max(0.0)).max(b.high),
-                b.water,
-            ),
-            _ => (low + below, high + above, f64::NEG_INFINITY),
+        match near.map(|near| near.bounds(corners, fields.elevation, (below, above))) {
+            Some(b) if b.reached => b,
+            _ => rivers::Bounds {
+                reached: false,
+                low: low + below,
+                high: high + above,
+                water: f64::NEG_INFINITY,
+            },
         }
     }
 
@@ -758,8 +759,12 @@ impl Planet {
             Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
         let sealed = || level == 0 || self.sealed(&samples, river.as_deref());
         // Every Voxel is in the hull of the corners, so the ground under it is within these.
-        let (low, high, river_water) =
-            self.ground_range_water(&corners, samples.size, river.as_deref());
+        let rivers::Bounds {
+            low,
+            high,
+            water: river_water,
+            ..
+        } = self.ground_range_water(&corners, samples.size, river.as_deref());
         // The brick's Voxels are between these many Voxels below the ground.
         let shallowest = sea + low - far - SLACK;
         let deepest = sea + high - near + SLACK;
@@ -937,16 +942,17 @@ impl Planet {
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
         let texel = self.single_texel(&corners)?;
-        let (low, high, water) = self.ground_range_water(&corners, samples.size, near);
+        let rivers::Bounds {
+            reached,
+            low,
+            high,
+            water,
+        } = self.ground_range_water(&corners, samples.size, near);
         Some(GroundBounds {
             low,
             high,
             water,
-            bank: if near.is_some_and(|n| n.bounds(&corners).reached) {
-                rivers::BANK_DEPTH
-            } else {
-                0.0
-            },
+            bank: if reached { rivers::BANK_DEPTH } else { 0.0 },
             biome: texel.biome,
             cell: self.map.elevation_cell(&corners),
             strata: (low >= 0.0 || high < 0.0).then(|| strata(texel.biome, high < 0.0)),
