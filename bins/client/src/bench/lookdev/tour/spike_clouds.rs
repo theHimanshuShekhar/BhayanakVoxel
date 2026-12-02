@@ -139,6 +139,9 @@ struct Measured {
     passes: Vec<(&'static str, Vec<f64>)>,
     /// Per frame, all cloud passes' sum.
     cloud_ms: Vec<f64>,
+    /// The refreshes of the grid and the shadow map over every frame drawn, warm-up included.
+    fills: Vec<(&'static str, Vec<f64>)>,
+    drawn: usize,
 }
 
 impl Measured {
@@ -161,8 +164,20 @@ impl Measured {
                 )
             })
             .collect();
+        let fills: serde_json::Map<String, Value> = self
+            .fills
+            .iter()
+            .map(|(name, v)| {
+                (
+                    (*name).to_string(),
+                    json!({"rebuilds": v.len(), "frames_drawn": self.drawn,
+                           "mean_ms_per_rebuild": mean(v), "max_ms": percentile(v, 1.0)}),
+                )
+            })
+            .collect();
         json!({
             "frames": frames,
+            "fills": fills,
             "frame_gpu_ms": {"mean": mean(&self.gpu_ms), "p99": percentile(&self.gpu_ms, 0.99), "max": percentile(&self.gpu_ms, 1.0)},
             "frame_wall_ms": {"mean": mean(&self.wall_ms), "p99": percentile(&self.wall_ms, 0.99), "max": percentile(&self.wall_ms, 1.0)},
             "cloud_ms": {"mean": mean(&self.cloud_ms), "p99": percentile(&self.cloud_ms, 0.99), "max": percentile(&self.cloud_ms, 1.0)},
@@ -182,6 +197,11 @@ fn measure(
 ) -> Measured {
     let mut m = Measured {
         passes: CLOUD_PASSES.iter().map(|n| (*n, Vec::new())).collect(),
+        fills: ["cloud_grid", "cloud_shadow"]
+            .iter()
+            .map(|n| (*n, Vec::new()))
+            .collect(),
+        drawn: (warm + frames) as usize,
         ..Measured::default()
     };
     for i in 0..warm + frames {
@@ -191,6 +211,11 @@ fn measure(
         let began = Instant::now();
         gpu.draw_upscaled_timed(&camera);
         let wall = began.elapsed().as_secs_f64() * 1e3;
+        for (name, ms) in gpu.last_draw_pass_times() {
+            if let Some((_, v)) = m.fills.iter_mut().find(|(n, _)| n == name) {
+                v.push(*ms);
+            }
+        }
         if i < warm {
             continue;
         }
