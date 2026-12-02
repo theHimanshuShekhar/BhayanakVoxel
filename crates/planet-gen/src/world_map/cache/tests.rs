@@ -56,6 +56,18 @@ fn a_cached_map_is_bit_identical_to_a_fresh_build() {
 }
 
 #[test]
+fn a_map_of_more_than_one_piece_of_bytes_comes_back_texel_for_texel() {
+    // 128 texels a face is 1 376 256 bytes: more than two threads' pieces of the encoding, which the
+    // texel's size does not divide, so a piece that did not start on a texel would shift the rest.
+    let map = WorldMap::with_threads(SEED, 128, TEST_RADIUS, 4).0;
+    assert!(6 * 128 * 128 * TEXEL_BYTES > 2 * ENCODE_PIECE);
+    let dir = Dir::new();
+    store(&dir.0, &map).unwrap();
+    let back = load(&dir.0, SEED, 128, TEST_RADIUS).expect("a hit");
+    same(&map, &back);
+}
+
+#[test]
 fn the_second_launch_reads_the_map_and_the_first_builds_and_writes_it() {
     let dir = Dir::new();
     let first = load_or_build(Some(&dir.0), SEED, SIZE, TEST_RADIUS, 4);

@@ -49,6 +49,8 @@ const HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
 const TEXEL_BYTES: usize = 14;
 /// Bytes read and decoded at a time.
 const CHUNK: usize = 8 << 20;
+/// Bytes a thread encodes at a time: a whole number of texels, so that a piece starts on a texel.
+const ENCODE_PIECE: usize = (1 << 19) / TEXEL_BYTES * TEXEL_BYTES;
 /// Bytes of a piece of the checksum.
 pub const CHECKSUM_PIECE: usize = 1 << 20;
 /// The maps (a file each, about 201 MB at the real size) that the folder keeps: the ones used last.
@@ -417,7 +419,7 @@ pub fn store_on(threads: usize, dir: &Path, map: &WorldMap) -> io::Result<()> {
         let mut buffer = vec![0u8; CHUNK];
         for texels in map.texels.chunks(CHUNK / TEXEL_BYTES) {
             let bytes = &mut buffer[..texels.len() * TEXEL_BYTES];
-            par_chunks(bytes, 1 << 19, threads, |from, part| {
+            par_chunks(bytes, ENCODE_PIECE, threads, |from, part| {
                 for (k, slot) in part.as_chunks_mut::<TEXEL_BYTES>().0.iter_mut().enumerate() {
                     *slot = encode(&texels[from / TEXEL_BYTES + k]);
                 }

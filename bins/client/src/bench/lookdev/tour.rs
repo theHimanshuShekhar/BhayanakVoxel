@@ -771,7 +771,7 @@ fn underground_river(_: &Tour) -> Result<Found, String> {
 fn lake(t: &Tour) -> Result<Found, String> {
     let (w, map) = (t.world, t.world.map);
     let size = map.size() as usize;
-    // The lake texels, a row at a time and in the order face, row, column.
+    // The lake texels, a row at a time.
     let rows = machine::par_pieces(6 * size, w.threads, |row| {
         let (face, j) = (row / size, (row % size) as u32);
         (0..size as u32)
@@ -779,7 +779,9 @@ fn lake(t: &Tour) -> Result<Found, String> {
             .map(|i| (face, i, j))
             .collect::<Vec<_>>()
     });
-    let wet: Vec<(usize, u32, u32)> = rows.into_iter().flatten().collect();
+    let mut wet: Vec<(usize, u32, u32)> = rows.into_iter().flatten().collect();
+    // The rows came a row at a time, so sort them into the order of `(face, i, j)` for the search.
+    wet.sort_unstable();
     if wet.is_empty() {
         return Err("no lake: no basin is deeper than 1 m and wider than 6 texels".into());
     }
