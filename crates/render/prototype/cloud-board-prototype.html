@@ -1,0 +1,657 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloud Look Board</title>
+<!--
+  PROTOTYPE, throwaway (#319, map #316 "Clouds and Weather").
+  Question: what should clouds look like on the Planet? Four radically different cloud
+  regimes, switchable via ?variant=A|B|C|D (and ?time=, ?view=), on a 320 km Planet with
+  stylised lower cloud layers. A WebGL2 ray marcher, not the engine: it shows the look,
+  not the engine's cost or method.
+-->
+<style>
+  :root {
+    --bg: #111018; --panel: rgba(16,14,24,.82); --line: rgba(255,255,255,.18);
+    --text: #f1ecf7; --muted: #b9b0c8; --accent: #ffc59a;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) { --bg: #111018; }
+  }
+  :root[data-theme="dark"] { --bg: #111018; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  .panel { position: fixed; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 12px; backdrop-filter: blur(6px); }
+  #controls { top: 12px; left: 12px; width: 260px; max-width: calc(100vw - 48px); }
+  #controls h1 { font-size: 13px; margin: 0 0 2px; letter-spacing: .06em; text-transform: uppercase; }
+  #controls .sub { color: var(--muted); margin-bottom: 8px; }
+  label { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 6px; margin: 5px 0; color: var(--muted); }
+  select, input[type=range] { width: 100%; }
+  select { background: #221f2e; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 3px; }
+  #state { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--text); white-space: pre-line; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  #desc { margin-top: 6px; color: var(--muted); }
+  #refs { top: 12px; right: 12px; width: 280px; max-width: calc(100vw - 48px); max-height: calc(100vh - 110px); overflow: auto; }
+  #refs summary { cursor: pointer; font-weight: 600; }
+  #refs a { color: var(--accent); }
+  #refs ul { padding-left: 16px; margin: 6px 0; }
+  #refs li { margin: 4px 0; }
+  #switcher { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 10px; background: #fff; color: #111;
+    border-radius: 999px; padding: 6px 8px; box-shadow: 0 6px 24px rgba(0,0,0,.45); font-weight: 600; }
+  #switcher button { border: 0; background: #111; color: #fff; width: 30px; height: 30px; border-radius: 50%; cursor: pointer; font-size: 15px; }
+  #switcher span { min-width: 190px; text-align: center; }
+  #err { position: fixed; inset: 40px; color: #ffb4b4; white-space: pre-wrap; font: 12px ui-monospace, monospace; display: none; }
+  @media (max-width: 700px) { #refs { display: none; } #controls { width: auto; right: 12px; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="controls" class="panel">
+  <h1>Cloud look board</h1>
+  <div class="sub">Prototype for #319. 320 km Planet, stylised low layers.</div>
+  <label>Time <select id="time">
+    <option value="hero">Hero (late afternoon)</option>
+    <option value="sunset">Sunset</option>
+    <option value="night">Night (Moon)</option>
+  </select></label>
+  <label>View <select id="view">
+    <option value="ground">On the ground</option>
+    <option value="inside">Inside a cloud</option>
+    <option value="above">A few km up</option>
+    <option value="orbit">Orbit (Zoom)</option>
+  </select></label>
+  <label>Cover <input id="cover" type="range" min="0.05" max="1" step="0.01"></label>
+  <label>Altitude × <input id="alt" type="range" min="0.5" max="2" step="0.05" value="1"></label>
+  <label>Wind drift <input id="anim" type="checkbox"></label>
+  <label>Resolution <input id="scale" type="range" min="0.25" max="1" step="0.05" value="0.5"></label>
+  <div id="desc"></div>
+  <div id="state"></div>
+</div>
+
+<div id="refs" class="panel">
+  <details open>
+    <summary>References and what to decide</summary>
+    <p><b>To decide:</b></p>
+    <ul>
+      <li>Which regime, or mix, a typical day has (A to D, or which parts of each).</li>
+      <li>The altitude scale (× on bases and tops).</li>
+      <li>How much of the sky is cloud on a typical day (cover).</li>
+      <li>Whether hero, sunset and night read right against the art direction (pastel, hazy; violet and mauve when dark).</li>
+    </ul>
+    <p><b>References</b> (links only; the images are third-party):</p>
+    <ul>
+      <li>Elements Engine reveal: fly-through cloud with the sun glowing through <a href="https://www.youtube.com/watch?v=1wa7rTm56bw&t=14s" target="_blank" rel="noopener">0:14</a>; puffy cumulus, lit tops, dark bases <a href="https://www.youtube.com/watch?v=1wa7rTm56bw&t=21s" target="_blank" rel="noopener">0:21</a>, <a href="https://www.youtube.com/watch?v=1wa7rTm56bw&t=26s" target="_blank" rel="noopener">0:26</a>.</li>
+      <li>Crystal Islands has <b>no clouds</b>: a clear blue-to-peach sky and warm haze. It is the reference for the sky between clouds, not for the clouds themselves.</li>
+      <li>Guerrilla, Nubis (Horizon Zero Dawn), SIGGRAPH 2015 and 2017 Advances: <a href="https://advances.realtimerendering.com/s2015/index.html" target="_blank" rel="noopener">2015</a>, <a href="https://advances.realtimerendering.com/s2017/index.html" target="_blank" rel="noopener">2017</a>; Nubis³ voxel clouds, <a href="https://advances.realtimerendering.com/s2023/index.html" target="_blank" rel="noopener">2023</a>.</li>
+    </ul>
+    <p style="color:var(--muted)">←/→ cycle the variants, H hides the panels. The image settles over about 24 frames when nothing moves.</p>
+  </details>
+</div>
+
+<div id="switcher">
+  <button id="prev" aria-label="Previous variant">←</button>
+  <span id="vlabel"></span>
+  <button id="next" aria-label="Next variant">→</button>
+</div>
+<pre id="err"></pre>
+
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+in vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }
+</script>
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+precision highp int;
+out vec4 o;
+uniform vec2 uRes;
+uniform vec3 uCam, uFwd, uRight, uUp;
+uniform float uTanHalf;
+uniform vec3 uSun, uSunCol, uZen, uHor;
+uniform float uNight, uExposure, uVis;
+uniform float uBase, uTop, uCover, uCell, uCirrus, uCirrusCov;
+uniform int uType;
+uniform float uTime, uFrame;
+uniform vec3 uSite, uNorth, uEast, uPuff;
+
+const float R = 320.0;      // the Planet's radius, km
+const float DENS = 28.0;    // extinction per km at density 1
+const float PI = 3.14159265;
+const mat3 M3 = mat3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64);
+
+uint hash3(uvec3 v) {
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return v.x ^ v.y ^ v.z;
+}
+float hp(vec3 i) { return float(hash3(uvec3(ivec3(i) + 65536))) * (1.0 / 4294967295.0); }
+float vnoise(vec3 p) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hp(i), b = hp(i + vec3(1,0,0)), c = hp(i + vec3(0,1,0)), d = hp(i + vec3(1,1,0));
+  float e = hp(i + vec3(0,0,1)), g = hp(i + vec3(1,0,1)), h = hp(i + vec3(0,1,1)), k = hp(i + vec3(1,1,1));
+  return mix(mix(mix(a,b,f.x), mix(c,d,f.x), f.y), mix(mix(e,g,f.x), mix(h,k,f.x), f.y), f.z);
+}
+float fbm(vec3 p, int oct) {
+  float s = 0.0, a = 0.5, n = 0.0;
+  for (int i = 0; i < 6; i++) { if (i >= oct) break; s += a * vnoise(p); n += a; p = M3 * p * 2.03; a *= 0.5; }
+  return s / n;
+}
+// Billows: puffy, rounded noise for the cloud shapes.
+float billow(vec3 p, int oct) {
+  float s = 0.0, a = 0.5, n = 0.0;
+  for (int i = 0; i < 4; i++) { if (i >= oct) break; s += a * (1.0 - abs(2.0 * vnoise(p) - 1.0)); n += a; p = M3 * p * 2.07; a *= 0.5; }
+  return s / n;
+}
+float ridged(vec3 p, int oct) {
+  float s = 0.0, a = 0.5, w = 1.0;
+  for (int i = 0; i < 6; i++) { if (i >= oct) break;
+    float n = 1.0 - abs(vnoise(p) * 2.0 - 1.0); n *= n; n *= w; w = clamp(n * 1.6, 0.0, 1.0);
+    s += n * a; p = M3 * p * 2.03; a *= 0.5; }
+  return s * 1.1;
+}
+float remap(float v, float a, float b, float c, float d) { return c + (v - a) / (b - a) * (d - c); }
+
+// Ray and sphere around the centre: (near, far), far < 0 when missed or behind.
+vec2 sphere(vec3 ro, vec3 rd, float r) {
+  float b = dot(ro, rd);
+  float lr = length(ro);
+  float c = (lr - r) * (lr + r);
+  float h = b * b - c;
+  if (h < 0.0) return vec2(-1.0, -1.0);
+  h = sqrt(h);
+  return vec2(-b - h, -b + h);
+}
+
+// ---- the Planet's ground (km above the sea; the sea itself is at 0) ----
+float terrainH(vec3 d, int oct) {
+  vec3 q = d * R;
+  vec3 s = q - uSite * R;
+  float ds = length(s);
+  float cont = fbm(q / 170.0, 4) - 0.53 + 0.5 * exp(-ds * ds / (80.0 * 80.0));
+  float land = smoothstep(-0.02, 0.06, cont);
+  float hills = fbm(q / 6.0, oct);
+  float rid = ridged(q / 20.0, oct);
+  float mtn = pow(rid, 2.2) * 2.6 * smoothstep(0.04, 0.28, cont);
+  float n = dot(s, uNorth), e = dot(s, uEast);
+  // A range 16 km north of the camera, to see the ground reach into the clouds.
+  mtn += 4.0 * exp(-pow((n - 16.0) / 5.0, 2.0)) * (0.5 + 0.5 * rid) * smoothstep(50.0, 22.0, abs(e));
+  float h = mix(cont * 5.0, 0.03 + hills * 0.28 + mtn, land);
+  return mix(0.05, h, smoothstep(1.5, 5.0, ds));
+}
+
+float marchTerrain(vec3 ro, vec3 rd, float tmax) {
+  vec2 b = sphere(ro, rd, R + 4.9);
+  if (b.y < 0.0) return -1.0;
+  float t = max(b.x, 0.0), tend = min(b.y, tmax);
+  for (int i = 0; i < 260; i++) {
+    if (t > tend) return -1.0;
+    vec3 p = ro + rd * t; float r = length(p);
+    int oct = t < 25.0 ? 5 : (t < 120.0 ? 4 : 3);
+    float f = r - (R + max(terrainH(p / r, oct), 0.0));
+    if (f < 0.0004 + t * 0.0004) return t;
+    t += max(f * 0.45, 0.0006 + t * 0.0006);
+  }
+  return t;
+}
+float marchTerrainSafe(vec3 ro, vec3 rd, float tmax) {
+  float t = marchTerrain(ro, rd, tmax);
+  if (t < 0.0) { vec2 s = sphere(ro, rd, R); if (s.x > 0.0 && s.x < tmax) t = s.x; }
+  return t;
+}
+
+// ---- clouds ----
+float cloudD(vec3 p, bool detail) {
+  float r = length(p);
+  float hk = r - R;
+  float hf = (hk - uBase) / (uTop - uBase);
+  if (hf <= 0.0 || hf >= 1.0) return 0.0;
+  vec3 dir = p / r;
+  vec3 wind = vec3(0.7, 0.0, 0.35) * uTime;
+  vec3 q = dir * R + wind;
+  float w = fbm(q / uCell, 3);
+  vec3 pd = dir * R - uPuff * R;
+  w += 0.45 * exp(-dot(pd, pd) / (uCell * uCell * 0.5));
+  float g, wh;
+  if (uType == 0) {        // cumulus: rounded tops
+    g = smoothstep(0.0, 0.08, hf) * smoothstep(1.0, 0.55, hf);
+    wh = w - hf * 0.22;
+  } else if (uType == 1) { // stratocumulus deck
+    g = smoothstep(0.0, 0.2, hf) * smoothstep(1.0, 0.65, hf);
+    wh = w;
+  } else if (uType == 2) { // towers with anvils
+    g = smoothstep(0.0, 0.05, hf) * smoothstep(1.0, 0.9, hf);
+    wh = w - hf * 0.12 + 0.22 * smoothstep(0.72, 0.9, hf);
+  } else {                 // sea of clouds: flat, soft top
+    g = smoothstep(0.0, 0.08, hf) * smoothstep(1.0, 0.7, hf);
+    wh = 0.55 + 0.45 * w;
+  }
+  float near = exp(-dot(dir * R - uSite * R, dir * R - uSite * R) / (40.0 * 40.0));
+  float synoptic = mix(clamp((fbm(dir * R / 110.0 + vec3(3.1), 3) - 0.25) * 4.0, 0.2, 2.0), 1.0, near);
+  float cov = clamp(uCover * synoptic, 0.0, 1.0);
+  float base = clamp(remap(wh, 1.0 - cov, 1.0, 0.0, 1.0), 0.0, 1.0) * g;
+  if (base <= 0.0) return 0.0;
+  vec3 pk = p + wind;
+  float sh = billow(pk / (uCell * 0.22), 3);
+  float d = clamp(remap(base, (1.0 - sh) * 0.55, 1.0, 0.0, 1.0), 0.0, 1.0);
+  if (detail && d > 0.0) {
+    float hi = fbm(pk / 0.12 + vec3(0.0, uTime * 0.6, 0.0), 2);
+    d = clamp(d - hi * 0.28 * (1.0 - d), 0.0, 1.0);
+  }
+  return d;
+}
+
+float hg(float c, float g) { float g2 = g * g; return (1.0 - g2) / (4.0 * PI * pow(1.0 + g2 - 2.0 * g * c, 1.5)); }
+
+vec3 sunScatter(float od, float cosT) {
+  vec3 s = vec3(0.0); float a = 1.0, b = 1.0, c = 1.0;
+  for (int k = 0; k < 4; k++) {
+    float ph = mix(hg(cosT, 0.75 * c), hg(cosT, -0.25 * c), 0.3);
+    s += b * ph * exp(-od * a);
+    a *= 0.45; b *= 0.62; c *= 0.5;
+  }
+  return s;
+}
+
+float sunOD(vec3 p) {
+  float od = 0.0, t = 0.0;
+  float steps[6] = float[6](0.06, 0.12, 0.24, 0.45, 0.8, 1.4);
+  for (int i = 0; i < 6; i++) { float dt = steps[i]; t += dt; od += cloudD(p + uSun * (t - dt * 0.5), false) * dt; }
+  return od * DENS;
+}
+
+bool sunBlockedByPlanet(vec3 p) { vec2 s = sphere(p, uSun, R - 0.5); return s.x > 0.0; }
+
+vec3 skyAmbient(float hf) { return mix(uHor * 0.45 + uZen * 0.35, uZen * 0.9 + uHor * 0.4, clamp(hf, 0.0, 1.0)); }
+
+// The clouds' segment of the shell [r0, r1] along a ray.
+vec2 shellSeg(vec3 ro, vec3 rd, float r0, float r1) {
+  float rc = length(ro);
+  vec2 ou = sphere(ro, rd, r1);
+  if (ou.y < 0.0) return vec2(-1.0);
+  vec2 inn = sphere(ro, rd, r0);
+  float ts, te;
+  if (rc < r0) { ts = inn.y; te = ou.y; }
+  else if (rc < r1) { ts = 0.0; te = inn.x > 0.0 ? inn.x : ou.y; }
+  else { ts = ou.x; te = inn.x > 0.0 ? inn.x : ou.y; }
+  return vec2(ts, te);
+}
+
+vec4 marchClouds(vec3 ro, vec3 rd, float ts, float te, float jit, bool far, out float depth) {
+  int N = far ? 56 : 80;
+  bool inside = ts <= 0.0;
+  float T = 1.0; vec3 L = vec3(0.0); depth = te; float wsum = 0.0, dsum = 0.0;
+  float cosT = dot(rd, uSun);
+  float len = te - ts;
+  for (int i = 0; i < 80; i++) {
+    if (i >= N) break;
+    float u = (float(i) + jit) / float(N);
+    float t = inside ? ts + len * u * u : ts + len * u;
+    float ds = inside ? len * 2.0 * max(u, 0.5 / float(N)) / float(N) : len / float(N);
+    vec3 p = ro + rd * t;
+    float d = cloudD(p, !far && t < 45.0);
+    if (d > 0.002) {
+      float sigma = d * DENS;
+      float hf = (length(p) - R - uBase) / (uTop - uBase);
+      float litA = uNight > 0.5 ? 1.0 : smoothstep(-0.15, 0.2, dot(p / length(p), uSun));
+      vec3 S = skyAmbient(hf) * (0.6 + 0.5 * hf) * litA;
+      if (!sunBlockedByPlanet(p)) S += uSunCol * sunScatter(sunOD(p), cosT);
+      float a = 1.0 - exp(-sigma * ds);
+      L += T * S * a;
+      wsum += T * a; dsum += T * a * t;
+      T *= 1.0 - a;
+      if (T < 0.01) break;
+    }
+  }
+  if (wsum > 0.0) depth = dsum / wsum;
+  return vec4(L, T);
+}
+
+float cloudShadow(vec3 p) {
+  vec2 s = shellSeg(p, uSun, R + uBase, R + uTop);
+  if (s.y <= 0.0) return 1.0;
+  float od = 0.0, ts = max(s.x, 0.0), len = min(s.y - ts, 12.0);
+  for (int i = 0; i < 5; i++) { float t = ts + len * (float(i) + 0.5) / 5.0; od += cloudD(p + uSun * t, false) * len / 5.0; }
+  return max(exp(-od * DENS * 0.5), 0.06);
+}
+
+vec3 stars(vec3 rd) {
+  vec3 g = floor(rd * 260.0);
+  float h = hp(g);
+  return vec3(smoothstep(0.996, 1.0, h)) * 0.9;
+}
+
+vec3 skyCol(vec3 rd, vec3 up, bool space) {
+  float sd = max(dot(rd, uSun), 0.0);
+  vec3 c;
+  if (space) {
+    c = vec3(0.004, 0.003, 0.008) + stars(rd);
+  } else {
+    float e = dot(rd, up);
+    c = mix(uHor, uZen, pow(clamp(e, 0.0, 1.0), 0.45));
+    if (e < 0.0) c = uHor * 0.85;
+    if (uNight > 0.5) c += stars(rd) * smoothstep(0.0, 0.3, e);
+    c += uSunCol * (0.010 * pow(sd, 5.0) + 0.05 * pow(sd, 90.0));
+  }
+  float disk = smoothstep(0.99985, 0.99993, sd);
+  c += disk * (uNight > 0.5 ? vec3(1.6, 1.6, 1.8) : uSunCol * 6.0);
+  return c;
+}
+
+vec3 groundCol(vec3 p, float t) {
+  float r = length(p); vec3 d = p / r;
+  int oct = t < 25.0 ? 5 : (t < 120.0 ? 4 : 3);
+  float h0 = terrainH(d, oct);
+  vec3 up = d;
+  float lit = smoothstep(-0.12, 0.2, dot(up, uSun));
+  float shadow = cloudShadow(p) * (sunBlockedByPlanet(p + up * 0.01) ? 0.0 : 1.0);
+  vec3 amb = mix(uHor, uZen, 0.6) * 0.55 * (uNight > 0.5 ? 1.0 : lit) * (1.0 - 0.45 * uCover);
+  if (h0 < 0.0) {
+    vec3 water = mix(vec3(0.10, 0.55, 0.62), vec3(0.03, 0.14, 0.35), smoothstep(0.0, 1.5, -h0));
+    float ndl = max(dot(up, uSun), 0.0);
+    vec3 refl = reflect(normalize(p - uCam), up);
+    float spec = pow(max(dot(refl, uSun), 0.0), 120.0) * 2.0;
+    return water * (uSunCol * ndl * shadow * 0.12 + amb) + uSunCol * spec * shadow * 0.1 + uHor * 0.08;
+  }
+  float e = max(0.004, t * 0.0015);
+  vec3 t1 = normalize(cross(abs(d.y) < 0.99 ? vec3(0,1,0) : vec3(1,0,0), d)), t2 = cross(d, t1);
+  float h1 = terrainH(normalize(d * R + t1 * e), oct), h2 = terrainH(normalize(d * R + t2 * e), oct);
+  vec3 n = normalize(d - t1 * (h1 - h0) / e - t2 * (h2 - h0) / e);
+  float slope = 1.0 - dot(n, d);
+  vec3 grass = vec3(0.26, 0.44, 0.19), dry = vec3(0.50, 0.47, 0.30), rock = vec3(0.48, 0.42, 0.40), snow = vec3(0.92, 0.94, 0.98), sand = vec3(0.85, 0.78, 0.58);
+  vec3 alb = mix(grass, dry, fbm(d * R / 9.0, 2));
+  alb = mix(alb, sand, smoothstep(0.03, 0.0, h0));
+  alb = mix(alb, rock, smoothstep(0.12, 0.3, slope));
+  alb = mix(alb, snow, smoothstep(2.9, 3.3, h0 + fbm(d * R / 2.0, 2) * 0.6) * smoothstep(0.45, 0.2, slope));
+  alb *= 0.85 + 0.3 * vnoise(d * R / 0.08);
+  float ndl = max(dot(n, uSun), 0.0);
+  return alb * (uSunCol * ndl * shadow / PI + amb);
+}
+
+float segIn(vec3 ro, vec3 rd, float r, float tmax) {
+  vec2 a = sphere(ro, rd, r);
+  if (a.y <= 0.0) return 0.0;
+  return max(min(a.y, tmax) - max(a.x, 0.0), 0.0);
+}
+// Haze-weighted path: thick in the lowest 3 km, thin up to 14 km.
+float airPath(vec3 ro, vec3 rd, float tmax) { return segIn(ro, rd, R + 3.0, tmax) + 0.25 * segIn(ro, rd, R + 14.0, tmax); }
+vec3 aces(vec3 x) { return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+
+void main() {
+  vec2 uv = (gl_FragCoord.xy + vec2(hp(vec3(gl_FragCoord.xy, uFrame)), hp(vec3(gl_FragCoord.yx, uFrame + 7.0))) - 0.5 * uRes) / uRes.y * 2.0;
+  vec3 rd = normalize(uFwd + uv.x * uRight * uTanHalf + uv.y * uUp * uTanHalf);
+  vec3 ro = uCam;
+  float camR = length(ro);
+  bool space = camR > R + 60.0;
+  vec3 up = ro / camR;
+  bool far = camR > R + 40.0;
+  float jit = hp(vec3(gl_FragCoord.xy * 1.37, uFrame * 3.1));
+
+  float tT = marchTerrainSafe(ro, rd, far ? 4000.0 : 400.0);
+  vec3 col; float hitT = tT > 0.0 ? tT : 1e9;
+  vec3 hitP = ro + rd * hitT;
+  if (tT > 0.0) col = groundCol(hitP, tT);
+  else col = skyCol(rd, up, space);
+
+  // Limb glow seen from space.
+  if (space) {
+    float b = length(cross(ro, rd));
+    float along = -dot(ro, rd);
+    if (along > 0.0) {
+      float a = b - R;
+      vec3 cp = ro + rd * along;
+      float lit = smoothstep(-0.25, 0.35, dot(normalize(cp), uSun));
+      if (tT < 0.0) col += uHor * exp(-max(a, 0.0) / 10.0) * 1.1 * lit;
+    }
+  }
+
+  // Aerial perspective: the path inside the lower 14 km of air.
+  float airLen = airPath(ro, rd, hitT);
+  float litP = tT > 0.0 ? smoothstep(-0.15, 0.25, dot(normalize(hitP), uSun)) : 1.0;
+  vec3 haze = (uHor + uSunCol * 0.03 * pow(max(dot(rd, uSun), 0.0), 6.0)) * (uNight > 0.5 ? 1.0 : litP);
+  float fog = 1.0 - exp(-airLen / uVis);
+  if (tT > 0.0) col = mix(col, haze, fog);
+
+  // Cirrus: a thin sheet.
+  vec4 cir = vec4(0.0);
+  if (uCirrusCov > 0.0) {
+    vec2 cs = sphere(ro, rd, R + uCirrus);
+    float tc = camR < R + uCirrus ? cs.y : cs.x;
+    if (cs.y > 0.0 && tc > 0.0 && tc < hitT) {
+      vec3 pc = ro + rd * tc; vec3 dc = normalize(pc);
+      vec3 qc = dc * R + vec3(1.2, 0.0, 0.5) * uTime;
+      float n = fbm(qc / vec3(14.0, 3.0, 4.0) + fbm(qc / 6.0, 2) * 1.5, 4);
+      float al = smoothstep(1.0 - uCirrusCov, 1.0, n) * 0.55;
+      float lit = smoothstep(-0.1, 0.2, dot(dc, uSun));
+      vec3 cc = (uSunCol * hg(dot(rd, uSun), 0.6) * 1.6 + uZen * 0.5 + uHor * 0.3) * (uNight > 0.5 ? 1.0 : lit);
+      cir = vec4(cc, al);
+    }
+  }
+  bool cirrusAbove = camR < R + uCirrus;
+  if (cirrusAbove) col = mix(col, cir.rgb, cir.a);
+
+  // The cumulus layer.
+  vec2 seg = shellSeg(ro, rd, R + uBase, R + uTop);
+  if (seg.y > 0.0) {
+    float ts = max(seg.x, 0.0);
+    float te = min(seg.y, hitT);
+    if (!far) te = min(te, ts + 90.0);
+    if (te > ts) {
+      float depth;
+      vec4 cl = marchClouds(ro, rd, ts, te, jit, far, depth);
+      float cfog = 1.0 - exp(-airPath(ro, rd, depth) / uVis);
+      vec3 cc = mix(cl.rgb, haze * (1.0 - cl.a), cfog);
+      col = col * cl.a + cc;
+    }
+  }
+  if (!cirrusAbove) col = mix(col, cir.rgb, cir.a);
+
+  col = aces(col * uExposure);
+  col = pow(col, vec3(1.0 / 2.2));
+  o = vec4(col, 1.0);
+}
+</script>
+
+<script>
+const R = 320;
+const VARIANTS = {
+  A: { name: 'Pastel cumulus fields', base: 0.6, top: 1.8, cover: 0.42, cell: 3.0, type: 0, cirrus: 0, cirrusCov: 0,
+       desc: 'Fair-weather cumulus: separate puffy clouds with lit tops and soft grey bases, about 0.6 to 1.8 km up. The Elements look.' },
+  B: { name: 'Layered decks', base: 0.45, top: 1.1, cover: 0.72, cell: 2.2, type: 1, cirrus: 5.5, cirrusCov: 0.55,
+       desc: 'A low stratocumulus deck with gaps, plus high cirrus streaks at about 5.5 km. More overcast, softer light, sky in the gaps.' },
+  C: { name: 'Towering giants', base: 0.8, top: 6.5, cover: 0.22, cell: 9.0, type: 2, cirrus: 0, cirrusCov: 0,
+       desc: 'Sparse towers from 0.8 to 6.5 km with spreading anvils. Huge and landmark-like from orbit; storms live here.' },
+  D: { name: 'Sea of clouds', base: 0.1, top: 0.9, cover: 0.92, cell: 4.0, type: 3, cirrus: 4.5, cirrusCov: 0.3,
+       desc: 'A low, flat, soft cloud sea that fills the lowlands below 0.9 km; the ranges stand above it. Seen from a peak, it is a white ocean.' },
+};
+const TIMES = {
+  hero:   { el: 16, az: 35,  sun: [12.0, 10.2, 7.8],  zen: [0.20, 0.34, 0.70], hor: [0.98, 0.78, 0.62], exp: 0.9, vis: 70, night: 0 },
+  sunset: { el: 3,  az: 20,  sun: [9.0, 5.0, 2.6],    zen: [0.28, 0.27, 0.52], hor: [1.0, 0.60, 0.40],  exp: 1.0, vis: 55, night: 0 },
+  night:  { el: 32, az: -40, sun: [1.1, 1.2, 1.6],    zen: [0.06, 0.04, 0.13], hor: [0.26, 0.16, 0.30], exp: 2.3, vis: 60, night: 1 },
+};
+const VIEWS = { ground: 'On the ground', inside: 'Inside a cloud', above: 'A few km up', orbit: 'Orbit (Zoom)' };
+
+const v3 = {
+  add: (a, b) => [a[0]+b[0], a[1]+b[1], a[2]+b[2]],
+  sub: (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]],
+  mul: (a, s) => [a[0]*s, a[1]*s, a[2]*s],
+  dot: (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2],
+  cross: (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]],
+  norm: (a) => { const l = Math.hypot(a[0], a[1], a[2]); return [a[0]/l, a[1]/l, a[2]/l]; },
+};
+const SITE = v3.norm([0.35, 0.85, 0.4]);
+const EAST = v3.norm(v3.cross([0, 0, 1], SITE));
+const NORTH = v3.norm(v3.cross(SITE, EAST));
+const rad = (d) => d * Math.PI / 180;
+
+const params = new URLSearchParams(location.search);
+const state = {
+  variant: VARIANTS[params.get('variant')] ? params.get('variant') : 'A',
+  time: TIMES[params.get('time')] ? params.get('time') : 'hero',
+  view: VIEWS[params.get('view')] ? params.get('view') : 'ground',
+  cover: null, alt: 1, anim: false, scale: 0.5, wind: 0,
+};
+
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false });
+const errBox = document.getElementById('err');
+function fail(msg) { errBox.style.display = 'block'; errBox.textContent = msg; }
+if (!gl) fail('WebGL2 is not available in this browser.');
+
+function compile(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { fail(gl.getShaderInfoLog(s)); throw new Error('shader'); }
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, document.getElementById('vs').textContent.trim()));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent.trim()));
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) fail(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(prog, 'a');
+gl.enableVertexAttribArray(loc);
+gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+const U = {};
+for (const n of ['uRes','uCam','uFwd','uRight','uUp','uTanHalf','uSun','uSunCol','uZen','uHor','uNight','uExposure','uVis','uBase','uTop','uCover','uCell','uCirrus','uCirrusCov','uType','uTime','uFrame','uSite','uNorth','uEast','uPuff'])
+  U[n] = gl.getUniformLocation(prog, n);
+
+function camera(V, alt) {
+  const mid = (V.base + V.top) / 2 * alt;
+  const puffSurf = v3.norm(v3.add(v3.mul(SITE, R), v3.mul(NORTH, 1.5)));
+  let pos, fwd, fov = 70;
+  if (state.view === 'ground') {
+    pos = v3.mul(SITE, R + 0.0518);
+    fwd = v3.norm(v3.add(v3.mul(NORTH, Math.cos(rad(7))), v3.mul(SITE, Math.sin(rad(7)))));
+  } else if (state.view === 'inside') {
+    // At the edge of a cloud, looking along it, so the inside and the open sky both show.
+    const edge = v3.norm(v3.sub(v3.mul(puffSurf, R), v3.mul(NORTH, V.cell * 0.85)));
+    pos = v3.mul(edge, R + mid);
+    const up = edge;
+    const n = v3.norm(v3.cross(up, EAST));
+    const look = v3.norm(v3.add(v3.mul(n, 0.85), v3.mul(EAST, 0.5)));
+    fwd = v3.norm(v3.add(v3.mul(look, Math.cos(rad(6))), v3.mul(up, Math.sin(rad(6)))));
+  } else if (state.view === 'above') {
+    const d = v3.norm(v3.sub(v3.mul(SITE, R), v3.mul(NORTH, 8)));
+    pos = v3.mul(d, R + V.top * alt + 2.5);
+    const n = v3.norm(v3.cross(d, EAST));
+    fwd = v3.norm(v3.add(v3.mul(n, Math.cos(rad(-22))), v3.mul(d, Math.sin(rad(-22)))));
+  } else {
+    const d = v3.norm(v3.sub(SITE, v3.mul(NORTH, 0.35)));
+    pos = v3.mul(d, R * 2.6);
+    fwd = v3.mul(d, -1);
+    fov = 52;
+  }
+  const upHint = state.view === 'orbit' ? NORTH : v3.norm(pos);
+  const right = v3.norm(v3.cross(fwd, upHint));
+  const up = v3.cross(right, fwd);
+  return { pos, fwd, right, up, fov, puffSurf };
+}
+
+function sunDir(T) {
+  const el = rad(T.el), az = rad(T.az);
+  return v3.norm(v3.add(v3.mul(v3.add(v3.mul(NORTH, Math.cos(az)), v3.mul(EAST, Math.sin(az))), Math.cos(el)), v3.mul(SITE, Math.sin(el))));
+}
+
+let frame = 0;
+const MAXF = 24;
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.max(64, Math.floor(innerWidth * dpr * state.scale));
+  canvas.height = Math.max(64, Math.floor(innerHeight * dpr * state.scale));
+  frame = 0;
+}
+window.addEventListener('resize', resize);
+
+function draw() {
+  const V = VARIANTS[state.variant], T = TIMES[state.time];
+  const cover = state.cover ?? V.cover;
+  const cam = camera(V, state.alt);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.uniform2f(U.uRes, canvas.width, canvas.height);
+  gl.uniform3fv(U.uCam, cam.pos); gl.uniform3fv(U.uFwd, cam.fwd); gl.uniform3fv(U.uRight, cam.right); gl.uniform3fv(U.uUp, cam.up);
+  gl.uniform1f(U.uTanHalf, Math.tan(rad(cam.fov / 2)));
+  gl.uniform3fv(U.uSun, sunDir(T)); gl.uniform3fv(U.uSunCol, T.sun); gl.uniform3fv(U.uZen, T.zen); gl.uniform3fv(U.uHor, T.hor);
+  gl.uniform1f(U.uNight, T.night); gl.uniform1f(U.uExposure, T.exp * (state.view === 'orbit' ? 0.7 : 1.0)); gl.uniform1f(U.uVis, T.vis);
+  gl.uniform1f(U.uBase, V.base * state.alt); gl.uniform1f(U.uTop, V.top * state.alt);
+  gl.uniform1f(U.uCover, cover); gl.uniform1f(U.uCell, V.cell);
+  gl.uniform1f(U.uCirrus, V.cirrus * state.alt); gl.uniform1f(U.uCirrusCov, V.cirrusCov);
+  gl.uniform1i(U.uType, V.type);
+  gl.uniform1f(U.uTime, state.wind); gl.uniform1f(U.uFrame, frame);
+  gl.uniform3fv(U.uSite, SITE); gl.uniform3fv(U.uNorth, NORTH); gl.uniform3fv(U.uEast, EAST); gl.uniform3fv(U.uPuff, state.view === 'inside' ? cam.puffSurf : [0, -1, 0]);
+  gl.enable(gl.BLEND);
+  gl.blendColor(0, 0, 0, 1 / (frame + 1));
+  gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+function showState() {
+  const V = VARIANTS[state.variant];
+  const cover = state.cover ?? V.cover;
+  const cam = camera(V, state.alt);
+  const altKm = Math.hypot(...cam.pos) - R;
+  const f = (x) => x.toFixed(2);
+  document.getElementById('vlabel').textContent = `${state.variant} (${V.name})`;
+  document.getElementById('desc').textContent = V.desc;
+  document.getElementById('state').textContent =
+    `variant ${state.variant}  ${V.name}\n` +
+    `layer   ${f(V.base * state.alt)} to ${f(V.top * state.alt)} km` + (V.cirrusCov ? `\ncirrus  ${f(V.cirrus * state.alt)} km` : '') + `\n` +
+    `cover   ${Math.round(cover * 100)}%   alt × ${state.alt.toFixed(2)}\n` +
+    `time    ${state.time}   view ${state.view}\n` +
+    `camera  ${altKm < 1 ? Math.round(altKm * 1000) + ' m' : altKm.toFixed(1) + ' km'} up\n` +
+    `frames  ${Math.min(frame, MAXF)}/${MAXF}` + (state.anim ? '  (drifting)' : '');
+}
+
+function syncURL() {
+  const p = new URLSearchParams({ variant: state.variant, time: state.time, view: state.view });
+  history.replaceState(null, '', '?' + p.toString());
+}
+
+const el = (id) => document.getElementById(id);
+function syncControls() {
+  el('time').value = state.time; el('view').value = state.view;
+  el('cover').value = state.cover ?? VARIANTS[state.variant].cover;
+  el('alt').value = state.alt; el('anim').checked = state.anim; el('scale').value = state.scale;
+}
+function changed() { frame = 0; syncURL(); showState(); }
+function setVariant(k) { state.variant = k; state.cover = null; syncControls(); changed(); }
+const keys = Object.keys(VARIANTS);
+function cycle(dir) { setVariant(keys[(keys.indexOf(state.variant) + dir + keys.length) % keys.length]); }
+el('prev').onclick = () => cycle(-1);
+el('next').onclick = () => cycle(1);
+el('time').onchange = (e) => { state.time = e.target.value; changed(); };
+el('view').onchange = (e) => { state.view = e.target.value; changed(); };
+el('cover').oninput = (e) => { state.cover = parseFloat(e.target.value); changed(); };
+el('alt').oninput = (e) => { state.alt = parseFloat(e.target.value); changed(); };
+el('anim').onchange = (e) => { state.anim = e.target.checked; changed(); };
+el('scale').oninput = (e) => { state.scale = parseFloat(e.target.value); resize(); changed(); };
+window.addEventListener('keydown', (e) => {
+  const t = document.activeElement;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  if (e.key === 'ArrowLeft') cycle(-1);
+  if (e.key === 'ArrowRight') cycle(1);
+});
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.1); last = now;
+  if (state.anim) { state.wind += dt * 0.6; frame = 0; }
+  if (frame < MAXF || state.anim) { draw(); frame++; showState(); }
+  requestAnimationFrame(loop);
+}
+function setUI(on) { for (const id of ['controls','refs','switcher']) el(id).style.display = on ? '' : 'none'; }
+let uiOn = params.get('ui') !== '0';
+setUI(uiOn);
+window.addEventListener('keydown', (e) => { if (e.key === 'h' || e.key === 'H') { uiOn = !uiOn; setUI(uiOn); } });
+syncControls(); resize(); syncURL(); showState();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
