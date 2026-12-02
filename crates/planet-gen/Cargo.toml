@@ -7,9 +7,12 @@ publish.workspace = true
 [dependencies]
 brick-store.workspace = true
 machine.workspace = true
+# The Biome table (`biomes.toml`) names Materials as `materials.toml` does and is read as TOML
+# (#293); neither touches the GPU. `toml` is configured as in `materials`.
+materials.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+toml = { version = "1.1.6", default-features = false, features = ["std", "serde", "parse"] }
 
 [dev-dependencies]
-# The generator only places Materials the shared table defines (checked in its tests).
-materials.workspace = true
 # Writes the world map's debug images (examples/world_map.rs).
 png = "0.18.1"

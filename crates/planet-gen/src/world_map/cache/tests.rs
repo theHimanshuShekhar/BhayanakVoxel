@@ -156,7 +156,7 @@ fn a_texel_that_cannot_be_is_corrupt_even_with_the_checksum_of_what_it_is() {
     let dir = Dir::new();
     store(&dir.0, &fresh()).unwrap();
     let mut bytes = fs::read(dir.file()).unwrap();
-    bytes[HEADER + 4] = 9;
+    bytes[HEADER + 4] = 200;
     let end = bytes.len() - 8;
     let sum = checksum(&bytes[HEADER..end]);
     bytes[end..].copy_from_slice(&sum.to_le_bytes());
@@ -302,13 +302,11 @@ fn the_key_follows_the_build_and_not_only_the_version() {
         (
             "biome",
             changed(|t| {
-                t.biome = if t.biome == Biome::Snow {
-                    Biome::Desert
-                } else {
-                    Biome::Snow
-                }
+                t.biome = BiomeId(t.biome.0 ^ 1);
             }),
         ),
+        ("temperature", changed(|t| t.temperature ^= 1)),
+        ("moisture", changed(|t| t.moisture ^= 1)),
         (
             "regions",
             changed(|t| t.regions = Regions((t.regions.0 + 1) % 16)),
@@ -325,7 +323,7 @@ fn the_key_follows_the_build_and_not_only_the_version() {
     let map = fresh();
     store(&dir.0, &map).unwrap();
     let mut bytes = fs::read(dir.file()).unwrap();
-    bytes[12..20].copy_from_slice(&changed(|t| t.biome = Biome::Volcanic).to_le_bytes());
+    bytes[12..20].copy_from_slice(&changed(|t| t.biome = BiomeId(t.biome.0 ^ 1)).to_le_bytes());
     fs::write(dir.file(), bytes).unwrap();
     assert!(matches!(
         load(&dir.0, SEED, SIZE, TEST_RADIUS),

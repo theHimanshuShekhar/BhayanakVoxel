@@ -44,12 +44,13 @@ pub use crystals::{
 use brick_store::{BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VoxelCoord};
 
 pub use crate::SOIL;
+use crate::biomes::{self, BiomeId};
 use crate::caves::{self, Caves, Tube};
 use crate::cost::ExtraCost;
 use crate::detail::{self, Detail};
 use crate::rivers::{self, Near};
 use crate::world_map::{
-    Biome, ElevationCell, Fields, Relief, SEA_LEVEL, Texel, WORLD_RADIUS, WorldMap, units, voxels,
+    ElevationCell, Fields, Relief, SEA_LEVEL, Texel, WORLD_RADIUS, WorldMap, units, voxels,
 };
 use crate::{Corners, distance, par_bricks};
 
@@ -153,48 +154,10 @@ impl Shape {
 /// Material), the depths written in metres. The last ends at [`STRATA_DEPTH`].
 type Strata = [(i32, Material)];
 
-const TEMPERATE: &Strata = &[
-    (voxels(0.4), GRASSY_SOIL),
-    (voxels(4.0), SOIL),
-    (voxels(12.0), CLAY),
-    (voxels(30.0), LIMESTONE),
-    (STRATA_DEPTH, SHALE),
-];
-const DESERT: &Strata = &[
-    (voxels(1.0), SAND),
-    (voxels(12.0), SANDSTONE),
-    (voxels(30.0), LIMESTONE),
-    (STRATA_DEPTH, SHALE),
-];
-const SNOWY: &Strata = &[
-    (voxels(0.6), SNOW),
-    (voxels(4.0), ICE),
-    (voxels(10.0), GRAVEL),
-    (voxels(30.0), SHALE),
-    (STRATA_DEPTH, GRANITE),
-];
-const VOLCANIC: &Strata = &[
-    (voxels(0.6), BASALT),
-    (voxels(3.0), OBSIDIAN),
-    (voxels(30.0), BASALT),
-    (STRATA_DEPTH, GRANITE),
-];
-const SEABED: &Strata = &[
-    (voxels(0.4), SAND),
-    (voxels(6.0), CLAY),
-    (voxels(30.0), LIMESTONE),
-    (STRATA_DEPTH, SHALE),
-];
-
-/// The strata of the ground in a biome, or of the sea floor.
-fn strata(biome: Biome, seabed: bool) -> &'static Strata {
-    match (seabed, biome) {
-        (true, _) => SEABED,
-        (_, Biome::Temperate) => TEMPERATE,
-        (_, Biome::Desert) => DESERT,
-        (_, Biome::Snow) => SNOWY,
-        (_, Biome::Volcanic) => VOLCANIC,
-    }
+/// The strata of the ground in a Biome (#293): the row's surface, subsoil, bands and bedrock in
+/// the Biome table. A sea floor is the strata of its own Biome row (the ocean's).
+fn strata(biome: BiomeId) -> &'static Strata {
+    &biomes::table().get(biome).strata
 }
 
 /// The Material at `depth` Voxels below the ground in `strata`: deep rock below them.
@@ -213,7 +176,7 @@ fn one_layer(strata: &Strata, shallow: f64, deep: f64) -> Option<Material> {
     .then_some(material)
 }
 
-/// Thickness of the ice on the top of polar seas, those the world map marks as snow, in Voxels:
+/// Thickness of the ice on the top of polar seas, those whose Biome row has `sea_ice`, in Voxels:
 /// 60 cm.
 const ICE_THICKNESS: f64 = voxels(0.6) as f64;
 
@@ -233,6 +196,9 @@ const SPAWN_ELEVATIONS: std::ops::RangeInclusive<i16> =
 /// How many places of the world map, chosen from the seed, the Spawn tries before it goes through
 /// the map's lattice.
 const SPAWN_TRIES: u64 = 4096;
+
+/// The Biomes (by name in `biomes.toml`) that the Spawn's first choice is in: temperate country.
+const SPAWN_BIOMES: [&str; 3] = ["Meadow", "Temperate forest", "Lush valley"];
 
 /// Salt of the Spawn's tries, so that they are not the world map's own randomness.
 const SPAWN_SALT: u64 = 0x510e_527f_ade6_82d1;
@@ -344,7 +310,7 @@ struct GroundBounds {
     /// How far below the ground the bank Material may go: 0, or [`rivers::BANK_DEPTH`] where a
     /// river or lake is near.
     bank: f64,
-    biome: Biome,
+    biome: BiomeId,
     cell: Option<ElevationCell>,
     /// The strata of the ground, if it is all land or all sea floor.
     strata: Option<&'static Strata>,
@@ -645,7 +611,7 @@ impl Planet {
         fields: Fields,
         size: f64,
         cache: &mut detail::Cache,
-        biome: Option<Biome>,
+        biome: Option<BiomeId>,
     ) -> Option<Material> {
         let sea = self.shape.sea;
         let relief = self.relief_at(point, radius, fields, size, cache);
@@ -658,15 +624,16 @@ impl Planet {
             if radius >= sea {
                 return (radius <= sea + relief.water).then_some(WATER);
             }
-            let frozen = radius >= sea - ICE_THICKNESS && biome() == Biome::Snow;
+            let frozen = radius >= sea - ICE_THICKNESS && biomes::table().get(biome()).sea_ice;
             return Some(if frozen { ICE } else { WATER });
         }
         if relief.bank && depth < rivers::BANK_DEPTH {
             // The bank of a river and the shore of a lake: one Material for now (#294 gives each
-            // Biome its own), sand, or gravel where the map's old Biome is Snow.
-            return Some(if biome() == Biome::Snow { GRAVEL } else { SAND });
+            // Biome its own), sand, or gravel where the Biome's surface is snow.
+            let snowy = biomes::table().get(biome()).surface == SNOW;
+            return Some(if snowy { GRAVEL } else { SAND });
         }
-        Some(at_depth(strata(biome(), height < 0.0), depth))
+        Some(at_depth(strata(biome()), depth))
     }
 
     /// Whether a river or a lake can reach the brick at `coord` of mip `level`, or the Voxels
@@ -786,7 +753,7 @@ impl Planet {
                 && (far < sea - ICE_THICKNESS
                     || self
                         .single_texel(&corners)
-                        .is_some_and(|texel| texel.biome != Biome::Snow))
+                        .is_some_and(|texel| !biomes::table().get(texel.biome).sea_ice))
             {
                 return Brick::solid(WATER);
             }
@@ -804,7 +771,7 @@ impl Planet {
                 // Below the ground, all land or all sea floor, and one stratum if it is all in
                 // one biome, which it is if the corners are in one texel.
                 if let Some(texel) = self.single_texel(&corners) {
-                    let strata = strata(texel.biome, high < 0.0);
+                    let strata = strata(texel.biome);
                     if let Some(material) = one_layer(strata, shallowest, deepest) {
                         return Brick::solid(material);
                     }
@@ -955,7 +922,7 @@ impl Planet {
             bank: if reached { rivers::BANK_DEPTH } else { 0.0 },
             biome: texel.biome,
             cell: self.map.elevation_cell(&corners),
-            strata: (low >= 0.0 || high < 0.0).then(|| strata(texel.biome, high < 0.0)),
+            strata: (low >= 0.0 || high < 0.0).then(|| strata(texel.biome)),
         })
     }
 
@@ -1127,6 +1094,10 @@ impl Planet {
                 )
             })
         };
+        // The Biomes a Spawn is in (#262, until #296 rewrites the Spawn): temperate country.
+        let spawn_biomes = SPAWN_BIOMES.map(|name| {
+            (biomes::table().find(name)).expect("the Biome table has the Spawn's Biomes")
+        });
         let spots = move || seeded().chain(lattice());
         let ground = |&(face, i, j): &(usize, u32, u32)| {
             let texel = self.map.texel(face, i, j);
@@ -1143,7 +1114,7 @@ impl Planet {
         spots()
             .map(|spot| ground(&spot))
             .find(|(texel, point)| {
-                texel.biome == Biome::Temperate
+                spawn_biomes.contains(&texel.biome)
                     && SPAWN_ELEVATIONS.contains(&texel.elevation)
                     && relief(*point) <= GENTLE
                     && clear(point)
@@ -1708,7 +1679,7 @@ impl BrickSource for RegionSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world_map::{Biome, PEAK, SEA_LEVEL, TEST_MAP_SIZE, TEST_RADIUS, Texel};
+    use crate::world_map::{PEAK, SEA_LEVEL, TEST_MAP_SIZE, TEST_RADIUS, Texel};
     use brick_store::VOXELS_PER_METRE;
     use std::sync::OnceLock;
 
@@ -1717,6 +1688,11 @@ mod tests {
     const SIZE: u32 = TEST_MAP_SIZE;
     /// Voxels around the spawn the tests take: the world map of the tests is too coarse for more.
     const SPAWN_REACH: i32 = 100;
+
+    /// The id of the Biome called `name` in the table.
+    fn named(name: &str) -> BiomeId {
+        biomes::table().find(name).expect(name)
+    }
 
     pub(super) fn planet() -> &'static Planet {
         static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -1813,7 +1789,8 @@ mod tests {
 
     #[test]
     fn every_biome_has_strata_that_end_where_the_deep_rock_begins() {
-        for strata in [TEMPERATE, DESERT, SNOWY, VOLCANIC, SEABED] {
+        for id in biomes::table().ids() {
+            let strata = strata(id);
             assert!(strata.windows(2).all(|w| w[0].0 < w[1].0));
             assert_eq!(strata.last().unwrap().0, STRATA_DEPTH);
         }
@@ -1857,7 +1834,7 @@ mod tests {
 
     #[test]
     fn a_column_on_temperate_land_goes_deep_rock_shale_limestone_clay_soil_grass_then_air() {
-        let d = find(|t| t.biome == Biome::Temperate && (120..240).contains(&t.elevation));
+        let d = find(|t| t.biome == named("Meadow") && (120..240).contains(&t.elevation));
         let surface = planet().ground_height(d);
         let runs = column(d, surface - 1040.0, surface + 40.0);
         let found: Vec<_> = runs.iter().map(|r| r.1).collect();
@@ -1878,20 +1855,20 @@ mod tests {
             column(d, surface - 2.0, surface + 3.0)[0].1
         };
         assert_eq!(
-            top(|t| t.biome == Biome::Temperate && t.elevation >= 40),
+            top(|t| t.biome == named("Meadow") && t.elevation >= 40),
             Some(GRASSY_SOIL)
         );
         assert_eq!(
-            top(|t| t.biome == Biome::Desert && t.elevation >= 40),
+            top(|t| t.biome == named("Desert dunes") && t.elevation >= 40),
             Some(SAND)
         );
         assert_eq!(
-            top(|t| t.biome == Biome::Snow && t.elevation >= 40),
+            top(|t| t.biome == named("Snowy plains") && t.elevation >= 40),
             Some(SNOW)
         );
         assert_eq!(
-            top(|t| t.biome == Biome::Volcanic && t.elevation >= 40),
-            Some(BASALT)
+            top(|t| t.biome == named("Savanna") && t.elevation >= 40),
+            Some(Material(21))
         );
     }
 
@@ -1919,13 +1896,9 @@ mod tests {
                 })
                 .expect("the test map has such a column")
         };
-        let all = [
-            Biome::Temperate,
-            Biome::Desert,
-            Biome::Snow,
-            Biome::Volcanic,
-        ]
-        .map(below);
+        let all = ["Meadow", "Desert dunes", "Snowy plains", "Savanna"]
+            .map(named)
+            .map(below);
         for (k, a) in all.iter().enumerate() {
             assert_eq!(a[0], DEEP_ROCK);
             assert!(a.len() >= 5, "{a:?}");
@@ -1935,7 +1908,7 @@ mod tests {
 
     #[test]
     fn an_ocean_column_is_seabed_then_water_up_to_sea_level_then_air() {
-        let d = find(|t| t.elevation < -160);
+        let d = find(|t| t.biome == named("Warm shelf") && t.elevation < -160);
         let surface = planet().ground_height(d);
         let runs = column(d, surface - 6.0, 60.0);
         let found: Vec<_> = runs.iter().map(|r| r.1).collect();
@@ -1983,9 +1956,9 @@ mod tests {
     fn lines() -> Vec<[f64; 3]> {
         let mut lines = vec![[1.0, 0.0, 0.0], [0.3, -0.5, 0.8], [-0.2, -0.9, -0.4]];
         for pick in [
-            (|t: &Texel| t.biome == Biome::Desert) as fn(&Texel) -> bool,
-            |t| t.biome == Biome::Snow && t.elevation > 0,
-            |t| t.biome == Biome::Volcanic,
+            (|t: &Texel| t.biome == named("Desert dunes")) as fn(&Texel) -> bool,
+            |t| t.biome == named("Snowy plains") && t.elevation > 0,
+            |t| t.biome == named("Glacial peaks"),
             |t| t.elevation < -120,
             |t| (0..16).contains(&t.elevation),
             |t| t.elevation > 3200,
@@ -2094,7 +2067,14 @@ mod tests {
     fn the_spawn_is_on_gentle_temperate_land_with_air_above_it() {
         let spawn = planet().spawn(SPAWN_REACH);
         assert!(planet().ground_height(spawn) >= f64::from(voxels(10.0)));
-        assert_eq!(planet().map().sample(spawn).biome, Biome::Temperate);
+        assert!(
+            SPAWN_BIOMES.contains(
+                &biomes::table()
+                    .get(planet().map().sample(spawn).biome)
+                    .name
+                    .as_str()
+            )
+        );
         let radius = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
         let voxel = |dr| planet().voxel(along(spawn, radius + dr));
         assert!(voxel(-3.0).is_some_and(|m| m != WATER));
@@ -2735,21 +2715,21 @@ mod tests {
         // the top is another biome's.
         let flat = |t: &Texel| t.rough < 100;
         let temperate =
-            find(|t| t.biome == Biome::Temperate && (120..240).contains(&t.elevation) && flat(t));
-        // On lowland and not on a peak, and flat (the eroded land has no volcanic texel under 70
+            find(|t| t.biome == named("Meadow") && (120..240).contains(&t.elevation) && flat(t));
+        // On lowland and not on a peak, and flat (the eroded land has no steep texel under 70
         // of 255 rough, #291): the detail roughens the ground with its height
         // (see `detail`), and a line down a steep slope enters a Voxel at its edge, which is not
         // its top.
         let low =
-            |t: &Texel, biome| t.biome == biome && (40..400).contains(&t.elevation) && flat(t);
-        let snow = find(|t| low(t, Biome::Snow));
-        let desert = find(|t| low(t, Biome::Desert));
-        let volcanic = find(|t| low(t, Biome::Volcanic));
+            |t: &Texel, name| t.biome == named(name) && (40..400).contains(&t.elevation) && flat(t);
+        let snow = find(|t| low(t, "Snowy plains"));
+        let desert = find(|t| low(t, "Desert dunes"));
+        let savanna = find(|t| low(t, "Savanna"));
         for (direction, top, levels) in [
             (temperate, GRASSY_SOIL, 9),
             (snow, SNOW, 9),
             (desert, SAND, 7),
-            (volcanic, BASALT, 6),
+            (savanna, Material(21), 6),
         ] {
             for level in 1..=levels {
                 assert_eq!(
@@ -2863,11 +2843,11 @@ mod tests {
 
     #[test]
     fn a_polar_sea_is_ice_on_water_on_the_sea_floor() {
-        let d = find(|t| t.biome == Biome::Snow && t.elevation < -120);
+        let d = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
         let surface = planet().ground_height(d);
         let runs = column(d, surface - 6.0, 60.0);
         let found: Vec<_> = runs.iter().map(|r| r.1).collect();
-        assert_eq!(found, [Some(SAND), Some(WATER), Some(ICE), None]);
+        assert_eq!(found, [Some(GRAVEL), Some(WATER), Some(ICE), None]);
         // The ice is a thin sheet at sea level: the sea's top 60 cm.
         assert!((runs[2].0 + ICE_THICKNESS).abs() <= 2.0, "{runs:?}");
         assert!(runs[3].0.abs() <= 2.0, "{runs:?}");
@@ -2881,7 +2861,7 @@ mod tests {
             }
         }
         // A sea that is not polar has no ice.
-        let warm = find(|t| t.biome == Biome::Temperate && t.elevation < -120);
+        let warm = find(|t| t.biome == named("Warm shelf") && t.elevation < -120);
         let found: Vec<_> = column(warm, -60.0, 60.0).iter().map(|r| r.1).collect();
         assert_eq!(found, [Some(WATER), None]);
     }
@@ -3309,12 +3289,12 @@ mod tests {
     fn bricks_over_the_ground_of_every_biome_and_across_its_strata_and_cells_are_their_voxels() {
         let map = planet().map();
         let mut places = vec![
-            find(|t| t.biome == Biome::Temperate),
-            find(|t| t.biome == Biome::Desert),
-            find(|t| t.biome == Biome::Snow && !t.is_ocean()),
-            find(|t| t.biome == Biome::Volcanic),
+            find(|t| t.biome == named("Meadow")),
+            find(|t| t.biome == named("Desert dunes")),
+            find(|t| t.biome == named("Snowy plains")),
+            find(|t| t.biome == named("Arid peaks")),
             find(|t| t.is_ocean()),
-            find(|t| t.is_ocean() && t.biome == Biome::Snow),
+            find(|t| t.biome == named("Frozen sea")),
         ];
         // On texel centres, where the cells of the elevation's interpolation meet (so that a
         // brick there is across the edge of a cell and reads its elevation as `elevation_at`
