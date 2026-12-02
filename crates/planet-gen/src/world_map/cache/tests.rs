@@ -244,6 +244,35 @@ fn the_file_is_the_same_whatever_the_threads_that_wrote_and_read_it() {
 }
 
 #[test]
+fn the_key_knows_the_erosion_mode_that_a_probe_of_16_texels_cannot_show() {
+    // Every mode runs a map this small at full size, so amplify's 20 steps and coarse to fine's
+    // 17 and 3 make the same probe, and a cache of the one was read for the other (#291, round 2):
+    // the mode is in the key beside the probe.
+    use erosion::{ErosionMode, key_of};
+    let amplify = key_of(ErosionMode::Amplify { steps: 20 });
+    let coarse = key_of(ErosionMode::CoarseToFine {
+        coarse: 17,
+        fine: 3,
+    });
+    assert_ne!(amplify, coarse);
+    assert_ne!(
+        coarse,
+        key_of(ErosionMode::CoarseToFine {
+            coarse: 18,
+            fine: 3
+        })
+    );
+    assert_ne!(
+        coarse,
+        key_of(ErosionMode::CoarseToFine {
+            coarse: 17,
+            fine: 4
+        })
+    );
+    assert_eq!(erosion::key(), key_of(ErosionMode::DEFAULT));
+}
+
+#[test]
 fn the_key_follows_the_build_and_not_only_the_version() {
     let real = |radius| WorldMap::with_threads(PROBE.0, PROBE.1, radius, 1).0;
     let key = build_key_of(real, TEST_RADIUS);

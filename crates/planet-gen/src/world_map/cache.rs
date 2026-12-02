@@ -9,7 +9,8 @@
 //!
 //! * **The key** is the seed, [`GENERATOR_VERSION`], the map's size and radius, and [`build_key`]:
 //!   the hash of a tiny map (16 texels along a face) made by the build itself at the radius, with
-//!   [`params_hash`] (its main constants) mixed in. The tiny map is made with the noise's salts, the
+//!   [`params_hash`] (its main constants, and the erosion's mode, which a probe of 16 texels cannot
+//!   show) mixed in. The tiny map is made with the noise's salts, the
 //!   erosion, the normalisation, the biomes and the drainage as they are, so a change to **any
 //!   input of the build** that reaches a texel is another key even if [`GENERATOR_VERSION`] was not
 //!   bumped for it, and nothing stale is loaded. (It is a few milliseconds a launch, and a probe
@@ -134,7 +135,7 @@ pub fn path_in(dir: &Path, seed: u64) -> PathBuf {
 /// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 12] = [
+    let numbers: [u64; 13] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
         landform::OCEAN_SHARE.to_bits(),
@@ -147,6 +148,7 @@ pub fn params_hash() -> u64 {
         u64::from(landform::model_size(PROBE.1)),
         PROBE.0,
         u64::from(plates::MAX_PLATES as u32),
+        erosion::key(),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }

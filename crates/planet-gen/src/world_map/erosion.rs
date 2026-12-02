@@ -104,6 +104,27 @@ const KDT: f64 = 0.03;
 /// The most that a texel of the strongest collision belt rises in a step, in metres.
 const UPLIFT_METRES: f64 = 6.0;
 
+/// What the cache's key knows of the erosion (`cache::params_hash`): the mode the build uses and
+/// the two constants of a step. The key's probe is a map of 16 texels, which every mode runs at
+/// full size (`erosion::run`), so the probe cannot tell amplify's 20 steps from the 17 and 3 of
+/// coarse to fine, and a cache of the one would have been read as the other's.
+pub(super) fn key() -> u64 {
+    key_of(ErosionMode::DEFAULT)
+}
+
+/// [`key`] of `mode`.
+pub(super) fn key_of(mode: ErosionMode) -> u64 {
+    let (kind, a, b) = match mode {
+        ErosionMode::Amplify { steps } => (1, steps as u64, 0),
+        ErosionMode::CoarseToFine { coarse, fine } => (2, coarse as u64, fine as u64),
+    };
+    [kind, a, b, KDT.to_bits(), UPLIFT_METRES.to_bits()]
+        .into_iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, w| {
+            (h ^ w).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+}
+
 /// The arrays of a step, allocated once for the run: the receivers, the surface, the donors a
 /// texel waits for, the order of the texels, and the fill's two arrays, which the step uses again
 /// as the drainage area (`scratch.roots`) and the heights it is solving for (`scratch.levels`)
