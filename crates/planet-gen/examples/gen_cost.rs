@@ -24,10 +24,12 @@
 //! 1. **the spawn ring**, at the Spawn (`Planet::spawn`): the gated figure;
 //! 2. **a range**, at the world map's highest texel: the dearest ground a flight crosses;
 //! 3. **a coast**, at the land texel in the middle of the land that has sea beside it (in the map's
-//!    order): a ring half land and half sea.
+//!    order): a ring half land and half sea;
+//! 4. **a river** (#292), at the land texel in the middle of the big rivers (drainage 160) in the
+//!    map's order, where bricks sample a river: the cost of the channels, which the others do not see.
 //!
-//! The second and the third are fixed by the map and not gated (spec, "Decided with the owner"
-//! 8). A build ticket that makes a cost depend on where the ring is reads all three.
+//! The others are fixed by the map and not gated (spec, "Decided with the owner"
+//! 8). A build ticket that makes a cost depend on where the ring is reads them all.
 //!
 //! The time is wall time on one thread of whatever else the machine is doing: run it on a quiet
 //! machine, and read the spread with the median. `--profile low-end` does not apply (the bench is
@@ -39,7 +41,7 @@ use std::time::Instant;
 use brick_store::VOXELS_PER_METRE;
 use planet_gen::planet::Planet;
 use planet_gen::world_map::cache;
-use planet_gen::world_map::{Relief, SEA_LEVEL, WORLD_RADIUS, WorldMap};
+use planet_gen::world_map::{NO_LAKE, Relief, SEA_LEVEL, WORLD_RADIUS, WorldMap};
 
 /// The client's seed (`bins/client`).
 const SEED: u64 = 0xB4A7_A9AC;
@@ -109,6 +111,9 @@ struct Measured {
     /// What finding the rivers and lakes that can reach a brick cost alone, in µs a brick, as the
     /// median of the runs: the part of the cost that every brick pays for them.
     scan_micros: f64,
+    /// The median µs a brick of those with a river or a lake near, and of those without: the cost
+    /// of the channels, from the same set (NaN if the set has none of one).
+    water_micros: (f64, f64),
     micros: Vec<f64>,
 }
 
@@ -175,12 +180,34 @@ fn measure(
         })
         .collect();
     scans.sort_by(f64::total_cmp);
+    let (wet, dry): (Vec<_>, Vec<_>) = coords
+        .iter()
+        .copied()
+        .partition(|&coord| planet.water_near(0, coord));
+    let each = |set: &[brick_store::BrickCoord]| {
+        if set.is_empty() {
+            return f64::NAN;
+        }
+        let mut times: Vec<f64> = (0..runs)
+            .map(|_| {
+                let started = Instant::now();
+                for &coord in set {
+                    std::hint::black_box(planet.brick(coord));
+                }
+                started.elapsed().as_secs_f64() * 1e6 / set.len() as f64
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        times[times.len() / 2]
+    };
+    let water_micros = (each(&wet), each(&dry));
     Measured {
         name,
         height_m,
         bricks: coords.len(),
         full: all.len(),
         scan_micros: scans[scans.len() / 2],
+        water_micros,
         near_water: coords
             .iter()
             .filter(|&&coord| planet.water_near(0, coord))
@@ -202,11 +229,12 @@ fn ground_of(planet: &Planet, face: usize, i: u32, j: u32) -> [f64; 3] {
 /// The texel of the highest elevation (the first in the map's order), and the land texel in the
 /// middle of the coastal ones in the map's order, both of whole-map scans on one thread (a few
 /// tens of ms at 2048).
-fn fixed_places(map: &WorldMap) -> ((usize, u32, u32), (usize, u32, u32)) {
+fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 3] {
     let size = map.size();
     let mut highest = (0, 0, 0);
     let mut high = i16::MIN;
     let mut coast = Vec::new();
+    let mut rivers = Vec::new();
     for face in 0..6 {
         for j in 0..size {
             for i in 0..size {
@@ -214,6 +242,10 @@ fn fixed_places(map: &WorldMap) -> ((usize, u32, u32), (usize, u32, u32)) {
                 if texel.elevation > high {
                     high = texel.elevation;
                     highest = (face, i, j);
+                }
+                // A big river (drainage 160, 1 000 texels) on land with no lake (#292).
+                if texel.elevation >= SEA_LEVEL && texel.drainage >= 160 && texel.lake == NO_LAKE {
+                    rivers.push((face, i, j));
                 }
                 if texel.elevation < SEA_LEVEL || i == 0 || j == 0 || i + 1 == size || j + 1 == size
                 {
@@ -229,7 +261,8 @@ fn fixed_places(map: &WorldMap) -> ((usize, u32, u32), (usize, u32, u32)) {
         }
     }
     let coast = coast.get(coast.len() / 2).copied().unwrap_or(highest);
-    (highest, coast)
+    let river = rivers.get(rivers.len() / 2).copied().unwrap_or(highest);
+    [highest, coast, river]
 }
 
 fn main() {
@@ -271,13 +304,14 @@ fn main() {
             "stretched"
         }
     );
-    let (highest, coast) = fixed_places(&map);
+    let [highest, coast, river] = fixed_places(&map);
     let planet = Planet::new(map);
     let spawn = planet.spawn(options.reach);
     let places = [
         ("spawn ring", spawn),
         ("range", ground_of(&planet, highest.0, highest.1, highest.2)),
         ("coast", ground_of(&planet, coast.0, coast.1, coast.2)),
+        ("river", ground_of(&planet, river.0, river.1, river.2)),
     ];
     println!(
         "generating on one thread, {} runs of each set, ring of {} m{}",
@@ -323,6 +357,13 @@ fn main() {
             } else {
                 ""
             }
+        );
+    }
+    println!("median us a brick with water near / without, in the same set:");
+    for m in &measured {
+        println!(
+            "  {:<12} {:>7.2} / {:.2}",
+            m.name, m.water_micros.0, m.water_micros.1
         );
     }
     if let Some(path) = &options.json {
