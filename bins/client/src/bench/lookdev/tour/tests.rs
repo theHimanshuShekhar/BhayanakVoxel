@@ -170,7 +170,6 @@ fn what_the_map_does_not_have_yet_is_reported_missing_with_the_ticket_that_adds_
         ("volcano", "#299"),
         ("sky island", "#303"),
         ("underground river", "#300"),
-        ("lake", "#291"),
     ] {
         let why = why(name);
         assert!(why.contains(ticket) && why.contains("no"), "{name}: {why}");

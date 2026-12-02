@@ -525,20 +525,28 @@ impl WorldMap {
             let direction = centre(size, face, i, j);
             let elevation = eroded[index];
             let biome = biome(seed, noise, direction, elevation);
+            let family = if elevation < SEA_LEVEL {
+                Family::Ocean
+            } else {
+                reclassify(
+                    &eroded,
+                    size,
+                    index,
+                    Family::from_number(family[index]).unwrap_or(Family::Plains),
+                    routed.drainage[index],
+                )
+            };
             Texel {
                 elevation,
                 erosion: (i32::from(base[index]) - i32::from(elevation)) as i16,
                 biome,
                 regions: regions(seed, noise, direction),
-                family: if elevation < SEA_LEVEL {
-                    Family::Ocean
-                } else {
-                    Family::from_number(family[index]).unwrap_or(Family::Plains)
-                },
+                family,
                 variant: variant[index],
                 rough: roughness(
                     slope(&eroded, size, units, index),
                     biome,
+                    family,
                     routed.drainage[index],
                 ),
                 drainage: routed.drainage[index],
@@ -1144,7 +1152,7 @@ fn slope(heights: &[i16], size: u32, radius_units: i32, index: usize) -> f64 {
 /// at the full size, so a tenth of it is at the top; the old terrain, on the 12 km column, was
 /// over 0.12 nearly everywhere, and this one is over it on a fifth of the land). Only sums,
 /// products and quotients, so the same on every machine.
-fn roughness(slope: f64, biome: Biome, drainage: u8) -> u8 {
+fn roughness(slope: f64, biome: Biome, family: Family, drainage: u8) -> u8 {
     let steep = (slope / 0.2).min(1.0);
     let biome = match biome {
         Biome::Volcanic => 1.0,
@@ -1153,7 +1161,69 @@ fn roughness(slope: f64, biome: Biome, drainage: u8) -> u8 {
         Biome::Desert => 0.65,
     };
     let valley = 1.0 - 0.5 * f64::from(drainage) / 255.0;
-    ((0.3 + 0.7 * steep) * biome * valley * 255.0 + 0.5) as u8
+    // The families that the erosion and the landform model make smooth (#291): a valley's floor
+    // and a tableland's top; a canyon's walls are as rough as the slope says.
+    let family = match family {
+        Family::Valley | Family::Plateau => 0.85,
+        Family::Plains | Family::Coast => 0.92,
+        _ => 1.0,
+    };
+    ((0.3 + 0.7 * steep) * biome * valley * family * 255.0 + 0.5) as u8
+}
+
+/// How far a texel is looked at from either side to find the walls of a channel, in texels.
+const WALL_REACH: usize = 4;
+/// The drainage (16 x log2 of the texels) at which a texel is in a channel that a valley or a canyon
+/// can be: 96 is 64 texels and 112 is 128.
+const VALLEY_DRAINAGE: u8 = 96;
+const CANYON_DRAINAGE: u8 = 112;
+/// How far the ground rises on both sides of a channel within [`WALL_REACH`] texels (about 1 km at
+/// 2048): 60 m for a valley, 250 m for a canyon.
+const VALLEY_WALLS: i32 = units(60.0);
+const CANYON_WALLS: i32 = units(250.0);
+
+/// The family of a land texel once the land is eroded (#291): a canyon is a channel (where much
+/// drains) with walls that rise `CANYON_WALLS` on both sides, a valley one with walls of
+/// `VALLEY_WALLS`, so they follow the carved land and not the noise lines of the shape stage. The
+/// other families are the landform model's, but for the model's own canyons and valleys that the
+/// eroded land does not bear out, which are what their height says: a range high up, a coast at the
+/// sea, plains between. Texels near a face's edge keep the model's family.
+fn reclassify(heights: &[i16], size: u32, index: usize, model: Family, drainage: u8) -> Family {
+    let (_, i, j) = split(size, index);
+    let (i, j, s) = (i as usize, j as usize, size as usize);
+    let here = i32::from(heights[index]);
+    let carved = matches!(model, Family::Canyon | Family::Valley);
+    if i >= WALL_REACH && j >= WALL_REACH && i + WALL_REACH < s && j + WALL_REACH < s {
+        // The rise on both sides, along the axes and the diagonals: the greatest of the lesser.
+        let reach = WALL_REACH as isize;
+        let at = |di: isize, dj: isize| {
+            i32::from(heights[(index as isize + dj * s as isize + di) as usize])
+        };
+        let walls = [(reach, 0), (0, reach), (reach, reach), (reach, -reach)]
+            .into_iter()
+            .map(|(a, b)| (at(a, b) - here).min(at(-a, -b) - here))
+            .max()
+            .unwrap_or(0);
+        if drainage >= CANYON_DRAINAGE && walls >= CANYON_WALLS {
+            return Family::Canyon;
+        }
+        if drainage >= VALLEY_DRAINAGE && walls >= VALLEY_WALLS {
+            return Family::Valley;
+        }
+    } else if !carved {
+        return model;
+    }
+    if carved {
+        if here >= units(1200.0) {
+            Family::Range
+        } else if here < units(30.0) {
+            Family::Coast
+        } else {
+            Family::Plains
+        }
+    } else {
+        model
+    }
 }
 
 /// The biome at a texel: cold at the poles and on high ground, dry in a band of subtropical

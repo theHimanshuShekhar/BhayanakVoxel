@@ -53,7 +53,7 @@ impl ErosionMode {
 
 /// `K dt` of a step: `F = K dt sqrt(texels that drain through)` for a river, whatever the size of
 /// the map (the area and the width of a texel cancel).
-const KDT: f64 = 0.0035;
+const KDT: f64 = 0.04;
 /// The most that a texel of the strongest collision belt rises in a step, in metres.
 const UPLIFT_METRES: f64 = 6.0;
 
