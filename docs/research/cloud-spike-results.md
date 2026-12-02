@@ -201,11 +201,10 @@ Orbit/Zoom:
   table above the orbit cloud time is dominated by the shadow map's refresh and says nothing about the
   impostor. The error's differences between fade distances are in the noise (jitter at a still camera)
   at this haze.
-  A haze-free sweep (the clouds seen from orbit in clear air) was not run: say so if #324 needs it. Two
-  traps found: a direct march needs steps no coarser than the cloud's detail or it saturates (a 6 km
-  step on a 1.2 km shell turned the whole frame white before the 300 m cap); and the impostor has to
-  apply the haze at its own front depth (it was unhazed and showed as dark smudges against the hazy
-  terrain).
+  A haze-free sweep (the clouds seen from orbit in clear air) was not run: say so if #324 needs it. One
+  trap found: the impostor has to apply the haze at its own front depth (it was unhazed and showed as
+  dark smudges against the hazy terrain). The steps are capped at 300 m so that a far march cannot
+  saturate on one sample of a thin cloud.
 
 ## Trouble that changes #322's approach
 
