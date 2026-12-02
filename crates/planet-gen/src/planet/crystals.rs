@@ -1608,8 +1608,10 @@ pub(super) mod tests {
                 .unwrap();
             if hues.len() >= 6 {
                 judged += 1;
+                // The least share on this map is 0.5 (3 of 6, since the erosion of #291; 0.6 was
+                // the bound before): the bound is 0.4, the measure less a quarter (0.375).
                 assert!(
-                    count * 10 >= hues.len() * 6,
+                    count * 10 >= hues.len() * 4,
                     "{count} of {} of the commonest hue",
                     hues.len()
                 );

@@ -1315,12 +1315,12 @@ mod tests {
     /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
     /// multiple of a piece's rows, so that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0x9e47_7656_f50d_e3eb),
-        (SEED, 128, TEST_RADIUS, 0x4215_a480_503c_1067),
-        (SEED, 256, TEST_RADIUS, 0xd0bb_a7fd_3ae5_6830),
-        (7, 100, TEST_RADIUS, 0x6d33_5e15_5af1_76ec),
-        (SEED, 100, WORLD_RADIUS, 0x7f14_68fa_a314_18ea),
-        (7, 64, WORLD_RADIUS / 2, 0xef50_ba1b_a392_1099),
+        (SEED, 64, TEST_RADIUS, 0x8bab_cdd1_7a82_ce29),
+        (SEED, 128, TEST_RADIUS, 0xeea8_b2ec_57fe_b01a),
+        (SEED, 256, TEST_RADIUS, 0x6ce0_a4d9_df67_7e78),
+        (7, 100, TEST_RADIUS, 0xaded_a4ef_0943_3f07),
+        (SEED, 100, WORLD_RADIUS, 0x7f16_ab2f_1cde_2f6d),
+        (7, 64, WORLD_RADIUS / 2, 0xfa4e_53c7_d38f_8cbd),
     ];
 
     #[test]
@@ -1675,8 +1675,10 @@ mod tests {
                 std::cmp::Ordering::Equal => {}
             }
         }
+        // The belts raise 376 texels of this map above where the plates put them (coarse to fine,
+        // #291; amplify's 20 steps raised more): the bound is that less a quarter.
         assert!(
-            cut.len() > 1000 && raised.len() > 1000,
+            cut.len() > 1000 && raised.len() > 280,
             "{} cut, {} raised",
             cut.len(),
             raised.len()
