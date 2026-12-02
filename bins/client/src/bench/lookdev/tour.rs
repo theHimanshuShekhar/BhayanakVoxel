@@ -765,9 +765,10 @@ fn underground_river(_: &Tour) -> Result<Found, String> {
     not_yet("underground river", "#300")
 }
 
-/// The biggest lake (#291): the texels under a lake (the map's `lake` level) that are joined by a
-/// side, the most of them, seen from 500 m above the shore farthest from its middle, looking at the
-/// middle of the water.
+/// The biggest lake (#291): a body of water is the texels under a lake (the map's `lake` level) that
+/// are joined by a side or a corner at the same level (a lake is one level; two that touch at
+/// different levels are two), and the one with the most of them is seen from 500 m above the shore
+/// farthest from its middle, looking at the middle of the water.
 fn lake(t: &Tour) -> Result<Found, String> {
     let (w, map) = (t.world, t.world.map);
     let size = map.size() as usize;
@@ -785,7 +786,7 @@ fn lake(t: &Tour) -> Result<Found, String> {
     if wet.is_empty() {
         return Err("no lake: no basin is deeper than 1 m and wider than 6 texels".into());
     }
-    // Union-find over the sorted texels, the smaller index the root.
+    // Union-find over the sorted texels, the smaller index the root, joining the texels of a level.
     let mut parent: Vec<u32> = (0..wet.len() as u32).collect();
     fn root(parent: &mut [u32], mut k: u32) -> u32 {
         while parent[k as usize] != k {
@@ -795,8 +796,14 @@ fn lake(t: &Tour) -> Result<Found, String> {
         k
     }
     for (k, &(face, i, j)) in wet.iter().enumerate() {
-        for side in [1, 3] {
-            if let Ok(m) = wet.binary_search(&map.neighbour(face, i, j, side)) {
+        let level = map.texel(face, i, j).lake;
+        for slot in 0..8 {
+            let Some(next) = map.neighbour8(face, i, j, slot) else {
+                continue;
+            };
+            if let Ok(m) = wet.binary_search(&next)
+                && map.texel(next.0, next.1, next.2).lake == level
+            {
                 let (a, b) = (root(&mut parent, k as u32), root(&mut parent, m as u32));
                 parent[a.max(b) as usize] = a.min(b);
             }
@@ -833,9 +840,10 @@ fn lake(t: &Tour) -> Result<Found, String> {
     let level = f64::from(map.texel(face, i, j).lake) / f64::from(ELEVATION_UNITS_PER_METRE);
     let (s, m) = (direction(shore.0), middle);
     let km2 = texels as f64 * w.area_km2() / (6.0 * (size * size) as f64);
+    let bodies = count.iter().filter(|&&c| c > 0).count();
     Ok(Found {
         note: format!(
-            "{texels} texels (about {km2:.0} km2) under a lake at {level:.0} m, at {}; {} lakes' texels in all",
+            "{texels} texels (about {km2:.0} km2) under a lake at {level:.0} m, at {}; {bodies} lakes of {} texels in all",
             degrees(m),
             wet.len()
         ),

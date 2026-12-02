@@ -397,7 +397,7 @@ pub(super) fn fill(
     let mut level = vec![i32::MIN; basins];
     let mut seen = vec![false; basins];
     // The roots: the sea, then the lowest pit of each part that the sea does not reach (a map with
-    // no sea, or an island of land that is closed: it keeps its pit's height).
+    // no sea: it keeps its pit's height; the lowest by height, and by texel for equal heights).
     let mut order: Vec<u32> = Vec::with_capacity(basins);
     let mut visit = |root: u32, order: &mut Vec<u32>, seen: &mut [bool], level: &mut [i32]| {
         if seen[root as usize] {
@@ -426,8 +426,12 @@ pub(super) fn fill(
         }
     };
     visit(0, &mut order, &mut seen, &mut level);
-    for b in 1..basins as u32 {
-        visit(b, &mut order, &mut seen, &mut level);
+    if order.len() < basins {
+        let mut rest: Vec<u32> = (1..basins as u32).filter(|&b| !seen[b as usize]).collect();
+        rest.sort_unstable_by_key(|&b| (pit_height[b as usize], b));
+        for b in rest {
+            visit(b, &mut order, &mut seen, &mut level);
+        }
     }
     // 5. The surface: the ground, or the water of its basin if that is higher. A pit's level is
     // kept at the pit's texel, which only a root is ever looked up by.

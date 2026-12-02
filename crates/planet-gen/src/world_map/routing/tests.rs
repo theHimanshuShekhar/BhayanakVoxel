@@ -188,3 +188,23 @@ fn rounds_walk_the_same_texels_on_any_threads_and_back_in_the_order_of_the_round
         assert_eq!(seen.len(), 8191);
     }
 }
+
+#[test]
+fn on_a_map_with_no_sea_the_water_drains_to_the_lowest_pit_not_the_lowest_texel() {
+    // Two pits in a plain of 50, the one with the lower texel index the higher: the lowest pit (by
+    // height) is the root, so its water stays at its own height, and the other fills.
+    let size = 16;
+    let count = 6 * (size as usize).pow(2);
+    let mut heights = vec![50i32; count];
+    let (high_pit, low_pit) = (300, 900);
+    heights[high_pit] = 20;
+    heights[low_pit] = 5;
+    let grid = Grid::new(size);
+    let (mut surface, scratch) = (vec![0; count], Scratch::new(count));
+    fill(&heights, grid, 2, &scratch, &mut surface, false);
+    assert_eq!(
+        surface[low_pit], 5,
+        "the lowest pit is the root: no water over it"
+    );
+    assert!(surface[high_pit] > 20, "the other pit is filled");
+}

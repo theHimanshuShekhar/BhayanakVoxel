@@ -30,7 +30,7 @@
 //! Writing is to a temporary file in the same folder and a rename, so a launch that is killed
 //! in the middle leaves the old file or none, not half of one; a write that fails (a read-only
 //! disk, no room) is said and costs nothing, as the map is made. A temporary file that a killed
-//! launch left (201 MB) is deleted by the next write once it is [`STALE_TEMPORARY`] old, and the
+//! launch left (352 MB) is deleted by the next write once it is [`STALE_TEMPORARY`] old, and the
 //! folder keeps the [`MOST_MAPS`] maps used last (a hit counts as a use) and deletes the rest, so it
 //! cannot grow with every seed that was ever played.
 
@@ -53,7 +53,8 @@ const CHUNK: usize = 8 << 20;
 const ENCODE_PIECE: usize = (1 << 19) / TEXEL_BYTES * TEXEL_BYTES;
 /// Bytes of a piece of the checksum.
 pub const CHECKSUM_PIECE: usize = 1 << 20;
-/// The maps (a file each, about 201 MB at the real size) that the folder keeps: the ones used last.
+/// The maps (a file each, about 352 MB at the real size: 14 bytes a texel) that the folder keeps: the
+/// ones used last.
 pub const MOST_MAPS: usize = 3;
 /// How old a temporary file of a write must be to be one that a launch that was killed left.
 pub const STALE_TEMPORARY: Duration = Duration::from_secs(5 * 60);

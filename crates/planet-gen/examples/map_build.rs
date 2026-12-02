@@ -41,6 +41,22 @@ fn usage() -> ((f64, f64), u64) {
     (cpu, peak / 1024)
 }
 
+/// The resident set now, in MiB.
+fn resident() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmRSS:"))?
+                .split_whitespace()
+                .nth(1)?
+                .parse::<u64>()
+                .ok()
+        })
+        .unwrap_or(0)
+        / 1024
+}
+
 /// The CPU ticks (user + system) of each live thread of the process now, by thread id, and the
 /// process's own total (which keeps the threads that have ended).
 fn thread_ticks() -> (std::collections::HashMap<String, u64>, u64) {
@@ -86,9 +102,10 @@ fn sample(ms: u64, from: Instant) {
                 })
                 .count();
             println!(
-                "  t {:6.2} s  cpu {:5.0}%  busy threads (alive throughout) {busy}",
+                "  t {:6.2} s  cpu {:5.0}%  busy threads (alive throughout) {busy}  resident {} MiB",
                 from.elapsed().as_secs_f64(),
-                (all - last_all) as f64 * 1000.0 / ms as f64
+                (all - last_all) as f64 * 1000.0 / ms as f64,
+                resident()
             );
             (last, last_all) = (now, all);
         }

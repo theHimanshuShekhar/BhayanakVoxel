@@ -585,20 +585,72 @@ fn erosion_report(map: &WorldMap) {
         at(0.99),
         at(1.0)
     );
-    // Lakes: connected texels under a lake, four neighbours.
+    // Lakes: a body of water is the texels under a lake that touch, by a side or a corner, at the
+    // same level (the routing's own lakes: a lake that another spills into rises with it and is
+    // one body). The pieces of four-connected texels, which are more of them, are given to compare.
     let mask: Vec<bool> = texels.iter().map(|t| t.lake != NO_LAKE).collect();
-    let labels = label(map, &mask);
-    let mut sizes = std::collections::BTreeMap::<u32, usize>::new();
-    for &l in labels.iter().filter(|&&l| l != u32::MAX) {
-        *sizes.entry(l).or_default() += 1;
+    let pieces = label(map, &mask)
+        .iter()
+        .filter(|&&l| l != u32::MAX)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let mut parent: Vec<u32> = (0..count as u32).collect();
+    fn root(parent: &mut [u32], mut k: u32) -> u32 {
+        while parent[k as usize] != k {
+            parent[k as usize] = parent[parent[k as usize] as usize];
+            k = parent[k as usize];
+        }
+        k
     }
-    let mut biggest: Vec<usize> = sizes.values().copied().collect();
-    biggest.sort_unstable_by(|a, b| b.cmp(a));
+    for k in (0..count).filter(|&k| mask[k]) {
+        let (face, i, j) = split(size, k);
+        for slot in 0..8 {
+            if let Some((f, a, b)) = map.neighbour8(face, i, j, slot) {
+                let other = index_of(size, f, a, b);
+                if mask[other] && texels[other].lake == texels[k].lake {
+                    let (x, y) = (root(&mut parent, k as u32), root(&mut parent, other as u32));
+                    parent[x.max(y) as usize] = x.min(y);
+                }
+            }
+        }
+    }
+    // Each body's texels and its depth: the water's level over the lowest ground under it.
+    let mut bodies = std::collections::BTreeMap::<u32, (usize, i16, i16)>::new();
+    for k in (0..count).filter(|&k| mask[k]) {
+        let e = bodies
+            .entry(root(&mut parent, k as u32))
+            .or_insert((0, texels[k].lake, i16::MAX));
+        e.0 += 1;
+        e.2 = e.2.min(texels[k].elevation);
+    }
+    let mut sizes: Vec<usize> = bodies.values().map(|b| b.0).collect();
+    let mut depths: Vec<f64> = bodies.values().map(|b| metres(b.1 - b.2)).collect();
+    sizes.sort_unstable();
+    depths.sort_unstable_by(f64::total_cmp);
+    let q = |v: &[f64], p: f64| v[((v.len() - 1) as f64 * p) as usize];
+    let sizes_f: Vec<f64> = sizes.iter().map(|&n| n as f64).collect();
     println!(
-        "lakes: {} bodies of water, {} texels under a lake, the biggest {:?} texels",
-        sizes.len(),
+        "lakes: {} bodies of water at one level (8-connected; {pieces} pieces of 4-connected texels), {} texels under a lake, the biggest {:?} texels",
+        bodies.len(),
         mask.iter().filter(|&&m| m).count(),
-        &biggest[..biggest.len().min(6)]
+        sizes.iter().rev().take(6).collect::<Vec<_>>()
+    );
+    println!(
+        "  size (texels) at 0/25/50/75/90/99/100%: {:.0} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0}; depth (m) at the same: {:.1} {:.1} {:.1} {:.1} {:.1} {:.1} {:.1}",
+        q(&sizes_f, 0.0),
+        q(&sizes_f, 0.25),
+        q(&sizes_f, 0.5),
+        q(&sizes_f, 0.75),
+        q(&sizes_f, 0.9),
+        q(&sizes_f, 0.99),
+        q(&sizes_f, 1.0),
+        q(&depths, 0.0),
+        q(&depths, 0.25),
+        q(&depths, 0.5),
+        q(&depths, 0.75),
+        q(&depths, 0.9),
+        q(&depths, 0.99),
+        q(&depths, 1.0),
     );
     for (name, threshold) in [
         ("a river (16 x log2 >= 96, 64 texels)", 96u8),
