@@ -358,7 +358,7 @@ For the owner. None is filed (the ticket said to list them).
 
 10. **The stream-power erosion is partly serial (#291):** the `stream` stage is 17.3 s of the 38.5 s
     of a cold full-size build on 8 threads and runs at 340 to 370% of the 8 cores (the plates and
-    shape stages run at 780 to 800%); 19.0 s of the 56.6 s on the low end. Each of the 20 steps is
+    shape stages run at 780 to 800%); 20.4 s of the 56.6 s on the low end. Each of the 20 steps is
     0.87 s: the basin fill 0.21 s, the receivers 0.10 s, the levels 0.16 s, the area 0.18 s and the
     solve 0.19 s. A level needs the level before it, and of 1 180 levels 1 080 are under 8 192
     texels (4.2 million of the 11.3 million land texels) and run on one thread. **Follow-up:** the

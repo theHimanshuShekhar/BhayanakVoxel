@@ -233,22 +233,19 @@ fn surface_place(
             };
             let (at, (axis, sign)) = match against(air) {
                 Some(face) => (air, face),
-                None => {
-                    let open = (0..3)
-                        .flat_map(|a| [(a, 1i32), (a, -1i32)])
-                        .map(|(a, sign)| {
-                            let mut n = here;
-                            n[a] += sign;
-                            n
-                        })
-                        .filter(|&n| !solid(n))
-                        .filter_map(|n| against(n).map(|face| (n, face)))
-                        .max_by(|(_, (a, sa)), (_, (b, sb))| {
-                            (-direction[*a] * f64::from(*sa))
-                                .total_cmp(&(-direction[*b] * f64::from(*sb)))
-                        })?;
-                    open
-                }
+                None => (0..3)
+                    .flat_map(|a| [(a, 1i32), (a, -1i32)])
+                    .map(|(a, sign)| {
+                        let mut n = here;
+                        n[a] += sign;
+                        n
+                    })
+                    .filter(|&n| !solid(n))
+                    .filter_map(|n| against(n).map(|face| (n, face)))
+                    .max_by(|(_, (a, sa)), (_, (b, sb))| {
+                        (-direction[*a] * f64::from(*sa))
+                            .total_cmp(&(-direction[*b] * f64::from(*sb)))
+                    })?,
             };
             let mut face = [0i8; 3];
             face[axis] = sign as i8;
