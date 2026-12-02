@@ -437,8 +437,11 @@ pub fn table() -> &'static BiomeTable {
 mod tests {
     use super::*;
 
-    fn built_in_text() -> &'static str {
-        BUILT_IN
+    /// The table's text with Unix line endings: a checkout on Windows may have CRLF, and the
+    /// edits below match text that has a line break in it. The loader reads either (see
+    /// `crlf_and_lf_are_the_same_table`).
+    fn built_in_text() -> String {
+        BUILT_IN.replace("\r\n", "\n")
     }
 
     fn parse(text: &str) -> Result<BiomeTable, LoadError> {
@@ -558,7 +561,7 @@ mod tests {
 
     #[test]
     fn the_hash_follows_every_edit_of_the_table() {
-        let base = parse(built_in_text()).unwrap().content_hash();
+        let base = parse(&built_in_text()).unwrap().content_hash();
         assert_eq!(base, table().content_hash());
         for (from, to) in [
             (
@@ -577,6 +580,16 @@ mod tests {
             let edited = built_in_text().replacen(from, to, 1);
             assert_ne!(parse(&edited).unwrap().content_hash(), base, "{from}");
         }
+    }
+
+    #[test]
+    fn crlf_and_lf_are_the_same_table() {
+        let lf = built_in_text();
+        let crlf = lf.replace('\n', "\r\n");
+        assert_eq!(
+            parse(&crlf).expect("CRLF loads").content_hash(),
+            parse(&lf).unwrap().content_hash()
+        );
     }
 
     #[test]
