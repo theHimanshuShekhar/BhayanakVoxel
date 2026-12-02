@@ -274,6 +274,8 @@ fn counted(
             "density_evals_per_ray": per(Counters::DENSITY_EVALS, Counters::RAYS),
             "grid_hit_share": per(Counters::GRID_HITS, Counters::LIGHT_SAMPLES),
             "impostor_rays": r[Counters::IMPOSTOR_RAYS],
+            "bad_pixels": r[Counters::BAD],
+            "radiance_max": f32::from_bits(r[Counters::L_MAX]),
             "inside_cloud_share": per(Counters::INSIDE, Counters::PIXELS),
             "cloud_pixel_share": per(Counters::CLOUD_PIXELS, Counters::PIXELS),
             "history": {
@@ -329,9 +331,11 @@ fn base_settings(c: &CloudArgs, low: bool) -> CloudSettings {
         octaves: c.octaves.unwrap_or(if low { 1 } else { 2 }),
         grid: false,
         shadows: false,
+        temporal: !c.no_temporal,
         impostor_m: (c.impostor_km * 1000.0) as f32,
         light_steps: if low { 4 } else { 6 },
         near_steps: if low { 40 } else { 64 },
+        step_growth: 0.016,
         ..CloudSettings::OFF
     }
 }
@@ -846,9 +850,30 @@ fn orbit_zoom(
     let path = move |i: u32| route.camera_at(i.min(n - 1), n);
     let sun = sun_at(&path(n - 1), case.sun);
     gpu.set_sun(sun);
+    // A fixed exposure and no bloom: the path runs from space to the ground and the auto-exposure
+    // adapts over seconds, so each configuration would be judged at the exposure its predecessor
+    // left; the comparison is of the clouds, at one exposure.
+    gpu.set_stages(render::Stages {
+        exposure: false,
+        bloom: false,
+        ..render::Stages::default()
+    });
     let mut configs_json = serde_json::Map::new();
     // The settings to try: the configurations, and the impostor sweep on the first.
-    let mut tries: Vec<(String, CloudSettings)> = cfgs.to_vec();
+    // The truth of the sweep is a dense march: a 12 m step with no growth, up to 128 samples.
+    let mut tries: Vec<(String, CloudSettings)> = Vec::new();
+    if let Some((_, first)) = cfgs.first() {
+        tries.push((
+            "dense-direct".to_string(),
+            CloudSettings {
+                step_growth: 0.0,
+                near_steps: 128,
+                impostor_m: 0.0,
+                ..*first
+            },
+        ));
+    }
+    tries.extend(cfgs.iter().cloned());
     if let Some((name, first)) = cfgs.first() {
         for km in [0.0, 8.0, 16.0, 32.0, 64.0, 128.0] {
             tries.push((
@@ -906,7 +931,7 @@ fn orbit_zoom(
             .filter(|v| v.is_finite())
             .collect();
         let clouds: Vec<f64> = per_frame.iter().map(|p| p.3).collect();
-        // Error against the first (impostor-off) run's frames, on the keyframes.
+        // Error against the dense direct march's frames, on the keyframes.
         let mut errors = Vec::new();
         let mut images = Vec::new();
         for &kf in &key_frames {
@@ -937,6 +962,14 @@ fn orbit_zoom(
                 );
             }
         }
+        let key_counters: Vec<Value> = key_frames
+            .iter()
+            .map(|&kf| {
+                let cam = path(kf);
+                let k = counted(gpu, &|_| cam, cfg, 4);
+                k.json
+            })
+            .collect();
         let sample: Vec<Value> = per_frame
             .iter()
             .step_by((per_frame.len() / 24).max(1))
@@ -949,6 +982,7 @@ fn orbit_zoom(
                 "cloud_ms": {"mean": mean(&clouds), "p99": percentile(&clouds, 0.99), "max": percentile(&clouds, 1.0)},
                 "mean_abs_error_vs_no_impostor_at_keyframes": errors,
                 "path_samples": sample,
+                "keyframe_counters": key_counters,
             }),
         );
         eprintln!(
@@ -960,6 +994,17 @@ fn orbit_zoom(
                 .map(|e| (e * 1000.0).round() / 1000.0)
                 .collect::<Vec<_>>()
         );
+    }
+    // The same keyframes with the clouds off, for the eye.
+    for (k, &kf) in key_frames.iter().enumerate() {
+        gpu.set_clouds(CloudSettings::OFF);
+        gpu.reset_accumulation();
+        let cam = path(kf);
+        let mut img = gpu.render_upscaled(&cam);
+        for _ in 1..(if short { 3 } else { 12 }) {
+            img = gpu.render_upscaled(&cam);
+        }
+        let _ = write_png(&out.join(format!("orbit-clouds-off-k{k}.png")), &img);
     }
     let _ = base;
     json!({

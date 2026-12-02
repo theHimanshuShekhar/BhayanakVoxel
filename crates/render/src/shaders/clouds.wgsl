@@ -124,6 +124,8 @@ const C_GRID_HITS = 10u;
 const C_IMPOSTOR_RAYS = 11u;
 const C_CLOUD_PIXELS = 12u;
 const C_HIST_NEW = 13u;
+const C_BAD = 15u;
+const C_LMAX = 14u;
 // The Reference's.
 const C_R_RAYS = 16u;
 const C_R_NULL = 17u;
@@ -492,6 +494,9 @@ fn cover_at(p: vec3<f32>, l: Layer) -> f32 {
 
 // A column-integrated impostor of the layers' part of the ray from `from` to `to`: optical depth
 // from the weather field, lit like the cloud tops with the key light.
+// The distance of the cloud it holds comes back in `imp_front` (for the haze).
+var<private> imp_front: f32;
+
 fn impostor(ro: vec3<f32>, rd: vec3<f32>, t0: f32, t1: f32, amb_top: vec3<f32>) -> vec4<f32> {
     var od = 0.0;
     var mid = 0.0;
@@ -520,6 +525,7 @@ fn impostor(ro: vec3<f32>, rd: vec3<f32>, t0: f32, t1: f32, amb_top: vec3<f32>) 
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let front = mid / wsum;
+    imp_front = front;
     let p = ro + rd * front;
     let cos_t = dot(rd, cu.key_dir.xyz);
     let lit = cu.key_rad.xyz * PI * sun_scatter(od * 0.3, cos_t, cu.cfg.y) * key_visible(p);
@@ -584,9 +590,12 @@ fn march(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>) -> M
         let len = seg.y - seg.x;
         // Steps that grow with distance: fine near the camera, coarse far away, never more than the
         // budget on the segment.
-        let want = 12.0 + 0.016 * seg.x;
+        let want = 12.0 + cu.march.y * seg.x;
         let n = clamp(u32(ceil(len / want)), 6u, budget);
-        let step = len / f32(n);
+        // A step is never longer than 300 m: a longer one would saturate on a single sample of a
+        // thin cloud (orbit rays cross hundreds of km); what the 256 iterations do not reach is the
+        // impostor's, or cut off when there is none.
+        let step = min(len / f32(n), 300.0);
         var skip = 1.0;
         var t = seg.x + jit * step;
         for (var i = 0u; i < 256u && t < seg.y && i < n * 4u; i++) {
@@ -631,9 +640,10 @@ fn march(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>) -> M
         if imp.w < 1.0 {
             count(C_IMPOSTOR_RAYS, 1u);
             let w = out.t * (1.0 - imp.w);
-            // The impostor's front depth: far; weight it for the haze's depth.
+            // The impostor's front depth is the middle of its cloud: the haze is applied there.
+            out.entered = true;
             out.l += imp.xyz * out.t;
-            dsum += w * min(t_max, imp_at * 1.5);
+            dsum += w * imp_front;
             wsum += w;
             out.t *= imp.w;
         }
@@ -700,7 +710,20 @@ fn march_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let uv = centre / size;
     let m = march(cu.cam.xyz, rd, t_max, jit, uv);
     var front = m.front;
-    textureStore(cur_w, id.xy, vec4<f32>(m.l, m.t));
+    // A radiance that is not finite and sane would bloom the whole frame white: count it, drop it.
+    var l_out = m.l;
+    var t_out = m.t;
+    if !(all(l_out < vec3<f32>(1.0e5)) && all(l_out >= vec3<f32>(0.0)) && t_out >= 0.0 && t_out <= 1.0) {
+        t_out = 1.0;
+        if counters_on() {
+            atomicAdd(&counters[C_BAD], 1u);
+        }
+        l_out = vec3<f32>(0.0);
+    }
+    if counters_on() && m.entered {
+        atomicMax(&counters[C_LMAX], bitcast<u32>(max(max(l_out.x, l_out.y), l_out.z)));
+    }
+    textureStore(cur_w, id.xy, vec4<f32>(l_out, t_out));
     textureStore(cur_aux_w, id.xy, vec4<f32>(front, t_max, 0.0, 0.0));
     if counters_on() {
         atomicAdd(&counters[C_PIXELS], 1u);

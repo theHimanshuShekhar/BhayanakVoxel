@@ -148,6 +148,7 @@ Options:
   --cloud-cases LIST  Only these cases, separated by commas (broken, overcast, inside, peak, gap,
                    orbit) [default: all]
   --cloud-frames N Frames timed for each configuration of a case [default: 120; 8 with --short]
+  --cloud-no-temporal  The cloud's own history off (to see what it does)
   --cloud-reference  Also run the Reference's clouds: delta and ratio tracking, FLIP at 1, 4, 16
                    and 64 samples against the truth, null collisions, the bounce probe
   --cloud-truth-spp N  Samples of the Reference's truth [default: 8192; 256 with --short]
@@ -194,6 +195,8 @@ pub struct CloudArgs {
     pub frames: Option<u32>,
     pub reference: bool,
     pub truth_spp: Option<u32>,
+    /// `--cloud-no-temporal`: the cloud's own history off.
+    pub no_temporal: bool,
 }
 
 impl CloudArgs {
@@ -209,6 +212,7 @@ impl CloudArgs {
             frames: None,
             reference: false,
             truth_spp: None,
+            no_temporal: false,
         }
     }
 }
@@ -404,6 +408,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
                 )
             }
             "--cloud-reference" => clouds.reference = true,
+            "--cloud-no-temporal" => clouds.no_temporal = true,
             "--cloud-truth-spp" => {
                 clouds.truth_spp = Some(
                     value("--cloud-truth-spp")?

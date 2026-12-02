@@ -64,6 +64,9 @@ pub struct CloudSettings {
     pub counters: bool,
     /// Steps on the longest segment of a ray.
     pub near_steps: u32,
+    /// How fast the march's step grows with the distance to the layer (0 is a fixed 12 m step: the
+    /// dense reference march of the impostor sweep).
+    pub step_growth: f32,
     /// Samples of the march toward the key light (at most 8).
     pub light_steps: u32,
     /// Within this distance the march adds the detail erosion, in metres.
@@ -94,6 +97,7 @@ impl CloudSettings {
         temporal: true,
         counters: false,
         near_steps: 64,
+        step_growth: 0.016,
         light_steps: 6,
         detail_range_m: 1500.0,
         impostor_m: 0.0,
@@ -149,6 +153,10 @@ impl Counters {
     pub const IMPOSTOR_RAYS: usize = 11;
     pub const CLOUD_PIXELS: usize = 12;
     pub const HIST_NEW: usize = 13;
+    /// Marched pixels whose radiance was not finite or sane (dropped).
+    pub const BAD: usize = 15;
+    /// The greatest marched radiance, as f32 bits (it is positive, so the integer order holds).
+    pub const L_MAX: usize = 14;
     // The Reference's (clouds_ref.wgsl).
     pub const R_RAYS: usize = 16;
     pub const R_NULL: usize = 17;
@@ -871,7 +879,12 @@ impl Clouds {
                 u32::from(s.grid && self.grid_valid || rebuild_grid),
                 s.light_steps.clamp(1, 8),
             ],
-            march: [s.near_steps as f32, 0.016, s.detail_range_m, s.impostor_m],
+            march: [
+                s.near_steps as f32,
+                s.step_growth,
+                s.detail_range_m,
+                s.impostor_m,
+            ],
             layer0: lay[0],
             layer0b: lay[1],
             layer1: lay[2],
