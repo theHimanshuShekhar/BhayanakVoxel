@@ -679,7 +679,7 @@ fn erosion_report(map: &WorldMap) {
         }
         println!("{name}: {total} texels, {heads} heads");
     }
-    // The walls of the channels: the rise to both sides within `WALL_REACH` texels, for the texels where
+    // The walls of the channels: the rise to both sides at `WALL_REACH` texels, along four axes, for the texels where
     // enough drains (what the family's canyons and valleys are judged by).
     for threshold in [96u8, 112] {
         let mut walls: Vec<i32> = Vec::new();

@@ -6,8 +6,11 @@
 //! `cargo run --release -p planet-gen --example canyon_share -- [SIZE] [SEED]`
 //!
 //! It prints the share that the map has now (`Family::Canyon`), and for each reach, drainage and
-//! wall the share of the land that qualifies, and how many texels of the land a wall of that
-//! height could be found at at all (the thermal pass keeps a slope under 0.2).
+//! wall the share of the land that qualifies, and for each wall the share of the valley that is
+//! left at the build's reach, drainage and valley wall when the canyon takes that wall (a texel
+//! that is a canyon is not a valley). A wall is the rise at exactly the reach on both sides,
+//! along one of four axes (the greatest of the four lesser rises), as `reclassify` reads it, not
+//! the greatest within the reach.
 
 use planet_gen::world_map::cache;
 use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, Family, WORLD_RADIUS};
@@ -15,6 +18,11 @@ use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, Family, WORLD_RADIUS};
 const REACHES: [usize; 3] = [6, 10, 14];
 const DRAINAGES: [u8; 3] = [112, 104, 96];
 const WALLS_M: [f64; 7] = [250.0, 200.0, 150.0, 120.0, 100.0, 80.0, 60.0];
+/// The build's: `WALL_REACH`, and the drainages and the valley's wall of `reclassify`.
+const BUILD_REACH: usize = 10;
+const BUILD_CANYON_DRAINAGE: u8 = 112;
+const BUILD_VALLEY_DRAINAGE: u8 = 96;
+const BUILD_VALLEY_WALL_M: f64 = 60.0;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -29,9 +37,11 @@ fn main() {
     let units = f64::from(ELEVATION_UNITS_PER_METRE);
     // For each row, the counts: land, the map's canyons, and for each (reach, drainage, wall).
     let combos = REACHES.len() * DRAINAGES.len() * WALLS_M.len();
+    // After the combinations, the valleys left at each canyon wall.
+    let width = 2 + combos + WALLS_M.len();
     let rows = machine::par_pieces(6 * s, machine::threads(), |row| {
         let (face, j) = (row / s, row % s);
-        let mut counts = vec![0u64; 2 + combos];
+        let mut counts = vec![0u64; width];
         for i in 0..s {
             let here = map.texel(face, i as u32, j as u32);
             if here.is_ocean() {
@@ -55,6 +65,16 @@ fn main() {
                     .map(|(a, b)| (at(a, b) - base).min(at(-a, -b) - base))
                     .max()
                     .unwrap_or(0);
+                if reach == BUILD_REACH
+                    && here.drainage >= BUILD_VALLEY_DRAINAGE
+                    && f64::from(walls) >= BUILD_VALLEY_WALL_M * units
+                {
+                    for (w, &metres) in WALLS_M.iter().enumerate() {
+                        let canyon = here.drainage >= BUILD_CANYON_DRAINAGE
+                            && f64::from(walls) >= metres * units;
+                        counts[2 + combos + w] += u64::from(!canyon);
+                    }
+                }
                 for (d, &drainage) in DRAINAGES.iter().enumerate() {
                     if here.drainage < drainage {
                         continue;
@@ -69,7 +89,7 @@ fn main() {
         }
         counts
     });
-    let mut total = vec![0u64; 2 + combos];
+    let mut total = vec![0u64; width];
     for row in rows {
         for (t, c) in total.iter_mut().zip(row) {
             *t += c;
@@ -98,4 +118,17 @@ fn main() {
             println!();
         }
     }
+    println!(
+        "valley share of the land (%) at reach {BUILD_REACH}, drainage {BUILD_VALLEY_DRAINAGE}, walls {BUILD_VALLEY_WALL_M} m, when the canyon (drainage {BUILD_CANYON_DRAINAGE}) has the walls above:"
+    );
+    print!("{:>12}", "");
+    for m in WALLS_M {
+        print!(" {m:>6.0}");
+    }
+    println!();
+    print!("{:>12}", "valley");
+    for w in 0..WALLS_M.len() {
+        print!(" {:>6.2}", 100.0 * total[2 + combos + w] as f64 / land);
+    }
+    println!();
 }
