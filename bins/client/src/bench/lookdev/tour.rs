@@ -29,8 +29,9 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::path::PathBuf;
 
 use brick_store::{VOXELS_PER_METRE, VoxelCoord};
+use planet_gen::biomes::temperature_celsius;
 use planet_gen::planet::{CrystalSite, Place, Planet, tangents};
-use planet_gen::world_map::{Biome, ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, Regions};
+use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, Regions};
 
 use self::world::{Survey, V3, World, add, dot, frame, lat_lon, mul, norm};
 use super::run::Options;
@@ -755,6 +756,11 @@ fn not_yet(what: &str, ticket: &str) -> Result<Found, String> {
     Err(format!("the world map has no {what} yet ({ticket})"))
 }
 
+/// Whether the texel is frozen country (#293): below freezing, as the snow Biome was.
+fn is_snowy(texel: &planet_gen::world_map::Texel) -> bool {
+    temperature_celsius(texel.temperature) < 0.0
+}
+
 /// Volcanoes rise on the arcs and hotspots, with calderas, lava and the volcanic Biomes (#299).
 fn volcano(_: &Tour) -> Result<Found, String> {
     not_yet("volcano", "#299")
@@ -885,7 +891,7 @@ fn crystal_cave(t: &Tour) -> Result<Found, String> {
                 let texel = map.texel(face, i, j);
                 texel.regions.contains(Regions::CRYSTAL_CAVES)
                     && texel.elevation >= 16
-                    && texel.biome != Biome::Snow
+                    && !is_snowy(&texel)
             })
             .map(|i| (face, i, j))
             .collect::<Vec<_>>()

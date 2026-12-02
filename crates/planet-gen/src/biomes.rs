@@ -432,3 +432,176 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
 pub fn table() -> &'static BiomeTable {
     BiomeTable::built_in()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn built_in_text() -> &'static str {
+        BUILT_IN
+    }
+
+    fn parse(text: &str) -> Result<BiomeTable, LoadError> {
+        BiomeTable::parse(text, MaterialTable::built_in())
+    }
+
+    #[test]
+    fn the_table_has_the_26_rows_of_wave_1_in_five_families() {
+        let table = table();
+        assert_eq!(table.len(), 26);
+        let count = |family| {
+            table
+                .ids()
+                .filter(|&id| table.get(id).family == family)
+                .count()
+        };
+        assert_eq!(count(Family::Range), 5);
+        assert_eq!(count(Family::Valley), 5);
+        assert_eq!(count(Family::Plains), 7);
+        assert_eq!(count(Family::Coast), 3);
+        assert_eq!(count(Family::Ocean), 6);
+        // Wave 2's families have no rows yet: a plateau and a canyon stand in for others.
+        assert_eq!(count(Family::Plateau) + count(Family::Canyon), 0);
+    }
+
+    #[test]
+    fn every_material_of_every_row_is_in_the_materials_table() {
+        let materials = MaterialTable::built_in();
+        for id in table().ids() {
+            let row = table().get(id);
+            for material in row.strata.iter().map(|&(_, m)| m).chain([
+                row.surface,
+                row.subsoil,
+                row.bedrock,
+                row.bank,
+            ]) {
+                assert!(
+                    materials.get(material).is_some(),
+                    "{}: Material {material:?}",
+                    row.name
+                );
+            }
+            // The ground is as deep as the strata, and a Voxel is a whole one.
+            assert_eq!(row.strata.last().unwrap().0, STRATA_DEPTH, "{}", row.name);
+            assert!(
+                row.strata.windows(2).all(|w| w[0].0 < w[1].0),
+                "{}",
+                row.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_family_has_a_biome_for_every_climate_point() {
+        let table = table();
+        for family in Family::ALL {
+            let depths: &[i32] = if family == Family::Ocean {
+                &[0, units(100.0), units(150.0), units(3000.0)]
+            } else {
+                &[0]
+            };
+            for &depth in depths {
+                for t in (0..=255).step_by(5) {
+                    for m in (0..=255).step_by(5) {
+                        let id = table.choose(family, depth, t as u8, m as u8);
+                        assert!(table.contains(id));
+                        assert_eq!(table.get(id).family, stand_in(family));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_biome_is_the_row_of_its_family_nearest_the_point_and_the_sea_splits_at_150_m() {
+        let table = table();
+        // A point on a row's own Climate point chooses that row.
+        for id in table.ids() {
+            let row = table.get(id);
+            let depth = if row.family == Family::Ocean {
+                row.min_depth
+            } else {
+                0
+            };
+            assert_eq!(
+                table.choose(row.family, depth, row.temperature, row.moisture),
+                id
+            );
+        }
+        let name = |id| table.get(id).name.as_str();
+        let warm = temperature_byte(25.0);
+        let wet = moisture_byte(0.5);
+        assert_eq!(
+            name(table.choose(Family::Ocean, units(149.0), warm, wet)),
+            "Warm shelf"
+        );
+        assert_eq!(
+            name(table.choose(Family::Ocean, units(150.0), warm, wet)),
+            "Warm deep"
+        );
+        assert_eq!(
+            name(table.choose(Family::Ocean, units(500.0), temperature_byte(-20.0), wet)),
+            "Polar deep"
+        );
+        // A plateau takes the nearest plains Biome and a canyon the nearest valley Biome.
+        let (t, m) = (temperature_byte(12.0), moisture_byte(0.45));
+        assert_eq!(
+            table.choose(Family::Plateau, 0, t, m),
+            table.choose(Family::Plains, 0, t, m)
+        );
+        assert_eq!(
+            table.choose(Family::Canyon, 0, t, m),
+            table.choose(Family::Valley, 0, t, m)
+        );
+        assert_eq!(name(table.choose(Family::Plains, 0, t, m)), "Meadow");
+    }
+
+    #[test]
+    fn the_hash_follows_every_edit_of_the_table() {
+        let base = parse(built_in_text()).unwrap().content_hash();
+        assert_eq!(base, table().content_hash());
+        for (from, to) in [
+            (
+                "temperature = 12.0\nmoisture = 0.45",
+                "temperature = 12.5\nmoisture = 0.45",
+            ),
+            ("surface = \"sand\"", "surface = \"red sand\""),
+            (
+                "{ to = 12.0, material = \"clay\" }",
+                "{ to = 13.0, material = \"clay\" }",
+            ),
+            ("roughness = 0.65", "roughness = 0.66"),
+            ("name = \"Meadow\"", "name = \"Meadows\""),
+        ] {
+            assert!(built_in_text().contains(from), "{from}");
+            let edited = built_in_text().replacen(from, to, 1);
+            assert_ne!(parse(&edited).unwrap().content_hash(), base, "{from}");
+        }
+    }
+
+    #[test]
+    fn a_missing_unknown_or_wrong_property_is_a_load_error() {
+        // The whole file with a property taken out of a row, put in that is not one, or made wrong.
+        let text = built_in_text();
+        for edited in [
+            text.replacen("bank = \"gravel\"\n", "", 1),
+            text.replacen("roughness = 0.8\n", "roughness = 0.8\nshine = 1\n", 1),
+            text.replacen("bank = \"gravel\"", "bank = \"granite dust\"", 1),
+            text.replacen("family = \"range\"", "family = \"mountain\"", 1),
+            text.replacen("moisture = 0.4\n", "moisture = 1.4\n", 1),
+            text.replacen("subsoil_depth = 4.0", "subsoil_depth = 0.2", 1),
+            text.replacen("name = \"Alpine highlands\"", "name = \"glacial PEAKS\"", 1),
+            text.replacen("sea_ice = false", "sea_ice = true", 1),
+            text.replacen("variant = []", "variant = [200, 100]", 1),
+            text.replacen("min_depth = 0.0", "min_depth = 20.0", 1),
+        ] {
+            assert!(parse(&edited).is_err(), "{}", &edited[..400]);
+        }
+        // A family with no row would leave texels with no Biome.
+        let no_coast: String = text.replace("family = \"coast\"", "family = \"plains\"");
+        assert!(matches!(
+            parse(&no_coast),
+            Err(LoadError::NoRow(Family::Coast))
+        ));
+    }
+}

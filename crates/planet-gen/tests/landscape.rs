@@ -5,8 +5,9 @@
 //! places.
 
 use brick_store::{VOXELS_PER_METRE, VoxelCoord};
+use planet_gen::biomes;
 use planet_gen::planet::{ICE, Planet, WATER};
-use planet_gen::world_map::{SEA_LEVEL, TEST_RADIUS, WORLD_RADIUS, WorldMap};
+use planet_gen::world_map::{Family, SEA_LEVEL, TEST_RADIUS, WORLD_RADIUS, WorldMap};
 use std::sync::OnceLock;
 
 const SEED: u64 = 0x5EED_B41A_2024;
@@ -335,6 +336,58 @@ fn a_seed_has_four_to_eight_continents_and_none_is_most_of_the_land_7() {
 #[test]
 fn a_seed_has_four_to_eight_continents_and_none_is_most_of_the_land_123456789() {
     four_to_eight_continents_and_no_supercontinent(123_456_789);
+}
+
+/// The Biomes' shares of the land (#293), by area, on the map of [`CONTINENT_MAP_SIZE`] of three
+/// seeds (the ticket's measures: the commonest Biome is 17.3%, 19.5% and 13.2% of the land, the
+/// rarest 0.18%, 0.20% and 0.18%, a Boreal valley): every Biome of wave 1 occurs and none is over a
+/// quarter of the land (a sea Biome is held to its share of the sea only to occur).
+fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land(seed: u64) {
+    let map = WorldMap::generate(seed, CONTINENT_MAP_SIZE);
+    let table = biomes::table();
+    let mut area = vec![0.0f64; table.len()];
+    let (mut land, mut sea) = (0.0, 0.0);
+    for face in 0..6 {
+        for j in 0..map.size() {
+            for i in 0..map.size() {
+                let texel = map.texel(face, i, j);
+                let w = map.texel_area(i, j);
+                area[usize::from(texel.biome.0)] += w;
+                if texel.is_ocean() {
+                    sea += w;
+                } else {
+                    land += w;
+                }
+            }
+        }
+    }
+    for id in table.ids() {
+        let row = table.get(id);
+        let ocean = row.family == Family::Ocean;
+        let share = area[usize::from(id.0)] / if ocean { sea } else { land };
+        assert!(share > 0.0, "seed {seed}: {} does not occur", row.name);
+        assert!(
+            ocean || share <= 0.25,
+            "seed {seed}: {} is {:.1}% of the land",
+            row.name,
+            100.0 * share
+        );
+    }
+}
+
+#[test]
+fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land_3030886828() {
+    every_biome_occurs_and_none_is_over_a_quarter_of_the_land(3_030_886_828);
+}
+
+#[test]
+fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land_7() {
+    every_biome_occurs_and_none_is_over_a_quarter_of_the_land(7);
+}
+
+#[test]
+fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land_123456789() {
+    every_biome_occurs_and_none_is_over_a_quarter_of_the_land(123_456_789);
 }
 
 #[test]
