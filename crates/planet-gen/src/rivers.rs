@@ -684,7 +684,7 @@ mod tests {
         let (mut skipped, mut found) = (0, 0);
         let n = map().size();
         let wet = river_texels(THRESHOLD);
-        let (mut h, mut next) = (0x292u64, move |h: &mut u64| {
+        let (mut h, next) = (0x292u64, move |h: &mut u64| {
             *h = hash(*h, [1, 2, 3]);
             *h
         });

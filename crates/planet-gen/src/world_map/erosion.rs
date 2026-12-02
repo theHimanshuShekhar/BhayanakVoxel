@@ -85,9 +85,32 @@ pub enum ErosionMode {
     /// `coarse` steps on a map a quarter of the size, then `fine` steps at the map's size: the
     /// coarse steps' changes (smoothly upsampled) are added to the fine heights.
     CoarseToFine { coarse: usize, fine: usize },
+    /// For measuring a candidate steady state (#292), never the build's: [`CoarseToFine`] with a
+    /// `KDT` of `kdt_milli` thousandths and a floor of `floor_mm` millimetres a step of uplift on
+    /// all land, under the collision belts' own (a belt's texel rises by the greater of the two).
+    ///
+    /// [`CoarseToFine`]: ErosionMode::CoarseToFine
+    Tuned {
+        coarse: usize,
+        fine: usize,
+        kdt_milli: u32,
+        floor_mm: u32,
+    },
 }
 
 impl ErosionMode {
+    /// The `K dt` of a step and the floor of uplift on all land in a step, in metres.
+    fn tuning(self) -> (f64, f64) {
+        match self {
+            ErosionMode::Tuned {
+                kdt_milli,
+                floor_mm,
+                ..
+            } => (f64::from(kdt_milli) / 1000.0, f64::from(floor_mm) / 1000.0),
+            _ => (KDT, 0.0),
+        }
+    }
+
     /// What the build uses: 17 steps at a quarter of the size, then 3 at the map's, which is 20
     /// steps of erosion time, as amplify's 20. **The coarse phase is not at a steady state**, and
     /// cannot be at this `KDT` and uplift without the ranges going: the land outside the collision
@@ -120,6 +143,16 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
     let (kind, a, b) = match mode {
         ErosionMode::Amplify { steps } => (1, steps as u64, 0),
         ErosionMode::CoarseToFine { coarse, fine } => (2, coarse as u64, fine as u64),
+        ErosionMode::Tuned { coarse, fine, .. } => (3, coarse as u64, fine as u64),
+    };
+    // What a tuned mode changes is in its key (the default's key is as it was).
+    let tuned = match mode {
+        ErosionMode::Tuned {
+            kdt_milli,
+            floor_mm,
+            ..
+        } => [u64::from(kdt_milli), u64::from(floor_mm)],
+        _ => [0, 0],
     };
     // The probe of the cache's key is too small to take the coarse path, so a change to it
     // (`downsample`, `upsample`, the coarse texels' area) needs `GENERATOR_VERSION` raised; the
@@ -133,6 +166,7 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
         u64::from(COARSE_FACTOR),
     ]
     .into_iter()
+    .chain(tuned.into_iter().filter(|&t| t != 0))
     .fold(0xcbf2_9ce4_8422_2325u64, |h, w| {
         (h ^ w).wrapping_mul(0x0000_0100_0000_01b3)
     })
@@ -194,8 +228,11 @@ pub(super) fn run_with(
     par_fill(&mut h, PIECE, threads, |t| i32::from(base[t]) * FINE);
     let (mut coarse, mut fine_steps) = match mode {
         ErosionMode::Amplify { steps } => (0, steps),
-        ErosionMode::CoarseToFine { coarse, fine } => (coarse, fine),
+        ErosionMode::CoarseToFine { coarse, fine } | ErosionMode::Tuned { coarse, fine, .. } => {
+            (coarse, fine)
+        }
     };
+    let (kdt, floor) = mode.tuning();
     let factor = COARSE_FACTOR;
     if !(size.is_multiple_of(factor) && size / factor >= 16) {
         // A map too small to have a coarse one (the tests') takes the coarse steps at its own
@@ -213,6 +250,8 @@ pub(super) fn run_with(
                 grid: grid_c,
                 threads,
                 share,
+                kdt,
+                floor,
             };
             step_once(&mut hc, &upc, &unitc, setup, &mut work, &mut parts);
         }
@@ -234,6 +273,8 @@ pub(super) fn run_with(
                 grid: fine,
                 threads,
                 share,
+                kdt,
+                floor,
             };
             step_once(&mut h, uplift, &units, setup, &mut work, &mut parts);
         }
@@ -255,6 +296,9 @@ struct Setup {
     grid: Grid,
     threads: usize,
     share: Share,
+    /// The step's `K dt`, and the floor of uplift on all land in metres ([`ErosionMode::Tuned`]).
+    kdt: f64,
+    floor: f64,
 }
 
 /// One step: the basins filled, the receivers, the area that drains through each texel, and the
@@ -273,6 +317,8 @@ fn step_once(
         grid,
         threads,
         share,
+        kdt,
+        floor,
     } = setup;
     let mut lap = {
         let mut last = Instant::now();
@@ -297,6 +343,7 @@ fn step_once(
     // texels that nothing drains into.
     let rise =
         ((UPLIFT_METRES * f64::from(super::ELEVATION_UNITS_PER_METRE)) * f64::from(FINE)) as i32;
+    let least = ((floor * f64::from(super::ELEVATION_UNITS_PER_METRE)) * f64::from(FINE)) as i32;
     let firsts: Vec<Vec<u32>> = par_pieces(count.div_ceil(PIECE), threads, |piece| {
         let mut leaves = Vec::new();
         for t in piece * PIECE..((piece + 1) * PIECE).min(count) {
@@ -304,7 +351,7 @@ fn step_once(
             let start = if here < 0 {
                 here
             } else {
-                here + i32::from(uplift[t]) * rise / 255
+                here + (i32::from(uplift[t]) * rise / 255).max(least)
             };
             new[t].store(start, Ordering::Relaxed);
             area[t].store(u32::from(units[t % face]), Ordering::Relaxed);
@@ -348,7 +395,7 @@ fn step_once(
         }
     });
     parts.area += lap();
-    let c = KDT / 4.0;
+    let c = kdt / 4.0;
     rounds_back(&work.order, &bounds, threads, share, |t| {
         let t = t as usize;
         let r = receiver[t];

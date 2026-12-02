@@ -786,6 +786,37 @@ fn crop(map: &WorldMap, spec: &str, path: &Path) {
         .unwrap();
 }
 
+/// `amplify:20`, `coarse:17:3`, or `coarse:200:3:kdt=0.02:floor=0.4` (a `KDT` and a floor of uplift
+/// on all land in metres a step: a candidate steady state, #292).
+fn erosion_mode(v: &str) -> ErosionMode {
+    let mut n = Vec::new();
+    let (mut kdt, mut floor) = (None, None);
+    for part in v.split(':').skip(1) {
+        if let Some(x) = part.strip_prefix("kdt=") {
+            kdt = Some((x.parse::<f64>().unwrap() * 1000.0).round() as u32);
+        } else if let Some(x) = part.strip_prefix("floor=") {
+            floor = Some((x.parse::<f64>().unwrap() * 1000.0).round() as u32);
+        } else {
+            n.push(part.parse::<usize>().unwrap());
+        }
+    }
+    if v.starts_with("amplify") {
+        ErosionMode::Amplify { steps: n[0] }
+    } else if kdt.is_some() || floor.is_some() {
+        ErosionMode::Tuned {
+            coarse: n[0],
+            fine: n[1],
+            kdt_milli: kdt.unwrap_or(30),
+            floor_mm: floor.unwrap_or(0),
+        }
+    } else {
+        ErosionMode::CoarseToFine {
+            coarse: n[0],
+            fine: n[1],
+        }
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let size: u32 = args.next().map_or(2048, |s| s.parse().expect("SIZE"));
@@ -796,17 +827,7 @@ fn main() {
 
     let started = Instant::now();
     // `EROSION=amplify:20` or `EROSION=coarse:60:3` runs the other modes (#291).
-    let mode = std::env::var("EROSION").ok().map(|v| {
-        let n: Vec<usize> = v.split(':').skip(1).map(|x| x.parse().unwrap()).collect();
-        if v.starts_with("amplify") {
-            ErosionMode::Amplify { steps: n[0] }
-        } else {
-            ErosionMode::CoarseToFine {
-                coarse: n[0],
-                fine: n[1],
-            }
-        }
-    });
+    let mode = std::env::var("EROSION").ok().map(|v| erosion_mode(&v));
     let (map, stages) = WorldMap::with_erosion(
         seed,
         size,
