@@ -502,6 +502,10 @@ pub struct Stats {
     pub lake_texels: usize,
     /// Land texels with no way out (zero when a sea is reached).
     pub sinks: usize,
+    /// A hash of the drainage area of every texel, in 1/16 of a texel and not the log byte of
+    /// [`Routed::drainage`]: the integers the areas add up to, which the threads must agree on
+    /// to the unit.
+    pub area_hash: u64,
 }
 
 /// The lake depth, in storage units, below which a basin is a puddle: 1 m.
@@ -721,13 +725,47 @@ pub fn route(elevation: &[i16], size: u32, weights: &[u32], threads: usize) -> R
             *c += p;
         }
     }
-    let is_lake: Vec<bool> = (0..n_basins)
+    // A body of water is the basins that rise to one level together (a basin whose water is as
+    // high as the one it spills into is flooded by it): it is a lake if it covers more than a few
+    // texels and is deep somewhere, whichever of its basins the texel is in.
+    let mut body = vec![u32::MAX; n_basins];
+    for b in 0..n_basins {
+        let mut path = Vec::new();
+        let mut c = b;
+        let root = loop {
+            if body[c] != u32::MAX {
+                break body[c];
+            }
+            let p = basins.parent[c] as usize;
+            if p == c || basins.level[c] != basins.level[p] {
+                body[c] = c as u32;
+                break c as u32;
+            }
+            path.push(c);
+            c = p;
+        };
+        for q in path {
+            body[q] = root;
+        }
+    }
+    let mut body_cover = vec![0u64; n_basins];
+    let mut body_depth = vec![i32::MIN; n_basins];
+    for b in 1..n_basins {
+        let r = body[b] as usize;
+        body_cover[r] += u64::from(cover[b]);
+        body_depth[r] = body_depth[r].max(basins.level[b].saturating_sub(basins.pit_height[b]));
+    }
+    let body_is_lake: Vec<bool> = (0..n_basins)
         .map(|b| {
             b > 0
-                && cover[b] > LAKE_TEXELS
+                && body[b] as usize == b
+                && body_cover[b] > u64::from(LAKE_TEXELS)
                 && basins.level[b] != i32::MIN
-                && basins.level[b] - basins.pit_height[b] >= LAKE_DEPTH
+                && body_depth[b] >= LAKE_DEPTH
         })
+        .collect();
+    let is_lake: Vec<bool> = (0..n_basins)
+        .map(|b| b > 0 && body_is_lake[body[b] as usize])
         .collect();
     let mut lake = vec![NO_LAKE; count];
     par_fill(&mut lake, PIECE, threads, |index| {
@@ -738,15 +776,7 @@ pub fn route(elevation: &[i16], size: u32, weights: &[u32], threads: usize) -> R
             NO_LAKE
         }
     });
-    let mut bodies = 0usize;
-    for b in 1..n_basins {
-        // A basin's water is its own body unless it rises with the one it spills into.
-        let own = basins.parent[b] as usize == b
-            || basins.pass[b] >= basins.level[basins.parent[b] as usize];
-        if is_lake[b] && own {
-            bodies += 1;
-        }
-    }
+    let bodies = body_is_lake.iter().filter(|&&l| l).count();
     let lake_texels = par_pieces(count.div_ceil(PIECE), threads, |piece| {
         lake[piece * PIECE..((piece + 1) * PIECE).min(count)]
             .iter()
@@ -762,6 +792,21 @@ pub fn route(elevation: &[i16], size: u32, weights: &[u32], threads: usize) -> R
     })
     .into_iter()
     .sum();
+    // The hash of the areas: a hash of each piece, combined in the order of the pieces.
+    let area_hash = par_pieces(count.div_ceil(PIECE), threads, |piece| {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for a in &area[piece * PIECE..((piece + 1) * PIECE).min(count)] {
+            hash =
+                (hash ^ u64::from(a.load(Ordering::Relaxed))).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    })
+    .into_iter()
+    .fold(0x6a09_e667_f3bc_c908u64, |all, piece| {
+        (all ^ piece)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(29)
+    });
     Routed {
         receiver,
         flow,
@@ -772,6 +817,7 @@ pub fn route(elevation: &[i16], size: u32, weights: &[u32], threads: usize) -> R
             lakes: bodies,
             lake_texels,
             sinks,
+            area_hash,
         },
         lakes: lakes_took,
         drainage_took: started.elapsed(),

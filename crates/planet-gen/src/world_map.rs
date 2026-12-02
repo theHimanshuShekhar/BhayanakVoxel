@@ -1303,8 +1303,8 @@ mod tests {
     const HASHES: [(u64, u32, i32, u64); 6] = [
         (SEED, 64, TEST_RADIUS, 0x9e47_7656_f50d_e3eb),
         (SEED, 128, TEST_RADIUS, 0x4215_a480_503c_1067),
-        (SEED, 256, TEST_RADIUS, 0x0fe7_5fc7_0e77_b838),
-        (7, 100, TEST_RADIUS, 0x3044_0ff9_e2b0_dd1e),
+        (SEED, 256, TEST_RADIUS, 0xd0bb_a7fd_3ae5_6830),
+        (7, 100, TEST_RADIUS, 0x6d33_5e15_5af1_76ec),
         (SEED, 100, WORLD_RADIUS, 0x7f14_68fa_a314_18ea),
         (7, 64, WORLD_RADIUS / 2, 0xef50_ba1b_a392_1099),
     ];
@@ -1322,6 +1322,191 @@ mod tests {
                 );
                 assert_eq!(times.threads, threads);
             }
+        }
+    }
+
+    /// What the routing promises of `map` (#291), checked from its texels alone: every land texel's
+    /// receivers lead to the sea, with no cycle, and the water surface never rises along them;
+    /// every lake is under a level that is higher than its ground, whose rim is at least that high
+    /// all round, and at which it spills over a rim texel. Returns the
+    /// lake bodies (of equal level, joined by their eight neighbours) and the texels under them.
+    fn check_the_routing(map: &WorldMap) -> (usize, usize) {
+        let size = map.size();
+        let count = 6 * (size as usize).pow(2);
+        let index = |f: usize, i: u32, j: u32| {
+            (f * size as usize + j as usize) * size as usize + i as usize
+        };
+        let texel_of = |k: usize| {
+            let (f, rest) = (k / (size as usize).pow(2), k % (size as usize).pow(2));
+            (
+                f,
+                (rest % size as usize) as u32,
+                (rest / size as usize) as u32,
+            )
+        };
+        let texels: Vec<Texel> = (0..count)
+            .map(|k| {
+                let (f, i, j) = texel_of(k);
+                map.texel(f, i, j)
+            })
+            .collect();
+        let step = |k: usize, slot: usize| {
+            let (f, i, j) = texel_of(k);
+            map.neighbour8(f, i, j, slot)
+                .map(|(f, i, j)| index(f, i, j))
+        };
+        // The height of the water or the ground of every texel once the basins are filled to their
+        // spill heights, the pits that are no lake (a puddle, or a few texels) included.
+        let heights: Vec<i32> = texels.iter().map(|t| i32::from(t.elevation)).collect();
+        let surface = routing::fill(&heights, grid::Grid::new(size), 4, false).surface;
+        let water = |k: usize| surface[k];
+        for (k, t) in texels.iter().enumerate() {
+            if t.lake != NO_LAKE {
+                assert_eq!(
+                    i32::from(t.lake),
+                    surface[k],
+                    "the lake is at the water's height"
+                );
+            }
+        }
+        // Every land texel reaches the sea: 0 not seen, 1 on the path being walked, 2 reaches it.
+        let mut state = vec![0u8; count];
+        for start in 0..count {
+            if texels[start].is_ocean() || state[start] == 2 {
+                continue;
+            }
+            let mut path = vec![start];
+            state[start] = 1;
+            loop {
+                let here = *path.last().unwrap();
+                let slot = texels[here].receiver;
+                assert_ne!(slot, NO_RECEIVER, "texel {here} is a sink");
+                let next = step(here, usize::from(slot)).expect("a receiver is a neighbour");
+                assert!(
+                    water(next) <= water(here),
+                    "the water rises from {} to {} (texel {:?} slot {slot}, ground {} to {}, lakes {} {}, {} drainage, {} to {} neighbours)",
+                    water(here),
+                    water(next),
+                    texel_of(here),
+                    texels[here].elevation,
+                    texels[next].elevation,
+                    texels[here].lake,
+                    texels[next].lake,
+                    texels[here].drainage,
+                    (0..8).filter(|&s| step(here, s).is_some()).count(),
+                    (0..8).filter(|&s| step(next, s).is_some()).count()
+                );
+                if texels[next].is_ocean() || state[next] == 2 {
+                    break;
+                }
+                assert_eq!(state[next], 0, "the receivers cycle at texel {next}");
+                state[next] = 1;
+                path.push(next);
+            }
+            for k in path {
+                state[k] = 2;
+            }
+        }
+        // The lakes.
+        let mut seen = vec![false; count];
+        let (mut bodies, mut wet) = (0, 0);
+        for start in 0..count {
+            let level = texels[start].lake;
+            if level == NO_LAKE || seen[start] {
+                continue;
+            }
+            bodies += 1;
+            seen[start] = true;
+            let mut stack = vec![start];
+            let mut spills = false;
+            while let Some(k) = stack.pop() {
+                wet += 1;
+                assert!(
+                    level > texels[k].elevation,
+                    "the lake is not over its ground"
+                );
+                for slot in 0..8 {
+                    let Some(n) = step(k, slot) else { continue };
+                    if texels[n].lake == level {
+                        if !seen[n] {
+                            seen[n] = true;
+                            stack.push(n);
+                        }
+                    } else {
+                        assert_eq!(texels[n].lake, NO_LAKE, "two lake levels touch");
+                        assert!(
+                            texels[n].elevation >= level,
+                            "the lake of level {level} has a rim of {}",
+                            texels[n].elevation
+                        );
+                        spills |= texels[n].elevation == level;
+                    }
+                }
+            }
+            assert!(
+                spills,
+                "the lake of level {level} has no spill texel at its level"
+            );
+        }
+        (bodies, wet)
+    }
+
+    #[test]
+    fn every_land_texel_drains_to_the_sea_and_every_lake_is_at_its_spill_height() {
+        let (bodies, wet) = check_the_routing(map());
+        assert!(bodies > 0 && wet > 0, "{bodies} lakes of {wet} texels");
+    }
+
+    #[test]
+    fn the_routing_holds_on_a_512_map_at_the_real_radius() {
+        let map = WorldMap::with_radius(SEED, 512, WORLD_RADIUS);
+        let (bodies, wet) = check_the_routing(&map);
+        assert!(bodies > 10 && wet > 100, "{bodies} lakes of {wet} texels");
+    }
+
+    #[test]
+    fn the_routing_and_its_integer_drainage_areas_are_the_same_at_1_4_and_all_threads() {
+        let map = map();
+        let elevation: Vec<i16> = all_texels(map).map(|(.., t)| t.elevation).collect();
+        let all = machine::threads().max(8);
+        let first = routing::route(&elevation, SIZE, &area_weights(SIZE, 1), 1);
+        for threads in [4, all] {
+            let again = routing::route(&elevation, SIZE, &area_weights(SIZE, threads), threads);
+            assert_eq!(first.stats, again.stats, "{threads} threads");
+            assert_eq!(first.receiver, again.receiver, "{threads} threads");
+            assert_eq!(first.flow, again.flow, "{threads} threads");
+            assert_eq!(first.drainage, again.drainage, "{threads} threads");
+            assert_eq!(first.lake, again.lake, "{threads} threads");
+        }
+        // And they are what the map holds.
+        for (k, (.., t)) in all_texels(map).enumerate() {
+            let index = k;
+            assert_eq!(
+                (t.receiver, t.flow, t.drainage, t.lake),
+                (
+                    first.receiver[index],
+                    first.flow[index],
+                    first.drainage[index],
+                    first.lake[index]
+                )
+            );
+        }
+        assert!(
+            first.stats.lakes > 0 && first.stats.sinks == 0,
+            "{:?}",
+            first.stats
+        );
+    }
+
+    #[test]
+    fn both_erosion_modes_make_the_same_map_at_1_and_4_threads() {
+        for mode in [
+            ErosionMode::Amplify { steps: 3 },
+            ErosionMode::CoarseToFine { coarse: 4, fine: 2 },
+        ] {
+            let one = WorldMap::with_erosion(SEED, 64, TEST_RADIUS, 1, mode).0;
+            let four = WorldMap::with_erosion(SEED, 64, TEST_RADIUS, 4, mode).0;
+            assert_eq!(one.content_hash(), four.content_hash(), "{mode:?}");
         }
     }
 

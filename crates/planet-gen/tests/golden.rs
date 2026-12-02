@@ -77,7 +77,7 @@ fn golden_brick_hashes() {
 /// map's algorithm is the same at every size.
 const WORLD_MAP_SIZE: u32 = 128;
 
-const WORLD_MAP_HASH: u64 = 0xd7321de36dd5b831;
+const WORLD_MAP_HASH: u64 = 0xe9db1d2e6f583241;
 
 #[test]
 fn golden_world_map_hash() {
