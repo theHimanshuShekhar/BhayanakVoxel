@@ -403,6 +403,10 @@ pub struct BuildTimes {
 
 /// The world map of one seed. See the module documentation.
 pub struct WorldMap {
+    /// Which map this is in the process (made when it is, and again when it is stretched), so
+    /// that what a thread keeps of the channels of a map's texels is known to be of this one
+    /// ([`WorldMap::uid`]). Not stored, not hashed.
+    uid: u64,
     seed: u64,
     size: u32,
     /// Distance of sea level from the Planet's centre, in Voxels.
@@ -426,7 +430,20 @@ pub struct WorldMap {
     river: Vec<u64>,
 }
 
+/// A number no other map of this process has had.
+pub(crate) fn next_uid() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl WorldMap {
+    /// This map's number: no other map of the process has it, and a map that is stretched
+    /// ([`WorldMap::with_relief`]) takes a new one, so it names the channels that the texels
+    /// make, which what a stretch changes the heights of.
+    pub(crate) fn uid(&self) -> u64 {
+        self.uid
+    }
+
     /// Computes the map of `seed` with `size` x `size` texels a face, on all available cores, for
     /// a Planet of [`WORLD_RADIUS`]. The Planet uses [`WORLD_MAP_SIZE`]; tests use a coarser map.
     /// Panics if `size` is 0.
@@ -582,6 +599,7 @@ impl WorldMap {
         };
         let (river, wet) = derived_water(size, &texels, threads);
         let map = WorldMap {
+            uid: next_uid(),
             seed,
             size,
             radius,
@@ -603,6 +621,7 @@ impl WorldMap {
     /// about sea level, and nothing that is horizontal is. Panics if the Planet is not bigger than
     /// the relief, or the relief is not at least a Voxel each way.
     pub fn with_relief(mut self, relief: Relief) -> WorldMap {
+        self.uid = next_uid();
         assert!(
             relief.peak > 0 && relief.trench > 0,
             "a relief needs a peak and a trench of at least a Voxel"
@@ -1340,17 +1359,19 @@ fn roughness(slope: f64, biome: Biome, family: Family, drainage: u8) -> u8 {
 }
 
 /// How far a texel is looked at from either side to find the walls of a channel, in texels: 10 is
-/// 2.5 km at 2048. The thermal pass before the classification keeps the slope under 0.2, which is
-/// 49 m a texel along an axis, so a wall of [`CANYON_WALLS`] along an axis is at least 6 texels
-/// away (7 with the first of them in the channel's bed) and the diagonals' are farther, a
-/// wider cut than the first reach of 4 (#291 review: only the diagonals could ever qualify, and
-/// the canyon family was 0.04% of the land).
+/// 2.5 km at 2048. A wall is the ground's rise at exactly this many texels from the channel, on
+/// both sides, along one of four axes (the two of the grid and its two diagonals), the greatest of
+/// the four lesser rises: not the greatest rise within the reach. The thermal pass before the
+/// classification keeps the slope under 0.2, which is 49 m a texel along an axis, so a wall of
+/// [`CANYON_WALLS`] along an axis is at least 6 texels away (7 with the first of them in the
+/// channel's bed) and the diagonals' are farther, a wider cut than the first reach of 4 (#291
+/// review: only the diagonals could ever qualify, and the canyon family was 0.04% of the land).
 pub const WALL_REACH: usize = 10;
 /// The drainage (16 x log2 of the texels) at which a texel is in a channel that a valley or a canyon
 /// can be: 96 is 64 texels and 112 is 128.
 const VALLEY_DRAINAGE: u8 = 96;
 const CANYON_DRAINAGE: u8 = 112;
-/// How far the ground rises on both sides of a channel within [`WALL_REACH`] texels: 60 m for a
+/// How far the ground rises on both sides of a channel at [`WALL_REACH`] texels: 60 m for a
 /// valley, 250 m for a canyon.
 const VALLEY_WALLS: i32 = units(60.0);
 const CANYON_WALLS: i32 = units(250.0);

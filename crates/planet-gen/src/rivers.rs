@@ -237,6 +237,142 @@ pub(crate) struct Shaped {
     pub bank: bool,
 }
 
+/// The edges and lakes that the texels of some boxes make (see [`Near::scan`]), for any brick
+/// over them: found once, and kept by the thread for the next brick over the same boxes.
+struct Scanned {
+    map: u64,
+    size: f64,
+    boxes: Vec<(usize, i32, i32, i32, i32)>,
+    /// Every edge from a texel of the boxes and two more about them that can reach the boxes'
+    /// own points, and the lakes there, as (the centre of the texel, the level).
+    edges: Vec<Edge>,
+    lakes: Vec<([f64; 3], f64)>,
+}
+
+/// How many boxes a thread keeps the scan of.
+const SCANNED_KEPT: usize = 4;
+
+thread_local! {
+    static SCANNED: std::cell::RefCell<Vec<std::rc::Rc<Scanned>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Scanned {
+    fn of(
+        map: &WorldMap,
+        boxes: &[(usize, i32, i32, i32, i32)],
+        size: f64,
+        cutoff: f64,
+    ) -> std::rc::Rc<Scanned> {
+        let kept = SCANNED.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            let at = kept
+                .iter()
+                .position(|k| k.map == map.uid() && k.size == size && k.boxes == boxes)?;
+            // The most recent first.
+            let found = kept.remove(at);
+            kept.insert(0, found.clone());
+            Some(found)
+        });
+        if let Some(found) = kept {
+            return found;
+        }
+        let made = std::rc::Rc::new(Scanned::scan(map, boxes, size, cutoff));
+        SCANNED.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            kept.insert(0, made.clone());
+            kept.truncate(SCANNED_KEPT);
+        });
+        made
+    }
+
+    fn scan(
+        map: &WorldMap,
+        boxes: &[(usize, i32, i32, i32, i32)],
+        size: f64,
+        cutoff: f64,
+    ) -> Scanned {
+        let planet = f64::from(map.radius());
+        let reach = REACH * VPM / planet;
+        let texel_chord = std::f64::consts::FRAC_PI_2 / f64::from(map.size());
+        // The boxes' own extent: a cap about the corners of their texels, that holds every point
+        // over them.
+        let mut corners = Vec::new();
+        for &(face, i0, i1, j0, j1) in boxes {
+            for (i, j) in [(i0, j0), (i1, j0), (i0, j1), (i1, j1)] {
+                let (fi, fj) = (f64::from(i), f64::from(j));
+                for (di, dj) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
+                    corners.push(map.node_of(face, fi + di, fj + dj));
+                }
+            }
+        }
+        let mut centre = [0.0; 3];
+        for &c in &corners {
+            centre = add(centre, c);
+        }
+        let centre = norm(centre);
+        let around = corners
+            .iter()
+            .map(|&c| chord(c, centre))
+            .fold(0.0, f64::max)
+            + 0.1 * texel_chord;
+        // The texels that start an edge and the lake texels, over the boxes and two texels more.
+        let mut starts: Vec<(usize, u32, u32)> = Vec::new();
+        let mut lake_texels: Vec<(usize, u32, u32)> = Vec::new();
+        for &(face, i0, i1, j0, j1) in boxes {
+            for j in j0 - 2..=j1 + 2 {
+                for i in i0 - 2..=i1 + 2 {
+                    let (f, ti, tj) = map.resolve(face, i, j);
+                    let texel = map.texel(f, ti, tj);
+                    if texel.lake != NO_LAKE {
+                        lake_texels.push((f, ti, tj));
+                    }
+                    // A river's texel starts an edge to its receiver: where the river leaves a lake
+                    // too, and where its dominant receiver drains less than the texel itself.
+                    if map.is_river(f, ti, tj) && texel.receiver != NO_RECEIVER {
+                        starts.push((f, ti, tj));
+                    }
+                }
+            }
+        }
+        starts.sort_unstable();
+        starts.dedup();
+        lake_texels.sort_unstable();
+        lake_texels.dedup();
+        let edges = starts
+            .into_iter()
+            .filter_map(|start| Edge::make(map, start, cutoff, centre, around + reach))
+            .collect();
+        // A lake is water as the rivers are, while its texel is at least [`CUTOFF`] of the Voxel
+        // wide: beyond that it is no more than the flat floor its basin has in the Relief.
+        let lake_texels = if texel_chord * planet / VPM >= cutoff {
+            lake_texels
+        } else {
+            Vec::new()
+        };
+        let lakes = lake_texels
+            .into_iter()
+            .filter(|&(f, i, j)| {
+                chord(map.texel_direction(f, i, j), centre)
+                    <= around + reach + LAKE_REACH * texel_chord
+            })
+            .map(|(f, i, j)| {
+                (
+                    map.texel_direction(f, i, j),
+                    map.lake_level(map.texel(f, i, j).lake),
+                )
+            })
+            .collect();
+        Scanned {
+            map: map.uid(),
+            size,
+            boxes: boxes.to_vec(),
+            edges,
+            lakes,
+        }
+    }
+}
+
 impl Near {
     /// The rivers and lakes that can reach the points in the hull of `corners` (unit-less points
     /// of a brick, any radius), for Voxels `size` apart: `None` where there is none.
@@ -293,50 +429,24 @@ impl Near {
             .map(|&c| chord(norm(c), centre))
             .fold(0.0, f64::max);
         let reach = REACH * VPM / planet;
-        // The texels that start an edge and the lake texels, over the boxes and two texels more.
-        let mut starts: Vec<(usize, u32, u32)> = Vec::new();
-        let mut lake_texels: Vec<(usize, u32, u32)> = Vec::new();
-        for &(face, i0, i1, j0, j1) in &boxes {
-            for j in j0 - 2..=j1 + 2 {
-                for i in i0 - 2..=i1 + 2 {
-                    let (f, ti, tj) = map.resolve(face, i, j);
-                    let texel = map.texel(f, ti, tj);
-                    if texel.lake != NO_LAKE {
-                        lake_texels.push((f, ti, tj));
-                    }
-                    // A river's texel starts an edge to its receiver: where the river leaves a lake
-                    // too, and where its dominant receiver drains less than the texel itself.
-                    if map.is_river(f, ti, tj) && texel.receiver != NO_RECEIVER {
-                        starts.push((f, ti, tj));
-                    }
-                }
-            }
-        }
-        starts.sort_unstable();
-        starts.dedup();
-        lake_texels.sort_unstable();
-        lake_texels.dedup();
         let texel_chord = std::f64::consts::FRAC_PI_2 / f64::from(map.size());
-        let mut edges = Vec::new();
-        for (f, i, j) in starts {
-            if let Some(edge) = Edge::make(map, (f, i, j), cutoff, centre, around + reach) {
-                edges.push(edge);
-            }
-        }
-        let mut lakes = Vec::new();
+        // What the texels of the boxes make is the same for every brick over them, so a thread
+        // keeps the last few: the bricks of a ring are over a few boxes, and each is found once.
+        let scanned = Scanned::of(map, &boxes, size, cutoff);
+        let edges: Vec<Edge> = scanned
+            .edges
+            .iter()
+            .filter(|e| chord(e.centre, centre) <= e.radius + around + reach)
+            .cloned()
+            .collect();
         // A lake is water as the rivers are, while its texel is at least [`CUTOFF`] of the Voxel
         // wide: beyond that it is no more than the flat floor its basin has in the Relief.
-        let lake_texels = if texel_chord * planet / VPM >= cutoff {
-            lake_texels
-        } else {
-            Vec::new()
-        };
-        for (f, i, j) in lake_texels {
-            let c = map.texel_direction(f, i, j);
-            if chord(c, centre) <= around + reach + LAKE_REACH * texel_chord {
-                lakes.push((c, map.lake_level(map.texel(f, i, j).lake)));
-            }
-        }
+        let lakes: Vec<([f64; 3], f64)> = scanned
+            .lakes
+            .iter()
+            .filter(|&&(c, _)| chord(c, centre) <= around + reach + LAKE_REACH * texel_chord)
+            .copied()
+            .collect();
         if edges.is_empty() && lakes.is_empty() {
             return None;
         }
@@ -1349,6 +1459,62 @@ mod tests {
             }
         }
         assert!(tried > 400, "{tried}");
+    }
+
+    /// The scan a thread keeps for its boxes gives every brick over them what the scan made for
+    /// that brick alone gives: the edges and lakes are the same, in the same order.
+    #[test]
+    fn the_scan_a_thread_keeps_is_the_scan_made_for_the_brick_alone() {
+        let metres = f64::from(map().radius()) / VPM;
+        let rivers: Vec<_> = river_texels(THRESHOLD)
+            .into_iter()
+            .step_by(97)
+            .take(25)
+            .collect();
+        let (mut compared, mut with_edges) = (0, 0);
+        for (f, i, j) in rivers {
+            let centre = map().texel_direction(f, i, j);
+            let (t1, t2) = crate::planet::tangents(centre);
+            for size in [1.0, 4.0, 64.0] {
+                // Bricks about the texel, in an order that keeps the same boxes for a while.
+                for (k, l) in [(0, 0), (1, 0), (0, 1), (-1, -1), (3, 2), (0, 0)] {
+                    let at = norm(add(
+                        centre,
+                        add(
+                            mul(t1, f64::from(k) * 40.0 / metres),
+                            mul(t2, f64::from(l) * 40.0 / metres),
+                        ),
+                    ));
+                    let corners: Vec<[f64; 3]> = (0..8)
+                        .map(|c| {
+                            let (a, b) = ((c & 1) as f64 - 0.5, ((c >> 1) & 1) as f64 - 0.5);
+                            let p = add(
+                                at,
+                                add(
+                                    mul(t1, a * 8.0 * size / VPM / metres),
+                                    mul(t2, b * 8.0 * size / VPM / metres),
+                                ),
+                            );
+                            mul(p, f64::from(map().radius()) / dot(p, p).sqrt())
+                        })
+                        .collect();
+                    let kept = Near::build(map(), &corners, size);
+                    SCANNED.with(|kept| kept.borrow_mut().clear());
+                    let fresh = Near::build(map(), &corners, size);
+                    assert_eq!(
+                        format!("{kept:?}"),
+                        format!("{fresh:?}"),
+                        "{f} {i} {j} size {size} at {k} {l}"
+                    );
+                    compared += 1;
+                    with_edges += usize::from(kept.is_some_and(|n| !n.edges.is_empty()));
+                }
+            }
+        }
+        assert!(
+            compared > 400 && with_edges > 100,
+            "{compared} {with_edges}"
+        );
     }
 
     #[test]

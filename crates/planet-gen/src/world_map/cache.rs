@@ -395,6 +395,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     }
     let (river, wet) = super::derived_water(size, &texels, machine::threads());
     Ok(WorldMap {
+        uid: super::next_uid(),
         seed,
         size,
         radius,
