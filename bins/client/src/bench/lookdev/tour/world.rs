@@ -9,7 +9,7 @@
 
 use brick_store::VOXELS_PER_METRE;
 use planet_gen::planet::Planet;
-use planet_gen::world_map::WorldMap;
+use planet_gen::world_map::{Family, WorldMap};
 
 pub type V3 = [f64; 3];
 
@@ -161,11 +161,13 @@ impl<'a> World<'a> {
     }
 }
 
-/// The nodes of the survey, with the height of the ground at each (metres).
+/// The nodes of the survey, with the height of the ground at each (metres) and the map's family
+/// there (#290: what the landform model made the ground into).
 pub struct Survey<'a> {
     pub world: &'a World<'a>,
     pub dirs: Vec<V3>,
     pub height: Vec<f64>,
+    pub family: Vec<Family>,
     grid: Grid,
 }
 
@@ -186,11 +188,13 @@ impl<'a> Survey<'a> {
         let nodes: Vec<usize> = (0..count).collect();
         let dirs = machine::par_map(&nodes, PIECE, world.threads, |&k| at(k));
         let height = machine::par_map(&dirs, PIECE, world.threads, |&d| world.height(d));
+        let family = machine::par_map(&dirs, PIECE, world.threads, |&d| world.map.sample(d).family);
         let grid = Grid::new(world, &dirs);
         Survey {
             world,
             dirs,
             height,
+            family,
             grid,
         }
     }

@@ -1,6 +1,7 @@
 //! How the places of the shot list were found: the seeded Planet's own ground, caves and map,
-//! searched deterministically within 30 km of the Spawn (where the player starts, so the places
-//! are the ones the dev reaches first). Test-only: the result is recorded in `shots.rs`.
+//! searched deterministically within 60 km of the Spawn (where the player starts, so the places
+//! are the ones the dev reaches first; it was 30 km until #290, whose Spawn is on a gentle coast
+//! with no steep ground that near). Test-only: the result is recorded in `shots.rs`.
 //!
 //! `cargo test --release -p client --bin client -- --ignored --nocapture record_the_look_dev_sites`
 //! prints `shots.rs`; `the_recorded_places_are_the_ones_the_finder_picks` checks that it is
@@ -16,7 +17,7 @@ use planet_gen::world_map::{Biome, Fields, Regions, Texel};
 use super::{CavePalette, Hue, Key, Place, SHOTS, Shot, Stamp};
 
 /// How far from the Spawn the search goes, in metres either way.
-const HALF_M: f64 = 30_000.0;
+const HALF_M: f64 = 60_000.0;
 /// The distance between the points the map is looked at on, in metres: half a texel.
 const STEP_M: f64 = 120.0;
 
@@ -498,20 +499,24 @@ fn steep_points(planet: &Planet, spots: &[Spot]) -> Vec<(f64, [f64; 3], [f64; 3]
     steep
 }
 
-/// The tallest steep face: of the steepest points (see `steep_points`), the one whose face (see
-/// `face`) is tallest.
+/// The tallest steep face that fits: of every 11th of the steep points (see `steep_points`, 86 148
+/// on the Planet of generator 9, of which 1 807 of 7 832 here have a face that fits), the one whose
+/// face (see `face`) is tallest. The steepest points are not taken first any more: the 6 000
+/// steepest are on mountainsides whose faces are 144 to 286 m tall (the face walks stop at
+/// 80 m either way), and none of them fits.
 fn cliff(planet: &Planet, steep: &[(f64, [f64; 3], [f64; 3])]) -> Found {
     let (height, top, foot, way) = steep
         .iter()
-        .take(600)
+        .step_by(11)
         .map(|&(_, p, w)| {
             let (h, top, foot) = face(planet, p, w);
             (h, top, foot, w)
         })
         // The camera stands back from the foot by the face's height and a little, and the stamps
         // at the top and the foot must be within 60 m of it: a face whose top is further than
-        // 55 m from where the camera stands is left out (with the 12 km column of #287 a face can
-        // be a long slope, 100 m of fall over 300 m).
+        // 55 m from where the camera stands is left out, so that the face shown is a whole one and
+        // not a piece cut to a height (the ground of generator 9 has mountainsides that fall 100
+        // to 400 m in one face, taller than any camera can stand back from within 60 m).
         .filter(|&(height, top, foot, way)| {
             let stand = (1.1 * height + 6.0).max(12.0);
             let from = along(planet, foot, way, stand);
@@ -851,6 +856,9 @@ fn crystal_caves(planet: &Planet, spots: &[Spot]) -> [Found; 2] {
         .filter(|s| {
             s.texel.regions.contains(Regions::CRYSTAL_CAVES)
                 && s.metres() > 40.0
+                // Under the 2 km that the shots keep to (`the_shots_are_on_the_320_km_planet`):
+                // the ground of generator 9 has crystal country on mountains of 3 km and more.
+                && s.metres() < 1_800.0
                 && s.texel.biome != Biome::Snow
         })
         .collect();

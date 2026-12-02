@@ -1,6 +1,6 @@
 //! The Planet's landscape holds the metric claims of ADR 0008 at the real radius, sampled at
 //! fixed places: the sea is at sea level, nothing is higher than about 8 km, caves are as big as
-//! they are said to be, there are many continents, and the Spawn is on land. The world map is a
+//! they are said to be, there are several continents and many islands, and the Spawn is on land. The world map is a
 //! coarse one (256 texels a face) of the same Planet: its noise is the same, only sampled at fewer
 //! places.
 
@@ -24,7 +24,7 @@ const PLACES: [(f64, f64); 12] = [
     (12.0, 40.0),
     (-25.0, 110.0),
     (33.0, -75.0),
-    (48.0, 10.0),
+    (10.0, -135.0),
     (-50.0, -120.0),
     (70.0, 170.0),
     (-72.0, 15.0),
@@ -235,19 +235,23 @@ fn land_masses(map: &WorldMap) -> Vec<f64> {
         }
     }
     let radius_km = f64::from(map.radius()) / VOXELS_PER_METRE / 1000.0;
-    let texel_km2 =
-        4.0 * std::f64::consts::PI * radius_km * radius_km / (6.0 * f64::from(size * size));
-    let mut counts = std::collections::BTreeMap::<usize, usize>::new();
+    // A texel's area is its share of the Planet's (they differ by up to a factor of two across
+    // a face), not the same for all.
+    let mut total = 0.0;
+    let mut shares = std::collections::BTreeMap::<usize, f64>::new();
     for f in 0..6 {
         for j in 0..size {
             for i in 0..size {
+                let share = map.texel_area(i, j);
+                total += share;
                 if land(f, i, j) {
-                    *counts.entry(find(&mut parent, id(f, i, j))).or_default() += 1;
+                    *shares.entry(find(&mut parent, id(f, i, j))).or_default() += share;
                 }
             }
         }
     }
-    let mut areas: Vec<f64> = counts.values().map(|&c| c as f64 * texel_km2).collect();
+    let planet_km2 = 4.0 * std::f64::consts::PI * radius_km * radius_km;
+    let mut areas: Vec<f64> = shares.values().map(|&s| s / total * planet_km2).collect();
     areas.sort_by(|a, b| b.total_cmp(a));
     areas
 }
@@ -257,18 +261,18 @@ fn equivalent_diameter(area: f64) -> f64 {
     2.0 * (area / std::f64::consts::PI).sqrt()
 }
 
-/// How many separate continents the Planet has at least: land masses of 707 km² or more, which
-/// are 30 km across or more as circles (the least of ADR 0008's 30 to 60 km). Measured on the full
-/// 2048 map of this seed: 77, of a median 51 km across, 46 of them 30 to 60 km; and 86 to 118 on
-/// the 256 map of this seed and each of 11 others (median 49 to 58 km), so 70 is held.
-const CONTINENTS: usize = 70;
+/// How many separate land masses of 30 km across or more as circles (707 km²) the Planet has at
+/// least. Since #290 the plates and splines make a few continents and islands of a few tens of
+/// km: 20 measured on this seed on the 256 map (24 before the plates' edges were mixed), so 18 is
+/// held.
+const MASSES: usize = 18;
 
-/// The median equivalent diameter of those continents, in km: 49 to 58 measured at both sizes of
-/// map, and ADR 0008 says "about 30 to 60 km".
+/// The median equivalent diameter of those land masses, in km: 52.1 measured on this seed (46.2
+/// before the plates' edges were mixed).
 const MEDIAN_DIAMETER_KM: std::ops::RangeInclusive<f64> = 40.0..=65.0;
 
 #[test]
-fn there_are_many_separate_continents_30_to_60_km_across() {
+fn there_are_many_islands_of_30_km_or_more() {
     let areas = land_masses(planet().map());
     let mut diameters: Vec<f64> = areas
         .iter()
@@ -276,19 +280,61 @@ fn there_are_many_separate_continents_30_to_60_km_across() {
         .map(|&a| equivalent_diameter(a))
         .collect();
     diameters.sort_by(f64::total_cmp);
-    assert!(
-        diameters.len() >= CONTINENTS,
-        "{}: {areas:?}",
-        diameters.len()
-    );
+    assert!(diameters.len() >= MASSES, "{}: {areas:?}", diameters.len());
     let median = diameters[diameters.len() / 2];
     assert!(MEDIAN_DIAMETER_KM.contains(&median), "{median} km");
-    // No land mass is a supercontinent: the largest is a fifth of the land at most (measured 12%
-    // of this map at 256 and 22% at 2048, where the least of the others are told apart).
+    // About 45% of the Planet's 1.29 million km² is land: the ocean share is 55%.
     let land: f64 = areas.iter().sum();
-    assert!(areas[0] <= 0.3 * land, "{} of {land} km²", areas[0]);
-    // About half of the Planet's 1.29 million km² is land: the ocean share is 54%.
     assert!((500_000.0..=700_000.0).contains(&land), "{land} km²");
+}
+
+/// The map the continents are counted on. The count has to be of the map the game has (2048
+/// texels a face), where a neck of land a few km wide joins two masses that a coarser map cuts:
+/// before the plates' edges were mixed (02500cd) seed 7 had a largest mass of 17.3% of the land at
+/// 256 and 512, 29.3% at 1024 and 32.7% at 2048, two masses of 99.8 and 88.4 thousand km² joined
+/// by a neck of less than a texel at 256. The model with the plates' views mixed at their edges
+/// (#290's review) has the same count at every size, but a map of 1024 is the one that agrees
+/// with 2048 to a tenth of a point on all three seeds (largest share at 256, 512, 1024 and 2048
+/// at the continental share 0.48 and plateau push 0.5: seed 3030886828 28.7, 28.6, 28.4, 28.3%;
+/// seed 7 27.0, 26.6, 34.8, 34.7%; seed 123456789 26.5, 26.4, 26.2, 26.1%), at about a quarter of
+/// the cost of 2048.
+const CONTINENT_MAP_SIZE: u32 = 1024;
+
+/// The owner's decision of 2026-11-29 (ADR 0008): 4 to 8 continents on a seed, and no
+/// supercontinent (one test a seed, so that they run side by side). A continent is a land mass of 20 000 km² or more (the prototype's measure),
+/// and the claim is held on the three seeds the ticket's measures were made on, on the map of
+/// [`CONTINENT_MAP_SIZE`]: 6, 6 and 5 continents, the largest 28.4%, 34.8% and 26.2% of the land
+/// (7.2 points under the bound at the least). Other seeds are not held to it: of eighteen seeds at
+/// 1024, 15 have 4 to 8 continents and a largest of at most 42% (`docs/terrain.md`), where two
+/// continental groups fuse at a neck, which is a known limit of the model.
+fn four_to_eight_continents_and_no_supercontinent(seed: u64) {
+    let areas = land_masses(&WorldMap::generate(seed, CONTINENT_MAP_SIZE));
+    let land: f64 = areas.iter().sum();
+    let continents = areas.iter().filter(|&&a| a >= 20_000.0).count();
+    assert!(
+        (4..=8).contains(&continents),
+        "seed {seed}: {continents} continents"
+    );
+    assert!(
+        areas[0] <= 0.42 * land,
+        "seed {seed}: the largest is {} of the land",
+        areas[0] / land
+    );
+}
+
+#[test]
+fn a_seed_has_four_to_eight_continents_and_none_is_most_of_the_land_3030886828() {
+    four_to_eight_continents_and_no_supercontinent(3_030_886_828);
+}
+
+#[test]
+fn a_seed_has_four_to_eight_continents_and_none_is_most_of_the_land_7() {
+    four_to_eight_continents_and_no_supercontinent(7);
+}
+
+#[test]
+fn a_seed_has_four_to_eight_continents_and_none_is_most_of_the_land_123456789() {
+    four_to_eight_continents_and_no_supercontinent(123_456_789);
 }
 
 #[test]

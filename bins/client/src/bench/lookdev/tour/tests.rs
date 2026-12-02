@@ -121,6 +121,24 @@ fn the_survey_has_a_node_for_each_block_of_texels_in_the_order_of_the_texels() {
 }
 
 #[test]
+fn the_survey_reads_the_maps_family_at_each_node_and_the_range_is_found_in_its_family() {
+    let world = World::new(planet(), 3);
+    let survey = Survey::new(&world);
+    for k in [0, 17, survey.len() / 2, survey.len() - 1] {
+        assert_eq!(survey.family[k], world.map.sample(survey.dirs[k]).family);
+    }
+    // The greatest range's summit is on ground of the Range family (#290).
+    let noon = tour_on(2).remove(2).found.expect("a range");
+    let top = norm(noon.target.resolve(&world));
+    assert!(
+        survey
+            .near(top, 30.0)
+            .iter()
+            .any(|&k| survey.family[k] == planet_gen::world_map::Family::Range)
+    );
+}
+
+#[test]
 fn walking_a_distance_goes_that_far_along_the_bearing() {
     let world = World::new(planet(), 1);
     let d = norm([0.3, 0.5, 0.8]);

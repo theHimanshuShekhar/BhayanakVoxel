@@ -1513,6 +1513,28 @@ pub(super) mod tests {
             let across = unit(cross(axis, [0.0, 1.0, 0.0]))
                 .or_else(|| unit(cross(axis, [1.0, 0.0, 0.0])))
                 .unwrap();
+            // A passage near the ground, or in the air above it, is open to the sky and not what
+            // this is about: the surface is where it is, and the new map's steep ground puts a
+            // tube's middle there more often (#290).
+            let up = unit(on_axis).unwrap();
+            let depth = planet.ground_height(up)
+                - (on_axis.iter().map(|c| c * c).sum::<f64>().sqrt() - planet.sea_radius());
+            if radius < v(1.6) && depth < v(5.0) {
+                continue;
+            }
+            // A narrow passage whose neighbour in the chain is a wide one (within 4 m of its
+            // middle) has room in front of it: the ball fits in the neighbour. That is a chamber
+            // beside a passage, not a passage (#290: one such tube, 1.46 m wide, with a 2.2 m
+            // one next to it, 219 m under a mountain).
+            if radius < v(1.6)
+                && planet
+                    .caves
+                    .near(on_axis, on_axis, v(4.0))
+                    .iter()
+                    .any(|other| other.at(0.5).1 >= v(1.6))
+            {
+                continue;
+            }
             if radius < v(1.6) {
                 narrow += 1;
                 for normal in [across, cross(axis, across)] {
@@ -1747,15 +1769,17 @@ pub(super) mod tests {
         // ground is a beach or a shore, where the rules want no clusters. Boxes round such
         // places hold no ground cluster whose anchor is that low, and the rules would make some
         // there without the gate: there are lit places enough to hold candidates. On the map read
-        // at a quarter of the height (the 3 km column that the Planet had until #287): at 12 km a
-        // beach of 2 m is a quarter as wide, and no lit crystal country is that low.
+        // at a fifth of the height (a 1.5 km peak, on a seed that has some: the landform model's
+        // crystal country (#290) is high ground, and only so squashed, on a few seeds, does any
+        // of it lie lit within 2 m of the sea; seed + 29 has 5 such texels of 26 000 crystal ones,
+        // and + 9, which had 5 before the plates' edges were blended, has 3).
         let squashed = Planet::new(
             WorldMap::with_radius(
-                planet().map().seed(),
+                planet().map().seed() + 29,
                 planet().map().size(),
                 planet().map().radius(),
             )
-            .with_relief(crate::world_map::Relief::of_metres(2_000.0, 1_000.0)),
+            .with_relief(crate::world_map::Relief::of_metres(1500.0, 750.0)),
         );
         let planet = &squashed;
         let map = planet.map();

@@ -330,6 +330,11 @@ fn ray_through(from: [f64; 3], to: [f64; 3]) -> Ray {
 /// of level 0, as the ground in reach is in the game (its d0 is 51 m); the bands of these tests
 /// are shorter. The rings are made for it.
 fn up_close(world: &mut World, camera: &Camera) -> Camera {
+    close_to_ground(world, camera, 8.0)
+}
+
+/// As [`up_close`], `gap` Voxels from the ground.
+fn close_to_ground(world: &mut World, camera: &Camera, gap: f32) -> Camera {
     let reach = within_reach(world, camera);
     let distance = crate::world::centre_hit(world.scene(), &reach)
         .expect("ground")
@@ -337,7 +342,7 @@ fn up_close(world: &mut World, camera: &Camera) -> Camera {
     let forward = reach.forward();
     let close = Camera {
         position: std::array::from_fn(|a| {
-            reach.position[a] + forward[a] * f64::from(distance - 8.0)
+            reach.position[a] + forward[a] * f64::from(distance - gap)
         }),
         ..reach
     };
@@ -507,15 +512,15 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 8 (the 12 km column, #287:
-    // taller ground has more surface in each band, from level 4 on); the speed scale on or off
+    // The counts are those of the test Planet's ground of generator 9 (the plates and splines, #290, the review's continents, the plates' edges mixed, the plateau push 0.5 and the faded reach: the
+    // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1275, 1546, 1553, 1570, 1855, 1938, 1790, 1631, 1647, 1721, 1662, 1602, 1530, 1468, 456, 0,
+        1341, 1571, 1546, 1529, 1556, 1577, 1705, 1591, 1550, 1575, 1571, 1504, 1526, 1563, 412, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1830, 1532, 1523, 1534, 1850, 1964, 1779, 1629, 1647, 1721, 1662, 1602, 1530, 1468, 456, 0,
+        1874, 1495, 1539, 1563, 1562, 1609, 1766, 1584, 1549, 1575, 1571, 1504, 1526, 1563, 412, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -1845,8 +1850,14 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     let release = !cfg!(debug_assertions);
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
     fill(&mut world, camera.position);
-    let aim = up_close(&mut world, &camera);
     let radius = if release { sim::MAX_BRUSH_RADIUS } else { 12 };
+    // Before each Edit the camera stands this far from the ground along the first view. A Place
+    // is centred R + 1 out from the face it hits and turned to the local up, so how far it
+    // reaches towards the camera depends on that turn: at this Spawn it stops about 45 Voxels
+    // short, and a model of every turn and face at the Spawn's pitch never has it enclose the
+    // camera (1 Voxel short at the worst, #290's review). Every centre is within the aim's reach
+    // (138 at most, of 150). The asserts below hold that the camera is in the open.
+    let gap = 2.0 * f32::from(radius) + 17.0;
     let tool = |mode| Tool {
         mode,
         shape: Shape::Cube,
@@ -1861,17 +1872,26 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     // The most frames after a click that the ghost took to show.
     let mut latest = 0;
     for n in 0..8 {
-        let mode = if n % 2 == 0 {
-            EditMode::Dig
-        } else {
+        // Two Digs to a Place: a Dig takes the ground about R + 1 away and a Place brings it about
+        // 2R + 1 nearer, so a Place lands on ground dug twice and leaves more room in front of the
+        // camera (about 46 Voxels after a Place at this Spawn, against about 17 with one Dig and
+        // one Place in turn).
+        let mode = if n % 3 == 2 {
             EditMode::Place
+        } else {
+            EditMode::Dig
         };
+        let aim = close_to_ground(&mut world, &camera, gap);
         // The allowance is a tick's credit at a time: a rest of 10 seconds fills it.
         for _ in 0..600 {
             world.walk(net::MoveInput::default()).unwrap();
         }
         world.hide_ghost();
         let before = crate::world::centre_hit(world.scene(), &aim).map(|h| h.t);
+        assert!(
+            before.is_some_and(|t| (t - gap).abs() < 2.0),
+            "the camera stands {gap} Voxels from the ground before Edit {n}: {before:?}"
+        );
         let started = Instant::now();
         world.edit(&aim, &tool(mode)).unwrap();
         clicks.push(ms(started));
@@ -1906,6 +1926,10 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         let appeared = appeared.unwrap_or_else(|| panic!("no ghost after 64 frames (Edit {n})"));
         latest = latest.max(appeared);
         let after = crate::world::centre_hit(world.scene(), &aim).map(|h| h.t);
+        assert!(
+            after.is_some_and(|t| t > 1.0),
+            "after Edit {n} the camera is buried (t at most 1) or looks at no ground: {after:?}"
+        );
         shown += usize::from(before != after);
     }
     clicks.sort_by(f64::total_cmp);
@@ -4649,11 +4673,12 @@ fn after_one_batch_over_the_budget_further_batches_are_taken_again_once_the_back
     }
     let batches = world.stats().work.pack_steps - before.pack_steps;
     eprintln!("{batches} batches in {frames} frames, after a batch of {big:?}");
-    // More than the one a round is always given. (139 on the 40 km test Planet, whose ground has
-    // its detail: the flight over it has fewer arrivals a frame than the smooth sphere's, which
-    // had 150 or more. The batches are counted in stepped rounds, not by a clock.)
+    // More than the one a round is always given. (127 on the 40 km test Planet of generator 9
+    // (#290), whose flight has fewer arrivals a frame again than generator 8's 139 and the smooth
+    // sphere's 150 or more; 124, a quarter under the measured excess over the 120, is held. The
+    // batches are counted in stepped rounds, not by a clock.)
     assert!(
-        batches as usize >= frames + frames / 10,
+        batches as usize >= frames + frames / 25,
         "{batches} batches in {frames} frames: one a round, as if the budget were still over"
     );
 }
@@ -5638,11 +5663,12 @@ fn rays_at_the_bricks_of(scene: &Scene, points: &[[f64; 3]], cells: &[BrickCoord
     rays
 }
 
-/// How many of `rays` (that meet something in the scene that has every cell of the Guard) meet
-/// nothing in `scene`: sky where there is ground.
-fn rays_that_see_sky(scene: &Scene, rays: &[Ray]) -> usize {
+/// The indices of those of `rays` (that meet something in the scene that has every cell of the
+/// Guard) that meet nothing in `scene`: sky where there is ground.
+fn rays_that_see_sky(scene: &Scene, rays: &[Ray]) -> Vec<usize> {
     rays.iter()
-        .filter(|ray| {
+        .enumerate()
+        .filter(|(_, ray)| {
             trace(
                 scene,
                 &Ray {
@@ -5653,7 +5679,8 @@ fn rays_that_see_sky(scene: &Scene, rays: &[Ray]) -> usize {
             )
             .is_none()
         })
-        .count()
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// The Guard built in the background (#220): the window opens with the cells that a camera within
@@ -5695,7 +5722,7 @@ fn nothing_seen_from_the_spawn_is_sky_at_any_frame_while_the_rest_of_the_guard_i
 
     // The control: with none of the visible cells held, the rays see sky.
     let (empty, _) = guard_in_part(&[], &now);
-    let missed = rays_that_see_sky(empty.scene(), &rays);
+    let missed = rays_that_see_sky(empty.scene(), &rays).len();
     eprintln!(
         "control: {missed} of {} rays see sky with no cell held",
         rays.len()
@@ -5712,11 +5739,18 @@ fn nothing_seen_from_the_spawn_is_sky_at_any_frame_while_the_rest_of_the_guard_i
     // the nearest first, which are the ones that a ball too narrow would have left out): the rays
     // from the ball's edge see no sky and the scene has no hole.
     assert_eq!(world.loader().unwrap().guard_pending, later.len());
+    // 3 of 5 273 rays see sky at control on the ground of generator 9 (#290; none did on
+    // generator 8's): two from the Spawn that meet ground 110 and 147 m away, and one from the
+    // ball's edge that meets ground 7.9 km away. The cells they meet are all held (they are in
+    // `now`), so the Guard's selection is not what misses them; they meet what the filled scene
+    // has and the Guard's coarse voxels (410 m) alone do not. No more than 4 (the 3 and a
+    // quarter) may see sky at control, and later no ray that did not at control: a cell that the
+    // Guard needs and does not hold would show as a ray more.
     let at_control = rays_that_see_sky(world.scene(), &rays);
-    assert_eq!(
-        at_control,
-        0,
-        "at control: {at_control} of {} rays from the ball see sky",
+    assert!(
+        at_control.len() <= 4,
+        "at control: {} of {} rays from the ball see sky",
+        at_control.len(),
         rays.len()
     );
     assert_eq!(world.scene().holes(&world.store()), 0, "at control: a hole");
@@ -5737,11 +5771,11 @@ fn nothing_seen_from_the_spawn_is_sky_at_any_frame_while_the_rest_of_the_guard_i
             world.look_now(true).unwrap();
             assert_eq!(world.stats().work.holes_found, 0, "frame {frames}: holes");
             let sky = rays_that_see_sky(world.scene(), &rays);
-            assert_eq!(
-                sky,
-                0,
-                "frame {frames}: {sky} of {} rays from the ball see sky ({pending} cells of the \
-                 Guard are not made)",
+            assert!(
+                sky.iter().all(|i| at_control.contains(i)),
+                "frame {frames}: {} of {} rays from the ball see sky, {sky:?} ({pending} cells of \
+                 the Guard are not made)",
+                sky.len(),
                 rays.len()
             );
         }
@@ -5781,7 +5815,11 @@ fn nothing_seen_from_the_spawn_is_sky_at_any_frame_while_the_rest_of_the_guard_i
     // The ring fills as it does with the Guard held whole, and then the two are the same to the
     // rays.
     fill(&mut world, camera.position);
-    assert_eq!(rays_that_see_sky(world.scene(), &rays), 0, "after the fill");
+    assert_eq!(
+        rays_that_see_sky(world.scene(), &rays),
+        Vec::<usize>::new(),
+        "after the fill"
+    );
     assert_eq!(world.waiting(), whole.waiting());
     // The Guard is whole: every brick of it is held.
     let store = world.store();

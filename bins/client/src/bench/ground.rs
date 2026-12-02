@@ -225,13 +225,14 @@ mod tests {
             Planet::new(map).spawn(reach)
         };
         // The same map and relief give the same Spawn again.
-        let tall = Relief::of_metres(12_000.0, 6_000.0);
-        assert_eq!(spawn_on(12, Some(tall)), spawn_on(12, Some(tall)));
-        // Seed 12 of the test map is one whose Spawn moves with the relief (found by a scan of
-        // seeds 1 to 39 at four reliefs: only this one, at 12 km).
+        let stretch = Relief::of_metres(4_000.0, 2_000.0);
+        assert_eq!(spawn_on(31, Some(stretch)), spawn_on(31, Some(stretch)));
+        // Seed 31 of the test map is one whose Spawn moves with the relief (found by a scan of
+        // seeds 1 to 39 at 2, 4, 12 and 20 km on the share 0.48 map of #290: only this one, at 2
+        // and at 4 km; on the share 0.65 map it was seed 12, at 12 km).
         assert!(
-            far(unit(spawn_on(12, None)), unit(spawn_on(12, Some(tall)))),
-            "the Spawn of seed 12 did not move with the relief: the generator changed, and the \
+            far(unit(spawn_on(31, None)), unit(spawn_on(31, Some(stretch)))),
+            "the Spawn of seed 31 did not move with the relief: the generator changed, and the \
              seed that shows a Spawn that is picked again has to be found again"
         );
         // The bench's test Planet with a relief is on that map's Spawn, at that map's height

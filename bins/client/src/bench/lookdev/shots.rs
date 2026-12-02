@@ -4,7 +4,7 @@
 use super::{CavePalette, Hue, Key, Place, Shot, Stamp};
 
 /// The `GENERATOR_VERSION` the places were found on.
-pub const RECORDED_FOR: u32 = 8;
+pub const RECORDED_FOR: u32 = 9;
 
 /// The seed and radius (Voxels) of the Planet they are on, which a test holds to the client's own.
 pub const RECORDED_SEED: u64 = 0xB4A7A9AC;
@@ -16,13 +16,13 @@ pub const SHOTS: [Shot; 8] = [
         subject: "dappled forest floor at 5 cm: how small a Voxel reads, ferns and leaf litter, soft sun through a canopy",
         keys: &[
             Key {
-                position: [2966073.0747165177, -1444951.001945037, -5487433.367795496],
-                target: [2966418.3036399656, -1444899.3050314474, -5487237.040467952],
+                position: [1079473.3391081518, -4122670.022827206, 4776013.0929442765],
+                target: [1079191.1746377165, -4122902.4174618595, 4775849.459373735],
                 roll: 0.0,
             },
             Key {
-                position: [2966169.3806597004, -1444931.9546540373, -5487361.0326505285],
-                target: [2966514.6092509623, -1444880.2577846632, -5487164.7054909],
+                position: [1079386.1147647602, -4122729.907558025, 4775952.610599605],
+                target: [1079103.9505556556, -4122962.3019627663, 4775788.977168463],
                 roll: 0.0,
             },
         ],
@@ -30,28 +30,53 @@ pub const SHOTS: [Shot; 8] = [
         places: &[
             Place {
                 stamp: Stamp::Tree,
-                at: [2966169, -1444844, -5487340],
-                face: [0, 0, -1],
+                at: [1079311, -4122683, 4775964],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Tree,
-                at: [2966239, -1445008, -5487256],
-                face: [0, 0, -1],
+                at: [1079378, -4122807, 4775825],
+                face: [0, 0, 1],
+            },
+            Place {
+                stamp: Stamp::Tree,
+                at: [1079522, -4122764, 4775862],
+                face: [0, 0, 1],
+            },
+            Place {
+                stamp: Stamp::Tree,
+                at: [1079272, -4122796, 4775846],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Fern,
-                at: [2966204, -1444877, -5487310],
-                face: [0, 0, -1],
+                at: [1079403, -4122666, 4775976],
+                face: [0, 0, 1],
+            },
+            Place {
+                stamp: Stamp::Fern,
+                at: [1079416, -4122723, 4775912],
+                face: [0, 0, 1],
+            },
+            Place {
+                stamp: Stamp::Fern,
+                at: [1079309, -4122722, 4775921],
+                face: [0, 0, 1],
+            },
+            Place {
+                stamp: Stamp::Fern,
+                at: [1079329, -4122804, 4775832],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Flowers,
-                at: [2966091, -1444957, -5487378],
-                face: [0, 0, -1],
+                at: [1079453, -4122679, 4775958],
+                face: [0, 0, 1],
             },
             Place {
-                stamp: Stamp::Flowers,
-                at: [2966154, -1444905, -5487338],
-                face: [0, 0, -1],
+                stamp: Stamp::Moss,
+                at: [1079366, -4122739, 4775898],
+                face: [0, 0, 1],
             },
         ],
         cave: None,
@@ -61,13 +86,13 @@ pub const SHOTS: [Shot; 8] = [
         subject: "a gully with walls of slope and strata: aerial perspective down a long view, the sky seen as a strip, haze in the valley",
         keys: &[
             Key {
-                position: [-3467823.7906425083, 4283365.251952327, 3260192.7525367024],
-                target: [-3466435.362522367, 4284001.180218884, 3260676.7758697164],
+                position: [562450.8206551578, 4514753.069354487, 4511814.135791964],
+                target: [560849.9656938926, 4514795.974891931, 4511857.013399526],
                 roll: 0.0,
             },
             Key {
-                position: [-3467070.5022356333, 4283757.18688723, 3260491.0655123824],
-                target: [-3465682.0835685083, 4284393.110308652, 3260975.085157624],
+                position: [561554.2110018032, 4514808.305176843, 4511869.335657889],
+                target: [559953.3672341397, 4514851.210017141, 4511912.212568758],
                 roll: 0.1,
             },
         ],
@@ -80,18 +105,18 @@ pub const SHOTS: [Shot; 8] = [
         subject: "daylight to dark: the auto-exposure's adaptation rate, the tone curve's toe, how much a cave shows with no light in it",
         keys: &[
             Key {
-                position: [2074401.0698250749, -2372346.767429218, -5598116.559090291],
-                target: [2074022.4207139155, -2372274.720318137, -5598009.628905577],
+                position: [830447.7978318556, -3590710.993737236, 5245539.304187207],
+                target: [830274.5697352291, -3590352.1504945974, 5245504.324854],
                 roll: 0.0,
             },
             Key {
-                position: [2074136.0154472631, -2372296.334451461, -5598041.707960991],
-                target: [2073757.3663361038, -2372224.2873403803, -5597934.777776277],
+                position: [830326.538164217, -3590459.8034673887, 5245514.818653962],
+                target: [830153.3100675906, -3590100.96022475, 5245479.839320755],
                 roll: 0.0,
             },
             Key {
-                position: [2073605.90669164, -2372195.4684959482, -5597892.005702391],
-                target: [2073227.2575804805, -2372123.4213848673, -5597785.075517677],
+                position: [830084.01882894, -3589957.4229276944, 5245465.847587471],
+                target: [829910.7907323135, -3589598.5796850557, 5245430.868254264],
                 roll: 0.0,
             },
         ],
@@ -104,13 +129,13 @@ pub const SHOTS: [Shot; 8] = [
         subject: "a crystal cave lit by its own emissives and nothing else: does the crystal read neon here and pastel by day, bloom, the dark between",
         keys: &[
             Key {
-                position: [2840288.5670260633, -1858119.8051885613, -5443040.015421105],
-                target: [2839920.884503174, -1858002.7513756338, -5443145.409762704],
+                position: [1293340.9307727139, -3310076.5314250886, 5332997.238831481],
+                target: [1293732.239737741, -3310067.348639041, 5332914.819353627],
                 roll: 0.0,
             },
             Key {
-                position: [2840104.7257646187, -1858061.2782820975, -5443092.712591904],
-                target: [2839737.0432417295, -1857944.22446917, -5443198.106933503],
+                position: [1293536.5852552275, -3310071.940032065, 5332956.029092554],
+                target: [1293927.8942202546, -3310062.7572460175, 5332873.6096147],
                 roll: 0.0,
             },
         ],
@@ -118,58 +143,58 @@ pub const SHOTS: [Shot; 8] = [
         places: &[
             Place {
                 stamp: Stamp::Crystal(Hue::Cyan),
-                at: [2840308, -1858139, -5443118],
-                face: [0, 0, 1],
+                at: [1293393, -3310120, 5333061],
+                face: [0, 0, -1],
             },
             Place {
                 stamp: Stamp::Crystal(Hue::Cyan),
-                at: [2840253, -1858072, -5443123],
-                face: [0, 0, 1],
+                at: [1293425, -3310071, 5333054],
+                face: [0, 0, -1],
             },
             Place {
                 stamp: Stamp::Crystal(Hue::Cyan),
-                at: [2840197, -1858156, -5443096],
+                at: [1293443, -3310140, 5332985],
                 face: [0, 1, 0],
             },
             Place {
                 stamp: Stamp::Crystal(Hue::Cyan),
-                at: [2840173, -1858024, -5443094],
+                at: [1293494, -3310022, 5333004],
                 face: [0, -1, 0],
             },
             Place {
                 stamp: Stamp::Crystal(Hue::Cyan),
-                at: [2840140, -1858118, -5443138],
+                at: [1293528, -3310139, 5332998],
                 face: [0, 1, 0],
             },
             Place {
                 stamp: Stamp::Crystal(Hue::Violet),
-                at: [2840231, -1858094, -5443010],
-                face: [0, 0, -1],
+                at: [1293386, -3310051, 5332947],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Crystal(Hue::Violet),
-                at: [2840207, -1858062, -5443033],
-                face: [0, 0, -1],
-            },
-            Place {
-                stamp: Stamp::Crystal(Hue::Violet),
-                at: [2840169, -1858108, -5443036],
-                face: [0, 0, -1],
-            },
-            Place {
-                stamp: Stamp::Crystal(Hue::Violet),
-                at: [2840126, -1858048, -5443046],
-                face: [0, 0, -1],
-            },
-            Place {
-                stamp: Stamp::Crystal(Hue::White),
-                at: [2840219, -1858163, -5443058],
-                face: [0, 1, 0],
-            },
-            Place {
-                stamp: Stamp::Crystal(Hue::White),
-                at: [2840198, -1858039, -5443103],
+                at: [1293414, -3310036, 5332964],
                 face: [0, -1, 0],
+            },
+            Place {
+                stamp: Stamp::Crystal(Hue::Violet),
+                at: [1293449, -3310083, 5332930],
+                face: [0, 0, 1],
+            },
+            Place {
+                stamp: Stamp::Crystal(Hue::Violet),
+                at: [1293506, -3310041, 5332933],
+                face: [0, 0, 1],
+            },
+            Place {
+                stamp: Stamp::Crystal(Hue::White),
+                at: [1293381, -3310137, 5332966],
+                face: [0, 1, 0],
+            },
+            Place {
+                stamp: Stamp::Crystal(Hue::White),
+                at: [1293479, -3310030, 5333026],
+                face: [0, 0, -1],
             },
         ],
         cave: Some(CavePalette {
@@ -183,13 +208,13 @@ pub const SHOTS: [Shot; 8] = [
         subject: "a crystal cave lit by its own emissives and nothing else: does the crystal read neon here and pastel by day, bloom, the dark between",
         keys: &[
             Key {
-                position: [2307181.655690445, -1958120.2197900352, -5637512.872728072],
-                target: [2307186.2153696595, -1958514.106039352, -5637443.354155556],
+                position: [2860037.748242774, -3392478.334853061, 4616522.741998596],
+                target: [2860319.602312097, -3392216.3170407075, 4616631.85180391],
                 roll: 0.0,
             },
             Key {
-                position: [2307183.9355300525, -1958317.1629146936, -5637478.113441815],
-                target: [2307188.495209267, -1958711.0491640104, -5637408.594869299],
+                position: [2860178.675277435, -3392347.325946884, 4616577.296901253],
+                target: [2860460.529346758, -3392085.3081345307, 4616686.406706567],
                 roll: 0.0,
             },
         ],
@@ -197,58 +222,58 @@ pub const SHOTS: [Shot; 8] = [
         places: &[
             Place {
                 stamp: Stamp::Crystal(Hue::Magenta),
-                at: [2307204, -1958158, -5637562],
-                face: [0, 1, 0],
+                at: [2860098, -3392496, 4616589],
+                face: [0, 0, -1],
             },
             Place {
                 stamp: Stamp::Crystal(Hue::Magenta),
-                at: [2307164, -1958212, -5637572],
+                at: [2860088, -3392449, 4616615],
+                face: [0, 0, -1],
+            },
+            Place {
+                stamp: Stamp::Crystal(Hue::Magenta),
+                at: [2860163, -3392458, 4616544],
+                face: [-1, 0, 0],
+            },
+            Place {
+                stamp: Stamp::Crystal(Hue::Magenta),
+                at: [2860116, -3392347, 4616616],
+                face: [1, 0, 0],
+            },
+            Place {
+                stamp: Stamp::Crystal(Hue::Magenta),
+                at: [2860221, -3392413, 4616597],
+                face: [-1, 0, 0],
+            },
+            Place {
+                stamp: Stamp::Crystal(Hue::Amber),
+                at: [2860048, -3392431, 4616505],
                 face: [0, 0, 1],
             },
             Place {
-                stamp: Stamp::Crystal(Hue::Magenta),
-                at: [2307249, -1958228, -5637514],
-                face: [-1, 0, 0],
-            },
-            Place {
-                stamp: Stamp::Crystal(Hue::Magenta),
-                at: [2307133, -1958274, -5637513],
-                face: [1, 0, 0],
-            },
-            Place {
-                stamp: Stamp::Crystal(Hue::Magenta),
-                at: [2307242, -1958316, -5637528],
-                face: [-1, 0, 0],
-            },
-            Place {
                 stamp: Stamp::Crystal(Hue::Amber),
-                at: [2307166, -1958146, -5637466],
-                face: [0, 0, -1],
-            },
-            Place {
-                stamp: Stamp::Crystal(Hue::Amber),
-                at: [2307142, -1958188, -5637472],
+                at: [2860059, -3392394, 4616533],
                 face: [1, 0, 0],
             },
             Place {
                 stamp: Stamp::Crystal(Hue::Amber),
-                at: [2307200, -1958225, -5637448],
-                face: [0, 0, -1],
+                at: [2860127, -3392394, 4616511],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Crystal(Hue::Amber),
-                at: [2307156, -1958265, -5637451],
-                face: [0, 0, -1],
+                at: [2860128, -3392350, 4616548],
+                face: [0, -1, 0],
             },
             Place {
                 stamp: Stamp::Crystal(Hue::Red),
-                at: [2307246, -1958179, -5637491],
-                face: [-1, 0, 0],
+                at: [2860126, -3392471, 4616505],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Crystal(Hue::Red),
-                at: [2307137, -1958260, -5637534],
-                face: [1, 0, 0],
+                at: [2860102, -3392382, 4616618],
+                face: [0, 0, -1],
             },
         ],
         cave: Some(CavePalette {
@@ -262,13 +287,13 @@ pub const SHOTS: [Shot; 8] = [
         subject: "a rock face in the low sun: slope shading, smooth against face normals, strata colour, a long cast shadow",
         keys: &[
             Key {
-                position: [-6232277.716870169, 322032.1040813094, -1780739.212811011],
-                target: [-6232475.113831546, 322540.0698257103, -1781305.430838165],
+                position: [-965451.1673375801, 1416572.438527966, 6221474.5480218595],
+                target: [-964784.6782446105, 1416665.0524720687, 6221881.301167944],
                 roll: 0.0,
             },
             Key {
-                position: [-6232315.0839706585, 322135.9695263986, -1780854.291967539],
-                target: [-6232475.113831546, 322540.0698257103, -1781305.430838165],
+                position: [-965314.7935211168, 1416591.096409168, 6221556.491966174],
+                target: [-964784.6782446105, 1416665.0524720687, 6221881.301167944],
                 roll: 0.0,
             },
         ],
@@ -276,43 +301,38 @@ pub const SHOTS: [Shot; 8] = [
         places: &[
             Place {
                 stamp: Stamp::Moss,
-                at: [-6232579, 322703, -1781497],
-                face: [-1, 0, 0],
+                at: [-964573, 1416750, 6222075],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Moss,
-                at: [-6232566, 322682, -1781530],
-                face: [-1, 0, 0],
+                at: [-964592, 1416669, 6222081],
+                face: [0, 0, 1],
+            },
+            Place {
+                stamp: Stamp::Fern,
+                at: [-964528, 1416680, 6222128],
+                face: [0, 0, 1],
+            },
+            Place {
+                stamp: Stamp::Fern,
+                at: [-964509, 1416741, 6222123],
+                face: [0, 0, 1],
+            },
+            Place {
+                stamp: Stamp::Fern,
+                at: [-965025, 1416647, 6221665],
+                face: [0, 0, 1],
+            },
+            Place {
+                stamp: Stamp::Fern,
+                at: [-965053, 1416575, 6221665],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Moss,
-                at: [-6232590, 322725, -1781463],
-                face: [-1, 0, 0],
-            },
-            Place {
-                stamp: Stamp::Fern,
-                at: [-6232611, 322776, -1781521],
-                face: [-1, 0, 0],
-            },
-            Place {
-                stamp: Stamp::Fern,
-                at: [-6232597, 322748, -1781576],
-                face: [-1, 0, 0],
-            },
-            Place {
-                stamp: Stamp::Fern,
-                at: [-6232359, 322326, -1781103],
-                face: [-1, 0, 0],
-            },
-            Place {
-                stamp: Stamp::Fern,
-                at: [-6232351, 322353, -1781027],
-                face: [-1, 0, 0],
-            },
-            Place {
-                stamp: Stamp::Moss,
-                at: [-6232366, 322362, -1781098],
-                face: [-1, 0, 0],
+                at: [-965006, 1416619, 6221678],
+                face: [0, 0, 1],
             },
         ],
         cave: None,
@@ -322,13 +342,13 @@ pub const SHOTS: [Shot; 8] = [
         subject: "open grass under the hero light: flower carpets, long shadows, the sky's gradient to a peach horizon",
         keys: &[
             Key {
-                position: [2415120.9592510606, -2044986.6482371301, -5564200.915316547],
-                target: [2414376.311184761, -2045087.575935783, -5564475.5293311225],
+                position: [2105574.506272363, -3108538.6706632297, 5184154.231248116],
+                target: [2106105.420673412, -3107952.96862193, 5184277.450636106],
                 roll: 0.0,
             },
             Key {
-                position: [2414972.5415220843, -2045007.2679736451, -5564257.0195248015],
-                target: [2414227.8936872683, -2045108.1956397665, -5564531.633450862],
+                position: [2105680.331609411, -3108421.00107784, 5184177.993671913],
+                target: [2106211.2458435455, -3107835.2992180306, 5184301.213018874],
                 roll: 0.0,
             },
         ],
@@ -336,58 +356,33 @@ pub const SHOTS: [Shot; 8] = [
         places: &[
             Place {
                 stamp: Stamp::Flowers,
-                at: [2415052, -2045021, -5564178],
-                face: [0, 0, -1],
+                at: [2105630, -3108498, 5184114],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Flowers,
-                at: [2415016, -2044933, -5564229],
-                face: [0, 0, -1],
+                at: [2105723, -3108444, 5184107],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Flowers,
-                at: [2414960, -2045072, -5564200],
-                face: [0, 0, -1],
-            },
-            Place {
-                stamp: Stamp::Flowers,
-                at: [2414923, -2044983, -5564250],
-                face: [0, 0, -1],
-            },
-            Place {
-                stamp: Stamp::Flowers,
-                at: [2414851, -2044920, -5564310],
-                face: [0, 0, -1],
+                at: [2105682, -3108365, 5184168],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Moss,
-                at: [2415071, -2044953, -5564197],
-                face: [0, 0, -1],
+                at: [2105570, -3108478, 5184150],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Moss,
-                at: [2415034, -2045005, -5564193],
-                face: [0, 0, -1],
+                at: [2105643, -3108422, 5184152],
+                face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Moss,
-                at: [2414988, -2044983, -5564221],
-                face: [0, 0, -1],
-            },
-            Place {
-                stamp: Stamp::Moss,
-                at: [2414942, -2045046, -5564218],
-                face: [0, 0, -1],
-            },
-            Place {
-                stamp: Stamp::Moss,
-                at: [2414887, -2044961, -5564276],
-                face: [0, 0, -1],
-            },
-            Place {
-                stamp: Stamp::Tree,
-                at: [2414446, -2044886, -5564507],
-                face: [0, 0, -1],
+                at: [2105689, -3108321, 5184190],
+                face: [0, 0, 1],
             },
         ],
         cave: None,
@@ -397,27 +392,27 @@ pub const SHOTS: [Shot; 8] = [
         subject: "the Zoom's far end: aerial perspective at every scale, the atmosphere's edge, the Planet as a disc",
         keys: &[
             Key {
-                position: [2415120.9592510615, -2044986.6482371308, -5564200.915316548],
-                target: [2407486.455374597, -2042173.4912795771, -5556546.6010296345],
+                position: [2105574.5062723635, -3108538.67066323, 5184154.231248117],
+                target: [2104809.5058615846, -3100572.8775029667, 5176360.615707332],
                 roll: 0.0,
             },
             Key {
-                position: [2416116.539309071, -2044999.4740985418, -5565105.465948285],
-                target: [2389054.083295677, -2025714.423034165, -5512624.380834712],
+                position: [2105357.0804920048, -3109394.512658023, 5185169.030001557],
+                target: [2087617.2055959906, -3076411.821537987, 5135614.081580194],
                 roll: 0.0,
             },
             Key {
-                position: [2440318.3318370436, -2045567.9824864308, -5587523.985895993],
-                target: [2318651.890241743, -1947032.7563499494, -5318367.0988943],
+                position: [2100407.283485328, -3130331.0015956056, 5210185.083658344],
+                target: [2001263.46236373, -2976020.875697714, 4958572.888033543],
                 roll: 0.0,
             },
             Key {
-                position: [2891529.3246972216, -2074803.5327889754, -6036673.373650936],
-                target: [2262592.507135487, -1626003.287174397, -4730805.093788464],
+                position: [2032491.519476609, -3530219.639955426, 5701772.080953674],
+                target: [1594536.924013713, -2763629.223258667, 4467816.649643362],
                 roll: 0.0,
             },
             Key {
-                position: [10800659.9316561, -3832265.640470401, -15992983.181111239],
+                position: [2469832.179376898, -11178055.287776712, 16001794.801856376],
                 target: [0.0, 0.0, 0.0],
                 roll: 0.0,
             },

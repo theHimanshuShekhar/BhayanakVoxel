@@ -126,6 +126,19 @@ fn a_corrupt_file_is_rebuilt_and_written_over() {
 }
 
 #[test]
+fn a_file_of_the_last_format_is_rejected_and_rebuilt_as_this_one() {
+    // `BVXWMAP2` was the format before #290 (8 bytes a texel, no Landform family or variant): the
+    // magic is checked first, so such a file is not read as texels, whatever follows it.
+    let (outcome, dir, map) = damaged(|bytes| bytes[..8].copy_from_slice(b"BVXWMAP2"));
+    assert_eq!(
+        outcome,
+        Outcome::Built(Miss::Corrupt("not a world map file".to_string()))
+    );
+    assert_eq!(&fs::read(dir.file()).unwrap()[..8], &MAGIC, "written over");
+    same(&load(&dir.0, SEED, SIZE, TEST_RADIUS).expect("a hit"), &map);
+}
+
+#[test]
 fn a_texel_that_cannot_be_is_corrupt_even_with_the_checksum_of_what_it_is() {
     // A biome that does not exist, with the checksum made to match: the file is whole and wrong.
     let dir = Dir::new();

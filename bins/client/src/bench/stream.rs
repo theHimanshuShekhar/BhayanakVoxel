@@ -1202,10 +1202,12 @@ mod tests {
     /// The counts' hash of the run as it was on `main` before the speed scale (#168), which the
     /// scale off must still give: stepping, selection and following are those, bit for bit. It is
     /// the hash of the counts on the ground of the generator that is current: it was
-    /// "2466f0700e79713a" until the 12 km column (#287, generator 8), whose terrain the stepped
-    /// run counts bricks of; the speed scale off is what it checks, and it still gives the run of
-    /// `main` with that ground (the same stepping, selection and following).
-    const BEFORE_SPEED_SCALING: &str = "9e7cf1063495e00d";
+    /// "2466f0700e79713a" until the 12 km column (#287, generator 8), "9e7cf1063495e00d" until the
+    /// plates and splines (#290, generator 9), "c08f3bb52173175f" until the review's
+    /// continents, "7760e8249a9fd6a7" until the plates' edges were mixed and "33aec78ad8b84e4e"
+    /// until the continental share 0.48, the plateau push 0.5 and the faded reach (#290); the speed
+    /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following).
+    const BEFORE_SPEED_SCALING: &str = "c4e41a8e2d25a78a";
 
     #[test]
     fn with_the_speed_scale_off_the_counts_are_those_the_run_had_before_it() {

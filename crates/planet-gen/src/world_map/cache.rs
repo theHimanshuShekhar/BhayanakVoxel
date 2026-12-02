@@ -1,9 +1,9 @@
 //! The world map on disk (#264).
 //!
 //! The map is a pure function of the seed, [`GENERATOR_VERSION`] and the build's parameters, and
-//! its build is the longest wait of a launch (about 11 s at the real size on the 8-thread dev box,
-//! 24 s before the build was parallel; about 50 s on the 4090 PC with the rivers prototype's
-//! landform model), so the client keeps the built map in the operating system's cache folder
+//! its build is the longest wait of a launch (23 to 28 s at the real size on the 8-thread dev box
+//! with the plates and splines of #290, 40 s on the low-end profile; it was 11 s before, and 24 s
+//! before the build was parallel), so the client keeps the built map in the operating system's cache folder
 //! (`%LOCALAPPDATA%` on Windows, `$XDG_CACHE_HOME` or `~/.cache` elsewhere) and the second launch
 //! reads it back instead.
 //!
@@ -16,7 +16,7 @@
 //!   of 16 texels cannot show a change that only reaches texels it has not got, such as a rule for
 //!   a feature smaller than 1/16 of a face: bump the version for that, as for any change.) A file
 //!   with any other key is not used.
-//! * **The file** is a header (magic, the key), the texels (8 bytes each, little-endian) and a
+//! * **The file** is a header (magic, the key), the texels (10 bytes each, little-endian) and a
 //!   checksum of them, which is made in fixed pieces of [`CHECKSUM_PIECE`] bytes combined in
 //!   order, so it is the same however many threads made it. A file that is missing, is short or
 //!   long, has another key, a texel that cannot be, or a wrong checksum is **a miss**, and the map
@@ -44,9 +44,9 @@ use machine::{par_chunks, par_pieces};
 use super::*;
 use crate::GENERATOR_VERSION;
 
-const MAGIC: [u8; 8] = *b"BVXWMAP2";
+const MAGIC: [u8; 8] = *b"BVXWMAP3";
 const HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
-const TEXEL_BYTES: usize = 8;
+const TEXEL_BYTES: usize = 10;
 /// Bytes read and decoded at a time.
 const CHUNK: usize = 8 << 20;
 /// Bytes of a piece of the checksum.
@@ -127,26 +127,23 @@ pub fn path_in(dir: &Path, seed: u64) -> PathBuf {
     dir.join(format!("world-map-{seed:016x}.bin"))
 }
 
-/// A hash of the main numbers the build is made from (the noise's cells, the continents' shape,
-/// the share of the ocean, the relief). Part of [`build_key`]; the rest of the build is in the tiny
+/// A hash of the main numbers the build is made from (the noise's cells, the share of the ocean,
+/// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 15] = [
-        u64::from(ELEVATION_CELL),
-        u64::from(ELEVATION_OCTAVES),
+    let numbers: [u64; 12] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
-        u64::from(CONTINENT_CELL),
-        CONTINENT_REACH.to_bits(),
-        CONTINENT_JITTER.to_bits(),
-        CONTINENT_SHARE.to_bits(),
-        OCEAN_SHARE.to_bits(),
+        landform::OCEAN_SHARE.to_bits(),
         PEAK_UNITS as u64,
         TRENCH_UNITS as u64,
         ELEVATION_UNITS_PER_METRE as u64,
         LATTICE_POINTS_PER_METRE as u64,
         VOXELS_PER_METRE.to_bits(),
         i64::from(SEA_LEVEL) as u64,
+        u64::from(landform::model_size(PROBE.1)),
+        PROBE.0,
+        u64::from(plates::MAX_PLATES as u32),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }
@@ -241,6 +238,8 @@ fn encode(texel: &Texel) -> [u8; TEXEL_BYTES] {
         texel.regions.0,
         texel.rough,
         texel.drainage,
+        texel.family.number(),
+        texel.variant,
     ]
 }
 
@@ -255,11 +254,14 @@ fn decode(bytes: &[u8]) -> Option<Texel> {
     if bytes[5] >= 16 {
         return None;
     }
+    let family = Family::from_number(bytes[8])?;
     Some(Texel {
         elevation: i16::from_le_bytes([bytes[0], bytes[1]]),
         erosion: i16::from_le_bytes([bytes[2], bytes[3]]),
         biome,
         regions: Regions(bytes[5]),
+        family,
+        variant: bytes[9],
         rough: bytes[6],
         drainage: bytes[7],
     })
@@ -332,6 +334,8 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         erosion: 0,
         biome: Biome::Temperate,
         regions: Regions::default(),
+        family: Family::Plains,
+        variant: 0,
         rough: 0,
         drainage: 0,
     };

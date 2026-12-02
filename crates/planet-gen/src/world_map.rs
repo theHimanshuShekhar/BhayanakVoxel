@@ -3,10 +3,16 @@
 //!
 //! It is a cube-sphere: six faces of `size` x `size` texels (2048 for the real Planet, about
 //! 240 m a texel at the 320 km radius of ADR 0008). Each texel holds its elevation, how much
-//! erosion changed it, its biome and its fantasy-region masks. Sea level is the constant
-//! [`SEA_LEVEL`], and rivers and lakes are not here yet (M1b). It keeps what is large:
-//! continents, climate and biomes. What is finer than a texel is made per brick, from the map's
-//! height (`crate::detail`).
+//! erosion changed it, its biome, its landform [`Family`] and variant, and its fantasy-region
+//! masks. Sea level is the constant [`SEA_LEVEL`], and rivers and lakes are not here yet (M1b).
+//! It keeps what is large: continents, ranges, climate and biomes. What is finer than a texel
+//! is made per brick, from the map's height (`crate::detail`).
+//!
+//! The land is shaped in two stages (#290, `docs/terrain.md`): plates (`plates.rs`: plates
+//! with motions, continents, coasts and the plate edges' fields) and shape (`landform.rs`: the
+//! fields ranked, the giants, splines, ridges, hills, canyons, valleys and plateaus, and the
+//! family), then the sea is normalised to about 55% of the area, and the erosion, drainage and
+//! texels follow.
 //!
 //! The Planet's radius is a value, not a constant read from inside: [`WorldMap::with_radius`]
 //! makes the map of a Planet of any radius, and everything that depends on the radius is derived
@@ -39,8 +45,10 @@ use brick_store::VOXELS_PER_METRE;
 use machine::{par_chunks, par_fill, par_pieces};
 
 pub mod cache;
+mod landform;
+mod plates;
 
-use super::{corner_value, value_noise};
+use super::value_noise;
 
 /// Elevations in the map's texels are whole numbers of this many to the metre: 25 cm, whatever
 /// the size of a Voxel (#287; it was 10 cm). An `i16` holds 8.19 km of them, enough for the 8 km
@@ -200,6 +208,50 @@ impl Regions {
     }
 }
 
+/// The kind of shape the land takes at a texel (a Landform family, `CONTEXT.md`), chosen by the
+/// landform model from the same values that made the land (#290), so that the shape seen from orbit
+/// is the family on the ground. Volcanic land comes with #299.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Family {
+    /// The belt of a collision and the ranges the ridges make there.
+    Range,
+    /// A raised tableland behind a range, with a steep rim.
+    Plateau,
+    /// A narrow cut through a tableland or upland. #291's erosion refines it.
+    Canyon,
+    /// A broad cut along the foot of a range. #291's erosion refines it.
+    Valley,
+    /// Lowland, and the plains of the continents' middles.
+    Plains,
+    /// Land within the lowest few percent of the continentalness: the shore.
+    Coast,
+    /// Below sea level.
+    Ocean,
+}
+
+impl Family {
+    /// Every family, in the order of their stored numbers.
+    pub const ALL: [Family; 7] = [
+        Family::Range,
+        Family::Plateau,
+        Family::Canyon,
+        Family::Valley,
+        Family::Plains,
+        Family::Coast,
+        Family::Ocean,
+    ];
+
+    /// The family stored as `n`, or `None` if there is none.
+    pub fn from_number(n: u8) -> Option<Family> {
+        Self::ALL.get(usize::from(n)).copied()
+    }
+
+    /// The number the family is stored as.
+    pub fn number(self) -> u8 {
+        self as u8
+    }
+}
+
 /// One texel of the world map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Texel {
@@ -210,6 +262,12 @@ pub struct Texel {
     pub erosion: i16,
     pub biome: Biome,
     pub regions: Regions,
+    /// The Landform family of the texel (#290): the shape fields' choice for land, and
+    /// [`Family::Ocean`] below the sea.
+    pub family: Family,
+    /// The variant field, from 0 to 255: a low-frequency noise that tells two stretches of one
+    /// family apart (Terralith's "weirdness"), which the Biome table uses for its rare Biomes.
+    pub variant: u8,
     /// How rough the ground is made between the texels, as a share of 255 of the roughest: from
     /// the slope here (steeper is rougher), the biome (volcanic is jagged, snow and sand are
     /// smoothed) and the drainage (smoother in a valley). See `detail`.
@@ -298,9 +356,12 @@ pub const PIECE: usize = 1 << 13;
 /// `client map-build` prints).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BuildTimes {
-    /// The noise at every texel's centre.
-    pub raw: Duration,
-    /// Scaling the noise to elevation: the weighted histogram, the median, the extremes.
+    /// The plates, and what they and the noise make of every texel (#290).
+    pub plates: Duration,
+    /// The shape fields' ranks and the elevation and family of every texel (#290).
+    pub shape: Duration,
+    /// Placing sea level so that about 55% of the area is ocean, and the summit and the trench at
+    /// the map's peak and trench.
     pub normalise: Duration,
     /// Thermal erosion.
     pub erode: Duration,
@@ -386,15 +447,15 @@ impl WorldMap {
         let noise = lattice_radius(radius);
         let units = unit_radius(radius);
         let count = 6 * (size as usize).pow(2);
-        let mut raw = vec![0; count];
-        par_fill(&mut raw, PIECE, threads, |index| {
-            let (face, i, j) = split(size, index);
-            raw_elevation(seed, noise, centre(size, face, i, j))
-        });
-        let raw_took = lap();
-        let base = normalise(&raw, size, threads);
-        drop(raw);
-        let normalise_took = lap();
+        let (
+            landform::Landform {
+                elevation: base,
+                family,
+                variant,
+            },
+            shaped,
+        ) = landform::build(seed, size, radius, threads);
+        lap();
         let mut eroded = base.clone();
         erode(&mut eroded, size, units, threads);
         let erode_took = lap();
@@ -403,6 +464,8 @@ impl WorldMap {
             erosion: 0,
             biome: Biome::Temperate,
             regions: Regions::default(),
+            family: Family::Plains,
+            variant: 0,
             rough: 0,
             drainage: 0,
         };
@@ -419,13 +482,20 @@ impl WorldMap {
                 erosion: (i32::from(base[index]) - i32::from(elevation)) as i16,
                 biome,
                 regions: regions(seed, noise, direction),
+                family: if elevation < SEA_LEVEL {
+                    Family::Ocean
+                } else {
+                    Family::from_number(family[index]).unwrap_or(Family::Plains)
+                },
+                variant: variant[index],
                 rough: roughness(slope(&eroded, size, units, index), biome, drainage[index]),
                 drainage: drainage[index],
             }
         });
         let times = BuildTimes {
-            raw: raw_took,
-            normalise: normalise_took,
+            plates: shaped.plates,
+            shape: shaped.shape,
+            normalise: shaped.normalise,
             erode: erode_took,
             drainage: drainage_took,
             texels: lap(),
@@ -593,6 +663,32 @@ impl WorldMap {
         }
     }
 
+    /// The texel one step from `(face, i, j)`: `side` 0 and 1 are `i - 1` and `i + 1`, 2 and 3 are
+    /// `j - 1` and `j + 1`, across a face's edge onto the adjacent face. For tools that walk the map
+    /// (the debug images and the statistics of `examples/world_map.rs`).
+    pub fn neighbour(&self, face: usize, i: u32, j: u32, side: usize) -> (usize, u32, u32) {
+        assert!(face < 6 && i < self.size && j < self.size && side < 4);
+        step(self.size, face, i, j, side)
+    }
+
+    /// The share of the Planet's area that texel `(i, j)` of any face covers, in `[0, 1]`: the
+    /// texels' areas differ by up to a factor of two, and the map's totals are weighted by them.
+    pub fn texel_area(&self, i: u32, j: u32) -> f64 {
+        assert!(i < self.size && j < self.size);
+        let slope = |t: f64| (2.0 + 2.0 * t.abs()) / 3.0;
+        let (ti, tj) = (coordinate(self.size, i), coordinate(self.size, j));
+        let (a, b) = (warp(ti), warp(tj));
+        let r = 1.0 + a * a + b * b;
+        slope(ti) * slope(tj) / (r * r.sqrt())
+    }
+
+    /// The plate of every texel (face by face, row by row) and whether it is continental, as the
+    /// landform model finds them for `seed` on a Planet of `radius` Voxels: for the debug images
+    /// (#290).
+    pub fn plate_ids(seed: u64, size: u32, radius: i32) -> Vec<(u8, bool)> {
+        landform::plate_ids(seed, size, radius, machine::threads())
+    }
+
     /// The unit vector from the Planet's centre through the middle of texel `(i, j)` of `face`.
     /// Panics if one is out of range.
     pub fn texel_direction(&self, face: usize, i: u32, j: u32) -> [f64; 3] {
@@ -733,6 +829,8 @@ impl WorldMap {
                 texel.regions.0,
                 texel.rough,
                 texel.drainage,
+                texel.family as u8,
+                texel.variant,
             ]
         });
         for byte in self.size.to_le_bytes().into_iter().chain(texels) {
@@ -848,7 +946,6 @@ fn fractal(seed: u64, noise: i32, direction: [f64; 3], first: u32, octaves: u32)
     total / sum
 }
 
-const ELEVATION: u64 = 0x1f83_d9ab_fb41_bd6b;
 const WARMTH: u64 = 0x5be0_cd19_137e_2179;
 const ARIDITY: u64 = 0xcbbb_9d5d_c105_9ed8;
 const VOLCANISM: u64 = 0x629a_292a_367c_d507;
@@ -859,83 +956,12 @@ const REGION: [u64; 4] = [
     0x8eb4_4a87_6858_1511,
 ];
 
-/// Where the noise's cells start, as the power of two of lattice points (10 cm) of the widest:
-/// the sizes of what the map shows, fixed in kilometres whatever the radius.
-///
-/// Continents: sites in cubes of 2^19 points (52 km), see [`continents`]. Elevation's noise: 2^17
-/// points, 13 km, down to 2^11 points (205 m, about a texel of the real map) in 7 octaves. Climate and biomes:
-/// 13 km patches. Volcanic hot spots and the fantasy regions: 6.5 km patches.
-const ELEVATION_CELL: u32 = 17;
-const ELEVATION_OCTAVES: u32 = 7;
+/// Where the climate's and the regions' noise cells start, as the power of two of lattice points
+/// (10 cm) of the widest: the sizes of what the map shows, fixed in kilometres whatever the radius.
+/// Climate and biomes: 13 km patches. Volcanic hot spots and the fantasy regions: 6.5 km patches.
+/// (The land's shape is the landform model's, `landform.rs`, in km: #290.)
 const CLIMATE_CELL: u32 = 17;
 const PATCH_CELL: u32 = 16;
-
-/// The continents' sites: one in each cube of `2^CONTINENT_CELL` lattice points (52 km), in 3D,
-/// so that there is no seam on the sphere. A site is a ball, and a continent is where the ball
-/// meets the sphere of the Planet: a ball that is far from the sphere's surface leaves a small
-/// island or nothing, one that is on it a continent of up to `CONTINENT_REACH` of a cell's width
-/// in radius. So the land is in separate masses of 30 to 60 km, and there are more of them on a
-/// bigger Planet, where noise alone at the median would join half the land in one mass (it is the
-/// threshold at which a random field's land percolates).
-const CONTINENT_CELL: u32 = 19;
-/// The most of a cell's width that a continent's radius is.
-const CONTINENT_REACH: f64 = 0.55;
-const CONTINENT: u64 = 0x3c6e_f372_fe94_f82b;
-
-/// How far a site is from the middle of its cube, as a share of the cube's width (1 is anywhere in
-/// it): the less, the more evenly the continents are spread, and the fewer touch.
-const CONTINENT_JITTER: f64 = 0.9;
-
-/// How much of the elevation is the continents' shape, against the noise's.
-const CONTINENT_SHARE: f64 = 0.62;
-
-/// The share of the Planet's area that is ocean. Not a half: land that is half of a random
-/// field's area joins in one mass, and the continents are separate masses.
-const OCEAN_SHARE: f64 = 0.54;
-
-/// The continents' shape at a lattice point of the sphere: 1 at the middle of a continent, falling
-/// smoothly to 0 at its edge and 0 where there is none; in `[0, 1]`. Deterministic: sums
-/// and products of integers and hashes, so the same on every machine.
-fn continents(seed: u64, point: [i32; 3]) -> f64 {
-    let cell = point.map(|p| p >> CONTINENT_CELL);
-    let width = f64::from(1u32 << CONTINENT_CELL);
-    let mut best: f64 = 0.0;
-    for k in 0..27 {
-        let at = [0, 1, 2].map(|a| cell[a] + (k / 3i32.pow(a as u32)) % 3 - 1);
-        // The site: three jitters in the cell, and the radius of its ball.
-        let jitter = |tag: u64| corner_value(seed ^ CONTINENT ^ tag, at);
-        let site = [1, 2, 3].map(|tag| 0.5 + CONTINENT_JITTER * (jitter(tag) - 0.5));
-        let reach = width * CONTINENT_REACH * (0.45 + 0.55 * jitter(4));
-        let d2: f64 = (0..3)
-            .map(|a| {
-                let d = (f64::from(at[a]) + site[a]) * width - f64::from(point[a]);
-                d * d
-            })
-            .sum();
-        if d2 < reach * reach {
-            // 1 - (d / reach)^2, squared: smooth at the edge.
-            let t = 1.0 - d2 / (reach * reach);
-            best = best.max(t * t);
-        }
-    }
-    best
-}
-
-/// The elevation noise at a point, in `[-2^20, 2^20)`, before it is scaled to elevation units:
-/// the continents' shape, and the noise that is the land's relief and the coasts' shape.
-fn raw_elevation(seed: u64, noise: i32, direction: [f64; 3]) -> i32 {
-    let point = direction.map(|d| (d * f64::from(noise)).round() as i32);
-    let relief = fractal(
-        seed ^ ELEVATION,
-        noise,
-        direction,
-        ELEVATION_CELL,
-        ELEVATION_OCTAVES,
-    );
-    let shape = 2.0 * continents(seed, point) - 1.0;
-    let total = CONTINENT_SHARE * shape + (1.0 - CONTINENT_SHARE) * relief;
-    (total * 1_048_576.0) as i32
-}
 
 /// The weight of each texel of a face, proportional to the area of sphere it covers.
 fn area_weights(size: u32, threads: usize) -> Vec<u32> {
@@ -949,65 +975,6 @@ fn area_weights(size: u32, threads: usize) -> Vec<u32> {
         (slope(ti) * slope(tj) / (r * r.sqrt()) * 1_048_576.0) as u32
     });
     weights
-}
-
-/// Scales the noise to elevation units so that sea level sits where [`OCEAN_SHARE`] of the area is
-/// below it, which makes that share of the Planet ocean, the highest point [`PEAK`] above it and the lowest [`TRENCH`] below.
-///
-/// The histogram and the extremes are folded on all the threads (a sum of integers and a least
-/// and a greatest do not depend on the order), and the median is found in the one histogram.
-fn normalise(raw: &[i32], size: u32, threads: usize) -> Vec<i16> {
-    const SHIFT: u32 = 5;
-    const OFFSET: i32 = 1 << 20;
-    const BINS: usize = 1 << (21 - SHIFT);
-    let weights = area_weights(size, threads);
-    let pieces = raw.len().div_ceil(PIECE * 16);
-    let folded = machine::par_fold(
-        pieces,
-        threads,
-        || (vec![0u64; BINS], i32::MAX, i32::MIN),
-        |(area, lo, hi), piece| {
-            let from = piece * PIECE * 16;
-            let to = (from + PIECE * 16).min(raw.len());
-            for index in from..to {
-                let value = raw[index];
-                area[((value + OFFSET) >> SHIFT) as usize] +=
-                    u64::from(weights[index % weights.len()]);
-                *lo = (*lo).min(value);
-                *hi = (*hi).max(value);
-            }
-        },
-    );
-    let mut area = vec![0u64; BINS];
-    let (mut min, mut max) = (i32::MAX, i32::MIN);
-    for (part, lo, hi) in folded {
-        for (total, n) in area.iter_mut().zip(part) {
-            *total += n;
-        }
-        (min, max) = (min.min(lo), max.max(hi));
-    }
-    let half = (area.iter().sum::<u64>() as f64 * OCEAN_SHARE) as u64;
-    let mut below = 0;
-    let median_bin = area
-        .iter()
-        .position(|&a| {
-            below += a;
-            below >= half
-        })
-        .unwrap();
-    let median = ((median_bin as i32) << SHIFT) - OFFSET;
-    let rise = i64::from(max - median).max(1);
-    let fall = i64::from(median - min).max(1);
-    let mut scaled = vec![0i16; raw.len()];
-    par_fill(&mut scaled, PIECE, threads, |index| {
-        let above = i64::from(raw[index] - median);
-        (if above >= 0 {
-            above * i64::from(PEAK_UNITS) / rise
-        } else {
-            above * i64::from(TRENCH_UNITS) / fall
-        }) as i16
-    });
-    scaled
 }
 
 /// Thermal erosion: each texel sheds an eighth of its height over the talus to each lower
@@ -1090,11 +1057,14 @@ fn slope(heights: &[i16], size: u32, radius_units: i32, index: usize) -> f64 {
     f64::from(rise) / run
 }
 
-/// How rough the ground between the texels is made, from the slope (a share of the steepest the
-/// erosion leaves, 0.2), the biome and the drainage: `[0, 255]` for `[0, 1]`. Only sums,
+/// How rough the ground between the texels is made, from the slope, the biome and the drainage:
+/// `[0, 255]` for `[0, 1]`. A slope of 0.2 is the steepest (#290: the landform model's land has a
+/// slope of 0.005, 0.035, 0.09, 0.23 and 0.34 at its 5th, 50th, 75th, 90th and 95th percentile
+/// at the full size, so a tenth of it is at the top; the old terrain, on the 12 km column, was
+/// over 0.12 nearly everywhere, and this one is over it on a fifth of the land). Only sums,
 /// products and quotients, so the same on every machine.
 fn roughness(slope: f64, biome: Biome, drainage: u8) -> u8 {
-    let steep = (slope / 0.12).min(1.0);
+    let steep = (slope / 0.2).min(1.0);
     let biome = match biome {
         Biome::Volcanic => 1.0,
         Biome::Temperate => 0.85,
@@ -1281,29 +1251,32 @@ mod tests {
         assert_ne!(again.content_hash(), other.content_hash());
     }
 
-    /// The hashes of the maps of generator version 8 (#287: the 12 km column and 25 cm elevation
-    /// units). They were version 7's, which were the hashes of the build before its stages were
-    /// parallel (#264: one thread for the histogram and the drainage and a kernel that walked the
-    /// cube's edges for every neighbour), until the column changed every height: the parallel
-    /// build is the serial one's, bit for bit, and these are what both make now.
-    const HASHES: [(u64, u32, u64); 4] = [
-        (SEED, 64, 0x9551_7810_46ae_6a37),
-        (SEED, 128, 0xd33b_8542_43e0_a051),
-        (SEED, 256, 0x8dec_7662_818b_7076),
-        // A size that is not a multiple of a piece's rows, so that pieces start inside a face.
-        (7, 100, 0xb466_3d9f_5239_a447),
+    /// The hashes of the maps of generator version 9 (#290: the landform model, with its plates
+    /// and splines, in place of the old noise continents). Version 8's (#287: the 12 km column and
+    /// 25 cm elevation units) were the hashes of the build before its stages were parallel (#264),
+    /// until the column changed every height: the parallel build is the serial one's, bit for
+    /// bit, and these are what both make now. The last two are at the reference radius, where the
+    /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
+    /// multiple of a piece's rows, so that pieces start inside a face.
+    const HASHES: [(u64, u32, i32, u64); 6] = [
+        (SEED, 64, TEST_RADIUS, 0x77b6_c3a7_3dee_69e6),
+        (SEED, 128, TEST_RADIUS, 0x3e22_9bd2_e377_680b),
+        (SEED, 256, TEST_RADIUS, 0xb3ac_67dc_d188_9438),
+        (7, 100, TEST_RADIUS, 0x54a6_11d9_11b6_e390),
+        (SEED, 100, WORLD_RADIUS, 0x4cad_fe67_e760_415a),
+        (7, 64, WORLD_RADIUS / 2, 0xb998_62cf_2225_b94c),
     ];
 
     #[test]
     fn the_map_is_the_same_at_1_4_and_all_threads_and_as_the_hashes_hold() {
         let all = machine::threads().max(8);
-        for (seed, size, expected) in HASHES {
+        for (seed, size, radius, expected) in HASHES {
             for threads in [1, 4, all] {
-                let (map, times) = WorldMap::with_threads(seed, size, TEST_RADIUS, threads);
+                let (map, times) = WorldMap::with_threads(seed, size, radius, threads);
                 assert_eq!(
                     map.content_hash(),
                     expected,
-                    "seed {seed:#x}, {size} texels, {threads} threads"
+                    "seed {seed:#x}, {size} texels, radius {radius}, {threads} threads"
                 );
                 assert_eq!(times.threads, threads);
             }
@@ -1355,14 +1328,8 @@ mod tests {
         // The eroded heights of a real map, and a flat plain with a pit and a ramp, which makes
         // long rounds of one texel and a round of thousands.
         let size = 64u32;
-        let noise = lattice_radius(TEST_RADIUS);
         let count = 6 * (size as usize).pow(2);
-        let mut raw = vec![0; count];
-        for (index, slot) in raw.iter_mut().enumerate() {
-            let (face, i, j) = split(size, index);
-            *slot = raw_elevation(SEED, noise, centre(size, face, i, j));
-        }
-        let mut eroded = normalise(&raw, size, 3);
+        let mut eroded = landform::build(SEED, size, TEST_RADIUS, 3).0.elevation;
         erode(&mut eroded, size, unit_radius(TEST_RADIUS), 3);
         let ramp: Vec<i16> = (0..count).map(|k| ((k % 9_000) as i16) / 3 - 100).collect();
         let mut pit = vec![5i16; count];
@@ -1438,7 +1405,7 @@ mod tests {
             }
         }
         let percent = ocean as f64 * 100.0 / all as f64;
-        assert!((45.0..=55.0).contains(&percent), "{percent}% ocean");
+        assert!((50.0..=60.0).contains(&percent), "{percent}% ocean");
     }
 
     #[test]
@@ -1448,9 +1415,12 @@ mod tests {
             *elevations.iter().min().unwrap(),
             *elevations.iter().max().unwrap(),
         );
-        // Units of 25 cm: 32,000 is 8 km. Erosion may shave the highest peak a little.
-        assert!((27_200..=32_000).contains(&high), "highest {high}");
-        assert!((-16_000..=-13_600).contains(&low), "lowest {low}");
+        // Units of 25 cm: 32,000 is 8 km. Erosion may shave the highest peak a little. The test
+        // Planet's two giants are the prototype's 4.7 km (a Planet of 320 km reaches 6.7 to 8 km,
+        // `docs/terrain.md`), so it is 24,808 here, 6.2 km.
+        assert!((22_400..=32_000).contains(&high), "highest {high}");
+        // The test Planet (a eighth of the radius) has few trenches: its deepest is -13,409 here.
+        assert!((-16_000..=-13_000).contains(&low), "lowest {low}");
     }
 
     #[test]
