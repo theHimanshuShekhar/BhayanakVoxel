@@ -38,15 +38,20 @@
 //! must bump [`GENERATOR_VERSION`](crate::GENERATOR_VERSION), which also keys the map's cache on
 //! disk (with saves), and update the golden hash in `tests/golden.rs`.
 
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use brick_store::VOXELS_PER_METRE;
-use machine::{par_chunks, par_fill, par_pieces};
+use machine::{par_chunks, par_fill};
 
 pub mod cache;
+mod erosion;
+mod grid;
 mod landform;
 mod plates;
+pub mod routing;
+
+pub use erosion::ErosionMode;
+pub use routing::{NO_LAKE, NO_RECEIVER};
 
 use super::value_noise;
 
@@ -273,10 +278,23 @@ pub struct Texel {
     /// smoothed) and the drainage (smoother in a valley). See `detail`.
     pub rough: u8,
     /// How much water drains through this texel: 16 times the log base 2 of the texels that drain
-    /// into it (itself included, flowing downhill to the lowest of four neighbours), 0 on the sea
-    /// and where nothing drains in, at most 255 (about 60,000 texels). The ground is cut into
-    /// gullies where it is high. See `detail`.
+    /// into it (itself included; each texel splits its water among all its lower neighbours by
+    /// slope to the fourth power, MFD, #291), 0 on the sea and where nothing drains in, at most 255
+    /// (about 60,000 texels). The ground is cut into gullies where it is high. See `detail`.
     pub drainage: u8,
+    /// The dominant receiver (#291): which of the eight neighbours the most water leaves toward,
+    /// 0 to 3 for `i - 1`, `i + 1`, `j - 1` and `j + 1` and 4 to 7 for the diagonals (see
+    /// [`WorldMap::neighbour8`]), or [`NO_RECEIVER`] on the sea and at a sink. Following it from any
+    /// land texel reaches the sea.
+    pub receiver: u8,
+    /// The mean direction the water leaves the texel in, quantised to 256 steps round the compass
+    /// of `(i, j)` (a pseudo-angle: 0 to 63 is `+i` turning to `+j`, then `-i`, then `-j`), 0 where
+    /// nothing flows. The direction of the stream's tangent for the channels (#292).
+    pub flow: u8,
+    /// The level of the lake that covers the texel, in the units of [`Texel::elevation`], or
+    /// [`NO_LAKE`]: a closed basin deeper than 1 m and larger than a few texels fills to its spill
+    /// height (#291).
+    pub lake: i16,
 }
 
 /// The fields of the map that the detail is shaped by, at a point: interpolated between the
@@ -363,9 +381,13 @@ pub struct BuildTimes {
     /// Placing sea level so that about 55% of the area is ocean, and the summit and the trench at
     /// the map's peak and trench.
     pub normalise: Duration,
-    /// Thermal erosion.
+    /// Stream-power erosion (#291).
+    pub stream: Duration,
+    /// Thermal erosion, the slope limit that follows it.
     pub erode: Duration,
-    /// The area that drains through each texel.
+    /// The lakes: the basin graph and the fill (#291).
+    pub lakes: Duration,
+    /// The receivers and the MFD area that drains through each texel (#291).
     pub drainage: Duration,
     /// Biome, regions and roughness of every texel.
     pub texels: Duration,
@@ -425,10 +447,28 @@ impl WorldMap {
         radius: i32,
         threads: usize,
     ) -> (WorldMap, BuildTimes) {
-        Self::generate_on(seed, size, radius, threads)
+        Self::generate_on(seed, size, radius, threads, ErosionMode::DEFAULT)
     }
 
-    fn generate_on(seed: u64, size: u32, radius: i32, threads: usize) -> (WorldMap, BuildTimes) {
+    /// [`WorldMap::with_threads`] with another way to run the stream-power erosion (#291): for
+    /// the example that measures the modes against each other. The map is not the Planet's.
+    pub fn with_erosion(
+        seed: u64,
+        size: u32,
+        radius: i32,
+        threads: usize,
+        mode: ErosionMode,
+    ) -> (WorldMap, BuildTimes) {
+        Self::generate_on(seed, size, radius, threads, mode)
+    }
+
+    fn generate_on(
+        seed: u64,
+        size: u32,
+        radius: i32,
+        threads: usize,
+        mode: ErosionMode,
+    ) -> (WorldMap, BuildTimes) {
         assert!(size > 0, "a world map needs at least one texel");
         assert!(
             radius > PEAK + TRENCH && i64::from(radius) < i64::from(i32::MAX) / 2,
@@ -452,11 +492,15 @@ impl WorldMap {
                 elevation: base,
                 family,
                 variant,
+                uplift,
             },
             shaped,
         ) = landform::build(seed, size, radius, threads);
         lap();
-        let mut eroded = base.clone();
+        let weights = area_weights(size, threads);
+        let mut eroded = erosion::run(&base, &uplift, size, &weights, threads, mode);
+        drop(uplift);
+        let stream_took = lap();
         erode(&mut eroded, size, units, threads);
         let erode_took = lap();
         let blank = Texel {
@@ -468,9 +512,13 @@ impl WorldMap {
             variant: 0,
             rough: 0,
             drainage: 0,
+            receiver: NO_RECEIVER,
+            flow: 0,
+            lake: NO_LAKE,
         };
-        let drainage = drainage(&eroded, size, threads);
-        let drainage_took = lap();
+        let routed = routing::route(&eroded, size, &weights, threads);
+        drop(weights);
+        lap();
         let mut texels = vec![blank; count];
         par_fill(&mut texels, PIECE, threads, |index| {
             let (face, i, j) = split(size, index);
@@ -488,16 +536,25 @@ impl WorldMap {
                     Family::from_number(family[index]).unwrap_or(Family::Plains)
                 },
                 variant: variant[index],
-                rough: roughness(slope(&eroded, size, units, index), biome, drainage[index]),
-                drainage: drainage[index],
+                rough: roughness(
+                    slope(&eroded, size, units, index),
+                    biome,
+                    routed.drainage[index],
+                ),
+                drainage: routed.drainage[index],
+                receiver: routed.receiver[index],
+                flow: routed.flow[index],
+                lake: routed.lake[index],
             }
         });
         let times = BuildTimes {
             plates: shaped.plates,
             shape: shaped.shape,
             normalise: shaped.normalise,
+            stream: stream_took,
             erode: erode_took,
-            drainage: drainage_took,
+            lakes: routed.lakes,
+            drainage: routed.drainage_took,
             texels: lap(),
             total: started.elapsed(),
             threads,
@@ -671,6 +728,25 @@ impl WorldMap {
         step(self.size, face, i, j, side)
     }
 
+    /// The neighbour of `(face, i, j)` in `slot` 0 to 7, as [`Texel::receiver`] says: 0 to 3 are
+    /// [`WorldMap::neighbour`]'s sides, 4 to 7 the diagonals `(-1, -1)`, `(+1, -1)`, `(-1, +1)`
+    /// and `(+1, +1)`. `None` where the texel has no such neighbour (a diagonal of a texel on the
+    /// outermost ring of its face: the routing runs on four neighbours there).
+    pub fn neighbour8(
+        &self,
+        face: usize,
+        i: u32,
+        j: u32,
+        slot: usize,
+    ) -> Option<(usize, u32, u32)> {
+        assert!(face < 6 && i < self.size && j < self.size && slot < 8);
+        let n = grid::Grid::new(self.size).neighbours(join(self.size, face, i, j))[slot];
+        (n != grid::NONE).then(|| {
+            let (f, a, b) = split(self.size, n as usize);
+            (f, a, b)
+        })
+    }
+
     /// The share of the Planet's area that texel `(i, j)` of any face covers, in `[0, 1]`: the
     /// texels' areas differ by up to a factor of two, and the map's totals are weighted by them.
     pub fn texel_area(&self, i: u32, j: u32) -> f64 {
@@ -820,6 +896,7 @@ impl WorldMap {
         let texels = self.texels.iter().flat_map(|texel| {
             let [e0, e1] = texel.elevation.to_le_bytes();
             let [r0, r1] = texel.erosion.to_le_bytes();
+            let [l0, l1] = texel.lake.to_le_bytes();
             [
                 e0,
                 e1,
@@ -831,6 +908,10 @@ impl WorldMap {
                 texel.drainage,
                 texel.family as u8,
                 texel.variant,
+                texel.receiver,
+                texel.flow,
+                l0,
+                l1,
             ]
         });
         for byte in self.size.to_le_bytes().into_iter().chain(texels) {
@@ -1075,116 +1156,6 @@ fn roughness(slope: f64, biome: Biome, drainage: u8) -> u8 {
     ((0.3 + 0.7 * steep) * biome * valley * 255.0 + 0.5) as u8
 }
 
-/// How much water drains through each texel: land flows to its lowest neighbour (of four, the
-/// first on a tie) if that is lower than it, so the texels' areas add up from the high ground
-/// down to the sea or to a pit. The log of the area in texels, 16 to the doubling (the log is
-/// from the integer's bits, not a function that machines differ on): 0 for a texel that nothing
-/// drains into, and on the sea. A proxy for the large drainage, at the map's texel: the map has
-/// no rivers (M1b-1).
-///
-/// The flow makes a forest: each texel has at most one receiver, which is strictly lower, so a
-/// texel's area is the sum of its donors' and the order of the sums is free. It is worked out in
-/// rounds from the leaves (texels nothing flows into): a round adds the area of each texel that
-/// is ready (all its donors have added theirs) to its receiver's, and the receivers that have then
-/// had every donor are the next round. A round is shared among the threads when it is long, and
-/// done here when it is short (a river's last stretch is a round of one texel for thousands of
-/// rounds). The areas are integers, added in any order to the same sum; this is the same result
-/// as taking the texels highest first, which was one thread and 1.4 s (#264).
-fn drainage(heights: &[i16], size: u32, threads: usize) -> Vec<u8> {
-    drainage_with(heights, size, threads, SHARED_FROM)
-}
-
-/// Texels of a round below which the round is not shared among threads.
-const SHARED_FROM: usize = 4 * PIECE;
-
-/// [`drainage`], with the rounds of `shared_from` texels or more shared among the threads (the
-/// tests lower it to reach that branch on a small map).
-fn drainage_with(heights: &[i16], size: u32, threads: usize, shared_from: usize) -> Vec<u8> {
-    const NONE: u32 = u32::MAX;
-    let count = heights.len();
-    let mut receiver = vec![NONE; count];
-    par_fill(&mut receiver, PIECE, threads, |index| {
-        let here = heights[index];
-        if here < SEA_LEVEL {
-            return NONE;
-        }
-        let (face, i, j) = split(size, index);
-        let mut lowest = (here, NONE);
-        for side in 0..4 {
-            let (f, i, j) = step(size, face, i, j, side);
-            let at = join(size, f, i, j);
-            if heights[at] < lowest.0 {
-                lowest = (heights[at], at as u32);
-            }
-        }
-        lowest.1
-    });
-    // Donors still to add their area, per texel: the neighbours whose receiver it is.
-    let mut waiting = vec![0u8; count];
-    par_fill(&mut waiting, PIECE, threads, |index| {
-        let (face, i, j) = split(size, index);
-        (0..4)
-            .filter(|&side| {
-                let (f, i, j) = step(size, face, i, j, side);
-                receiver[join(size, f, i, j)] == index as u32
-            })
-            .count() as u8
-    });
-    let waiting: Vec<AtomicU8> = waiting.into_iter().map(AtomicU8::new).collect();
-    let area: Vec<AtomicU32> = (0..count).map(|_| AtomicU32::new(1)).collect();
-    // A texel is ready when nothing is waited for. Those that flow nowhere add to nothing.
-    let ready = |range: std::ops::Range<usize>| -> Vec<u32> {
-        range
-            .filter(|&t| waiting[t].load(Ordering::Relaxed) == 0 && receiver[t] != NONE)
-            .map(|t| t as u32)
-            .collect()
-    };
-    let first = par_pieces(count.div_ceil(PIECE), threads, |n| {
-        ready(n * PIECE..((n + 1) * PIECE).min(count))
-    });
-    let mut round: Vec<u32> = first.into_iter().flatten().collect();
-    // Adds the area of `t` to its receiver's and says whether that was the receiver's last donor
-    // and it flows on. The area read is final: every donor of `t` has added its own.
-    let push = |t: u32, out: &mut Vec<u32>| {
-        let r = receiver[t as usize];
-        area[r as usize].fetch_add(area[t as usize].load(Ordering::Relaxed), Ordering::Relaxed);
-        if waiting[r as usize].fetch_sub(1, Ordering::AcqRel) == 1 && receiver[r as usize] != NONE {
-            out.push(r);
-        }
-    };
-    while !round.is_empty() {
-        round = if round.len() < shared_from {
-            let mut next = Vec::new();
-            for &t in &round {
-                push(t, &mut next);
-            }
-            next
-        } else {
-            let pieces = round.len().div_ceil(PIECE);
-            let parts = par_pieces(pieces, threads, |n| {
-                let mut next = Vec::new();
-                for &t in &round[n * PIECE..((n + 1) * PIECE).min(round.len())] {
-                    push(t, &mut next);
-                }
-                next
-            });
-            parts.into_iter().flatten().collect()
-        };
-    }
-    let mut out = vec![0u8; count];
-    par_fill(&mut out, PIECE, threads, |index| {
-        let (a, h) = (area[index].load(Ordering::Relaxed), heights[index]);
-        if h < SEA_LEVEL || a < 2 {
-            return 0;
-        }
-        let shift = a.leading_zeros();
-        let whole = 31 - shift;
-        let part = ((a << shift) >> 27) & 15;
-        (whole * 16 + part).min(255) as u8
-    });
-    out
-}
-
 /// The biome at a texel: cold at the poles and on high ground, dry in a band of subtropical
 /// latitudes, volcanic in rare hot spots.
 fn biome(seed: u64, noise: i32, direction: [f64; 3], elevation: i16) -> Biome {
@@ -1280,115 +1251,6 @@ mod tests {
                 );
                 assert_eq!(times.threads, threads);
             }
-        }
-    }
-
-    /// The drainage as it was before it was parallel: the texels highest first (a counting sort of
-    /// the heights, a texel's order among equals its index), each adding its area to its lowest
-    /// lower neighbour's.
-    fn drainage_highest_first(heights: &[i16], size: u32) -> Vec<u8> {
-        let count = heights.len();
-        let mut order: Vec<usize> = (0..count).collect();
-        order.sort_by_key(|&i| std::cmp::Reverse(heights[i]));
-        let mut area = vec![1u32; count];
-        for index in order {
-            let here = heights[index];
-            if here < SEA_LEVEL {
-                continue;
-            }
-            let (face, i, j) = split(size, index);
-            let mut lowest = (here, usize::MAX);
-            for side in 0..4 {
-                let (f, i, j) = step(size, face, i, j, side);
-                let at = join(size, f, i, j);
-                if heights[at] < lowest.0 {
-                    lowest = (heights[at], at);
-                }
-            }
-            if lowest.1 != usize::MAX {
-                area[lowest.1] = area[lowest.1].saturating_add(area[index]);
-            }
-        }
-        area.iter()
-            .zip(heights)
-            .map(|(&a, &h)| {
-                if h < SEA_LEVEL || a < 2 {
-                    return 0;
-                }
-                let shift = a.leading_zeros();
-                let whole = 31 - shift;
-                let part = ((a << shift) >> 27) & 15;
-                (whole * 16 + part).min(255) as u8
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_drainage_of_rounds_is_that_of_the_texels_highest_first() {
-        // The eroded heights of a real map, and a flat plain with a pit and a ramp, which makes
-        // long rounds of one texel and a round of thousands.
-        let size = 64u32;
-        let count = 6 * (size as usize).pow(2);
-        let mut eroded = landform::build(SEED, size, TEST_RADIUS, 3).0.elevation;
-        erode(&mut eroded, size, unit_radius(TEST_RADIUS), 3);
-        let ramp: Vec<i16> = (0..count).map(|k| ((k % 9_000) as i16) / 3 - 100).collect();
-        let mut pit = vec![5i16; count];
-        pit[count / 2] = -50;
-        for heights in [eroded, ramp, vec![5; count], pit] {
-            let expected = drainage_highest_first(&heights, size);
-            for threads in [1, 4, 8] {
-                assert_eq!(
-                    drainage(&heights, size, threads),
-                    expected,
-                    "{threads} threads"
-                );
-                // With every round shared among the threads, as the big ones are (this map is
-                // under `SHARED_FROM`, so the rounds above are all done on one).
-                for shared_from in [1, 2, 64] {
-                    assert_eq!(
-                        drainage_with(&heights, size, threads, shared_from),
-                        expected,
-                        "{threads} threads, rounds of {shared_from} or more shared"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_big_rounds_of_a_map_over_the_threshold_are_shared_and_give_the_same_drainage() {
-        // A checkerboard of land at two heights: every high texel drains to a low neighbour and
-        // nothing drains to it, so the first round is all of them, about half of 98 304 texels,
-        // which is over `SHARED_FROM` and takes the parallel branch with no help from the test.
-        let size = 128u32;
-        let count = 6 * (size as usize).pow(2);
-        let board: Vec<i16> = (0..count)
-            .map(|index| {
-                let (_, i, j) = split(size, index);
-                SEA_LEVEL + if (i + j) % 2 == 0 { 100 } else { 0 }
-            })
-            .collect();
-        let leaves = board
-            .iter()
-            .enumerate()
-            .filter(|&(index, &h)| {
-                let (face, i, j) = split(size, index);
-                h > SEA_LEVEL
-                    && (0..4).all(|side| {
-                        let (f, i, j) = step(size, face, i, j, side);
-                        board[join(size, f, i, j)] < h
-                    })
-            })
-            .count();
-        assert!(leaves > SHARED_FROM, "{leaves} texels in the first round");
-        let expected = drainage_highest_first(&board, size);
-        assert!(expected.iter().any(|&d| d > 0));
-        for threads in [1, 4, 8] {
-            assert_eq!(
-                drainage(&board, size, threads),
-                expected,
-                "{threads} threads"
-            );
         }
     }
 

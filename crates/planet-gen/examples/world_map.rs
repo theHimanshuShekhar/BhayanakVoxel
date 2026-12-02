@@ -21,8 +21,8 @@ use std::time::Instant;
 
 use brick_store::VOXELS_PER_METRE;
 use planet_gen::world_map::{
-    Biome, ELEVATION_UNITS_PER_METRE, Family, PEAK, Regions, SEA_LEVEL, TRENCH, Texel,
-    WORLD_RADIUS, WorldMap,
+    Biome, ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, NO_RECEIVER, PEAK, Regions, SEA_LEVEL,
+    TRENCH, Texel, WORLD_RADIUS, WorldMap,
 };
 
 const FACE_PIXELS: u32 = 512;
@@ -92,6 +92,72 @@ fn erosion_colour(texel: Texel) -> Rgb {
         },
         strength,
     )
+}
+
+/// The drainage: the land in grey by height, and the water that drains through a texel in blue
+/// from a fortieth of the texels' log to the most (16 per doubling: 96 is 64 texels, 160 about a
+/// thousand).
+fn drainage_colour(texel: Texel) -> Rgb {
+    if texel.is_ocean() {
+        return mix(
+            [20, 40, 90],
+            [8, 16, 50],
+            -metres(texel.elevation) / trench_m(),
+        );
+    }
+    let grey = 60.0 + 150.0 * (metres(texel.elevation) / peak_m()).sqrt().min(1.0);
+    let land = [grey as u8; 3];
+    let d = f64::from(texel.drainage);
+    if d < 64.0 {
+        land
+    } else {
+        mix(
+            land,
+            [30, 120, 255],
+            0.35 + 0.65 * ((d - 64.0) / 120.0).min(1.0),
+        )
+    }
+}
+
+/// The dominant receiver: a hue for each of the eight directions, bright where much drains and
+/// dark where little does, so that the grain of the routing and its grid bias show.
+fn receiver_colour(texel: Texel) -> Rgb {
+    if texel.is_ocean() {
+        return [15, 25, 60];
+    }
+    let hues: [Rgb; 8] = [
+        [255, 70, 70],
+        [70, 255, 255],
+        [255, 255, 70],
+        [70, 70, 255],
+        [255, 150, 60],
+        [60, 255, 120],
+        [255, 90, 255],
+        [140, 200, 90],
+    ];
+    if texel.receiver == NO_RECEIVER {
+        return [255, 255, 255];
+    }
+    let hue = hues[usize::from(texel.receiver)];
+    mix(
+        [20, 20, 20],
+        hue,
+        0.35 + 0.65 * f64::from(texel.drainage) / 255.0,
+    )
+}
+
+/// The lakes: cyan by the lake's depth over the ground, on land in grey by height.
+fn lake_colour(texel: Texel) -> Rgb {
+    if texel.is_ocean() {
+        return [25, 40, 90];
+    }
+    let grey = 60.0 + 150.0 * (metres(texel.elevation) / peak_m()).sqrt().min(1.0);
+    let land = [grey as u8; 3];
+    if texel.lake == NO_LAKE {
+        return land;
+    }
+    let depth = metres(texel.lake - texel.elevation.min(texel.lake));
+    mix([140, 240, 255], [0, 60, 220], depth / 60.0)
 }
 
 fn biome_colour(texel: Texel) -> Rgb {
@@ -585,6 +651,9 @@ fn main() {
         ("elevation", elevation_colour as fn(Texel) -> Rgb),
         ("family", family_colour),
         ("erosion", erosion_colour),
+        ("drainage", drainage_colour),
+        ("receivers", receiver_colour),
+        ("lakes", lake_colour),
         ("biomes", biome_colour),
         ("regions", region_colour),
     ] {

@@ -44,9 +44,9 @@ use machine::{par_chunks, par_pieces};
 use super::*;
 use crate::GENERATOR_VERSION;
 
-const MAGIC: [u8; 8] = *b"BVXWMAP3";
+const MAGIC: [u8; 8] = *b"BVXWMAP4";
 const HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
-const TEXEL_BYTES: usize = 10;
+const TEXEL_BYTES: usize = 14;
 /// Bytes read and decoded at a time.
 const CHUNK: usize = 8 << 20;
 /// Bytes of a piece of the checksum.
@@ -229,6 +229,7 @@ fn header_of(seed: u64, size: u32, radius: i32, build: u64) -> [u8; HEADER] {
 fn encode(texel: &Texel) -> [u8; TEXEL_BYTES] {
     let [e0, e1] = texel.elevation.to_le_bytes();
     let [r0, r1] = texel.erosion.to_le_bytes();
+    let [l0, l1] = texel.lake.to_le_bytes();
     [
         e0,
         e1,
@@ -240,6 +241,10 @@ fn encode(texel: &Texel) -> [u8; TEXEL_BYTES] {
         texel.drainage,
         texel.family.number(),
         texel.variant,
+        texel.receiver,
+        texel.flow,
+        l0,
+        l1,
     ]
 }
 
@@ -255,6 +260,9 @@ fn decode(bytes: &[u8]) -> Option<Texel> {
         return None;
     }
     let family = Family::from_number(bytes[8])?;
+    if bytes[10] > 7 && bytes[10] != NO_RECEIVER {
+        return None;
+    }
     Some(Texel {
         elevation: i16::from_le_bytes([bytes[0], bytes[1]]),
         erosion: i16::from_le_bytes([bytes[2], bytes[3]]),
@@ -264,6 +272,9 @@ fn decode(bytes: &[u8]) -> Option<Texel> {
         variant: bytes[9],
         rough: bytes[6],
         drainage: bytes[7],
+        receiver: bytes[10],
+        flow: bytes[11],
+        lake: i16::from_le_bytes([bytes[12], bytes[13]]),
     })
 }
 
@@ -338,6 +349,9 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         variant: 0,
         rough: 0,
         drainage: 0,
+        receiver: NO_RECEIVER,
+        flow: 0,
+        lake: NO_LAKE,
     };
     let mut texels = vec![blank; count];
     // The file is read a chunk at a time, and each chunk is checked in pieces and decoded on all
