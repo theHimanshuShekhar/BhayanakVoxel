@@ -146,17 +146,37 @@ fn the_routing_is_the_same_at_1_2_and_64_threads_with_every_round_shared() {
 
 #[test]
 fn the_big_rounds_of_a_map_over_the_threshold_are_shared_with_no_help_from_the_test() {
-    // A checkerboard of land at two heights: every high texel drains to a low neighbour and
-    // nothing drains into it, so the first round is half the 98 304 texels, which is over
-    // `Share::DEFAULT.from` and takes the crew.
+    // A checkerboard of land and sea: every land texel has the sea as its neighbours on its face
+    // and no land lower than it, so it drains straight into the sea and the first round is every
+    // land texel, half the 98 304, which is over `Share::DEFAULT.from` and takes the crew. (A
+    // board of two land heights does not: its low squares are pits that fill, and its rounds stay
+    // small, #291's review.)
     let size = 128;
+    let count = 6 * (size as usize).pow(2);
     let weights = super::super::area_weights(size, 2);
-    let (_, board) = fields(size).pop().expect("the checkerboard");
-    assert!(board.len() / 2 > Share::DEFAULT.from);
+    let board: Vec<i16> = (0..count)
+        .map(|k| {
+            if (k + k / size as usize).is_multiple_of(2) {
+                40
+            } else {
+                -10
+            }
+        })
+        .collect();
+    let land = board.iter().filter(|&&h| h >= 0).count();
+    assert!(land > Share::DEFAULT.from);
     let one = route_with(&board, size, &weights, 1, Share::DEFAULT);
+    // No lakes and no sinks: every land texel drains into the sea in the first round.
+    assert_eq!(
+        (one.stats.lakes, one.stats.sinks),
+        (0, 0),
+        "{:?}",
+        one.stats
+    );
     for threads in [2, 4, 8] {
         let again = route_with(&board, size, &weights, threads, Share::DEFAULT);
         assert_eq!(one.stats, again.stats, "{threads} threads");
+        assert_eq!(one.receiver, again.receiver, "{threads} threads");
         assert_eq!(one.drainage, again.drainage, "{threads} threads");
     }
 }

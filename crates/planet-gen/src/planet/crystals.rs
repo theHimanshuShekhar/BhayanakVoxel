@@ -1587,7 +1587,8 @@ pub(super) mod tests {
         for site in scan.all() {
             assert!(HUES.contains(&site.material), "{site:?}");
         }
-        // The caves by system: most of a cave's clusters are of its dominant hue, and caves differ.
+        // The caves by system: a cave's dominant hue has the most of its clusters (0.5 of them
+        // measured, so 0.4 is held), and caves differ.
         let mut caves: Vec<(u64, Vec<Material>)> = Vec::new();
         for site in &scan.cave {
             let Place::Cave(id) = site.place else {

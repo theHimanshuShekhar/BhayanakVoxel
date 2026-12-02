@@ -108,6 +108,9 @@ const UPLIFT_METRES: f64 = 6.0;
 /// the two constants of a step. The key's probe is a map of 16 texels, which every mode runs at
 /// full size (`erosion::run`), so the probe cannot tell amplify's 20 steps from the 17 and 3 of
 /// coarse to fine, and a cache of the one would have been read as the other's.
+/// How many texels a side of the full map make one of the coarse map's.
+const COARSE_FACTOR: u32 = 4;
+
 pub(super) fn key() -> u64 {
     key_of(ErosionMode::DEFAULT)
 }
@@ -118,11 +121,21 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
         ErosionMode::Amplify { steps } => (1, steps as u64, 0),
         ErosionMode::CoarseToFine { coarse, fine } => (2, coarse as u64, fine as u64),
     };
-    [kind, a, b, KDT.to_bits(), UPLIFT_METRES.to_bits()]
-        .into_iter()
-        .fold(0xcbf2_9ce4_8422_2325u64, |h, w| {
-            (h ^ w).wrapping_mul(0x0000_0100_0000_01b3)
-        })
+    // The probe of the cache's key is too small to take the coarse path, so a change to it
+    // (`downsample`, `upsample`, the coarse texels' area) needs `GENERATOR_VERSION` raised; the
+    // factor is in the key.
+    [
+        kind,
+        a,
+        b,
+        KDT.to_bits(),
+        UPLIFT_METRES.to_bits(),
+        u64::from(COARSE_FACTOR),
+    ]
+    .into_iter()
+    .fold(0xcbf2_9ce4_8422_2325u64, |h, w| {
+        (h ^ w).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// The arrays of a step, allocated once for the run: the receivers, the surface, the donors a
@@ -183,7 +196,7 @@ pub(super) fn run_with(
         ErosionMode::Amplify { steps } => (0, steps),
         ErosionMode::CoarseToFine { coarse, fine } => (coarse, fine),
     };
-    let factor = 4u32;
+    let factor = COARSE_FACTOR;
     if !(size.is_multiple_of(factor) && size / factor >= 16) {
         // A map too small to have a coarse one (the tests') takes the coarse steps at its own
         // size: the same erosion time.
@@ -192,7 +205,7 @@ pub(super) fn run_with(
     if coarse > 0 {
         let size_c = size / factor;
         let grid_c = Grid::new(size_c);
-        let (mut hc, upc, unitc) = downsample(&h, uplift, &units, size, factor, threads);
+        let (mut hc, upc, unitc) = downsample(&h, uplift, size, factor, threads);
         let before = hc.clone();
         let mut work = Work::new(hc.len());
         for _ in 0..coarse {
@@ -403,7 +416,6 @@ fn step_once(
 fn downsample(
     h: &[i32],
     uplift: &[u8],
-    units: &[u8],
     size: u32,
     factor: u32,
     threads: usize,
@@ -435,8 +447,9 @@ fn downsample(
             .unwrap_or(0)
     });
     // A coarse texel is one texel of its own map: the same 16/16 of an average texel, whatever
-    // its area (the area is counted in the map's own texels, so a river is as wide to it).
-    let _ = units;
+    // its area on the cube (the area is counted in the map's own texels, so a river is as wide to
+    // it). The coarse steps leave out the cube's texel-area variation that the fine steps keep: a
+    // texel of the coarse map near a face's corner drains as much as one at its middle.
     (height, up, vec![16u8; sc * sc])
 }
 

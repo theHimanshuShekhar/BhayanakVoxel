@@ -1678,7 +1678,7 @@ mod tests {
         // The belts raise 376 texels of this map above where the plates put them (coarse to fine,
         // #291; amplify's 20 steps raised more): the bound is that less a quarter.
         assert!(
-            cut.len() > 1000 && raised.len() > 280,
+            cut.len() > 1000 && raised.len() > 282,
             "{} cut, {} raised",
             cut.len(),
             raised.len()
