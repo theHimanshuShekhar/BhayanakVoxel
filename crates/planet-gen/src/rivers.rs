@@ -265,6 +265,13 @@ impl Near {
             }
         }
         let mut lakes = Vec::new();
+        // A lake is water as the rivers are, while its texel is at least [`CUTOFF`] of the Voxel
+        // wide: beyond that it is no more than the flat floor its basin has in the Relief.
+        let lake_texels = if texel_chord * planet / VPM >= cutoff {
+            lake_texels
+        } else {
+            Vec::new()
+        };
         for (f, i, j) in lake_texels {
             let c = map.texel_direction(f, i, j);
             if chord(c, centre) <= around + reach + LAKE_REACH * texel_chord {
@@ -657,7 +664,7 @@ mod tests {
             (-0.4, 0.9),
         ] {
             let (dx, dy) = flow_direction(quantise_direction(x, y));
-            let (a, b) = (dx.hypot(dy), (x as f64).hypot(y));
+            let (a, b) = ((dx * dx + dy * dy).sqrt(), (x * x + y * y).sqrt());
             let cos = (dx * x + dy * y) / (a * b);
             assert!(cos > 0.98, "{x} {y}: {dx} {dy}");
         }
