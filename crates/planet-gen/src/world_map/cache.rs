@@ -16,7 +16,7 @@
 //!   of 16 texels cannot show a change that only reaches texels it has not got, such as a rule for
 //!   a feature smaller than 1/16 of a face: bump the version for that, as for any change.) A file
 //!   with any other key is not used.
-//! * **The file** is a header (magic, the key), the texels (10 bytes each, little-endian) and a
+//! * **The file** is a header (magic, the key), the texels (14 bytes each, little-endian) and a
 //!   checksum of them, which is made in fixed pieces of [`CHECKSUM_PIECE`] bytes combined in
 //!   order, so it is the same however many threads made it. A file that is missing, is short or
 //!   long, has another key, a texel that cannot be, or a wrong checksum is **a miss**, and the map

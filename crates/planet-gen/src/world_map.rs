@@ -4,7 +4,9 @@
 //! It is a cube-sphere: six faces of `size` x `size` texels (2048 for the real Planet, about
 //! 240 m a texel at the 320 km radius of ADR 0008). Each texel holds its elevation, how much
 //! erosion changed it, its biome, its landform [`Family`] and variant, and its fantasy-region
-//! masks. Sea level is the constant [`SEA_LEVEL`], and rivers and lakes are not here yet (M1b).
+//! masks, and where the water goes: the receiver it drains to, its flow direction, its drainage area
+//! and the level of the lake it is under (#291, `world_map/routing.rs`). Sea level is the constant
+//! [`SEA_LEVEL`].
 //! It keeps what is large: continents, ranges, climate and biomes. What is finer than a texel
 //! is made per brick, from the map's height (`crate::detail`).
 //!
@@ -1077,6 +1079,9 @@ fn area_weights(size: u32, threads: usize) -> Vec<u32> {
 /// build: the texels away from a face's edge, which are nearly all, read their neighbours by
 /// index (#264: 14.6 s of the 23.7 s of the build at eight threads, in a kernel of 28 ns a texel
 /// that split the index and walked the cube's edges for each of four neighbours).
+///
+/// It is the slope limit after the stream power erosion of #291 (`world_map/erosion.rs`), which
+/// carves the valleys: this pass only keeps what that left from standing steeper than the talus.
 fn erode(heights: &mut Vec<i16>, size: u32, radius_units: i32, threads: usize) {
     // A slope of 0.2 (11 degrees) across one texel, which is a quarter of the circumference of
     // sea level (pi / 2 of the radius, in the heights' own units) divided by `size`, wide.
