@@ -1206,9 +1206,10 @@ mod tests {
     /// plates and splines (#290, generator 9), "c08f3bb52173175f" until the review's
     /// continents, "7760e8249a9fd6a7" until the plates' edges were mixed and "33aec78ad8b84e4e"
     /// until the continental share 0.48, the plateau push 0.5 and the faded reach (#290), and "c4e41a8e2d25a78a"
-    /// until the eroded ground (#291, generator 10); the speed
+    /// until the eroded ground (#291, generator 10), and "8ed55705dccab73b" until that ground was
+    /// eroded coarse to fine; the speed
     /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following).
-    const BEFORE_SPEED_SCALING: &str = "8ed55705dccab73b";
+    const BEFORE_SPEED_SCALING: &str = "8f36257fd1fe6f65";
 
     #[test]
     fn with_the_speed_scale_off_the_counts_are_those_the_run_had_before_it() {

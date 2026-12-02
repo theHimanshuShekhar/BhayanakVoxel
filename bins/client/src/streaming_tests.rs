@@ -512,15 +512,15 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 10 (the eroded ground, #291; of generator 9 before it, the plates and splines of #290: the
+    // The counts are those of the test Planet's ground of generator 10 (the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1189, 1466, 1469, 1462, 1471, 1470, 1519, 1491, 1501, 1477, 1455, 1520, 1595, 1589, 405, 0,
+        1270, 1481, 1532, 1537, 1513, 1556, 1636, 1503, 1530, 1585, 1602, 1512, 1504, 1565, 413, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1734, 1477, 1516, 1454, 1524, 1486, 1518, 1488, 1500, 1477, 1455, 1520, 1595, 1589, 405, 0,
+        1810, 1490, 1493, 1475, 1527, 1574, 1613, 1508, 1529, 1585, 1602, 1512, 1504, 1565, 413, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);

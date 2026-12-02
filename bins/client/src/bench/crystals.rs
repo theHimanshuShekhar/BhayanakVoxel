@@ -120,7 +120,9 @@ fn cave(planet: &Planet, sites: &[CrystalSite]) -> Keyframe {
     let reach = 8.0 * VOXELS_PER_METRE;
     let caves: Vec<&CrystalSite> = sites
         .iter()
-        .filter(|s| matches!(s.place, Place::Cave(_)))
+        // Not white, for the reason the slope's is not: the most crowded cave of the map eroded coarse
+        // to fine (#291) has a white cluster at its middle, and the check below finds no hue in it.
+        .filter(|s| matches!(s.place, Place::Cave(_)) && s.material.0 != WHITE_CRYSTAL)
         .collect();
     let mut ranked: Vec<(usize, &CrystalSite)> = caves
         .iter()
