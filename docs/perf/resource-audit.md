@@ -379,6 +379,21 @@ For the owner. None is filed (the ticket said to list them).
     above the build's peak; its cause is not traced here (the map is 352 MB at 14 bytes a texel and
     stays for the game), so it is the owner's to look at, and so is lowering the arrays of the stage.
 
+12. **The Spawn moved, and the new one costs more (#293):** the Spawn of the client's seed is a Meadow
+    (face 4, texel [303, 330], 72 m up, rough 0.38, not in crystal country; #291's was texel
+    [1520, 241], 65 m, rough 0.35, crystal country), because the Spawn's first choice is now the
+    table's Meadow, Temperate forest and Lush valley rows. The same map costs **3.77 µs a brick at
+    #291's site and 4.05 µs at the new one** (one thread, `gen_cost`'s ring of 400 Voxels, median of 3;
+    1.26 million bricks against 1.18 million), so the budget of 3.79 µs is met by the map and missed
+    by the site: the figure is the site's, not the climate's (the range and the coast, which the Spawn
+    does not touch, are 14 to 18% cheaper, 4.29 and 3.81 µs against 4.98 and 4.62). The full-size
+    no-GPU real-time run at the new Spawn: holes 0, **scene used peak 569 to 571 MiB (the gate is 512;
+    #291's run was 493.5)**, soft misses under the camera **27 frames on `flight at 2 m`, all loader
+    side (the gate is zero; #291's were 0)**. The cost is in the Spawn's ground (more bricks in the
+    ring and in the scene), not in the build. **Follow-up:** #296 rewrites the Spawn; until then the
+    choice is either to take another Meadow-like Spawn (a tighter `GENTLE`, or a first try that
+    prefers the cheapest ring) or to accept the figures, and the 4090 run decides which.
+
 ## What the 4090 run has to report
 
 For the `needs-stream-bench` run, on **the default profile and on `--profile low-end`** (the same
