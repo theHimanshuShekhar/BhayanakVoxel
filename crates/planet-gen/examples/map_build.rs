@@ -59,7 +59,7 @@ fn resident() -> u64 {
 
 /// The CPU ticks (user + system) of each live thread of the process now, by thread id, and the
 /// process's own total (which keeps the threads that have ended).
-fn thread_ticks() -> (std::collections::HashMap<String, u64>, u64) {
+fn thread_ticks() -> (std::collections::BTreeMap<String, u64>, u64) {
     let ticks = |s: String, skip: usize| -> Option<u64> {
         let f: Vec<&str> = s.rsplit_once(')')?.1.split_whitespace().collect();
         Some(f.get(skip)?.parse::<u64>().ok()? + f.get(skip + 1)?.parse::<u64>().ok()?)

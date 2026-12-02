@@ -196,9 +196,12 @@ pub(super) fn run_with(
         let before = hc.clone();
         let mut work = Work::new(hc.len());
         for _ in 0..coarse {
-            step_once(
-                &mut hc, &upc, &unitc, grid_c, threads, share, &mut work, &mut parts,
-            );
+            let setup = Setup {
+                grid: grid_c,
+                threads,
+                share,
+            };
+            step_once(&mut hc, &upc, &unitc, setup, &mut work, &mut parts);
         }
         drop(work);
         let delta: Vec<i32> = hc.iter().zip(&before).map(|(a, b)| a - b).collect();
@@ -214,9 +217,12 @@ pub(super) fn run_with(
     if fine_steps > 0 {
         let mut work = Work::new(count);
         for _ in 0..fine_steps {
-            step_once(
-                &mut h, uplift, &units, fine, threads, share, &mut work, &mut parts,
-            );
+            let setup = Setup {
+                grid: fine,
+                threads,
+                share,
+            };
+            step_once(&mut h, uplift, &units, setup, &mut work, &mut parts);
         }
     }
     let mut out = vec![0i16; count];
@@ -230,6 +236,14 @@ pub(super) fn run_with(
     (out, parts)
 }
 
+/// What a step runs on: the grid of the map it steps, the threads, and how its rounds are shared.
+#[derive(Clone, Copy)]
+struct Setup {
+    grid: Grid,
+    threads: usize,
+    share: Share,
+}
+
 /// One step: the basins filled, the receivers, the area that drains through each texel, and the
 /// implicit solve. The area is summed in rounds from the leaves of the river trees (a texel is in
 /// the round after the last of its donors), and the solve goes back through the same rounds, so a
@@ -238,12 +252,15 @@ fn step_once(
     h: &mut [i32],
     uplift: &[u8],
     units: &[u8],
-    grid: Grid,
-    threads: usize,
-    share: Share,
+    setup: Setup,
     work: &mut Work,
     parts: &mut StreamParts,
 ) {
+    let Setup {
+        grid,
+        threads,
+        share,
+    } = setup;
     let mut lap = {
         let mut last = Instant::now();
         move || {

@@ -88,7 +88,7 @@ fn fields(size: u32) -> Vec<(&'static str, Vec<i16>)> {
     pit[count / 2] = -50;
     let board: Vec<i16> = (0..count)
         .map(|k| {
-            if (k + k / size as usize) % 2 == 0 {
+            if (k + k / size as usize).is_multiple_of(2) {
                 40
             } else {
                 10
