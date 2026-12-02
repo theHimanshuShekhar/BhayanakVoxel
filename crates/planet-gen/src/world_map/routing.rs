@@ -35,8 +35,13 @@ const NO_WAY: u8 = 255;
 /// A land texel that has no lower neighbour yet, while the receivers are made.
 const FLAT: u32 = u32::MAX - 1;
 
+/// Texels of a piece of a round: the round is cut in pieces of this many, a fixed size, and the
+/// next free thread takes the next piece. Small, since a round of the levels of a river system is
+/// a few thousand texels, and thousands of them are in the build.
+const ROUND_PIECE: usize = 2048;
+
 /// Texels of a round below which the round is not shared among threads.
-pub(super) const SHARED_FROM: usize = 4 * PIECE;
+pub(super) const SHARED_FROM: usize = 4 * ROUND_PIECE;
 
 /// A `Receiver` of 255 is no receiver: the texel is the sea, or a sink with no way out.
 pub const NO_RECEIVER: u8 = 255;
@@ -70,8 +75,8 @@ pub(super) fn each(nodes: &[u32], threads: usize, f: impl Fn(u32) + Sync) {
     if nodes.len() < SHARED_FROM || threads == 1 {
         nodes.iter().for_each(|&t| f(t));
     } else {
-        par_pieces(nodes.len().div_ceil(PIECE), threads, |n| {
-            nodes[n * PIECE..((n + 1) * PIECE).min(nodes.len())]
+        par_pieces(nodes.len().div_ceil(ROUND_PIECE), threads, |n| {
+            nodes[n * ROUND_PIECE..((n + 1) * ROUND_PIECE).min(nodes.len())]
                 .iter()
                 .for_each(|&t| f(t));
         });
@@ -89,9 +94,9 @@ pub(super) fn expand(
         nodes.iter().for_each(|&t| f(t, &mut next));
         next
     } else {
-        par_pieces(nodes.len().div_ceil(PIECE), threads, |n| {
+        par_pieces(nodes.len().div_ceil(ROUND_PIECE), threads, |n| {
             let mut next = Vec::new();
-            for &t in &nodes[n * PIECE..((n + 1) * PIECE).min(nodes.len())] {
+            for &t in &nodes[n * ROUND_PIECE..((n + 1) * ROUND_PIECE).min(nodes.len())] {
                 f(t, &mut next);
             }
             next
