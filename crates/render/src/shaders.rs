@@ -70,6 +70,14 @@ pub const ATMOSPHERE: &str = concat!(
     include_str!("shaders/atmosphere.wgsl")
 );
 
+/// SPIKE (#323): the clouds' kernels, a module of their own over the atmosphere's model. They read
+/// the G-buffer and textures, no Planet.
+pub const CLOUDS: &str = concat!(
+    include_str!("shaders/atmosphere_model.wgsl"),
+    "\n",
+    include_str!("shaders/clouds.wgsl")
+);
+
 /// Random numbers and the distributions the path tracer samples. It needs nothing else, so tests
 /// can compile it alone.
 #[cfg(test)]
@@ -151,6 +159,23 @@ mod tests {
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
         module.entry_points.iter().map(|e| e.name.clone()).collect()
+    }
+
+    #[test]
+    fn the_cloud_kernels_are_valid_wgsl() {
+        let names = entry_points(CLOUDS);
+        for k in [
+            "noise_init",
+            "grid_fill",
+            "shadow_fill",
+            "shadow_apply",
+            "march_pass",
+            "resolve_pass",
+            "composite_pass",
+            "probe",
+        ] {
+            assert!(names.iter().any(|n| n == k), "{k} in {names:?}");
+        }
     }
 
     #[test]
@@ -416,7 +441,7 @@ mod tests {
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is
     /// listed here.
-    const FILES: [&str; 19] = [
+    const FILES: [&str; 20] = [
         "trace.wgsl",
         // The hardware backend's boxes, made on the GPU (#236): lights nothing, joined to trace.wgsl by `boxes`.
         "hw_boxes.wgsl",
@@ -444,6 +469,8 @@ mod tests {
         // Primary's denoiser (#55): a module of its own over the two signals, which reads no source
         // of light.
         "denoise.wgsl",
+        // SPIKE (#323): the clouds' own module.
+        "clouds.wgsl",
     ];
 
     /// Whether `line` (trimmed, code) contains `needle` as a call or member, not in `fn needle(`.

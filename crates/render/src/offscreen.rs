@@ -654,6 +654,27 @@ impl Offscreen {
         self.tracer.set_ground_level(voxels);
     }
 
+    /// SPIKE (#323): the clouds' settings (see [`crate::clouds`]); off by default.
+    pub fn set_clouds(&mut self, settings: crate::clouds::CloudSettings) {
+        self.tracer.set_clouds(settings);
+    }
+
+    /// SPIKE (#323): the counters of the last frame drawn with `counters` on.
+    pub fn read_cloud_counters(&self) -> Option<crate::clouds::Counters> {
+        self.tracer.cloud_counters(&self.device, &self.queue)
+    }
+
+    /// SPIKE (#323): the clouds' density at planet-centred metre points (see
+    /// [`crate::clouds::Clouds::probe`]); after a frame drawn with the clouds on.
+    pub fn probe_clouds(&self, points: &[[f32; 4]]) -> Vec<[f32; 4]> {
+        self.tracer.probe_clouds(&self.device, &self.queue, points)
+    }
+
+    /// SPIKE (#323): bytes of GPU memory the clouds hold.
+    pub fn cloud_bytes(&self) -> u64 {
+        self.tracer.cloud_bytes()
+    }
+
     /// Switches the stages of the art direction (see [`Stages`](crate::Stages)); all on by default.
     pub fn set_stages(&mut self, stages: crate::post::Stages) {
         self.tracer.set_stages(stages);

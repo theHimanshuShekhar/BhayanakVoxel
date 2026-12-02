@@ -148,6 +148,10 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
+    // SPIKE (#323): the cloud spike replaces the phases.
+    if let Some(clouds) = &args.clouds {
+        return lookdev::spike_clouds::run(args, clouds);
+    }
     // Every hardware backend of the run is made with it (#236).
     if let Some(grouping) = args.hw_group {
         render::hw::set_process_grouping(grouping);

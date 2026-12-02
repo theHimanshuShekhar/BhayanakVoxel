@@ -32,6 +32,7 @@ mod run;
 mod shots;
 mod stamps;
 mod tour;
+pub(crate) use tour::spike_clouds;
 
 pub use run::main;
 
