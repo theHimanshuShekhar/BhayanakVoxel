@@ -13,8 +13,8 @@
 //! is [`factor`] of the map's height (the sea floor and the lowlands are gentle, the mountains
 //! rough) times `0.35 + 0.65 * rough`, where the map's `rough` field is made from the slope
 //! (steeper is rougher), the biome (volcanic is jagged, desert smooth) and the drainage (calmer
-//! in a valley). And where much water drains (the map's `drainage` field) the ground is cut into
-//! a valley, up to [`VALLEY`] deep, which follows the drainage the way the map has it. All the
+//! in a valley). Where much water drains the river channels of `rivers` cut the ground (#292; the
+//! valley this module cut along the drainage until then is gone) and damp this detail. All the
 //! fields are interpolated between texels like the elevation, so the ground is continuous
 //! everywhere, over the edges of the cube's faces too.
 //!
@@ -25,9 +25,12 @@
 //! ground is not worked out Voxel by Voxel): tight over a few lattice cells, from their corners,
 //! and the whole amplitude where the box is wider.
 
+use std::rc::Rc;
+
 use brick_store::VOXELS_PER_METRE;
 
-use crate::world_map::{FieldRange, Fields, VOXELS_PER_POINT};
+use crate::rivers::Near;
+use crate::world_map::{FieldRange, Fields, VOXELS_PER_POINT, WorldMap};
 use crate::{Corners, value_noise};
 
 /// An octave: its cell in lattice points (10 cm, a power of two) and whether it is ridged.
@@ -59,23 +62,21 @@ const fn amplitude(o: Octave) -> f64 {
     o.cell as f64 * VOXELS_PER_POINT * AMPLITUDE
 }
 
-/// How deep the ground is cut where the most water drains, in Voxels: 3 m.
-const VALLEY: f64 = 3.0 * VOXELS_PER_METRE;
-/// The drainage (of 1) from which the ground is cut, and where it is cut the whole `VALLEY`.
-const VALLEY_FROM: f64 = 0.25;
-const VALLEY_FULL: f64 = 0.75;
-/// The height above sea level, in Voxels, from which a valley is cut the whole way: 30 m. On the
-/// coast and under the sea there are none.
-const VALLEY_ABOVE: f64 = 30.0 * VOXELS_PER_METRE;
+/// How far the ground can be below the map's elevation by a river channel, in Voxels, beyond the
+/// detail: the channel's depth and the drop of the water below the Relief (12 m and 8 m at the
+/// widest, rounded up to 3 m under the 20 m that the detail already has so that the figure is the
+/// 23 m it was with the valley, and the planet's radii do not move).
+const CHANNEL: f64 = 3.0 * VOXELS_PER_METRE;
 
-/// The most that the detail moves the ground, in Voxels: the amplitudes' sum (20 m) and a valley.
+/// The most that the detail and the channels move the ground from the map's, in Voxels: the
+/// amplitudes' sum (20 m) and [`CHANNEL`].
 pub const REACH: f64 = {
     let (mut sum, mut k) = (0.0, 0);
     while k < OCTAVES.len() {
         sum += amplitude(OCTAVES[k]);
         k += 1;
     }
-    sum + VALLEY
+    sum + CHANNEL
 };
 
 /// The fewest samples an octave's cell must be for a brick sampled `size` Voxels apart to have it.
@@ -99,15 +100,6 @@ fn scale(elevation: f64, rough: f64) -> f64 {
     factor(elevation) * (0.35 + 0.65 * rough)
 }
 
-/// How far the ground is cut into a valley where the map's fields are `elevation` Voxels and
-/// `drainage` (of 1), in Voxels, never negative: none where little drains or the ground is near
-/// the sea, the whole `VALLEY` where much does and it is high. Rises with both.
-fn valley(elevation: f64, drainage: f64) -> f64 {
-    let wet = ((drainage - VALLEY_FROM) / (VALLEY_FULL - VALLEY_FROM)).clamp(0.0, 1.0);
-    let high = (elevation / VALLEY_ABOVE).clamp(0.0, 1.0);
-    VALLEY * wet * wet * (3.0 - 2.0 * wet) * high
-}
-
 /// Whether a brick sampled `size` Voxels apart has the octave.
 fn has(o: Octave, size: f64) -> bool {
     f64::from(o.cell) * VOXELS_PER_POINT >= MIN_CELL * size
@@ -124,12 +116,42 @@ fn has(o: Octave, size: f64) -> bool {
 pub(crate) struct Cache {
     corners: [Option<Corners>; OCTAVES.len()],
     sums: Vec<Option<([i32; 3], f64)>>,
+    /// The rivers and lakes near the points asked for (#292): for one brick, those that can reach
+    /// it (`Some(None)` when none can), made once with its bounds; else those near the last point,
+    /// made as it is asked.
+    near: Option<Option<Rc<Near>>>,
+    for_brick: bool,
 }
 
 /// Lattice points whose sums a [`Cache`] keeps.
 const SUMS: usize = 256;
 
 impl Cache {
+    /// This cache with the rivers and lakes of the brick it is for: `near` is what
+    /// [`Near::build`] made for the box that holds its Voxels and their neighbours.
+    pub fn with_near(mut self, near: Option<Rc<Near>>) -> Cache {
+        self.near = Some(near);
+        self.for_brick = true;
+        self
+    }
+
+    /// The rivers and lakes that can reach `point`, for Voxels `size` apart: the brick's, or those
+    /// made for the texels the point is over.
+    pub fn near(&mut self, map: &WorldMap, point: [f64; 3], size: f64) -> Option<&Near> {
+        if !self.for_brick {
+            let covered = matches!(&self.near, Some(Some(n)) if n.covers(map, point, size));
+            if !covered {
+                self.near = Some(Near::build(map, &[point], size).map(Rc::new));
+            }
+        }
+        self.near.as_ref().and_then(|n| n.as_deref())
+    }
+
+    /// The rivers and lakes this cache has, without making any: those of the brick it is for.
+    pub fn current_near(&self) -> Option<&Near> {
+        self.near.as_ref().and_then(|n| n.as_deref())
+    }
+
     /// A cache for the Voxels of one brick sampled `size` Voxels apart: only those of level 0
     /// (1 apart) share lattice points.
     pub fn for_brick(size: f64) -> Cache {
@@ -203,9 +225,7 @@ impl Detail {
         cache: &mut Cache,
     ) -> f64 {
         let Fields {
-            elevation,
-            rough,
-            drainage,
+            elevation, rough, ..
         } = fields;
         let at = self.lattice(point, radius);
         let slot = (at[0].wrapping_mul(73_856_093)
@@ -215,7 +235,7 @@ impl Detail {
         if let Some(Some((kept, total))) = cache.sums.get(slot)
             && *kept == at
         {
-            return total * scale(elevation, rough) - valley(elevation, drainage);
+            return total * scale(elevation, rough);
         }
         let mut total = 0.0;
         for (k, (o, cached)) in OCTAVES.into_iter().zip(&mut cache.corners).enumerate() {
@@ -227,25 +247,21 @@ impl Detail {
         if let Some(kept) = cache.sums.get_mut(slot) {
             *kept = Some((at, total));
         }
-        total * scale(elevation, rough) - valley(elevation, drainage)
+        total * scale(elevation, rough)
     }
 
     /// Bounds `(lowest, highest)` on [`Detail::height`] at every point in the box that has
     /// `corners` among its corners (the hull of them), for a brick sampled `size` Voxels apart,
     /// where the map's fields are within `fields`.
     pub fn bounds(&self, corners: &[[f64; 3]], size: f64, fields: FieldRange) -> (f64, f64) {
-        // The scale and the valley both rise with each field, so their extremes are at the ends.
+        // The scale rises with each field, so its extremes are at the ends.
         let calm = scale(fields.elevation.0, fields.rough.0);
         let rough = scale(fields.elevation.1, fields.rough.1);
         let (lo, hi) = self.sum_bounds(corners, size);
         let extremes = [lo * calm, lo * rough, hi * calm, hi * rough];
-        let cut = (
-            valley(fields.elevation.0, fields.drainage.0),
-            valley(fields.elevation.1, fields.drainage.1),
-        );
         (
-            extremes.into_iter().fold(f64::INFINITY, f64::min) - cut.1 - SLACK,
-            extremes.into_iter().fold(f64::NEG_INFINITY, f64::max) - cut.0 + SLACK,
+            extremes.into_iter().fold(f64::INFINITY, f64::min) - SLACK,
+            extremes.into_iter().fold(f64::NEG_INFINITY, f64::max) + SLACK,
         )
     }
 
@@ -413,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn the_amplitudes_sum_to_twenty_metres_and_the_valley_is_three_more() {
+    fn the_amplitudes_sum_to_twenty_metres_and_the_channels_are_three_more() {
         assert!((REACH / VOXELS_PER_METRE - 23.32).abs() < 0.01, "{REACH}");
     }
 
@@ -428,20 +444,14 @@ mod tests {
             drainage,
         };
         let h = |f: Fields| detail.height(at, radius, f, 1.0, &mut Cache::default());
-        // Rougher ground (from slope or biome) is moved more, either way; valleys do not move the
-        // noise but lower it.
+        // Rougher ground (from slope or biome) is moved more, either way.
         let (smooth, rough) = (h(fields(30_000.0, 0.0, 0.0)), h(fields(30_000.0, 1.0, 0.0)));
         assert!(
             smooth.abs() <= rough.abs() + 1e-9 && smooth != rough,
             "{smooth} {rough}"
         );
-        // More drainage cuts deeper, to the whole valley and no more, and not at the sea.
-        let dry = h(fields(30_000.0, 0.5, 0.0));
-        let wet = h(fields(30_000.0, 0.5, 1.0));
-        assert!((dry - wet - VALLEY).abs() < 1e-9, "{dry} {wet}");
-        let little = h(fields(30_000.0, 0.5, 0.5));
-        assert!(wet < little && little < dry);
-        assert_eq!(h(fields(0.0, 0.5, 1.0)), h(fields(0.0, 0.5, 0.0)));
+        // The drainage does not move the detail: the channels of `rivers` cut for it (#292).
+        assert_eq!(h(fields(30_000.0, 0.5, 0.0)), h(fields(30_000.0, 0.5, 1.0)));
         // Higher ground is rougher: the same noise, scaled up.
         let (low, high) = (h(fields(0.0, 0.5, 0.0)), h(fields(30_000.0, 0.5, 0.0)));
         assert!(low.abs() < high.abs(), "{low} {high}");
@@ -566,9 +576,9 @@ mod tests {
         assert!(high - low < 30.0 * VOXELS_PER_METRE, "{low} {high}");
         let wide = [[0.0, 0.0, 1.0], [f64::from(SEA) * 2.0, 0.0, 1.0]];
         let (low, high) = detail.bounds(&wide, 1.0, still(50_000.0, 1.0, 1.0));
-        // The octaves' sum up, less the valley that is there, and down with the valley too.
+        // The octaves' sum, up and down.
         assert!(
-            (high - (REACH - 2.0 * VALLEY)).abs() < 1e-3 && (low + REACH).abs() < 1e-3,
+            (high - (REACH - CHANNEL)).abs() < 1e-3 && (low + (REACH - CHANNEL)).abs() < 1e-3,
             "{low} {high} {REACH}"
         );
     }

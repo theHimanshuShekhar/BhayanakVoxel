@@ -30,6 +30,7 @@
 //! on what the data file calls a Material.
 
 use std::fmt;
+use std::rc::Rc;
 use std::sync::Arc;
 
 mod crystals;
@@ -46,6 +47,7 @@ pub use crate::SOIL;
 use crate::caves::{self, Caves, Tube};
 use crate::cost::ExtraCost;
 use crate::detail::{self, Detail};
+use crate::rivers::{self, Near};
 use crate::world_map::{
     Biome, ElevationCell, Fields, Relief, SEA_LEVEL, Texel, WORLD_RADIUS, WorldMap, units, voxels,
 };
@@ -336,6 +338,12 @@ fn radii_of_box(low: [f64; 3], high: [f64; 3]) -> (f64, f64) {
 struct GroundBounds {
     low: f64,
     high: f64,
+    /// The highest the water of a river or lake near the brick is, above sea level (negative
+    /// infinity with none): air is above it as well as above the ground.
+    water: f64,
+    /// How far below the ground the bank Material may go: 0, or [`rivers::BANK_DEPTH`] where a
+    /// river or lake is near.
+    bank: f64,
     biome: Biome,
     cell: Option<ElevationCell>,
     /// The strata of the ground, if it is all land or all sea floor.
@@ -361,10 +369,10 @@ impl GroundBounds {
         }
         let shallow = sea + self.low - radius - SLACK;
         let deep = sea + self.high - radius + SLACK;
-        if deep <= 0.0 && radius >= sea {
+        if deep <= 0.0 && radius >= sea + self.water.max(0.0) {
             return None;
         }
-        if shallow > 0.0
+        if shallow > self.bank
             && let Some(strata) = self.strata
             && let Some(material) = one_layer(strata, shallow, deep)
         {
@@ -471,36 +479,70 @@ impl Planet {
     pub fn ground_height(&self, point: [f64; 3]) -> f64 {
         let fields = self.map.fields_at(point);
         fields.elevation
-            + self.detail_at(
-                point,
-                distance(point),
-                fields,
-                1.0,
-                &mut detail::Cache::default(),
-            )
+            + self
+                .relief_at(
+                    point,
+                    distance(point),
+                    fields,
+                    1.0,
+                    &mut detail::Cache::default(),
+                )
+                .offset
     }
 
-    /// The detail at `point`, `radius` from the centre, where the map's fields are `fields`, in a
-    /// brick sampled `size` Voxels apart.
-    fn detail_at(
+    /// What the ground is at `point`, `radius` from the centre, where the map's fields are
+    /// `fields`, in a brick sampled `size` Voxels apart: the detail, and the channels of the
+    /// rivers and lakes near it cut through that (#292). The ground's height is the map's
+    /// elevation and the `offset`.
+    fn relief_at(
         &self,
         point: [f64; 3],
         radius: f64,
         fields: Fields,
         size: f64,
         cache: &mut detail::Cache,
-    ) -> f64 {
-        self.detail.height(point, radius, fields, size, cache)
+    ) -> rivers::Shaped {
+        let detail = self.detail.height(point, radius, fields, size, cache);
+        match cache.near(&self.map, point, size) {
+            Some(near) => near.shape(point, fields.elevation, detail, size),
+            None => rivers::Shaped {
+                offset: detail,
+                water: f64::NEG_INFINITY,
+                bank: false,
+            },
+        }
     }
 
     /// Bounds `(lowest, highest)` on [`Planet::ground_height`] over every point in the hull of
     /// `corners`, for a brick sampled `size` Voxels apart: the map's bounds (see
-    /// [`WorldMap::elevation_range`]) and the detail's.
+    /// [`WorldMap::elevation_range`]), the detail's, and the channels' of the rivers and lakes
+    /// that can reach the box (#292).
     fn ground_range(&self, corners: &[[f64; 3]], size: f64) -> (f64, f64) {
+        let near = Near::build(&self.map, corners, size);
+        self.ground_range_near(corners, size, near.as_ref())
+    }
+
+    /// [`Planet::ground_range`] with the rivers and lakes `near` that can reach the box already
+    /// found. A river damps the detail towards its channel, which moves the ground to the map's
+    /// elevation from where the detail put it, and cuts the channel below, and a lip raises it
+    /// beside the channel to the water: so the detail's bounds take in 0, the lowest the ground
+    /// is is the lowest bed, and the highest the lip.
+    fn ground_range_near(
+        &self,
+        corners: &[[f64; 3]],
+        size: f64,
+        near: Option<&Near>,
+    ) -> (f64, f64) {
         let fields = self.map.field_range(corners);
         let (low, high) = fields.elevation;
         let (below, above) = self.detail.bounds(corners, size, fields);
-        (low + below, high + above)
+        match near {
+            None => (low + below, high + above),
+            Some(near) => (
+                (low + below.min(0.0)).min(near.low),
+                (high + above.max(0.0)).max(near.high),
+            ),
+        }
     }
 
     /// The Voxel at `coord`: `None` for air.
@@ -539,7 +581,9 @@ impl Planet {
         let size = 2.0 * half + 1.0;
         let fields = self.map.fields_at(point);
         let height = fields.elevation
-            + self.detail_at(point, radius, fields, size, &mut detail::Cache::default());
+            + self
+                .relief_at(point, radius, fields, size, &mut detail::Cache::default())
+                .offset;
         let depth = self.shape.sea + height - radius;
         height >= f64::from(SEA_LEVEL) && depth > 0.0 && depth < caves::MAX_DEPTH
     }
@@ -589,16 +633,23 @@ impl Planet {
         biome: Option<Biome>,
     ) -> Option<Material> {
         let sea = self.shape.sea;
-        let height = fields.elevation + self.detail_at(point, radius, fields, size, cache);
+        let relief = self.relief_at(point, radius, fields, size, cache);
+        let height = fields.elevation + relief.offset;
         let depth = sea + height - radius;
         let biome = || biome.unwrap_or_else(|| self.map.sample(point).biome);
         if depth <= 0.0 {
-            // Above the ground: water below sea level, else air, and ice on a polar sea.
+            // Above the ground: water below sea level, else air, and ice on a polar sea. A river
+            // or lake holds water above the ground up to its surface.
             if radius >= sea {
-                return None;
+                return (radius <= sea + relief.water).then_some(WATER);
             }
             let frozen = radius >= sea - ICE_THICKNESS && biome() == Biome::Snow;
             return Some(if frozen { ICE } else { WATER });
+        }
+        if relief.bank && depth < rivers::BANK_DEPTH {
+            // The bank of a river and the shore of a lake: one Material for now (#294 gives each
+            // Biome its own), sand, or gravel where the map's old Biome is Snow.
+            return Some(if biome() == Biome::Snow { GRAVEL } else { SAND });
         }
         Some(at_depth(strata(biome(), height < 0.0), depth))
     }
@@ -671,17 +722,21 @@ impl Planet {
         // (see [`Planet::evaluate`]), which no shortcut that gives a whole brick the Material of
         // one layer knows. Those hold where no Voxel has air beside it. The sky and the sea
         // below are no layer, and have nothing to expose.
-        let sealed = || level == 0 || self.sealed(&samples);
         if far <= f64::from(shape.interior)
-            && sealed()
+            && (level == 0 || self.sealed(&samples, None))
             && let Some(brick) = self.interior_brick(&samples)
         {
             return brick;
         }
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
+        // The rivers and lakes that can reach the brick's Voxels, and the ones beside them (#292),
+        // found once: a brick with none near costs the scan of the texels.
+        let river =
+            Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
+        let sealed = || level == 0 || self.sealed(&samples, river.as_deref());
         // Every Voxel is in the hull of the corners, so the ground under it is within these.
-        let (low, high) = self.ground_range(&corners, samples.size);
+        let (low, high) = self.ground_range_near(&corners, samples.size, river.as_deref());
         // The brick's Voxels are between these many Voxels below the ground.
         let shallowest = sea + low - far - SLACK;
         let deepest = sea + high - near + SLACK;
@@ -693,8 +748,10 @@ impl Planet {
             Vec::new()
         };
         if deepest <= 0.0 {
-            // All above the ground: sky, or sea if it is below sea level.
-            if low >= 0.0 || near >= sea {
+            // All above the ground: sky, or sea if it is below sea level, or the water of a river
+            // or lake that is near.
+            let water = river.as_ref().map_or(f64::NEG_INFINITY, |r| r.water);
+            if (low >= 0.0 || near >= sea) && near > sea + water + SLACK {
                 return Brick::AIR;
             }
             // All water, unless it reaches the ice on a polar sea.
@@ -710,7 +767,13 @@ impl Planet {
             if shallowest >= f64::from(STRATA_DEPTH) {
                 return Brick::solid(DEEP_ROCK);
             }
-            if shallowest > 0.0 && (low >= 0.0 || high < 0.0) {
+            // The top of the ground by a river or lake is the bank Material (for 50 cm).
+            let bank = if river.is_some() {
+                rivers::BANK_DEPTH
+            } else {
+                0.0
+            };
+            if shallowest > bank && (low >= 0.0 || high < 0.0) {
                 // Below the ground, all land or all sea floor, and one stratum if it is all in
                 // one biome, which it is if the corners are in one texel.
                 if let Some(texel) = self.single_texel(&corners) {
@@ -721,13 +784,13 @@ impl Planet {
                 }
             }
         }
-        self.evaluate_with(&samples, &tubes)
+        self.evaluate_with(&samples, &tubes, river)
     }
 
     /// Whether no Voxel of the brick sampled at `samples` can have air beside it, on one of its
     /// six faces. See [`Planet::air_floor`].
-    fn sealed(&self, samples: &Samples) -> bool {
-        self.air_floor(samples).is_none()
+    fn sealed(&self, samples: &Samples, near: Option<&Near>) -> bool {
+        self.air_floor(samples, near).is_none()
     }
 
     /// The least distance from the centre that air beside a Voxel of the brick sampled at
@@ -735,13 +798,14 @@ impl Planet {
     /// least the sea's radius from the centre, and above the ground, which is at least the lowest
     /// of it under the box that holds the brick and the points one Voxel's width beyond it. So
     /// there is none beside a Voxel if every one of those points is nearer than that.
-    fn air_floor(&self, samples: &Samples) -> Option<f64> {
+    fn air_floor(&self, samples: &Samples, near: Option<&Near>) -> Option<f64> {
         // A point beside a Voxel is a Voxel's width from it.
         let far = samples.radii().1 + samples.size;
         if far + SLACK < self.shape.sea {
             return None;
         }
-        let (lowest, _) = self.ground_range(&samples.corners_with_neighbours(), samples.size);
+        let (lowest, _) =
+            self.ground_range_near(&samples.corners_with_neighbours(), samples.size, near);
         let floor = self.shape.sea + lowest.max(0.0);
         (far + SLACK >= floor).then_some(floor)
     }
@@ -760,8 +824,8 @@ impl Planet {
             }
             inner = f64::from(outer);
         }
-        // No tube is in the interior: it is deeper than any cave goes.
-        Some(self.evaluate_with(samples, &[]))
+        // No tube is in the interior: it is deeper than any cave goes, and no river.
+        Some(self.evaluate_with(samples, &[], None))
     }
 
     /// The texel that all of a brick's corners are in, if they are in one. Then so is the whole
@@ -789,16 +853,27 @@ impl Planet {
         let (low, high) = self.ground_range(&corners, samples.size);
         let shallowest = self.shape.sea + low - samples.radii().1 - SLACK;
         let tubes = self.tubes_near(samples, shallowest, high);
-        self.evaluate_with(samples, &tubes)
+        let river =
+            Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
+        self.evaluate_with(samples, &tubes, river)
     }
 
-    /// [`Planet::evaluate`], with the `tubes` that may carve its Voxels.
-    fn evaluate_with(&self, samples: &Samples, tubes: &[Tube]) -> Brick {
+    /// [`Planet::evaluate`] with no tube, for the tests of the caves.
+    #[cfg(test)]
+    fn evaluate_without_tubes(&self, samples: &Samples) -> Brick {
+        let river =
+            Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
+        self.evaluate_with(samples, &[], river)
+    }
+
+    /// [`Planet::evaluate`], with the `tubes` that may carve its Voxels and the rivers and lakes
+    /// `river` that can reach them and the Voxels beside them.
+    fn evaluate_with(&self, samples: &Samples, tubes: &[Tube], river: Option<Rc<Near>>) -> Brick {
         #[cfg(test)]
         EVALUATED.with(|made| made.set(made.get() + 1));
-        let bounds = self.ground_bounds(samples);
+        let bounds = self.ground_bounds(samples, river.as_deref());
         let mut voxels = [None; 512];
-        let mut cache = detail::Cache::for_brick(samples.size);
+        let mut cache = detail::Cache::for_brick(samples.size).with_near(river);
         for z in 0..8 {
             for y in 0..8 {
                 for x in 0..8 {
@@ -824,9 +899,9 @@ impl Planet {
             }
         };
         if samples.size > 1.0
-            && let Some(floor) = self.air_floor(samples)
+            && let Some(floor) = self.air_floor(samples, cache.current_near())
         {
-            self.expose(samples, floor, &mut brick);
+            self.expose(samples, floor, &mut brick, &mut cache);
         }
         if !tubes.is_empty() {
             self.carve(samples, tubes, &mut brick);
@@ -836,14 +911,20 @@ impl Planet {
 
     /// What is known of the ground under every Voxel of the brick sampled at `samples`, if the
     /// brick is over one texel of the world map: `None` if it is not.
-    fn ground_bounds(&self, samples: &Samples) -> Option<GroundBounds> {
+    fn ground_bounds(&self, samples: &Samples, near: Option<&Near>) -> Option<GroundBounds> {
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
         let texel = self.single_texel(&corners)?;
-        let (low, high) = self.ground_range(&corners, samples.size);
+        let (low, high) = self.ground_range_near(&corners, samples.size, near);
         Some(GroundBounds {
             low,
             high,
+            water: near.map_or(f64::NEG_INFINITY, |n| n.water),
+            bank: if near.is_some() {
+                rivers::BANK_DEPTH
+            } else {
+                0.0
+            },
             biome: texel.biome,
             cell: self.map.elevation_cell(&corners),
             strata: (low >= 0.0 || high < 0.0).then(|| strata(texel.biome, high < 0.0)),
@@ -870,9 +951,8 @@ impl Planet {
 
     /// Gives the Voxels of `brick`, sampled at `samples`, that are exposed the Material at the
     /// ground's surface within them (see [`Planet::evaluate`]). `floor` is the [`Planet::air_floor`].
-    fn expose(&self, samples: &Samples, floor: f64, brick: &mut Brick) {
+    fn expose(&self, samples: &Samples, floor: f64, brick: &mut Brick, cache: &mut detail::Cache) {
         let size = samples.size;
-        let mut cache = detail::Cache::for_brick(size);
         // Solidity as sampled, which the Materials set below leave as it is.
         let solid = brick.clone();
         for z in 0..8 {
@@ -898,11 +978,11 @@ impl Planet {
                             _ => {
                                 let mut beside = point;
                                 beside[face / 2] += f64::from(step) * size;
-                                self.ground_at(beside, size, &mut cache).is_none()
+                                self.ground_at(beside, size, cache).is_none()
                             }
                         }
                     });
-                    if exposed && let Some(surface) = self.top_within(point, size, &mut cache) {
+                    if exposed && let Some(surface) = self.top_within(point, size, cache) {
                         brick.set(local, Some(surface));
                     }
                 }
@@ -928,7 +1008,8 @@ impl Planet {
         }
         let fields = self.map.fields_at(point);
         let sea = self.shape.sea;
-        let ground = sea + fields.elevation + self.detail_at(point, radius, fields, size, cache);
+        let ground =
+            sea + fields.elevation + self.relief_at(point, radius, fields, size, cache).offset;
         if ground <= radius {
             return None;
         }
@@ -937,8 +1018,15 @@ impl Planet {
         let on_axis = |r: f64| point.map(|c| c * r / radius);
         let top = on_axis(radius + size / 2.0 * lean);
         // In the air, a little below the highest ground or sea there.
-        self.ground_at(top, size, cache)
-            .or_else(|| self.ground_at(on_axis(ground.max(sea) - 0.5), size, cache))
+        let surface = self
+            .ground_at(top, size, cache)
+            .or_else(|| self.ground_at(on_axis(ground.max(sea) - 0.5), size, cache))?;
+        // A coarse Voxel that a river crosses takes the water Material, and its shape does not
+        // change (#266, ADR 0002).
+        let tinted = cache
+            .near(&self.map, point, size)
+            .is_some_and(|near| near.crosses(point, radius - sea, size));
+        Some(if tinted { WATER } else { surface })
     }
 
     /// Bounds `(lowest, highest)` on the ground's height above sea level within `reach` Voxels
@@ -1613,15 +1701,17 @@ mod tests {
         VoxelCoord(direction.map(|d| (d / length * radius).round() as i32))
     }
 
-    /// The direction of the middle of the first texel for which `pick` holds.
+    /// The direction of the middle of the first texel for which `pick` holds, with no river or
+    /// lake near it (a bank is sand, and the tests of the strata want the biome's own surface).
     fn find(pick: impl Fn(&Texel) -> bool) -> [f64; 3] {
         let map = planet().map();
         (0..6)
             .flat_map(|f| {
                 (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
             })
-            .find(|&(f, i, j)| pick(&map.texel(f, i, j)))
+            .filter(|&(f, i, j)| pick(&map.texel(f, i, j)))
             .map(|(f, i, j)| map.texel_direction(f, i, j))
+            .find(|&d| Near::build(map, &[d], 1.0).is_none())
             .expect("the test map has such a texel")
     }
 

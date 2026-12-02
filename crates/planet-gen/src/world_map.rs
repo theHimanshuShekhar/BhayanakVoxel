@@ -904,6 +904,51 @@ impl WorldMap {
         })
     }
 
+    /// What the river channels read of the map's geometry (#292, `rivers.rs`): the face and
+    /// position in texels, `(face, x, y)`, of the ray along `direction`. See [`position`].
+    pub(crate) fn position_of(&self, direction: [f64; 3]) -> (usize, f64, f64) {
+        position(self.size, direction)
+    }
+
+    /// The unit direction at the fractional texel coordinates `(fi, fj)` of `face`, texel centres
+    /// at whole numbers. The face's plane is continued beyond its edge, so a coordinate a little
+    /// outside the face is still a place on the sphere, which the channels need for the nodes of
+    /// texels across a seam.
+    pub(crate) fn node_of(&self, face: usize, fi: f64, fj: f64) -> [f64; 3] {
+        let [n, u, v] = FACES[face].map(|axis| axis.map(f64::from));
+        let c = |k: f64| (2.0 * k + 1.0) / f64::from(self.size) - 1.0;
+        let (a, b) = (warp(c(fi)), warp(c(fj)));
+        let cube: [f64; 3] = std::array::from_fn(|k| n[k] + a * u[k] + b * v[k]);
+        let length = (cube[0] * cube[0] + cube[1] * cube[1] + cube[2] * cube[2]).sqrt();
+        cube.map(|c| c / length)
+    }
+
+    /// The texel `(i, j)` of `face`, where either may be a few beyond the face's edge: the texel
+    /// that the face's plane continued puts there, on the adjacent face. Inside the face it is
+    /// `(face, i, j)`.
+    pub(crate) fn resolve(&self, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
+        let n = self.size as i32;
+        if (0..n).contains(&i) && (0..n).contains(&j) {
+            return (face, i as u32, j as u32);
+        }
+        locate(self.size, self.node_of(face, f64::from(i), f64::from(j)))
+    }
+
+    /// The level of a lake of `units` elevation units, in Voxels above sea level, stretched as
+    /// the elevations are.
+    pub(crate) fn lake_level(&self, units: i16) -> f64 {
+        self.stretched(f64::from(units) * VOXELS_PER_UNIT)
+    }
+
+    fn stretched(&self, voxels: f64) -> f64 {
+        voxels
+            * if voxels >= 0.0 {
+                self.stretch.0
+            } else {
+                self.stretch.1
+            }
+    }
+
     /// FNV-1a hash of the size and every texel, face by face, row by row.
     pub fn content_hash(&self) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
