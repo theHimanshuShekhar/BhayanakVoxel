@@ -393,13 +393,15 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     if bad {
         return Err(corrupt("has a texel that cannot be"));
     }
+    let (river, wet) = super::derived_water(size, &texels, machine::threads());
     Ok(WorldMap {
         seed,
         size,
         radius,
         relief: Relief::DEFAULT,
         stretch: (1.0, 1.0),
-        wet: super::wet_mask(size, &texels, machine::threads()),
+        river,
+        wet,
         texels,
     })
 }

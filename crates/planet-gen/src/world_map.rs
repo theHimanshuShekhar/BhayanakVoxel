@@ -421,6 +421,9 @@ pub struct WorldMap {
     /// (not stored, not hashed), so that a brick far from any water is known to be in one lookup
     /// (#292).
     wet: Vec<u64>,
+    /// The texels a river runs through: every texel that drains enough to start one, and every
+    /// texel downstream of one along the receivers to the sea (derived, not stored, not hashed).
+    river: Vec<u64>,
 }
 
 impl WorldMap {
@@ -577,13 +580,15 @@ impl WorldMap {
             total: started.elapsed(),
             threads,
         };
+        let (river, wet) = derived_water(size, &texels, threads);
         let map = WorldMap {
             seed,
             size,
             radius,
             relief: Relief::DEFAULT,
             stretch: (1.0, 1.0),
-            wet: wet_mask(size, &texels, threads),
+            river,
+            wet,
             texels,
         };
         (map, times)
@@ -909,6 +914,14 @@ impl WorldMap {
         })
     }
 
+    /// Whether a river runs through the texel `(face, i, j)`: it drains enough to start one
+    /// ([`crate::rivers::THRESHOLD`]), or is downstream of a texel that does along the receivers
+    /// (where the dominant receiver of a river's texel drains less, the river goes on).
+    pub(crate) fn is_river(&self, face: usize, i: u32, j: u32) -> bool {
+        let at = join(self.size, face, i, j);
+        self.river[at / 64] >> (at % 64) & 1 != 0
+    }
+
     /// Whether a river or a lake may be within [`WET_REACH`] texels of the texel `(face, i, j)`:
     /// false is exact for a texel that is not within [`WET_REACH`] of a face's edge.
     pub(crate) fn wet_near(&self, face: usize, i: u32, j: u32) -> bool {
@@ -1071,10 +1084,50 @@ fn resolve(size: u32, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
 /// two texels around a brick's box that the river scan reads, and one for the brick's own span.
 pub(crate) const WET_REACH: i32 = 3;
 
-/// The texels that have a river's start or a lake within [`WET_REACH`] texels (see
+/// The river bits and the wet bits of the texels (see [`WorldMap::is_river`] and
+/// [`WorldMap::wet_near`]), one bit each, in the order of [`join`]. Both are the same at any
+/// thread count.
+fn derived_water(size: u32, texels: &[Texel], threads: usize) -> (Vec<u64>, Vec<u64>) {
+    let river = river_mask(size, texels);
+    let wet = wet_mask(size, texels, &river, threads);
+    (river, wet)
+}
+
+/// The texels a river runs through: each texel that drains enough to start one, and the texels
+/// downstream of it along the receivers, to the sea. Walked from the starts in the map's order,
+/// each texel once (a walk stops at one already marked), so it is a few milliseconds over the
+/// 2048-texel map's half a million river texels: not a thing worth threads.
+fn river_mask(size: u32, texels: &[Texel]) -> Vec<u64> {
+    let mut bits = vec![0u64; texels.len().div_ceil(64)];
+    let grid = grid::Grid::new(size);
+    for (start, texel) in texels.iter().enumerate() {
+        if texel.drainage < crate::rivers::THRESHOLD || texel.receiver == NO_RECEIVER {
+            continue;
+        }
+        let mut at = start;
+        loop {
+            if bits[at / 64] >> (at % 64) & 1 != 0 || texels[at].is_ocean() {
+                break;
+            }
+            bits[at / 64] |= 1 << (at % 64);
+            let next = if texels[at].receiver == NO_RECEIVER {
+                grid::NONE
+            } else {
+                grid.neighbours(at)[usize::from(texels[at].receiver)]
+            };
+            if next == grid::NONE {
+                break;
+            }
+            at = next as usize;
+        }
+    }
+    bits
+}
+
+/// The texels that have a river (a texel of `river`) or a lake within [`WET_REACH`] texels (see
 /// [`WorldMap::wet_near`]), one bit each, in the order of [`join`]. The same at any thread count:
 /// bits are only ever set.
-fn wet_mask(size: u32, texels: &[Texel], threads: usize) -> Vec<u64> {
+fn wet_mask(size: u32, texels: &[Texel], river: &[u64], threads: usize) -> Vec<u64> {
     use std::sync::atomic::{AtomicU64, Ordering};
     let bits: Vec<AtomicU64> = (0..texels.len().div_ceil(64))
         .map(|_| AtomicU64::new(0))
@@ -1083,10 +1136,8 @@ fn wet_mask(size: u32, texels: &[Texel], threads: usize) -> Vec<u64> {
     machine::par_pieces(rows, threads, |row| {
         let (face, j) = (row / size as usize, (row % size as usize) as i32);
         for i in 0..size as i32 {
-            let texel = &texels[join(size, face, i as u32, j as u32)];
-            if texel.lake == NO_LAKE
-                && !(texel.drainage >= crate::rivers::THRESHOLD && texel.receiver != NO_RECEIVER)
-            {
+            let at = join(size, face, i as u32, j as u32);
+            if texels[at].lake == NO_LAKE && river[at / 64] >> (at % 64) & 1 == 0 {
                 continue;
             }
             for dj in -WET_REACH..=WET_REACH {
@@ -1436,20 +1487,20 @@ mod tests {
     #[test]
     fn the_wet_bits_are_the_same_at_1_4_and_all_threads_and_are_where_the_water_is() {
         let m = map();
-        let alone = wet_mask(m.size, &m.texels, 1);
+        let (river, alone) = derived_water(m.size, &m.texels, 1);
         for threads in [4, machine::threads(), 3 * machine::threads()] {
             assert_eq!(
-                wet_mask(m.size, &m.texels, threads),
-                alone,
+                derived_water(m.size, &m.texels, threads),
+                (river.clone(), alone.clone()),
                 "{threads} threads"
             );
         }
         assert_eq!(alone, m.wet);
+        assert_eq!(river, m.river);
         let n = m.size as i32;
         let wet = |i: i32, j: i32, f: usize| {
             let t = m.texel(f, i as u32, j as u32);
-            t.lake != NO_LAKE
-                || (t.drainage >= crate::rivers::THRESHOLD && t.receiver != NO_RECEIVER)
+            t.lake != NO_LAKE || m.is_river(f, i as u32, j as u32)
         };
         let (mut set, mut clear) = (0, 0);
         for f in 0..6 {
@@ -1469,6 +1520,50 @@ mod tests {
             }
         }
         assert!(set > 100 && clear > 100, "{set} set, {clear} clear");
+    }
+
+    /// A river does not stop on dry land: every texel that starts one, and everything downstream
+    /// of it along the receivers, is a river texel until the sea, a lake's outlet included (the
+    /// dominant receiver of a texel can drain less than the texel does).
+    #[test]
+    fn a_river_runs_on_from_its_start_along_the_receivers_to_the_sea() {
+        let m = map();
+        let (mut starts, mut downstream, mut shortfall) = (0, 0, 0);
+        for f in 0..6 {
+            for j in 0..m.size {
+                for i in 0..m.size {
+                    let t = m.texel(f, i, j);
+                    let river = m.is_river(f, i, j);
+                    let start = t.drainage >= crate::rivers::THRESHOLD
+                        && t.receiver != NO_RECEIVER
+                        && !t.is_ocean();
+                    assert!(!start || river, "{f} {i} {j} starts a river and is not one");
+                    starts += usize::from(start);
+                    downstream += usize::from(river && !start);
+                    if river {
+                        // Its receiver is a river's texel too, or the sea, or there is none.
+                        if let Some((rf, ri, rj)) = (t.receiver != NO_RECEIVER)
+                            .then(|| m.neighbour8(f, i, j, usize::from(t.receiver)))
+                            .flatten()
+                        {
+                            let next = m.texel(rf, ri, rj);
+                            assert!(
+                                m.is_river(rf, ri, rj) || next.is_ocean(),
+                                "{f} {i} {j} runs into dry land at {rf} {ri} {rj}"
+                            );
+                            shortfall += usize::from(next.drainage < t.drainage);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            starts > 100 && downstream > 0,
+            "{starts} starts, {downstream} downstream"
+        );
+        eprintln!(
+            "{starts} starts, {downstream} texels downstream of one that do not start, {shortfall} edges to a texel that drains less"
+        );
     }
 
     #[test]

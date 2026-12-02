@@ -294,7 +294,10 @@ impl Near {
                     let texel = map.texel(f, ti, tj);
                     if texel.lake != NO_LAKE {
                         lake_texels.push((f, ti, tj));
-                    } else if texel.drainage >= THRESHOLD && texel.receiver != NO_RECEIVER {
+                    }
+                    // A river's texel starts an edge to its receiver: where the river leaves a lake
+                    // too, and where its dominant receiver drains less than the texel itself.
+                    if map.is_river(f, ti, tj) && texel.receiver != NO_RECEIVER {
                         starts.push((f, ti, tj));
                     }
                 }
@@ -552,15 +555,18 @@ impl Edge {
         if b.lake != NO_LAKE && a.lake != NO_LAKE {
             return None;
         }
-        let hw_a = width(a.drainage) / 2.0;
+        // A river's texel that drains less than [`THRESHOLD`] (its upstream's dominant receiver
+        // is not its own: the flow split) has the width of the smallest river.
+        let hw_a = width(a.drainage.max(THRESHOLD)) / 2.0;
         let (hw_b, ocean) = if b.is_ocean() {
             (hw_a * FLARE, true)
         } else if b.lake != NO_LAKE {
             (hw_a, false)
-        } else if b.drainage >= THRESHOLD {
-            ((width(b.drainage) / 2.0).max(hw_a * 0.9), false)
         } else {
-            (hw_a, false)
+            (
+                (width(b.drainage.max(THRESHOLD)) / 2.0).max(hw_a * 0.9),
+                false,
+            )
         };
         if 2.0 * hw_a.max(hw_b) < cutoff {
             return None;
@@ -848,6 +854,59 @@ mod tests {
         assert!(
             skipped > 1000 && found > 500,
             "{skipped} skipped, {found} found"
+        );
+    }
+
+    /// A river that leaves a lake starts at the lake's level, from the lake's outlet texel, and
+    /// a river whose dominant receiver drains less goes on, to the sea.
+    #[test]
+    fn a_river_leaves_a_lake_at_its_level_and_goes_on_past_a_receiver_that_drains_less() {
+        let m = map();
+        let (mut outlets, mut resumed) = (0, 0);
+        for f in 0..6 {
+            for j in 0..m.size() {
+                for i in 0..m.size() {
+                    let a = m.texel(f, i, j);
+                    if !m.is_river(f, i, j) || a.receiver == NO_RECEIVER {
+                        continue;
+                    }
+                    let Some((rf, ri, rj)) = m.neighbour8(f, i, j, usize::from(a.receiver)) else {
+                        continue;
+                    };
+                    let b = m.texel(rf, ri, rj);
+                    let lake_outlet = a.lake != NO_LAKE && b.lake == NO_LAKE && !b.is_ocean();
+                    let resumed_here = a.lake == NO_LAKE && a.drainage < THRESHOLD;
+                    if !(lake_outlet || resumed_here) || (outlets + resumed) % 7 != 0 {
+                        outlets += usize::from(lake_outlet);
+                        resumed += usize::from(resumed_here);
+                        continue;
+                    }
+                    let Some(near) = near_at(m.texel_direction(f, i, j), 1.0) else {
+                        continue;
+                    };
+                    let start = m.node_of(f, f64::from(i), f64::from(j));
+                    // The edge that begins at this texel's node (within its jitter of a texel).
+                    let edge = near
+                        .edges
+                        .iter()
+                        .find(|e| chord(e.pts[0], start) < 0.3 * near.texel_chord);
+                    assert!(edge.is_some(), "no edge leaves {f} {i} {j}");
+                    if lake_outlet {
+                        let level = m.lake_level(a.lake);
+                        assert!(
+                            (edge.unwrap().level[0] - level).abs() < 1e-9,
+                            "{f} {i} {j}: {} against the lake's {level}",
+                            edge.unwrap().level[0]
+                        );
+                    }
+                    outlets += usize::from(lake_outlet);
+                    resumed += usize::from(resumed_here);
+                }
+            }
+        }
+        assert!(
+            outlets > 3 && resumed > 3,
+            "{outlets} outlets, {resumed} resumed"
         );
     }
 
