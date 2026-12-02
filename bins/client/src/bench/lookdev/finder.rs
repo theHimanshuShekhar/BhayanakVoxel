@@ -216,24 +216,43 @@ fn surface_place(
     for k in 1..=steps {
         let here = voxel(plus(start, direction, f64::from(k)));
         if solid(here) {
-            // The face of `air` that touches solid, most against the ray.
-            let (axis, sign) = (0..3)
-                .flat_map(|a| [(a, 1i32), (a, -1i32)])
-                .filter(|&(a, sign)| {
-                    let mut n = air;
-                    n[a] -= sign;
-                    solid(n)
-                })
-                .max_by(|&(a, sa), &(b, sb)| {
-                    (-direction[a] * f64::from(sa)).total_cmp(&(-direction[b] * f64::from(sb)))
-                })?;
+            // The face of `air` that touches solid, most against the ray. The ray's steps can go
+            // across an edge or a corner of the Voxels, and then `air` has no face on the solid:
+            // the Voxel of air that has one is next to the solid Voxel hit instead.
+            let against = |at: [i32; 3]| {
+                (0..3)
+                    .flat_map(|a| [(a, 1i32), (a, -1i32)])
+                    .filter(|&(a, sign)| {
+                        let mut n = at;
+                        n[a] -= sign;
+                        solid(n) && !solid(at)
+                    })
+                    .max_by(|&(a, sa), &(b, sb)| {
+                        (-direction[a] * f64::from(sa)).total_cmp(&(-direction[b] * f64::from(sb)))
+                    })
+            };
+            let (at, (axis, sign)) = match against(air) {
+                Some(face) => (air, face),
+                None => {
+                    let open = (0..3)
+                        .flat_map(|a| [(a, 1i32), (a, -1i32)])
+                        .map(|(a, sign)| {
+                            let mut n = here;
+                            n[a] += sign;
+                            n
+                        })
+                        .filter(|&n| !solid(n))
+                        .filter_map(|n| against(n).map(|face| (n, face)))
+                        .max_by(|(_, (a, sa)), (_, (b, sb))| {
+                            (-direction[*a] * f64::from(*sa))
+                                .total_cmp(&(-direction[*b] * f64::from(*sb)))
+                        })?;
+                    open
+                }
+            };
             let mut face = [0i8; 3];
             face[axis] = sign as i8;
-            return Some(Place {
-                stamp,
-                at: air,
-                face,
-            });
+            return Some(Place { stamp, at, face });
         }
         air = here;
     }
@@ -241,7 +260,8 @@ fn surface_place(
 }
 
 /// Places for stamps on the ground at offsets `(ahead, aside)` metres from `at` in the frame of
-/// `way`: the Voxel of air on the ground, the ground facing up.
+/// `way`: the Voxel of air on the ground, the ground facing up. A place whose ground is more than
+/// 6 m above or 8 m below the map's height at it is left out.
 fn on_ground(
     planet: &Planet,
     at: [f64; 3],
@@ -254,7 +274,9 @@ fn on_ground(
         .filter_map(|&(stamp, ahead, aside)| {
             let p = ground(planet, plus(plus(at, way, ahead * VPM), side, aside * VPM));
             let up = unit(p);
-            surface_place(planet, stamp, plus(p, up, 2.0 * VPM), up.map(|c| -c), 4.0)
+            // The ground of the eroded map is rough from metre to metre: the ray starts 6 m over
+            // the map's height, where the ground under it is not, and looks 14 m down for it.
+            surface_place(planet, stamp, plus(p, up, 6.0 * VPM), up.map(|c| -c), 14.0)
         })
         .collect()
 }
@@ -876,22 +898,6 @@ fn crystal_caves(planet: &Planet, spots: &[Spot]) -> [Found; 2] {
             .partial_cmp(&(a.radius, a.depth))
             .expect("finite")
     });
-    for chamber in all {
-        if picks.len() == 2 {
-            break;
-        }
-        if picks
-            .iter()
-            .all(|p| length(plus(p.centre, chamber.centre, -1.0)) > 2_000.0 * VPM)
-        {
-            picks.push(chamber);
-        }
-    }
-    assert_eq!(
-        picks.len(),
-        2,
-        "two crystal chambers 2 km apart near the Spawn"
-    );
     let palettes = [
         CavePalette {
             dominant: Hue::Cyan,
@@ -904,6 +910,36 @@ fn crystal_caves(planet: &Planet, spots: &[Spot]) -> [Found; 2] {
             bed: Hue::Amber,
         },
     ];
+    // A chamber is picked only if the walls and the floor of it have the crystals that the shot
+    // wants: the dominant hue 3 times and the bed 2 (the ground of the eroded map has chambers
+    // whose floor is out of the ray's reach).
+    let furnished = |chamber: &Chamber, palette: CavePalette| {
+        let places = crystals(planet, chamber, palette);
+        let of = |hue: Hue| {
+            places
+                .iter()
+                .filter(|p| p.stamp == Stamp::Crystal(hue))
+                .count()
+        };
+        of(palette.dominant) >= 3 && of(palette.bed) >= 2
+    };
+    for chamber in all {
+        if picks.len() == 2 {
+            break;
+        }
+        if picks
+            .iter()
+            .all(|p| length(plus(p.centre, chamber.centre, -1.0)) > 2_000.0 * VPM)
+            && furnished(&chamber, palettes[picks.len()])
+        {
+            picks.push(chamber);
+        }
+    }
+    assert_eq!(
+        picks.len(),
+        2,
+        "two crystal chambers 2 km apart near the Spawn"
+    );
     let names = ["crystal cave, cyan", "crystal cave, magenta"];
     let mut out = Vec::new();
     for (i, chamber) in picks.iter().enumerate() {
