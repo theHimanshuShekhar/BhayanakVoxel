@@ -3346,6 +3346,7 @@ mod tests {
 
     mod cave_tests;
     mod relief_tests;
+    mod river_tests;
 
     /// The bounds on the ground over a brick (what the shortcuts of `generate` rest on) hold at
     /// every Voxel of it, and are not far from what the Voxels have: the detail's bounds are the
