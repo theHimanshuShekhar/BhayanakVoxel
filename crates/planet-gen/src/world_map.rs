@@ -1363,18 +1363,19 @@ fn roughness(slope: f64, biome: Biome, family: Family, drainage: u8) -> u8 {
 /// both sides, along one of four axes (the two of the grid and its two diagonals), the greatest of
 /// the four lesser rises: not the greatest rise within the reach. The thermal pass before the
 /// classification keeps the slope under 0.2, which is 49 m a texel along an axis, so a wall of
-/// [`CANYON_WALLS`] along an axis is at least 6 texels away (7 with the first of them in the
-/// channel's bed) and the diagonals' are farther, a wider cut than the first reach of 4 (#291
-/// review: only the diagonals could ever qualify, and the canyon family was 0.04% of the land).
+/// [`CANYON_WALLS`] along an axis is at least 3 texels away and the diagonals' are farther, a
+/// wider cut than the first reach of 4 (#291 review: only the diagonals could ever qualify, and
+/// the canyon family was 0.04% of the land).
 pub const WALL_REACH: usize = 10;
 /// The drainage (16 x log2 of the texels) at which a texel is in a channel that a valley or a canyon
 /// can be: 96 is 64 texels and 112 is 128.
 const VALLEY_DRAINAGE: u8 = 96;
 const CANYON_DRAINAGE: u8 = 112;
 /// How far the ground rises on both sides of a channel at [`WALL_REACH`] texels: 60 m for a
-/// valley, 250 m for a canyon.
+/// valley, 120 m for a canyon (twice a valley's: the owner's decision on #292, 2026-12-04; 250 m
+/// made the canyon family 0.30% of the land, 120 m makes it 0.78% and leaves the valleys 0.84%).
 const VALLEY_WALLS: i32 = units(60.0);
-const CANYON_WALLS: i32 = units(250.0);
+const CANYON_WALLS: i32 = units(120.0);
 
 /// The family of a land texel once the land is eroded (#291): a canyon is a channel (where much
 /// drains) with walls that rise `CANYON_WALLS` on both sides, a valley one with walls of
@@ -1486,8 +1487,10 @@ mod tests {
         assert_ne!(again.content_hash(), other.content_hash());
     }
 
-    /// The hashes of the maps of generator version 10 (#291: the stream-power erosion, the basin
-    /// graph's lakes and the MFD routing; version 9's were #290's landform model, with its plates
+    /// The hashes of the maps of generator version 12 (#292: the canyon's walls at 120 m, which
+    /// changes the family of the texels and nothing else of the map). Version 10's (#291: the
+    /// stream-power erosion, the basin graph's lakes and the MFD routing) stood through version 11,
+    /// which has the walls at 250 m; version 9's were #290's landform model, with its plates
     /// and splines, in place of the old noise continents). Version 8's (#287: the 12 km column and
     /// 25 cm elevation units) were the hashes of the build before its stages were parallel (#264),
     /// until the column changed every height: the parallel build is the serial one's, bit for
@@ -1495,12 +1498,12 @@ mod tests {
     /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
     /// multiple of a piece's rows, so that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0x8bab_cdd1_7a82_ce29),
-        (SEED, 128, TEST_RADIUS, 0xeea8_b2ec_57fe_b01a),
-        (SEED, 256, TEST_RADIUS, 0x6ce0_a4d9_df67_7e78),
-        (7, 100, TEST_RADIUS, 0xaded_a4ef_0943_3f07),
-        (SEED, 100, WORLD_RADIUS, 0x7f16_ab2f_1cde_2f6d),
-        (7, 64, WORLD_RADIUS / 2, 0xfa4e_53c7_d38f_8cbd),
+        (SEED, 64, TEST_RADIUS, 0xe97c_dca5_2030_f89d),
+        (SEED, 128, TEST_RADIUS, 0x0434_6e53_f5f7_326e),
+        (SEED, 256, TEST_RADIUS, 0x677b_c3a7_2fa8_7323),
+        (7, 100, TEST_RADIUS, 0x9fb7_af39_c199_54fb),
+        (SEED, 100, WORLD_RADIUS, 0xe42d_ba7f_61da_125b),
+        (7, 64, WORLD_RADIUS / 2, 0xe6a0_15c6_549e_48d0),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are
@@ -1843,8 +1846,8 @@ mod tests {
     #[test]
     fn a_canyon_is_found_in_every_direction_at_the_steepest_slope_the_thermal_pass_leaves() {
         // A channel with walls of slope 0.2 (49 m a texel, the thermal pass's limit): along an
-        // axis its walls reach `CANYON_WALLS` 6 texels away, and no axis wall within 4 texels
-        // could (#291 review: the first reach found canyons along the diagonals only).
+        // axis its walls reach `CANYON_WALLS` 3 texels away, and no axis wall of 2 texels could
+        // (#291 review: the first reach found canyons along the diagonals only).
         let size = 64u32;
         let wall = units(49.0);
         let channel = |across: &dyn Fn(i32, i32) -> i32| -> Vec<i16> {
@@ -1883,8 +1886,8 @@ mod tests {
                 "a channel {name}, with nothing drained"
             );
         }
-        // Walls of 4 texels, at the steepest slope, are not a canyon.
-        let shallow = channel(&|di, _| di.abs().min(4));
+        // Walls of 2 texels (98 m), at the steepest slope, are not a canyon.
+        let shallow = channel(&|di, _| di.abs().min(2));
         assert_ne!(
             reclassify(&shallow, size, at, Family::Plains, CANYON_DRAINAGE),
             Family::Canyon
