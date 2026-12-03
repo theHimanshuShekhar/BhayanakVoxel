@@ -93,9 +93,9 @@ The Planet is 2,011 km around, and an Earth cyclone is 1,000–3,000 km, so the 
 - **ADR 0003 applies.** The fields use only the operations that `docs/terrain.md` lists ("Noise toolkit" and "Determinism and the whole machine"): `+ - * /`, `sqrt`, `abs`, comparisons, conversions and the integer hash, with `wrapping_*` in hash and salt arithmetic, and no transcendentals or `mul_add`.
 - **The tests:**
   - the Climate grid is the same at 1, 4 and all threads;
-  - the Weather at the same place and time is the same however it was evaluated (at 1, 4 and all threads, and per place or as a map);
+  - the Weather at the same place and time is the same however it was evaluated (at 1, 4 and all threads, and per place or as a weather map);
   - the seeded Weather has a determinism hash of its own, so a change to the Weather model changes that hash and not every golden (#328).
-- **Parallel, never serial** (`AGENTS.md`): the grid and the map are cut into fixed pieces with `machine::par_fill`, `par_pieces`, `par_map` or `par_chunks`, and threads come from `machine::threads()` and `bulk_threads()`.
+- **Parallel, never serial** (`AGENTS.md`): the Climate grid and the weather map are cut into fixed pieces with `machine::par_fill`, `par_pieces`, `par_map` or `par_chunks`, and threads come from `machine::threads()` and `bulk_threads()`.
 
 ## Weather by Climate, Landform and Biome (#321)
 
@@ -229,7 +229,7 @@ The sea's Weather follows the Climate, like the land:
 
 - **The art direction holds** (#135): hazy, soft and pastel, a late-afternoon hero light, violet and mauve when dark.
 - **The board's two notes** (#319): the night is darker, with the violet kept; and the cloud bases are darker, for more contrast under the lit tops, as in the Elements reveal.
-- **The spike's clouds read brown and murky,** and broken cumulus looked like overcast, because the haze and the ambient term flatten it. The board is pastel and bright. Tuning to the board is part of slice 1. It does not change any cost.
+- **The spike's clouds read brown and murky,** and broken cumulus looked like overcast, because the haze and the ambient term flatten it. The board is pastel and bright. Tuning to the board is slice 1d. It does not change any cost.
 - **The owner judges the look by eye** on the look-dev contact sheet, next to the board's images. There is no automatic look gate (#328).
 
 ## The sun and the sky (#329)
@@ -392,24 +392,34 @@ This wayfinder map writes what Weather sounds like. The engine has no audio stac
 - ADR 0005: its table's Clouds row ("primary only") and its ledger's Clouds row are written (#326). Slice 4 makes the table row "approximate, shared model" and fills the ledger's bound; slice 6a updates the Volumetrics row for fog; slice 6d adds the lightning row.
 - `docs/spec.md`: the Rendering row (volumetrics), and M1b-2's wind clock, once the build lands.
 - `docs/agents/benchmarking.md`: the cloud cases, the `clouds` gate and the floor's limit.
-- `docs/research/vegetation-wind.md`: the wind clock, once slice 6 lands.
+- `docs/research/vegetation-wind.md`: the wind clock, once slice 6d lands.
 - `docs/perf/resource-audit.md`: a row for anything not cheap, with its measured cost.
 
 ## The build slices (#331)
 
-The build comes right after #271 and before the rest of M1b-1 (#207 and the rest). The order becomes: the show-friends cut → #271 → **the cloud and Weather build** → the rest of M1b-1 → gameplay → saves and networking → #63 → #64 → #230.
+The build comes right after #271 and before the rest of M1b-1 (#207 and the rest), per #41's order. The order becomes: the show-friends cut → #271 → **the cloud and Weather build** → the rest of M1b-1 → gameplay → saves and networking → #63 → #64 → #230.
 
-Visible clouds come first. Each slice merges on green CI and its own checks; the labelled slices also take their own 4090 run. Besides each labelled slice's run, the usual group run happens once per 3–4 merged slices and at the end (`docs/agents/benchmarking.md`).
+Visible clouds come first. #331 gave six slices. The review of this record (2026-12-04) split the big ones into tickets of a reviewable size, which keep the slice's number. Each merges on green CI and its own checks; the labelled ones also take their own 4090 run, and besides those the usual group run happens once per 3–4 merged tickets and at the end (`docs/agents/benchmarking.md`).
 
-1. **The Primary cloud pass** (#322), with the Beer shadow map (scrolling, filled over frames) and sky dimming, under a Weather override (#328). It includes the machine scaling, the floor, ceiling and player cap from #324, and look tuning against the board (#319). `needs-benchmark`.
-2. **The World clock's day count and date, and the Seasons sun** (#320, #329). The sun's path is tilted by latitude and date. CPU and render state only. It merges on green CI with its tests and the goldens' pinned date.
-3. **The Weather fields on the CPU** (#320, #321): the Climate weather map, travelling Weather systems, and Landform and Biome effects, from the 2 km Climate grid. It merges on green CI and the determinism test at 1, 4 and all threads.
-4. **The Reference's clouds:** delta and ratio tracking with the coarse majorant grid, bounce rays by ratio tracking, and the look-dev truth mode (#322, #323). `needs-benchmark`, plus convergence curves (`--truth-spp 8192`).
-5. **The orbit stand-in,** fading in at 16 km down to 8 km, with haze at its own front depth (#322, #323, #324). `needs-benchmark`.
-6. **Weather on the ground** (#325): rain and snow, shafts, lightning, wetness and puddles, snow cover and autumn leaves, fog in the cloud pass. `needs-benchmark`.
+1. **The Primary cloud pass** (#322, #324, #328). `needs-benchmark` on each part.
+   - **1a:** the pass, its history and haze, the Weather override interface, the look-dev and debug controls, the cloud bench cases and the `clouds` budget, and the Clouds markers in the shaders (ADR 0005's row is "primary only"). Floor tier. The FLIP gate runs on the clear-sky views only.
+   - **1b:** the Beer shadow map (256² up to cascades, scrolling, filled over frames), terrain dimming, and clouds over black in the sun-free sky table.
+   - **1c:** the clipmap density cache, octaves 1–3, resolution up to full, the extras (ground bounce, per-step transmittance), the adaptive controller, the Auto, Low, Medium and High cap with hysteresis, and floor and ceiling tests.
+   - **1d:** look tuning against the board (#319) and the new look-dev shots, judged by the owner by eye.
+2. **The World clock's day count and date, and the Seasons sun** (#320, #329). The sun's path is tilted by the date and the latitude of the point under the camera. CPU and render state only. It merges on green CI with its tests and the goldens' pinned date.
+3. **The Weather fields on the CPU** (#320, #321), after the terrain build's Biome table (#293) and Landform families.
+   - **3a:** the Climate grid, the base weather map, Weather systems, the determinism test at 1, 4 and all threads with a hash of its own, and statistical tests.
+   - **3b:** Landform modifiers, the sea, Biome columns, 5 km blends, Seasons, and the cap-cloud shot.
+4. **The Reference's clouds** (#322, #323): delta and ratio tracking with the coarse majorant grid, bounce rays by ratio tracking, the one shared cloud-light function, the row switch to "approximate, shared model", and the cloud cases as `primary-flip:VIEW` gates. `needs-benchmark`, plus convergence curves (`--truth-spp 8192`). **4b (optional):** the look-dev truth mode and the ledger row's test.
+5. **The orbit stand-in,** fading in at 16 km down to 8 km, with haze at its own front depth (#322, #323, #324), after 3a and 1c. `needs-benchmark`.
+6. **Weather on the ground** (#325). `needs-benchmark` on each part.
+   - **6a:** fog and mist in the march, haze rising with humidity, far shafts, and the Volumetrics row.
+   - **6b:** near rain and snow with the top-down height map, with particle count and map size floors and ceilings from `machine::profile()`.
+   - **6c:** wetness, puddles, snow cover and autumn colour, as shared shading in both views.
+   - **6d:** lightning, with its own lighting row, and the Weather wind field with the records it amends.
 7. **Sound of Weather** (#330) waits for the M1b audio stack and goes into its build.
 
-The six slices are drafted as ready-to-file tickets in the body of the PR that records this spec (#326). Every slice carries `AGENTS.md`'s "Use the whole machine" check.
+The tickets are drafted, ready to file, in the body of the PR that records this spec (#326). Every one carries `AGENTS.md`'s "Use the whole machine" check.
 
 ## Open in the build
 
@@ -417,19 +427,29 @@ Nothing here blocks the build. Each is for the slice named, or the owner, to set
 
 - **Which hemisphere's spring the Year counts from** (slice 2). The date counts from the spring equinox with the hemispheres opposite (owner, 2026-12-04); which hemisphere the Season names follow, and so what "spring" means at the Spawn, is not said.
 - **Whether the clock's day count is saved** (slice 2). The server holds the clock from M2; what the saves hold is not decided. "Saves store nothing" is about Weather.
-- **Where the altitudes are measured from** (slice 1). #319 and #321 give heights and say ranges reach into the cumulus, which reads as above sea level. Whether fog and the sea of clouds follow the ground instead is not said.
-- **The Climate grid's storage** (slice 3). Whether it lives in the world map's cache file or beside it, and whether that needs a new magic. It is about 1.6 MB, sized from the machine with a floor; what the floor is, is not said.
-- **The weather map's extent and resolution around the camera,** the coarse Planet map's resolution, and how often each is re-evaluated (slice 3). #320 says CPU, around the camera, spread over the threads, and a coarse version for orbit.
-- **The Weather's wind speeds** (slice 3). #320 and #325 give the wind as a vector that drives the clouds, the rain's slant and the Plants. No speeds are given.
-- **The shadow map's cascades** (slice 1): how many, and the sizes above the floor's 256². The density cache's levels beyond the example of 8, 32 and 128 m.
-- **What Low, Medium and High mean** (slice 1). #324 gives the cap's names and the floor and ceiling. The tiers between them, and the hysteresis constants beyond "about a second", are not set.
-- **How the `clouds` budget is counted** (slice 1). The spike summed `clouds`, `clouds_temporal`, `clouds_composite` and `cloud_shadow_apply` per frame, with the grid's and the shadow map's refresh amortised in. Whether the gate is one pass entry or that sum, and where the cloud cases' fields sit in `report.json` (the spike wrote `clouds/report.json`), is for slice 1.
+- **Where the altitudes are measured from** (slice 1a). #319 and #321 give heights and say ranges reach into the cumulus, which reads as above sea level. Whether fog and the sea of clouds follow the ground instead is not said.
+- **The Climate grid's storage** (slice 3a). Whether it lives in the world map's cache file or beside it, and whether that needs a new magic. It is about 1.6 MB, sized from the machine with a floor; what the floor is, is not said.
+- **The weather map's extent and resolution around the camera,** the coarse Planet map's resolution, how often each is re-evaluated, and the Climate grid's floor and ceiling (slice 3a). #320 says CPU, around the camera, spread over the threads, and a coarse version for orbit.
+- **The Weather's wind speeds** (slice 3a). #320 and #325 give the wind as a vector that drives the clouds, the rain's slant and the Plants. No speeds are given.
+- **The shadow map's cascades** (slice 1b): how many, and the sizes above the floor's 256². The density cache's levels beyond the example of 8, 32 and 128 m.
+- **What Low, Medium and High mean** (slice 1c). #324 gives the cap's names and the floor and ceiling. The tiers between them, and the hysteresis constants beyond "about a second", are not set.
+- **How the `clouds` budget is counted** (slice 1a). The spike summed `clouds`, `clouds_temporal`, `clouds_composite` and `cloud_shadow_apply` per frame, with the grid's and the shadow map's refresh amortised in. Whether the gate is one pass entry or that sum, and where the cloud cases' fields sit in `report.json` (the spike wrote `clouds/report.json`), is for slice 1a.
 - **The Reference's majorant grid** (slice 4). Its resolution, and a limit for null collisions a ray. The spike's number to beat is 16–41, worst 793, against 0.2–0.7 real.
-- **Lightning rates, puddle size and the look of sleet** (slice 6). #325 gives frequent in-cloud flashes and rare bolts, and the dry-out and melt times, not the rates.
-- **Whether other volumetric fog or god rays remain** (slice 6). `docs/spec.md` lists "volumetric fog with god rays" in M1b-2. #325 puts ground fog and mist in the cloud march. Whether anything else stays in M1b-2 is not decided.
-- **The Weather override's flag names** (slice 1). #328 gives the controls, not their names.
-- **The Biome mist and bias numbers** (slice 3). #321 gives the first Biomes and says look-dev tunes them.
+- **Whether the Reference draws near rain and snow** (slice 6b). Either it draws them too, or they are excluded from the FLIP gate; the ticket says which.
+- **Lightning's row in ADR 0005** (slice 6d). Lightning is a new light source, so it gets its own row; whether it is exact, a shared model or primary only is for that slice to state.
+- **Lightning rates, puddle size and the look of sleet** (slices 6c and 6d). #325 gives frequent in-cloud flashes and rare bolts, and the dry-out and melt times, not the rates.
+- **Whether other volumetric fog or god rays remain** (slice 6a). `docs/spec.md` lists "volumetric fog with god rays" in M1b-2. #325 puts ground fog and mist in the cloud march. Whether anything else stays in M1b-2 is not decided.
+- **The Weather override's flag names** (slice 1a). #328 gives the controls, not their names.
+- **The Biome mist and bias numbers** (slice 3b). #321 gives the first Biomes and says look-dev tunes them.
 - **The Sound of Weather's build** (parked). It waits on the M1b audio stack, and its tickets are written then.
+
+## Decided with the owner (2026-12-04, on #326)
+
+The review of the record settled three questions, which refine #324, #329 and ADR 0005:
+
+1. **ADR 0005 and slice 1.** Clouds may be "primary only" from slice 1a until slice 4. Until then the convergence FLIP gate runs under the clear-sky Weather override and the cloud views are not FLIP-gated; the cost gates still apply. Slice 4 switches the row to "approximate, shared model" and adds the cloud cases to the convergence views as `primary-flip:VIEW` gates. (This moves #324's "FLIP ≤ 0.05 with clouds on" gate to slice 4.) ADR 0005 is amended in the same PR.
+2. **Late spring is day 3 after the spring equinox,** in a Year of 16 days with 4 per season. That is the start date of a new Planet and the date that goldens pin.
+3. **From orbit and during Zoom, the sun's path is tilted by the latitude of the point under the camera,** at every height. This replaces #329's "from orbit, the light stays as it is today", so there is no blend to design.
 
 ## Where the tickets disagree
 
