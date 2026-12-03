@@ -159,9 +159,9 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([155660, 215837, -754156], Air, 0x6ab05ef9aa8b9b25),
     ([-324082, 561845, -472504], Air, 0x6ab05ef9aa8b9b25),
     ([-324062, 561871, -472481], Air, 0x6ab05ef9aa8b9b25),
-    // A river (a texel of drainage 112 or more, about 5 m wide, #292) with the water in its channel
+    // A river (a texel of drainage 112 or more, about 5 m wide, #292: re-chosen on the final version-11 ground: the first one is now a solid brick) with the water in its channel
     // and the sand of its banks, and a lake of the map, with its water level with the lake's.
-    ([609259, -510791, -98871], Mixed, 0xb72e68f3e5c16ab0),
+    ([-587524, -240224, 486937], Mixed, 0x006131ee61078e84),
     ([578665, -548821, -75548], Mixed, 0xcbac947cd83ec786),
 ];
 
@@ -303,8 +303,8 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (5, [200000, 200000, 200000], Solid, 0xd97e511494bfdb25),
     // The same river and lake from level 3 and level 6, where a coarse Voxel the river crosses
     // takes the water Material (#266): the river is 5 m wide, over 1/8 of a Voxel up to level 9.
-    (3, [609259, -510791, -98871], Mixed, 0xe7b3a0bd90071a18),
-    (6, [609259, -510791, -98871], Mixed, 0x57be773b46b9e8df),
+    (3, [-587524, -240224, 486937], Mixed, 0xccd4169fd42e9417),
+    (6, [-587524, -240224, 486937], Mixed, 0x0e81dfc6db7e59c2),
     (3, [578665, -548821, -75548], Mixed, 0xf1e99165ff926e61),
     (6, [578665, -548821, -75548], Mixed, 0xbab1635c33a84715),
 ];
