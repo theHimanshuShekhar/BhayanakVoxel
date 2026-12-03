@@ -2025,7 +2025,7 @@ mod tests {
         }
         // The low end is drawn coarser than a big machine, never finer, and in steps of the half
         // level that `SpeedScale` moves in.
-        assert!(LOW_END_DEPTH > MOST_DEPTH);
+        const { assert!(LOW_END_DEPTH > MOST_DEPTH) };
         let mut last = f64::INFINITY;
         for threads in 1..=64 {
             let depth = most_depth_for(threads);
