@@ -2,8 +2,8 @@
 
 This is where the wayfinder map "Clouds and Weather" ([#316](https://github.com/theHimanshuShekhar/BhayanakVoxel/issues/316)) ends. It gathers the owner's decisions from #316's children into one buildable spec. The rendering decision is also [ADR 0013](adr/0013-clouds-are-a-shared-model-both-views-read.md). The ordered build slices are in "The build slices" below. It changes only by PR.
 
-- **Vocabulary:** [`CONTEXT.md`](../CONTEXT.md). Weather, Cloud, Weather system, Season, Year and Weather override are defined there (#326), and the World clock and Climate entries changed with them. "World" and "map" are on the Avoid list: this spec says Planet, and "world map" only for the 245 m texel map.
-- **Architecture decisions:** ADR 0003 (determinism), ADR 0005 (the Reference view's contract, whose ledger has a Clouds row), ADR 0008 (the 320 km Planet and its world map) and ADR 0013 (clouds).
+- **Vocabulary:** [`CONTEXT.md`](../CONTEXT.md). Weather, Cloud, Weather system, Weather map, Climate grid, Season, Year and Weather override are defined there (#326), and the World clock and Climate entries changed with them. "World" and "map" are on the Avoid list: this spec says Planet, and "world map" only for the 245 m texel map.
+- **Architecture decisions:** ADR 0003 (determinism), ADR 0005 (the Reference view's contract, which has a Clouds row in its features table and in its ledger), ADR 0008 (the 320 km Planet and its world map) and ADR 0013 (clouds).
 - **Whole-machine rules:** `AGENTS.md`, "Use the whole machine" (#264), and [`perf/resource-audit.md`](perf/resource-audit.md).
 - **Where each decision came from:** every number below names its ticket. Where a later ticket changed an earlier one, the later one wins, and "Where the tickets disagree" lists those places. The research (#317, #318), the cloud board (#319) and the cost spike (#323) live on throwaway branches that never merge: `research/clouds-rendering` (549058d), `research/weather-from-climate` (00eb2f4), `prototype/cloud-board` (3a9e6c0) and `spike/clouds-323` (3789ac9, draft PR #327).
 
@@ -13,8 +13,8 @@ The Planet gets a sky that changes: soft, lit Clouds you can fly through, rain, 
 
 - **What it is** (owner, 2026-12-02). A Cloud is a separate sky layer, not Voxels and not Edits. Weather is look and feel only: cover and kinds, rain and snow falling, storms, lightning, fog and mist, wind in the Plants, and wet and seasonal shading. It has no gameplay effect and never changes a Voxel.
 - **The look** (#319). Soft, lit volumes in the style of Horizon's Nubis and the Elements reveal. Four regimes: pastel cumulus, a low deck with cirrus, sparse towers with anvils, and a sea of clouds in the valleys. About 40% cover over the Planet. The layers are lower than Earth's: cumulus 0.6–1.8 km, towers to 6.5 km.
-- **The model** (#320, #321). A Climate weather map, plus travelling Weather systems hashed from a space-time lattice, on the CPU, from a 2 km Climate grid baked at map build. The Climate picks the regime, the Landform adds modifiers, and the Biome adds biases and mist as data.
-- **Seasons** (#320). A Year of 16 game days with a 23° axial tilt, half Earth's swing. Seasons change Weather and ground shading only. Biomes and Voxels never change.
+- **The model** (#320, #321). A Climate weather map, plus travelling Weather systems hashed from a space-time lattice, on the CPU, from a 2 km Climate grid baked when the world map is built. The Climate picks the regime, the Landform adds modifiers, and the Biome adds biases and mist as data.
+- **Seasons** (#320). A Year of 16 days of the World clock with a 23° axial tilt, half Earth's swing. Seasons change Weather and ground shading only. Biomes and Voxels never change.
 - **The rendering** (#322, #323, ADR 0013). Procedural density on the GPU with a camera-following grid cache. The Primary view has its own cloud pass and history. The Reference integrates the same model without bias. A cascaded Beer shadow map and a local dimming of the sky light carry the clouds' light to the ground. An orbit stand-in takes over from 16 km down to 8 km.
 - **The cost** (#324). About 8% of the frame, adaptive, between a floor (quarter resolution, one octave, no cache) and a ceiling (up to full resolution, three octaves, the full cache, cascades). The cloud passes took 0.15–0.29 ms at quarter resolution on the 4090 in the spike.
 - **The sun** (#329). One time of day for the whole Planet, but the sun's path is tilted by the latitude of the point under the camera, at every height, and the date (owner, 2026-12-04, on #326).
@@ -48,7 +48,7 @@ The Planet is 2,011 km around, and an Earth cyclone is 1,000–3,000 km, so the 
 
 | System | Speed-up | Size | Life |
 |---|---|---|---|
-| Fronts and lows | 48× | about 50–150 km (shrunk by the radius ratio); rain bands at least a few km wide | an Earth front of 3–5 days lasts 90–150 minutes (#318); it crosses a place in about an hour |
+| Fronts and lows | 48× | about 50–150 km (shrunk by the radius ratio); rain bands at least a few km wide | an Earth front of 3–5 days lasts 90–150 minutes at 48× (#318); it crosses a place in about an hour (#320) |
 | Storm cells | about 8× | their real 5–10 km | about 5–8 minutes |
 
 - **Sun-driven Weather** (afternoon cumulus, dawn fog) follows the time of day, so it compresses for free.
@@ -79,7 +79,7 @@ The Planet is 2,011 km around, and an Earth cyclone is 1,000–3,000 km, so the 
 
 ### The 2 km Climate grid and the weather map (#320, #321)
 
-- **Source:** a **2 km Climate grid baked at map build**. Per cell it holds:
+- **Source:** a **2 km Climate grid baked when the world map is built**. Per cell it holds:
   - temperature, moisture and elevation;
   - the Landform family and the Biome;
   - the **moisture arriving on the band wind before rain-out**, and the **uplift** (#321).
@@ -90,7 +90,7 @@ The Planet is 2,011 km around, and an Earth cyclone is 1,000–3,000 km, so the 
 
 ### Determinism
 
-- **ADR 0003 applies.** The fields use only the operations ADR 0003 allows, with the integer hash and `wrapping_*` in hash and salt arithmetic.
+- **ADR 0003 applies.** The fields use only the operations that `docs/terrain.md` lists ("Noise toolkit" and "Determinism and the whole machine"): `+ - * /`, `sqrt`, `abs`, comparisons, conversions and the integer hash, with `wrapping_*` in hash and salt arithmetic, and no transcendentals or `mul_add`.
 - **The tests:**
   - the Climate grid is the same at 1, 4 and all threads;
   - the Weather at the same place and time is the same however it was evaluated (at 1, 4 and all threads, and per place or as a map);
@@ -156,7 +156,7 @@ The sea's Weather follows the Climate, like the land:
 
 ### Biome columns in `biomes.toml`
 
-Biases and mist, with no overrides.
+`biomes.toml` is planned in `docs/terrain.md` ("Data files") and is made by the terrain build (#293); it does not exist on main yet. The Weather's columns are biases and mist, with no overrides.
 
 - **A row can set:**
   - regime biases (multipliers on the Climate's regime weights);
@@ -188,7 +188,7 @@ Biases and mist, with no overrides.
 ### The Primary view
 
 - **Its own compute pass** between `shade` and `post`, at a fraction of the internal resolution set by the machine.
-  - It marches the shell from the camera to the G-buffer's hit distance, or to infinity for sky pixels, so terrain reaches into clouds correctly.
+  - It marches the cloud layer from the camera to the G-buffer's hit distance, or to infinity for sky pixels, so terrain reaches into clouds correctly.
   - It composites as `L = L_cloud + T_cloud · L_surface`.
   - Each block's pixel is jittered by a Bayer pattern, so a still camera integrates all of them (the spike's method).
 - **Its own temporal history,** reprojected with the cloud's transmittance-weighted front depth, never through the TAAU's surface history. The history is never turned off. In the spike it stayed valid inside a cloud.
@@ -199,13 +199,15 @@ Biases and mist, with no overrides.
 ### The Reference view
 
 - **The gate is the shared model, integrated without bias.**
-  - Along camera segments it uses delta tracking, and along key-light rays ratio tracking, with no deep paths. This sidesteps the failure of ADR 0005's 256-event cap on thick cloud (ADR 0013, "Context").
-  - FLIP gates against it.
+  - Both views call one WGSL cloud-light function (single scattering plus the octaves), and a test holds that both kernels call it, as `primary_and_the_reference_take_their_colours_from_the_one_function` does for colours.
+  - The Reference uses delta tracking along camera segments, and ratio tracking along key-light rays, with no deep paths. This sidesteps the failure of ADR 0005's 256-event cap on thick cloud (ADR 0013, "Considered Options").
+  - FLIP gates against it, **from slice 4**.
+- **Clouds are "primary only" until then** (owner, 2026-12-04, on #326). ADR 0005 is amended in this PR: its Clouds row is "primary only" from the Primary's cloud pass (slice 1a) until the Reference's clouds land (slice 4). Until then the convergence phase's FLIP gate runs under the clear-sky Weather override, and the cloud views are not FLIP-gated. The cost gates apply from the first pass. Slice 4 switches the row to "approximate, shared model" and adds the cloud cases to the convergence views as `primary-flip:VIEW` gates.
 - **The look-dev truth (ungated):** an uncapped path-traced medium mode, used in the look-dev tour to judge the model.
 - **Bounce rays** through low clouds and mist are tracked with ratio tracking. The spike found it affordable, so no ledger fallback is needed (#323). The existing "no haze on bounce rays" row is not reused.
 - **A coarse majorant grid** keeps the null collisions down. The spike used one majorant for the whole layer and counted 16–41 null collisions per camera ray against 0.2–0.7 real ones, worst 793, so the grid is worth building.
 - **Weather time is held while the view is Still**, like the World clock, and the wind-driven noise reads the shown time. The Planet already freezes this way (#94).
-- **A "Clouds" shader lighting-feature row** lands in ADR 0005's table in the same PR as the Primary's pass.
+- **The "Clouds" row** is already in ADR 0005's table ("primary only"). The shader's `// lighting: Clouds` markers land in the same PR as the Primary's pass (slice 1a).
 
 ### Cloud shadows and sky light
 
@@ -218,7 +220,7 @@ Biases and mist, with no overrides.
 
 ### Orbit and Zoom
 
-- **The 3D march** uses steps that grow with distance and skips the layer below the horizon. The spike's steps were 12 m plus 0.016 × the distance, never over 300 m. On the 320 km Planet a limb ray crosses 36–72 km of shell (#317).
+- **The 3D march** uses steps that grow with distance and skips the cloud layer below the horizon. The spike's steps were 12 m plus 0.016 × the distance, never over 300 m. On the 320 km Planet a limb ray crosses 36–72 km of the cloud layer (#317).
 - **The stand-in:** beyond a distance, the march fades into a **column-integrated impostor**. Its optical depth through the layer comes from the Weather fields, lit like cloud tops with the key light. The cloud layer sits inside the limb glow.
 - **Where it sits:** it takes over from **16 km, moving down to 8 km** when the machine is short of time (#324, #331). Every distance from 8 km stayed within 0.004 mean absolute error of the dense march at the six keyframes, and the 8 km stand-in cut the cloud passes by 34% on the default profile and 60% on the low-end (#323). Zoom crosses the fade smoothly.
 - **Tests on the orbit path** use a fixed exposure and no bloom, because auto-exposure adapts over seconds and made each configuration inherit the last one's exposure in the spike (#323, #324).
@@ -259,13 +261,18 @@ The sky is drawn in each camera's own frame (`crates/render/src/daylight.rs`), s
   - surfaces facing the open sky go darker and glossier, and flat low ground gets puddles from a noise mask;
   - everything dries over a few real minutes after the rain stops, and the ground under overhangs stays dry.
 - **Seasonal ground shading (shading only):**
-  - **Snow cover** shows on surfaces facing the open sky where the ground is below 0 °C. Its strength follows the Season and recent snowfall, and it melts over about a game day once warm.
+  - **Snow cover** shows on surfaces facing the open sky where the ground is below 0 °C. Its strength follows the Season and recent snowfall, and it melts over about a day of the World clock once warm.
   - **Autumn colour:** foliage in temperate and boreal Biomes turns gold and red in autumn and back in spring. Evergreens and the tropics don't change.
 - **Fog:**
   - Ground fog and mist (valley fog, sea fog, canyon mist, Biome mist) are a **low-lying regime in the same volume march as the clouds**, driven by the Weather's fog field and lit and shadowed like clouds, so fog sits in valleys with clear air above.
   - The atmosphere's haze density rises with humidity, giving one model, not two.
+- **What each part is in ADR 0005's table** (review of #326; each row is written by the slice named):
+  - **Lightning is a new light source** and gets its own row, written with slice 6d. Whether the Reference has it is that slice's decision, and it states it in the row.
+  - **Wetness, snow cover and autumn colour are shared shading:** both views read the same functions of the same Weather fields (slice 6c).
+  - **Near rain and snow** are either drawn in the Reference too, or excluded from the FLIP gate (slice 6b says which).
+  - **Fog and mist in the cloud march** update the Volumetrics row (slice 6a).
 - **One wind field:**
-  - The Weather's wind vector drives the Plants' sway (direction and strength), the clouds' drift, the rain's slant and the mist's motion. Storms bend trees harder, and calm dawns are still.
+  - The Weather's wind vector drives the clouds' drift, the rain's slant and the mist's motion, and it is the wind field that the Plants' sway will read (direction and strength: storms bend trees harder, and calm dawns are still). **Plant sway is not built yet:** it is M1b-2 work (#152). The build here provides the Weather wind field and amends the records; M1b-2's sway ticket reads it.
   - **The vegetation wind clock becomes the shown World clock time:** it freezes with the Reference and steps fixed in the bench and goldens. This amends `docs/research/vegetation-wind.md`'s "client-only wind clock" decision and the matching line in `docs/spec.md`'s M1b-2.
 
 ## Scaling (#324)
@@ -303,7 +310,7 @@ The clouds follow `AGENTS.md`, "Use the whole machine": no fixed millisecond bud
 | Gate | Limit |
 |---|---|
 | A `clouds` pass (`passes[clouds]`), at the ceiling, in the cloud cases | at most **2.0 ms** mean |
-| Frame p99 of the cloud cases, inside a cloud and under overcast | at most the existing frame limit, `[streaming] frame_time_p99_ms` (16.7 ms). The cloud cases are their own bench run, not the streaming run, so slice 1a gives them a `[clouds]` table in `bins/client/bench-budgets.toml` with this limit, held on the spike's `frame_wall_ms.p99`. (The spike measured 2.1–4.0 ms at 2560 × 1440, #323.) |
+| Frame p99 of the cloud cases, inside a cloud and under overcast | at most the existing frame limit, `[streaming] frame_time_p99_ms` (16.7 ms). The cloud cases are their own bench run, not the streaming run, so slice 1a gives them a `[clouds]` table in `bins/client/bench-budgets.toml` with this limit, held on the spike's `frame_wall_ms.p99`. (The spike measured 2.3–3.9 ms at 2560 × 1440, #323.) |
 | Primary against the Reference, with clouds on in the cloud cases, as `primary-flip:VIEW` gates | FLIP ≤ **0.05** (ADR 0005). **From slice 4 only** (owner, 2026-12-04, on #326): until then the convergence phase runs under the clear-sky Weather override and the cloud views are not FLIP-gated. The Reference with clouds converged at 0.013–0.017 FLIP mean at 64 samples in the spike. |
 | The floor's cloud work (`passes[clouds]`), the cloud cases under `--profile low-end` on the 4090 | at most **0.25 ms**, about 3 ms on a 1650 by throughput (the report marks this as an estimate). It must never fail, stall or run out of memory. |
 
@@ -351,7 +358,7 @@ The spike's cases were: the ground with clouds overhead and at the horizon, insi
 
 ## The Sound of Weather (#330)
 
-This map writes what Weather sounds like. The engine has no audio stack yet: `docs/research/voxel-audio.md` plans one for M1b, with kira, ray-traced enclosure and an escape direction. The build tickets for this section wait on that stack and go into that build, not the cloud build.
+This wayfinder map writes what Weather sounds like. The engine has no audio stack yet: `docs/research/voxel-audio.md` plans one for M1b, with kira, ray-traced enclosure and an escape direction. The build tickets for this section wait on that stack and go into that build, not the cloud build.
 
 - **Rain:**
   - A rain bed follows the Weather's rain rate.
@@ -375,14 +382,14 @@ This map writes what Weather sounds like. The engine has no audio stack yet: `do
 | a new cloud pass in `crates/render` | none | the Primary's pass between `shade` and `post`, its history, the Beer shadow map and the density cache; the same pass draws rain and snow shafts and ground fog (#325) |
 | the Reference estimator | no medium | delta and ratio tracking, the majorant grid, bounce rays by ratio tracking, and the look-dev truth mode |
 | `world_map` build | Climate: temperature and moisture, 8 bits each per texel | also bakes the 2 km Climate grid, with the arriving moisture and the uplift |
-| `crates/planet-gen/biomes.toml` | no Weather columns | regime biases, a rain scale and ground mist, as data |
+| `crates/planet-gen/biomes.toml` (planned in `docs/terrain.md`, #293) | not on main yet | the terrain build's table gains regime biases, a rain scale and ground mist, as data |
 | a new Weather module on the CPU | none | the weather map around the camera, the coarse Planet map, the systems, and the Landform and Biome effects |
-| vegetation wind (`docs/research/vegetation-wind.md`) | a client-only wind clock | the Weather's wind, on the shown World clock time |
+| vegetation wind (`docs/research/vegetation-wind.md`) | a client-only wind clock; no sway is built yet (M1b-2, #152) | the Weather's wind field, on the shown World clock time, provided by slice 6d for M1b-2's sway ticket to read |
 | `bins/client/bench-budgets.toml`, `bench/` | no cloud pass | a `clouds` pass budget, the cloud cases, the floor's work limit, FLIP with clouds |
 | `bins/client/src/bench/lookdev/` | existing shots, mostly fair | the new cloud shots and the override, pause, scrub, date and clear-sky controls |
 
 **Records to update as the build lands:**
-- ADR 0005's lighting-features table: a "Clouds" row (slice 1) that replaces "Volumetrics (fog, clouds): absent" for clouds. Its ledger already has the Clouds row (#326).
+- ADR 0005: its table's Clouds row ("primary only") and its ledger's Clouds row are written (#326). Slice 4 makes the table row "approximate, shared model" and fills the ledger's bound; slice 6a updates the Volumetrics row for fog; slice 6d adds the lightning row.
 - `docs/spec.md`: the Rendering row (volumetrics), and M1b-2's wind clock, once the build lands.
 - `docs/agents/benchmarking.md`: the cloud cases, the `clouds` gate and the floor's limit.
 - `docs/research/vegetation-wind.md`: the wind clock, once slice 6 lands.
@@ -431,6 +438,6 @@ Where a later ticket revises an earlier one, the later wins. These are the place
 - **The density cache at the floor.** #322 gave the floor "one grid level". #324 (later, from the measurements) gave the floor **no density cache**, and made the cache levels the fourth thing to degrade. #324 wins.
 - **The shadow map's fill.** #323 called a scrolling fill optional on the 4090. #324 (later) made it scroll and spread over frames **on every machine**. #324 wins.
 - **Where the orbit stand-in takes over.** #323 found it can take over "from 8 km", and #322 left the distance to the spike. #324 and #331 say 16 km, moving down to 8 km. The record reads that as 16 km at the ceiling and 8 km as the machine runs short of time, which is a cheaper stand-in; both are within 0.004 of the dense march.
-- **Fronts' lifetime.** #320 says "3–5 game days" for a front at 48×. #318, whose arithmetic it is, says a 3–5 day Earth front becomes 90–150 minutes. This spec gives the minutes.
+- **The ceiling's octaves.** #322 gave the ceiling "a second octave". #324 (later, from the measurements) gave it **three octaves** and the degrading order 3 → 1. #324 wins.
 - **The Weather's wind and the vegetation's.** `docs/research/vegetation-wind.md` (#152) had a client-only wind clock. #325 makes it the shown World clock time and the Weather's wind. #325 wins; `docs/research/voxel-audio.md`'s reading of that clock is replaced the same way by #330.
 - **The sun.** #320 gave the Year and the tilt. #329 found the sky has no latitude today and chose a per-place tilt with one global time of day. #329 wins for the renderer.
