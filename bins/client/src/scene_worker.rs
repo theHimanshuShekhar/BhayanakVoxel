@@ -257,17 +257,19 @@ const LEAD: [f64; AHEAD] = [1.0, 2.0];
 /// Slower than this, in Voxels a second (1 m/s), the camera is standing and there is no lead.
 const LEAD_FROM_SPEED: f64 = VOXELS_PER_METRE;
 
-/// The speed scale of a camera at rest. A test can measure another curve: `SPEED_DEPTH` is the
-/// depth in levels that the ramp ends at (3 is the curve, 0 is no speed scaling).
-fn speed_scale_at_rest() -> SpeedScale {
+/// The depth in levels that the speed ramp ends at, given the `machine`'s (`render::lod::most_depth`,
+/// #312, or the ceiling's for a stepped run). A test can measure another curve: `SPEED_DEPTH` is
+/// the depth in levels that the ramp ends at (3 is the curve of a big machine, 0 is no speed
+/// scaling).
+fn speed_ramp_depth(machine: f64) -> f64 {
     #[cfg(test)]
     if let Some(most) = std::env::var("SPEED_DEPTH")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
     {
-        return SpeedScale::at_rest_up_to(most);
+        return most;
     }
-    SpeedScale::AT_REST
+    machine
 }
 
 /// `bands` at `step` of [`COARSENING`] (0 is as they are).
@@ -917,7 +919,9 @@ impl SceneWorker {
     /// waits for, reading and holding bricks in `store`. Returns the frame thread's end of it, a
     /// copy of the scene to draw (see [`Scene::mirror`]), and its counts.
     pub fn start(scene: Scene, loader: Loader, store: SharedStore) -> (Self, Scene, Stats) {
-        let (engine, mut worker, mirror, stats) = Self::build(scene, loader, store, Clock::real());
+        let ramp = speed_ramp_depth(render::lod::most_depth());
+        let (engine, mut worker, mirror, stats) =
+            Self::build(scene, loader, store, Clock::real(), ramp);
         let thread = std::thread::Builder::new()
             .name("scene".into())
             .spawn(move || engine.run())
@@ -936,7 +940,10 @@ impl SceneWorker {
         store: SharedStore,
         clock: Clock,
     ) -> (Self, Scene, Stats) {
-        let (engine, mut worker, mirror, stats) = Self::build(scene, loader, store, clock);
+        // The stepped run is the deterministic one (ADR 0003): its counts do not depend on the
+        // machine it runs on, so it has the curve of a big machine (#312).
+        let ramp = speed_ramp_depth(render::lod::MOST_DEPTH);
+        let (engine, mut worker, mirror, stats) = Self::build(scene, loader, store, clock, ramp);
         worker.stepped = Some(Box::new(Mutex::new(engine)));
         (worker, mirror, stats)
     }
@@ -948,6 +955,7 @@ impl SceneWorker {
         loader: Loader,
         store: SharedStore,
         clock: Clock,
+        ramp: f64,
     ) -> (Engine, Self, Scene, Stats) {
         assert!(scene.is_rings(), "only a scene of rings follows a camera");
         let mirror = scene.mirror();
@@ -1028,7 +1036,7 @@ impl SceneWorker {
             evict_from: 0,
             eviction: EvictionStats::default(),
             user_bands,
-            speed: speed_scale_at_rest(),
+            speed: SpeedScale::at_rest_up_to(ramp),
             coarsening: 0,
             coarsened_at: clock.now(),
             units_per_node: 0.0,

@@ -320,6 +320,43 @@ pub const FLIGHT_SPEED: f64 = 50.0;
 /// the level 0 it asked for at one and a half).
 pub const MOST_DEPTH: f64 = 3.0;
 
+/// The threads at and under which the ramp ends at [`LOW_END_DEPTH`]: the low-end reference's
+/// (`machine::Profile::LOW_END`, 4 threads: the scene thread, the frame thread and one loader
+/// worker, #312).
+pub const FLOOR_THREADS: usize = 4;
+
+/// The threads at and over which the ramp ends at [`MOST_DEPTH`], the curve of ADR 0009 as built in
+/// #168: the 4090 PC's, which measured 16 threads (`docs/perf/resource-audit.md`, #264) and, in
+/// a later note, 30. Both are over it, so its curve is what it was.
+pub const CEILING_THREADS: usize = 16;
+
+/// How many levels coarser than at rest the near levels' bands are at [`FLIGHT_SPEED`] on the
+/// low-end reference (#312): the depth at which its scene thread keeps up with a flight (fitted
+/// from the dev box's full-size no-GPU run under `--profile low-end`, ADR 0009's amendment of
+/// 2026-12-04).
+pub const LOW_END_DEPTH: f64 = 4.5;
+
+/// The depth the ramp ends at for a machine of `threads` logical processors (ADR 0009's amendment
+/// of 2026-12-04, #312): [`LOW_END_DEPTH`] at [`FLOOR_THREADS`] and under, [`MOST_DEPTH`] at
+/// [`CEILING_THREADS`] and over, and between them a line in the number of doublings of the threads
+/// (4 to 8 is as far as 8 to 16), taken in steps of [`DEPTH_STEP`] so that the steps of
+/// [`SpeedScale`] stay at the half levels. A machine whose scene thread cannot follow a flight
+/// at 50 m/s at [`MOST_DEPTH`] is drawn coarser sooner, and a machine that has the room is drawn
+/// as it was.
+pub fn most_depth_for(threads: usize) -> f64 {
+    let (floor, ceiling) = (FLOOR_THREADS as f64, CEILING_THREADS as f64);
+    let doublings =
+        ((threads.max(1) as f64).log2() - floor.log2()) / (ceiling.log2() - floor.log2());
+    let depth = LOW_END_DEPTH + (MOST_DEPTH - LOW_END_DEPTH) * doublings.clamp(0.0, 1.0);
+    (depth / DEPTH_STEP).round() * DEPTH_STEP
+}
+
+/// The depth the ramp ends at on this machine: [`most_depth_for`] its profile's threads
+/// (`--profile low-end` is the floor on any machine).
+pub fn most_depth() -> f64 {
+    most_depth_for(machine::profile().threads)
+}
+
 /// The levels from 0 to this one have the whole depth ([`MOST_DEPTH`]); those past it have no more
 /// than [`FAR_DEPTH`]: what a flight makes at the near levels is what the loader is short of, and
 /// the far levels' bricks are few either way.
@@ -1971,6 +2008,54 @@ mod tests {
         let bands = Bands::with_d0(1028.27);
         assert_eq!(bands.speed_scaled(scale.depth()), bands);
         assert_eq!(bands.speed_scaled(0.0).scale(), 1.0);
+    }
+
+    #[test]
+    fn the_depth_of_the_ramp_comes_from_the_machine_with_a_floor_and_a_ceiling() {
+        // The ceiling is the curve of ADR 0009 as built in #168, for the 4090 PC's 16 threads and
+        // everything over: bit for bit, so its bands and its goldens are what they were.
+        for threads in [CEILING_THREADS, 24, 30, 32, 64, 256] {
+            assert_eq!(most_depth_for(threads), MOST_DEPTH, "{threads} threads");
+        }
+        // The floor is the low-end reference's 4 threads, and a machine under it (a 2-thread box
+        // is lower than the reference) is held to the floor and not drawn coarser still.
+        assert_eq!(FLOOR_THREADS, machine::Profile::LOW_END.threads);
+        for threads in [0, 1, 2, 3, FLOOR_THREADS] {
+            assert_eq!(most_depth_for(threads), LOW_END_DEPTH, "{threads} threads");
+        }
+        // The low end is drawn coarser than a big machine, never finer, and in steps of the half
+        // level that `SpeedScale` moves in.
+        assert!(LOW_END_DEPTH > MOST_DEPTH);
+        let mut last = f64::INFINITY;
+        for threads in 1..=64 {
+            let depth = most_depth_for(threads);
+            assert!(depth <= last, "{threads} threads: {depth} after {last}");
+            assert!(
+                (MOST_DEPTH..=LOW_END_DEPTH).contains(&depth),
+                "{threads}: {depth}"
+            );
+            assert_eq!((depth / DEPTH_STEP).fract(), 0.0, "{threads}: {depth}");
+            last = depth;
+        }
+        // Between them: a line in the doublings of the threads, so 8 is half way.
+        let half = (LOW_END_DEPTH + MOST_DEPTH) / 2.0;
+        assert!((most_depth_for(8) - half).abs() <= DEPTH_STEP / 2.0);
+    }
+
+    #[test]
+    fn a_ramp_that_ends_deeper_reaches_its_depth_at_fifty_metres_a_second_and_keeps_the_order() {
+        for most in [MOST_DEPTH, LOW_END_DEPTH] {
+            let mut scale = SpeedScale::at_rest_up_to(most);
+            assert!(scale.observe(metres(50.0), 0.0));
+            assert_eq!(scale.depth(), most);
+            let bands = Bands::with_d0(1000.0).speed_scaled(scale.depth());
+            for level in 1..LEVELS {
+                assert!(
+                    bands.floor(level) > bands.floor(level - 1),
+                    "in order at {level} at {most} levels"
+                );
+            }
+        }
     }
 
     #[test]
