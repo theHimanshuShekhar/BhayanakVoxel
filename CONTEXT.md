@@ -99,7 +99,7 @@ A test of a place that depends on the seed alone (the world map and the Caves' d
 
 **Weather**:
 The sky's changing conditions at a place and moment: its Clouds, rain or snow, fog and wind. It is set by the seed, the Climate and the World clock, so every player sees the same sky at the same moment. It is look and feel only: it changes no Voxel and has no effect on play.
-_Avoid_: Climate, which is the long-run conditions that choose the Biome
+_Avoid_: Climate, which is the yearly average conditions that choose the Biome
 
 **Cloud**:
 A soft volume of droplets or ice in the sky, part of the Weather. It isn't made of Voxels, and nobody can dig it or stand on it.
@@ -108,6 +108,14 @@ _Avoid_: Cloud block, cloud Voxel
 **Weather system**:
 One travelling front, low or storm cell that arrives, lives and leaves.
 _Avoid_: Storm, for the general case
+
+**Climate grid**:
+The Climate at a coarser step than the world map, about 2 km, made when the world map is built, with what the Weather is worked out from. A different thing from the world map's 245 m texels.
+_Avoid_: World map (alone), climate map
+
+**Weather map**:
+The Weather's fields (cover, kinds of Cloud, rain or snow, wind, fog) over the places near the camera at the moment shown, worked out from the Climate grid and the World clock; a coarser one covers the whole Planet for orbit. Not the world map.
+_Avoid_: World map, cloud map
 
 **Season**:
 The part of the Year a place is in, set by the axial tilt. It shifts the place's Weather and the shading of its ground, never its Climate or its Biome.
@@ -191,7 +199,7 @@ The unbiased view of the same Planet that the Primary view is measured against. 
 _Avoid_: Ground truth, path-traced mode, reference mode
 
 **World clock**:
-The time of the Planet: a day count and a fraction of the day, how long the day is (30 minutes by default) and whether it is paused. The day count gives the date in the Year. There is one time of day for the whole Planet, while each place's sun path is tilted by its latitude and the date. It moves the sun and the Moon and sets the Weather, and in M2 the server holds it and sends it. It always runs, whatever the camera does; what is shown is held only while the Reference view is accumulating a Still view, and catches up with the clock when the view moves again.
+The time of the Planet: a day count and a fraction of the day, how long the day is (30 minutes by default) and whether it is paused. The day count gives the date in the Year. There is one time of day for the whole Planet, while the sun's path is tilted by the date and the latitude of the point under the camera. It moves the sun and the Moon and sets the Weather, and in M2 the server holds it and sends it. It always runs, whatever the camera does; what is shown is held only while the Reference view is accumulating a Still view, and catches up with the clock when the view moves again.
 _Avoid_: Game time, sun position
 
 **Moon**:
