@@ -245,12 +245,94 @@ Add `--size 1920x1080` for a full-size frame (the default is the bench's own), a
 all. `--cloud-impostor-km 8` runs the clouds with the
 impostor on in the ground cases.
 
-| case | config | frame p99 ms (4090) | cloud passes ms (4090) | grid gain ms (4090) | shadow fill ms (4090) | Reference FLIP 1/4/16/64 (4090) | null coll/ray (4090) | bounce ms (4090) | impostor fade km (4090) |
+### Measured on the 4090 (2026-12-03, PR head 3789ac9, CI `client-windows` artifact, one run per profile)
+
+Both clocks locked (2520 / 10501 MHz), live wallpaper stopped, GPU at 0% before. 2560x1440 output at the bench's own traced size. Truth for the Reference curve: 8,192 samples. `--profile low-end` on the 4090 caps threads, memory and ray queries but not the GPU's speed: its milliseconds are the floor's *work* on a 4090, not a GTX 1650's time (a 1650 has about 1/12 of the 4090's shader throughput, so read them as roughly 12 times longer there). Raw reports: `report.json` under the orchestrator's bench output, `spike-clouds-323-3789ac9-clouds-{full,lowend}`.
+
+**Primary view, default profile:**
+
+| case | frame p99 ms, clouds off | config | cloud passes ms mean (p99) | frame p99 ms | steps/ray mean (worst) | grid hit share | grid gain | shadow fill ms, max | depth-rejected history px |
 |---|---|---|---|---|---|---|---|---|---|
-| broken | quarter / half | | | | | | | | |
-| overcast | quarter / half | | | | | | | | |
-| inside | quarter / half | | | | | | | | |
-| peak | quarter / half | | | | | | | | |
-| gap | quarter / half | | | | | | | | |
-| orbit + Zoom | quarter | | | | | | | | |
-| low-end, each case | quarter, 1 octave | | | | | | | | |
+| broken | 3.16 | quarter+grid+shadows | 0.227 (0.422) | 3.46 | 25.1 (57) | 0.64 | 23% | 0.20 | 271 |
+| broken | 3.16 | quarter+shadows | 0.296 (0.492) | 3.55 | 25.1 (57) | 0.00 |  | 0.21 | 535 |
+| broken | 3.16 | half+grid+shadows | 0.405 (0.605) | 3.63 | 25.1 (57) | 0.64 | 23% | 0.20 | 1414 |
+| broken | 3.16 | half+shadows | 0.524 (0.718) | 3.81 | 25.1 (57) | 0.00 |  | 0.20 | 1265 |
+| overcast | 3.12 | quarter+grid+shadows | 0.291 (0.715) | 3.73 | 30.4 (57) | 0.15 | -2% | 0.44 | 1926 |
+| overcast | 3.12 | quarter+shadows | 0.287 (0.706) | 3.74 | 30.3 (55) | 0.00 |  | 0.44 | 1756 |
+| overcast | 3.12 | half+grid+shadows | 0.480 (0.908) | 3.91 | 30.4 (57) | 0.15 | 3% | 0.44 | 5345 |
+| overcast | 3.12 | half+shadows | 0.495 (0.914) | 3.89 | 30.4 (57) | 0.00 |  | 0.44 | 5508 |
+| inside | 2.29 | quarter+grid+shadows | 0.151 (0.323) | 2.60 | 13.8 (38) | 1.00 | 30% | 0.18 | 9632 |
+| inside | 2.29 | quarter+shadows | 0.215 (0.387) | 2.68 | 13.8 (38) | 0.00 |  | 0.18 | 9967 |
+| inside | 2.29 | half+grid+shadows | 0.261 (0.433) | 2.68 | 13.8 (38) | 1.00 | 41% | 0.18 | 39730 |
+| inside | 2.29 | half+shadows | 0.440 (0.616) | 2.84 | 13.8 (38) | 0.00 |  | 0.18 | 41085 |
+| peak | 2.24 | quarter+grid+shadows | 0.227 (0.408) | 2.65 | 24.9 (49) | 0.54 | 8% | 0.18 | 1691 |
+| peak | 2.24 | quarter+shadows | 0.247 (0.429) | 2.65 | 24.9 (49) | 0.00 |  | 0.19 | 2057 |
+| peak | 2.24 | half+grid+shadows | 0.448 (0.617) | 2.85 | 24.9 (50) | 0.54 | 8% | 0.19 | 7303 |
+| peak | 2.24 | half+shadows | 0.485 (0.667) | 2.91 | 24.9 (50) | 0.00 |  | 0.19 | 7022 |
+| gap | 2.13 | quarter+grid+shadows | 0.209 (0.585) | 2.70 | 10.9 (21) | 0.00 | 0% | 0.39 | 1132 |
+| gap | 2.13 | quarter+shadows | 0.209 (0.586) | 2.73 | 10.9 (21) | 0.00 |  | 0.39 | 1766 |
+| gap | 2.13 | half+grid+shadows | 0.446 (0.822) | 2.93 | 10.9 (22) | 0.00 | -0% | 0.39 | 5614 |
+| gap | 2.13 | half+shadows | 0.446 (0.820) | 2.95 | 10.9 (22) | 0.00 |  | 0.39 | 5163 |
+
+**Reference, default profile** (FLIP mean against the 8,192-sample truth at 1 / 4 / 16 / 64 samples):
+
+| case | with clouds | clouds off | FLIP p99 at 64, clouds | cloud ms/sample | surface ms/sample | null coll/ray | real coll/ray | worst collisions | bounce ms (4 rays/hit) | bounce ratio steps/ray |
+|---|---|---|---|---|---|---|---|---|---|---|
+| broken | 0.0826 / 0.0451 / 0.0263 / 0.0168 | 0.0669 / 0.0326 / 0.0166 / 0.0096 | 0.052 | 2.27 | 8.92 | 25.5 | 0.69 | 207 | 7.46 | 40.0 |
+| overcast | 0.0881 / 0.0478 / 0.0273 / 0.0170 | 0.0669 / 0.0326 / 0.0166 / 0.0096 | 0.055 | 1.35 | 8.17 | 32.9 | 0.22 | 138 | 6.52 | 26.7 |
+| inside | 0.0237 / 0.0195 / 0.0148 / 0.0103 | 0.0638 / 0.0323 / 0.0172 / 0.0103 | 0.033 | 1.82 | 6.88 | 0.5 | 1.00 | 74 | 9.16 | 35.9 |
+| peak | 0.0615 / 0.0337 / 0.0201 / 0.0132 | 0.0618 / 0.0310 / 0.0161 / 0.0096 | 0.051 | 3.45 | 7.44 | 40.7 | 0.22 | 793 | 5.64 | 31.6 |
+| gap | 0.0664 / 0.0371 / 0.0221 / 0.0143 | 0.0600 / 0.0316 / 0.0172 / 0.0103 | 0.062 | 1.45 | 6.59 | 16.6 | 0.34 | 95 | 5.85 | 19.0 |
+
+**Orbit and a full Zoom descent, default profile** (error: mean absolute against the dense direct march at the six keyframes; the report calls it `mean_abs_error_vs_no_impostor_at_keyframes`):
+
+| config | cloud passes ms mean (p99) | path frame p99 ms | error at keyframes |
+|---|---|---|---|
+| dense-direct | 0.441 (0.858) | 3.05 | [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] |
+| half+grid+shadows | 0.251 (0.464) | 2.87 | [0.0003, 0.0008, 0.0011, 0.0026, 0.0031, 0.001] |
+| half+shadows | 0.236 (0.428) | 4.99 | [0.0003, 0.0008, 0.0011, 0.0026, 0.0031, 0.001] |
+| quarter+grid+shadows | 0.208 (0.369) | 2.96 | [0.0003, 0.0008, 0.0011, 0.0025, 0.0031, 0.001] |
+| quarter+shadows | 0.194 (0.347) | 2.96 | [0.0003, 0.0008, 0.0011, 0.0025, 0.0031, 0.001] |
+| quarter+shadows+impostor0km | 0.194 (0.345) | 2.79 | [0.0003, 0.0008, 0.0011, 0.0025, 0.0031, 0.001] |
+| quarter+shadows+impostor128km | 0.172 (0.335) | 2.90 | [0.0006, 0.0018, 0.0012, 0.0026, 0.0031, 0.001] |
+| quarter+shadows+impostor16km | 0.135 (0.268) | 2.74 | [0.0006, 0.0017, 0.0018, 0.0031, 0.0037, 0.0013] |
+| quarter+shadows+impostor32km | 0.151 (0.291) | 2.85 | [0.0006, 0.0018, 0.0018, 0.0027, 0.0032, 0.001] |
+| quarter+shadows+impostor64km | 0.155 (0.304) | 2.79 | [0.0006, 0.0017, 0.0013, 0.0026, 0.0031, 0.001] |
+| quarter+shadows+impostor8km | 0.128 (0.259) | 2.80 | [0.0006, 0.0018, 0.0018, 0.0032, 0.0039, 0.0014] |
+
+**Orbit and a full Zoom descent, low-end profile** (error: mean absolute against the dense direct march at the six keyframes; the report calls it `mean_abs_error_vs_no_impostor_at_keyframes`):
+
+| config | cloud passes ms mean (p99) | path frame p99 ms | error at keyframes |
+|---|---|---|---|
+| dense-direct | 0.286 (0.553) | 3.02 | [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] |
+| quarter | 0.089 (0.123) | 2.85 | [0.0003, 0.0008, 0.0011, 0.0025, 0.0031, 0.001] |
+| quarter+impostor0km | 0.089 (0.127) | 2.81 | [0.0003, 0.0008, 0.0011, 0.0025, 0.0031, 0.001] |
+| quarter+impostor128km | 0.071 (0.116) | 2.90 | [0.0006, 0.0018, 0.0012, 0.0025, 0.0031, 0.001] |
+| quarter+impostor16km | 0.040 (0.055) | 2.85 | [0.0006, 0.0018, 0.0019, 0.0031, 0.0038, 0.0014] |
+| quarter+impostor32km | 0.053 (0.082) | 2.90 | [0.0006, 0.0018, 0.0019, 0.0027, 0.0032, 0.001] |
+| quarter+impostor64km | 0.057 (0.093) | 2.91 | [0.0006, 0.0018, 0.0013, 0.0026, 0.0031, 0.001] |
+| quarter+impostor8km | 0.036 (0.047) | 3.11 | [0.0006, 0.0018, 0.0019, 0.0032, 0.0039, 0.0015] |
+
+**Primary view and Reference, low-end profile** (quarter, one octave, no grid, no shadow map):
+
+| case | frame p99 ms, clouds off | cloud passes ms mean (p99) | frame p99 ms | steps/ray mean (worst) | Reference FLIP 1/4/16/64 |
+|---|---|---|---|---|---|
+| broken | 3.11 | 0.149 (0.152) | 3.35 | 16.1 (37) | 0.0788 / 0.0434 / 0.0255 / 0.0161 |
+| overcast | 3.19 | 0.181 (0.187) | 3.35 | 24.9 (40) | 0.0854 / 0.0467 / 0.0271 / 0.0171 |
+| inside | 2.28 | 0.142 (0.145) | 2.45 | 9.2 (30) | 0.0166 / 0.0106 / 0.0067 / 0.0038 |
+| peak | 2.25 | 0.133 (0.138) | 2.40 | 17.1 (48) | 0.0604 / 0.0331 / 0.0199 / 0.0133 |
+| gap | 2.12 | 0.173 (0.178) | 2.31 | 10.9 (21) | 0.0602 / 0.0339 / 0.0207 / 0.0137 |
+
+### What the 4090 says
+
+- **The clouds are cheap on the 4090.** The cloud passes cost 0.15 to 0.29 ms mean at quarter resolution with the grid (p99 at most 0.72 ms, under overcast), and 0.26 to 0.48 ms at half. The frame's p99 rises by 0.3 to 0.6 ms at quarter and 0.4 to 0.8 ms at half. The llvmpipe numbers above exaggerated everything by about two orders of magnitude.
+- **The shadow map's fill is not a frame-time risk on a GPU.** Its worst fill is 0.44 ms, under overcast and in the gap, against llvmpipe's 130 to 420 ms. A scrolling or spread fill is still worth having for the low end, where a 1650 makes that about 5 ms in one frame, but it doesn't have to be in the first build.
+- **The grid cache pays where clouds are dense, and only there.** It saves 23% under broken cumulus and 30 to 41% inside a cloud, and does nothing in the gap or under overcast (8% around the peak). Its rebuild is under 0.04 ms. Keep it as a quality and cost option, one level, sized by the machine.
+- **Half against quarter costs 1.7 to 2.1 times the cloud pass.** The history rejects far more pixels at half inside a cloud (39,730 against 9,632; four times the pixels), so quarter plus the history is not losing much there.
+- **The Reference with clouds converges.** At 64 samples its FLIP is 0.013 to 0.017 against the surface alone's 0.0096 to 0.0103, which is 1.4 to 1.75 times, at the same rate. Inside a cloud it equals the surface's. p99 at 64 samples is 0.033 to 0.062. The cloud estimator adds 1.3 to 3.5 ms a sample to the surface's 6.6 to 8.9, which is 15 to 46%.
+- **A majorant grid is worth building.** There are 16 to 41 null collisions per camera ray against 0.2 to 0.7 real ones, worst 793 in one ray around the peak, whose thin cloud sits under a layer-wide majorant. It is most of the Reference's cloud cost.
+- **Bounce rays through low cloud are affordable in the Reference.** Four rays per hit cost 5.6 to 9.2 ms, so the one ray per hit the Reference uses would be about 1.4 to 2.3 ms a sample. Ratio tracking on bounces, as #322 chose, stays; the ledger-row fallback isn't needed.
+- **The orbit impostor can take over at 8 to 16 km.** Every distance from 8 km stays within 0.004 mean absolute of the dense march, and the impostor cuts the cloud pass by 34% on the default profile (0.194 to 0.128 ms at 8 km) and 60% on the low-end (0.089 to 0.036 ms).
+- **The low-end floor holds.** Quarter, one octave, no grid and no shadow map cost 0.13 to 0.18 ms of cloud passes on the 4090, about 1.6 to 2.2 ms on a GTX 1650 at the same resolution if it scales with shader throughput. That is an estimate, not a measurement.
+- **The look is not the board's yet.** The 4090's pictures (`broken-on.png`, `peak-on.png`) show brownish, murky cloud, and broken cumulus reads as overcast: the haze and the ambient term flatten it. The board (#319) is pastel and bright. This is a tuning job for the build, judged against the board in the look-dev tour, and it doesn't change any cost above.
+- **Two report quirks.** The ground cases report `camera_alt_above_ground_m` as −8 m (the probe reads a coarser ground column than the one drawn; the pictures are from above the ground), and the orbit error field is named "vs no impostor" when it is against the dense march.
