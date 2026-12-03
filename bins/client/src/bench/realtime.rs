@@ -1585,6 +1585,10 @@ pub struct ProfileReport {
     /// that starts at any other bias has `starting_bias` in `gates.over`.**
     pub starting_bias: f64,
     pub default_bias: f64,
+    /// The depth, in levels, that ADR 0009's speed ramp ends at on this profile (#312): 3 on the
+    /// 4090 (16 threads and over), the low end's on 4 threads. It is what the flights were drawn at
+    /// at 50 m/s, so a report says which curve it measured.
+    pub speed_ramp_depth: f64,
 }
 
 impl ProfileReport {
@@ -1608,6 +1612,7 @@ impl ProfileReport {
             },
             starting_bias: f64::from(crate::default_bias()),
             default_bias: f64::from(crate::DEFAULT_BIAS),
+            speed_ramp_depth: render::lod::most_depth(),
         }
     }
 
@@ -3975,6 +3980,7 @@ mod tests {
             "pinned_cpus",
             "starting_bias",
             "default_bias",
+            "speed_ramp_depth",
         ] {
             assert!(json.get(key).is_some(), "{key}");
         }
