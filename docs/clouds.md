@@ -17,7 +17,7 @@ The Planet gets a sky that changes: soft, lit Clouds you can fly through, rain, 
 - **Seasons** (#320). A Year of 16 game days with a 23° axial tilt, half Earth's swing. Seasons change Weather and ground shading only. Biomes and Voxels never change.
 - **The rendering** (#322, #323, ADR 0013). Procedural density on the GPU with a camera-following grid cache. The Primary view has its own cloud pass and history. The Reference integrates the same model without bias. A cascaded Beer shadow map and a local dimming of the sky light carry the clouds' light to the ground. An orbit stand-in takes over from 16 km down to 8 km.
 - **The cost** (#324). About 8% of the frame, adaptive, between a floor (quarter resolution, one octave, no cache) and a ceiling (up to full resolution, three octaves, the full cache, cascades). The cloud passes took 0.15–0.29 ms at quarter resolution on the 4090 in the spike.
-- **The sun** (#329). One time of day for the whole Planet, but each place's sun path is tilted by its latitude and the date.
+- **The sun** (#329). One time of day for the whole Planet, but the sun's path is tilted by the latitude of the point under the camera, at every height, and the date (owner, 2026-12-04, on #326).
 - **The ground** (#325). Streaks and flakes near the camera, shafts in the cloud pass far away, lightning, a deterministic wetness field, snow cover and autumn colour as shading, and one Weather wind for the clouds and the Plants.
 - **The build** (#331). Right after #271 and before the rest of M1b-1: six slices, visible clouds first. The Sound of Weather (#330) waits for the M1b audio stack.
 
@@ -65,8 +65,9 @@ The Planet is 2,011 km around, and an Earth cyclone is 1,000–3,000 km, so the 
 ### The World clock's date (#320)
 
 - The World clock gains a **whole-day count**: an integer plus the day's fraction, never one float. Setting the time of day keeps the day. The server holds it from M2.
-- **The date** is the day count's place in the Year. The **Year is 16 game days**, which is 8 real hours at the default day length, so a Season lasts 2 real hours.
-- **A new Planet starts in late spring** at the Spawn.
+- **The date** is the day count's place in the Year. The **Year is 16 days of the World clock**, which is 8 real hours at the default day length. It has four Seasons of 4 days each, so a Season lasts 2 real hours.
+- **The Year is counted from the spring equinox** (owner, 2026-12-04, on #326): spring is days 0–3, summer 4–7, autumn 8–11 and winter 12–15, with the two hemispheres opposite.
+- **A new Planet starts in late spring** at the Spawn: **day 3 after the spring equinox** (owner, 2026-12-04, on #326). That is the start date and the date that look-dev and goldens pin.
 
 ### Seasons (#320)
 
@@ -74,7 +75,7 @@ The Planet is 2,011 km around, and an Earth cyclone is 1,000–3,000 km, so the 
 - **What a Season changes:** Weather and ground shading. Storm rates, temperature, rain or snow and the snowline move. Snow cover and autumn leaf colour show as shading on the ground and Plants, **never as Voxels**.
 - **The swing is about half Earth's:** the tropics ±1 °C, mid-latitudes ±5–8 °C, the poles ±10 °C, and larger inland than on coasts.
 - **The Climate is the yearly average** and still picks each Biome once, so **Biomes and Voxels never change** (`docs/terrain.md`, "Climate").
-- **Look-dev and goldens pin a date** as well as a time of day: late spring, at the hero time (#329).
+- **Look-dev and goldens pin a date** as well as a time of day: late spring, day 3, at the hero time (#329, owner 2026-12-04).
 
 ### The 2 km Climate grid and the weather map (#320, #321)
 
@@ -234,13 +235,13 @@ Biases and mist, with no overrides.
 The sky is drawn in each camera's own frame (`crates/render/src/daylight.rs`), so today the sun has no latitude: every place sees the same sun path from its own up.
 
 - **One time of day for the whole Planet stays,** so multiplayer stays simple and everyone shares dusk. The alternative, a spinning Planet with local time by longitude, was turned down: friends 500 km apart would see different times, and the hero light would hold at one longitude only.
-- **Each place's sun path is tilted by its latitude and the date** (a 23° tilt and a 16-day Year). That gives a lower winter sun, polar day and night, and opposite seasons in the two hemispheres.
-- **From orbit, the light stays as it is today.**
+- **The sun's path is tilted by the latitude and the date** (a 23° tilt and a 16-day Year). That gives a lower winter sun, polar day and night, and opposite seasons in the two hemispheres.
+- **The latitude is that of the point under the camera, at every height, from the ground to orbit and during Zoom** (owner, 2026-12-04, on #326). #329 said that from orbit the light stays as it is today; the owner's rule replaces that, so there is no blend to design. Because the sun is one time of day, the point under the camera sets only the tilt.
 - **The Moon** stays on the same tilted circle, opposite the sun, and is always full.
 - **The sky tables** follow the sun's direction as they do now. They are not rebuilt per date.
-- **`DaySky` becomes a function of the time of day, the date and the camera's latitude.** The latitude comes from the camera's position on the Planet.
+- **`DaySky` becomes a function of the time of day, the date and the latitude of the point under the camera.**
 - **Season shading** (snow cover, autumn leaves) reads the season from the Weather fields, which already carry it.
-- **Look-dev and goldens pin late spring** at the hero time of day. The hero look holds at the Spawn's latitude.
+- **Look-dev and goldens pin late spring** (day 3) at the hero time of day. The hero look holds at the Spawn's latitude, so the Spawn's sun direction at the pinned date and time is within 1° of today's and its goldens do not move.
 
 ## Weather on the ground (#325)
 
@@ -297,14 +298,14 @@ The clouds follow `AGENTS.md`, "Use the whole machine": no fixed millisecond bud
   The orbit stand-in moves closer, from 16 km to 8 km. The cloud's temporal history is never turned off.
 - **The player's setting:** **Auto by default**, with a cap of Low, Medium, High or Auto. Quality changes over about a second with hysteresis, so it doesn't pump. Tests and goldens pin a tier, so the adaptation never changes a hash.
 
-### The gates (4090, 1440p)
+### The gates (on the 4090)
 
 | Gate | Limit |
 |---|---|
-| A `clouds` pass, at the ceiling, in the cloud cases | at most **2.0 ms** mean |
-| Frame p99 inside a cloud and under overcast | held to the existing frame gates |
-| Primary against the Reference, with clouds on in the cloud cases | FLIP ≤ **0.05** (ADR 0005; the Reference with clouds converged at 0.013–0.017 FLIP mean at 64 samples in the spike) |
-| The floor's cloud work, the cloud cases under `--profile low-end` on the 4090 | at most **0.25 ms**, about 3 ms on a 1650 by throughput (the report marks this as an estimate). It must never fail, stall or run out of memory. |
+| A `clouds` pass (`passes[clouds]`), at the ceiling, in the cloud cases | at most **2.0 ms** mean |
+| Frame p99 of the cloud cases, inside a cloud and under overcast | at most the existing frame limit, `[streaming] frame_time_p99_ms` (16.7 ms). The cloud cases are their own bench run, not the streaming run, so slice 1a gives them a `[clouds]` table in `bins/client/bench-budgets.toml` with this limit, held on the spike's `frame_wall_ms.p99`. (The spike measured 2.1–4.0 ms at 2560 × 1440, #323.) |
+| Primary against the Reference, with clouds on in the cloud cases, as `primary-flip:VIEW` gates | FLIP ≤ **0.05** (ADR 0005). **From slice 4 only** (owner, 2026-12-04, on #326): until then the convergence phase runs under the clear-sky Weather override and the cloud views are not FLIP-gated. The Reference with clouds converged at 0.013–0.017 FLIP mean at 64 samples in the spike. |
+| The floor's cloud work (`passes[clouds]`), the cloud cases under `--profile low-end` on the 4090 | at most **0.25 ms**, about 3 ms on a 1650 by throughput (the report marks this as an estimate). It must never fail, stall or run out of memory. |
 
 ### What the spike measured (#323)
 
@@ -407,8 +408,7 @@ The six slices are drafted as ready-to-file tickets in the body of the PR that r
 
 Nothing here blocks the build. Each is for the slice named, or the owner, to settle, and is not decided by any ticket.
 
-- **The date arithmetic** (slice 2). Which game day of the 16 is "late spring" at the Spawn, where the Year starts, and which days the Seasons begin on. The tickets give a Year of 16 days, a Season every 2 real hours and late spring for a new Planet, and no day numbers.
-- **The tilt at altitude** (slice 2). #329 says the latitude comes from the camera's position and that from orbit the light stays as it is today. How the tilt blends into the orbital light as Zoom rises is not said.
+- **Which hemisphere's spring the Year counts from** (slice 2). The date counts from the spring equinox with the hemispheres opposite (owner, 2026-12-04); which hemisphere the Season names follow, and so what "spring" means at the Spawn, is not said.
 - **Whether the clock's day count is saved** (slice 2). The server holds the clock from M2; what the saves hold is not decided. "Saves store nothing" is about Weather.
 - **Where the altitudes are measured from** (slice 1). #319 and #321 give heights and say ranges reach into the cumulus, which reads as above sea level. Whether fog and the sea of clouds follow the ground instead is not said.
 - **The Climate grid's storage** (slice 3). Whether it lives in the world map's cache file or beside it, and whether that needs a new magic. It is about 1.6 MB, sized from the machine with a floor; what the floor is, is not said.
