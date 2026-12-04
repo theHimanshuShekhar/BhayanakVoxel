@@ -384,6 +384,9 @@ fn canyon(planet: &Planet, spots: &[Spot]) -> Found {
         .filter(|s| {
             s.texel.biome != Biome::Snow
                 && s.metres() > 100.0
+                // Under the 2 km that the shots keep to (`the_shots_are_on_the_320_km_planet`):
+                // the canyon family (walls 120 m, generator 12) reaches the tall mountains.
+                && s.metres() < 1_800.0
                 && s.fields.rough > 0.4
                 && s.fields.drainage > 0.05
         })

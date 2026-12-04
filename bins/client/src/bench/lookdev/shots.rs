@@ -4,7 +4,7 @@
 use super::{CavePalette, Hue, Key, Place, Shot, Stamp};
 
 /// The `GENERATOR_VERSION` the places were found on.
-pub const RECORDED_FOR: u32 = 11;
+pub const RECORDED_FOR: u32 = 12;
 
 /// The seed and radius (Voxels) of the Planet they are on, which a test holds to the client's own.
 pub const RECORDED_SEED: u64 = 0xB4A7A9AC;
@@ -16,13 +16,13 @@ pub const SHOTS: [Shot; 8] = [
         subject: "dappled forest floor at 5 cm: how small a Voxel reads, ferns and leaf litter, soft sun through a canopy",
         keys: &[
             Key {
-                position: [1454986.1796249235, -2876690.1427780543, 5531396.505819939],
-                target: [1455257.076132881, -2876400.5617819703, 5531452.701270673],
+                position: [1454986.284840148, -2876690.3508017478, 5531396.905814889],
+                target: [1455257.1813481054, -2876400.7698056637, 5531453.101265623],
                 roll: 0.0,
             },
             Key {
-                position: [1455068.7127551, -2876605.7666968964, 5531418.169018652],
-                target: [1455339.6090049208, -2876316.1859637806, 5531474.36440053],
+                position: [1455068.7785715112, -2876605.8968308973, 5531418.419239705],
+                target: [1455339.674821332, -2876316.3160977815, 5531474.614621583],
                 roll: 0.0,
             },
         ],
@@ -55,12 +55,12 @@ pub const SHOTS: [Shot; 8] = [
             },
             Place {
                 stamp: Stamp::Fern,
-                at: [1455041, -2876650, 5531366],
+                at: [1455041, -2876650, 5531367],
                 face: [0, 0, 1],
             },
             Place {
                 stamp: Stamp::Fern,
-                at: [1455027, -2876577, 5531408],
+                at: [1455027, -2876576, 5531408],
                 face: [0, 0, 1],
             },
             Place {
@@ -80,7 +80,7 @@ pub const SHOTS: [Shot; 8] = [
             },
             Place {
                 stamp: Stamp::Flowers,
-                at: [1455075, -2876602, 5531382],
+                at: [1455075, -2876603, 5531382],
                 face: [0, 0, 1],
             },
             Place {
@@ -96,13 +96,13 @@ pub const SHOTS: [Shot; 8] = [
         subject: "a gully with walls of slope and strata: aerial perspective down a long view, the sky seen as a strip, haze in the valley",
         keys: &[
             Key {
-                position: [5212443.833453147, 732322.5887549414, 3672331.7600573474],
-                target: [5211718.722140181, 731383.5390799361, 3673408.2428703588],
+                position: [-875695.9132251778, 3541566.1117288102, -5289516.2188243205],
+                target: [-876805.8191183746, 3540496.0801233626, -5289951.600505777],
                 roll: 0.0,
             },
             Key {
-                position: [5212049.492602887, 731796.2731494704, 3672946.82010495],
-                target: [5211324.38591855, 730857.229994607, 3674023.2950493176],
+                position: [-876262.7796101108, 3540731.933974152, -5289414.161014231],
+                target: [-877372.6776536861, 3539661.9095539595, -5289849.539185322],
                 roll: 0.1,
             },
         ],
@@ -297,13 +297,13 @@ pub const SHOTS: [Shot; 8] = [
         subject: "a rock face in the low sun: slope shading, smooth against face normals, strata colour, a long cast shadow",
         keys: &[
             Key {
-                position: [-1155986.5658491722, -2132944.2938265423, -5946940.657669843],
-                target: [-1156755.7097750732, -2133009.5858029807, -5947122.700637586],
+                position: [3476293.1394761233, 5407506.992305263, -116904.58299381708],
+                target: [3476928.9924350986, 5407611.820618209, -116422.92095937091],
                 roll: 0.0,
             },
             Key {
-                position: [-1156142.5141975416, -2132960.9440640784, -5946987.080811246],
-                target: [-1156755.7097750732, -2133009.5858029807, -5947122.700637586],
+                position: [3476428.0180597217, 5407529.071590123, -116802.32234907016],
+                target: [3476928.9924350986, 5407611.820618209, -116422.92095937091],
                 roll: 0.0,
             },
         ],
@@ -311,43 +311,43 @@ pub const SHOTS: [Shot; 8] = [
         places: &[
             Place {
                 stamp: Stamp::Moss,
-                at: [-1157022, -2133050, -5947235],
-                face: [0, 0, -1],
+                at: [3477137, 5407678, -116283],
+                face: [0, 1, 0],
             },
             Place {
                 stamp: Stamp::Moss,
-                at: [-1157031, -2133010, -5947244],
-                face: [0, 0, -1],
+                at: [3477172, 5407666, -116304],
+                face: [0, 1, 0],
             },
             Place {
                 stamp: Stamp::Moss,
-                at: [-1157012, -2133089, -5947225],
-                face: [0, 0, -1],
+                at: [3477105, 5407693, -116262],
+                face: [0, 1, 0],
             },
             Place {
                 stamp: Stamp::Fern,
-                at: [-1157088, -2133097, -5947249],
-                face: [0, 0, -1],
+                at: [3477169, 5407702, -116213],
+                face: [0, 1, 0],
             },
             Place {
                 stamp: Stamp::Fern,
-                at: [-1157107, -2133039, -5947264],
-                face: [0, 0, -1],
+                at: [3477224, 5407683, -116241],
+                face: [0, 1, 0],
             },
             Place {
                 stamp: Stamp::Fern,
-                at: [-1156447, -2132937, -5947010],
-                face: [0, 0, -1],
+                at: [3476702, 5407530, -116612],
+                face: [0, 1, 0],
             },
             Place {
                 stamp: Stamp::Fern,
-                at: [-1156421, -2133011, -5947008],
-                face: [0, 0, -1],
+                at: [3476637, 5407560, -116584],
+                face: [0, 1, 0],
             },
             Place {
                 stamp: Stamp::Moss,
-                at: [-1156470, -2132970, -5947012],
-                face: [0, 0, -1],
+                at: [3476703, 5407544, -116577],
+                face: [0, 1, 0],
             },
         ],
         cave: None,
