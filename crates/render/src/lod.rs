@@ -332,9 +332,10 @@ pub const CEILING_THREADS: usize = 16;
 
 /// How many levels coarser than at rest the near levels' bands are at [`FLIGHT_SPEED`] on the
 /// low-end reference (#312): the depth at which its scene thread keeps up with a flight (fitted
-/// from the dev box's full-size no-GPU run under `--profile low-end`, ADR 0009's amendment of
-/// 2026-12-04).
-pub const LOW_END_DEPTH: f64 = 4.5;
+/// from the dev box's full-size no-GPU run under `--profile low-end`: 5 is the depth at which it
+/// has the fewest camera soft misses on the flight at 2 m when the scene thread is short of
+/// CPU, and no worse than 3 when it is not; ADR 0009's amendment of 2026-12-04).
+pub const LOW_END_DEPTH: f64 = 5.0;
 
 /// The depth the ramp ends at for a machine of `threads` logical processors (ADR 0009's amendment
 /// of 2026-12-04, #312): [`LOW_END_DEPTH`] at [`FLOOR_THREADS`] and under, [`MOST_DEPTH`] at
@@ -351,10 +352,30 @@ pub fn most_depth_for(threads: usize) -> f64 {
     (depth / DEPTH_STEP).round() * DEPTH_STEP
 }
 
+/// A whole or half number of levels (0 or more): the depth the speed ramp ends at, in place of the
+/// machine's (#312). For fitting the curve on a machine that is the one to fit it for, with one
+/// build: `BHAYANAK_SPEED_DEPTH=5 client bench --streaming --real-time ...`. Read by the real
+/// scene thread only; the stepped (deterministic) run has the ceiling's curve whatever it says. A
+/// value that is not a number of 0 or more is ignored.
+pub const ENV_SPEED_DEPTH: &str = "BHAYANAK_SPEED_DEPTH";
+
 /// The depth the ramp ends at on this machine: [`most_depth_for`] its profile's threads
-/// (`--profile low-end` is the floor on any machine).
+/// (`--profile low-end` is the floor on any machine), or [`ENV_SPEED_DEPTH`]'s.
 pub fn most_depth() -> f64 {
-    most_depth_for(machine::profile().threads)
+    most_depth_with(
+        machine::profile().threads,
+        std::env::var(ENV_SPEED_DEPTH).ok().as_deref(),
+    )
+}
+
+/// [`most_depth`] for `threads` and the text of [`ENV_SPEED_DEPTH`] if it is set.
+pub fn most_depth_with(threads: usize, over: Option<&str>) -> f64 {
+    match over.and_then(|v| v.trim().parse::<f64>().ok()) {
+        Some(depth) if depth >= 0.0 && depth.is_finite() => {
+            (depth / DEPTH_STEP).round() * DEPTH_STEP
+        }
+        _ => most_depth_for(threads),
+    }
 }
 
 /// The levels from 0 to this one have the whole depth ([`MOST_DEPTH`]); those past it have no more
@@ -2040,6 +2061,18 @@ mod tests {
         // Between them: a line in the doublings of the threads, so 8 is half way.
         let half = (LOW_END_DEPTH + MOST_DEPTH) / 2.0;
         assert!((most_depth_for(8) - half).abs() <= DEPTH_STEP / 2.0);
+    }
+
+    #[test]
+    fn the_environment_can_set_the_depth_for_a_fit_and_a_bad_value_is_ignored() {
+        assert_eq!(most_depth_with(16, None), MOST_DEPTH);
+        assert_eq!(most_depth_with(4, None), LOW_END_DEPTH);
+        assert_eq!(most_depth_with(4, Some("3")), 3.0);
+        assert_eq!(most_depth_with(16, Some(" 5.2 ")), 5.0);
+        assert_eq!(most_depth_with(16, Some("0")), 0.0);
+        for bad in ["", "deep", "-1", "NaN", "inf"] {
+            assert_eq!(most_depth_with(4, Some(bad)), LOW_END_DEPTH, "{bad:?}");
+        }
     }
 
     #[test]
