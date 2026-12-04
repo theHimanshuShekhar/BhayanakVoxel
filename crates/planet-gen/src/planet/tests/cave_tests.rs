@@ -26,7 +26,7 @@ fn all_mouths() -> &'static Vec<[f64; 3]> {
 
 /// The brick at `coord` of level 0 without its caves: the ground alone.
 fn ground_brick(coord: BrickCoord) -> Brick {
-    planet().evaluate_with(&Samples::new(0, coord), &[])
+    planet().evaluate_without_tubes(&Samples::new(0, coord))
 }
 
 /// The Voxels of the brick at `coord` of level 0 that are caves: ground that the caves have made
@@ -464,7 +464,7 @@ fn a_coarse_brick_with_caves_is_the_planets_downsampled_but_for_a_few_voxels() {
         for coord in coarse_bricks_with_caves(level, 29, most) {
             let made = planet().coarse_brick(level, coord);
             let real = downsampled(level, coord);
-            let ground = planet().evaluate_with(&Samples::new(level, coord), &[]);
+            let ground = planet().evaluate_without_tubes(&Samples::new(level, coord));
             for local in locals() {
                 // A Voxel is a cave if the ground there is solid and the brick's is not.
                 cave_voxels_made +=
@@ -506,7 +506,7 @@ fn a_coarse_brick_with_caves_at_levels_5_and_6_is_its_eight_finer_bricks_downsam
         let (mut differ, mut total, mut caves_made, mut caves_real, mut bricks) = (0, 0, 0, 0, 0);
         for coord in coarse_bricks_with_caves(level, 7, 400) {
             let made = planet().coarse_brick(level, coord);
-            let ground = planet().evaluate_with(&Samples::new(level, coord), &[]);
+            let ground = planet().evaluate_without_tubes(&Samples::new(level, coord));
             let cave =
                 |brick: &Brick, l: [u8; 3]| ground.get(l).is_some() && brick.get(l).is_none();
             // Only the bricks that have a cave in them: the rest are the ground's, which the
@@ -547,7 +547,7 @@ fn a_coarse_voxel_is_a_cave_only_where_a_tube_holds_most_of_it() {
         for coord in coarse_bricks_with_caves(level, 61, 40) {
             assert_eq!(
                 planet().coarse_brick(level, coord),
-                planet().evaluate_with(&Samples::new(level, coord), &[]),
+                planet().evaluate_without_tubes(&Samples::new(level, coord)),
                 "level {level} {coord:?}"
             );
         }

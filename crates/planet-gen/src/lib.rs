@@ -24,6 +24,7 @@ pub mod cost;
 mod detail;
 pub mod noise;
 pub mod planet;
+mod rivers;
 pub mod world_map;
 
 pub use caves::Tube;
@@ -33,8 +34,11 @@ pub use caves::Tube;
 /// the Planet's radius a value passed to the generator. 6 has continents of 30 to 60 km (a ball
 /// to a 52 km cell) and the detail shaped by the map's slope, biome and drainage as well as its
 /// height. 10 has the stream-power erosion, the lakes at their spill height and the MFD routing
-/// (#291): the map's heights, family and drainage changed.
-pub const GENERATOR_VERSION: u32 = 10;
+/// (#291): the map's heights, family and drainage changed. 11 has the river channels and lakes
+/// carved and filled per brick (#292), and no valley cut along the drainage. 12 has the
+/// canyon's walls at 120 m, so the canyon family is 0.78% of the land and the valleys 0.84%
+/// (#292, the owner's decision): the map's family changed, and the roughness and strata with it.
+pub const GENERATOR_VERSION: u32 = 12;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

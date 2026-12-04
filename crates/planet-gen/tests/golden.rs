@@ -56,7 +56,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 10);
+    assert_eq!(GENERATOR_VERSION, 12);
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn golden_brick_hashes() {
 /// map's algorithm is the same at every size.
 const WORLD_MAP_SIZE: u32 = 128;
 
-const WORLD_MAP_HASH: u64 = 0xbda6b706ef19c006;
+const WORLD_MAP_HASH: u64 = 0xff1204e41f059985;
 
 #[test]
 fn golden_world_map_hash() {
@@ -159,6 +159,11 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([155660, 215837, -754156], Air, 0x6ab05ef9aa8b9b25),
     ([-324082, 561845, -472504], Air, 0x6ab05ef9aa8b9b25),
     ([-324062, 561871, -472481], Air, 0x6ab05ef9aa8b9b25),
+    // A river (a texel of drainage 112 or more, about 5 m wide, #292) on its surface, an inland
+    // one about 470 m up: 467 water and 45 air Voxels (the sea-level mouth that stood here before
+    // was not told from the sea). And a lake of the map, with its water level with the lake's.
+    ([609260, -510791, -98871], Mixed, 0x5e0738a4a0fa7e65),
+    ([578665, -548821, -75548], Mixed, 0xcbac947cd83ec786),
 ];
 
 /// Boxes of Voxels from the centre, a few caves' cubes each, that [`CAVES_GOLDEN`] hashes the
@@ -297,6 +302,12 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (6, [455000, 455000, 455000], Solid, 0xd97e511494bfdb25),
     (7, [300000, 300000, 300000], Solid, 0xd97e511494bfdb25),
     (5, [200000, 200000, 200000], Solid, 0xd97e511494bfdb25),
+    // The same river and lake from level 3 and level 6, where a coarse Voxel the river crosses
+    // takes the water Material (#266): the river is 5 m wide, over 1/8 of a Voxel up to level 9.
+    (3, [609260, -510791, -98871], Mixed, 0x8cbe81fabf2be096),
+    (6, [609260, -510791, -98871], Mixed, 0x5dd1ba916c20adb5),
+    (3, [578665, -548821, -75548], Mixed, 0xf1e99165ff926e61),
+    (6, [578665, -548821, -75548], Mixed, 0xbab1635c33a84715),
 ];
 
 #[test]

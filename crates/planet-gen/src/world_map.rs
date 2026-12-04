@@ -403,6 +403,10 @@ pub struct BuildTimes {
 
 /// The world map of one seed. See the module documentation.
 pub struct WorldMap {
+    /// Which map this is in the process (made when it is, and again when it is stretched), so
+    /// that what a thread keeps of the channels of a map's texels is known to be of this one
+    /// ([`WorldMap::uid`]). Not stored, not hashed.
+    uid: u64,
     seed: u64,
     size: u32,
     /// Distance of sea level from the Planet's centre, in Voxels.
@@ -417,9 +421,29 @@ pub struct WorldMap {
     stretch: (f64, f64),
     /// Face by face, each row by row (`i` fastest).
     texels: Vec<Texel>,
+    /// The texels with a river or a lake within [`WET_REACH`] texels: derived from the texels
+    /// (not stored, not hashed), so that a brick far from any water is known to be in one lookup
+    /// (#292).
+    wet: Vec<u64>,
+    /// The texels a river runs through: every texel that drains enough to start one, and every
+    /// texel downstream of one along the receivers to the sea (derived, not stored, not hashed).
+    river: Vec<u64>,
+}
+
+/// A number no other map of this process has had.
+pub(crate) fn next_uid() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl WorldMap {
+    /// This map's number: no other map of the process has it, and a map that is stretched
+    /// ([`WorldMap::with_relief`]) takes a new one, so it names the channels that the texels
+    /// make, which what a stretch changes the heights of.
+    pub(crate) fn uid(&self) -> u64 {
+        self.uid
+    }
+
     /// Computes the map of `seed` with `size` x `size` texels a face, on all available cores, for
     /// a Planet of [`WORLD_RADIUS`]. The Planet uses [`WORLD_MAP_SIZE`]; tests use a coarser map.
     /// Panics if `size` is 0.
@@ -573,12 +597,16 @@ impl WorldMap {
             total: started.elapsed(),
             threads,
         };
+        let (river, wet) = derived_water(size, &texels, threads);
         let map = WorldMap {
+            uid: next_uid(),
             seed,
             size,
             radius,
             relief: Relief::DEFAULT,
             stretch: (1.0, 1.0),
+            river,
+            wet,
             texels,
         };
         (map, times)
@@ -593,6 +621,7 @@ impl WorldMap {
     /// about sea level, and nothing that is horizontal is. Panics if the Planet is not bigger than
     /// the relief, or the relief is not at least a Voxel each way.
     pub fn with_relief(mut self, relief: Relief) -> WorldMap {
+        self.uid = next_uid();
         assert!(
             relief.peak > 0 && relief.trench > 0,
             "a relief needs a peak and a trench of at least a Voxel"
@@ -904,6 +933,63 @@ impl WorldMap {
         })
     }
 
+    /// Whether a river runs through the texel `(face, i, j)`: it drains enough to start one
+    /// ([`crate::rivers::THRESHOLD`]), or is downstream of a texel that does along the receivers
+    /// (where the dominant receiver of a river's texel drains less, the river goes on).
+    pub(crate) fn is_river(&self, face: usize, i: u32, j: u32) -> bool {
+        let at = join(self.size, face, i, j);
+        self.river[at / 64] >> (at % 64) & 1 != 0
+    }
+
+    /// Whether a river or a lake may be within [`WET_REACH`] texels of the texel `(face, i, j)`:
+    /// false is exact for a texel that is not within [`WET_REACH`] of a face's edge.
+    pub(crate) fn wet_near(&self, face: usize, i: u32, j: u32) -> bool {
+        let at = join(self.size, face, i, j);
+        self.wet[at / 64] >> (at % 64) & 1 != 0
+    }
+
+    /// What the river channels read of the map's geometry (#292, `rivers.rs`): the face and
+    /// position in texels, `(face, x, y)`, of the ray along `direction`. See [`position`].
+    pub(crate) fn position_of(&self, direction: [f64; 3]) -> (usize, f64, f64) {
+        position(self.size, direction)
+    }
+
+    /// The unit direction at the fractional texel coordinates `(fi, fj)` of `face`, texel centres
+    /// at whole numbers. The face's plane is continued beyond its edge, so a coordinate a little
+    /// outside the face is still a place on the sphere, which the channels need for the nodes of
+    /// texels across a seam.
+    pub(crate) fn node_of(&self, face: usize, fi: f64, fj: f64) -> [f64; 3] {
+        node(self.size, face, fi, fj)
+    }
+
+    /// The texel `(i, j)` of `face`, where either may be a few beyond the face's edge: the texel
+    /// that the face's plane continued puts there, on the adjacent face. Inside the face it is
+    /// `(face, i, j)`.
+    pub(crate) fn resolve(&self, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
+        resolve(self.size, face, i, j)
+    }
+
+    /// A texel's elevation in Voxels as the map reads it, stretched to the relief (see
+    /// [`WorldMap::with_relief`]).
+    pub(crate) fn elevation_of(&self, texel: &Texel) -> f64 {
+        self.stretched(texel.elevation_voxels())
+    }
+
+    /// The level of a lake of `units` elevation units, in Voxels above sea level, stretched as
+    /// the elevations are.
+    pub(crate) fn lake_level(&self, units: i16) -> f64 {
+        self.stretched(f64::from(units) * VOXELS_PER_UNIT)
+    }
+
+    fn stretched(&self, voxels: f64) -> f64 {
+        voxels
+            * if voxels >= 0.0 {
+                self.stretch.0
+            } else {
+                self.stretch.1
+            }
+    }
+
     /// FNV-1a hash of the size and every texel, face by face, row by row.
     pub fn content_hash(&self) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -991,6 +1077,98 @@ fn position(size: u32, direction: [f64; 3]) -> (usize, f64, f64) {
     let depth = dot(n);
     let along = |axis: [f64; 3]| (unwarp(dot(axis) / depth) + 1.0) / 2.0 * f64::from(size);
     (face, along(u), along(v))
+}
+
+/// The unit direction at the fractional texel coordinates `(fi, fj)` of `face`
+/// (see [`WorldMap::node_of`]).
+fn node(size: u32, face: usize, fi: f64, fj: f64) -> [f64; 3] {
+    let [n, u, v] = FACES[face].map(|axis| axis.map(f64::from));
+    let c = |k: f64| (2.0 * k + 1.0) / f64::from(size) - 1.0;
+    let (a, b) = (warp(c(fi)), warp(c(fj)));
+    let cube: [f64; 3] = std::array::from_fn(|k| n[k] + a * u[k] + b * v[k]);
+    let length = (cube[0] * cube[0] + cube[1] * cube[1] + cube[2] * cube[2]).sqrt();
+    cube.map(|c| c / length)
+}
+
+/// See [`WorldMap::resolve`].
+fn resolve(size: u32, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
+    let n = size as i32;
+    if (0..n).contains(&i) && (0..n).contains(&j) {
+        return (face, i as u32, j as u32);
+    }
+    locate(size, node(size, face, f64::from(i), f64::from(j)))
+}
+
+/// How many texels from a texel a river or a lake is looked for by [`WorldMap::wet_near`]: the
+/// two texels around a brick's box that the river scan reads, and one for the brick's own span.
+pub(crate) const WET_REACH: i32 = 3;
+
+/// The river bits and the wet bits of the texels (see [`WorldMap::is_river`] and
+/// [`WorldMap::wet_near`]), one bit each, in the order of [`join`]. Both are the same at any
+/// thread count.
+fn derived_water(size: u32, texels: &[Texel], threads: usize) -> (Vec<u64>, Vec<u64>) {
+    let river = river_mask(size, texels);
+    let wet = wet_mask(size, texels, &river, threads);
+    (river, wet)
+}
+
+/// The texels a river runs through: each texel that drains enough to start one, and the texels
+/// downstream of it along the receivers, to the sea. Walked from the starts in the map's order,
+/// each texel once (a walk stops at one already marked), so it is a few milliseconds over the
+/// 2048-texel map's half a million river texels: not a thing worth threads.
+fn river_mask(size: u32, texels: &[Texel]) -> Vec<u64> {
+    let mut bits = vec![0u64; texels.len().div_ceil(64)];
+    let grid = grid::Grid::new(size);
+    for (start, texel) in texels.iter().enumerate() {
+        if texel.drainage < crate::rivers::THRESHOLD || texel.receiver == NO_RECEIVER {
+            continue;
+        }
+        let mut at = start;
+        loop {
+            if bits[at / 64] >> (at % 64) & 1 != 0 || texels[at].is_ocean() {
+                break;
+            }
+            bits[at / 64] |= 1 << (at % 64);
+            let next = if texels[at].receiver == NO_RECEIVER {
+                grid::NONE
+            } else {
+                grid.neighbours(at)[usize::from(texels[at].receiver)]
+            };
+            if next == grid::NONE {
+                break;
+            }
+            at = next as usize;
+        }
+    }
+    bits
+}
+
+/// The texels that have a river (a texel of `river`) or a lake within [`WET_REACH`] texels (see
+/// [`WorldMap::wet_near`]), one bit each, in the order of [`join`]. The same at any thread count:
+/// bits are only ever set.
+fn wet_mask(size: u32, texels: &[Texel], river: &[u64], threads: usize) -> Vec<u64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let bits: Vec<AtomicU64> = (0..texels.len().div_ceil(64))
+        .map(|_| AtomicU64::new(0))
+        .collect();
+    let rows = 6 * size as usize;
+    machine::par_pieces(rows, threads, |row| {
+        let (face, j) = (row / size as usize, (row % size as usize) as i32);
+        for i in 0..size as i32 {
+            let at = join(size, face, i as u32, j as u32);
+            if texels[at].lake == NO_LAKE && river[at / 64] >> (at % 64) & 1 == 0 {
+                continue;
+            }
+            for dj in -WET_REACH..=WET_REACH {
+                for di in -WET_REACH..=WET_REACH {
+                    let (f, a, b) = resolve(size, face, i + di, j + dj);
+                    let at = join(size, f, a, b);
+                    bits[at / 64].fetch_or(1 << (at % 64), Ordering::Relaxed);
+                }
+            }
+        }
+    });
+    bits.into_iter().map(AtomicU64::into_inner).collect()
 }
 
 fn locate(size: u32, direction: [f64; 3]) -> (usize, u32, u32) {
@@ -1181,9 +1359,11 @@ fn roughness(slope: f64, biome: Biome, family: Family, drainage: u8) -> u8 {
 }
 
 /// How far a texel is looked at from either side to find the walls of a channel, in texels: 10 is
-/// 2.5 km at 2048. The thermal pass before the classification keeps the slope under 0.2, which is
-/// 49 m a texel along an axis, so a wall of [`CANYON_WALLS`] along an axis is at least 6 texels
-/// away (7 with the first of them in the channel's bed) and the diagonals' are farther, a
+/// 2.5 km at 2048. A wall is the ground's rise at exactly this many texels from the channel, on
+/// both sides, along one of four axes (the two of the grid and its two diagonals), the greatest of
+/// the four lesser rises: not the greatest rise within the reach. The thermal pass before the
+/// classification keeps the slope under 0.2, which is 49 m a texel along an axis, so a wall of
+/// [`CANYON_WALLS`] along an axis is at least 3 texels away and the diagonals' are farther, a
 /// wider cut than the first reach of 4 (#291 review: only the diagonals could ever qualify, and
 /// the canyon family was 0.04% of the land).
 pub const WALL_REACH: usize = 10;
@@ -1191,10 +1371,11 @@ pub const WALL_REACH: usize = 10;
 /// can be: 96 is 64 texels and 112 is 128.
 const VALLEY_DRAINAGE: u8 = 96;
 const CANYON_DRAINAGE: u8 = 112;
-/// How far the ground rises on both sides of a channel within [`WALL_REACH`] texels: 60 m for a
-/// valley, 250 m for a canyon.
+/// How far the ground rises on both sides of a channel at [`WALL_REACH`] texels: 60 m for a
+/// valley, 120 m for a canyon (twice a valley's: the owner's decision on #292, 2026-12-04; 250 m
+/// made the canyon family 0.30% of the land, 120 m makes it 0.78% and leaves the valleys 0.84%).
 const VALLEY_WALLS: i32 = units(60.0);
-const CANYON_WALLS: i32 = units(250.0);
+const CANYON_WALLS: i32 = units(120.0);
 
 /// The family of a land texel once the land is eroded (#291): a canyon is a channel (where much
 /// drains) with walls that rise `CANYON_WALLS` on both sides, a valley one with walls of
@@ -1306,8 +1487,10 @@ mod tests {
         assert_ne!(again.content_hash(), other.content_hash());
     }
 
-    /// The hashes of the maps of generator version 10 (#291: the stream-power erosion, the basin
-    /// graph's lakes and the MFD routing; version 9's were #290's landform model, with its plates
+    /// The hashes of the maps of generator version 12 (#292: the canyon's walls at 120 m, which
+    /// changes the family of the texels and nothing else of the map). Version 10's (#291: the
+    /// stream-power erosion, the basin graph's lakes and the MFD routing) stood through version 11,
+    /// which has the walls at 250 m; version 9's were #290's landform model, with its plates
     /// and splines, in place of the old noise continents). Version 8's (#287: the 12 km column and
     /// 25 cm elevation units) were the hashes of the build before its stages were parallel (#264),
     /// until the column changed every height: the parallel build is the serial one's, bit for
@@ -1315,13 +1498,97 @@ mod tests {
     /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
     /// multiple of a piece's rows, so that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0x8bab_cdd1_7a82_ce29),
-        (SEED, 128, TEST_RADIUS, 0xeea8_b2ec_57fe_b01a),
-        (SEED, 256, TEST_RADIUS, 0x6ce0_a4d9_df67_7e78),
-        (7, 100, TEST_RADIUS, 0xaded_a4ef_0943_3f07),
-        (SEED, 100, WORLD_RADIUS, 0x7f16_ab2f_1cde_2f6d),
-        (7, 64, WORLD_RADIUS / 2, 0xfa4e_53c7_d38f_8cbd),
+        (SEED, 64, TEST_RADIUS, 0xe97c_dca5_2030_f89d),
+        (SEED, 128, TEST_RADIUS, 0x0434_6e53_f5f7_326e),
+        (SEED, 256, TEST_RADIUS, 0x677b_c3a7_2fa8_7323),
+        (7, 100, TEST_RADIUS, 0x9fb7_af39_c199_54fb),
+        (SEED, 100, WORLD_RADIUS, 0xe42d_ba7f_61da_125b),
+        (7, 64, WORLD_RADIUS / 2, 0xe6a0_15c6_549e_48d0),
     ];
+
+    /// The bits of the texels with water near them are the same at any thread count, and are
+    /// set exactly where a river's start or a lake is within [`WET_REACH`] texels (inside a face).
+    #[test]
+    fn the_wet_bits_are_the_same_at_1_4_and_all_threads_and_are_where_the_water_is() {
+        let m = map();
+        let (river, alone) = derived_water(m.size, &m.texels, 1);
+        for threads in [4, machine::threads(), 3 * machine::threads()] {
+            assert_eq!(
+                derived_water(m.size, &m.texels, threads),
+                (river.clone(), alone.clone()),
+                "{threads} threads"
+            );
+        }
+        assert_eq!(alone, m.wet);
+        assert_eq!(river, m.river);
+        let n = m.size as i32;
+        let wet = |i: i32, j: i32, f: usize| {
+            let t = m.texel(f, i as u32, j as u32);
+            t.lake != NO_LAKE || m.is_river(f, i as u32, j as u32)
+        };
+        let (mut set, mut clear) = (0, 0);
+        for f in 0..6 {
+            for j in WET_REACH..n - WET_REACH {
+                for i in WET_REACH..n - WET_REACH {
+                    let near = (-WET_REACH..=WET_REACH)
+                        .any(|dj| (-WET_REACH..=WET_REACH).any(|di| wet(i + di, j + dj, f)));
+                    // A texel with water within reach in its face has the bit; one with none in
+                    // its face may have it from the next face over.
+                    if near {
+                        assert!(m.wet_near(f, i as u32, j as u32), "{f} {i} {j}");
+                        set += 1;
+                    } else {
+                        clear += usize::from(!m.wet_near(f, i as u32, j as u32));
+                    }
+                }
+            }
+        }
+        assert!(set > 100 && clear > 100, "{set} set, {clear} clear");
+    }
+
+    /// A river does not stop on dry land: every texel that starts one, and everything downstream
+    /// of it along the receivers, is a river texel until the sea, a lake's outlet included (the
+    /// dominant receiver of a texel can drain less than the texel does).
+    #[test]
+    fn a_river_runs_on_from_its_start_along_the_receivers_to_the_sea() {
+        let m = map();
+        let (mut starts, mut downstream, mut shortfall) = (0, 0, 0);
+        for f in 0..6 {
+            for j in 0..m.size {
+                for i in 0..m.size {
+                    let t = m.texel(f, i, j);
+                    let river = m.is_river(f, i, j);
+                    let start = t.drainage >= crate::rivers::THRESHOLD
+                        && t.receiver != NO_RECEIVER
+                        && !t.is_ocean();
+                    assert!(!start || river, "{f} {i} {j} starts a river and is not one");
+                    starts += usize::from(start);
+                    downstream += usize::from(river && !start);
+                    if river {
+                        // Its receiver is a river's texel too, or the sea, or there is none.
+                        if let Some((rf, ri, rj)) = (t.receiver != NO_RECEIVER)
+                            .then(|| m.neighbour8(f, i, j, usize::from(t.receiver)))
+                            .flatten()
+                        {
+                            let next = m.texel(rf, ri, rj);
+                            assert!(
+                                m.is_river(rf, ri, rj) || next.is_ocean(),
+                                "{f} {i} {j} runs into dry land at {rf} {ri} {rj}"
+                            );
+                            shortfall += usize::from(next.drainage < t.drainage);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            starts > 100 && downstream > 0,
+            "{starts} starts, {downstream} downstream"
+        );
+        eprintln!(
+            "{starts} starts, {downstream} texels downstream of one that do not start, {shortfall} edges to a texel that drains less"
+        );
+    }
 
     #[test]
     fn the_map_is_the_same_at_1_4_and_all_threads_and_as_the_hashes_hold() {
@@ -1579,8 +1846,8 @@ mod tests {
     #[test]
     fn a_canyon_is_found_in_every_direction_at_the_steepest_slope_the_thermal_pass_leaves() {
         // A channel with walls of slope 0.2 (49 m a texel, the thermal pass's limit): along an
-        // axis its walls reach `CANYON_WALLS` 6 texels away, and no axis wall within 4 texels
-        // could (#291 review: the first reach found canyons along the diagonals only).
+        // axis its walls reach `CANYON_WALLS` 3 texels away, and no axis wall of 2 texels could
+        // (#291 review: the first reach found canyons along the diagonals only).
         let size = 64u32;
         let wall = units(49.0);
         let channel = |across: &dyn Fn(i32, i32) -> i32| -> Vec<i16> {
@@ -1619,8 +1886,8 @@ mod tests {
                 "a channel {name}, with nothing drained"
             );
         }
-        // Walls of 4 texels, at the steepest slope, are not a canyon.
-        let shallow = channel(&|di, _| di.abs().min(4));
+        // Walls of 2 texels (98 m), at the steepest slope, are not a canyon.
+        let shallow = channel(&|di, _| di.abs().min(2));
         assert_ne!(
             reclassify(&shallow, size, at, Family::Plains, CANYON_DRAINAGE),
             Family::Canyon

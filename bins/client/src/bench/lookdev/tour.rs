@@ -141,7 +141,7 @@ const SHOTS: [Shot; 14] = [
     },
     Shot {
         name: "river mouth",
-        subject: "the biggest drainage reaching the sea, from 2.5 km offshore, 250 m up",
+        subject: "the biggest drainage reaching the sea, from 1.2 km offshore, 120 m up, looking at its water (#292)",
         search: river_mouth,
     },
     Shot {
@@ -512,7 +512,7 @@ fn valley_floor(t: &Tour) -> Result<Found, String> {
 const RIVER: f64 = 160.0;
 
 /// A river's mouth: the coast with the most water draining through a texel next to it, from
-/// 2.5 km offshore, 250 m up. (Today's map has drainage and no water in it, so none is drawn.)
+/// 1.2 km offshore, 120 m up, looking at the water of its channel (#292).
 fn river_mouth(t: &Tour) -> Result<Found, String> {
     let (w, s) = (t.world, &t.survey);
     let best = s.best(s.len(), |k| {
@@ -548,15 +548,20 @@ fn river_mouth(t: &Tour) -> Result<Found, String> {
             "no river reaches the sea: the most drainage at a coast is {drainage:.0}, a river is {RIVER:.0}"
         ));
     }
+    // The channel runs through its texel (its nodes are within a fifth of a texel of the texel's
+    // middle, #292), so the shot is of the texel's middle: from 1.2 km out to sea, 120 m up,
+    // where a river a hundred metres wide is a few degrees across, looking at the water.
+    let (face, i, j) = w.map.locate(d);
+    let d = w.map.texel_direction(face, i, j);
     let out = lowest_way(w, d, 3.0, 16);
     Ok(Found {
         note: format!(
-            "drainage {drainage:.0} of 255 (16 per doubling of the texels draining in) at {}; no water is drawn in rivers yet",
+            "drainage {drainage:.0} of 255 (16 per doubling of the texels draining in) at {}; its channel and water are framed from 1.2 km out to sea (#292)",
             degrees(d)
         ),
-        camera: Spot::Sea(w.walk(d, out, 2.5), 250.0),
-        target: Spot::Map(w.walk(d, out + PI, 3.0), 0.0),
-        site: Spot::Sea(w.walk(d, out, 2.5), 0.0),
+        camera: Spot::Sea(w.walk(d, out, 1.2), 120.0),
+        target: Spot::Map(d, 0.0),
+        site: Spot::Sea(w.walk(d, out, 1.2), 0.0),
         sun: Sun::Elevation(NOON),
         haze: Some(0.01),
         cave: false,

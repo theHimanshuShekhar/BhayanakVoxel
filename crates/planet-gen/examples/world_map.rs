@@ -679,7 +679,7 @@ fn erosion_report(map: &WorldMap) {
         }
         println!("{name}: {total} texels, {heads} heads");
     }
-    // The walls of the channels: the rise to both sides within `WALL_REACH` texels, for the texels where
+    // The walls of the channels: the rise to both sides at `WALL_REACH` texels, along four axes, for the texels where
     // enough drains (what the family's canyons and valleys are judged by).
     for threshold in [96u8, 112] {
         let mut walls: Vec<i32> = Vec::new();
@@ -786,6 +786,37 @@ fn crop(map: &WorldMap, spec: &str, path: &Path) {
         .unwrap();
 }
 
+/// `amplify:20`, `coarse:17:3`, or `coarse:200:3:kdt=0.02:floor=0.4` (a `KDT` and a floor of uplift
+/// on all land in metres a step: a candidate steady state, #292).
+fn erosion_mode(v: &str) -> ErosionMode {
+    let mut n = Vec::new();
+    let (mut kdt, mut floor) = (None, None);
+    for part in v.split(':').skip(1) {
+        if let Some(x) = part.strip_prefix("kdt=") {
+            kdt = Some((x.parse::<f64>().unwrap() * 1000.0).round() as u32);
+        } else if let Some(x) = part.strip_prefix("floor=") {
+            floor = Some((x.parse::<f64>().unwrap() * 1000.0).round() as u32);
+        } else {
+            n.push(part.parse::<usize>().unwrap());
+        }
+    }
+    if v.starts_with("amplify") {
+        ErosionMode::Amplify { steps: n[0] }
+    } else if kdt.is_some() || floor.is_some() {
+        ErosionMode::Tuned {
+            coarse: n[0],
+            fine: n[1],
+            kdt_milli: kdt.unwrap_or(30),
+            floor_mm: floor.unwrap_or(0),
+        }
+    } else {
+        ErosionMode::CoarseToFine {
+            coarse: n[0],
+            fine: n[1],
+        }
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let size: u32 = args.next().map_or(2048, |s| s.parse().expect("SIZE"));
@@ -796,17 +827,7 @@ fn main() {
 
     let started = Instant::now();
     // `EROSION=amplify:20` or `EROSION=coarse:60:3` runs the other modes (#291).
-    let mode = std::env::var("EROSION").ok().map(|v| {
-        let n: Vec<usize> = v.split(':').skip(1).map(|x| x.parse().unwrap()).collect();
-        if v.starts_with("amplify") {
-            ErosionMode::Amplify { steps: n[0] }
-        } else {
-            ErosionMode::CoarseToFine {
-                coarse: n[0],
-                fine: n[1],
-            }
-        }
-    });
+    let mode = std::env::var("EROSION").ok().map(|v| erosion_mode(&v));
     let (map, stages) = WorldMap::with_erosion(
         seed,
         size,
@@ -815,12 +836,28 @@ fn main() {
         mode.unwrap_or(ErosionMode::DEFAULT),
     );
     let mut printed = stages.clone();
-    printed.stream_parts.change.clear();
+    let change = std::mem::take(&mut printed.stream_parts.change);
     println!(
         "{size}^2 x 6 texels in {:.1?}: {printed:.2?}",
         started.elapsed()
     );
 
+    // Where the land is in the erosion: its mean height after the last step, and the mean and
+    // greatest change of the last, and of the step 10 before it (0 is a steady state, #292).
+    if let (Some(last), Some(before)) = (change.last(), change.get(change.len().saturating_sub(11)))
+    {
+        println!(
+            "land after {} steps: mean height {:.1} m; the last step moved it {:.3} m net, {:.3} m on average and {:.1} m at the most; 10 steps before, {:.3} / {:.3} / {:.1}",
+            change.len(),
+            last.height,
+            last.net,
+            last.mean,
+            last.greatest,
+            before.net,
+            before.mean,
+            before.greatest
+        );
+    }
     println!("hash {:#018x}", map.content_hash());
     report(&map);
     erosion_report(&map);

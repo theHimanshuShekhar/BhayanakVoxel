@@ -112,6 +112,37 @@ fn sample(ms: u64, from: Instant) {
     });
 }
 
+/// `amplify:20`, `coarse:17:3`, or `coarse:200:3:kdt=0.02:floor=0.4` (a `KDT` and a floor of uplift
+/// on all land in metres a step: a candidate steady state, #292).
+fn erosion_mode(v: &str) -> ErosionMode {
+    let mut n = Vec::new();
+    let (mut kdt, mut floor) = (None, None);
+    for part in v.split(':').skip(1) {
+        if let Some(x) = part.strip_prefix("kdt=") {
+            kdt = Some((x.parse::<f64>().unwrap() * 1000.0).round() as u32);
+        } else if let Some(x) = part.strip_prefix("floor=") {
+            floor = Some((x.parse::<f64>().unwrap() * 1000.0).round() as u32);
+        } else {
+            n.push(part.parse::<usize>().unwrap());
+        }
+    }
+    if v.starts_with("amplify") {
+        ErosionMode::Amplify { steps: n[0] }
+    } else if kdt.is_some() || floor.is_some() {
+        ErosionMode::Tuned {
+            coarse: n[0],
+            fine: n[1],
+            kdt_milli: kdt.unwrap_or(30),
+            floor_mm: floor.unwrap_or(0),
+        }
+    } else {
+        ErosionMode::CoarseToFine {
+            coarse: n[0],
+            fine: n[1],
+        }
+    }
+}
+
 fn main() {
     let size: u32 = std::env::args()
         .nth(1)
@@ -120,17 +151,7 @@ fn main() {
         |_| machine::threads(),
         |v| v.parse().expect("THREADS is a number"),
     );
-    let mode = std::env::var("EROSION").map_or(ErosionMode::DEFAULT, |v| {
-        let n: Vec<usize> = v.split(':').skip(1).map(|x| x.parse().unwrap()).collect();
-        if v.starts_with("amplify") {
-            ErosionMode::Amplify { steps: n[0] }
-        } else {
-            ErosionMode::CoarseToFine {
-                coarse: n[0],
-                fine: n[1],
-            }
-        }
-    });
+    let mode = std::env::var("EROSION").map_or(ErosionMode::DEFAULT, |v| erosion_mode(&v));
     let started = Instant::now();
     if let Ok(ms) = std::env::var("SAMPLE") {
         sample(ms.parse().expect("SAMPLE is milliseconds"), started);

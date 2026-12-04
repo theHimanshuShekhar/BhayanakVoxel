@@ -568,7 +568,7 @@ pub(super) fn receivers(surface: &[i32], grid: Grid, threads: usize, receiver: &
 
 /// The quantised direction of `(x, y)`: its pseudo-angle (no trigonometry, so the same on every
 /// machine) in 256 steps, `0` when there is no flow.
-pub(super) fn quantise_direction(x: f64, y: f64) -> u8 {
+pub(crate) fn quantise_direction(x: f64, y: f64) -> u8 {
     let (ax, ay) = (x.abs(), y.abs());
     let total = ax + ay;
     if total <= 0.0 {
