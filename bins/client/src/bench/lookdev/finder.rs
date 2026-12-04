@@ -555,7 +555,13 @@ fn cliff(planet: &Planet, steep: &[(f64, [f64; 3], [f64; 3])]) -> Found {
         .filter(|&(height, top, foot, way)| {
             let stand = (1.1 * height + 6.0).max(12.0);
             let from = along(planet, foot, way, stand);
-            length(plus(top, from, -1.0)) <= 55.0 * VPM
+            // Both stands of the camera are in the open: on the carved ground of rivers and lakes
+            // (#292) a stand can be in the water of one.
+            let open = |at: f64| {
+                let p = eye(planet, along(planet, foot, way, at * stand), 2.0);
+                planet.voxel(brick_store::VoxelCoord(voxel(p))).is_none()
+            };
+            length(plus(top, from, -1.0)) <= 55.0 * VPM && open(1.0) && open(0.7)
         })
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .expect("steep ground");
