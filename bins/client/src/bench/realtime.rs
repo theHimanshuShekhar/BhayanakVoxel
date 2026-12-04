@@ -5738,7 +5738,9 @@ mod tests {
                     panic!("the run stopped at {}: {}", stopped.step, stopped.error)
                 });
             eprintln!(
-                "RUN {run}: stream slice {:?}, load {:.1} s, level 0 under the camera {:.1} s, fill {:.0} s, holes {}, edit {:?}, edit in the fill {:?} with {} asked for, scene thread in the release rebuild {:.0} ms",
+                "RUN {run}: machine {}, speed ramp ends at {} levels, stream slice {:?}, load {:.1} s, level 0 under the camera {:.1} s, fill {:.0} s, holes {}, edit {:?}, edit in the fill {:?} with {} asked for, scene thread in the release rebuild {:.0} ms",
+                machine::profile().describe(),
+                render::lod::most_depth(),
                 script.stream_slice,
                 report.cold_start.load_s,
                 report.cold_start.time_to_level_0_under_camera_s,
