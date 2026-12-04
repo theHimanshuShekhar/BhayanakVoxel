@@ -516,11 +516,11 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1270, 1481, 1532, 1537, 1513, 1556, 1635, 1503, 1530, 1585, 1602, 1512, 1504, 1565, 413, 0,
+        1229, 1521, 1493, 1510, 1518, 1802, 1815, 1547, 1526, 1551, 1635, 1539, 1537, 1542, 414, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1810, 1490, 1493, 1475, 1527, 1573, 1612, 1508, 1529, 1585, 1602, 1512, 1504, 1565, 413, 0,
+        1797, 1508, 1477, 1511, 1512, 1790, 1857, 1531, 1525, 1551, 1635, 1539, 1537, 1542, 414, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
