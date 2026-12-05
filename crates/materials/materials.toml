@@ -1167,3 +1167,59 @@ ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
+
+# ---- Added for the Biomes' ground (#294) --------------------------------------------------------
+
+[[material]]
+id = 64
+name = "podzol"
+category = "natural"
+colour = [0.33, 0.27, 0.22]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 2.0
+density = 1300.0
+fluid = "none"
+
+[[material]]
+id = 65
+name = "packed ice"
+category = "natural"
+colour = [0.55, 0.72, 0.88]
+noise_scale = 3.0
+hue_jitter = 3.0
+value_jitter = 0.06
+roughness = 0.3
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 3.0
+density = 917.0
+fluid = "none"
+
+[[material]]
+id = 66
+name = "reef"
+category = "natural"
+colour = [0.82, 0.45, 0.4]
+noise_scale = 2.0
+hue_jitter = 25.0
+value_jitter = 0.2
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 3.0
+density = 1500.0
+fluid = "none"

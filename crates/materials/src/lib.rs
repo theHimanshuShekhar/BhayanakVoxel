@@ -329,7 +329,7 @@ fluid = "none"
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 63] = [
+    const IDS: [(u16, &str); 66] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -393,6 +393,9 @@ fluid = "none"
         (61, "crystal amber"),
         (62, "crystal white"),
         (63, "crystal violet"),
+        (64, "podzol"),
+        (65, "packed ice"),
+        (66, "reef"),
     ];
 
     #[test]
@@ -418,8 +421,9 @@ fluid = "none"
                 .filter(|d| d.category == category)
                 .count()
         };
-        // 32 of the decided mix and the eight crystal hues of #204.
-        assert!((28..=40).contains(&count(Category::Natural)));
+        // 32 of the decided mix, the eight crystal hues of #204 and the Materials that the terrain's
+        // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it").
+        assert!((28..=80).contains(&count(Category::Natural)));
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

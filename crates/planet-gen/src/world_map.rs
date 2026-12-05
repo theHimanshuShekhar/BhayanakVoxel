@@ -341,6 +341,73 @@ pub struct ElevationCell {
     j: i32,
     /// The fields at `(i, j)`, `(i + 1, j)`, `(i, j + 1)` and `(i + 1, j + 1)`.
     a: [[f64; 3]; 4],
+    /// The Biome and temperature byte of the same four texels (#294).
+    biomes: [(BiomeId, u8); 4],
+}
+
+/// The Biomes that weigh at a point of the map and how much (#294): the Biomes of the four texels
+/// whose centres surround it, each weighed by the bilinear weight that the elevation has of that
+/// texel, so that the weights are continuous across the map (and across the cube's edges, as the
+/// elevation is) and a texel's own Biome weighs 1 at its centre. See `planet::surface`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blend {
+    /// The Biomes of the texels at `(i, j)`, `(i + 1, j)`, `(i, j + 1)` and `(i + 1, j + 1)`
+    /// (two of them may be one Biome).
+    pub biomes: [BiomeId; 4],
+    /// The weights of the four, which sum to 1.
+    pub weights: [f64; 4],
+    /// The temperature at the point, in degrees Celsius: the four texels' interpolated.
+    pub temperature: f64,
+}
+
+/// The distinct Biomes of a block of texels, at most 4 by 4 (see [`WorldMap::biomes_over`]).
+#[derive(Clone, Copy, Debug)]
+pub struct BiomeSet {
+    ids: [BiomeId; 16],
+    len: usize,
+}
+
+impl BiomeSet {
+    fn new() -> BiomeSet {
+        BiomeSet {
+            ids: [BiomeId(0); 16],
+            len: 0,
+        }
+    }
+
+    fn add(&mut self, id: BiomeId) {
+        if !self.as_slice().contains(&id) {
+            self.ids[self.len] = id;
+            self.len += 1;
+        }
+    }
+
+    /// The Biomes, each once.
+    pub fn as_slice(&self) -> &[BiomeId] {
+        &self.ids[..self.len]
+    }
+}
+
+impl Blend {
+    fn new(biomes: [(BiomeId, u8); 4], fx: f64, fy: f64) -> Blend {
+        let weights = [
+            (1.0 - fx) * (1.0 - fy),
+            fx * (1.0 - fy),
+            (1.0 - fx) * fy,
+            fx * fy,
+        ];
+        let byte: f64 = weights
+            .iter()
+            .zip(&biomes)
+            .map(|(w, &(_, t))| w * f64::from(t))
+            .sum();
+        Blend {
+            biomes: biomes.map(|(id, _)| id),
+            weights,
+            temperature: biomes::TEMPERATURE_MIN
+                + byte * (biomes::TEMPERATURE_MAX - biomes::TEMPERATURE_MIN) / 255.0,
+        }
+    }
 }
 
 impl ElevationCell {
@@ -363,6 +430,17 @@ impl ElevationCell {
             rough,
             drainage,
         })
+    }
+
+    /// What [`WorldMap::blend_at`] says of `direction`, if it is in this cell; else `None`.
+    pub fn blend_at(&self, direction: [f64; 3]) -> Option<Blend> {
+        let (face, x, y) = position(self.size, direction);
+        let (x, y) = (x - 0.5, y - 0.5);
+        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        if (face, i, j) != (self.face, self.i, self.j) {
+            return None;
+        }
+        Some(Blend::new(self.biomes, x - f64::from(i), y - f64::from(j)))
     }
 }
 
@@ -785,6 +863,64 @@ impl WorldMap {
         }
     }
 
+    /// The Biome and temperature byte of texel `(i, j)` of `face`, where either may be one beyond
+    /// the face's edge: the texel across it, and at a cube corner the one across `i`.
+    fn climate_beyond(&self, face: usize, i: i32, j: i32) -> (BiomeId, u8) {
+        let last = self.size as i32 - 1;
+        let (inner_i, inner_j) = (i.clamp(0, last), j.clamp(0, last));
+        let (ci, cj) = (inner_i as u32, inner_j as u32);
+        let at = match (i != inner_i, j != inner_j) {
+            (false, false) => (face, ci, cj),
+            (true, _) => step(self.size, face, ci, cj, usize::from(i > 0)),
+            (false, true) => step(self.size, face, ci, cj, 2 + usize::from(j > 0)),
+        };
+        let texel = self.texel(at.0, at.1, at.2);
+        (texel.biome, texel.temperature)
+    }
+
+    /// The Biomes that weigh at the ray from the Planet's centre along `direction`, and how
+    /// much: the Biomes of the four nearest texel centres by the weights that the elevation is
+    /// interpolated with (#294). Continuous, and a texel's centre is wholly its own Biome.
+    pub fn blend_at(&self, direction: [f64; 3]) -> Blend {
+        let (face, x, y) = position(self.size, direction);
+        let (x, y) = (x - 0.5, y - 0.5);
+        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let at = |di, dj| self.climate_beyond(face, i + di, j + dj);
+        Blend::new(
+            [at(0, 0), at(1, 0), at(0, 1), at(1, 1)],
+            x - f64::from(i),
+            y - f64::from(j),
+        )
+    }
+
+    /// The Biomes that can weigh ([`WorldMap::blend_at`]) at any point in the hull of
+    /// `directions`: those of the texels that the box's points are interpolated between. `None`
+    /// if the box is not over one face or is more than four texels across.
+    pub fn biomes_over(&self, directions: &[[f64; 3]]) -> Option<BiomeSet> {
+        let mut places = directions.iter().map(|&d| position(self.size, d));
+        let (face, x, y) = places.next().expect("directions must not be empty");
+        let cell = |v: f64| (v - 0.5).floor() as i32;
+        let ((mut i0, mut i1), (mut j0, mut j1)) = ((cell(x), cell(x)), (cell(y), cell(y)));
+        for (f, x, y) in places {
+            if f != face {
+                return None;
+            }
+            (i0, i1) = (i0.min(cell(x)), i1.max(cell(x)));
+            (j0, j1) = (j0.min(cell(y)), j1.max(cell(y)));
+        }
+        // The cells from `i0` to `i1` use the texels from `i0` to `i1 + 1`.
+        if i1 + 1 - i0 > 3 || j1 + 1 - j0 > 3 {
+            return None;
+        }
+        let mut set = BiomeSet::new();
+        for j in j0..=j1 + 1 {
+            for i in i0..=i1 + 1 {
+                set.add(self.climate_beyond(face, i, j).0);
+            }
+        }
+        Some(set)
+    }
+
     /// The texel one step from `(face, i, j)`: `side` 0 and 1 are `i - 1` and `i + 1`, 2 and 3 are
     /// `j - 1` and `j + 1`, across a face's edge onto the adjacent face. For tools that walk the map
     /// (the debug images and the statistics of `examples/world_map.rs`).
@@ -951,6 +1087,8 @@ impl WorldMap {
                 i: i0,
                 j: j0,
                 a: [a00, a10, a01, a11],
+                biomes: [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .map(|(di, dj)| self.climate_beyond(face, i0 + di, j0 + dj)),
             }
         })
     }
