@@ -809,6 +809,12 @@ struct App {
     error: Option<Box<dyn Error>>,
 }
 
+/// The latitude, in degrees, of `planet`'s Spawn as the client finds it ([`SPAWN_REACH`]): the one
+/// place that says where the sky is fitted, for the game and for look-dev's day sheet.
+fn spawn_latitude(planet: &Planet) -> f64 {
+    latitude_degrees(planet.spawn(SPAWN_REACH))
+}
+
 /// The Planet's sky as fitted to its Spawn at `ground` (#339): a deterministic function of the
 /// Spawn's latitude, and so of the seed. Until the Planet arrives and says where its Spawn is, there
 /// is only sky to look at, from the equator.

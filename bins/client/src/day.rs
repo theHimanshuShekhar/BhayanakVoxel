@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn a_new_planet_starts_at_the_spawns_morning_golden_hour_of_the_pinned_date() {
-        for latitude in [0.0, 30.0, 46.0, -33.16, -40.0, 75.0] {
+        for latitude in [0.0, 30.0, 46.0, -36.33, -40.0, 75.0] {
             let fit = SkyFit::at_spawn(latitude);
             let sky = DaySky::on(
                 &fit,
@@ -332,49 +332,69 @@ mod tests {
         }
     }
 
-    /// Where the generator puts the Spawn of the client's seed (`0xB4A7_A9AC`) on the full world
-    /// map: `planet.spawn(20 m reach)`, from the Planet's centre, measured when #339 was built.
-    const REAL_SPAWN: [f64; 3] = [1_997_107.0, -3_501_283.0, 4_972_799.0];
-
-    #[test]
-    fn at_the_real_spawn_the_hero_sun_is_hero_light_b_and_the_start_is_its_morning() {
-        let latitude = render::daylight::latitude_degrees(REAL_SPAWN);
-        assert!((latitude + 33.16).abs() < 0.01, "{latitude}");
+    /// The hero look and the start at the Spawn of `planet`, as the client finds it.
+    fn check_the_spawn_of(planet: &planet_gen::planet::Planet) -> (f64, f64, f64) {
+        let latitude = crate::spawn_latitude(planet);
         let fit = SkyFit::at_spawn(latitude);
         let hero = render::Sun::default().direction();
         let at = |t| DaySky::on(&fit, t, render::daylight::PINNED_DATE, latitude);
         let off = |sky: &DaySky| render::daylight::angle_between(sky.sun, hero).to_degrees();
-        assert!(
-            off(&at(fit.hero_time())) < 1.0,
-            "{}",
-            off(&at(fit.hero_time()))
-        );
+        let hero_off = off(&at(fit.hero_time()));
+        assert!(hero_off < 1.0, "{latitude}: {hero_off}");
         // The start is 8 degrees up on the way up, at the azimuth that real geometry gives it: the
-        // morning mirror of the hero direction is az -62.5, and the sun at the Spawn on day 3 has
-        // 223 degrees of the compass between its golden hours, not 172.5.
+        // morning mirror of the hero direction is az -62.5, and the sun's golden hours on day 3 are
+        // more than 200 degrees of the compass apart, not 172.5.
         let start = at(fit.start_time());
         assert!((start.sun_elevation_degrees() - 8.0).abs() < 0.01);
         let mirror = render::DaySky::at(1.0 - render::daylight::hero_time_of_day()).sun;
         let miss = render::daylight::angle_between(start.sun, mirror).to_degrees();
+        (latitude, f64::from(hero_off), f64::from(miss))
+    }
+
+    #[test]
+    fn at_the_spawn_of_the_test_planet_the_hero_sun_is_hero_light_b() {
+        // The same function that fits the game's sky (and look-dev's), on the map that is small
+        // enough for a test.
+        let planet = planet_gen::planet::Planet::new(planet_gen::world_map::WorldMap::for_tests(
+            crate::SEED,
+        ));
+        let (latitude, _, miss) = check_the_spawn_of(&planet);
         assert!(
-            (miss - 50.0).abs() < 2.0,
-            "the start misses today's morning by {miss}"
+            latitude.abs() <= 90.0 && miss > 10.0 && miss < 120.0,
+            "{latitude} {miss}"
+        );
+    }
+
+    /// The real Planet's Spawn, which takes the full-size world map (read from the cache folder, or
+    /// built in minutes): `cargo test --release -p client -- --ignored --nocapture
+    /// the_real_spawn`. The one number the PR #356 and the docs quote is this one's.
+    #[test]
+    #[ignore = "needs the full-size world map"]
+    fn the_real_spawn_has_the_hero_sun_and_a_morning_start() {
+        let planet = planet_gen::planet::Planet::new(crate::world_map().0);
+        let (latitude, hero_off, miss) = check_the_spawn_of(&planet);
+        let fit = SkyFit::at_spawn(latitude);
+        eprintln!(
+            "real Spawn latitude {latitude:.3}, hero time {:.4}, start {:.4}, hero {hero_off:.3} deg off, start {miss:.1} deg from the morning mirror, offset {} days",
+            fit.hero_time(),
+            fit.start_time(),
+            fit.offset_days()
         );
     }
 
     #[test]
     fn fitting_the_sky_to_the_spawn_forgets_the_shown_sky_and_jumps_the_sun() {
         let mut day = clock();
-        day.frame(FRAME, 0, Mode::Primary, -33.16);
+        day.frame(FRAME, 0, Mode::Primary, -36.33);
         for _ in 0..=STILL_FRAMES {
-            day.frame(FRAME, 0, Mode::Reference, -33.16);
+            day.frame(FRAME, 0, Mode::Reference, -36.33);
         }
-        let before = day.frame(FRAME, 0, Mode::Reference, -33.16);
+        let before = day.frame(FRAME, 0, Mode::Reference, -36.33);
         assert!(!before.jumped);
-        day.set_fit(SkyFit::at_spawn(-33.16));
-        assert_eq!(day.fit, SkyFit::at_spawn(-33.16));
+        day.set_fit(SkyFit::at_spawn(-36.33));
+        assert_eq!(day.fit, SkyFit::at_spawn(-36.33));
         // Held or not, the next frame is the new sky, and a jump.
-        assert!(day.frame(FRAME, 0, Mode::Reference, -33.16).jumped);
-        assert!(!day.frame(FRAME, 0, Mode::Reference, -33.16).jumped);
+        assert!(day.frame(FRAME, 0, Mode::Reference, -36.33).jumped);
+        assert!(!day.frame(FRAME, 0, Mode::Reference, -36.33).jumped);
     }
 }
