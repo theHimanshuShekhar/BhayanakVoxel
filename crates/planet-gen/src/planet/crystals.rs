@@ -1776,11 +1776,12 @@ pub(super) mod tests {
         // there without the gate: there are lit places enough to hold candidates. On the map read
         // at a fifth of the height (a 1.5 km peak, on a seed that has some: the landform model's
         // crystal country (#290) is high ground, and only so squashed, on a few seeds, does any
-        // of it lie lit within 2 m of the sea; since the erosion of #291 seed + 27 has 5 such
-        // texels, and of 500 seeds only it and + 214 have 5; + 29, which had 5 before, has 4).
+        // of it lie lit within 2 m of the sea; with the gradient-noise detail of #295 seed + 139
+        // has 9 such texels, and of 500 seeds only it and + 127, + 249, + 345 and + 453 have 5
+        // or more).
         let squashed = Planet::new(
             WorldMap::with_radius(
-                planet().map().seed() + 27,
+                planet().map().seed() + 139,
                 planet().map().size(),
                 planet().map().radius(),
             )

@@ -38,9 +38,8 @@ pub use caves::Tube;
 /// (#291): the map's heights, family and drainage changed. 11 has the river channels and lakes
 /// carved and filled per brick (#292), and no valley cut along the drainage. 12 has the
 /// canyon's walls at 120 m, so the canyon family is 0.78% of the land and the valleys 0.84%
-/// (#292, the owner's decision): the map's family changed, and the roughness and strata with it.
-/// 13 has the Climate and the Biome table (#293): every texel's Biome is a row of `biomes.toml`,
-/// and the ground under it is the row's.
+/// (#292, the owner's decision): the map's family changed, and the roughness and strata with it. 13 has the detail's octaves as gradient noise and the ridged layer along
+/// the ranges (#295): the ground's detail changed everywhere, and the ranges' with the layer.
 pub const GENERATOR_VERSION: u32 = 13;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.

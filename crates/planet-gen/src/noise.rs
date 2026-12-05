@@ -65,6 +65,17 @@
 //!   it is the second-order term of a small box's bound, which only matters where the box is a
 //!   fair share of the cell.) The test `the_hessian_bound_holds_by_finite_differences` checks it.
 //!
+//! **Corner vectors that are not the table's (#295).** [`blend_cell`] is the same blend of
+//! `v_c · d_c` with a vector `v_c` of each corner's own, of length at most `m ≤ 1` (the ridged
+//! detail layer's: a direction along the ground times a strength). The proofs hold for it:
+//! - Value: `|v_c · d_c| ≤ m |d_c|`, so `|n| ≤ m Σ_c W_c |d_c| ≤ m √(3/4) = m UNIT_VALUE_BOUND`, the
+//!   Jensen step of the value bound without its `√2`.
+//! - Gradient: the derivative's `T = v₀ · q₀ + v₁ · q₁` has `|v · q| ≤ m |q| ≤ m top2(q)` (for a
+//!   sorted `|q|` vector `a ≥ b ≥ c`, `c² ≤ b² ≤ ab`, so `a² + b² + c² ≤ (a + b)²`), and `top2` is
+//!   what the proof bounded `g · q` by for the table's gradients, so [`GRADIENT_BOUND`] holds for
+//!   them, times `m`.
+//! - Hessian: the bounds above used `|g_{c,i}| ≤ 1` and `|a_c| ≤ √6`, both true of `v_c` times `m`.
+//!
 //! **A box.** For `x` in a box with centre `c` and half-diagonal `r`, `|F(x) − F(c)| ≤ G r` where
 //! `G` bounds `|∇F|` over the box (the mean value theorem on the segment from `c`, which the box
 //! contains). [`centre_plus_gradient`] is that. A sum of octaves has `G = Σ amplitude · G_octave`,
@@ -76,6 +87,10 @@
 
 /// `|noise| ≤ VALUE_BOUND` everywhere: `√(3/2)`, rounded up. See "Proven bounds".
 pub const VALUE_BOUND: f64 = 1.224_744_871_391_59;
+
+/// `|blend_cell| ≤ UNIT_VALUE_BOUND · m` for corner vectors of length at most `m`: `√(3/4)`, rounded
+/// up. See "Proven bounds".
+pub const UNIT_VALUE_BOUND: f64 = 0.866_025_403_784_44;
 
 /// `|∂ noise / ∂ axis| ≤ AXIS_GRADIENT_BOUND` per unit of the in-cell fraction.
 pub const AXIS_GRADIENT_BOUND: f64 = 4.41;
@@ -183,6 +198,22 @@ fn cell_value(grads: [u8; 8], f: [f64; 3]) -> f64 {
     trilerp([u, v, w], a)
 }
 
+/// The noise of one cell whose eight corners carry the vectors `vectors` (x fastest) instead of
+/// table gradients, at the fraction `f` in the cell: `Σ W_c (v_c · d_c)`. See "Corner vectors that
+/// are not the table's".
+pub fn blend_cell(vectors: &[[f64; 3]; 8], f: [f64; 3]) -> f64 {
+    let [u, v, w] = f.map(|t| fade(t).0);
+    let d = corner_offsets(f);
+    let a: [f64; 8] = std::array::from_fn(|i| dot3(vectors[i], d[i]));
+    trilerp([u, v, w], a)
+}
+
+/// [`blend_cell`] and its gradient with respect to `f`, analytic: the same blend as the table's
+/// ([`cell_value_d`]).
+pub fn blend_cell_d(vectors: &[[f64; 3]; 8], f: [f64; 3]) -> ValueGradient {
+    blend_d(vectors, f)
+}
+
 /// A value and its gradient, for [`cell_value_d`].
 type ValueGradient = (f64, [f64; 3]);
 
@@ -201,9 +232,12 @@ fn trilerp([u, v, w]: [f64; 3], a: [f64; 8]) -> f64 {
 /// the blend of the corners' gradients `g` plus, along each axis, the fade's slope times the
 /// difference of the blends of the two faces across it.
 fn cell_value_d(grads: [u8; 8], f: [f64; 3]) -> ValueGradient {
+    blend_d(&std::array::from_fn(|i| gradient_of(grads[i])), f)
+}
+
+fn blend_d(g: &[[f64; 3]; 8], f: [f64; 3]) -> ValueGradient {
     let [(u, du), (v, dv), (w, dw)] = f.map(fade);
     let d = corner_offsets(f);
-    let g: [[f64; 3]; 8] = std::array::from_fn(|i| gradient_of(grads[i]));
     let a: [f64; 8] = std::array::from_fn(|i| dot3(g[i], d[i]));
     let lerp = |t: f64, a: f64, b: f64| a + t * (b - a);
     // The value, by stages, keeping the ones the slopes need.
@@ -368,6 +402,19 @@ pub fn lattice_range(
     }
     let margin = SLACK * (1.0 + lo.abs().max(hi.abs()));
     Some((lo - margin, hi + margin))
+}
+
+/// How far a noise of corner vectors of length at most `m` can be from its value at the centre of
+/// a box, whose half-extents are `r` (in fractions of the cell), where its gradient there is
+/// `gradient`: the linear part's exact range over a box, and `½ Σ |Hᵢⱼ| rᵢ rⱼ` with each `Hᵢⱼ` at its
+/// greatest (36 on the diagonal and 42 off it, "Proven bounds"), times `m`.
+pub fn taylor_margin(gradient: [f64; 3], r: [f64; 3], m: f64) -> f64 {
+    let linear: f64 = (0..3).map(|a| gradient[a].abs() * r[a]).sum();
+    let quadratic = 0.5
+        * m
+        * (36.0 * (r[0] * r[0] + r[1] * r[1] + r[2] * r[2])
+            + 84.0 * (r[0] * r[1] + r[0] * r[2] + r[1] * r[2]));
+    (linear + quadratic) * (1.0 + SLACK)
 }
 
 /// Bounds on [`lattice_gradient`] over every point of the box of lattice points from `low` to
