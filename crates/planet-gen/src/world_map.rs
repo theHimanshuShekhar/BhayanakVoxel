@@ -311,6 +311,16 @@ pub struct Fields {
     pub drainage: f64,
 }
 
+/// What the ridged detail layer reads of the ground at a place (#295): see [`WorldMap::grain_at`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Grain {
+    /// The map's elevation there, in Voxels (as [`WorldMap::elevation_at`]).
+    pub elevation: f64,
+    /// The slope: the gradient of the elevation along the ground, uphill, in Voxels of rise over
+    /// Voxels of run, so its length is the steepness.
+    pub slope: [f64; 3],
+}
+
 /// Bounds on [`Fields`] over a box.
 #[derive(Clone, Copy, Debug)]
 pub struct FieldRange {
@@ -702,6 +712,51 @@ impl WorldMap {
             lerp(at(0, 1), at(1, 1), fx),
             fy,
         )
+    }
+
+    /// The elevation and the slope of the ground along `direction`: the gradient of the bilinear
+    /// interpolation of [`WorldMap::elevation_at`] (a continuous direction between the texels' own,
+    /// where a stored one would jump at their borders), turned from texel coordinates into a vector
+    /// along the ground by the metric of the face's mapping at the point. Pure `+ - * /` and
+    /// `sqrt`, so the same on every machine (#295).
+    pub(crate) fn grain_at(&self, direction: [f64; 3]) -> Grain {
+        let (face, x, y) = position(self.size, direction);
+        let (x, y) = (x - 0.5, y - 0.5);
+        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (fx, fy) = (x - f64::from(i), y - f64::from(j));
+        let at = |di, dj| self.elevation_beyond(face, i + di, j + dj);
+        let (a00, a10, a01, a11) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        let elevation = lerp(lerp(a00, a10, fx), lerp(a01, a11, fx), fy);
+        let (dx, dy) = (
+            lerp(a10 - a00, a11 - a01, fy),
+            lerp(a01 - a00, a11 - a10, fx),
+        );
+        // The tangent vectors of the face's mapping at the point, one texel along each axis, in
+        // Voxels at sea level.
+        let radius = f64::from(self.radius);
+        let p0 = node(self.size, face, x, y);
+        let along = |p: [f64; 3]| std::array::from_fn::<f64, 3, _>(|k| (p[k] - p0[k]) * radius);
+        let (ex, ey) = (
+            along(node(self.size, face, x + 1.0, y)),
+            along(node(self.size, face, x, y + 1.0)),
+        );
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let (a11, a12, a22) = (dot(ex, ex), dot(ex, ey), dot(ey, ey));
+        let det = a11 * a22 - a12 * a12;
+        if det.abs() < 1e-12 {
+            return Grain {
+                elevation,
+                slope: [0.0; 3],
+            };
+        }
+        // The vector in the span of `ex` and `ey` whose dot with each is the elevation's change
+        // along it.
+        let (u, w) = ((dx * a22 - dy * a12) / det, (dy * a11 - dx * a12) / det);
+        Grain {
+            elevation,
+            slope: std::array::from_fn(|k| u * ex[k] + w * ey[k]),
+        }
     }
 
     /// The elevation of texel `(i, j)` of `face`, where either may be one beyond the face's edge.

@@ -78,6 +78,8 @@ pub const STRATA_DEPTH: i32 = voxels(48.0);
 
 /// The detail's reach, in Voxels, rounded up: how far it moves the ground from the map's.
 const DETAIL_REACH: i32 = detail::REACH as i32 + 1;
+/// The least the detail lowers the ground, in Voxels: without the ridged layer, which only raises it.
+const DETAIL_REACH_DOWN: i32 = detail::REACH_DOWN as i32 + 1;
 
 /// Radius of the molten core of a Planet of `radius` Voxels, in Voxels.
 pub const fn molten_radius(radius: i32) -> i32 {
@@ -92,7 +94,7 @@ pub const fn interior_radius(radius: i32) -> i32 {
 
 /// [`interior_radius`] for a ground that goes as low as `relief` says (#242).
 pub const fn interior_radius_for(radius: i32, relief: Relief) -> i32 {
-    radius - relief.trench - DETAIL_REACH - STRATA_DEPTH
+    radius - relief.trench - DETAIL_REACH_DOWN - STRATA_DEPTH
 }
 
 /// Every Voxel of a Planet of `radius` Voxels is within this many Voxels of its centre: sea
@@ -502,7 +504,9 @@ impl Planet {
         size: f64,
         cache: &mut detail::Cache,
     ) -> rivers::Shaped {
-        let detail = self.detail.height(point, radius, fields, size, cache);
+        let detail = self
+            .detail
+            .height(&self.map, point, radius, fields, size, cache);
         match cache.near(&self.map, point, size) {
             Some(near) => near.shape(point, fields.elevation, detail, size),
             None => rivers::Shaped {
@@ -548,7 +552,7 @@ impl Planet {
     ) -> rivers::Bounds {
         let fields = self.map.field_range(corners);
         let (low, high) = fields.elevation;
-        let (below, above) = self.detail.bounds(corners, size, fields);
+        let (below, above) = self.detail.bounds(&self.map, corners, size, fields);
         match near.map(|near| near.bounds(corners, fields.elevation, (below, above))) {
             Some(b) if b.reached => b,
             _ => rivers::Bounds {
