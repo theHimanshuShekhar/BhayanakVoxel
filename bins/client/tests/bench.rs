@@ -652,6 +652,7 @@ fn the_cloud_cases_report_the_pass_the_frame_and_what_the_march_did() {
             "inside",
             "peak",
             "gap",
+            "towers",
             "orbit"
         ]
     );
