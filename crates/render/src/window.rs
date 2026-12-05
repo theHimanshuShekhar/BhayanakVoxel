@@ -7,7 +7,7 @@ use crate::composite::Composite;
 use crate::cpu::RenderCpu;
 use crate::daylight::{DaySky, LocalFrame, Night};
 use crate::debug_view::DebugView;
-use crate::fallback::{DeviceWatch, Gpu, StartOptions, guarded, start_tracer};
+use crate::fallback::{DeviceWatch, Gpu, StartOptions, start_tracer, switch};
 use crate::look::Look;
 use crate::post::Stages;
 use crate::profiler::Profiler;
@@ -46,6 +46,15 @@ pub struct Renderer {
     /// What the device has of ray queries and why (#260): its features are fixed when it is made,
     /// from the setting of that launch.
     rt_device: RtDevice,
+    /// The adapter the device was made on, which a replacement device (#271) is made on too.
+    adapter: wgpu::Adapter,
+    /// Whether the Planet's first tracer has been built: that build waits for the device, and a
+    /// device lost after it ends the client (#271).
+    planet_built: bool,
+    /// The device was replaced, and egui's textures are not on the new one: see [`Renderer::render`].
+    gui_stale: bool,
+    /// How many devices have replaced the first (#271).
+    replacements: u32,
     /// What the device has said that no error scope took (#271): errors are logged, not panics, and
     /// a lost device is known.
     watch: DeviceWatch,
@@ -122,8 +131,7 @@ impl Renderer {
             StartOptions {
                 timers: true,
                 backend,
-                hide_ray_queries: false,
-                assume_ray_queries: false,
+                ..StartOptions::default()
             },
             scene,
             camera_position,
@@ -157,6 +165,10 @@ impl Renderer {
             tracer,
             rt,
             rt_device,
+            adapter,
+            planet_built: false,
+            gui_stale: false,
+            replacements: 0,
             watch,
             camera_position,
             profiler,
@@ -197,6 +209,34 @@ impl Renderer {
     /// [`Renderer::rt`] says, its acceleration structures made for the new Planet.
     pub fn set_scene(&mut self, scene: &Scene) -> Result<()> {
         self.switch_tracer(scene, self.tracer.backend())?;
+        self.planet_built = true;
+        Ok(())
+    }
+
+    /// Rebuilds the tracer for `scene` on `target` (see [`crate::fallback::switch`]), **and if a
+    /// hardware tracer fails to build, or the device is lost before the Planet's first build, makes
+    /// a new device without ray queries and runs compute** (#271): the failure is logged and kept
+    /// in `rt_device`, so that [`Renderer::rt`] and [`Renderer::rt_note`] say why. The Planet's
+    /// first build waits for the device; later ones do not, so a rebuild does not stall the frame
+    /// thread. A device lost after the first build is the error.
+    fn switch_tracer(&mut self, scene: &Scene, target: RtBackend) -> Result<()> {
+        let replacement = switch(
+            &self.adapter,
+            &self.device,
+            &self.queue,
+            &self.watch,
+            &mut self.tracer,
+            scene,
+            self.camera_position,
+            target,
+            !self.planet_built,
+            &|tracer, device, queue, scene, camera, backend| {
+                tracer.switch_backend(device, queue, scene, camera, backend)
+            },
+        )?;
+        if let Some(replacement) = replacement {
+            self.adopt(replacement);
+        }
         self.rt = self.rt_device.choose(
             self.rt.requested,
             self.device.features(),
@@ -205,39 +245,48 @@ impl Renderer {
         Ok(())
     }
 
-    /// Rebuilds the tracer for `scene` on `target`, **and if a hardware tracer fails to build (or
-    /// the device is lost) runs compute on the same device instead** (#271): the failure is logged
-    /// and kept in `rt_device`, so that [`Renderer::rt`] and [`Renderer::rt_note`] say why. A lost
-    /// device cannot run anything, and that is the error. The build is not waited on, so a rebuild
-    /// of the Planet does not stall the frame thread: what the GPU fails at after it is the next
-    /// check's.
-    fn switch_tracer(&mut self, scene: &Scene, target: RtBackend) -> Result<()> {
-        if target.is_hardware() {
-            let failed = guarded(&self.device, &self.watch, false, || {
-                self.tracer.switch_backend(
-                    &self.device,
-                    &self.queue,
-                    scene,
-                    self.camera_position,
-                    target,
-                )
-            });
-            let Err(why) = failed else {
-                return Ok(());
-            };
-            if let Some(lost) = self.watch.lost() {
-                return Err(format!("the GPU device was lost ({lost}); {why}").into());
-            }
-            eprintln!("warning: the hardware tracer could not be built ({why}); running compute");
-            self.rt_device.build_failed = Some(why);
+    /// Takes the device that replaces one whose hardware tracer failed (#271): the tracer is on it
+    /// already, and everything else that was made on the old device is made again.
+    fn adopt(&mut self, replacement: crate::fallback::Replacement) {
+        let crate::fallback::Replacement {
+            device,
+            queue,
+            watch,
+            why,
+            reduced,
+        } = replacement;
+        self.surface.configure(&device, &self.config);
+        self.profiler = Profiler::new(&device, &queue);
+        self.gui = egui_wgpu::Renderer::new(&device, self.config.format, Default::default());
+        self.gui_stale = true;
+        self.replacements += 1;
+        self.composite = Composite::new(&device, self.config.format);
+        self.device = device;
+        self.queue = queue;
+        self.watch = watch;
+        self.recreate_target();
+        self.rt_device.on_device = false;
+        self.rt_device.build_failed = Some(why);
+        if reduced.is_some() {
+            self.rt_device.reduced = reduced;
         }
-        self.tracer.switch_backend(
-            &self.device,
-            &self.queue,
-            scene,
-            self.camera_position,
-            RtBackend::Compute,
-        )
+    }
+
+    /// Why the device was lost, if it was: the frame loop asks every frame (one atomic load until
+    /// it is) and ends the client with the reason, since nothing can be drawn on a lost device.
+    /// Before the Planet's first build a lost device is replaced instead ([`Renderer::set_scene`]).
+    pub fn device_lost(&self) -> Option<String> {
+        if self.planet_built {
+            self.watch.lost()
+        } else {
+            None
+        }
+    }
+
+    /// How many errors the device has had that no error scope took (#271): logged for the first
+    /// few, then only counted. The overlay shows it.
+    pub fn gpu_errors(&self) -> u64 {
+        self.watch.error_count()
     }
 
     /// Which way rays find the Planet: what the player asked for and what runs, and why not the
@@ -520,6 +569,18 @@ impl Renderer {
     /// `gui` is what egui drew this frame, with the context that drew it, to paint over the
     /// image. Pass `None` to draw no overlay at all: nothing of egui is run or painted.
     pub fn render(&mut self, camera: &Camera, mut gui: Option<(&egui::Context, egui::FullOutput)>) {
+        if self.gui_stale
+            && let Some((ctx, _)) = &gui
+        {
+            // The new device has none of egui's textures (the font atlas), which egui sends once.
+            resend_egui_textures(ctx, self.replacements);
+            self.gui_stale = false;
+            // This frame has no overlay: egui sends the atlas with its next pass.
+            if let Some((_, output)) = &mut gui {
+                output.textures_delta.clear();
+            }
+            gui = None;
+        }
         // egui sends each texture change once, so it is applied even if the frame is skipped.
         let freed = gui.as_mut().map(|(_, output)| {
             for (id, deltas) in std::mem::take(&mut output.textures_delta.set) {
@@ -624,6 +685,20 @@ impl Renderer {
 }
 
 /// The attachment of a render pass that draws to `view` and keeps the result.
+/// Makes `ctx` send its textures (the font atlas) again with the next pass, for a device that has
+/// none (#271): new font definitions make egui rebuild its fonts, and a rebuilt atlas goes out in
+/// full. egui does nothing for definitions equal to what it has, so each replacement adds an unused
+/// font of its own, named by `generation`.
+fn resend_egui_textures(ctx: &egui::Context, generation: u32) {
+    let mut fonts = egui::FontDefinitions::default();
+    if let Some(data) = fonts.font_data.values().next().cloned() {
+        fonts
+            .font_data
+            .insert(format!("after device replacement {generation}"), data);
+    }
+    ctx.set_fonts(fonts);
+}
+
 fn color_attachment(
     view: &wgpu::TextureView,
     load: wgpu::LoadOp<wgpu::Color>,
@@ -637,4 +712,45 @@ fn color_attachment(
             store: wgpu::StoreOp::Store,
         },
     })]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The font atlas goes out in full again after `resend_egui_textures`, once per call, with
+    /// no other change to what egui draws.
+    #[test]
+    fn egui_sends_its_font_atlas_again_after_a_device_replacement() {
+        let ctx = egui::Context::default();
+        let pass = |ctx: &egui::Context| {
+            ctx.run_pass(egui::RawInput::default(), |ctx| {
+                egui::Area::new(egui::Id::unique("a")).show(ctx, |ui| {
+                    ui.label("text");
+                });
+            })
+        };
+        let atlas_sets = |mut out: egui::FullOutput| {
+            let sets = out
+                .textures_delta
+                .set
+                .iter()
+                .filter(|(id, deltas)| {
+                    **id == egui::TextureId::default() && deltas.iter().any(|d| d.pos.is_none())
+                })
+                .count();
+            out.textures_delta.clear();
+            sets
+        };
+        assert_eq!(atlas_sets(pass(&ctx)), 1, "the first pass sends it");
+        assert_eq!(atlas_sets(pass(&ctx)), 0, "and then it is not sent again");
+        for generation in 1..=2 {
+            resend_egui_textures(&ctx, generation);
+            let mut sent = atlas_sets(pass(&ctx));
+            if sent == 0 {
+                sent = atlas_sets(pass(&ctx));
+            }
+            assert_eq!(sent, 1, "replacement {generation} sends the atlas in full");
+        }
+    }
 }

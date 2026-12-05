@@ -15,29 +15,41 @@
 //! - [`start_tracer`] is [`start`] on real devices; its `build` is the seam where the tests inject
 //!   failures (a window cannot be made on CI).
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::scene::Scene;
 use crate::tracer::Tracer;
-use crate::{Result, RtBackend, RtChoice, RtDevice, request_gpu_for};
+use crate::{Result, RtBackend, RtChoice, RtDevice, make_device, request_gpu_for, request_on};
 
-/// How many uncaptured errors the watch keeps: a broken pass can make one a frame.
+/// How many uncaptured errors the watch keeps for [`guarded`] to quote: a broken pass can make one
+/// a frame.
 const KEPT_ERRORS: usize = 16;
+
+/// How many uncaptured errors are logged; the rest are counted, and the overlay shows the count.
+pub const LOGGED_ERRORS: u64 = 5;
 
 #[derive(Default)]
 struct Seen {
     /// What wgpu reported outside every error scope, oldest first, up to [`KEPT_ERRORS`].
     errors: Vec<String>,
-    /// How many there were, kept or not.
-    error_count: u64,
     /// Why the device was lost, if it was.
     lost: Option<String>,
+}
+
+#[derive(Default)]
+struct Record {
+    seen: Mutex<Seen>,
+    /// How many errors there were, kept or not: read every frame by the overlay, so no lock.
+    error_count: AtomicU64,
+    /// Whether the device was lost: read every frame by the frame loop, so no lock.
+    lost: AtomicBool,
 }
 
 /// What a device has said that no error scope took (#271). Clones share one record.
 #[derive(Clone, Default)]
 pub struct DeviceWatch {
-    seen: Arc<Mutex<Seen>>,
+    record: Arc<Record>,
 }
 
 impl std::fmt::Debug for DeviceWatch {
@@ -50,46 +62,62 @@ impl std::fmt::Debug for DeviceWatch {
 }
 
 impl DeviceWatch {
-    /// Makes `device` report to a new watch: **an error that no scope takes is logged, not a
-    /// panic** (wgpu's default), and a lost device is recorded and logged. Only the game's window
-    /// calls this: a test's device keeps the panic, which is how a test notices a validation error.
+    /// Makes `device` report to a new watch: **an error that no scope takes is counted, and the
+    /// first [`LOGGED_ERRORS`] are logged, not a panic** (wgpu's default), and a lost device is
+    /// recorded and logged. Only the game's window calls this: a test's, the bench's and the
+    /// goldens' devices keep the panic, which is how they notice a validation error.
     pub fn install(device: &wgpu::Device) -> Self {
         let watch = Self::default();
-        let seen = Arc::clone(&watch.seen);
+        let record = Arc::clone(&watch.record);
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-            eprintln!("warning: GPU error, carrying on: {error}");
-            let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
-            seen.error_count += 1;
+            let n = record.error_count.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= LOGGED_ERRORS {
+                eprintln!("warning: GPU error, carrying on ({n}): {error}");
+                if n == LOGGED_ERRORS {
+                    eprintln!("warning: further GPU errors are counted (the overlay shows how many), not logged");
+                }
+            }
+            let mut seen = record.seen.lock().unwrap_or_else(|e| e.into_inner());
             if seen.errors.len() < KEPT_ERRORS {
                 seen.errors.push(error.to_string());
             }
         }));
-        let seen = Arc::clone(&watch.seen);
+        let record = Arc::clone(&watch.record);
         device.set_device_lost_callback(move |reason, message| {
             // A device that is dropped on purpose (the one that a failed hardware tracer
             // replaces) says Destroyed: not news.
             if reason != wgpu::DeviceLostReason::Destroyed {
                 eprintln!("warning: GPU device lost ({reason:?}): {message}");
             }
-            let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+            let mut seen = record.seen.lock().unwrap_or_else(|e| e.into_inner());
             seen.lost
                 .get_or_insert_with(|| format!("{reason:?}: {message}"));
+            record.lost.store(true, Ordering::Release);
         });
         watch
     }
 
-    /// Why the device was lost, if it was.
+    /// Why the device was lost, if it was. One atomic load while it is not: the frame loop asks
+    /// every frame.
     pub fn lost(&self) -> Option<String> {
+        if !self.record.lost.load(Ordering::Acquire) {
+            return None;
+        }
         self.lock().lost.clone()
     }
 
     /// How many errors the device has had that no error scope took.
     pub fn error_count(&self) -> u64 {
-        self.lock().error_count
+        self.record.error_count.load(Ordering::Relaxed)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Seen> {
-        self.seen.lock().unwrap_or_else(|e| e.into_inner())
+        self.record.seen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Forgets the errors kept so far (the count stays).
+    fn clear_errors(&self) {
+        self.lock().errors.clear();
     }
 
     /// Takes the errors kept so far.
@@ -113,6 +141,8 @@ pub fn guarded<T>(
     wait: bool,
     build: impl FnOnce() -> Result<T>,
 ) -> std::result::Result<T, String> {
+    // What the device said before this build is not this build's.
+    watch.clear_errors();
     let earlier = watch.error_count();
     let scopes = [
         device.push_error_scope(wgpu::ErrorFilter::Validation),
@@ -206,18 +236,16 @@ pub type TracerBuild<'a> =
     dyn Fn(&wgpu::Device, &wgpu::Queue, &Scene, [f64; 3], RtBackend) -> Result<Tracer> + 'a;
 
 /// What a launch asks of [`start_tracer`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct StartOptions {
     /// Whether the device has timestamp queries where the adapter does.
     pub timers: bool,
     /// The player's setting.
     pub backend: RtBackend,
-    /// Takes the adapter to have no ray queries (a test of the fallback through the real device
-    /// request).
-    pub hide_ray_queries: bool,
     /// **For tests:** takes the adapter to have ray queries, though it may not (CI's lavapipe may
     /// not), so that the hardware tracer's build is tried, and a test's `build` fails it. The
     /// device is then made without the features, and `build` must not need them.
+    #[cfg(test)]
     pub assume_ray_queries: bool,
 }
 
@@ -242,14 +270,10 @@ pub fn start_tracer(
             } else {
                 options.backend
             };
-            let (adapter, device, queue, mut rt, mut rt_device) = request_gpu_for(
-                instance,
-                surface,
-                options.timers,
-                asked,
-                options.hide_ray_queries,
-            )?;
+            let (adapter, device, queue, mut rt, mut rt_device) =
+                request_gpu_for(instance, surface, options.timers, asked, false)?;
             let watch = DeviceWatch::install(&device);
+            #[cfg(test)]
             if options.assume_ray_queries && failure.is_none() && asked.is_hardware() {
                 rt.active = asked;
                 rt.fallback = None;
@@ -273,15 +297,117 @@ pub fn start_tracer(
             ))
         },
         |gpu, active| {
-            let make = || build(&gpu.device, &gpu.queue, scene, camera, active);
-            if active.is_hardware() {
-                guarded(&gpu.device, &gpu.watch, true, make)
-            } else {
-                make().map_err(|e| e.to_string())
-            }
+            // Both are guarded (#271): the handler that logs instead of panicking is on this
+            // device, and a compute build that raises an error must be an error, as it was a panic.
+            guarded(&gpu.device, &gpu.watch, true, || {
+                build(&gpu.device, &gpu.queue, scene, camera, active)
+            })
         },
     )?;
     Ok((gpu, tracer))
+}
+
+/// How a tracer is rebuilt on a device for a scene and a backend: [`Tracer::switch_backend`], or a
+/// test's failure.
+pub type SwitchBuild<'a> = dyn Fn(&mut Tracer, &wgpu::Device, &wgpu::Queue, &Scene, [f64; 3], RtBackend) -> Result<()>
+    + 'a;
+
+/// The device that replaces one whose hardware tracer failed to build (#271), and the tracer is on
+/// it (see [`switch`]).
+pub struct Replacement {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub watch: DeviceWatch,
+    /// Why the hardware build failed.
+    pub why: String,
+    /// Why the new device was made with the fewest demands, if it was.
+    pub reduced: Option<String>,
+}
+
+/// Rebuilds `tracer` for `scene` on the backend `target`, on the device the window has, and
+/// **survives a hardware tracer that fails** (#271), as [`start`] does for the first build:
+///
+/// - `first` is the Planet's first build (the one that runs once, during loading, with the
+///   Planet's real BLAS and TLAS): it is guarded and **waited for**, so a build that fails on the
+///   GPU, or loses the device, shows here and not as a frozen window. Later rebuilds (a change of
+///   the setting) are guarded and not waited for: a wait would stall the frame thread.
+/// - A hardware build that fails, or a device that was lost before the first build, gives
+///   `Ok(Some(replacement))`: a new device without the experimental features, with compute built
+///   on it by `build`. The caller adopts it (it owns the surface and the rest).
+/// - A device that was lost after the first build is an error: it ends the client with the reason.
+/// - A compute build that fails, on either device, is an error naming the cause.
+///
+/// `Ok(None)` is a build that worked, on the device as it was.
+#[allow(clippy::too_many_arguments)]
+pub fn switch(
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    watch: &DeviceWatch,
+    tracer: &mut Tracer,
+    scene: &Scene,
+    camera: [f64; 3],
+    target: RtBackend,
+    first: bool,
+    build: &SwitchBuild<'_>,
+) -> Result<Option<Replacement>> {
+    let lost_error = |lost: String| -> Box<dyn std::error::Error> {
+        format!("the GPU device was lost ({lost})").into()
+    };
+    let why = if let Some(lost) = watch.lost() {
+        if !first {
+            return Err(lost_error(lost));
+        }
+        format!("the device was lost ({lost})")
+    } else {
+        match guarded(device, watch, first, || {
+            build(tracer, device, queue, scene, camera, target)
+        }) {
+            Ok(()) => return Ok(None),
+            Err(why) if !target.is_hardware() => {
+                return Err(format!("the compute tracer could not be built ({why})").into());
+            }
+            Err(why) => match watch.lost() {
+                Some(lost) if !first => return Err(lost_error(format!("{lost}; {why}"))),
+                _ => why,
+            },
+        }
+    };
+    eprintln!(
+        "warning: the {} could not be built ({why}); making a device without ray queries and \
+         running compute",
+        if target.is_hardware() {
+            "hardware tracer"
+        } else {
+            "device"
+        }
+    );
+    let made = make_device(false, |demands| request_on(adapter, demands, true))?;
+    let (new_device, new_queue) = made.device;
+    let new_watch = DeviceWatch::install(&new_device);
+    guarded(&new_device, &new_watch, true, || {
+        build(
+            tracer,
+            &new_device,
+            &new_queue,
+            scene,
+            camera,
+            RtBackend::Compute,
+        )
+    })
+    .map_err(|again| {
+        format!(
+            "the compute tracer could not be built either ({again}), after the hardware \
+             tracer failed ({why})"
+        )
+    })?;
+    Ok(Some(Replacement {
+        device: new_device,
+        queue: new_queue,
+        watch: new_watch,
+        why,
+        reduced: made.reduced,
+    }))
 }
 
 #[cfg(test)]
@@ -485,7 +611,6 @@ mod tests {
             StartOptions {
                 timers: false,
                 backend,
-                hide_ray_queries: false,
                 assume_ray_queries: true,
             },
             &Scene::default(),
@@ -561,6 +686,48 @@ mod tests {
         assert!(gpu.watch.lost().is_none());
     }
 
+    /// A compute build that raises a wgpu error is an error, not a launch with a broken tracer that
+    /// the log-only handler let through (the reviewer's case): the compute setting, the low-end
+    /// profile and the fallback's own device are all this.
+    #[test]
+    fn a_compute_build_that_raises_a_validation_error_is_the_launch_error() {
+        let invalid_buffer = |device: &wgpu::Device,
+                              queue: &wgpu::Queue,
+                              scene: &Scene,
+                              camera: [f64; 3],
+                              backend: RtBackend| {
+            let _ = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("injected"),
+                size: 16,
+                usage: wgpu::BufferUsages::empty(),
+                mapped_at_creation: false,
+            });
+            Tracer::on_backend(device, queue, scene, camera, backend)
+        };
+        let error = start_with(RtBackend::Compute, &invalid_buffer)
+            .err()
+            .expect("a validation error in the compute build ends the launch");
+        assert!(error.to_string().contains("alidation"), "{error}");
+        // After a failed hardware build the compute build on the new device is guarded the same
+        // way: the error names both.
+        let error = start_with(
+            RtBackend::Hardware,
+            &|device, queue, scene, camera, backend| {
+                if backend.is_hardware() {
+                    return Err("injected hardware failure".into());
+                }
+                invalid_buffer(device, queue, scene, camera, backend)
+            },
+        )
+        .err()
+        .expect("both builds failed");
+        let error = error.to_string();
+        assert!(
+            error.contains("injected hardware failure") && error.contains("alidation"),
+            "{error}"
+        );
+    }
+
     /// The guard on its own: an error scope's error, a loss and a panic are each an `Err`, and a
     /// build with none is its value.
     #[test]
@@ -612,5 +779,195 @@ mod tests {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         assert_eq!(watch.error_count(), 1);
         assert!(watch.lost().is_none());
+    }
+
+    // ---- The Planet's first build, and the rebuilds after it ----
+
+    /// The rebuild of a tracer with `injected` put into a hardware target's build, as
+    /// [`failing`] does for the first: a compute target builds as it would.
+    fn failing_switch(
+        injected: Injected,
+    ) -> impl Fn(&mut Tracer, &wgpu::Device, &wgpu::Queue, &Scene, [f64; 3], RtBackend) -> Result<()>
+    {
+        let fail = failing(injected);
+        move |tracer, device, queue, scene, camera, backend| {
+            let built = fail(device, queue, scene, camera, backend)?;
+            // The compute tracer that `failing` makes stands for the hardware one that worked.
+            *tracer = built;
+            Ok(())
+        }
+    }
+
+    fn a_compute_launch() -> (Gpu, Tracer) {
+        start_with(RtBackend::Compute, &Tracer::on_backend).unwrap()
+    }
+
+    fn switch_with(
+        gpu: &Gpu,
+        tracer: &mut Tracer,
+        target: RtBackend,
+        first: bool,
+        build: &SwitchBuild<'_>,
+    ) -> Result<Option<Replacement>> {
+        switch(
+            &gpu.adapter,
+            &gpu.device,
+            &gpu.queue,
+            &gpu.watch,
+            tracer,
+            &Scene::default(),
+            [0.0; 3],
+            target,
+            first,
+            build,
+        )
+    }
+
+    /// #271 item 2: the Planet's first hardware build, which waits, fails in each way (and a device
+    /// is lost at it): a new device without the experimental features, compute on it, the reason
+    /// kept, and no error for the client to exit on.
+    #[test]
+    fn the_planets_first_hardware_build_that_fails_or_loses_the_device_is_replaced_by_compute() {
+        for injected in [
+            Injected::Blas,
+            Injected::Tlas,
+            Injected::Pipeline,
+            Injected::DeviceLost,
+            Injected::Panic,
+            Injected::Error,
+        ] {
+            let (gpu, mut tracer) = a_compute_launch();
+            let replacement = switch_with(
+                &gpu,
+                &mut tracer,
+                RtBackend::Hardware,
+                true,
+                &failing_switch(injected),
+            )
+            .unwrap_or_else(|e| panic!("{injected:?} ended the client: {e}"))
+            .unwrap_or_else(|| panic!("{injected:?}: the failed build was not replaced"));
+            assert_eq!(tracer.backend(), RtBackend::Compute, "{injected:?}");
+            assert!(replacement.watch.lost().is_none());
+            assert!(
+                !replacement
+                    .device
+                    .features()
+                    .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+            );
+            assert!(!replacement.why.is_empty(), "{injected:?}");
+        }
+    }
+
+    /// A device lost before the Planet's first build (while it loaded) is replaced at the build;
+    /// after it, it is the error that ends the client, and a later rebuild checks the flag too.
+    #[test]
+    fn a_lost_device_is_replaced_before_the_first_build_and_the_error_after_it() {
+        let lose = |gpu: &Gpu| {
+            gpu.queue.submit([]);
+            gpu.device.destroy();
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            assert!(gpu.watch.lost().is_some());
+        };
+        let works = |tracer: &mut Tracer,
+                     device: &wgpu::Device,
+                     queue: &wgpu::Queue,
+                     scene: &Scene,
+                     camera: [f64; 3],
+                     backend: RtBackend|
+         -> Result<()> {
+            *tracer = Tracer::on_backend(device, queue, scene, camera, backend)?;
+            Ok(())
+        };
+        // During loading: replaced, and the new device is whole.
+        let (gpu, mut tracer) = a_compute_launch();
+        lose(&gpu);
+        let replacement = switch_with(&gpu, &mut tracer, RtBackend::Compute, true, &works)
+            .unwrap()
+            .expect("replaced");
+        assert!(replacement.why.contains("lost"), "{}", replacement.why);
+        assert!(replacement.watch.lost().is_none());
+        // After the first build: the error, with the reason, for any target, without a build.
+        for target in [RtBackend::Compute, RtBackend::Hardware] {
+            let (gpu, mut tracer) = a_compute_launch();
+            lose(&gpu);
+            let error = switch_with(&gpu, &mut tracer, target, false, &works)
+                .err()
+                .expect("a lost device after the first build ends the client")
+                .to_string();
+            assert!(error.contains("device was lost"), "{error}");
+        }
+    }
+
+    /// After the first build a failed hardware rebuild (a change of the setting) is still replaced
+    /// when the device is whole, and a compute build that fails is the error, with its cause, on
+    /// the first build and after.
+    #[test]
+    fn a_later_rebuild_that_fails_is_replaced_for_hardware_and_an_error_for_compute() {
+        let (gpu, mut tracer) = a_compute_launch();
+        let replacement = switch_with(
+            &gpu,
+            &mut tracer,
+            RtBackend::Hardware,
+            false,
+            &failing_switch(Injected::Tlas),
+        )
+        .unwrap()
+        .expect("replaced");
+        assert!(replacement.why.contains("alidation"), "{}", replacement.why);
+
+        let broken = |_: &mut Tracer,
+                      device: &wgpu::Device,
+                      _: &wgpu::Queue,
+                      _: &Scene,
+                      _: [f64; 3],
+                      _: RtBackend|
+         -> Result<()> {
+            let _ = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("injected"),
+                size: 16,
+                usage: wgpu::BufferUsages::empty(),
+                mapped_at_creation: false,
+            });
+            Ok(())
+        };
+        for first in [true, false] {
+            let (gpu, mut tracer) = a_compute_launch();
+            let error = switch_with(&gpu, &mut tracer, RtBackend::Compute, first, &broken)
+                .err()
+                .expect("a failed compute build is the error")
+                .to_string();
+            assert!(
+                error.contains("compute tracer could not be built"),
+                "{error}"
+            );
+        }
+    }
+
+    /// The watch counts what no scope takes, and the log is throttled: the count goes on past
+    /// the logged ones, and `guarded` quotes only its own build's errors.
+    #[test]
+    fn the_watch_counts_past_what_it_logs_and_a_guard_quotes_only_its_own_errors() {
+        let (_, device, ..) =
+            crate::request_gpu_for(shared_instance(), None, false, RtBackend::Compute, false)
+                .unwrap();
+        let watch = DeviceWatch::install(&device);
+        let bad = || {
+            let _ = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 16,
+                usage: wgpu::BufferUsages::empty(),
+                mapped_at_creation: false,
+            });
+        };
+        for _ in 0..(LOGGED_ERRORS + 3) {
+            bad();
+        }
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        assert_eq!(watch.error_count(), LOGGED_ERRORS + 3);
+        // An old error is not the next guarded build's.
+        let failed = guarded(&device, &watch, true, || -> Result<()> {
+            Err("mine".into())
+        });
+        assert_eq!(failed.unwrap_err(), "mine");
     }
 }
