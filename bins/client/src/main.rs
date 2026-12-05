@@ -35,7 +35,7 @@ use net::{EditMode, Leash};
 use planet_gen::planet::Planet;
 use planet_gen::world_map::{WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap};
 use render::cpu::{CpuBreakdown, Row};
-use render::daylight::hero_time_of_day;
+use render::daylight::{SkyFit, latitude_degrees};
 use render::lod::{self, Bands};
 use render::overlay::{self, Controls, DayControls, Hud, HudEvent, LodInfo, SceneMemory};
 use render::scene::Bound;
@@ -809,6 +809,19 @@ struct App {
     error: Option<Box<dyn Error>>,
 }
 
+/// The latitude, in degrees, of `planet`'s Spawn as the client finds it ([`SPAWN_REACH`]): the one
+/// place that says where the sky is fitted, for the game and for look-dev's day sheet.
+fn spawn_latitude(planet: &Planet) -> f64 {
+    latitude_degrees(planet.spawn(SPAWN_REACH))
+}
+
+/// The Planet's sky as fitted to its Spawn at `ground` (#339): a deterministic function of the
+/// Spawn's latitude, and so of the seed. Until the Planet arrives and says where its Spawn is, there
+/// is only sky to look at, from the equator.
+fn sky_fit(ground: Option<[f64; 3]>) -> SkyFit {
+    SkyFit::at_spawn(ground.map_or(0.0, latitude_degrees))
+}
+
 /// A camera [`SPAWN_HEIGHT`] above `ground`, a point on the Planet's ground, with the horizon
 /// level to the Planet's radial up, heading along the ground the way
 /// [`planet_gen::planet::tangents`] says, and pitched down to [`SPAWN_PITCH`].
@@ -900,12 +913,17 @@ impl App {
             dig_seconds: 0.0,
             bindings,
             modifiers: Mods::default(),
-            // The morning's golden hour: the sun where hero light B has it, on its way up (the
-            // evening's would be a minute from sunset, at the default pace).
-            day: DayClock::new(WorldClock::new(
-                1.0 - hero_time_of_day(),
-                DEFAULT_DAY_LENGTH_SECONDS,
-            )),
+            // A new Planet's clock: day 3 after the Spawn hemisphere's spring equinox (late
+            // spring), at the morning's golden hour of the Spawn (the evening's, where hero light B
+            // is, would be a minute from sunset at the default pace). The fit moves to the Spawn's
+            // own latitude when the Planet arrives ([`App::poll_loading`]).
+            day: {
+                let fit = sky_fit(None);
+                DayClock::new(
+                    WorldClock::new(fit.start_time(), DEFAULT_DAY_LENGTH_SECONDS),
+                    fit,
+                )
+            },
             bias: default_bias(),
             still: Stillness::default(),
             title: String::new(),
@@ -1002,6 +1020,14 @@ impl App {
                     world.set_buffer_limit(renderer.buffer_limit_words());
                 }
                 world.spawn(spawn_point)?;
+                // The sky is fitted to the Spawn (#339): its hemisphere's calendar and its golden
+                // hour and bearing, so that the hero look holds there. A clock that nobody has
+                // set yet starts at the Spawn's morning golden hour.
+                let fit = sky_fit(Some(loaded.ground));
+                self.day.set_fit(fit);
+                if self.day.clock().epoch() == 0 {
+                    self.day.clock_mut().set_time_of_day(fit.start_time());
+                }
                 self.spawn = Some(loaded.ground);
                 self.world = Some(world);
                 self.filling_since = Some(Instant::now());
@@ -1280,9 +1306,14 @@ impl App {
             .renderer
             .as_ref()
             .map_or((0, 0), Renderer::reference_size);
-        let drive = self
-            .day
-            .frame(seconds, (self.camera, self.bias, edits, size), mode);
+        // The sun's path is tilted by the latitude of the point under the camera, at every height.
+        let latitude = latitude_degrees(self.camera.position);
+        let drive = self.day.frame(
+            seconds,
+            (self.camera, self.bias, edits, size),
+            mode,
+            latitude,
+        );
         if let Some(renderer) = &mut self.renderer {
             renderer.set_day_sky(drive.sky, drive.jumped);
         }
@@ -1339,6 +1370,7 @@ impl App {
                 hours: (self.day.clock().time_of_day() * f64::from(DayControls::HOURS)) as f32,
                 day_minutes: (self.day.clock().day_length_seconds() / 60.0) as f32,
                 paused: self.day.clock().is_paused(),
+                date: self.day.clock().date(),
             },
             stages: renderer.stages(),
             bias: self.bias,
@@ -1429,6 +1461,9 @@ impl App {
         }
         if controls.day.paused != before.day.paused {
             day.set_paused(controls.day.paused);
+        }
+        if controls.day.date != before.day.date {
+            day.set_date(controls.day.date);
         }
         if controls.bias != before.bias
             && let Err(err) = self.set_bias(controls.bias)

@@ -23,7 +23,7 @@ use brick_store::{BrickStore, VOXELS_PER_METRE};
 use planet_gen::planet::Planet;
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 use render::LocalFrame;
-use render::daylight::hero_time_of_day;
+use render::daylight::{PINNED_DATE, SkyFit, YEAR_DAYS};
 use render::lod::Bands;
 use render::sun::DEFAULT_ANGULAR_RADIUS;
 use render::{Camera, DaySky, Look, NormalBias, Offscreen, Resolution, Stages, Sun, ToneCurve};
@@ -56,20 +56,24 @@ pub(super) const CAVE_SPP_FACTOR: u32 = 4;
 const DAY_SHOTS: [&str; 3] = ["meadow", "pull-out to the Planet", "crystal cave, cyan"];
 
 /// The day sheet's times of day, as fractions of the day: dawn, the golden hour (hero light B's
-/// sun, on its way down), noon, dusk and night.
-fn day_times() -> [(&'static str, f64); 5] {
+/// sun, on its way down: the Spawn's golden hour of the fit), noon, dusk and night.
+fn day_times(fit: &SkyFit) -> [(&'static str, f64); 5] {
     [
         ("dawn", 0.255),
-        ("golden hour", hero_time_of_day()),
+        ("golden hour", fit.hero_time()),
         ("noon", 0.5),
         ("dusk", 0.78),
         ("night", 0.92),
     ]
 }
 
-const USAGE: &str = "usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day] [--untinted] [--shot NAME]...\n  \
+const USAGE: &str = "usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day [--date N] [--latitude DEG]] [--untinted] [--shot NAME]...\n  \
 --day (#203): instead of the combinations, the world clock's sky at dawn, the golden hour, noon, dusk and night\n  \
-(Reference and settled Primary) from the meadow, from orbit (the Zoom's far end) and in the cyan crystal cave\n  \
+(Reference and settled Primary) at day 3 (late spring) and the Spawn of the Planet it runs on (the client's own, 36.3 degrees south), where the sun at\n  \
+the golden hour is today's hero light B, or at --date N (0 to 15 from the Spawn hemisphere's spring equinox) and\n  \
+--latitude DEG (#339: with --day only), from the meadow, from orbit (the Zoom's far end) and in the cyan crystal cave.\n  \
+Look-dev pins the latitude for every shot (the sky of the shot is that of the latitude, whatever the Planet's) and fits\n  \
+the sky to a Spawn at that latitude, so a --latitude is a Planet whose Spawn is there\n  \
 (on lavapipe: client lookdev --out DIR --day --size 480x270 --spp 16)\n  \
 the 4090: client.exe lookdev --out DIR [--compare OLD_SHEET_DIR]   (1280x720, 64 spp)\n  \
 --gi (#54): instead of the combinations, each shot (and the emissive room) at the game's settings as the Reference\n  \
@@ -165,6 +169,15 @@ pub struct Options {
     /// The day sheet (#203): the sky of the world clock at dawn, the golden hour, noon, dusk and
     /// night, in both views, from the ground, from orbit and in a cave, in place of the combinations.
     pub day: bool,
+    /// The date of the Year (0 to 15, counted from the spring equinox) and the latitude, in degrees,
+    /// that the day sheet's sky is of (#339). They default to the pinned ones: day 3, late spring,
+    /// at the Spawn of the Planet it runs on (`None`: the client's `spawn_latitude` of it), where the
+    /// sun at the golden hour is today's hero light B to within a degree. The date is a jump of the World clock's date and the
+    /// latitude is the point under the camera's, for a look at the winter sun or a sky over a pole.
+    /// The sky is fitted to a Spawn at that latitude, as the game's is to the Planet's, and the
+    /// latitude is pinned for every shot of the sheet.
+    pub date: u32,
+    pub latitude: Option<f64>,
     /// The GI sheet (#54): each shot, and the emissive room, as the Reference has it, as Primary was
     /// with the flat ambient, and as Primary is with the radiance cache, in place of the
     /// combinations.
@@ -191,6 +204,8 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         descent_frames: 12,
         atmosphere: false,
         day: false,
+        date: PINNED_DATE,
+        latitude: None,
         gi: false,
         untinted: false,
         only: Vec::new(),
@@ -198,6 +213,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         short: false,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
+    let (mut have_date, mut have_latitude) = (false, false);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = |what: &str| args.next().ok_or(format!("{arg} needs {what}\n{USAGE}"));
@@ -219,6 +235,26 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--short" => options.short = true,
             "--atmosphere" => options.atmosphere = true,
             "--day" => options.day = true,
+            "--date" => {
+                have_date = true;
+                let date: u32 = value("a day of the Year")?
+                    .parse()
+                    .map_err(|_| "--date is a day of the Year, 0 to 15")?;
+                if date >= YEAR_DAYS {
+                    return Err(format!("--date is a day of the Year, 0 to 15\n{USAGE}"));
+                }
+                options.date = date;
+            }
+            "--latitude" => {
+                have_latitude = true;
+                let latitude: f64 = value("degrees")?
+                    .parse()
+                    .map_err(|_| "--latitude is degrees, -90 to 90")?;
+                if !(-90.0..=90.0).contains(&latitude) {
+                    return Err(format!("--latitude is degrees, -90 to 90\n{USAGE}"));
+                }
+                options.latitude = Some(latitude);
+            }
             "--gi" => options.gi = true,
             "--untinted" => options.untinted = true,
             "--tour" => options.tour = true,
@@ -229,6 +265,11 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
     }
     if !have_out {
         return Err(format!("--out is required\n{USAGE}"));
+    }
+    if (have_date || have_latitude) && !options.day {
+        return Err(format!(
+            "--date and --latitude are the day sheet's: they need --day\n{USAGE}"
+        ));
     }
     if options.tour
         && (options.atmosphere || options.day || options.gi || options.compare.is_some())
@@ -527,6 +568,11 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     if shots.is_empty() {
         return Err(format!("no shot has {:?} in its name", options.only).into());
     }
+    // The day sheet's latitude: its own, or the Spawn's of this Planet, which is where the game
+    // fits its sky.
+    let latitude = options
+        .latitude
+        .unwrap_or_else(|| crate::spawn_latitude(&planet));
     let (w, h) = options.size;
     let d0 = f64::from(h) / (2.0 * 35f64.to_radians().tan());
     let mut sections = Vec::new();
@@ -594,7 +640,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             continue;
         }
         if options.day {
-            day_strip(&mut gpu, shot, &dir, options, &mut section)?;
+            day_strip(&mut gpu, shot, &dir, options, latitude, &mut section)?;
             eprintln!(
                 "[{n}] {}: done in {:.0} s",
                 shot.name,
@@ -939,9 +985,11 @@ fn day_strip(
     shot: &Shot,
     dir: &str,
     options: &Options,
+    latitude: f64,
     section: &mut Section,
 ) -> Result<(), Box<dyn Error>> {
     let camera = day_camera(shot);
+    let fit = SkyFit::at_spawn(latitude);
     gpu.set_stages(Stages::default());
     let spp = if shot.cave.is_some() {
         options.spp * CAVE_SPP_FACTOR
@@ -949,9 +997,9 @@ fn day_strip(
         options.spp
     };
     for (view, reference) in [("reference", true), ("primary", false)] {
-        for (name, time) in day_times() {
+        for (name, time) in day_times(&fit) {
             let t = Instant::now();
-            let sky = DaySky::at(time);
+            let sky = DaySky::on(&fit, time, options.date, latitude);
             gpu.set_sky_frame(Some(sky_frame(&camera, &sky, name == "night")));
             gpu.set_day_sky(sky, true);
             let image = if reference {
@@ -1017,7 +1065,7 @@ fn write_day_sheet(
     );
     html.push_str("<table>");
     for section in sections {
-        let columns = day_times().len();
+        let columns = day_times(&SkyFit::at_spawn(0.0)).len();
         for (row, view) in ["Reference", "Primary (settled)"].iter().enumerate() {
             html.push_str("<tr>");
             if row == 0 {
@@ -1330,6 +1378,41 @@ mod tests {
         assert!(parse(args(&["--out", "d", "--size", "big"])).is_err());
         assert!(parse(args(&["--out", "d", "--spp", "0"])).is_err());
         assert!(parse(args(&["--out", "d", "--nope"])).is_err());
+    }
+
+    #[test]
+    fn the_day_sheet_pins_late_spring_at_the_spawn_and_the_date_and_latitude_jump() {
+        let o = parse(args(&["--out", "d", "--day"])).unwrap();
+        assert_eq!((o.date, o.latitude), (3, None));
+        let o = parse(args(&[
+            "--out",
+            "d",
+            "--day",
+            "--date",
+            "12",
+            "--latitude",
+            "-45.5",
+        ]))
+        .unwrap();
+        assert_eq!((o.date, o.latitude), (12, Some(-45.5)));
+        // Without --day they would be silent: an error.
+        for lonely in [&["--date", "12"][..], &["--latitude", "-45"]] {
+            let mut a = vec!["--out", "d"];
+            a.extend_from_slice(lonely);
+            let error = parse(args(&a)).unwrap_err();
+            assert!(error.contains("--day"), "{lonely:?}: {error}");
+        }
+        for bad in [
+            &["--date", "16"][..],
+            &["--date", "-1"],
+            &["--date", "x"],
+            &["--latitude", "91"],
+            &["--latitude", "nan"],
+        ] {
+            let mut a = vec!["--out", "d"];
+            a.extend_from_slice(bad);
+            assert!(parse(args(&a)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

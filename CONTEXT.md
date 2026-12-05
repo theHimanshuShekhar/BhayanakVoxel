@@ -121,7 +121,7 @@ _Avoid_: World map, cloud map
 The part of the Year a place is in, set by the axial tilt. It shifts the place's Weather and the shading of its ground, never its Climate or its Biome.
 
 **Year**:
-16 days of the World clock, which is 8 real hours at the default day length.
+16 days of the World clock, which is 8 real hours at the default day length. It is counted from the spring equinox of the Spawn's hemisphere, so a southern Spawn's day 0 is the north's autumn equinox.
 
 **Weather override**:
 A fixed Weather (its kind of Clouds, how much cover, the wind, and a held time) that a test, a golden image or a look-dev shot sets in place of the seeded Weather, as it can set the World clock.
@@ -203,7 +203,7 @@ The unbiased view of the same Planet that the Primary view is measured against. 
 _Avoid_: Ground truth, path-traced mode, reference mode
 
 **World clock**:
-The time of the Planet: a day count and a fraction of the day, how long the day is (30 minutes by default) and whether it is paused. The day count gives the date in the Year. There is one time of day for the whole Planet, while the sun's path is tilted by the date and the latitude of the point under the camera. It moves the sun and the Moon and sets the Weather, and in M2 the server holds it and sends it. It always runs, whatever the camera does; what is shown is held only while the Reference view is accumulating a Still view, and catches up with the clock when the view moves again.
+The time of the Planet: a day count and a fraction of the day, how long the day is (30 minutes by default) and whether it is paused. The day count gives the date in the Year, counted from the spring equinox of the Spawn's hemisphere. There is one time of day for the whole Planet, while the sun's path is tilted by the date and the latitude of the point under the camera. It moves the sun and the Moon and sets the Weather, and in M2 the server holds it and sends it. It always runs, whatever the camera does; what is shown is held only while the Reference view is accumulating a Still view, and catches up with the clock when the view moves again.
 _Avoid_: Game time, sun position
 
 **Moon**:

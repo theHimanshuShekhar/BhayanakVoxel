@@ -1,6 +1,6 @@
 //! The world clock (#203): the time of day of the Planet, as a plain value.
 //!
-//! The clock is four numbers and nothing else, so that it can be copied into a message as it is:
+//! The clock is five numbers and nothing else, so that it can be copied into a message as it is:
 //! in M1 the client holds it, and in M2 the server does and sends it (a client then only reads it,
 //! and shows the time the server says). Nothing here knows the sun: the sky's model
 //! (`render::daylight`) turns a time of day into where the sun and the moon are and how bright the
@@ -9,6 +9,14 @@
 //! **A day is a fraction.** [`WorldClock::time_of_day`] is in `[0, 1)`: 0 is midnight, 0.25 sunrise,
 //! 0.5 noon, 0.75 sunset (the sky's model keeps to that). The day's length in seconds sets how fast
 //! the fraction runs, so changing the length never moves the sun.
+//!
+//! **The day count is a whole number** (#339, #320): [`WorldClock::day`] counts the days since the
+//! spring equinox, and the time of day is the fraction of the current one, so that the date never
+//! rests on one float's precision. [`WorldClock::date`] is the day's place in the Year of
+//! [`YEAR_DAYS`] days, counted from the spring equinox (spring is days 0 to 3, summer 4 to 7,
+//! autumn 8 to 11, winter 12 to 15, the two hemispheres opposite), and wraps. A new Planet starts at
+//! day [`NEW_PLANET_DAY`], late spring. Running past the end of a day moves the day on by one;
+//! setting the time of day keeps the day; changing the day's length keeps both.
 //!
 //! **Setting is not running.** [`WorldClock::advance`] moves the time by the seconds that passed
 //! and does nothing while the clock is paused. [`WorldClock::set_time_of_day`] puts the time
@@ -20,10 +28,24 @@
 /// The day's length in seconds when nothing says otherwise: half an hour (#138).
 pub const DEFAULT_DAY_LENGTH_SECONDS: f64 = 1800.0;
 
-/// The time of day of the Planet, its pace, whether it is stopped, and how many times it has been
-/// set. A plain value: `Copy`, comparable, with no reference to the machine's time.
+/// Days in a Year of the World clock (#320): four Seasons of [`DAYS_PER_SEASON`], 8 real hours at the
+/// default day length.
+pub const YEAR_DAYS: u32 = 16;
+
+/// Days in one Season of the Year.
+pub const DAYS_PER_SEASON: u32 = 4;
+
+/// The day a new Planet's clock starts at (#329): day 3 after the spring equinox, late spring. It is
+/// also the date that look-dev and the goldens pin.
+pub const NEW_PLANET_DAY: u64 = 3;
+
+/// The time of day of the Planet, the day it is, its pace, whether it is stopped, and how many
+/// times it has been set. A plain value: `Copy`, comparable, with no reference to the machine's
+/// time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldClock {
+    /// Whole days since the spring equinox, and `time_of_day` the fraction of this one.
+    day: u64,
     time_of_day: f64,
     day_length_seconds: f64,
     paused: bool,
@@ -31,10 +53,12 @@ pub struct WorldClock {
 }
 
 impl WorldClock {
-    /// A running clock at `time_of_day` (wrapped into `[0, 1)`), with a day of `day_length_seconds`
-    /// (at least a millisecond: a length that is not is the default).
+    /// A running clock of a new Planet, on day [`NEW_PLANET_DAY`], at `time_of_day` (wrapped into
+    /// `[0, 1)`), with a day of `day_length_seconds` (at least a millisecond: a length that is not
+    /// is the default).
     pub fn new(time_of_day: f64, day_length_seconds: f64) -> Self {
         Self {
+            day: NEW_PLANET_DAY,
             time_of_day: wrap(time_of_day),
             day_length_seconds: valid_length(day_length_seconds),
             paused: false,
@@ -46,6 +70,28 @@ impl WorldClock {
     pub fn paused(mut self) -> Self {
         self.paused = true;
         self
+    }
+
+    /// The same clock on `day` (whole days since the spring equinox).
+    pub fn on_day(mut self, day: u64) -> Self {
+        self.day = day;
+        self
+    }
+
+    /// Whole days since the spring equinox: the day count, with the time of day its fraction.
+    pub fn day(&self) -> u64 {
+        self.day
+    }
+
+    /// The day's place in the Year, `0..`[`YEAR_DAYS`], counted from the spring equinox.
+    pub fn date(&self) -> u32 {
+        (self.day % u64::from(YEAR_DAYS)) as u32
+    }
+
+    /// The Seasons the Year has gone through: 0 spring to 3 winter (the Seasons of the northern
+    /// hemisphere; the southern one's are the opposite).
+    pub fn season(&self) -> u32 {
+        self.date() / DAYS_PER_SEASON
     }
 
     /// The fraction of the day that has gone, in `[0, 1)`.
@@ -77,14 +123,32 @@ impl WorldClock {
         if self.paused || !seconds.is_finite() || seconds <= 0.0 {
             return;
         }
-        self.time_of_day = wrap(self.time_of_day + seconds / self.day_length_seconds);
+        let total = self.time_of_day + seconds / self.day_length_seconds;
+        let whole = total.floor();
+        // Each day gone is a day on; the fraction left is the time of the day it is now.
+        self.day = self.day.saturating_add(whole as u64);
+        self.time_of_day = wrap(total - whole);
     }
 
     /// Puts the time at `time_of_day` (wrapped into `[0, 1)`; not-finite is midnight) and counts the
-    /// set. A paused clock stays paused.
+    /// set. The day stays as it is, whatever the time is set to. A paused clock stays paused.
     pub fn set_time_of_day(&mut self, time_of_day: f64) {
         self.time_of_day = wrap(time_of_day);
         self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    /// Puts the clock on `day` (whole days since the spring equinox), keeping the time of day, and
+    /// counts the set.
+    pub fn set_day(&mut self, day: u64) {
+        self.day = day;
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    /// Puts the clock on `date` (wrapped into the Year) of the Year it is in, keeping the time of
+    /// day, and counts the set. The debug panel's and look-dev's jump of the date.
+    pub fn set_date(&mut self, date: u32) {
+        let year = u64::from(YEAR_DAYS);
+        self.set_day(self.day / year * year + u64::from(date % YEAR_DAYS));
     }
 
     /// Stops the clock, or runs it again from where it is.
@@ -129,9 +193,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_is_a_running_noon_of_half_an_hour() {
+    fn the_default_is_a_running_noon_of_half_an_hour_on_a_new_planets_day() {
         let clock = WorldClock::default();
         assert_eq!(clock.time_of_day(), 0.5);
+        assert_eq!((clock.day(), clock.date()), (3, 3));
         assert_eq!(clock.day_length_seconds(), 1800.0);
         assert!(!clock.is_paused());
         assert_eq!(clock.epoch(), 0);
@@ -238,5 +303,104 @@ mod tests {
         a.advance(1.0);
         b.advance(1.0);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_new_planet_starts_on_day_three_after_the_spring_equinox() {
+        assert_eq!(NEW_PLANET_DAY, 3);
+        for clock in [WorldClock::new(0.2, 60.0), WorldClock::default()] {
+            assert_eq!(clock.date(), 3);
+            // Day 3 is the last day of spring (spring is days 0 to 3).
+            assert_eq!(clock.season(), 0);
+        }
+    }
+
+    #[test]
+    fn running_past_the_end_of_a_day_is_a_day_on() {
+        let mut clock = WorldClock::new(0.9, 100.0);
+        clock.advance(25.0);
+        assert_eq!(clock.day(), 4);
+        assert!((clock.time_of_day() - 0.15).abs() < 1e-12);
+        // Many days in one step.
+        clock.advance(100.0 * 7.0);
+        assert_eq!(clock.day(), 11);
+        assert!((clock.time_of_day() - 0.15).abs() < 1e-9);
+        // A step that does not reach midnight is not a day.
+        clock.advance(10.0);
+        assert_eq!(clock.day(), 11);
+    }
+
+    #[test]
+    fn the_date_wraps_at_sixteen_and_the_seasons_are_four_days_each() {
+        let mut clock = WorldClock::new(0.5, 10.0).on_day(14);
+        assert_eq!((clock.date(), clock.season()), (14, 3));
+        clock.advance(10.0);
+        assert_eq!((clock.date(), clock.season()), (15, 3));
+        clock.advance(10.0);
+        // The Year turns over: day 16 is date 0 of the next one.
+        assert_eq!((clock.day(), clock.date(), clock.season()), (16, 0, 0));
+        for (day, season) in [
+            (3, 0),
+            (4, 1),
+            (7, 1),
+            (8, 2),
+            (11, 2),
+            (12, 3),
+            (15, 3),
+            (19, 0),
+        ] {
+            assert_eq!(WorldClock::default().on_day(day).season(), season, "{day}");
+        }
+    }
+
+    #[test]
+    fn setting_the_time_keeps_the_day_and_a_day_set_keeps_the_time() {
+        let mut clock = WorldClock::new(0.3, 60.0).on_day(9);
+        clock.set_time_of_day(0.8);
+        clock.set_time_of_day(1.6);
+        clock.set_time_of_day(-0.25);
+        assert_eq!(clock.day(), 9);
+        assert!((clock.time_of_day() - 0.75).abs() < 1e-12);
+        clock.set_day(21);
+        assert_eq!((clock.day(), clock.date()), (21, 5));
+        assert!((clock.time_of_day() - 0.75).abs() < 1e-12);
+        assert_eq!(clock.epoch(), 4);
+    }
+
+    #[test]
+    fn setting_the_date_jumps_within_the_year_and_keeps_the_year() {
+        let mut clock = WorldClock::new(0.4, 60.0).on_day(35);
+        assert_eq!(clock.date(), 3);
+        clock.set_date(12);
+        assert_eq!(clock.day(), 44);
+        assert_eq!(clock.date(), 12);
+        clock.set_date(16 + 2);
+        assert_eq!(clock.date(), 2);
+        assert_eq!(clock.epoch(), 2);
+        assert_eq!(clock.time_of_day(), 0.4);
+    }
+
+    #[test]
+    fn the_day_length_changes_the_pace_and_neither_the_day_nor_the_time() {
+        let mut clock = WorldClock::new(0.4, 1800.0).on_day(6);
+        clock.set_day_length_seconds(30.0);
+        assert_eq!((clock.day(), clock.time_of_day()), (6, 0.4));
+        // The 12 seconds that were most of a day of 30 are most of one still.
+        clock.advance(24.0);
+        assert_eq!(clock.day(), 7);
+        assert!((clock.time_of_day() - 0.2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_day_count_is_kept_whole_over_a_long_run() {
+        // Ten years of 16 days in steps that a float holds exactly (a day of 16 s, steps of a
+        // quarter second: 1/64 of a day): the count is exact, and the fraction is not carried into
+        // the count as a rounding error.
+        let mut clock = WorldClock::new(0.0, 16.0).on_day(0);
+        for _ in 0..(10 * 16 * 64) {
+            clock.advance(0.25);
+        }
+        assert_eq!((clock.day(), clock.time_of_day()), (160, 0.0));
+        assert_eq!(clock.date(), 0);
     }
 }

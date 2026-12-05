@@ -34,13 +34,16 @@ pub struct Controls {
 }
 
 /// The world clock as the panel edits it: the time of day in hours (0 is midnight, 6 sunrise, 12
-/// noon, 18 sunset), the day's length in minutes, and whether it is stopped. Whoever owns the clock
-/// fills it in each frame and applies what changed ([`DayControls::HOURS`] is a day).
+/// noon, 18 sunset), the date in the Year (0 to 15, counted from the spring equinox: #339), the
+/// day's length in minutes, and whether it is stopped. Whoever owns the clock fills it in each frame
+/// and applies what changed ([`DayControls::HOURS`] is a day).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DayControls {
     pub hours: f32,
     pub day_minutes: f32,
     pub paused: bool,
+    /// The day's place in the Year, `0..`[`crate::daylight::YEAR_DAYS`].
+    pub date: u32,
 }
 
 impl DayControls {
@@ -51,6 +54,17 @@ impl DayControls {
     /// jump on a frame.
     pub const MINUTES: std::ops::RangeInclusive<f32> =
         (crate::daylight::SHORTEST_DAY_SECONDS / 60.0) as f32..=240.0;
+}
+
+/// The season of the northern hemisphere on `date` of the Year (four days each, from the spring
+/// equinox): the panel's name for the date. The southern hemisphere has the opposite.
+fn season_name(date: u32) -> &'static str {
+    match date / (crate::daylight::YEAR_DAYS / 4) {
+        0 => "spring",
+        1 => "summer",
+        2 => "autumn",
+        _ => "winter",
+    }
 }
 
 /// What the bands have selected, for the panel.
@@ -446,6 +460,11 @@ pub fn show(ctx: &Context, info: &Info, controls: &mut Controls) {
                     .logarithmic(true)
                     .text("day length (min)"),
             );
+            let season = season_name(controls.day.date);
+            ui.add(
+                Slider::new(&mut controls.day.date, 0..=crate::daylight::YEAR_DAYS - 1)
+                    .text(format!("date ({season})")),
+            );
             ui.checkbox(&mut controls.day.paused, "pause the clock (P)");
             ui.label("Art direction");
             ui.horizontal_wrapped(|ui| {
@@ -493,6 +512,7 @@ mod tests {
                 hours: 19.0,
                 day_minutes: 30.0,
                 paused: false,
+                date: 3,
             },
             stages: Stages::default(),
             bias: 1.0,
@@ -823,6 +843,7 @@ mod tests {
                 hours: 19.0,
                 day_minutes: 30.0,
                 paused: false,
+                date: 3,
             },
             stages: Stages::default(),
             bias: 1.0,
