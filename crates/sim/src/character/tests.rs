@@ -48,6 +48,9 @@ struct Block {
     s: (f64, f64),
     t: (f64, f64),
     h: (f64, f64),
+    /// What the box is made of. Boxes are laid in the order they were added: a later one covers an
+    /// earlier one, and the ground below the sphere's surface.
+    kind: Cell,
 }
 
 /// A spot on the test Planet, with what is built there. It is the Planet's occupancy: ground
@@ -62,6 +65,8 @@ struct Site {
     unloaded_from: Option<f64>,
     /// Voxels below this `h` are unloaded instead of ground.
     unloaded_below: Option<f64>,
+    /// Where the ground rises: from `s` at a slope (rise over run), up to a height.
+    ramp: Option<(f64, f64, f64)>,
 }
 
 const EVERYWHERE: (f64, f64) = (-1e6, 1e6);
@@ -78,11 +83,31 @@ impl Site {
             blocks: Vec::new(),
             unloaded_from: None,
             unloaded_below: None,
+            ramp: None,
         }
     }
 
-    fn with(mut self, s: (f64, f64), t: (f64, f64), h: (f64, f64)) -> Self {
-        self.blocks.push(Block { s, t, h });
+    fn with(self, s: (f64, f64), t: (f64, f64), h: (f64, f64)) -> Self {
+        self.made_of(Cell::Solid, s, t, h)
+    }
+
+    /// Water in the box.
+    fn water(self, s: (f64, f64), t: (f64, f64), h: (f64, f64)) -> Self {
+        self.made_of(Cell::Water, s, t, h)
+    }
+
+    fn made_of(mut self, kind: Cell, s: (f64, f64), t: (f64, f64), h: (f64, f64)) -> Self {
+        self.blocks.push(Block { s, t, h, kind });
+        self
+    }
+
+    /// A ramp that rises at `degrees` from the horizontal from `s = from`, for `length` Voxels
+    /// along the ground, and is level at its top for as far as there is room.
+    // The slope of a test scene, not of the sim: it need not be the same on every machine.
+    #[allow(clippy::disallowed_methods)]
+    fn ramp(mut self, degrees: f64, from: f64, length: f64) -> Self {
+        let slope = degrees.to_radians().tan();
+        self.ramp = Some((from, slope, length * slope));
         self
     }
 
@@ -127,34 +152,52 @@ impl Occupancy for Site {
         if self.unloaded_from.is_some_and(|from| s >= from) {
             return Cell::Unloaded;
         }
-        if h <= 0.0 {
+        let inside = |v: f64, (lo, hi): (f64, f64)| lo <= v && v <= hi;
+        // The last box that holds the Voxel says what it is, before the ground does.
+        if let Some(block) = self
+            .blocks
+            .iter()
+            .rev()
+            .find(|b| inside(s, b.s) && inside(t, b.t) && inside(h, b.h))
+        {
+            return block.kind;
+        }
+        let ground = self.ramp.map_or(0.0, |(from, slope, top)| {
+            ((s - from) * slope).clamp(0.0, top)
+        });
+        if h <= ground {
             return if self.unloaded_below.is_some_and(|below| h < below) {
                 Cell::Unloaded
             } else {
                 Cell::Solid
             };
         }
-        let inside = |v: f64, (lo, hi): (f64, f64)| lo <= v && v <= hi;
-        if self
-            .blocks
-            .iter()
-            .any(|b| inside(s, b.s) && inside(t, b.t) && inside(h, b.h))
-        {
-            Cell::Solid
-        } else {
-            Cell::Air
-        }
+        Cell::Air
     }
 }
 
 /// A character set down just above the ground at `(s, t)` of the site, settled onto it.
 fn standing(site: &Site, s: f64, t: f64) -> Character {
-    let mut c = Character::spawn(Movement::default(), site.point(s, t, v(0.6)), None);
+    standing_as(Movement::default(), site, s, t)
+}
+
+/// The same, for a character with another `movement`.
+fn standing_as(movement: Movement, site: &Site, s: f64, t: f64) -> Character {
+    let mut c = Character::spawn(movement, site.point(s, t, v(0.6)), None);
     for _ in 0..120 {
         c.tick(site, &site.input());
     }
     assert!(c.state().grounded, "did not land from 60 cm up");
     c
+}
+
+/// A character that cannot take hold of a wall (it never has the stamina to start), for the scenes
+/// that are about what stops a walker and not about climbing.
+fn no_grip() -> Movement {
+    Movement {
+        climb_start_stamina: 2.0,
+        ..Movement::default()
+    }
 }
 
 fn feet(c: &Character, site: &Site) -> [f64; 3] {
@@ -248,7 +291,7 @@ fn it_walks_up_onto_a_40_cm_step() {
 fn it_stops_at_a_60_cm_wall() {
     for direction in SITES {
         let site = Site::at(direction).with((v(10.0), v(13.0)), EVERYWHERE, (0.0, v(0.6)));
-        let mut c = standing(&site, 0.0, 0.0);
+        let mut c = standing_as(no_grip(), &site, 0.0, 0.0);
         let mut furthest = f64::MIN;
         for _ in 0..480 {
             c.tick(&site, &site.walk());
@@ -320,12 +363,12 @@ fn standing_it_cannot_go_under_a_1_5_metre_ceiling_and_crouching_it_can() {
     for direction in SITES {
         let site = tunnel(direction);
 
-        let mut c = standing(&site, 0.0, 0.0);
+        let mut c = standing_as(no_grip(), &site, 0.0, 0.0);
         run(&mut c, &site, &site.walk(), 300);
         let [s, ..] = feet(&c, &site);
         assert!(s < v(9.75), "{direction:?}: walked under it, to s = {s}");
 
-        let mut c = standing(&site, 0.0, 0.0);
+        let mut c = standing_as(no_grip(), &site, 0.0, 0.0);
         let crouch = MoveInput {
             crouch: true,
             ..site.walk()
@@ -368,7 +411,7 @@ fn a_one_voxel_wall_is_never_gone_through_at_run_speed_whatever_the_frame_time()
         // The capsule's axis stops a radius short of the wall.
         let stops = 100.0 - Movement::default().radius;
         for dt in [1.0 / 60.0, 0.1, 0.25] {
-            let mut c = standing(&site, 0.0, 0.0);
+            let mut c = standing_as(no_grip(), &site, 0.0, 0.0);
             let mut furthest = f64::MIN;
             // 6 s: a run covers 42 m, many times the way to the wall.
             for _ in 0..(6.0 / dt) as usize {
@@ -407,7 +450,7 @@ fn a_thin_floor_stops_a_fall_at_terminal_speed() {
 fn it_slides_along_a_wall_it_walks_at_slantwise() {
     for direction in SITES {
         let site = Site::at(direction).with((v(10.0), v(13.0)), EVERYWHERE, (0.0, v(3.0)));
-        let mut c = standing(&site, v(9.0), 0.0);
+        let mut c = standing_as(no_grip(), &site, v(9.0), 0.0);
         let slant = MoveInput {
             right: 1,
             ..site.walk()
@@ -644,7 +687,7 @@ fn contact_per_voxel(
                 return true;
             }
         }
-        world.cell(VoxelCoord(voxel)) != Cell::Air
+        matches!(world.cell(VoxelCoord(voxel)), Cell::Solid | Cell::Unloaded)
     };
     let a = add(feet, scale(up, r));
     let b = add(feet, scale(up, height - r));
@@ -668,18 +711,25 @@ fn contact_per_voxel(
                     return Some(Contact {
                         depth: 0.0,
                         normal: up,
+                        point: p,
+                        voxel,
                     });
                 }
                 let contact = if dist > 0.0 {
                     let length = dist.sqrt();
+                    let point = nearest_in_box(p, min, max);
                     Contact {
                         depth: reach - length,
-                        normal: scale(sub(p, nearest_in_box(p, min, max)), 1.0 / length),
+                        normal: scale(sub(p, point), 1.0 / length),
+                        point,
+                        voxel,
                     }
                 } else {
                     Contact {
                         depth: r + 1.0,
                         normal: up,
+                        point: p,
+                        voxel,
                     }
                 };
                 if deepest.as_ref().is_none_or(|d| contact.depth > d.depth) {
@@ -812,6 +862,7 @@ fn the_contact_found_brick_by_brick_is_the_one_found_voxel_by_voxel_to_the_bit()
                         assert_eq!(new.depth.to_bits(), old.depth.to_bits());
                         for k in 0..3 {
                             assert_eq!(new.normal[k].to_bits(), old.normal[k].to_bits());
+                            assert_eq!(new.point[k].to_bits(), old.point[k].to_bits());
                         }
                     }
                     _ => panic!(
@@ -830,4 +881,734 @@ fn the_contact_found_brick_by_brick_is_the_one_found_voxel_by_voxel_to_the_bit()
         compared[0] >= 10 && compared[1] > 1000 && compared[2] > 1000,
         "{compared:?}"
     );
+}
+
+// ---- Swimming, climbing and flying (#57) ----
+
+fn mode(c: &Character) -> MoveMode {
+    c.state().mode
+}
+
+/// Up and down, in metres, along the radial up of the character's site.
+fn height_m(c: &Character, site: &Site) -> f64 {
+    feet(c, site)[2] / VOXELS_PER_METRE
+}
+
+/// A pond 3 m deep from 10 m to 40 m ahead, its surface level with the ground.
+fn pond(direction: [f64; 3]) -> Site {
+    Site::at(direction).water((v(10.0), v(40.0)), EVERYWHERE, (v(-3.0), 0.0))
+}
+
+/// The sites that the heavier scenes are run at: two poles, an edge, a corner and an odd place.
+const SOME_SITES: [usize; 5] = [0, 3, 6, 9, 10];
+
+#[test]
+fn water_does_not_stop_a_character_wading_and_swimming_starts_at_the_swim_depth() {
+    for i in SOME_SITES {
+        let site = Site::at(SITES[i]).water((v(10.0), v(40.0)), EVERYWHERE, (v(-0.5), 0.0));
+        // A pond 50 cm deep over a floor: it is waded at the walking speed.
+        let site = site.with((v(10.0), v(40.0)), EVERYWHERE, (v(-3.0), v(-0.5)));
+        let mut c = standing(&site, 0.0, 0.0);
+        run(&mut c, &site, &site.walk(), 120);
+        let start = feet(&c, &site)[0];
+        let mut in_water = false;
+        for _ in 0..60 {
+            c.tick(&site, &site.walk());
+            in_water |= feet(&c, &site)[0] > v(10.5);
+            assert_eq!(mode(&c), MoveMode::Walk, "site {i}");
+        }
+        let went = feet(&c, &site)[0] - start;
+        // It waded into the pond (past its edge, at 10 m) and kept the walking speed.
+        assert!(in_water && went > v(3.5), "site {i}: waded {went}");
+        assert!(c.state().grounded, "site {i}");
+    }
+}
+
+#[test]
+fn it_swims_in_deep_water_at_3_m_s_floats_when_the_keys_are_let_go_and_swims_up_and_down() {
+    for i in SOME_SITES {
+        let site = pond(SITES[i]);
+        let mut c = standing(&site, 0.0, 0.0);
+        // Walks to the water and in until it is up to the swim depth.
+        let mut ticks = 0;
+        while mode(&c) != MoveMode::Swim {
+            c.tick(&site, &site.walk());
+            ticks += 1;
+            assert!(
+                ticks < 900,
+                "site {i}: never swam, at {:?}",
+                feet(&c, &site)
+            );
+        }
+        // It enters from the surface, at the spot where the water reaches a metre up the body.
+        assert!(!c.state().grounded && !c.state().crouching);
+        // Swims forward, level with the view: 3 m/s.
+        run(&mut c, &site, &site.walk(), 20);
+        let start = feet(&c, &site);
+        run(&mut c, &site, &site.walk(), 60);
+        let end = feet(&c, &site);
+        let went = end[0] - start[0];
+        assert!(
+            (v(2.85)..=v(3.02)).contains(&went),
+            "site {i}: {} m in a second",
+            went / VOXELS_PER_METRE
+        );
+        assert_eq!(mode(&c), MoveMode::Swim);
+        // Keys let go: it stops within half a second and stays where it is (no sinking).
+        run(&mut c, &site, &site.input(), 30);
+        assert!(
+            speed(&c) < v(0.01),
+            "site {i}: still going at {}",
+            speed(&c)
+        );
+        let at = height_m(&c, &site);
+        run(&mut c, &site, &site.input(), 60);
+        assert!((height_m(&c, &site) - at).abs() < 0.01, "site {i}: it sank");
+        // Down with crouch at 3 m/s, to the floor.
+        let down = MoveInput {
+            crouch: true,
+            ..site.input()
+        };
+        let before = height_m(&c, &site);
+        run(&mut c, &site, &down, 30);
+        let sank = before - height_m(&c, &site);
+        assert!(
+            (1.1..=1.5).contains(&sank),
+            "site {i}: sank {sank} m in half a second"
+        );
+        run(&mut c, &site, &down, 120);
+        let floor = height_m(&c, &site);
+        assert!((-3.1..=-2.9).contains(&floor), "site {i}: floor at {floor}");
+        assert_eq!(mode(&c), MoveMode::Swim, "site {i}");
+        // Up with jump, to the surface and no higher than a hop out of it.
+        let up_key = MoveInput {
+            jump: true,
+            ..site.input()
+        };
+        run(&mut c, &site, &up_key, 60);
+        assert!(height_m(&c, &site) > -2.0, "site {i}");
+    }
+}
+
+#[test]
+fn it_leaves_the_water_on_the_far_shore_and_walks() {
+    for i in SOME_SITES {
+        let site = pond(SITES[i]);
+        let mut c = standing(&site, 0.0, 0.0);
+        // Straight across at the surface: 40 m of water to cross, then dry ground.
+        let across = MoveInput {
+            jump: false,
+            ..site.walk()
+        };
+        let mut was_swimming = false;
+        for _ in 0..1800 {
+            c.tick(&site, &across);
+            was_swimming |= mode(&c) == MoveMode::Swim;
+        }
+        assert!(was_swimming, "site {i}");
+        let [s, _, h] = feet(&c, &site);
+        assert!(
+            s > v(45.0),
+            "site {i}: only got to {} m",
+            s / VOXELS_PER_METRE
+        );
+        assert_eq!(mode(&c), MoveMode::Walk, "site {i}");
+        assert!(c.state().grounded && h.abs() < 1.5, "site {i}: {h}");
+    }
+}
+
+#[test]
+fn it_falls_into_water_and_is_slowed_to_swimming_speed_before_the_floor() {
+    for i in SOME_SITES {
+        let site = pond(SITES[i]);
+        // Set down 10 m above the pond (a fall of 15 m/s or more).
+        let mut c = Character::spawn(Movement::default(), site.point(v(25.0), 0.0, v(10.0)), None);
+        let mut fastest = 0.0f64;
+        let mut deepest = 0.0f64;
+        let mut swum = false;
+        for _ in 0..240 {
+            c.tick(&site, &site.input());
+            if mode(&c) == MoveMode::Swim {
+                swum = true;
+            } else {
+                fastest = fastest.max(speed(&c));
+            }
+            deepest = deepest.min(height_m(&c, &site));
+        }
+        assert!(swum && fastest > v(10.0), "site {i}: fell at {fastest}");
+        assert_eq!(mode(&c), MoveMode::Swim);
+        // The water took the speed off before the floor, 3 m down, and it floats where it is.
+        assert!(speed(&c) < v(0.01), "site {i}: {}", speed(&c));
+        assert!(
+            deepest > -3.0 && deepest < -1.0,
+            "site {i}: down to {deepest}"
+        );
+    }
+}
+
+#[test]
+fn flying_goes_where_the_view_points_at_10_m_s_and_50_m_s_boosted_and_hovers() {
+    for i in SOME_SITES {
+        let site = Site::at(SITES[i]);
+        let mut c = standing(&site, 0.0, 0.0);
+        let fly = MoveInput {
+            fly: true,
+            jump: true,
+            ..site.input()
+        };
+        run(&mut c, &site, &fly, 90);
+        assert_eq!(mode(&c), MoveMode::Fly, "site {i}");
+        assert!(height_m(&c, &site) > 10.0, "site {i}");
+        // Let go of the keys: it stops and hangs there.
+        let hover = MoveInput {
+            fly: true,
+            ..site.input()
+        };
+        run(&mut c, &site, &hover, 60);
+        let at = height_m(&c, &site);
+        run(&mut c, &site, &hover, 120);
+        assert!((height_m(&c, &site) - at).abs() < 0.01, "site {i}: drifted");
+        assert!(speed(&c) < v(0.01));
+        // Forward along the view: 10 m/s, and the boost 50.
+        for (run_key, metres) in [(false, 10.0), (true, 50.0)] {
+            let input = MoveInput {
+                fly: true,
+                forward: 1,
+                run: run_key,
+                ..site.input()
+            };
+            // Up to speed first: 40 m/s² takes 1.25 s to get to 50.
+            run(&mut c, &site, &input, 100);
+            let start = c.state().position;
+            run(&mut c, &site, &input, 30);
+            let end = c.state().position;
+            let went = dot(sub(end, start), sub(end, start)).sqrt();
+            assert!(
+                (v(metres) * 0.5 * 0.97..=v(metres) * 0.5 * 1.01).contains(&went),
+                "site {i}: {} m in half a second at {metres}",
+                went / VOXELS_PER_METRE
+            );
+        }
+        // Pitched down 45 degrees it goes down as well as ahead (ahead being across the up
+        // that it is at by now).
+        let heading = {
+            let up = c.up();
+            let ahead = sub(site.ahead, scale(up, dot(site.ahead, up)));
+            let ahead = unit(ahead);
+            unit([0, 1, 2].map(|k| ahead[k] - up[k]))
+        };
+        run(&mut c, &site, &hover, 90);
+        let start = height_m(&c, &site);
+        let diving = MoveInput {
+            fly: true,
+            forward: 1,
+            heading,
+            ..site.input()
+        };
+        run(&mut c, &site, &diving, 60);
+        let dropped = start - height_m(&c, &site);
+        assert!(
+            (5.0..=7.2).contains(&dropped),
+            "site {i}: dropped {dropped} m"
+        );
+    }
+}
+
+#[test]
+fn flying_collides_with_a_wall_at_boost_speed_and_with_the_ground() {
+    for i in SOME_SITES {
+        // A wall one Voxel thick, 40 m ahead and 100 m high.
+        let site = Site::at(SITES[i]).with((v(40.0), v(40.0) + 1.0), EVERYWHERE, (0.0, v(100.0)));
+        let mut c = standing(&site, 0.0, 0.0);
+        let rise = MoveInput {
+            fly: true,
+            jump: true,
+            ..site.input()
+        };
+        run(&mut c, &site, &rise, 30);
+        let boost = MoveInput {
+            fly: true,
+            forward: 1,
+            run: true,
+            ..site.input()
+        };
+        for frame in [TICK_DT, 0.05] {
+            for _ in 0..120 {
+                c.step(&site, &boost, frame);
+            }
+            let s = feet(&c, &site)[0];
+            assert!(
+                s < v(40.0) - c.movement.radius + 0.01,
+                "site {i}: through the wall, at {}",
+                s / VOXELS_PER_METRE
+            );
+        }
+        assert_eq!(mode(&c), MoveMode::Fly);
+        // Down to the ground: it stops on it, and says it is on the ground.
+        let down = MoveInput {
+            fly: true,
+            crouch: true,
+            ..site.input()
+        };
+        run(&mut c, &site, &down, 120);
+        let h = feet(&c, &site)[2];
+        assert!(h.abs() < 1.5 && c.state().grounded, "site {i}: {h}");
+        assert_eq!(mode(&c), MoveMode::Fly);
+    }
+}
+
+#[test]
+fn flight_ending_in_the_air_falls_and_ending_on_the_ground_stands() {
+    for i in SOME_SITES {
+        let site = Site::at(SITES[i]);
+        let mut c = standing(&site, 0.0, 0.0);
+        let rise = MoveInput {
+            fly: true,
+            jump: true,
+            ..site.input()
+        };
+        run(&mut c, &site, &rise, 120);
+        let hover = MoveInput {
+            fly: true,
+            ..site.input()
+        };
+        run(&mut c, &site, &hover, 60);
+        // Off in the air: it falls to the ground with gravity, and lands standing.
+        let high = height_m(&c, &site);
+        run(&mut c, &site, &site.input(), 10);
+        assert_eq!(mode(&c), MoveMode::Walk);
+        assert!(height_m(&c, &site) < high && c.state().velocity != [0.0; 3]);
+        run(&mut c, &site, &site.input(), 240);
+        assert!(
+            c.state().grounded && feet(&c, &site)[2].abs() < 1.5,
+            "site {i}"
+        );
+    }
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)] // The height of a test scene, as above.
+fn a_ramp_of_45_or_50_degrees_is_walked_at_full_speed_everywhere_on_the_planet() {
+    for degrees in [45.0, 50.0] {
+        for direction in SITES {
+            let site = Site::at(direction).ramp(degrees, v(5.0), v(6.0));
+            let mut c = standing(&site, 0.0, 0.0);
+            let mut climbed = false;
+            // 5 m of flat to the foot, then up the 6 m ramp, at the walking speed.
+            for _ in 0..260 {
+                c.tick(&site, &site.walk());
+                climbed |= mode(&c) == MoveMode::Climb;
+            }
+            let [s, _, h] = feet(&c, &site);
+            assert!(!climbed, "{degrees} at {direction:?}: it climbed");
+            // The top of the ramp is 6 m x tan(degrees) up, and it has walked on over the top.
+            let top = 6.0 * f64::tan(degrees.to_radians());
+            assert!(
+                s > v(11.0) && (h / VOXELS_PER_METRE - top).abs() < 0.2,
+                "{degrees} at {direction:?}: s {} h {}",
+                s / VOXELS_PER_METRE,
+                h / VOXELS_PER_METRE
+            );
+        }
+    }
+}
+
+#[test]
+fn a_slope_steeper_than_60_degrees_is_climbed_not_walked_at_every_point_of_the_planet() {
+    for degrees in [70.0, 80.0] {
+        for direction in SITES {
+            let site = Site::at(direction).ramp(degrees, v(5.0), v(6.0));
+            let mut c = standing(&site, 0.0, 0.0);
+            // Walks to the foot of the ramp, then holds forward against it for 2.5 s.
+            run(&mut c, &site, &site.walk(), 62);
+            let mut climbing = 0;
+            let start = height_m(&c, &site);
+            for _ in 0..150 {
+                c.tick(&site, &site.walk());
+                climbing += (mode(&c) == MoveMode::Climb) as u32;
+            }
+            let rose = height_m(&c, &site) - start;
+            assert!(
+                climbing > 100,
+                "{degrees} at {direction:?}: climbed for {climbing} ticks"
+            );
+            // At the climbing speed of 1.5 m/s along the surface (a bit under up it, and the
+            // grabbing takes a moment), not at the 4.5 of walking it.
+            assert!(
+                (1.0..=3.8).contains(&rose),
+                "{degrees} at {direction:?}: rose {rose} m in 2.5 s"
+            );
+        }
+    }
+}
+
+/// A wall 3 m thick that starts 6 m ahead and is `high` metres high, on a site.
+fn wall(direction: [f64; 3], high: f64) -> Site {
+    Site::at(direction).with((v(6.0), v(9.0)), EVERYWHERE, (0.0, v(high)))
+}
+
+#[test]
+fn it_climbs_a_wall_at_1_5_m_s_draining_stamina_and_mantles_onto_the_ledge() {
+    for i in SOME_SITES {
+        let site = wall(SITES[i], 3.0);
+        let mut c = standing(&site, 0.0, 0.0);
+        let mut ticks = 0;
+        while mode(&c) != MoveMode::Climb {
+            c.tick(&site, &site.walk());
+            ticks += 1;
+            assert!(
+                ticks < 240,
+                "site {i}: never took hold, at {:?}",
+                feet(&c, &site)
+            );
+        }
+        assert!(!c.state().grounded, "site {i}");
+        let (start, stamina) = (height_m(&c, &site), c.state().stamina);
+        run(&mut c, &site, &site.walk(), 60);
+        assert_eq!(mode(&c), MoveMode::Climb, "site {i}");
+        let rose = height_m(&c, &site) - start;
+        assert!(
+            (1.40..=1.52).contains(&rose),
+            "site {i}: rose {rose} m in a second"
+        );
+        // A second of climbing costs 1/20 of the stamina.
+        let spent = stamina - c.state().stamina;
+        assert!((0.049..=0.051).contains(&spent), "site {i}: spent {spent}");
+        // Over the top and onto the ledge: standing, 3 m up, on the wall. It lets go of the keys
+        // as it gets there, and stays.
+        let mut ticks = 0;
+        while !(mode(&c) == MoveMode::Walk && c.state().grounded) {
+            c.tick(&site, &site.walk());
+            ticks += 1;
+            assert!(
+                ticks < 240,
+                "site {i}: never got up, at {:?}",
+                feet(&c, &site)
+            );
+        }
+        run(&mut c, &site, &site.input(), 30);
+        let [s, _, h] = feet(&c, &site);
+        assert_eq!(mode(&c), MoveMode::Walk, "site {i}");
+        assert!(c.state().grounded, "site {i}");
+        assert!(
+            (v(2.9)..=v(3.1)).contains(&h) && (v(5.8)..v(9.0)).contains(&s),
+            "site {i}: ended at s {} h {}",
+            s / VOXELS_PER_METRE,
+            h / VOXELS_PER_METRE
+        );
+    }
+}
+
+#[test]
+fn it_climbs_down_and_across_and_stands_when_it_reaches_the_ground() {
+    let site = wall(SITES[0], 30.0);
+    let mut c = standing(&site, 0.0, 0.0);
+    while mode(&c) != MoveMode::Climb {
+        c.tick(&site, &site.walk());
+    }
+    run(&mut c, &site, &site.walk(), 120);
+    let high = height_m(&c, &site);
+    // Across: A and D shimmy at 1.5 m/s along the wall without gaining height.
+    let across = MoveInput {
+        right: 1,
+        ..site.input()
+    };
+    let before = feet(&c, &site);
+    run(&mut c, &site, &across, 60);
+    let after = feet(&c, &site);
+    assert_eq!(mode(&c), MoveMode::Climb);
+    assert!(
+        ((after[1] - before[1]).abs() - v(1.5)).abs() < v(0.1)
+            && (after[2] - before[2]).abs() < v(0.05),
+        "{before:?} {after:?}"
+    );
+    // Down: S goes down at 1.5 m/s, and on reaching the ground it stands.
+    let down = MoveInput {
+        forward: -1,
+        ..site.input()
+    };
+    run(&mut c, &site, &down, 60);
+    assert!((high - height_m(&c, &site) - 1.5).abs() < 0.1);
+    run(&mut c, &site, &down, 300);
+    assert_eq!(mode(&c), MoveMode::Walk);
+    assert!(c.state().grounded && height_m(&c, &site).abs() < 0.1);
+}
+
+#[test]
+fn the_player_lets_go_with_crouch_and_jumps_off_with_jump() {
+    let site = wall(SITES[0], 30.0);
+    let mut c = standing(&site, 0.0, 0.0);
+    while mode(&c) != MoveMode::Climb {
+        c.tick(&site, &site.walk());
+    }
+    run(&mut c, &site, &site.walk(), 120);
+    let high = height_m(&c, &site);
+    // Crouch (held with forward still down: holding on to nothing) lets go, and it falls.
+    let let_go = MoveInput {
+        crouch: true,
+        ..site.walk()
+    };
+    run(&mut c, &site, &let_go, 20);
+    assert_eq!(mode(&c), MoveMode::Walk);
+    assert!(height_m(&c, &site) < high && c.state().velocity != [0.0; 3]);
+    // Back on the wall, jump kicks it off with a jump's speed up.
+    let mut c = standing(&site, 0.0, 0.0);
+    while mode(&c) != MoveMode::Climb {
+        c.tick(&site, &site.walk());
+    }
+    run(&mut c, &site, &site.walk(), 60);
+    let jump = MoveInput {
+        jump: true,
+        ..site.input()
+    };
+    c.tick(&site, &jump);
+    assert_eq!(mode(&c), MoveMode::Walk);
+    let up_speed = dot(c.state().velocity, c.up());
+    assert!(up_speed > c.movement.jump_speed * 0.95, "{up_speed}");
+}
+
+#[test]
+fn when_the_stamina_runs_out_it_falls_and_cannot_cling_again_until_it_has_some_back() {
+    let site = wall(SITES[0], 60.0);
+    let mut c = standing(&site, 0.0, 0.0);
+    while mode(&c) != MoveMode::Climb {
+        c.tick(&site, &site.walk());
+    }
+    // A full bar lasts 20 s: 1200 ticks of climbing, 30 m up.
+    let mut ticks = 0;
+    while mode(&c) == MoveMode::Climb {
+        c.tick(&site, &site.walk());
+        ticks += 1;
+        assert!(ticks < 1300, "it climbed for ever");
+    }
+    assert!((1190..=1210).contains(&ticks), "{ticks} ticks of climbing");
+    assert!(c.state().stamina <= 1e-9 && !c.state().grounded);
+    let high = height_m(&c, &site);
+    assert!((29.0..=31.5).contains(&high), "{high} m up");
+    // Falls: it does not take hold of the wall that it is falling past, however it holds forward.
+    for _ in 0..60 {
+        c.tick(&site, &site.walk());
+        assert_ne!(mode(&c), MoveMode::Climb);
+    }
+    assert!(height_m(&c, &site) < high - 3.0);
+    // On the ground the stamina fills in 5 s, 0.2 a second; it cannot cling before 0.1.
+    let mut grabbed_at = None;
+    for tick in 0..1200 {
+        c.tick(&site, &site.walk());
+        if c.state().grounded && grabbed_at.is_none() && mode(&c) == MoveMode::Walk {
+            continue;
+        }
+        if mode(&c) == MoveMode::Climb {
+            grabbed_at = Some((tick, c.state().stamina));
+            break;
+        }
+    }
+    let (_, stamina) = grabbed_at.expect("never took hold again");
+    assert!((0.09..=0.12).contains(&stamina), "took hold at {stamina}");
+}
+
+#[test]
+fn stamina_fills_on_the_ground_and_not_in_the_air_or_water() {
+    let site = pond(SITES[0]);
+    let mut c = standing(&site, 0.0, 0.0);
+    let mut state = *c.state();
+    state.stamina = 0.2;
+    c.set_state(state);
+    run(&mut c, &site, &site.input(), 120);
+    // 2 s at 0.2 a second.
+    assert!(
+        (0.59..=0.61).contains(&c.state().stamina),
+        "{}",
+        c.state().stamina
+    );
+    run(&mut c, &site, &site.input(), 600);
+    assert_eq!(c.state().stamina, 1.0);
+    // Swimming does not drain it (nor fill it).
+    let mut state = *c.state();
+    state.stamina = 0.5;
+    state.position = site.point(v(25.0), 0.0, v(-1.0));
+    c.set_state(state);
+    run(&mut c, &site, &site.input(), 120);
+    assert_eq!(mode(&c), MoveMode::Swim);
+    assert_eq!(c.state().stamina, 0.5);
+}
+
+#[test]
+fn a_wall_that_is_not_the_planets_is_not_climbed() {
+    // Walking into the end of what is loaded is walking into a wall, but not one to cling to.
+    let mut site = Site::at(SITES[0]);
+    site.unloaded_from = Some(v(10.0));
+    let mut c = standing(&site, 0.0, 0.0);
+    run(&mut c, &site, &site.walk(), 400);
+    assert_eq!(mode(&c), MoveMode::Walk);
+    assert!(c.state().grounded);
+}
+
+/// A wall 3 m high with a roof `room` metres over the ledge, from the wall's face back.
+fn roofed_wall(room: f64) -> Site {
+    wall(SITES[0], 3.0).with((v(6.0), v(9.0)), EVERYWHERE, (v(3.0 + room), v(10.0)))
+}
+
+/// Runs `ticks` of `input` and returns how many times the mode changed.
+fn switches(c: &mut Character, site: &Site, input: &MoveInput, ticks: usize) -> u32 {
+    let (mut count, mut last) = (0, mode(c));
+    for _ in 0..ticks {
+        c.tick(site, input);
+        count += u32::from(mode(c) != last);
+        last = mode(c);
+    }
+    count
+}
+
+#[test]
+fn jumping_off_a_wall_with_forward_held_does_not_take_hold_of_it_again() {
+    for i in SOME_SITES {
+        let site = wall(SITES[i], 30.0);
+        let mut c = standing(&site, 0.0, 0.0);
+        while mode(&c) != MoveMode::Climb {
+            c.tick(&site, &site.walk());
+        }
+        let (start, stamina) = (height_m(&c, &site), c.state().stamina);
+        // Forward and jump both held: a hop up the wall at the most, not a climb at 3 m/s.
+        let both = MoveInput {
+            jump: true,
+            ..site.walk()
+        };
+        run(&mut c, &site, &both, 60);
+        let rose = height_m(&c, &site) - start;
+        assert!(rose < 1.3, "site {i}: rose {rose} m in a second");
+        assert!(stamina - c.state().stamina < 0.02, "site {i}");
+        // Kicked off the wall, it is in the air and not clinging.
+        assert_ne!(mode(&c), MoveMode::Climb, "site {i}");
+    }
+}
+
+#[test]
+fn a_swimmer_gets_out_onto_a_bank_that_is_above_the_water() {
+    for i in [0, 6, 10] {
+        for bank in [0.5, 1.0, 2.0] {
+            let site = pond(SITES[i]).with((v(40.0), 1e6), EVERYWHERE, (0.0, v(bank)));
+            let mut c =
+                Character::spawn(Movement::default(), site.point(v(36.0), 0.0, v(-1.5)), None);
+            let mut ticks = 0;
+            while !(mode(&c) == MoveMode::Walk && c.state().grounded) {
+                c.tick(&site, &site.walk());
+                ticks += 1;
+                assert!(
+                    ticks < 900,
+                    "site {i}, bank {bank} m: stuck at {:?} in {:?}",
+                    feet(&c, &site),
+                    mode(&c)
+                );
+            }
+            let [s, _, h] = feet(&c, &site);
+            assert!(
+                s > v(39.5) && (h / VOXELS_PER_METRE - bank).abs() < 0.2,
+                "site {i}, bank {bank} m: got out at s {} h {}",
+                s / VOXELS_PER_METRE,
+                h / VOXELS_PER_METRE
+            );
+        }
+    }
+}
+
+#[test]
+fn under_a_low_roof_it_goes_over_the_ledge_crouched_or_stays_hanging_without_flicker() {
+    // 1.3 m of room is more than the 1.2 m that a crouch takes: it gets over, crouched.
+    let site = roofed_wall(1.3);
+    let mut c = standing(&site, 0.0, 0.0);
+    let (mut changes, mut climbed) = (0, false);
+    let mut last = mode(&c);
+    let mut ticks = 0;
+    while !(climbed && mode(&c) == MoveMode::Walk && c.state().grounded) {
+        c.tick(&site, &site.walk());
+        climbed |= mode(&c) == MoveMode::Climb;
+        changes += u32::from(mode(&c) != last);
+        last = mode(&c);
+        ticks += 1;
+        assert!(ticks < 600, "never got over, at {:?}", feet(&c, &site));
+    }
+    assert!(changes <= 2, "{changes} changes of mode");
+    assert!(c.state().crouching, "it stood up under the roof");
+    assert!(height_m(&c, &site) > 2.8);
+    // With less room than that it does not get on: it holds on where it is, the mode never
+    // changes after it took hold, and the stamina runs down to where it falls.
+    for room in [0.4, 1.0] {
+        let site = roofed_wall(room);
+        let mut c = standing(&site, 0.0, 0.0);
+        let changes = switches(&mut c, &site, &site.walk(), 600);
+        assert!(changes <= 1, "room {room}: {changes} changes of mode");
+        assert_eq!(mode(&c), MoveMode::Climb, "room {room}");
+        assert!(height_m(&c, &site) < 3.0, "room {room}");
+        // It goes on holding for the 20 s that the stamina lasts (it took hold 1.25 s in, and 10 s have gone), with no
+        // letting go and grabbing again.
+        let changes = switches(&mut c, &site, &site.walk(), 500);
+        assert_eq!(changes, 0, "room {room}: {changes} changes of mode");
+        assert_eq!(mode(&c), MoveMode::Climb, "room {room}");
+        // Then the stamina is out and it falls.
+        let changes = switches(&mut c, &site, &site.walk(), 400);
+        assert!((1..=4).contains(&changes), "room {room}: {changes} changes");
+    }
+}
+
+#[test]
+fn slopes_under_60_degrees_are_walked_and_over_it_are_climbed_with_no_flicker_near_it() {
+    for degrees in [55.0, 58.0, 60.0, 62.0, 65.0, 68.0] {
+        for i in [0, 6, 10] {
+            let site = Site::at(SITES[i]).ramp(degrees, v(5.0), v(6.0));
+            let mut c = standing(&site, 0.0, 0.0);
+            run(&mut c, &site, &site.walk(), 62);
+            // 10 s of forward against it.
+            let changes = switches(&mut c, &site, &site.walk(), 600);
+            if degrees <= 55.0 {
+                assert_eq!(changes, 0, "{degrees} at site {i}");
+                assert!(
+                    height_m(&c, &site) > 8.0,
+                    "{degrees} at site {i}: not up it"
+                );
+            } else {
+                // Takes hold once, and goes over the top once.
+                assert!(
+                    changes <= 3,
+                    "{degrees} at site {i}: {changes} changes of mode"
+                );
+                assert!(
+                    height_m(&c, &site) > 8.0,
+                    "{degrees} at site {i}: not up it"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stamina_fills_on_the_ground_in_every_mode_including_flying() {
+    let site = Site::at(SITES[0]);
+    let mut c = standing(&site, 0.0, 0.0);
+    let mut state = *c.state();
+    state.stamina = 0.2;
+    c.set_state(state);
+    // Landed in flight: the flier is on the ground, in `Fly`.
+    let fly = MoveInput {
+        fly: true,
+        crouch: true,
+        ..site.input()
+    };
+    run(&mut c, &site, &fly, 30);
+    assert!(mode(&c) == MoveMode::Fly && c.state().grounded);
+    let before = c.state().stamina;
+    run(&mut c, &site, &fly, 120);
+    let gained = c.state().stamina - before;
+    // 2 s at 0.2 a second.
+    assert!((0.39..=0.41).contains(&gained), "gained {gained}");
+    // In the air in flight it does not.
+    let up = MoveInput {
+        fly: true,
+        jump: true,
+        ..site.input()
+    };
+    run(&mut c, &site, &up, 30);
+    let before = c.state().stamina;
+    run(&mut c, &site, &up, 30);
+    assert_eq!(c.state().stamina, before);
 }

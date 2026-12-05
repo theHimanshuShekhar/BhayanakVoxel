@@ -68,9 +68,9 @@ actions! {
     Back = "back",
     Left = "left",
     Right = "right",
-    /// Fly up, or jump.
+    /// Fly up, swim up, jump, or jump off a wall.
     Up = "up",
-    /// Fly down, or crouch.
+    /// Fly down, swim down, crouch, or let go of a wall.
     Down = "down",
     /// Fly faster, or run.
     Fast = "fast",
@@ -85,6 +85,8 @@ actions! {
     FreeMouse = "free_mouse",
     /// Switch between walking and the debug noclip camera.
     ToggleNoclip = "toggle_noclip",
+    /// Turn the character's flight on or off (it flies, and collides, until it is off).
+    ToggleFly = "toggle_fly",
     CycleDebugView = "cycle_debug_view",
     /// Switch between the Primary view and the Reference path tracer.
     ToggleReference = "toggle_reference",
@@ -659,6 +661,7 @@ mod tests {
             (ToggleOverlay, vec![key(F1)]),
             (FreeMouse, vec![key(Escape)]),
             (ToggleNoclip, vec![key(KeyN)]),
+            (ToggleFly, vec![key(KeyF)]),
             (CycleDebugView, vec![key(KeyV)]),
             (ToggleReference, vec![key(KeyR)]),
             (TimeBack, vec![key(ArrowLeft), key(ArrowDown)]),

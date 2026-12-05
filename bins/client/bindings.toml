@@ -16,8 +16,10 @@
 # a malformed file is an error, and the game starts with these defaults instead (and says why on stderr).
 
 [bindings]
-# Moving. The debug free camera flies by these; the walking character takes the same keys
-# (up is the jump, down the crouch, fast the run). Rolling and levelling are the free camera's.
+# Moving. The debug free camera flies by these; the character takes the same keys: walking (up is
+# the jump, down the crouch, fast the run), swimming and flying (up and down are up and down, fast
+# the flying boost) and climbing (forward is up the wall, back down it, left and right across it,
+# up jumps off it, down lets go). Rolling and levelling are the free camera's.
 forward = ["KeyW"]
 back = ["KeyS"]
 left = ["KeyA"]
@@ -35,6 +37,9 @@ toggle_overlay = ["F1"]
 free_mouse = ["Escape"]
 # Walking and the debug noclip camera.
 toggle_noclip = ["KeyN"]
+# The character's flight: on, it flies where the view points (up and down are up and down), with
+# fast as the boost, and still collides; off, it falls.
+toggle_fly = ["KeyF"]
 cycle_debug_view = ["KeyV"]
 # Primary visibility and the reference path tracer.
 toggle_reference = ["KeyR"]

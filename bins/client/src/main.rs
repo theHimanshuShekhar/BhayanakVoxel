@@ -525,6 +525,12 @@ fn drop_point(ground: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|a| ground[a] + ground[a] / length * DROP_HEIGHT)
 }
 
+/// What the stamina bar shows, if it is shown: the stamina left (0 to 1) while the character is
+/// climbing, and nothing in any other mode.
+fn stamina_bar(mode: net::MoveMode, stamina: f64) -> Option<f32> {
+    (mode == net::MoveMode::Climb).then_some(stamina.clamp(0.0, 1.0) as f32)
+}
+
 /// Where to put the character down when it leaves noclip with the camera at `eye`: under the
 /// camera, on the ground, if the camera is within or near the character's `leash` (the ball it
 /// last walked in), else at the leash's centre. Before it has walked, the camera is near enough
@@ -1130,6 +1136,8 @@ impl App {
     /// the way back the character is set down where the camera is.
     fn toggle_noclip(&mut self) -> Result<(), Box<dyn Error>> {
         self.walking = !self.walking;
+        // The character is not flying when it is put down again.
+        self.fly.set_flight(false);
         self.eyes = None;
         // The character does not roll.
         self.camera.roll = 0.0;
@@ -1366,6 +1374,12 @@ impl App {
         let status = self.editor.tool.describe();
         let (selected, material) = (self.editor.tool.slot(), self.editor.tool.material.0);
         let dig = self.dig.progress(self.dig_seconds);
+        // The stamina bar is there only while the character is climbing.
+        let stamina = self
+            .world
+            .as_ref()
+            .and_then(World::body)
+            .and_then(|(mode, stamina)| stamina_bar(mode, stamina));
         let mut palette = self.editor.palette_open.then_some(&mut self.editor.query);
         let mut events = Vec::new();
         let mut output = gui.ctx.run_pass(input, |ctx| {
@@ -1383,6 +1397,7 @@ impl App {
                     status: &status,
                     material,
                     dig,
+                    stamina,
                     palette: palette.as_deref_mut(),
                 },
             );
@@ -1506,6 +1521,10 @@ impl App {
                         self.error = Some(err);
                         event_loop.exit();
                     }
+                }
+                // Turns the character's flight on or off (the noclip camera flies by itself).
+                Action::ToggleFly if !repeat && self.walking => {
+                    self.fly.set_flight(!self.fly.flight());
                 }
                 // Levels the noclip camera after a roll.
                 Action::LevelRoll if !repeat => self.camera.roll = 0.0,
@@ -1856,6 +1875,16 @@ mod tests {
         let far = std::array::from_fn(|a| drop[a] + up[a] * 5.0 + [1.0, 0.0, 0.0][a] * 1e4);
         assert_eq!(landing(far, None, ground), drop);
         assert_eq!(landing([f64::NAN; 3], None, ground), drop);
+    }
+
+    #[test]
+    fn the_stamina_bar_shows_only_while_climbing() {
+        use net::MoveMode::*;
+        assert_eq!(stamina_bar(Climb, 0.25), Some(0.25));
+        assert_eq!(stamina_bar(Climb, 0.0), Some(0.0));
+        for mode in [Walk, Swim, Fly] {
+            assert_eq!(stamina_bar(mode, 0.25), None, "{mode:?}");
+        }
     }
 
     #[test]
