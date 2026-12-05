@@ -2115,6 +2115,63 @@ mod tests {
     }
 
     #[test]
+    fn the_spawn_has_no_river_or_lake_in_reach_of_its_ring_and_the_smoothest_ground_of_the_first_few()
+     {
+        // The ring of a Spawn with a river in reach has the channels' bricks, which cost three
+        // times the rest (#293): the Spawn is clear of water wherever the map has a place that is.
+        for seed in [SEED, SEED + 1, SEED + 2, SEED + 3] {
+            let planet = Planet::new(WorldMap::with_radius(seed, SIZE, TEST_RADIUS));
+            let spawn = planet.spawn(SPAWN_REACH);
+            assert!(
+                !planet.water_in_reach(spawn, SPAWN_REACH),
+                "the Spawn of seed {seed} has water in reach"
+            );
+            // And it is the least rough of the first few that pass the first choice: none of
+            // them, taken in the same order, is smoother.
+            let rough_of = |direction: [f64; 3]| planet.map().sample(direction).rough;
+            let here = rough_of(spawn);
+            let map = planet.map();
+            let size = map.size();
+            let area = u64::from(size) * u64::from(size) * 6;
+            let salt = map.seed() ^ SPAWN_SALT;
+            let spawn_biomes = SPAWN_BIOMES.map(|n| biomes::table().find(n).expect("a Biome"));
+            let smoother = (0..SPAWN_TRIES)
+                .map(|k| {
+                    let at = crate::hash(salt, [k as i32, 0, 0]) % area;
+                    let (face, rest) = (at / u64::from(size).pow(2), at % u64::from(size).pow(2));
+                    (
+                        face as usize,
+                        (rest % u64::from(size)) as u32,
+                        (rest / u64::from(size)) as u32,
+                    )
+                })
+                .map(|(f, i, j)| {
+                    (
+                        map.texel(f, i, j),
+                        planet.ground_point(map.texel_direction(f, i, j)),
+                    )
+                })
+                .filter(|(texel, point)| {
+                    spawn_biomes.contains(&texel.biome)
+                        && SPAWN_ELEVATIONS.contains(&texel.elevation)
+                        && planet.clear_of_caves(*point, SPAWN_REACH)
+                        && !planet.water_in_reach(*point, SPAWN_REACH)
+                        && {
+                            let (low, high) = planet.heights_near(*point, SPAWN_REACH);
+                            high - low <= GENTLE
+                        }
+                })
+                .take(SPAWN_CANDIDATES)
+                .filter(|(texel, _)| texel.rough < here)
+                .count();
+            assert_eq!(
+                smoother, 0,
+                "seed {seed}: a smoother place was one of the first few"
+            );
+        }
+    }
+
+    #[test]
     fn a_region_is_as_tall_as_its_clusters_only_in_and_near_crystal_country() {
         use crate::planet::crystals::tests::scan;
         let planet = planet();
