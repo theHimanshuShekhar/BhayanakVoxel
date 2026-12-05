@@ -3489,7 +3489,7 @@ mod tests {
                 }
             }
         }
-        // Measured: 2.6 Voxels in all, at both ends of a brick, of its 512 Voxels' heights.
+        // Measured: 5.1 Voxels in all (2.6 with the value noise's exact corner bound), at both ends of a brick, of its 512 Voxels' heights.
         let mean = loose / f64::from(bricks);
         assert!(mean < 6.0, "{mean} Voxels loose in all");
     }

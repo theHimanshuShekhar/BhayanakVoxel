@@ -4,7 +4,7 @@
 //! ground on every machine at every level of detail.
 //!
 //! The ground's height above sea level at a point is the map's elevation there (bilinear between
-//! texel centres, see `WorldMap::elevation_at`) plus the *detail*: a sum of octaves of value noise
+//! texel centres, see `WorldMap::elevation_at`) plus the *detail*: a sum of octaves of gradient noise (#289's)
 //! on the sphere of sea level, in the 10 cm lattice of the map, with cells from 205 m down to
 //! 3.2 m. Each octave's amplitude is [`AMPLITUDE`] of its cell, so the ground gets rougher at
 //! every scale alike (hills of 10 m on 205 m, rises of 0.2 m on 3 m). The three widest are
@@ -22,16 +22,20 @@
 //! cell is under [`MIN_CELL`] samples is left out of them: it is under a Voxel's own amplitude,
 //! and a coarse Voxel is a sample, not an average. [`Detail::bounds`] gives bounds on the detail
 //! over a box that the shortcuts of `planet` rely on (a brick that is all above or all below the
-//! ground is not worked out Voxel by Voxel): tight over a few lattice cells, from their corners,
-//! and the whole amplitude where the box is wider.
+//! ground is not worked out Voxel by Voxel): tight over a few lattice cells,
+//! and the whole amplitude where the box is wider (interval arithmetic on each octave's cell, and a
+//! second-order bound from the gradient there, for a box in one cell; see `noise_range`).
 
 use std::rc::Rc;
 
 use brick_store::VOXELS_PER_METRE;
 
+use crate::noise::{
+    GRADIENT_BOUND, GradientCache, HESSIAN_BOUND, VALUE_BOUND, centre_gradient_hessian,
+    centre_plus_gradient, gradient_d, lattice_gradient, lattice_range, lattice_taylor,
+};
 use crate::rivers::Near;
 use crate::world_map::{FieldRange, Fields, VOXELS_PER_POINT, WorldMap};
-use crate::{Corners, value_noise};
 
 /// An octave: its cell in lattice points (10 cm, a power of two) and whether it is ridged.
 #[derive(Clone, Copy)]
@@ -56,6 +60,11 @@ const OCTAVES: [Octave; 7] = [
 
 /// An octave's amplitude as a share of its cell.
 const AMPLITUDE: f64 = 0.05;
+
+/// The gradient noise of #289 is within `VALUE_BOUND` (about 1.22; the largest found is 1.04), so
+/// each octave's noise is scaled by this to be within `[-1, 1]` and the amplitudes are the most an
+/// octave moves the ground.
+const UNIT: f64 = 1.0 / VALUE_BOUND;
 
 /// An octave's amplitude in Voxels.
 const fn amplitude(o: Octave) -> f64 {
@@ -105,8 +114,8 @@ fn has(o: Octave, size: f64) -> bool {
     f64::from(o.cell) * VOXELS_PER_POINT >= MIN_CELL * size
 }
 
-/// The last lattice cell of each octave, so that the Voxels of a brick, which nearly always share
-/// one, hash its corners once. It only saves work.
+/// The last lattice cell of each octave and its corner gradients, so that the Voxels of a brick,
+/// which nearly always share one, hash its corners once. It only saves work.
 ///
 /// And, for one brick ([`Cache::for_brick`]), the sum of the octaves at the lattice points it was
 /// asked for: a Voxel of level 0 is half a lattice point, so the 512 Voxels of a brick are on 125
@@ -114,7 +123,7 @@ fn has(o: Octave, size: f64) -> bool {
 /// The sum is the same with or without it.
 #[derive(Default)]
 pub(crate) struct Cache {
-    corners: [Option<Corners>; OCTAVES.len()],
+    corners: [GradientCache; OCTAVES.len()],
     sums: Vec<Option<([i32; 3], f64)>>,
     /// The rivers and lakes near the points asked for (#292): for one brick, those that can reach
     /// it (`Some(None)` when none can), made once with its bounds; else those near the last point,
@@ -240,7 +249,7 @@ impl Detail {
         let mut total = 0.0;
         for (k, (o, cached)) in OCTAVES.into_iter().zip(&mut cache.corners).enumerate() {
             if has(o, size) {
-                let n = value_noise(salt(self.seed, k), at, o.cell, cached);
+                let n = lattice_gradient(salt(self.seed, k), at, o.cell, cached) * UNIT;
                 total += amplitude(o) * shape(o, n);
             }
         }
@@ -324,69 +333,83 @@ impl Detail {
     }
 }
 
-/// The least and greatest of [`value_noise`] of octave `k` over the box of lattice points from
-/// `low` to `high`, exactly. In one lattice cell the noise is multilinear in the three faded
-/// fractions, which rise with the point, so over a box in the cell it is at its extremes at the
-/// box's corners; across the face between two cells it is so on each side, and the face is where
-/// the box is cut. So the extremes are at the corners of the box and where it is cut. A box
-/// across more than two cells along an axis is bounded by the whole range.
+/// The cells from which a box is bounded by `lattice_taylor` too: from 128 lattice points, a brick
+/// is under 0.04 of one, and the bound is under 1.3 times the box's own variation.
+const TAYLOR_FROM: i32 = 128;
+
+/// Bounds on octave `k`'s noise (scaled to `[-1, 1]`) at every lattice point of the box from `low`
+/// to `high`, for a cell of `cell` points.
+///
+/// A box in one cell is bounded by interval arithmetic on the cell's blend
+/// ([`lattice_range`]): the width is about the box's own variation, where the second-order bound
+/// is two to ten times that for a box a few hundredths of the cell. A box across the face
+/// between two cells along an axis is cut there into up to eight, each in one cell, and the
+/// bounds joined (the points are lattice points, so each is in one of the pieces). A box across
+/// more cells than two along an axis is bounded from its centre: the noise there plus and minus
+/// the greatest gradient anywhere times the half-diagonal, or the second-order bound from the
+/// gradient there and the greatest Hessian, the tighter of each end ([`noise`]'s "Proven
+/// bounds"), and never beyond the noise's own range.
 fn noise_range(seed: u64, k: usize, low: [i32; 3], high: [i32; 3], cell: i32) -> (f64, f64) {
-    let shift = cell.trailing_zeros();
-    // The places along each axis: the ends, and the face between two cells if it is between them.
-    let mut places = [[0; 3]; 3];
-    let mut counts = [0; 3];
-    for a in 0..3 {
-        let (first, last) = (low[a] >> shift, high[a] >> shift);
-        if last - first > 1 {
-            return (-1.0, 1.0);
-        }
-        places[a][0] = low[a];
-        counts[a] = 1;
-        if last > first {
-            places[a][1] = last << shift;
-            counts[a] = 2;
-        }
-        places[a][counts[a]] = high[a];
-        counts[a] += 1;
+    thread_local! {
+        static KEPT: std::cell::RefCell<[GradientCache; OCTAVES.len()]> =
+            std::cell::RefCell::new([GradientCache::default(); OCTAVES.len()]);
     }
-    let one_cell = (0..3).all(|a| low[a] >> shift == high[a] >> shift);
-    let mut local = [None; 8];
-    let (mut n_lo, mut n_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for iz in 0..counts[2] {
-        for iy in 0..counts[1] {
-            for ix in 0..counts[0] {
-                let point = [places[0][ix], places[1][iy], places[2][iz]];
-                let n = if one_cell {
-                    middle_noise(seed, k, point, cell)
-                } else {
-                    // Two cells along an axis are told apart by the odd one.
-                    let slot =
-                        (0..3).fold(0, |slot, a| slot | ((point[a] >> shift) as usize & 1) << a);
-                    value_noise(seed, point, cell, &mut local[slot])
-                };
-                n_lo = n_lo.min(n);
-                n_hi = n_hi.max(n);
+    let shift = cell.trailing_zeros();
+    let (first, last) = (low.map(|l| l >> shift), high.map(|h| h >> shift));
+    if (0..3).any(|a| last[a] - first[a] > 1) {
+        return wide_range(seed, low, high, cell);
+    }
+    // The pieces along each axis: the box's span, or the two sides of the face between two cells.
+    let pieces = |a: usize| {
+        if first[a] == last[a] {
+            [Some((low[a], high[a])), None]
+        } else {
+            let face = last[a] << shift;
+            [Some((low[a], face - 1)), Some((face, high[a]))]
+        }
+    };
+    let (xs, ys, zs) = (pieces(0), pieces(1), pieces(2));
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    KEPT.with(|kept| {
+        let cache = &mut kept.borrow_mut()[k];
+        for x in xs.into_iter().flatten() {
+            for y in ys.into_iter().flatten() {
+                for z in zs.into_iter().flatten() {
+                    let (from, to) = ([x.0, y.0, z.0], [x.1, y.1, z.1]);
+                    let (mut a, mut b) =
+                        lattice_range(seed, from, to, cell, cache).expect("a piece is in one cell");
+                    // A small share of a cell: the second-order bound, which is the tighter.
+                    if cell >= TAYLOR_FROM
+                        && let Some((c, d)) = lattice_taylor(seed, from, to, cell, cache)
+                    {
+                        (a, b) = (a.max(c), b.min(d));
+                    }
+                    lo = lo.min(a);
+                    hi = hi.max(b);
+                }
             }
         }
-    }
-    (n_lo, n_hi)
+    });
+    ((lo * UNIT).max(-1.0), (hi * UNIT).min(1.0))
 }
 
-/// [`value_noise`] of octave `k` at `point`, for the bounds: the corners of the last cell are kept
-/// by this thread, with the seed they are of, since the bricks that are bounded one after another
-/// are mostly in one cell of the wider octaves, and hashing its corners is what costs.
-fn middle_noise(seed: u64, k: usize, point: [i32; 3], cell: i32) -> f64 {
-    thread_local! {
-        static KEPT: std::cell::RefCell<[(u64, Option<Corners>); OCTAVES.len()]> =
-            const { std::cell::RefCell::new([(0, None); OCTAVES.len()]) };
-    }
-    KEPT.with(|kept| {
-        let slot = &mut kept.borrow_mut()[k];
-        if slot.0 != seed {
-            *slot = (seed, None);
-        }
-        value_noise(seed, point, cell, &mut slot.1)
-    })
+/// [`noise_range`] for a box from its centre: see there.
+fn wide_range(seed: u64, low: [i32; 3], high: [i32; 3], cell: i32) -> (f64, f64) {
+    let inverse = 1.0 / f64::from(cell);
+    let (low, high) = (low.map(f64::from), high.map(f64::from));
+    let centre: [f64; 3] = std::array::from_fn(|a| (low[a] + high[a]) * 0.5 * inverse);
+    let half = (0..3)
+        .map(|a| (high[a] - low[a]) * (high[a] - low[a]))
+        .sum::<f64>()
+        .sqrt()
+        * 0.5
+        * inverse;
+    let (value, gradient) = gradient_d(seed, centre);
+    let (first_lo, first_hi) = centre_plus_gradient(value, GRADIENT_BOUND, half);
+    let (second_lo, second_hi) = centre_gradient_hessian(value, gradient, HESSIAN_BOUND, half);
+    let lo = first_lo.max(second_lo) * UNIT;
+    let hi = first_hi.min(second_hi) * UNIT;
+    (lo.max(-1.0), hi.min(1.0))
 }
 
 /// Room for the rounding of the sums in the bounds.
@@ -398,34 +421,36 @@ mod tests {
 
     const SEA: i32 = 800_000;
 
+    /// Hashed boxes of lattice points, from 3 to 3 000 wide, in cells of every octave's size: the
+    /// noise at every lattice point of the box is within the range, and the range is within the
+    /// noise's own.
     #[test]
-    fn the_noise_range_over_a_box_holds_at_every_point_and_is_reached_at_its_corners() {
-        // Boxes in one cell and across the face between two, of cells of 32 lattice points.
-        for (low, high) in [
-            ([3, 5, 7], [9, 8, 11]),
-            ([28, 5, 7], [37, 8, 11]),
-            ([28, 29, 30], [35, 34, 33]),
-            ([-5, -3, -40], [4, 2, -30]),
-        ] {
-            let (lo, hi) = noise_range(9, 6, low, high, 32);
-            let (mut least, mut greatest) = (f64::INFINITY, f64::NEG_INFINITY);
-            for x in low[0]..=high[0] {
-                for y in low[1]..=high[1] {
-                    for z in low[2]..=high[2] {
-                        let n = value_noise(9, [x, y, z], 32, &mut None);
-                        least = least.min(n);
-                        greatest = greatest.max(n);
+    fn the_noise_range_over_a_box_holds_at_every_lattice_point() {
+        let mut checked = 0;
+        for (k, o) in OCTAVES.into_iter().enumerate() {
+            let seed = salt(9, k);
+            for n in 0..40i32 {
+                let h = |m: i32| (n * 7919 + m * 104_729) % 8_191 - 4_095;
+                let width = [3, 7, 31, 90, 300, 3_000][n as usize % 6];
+                let low = [h(1), h(2), h(3)];
+                let high = low.map(|l| l + width);
+                // Sample the box's lattice points on a stride (every one for the small boxes).
+                let stride = (width / 40).max(1) as usize;
+                let (lo, hi) = noise_range(seed, k, low, high, o.cell);
+                assert!(-1.0 <= lo && hi <= 1.0 && lo <= hi);
+                let mut cache = GradientCache::default();
+                for x in (low[0]..=high[0]).step_by(stride) {
+                    for y in (low[1]..=high[1]).step_by(stride) {
+                        for z in (low[2]..=high[2]).step_by(stride) {
+                            let v = lattice_gradient(seed, [x, y, z], o.cell, &mut cache) * UNIT;
+                            assert!(lo <= v && v <= hi, "octave {k} {low:?} {width}: {v}");
+                            checked += 1;
+                        }
                     }
                 }
             }
-            assert!(lo <= least && greatest <= hi, "{low:?} {high:?}");
-            assert!(
-                least - lo < 1e-9 && hi - greatest < 1e-9,
-                "{low:?} {high:?}"
-            );
         }
-        // A box across more cells than two is the whole range.
-        assert_eq!(noise_range(9, 6, [0, 0, 0], [100, 0, 0], 32), (-1.0, 1.0));
+        assert!(checked > 100_000, "{checked}");
     }
 
     #[test]
