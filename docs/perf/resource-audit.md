@@ -379,45 +379,18 @@ For the owner. None is filed (the ticket said to list them).
     above the build's peak; its cause is not traced here (the map is 352 MB at 14 bytes a texel and
     stays for the game), so it is the owner's to look at, and so is lowering the arrays of the stage.
 
-12. **The Spawn moved with the map, each new Spawn cost more, and it now avoids water (#293):** the
-    Spawn's first choice is the table's Meadow, Temperate forest and Lush valley rows
-    (`SPAWN_BIOMES`, until #296), so it moves with every change of the Biomes. #291's Spawn was face 4
-    texel [1520, 241] (65 m, rough 0.35, crystal country); the rebase onto #292 gave face 4 [303, 330]
-    (72 m, a Meadow); the owner's review of the Biome choice (the moisture at 0.3 of the temperature,
-    a snowline) gave face 5 texel [361, 180] (a Meadow, 46 m up, rough 0.55, **beside a river: every
-    brick of its ring has water near**). **Why the ring cost more, per site** (`gen_cost` is per
-    brick, so the number of bricks cannot raise it; the cost is the ground of the site; one thread, a
-    quiet box, medians of 5 runs, back to back, the Spawn pinned with a scratch hook): main `ba0b329`,
-    its own site [1520, 241]: **3.85 µs**; main at [303, 330]: 3.93; this PR's map at [1520, 241]:
-    3.85; at [303, 330]: 4.30; at [361, 180] (1.32 million bricks): **7.49**, where every brick of the
-    ring has a river or lake near it and the river set, which is all such bricks, pays 12 µs a brick.
-    The scene's peak was the site's too, not the map's (one full-size no-GPU run each, back to back):
-    pinned to #291's site **464 MiB** (2.91 million bricks, 167 bytes a brick; main's 493.5),
-    unpinned at [303, 330] 573 MiB (3.34 million bricks, 179 bytes a brick; +94% at level 9), at
-    [361, 180] 517 MiB.
-
-    **The fix (owner, 2026-12-05): the Spawn avoids rivers.** Of the places that pass the first
-    choice, those with a river or lake within reach of the ring (`Planet::water_in_reach`, the
-    rivers' scan over the ring's square) are rejected; the first twelve that are left, in the
-    order of the seeded tries (`SPAWN_CANDIDATES`), are weighed by `Texel::rough` and the least wins,
-    the earliest of equals (fixed order and count, deterministic, ADR 0003). The client seed's Spawn
-    is now **face 1 texel [1849, 61]**, direction (-0.6432, -0.5925, 0.4850), a Meadow, 36.5 m up,
-    rough 59, with 0.0% of the ring's bricks near water. **Measured at the head** (`gen_cost`, one
-    thread, 5 runs, back to back with main `ba0b329`, a load of 2.3 to 5): spawn ring **3.96 and 3.93
-    µs a brick against main's 3.84** (1 136 977 bricks against 1 168 862; the budget is 3.79 and main
-    is over it too; the scan is 0.27 µs a brick against 0.07), range 4.40 and 4.45 (4.87), coast 4.10
-    and 4.09 (4.57), river set 11.98 and 12.10 (11.94). The ring is 3% over main and no longer 94%.
-    **The scene's peak is still over the gate**: the full-size no-GPU run is **518.9 MiB** at the end
-    of the cold start and **521.4 MiB** at the most (the same in two runs, 10 minutes each; the gate
-    is 512, main's 493.5; holes 0; 3.1 million bricks, [453 935, 344 825, 348 553, ...] at levels 0 to
-    2 against [418 754, 314 569, 325 933, ...] at #291's site): the water was not the whole of the
-    peak, the site's own ground is, with about 8% more bricks at levels 0 to 6 and 45 thousand
-    against 35 thousand at level 9. `flight at 2 m`: 87 camera misses in ten seconds (47 and 40 in
-    two of them, all on the loader side and none on the lag side), `flight at 50 m` none, with the
-    box at a load of 3 rising to 20 from other work during the run (so the misses are read as a
-    ceiling). **For the owner:** a Spawn that is also cheap in bricks (smooth ground, not only dry)
-    would bring the peak under the gate: that is #296's rule (a valley with a range in view), and
-    the 4090 run decides whether 521 MiB matters before it.
+12. **The ridged layer's corner vectors are read from the map per cell, on one thread (#295):** a
+    cell of an octave takes eight reads of `WorldMap::grain_at` (sixteen texel reads and two
+    `node` calls each, about 0.2 µs), made once per cell and thread: a brick keeps its last cell of
+    each octave and each thread a table of 64 cells an octave (keyed by the map's `uid`). The layer
+    adds about 2.6 µs a brick on the range set of `gen_cost` (7.66 µs against 5.03), nothing
+    measurable on the spawn ring (4.24 against 3.92 to 3.97, which is the thicker band of bricks
+    that the gradient noise's looser bounds ask for, 9.4% more bricks) and on the coast. The bricks
+    are made on every thread already (`machine::par_map`), and the tables are thread-local, so
+    there is nothing serial in it; what is not cheap is the **bound**: the Hessian bound of the
+    gradient noise (122, against a measured maximum of about 14) makes the detail's per-brick
+    bounds 8 times looser than they need be in the second-order term, which is what makes the band
+    thicker. **Follow-up:** a bound from the corners' own gradients would take most of it back.
 
 ## What the 4090 run has to report
 
