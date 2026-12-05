@@ -37,6 +37,7 @@ use super::run::Options;
 
 mod sheet;
 mod shoot;
+pub(crate) mod spike_clouds;
 mod world;
 
 /// The tour's own sun at noon, and at dusk (the sun 1 degree up), in degrees.
