@@ -379,21 +379,36 @@ For the owner. None is filed (the ticket said to list them).
     above the build's peak; its cause is not traced here (the map is 352 MB at 14 bytes a texel and
     stays for the game), so it is the owner's to look at, and so is lowering the arrays of the stage.
 
-12. **The Spawn moved, and the new one costs more (#293):** the Spawn of the client's seed is a Meadow
-    (face 4, texel [303, 330], 72 m up, rough 0.38, not in crystal country; #291's was texel
-    [1520, 241], 65 m, rough 0.35, crystal country), because the Spawn's first choice is now the
-    table's Meadow, Temperate forest and Lush valley rows. On the map rebased onto #292 (main
-    `ba0b329`, back to back): `gen_cost` spawn ring **4.51 µs a brick against main's 3.81** (budget
-    3.79; before the rebase 4.13 against 3.83, with 3.77 at #291's site on the same map), river set
-    **11.93 µs (12.44)**, range 4.29 (5.07), coast 4.11 (4.71): the ring is dearer for its site
-    (1.26 million bricks against 1.17 million), the map is not. The full-size no-GPU real-time run
-    at the new Spawn: holes 0, **scene used peak 573 MiB (the gate is 512; #291's run was
-    493.5)**, soft misses under the camera **146 frames on `flight at 2 m`, all loader side (the
-    gate is zero; 27 before the rebase, #291's 0)** on a loaded box. The cost is in the Spawn's
-    ground (more bricks in the ring and in the scene), not in the build. **Follow-up:** #296 rewrites
-    the Spawn; until then the choice is either to take another Meadow-like Spawn (a tighter
-    `GENTLE`, or a first try that prefers the cheapest ring) or to accept the figures, and the 4090
-    run decides which.
+12. **The Spawn moved with the map, and each new Spawn costs more (#293):** the Spawn's first choice
+    is the table's Meadow, Temperate forest and Lush valley rows (`SPAWN_BIOMES`, until #296), so it
+    moves with every change of the Biomes. #291's Spawn was face 4 texel [1520, 241] (65 m, rough
+    0.35, crystal country); the rebase onto #292 gave face 4 [303, 330] (72 m, a Meadow); the owner's
+    review of the Biome choice (the moisture at 0.3 of the temperature, a snowline) gave **face 5
+    texel [361, 180]** (direction (0.4112, -0.5585, -0.7204), a Meadow, 46 m up, rough 0.55, not in
+    crystal country, **beside a river: every brick of its ring has water near**). **Why the ring
+    costs more, per site** (`gen_cost` is per brick, so the number of bricks cannot raise it; the
+    cost is the ground of the site; one thread, a quiet box, medians of 5 runs, back to back, the
+    Spawn pinned with a scratch hook): main `ba0b329`, its own site [1520, 241]: **3.85 µs**; main
+    at [303, 330]: 3.93; this PR's map at [1520, 241]: 3.85; at [303, 330]: **4.30**; at its own
+    Spawn [361, 180] (1.32 million bricks): **7.49** (every brick of the ring has a river
+    or lake near it, and the river set, which is all such bricks, pays 12 µs a brick). The step from [1520, 241] to [303, 330]
+    on one map (3.85 to 4.30, +0.45 µs; main's map 3.85 to 3.93) is the site's own ground: on main's
+    map [303, 330] is a Desert (roughness 0.65, texel rough 73), on this PR's a Meadow (0.85, rough
+    96), whose detail is dearer (the old site is a Cold steppe now and the Spawn skips it). The
+    other sets are not dearer than main's: river set 12.20 (12.22), range 4.42 (4.92), coast 4.23
+    (4.65). **The scene's peak is the site's too, not the map's** (owner's request, one full-size
+    no-GPU run each, back to back, the pinned at a load of 8 to 17 and the unpinned at 2, on the head before the review's choice): with
+    the Spawn **pinned to #291's site** the scene used peak is **464 MiB** (2.91 million bricks, 167
+    bytes a brick; main's was 493.5), **unpinned at [303, 330] 573 MiB** (3.34 million bricks, +15%,
+    179 bytes a brick, +8%): +12 to 16% of the bricks at levels 0 to 7, +26% at level 8 and **+94%
+    at level 9** (67 thousand against 35 thousand): the new site's ground makes more non-empty
+    coarse bricks at levels 8 and 9, and its country more bytes in each. After the review's choice
+    (the Spawn at [361, 180]; a box at a load of 30 to 47 from other work, so its soft misses are
+    not read): **517 MiB** (3.17 million bricks, 171 bytes a brick; the gate is 512), holes 0.
+    **Follow-up for the owner (#296 rewrites the Spawn; a change of the choice is not made here):** a
+    Spawn that skips ground with water near it, or that prefers a cheap ring, is the fix: on this map #291's
+    site [1520, 241] is 3.85 µs and 464 MiB (measured before the review's choice). Or accept the figures; the
+    4090 run decides.
 
 ## What the 4090 run has to report
 
