@@ -419,6 +419,19 @@ For the owner. None is filed (the ticket said to list them).
     would bring the peak under the gate: that is #296's rule (a valley with a range in view), and
     the 4090 run decides whether 521 MiB matters before it.
 
+13. **The cloud pass's tier is read from the profile's threads and ray queries, not from the GPU (#335):**
+    `CloudTier::for_machine` takes the floor (quarter resolution, one octave, 40 steps and 4 light steps,
+    no density cache, no shadow map) on the low-end profile or an adapter with no ray queries (the compute
+    tracer's class of GPU), and the ceiling of this slice (the same resolution and octave, 64 steps and 6
+    light steps) otherwise. Both ends are tested (`clouds::tests`), and `passes[clouds]` is held at 0.25 ms
+    at the floor and 2.0 ms at the ceiling (`[clouds]` in `bench-budgets.toml`). It is a proxy: a machine
+    with ray queries and a weak GPU, or a big GPU without them, gets the wrong tier, and the 4 GB of video
+    memory is not read (item 2). **Follow-up:** the adaptive controller of slice 1c (#337) steps the tier
+    by the pass's measured time, with a cap, which replaces the proxy; the resolution, octaves, density
+    cache and shadow map scale up from the floor there. The pass's memory is 1.4 MB at 256 x 144 (the
+    noise texture 1 MiB, and the history and the marched image at a sixteenth of the pixels), so at
+    1280 x 720 about 4 MB: not measured on a machine.
+
 ## What the 4090 run has to report
 
 For the `needs-stream-bench` run, on **the default profile and on `--profile low-end`** (the same
