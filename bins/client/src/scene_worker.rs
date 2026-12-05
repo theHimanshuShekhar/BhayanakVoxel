@@ -257,21 +257,6 @@ const LEAD: [f64; AHEAD] = [1.0, 2.0];
 /// Slower than this, in Voxels a second (1 m/s), the camera is standing and there is no lead.
 const LEAD_FROM_SPEED: f64 = VOXELS_PER_METRE;
 
-/// The depth in levels that the speed ramp ends at, given the `machine`'s (`render::lod::most_depth`,
-/// #312, or the ceiling's for a stepped run). A test can measure another curve: `SPEED_DEPTH` is
-/// the depth in levels that the ramp ends at (3 is the curve of a big machine, 0 is no speed
-/// scaling).
-fn speed_ramp_depth(machine: f64) -> f64 {
-    #[cfg(test)]
-    if let Some(most) = std::env::var("SPEED_DEPTH")
-        .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-    {
-        return most;
-    }
-    machine
-}
-
 /// `bands` at `step` of [`COARSENING`] (0 is as they are).
 fn coarsened(bands: Bands, step: usize) -> Bands {
     match step.checked_sub(1).and_then(|i| COARSENING.get(i)) {
@@ -919,7 +904,7 @@ impl SceneWorker {
     /// waits for, reading and holding bricks in `store`. Returns the frame thread's end of it, a
     /// copy of the scene to draw (see [`Scene::mirror`]), and its counts.
     pub fn start(scene: Scene, loader: Loader, store: SharedStore) -> (Self, Scene, Stats) {
-        let ramp = speed_ramp_depth(render::lod::most_depth());
+        let ramp = render::lod::most_depth();
         let (engine, mut worker, mirror, stats) =
             Self::build(scene, loader, store, Clock::real(), ramp);
         let thread = std::thread::Builder::new()
@@ -942,7 +927,7 @@ impl SceneWorker {
     ) -> (Self, Scene, Stats) {
         // The stepped run is the deterministic one (ADR 0003): its counts do not depend on the
         // machine it runs on, so it has the curve of a big machine (#312).
-        let ramp = speed_ramp_depth(render::lod::MOST_DEPTH);
+        let ramp = render::lod::MOST_DEPTH;
         let (engine, mut worker, mirror, stats) = Self::build(scene, loader, store, clock, ramp);
         worker.stepped = Some(Box::new(Mutex::new(engine)));
         (worker, mirror, stats)

@@ -352,29 +352,55 @@ pub fn most_depth_for(threads: usize) -> f64 {
     (depth / DEPTH_STEP).round() * DEPTH_STEP
 }
 
-/// A whole or half number of levels (0 or more): the depth the speed ramp ends at, in place of the
-/// machine's (#312). For fitting the curve on a machine that is the one to fit it for, with one
-/// build: `BHAYANAK_SPEED_DEPTH=5 client bench --streaming --real-time ...`. Read by the real
-/// scene thread only; the stepped (deterministic) run has the ceiling's curve whatever it says. A
-/// value that is not a number of 0 or more is ignored.
+/// A number of levels (0 to [`MOST_SPEED_DEPTH`], rounded to the half level): the depth the speed
+/// ramp ends at, in place of the machine's (#312). For fitting the curve on the machine that is the
+/// one to fit it for, with one build: `BHAYANAK_SPEED_DEPTH=5 client bench --streaming --real-time
+/// ...`. Read by the real scene thread only; the stepped (deterministic) run has the ceiling's
+/// curve whatever it says. A value over [`MOST_SPEED_DEPTH`] is held to it and one that is not a
+/// number of 0 or more is ignored, each with a warning on stderr (once).
 pub const ENV_SPEED_DEPTH: &str = "BHAYANAK_SPEED_DEPTH";
 
+/// The deepest ramp that [`ENV_SPEED_DEPTH`] may ask for: a band scale of `2^-8`, level 0 at a
+/// centimetre or two from the camera at 50 m/s. A larger value saturates the step count and gives
+/// a band scale of 0.
+pub const MOST_SPEED_DEPTH: f64 = 8.0;
+
 /// The depth the ramp ends at on this machine: [`most_depth_for`] its profile's threads
-/// (`--profile low-end` is the floor on any machine), or [`ENV_SPEED_DEPTH`]'s.
+/// (`--profile low-end` is the floor on any machine), or [`ENV_SPEED_DEPTH`]'s. Worked out once,
+/// so that the warning for a bad override is said once.
 pub fn most_depth() -> f64 {
-    most_depth_with(
-        machine::profile().threads,
-        std::env::var(ENV_SPEED_DEPTH).ok().as_deref(),
-    )
+    static DEPTH: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *DEPTH.get_or_init(|| {
+        let over = std::env::var(ENV_SPEED_DEPTH).ok();
+        let (depth, warning) = most_depth_checked(machine::profile().threads, over.as_deref());
+        if let Some(warning) = warning {
+            eprintln!("warning: {warning}");
+        }
+        depth
+    })
 }
 
-/// [`most_depth`] for `threads` and the text of [`ENV_SPEED_DEPTH`] if it is set.
-pub fn most_depth_with(threads: usize, over: Option<&str>) -> f64 {
-    match over.and_then(|v| v.trim().parse::<f64>().ok()) {
-        Some(depth) if depth >= 0.0 && depth.is_finite() => {
-            (depth / DEPTH_STEP).round() * DEPTH_STEP
+/// [`most_depth`] for `threads` and the text of [`ENV_SPEED_DEPTH`] if it is set, with what is to
+/// be said about the text (a value that is ignored, or held to [`MOST_SPEED_DEPTH`]).
+pub fn most_depth_checked(threads: usize, over: Option<&str>) -> (f64, Option<String>) {
+    let Some(text) = over else {
+        return (most_depth_for(threads), None);
+    };
+    match text.trim().parse::<f64>() {
+        Ok(depth) if depth >= 0.0 && !depth.is_nan() => {
+            let held = depth.min(MOST_SPEED_DEPTH);
+            let warning = (held < depth).then(|| {
+                format!("{ENV_SPEED_DEPTH}={text:?} is over {MOST_SPEED_DEPTH} and is held to it")
+            });
+            ((held / DEPTH_STEP).round() * DEPTH_STEP, warning)
         }
-        _ => most_depth_for(threads),
+        _ if text.trim().is_empty() => (most_depth_for(threads), None),
+        _ => (
+            most_depth_for(threads),
+            Some(format!(
+                "{ENV_SPEED_DEPTH}={text:?} is not understood and is ignored"
+            )),
+        ),
     }
 }
 
@@ -428,7 +454,8 @@ pub fn depth_up_to(speed: f64, most: f64) -> f64 {
 pub struct SpeedScale {
     /// The step: the depth in units of [`DEPTH_STEP`].
     step: u32,
-    /// The depth the ramp ends at: [`MOST_DEPTH`].
+    /// The depth the ramp ends at: the machine's ([`most_depth`]) or the override's, and
+    /// [`MOST_DEPTH`] for a speed scale that is not told (`AT_REST`).
     most: f64,
     /// When the speed first fell under the release point of the step, in the caller's seconds
     /// (see [`SpeedScale::observe`]), while it has stayed under.
@@ -2064,15 +2091,29 @@ mod tests {
     }
 
     #[test]
-    fn the_environment_can_set_the_depth_for_a_fit_and_a_bad_value_is_ignored() {
-        assert_eq!(most_depth_with(16, None), MOST_DEPTH);
-        assert_eq!(most_depth_with(4, None), LOW_END_DEPTH);
-        assert_eq!(most_depth_with(4, Some("3")), 3.0);
-        assert_eq!(most_depth_with(16, Some(" 5.2 ")), 5.0);
-        assert_eq!(most_depth_with(16, Some("0")), 0.0);
-        for bad in ["", "deep", "-1", "NaN", "inf"] {
-            assert_eq!(most_depth_with(4, Some(bad)), LOW_END_DEPTH, "{bad:?}");
+    fn the_environment_can_set_the_depth_for_a_fit_held_to_eight_with_a_warning_on_a_bad_value() {
+        let depth = |threads, over| most_depth_checked(threads, over);
+        assert_eq!(depth(16, None), (MOST_DEPTH, None));
+        assert_eq!(depth(4, None), (LOW_END_DEPTH, None));
+        assert_eq!(depth(4, Some("3")), (3.0, None));
+        assert_eq!(depth(16, Some(" 5.2 ")), (5.0, None));
+        assert_eq!(depth(16, Some("0")), (0.0, None));
+        assert_eq!(depth(16, Some("8")), (8.0, None));
+        // Over the most: held to it, and said.
+        for big in ["8.5", "9", "1e30", "inf"] {
+            let (d, warning) = depth(4, Some(big));
+            assert_eq!(d, MOST_SPEED_DEPTH, "{big}");
+            assert!(warning.unwrap().contains("held to it"), "{big}");
+            // The bands at that depth are real ones, not a scale of 0.
+            assert!(Bands::with_d0(1000.0).speed_scaled(d).scale() > 0.0);
         }
+        // Not a number of 0 or more: the machine's, and said (an empty value is as if not set).
+        for bad in ["deep", "-1", "NaN", "5 levels"] {
+            let (d, warning) = depth(4, Some(bad));
+            assert_eq!(d, LOW_END_DEPTH, "{bad:?}");
+            assert!(warning.unwrap().contains("not understood"), "{bad:?}");
+        }
+        assert_eq!(depth(4, Some("")), (LOW_END_DEPTH, None));
     }
 
     #[test]
