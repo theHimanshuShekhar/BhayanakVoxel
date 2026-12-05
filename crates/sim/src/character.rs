@@ -529,14 +529,13 @@ impl<'a, W: Occupancy> Capsule<'a, W> {
         !self.beyond_leash(voxel) && self.world.cell(VoxelCoord(voxel)) == Cell::Solid
     }
 
-    /// Whether the surface under the capsule at `feet` is steeper than the walking limit, `climb_cos`
-    /// being the cosine of its angle from `up`.
-    fn ground_is_steep(&self, feet: [f64; 3], up: [f64; 3], climb_cos: f64) -> bool {
-        // The end of what is held (the leash, or ground not yet made) is not a slope.
+    /// The unit normal of the surface under the capsule at `feet` (what it stands on, or is about to),
+    /// fitted to the Voxels (see [`Capsule::surface_normal`]): the slope's. `None` if there is none,
+    /// or it is the end of what is held (the leash, or ground not yet made) and not a slope.
+    fn ground_normal(&self, feet: [f64; 3], up: [f64; 3]) -> Option<[f64; 3]> {
         self.contact(feet, up, 2.0 * self.radius, self.radius + ATTACH, false)
             .filter(|c| self.is_ground(c.voxel))
             .and_then(|c| self.surface_normal(c.point))
-            .is_some_and(|n| dot(n, up) < climb_cos)
     }
 
     /// The outward normal of the wall that the capsule at `feet` is touching (to within
@@ -586,13 +585,25 @@ impl<'a, W: Occupancy> Capsule<'a, W> {
         input: &MoveInput,
         s: &mut BodyState,
         up: [f64; 3],
-        height: f64,
+        slope: Option<[f64; 3]>,
+        cos: f64,
     ) -> bool {
         let wish = wish_direction(input, up);
-        if input.crouch || s.stamina < m.climb_start_stamina || s.stamina <= 0.0 {
+        let height = if s.crouching {
+            m.crouch_height
+        } else {
+            m.height
+        };
+        // Jump and crouch are leaving: they never take hold (a jump off a wall with the forward key
+        // held is not a grab of the same wall again).
+        if input.crouch || input.jump || s.stamina < m.climb_start_stamina || s.stamina <= 0.0 {
             return false;
         }
-        let Some(n) = self.steep_wall(s.position, up, height, Some(wish), m.climb_hold_cos) else {
+        // The slope that the walker was just stopped by, if that is what it is held against, or the
+        // wall that it is pressed into: steeper than `cos` allows (the slope rule's limit, for a
+        // walker: it takes hold of what it cannot walk up, and no less steep).
+        let Some(n) = slope.or_else(|| self.steep_wall(s.position, up, height, Some(wish), cos))
+        else {
             return false;
         };
         let Some(wall) = horizontal(n, up).map(|h| scale(h, -1.0)) else {
@@ -833,6 +844,11 @@ impl Character {
             self.float(capsule, input, dt, s, up, MoveMode::Fly);
             return;
         }
+        // Clinging to a wall goes on, in or out of the water: what is not climbed is swum.
+        if s.mode == MoveMode::Climb {
+            self.cling(capsule, input, dt, s, up);
+            return;
+        }
         let swimming = s.mode == MoveMode::Swim;
         // Swimming goes on a little after the water falls below the swim depth, so that a swimmer
         // at the surface does not come out of the water and fall back into it, over and over.
@@ -843,10 +859,6 @@ impl Character {
         };
         if capsule.water_at(add(s.position, scale(up, depth))) {
             self.float(capsule, input, dt, s, up, MoveMode::Swim);
-            return;
-        }
-        if s.mode == MoveMode::Climb {
-            self.cling(capsule, input, dt, s, up);
             return;
         }
         // Out of the water or the air, on foot: it keeps the velocity it had, but not the speed of
@@ -899,20 +911,25 @@ impl Character {
         let was_grounded = s.grounded;
         let from = s.position;
         let intended = scale(across, dt);
+        let wish = wish_direction(input, up);
         let mut position = capsule.walk(from, intended, up, height, m.step_height, was_grounded);
         // The slope rule: ground that is steeper than the climb angle, measured from the radial up,
         // is not walked up. It is the same at every point of the Planet, which the fitted normal of
         // the Voxels (see `Capsule::surface_normal`) and not the capsule's contacts is for.
-        if was_grounded
-            && dot(sub(position, from), up) > SKIN
-            && capsule.ground_is_steep(position, up, m.climb_cos)
-        {
-            position = from;
+        let mut slope = None;
+        if was_grounded && dot(sub(position, from), up) > SKIN {
+            slope = capsule
+                .ground_normal(position, up)
+                .filter(|&n| dot(n, up) < m.climb_cos);
+            if slope.is_some() {
+                position = from;
+            }
         }
         let blocked = {
-            let wish = wish_direction(input, up);
             let went = dot(sub(position, from), wish);
-            dot(wish, wish) > 0.0 && went < 0.25 * dot(intended, wish)
+            // Moving towards where the keys point and stopped short of it: not carried away from it
+            // (the wall that it kicked off from), which is not being held against anything.
+            dot(wish, wish) > 0.0 && dot(intended, wish) > 0.0 && went < 0.25 * dot(intended, wish)
         };
         if !was_grounded {
             // What a wall stopped in the air is not carried on into it.
@@ -961,7 +978,7 @@ impl Character {
         // clings to it, if it has the strength, is not letting go and, on the ground, is climbing
         // (in the air it grabs on whichever way it is pressing).
         if blocked && (input.forward > 0 || !s.grounded) {
-            capsule.take_hold(&m, input, &mut s, up, height);
+            capsule.take_hold(&m, input, &mut s, up, slope, m.climb_cos);
         }
         self.state = s;
     }
@@ -1026,14 +1043,15 @@ impl Character {
             }
         }
         if mode == MoveMode::Swim {
-            // Swimming into a bank or a cliff: it climbs out.
+            // Swimming into a bank or a cliff: it climbs out (of a bank that is no steeper than the
+            // walking limit too: a swimmer is not walking).
             let wish = wish_direction(input, up);
             let blocked =
                 dot(wish, wish) > 0.0 && dot(sub(position, from), wish) < 0.25 * m.swim_speed * dt;
             if blocked && input.forward > 0 {
                 s.position = position;
                 s.velocity = velocity;
-                if capsule.take_hold(&m, input, &mut s, up, height) {
+                if capsule.take_hold(&m, input, &mut s, up, None, m.climb_hold_cos) {
                     self.state = s;
                     return;
                 }
@@ -1044,6 +1062,10 @@ impl Character {
         s.grounded = mode == MoveMode::Fly
             && !input.jump
             && capsule.overlaps(sub(position, scale(up, SKIN)), up, height);
+        // On the ground, in whatever mode, the stamina comes back.
+        if s.grounded {
+            s.stamina = (s.stamina + m.stamina_regen * dt).min(1.0);
+        }
         s.position = position;
         s.velocity = velocity;
         s.mode = mode;
@@ -1075,17 +1097,17 @@ impl Character {
             s.grounded = false;
             s
         };
-        let wall = capsule
-            .steep_wall(
-                s.position,
-                up,
-                height,
-                finite(input.heading)
-                    .then(|| horizontal(input.heading, up))
-                    .flatten(),
-                m.climb_hold_cos,
-            )
-            .and_then(|n| horizontal(n, up).map(|h| scale(h, -1.0)));
+        let normal = capsule.steep_wall(
+            s.position,
+            up,
+            height,
+            finite(input.heading)
+                .then(|| horizontal(input.heading, up))
+                .flatten(),
+            m.climb_hold_cos,
+        );
+        // The way into the wall across the ground, for kicking off and for going over its top.
+        let wall = normal.and_then(|n| horizontal(n, up).map(|h| scale(h, -1.0)));
         if input.jump {
             // Kicks off the wall, away from it, as well as up.
             let mut s = fall(s);
@@ -1101,23 +1123,27 @@ impl Character {
         let forward = f64::from(input.forward.clamp(-1, 1));
         let on_floor = capsule.overlaps(sub(s.position, scale(up, SKIN)), up, height);
         let Some(wall) = wall else {
-            // The wall is gone. Going up over its top, onto the ledge: forward over the lip.
-            let mut s = fall(s);
+            // The wall is gone. Going up over its top, onto the ledge: forward over the lip, as it
+            // is if there is room to stand there, and crouched if there is room for that.
             let wish = wish_direction(input, up);
             if forward > 0.0 && dot(wish, wish) > 0.0 {
-                let to = capsule.walk(
-                    s.position,
-                    scale(wish, m.radius + ATTACH + 1.0),
-                    up,
-                    height,
-                    m.step_height,
-                    true,
-                );
-                if dot(sub(to, s.position), wish) > 0.5 * m.radius {
-                    s.position = to;
+                let reach = scale(wish, m.radius + ATTACH + 1.0);
+                for (crouching, room) in [(s.crouching, height), (true, m.crouch_height)] {
+                    let to = capsule.walk(s.position, reach, up, room, m.step_height, true);
+                    if dot(sub(to, s.position), wish) > 0.5 * m.radius {
+                        let mut s = fall(s);
+                        s.position = to;
+                        s.crouching = crouching;
+                        self.state = s;
+                        return;
+                    }
                 }
+                // No room on the ledge, not even to crouch in: it hangs where it is, still
+                // holding on (and tiring), until the player lets go.
+                self.state = s;
+                return;
             }
-            self.state = s;
+            self.state = fall(s);
             return;
         };
         if on_floor && forward <= 0.0 {
@@ -1127,16 +1153,32 @@ impl Character {
             self.state = s;
             return;
         }
-        let across = cross(wall, up);
+        // Up and across the surface, not the radial up: a slope that leans back is climbed along
+        // itself, and pressed into, or it would be left behind.
+        let n = normal.unwrap_or(scale(wall, -1.0));
+        let surface_up = sub(up, scale(n, dot(up, n)));
+        let surface_up = scale(
+            surface_up,
+            1.0 / dot(surface_up, surface_up).sqrt().max(1e-9),
+        );
+        let across = cross(n, surface_up);
         let right = f64::from(input.right.clamp(-1, 1));
-        let mut along = add(scale(up, forward), scale(across, right));
+        let mut along = add(scale(surface_up, forward), scale(across, -right));
         let length = dot(along, along).sqrt();
         if length > 1.0 {
             along = scale(along, 1.0 / length);
         }
-        let step = scale(add(scale(along, m.climb_speed), scale(wall, STICK)), dt);
+        let step = scale(add(scale(along, m.climb_speed), scale(n, -STICK)), dt);
         let from = s.position;
         s.position = capsule.walk(from, step, up, height, 0.0, false);
+        // Held up by a ceiling (a low one over the ledge, say): it crouches to go on, if that gets
+        // it under, and the ledge is then gone over crouched.
+        if dot(step, up) > 0.0
+            && dot(sub(s.position, from), up) < 0.25 * dot(step, up)
+            && !s.crouching
+        {
+            s.crouching = true;
+        }
         s.velocity = scale(sub(s.position, from), 1.0 / dt);
         s.grounded = false;
         self.state = s;

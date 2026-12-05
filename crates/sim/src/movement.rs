@@ -41,7 +41,6 @@ pub struct MovementConfig {
     /// Fastest fall, in m/s.
     pub terminal_speed: f64,
     /// How high above the feet water must reach for the character to swim, in m.
-    /// m of water above the feet from which the character swims.
     pub swim_depth: f64,
     pub swim_speed: f64,
     /// m/s² towards the wanted velocity while swimming.
@@ -154,7 +153,11 @@ impl MovementConfig {
                 "swim_acceleration",
                 "above 0",
             ),
-            (positive(self.swim_drag), "swim_drag", "above 0"),
+            (
+                positive(self.swim_drag) && self.swim_drag >= self.swim_acceleration,
+                "swim_drag",
+                "at least swim_acceleration",
+            ),
             (positive(self.climb_speed), "climb_speed", "above 0"),
             (
                 positive(self.climb_angle) && self.climb_angle < 90.0,
@@ -222,12 +225,10 @@ pub struct Movement {
     /// [`cos_degrees`]), so that every machine gets the same bits.
     pub climb_cos: f64,
     /// The cosine of the angle (three quarters of the climb angle) that a surface has to be
-    /// steeper than to be clung to, by a character that is stopped by it, and to go on being
-    /// clung to. Under the climb angle by a margin because the fit of a slope's angle from Voxels
-    /// is good to a few degrees, and because ground that is a little under the walking limit still
-    /// stops a capsule that meets its Voxel staircase (a character stopped by a slope should
-    /// climb it, not stand against it); and so that a climber does not let go and grab again where
-    /// the wall is a little less steep.
+    /// steeper than for a climber to go on clinging to it. It does not decide where clinging
+    /// starts, which is the slope rule's `climb_cos`: it is under it by a margin because the fit
+    /// of a slope's angle from Voxels is good to a few degrees, so that a climber does not let go
+    /// and grab again where the wall is a little less steep.
     pub climb_hold_cos: f64,
     /// Stamina (of 1) drained per second of climbing.
     pub stamina_drain: f64,
@@ -368,6 +369,18 @@ mod tests {
             ("swim_depth = 1.4", "swim_depth = 2.5", "swim_depth"),
             ("swim_depth = 1.4", "swim_depth = 0.2", "swim_depth"),
             ("swim_speed = 3.0", "swim_speed = 0.0", "swim_speed"),
+            (
+                "swim_acceleration = 15.0",
+                "swim_acceleration = 0.0",
+                "swim_acceleration",
+            ),
+            ("swim_drag = 120.0", "swim_drag = 0.0", "swim_drag"),
+            ("swim_drag = 120.0", "swim_drag = 10.0", "swim_drag"),
+            (
+                "fly_acceleration = 40.0",
+                "fly_acceleration = -1.0",
+                "fly_acceleration",
+            ),
             ("climb_angle = 60.0", "climb_angle = 90.0", "climb_angle"),
             ("climb_angle = 60.0", "climb_angle = 0.0", "climb_angle"),
             (

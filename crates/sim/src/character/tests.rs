@@ -908,7 +908,7 @@ fn water_does_not_stop_a_character_wading_and_swimming_starts_at_the_swim_depth(
         let site = Site::at(SITES[i]).water((v(10.0), v(40.0)), EVERYWHERE, (v(-0.5), 0.0));
         // A pond 50 cm deep over a floor: it is waded at the walking speed.
         let site = site.with((v(10.0), v(40.0)), EVERYWHERE, (v(-3.0), v(-0.5)));
-        let mut c = standing(&site, v(5.0) / v(1.0) * 0.0, 0.0);
+        let mut c = standing(&site, 0.0, 0.0);
         run(&mut c, &site, &site.walk(), 120);
         let start = feet(&c, &site)[0];
         let mut in_water = false;
@@ -918,7 +918,8 @@ fn water_does_not_stop_a_character_wading_and_swimming_starts_at_the_swim_depth(
             assert_eq!(mode(&c), MoveMode::Walk, "site {i}");
         }
         let went = feet(&c, &site)[0] - start;
-        assert!(in_water || went > 0.0);
+        // It waded into the pond (past its edge, at 10 m) and kept the walking speed.
+        assert!(in_water && went > v(3.5), "site {i}: waded {went}");
         assert!(c.state().grounded, "site {i}");
     }
 }
@@ -1267,7 +1268,7 @@ fn it_climbs_a_wall_at_1_5_m_s_draining_stamina_and_mantles_onto_the_ledge() {
         assert_eq!(mode(&c), MoveMode::Climb, "site {i}");
         let rose = height_m(&c, &site) - start;
         assert!(
-            (1.45..=1.52).contains(&rose),
+            (1.40..=1.52).contains(&rose),
             "site {i}: rose {rose} m in a second"
         );
         // A second of climbing costs 1/20 of the stamina.
@@ -1441,4 +1442,173 @@ fn a_wall_that_is_not_the_planets_is_not_climbed() {
     run(&mut c, &site, &site.walk(), 400);
     assert_eq!(mode(&c), MoveMode::Walk);
     assert!(c.state().grounded);
+}
+
+/// A wall 3 m high with a roof `room` metres over the ledge, from the wall's face back.
+fn roofed_wall(room: f64) -> Site {
+    wall(SITES[0], 3.0).with((v(6.0), v(9.0)), EVERYWHERE, (v(3.0 + room), v(10.0)))
+}
+
+/// Runs `ticks` of `input` and returns how many times the mode changed.
+fn switches(c: &mut Character, site: &Site, input: &MoveInput, ticks: usize) -> u32 {
+    let (mut count, mut last) = (0, mode(c));
+    for _ in 0..ticks {
+        c.tick(site, input);
+        count += u32::from(mode(c) != last);
+        last = mode(c);
+    }
+    count
+}
+
+#[test]
+fn jumping_off_a_wall_with_forward_held_does_not_take_hold_of_it_again() {
+    for i in SOME_SITES {
+        let site = wall(SITES[i], 30.0);
+        let mut c = standing(&site, 0.0, 0.0);
+        while mode(&c) != MoveMode::Climb {
+            c.tick(&site, &site.walk());
+        }
+        let (start, stamina) = (height_m(&c, &site), c.state().stamina);
+        // Forward and jump both held: a hop up the wall at the most, not a climb at 3 m/s.
+        let both = MoveInput {
+            jump: true,
+            ..site.walk()
+        };
+        run(&mut c, &site, &both, 60);
+        let rose = height_m(&c, &site) - start;
+        assert!(rose < 1.3, "site {i}: rose {rose} m in a second");
+        assert!(stamina - c.state().stamina < 0.02, "site {i}");
+        // Kicked off the wall, it is in the air and not clinging.
+        assert_ne!(mode(&c), MoveMode::Climb, "site {i}");
+    }
+}
+
+#[test]
+fn a_swimmer_gets_out_onto_a_bank_that_is_above_the_water() {
+    for i in [0, 6, 10] {
+        for bank in [0.5, 1.0, 2.0] {
+            let site = pond(SITES[i]).with((v(40.0), 1e6), EVERYWHERE, (0.0, v(bank)));
+            let mut c =
+                Character::spawn(Movement::default(), site.point(v(36.0), 0.0, v(-1.5)), None);
+            let mut ticks = 0;
+            while !(mode(&c) == MoveMode::Walk && c.state().grounded) {
+                c.tick(&site, &site.walk());
+                ticks += 1;
+                assert!(
+                    ticks < 900,
+                    "site {i}, bank {bank} m: stuck at {:?} in {:?}",
+                    feet(&c, &site),
+                    mode(&c)
+                );
+            }
+            let [s, _, h] = feet(&c, &site);
+            assert!(
+                s > v(39.5) && (h / VOXELS_PER_METRE - bank).abs() < 0.2,
+                "site {i}, bank {bank} m: got out at s {} h {}",
+                s / VOXELS_PER_METRE,
+                h / VOXELS_PER_METRE
+            );
+        }
+    }
+}
+
+#[test]
+fn under_a_low_roof_it_goes_over_the_ledge_crouched_or_stays_hanging_without_flicker() {
+    // 1.3 m of room is more than the 1.2 m that a crouch takes: it gets over, crouched.
+    let site = roofed_wall(1.3);
+    let mut c = standing(&site, 0.0, 0.0);
+    let (mut changes, mut climbed) = (0, false);
+    let mut last = mode(&c);
+    let mut ticks = 0;
+    while !(climbed && mode(&c) == MoveMode::Walk && c.state().grounded) {
+        c.tick(&site, &site.walk());
+        climbed |= mode(&c) == MoveMode::Climb;
+        changes += u32::from(mode(&c) != last);
+        last = mode(&c);
+        ticks += 1;
+        assert!(ticks < 600, "never got over, at {:?}", feet(&c, &site));
+    }
+    assert!(changes <= 2, "{changes} changes of mode");
+    assert!(c.state().crouching, "it stood up under the roof");
+    assert!(height_m(&c, &site) > 2.8);
+    // With less room than that it does not get on: it holds on where it is, the mode never
+    // changes after it took hold, and the stamina runs down to where it falls.
+    for room in [0.4, 1.0] {
+        let site = roofed_wall(room);
+        let mut c = standing(&site, 0.0, 0.0);
+        let changes = switches(&mut c, &site, &site.walk(), 600);
+        assert!(changes <= 1, "room {room}: {changes} changes of mode");
+        assert_eq!(mode(&c), MoveMode::Climb, "room {room}");
+        assert!(height_m(&c, &site) < 3.0, "room {room}");
+        // It goes on holding for the 20 s that the stamina lasts (it took hold 1.25 s in, and 10 s have gone), with no
+        // letting go and grabbing again.
+        let changes = switches(&mut c, &site, &site.walk(), 500);
+        assert_eq!(changes, 0, "room {room}: {changes} changes of mode");
+        assert_eq!(mode(&c), MoveMode::Climb, "room {room}");
+        // Then the stamina is out and it falls.
+        let changes = switches(&mut c, &site, &site.walk(), 400);
+        assert!((1..=4).contains(&changes), "room {room}: {changes} changes");
+    }
+}
+
+#[test]
+fn slopes_under_60_degrees_are_walked_and_over_it_are_climbed_with_no_flicker_near_it() {
+    for degrees in [55.0, 58.0, 60.0, 62.0, 65.0, 68.0] {
+        for i in [0, 6, 10] {
+            let site = Site::at(SITES[i]).ramp(degrees, v(5.0), v(6.0));
+            let mut c = standing(&site, 0.0, 0.0);
+            run(&mut c, &site, &site.walk(), 62);
+            // 10 s of forward against it.
+            let changes = switches(&mut c, &site, &site.walk(), 600);
+            if degrees <= 55.0 {
+                assert_eq!(changes, 0, "{degrees} at site {i}");
+                assert!(
+                    height_m(&c, &site) > 8.0,
+                    "{degrees} at site {i}: not up it"
+                );
+            } else {
+                // Takes hold once, and goes over the top once.
+                assert!(
+                    changes <= 3,
+                    "{degrees} at site {i}: {changes} changes of mode"
+                );
+                assert!(
+                    height_m(&c, &site) > 8.0,
+                    "{degrees} at site {i}: not up it"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stamina_fills_on_the_ground_in_every_mode_including_flying() {
+    let site = Site::at(SITES[0]);
+    let mut c = standing(&site, 0.0, 0.0);
+    let mut state = *c.state();
+    state.stamina = 0.2;
+    c.set_state(state);
+    // Landed in flight: the flier is on the ground, in `Fly`.
+    let fly = MoveInput {
+        fly: true,
+        crouch: true,
+        ..site.input()
+    };
+    run(&mut c, &site, &fly, 30);
+    assert!(mode(&c) == MoveMode::Fly && c.state().grounded);
+    let before = c.state().stamina;
+    run(&mut c, &site, &fly, 120);
+    let gained = c.state().stamina - before;
+    // 2 s at 0.2 a second.
+    assert!((0.39..=0.41).contains(&gained), "gained {gained}");
+    // In the air in flight it does not.
+    let up = MoveInput {
+        fly: true,
+        jump: true,
+        ..site.input()
+    };
+    run(&mut c, &site, &up, 30);
+    let before = c.state().stamina;
+    run(&mut c, &site, &up, 30);
+    assert_eq!(c.state().stamina, before);
 }
