@@ -855,7 +855,12 @@ mod tests {
         };
         assert_eq!(
             path_in(vars(&[("HOME", "/home/p")]), false),
-            Some(PathBuf::from("/home/p/.config/BhayanakVoxel/bindings.toml"))
+            Some(
+                PathBuf::from("/home/p")
+                    .join(".config")
+                    .join("BhayanakVoxel")
+                    .join(FILE_NAME)
+            )
         );
         assert_eq!(
             path_in(vars(&[("LOCALAPPDATA", "C:\\L")]), true),
@@ -867,7 +872,7 @@ mod tests {
         );
         assert_eq!(
             path_in(vars(&[("BHAYANAK_SETTINGS", "/x/s.toml")]), false),
-            Some(PathBuf::from("/x/bindings.toml"))
+            Some(PathBuf::from("/x").join(FILE_NAME))
         );
         assert_eq!(
             path_in(
