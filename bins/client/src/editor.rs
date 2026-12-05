@@ -1,25 +1,26 @@
 //! What the keys and the wheel do to the tool, the Material and the palette, in each state of the
 //! mouse: captured for looking around, or released.
 //!
-//! The controls, which the overlay's help and the README list too:
+//! The controls, which the overlay's help and the README list too, as the default bindings
+//! (`bindings.toml`) have them; the editor sees [`Action`]s and never a key (#150):
 //! - `1` to `9` pick the hotbar slot, and the wheel steps along it;
 //! - `Alt` and the wheel make the Brush bigger or smaller, as `[` and `]` do;
 //! - `-` and `=` step the Material, and `G` switches between local up and the grid;
 //! - `Tab` opens the Material palette, which releases the mouse, and closes it, which captures
 //!   the mouse again if it was captured. While it is open every key goes to its search box.
 
-use brick_store::Material;
-use winit::keyboard::KeyCode;
-
+use crate::bindings::Action;
 use crate::tool::{HOTBAR, Tool};
+use brick_store::Material;
 
 /// Something the player did.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input {
-    /// A key was pressed (or repeated; see [`repeats`]).
-    Key(KeyCode),
-    /// The wheel turned by `lines` (up is positive), with `alt` held or not.
-    Wheel { lines: f32, alt: bool },
+    /// An action was done by a press of its input (or a repeat of it; see [`repeats`]).
+    Action(Action),
+    /// The wheel turned by `lines` (up is positive), for the action (`HotbarScroll` or
+    /// `BrushScroll`) that the bindings give it with the modifiers held.
+    Scroll { action: Action, lines: f32 },
 }
 
 /// What the window is to do with the mouse as a result of an input.
@@ -29,31 +30,20 @@ pub enum Grab {
     Capture,
 }
 
-/// Whether holding `key` repeats its action: the ones that size and pick.
-pub fn repeats(key: KeyCode) -> bool {
+/// Whether holding the key of `action` repeats it: the ones that size and pick.
+pub fn repeats(action: Action) -> bool {
     matches!(
-        key,
-        KeyCode::BracketLeft | KeyCode::BracketRight | KeyCode::Minus | KeyCode::Equal
+        action,
+        Action::BrushSmaller
+            | Action::BrushBigger
+            | Action::MaterialPrevious
+            | Action::MaterialNext
     )
 }
 
-/// The slot of the hotbar that the number key `key` picks.
-fn slot_of(key: KeyCode) -> Option<usize> {
-    let digits = [
-        KeyCode::Digit1,
-        KeyCode::Digit2,
-        KeyCode::Digit3,
-        KeyCode::Digit4,
-        KeyCode::Digit5,
-        KeyCode::Digit6,
-        KeyCode::Digit7,
-        KeyCode::Digit8,
-        KeyCode::Digit9,
-    ];
-    digits
-        .iter()
-        .position(|&d| d == key)
-        .filter(|&i| i < HOTBAR.len())
+/// The slot of the hotbar that `action` picks, if it picks one.
+fn slot_of(action: Action) -> Option<usize> {
+    action.hotbar_slot().filter(|&i| i < HOTBAR.len())
 }
 
 #[derive(Debug, Default)]
@@ -74,20 +64,20 @@ impl Editor {
     /// Handles `input` while the mouse is `captured` (or not). Returns what to do with the mouse.
     pub fn input(&mut self, input: Input, captured: bool) -> Option<Grab> {
         match input {
-            Input::Key(KeyCode::Tab) => self.toggle_palette(captured),
-            Input::Key(KeyCode::Escape) if self.palette_open => self.toggle_palette(captured),
+            Input::Action(Action::Palette) => self.toggle_palette(captured),
+            Input::Action(Action::FreeMouse) if self.palette_open => self.toggle_palette(captured),
             // Typing in the search box is not for the game.
             _ if self.palette_open => None,
-            Input::Key(key) => {
-                self.key(key);
+            Input::Action(action) => {
+                self.act(action);
                 None
             }
             // Released, the wheel is over a panel and is for that.
-            Input::Wheel { lines, alt } if captured => {
-                self.wheel(lines, alt);
+            Input::Scroll { action, lines } if captured => {
+                self.scroll(action, lines);
                 None
             }
-            Input::Wheel { .. } => None,
+            Input::Scroll { .. } => None,
         }
     }
 
@@ -104,31 +94,31 @@ impl Editor {
         }
     }
 
-    fn key(&mut self, key: KeyCode) {
-        if let Some(slot) = slot_of(key) {
+    fn act(&mut self, action: Action) {
+        if let Some(slot) = slot_of(action) {
             self.tool.select(slot);
             return;
         }
-        match key {
-            KeyCode::BracketLeft => self.tool.resize(-1),
-            KeyCode::BracketRight => self.tool.resize(1),
-            KeyCode::Minus => self.tool.step_material(false),
-            KeyCode::Equal => self.tool.step_material(true),
-            KeyCode::KeyG => self.tool.toggle_alignment(),
+        match action {
+            Action::BrushSmaller => self.tool.resize(-1),
+            Action::BrushBigger => self.tool.resize(1),
+            Action::MaterialPrevious => self.tool.step_material(false),
+            Action::MaterialNext => self.tool.step_material(true),
+            Action::ToggleAlignment => self.tool.toggle_alignment(),
             _ => {}
         }
     }
 
-    fn wheel(&mut self, lines: f32, alt: bool) {
+    fn scroll(&mut self, action: Action, lines: f32) {
         self.wheel += lines;
         let steps = self.wheel.trunc();
         self.wheel -= steps;
         let steps = steps as i32;
-        if alt {
-            self.tool.resize(steps);
-        } else {
+        match action {
+            Action::BrushScroll => self.tool.resize(steps),
             // Up goes to the slot before.
-            self.tool.step_slot(-steps);
+            Action::HotbarScroll => self.tool.step_slot(-steps),
+            _ => {}
         }
     }
 
@@ -144,14 +134,25 @@ mod tests {
     use materials::MaterialTable;
     use net::{EditMode, Shape};
 
-    const TAB: Input = Input::Key(KeyCode::Tab);
+    const TAB: Input = Input::Action(Action::Palette);
+    const ESCAPE: Input = Input::Action(Action::FreeMouse);
+
+    fn act(action: Action) -> Input {
+        Input::Action(action)
+    }
 
     fn wheel(lines: f32) -> Input {
-        Input::Wheel { lines, alt: false }
+        Input::Scroll {
+            action: Action::HotbarScroll,
+            lines,
+        }
     }
 
     fn alt_wheel(lines: f32) -> Input {
-        Input::Wheel { lines, alt: true }
+        Input::Scroll {
+            action: Action::BrushScroll,
+            lines,
+        }
     }
 
     #[test]
@@ -159,11 +160,11 @@ mod tests {
         for captured in [true, false] {
             let mut editor = Editor::default();
             for (key, slot) in [
-                (KeyCode::Digit4, 3),
-                (KeyCode::Digit1, 0),
-                (KeyCode::Digit9, 8),
+                (Action::Hotbar4, 3),
+                (Action::Hotbar1, 0),
+                (Action::Hotbar9, 8),
             ] {
-                assert_eq!(editor.input(Input::Key(key), captured), None);
+                assert_eq!(editor.input(act(key), captured), None);
                 assert_eq!(editor.tool.slot(), slot, "captured: {captured}");
             }
             assert_eq!(
@@ -230,25 +231,30 @@ mod tests {
         for captured in [true, false] {
             let mut editor = Editor::default();
             let radius = editor.tool.radius;
-            editor.input(Input::Key(KeyCode::BracketRight), captured);
+            editor.input(act(Action::BrushBigger), captured);
             assert_eq!(editor.tool.radius, radius + 1);
-            editor.input(Input::Key(KeyCode::BracketLeft), captured);
+            editor.input(act(Action::BrushSmaller), captured);
             assert_eq!(editor.tool.radius, radius);
             let first = editor.tool.material;
-            editor.input(Input::Key(KeyCode::Equal), captured);
+            editor.input(act(Action::MaterialNext), captured);
             assert_ne!(editor.tool.material, first);
-            editor.input(Input::Key(KeyCode::Minus), captured);
+            editor.input(act(Action::MaterialPrevious), captured);
             assert_eq!(editor.tool.material, first);
-            editor.input(Input::Key(KeyCode::KeyG), captured);
+            editor.input(act(Action::ToggleAlignment), captured);
             assert_eq!(editor.tool.alignment, net::Alignment::World);
         }
     }
 
     #[test]
-    fn keys_that_are_not_the_editors_are_not_taken() {
+    fn actions_that_are_not_the_editors_are_not_taken() {
         let mut editor = Editor::default();
-        for key in [KeyCode::KeyW, KeyCode::Space, KeyCode::KeyN, KeyCode::KeyB] {
-            assert_eq!(editor.input(Input::Key(key), true), None);
+        for action in [
+            Action::Forward,
+            Action::Up,
+            Action::ToggleNoclip,
+            Action::ToggleOverlay,
+        ] {
+            assert_eq!(editor.input(act(action), true), None);
         }
         assert_eq!(editor.tool, Tool::default());
         assert!(!editor.palette_open);
@@ -272,10 +278,7 @@ mod tests {
         assert_eq!(editor.input(TAB, false), None);
         // And the memory of one opening does not leak into the next.
         assert_eq!(editor.input(TAB, true), Some(Grab::Release));
-        assert_eq!(
-            editor.input(Input::Key(KeyCode::Escape), false),
-            Some(Grab::Capture)
-        );
+        assert_eq!(editor.input(ESCAPE, false), Some(Grab::Capture));
         assert_eq!(editor.input(TAB, false), None);
         assert_eq!(editor.input(TAB, false), None);
     }
@@ -284,13 +287,10 @@ mod tests {
     fn escape_closes_the_palette_and_only_then() {
         let mut editor = Editor::default();
         // Closed, Escape is the window's (it frees the mouse).
-        assert_eq!(editor.input(Input::Key(KeyCode::Escape), true), None);
+        assert_eq!(editor.input(ESCAPE, true), None);
         assert!(!editor.palette_open);
         editor.input(TAB, true);
-        assert_eq!(
-            editor.input(Input::Key(KeyCode::Escape), false),
-            Some(Grab::Capture)
-        );
+        assert_eq!(editor.input(ESCAPE, false), Some(Grab::Capture));
         assert!(!editor.palette_open);
     }
 
@@ -300,22 +300,22 @@ mod tests {
         editor.input(TAB, true);
         let before = editor.tool;
         for key in [
-            KeyCode::Digit1,
-            KeyCode::Digit5,
-            KeyCode::Digit9,
-            KeyCode::BracketLeft,
-            KeyCode::BracketRight,
-            KeyCode::Minus,
-            KeyCode::Equal,
-            KeyCode::KeyG,
-            KeyCode::KeyB,
+            Action::Hotbar1,
+            Action::Hotbar5,
+            Action::Hotbar9,
+            Action::BrushSmaller,
+            Action::BrushBigger,
+            Action::MaterialPrevious,
+            Action::MaterialNext,
+            Action::ToggleAlignment,
+            Action::ToggleOverlay,
         ] {
-            assert_eq!(editor.input(Input::Key(key), false), None);
+            assert_eq!(editor.input(act(key), false), None);
         }
         editor.input(wheel(-3.0), false);
         editor.input(alt_wheel(3.0), false);
         // Even if the mouse were still captured, the box has the keys and the wheel.
-        editor.input(Input::Key(KeyCode::Digit3), true);
+        editor.input(act(Action::Hotbar3), true);
         editor.input(wheel(-3.0), true);
         assert_eq!(editor.tool, before);
         assert!(editor.palette_open);
@@ -325,9 +325,9 @@ mod tests {
     fn the_keys_work_again_once_the_palette_is_closed() {
         let mut editor = Editor::default();
         editor.input(TAB, true);
-        editor.input(Input::Key(KeyCode::Digit5), false);
+        editor.input(act(Action::Hotbar5), false);
         editor.input(TAB, false);
-        editor.input(Input::Key(KeyCode::Digit5), true);
+        editor.input(act(Action::Hotbar5), true);
         assert_eq!(editor.tool.slot(), 4);
     }
 
@@ -335,7 +335,7 @@ mod tests {
     fn the_picked_material_and_tool_persist_across_openings_of_the_palette() {
         let obsidian = MaterialTable::built_in().by_name("obsidian").unwrap().id;
         let mut editor = Editor::default();
-        editor.input(Input::Key(KeyCode::Digit6), true);
+        editor.input(act(Action::Hotbar6), true);
         editor.input(TAB, true);
         editor.pick_material(obsidian);
         editor.input(TAB, false);
@@ -357,7 +357,11 @@ mod tests {
 
     #[test]
     fn only_the_sizing_and_picking_keys_repeat() {
-        assert!(repeats(KeyCode::BracketLeft) && repeats(KeyCode::Equal));
-        assert!(!repeats(KeyCode::Tab) && !repeats(KeyCode::Digit1) && !repeats(KeyCode::KeyG));
+        assert!(repeats(Action::BrushSmaller) && repeats(Action::MaterialNext));
+        assert!(
+            !repeats(Action::Palette)
+                && !repeats(Action::Hotbar1)
+                && !repeats(Action::ToggleAlignment)
+        );
     }
 }

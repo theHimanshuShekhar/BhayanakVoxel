@@ -5,6 +5,8 @@ use brick_store::VOXELS_PER_METRE;
 use net::MoveInput;
 use render::Camera;
 
+use crate::bindings::Action;
+
 /// Radians of turn per pixel of mouse movement.
 const LOOK_SENSITIVITY: f64 = 0.0025;
 /// Voxels per second: 6 m/s.
@@ -14,24 +16,18 @@ const FAST: f64 = 8.0;
 /// Radians per second the free camera rolls: 45 degrees.
 const ROLL_SPEED: f64 = std::f64::consts::FRAC_PI_4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    Forward,
-    Back,
-    Left,
-    Right,
-    Up,
-    Down,
-    Fast,
-    /// Lean the free camera to the left or the right (debug noclip only; the character does not
-    /// roll).
-    RollLeft,
-    RollRight,
+#[derive(Debug)]
+pub struct Fly {
+    /// Whether each action is held, by the action's number; only the moving ones ever are.
+    held: [bool; Action::COUNT],
 }
 
-#[derive(Debug, Default)]
-pub struct Fly {
-    held: [bool; 9],
+impl Default for Fly {
+    fn default() -> Self {
+        Self {
+            held: [false; Action::COUNT],
+        }
+    }
 }
 
 impl Fly {

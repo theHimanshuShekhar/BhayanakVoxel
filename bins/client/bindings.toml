@@ -1,0 +1,66 @@
+# The client's default key and mouse bindings (#150): which physical input does which action.
+# Compiled into the client (`src/bindings.rs`); a player's own `bindings.toml`, beside
+# `settings.toml` (or the file `BHAYANAK_BINDINGS` names), replaces individual actions of this
+# table. Every action is listed here, so a test can hold the defaults to what the game shipped with.
+#
+# An action is bound to a list of inputs, any of which does it; an empty list leaves it unbound.
+# An input is one of:
+#   - a key, by its physical position and winit's `KeyCode` name: "KeyW", "Digit1", "Space",
+#     "ControlLeft", "F1", "ArrowUp", "BracketLeft" (the full list is `KEY_NAMES` in the source);
+#   - a mouse button: "MouseLeft", "MouseRight", "MouseMiddle", "MouseBack", "MouseForward";
+#   - the wheel, with modifiers: "Wheel", "Alt+Wheel", "Ctrl+Shift+Wheel". The wheel takes the
+#     binding with the most modifiers held that it asks for, so "Wheel" is what is left over.
+# Each action takes one kind of input: `use_tool` a mouse button, `hotbar_scroll` and `brush_scroll`
+# the wheel, every other action a key.
+# An input may be bound to one action only; a clash, an unknown name, an input of the wrong kind or
+# a malformed file is an error, and the game starts with these defaults instead (and says why on stderr).
+
+[bindings]
+# Moving. The debug free camera flies by these; the walking character takes the same keys
+# (up is the jump, down the crouch, fast the run). Rolling and levelling are the free camera's.
+forward = ["KeyW"]
+back = ["KeyS"]
+left = ["KeyA"]
+right = ["KeyD"]
+up = ["Space"]
+down = ["ControlLeft", "KeyC"]
+fast = ["ShiftLeft", "ShiftRight"]
+roll_left = ["KeyQ"]
+roll_right = ["KeyE"]
+level_roll = ["KeyX"]
+
+# The window.
+toggle_overlay = ["F1"]
+# Frees the mouse; with the palette open it closes the palette instead.
+free_mouse = ["Escape"]
+# Walking and the debug noclip camera.
+toggle_noclip = ["KeyN"]
+cycle_debug_view = ["KeyV"]
+# Primary visibility and the reference path tracer.
+toggle_reference = ["KeyR"]
+# The time of day, by half an hour of the 24, and the world clock.
+time_back = ["ArrowLeft", "ArrowDown"]
+time_forward = ["ArrowRight", "ArrowUp"]
+pause_clock = ["KeyP"]
+
+# The editor.
+# Captures the mouse; with it captured, makes the Edit (or holds a Dig).
+use_tool = ["MouseLeft"]
+palette = ["Tab"]
+brush_smaller = ["BracketLeft"]
+brush_bigger = ["BracketRight"]
+material_previous = ["Minus"]
+material_next = ["Equal"]
+toggle_alignment = ["KeyG"]
+hotbar_1 = ["Digit1"]
+hotbar_2 = ["Digit2"]
+hotbar_3 = ["Digit3"]
+hotbar_4 = ["Digit4"]
+hotbar_5 = ["Digit5"]
+hotbar_6 = ["Digit6"]
+hotbar_7 = ["Digit7"]
+hotbar_8 = ["Digit8"]
+hotbar_9 = ["Digit9"]
+# The wheel steps along the hotbar; with Alt it sizes the Brush. These two take the wheel only.
+hotbar_scroll = ["Wheel"]
+brush_scroll = ["Alt+Wheel"]

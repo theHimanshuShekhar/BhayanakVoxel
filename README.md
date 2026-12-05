@@ -126,6 +126,15 @@ prints the CPU prefetch simulator's report.
 | `P` | Stop or start the world clock |
 | `F1` | Show or hide the debug panel (the hotbar stays) |
 
+These are the defaults of `bins/client/bindings.toml`, which lists every action and says how an
+input is written. To rebind, make a `bindings.toml` of your own in the per-user config folder, beside
+`settings.toml` (or name it with `BHAYANAK_BINDINGS`), and list only the actions you change, each with
+its inputs (`forward = ["ArrowUp"]`, or `hotbar_scroll = ["Shift+Wheel"]` with `brush_scroll = ["Wheel"]`
+to swap what the wheel does). `use_tool` takes a mouse button, the two scroll actions the wheel and every
+other action a key. An input can do one action, so to swap two keys list both actions. A file with a mistake or a clash is refused
+whole: the game says why on stderr and starts with the defaults. The debug panel's help line still
+names the default keys.
+
 In noclip, `W` `A` `S` `D` fly along the view, `Space` and `Ctrl` or `C` go up and down, `Shift` flies
 faster, `Q` and `E` roll the camera and `X` levels it; nothing collides. Edits are made as the
 walking character, not from noclip.
