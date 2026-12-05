@@ -320,6 +320,90 @@ pub const FLIGHT_SPEED: f64 = 50.0;
 /// the level 0 it asked for at one and a half).
 pub const MOST_DEPTH: f64 = 3.0;
 
+/// The threads at and under which the ramp ends at [`LOW_END_DEPTH`]: the low-end reference's
+/// (`machine::Profile::LOW_END`, 4 threads: the scene thread, the frame thread and one loader
+/// worker, #312).
+pub const FLOOR_THREADS: usize = 4;
+
+/// The threads at and over which the ramp ends at [`MOST_DEPTH`], the curve of ADR 0009 as built in
+/// #168: the 4090 PC's, which measured 16 threads (`docs/perf/resource-audit.md`, #264) and, in
+/// a later note, 30. Both are over it, so its curve is what it was.
+pub const CEILING_THREADS: usize = 16;
+
+/// How many levels coarser than at rest the near levels' bands are at [`FLIGHT_SPEED`] on the
+/// low-end reference (#312): the depth at which its scene thread keeps up with a flight (fitted
+/// from the dev box's full-size no-GPU run under `--profile low-end`: 5 is the depth at which it
+/// has the fewest camera soft misses on the flight at 2 m when the scene thread is short of
+/// CPU, and no worse than 3 when it is not; ADR 0009's amendment of 2026-12-04).
+pub const LOW_END_DEPTH: f64 = 5.0;
+
+/// The depth the ramp ends at for a machine of `threads` logical processors (ADR 0009's amendment
+/// of 2026-12-04, #312): [`LOW_END_DEPTH`] at [`FLOOR_THREADS`] and under, [`MOST_DEPTH`] at
+/// [`CEILING_THREADS`] and over, and between them a line in the number of doublings of the threads
+/// (4 to 8 is as far as 8 to 16), taken in steps of [`DEPTH_STEP`] so that the steps of
+/// [`SpeedScale`] stay at the half levels. A machine whose scene thread cannot follow a flight
+/// at 50 m/s at [`MOST_DEPTH`] is drawn coarser sooner, and a machine that has the room is drawn
+/// as it was.
+pub fn most_depth_for(threads: usize) -> f64 {
+    let (floor, ceiling) = (FLOOR_THREADS as f64, CEILING_THREADS as f64);
+    let doublings =
+        ((threads.max(1) as f64).log2() - floor.log2()) / (ceiling.log2() - floor.log2());
+    let depth = LOW_END_DEPTH + (MOST_DEPTH - LOW_END_DEPTH) * doublings.clamp(0.0, 1.0);
+    (depth / DEPTH_STEP).round() * DEPTH_STEP
+}
+
+/// A number of levels (0 to [`MOST_SPEED_DEPTH`], rounded to the half level): the depth the speed
+/// ramp ends at, in place of the machine's (#312). For fitting the curve on the machine that is the
+/// one to fit it for, with one build: `BHAYANAK_SPEED_DEPTH=5 client bench --streaming --real-time
+/// ...`. Read by the real scene thread only; the stepped (deterministic) run has the ceiling's
+/// curve whatever it says. A value over [`MOST_SPEED_DEPTH`] is held to it and one that is not a
+/// number of 0 or more is ignored, each with a warning on stderr (once).
+pub const ENV_SPEED_DEPTH: &str = "BHAYANAK_SPEED_DEPTH";
+
+/// The deepest ramp that [`ENV_SPEED_DEPTH`] may ask for: a band scale of `2^-8`, level 0 at a
+/// centimetre or two from the camera at 50 m/s. A larger value saturates the step count and gives
+/// a band scale of 0.
+pub const MOST_SPEED_DEPTH: f64 = 8.0;
+
+/// The depth the ramp ends at on this machine: [`most_depth_for`] its profile's threads
+/// (`--profile low-end` is the floor on any machine), or [`ENV_SPEED_DEPTH`]'s. Worked out once,
+/// so that the warning for a bad override is said once.
+pub fn most_depth() -> f64 {
+    static DEPTH: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *DEPTH.get_or_init(|| {
+        let over = std::env::var(ENV_SPEED_DEPTH).ok();
+        let (depth, warning) = most_depth_checked(machine::profile().threads, over.as_deref());
+        if let Some(warning) = warning {
+            eprintln!("warning: {warning}");
+        }
+        depth
+    })
+}
+
+/// [`most_depth`] for `threads` and the text of [`ENV_SPEED_DEPTH`] if it is set, with what is to
+/// be said about the text (a value that is ignored, or held to [`MOST_SPEED_DEPTH`]).
+pub fn most_depth_checked(threads: usize, over: Option<&str>) -> (f64, Option<String>) {
+    let Some(text) = over else {
+        return (most_depth_for(threads), None);
+    };
+    match text.trim().parse::<f64>() {
+        Ok(depth) if depth >= 0.0 && !depth.is_nan() => {
+            let held = depth.min(MOST_SPEED_DEPTH);
+            let warning = (held < depth).then(|| {
+                format!("{ENV_SPEED_DEPTH}={text:?} is over {MOST_SPEED_DEPTH} and is held to it")
+            });
+            ((held / DEPTH_STEP).round() * DEPTH_STEP, warning)
+        }
+        _ if text.trim().is_empty() => (most_depth_for(threads), None),
+        _ => (
+            most_depth_for(threads),
+            Some(format!(
+                "{ENV_SPEED_DEPTH}={text:?} is not understood and is ignored"
+            )),
+        ),
+    }
+}
+
 /// The levels from 0 to this one have the whole depth ([`MOST_DEPTH`]); those past it have no more
 /// than [`FAR_DEPTH`]: what a flight makes at the near levels is what the loader is short of, and
 /// the far levels' bricks are few either way.
@@ -370,7 +454,8 @@ pub fn depth_up_to(speed: f64, most: f64) -> f64 {
 pub struct SpeedScale {
     /// The step: the depth in units of [`DEPTH_STEP`].
     step: u32,
-    /// The depth the ramp ends at: [`MOST_DEPTH`].
+    /// The depth the ramp ends at: the machine's ([`most_depth`]) or the override's, and
+    /// [`MOST_DEPTH`] for a speed scale that is not told (`AT_REST`).
     most: f64,
     /// When the speed first fell under the release point of the step, in the caller's seconds
     /// (see [`SpeedScale::observe`]), while it has stayed under.
@@ -1971,6 +2056,80 @@ mod tests {
         let bands = Bands::with_d0(1028.27);
         assert_eq!(bands.speed_scaled(scale.depth()), bands);
         assert_eq!(bands.speed_scaled(0.0).scale(), 1.0);
+    }
+
+    #[test]
+    fn the_depth_of_the_ramp_comes_from_the_machine_with_a_floor_and_a_ceiling() {
+        // The ceiling is the curve of ADR 0009 as built in #168, for the 4090 PC's 16 threads and
+        // everything over: bit for bit, so its bands and its goldens are what they were.
+        for threads in [CEILING_THREADS, 24, 30, 32, 64, 256] {
+            assert_eq!(most_depth_for(threads), MOST_DEPTH, "{threads} threads");
+        }
+        // The floor is the low-end reference's 4 threads, and a machine under it (a 2-thread box
+        // is lower than the reference) is held to the floor and not drawn coarser still.
+        assert_eq!(FLOOR_THREADS, machine::Profile::LOW_END.threads);
+        for threads in [0, 1, 2, 3, FLOOR_THREADS] {
+            assert_eq!(most_depth_for(threads), LOW_END_DEPTH, "{threads} threads");
+        }
+        // The low end is drawn coarser than a big machine, never finer, and in steps of the half
+        // level that `SpeedScale` moves in.
+        const { assert!(LOW_END_DEPTH > MOST_DEPTH) };
+        let mut last = f64::INFINITY;
+        for threads in 1..=64 {
+            let depth = most_depth_for(threads);
+            assert!(depth <= last, "{threads} threads: {depth} after {last}");
+            assert!(
+                (MOST_DEPTH..=LOW_END_DEPTH).contains(&depth),
+                "{threads}: {depth}"
+            );
+            assert_eq!((depth / DEPTH_STEP).fract(), 0.0, "{threads}: {depth}");
+            last = depth;
+        }
+        // Between them: a line in the doublings of the threads, so 8 is half way.
+        let half = (LOW_END_DEPTH + MOST_DEPTH) / 2.0;
+        assert!((most_depth_for(8) - half).abs() <= DEPTH_STEP / 2.0);
+    }
+
+    #[test]
+    fn the_environment_can_set_the_depth_for_a_fit_held_to_eight_with_a_warning_on_a_bad_value() {
+        let depth = |threads, over| most_depth_checked(threads, over);
+        assert_eq!(depth(16, None), (MOST_DEPTH, None));
+        assert_eq!(depth(4, None), (LOW_END_DEPTH, None));
+        assert_eq!(depth(4, Some("3")), (3.0, None));
+        assert_eq!(depth(16, Some(" 5.2 ")), (5.0, None));
+        assert_eq!(depth(16, Some("0")), (0.0, None));
+        assert_eq!(depth(16, Some("8")), (8.0, None));
+        // Over the most: held to it, and said.
+        for big in ["8.5", "9", "1e30", "inf"] {
+            let (d, warning) = depth(4, Some(big));
+            assert_eq!(d, MOST_SPEED_DEPTH, "{big}");
+            assert!(warning.unwrap().contains("held to it"), "{big}");
+            // The bands at that depth are real ones, not a scale of 0.
+            assert!(Bands::with_d0(1000.0).speed_scaled(d).scale() > 0.0);
+        }
+        // Not a number of 0 or more: the machine's, and said (an empty value is as if not set).
+        for bad in ["deep", "-1", "NaN", "5 levels"] {
+            let (d, warning) = depth(4, Some(bad));
+            assert_eq!(d, LOW_END_DEPTH, "{bad:?}");
+            assert!(warning.unwrap().contains("not understood"), "{bad:?}");
+        }
+        assert_eq!(depth(4, Some("")), (LOW_END_DEPTH, None));
+    }
+
+    #[test]
+    fn a_ramp_that_ends_deeper_reaches_its_depth_at_fifty_metres_a_second_and_keeps_the_order() {
+        for most in [MOST_DEPTH, LOW_END_DEPTH] {
+            let mut scale = SpeedScale::at_rest_up_to(most);
+            assert!(scale.observe(metres(50.0), 0.0));
+            assert_eq!(scale.depth(), most);
+            let bands = Bands::with_d0(1000.0).speed_scaled(scale.depth());
+            for level in 1..LEVELS {
+                assert!(
+                    bands.floor(level) > bands.floor(level - 1),
+                    "in order at {level} at {most} levels"
+                );
+            }
+        }
     }
 
     #[test]
