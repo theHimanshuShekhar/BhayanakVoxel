@@ -236,7 +236,7 @@ pub type TracerBuild<'a> =
     dyn Fn(&wgpu::Device, &wgpu::Queue, &Scene, [f64; 3], RtBackend) -> Result<Tracer> + 'a;
 
 /// What a launch asks of [`start_tracer`].
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct StartOptions {
     /// Whether the device has timestamp queries where the adapter does.
     pub timers: bool,
@@ -255,7 +255,8 @@ impl StartOptions {
         Self {
             timers,
             backend,
-            ..Self::default()
+            #[cfg(test)]
+            assume_ray_queries: false,
         }
     }
 }
