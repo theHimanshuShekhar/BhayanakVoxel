@@ -12,6 +12,7 @@
 mod args;
 mod budget;
 mod caves;
+mod clouds;
 mod convergence;
 #[cfg(test)]
 mod crystals;
@@ -180,6 +181,18 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         }
         (_, budgets) => budgets,
     };
+    // The cloud cases are gated by the budgets' `[clouds]` table: a file that cannot gate them is
+    // found out now, and not after the flight.
+    let cloud_gates = match (args.clouds, budgets.clouds) {
+        (true, None) => {
+            return Err(format!(
+                "budgets {source}: --clouds needs the [clouds] table (mean_ms, low_end_mean_ms, \
+                 frame_p99_ms)"
+            )
+            .into());
+        }
+        (_, gates) => gates,
+    };
     let mut plan = if args.short {
         Plan::short()
     } else {
@@ -292,6 +305,27 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
             Ok(report) => Some(report),
             Err(e) => {
                 eprintln!("warning: the day cycle failed, and is left out of the report: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    // The cloud cases (#335) are on the flight's GPU too, after what is timed against the budgets:
+    // the flight and every phase before ran under the clear sky, which draws no clouds and runs no
+    // pass. The cases' own gates are their own.
+    let clouds = if args.clouds {
+        let cloud_budgets = cloud_gates.expect("checked before the run");
+        // The cases are over the real Planet's sea level, whatever scene the flight is on: they
+        // look at the sky from heights above it, where the scene (the test Planet, or the patch) is
+        // too small a thing at the origin to be in view, so every ray is a sky ray, which is the
+        // pass's most work (a ray that hits ground is marched less far).
+        let sea_level = f64::from(planet_gen::world_map::WORLD_RADIUS);
+        gpu.set_ground_level(sea_level);
+        match clouds::run(&mut gpu, sea_level, plan.patch, &cloud_budgets) {
+            Ok(report) => Some(report),
+            Err(e) => {
+                eprintln!("warning: the cloud cases failed, and are left out of the report: {e}");
                 None
             }
         }
@@ -476,6 +510,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         streaming_real_time,
         rt,
         day_cycle,
+        clouds,
     };
     let json = serde_json::to_string_pretty(&report)?;
     let file = args.out.join(REPORT_FILE);
@@ -555,7 +590,16 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         }
         _ => 0,
     };
+    // The cloud cases' gates (#335): the pass over its mean, or a case's frame over the p99.
+    let clouds_code = match &report.clouds {
+        Some(c) if !c.gates.over.is_empty() => {
+            eprintln!("clouds: over its gates: {}", c.gates.over.join(", "));
+            clouds::exit_code(c, args.no_fail)
+        }
+        _ => 0,
+    };
     let code = code
+        .max(clouds_code)
         .max(streaming_code)
         .max(real_time_code)
         .max(real_time_hw_code)

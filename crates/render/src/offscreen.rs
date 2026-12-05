@@ -675,6 +675,10 @@ impl Offscreen {
         self.tracer.set_cloud_tier(tier);
     }
 
+    pub fn cloud_tier(&self) -> crate::clouds::CloudTier {
+        self.tracer.cloud_tier()
+    }
+
     /// Turns the cloud pass's counters on (atomics in the march: not for a timed frame).
     pub fn set_cloud_counters(&mut self, on: bool) {
         self.tracer.set_cloud_counters(on);
