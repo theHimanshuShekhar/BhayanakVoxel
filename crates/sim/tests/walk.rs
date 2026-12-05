@@ -1348,7 +1348,9 @@ fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_an
 /// determinism jobs check (ADR 0003). The input of each tick is by the number of the tick and by
 /// nothing the character does. It climbs a wall and goes over its ledge, drops off the far side,
 /// climbs back over it, walks to a pond and swims across it, and then flies, boosts and lands.
-const GOLDEN_MODES: u64 = 0x5f9d_43b0_eaf6_1b69;
+/// It is the hash on the test Planet of #293 (the Spawn is clear of water): the run goes through
+/// every mode there as it did before, and only the ground it stands on moved.
+const GOLDEN_MODES: u64 = 0x8e89_9ca9_6a5d_de7f;
 
 /// FNV-1a over the bits of the state: the position, the velocity and the stamina, the mode and the
 /// two flags.
