@@ -925,9 +925,15 @@ mod tests {
         // hero's and the sun is rising.
         for latitude in SPAWNS {
             let fit = SkyFit::at_spawn(latitude);
-            assert!(fit.start_time() < 0.5 && fit.start_time() > 0.1, "{latitude}");
+            assert!(
+                fit.start_time() < 0.5 && fit.start_time() > 0.1,
+                "{latitude}"
+            );
             let sky = DaySky::on(&fit, fit.start_time(), PINNED_DATE, latitude);
-            assert!((sky.sun_elevation_degrees() - 8.0).abs() < 0.01, "{latitude}");
+            assert!(
+                (sky.sun_elevation_degrees() - 8.0).abs() < 0.01,
+                "{latitude}"
+            );
             let later = DaySky::on(&fit, fit.start_time() + 0.001, PINNED_DATE, latitude);
             assert!(later.sun_elevation_degrees() > sky.sun_elevation_degrees());
             // The morning's and the evening's golden hours are mirror images in time to within
@@ -974,7 +980,9 @@ mod tests {
         // except where the sun is past the zenith.
         let azimuth = |date, latitude| {
             let sky = on(0.5, date, latitude);
-            f64::from(sky.sun[0]).atan2(f64::from(sky.sun[2])).to_degrees()
+            f64::from(sky.sun[0])
+                .atan2(f64::from(sky.sun[2]))
+                .to_degrees()
         };
         for date in 0..YEAR_DAYS {
             let (a, b) = (azimuth(date, 45.0), azimuth(date, -45.0));
@@ -986,7 +994,7 @@ mod tests {
 
     #[test]
     fn the_winter_sun_is_lower_than_the_summer_one_in_each_hemisphere_and_the_hemispheres_are_opposite()
-    {
+     {
         // The north's calendar: the summer solstice starts day 4 and the winter's day 12.
         let (summer, winter) = (noon(4, 45.0), noon(12, 45.0));
         // (Noon of the solstice's day: the declination is 22.6 degrees, 0.4 short of the peak.)
@@ -1008,7 +1016,8 @@ mod tests {
         let noon_south = |date| DaySky::on(&south_fit, 0.5, date, -45.0).sun_elevation_degrees();
         assert!((noon_south(4) - summer).abs() < 1.0, "{}", noon_south(4));
         assert!((noon_south(12) - winter).abs() < 1.0);
-        let noon_north_of_it = |date| DaySky::on(&south_fit, 0.5, date, 45.0).sun_elevation_degrees();
+        let noon_north_of_it =
+            |date| DaySky::on(&south_fit, 0.5, date, 45.0).sun_elevation_degrees();
         assert!(noon_north_of_it(4) < noon_north_of_it(12));
     }
 
@@ -1041,19 +1050,34 @@ mod tests {
     #[test]
     fn the_days_are_as_long_as_the_geometry_makes_them() {
         // About 15.3 hours at the summer solstice at 45 degrees, and 8.7 at the winter's.
-        assert!((day_length(4, 45.0) - 15.3).abs() < 0.2, "{}", day_length(4, 45.0));
-        assert!((day_length(12, 45.0) - 8.7).abs() < 0.2, "{}", day_length(12, 45.0));
+        assert!(
+            (day_length(4, 45.0) - 15.3).abs() < 0.2,
+            "{}",
+            day_length(4, 45.0)
+        );
+        assert!(
+            (day_length(12, 45.0) - 8.7).abs() < 0.2,
+            "{}",
+            day_length(12, 45.0)
+        );
         assert!((day_length(4, -45.0) - day_length(12, 45.0)).abs() < 0.1);
         // The equator has 12 hours all Year; the equinox 12 hours everywhere.
         for date in 0..YEAR_DAYS {
             assert!((day_length(date, 0.0) - 12.0).abs() < 0.3, "{date}");
         }
-        assert!((day_length(0, 45.0) - 12.0).abs() < 1.8, "{}", day_length(0, 45.0));
+        assert!(
+            (day_length(0, 45.0) - 12.0).abs() < 1.8,
+            "{}",
+            day_length(0, 45.0)
+        );
         // The change is smooth in the latitude: no step of the day's length for a step of a degree.
         let mut last = day_length(4, 40.0);
         for degrees in 41..=90 {
             let now = day_length(4, f64::from(degrees));
-            assert!(now + 0.01 >= last && now - last < 4.0, "{degrees}: {last} {now}");
+            assert!(
+                now + 0.01 >= last && now - last < 4.0,
+                "{degrees}: {last} {now}"
+            );
             last = now;
         }
     }
@@ -1086,7 +1110,11 @@ mod tests {
         // The sun crosses the horizon at the equinoxes: half day, half night.
         let low = |date| {
             (0..100)
-                .map(|n| on(f64::from(n) / 100.0, date, 90.0).sun_elevation_degrees().abs())
+                .map(|n| {
+                    on(f64::from(n) / 100.0, date, 90.0)
+                        .sun_elevation_degrees()
+                        .abs()
+                })
                 .fold(f32::MAX, f32::min)
         };
         assert!(low(0) < 5.0 && low(8) < 5.0);
@@ -1134,7 +1162,10 @@ mod tests {
             let lowest = (0..400)
                 .map(|n| on(f64::from(n) / 400.0, 12, -latitude).moon_elevation_degrees())
                 .fold(f32::MAX, f32::min);
-            assert!(lowest < 0.0, "{latitude}: the southern moon is down in the day");
+            assert!(
+                lowest < 0.0,
+                "{latitude}: the southern moon is down in the day"
+            );
         }
         let moon_noon = |date, latitude| {
             (0..400)
@@ -1264,7 +1295,10 @@ mod tests {
         let mut latitude = 40.0;
         for _ in 0..200 {
             latitude += 0.005;
-            assert!(!daylight.step_on(&fit, 0.4, 6, latitude, 0).jumped, "{latitude}");
+            assert!(
+                !daylight.step_on(&fit, 0.4, 6, latitude, 0).jumped,
+                "{latitude}"
+            );
         }
         // A Zoom or a flight that puts it 80 degrees away is a jump, and the next frame is not.
         assert!(daylight.step_on(&fit, 0.4, 6, -40.0, 0).jumped);
@@ -1285,8 +1319,8 @@ mod tests {
             (3, 70.0),
         ] {
             for rising in [false, true] {
-                let t = golden_hour(&fit, date, latitude, rising)
-                    .expect("the sun crosses 8 degrees");
+                let t =
+                    golden_hour(&fit, date, latitude, rising).expect("the sun crosses 8 degrees");
                 let sky = on(t, date, latitude);
                 assert!(
                     (sky.sun_elevation_degrees() - 8.0).abs() < 1e-3,
@@ -1298,9 +1332,17 @@ mod tests {
             }
         }
         // Where the sun does not cross 8 degrees there is no golden hour.
-        assert_eq!(golden_hour(&fit, 4, 90.0, false), None, "polar day at 23 degrees");
+        assert_eq!(
+            golden_hour(&fit, 4, 90.0, false),
+            None,
+            "polar day at 23 degrees"
+        );
         assert_eq!(golden_hour(&fit, 12, 90.0, true), None, "polar night");
-        assert_eq!(golden_hour(&fit, 12, 80.0, false), None, "a noon sun under 8 degrees");
+        assert_eq!(
+            golden_hour(&fit, 12, 80.0, false),
+            None,
+            "a noon sun under 8 degrees"
+        );
     }
 
     #[test]

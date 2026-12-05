@@ -12,9 +12,11 @@
 //! the scene's without the sun). In Primary, and in Reference while the camera moves, the shown
 //! sky is the clock's, frame by frame.
 //!
-//! **The sky is the date's and the camera's place's** (#339, #329): `DaySky::on` of the clock's time
-//! of day and date and the latitude of the point under the camera ([`render::daylight::latitude_degrees`]),
-//! at every height. The latitude is part of the camera's own view, so a still camera holds it too.
+//! **The sky is the date's, the camera's place's and the Spawn's** (#339, #329): `DaySky::on` of the
+//! clock's time of day and date (counted from the Spawn hemisphere's spring equinox), the latitude of
+//! the point under the camera ([`render::daylight::latitude_degrees`]), at every height, and the
+//! Planet's [`SkyFit`] to its Spawn. The latitude is part of the camera's own view, so a still camera
+//! holds it too.
 //!
 //! When the view stops being Still the shown sky catches up with the clock in one step. It is a
 //! jump of the sun if it is more than [`render::daylight::JUMP_ANGLE`] away (the usual
@@ -22,6 +24,7 @@
 //! *set* (the overlay's slider, the keys, the bench's flag) is shown at once, held or not, as a
 //! jump, and restarts the Reference view as any change of the sun does.
 
+use render::daylight::SkyFit;
 use render::{DaySky, Daylight, Drive, Mode};
 use sim::WorldClock;
 
@@ -34,6 +37,8 @@ use crate::world::{Stillness, loading_paused_for};
 /// own view, which has the sun in it.
 pub struct DayClock<K> {
     clock: WorldClock,
+    /// The Planet's sky as fitted to its Spawn.
+    fit: SkyFit,
     daylight: Daylight,
     still: Stillness<K>,
     /// The sky last shown, and the epoch of the clock it was shown for.
@@ -41,9 +46,10 @@ pub struct DayClock<K> {
 }
 
 impl<K: PartialEq> DayClock<K> {
-    pub fn new(clock: WorldClock) -> Self {
+    pub fn new(clock: WorldClock, fit: SkyFit) -> Self {
         Self {
             clock,
+            fit,
             daylight: Daylight::new(),
             still: Stillness::default(),
             shown: None,
@@ -52,6 +58,14 @@ impl<K: PartialEq> DayClock<K> {
 
     pub fn clock(&self) -> &WorldClock {
         &self.clock
+    }
+
+    /// Fits the sky to a Spawn (the Planet arrived): what is shown is forgotten, and the next
+    /// frame is the new sky as a jump.
+    pub fn set_fit(&mut self, fit: SkyFit) {
+        self.fit = fit;
+        self.shown = None;
+        self.daylight = Daylight::new();
     }
 
     /// The clock, to set, pause or give another length. A set is a jump of the sun; a pause or a
@@ -74,6 +88,7 @@ impl<K: PartialEq> DayClock<K> {
             return Drive { sky, jumped: false };
         }
         let drive = self.daylight.step_on(
+            &self.fit,
             self.clock.time_of_day(),
             self.clock.date(),
             latitude_degrees,
@@ -88,12 +103,11 @@ impl<K: PartialEq> DayClock<K> {
 mod tests {
     use super::*;
     use crate::world::STILL_FRAMES;
-    use render::daylight::HERO_LATITUDE_DEGREES;
 
     /// A day of the default half hour and frames of a sixtieth of a second: a step of the sun far
     /// under a jump's 2 degrees.
     fn clock() -> DayClock<u32> {
-        DayClock::new(WorldClock::new(0.5, 1800.0))
+        DayClock::new(WorldClock::new(0.5, 1800.0), SkyFit::at_spawn(0.0))
     }
 
     /// Over the Planet's equator: the place does not matter to these.
@@ -292,21 +306,75 @@ mod tests {
     }
 
     #[test]
-    fn a_new_planet_starts_at_the_spawns_golden_hour_of_the_pinned_date() {
-        for latitude in [0.0, 30.0, HERO_LATITUDE_DEGREES, -40.0, 75.0] {
-            let t = crate::start_time_of_day(latitude);
-            let sky = render::DaySky::on(t, render::daylight::PINNED_DATE, latitude);
+    fn a_new_planet_starts_at_the_spawns_morning_golden_hour_of_the_pinned_date() {
+        for latitude in [0.0, 30.0, 46.0, -33.16, -40.0, 75.0] {
+            let fit = SkyFit::at_spawn(latitude);
+            let sky = DaySky::on(
+                &fit,
+                fit.start_time(),
+                render::daylight::PINNED_DATE,
+                latitude,
+            );
             assert!(
                 (sky.sun_elevation_degrees() - 8.0).abs() < 0.05,
                 "{latitude}"
             );
-            assert!(t < 0.5, "a morning: {latitude} {t}");
+            assert!(fit.start_time() < 0.5, "a morning: {latitude}");
+            // And the evening's is the hero look: the sun where hero light B has it.
+            let hero = DaySky::on(
+                &fit,
+                fit.hero_time(),
+                render::daylight::PINNED_DATE,
+                latitude,
+            );
+            let off = render::daylight::angle_between(hero.sun, render::Sun::default().direction());
+            assert!(off.to_degrees() < 1.0, "{latitude}: {}", off.to_degrees());
         }
-        // At the hero latitude it is the mirror of the hero time to within a minute of the day.
-        let t = crate::start_time_of_day(HERO_LATITUDE_DEGREES);
+    }
+
+    /// Where the generator puts the Spawn of the client's seed (`0xB4A7_A9AC`) on the full world
+    /// map: `planet.spawn(20 m reach)`, from the Planet's centre, measured when #339 was built.
+    const REAL_SPAWN: [f64; 3] = [1_997_107.0, -3_501_283.0, 4_972_799.0];
+
+    #[test]
+    fn at_the_real_spawn_the_hero_sun_is_hero_light_b_and_the_start_is_its_morning() {
+        let latitude = render::daylight::latitude_degrees(REAL_SPAWN);
+        assert!((latitude + 33.16).abs() < 0.01, "{latitude}");
+        let fit = SkyFit::at_spawn(latitude);
+        let hero = render::Sun::default().direction();
+        let at = |t| DaySky::on(&fit, t, render::daylight::PINNED_DATE, latitude);
+        let off = |sky: &DaySky| render::daylight::angle_between(sky.sun, hero).to_degrees();
         assert!(
-            (t - (1.0 - render::daylight::hero_time_of_day())).abs() < 0.001,
-            "{t}"
+            off(&at(fit.hero_time())) < 1.0,
+            "{}",
+            off(&at(fit.hero_time()))
         );
+        // The start is 8 degrees up on the way up, at the azimuth that real geometry gives it: the
+        // morning mirror of the hero direction is az -62.5, and the sun at the Spawn on day 3 has
+        // 223 degrees of the compass between its golden hours, not 172.5.
+        let start = at(fit.start_time());
+        assert!((start.sun_elevation_degrees() - 8.0).abs() < 0.01);
+        let mirror = render::DaySky::at(1.0 - render::daylight::hero_time_of_day()).sun;
+        let miss = render::daylight::angle_between(start.sun, mirror).to_degrees();
+        assert!(
+            (miss - 50.0).abs() < 2.0,
+            "the start misses today's morning by {miss}"
+        );
+    }
+
+    #[test]
+    fn fitting_the_sky_to_the_spawn_forgets_the_shown_sky_and_jumps_the_sun() {
+        let mut day = clock();
+        day.frame(FRAME, 0, Mode::Primary, -33.16);
+        for _ in 0..=STILL_FRAMES {
+            day.frame(FRAME, 0, Mode::Reference, -33.16);
+        }
+        let before = day.frame(FRAME, 0, Mode::Reference, -33.16);
+        assert!(!before.jumped);
+        day.set_fit(SkyFit::at_spawn(-33.16));
+        assert_eq!(day.fit, SkyFit::at_spawn(-33.16));
+        // Held or not, the next frame is the new sky, and a jump.
+        assert!(day.frame(FRAME, 0, Mode::Reference, -33.16).jumped);
+        assert!(!day.frame(FRAME, 0, Mode::Reference, -33.16).jumped);
     }
 }

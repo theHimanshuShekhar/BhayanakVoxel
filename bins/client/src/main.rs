@@ -35,9 +35,7 @@ use net::{EditMode, Leash};
 use planet_gen::planet::Planet;
 use planet_gen::world_map::{WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap};
 use render::cpu::{CpuBreakdown, Row};
-use render::daylight::{
-    HERO_LATITUDE_DEGREES, PINNED_DATE, golden_hour, hero_time_of_day, latitude_degrees,
-};
+use render::daylight::{SkyFit, latitude_degrees};
 use render::lod::{self, Bands};
 use render::overlay::{self, Controls, DayControls, Hud, HudEvent, LodInfo, SceneMemory};
 use render::scene::Bound;
@@ -811,11 +809,11 @@ struct App {
     error: Option<Box<dyn Error>>,
 }
 
-/// The time of day a new Planet starts at over `latitude_degrees`: the morning's golden hour of the
-/// pinned date (day 3), when the sun is where hero light B has it, on its way up. Where the sun
-/// never crosses that height, the hero time's mirror.
-fn start_time_of_day(latitude_degrees: f64) -> f64 {
-    golden_hour(PINNED_DATE, latitude_degrees, true).unwrap_or(1.0 - hero_time_of_day())
+/// The Planet's sky as fitted to its Spawn at `ground` (#339): a deterministic function of the
+/// Spawn's latitude, and so of the seed. Until the Planet arrives and says where its Spawn is, there
+/// is only sky to look at, from the equator.
+fn sky_fit(ground: Option<[f64; 3]>) -> SkyFit {
+    SkyFit::at_spawn(ground.map_or(0.0, latitude_degrees))
 }
 
 /// A camera [`SPAWN_HEIGHT`] above `ground`, a point on the Planet's ground, with the horizon
@@ -909,14 +907,17 @@ impl App {
             dig_seconds: 0.0,
             bindings,
             modifiers: Mods::default(),
-            // A new Planet's clock: day 3 after the spring equinox (late spring), at the morning's
-            // golden hour, the sun where hero light B has it on its way up (the evening's would be
-            // a minute from sunset, at the default pace). The golden hour moves to the Spawn's own
-            // latitude when the Planet arrives ([`App::poll_loading`]).
-            day: DayClock::new(WorldClock::new(
-                start_time_of_day(HERO_LATITUDE_DEGREES),
-                DEFAULT_DAY_LENGTH_SECONDS,
-            )),
+            // A new Planet's clock: day 3 after the Spawn hemisphere's spring equinox (late
+            // spring), at the morning's golden hour of the Spawn (the evening's, where hero light B
+            // is, would be a minute from sunset at the default pace). The fit moves to the Spawn's
+            // own latitude when the Planet arrives ([`App::poll_loading`]).
+            day: {
+                let fit = sky_fit(None);
+                DayClock::new(
+                    WorldClock::new(fit.start_time(), DEFAULT_DAY_LENGTH_SECONDS),
+                    fit,
+                )
+            },
             bias: default_bias(),
             still: Stillness::default(),
             title: String::new(),
@@ -1013,11 +1014,13 @@ impl App {
                     world.set_buffer_limit(renderer.buffer_limit_words());
                 }
                 world.spawn(spawn_point)?;
-                // The hero look holds at the Spawn's latitude (#329): a clock that nobody has set
-                // yet starts at the golden hour there.
+                // The sky is fitted to the Spawn (#339): its hemisphere's calendar and its golden
+                // hour and bearing, so that the hero look holds there. A clock that nobody has
+                // set yet starts at the Spawn's morning golden hour.
+                let fit = sky_fit(Some(loaded.ground));
+                self.day.set_fit(fit);
                 if self.day.clock().epoch() == 0 {
-                    let start = start_time_of_day(latitude_degrees(loaded.ground));
-                    self.day.clock_mut().set_time_of_day(start);
+                    self.day.clock_mut().set_time_of_day(fit.start_time());
                 }
                 self.spawn = Some(loaded.ground);
                 self.world = Some(world);
