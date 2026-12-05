@@ -7,7 +7,7 @@ use crate::composite::Composite;
 use crate::cpu::RenderCpu;
 use crate::daylight::{DaySky, LocalFrame, Night};
 use crate::debug_view::DebugView;
-use crate::fallback::{DeviceWatch, Gpu, guarded, start_tracer};
+use crate::fallback::{DeviceWatch, Gpu, StartOptions, guarded, start_tracer};
 use crate::look::Look;
 use crate::post::Stages;
 use crate::profiler::Profiler;
@@ -119,9 +119,12 @@ impl Renderer {
         ) = start_tracer(
             &instance,
             Some(&surface),
-            true,
-            backend,
-            false,
+            StartOptions {
+                timers: true,
+                backend,
+                hide_ray_queries: false,
+                assume_ray_queries: false,
+            },
             scene,
             camera_position,
             &Tracer::on_backend,

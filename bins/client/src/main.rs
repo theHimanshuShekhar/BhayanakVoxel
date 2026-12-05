@@ -936,6 +936,10 @@ impl App {
                     "off"
                 }
             );
+            // A hardware tracer that failed to build, or a device made with fewer demands (#271).
+            if let Some(note) = renderer.rt_note() {
+                eprintln!("ray tracing: {note}");
+            }
         }
         if let Some(renderer) = &mut self.renderer {
             // The atmosphere measures the camera's height from the Planet's sea level.
