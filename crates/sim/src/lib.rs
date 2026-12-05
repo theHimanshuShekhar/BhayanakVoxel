@@ -26,7 +26,9 @@ pub use ground::{Footing, Ground};
 pub use movement::{ConfigError, Movement, MovementConfig};
 pub use prediction::{Predictor, SharedStore, same_tool};
 pub use server::{Outcome, Server, ServerHandle, TICK_RATE_HZ, spawn};
-pub use world_clock::{DEFAULT_DAY_LENGTH_SECONDS, WorldClock};
+pub use world_clock::{
+    DAYS_PER_SEASON, DEFAULT_DAY_LENGTH_SECONDS, NEW_PLANET_DAY, WorldClock, YEAR_DAYS,
+};
 
 /// Fixed-timestep accumulator: turns elapsed wall-clock time into a whole number of ticks.
 pub struct FixedTimestep {
