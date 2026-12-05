@@ -27,6 +27,10 @@
 //!    order): a ring half land and half sea;
 //! 4. **a river** (#292), at the land texel in the middle of the big rivers (drainage 160) in the
 //!    map's order, where bricks sample a river: the cost of the channels, which the others do not see.
+//! 5. **a border** (#294), at the middle between two land texels of different Biomes (the middle
+//!    one in the map's order that has no river or lake in either): where the Biomes mix, so
+//!    bricks are worked out Voxel by Voxel more than anywhere else, the dearest ground of the
+//!    blend. The ring of a texel's centre (all of the sets above) is in the one Biome.
 //!
 //! The others are fixed by the map and not gated (spec, "Decided with the owner"
 //! 8). A build ticket that makes a cost depend on where the ring is reads them all.
@@ -115,6 +119,9 @@ struct Measured {
     /// of the channels, from the same set (NaN if the set has none of one).
     water_micros: (f64, f64),
     micros: Vec<f64>,
+    /// How many of the bricks made were worked out Voxel by Voxel, and not decided by the
+    /// shortcuts (#294): the rest are the share that the bounds decide.
+    worked_out: usize,
 }
 
 impl Measured {
@@ -201,7 +208,13 @@ fn measure(
         times[times.len() / 2]
     };
     let water_micros = (each(&wet), each(&dry));
+    let before = planet_gen::planet::bricks_worked_out();
+    for &coord in &coords {
+        std::hint::black_box(planet.brick(coord));
+    }
+    let worked_out = planet_gen::planet::bricks_worked_out() - before;
     Measured {
+        worked_out,
         name,
         height_m,
         bricks: coords.len(),
@@ -226,15 +239,30 @@ fn ground_of(planet: &Planet, face: usize, i: u32, j: u32) -> [f64; 3] {
     up.map(|u| u * radius)
 }
 
+/// The ground above the middle between texel `(face, i, j)` and the next along `i`.
+fn between(planet: &Planet, face: usize, i: u32, j: u32) -> [f64; 3] {
+    let map = planet.map();
+    let (a, b) = (
+        map.texel_direction(face, i, j),
+        map.texel_direction(face, i + 1, j),
+    );
+    let middle = [0, 1, 2].map(|k| a[k] + b[k]);
+    let length = middle.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let up = middle.map(|d| d / length);
+    let radius = planet.sea_radius() + planet.ground_height(up);
+    up.map(|u| u * radius)
+}
+
 /// The texel of the highest elevation (the first in the map's order), and the land texel in the
 /// middle of the coastal ones in the map's order, both of whole-map scans on one thread (a few
 /// tens of ms at 2048).
-fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 3] {
+fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 4] {
     let size = map.size();
     let mut highest = (0, 0, 0);
     let mut high = i16::MIN;
     let mut coast = Vec::new();
     let mut rivers = Vec::new();
+    let mut borders = Vec::new();
     for face in 0..6 {
         for j in 0..size {
             for i in 0..size {
@@ -246,6 +274,17 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 3] {
                 // A big river (drainage 160, 1 000 texels) on land with no lake (#292).
                 if texel.elevation >= SEA_LEVEL && texel.drainage >= 160 && texel.lake == NO_LAKE {
                     rivers.push((face, i, j));
+                }
+                if i + 1 < size && texel.elevation >= SEA_LEVEL && texel.drainage < 100 {
+                    let next = map.texel(face, i + 1, j);
+                    if next.biome != texel.biome
+                        && next.elevation >= SEA_LEVEL
+                        && next.drainage < 100
+                        && next.lake == NO_LAKE
+                        && texel.lake == NO_LAKE
+                    {
+                        borders.push((face, i, j));
+                    }
                 }
                 if texel.elevation < SEA_LEVEL || i == 0 || j == 0 || i + 1 == size || j + 1 == size
                 {
@@ -262,7 +301,8 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 3] {
     }
     let coast = coast.get(coast.len() / 2).copied().unwrap_or(highest);
     let river = rivers.get(rivers.len() / 2).copied().unwrap_or(highest);
-    [highest, coast, river]
+    let border = borders.get(borders.len() / 2).copied().unwrap_or(highest);
+    [highest, coast, river, border]
 }
 
 fn main() {
@@ -304,7 +344,7 @@ fn main() {
             "stretched"
         }
     );
-    let [highest, coast, river] = fixed_places(&map);
+    let [highest, coast, river, border] = fixed_places(&map);
     let planet = Planet::new(map);
     let spawn = planet.spawn(options.reach);
     {
@@ -328,6 +368,7 @@ fn main() {
         ("range", ground_of(&planet, highest.0, highest.1, highest.2)),
         ("coast", ground_of(&planet, coast.0, coast.1, coast.2)),
         ("river", ground_of(&planet, river.0, river.1, river.2)),
+        ("border", between(&planet, border.0, border.1, border.2)),
     ];
     println!(
         "generating on one thread, {} runs of each set, ring of {} m{}",
@@ -354,11 +395,11 @@ fn main() {
         .collect();
     println!();
     println!(
-        "set          bricks     median us  mean us  least   most    height  with water near  of it: the scan us"
+        "set          bricks     median us  mean us  least   most    height  with water near  of it: the scan us  decided by bounds"
     );
     for m in &measured {
         println!(
-            "{:<12} {:>9}  {:>9.2}  {:>7.2}  {:>5.2}  {:>5.2}  {:>6.0} m  {:>5.1}%  {:>17.2}{}",
+            "{:<12} {:>9}  {:>9.2}  {:>7.2}  {:>5.2}  {:>5.2}  {:>6.0} m  {:>5.1}%  {:>17.2}  {:>9.1}%{}",
             m.name,
             m.full,
             m.median(),
@@ -368,6 +409,7 @@ fn main() {
             m.height_m,
             100.0 * m.near_water as f64 / m.bricks as f64,
             m.scan_micros,
+            100.0 * (1.0 - m.worked_out as f64 / m.bricks as f64),
             if m.name == "spawn ring" {
                 "  <- gated"
             } else {

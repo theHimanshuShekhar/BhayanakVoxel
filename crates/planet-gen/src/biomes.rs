@@ -292,7 +292,7 @@ impl BiomeTable {
                 || (family != Family::Ocean && def.reef_depth != 0.0)
             {
                 return Err(bad(
-                    "reef_depth is 0, or for an ocean row up to 12000".into(),
+                    "reef_depth is 0, or for an ocean row up to 12000".into()
                 ));
             }
             let mut strata = vec![

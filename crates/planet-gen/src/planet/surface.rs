@@ -70,6 +70,7 @@ const SNOW_EDGE: f64 = 3.0;
 const REEF_SHARE: f64 = 0.6;
 
 /// The strata of a Biome's ground (#293): the row's surface, subsoil, bands and bedrock.
+#[cfg(test)]
 pub(super) fn strata(biome: BiomeId) -> &'static Strata {
     &biomes::table().get(biome).strata
 }
@@ -277,12 +278,15 @@ impl<'a> Column<'a> {
         } else {
             let mixing = self.mixing();
             let mut total = 0.0;
+            // The last Biome with a weight, if the noise is above the sum (it is below 1).
             let mut chosen = d;
             for (id, weight) in self.blend.biomes.into_iter().zip(self.blend.weights) {
-                total += weight;
-                if mixing < total {
+                if weight > 0.0 {
                     chosen = id;
-                    break;
+                    total += weight;
+                    if mixing < total {
+                        break;
+                    }
                 }
             }
             chosen

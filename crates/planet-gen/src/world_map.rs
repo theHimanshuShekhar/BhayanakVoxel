@@ -390,25 +390,38 @@ impl GroundSet {
 /// A texel as the ground blend reads it: its fields, Biome and temperature byte.
 type Corner = ([f64; 3], BiomeId, u8);
 
+/// What the bilinear weight of a texel falls short by before it counts in the mix of Biomes: a
+/// texel weighs `max(0, w - BLEND_FLOOR)` (then the four are scaled to sum to 1). The Biomes
+/// then mix in a band across the middle of the cell, half its width, and a Biome has no say
+/// over the rest, which is what lets a brick of ground away from a border be decided by the
+/// bounds ([`WorldMap::ground_over`]). It is below a quarter, the weight of each of four texels at
+/// the middle of a cell, so a sum of the four is never zero.
+pub const BLEND_FLOOR: f64 = 0.2;
+
 impl Blend {
     fn new(corners: [Corner; 4], fx: f64, fy: f64, chord: f64) -> Blend {
-        let weights = [
+        let bilinear = [
             (1.0 - fx) * (1.0 - fy),
             fx * (1.0 - fy),
             (1.0 - fx) * fy,
             fx * fy,
         ];
-        let byte: f64 = weights
+        let byte: f64 = bilinear
             .iter()
             .zip(&corners)
             .map(|(w, c)| w * f64::from(c.2))
             .sum();
+        let kept = bilinear.map(|w| (w - BLEND_FLOOR).max(0.0));
+        let total: f64 = kept.iter().sum();
         let [e00, e10, e01, e11] = corners.map(|c| c.0[0]);
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-        let (dx, dy) = (lerp(e10 - e00, e11 - e01, fy), lerp(e01 - e00, e11 - e10, fx));
+        let (dx, dy) = (
+            lerp(e10 - e00, e11 - e01, fy),
+            lerp(e01 - e00, e11 - e10, fx),
+        );
         Blend {
             biomes: corners.map(|c| c.1),
-            weights,
+            weights: kept.map(|w| w / total),
             temperature: biomes::TEMPERATURE_MIN
                 + byte * (biomes::TEMPERATURE_MAX - biomes::TEMPERATURE_MIN) / 255.0,
             slope: (dx * dx + dy * dy).sqrt() / chord,
@@ -420,7 +433,8 @@ impl ElevationCell {
     /// What [`WorldMap::fields_at`] says of `direction`, by the same sums, if it is in this cell;
     /// else `None`.
     pub fn fields_at(&self, direction: [f64; 3]) -> Option<Fields> {
-        self.fields_and_blend_at(direction).map(|(fields, _)| fields)
+        self.fields_and_blend_at(direction)
+            .map(|(fields, _)| fields)
     }
 
     /// [`ElevationCell::fields_at`] and what [`WorldMap::fields_and_blend_at`] says of the Biomes
@@ -888,7 +902,11 @@ impl WorldMap {
             (false, true) => step(self.size, face, ci, cj, 2 + usize::from(j > 0)),
         };
         let texel = self.texel(at.0, at.1, at.2);
-        (self.fields_beyond(face, i, j), texel.biome, texel.temperature)
+        (
+            self.fields_beyond(face, i, j),
+            texel.biome,
+            texel.temperature,
+        )
     }
 
     /// What the ground of the ray from the Planet's centre along `direction` is made of, and the
@@ -920,15 +938,21 @@ impl WorldMap {
     pub fn ground_over(&self, directions: &[[f64; 3]]) -> Option<GroundSet> {
         let mut places = directions.iter().map(|&d| position(self.size, d));
         let (face, x, y) = places.next().expect("directions must not be empty");
-        let cell = |v: f64| (v - 0.5).floor() as i32;
-        let ((mut i0, mut i1), (mut j0, mut j1)) = ((cell(x), cell(x)), (cell(y), cell(y)));
+        // The box in the cells' coordinates (a texel's centre is a whole number).
+        let (mut x0, mut x1, mut y0, mut y1) = (x - 0.5, x - 0.5, y - 0.5, y - 0.5);
         for (f, x, y) in places {
             if f != face {
                 return None;
             }
-            (i0, i1) = (i0.min(cell(x)), i1.max(cell(x)));
-            (j0, j1) = (j0.min(cell(y)), j1.max(cell(y)));
+            (x0, x1) = (x0.min(x - 0.5), x1.max(x - 0.5));
+            (y0, y1) = (y0.min(y - 0.5), y1.max(y - 0.5));
         }
+        let (i0, i1, j0, j1) = (
+            x0.floor() as i32,
+            x1.floor() as i32,
+            y0.floor() as i32,
+            y1.floor() as i32,
+        );
         // The cells from `i0` to `i1` read the texels from `i0` to `i1 + 1`.
         if i1 + 1 - i0 > 3 || j1 + 1 - j0 > 3 {
             return None;
@@ -945,8 +969,27 @@ impl WorldMap {
             for i in i0..=i1 {
                 let [c00, c10, c01, c11] =
                     [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| corner(i + di, j + dj));
-                for c in [c00, c10, c01, c11] {
-                    if !set.biomes().contains(&c.1) {
+                // Where the box is in the cell, and so the greatest weight each texel has in it:
+                // the bilinear weight at the point of the box nearest the texel.
+                let (fx0, fx1) = (
+                    (x0 - f64::from(i)).clamp(0.0, 1.0),
+                    (x1 - f64::from(i)).clamp(0.0, 1.0),
+                );
+                let (fy0, fy1) = (
+                    (y0 - f64::from(j)).clamp(0.0, 1.0),
+                    (y1 - f64::from(j)).clamp(0.0, 1.0),
+                );
+                let nearest = [
+                    (fx0, fy0),
+                    (1.0 - fx1, fy0),
+                    (fx0, 1.0 - fy1),
+                    (1.0 - fx1, 1.0 - fy1),
+                ];
+                for (c, (ax, ay)) in [c00, c10, c01, c11].into_iter().zip(nearest) {
+                    // A slack for the sums of the weights that the points of the box are
+                    // read with.
+                    if (1.0 - ax) * (1.0 - ay) > BLEND_FLOOR - 1e-6 && !set.biomes().contains(&c.1)
+                    {
                         set.ids[set.len] = c.1;
                         set.len += 1;
                     }

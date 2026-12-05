@@ -46,8 +46,6 @@ use brick_store::{BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Materi
 
 pub use crate::SOIL;
 use crate::biomes;
-use surface::{Column, Cover, Mixer};
-pub use surface::{REEF, SNOWLINE, STEEP_FROM, STEEP_FULL};
 use crate::caves::{self, Caves, Tube};
 use crate::cost::ExtraCost;
 use crate::detail::{self, Detail};
@@ -57,6 +55,8 @@ use crate::world_map::{
     units, voxels,
 };
 use crate::{Corners, distance, par_bricks};
+use surface::{Column, Cover, Mixer};
+pub use surface::{REEF, SNOWLINE, STEEP_FROM, STEEP_FULL};
 
 pub const GRASSY_SOIL: Material = Material(3);
 pub const CLAY: Material = Material(4);
@@ -214,8 +214,17 @@ pub fn tangents(up: [f64; 3]) -> ([f64; 3], [f64; 3]) {
 thread_local! {
     /// How many times this thread has been through [`Planet::generate`]; tests count them.
     static BRICKS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+thread_local! {
     /// How many bricks this thread has had to work out Voxel by Voxel ([`Planet::evaluate`]).
     static EVALUATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many bricks this thread has worked out Voxel by Voxel, and not decided by the shortcuts
+/// (#294): the generation cost measure reads the share of the bricks it made that these are.
+pub fn bricks_worked_out() -> usize {
+    EVALUATED.with(std::cell::Cell::get)
 }
 
 /// Where the Voxels of a brick of some mip level are sampled. A Voxel of mip `level` is
@@ -625,7 +634,8 @@ impl Planet {
         );
         if depth <= 0.0 {
             // Below sea level: water, and ice on a polar sea.
-            let frozen = radius >= sea - ICE_THICKNESS && biomes::table().get(column.biome()).sea_ice;
+            let frozen =
+                radius >= sea - ICE_THICKNESS && biomes::table().get(column.biome()).sea_ice;
             return Some(if frozen { ICE } else { WATER });
         }
         Some(column.material(depth))
@@ -847,7 +857,6 @@ impl Planet {
     /// [`Planet::evaluate`], with the `tubes` that may carve its Voxels and the rivers and lakes
     /// `river` that can reach them and the Voxels beside them.
     fn evaluate_with(&self, samples: &Samples, tubes: &[Tube], river: Option<Rc<Near>>) -> Brick {
-        #[cfg(test)]
         EVALUATED.with(|made| made.set(made.get() + 1));
         let bounds = self.ground_bounds(samples, river.as_deref());
         let mut voxels = [None; 512];
@@ -1692,9 +1701,9 @@ mod tests {
     use super::*;
     use crate::biomes::BiomeId;
     use crate::world_map::{PEAK, SEA_LEVEL, TEST_MAP_SIZE, TEST_RADIUS, Texel};
-    use surface::strata;
     use brick_store::VOXELS_PER_METRE;
     use std::sync::OnceLock;
+    use surface::strata;
 
     const SEED: u64 = 0xB4A7_A9AC;
     /// Texels along a face of the world map the tests share.
@@ -1846,15 +1855,16 @@ mod tests {
     }
 
     #[test]
-    fn a_column_on_temperate_land_goes_deep_rock_shale_limestone_clay_soil_grass_then_air() {
+    fn a_column_on_temperate_land_goes_deep_rock_limestone_clay_soil_grass_then_air() {
         let d = find(|t| t.biome == named("Meadow") && (120..240).contains(&t.elevation));
         let surface = planet().ground_height(d);
         let runs = column(d, surface - 1040.0, surface + 40.0);
         let found: Vec<_> = runs.iter().map(|r| r.1).collect();
-        let want = [DEEP_ROCK, SHALE, LIMESTONE, CLAY, SOIL, GRASSY_SOIL].map(Some);
+        // The Meadow's limestone band and its bedrock, sediment's (#294), are one run.
+        let want = [DEEP_ROCK, LIMESTONE, CLAY, SOIL, GRASSY_SOIL].map(Some);
         assert_eq!(found, [want.as_slice(), &[None]].concat());
         // Where each begins, in Voxels below the surface.
-        for (run, metres) in runs[1..].iter().zip([48.0, 30.0, 12.0, 4.0, 0.4, 0.0]) {
+        for (run, metres) in runs[1..].iter().zip([48.0, 12.0, 4.0, 0.4, 0.0]) {
             let depth = metres * VOXELS_PER_METRE;
             assert!((surface - run.0 - depth).abs() <= 2.0, "{run:?} {depth}");
         }
@@ -1863,7 +1873,8 @@ mod tests {
     #[test]
     fn the_surface_follows_the_biome() {
         let top = |pick: fn(&Texel) -> bool| {
-            let d = find(pick);
+            // On gentle ground: steep ground shows bedrock (#294).
+            let d = find(|t| pick(t) && t.rough < 100);
             let surface = planet().ground_height(d);
             column(d, surface - 2.0, surface + 3.0)[0].1
         };
@@ -1921,7 +1932,7 @@ mod tests {
 
     #[test]
     fn an_ocean_column_is_seabed_then_water_up_to_sea_level_then_air() {
-        let d = find(|t| t.biome == named("Warm shelf") && t.elevation < -160);
+        let d = find(|t| t.biome == named("Warm shelf") && t.elevation < -160 && t.rough < 80);
         let surface = planet().ground_height(d);
         let runs = column(d, surface - 6.0, 60.0);
         let found: Vec<_> = runs.iter().map(|r| r.1).collect();
@@ -3424,6 +3435,7 @@ mod tests {
         }
     }
 
+    mod border_tests;
     mod cave_tests;
     mod relief_tests;
     mod river_tests;

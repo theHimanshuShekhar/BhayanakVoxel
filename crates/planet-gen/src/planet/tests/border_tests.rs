@@ -1,0 +1,353 @@
+//! Where Biomes meet (#294): the Biomes of the four texels a point is between weigh by the point's
+//! place, and the ground takes the surface, strata and bedrock of the one the mixing noise picks.
+//! The relief is the one map, so it does not step at a border; the shortcuts that decide a brick
+//! over a border must give what working out each Voxel does; and the same bricks come out on any
+//! number of threads.
+
+use super::*;
+use surface::{SNOWLINE, STEEP_FROM, STEEP_FULL};
+
+/// A border of the test Planet's map: two texels side by side (along `i`) of different Biomes,
+/// on low land that is not steep and with no river or lake near, and the direction half way
+/// between their centres.
+struct Border {
+    middle: [f64; 3],
+    biomes: [BiomeId; 2],
+}
+
+fn borders() -> Vec<Border> {
+    let map = planet().map();
+    let mut found = Vec::new();
+    for face in 0..6 {
+        for j in 0..map.size() {
+            for i in 0..map.size() - 1 {
+                let (a, b) = (map.texel(face, i, j), map.texel(face, i + 1, j));
+                let land = |t: &Texel| !t.is_ocean() && (40..400).contains(&t.elevation);
+                if a.biome == b.biome || !land(&a) || !land(&b) || a.rough >= 100 || b.rough >= 100
+                {
+                    continue;
+                }
+                let (da, db) = (
+                    map.texel_direction(face, i, j),
+                    map.texel_direction(face, i + 1, j),
+                );
+                let middle = [0, 1, 2].map(|k| da[k] + db[k]);
+                if Near::build(map, &[middle], 1.0).is_some() {
+                    continue;
+                }
+                found.push(Border {
+                    middle,
+                    biomes: [a.biome, b.biome],
+                });
+            }
+        }
+    }
+    found
+}
+
+/// Border sites spread over the map: every `step`th of them.
+fn some_borders(step: usize) -> Vec<Border> {
+    borders().into_iter().step_by(step).collect()
+}
+
+/// The Material of the topmost solid Voxel of the column at `direction`, from 3 Voxels over the
+/// ground down to 3 under it (the Voxels of the column are those along the radial line).
+fn top_voxel(direction: [f64; 3]) -> Option<Material> {
+    let surface = planet().ground_height(direction);
+    (-3..=3).rev().find_map(|k| {
+        planet().voxel(along(
+            direction,
+            planet().sea_radius() + surface + f64::from(k),
+        ))
+    })
+}
+
+/// A direction `s` and `t` Voxels from `direction` along the ground.
+fn offset(direction: [f64; 3], s: f64, t: f64) -> [f64; 3] {
+    let length = direction.iter().map(|d| d * d).sum::<f64>().sqrt();
+    let up = direction.map(|d| d / length);
+    let (ahead, aside) = tangents(up);
+    let radius = planet().sea_radius() + planet().ground_height(up);
+    let point: [f64; 3] = std::array::from_fn(|a| up[a] * radius + ahead[a] * s + aside[a] * t);
+    point
+}
+
+#[test]
+fn the_test_map_has_borders_to_try() {
+    let all = borders();
+    assert!(all.len() > 200, "{} borders", all.len());
+    let pairs: std::collections::BTreeSet<_> = all
+        .iter()
+        .map(|b| (b.biomes[0].min(b.biomes[1]), b.biomes[0].max(b.biomes[1])))
+        .collect();
+    assert!(pairs.len() > 3, "{} pairs of Biomes", pairs.len());
+}
+
+/// The steepest change of the ground's height in a Voxel along the walks between the centres of
+/// the texels side by side (along `i`, every seventh row) that `pick` takes, and how many walks.
+fn steepest_walk(pick: impl Fn(&Texel, &Texel) -> bool) -> (f64, usize) {
+    let map = planet().map();
+    let step = 4.0;
+    let (mut worst, mut walks) = (0.0f64, 0);
+    for face in 0..6 {
+        for j in (0..map.size()).step_by(7) {
+            for i in 0..map.size() - 1 {
+                let (a, b) = (map.texel(face, i, j), map.texel(face, i + 1, j));
+                if a.is_ocean() || b.is_ocean() || !pick(&a, &b) {
+                    continue;
+                }
+                let (da, db) = (
+                    map.texel_direction(face, i, j),
+                    map.texel_direction(face, i + 1, j),
+                );
+                let length = (0..3).map(|k| (da[k] - db[k]).powi(2)).sum::<f64>().sqrt();
+                let voxels = length * planet().sea_radius();
+                let steps = (voxels / step).ceil() as usize;
+                let height = |n: usize| {
+                    let f = n as f64 / steps as f64;
+                    planet().ground_height([0, 1, 2].map(|k| da[k] + (db[k] - da[k]) * f))
+                };
+                let mut last = height(0);
+                for n in 1..=steps {
+                    let h = height(n);
+                    worst = worst.max((h - last).abs() / (voxels / steps as f64));
+                    last = h;
+                }
+                walks += 1;
+            }
+        }
+    }
+    (worst, walks)
+}
+
+#[test]
+fn the_relief_has_no_step_at_a_border() {
+    // The height is the map's elevation, bilinear between the texel centres, and the detail with
+    // the roughness of the texels (the Biome's baked in, and bilinear too), so a walk from the
+    // centre of one Biome's texel to the next one's changes the height as smoothly as a walk
+    // between two of one Biome: by at most the map's slope and the detail's. A step at the border
+    // would be a change of tens of Voxels in a Voxel, and the worst of the borders is no worse
+    // than the worst walk inside a Biome (of the same map, and of every roughness).
+    let (border, borders) = steepest_walk(|a, b| a.biome != b.biome);
+    let (inside, insides) = steepest_walk(|a, b| a.biome == b.biome);
+    assert!(
+        borders > 50 && insides > borders,
+        "{borders} {insides} walks"
+    );
+    println!("steepest a Voxel: {border:.2} over {borders} borders, {inside:.2} inside Biomes");
+    assert!(
+        border <= inside * 1.25,
+        "the ground changes by {border:.2} a Voxel across a border, {inside:.2} inside a Biome"
+    );
+}
+
+#[test]
+fn a_border_weighs_each_biome_by_where_the_point_is_between_the_texels() {
+    let map = planet().map();
+    for border in some_borders(40) {
+        let (_, blend) = map.fields_and_blend_at(border.middle);
+        assert!((blend.weights.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        let weight_of = |id: BiomeId| -> f64 {
+            blend
+                .biomes
+                .iter()
+                .zip(blend.weights)
+                .filter(|&(&b, _)| b == id)
+                .map(|(_, w)| w)
+                .sum()
+        };
+        // Half way between two texels, each of the two weighs (at least) a quarter, whatever the
+        // other row of texels is.
+        for id in border.biomes {
+            assert!(weight_of(id) >= 0.25 - 1e-9, "{id:?} {blend:?}");
+        }
+    }
+}
+
+#[test]
+fn the_surface_at_a_border_is_a_biomes_of_the_four_texels_and_both_show() {
+    let table = biomes::table();
+    let mut seen_both = 0;
+    let borders = some_borders(25);
+    assert!(borders.len() > 20, "{} borders", borders.len());
+    let mut checked = 0;
+    for border in &borders {
+        let (_, blend) = planet().map().fields_and_blend_at(border.middle);
+        let tops: Vec<Option<Material>> = blend
+            .biomes
+            .iter()
+            .map(|&id| Some(table.get(id).strata[0].1))
+            .collect();
+        let mut shown = std::collections::BTreeSet::new();
+        for s in -6..=6 {
+            for t in -6..=6 {
+                let d = offset(border.middle, f64::from(s) * 8.0, f64::from(t) * 8.0);
+                let top = top_voxel(d);
+                shown.insert(top.map(|m| m.0));
+                // Any other rule (the snow, a bank, the bedrock) is out of the way on this land.
+                assert!(tops.contains(&top), "{top:?} not in {tops:?} at {s} {t}");
+            }
+        }
+        checked += 1;
+        let tops_of_the_two: Vec<_> = border
+            .biomes
+            .iter()
+            .map(|&id| table.get(id).strata[0].1.0)
+            .collect();
+        if tops_of_the_two[0] != tops_of_the_two[1]
+            && tops_of_the_two.iter().all(|m| shown.contains(&Some(*m)))
+        {
+            seen_both += 1;
+        }
+    }
+    assert!(checked > 20);
+    assert!(seen_both > 0, "no border shows both of its surfaces");
+}
+
+#[test]
+fn a_coarse_voxel_at_a_border_takes_the_surface_of_one_of_the_biomes_there() {
+    // The top of the land is what an exposed coarse Voxel takes (ADR 0002), with the blend's
+    // choice as at the finest level: one of the Biomes of the four texels' surface.
+    let table = biomes::table();
+    let borders = some_borders(40);
+    assert!(borders.len() > 10, "{} borders", borders.len());
+    for border in &borders {
+        let (_, blend) = planet().map().fields_and_blend_at(border.middle);
+        let tops: Vec<Option<Material>> = blend
+            .biomes
+            .iter()
+            .map(|&id| Some(table.get(id).strata[0].1))
+            .collect();
+        for level in 1..=4 {
+            let top = top_of_the_ground(border.middle, level);
+            assert!(
+                tops.contains(&top),
+                "level {level}: {top:?} is none of {tops:?}"
+            );
+        }
+    }
+}
+
+/// Directions of the steepest ground of the test map and of its summits above the snowline.
+fn steep_and_snowy() -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let map = planet().map();
+    let (mut steep, mut snowy) = (Vec::new(), Vec::new());
+    for face in 0..6 {
+        for j in (0..map.size()).step_by(2) {
+            for i in (0..map.size()).step_by(2) {
+                let t = map.texel(face, i, j);
+                if t.is_ocean() {
+                    continue;
+                }
+                let d = map.texel_direction(face, i, j);
+                let (fields, blend) = map.fields_and_blend_at(d);
+                if blend.slope > STEEP_FULL {
+                    steep.push(d);
+                }
+                if fields.elevation >= SNOWLINE + 200.0
+                    && blend.temperature < -3.0
+                    && blend.slope < STEEP_FROM
+                {
+                    snowy.push(d);
+                }
+            }
+        }
+    }
+    (steep, snowy)
+}
+
+#[test]
+fn steep_ground_shows_the_bedrock_of_its_biome() {
+    let (steep, _) = steep_and_snowy();
+    assert!(steep.len() > 20, "{} steep places", steep.len());
+    let table = biomes::table();
+    let mut bedrock = 0;
+    for &d in steep.iter().step_by(steep.len() / 20) {
+        let (_, blend) = planet().map().fields_and_blend_at(d);
+        let top = top_voxel(d);
+        let beds: Vec<_> = blend
+            .biomes
+            .iter()
+            .map(|&id| Some(table.get(id).bedrock))
+            .collect();
+        // A steep column is bedrock, but for the water or the snow over it, and the bank.
+        if beds.contains(&top) {
+            bedrock += 1;
+        }
+    }
+    assert!(bedrock >= 12, "{bedrock} of 20 steep places show bedrock");
+}
+
+#[test]
+fn a_summit_above_the_snowline_is_snow_where_it_is_cold_and_not_steep() {
+    let (_, snowy) = steep_and_snowy();
+    assert!(snowy.len() > 5, "{} places", snowy.len());
+    let snow = snowy
+        .iter()
+        .filter(|&&d| top_voxel(d) == Some(SNOW))
+        .count();
+    assert!(
+        snow * 10 >= snowy.len() * 9,
+        "{snow} of {} cold, gentle places above the snowline are snow",
+        snowy.len()
+    );
+}
+
+/// The bricks over a border, over a steep face and under a summit, from above the ground down
+/// below the strata, as `bricks_over_the_ground_of_every_biome...` takes them.
+fn bricks_over(places: &[[f64; 3]]) -> std::collections::BTreeSet<BrickCoord> {
+    let mut bricks = std::collections::BTreeSet::new();
+    for &direction in places {
+        let (ahead, aside) = tangents(direction);
+        let length = direction.iter().map(|d| d * d).sum::<f64>().sqrt();
+        let up = direction.map(|d| d / length);
+        let ground = planet().sea_radius() + planet().ground_height(up);
+        for depth in (-24..=1000).step_by(11).chain(0..=24) {
+            for (s, t) in [
+                (0.0, 0.0),
+                (8.0, 0.0),
+                (0.0, -8.0),
+                (-5.0, 11.0),
+                (30.0, 30.0),
+            ] {
+                let point: [f64; 3] = std::array::from_fn(|a| {
+                    up[a] * (ground - f64::from(depth)) + ahead[a] * s + aside[a] * t
+                });
+                bricks.insert(VoxelCoord(point.map(|c| c.round() as i32)).brick());
+            }
+        }
+    }
+    bricks
+}
+
+/// Places for the bricks: borders, a steep face and a summit.
+fn sites() -> Vec<[f64; 3]> {
+    let (steep, snowy) = steep_and_snowy();
+    let mut sites: Vec<[f64; 3]> = some_borders(90).iter().map(|b| b.middle).collect();
+    sites.extend(steep.iter().step_by((steep.len() / 4).max(1)).copied());
+    sites.extend(snowy.iter().step_by((snowy.len() / 3).max(1)).copied());
+    sites
+}
+
+#[test]
+fn bricks_over_a_border_a_steep_face_and_a_summit_are_their_voxels() {
+    let bricks = bricks_over(&sites());
+    assert!(bricks.len() > 800, "{} bricks", bricks.len());
+    for coord in bricks {
+        assert_brick_is_its_voxels(planet(), coord);
+    }
+}
+
+#[test]
+fn the_bricks_over_a_border_a_steep_face_and_a_summit_are_the_same_at_1_4_and_all_threads() {
+    let bricks: Vec<BrickCoord> = bricks_over(&sites()).into_iter().collect();
+    let hashes = |threads: usize| {
+        machine::par_pieces(bricks.len(), threads, |n| {
+            planet().brick(bricks[n]).content_hash()
+        })
+    };
+    let alone = hashes(1);
+    for threads in [4, machine::threads(), 3 * machine::threads()] {
+        assert_eq!(hashes(threads), alone, "{threads} threads");
+    }
+}
