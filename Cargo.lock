@@ -2159,6 +2159,7 @@ name = "sim"
 version = "0.1.0"
 dependencies = [
  "brick-store",
+ "libc",
  "machine",
  "materials",
  "net",

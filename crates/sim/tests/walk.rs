@@ -155,6 +155,17 @@ impl Pair {
         }
     }
 
+    /// Lets the speed make the ground up to `ceiling` bricks a tick on each side, instead of what
+    /// this machine gives, and makes it on `threads` threads if given.
+    fn with_ground_limits(mut self, ceiling: usize, threads: Option<usize>) -> Self {
+        self.client = self.client.with_ground_limits(Some(ceiling), threads);
+        self.server = self.server.with_ground_ceiling(ceiling);
+        if let Some(threads) = threads {
+            self.server = self.server.with_ground_threads(threads);
+        }
+        self
+    }
+
     fn spawn(&mut self, position: [f64; 3]) {
         self.link.send(self.client.spawn(position)).unwrap();
     }
@@ -1151,8 +1162,16 @@ fn drive(
     assert!(pair.server_state().identical(&pair.client_state()));
 }
 
+/// What a ground may make a tick for a character at the speed of the boost, whatever the machine:
+/// more than the 2100 that 50 m/s needs, so that the pinned runs are the same on every machine.
+const PINNED_CEILING: usize = 4096;
+
 fn spot_pair(feet: [f64; 3]) -> Pair {
-    let mut pair = Pair::new(real_planet, None, 2);
+    spot_pair_on(feet, PINNED_CEILING, None)
+}
+
+fn spot_pair_on(feet: [f64; 3], ceiling: usize, threads: Option<usize>) -> Pair {
+    let mut pair = Pair::new(real_planet, None, 2).with_ground_limits(ceiling, threads);
     pair.spawn(feet);
     pair.run(1, 10, |_, _| MoveInput::default());
     pair
@@ -1271,6 +1290,99 @@ fn the_client_and_the_server_agree_on_every_bit_of_swimming_in_a_pond_and_gettin
     assert!(spot.ahead_of(end.position) > 180.0, "{end:?}");
 }
 
+/// A flight of the boost: up 20 m, then `seconds` of forward at the boost's 50 m/s along the
+/// ground, on a pair whose ground may make `ceiling` bricks a tick (on `threads` threads, if
+/// given). Returns the pair, the metres flown in each second, how many times the client was
+/// corrected, and the server's state and leash, in a hash, at the end of each second.
+struct Boosted {
+    metres: Vec<f64>,
+    corrected: u64,
+    hash: u64,
+}
+
+fn boosted_flight(ceiling: usize, threads: Option<usize>, seconds: usize) -> Boosted {
+    let spot = Spot::new();
+    let mut pair = spot_pair_on(spot.at(0.0, 4.0), ceiling, threads);
+    pair.run(60, 1000, |_, _| MoveInput::default());
+    let mut modes = Modes::default();
+    let fly = MoveInput {
+        fly: true,
+        ..spot.input()
+    };
+    drive(&mut pair, &mut modes, 120, |_| MoveInput {
+        jump: true,
+        ..fly
+    });
+    let at = |pair: &Pair| spot.ahead_of(pair.server_state().position);
+    let (mut metres, mut hash) = (Vec::new(), 0xcbf2_9ce4_8422_2325u64);
+    for _ in 0..seconds {
+        let from = at(&pair);
+        drive(&mut pair, &mut modes, 60, |_| MoveInput {
+            forward: 1,
+            run: true,
+            ..fly
+        });
+        metres.push((at(&pair) - from) / VOXELS_PER_METRE);
+        let leash = pair.server.character(0).unwrap().leash().unwrap();
+        hash ^= fingerprint(&pair.server_state(), leash);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let corrected = pair.client.body_desyncs();
+    Boosted {
+        metres,
+        corrected,
+        hash,
+    }
+}
+
+/// A machine's ceiling, for the tests that must be the same on every machine: what
+/// [`Ground::ceiling_for`] gives a machine of `cores` threads.
+const DEV_BOX: usize = 8;
+
+#[test]
+fn the_boost_is_flown_at_45_m_s_or_more_for_10_s_with_no_correction_on_a_machine_of_8_threads() {
+    let flight = boosted_flight(Ground::ceiling_for(DEV_BOX), None, 11);
+    eprintln!(
+        "metres in each second of the boost: {:.0?}, corrected {} times, ground ceiling {}",
+        flight.metres,
+        flight.corrected,
+        Ground::ceiling_for(DEV_BOX)
+    );
+    // The first second is the climb from 10 m/s to the boost's 50; the ten after it are at speed.
+    for (second, metres) in flight.metres.iter().enumerate().skip(1) {
+        assert!(*metres >= 45.0, "second {second}: {metres:.1} m");
+    }
+    assert_eq!(flight.corrected, 0, "the client had to be corrected");
+}
+
+/// The low end (4 threads, `--profile low-end`) makes less ground in a tick than the boost needs,
+/// and the character is held at the edge of its leash: slower than 50 m/s, never stopped, never
+/// through ground that is not there, and better than the fixed rate that was.
+#[test]
+fn on_a_machine_of_4_threads_the_boost_is_slower_but_goes_on_and_the_ground_is_never_missing() {
+    let ceiling = Ground::ceiling_for(4);
+    let flight = boosted_flight(ceiling, None, 10);
+    eprintln!(
+        "low end, ground ceiling {ceiling}: metres in each second of the boost: {:.0?}, \
+         corrected {} times",
+        flight.metres, flight.corrected
+    );
+    let mean = flight.metres.iter().skip(1).sum::<f64>() / (flight.metres.len() - 1) as f64;
+    assert!(mean > 20.0, "{mean:.1} m/s");
+    assert!(flight.metres.iter().all(|&m| m > 5.0), "stopped");
+}
+
+/// The ground is a function of the inputs and not of the threads that made it (ADR 0003): the
+/// same flight on 1, on 4 and on all of the machine's threads is the same to the bit.
+#[test]
+fn the_boost_is_the_same_on_1_4_and_all_threads() {
+    let hashes: Vec<u64> = [1, 4, machine::threads().max(2)]
+        .into_iter()
+        .map(|threads| boosted_flight(Ground::ceiling_for(DEV_BOX), Some(threads), 3).hash)
+        .collect();
+    assert!(hashes.iter().all(|&h| h == hashes[0]), "{hashes:x?}");
+}
+
 #[test]
 fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_and_landing() {
     let spot = Spot::new();
@@ -1296,36 +1408,19 @@ fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_an
     });
     let slow = (at(&pair) - start) / VOXELS_PER_METRE;
     let before = at(&pair);
-    for second in 0..6 {
-        let from = at(&pair);
-        drive(&mut pair, &mut modes, 60, |_| MoveInput {
-            forward: 1,
-            run: true,
-            ..fly
-        });
-        eprintln!(
-            "boost, second {second}: {:.0} m, corrected {} times so far",
-            (at(&pair) - from) / VOXELS_PER_METRE,
-            pair.client.body_desyncs()
-        );
-    }
+    drive(&mut pair, &mut modes, 360, |_| MoveInput {
+        forward: 1,
+        run: true,
+        ..fly
+    });
     let fast = (at(&pair) - before) / VOXELS_PER_METRE;
-    // At 50 m/s the client runs ahead of the leashes that it has heard of, and is corrected now and
-    // then (the server never is): the two end in step all the same.
+    // The ground is made ahead of the boost as fast as it goes (#355), so the client is never
+    // ahead of a leash that it has not heard of, and is not corrected.
     let corrected = pair.client.body_desyncs();
-    let (state, leash) = (
-        pair.server_state(),
-        pair.server.character(0).unwrap().leash().unwrap(),
-    );
-    eprintln!(
-        "flew {slow:.0} m in 3 s at 10 m/s, {fast:.0} m in 6 s boosted; ended {state:?}, \
-         {:.2} of its leash from the centre, corrected {corrected} times",
-        distance(state.position, leash.centre) / leash.radius
-    );
-    // The ground that is made ahead of it, and not the speed, is what holds the boost back (see
-    // the numbers above): it is far from 50 m/s but well beyond the 10 of the plain flight.
+    assert_eq!(corrected, 0);
+    // 10 m/s for 3 s, and 6 s in which the first is the climb to the boost's 50 m/s.
     assert!(
-        slow > 25.0 && fast > 60.0,
+        slow > 25.0 && fast > 250.0,
         "{slow} m in 3 s, {fast} m in 6 s boosted"
     );
     drive(&mut pair, &mut modes, 600, |_| spot.input());
@@ -1344,7 +1439,12 @@ fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_an
 /// determinism jobs check (ADR 0003). The input of each tick is by the number of the tick and by
 /// nothing the character does. It climbs a wall and goes over its ledge, drops off the far side,
 /// climbs back over it, walks to a pond and swims across it, and then flies, boosts and lands.
-const GOLDEN_MODES: u64 = 0x5f9d_43b0_eaf6_1b69;
+///
+/// Remade for #355 (it was `0x5f9d_43b0_eaf6_1b69`): the boost is no longer held to the ground that
+/// the old fixed rate made, so it goes at 50 m/s and not at 17, and the run ends further on. The
+/// walking tests' goldens did not change. The ground is made with the ceiling pinned
+/// ([`PINNED_CEILING`]), so that the run does not depend on the machine's threads.
+const GOLDEN_MODES: u64 = 0x0e10_60d9_80e4_b022;
 
 /// FNV-1a over the bits of the state: the position, the velocity and the stamina, the mode and the
 /// two flags.
@@ -1432,7 +1532,7 @@ fn the_run_through_every_mode() -> (u64, Modes) {
     for _ in 0..=pair.lag {
         pair.serve();
     }
-    // At 50 m/s the client may be corrected (see the flight test); it ends in step regardless.
+    // It ends in step.
     assert!(pair.server_state().identical(&pair.client_state()));
     fingerprint_modes(&mut hash, &pair.server_state());
     (hash, modes)
