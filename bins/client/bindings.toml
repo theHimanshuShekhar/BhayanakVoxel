@@ -43,6 +43,17 @@ time_back = ["ArrowLeft", "ArrowDown"]
 time_forward = ["ArrowRight", "ArrowUp"]
 pause_clock = ["KeyP"]
 
+# The Weather's debug controls (#335): the clouds' stand-in until the seeded Weather. The clear-sky
+# switch, the regime (cumulus, deck, tower, sea), the cover, the wind, and the Weather's time.
+toggle_clouds = ["KeyK"]
+cycle_regime = ["KeyJ"]
+cover_less = ["Comma"]
+cover_more = ["Period"]
+cycle_wind = ["KeyM"]
+weather_time_back = ["Semicolon"]
+weather_time_forward = ["Quote"]
+pause_weather = ["KeyL"]
+
 # The editor.
 # Captures the mouse; with it captured, makes the Edit (or holds a Dig).
 use_tool = ["MouseLeft"]

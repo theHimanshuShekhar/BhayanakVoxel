@@ -91,6 +91,19 @@ actions! {
     TimeBack = "time_back",
     TimeForward = "time_forward",
     PauseClock = "pause_clock",
+    // The Weather's debug controls (#335): the clouds' stand-in until the seeded Weather.
+    /// Switch the clouds off and on: the clear-sky override.
+    ToggleClouds = "toggle_clouds",
+    /// Step the regime of the Weather override: cumulus, deck, tower, sea.
+    CycleRegime = "cycle_regime",
+    CoverLess = "cover_less",
+    CoverMore = "cover_more",
+    /// Step the wind through its presets.
+    CycleWind = "cycle_wind",
+    WeatherTimeBack = "weather_time_back",
+    WeatherTimeForward = "weather_time_forward",
+    /// Hold the Weather's time, or let it run.
+    PauseWeather = "pause_weather",
     // The editor.
     /// Capture the mouse; captured, make the Edit (hold, for a Dig).
     UseTool = "use_tool",
@@ -664,6 +677,14 @@ mod tests {
             (TimeBack, vec![key(ArrowLeft), key(ArrowDown)]),
             (TimeForward, vec![key(ArrowRight), key(ArrowUp)]),
             (PauseClock, vec![key(KeyP)]),
+            (ToggleClouds, vec![key(KeyK)]),
+            (CycleRegime, vec![key(KeyJ)]),
+            (CoverLess, vec![key(Comma)]),
+            (CoverMore, vec![key(Period)]),
+            (CycleWind, vec![key(KeyM)]),
+            (WeatherTimeBack, vec![key(Semicolon)]),
+            (WeatherTimeForward, vec![key(Quote)]),
+            (PauseWeather, vec![key(KeyL)]),
             (UseTool, vec![Input::Mouse(MouseButton::Left)]),
             (Palette, vec![key(Tab)]),
             (BrushSmaller, vec![key(BracketLeft)]),
