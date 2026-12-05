@@ -136,8 +136,9 @@ impl Avatar {
     /// This runs once per input applied, so what the leash is when the character has applied `n`
     /// inputs does not depend on the clock, nor on how the inputs were spread over ticks.
     fn keep_ground(&mut self) {
-        let position = self.character.state().position;
-        self.ground.follow(position);
+        let state = self.character.state();
+        let position = state.position;
+        self.ground.follow_moving(position, state.velocity);
         self.ground.fill();
         let Some(ready) = self.ground.ready() else {
             return;
@@ -165,6 +166,10 @@ pub struct Server {
     movement: Movement,
     /// New ground generated per input applied, for a character's ground.
     ground_rate: Option<usize>,
+    /// The most that a character's speed may make that rate, if not the machine's, and the threads
+    /// that make the ground, if not its bulk threads (see [`Ground::with_ceiling`]).
+    ground_ceiling: Option<usize>,
+    ground_threads: Option<usize>,
     /// Where the first spawn of each client is put.
     spawn_point: [f64; 3],
     /// The clients (by index) that may spawn anywhere.
@@ -192,6 +197,8 @@ impl Server {
             global_seq: 0,
             movement: Movement::default(),
             ground_rate: None,
+            ground_ceiling: None,
+            ground_threads: None,
             spawn_point,
             debug: BTreeSet::new(),
             dig_timing: true,
@@ -206,6 +213,21 @@ impl Server {
     /// Generates at most `rate` bricks of ground per input applied, instead of the usual.
     pub fn with_ground_rate(mut self, rate: usize) -> Self {
         self.ground_rate = Some(rate);
+        self
+    }
+
+    /// Lets a character's speed make the ground at most `ceiling` bricks per input applied
+    /// instead of what this machine can ([`Ground::ceiling_for`]): for a test that is to be the
+    /// same on every machine.
+    pub fn with_ground_ceiling(mut self, ceiling: usize) -> Self {
+        self.ground_ceiling = Some(ceiling);
+        self
+    }
+
+    /// Makes the ground on `threads` threads instead of the machine's: it is the same at any
+    /// number.
+    pub fn with_ground_threads(mut self, threads: usize) -> Self {
+        self.ground_threads = Some(threads);
         self
     }
 
@@ -371,6 +393,12 @@ impl Server {
         let mut ground = Ground::new(self.store.source());
         if let Some(rate) = self.ground_rate {
             ground = ground.with_rate(rate);
+        }
+        if let Some(ceiling) = self.ground_ceiling {
+            ground = ground.with_ceiling(ceiling);
+        }
+        if let Some(threads) = self.ground_threads {
+            ground = ground.with_threads(threads);
         }
         ground.reset(position);
         self.avatars[index] = Some(Avatar {
