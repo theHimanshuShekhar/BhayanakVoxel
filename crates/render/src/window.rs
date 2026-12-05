@@ -128,11 +128,7 @@ impl Renderer {
         ) = start_tracer(
             &instance,
             Some(&surface),
-            StartOptions {
-                timers: true,
-                backend,
-                ..StartOptions::default()
-            },
+            StartOptions::new(true, backend),
             scene,
             camera_position,
             &Tracer::on_backend,

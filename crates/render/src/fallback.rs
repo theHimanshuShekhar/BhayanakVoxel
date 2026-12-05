@@ -249,6 +249,17 @@ pub struct StartOptions {
     pub assume_ray_queries: bool,
 }
 
+impl StartOptions {
+    /// The options of a launch: with timers if the adapter has them, for the setting `backend`.
+    pub fn new(timers: bool, backend: RtBackend) -> Self {
+        Self {
+            timers,
+            backend,
+            ..Self::default()
+        }
+    }
+}
+
 /// A device for the setting and a tracer for `scene` on it, and **a launch that survives a
 /// hardware tracer that fails** (#271): see [`start`]. The device is made as [`request_gpu_for`]
 /// does (with the retries of #260 and #271 for the request itself), and `build` is how a tracer is
