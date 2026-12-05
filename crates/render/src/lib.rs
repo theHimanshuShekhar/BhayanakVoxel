@@ -21,6 +21,7 @@ pub mod accumulation;
 pub mod atmosphere;
 pub mod batch;
 pub mod camera;
+pub mod clouds;
 mod composite;
 pub mod cpu;
 pub mod daylight;

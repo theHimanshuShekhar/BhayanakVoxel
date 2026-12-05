@@ -660,6 +660,57 @@ impl Offscreen {
         self.tracer.set_ground_level(voxels);
     }
 
+    /// SPIKE (#323): the clouds' settings (see [`crate::clouds`]); off by default.
+    pub fn set_clouds(&mut self, settings: crate::clouds::CloudSettings) {
+        self.tracer.set_clouds(settings);
+    }
+
+    /// SPIKE (#323): the counters of the last frame drawn with `counters` on.
+    pub fn read_cloud_counters(&self) -> Option<crate::clouds::Counters> {
+        self.tracer.cloud_counters(&self.device, &self.queue)
+    }
+
+    /// SPIKE (#323): the clouds' density at planet-centred metre points (see
+    /// [`crate::clouds::Clouds::probe`]); after a frame drawn with the clouds on.
+    pub fn probe_clouds(&self, points: &[[f32; 4]]) -> Vec<[f32; 4]> {
+        self.tracer.probe_clouds(&self.device, &self.queue, points)
+    }
+
+    /// SPIKE (#323): runs the bounce probe over the G-buffer of the last Primary frame, `rays` cosine
+    /// rays from each terrain hit, and returns the pass's GPU time in milliseconds.
+    pub fn cloud_bounce_probe(&mut self, rays: u32) -> Option<f64> {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        self.profiler.begin_frame();
+        self.tracer.encode_cloud_bounce(
+            &self.device,
+            &self.queue,
+            &mut self.profiler,
+            &mut encoder,
+            &self.target,
+            rays,
+        );
+        self.profiler.resolve(&mut encoder);
+        self.queue.submit([encoder.finish()]);
+        self.profiler.collect(&self.device, true);
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("device poll failed");
+        let frame = self.profiler.times_of_this_frame()?;
+        let timings = self.profiler.timings();
+        frame
+            .passes
+            .iter()
+            .find(|&&(pass, _)| timings.passes()[pass].name == "ref_bounce")
+            .map(|&(_, ms)| ms)
+    }
+
+    /// SPIKE (#323): bytes of GPU memory the clouds hold.
+    pub fn cloud_bytes(&self) -> u64 {
+        self.tracer.cloud_bytes()
+    }
+
     /// Switches the stages of the art direction (see [`Stages`](crate::Stages)); all on by default.
     pub fn set_stages(&mut self, stages: crate::post::Stages) {
         self.tracer.set_stages(stages);

@@ -11,6 +11,7 @@ use crate::accumulation::Accumulator;
 use crate::atmosphere::{AtmosphereTables, AtmosphereView};
 use crate::batch::max_samples;
 use crate::camera::{Camera, CameraUniform};
+use crate::clouds::{CloudSettings, CloudView, Clouds, Counters};
 use crate::daylight::{MOON_DISC, Night};
 use crate::debug_view::DebugView;
 use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
@@ -695,6 +696,10 @@ pub struct Tracer {
     /// up), the Planet's radius over the Planet ([`Tracer::set_ground_level`]).
     atmosphere: AtmosphereTables,
     ground_level: f64,
+    /// SPIKE (#323): the clouds, off unless the bench asks.
+    cloud_settings: CloudSettings,
+    cloud_view: Option<CloudView>,
+    clouds: std::sync::Mutex<Option<Box<Clouds>>>,
     /// The light's palette, and which stages of the art direction are on.
     look: Look,
     stages: Stages,
@@ -1271,6 +1276,7 @@ impl Tracer {
         let mut next = Self::on_backend(device, queue, scene, camera, backend)?;
         next.debug_view = self.debug_view;
         next.ground_level = self.ground_level;
+        next.cloud_settings = self.cloud_settings;
         next.look = self.look;
         next.stages = self.stages;
         next.sun_and_sky_only = self.sun_and_sky_only;
@@ -1620,6 +1626,9 @@ impl Tracer {
             shadow_weight: ShadowWeight::default(),
             atmosphere: AtmosphereTables::new(device),
             ground_level: 0.0,
+            cloud_settings: CloudSettings::OFF,
+            cloud_view: None,
+            clouds: std::sync::Mutex::new(None),
             look: Look::default(),
             stages: Stages::default(),
             last_frame_at: None,
@@ -1699,6 +1708,7 @@ impl Tracer {
             camera.position,
         );
         let key = self.settle_key(camera, sun);
+        self.note_clouds(camera, &key, target.resolution.internal);
         self.write_uniforms(queue, camera, &key, (0, CENTRE, 0), 0);
         self.encode_atmosphere(
             device,
@@ -1758,6 +1768,7 @@ impl Tracer {
     ) {
         // The key light is settled first: a change of its hands is a new sun (see `KeyLight`).
         let key = self.settle_key(camera, sun);
+        self.note_clouds(camera, &key, target.resolution.internal);
         // A new sun starts the history over, whatever else is the same: the lit image's shadows
         // are the sun's, and nothing of the old sun's is to be carried into the new one.
         if self.history_sun_epoch != self.sun_epoch {
@@ -1863,6 +1874,7 @@ impl Tracer {
             camera.position,
         );
         let key = self.settle_key(camera, sun);
+        self.note_clouds(camera, &key, target.reference_size);
         self.write_uniforms(queue, camera, &key, (first, CENTRE, samples), 0);
         self.encode_atmosphere(
             device,
@@ -1883,6 +1895,7 @@ impl Tracer {
             &target.reference_hdr.view,
             target,
         );
+        self.clouds_reference(device, queue, profiler, encoder, target, first, samples);
         self.encode_reference_post(device, queue, profiler, encoder, target, first);
         samples
     }
@@ -1907,12 +1920,17 @@ impl Tracer {
         } else {
             Metering::Hold
         };
+        let guard = self.clouds.lock().unwrap();
+        let hdr = match guard.as_deref().and_then(|c| c.reference_image()) {
+            Some(image) if self.cloud_view.is_some() => image,
+            _ => &target.reference_hdr,
+        };
         self.post.encode(
             device,
             queue,
             profiler,
             encoder,
-            &target.reference_hdr,
+            hdr,
             &target.reference_scratch,
             &target.reference,
             self.stages,
@@ -2884,10 +2902,13 @@ impl Tracer {
             if self.stages.smooth_normals {
                 self.dispatch_normals(device, profiler, encoder, target);
             }
+            self.clouds_prepare(device, queue, profiler, encoder);
             self.dispatch_shadows(device, profiler, encoder, target);
+            self.clouds_shadow_apply(device, profiler, encoder, target);
             self.dispatch_gi(device, profiler, encoder, target);
             let written = self.dispatch_denoise(device, queue, profiler, encoder, target, denoise);
             self.dispatch_shade(device, profiler, encoder, target, written);
+            self.clouds_encode(device, profiler, encoder, target);
         }
         self.post.encode(
             device,
@@ -2902,6 +2923,224 @@ impl Tracer {
             Exposed::Primary,
             Metering::Adapt(rate),
         );
+    }
+
+    /// SPIKE (#323): the clouds' settings. Off is the default and changes nothing.
+    pub fn set_clouds(&mut self, settings: CloudSettings) {
+        // The weather's clock moves every frame and must not start the views over.
+        let same = CloudSettings {
+            time_s: self.cloud_settings.time_s,
+            counters: self.cloud_settings.counters,
+            ..settings
+        } == self.cloud_settings;
+        self.cloud_settings = settings;
+        if !same {
+            self.restart_reference();
+            self.history.reset();
+        }
+    }
+
+    pub fn cloud_settings(&self) -> CloudSettings {
+        self.cloud_settings
+    }
+
+    fn note_clouds(&mut self, camera: &Camera, key: &KeyLight, internal: (u32, u32)) {
+        self.cloud_view = self.cloud_settings.on().then(|| CloudView {
+            camera: *camera,
+            key_dir: key.light.direction(),
+            key_radiance: key.radiance,
+            key_is_moon: key.is_moon,
+            planet_radius_m: self.ground_level / brick_store::VOXELS_PER_METRE,
+            internal,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn clouds_reference(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        first: u32,
+        samples: u32,
+    ) {
+        let Some(view) = &self.cloud_view else { return };
+        if target.reference_size != target.resolution.internal {
+            return;
+        }
+        // The G-buffer through the centre of each pixel: where the cloud's rays end.
+        self.dispatch(
+            device,
+            profiler,
+            encoder,
+            "primary",
+            &self.primary,
+            target.resolution.internal,
+            &target.lit_hdr.view,
+            target,
+        );
+        let settings = CloudSettings {
+            grid: false,
+            shadows: false,
+            ..self.cloud_settings
+        };
+        let mut guard = self.clouds.lock().unwrap();
+        let clouds = guard.get_or_insert_with(|| Box::new(Clouds::new(device)));
+        clouds.set_reference_batch(first, samples, first + samples);
+        clouds.prepare(
+            device,
+            queue,
+            profiler,
+            encoder,
+            view,
+            &settings,
+            &self.camera_buffer,
+        );
+        clouds.encode_reference(
+            device,
+            profiler,
+            encoder,
+            &self.atmosphere,
+            &self.camera_buffer,
+            &target.gbuffer,
+            &target.reference_hdr,
+            target.reference_size,
+        );
+    }
+
+    /// SPIKE (#323): the bounce probe over the last Primary frame's G-buffer (`rays` a hit).
+    pub fn encode_cloud_bounce(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        rays: u32,
+    ) {
+        let Some(view) = &self.cloud_view else { return };
+        let settings = CloudSettings {
+            grid: false,
+            shadows: false,
+            ..self.cloud_settings
+        };
+        let mut guard = self.clouds.lock().unwrap();
+        let clouds = guard.get_or_insert_with(|| Box::new(Clouds::new(device)));
+        clouds.set_reference_batch(0, rays, 0);
+        clouds.prepare(
+            device,
+            queue,
+            profiler,
+            encoder,
+            view,
+            &settings,
+            &self.camera_buffer,
+        );
+        clouds.encode_bounce(
+            device,
+            profiler,
+            encoder,
+            &self.camera_buffer,
+            &target.gbuffer,
+            target.resolution.internal,
+        );
+    }
+
+    fn clouds_prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let Some(view) = &self.cloud_view else { return };
+        let mut guard = self.clouds.lock().unwrap();
+        let clouds = guard.get_or_insert_with(|| Box::new(Clouds::new(device)));
+        clouds.prepare(
+            device,
+            queue,
+            profiler,
+            encoder,
+            view,
+            &self.cloud_settings,
+            &self.camera_buffer,
+        );
+    }
+
+    fn clouds_shadow_apply(
+        &self,
+        device: &wgpu::Device,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+    ) {
+        if self.cloud_view.is_none() || !self.cloud_settings.shadows {
+            return;
+        }
+        let guard = self.clouds.lock().unwrap();
+        if let Some(clouds) = guard.as_deref() {
+            clouds.apply_shadows(
+                device,
+                profiler,
+                encoder,
+                &self.camera_buffer,
+                &target.gbuffer,
+                &target.sun_weights,
+                target.resolution.internal,
+            );
+        }
+    }
+
+    fn clouds_encode(
+        &self,
+        device: &wgpu::Device,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+    ) {
+        if self.cloud_view.is_none() {
+            return;
+        }
+        let mut guard = self.clouds.lock().unwrap();
+        if let Some(clouds) = guard.as_deref_mut() {
+            clouds.encode(
+                device,
+                profiler,
+                encoder,
+                &self.atmosphere,
+                &self.camera_buffer,
+                &target.gbuffer,
+                &target.lit_hdr,
+            );
+        }
+    }
+
+    /// SPIKE (#323): the counters of the last frame drawn with counting on.
+    pub fn cloud_counters(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Counters> {
+        let guard = self.clouds.lock().unwrap();
+        guard.as_deref().map(|c| c.read_counters(device, queue))
+    }
+
+    /// SPIKE (#323): the clouds' density at points (see [`Clouds::probe`]).
+    pub fn probe_clouds(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        points: &[[f32; 4]],
+    ) -> Vec<[f32; 4]> {
+        let guard = self.clouds.lock().unwrap();
+        guard
+            .as_deref()
+            .map(|c| c.probe(device, queue, points))
+            .unwrap_or_default()
+    }
+
+    /// SPIKE (#323): bytes the clouds hold on the GPU.
+    pub fn cloud_bytes(&self) -> u64 {
+        let guard = self.clouds.lock().unwrap();
+        guard.as_deref().map_or(0, |c| c.bytes())
     }
 
     /// The smooth normal of every hit of the G-buffer (`normals` in `shade.wgsl`).

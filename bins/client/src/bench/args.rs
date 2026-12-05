@@ -134,6 +134,24 @@ Options:
                    convergence phase, for `Primary converged` (#55): the error of each view is split
                    into its bias (FLIP of that against truth) and the denoiser's residual (FLIP of
                    the denoised image against it) [default: 1024; 0 leaves it out]
+  --clouds R       SPIKE (#323), throwaway: the cloud cost spike in place of everything else: off (the
+                   default: nothing changes), a (pastel cumulus) or b (decks and cirrus). Runs the
+                   cases (ground under broken cumulus, under overcast, inside a cloud, a low layer
+                   round a peak, the gap between two layers, orbit to Zoom) and writes
+                   clouds/report.json and pictures to --out
+  --cloud-res R    quarter, half or both [default: both; quarter under --profile low-end]
+  --cloud-octaves N  Octaves of the light's multiple scattering, 1 to 4 [default: 2; 1 at low-end]
+  --cloud-grid G   on, off or both: the density grid cache [default: both; off at low-end]
+  --cloud-shadows S  on or off: the Beer shadow map and the dimming [default: on; off at low-end]
+  --cloud-impostor-km F  Distance in km beyond which the column impostor takes over (0 is off)
+                   [default: 0; the orbit sweep tries several]
+  --cloud-cases LIST  Only these cases, separated by commas (broken, overcast, inside, peak, gap,
+                   orbit) [default: all]
+  --cloud-frames N Frames timed for each configuration of a case [default: 120; 8 with --short]
+  --cloud-no-temporal  The cloud's own history off (to see what it does)
+  --cloud-reference  Also run the Reference's clouds: delta and ratio tracking, FLIP at 1, 4, 16
+                   and 64 samples against the truth, null collisions, the bounce probe
+  --cloud-truth-spp N  Samples of the Reference's truth [default: 8192; 256 with --short]
   --no-fail        Exit with status 0 even if a pass is over its budget, there is a hole or a
                    real-time gate is over
   -h, --help       Print this";
@@ -162,8 +180,56 @@ impl Diag {
     }
 }
 
+/// SPIKE (#323): what `--clouds` and the `--cloud-*` options say.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CloudArgs {
+    pub regime: render::clouds::Regime,
+    /// None is both sizes (quarter alone at the low end).
+    pub res: Option<render::clouds::CloudRes>,
+    pub octaves: Option<u32>,
+    /// None is both with and without the grid (without, at the low end).
+    pub grid: Option<bool>,
+    pub shadows: Option<bool>,
+    pub impostor_km: f64,
+    pub cases: Vec<String>,
+    pub frames: Option<u32>,
+    pub reference: bool,
+    pub truth_spp: Option<u32>,
+    /// `--cloud-no-temporal`: the cloud's own history off.
+    pub no_temporal: bool,
+}
+
+impl CloudArgs {
+    fn new() -> Self {
+        Self {
+            regime: render::clouds::Regime::Off,
+            res: None,
+            octaves: None,
+            grid: None,
+            shadows: None,
+            impostor_km: 0.0,
+            cases: Vec::new(),
+            frames: None,
+            reference: false,
+            truth_spp: None,
+            no_temporal: false,
+        }
+    }
+}
+
+fn on_off(option: &str, text: &str) -> Result<Option<bool>, String> {
+    match text {
+        "on" => Ok(Some(true)),
+        "off" => Ok(Some(false)),
+        "both" => Ok(None),
+        _ => Err(format!("{option} takes on, off or both")),
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Args {
+    /// SPIKE (#323): the cloud spike, in place of the other phases, if `--clouds a|b`.
+    pub clouds: Option<CloudArgs>,
     pub out: PathBuf,
     pub budgets: Option<PathBuf>,
     pub short: bool,
@@ -231,7 +297,9 @@ pub enum Parsed {
 
 /// Parses what follows `bench` on the command line.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
+    let mut clouds = CloudArgs::new();
     let mut parsed = Args {
+        clouds: None,
         out: "bench-out".into(),
         budgets: None,
         short: false,
@@ -288,6 +356,68 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
                 let trench = relief_metres("--trench-m", &value("--trench-m")?)?;
                 parsed.relief_m = Some((parsed.relief_m.map_or(TODAYS_PEAK_M, |r| r.0), trench));
             }
+            "--clouds" => {
+                clouds.regime = match value("--clouds")?.as_str() {
+                    "off" => render::clouds::Regime::Off,
+                    "a" => render::clouds::Regime::A,
+                    "b" => render::clouds::Regime::B,
+                    _ => return Err("--clouds takes off, a or b".into()),
+                }
+            }
+            "--cloud-res" => {
+                clouds.res = match value("--cloud-res")?.as_str() {
+                    "quarter" => Some(render::clouds::CloudRes::Quarter),
+                    "half" => Some(render::clouds::CloudRes::Half),
+                    "both" => None,
+                    _ => return Err("--cloud-res takes quarter, half or both".into()),
+                }
+            }
+            "--cloud-octaves" => {
+                clouds.octaves = Some(
+                    value("--cloud-octaves")?
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| (1..=4).contains(n))
+                        .ok_or("--cloud-octaves takes 1 to 4")?,
+                )
+            }
+            "--cloud-grid" => clouds.grid = on_off("--cloud-grid", &value("--cloud-grid")?)?,
+            "--cloud-shadows" => {
+                clouds.shadows = on_off("--cloud-shadows", &value("--cloud-shadows")?)?
+            }
+            "--cloud-impostor-km" => {
+                clouds.impostor_km = value("--cloud-impostor-km")?
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|km| *km >= 0.0)
+                    .ok_or("--cloud-impostor-km takes a distance in km")?
+            }
+            "--cloud-cases" => {
+                clouds.cases = value("--cloud-cases")?
+                    .split(',')
+                    .map(str::to_string)
+                    .collect()
+            }
+            "--cloud-frames" => {
+                clouds.frames = Some(
+                    value("--cloud-frames")?
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|&n| n > 0)
+                        .ok_or("--cloud-frames takes a number of frames")?,
+                )
+            }
+            "--cloud-reference" => clouds.reference = true,
+            "--cloud-no-temporal" => clouds.no_temporal = true,
+            "--cloud-truth-spp" => {
+                clouds.truth_spp = Some(
+                    value("--cloud-truth-spp")?
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|&n| n > 0)
+                        .ok_or("--cloud-truth-spp takes a number of samples")?,
+                )
+            }
             "--no-fail" => parsed.no_fail = true,
             "--no-convergence" => parsed.convergence = false,
             "--flip-gamma-2-2" => parsed.flip_gamma22 = true,
@@ -326,6 +456,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
     }
     if parsed.real_time && !parsed.streaming {
         return Err("--real-time is a mode of the streaming bench: it needs --streaming".into());
+    }
+    if clouds.regime != render::clouds::Regime::Off {
+        parsed.clouds = Some(clouds);
     }
     if runs_given && !parsed.real_time {
         return Err("--runs is for --real-time".into());
@@ -551,6 +684,7 @@ mod tests {
         assert_eq!(
             run(&[]),
             Args {
+                clouds: None,
                 out: "bench-out".into(),
                 budgets: None,
                 short: false,
