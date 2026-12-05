@@ -70,6 +70,131 @@ fn the_gradient_bound_is_proved_on_a_grid() {
     assert!(GRADIENT_BOUND < 3f64.sqrt() * AXIS_GRADIENT_BOUND + 0.01);
 }
 
+/// A deterministic stream of numbers in `[0, 1)`.
+fn stream(state: &mut u64) -> f64 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    (*state >> 11) as f64 / 9_007_199_254_740_992.0
+}
+
+#[test]
+fn the_interval_range_holds_at_every_lattice_point_of_a_box_in_one_cell() {
+    let (mut checked, mut width, mut samples_width) = (0, 0.0, 0.0);
+    for k in 0..1_500u64 {
+        let cell = 1 << (3 + k % 9);
+        let low = lattice_point(k, 1 << 20);
+        let extent = 1 + (mix(k + 77) % (cell as u64 / 4 + 1).min(24)) as i32;
+        let in_cell = |l: i32| (l | (cell - 1)) - l;
+        let high: [i32; 3] = std::array::from_fn(|a| low[a] + extent.min(in_cell(low[a])));
+        let seed = 100 + k % 7;
+        let (lo, hi) = lattice_range(seed, low, high, cell, &mut GradientCache::default()).unwrap();
+        let (mut least, mut greatest) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut cache = GradientCache::default();
+        for x in low[0]..=high[0] {
+            for y in low[1]..=high[1] {
+                for z in low[2]..=high[2] {
+                    let n = lattice_gradient(seed, [x, y, z], cell, &mut cache);
+                    assert!(lo <= n && n <= hi, "{k}: {lo} {n} {hi}");
+                    least = least.min(n);
+                    greatest = greatest.max(n);
+                    checked += 1;
+                }
+            }
+        }
+        width += hi - lo;
+        samples_width += greatest - least;
+    }
+    assert!(checked > 10_000, "{checked}");
+    // Not far above what the box really holds.
+    assert!(width < 4.0 * samples_width, "{width} {samples_width}");
+    // A box across cells is not given one.
+    assert!(lattice_range(1, [30, 0, 0], [40, 0, 0], 32, &mut GradientCache::default()).is_none());
+}
+
+#[test]
+fn the_taylor_range_holds_at_every_lattice_point_of_a_small_box_and_is_tight() {
+    let (mut checked, mut width, mut samples_width) = (0, 0.0, 0.0);
+    for k in 0..1_500u64 {
+        let cell = 1 << (7 + k % 5);
+        let low = lattice_point(k, 1 << 20);
+        let extent = 1 + (mix(k + 5) % 12) as i32;
+        let in_cell = |l: i32| (l | (cell - 1)) - l;
+        let high: [i32; 3] = std::array::from_fn(|a| low[a] + extent.min(in_cell(low[a])));
+        let seed = 200 + k % 5;
+        let (lo, hi) =
+            lattice_taylor(seed, low, high, cell, &mut GradientCache::default()).unwrap();
+        let (mut least, mut greatest) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut cache = GradientCache::default();
+        for x in low[0]..=high[0] {
+            for y in low[1]..=high[1] {
+                for z in low[2]..=high[2] {
+                    let n = lattice_gradient(seed, [x, y, z], cell, &mut cache);
+                    assert!(lo <= n && n <= hi, "{k}: {lo} {n} {hi}");
+                    least = least.min(n);
+                    greatest = greatest.max(n);
+                    checked += 1;
+                }
+            }
+        }
+        width += hi - lo;
+        samples_width += greatest - least;
+    }
+    assert!(checked > 10_000, "{checked}");
+    // Boxes of at most 12 points in cells of 128 and up: within a few times what they hold.
+    assert!(width < 4.0 * samples_width, "{width} {samples_width}");
+    assert!(lattice_taylor(1, [30, 0, 0], [40, 0, 0], 32, &mut GradientCache::default()).is_none());
+}
+
+#[test]
+fn the_hessian_bound_holds_by_finite_differences() {
+    // The second difference along a unit direction `v`, over `h²`, is `vᵀ H v` up to `O(h²)`:
+    // never above the largest eigenvalue of the Hessian, which is what `HESSIAN_BOUND` bounds.
+    let mut state = 7;
+    let h = 1e-3;
+    let mut largest = 0.0f64;
+    for k in 0..200_000 {
+        let p = [0, 1, 2].map(|_| 40.0 * stream(&mut state) - 20.0);
+        let v = [0, 1, 2].map(|_| stream(&mut state) - 0.5);
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let v = v.map(|c| c / len);
+        let at = |t: f64| gradient(11 + k % 5, [0, 1, 2].map(|i| p[i] + t * v[i]));
+        let second = (at(h) - 2.0 * at(0.0) + at(-h)).abs() / (h * h);
+        largest = largest.max(second);
+    }
+    assert!(largest < HESSIAN_BOUND, "{largest}");
+    // Not vacuous: the largest is within an order of magnitude of the constant.
+    assert!(largest > HESSIAN_BOUND / 20.0, "{largest}");
+}
+
+#[test]
+fn the_second_order_bound_holds_over_boxes_and_beats_the_first_order_one_when_small() {
+    let mut state = 3;
+    let (mut second_total, mut first_total) = (0.0, 0.0);
+    for k in 0..4_000 {
+        let c = [0, 1, 2].map(|_| 60.0 * stream(&mut state) - 30.0);
+        // Half-extents up to 0.05 of a cell: a brick in one of the finest octaves' cells.
+        let r = stream(&mut state) * 0.05 + 0.002;
+        let r = [
+            r,
+            r * (0.2 + stream(&mut state)),
+            r * (0.2 + stream(&mut state)),
+        ];
+        let half = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
+        let (value, grad) = gradient_d(5 + k % 3, c);
+        let (lo, hi) = centre_gradient_hessian(value, grad, HESSIAN_BOUND, half);
+        for _ in 0..40 {
+            let x = [0, 1, 2].map(|i| c[i] + r[i] * (2.0 * stream(&mut state) - 1.0));
+            let n = gradient(5 + k % 3, x);
+            assert!(lo <= n && n <= hi, "{k}: {lo} {n} {hi}");
+        }
+        let (flo, fhi) = centre_plus_gradient(value, GRADIENT_BOUND, half);
+        second_total += hi - lo;
+        first_total += fhi - flo;
+    }
+    assert!(second_total < first_total, "{second_total} {first_total}");
+}
+
 #[test]
 fn the_value_bound_follows_from_the_mean_square_distance() {
     // e(x) = (1 − u) x² + u (1 − x)² ≤ 1/4, so |n| ≤ √2 √(3/4) = √(3/2).
