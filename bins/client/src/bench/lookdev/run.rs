@@ -92,7 +92,11 @@ searches the world map for its feature (orbit, a range, a valley floor, a canyon
 frames it; a shot whose feature is not there is reported and the tour goes on. Writes tour.png (a sheet), a PNG of\n  \
 each shot and features.txt, 1280x720 at noon (the sun 60 degrees up), the Primary image settled and the Reference\n  \
 (on the 4090: client.exe lookdev --tour --out DIR; --shot NAME for some; on lavapipe: --tour --size 480x270 --spp 16)\n  \
-a smoke test on any device: client lookdev --out DIR --short (with --tour: the tour on the test Planet)";
+a smoke test on any device: client lookdev --out DIR --short (with --tour: the tour on the test Planet)\n  \
+--weather REGIME (#335): the Primary images (not the Reference's, which has no clouds until slice 4 of\n  \
+docs/clouds.md) are drawn under a Weather override: cumulus, deck, tower or sea (clear, the default, is no\n  \
+clouds). With it: --cover F (0 to 1, the regime's own if not given), --wind X,Z (metres a second in the\n  \
+Planet's frame, a light breeze if not given) and --weather-time S (seconds, held: default 0)";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +197,9 @@ pub struct Options {
     /// A smoke test: the test Planet (the shots' places are not there: the images are of nothing
     /// in particular), two shots, tiny.
     pub short: bool,
+    /// The Weather the Primary images are drawn under (#335): the clear sky unless `--weather` says
+    /// a regime. The Reference's images have no clouds until slice 4 of `docs/clouds.md`.
+    pub weather: render::Weather,
 }
 
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -211,9 +218,12 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         only: Vec::new(),
         tour: false,
         short: false,
+        weather: render::Weather::Clear,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
     let (mut have_date, mut have_latitude) = (false, false);
+    // `--weather REGIME` and what refines it, put together after the loop.
+    let (mut regime, mut cover, mut wind, mut weather_time) = (None, None, None, None);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = |what: &str| args.next().ok_or(format!("{arg} needs {what}\n{USAGE}"));
@@ -259,6 +269,47 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--untinted" => options.untinted = true,
             "--tour" => options.tour = true,
             "--shot" => options.only.push(value("a name")?),
+            "--weather" => {
+                let v = value("a regime")?;
+                regime = if v == "clear" {
+                    None
+                } else {
+                    Some(render::Regime::from_name(&v).ok_or(format!(
+                        "--weather is clear, cumulus, deck, tower or sea, not {v}\n{USAGE}"
+                    ))?)
+                };
+            }
+            "--cover" => {
+                cover = Some(
+                    value("a number from 0 to 1")?
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|c| (0.0..=1.0).contains(c))
+                        .ok_or(format!("--cover is a number from 0 to 1\n{USAGE}"))?,
+                );
+            }
+            "--wind" => {
+                let v = value("X,Z")?;
+                let bad = || format!("--wind is X,Z in metres a second\n{USAGE}");
+                let (x, z) = v.split_once(',').ok_or_else(bad)?;
+                let (x, z) = (
+                    x.parse::<f32>().map_err(|_| bad())?,
+                    z.parse::<f32>().map_err(|_| bad())?,
+                );
+                if !(x.is_finite() && z.is_finite()) {
+                    return Err(bad());
+                }
+                wind = Some([x, 0.0, z]);
+            }
+            "--weather-time" => {
+                weather_time = Some(
+                    value("seconds")?
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|t| t.is_finite() && *t >= 0.0)
+                        .ok_or(format!("--weather-time is seconds, not below 0\n{USAGE}"))?,
+                );
+            }
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -277,6 +328,27 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         return Err(format!(
             "--tour is a sheet of its own: not with --atmosphere, --day, --gi or --compare\n{USAGE}"
         ));
+    }
+    match regime {
+        Some(regime) => {
+            let mut w = render::WeatherOverride::new(regime);
+            if let Some(cover) = cover {
+                w = w.with_cover(cover);
+            }
+            if let Some(wind) = wind {
+                w = w.with_wind(wind);
+            }
+            if let Some(time) = weather_time {
+                w = w.at_time(time);
+            }
+            options.weather = render::Weather::Override(w);
+        }
+        None if cover.is_some() || wind.is_some() || weather_time.is_some() => {
+            return Err(format!(
+                "--cover, --wind and --weather-time refine --weather REGIME, which is not given\n{USAGE}"
+            ));
+        }
+        None => {}
     }
     if options.short {
         options.size = (64, 36);
@@ -619,6 +691,8 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             strip: Vec::new(),
         };
         gpu.set_ground_level(ground_level);
+        // The Primary images are drawn under the Weather the flags say (#335); clear by default.
+        gpu.set_weather(options.weather);
         if options.untinted {
             gpu.set_look(Look::HERO_B_UNTINTED);
         }
@@ -1412,6 +1486,60 @@ mod tests {
             let mut a = vec!["--out", "d"];
             a.extend_from_slice(bad);
             assert!(parse(args(&a)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_weather_flags_make_an_override_and_the_default_is_the_clear_sky() {
+        use render::{Regime, Weather, WeatherOverride};
+        assert_eq!(
+            parse(args(&["--out", "d"])).unwrap().weather,
+            Weather::Clear
+        );
+        let o = parse(args(&["--out", "d", "--weather", "deck"])).unwrap();
+        assert_eq!(
+            o.weather,
+            Weather::Override(WeatherOverride::new(Regime::Deck))
+        );
+        let o = parse(args(&[
+            "--out",
+            "d",
+            "--weather",
+            "tower",
+            "--cover",
+            "0.5",
+            "--wind",
+            "3,-4",
+            "--weather-time",
+            "900",
+        ]))
+        .unwrap();
+        assert_eq!(
+            o.weather,
+            Weather::Override(
+                WeatherOverride::new(Regime::Tower)
+                    .with_cover(0.5)
+                    .with_wind([3.0, 0.0, -4.0])
+                    .at_time(900.0)
+            )
+        );
+        assert_eq!(
+            parse(args(&["--out", "d", "--weather", "clear"]))
+                .unwrap()
+                .weather,
+            Weather::Clear
+        );
+        // A refinement with no regime, and values out of range, are refused.
+        for bad in [
+            &["--cover", "0.5"][..],
+            &["--weather", "fog"],
+            &["--weather", "sea", "--cover", "2"],
+            &["--weather", "sea", "--wind", "3"],
+            &["--weather", "sea", "--weather-time", "-1"],
+        ] {
+            let mut all = vec!["--out", "d"];
+            all.extend_from_slice(bad);
+            assert!(parse(args(&all)).is_err(), "{bad:?}");
         }
     }
 
