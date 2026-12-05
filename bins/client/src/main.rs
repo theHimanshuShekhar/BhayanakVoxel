@@ -15,6 +15,7 @@ mod settings;
 #[cfg(test)]
 mod streaming_tests;
 mod tool;
+mod weather;
 mod world;
 
 use std::error::Error;
@@ -767,6 +768,8 @@ struct App {
     growth: GrowthWatch,
     /// Where the CPU time of each frame goes, for the overlay and the log of slow frames.
     cpu: CpuBreakdown,
+    /// What the Weather's debug keys have set: the clouds' stand-in until the seeded Weather.
+    weather: weather::Controls,
     camera: Camera,
     fly: Fly,
     /// Walking as the character (the default), or flying the camera through everything as a
@@ -901,6 +904,7 @@ impl App {
             growth: GrowthWatch::default(),
             cpu: CpuBreakdown::default(),
             // Until the Planet arrives there is only sky to look at, wherever from.
+            weather: weather::Controls::default(),
             camera: spawn_camera([0.0, 0.0, f64::from(WORLD_RADIUS)]),
             fly: Fly::default(),
             walking: true,
@@ -1592,6 +1596,29 @@ impl App {
                     let clock = self.day.clock_mut();
                     clock.set_paused(!clock.is_paused());
                 }
+                // The Weather's debug controls: the clouds' stand-in (#335).
+                Action::ToggleClouds
+                | Action::CycleRegime
+                | Action::CoverLess
+                | Action::CoverMore
+                | Action::CycleWind
+                | Action::WeatherTimeBack
+                | Action::WeatherTimeForward
+                | Action::PauseWeather => {
+                    let w = &mut self.weather;
+                    match action {
+                        Action::ToggleClouds if !repeat => w.toggle_clear(),
+                        Action::CycleRegime if !repeat => w.next_regime(),
+                        Action::CoverLess => w.nudge_cover(-1),
+                        Action::CoverMore => w.nudge_cover(1),
+                        Action::CycleWind if !repeat => w.next_wind(),
+                        Action::WeatherTimeBack => w.scrub(-1),
+                        Action::WeatherTimeForward => w.scrub(1),
+                        Action::PauseWeather if !repeat => w.toggle_pause(),
+                        _ => return,
+                    }
+                    eprintln!("{}", self.weather.describe());
+                }
                 // The editor's actions; the ones that size and pick may repeat.
                 action if !repeat || editor::repeats(action) => {
                     self.editor.input(Input::Action(action), self.grabbed);
@@ -1716,6 +1743,10 @@ impl ApplicationHandler for App {
                 self.cpu.finish(Row::Egui, span, 0.0);
                 let scene_started = Instant::now();
                 self.step_day(dt);
+                self.weather.step(dt);
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.set_weather(self.weather.weather());
+                }
                 let span = self.cpu.start();
                 self.hold_still();
                 let recentred = self.recentre();

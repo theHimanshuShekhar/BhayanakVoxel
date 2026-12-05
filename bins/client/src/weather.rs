@@ -1,0 +1,185 @@
+//! The Weather the window draws clouds of, until the seeded Weather of slice 3a (`docs/clouds.md`)
+//! comes in: a Weather override that the debug keys steer (#335). A regime, a cover, a wind and the
+//! Weather's time, which runs with the frame (the clouds drift) unless it is paused and which the
+//! keys scrub, and a switch to the clear sky.
+//!
+//! The keys are actions of the binding layer (`bindings.rs`); this holds what they change and
+//! gives the renderer the [`Weather`] it draws. The seeded Weather will replace [`Controls::weather`]'s
+//! default and leave the keys as the override's.
+
+use render::{Regime, Weather, WeatherOverride};
+
+/// Seconds one press of the scrub keys moves the Weather's time by.
+pub const TIME_STEP_S: f32 = 60.0;
+/// How much one press of the cover keys changes the cover by.
+pub const COVER_STEP: f32 = 0.1;
+
+/// The winds the cycle key steps through, in metres a second in the Planet's frame: none, the light
+/// breeze, a gale, and the breeze the other way.
+pub const WINDS: [[f32; 3]; 4] = [
+    [0.0, 0.0, 0.0],
+    WeatherOverride::BREEZE,
+    [25.0, 0.0, 12.0],
+    [-7.0, 0.0, -3.5],
+];
+
+/// What the debug keys have set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Controls {
+    /// The clear-sky switch: no clouds, no pass.
+    pub clear: bool,
+    pub regime: Regime,
+    pub cover: f32,
+    /// The index into [`WINDS`].
+    pub wind: usize,
+    pub time_s: f32,
+    pub paused: bool,
+}
+
+impl Default for Controls {
+    /// A fair sky of broken cumulus in a breeze: the stand-in for the seeded Weather.
+    fn default() -> Self {
+        Self {
+            clear: false,
+            regime: Regime::Cumulus,
+            cover: Regime::Cumulus.default_cover(),
+            wind: 1,
+            time_s: 0.0,
+            paused: false,
+        }
+    }
+}
+
+impl Controls {
+    /// The Weather to draw.
+    pub fn weather(&self) -> Weather {
+        if self.clear {
+            return Weather::Clear;
+        }
+        Weather::Override(
+            WeatherOverride::new(self.regime)
+                .with_cover(self.cover)
+                .with_wind(WINDS[self.wind])
+                .at_time(self.time_s),
+        )
+    }
+
+    /// A frame of `dt` seconds: the Weather's time runs, unless it is held.
+    pub fn step(&mut self, dt: f64) {
+        if !self.paused {
+            self.time_s += dt as f32;
+        }
+    }
+
+    pub fn toggle_clear(&mut self) {
+        self.clear = !self.clear;
+    }
+
+    /// The next regime, at its own cover.
+    pub fn next_regime(&mut self) {
+        self.regime = self.regime.next();
+        self.cover = self.regime.default_cover();
+    }
+
+    /// Changes the cover by `steps` of [`COVER_STEP`], held between 0 and 1.
+    pub fn nudge_cover(&mut self, steps: i32) {
+        self.cover = (self.cover + steps as f32 * COVER_STEP).clamp(0.0, 1.0);
+    }
+
+    pub fn next_wind(&mut self) {
+        self.wind = (self.wind + 1) % WINDS.len();
+    }
+
+    /// Moves the Weather's time by `steps` of [`TIME_STEP_S`] (negative goes back; never below 0).
+    pub fn scrub(&mut self, steps: i32) {
+        self.time_s = (self.time_s + steps as f32 * TIME_STEP_S).max(0.0);
+    }
+
+    pub fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+    }
+
+    /// One line for the log when a key changes something.
+    pub fn describe(&self) -> String {
+        if self.clear {
+            return "weather: clear sky".into();
+        }
+        format!(
+            "weather: {} cover {:.1} wind {:?} m/s time {:.0} s{}",
+            self.regime.name(),
+            self.cover,
+            WINDS[self.wind],
+            self.time_s,
+            if self.paused { " (held)" } else { "" }
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_is_a_fair_sky_of_cumulus_that_the_clear_switch_turns_off() {
+        let mut c = Controls::default();
+        match c.weather() {
+            Weather::Override(w) => {
+                assert_eq!(w.regime, Regime::Cumulus);
+                assert_eq!(w.cover, Regime::Cumulus.default_cover());
+                assert_eq!(w.wind, WeatherOverride::BREEZE);
+            }
+            Weather::Clear => panic!("the default has clouds"),
+        }
+        c.toggle_clear();
+        assert_eq!(c.weather(), Weather::Clear);
+        c.toggle_clear();
+        assert!(!c.weather().is_clear());
+    }
+
+    #[test]
+    fn the_regime_steps_through_all_four_at_their_own_cover_and_comes_round() {
+        let mut c = Controls::default();
+        let mut seen = vec![c.regime];
+        for _ in 0..3 {
+            c.next_regime();
+            assert_eq!(c.cover, c.regime.default_cover());
+            seen.push(c.regime);
+        }
+        assert_eq!(seen, Regime::ALL);
+        c.next_regime();
+        assert_eq!(c.regime, Regime::Cumulus);
+    }
+
+    #[test]
+    fn the_cover_is_held_between_none_and_all() {
+        let mut c = Controls::default();
+        c.nudge_cover(100);
+        assert_eq!(c.cover, 1.0);
+        c.nudge_cover(-100);
+        assert_eq!(c.cover, 0.0);
+    }
+
+    #[test]
+    fn the_time_runs_unless_held_and_the_keys_scrub_it_but_not_below_nothing() {
+        let mut c = Controls::default();
+        c.step(0.5);
+        assert_eq!(c.time_s, 0.5);
+        c.toggle_pause();
+        c.step(10.0);
+        assert_eq!(c.time_s, 0.5, "held");
+        c.scrub(2);
+        assert_eq!(c.time_s, 0.5 + 2.0 * TIME_STEP_S);
+        c.scrub(-1000);
+        assert_eq!(c.time_s, 0.0);
+    }
+
+    #[test]
+    fn the_wind_cycles_through_the_presets() {
+        let mut c = Controls::default();
+        for _ in 0..WINDS.len() {
+            c.next_wind();
+        }
+        assert_eq!(c.wind, 1);
+        assert_eq!(WINDS[0], [0.0; 3]);
+    }
+}
