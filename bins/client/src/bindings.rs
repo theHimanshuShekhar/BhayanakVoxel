@@ -148,8 +148,37 @@ impl Action {
         })
     }
 
+    /// The kind of input the window routes to the action: the mouse button is the tool's alone,
+    /// the wheel is the two scroll actions', and every other action is done by a key. An input of
+    /// another kind would load and do nothing, so the file that gives one is refused.
+    pub fn accepts(self) -> Kind {
+        match self {
+            Self::UseTool => Kind::Button,
+            Self::HotbarScroll | Self::BrushScroll => Kind::Wheel,
+            _ => Kind::Key,
+        }
+    }
+
     fn from_name(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|a| a.name() == name)
+    }
+}
+
+/// What sort of input something is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Key,
+    Button,
+    Wheel,
+}
+
+impl Kind {
+    fn article_name(self) -> &'static str {
+        match self {
+            Self::Key => "a key",
+            Self::Button => "a mouse button",
+            Self::Wheel => "the wheel",
+        }
     }
 }
 
@@ -215,6 +244,15 @@ pub enum Input {
 }
 
 impl Input {
+    /// Whether it is a key, a mouse button or the wheel.
+    pub fn kind(self) -> Kind {
+        match self {
+            Self::Key(_) => Kind::Key,
+            Self::Mouse(_) => Kind::Button,
+            Self::Wheel(_) => Kind::Wheel,
+        }
+    }
+
     /// The key of a keyboard event, unless the platform did not say which.
     pub fn of_key(key: PhysicalKey) -> Option<Self> {
         match key {
@@ -352,6 +390,9 @@ pub enum BindingsError {
         input: String,
         why: String,
     },
+    /// An input of a kind the window does not route to the action (a key for the wheel, a mouse
+    /// button for walking): it would load and do nothing.
+    WrongKind { action: Action, input: Input },
     /// One input given to two actions.
     Conflict {
         input: Input,
@@ -380,6 +421,14 @@ impl fmt::Display for BindingsError {
                     action.name()
                 )
             }
+            Self::WrongKind { action, input } => write!(
+                f,
+                "{}: {} is {}, and this action takes {} only",
+                action.name(),
+                input.name(),
+                input.kind().article_name(),
+                action.accepts().article_name()
+            ),
             Self::Conflict {
                 input,
                 first,
@@ -471,6 +520,9 @@ impl Bindings {
                     input: name.clone(),
                     why,
                 })?;
+                if input.kind() != action.accepts() {
+                    return Err(BindingsError::WrongKind { action, input });
+                }
                 match actions.insert(input, action) {
                     Some(first) if first != action => {
                         return Err(BindingsError::Conflict {
@@ -791,6 +843,60 @@ mod tests {
         assert!(error_of("[bindings\n").contains("malformed"));
         assert!(error_of("[bindings]\nforward = \"KeyW\"\n").contains("malformed"));
         assert!(error_of("[binding]\nforward = [\"KeyW\"]\n").contains("malformed"));
+    }
+
+    #[test]
+    fn an_input_of_a_kind_the_action_does_not_take_is_refused_naming_both() {
+        for (action, input, takes) in [
+            ("use_tool", "KeyF", "a mouse button"),
+            ("use_tool", "Wheel", "a mouse button"),
+            ("palette", "MouseRight", "a key"),
+            ("forward", "MouseForward", "a key"),
+            ("forward", "Wheel", "a key"),
+            ("forward", "Alt+Wheel", "a key"),
+            ("hotbar_scroll", "KeyZ", "the wheel"),
+            ("brush_scroll", "MouseLeft", "the wheel"),
+        ] {
+            let message = error_of(&format!("[bindings]\n{action} = [\"{input}\"]\n"));
+            assert!(
+                message.contains(action)
+                    && message.contains(input)
+                    && message.contains(&format!("takes {takes} only")),
+                "{message}"
+            );
+        }
+        // One wrong input among right ones refuses the file too, and the fallback is the defaults.
+        let scratch = Scratch::new("kind");
+        let path = scratch.0.join(FILE_NAME);
+        fs::write(&path, "[bindings]\nuse_tool = [\"MouseLeft\", \"KeyF\"]\n").unwrap();
+        let (bindings, warning) = Bindings::load(Some(&path));
+        assert_eq!(bindings, Bindings::built_in());
+        assert!(warning.unwrap().contains("use_tool"));
+    }
+
+    #[test]
+    fn each_kind_binds_to_the_actions_that_take_it() {
+        let bindings = Bindings::with_overrides(
+            "[bindings]\nuse_tool = [\"MouseRight\"]\nhotbar_scroll = [\"Shift+Wheel\"]\n\
+             brush_scroll = [\"Wheel\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            bindings.action_for(Input::Mouse(MouseButton::Right)),
+            Some(Action::UseTool)
+        );
+        let shift = Mods {
+            shift: true,
+            ..NO_MODS
+        };
+        assert_eq!(bindings.scroll(shift), Some(Action::HotbarScroll));
+        assert_eq!(bindings.scroll(NO_MODS), Some(Action::BrushScroll));
+        // Every default is of the kind its action takes.
+        for action in Action::ALL {
+            for input in Bindings::built_in().inputs(*action) {
+                assert_eq!(input.kind(), action.accepts(), "{action:?}");
+            }
+        }
     }
 
     /// A folder of the test's own in the system's temporary one, which is gone when it is dropped.

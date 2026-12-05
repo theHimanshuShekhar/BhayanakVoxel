@@ -10,8 +10,10 @@
 #   - a mouse button: "MouseLeft", "MouseRight", "MouseMiddle", "MouseBack", "MouseForward";
 #   - the wheel, with modifiers: "Wheel", "Alt+Wheel", "Ctrl+Shift+Wheel". The wheel takes the
 #     binding with the most modifiers held that it asks for, so "Wheel" is what is left over.
-# An input may be bound to one action only; a clash, an unknown name or a malformed file is an
-# error, and the game starts with these defaults instead (and says why on stderr).
+# Each action takes one kind of input: `use_tool` a mouse button, `hotbar_scroll` and `brush_scroll`
+# the wheel, every other action a key.
+# An input may be bound to one action only; a clash, an unknown name, an input of the wrong kind or
+# a malformed file is an error, and the game starts with these defaults instead (and says why on stderr).
 
 [bindings]
 # Moving. The debug free camera flies by these; the walking character takes the same keys
