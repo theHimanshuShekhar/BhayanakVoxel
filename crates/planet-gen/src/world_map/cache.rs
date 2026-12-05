@@ -9,15 +9,15 @@
 //!
 //! * **The key** is the seed, [`GENERATOR_VERSION`], the map's size and radius, and [`build_key`]:
 //!   the hash of a tiny map (16 texels along a face) made by the build itself at the radius, with
-//!   [`params_hash`] (its main constants, and the erosion's mode, which a probe of 16 texels cannot
-//!   show) mixed in. The tiny map is made with the noise's salts, the
+//!   [`params_hash`] (its main constants, the erosion's mode and the Climate's numbers, which a probe
+//!   of 16 texels cannot show, and the hash of the Biome table's data file) mixed in. The tiny map is made with the noise's salts, the
 //!   erosion, the normalisation, the biomes and the drainage as they are, so a change to **any
 //!   input of the build** that reaches a texel is another key even if [`GENERATOR_VERSION`] was not
 //!   bumped for it, and nothing stale is loaded. (It is a few milliseconds a launch, and a probe
 //!   of 16 texels cannot show a change that only reaches texels it has not got, such as a rule for
 //!   a feature smaller than 1/16 of a face: bump the version for that, as for any change.) A file
 //!   with any other key is not used.
-//! * **The file** is a header (magic, the key), the texels (14 bytes each, little-endian) and a
+//! * **The file** is a header (magic, the key), the texels (16 bytes each, little-endian) and a
 //!   checksum of them, which is made in fixed pieces of [`CHECKSUM_PIECE`] bytes combined in
 //!   order, so it is the same however many threads made it. A file that is missing, is short or
 //!   long, has another key, a texel that cannot be, or a wrong checksum is **a miss**, and the map
@@ -31,7 +31,7 @@
 //! Writing is to a temporary file in the same folder and a rename, so a launch that is killed
 //! in the middle leaves the old file or none, not half of one; a write that fails (a read-only
 //! disk, no room) is said and costs nothing, as the map is made. A temporary file that a killed
-//! launch left (352 MB) is deleted by the next write once it is [`STALE_TEMPORARY`] old, and the
+//! launch left (403 MB) is deleted by the next write once it is [`STALE_TEMPORARY`] old, and the
 //! folder keeps the [`MOST_MAPS`] maps used last (a hit counts as a use) and deletes the rest, so it
 //! cannot grow with every seed that was ever played.
 
@@ -45,9 +45,9 @@ use machine::{par_chunks, par_pieces};
 use super::*;
 use crate::GENERATOR_VERSION;
 
-const MAGIC: [u8; 8] = *b"BVXWMAP4";
+const MAGIC: [u8; 8] = *b"BVXWMAP5";
 const HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
-const TEXEL_BYTES: usize = 14;
+const TEXEL_BYTES: usize = 16;
 /// Bytes read and decoded at a time.
 const CHUNK: usize = 8 << 20;
 /// Bytes a thread encodes at a time: a whole number of texels, so that a piece starts on a texel.
@@ -135,7 +135,7 @@ pub fn path_in(dir: &Path, seed: u64) -> PathBuf {
 /// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 13] = [
+    let numbers: [u64; 16] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
         landform::OCEAN_SHARE.to_bits(),
@@ -149,6 +149,11 @@ pub fn params_hash() -> u64 {
         PROBE.0,
         u64::from(plates::MAX_PLATES as u32),
         erosion::key(),
+        // #293: the Climate's splines and constants, and the data file of the Biomes (a row's
+        // Climate point or Material moves texels the tiny map may not have).
+        climate::key(),
+        crate::biomes::table().content_hash(),
+        crate::biomes::choice_key(),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }
@@ -240,7 +245,9 @@ fn encode(texel: &Texel) -> [u8; TEXEL_BYTES] {
         e1,
         r0,
         r1,
-        texel.biome as u8,
+        texel.biome.0,
+        texel.temperature,
+        texel.moisture,
         texel.regions.0,
         texel.rough,
         texel.drainage,
@@ -254,32 +261,31 @@ fn encode(texel: &Texel) -> [u8; TEXEL_BYTES] {
 }
 
 fn decode(bytes: &[u8]) -> Option<Texel> {
-    let biome = match bytes[4] {
-        0 => Biome::Temperate,
-        1 => Biome::Desert,
-        2 => Biome::Snow,
-        3 => Biome::Volcanic,
-        _ => return None,
-    };
-    if bytes[5] >= 16 {
+    let biome = BiomeId(bytes[4]);
+    if !crate::biomes::table().contains(biome) {
         return None;
     }
-    let family = Family::from_number(bytes[8])?;
-    if bytes[10] > 7 && bytes[10] != NO_RECEIVER {
+    if bytes[7] >= 16 {
+        return None;
+    }
+    let family = Family::from_number(bytes[10])?;
+    if bytes[12] > 7 && bytes[12] != NO_RECEIVER {
         return None;
     }
     Some(Texel {
         elevation: i16::from_le_bytes([bytes[0], bytes[1]]),
         erosion: i16::from_le_bytes([bytes[2], bytes[3]]),
         biome,
-        regions: Regions(bytes[5]),
+        temperature: bytes[5],
+        moisture: bytes[6],
+        regions: Regions(bytes[7]),
         family,
-        variant: bytes[9],
-        rough: bytes[6],
-        drainage: bytes[7],
-        receiver: bytes[10],
-        flow: bytes[11],
-        lake: i16::from_le_bytes([bytes[12], bytes[13]]),
+        variant: bytes[11],
+        rough: bytes[8],
+        drainage: bytes[9],
+        receiver: bytes[12],
+        flow: bytes[13],
+        lake: i16::from_le_bytes([bytes[14], bytes[15]]),
     })
 }
 
@@ -348,7 +354,9 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     let blank = Texel {
         elevation: 0,
         erosion: 0,
-        biome: Biome::Temperate,
+        biome: BiomeId(0),
+        temperature: 0,
+        moisture: 0,
         regions: Regions::default(),
         family: Family::Plains,
         variant: 0,

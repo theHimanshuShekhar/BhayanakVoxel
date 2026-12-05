@@ -1749,6 +1749,8 @@ dependencies = [
  "machine",
  "materials",
  "png",
+ "serde",
+ "toml",
 ]
 
 [[package]]

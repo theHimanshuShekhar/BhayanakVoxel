@@ -307,6 +307,22 @@ fn main() {
     let [highest, coast, river] = fixed_places(&map);
     let planet = Planet::new(map);
     let spawn = planet.spawn(options.reach);
+    {
+        // Where the Spawn is, so that a change of its rule shows in the figures (#293).
+        let (face, i, j) = planet.map().locate(spawn);
+        let texel = planet.map().texel(face, i, j);
+        let length = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
+        println!(
+            "spawn: face {face} texel [{i}, {j}], direction ({:.4}, {:.4}, {:.4}), {:.1} m up, {}, rough {}",
+            spawn[0] / length,
+            spawn[1] / length,
+            spawn[2] / length,
+            f64::from(texel.elevation)
+                / f64::from(planet_gen::world_map::ELEVATION_UNITS_PER_METRE),
+            planet_gen::biomes::table().get(texel.biome).name,
+            texel.rough
+        );
+    }
     let places = [
         ("spawn ring", spawn),
         ("range", ground_of(&planet, highest.0, highest.1, highest.2)),

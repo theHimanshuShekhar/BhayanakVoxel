@@ -11,10 +11,23 @@
 
 use brick_store::VOXELS_PER_METRE as VPM;
 use planet_gen::Tube;
-use planet_gen::planet::{Planet, tangents};
-use planet_gen::world_map::{Biome, Fields, Regions, Texel};
+use planet_gen::biomes::{self, temperature_celsius};
+use planet_gen::planet::{Planet, SPAWN_BIOMES, tangents};
+use planet_gen::world_map::{Fields, Regions, Texel};
 
 use super::{CavePalette, Hue, Key, Place, SHOTS, Shot, Stamp};
+
+/// The Biomes of temperate country (#293): what "temperate" meant of the four-kind map's land.
+pub(super) fn is_temperate(texel: &Texel) -> bool {
+    SPAWN_BIOMES
+        .iter()
+        .any(|name| biomes::table().find(name) == Some(texel.biome))
+}
+
+/// Whether the texel is frozen country (#293): below freezing, as the snow Biome was.
+pub(super) fn is_snowy(texel: &Texel) -> bool {
+    temperature_celsius(texel.temperature) < 0.0
+}
 
 /// How far from the Spawn the search goes, in metres either way.
 const HALF_M: f64 = 60_000.0;
@@ -297,7 +310,7 @@ fn forest_floor(planet: &Planet, spots: &[Spot]) -> (Found, [f64; 3]) {
     let best = spots
         .iter()
         .filter(|s| {
-            s.texel.biome == Biome::Temperate
+            is_temperate(&s.texel)
                 && (30.0..150.0).contains(&s.metres())
                 && (0.3..0.65).contains(&s.fields.rough)
                 && s.fields.drainage > 0.12
@@ -306,6 +319,20 @@ fn forest_floor(planet: &Planet, spots: &[Spot]) -> (Found, [f64; 3]) {
             headings(s.ground(planet))
                 .iter()
                 .all(|w| rise(planet, s.ground(planet), *w, 25.0).abs() < 6.0)
+        })
+        .filter(|s| {
+            // The camera and the stamps stand on the ground and not in the water of a river or a
+            // lake (#292): the eye at the spot and 6 m on every way is in the open.
+            let at = s.ground(planet);
+            let open = |p: [f64; 3]| {
+                planet
+                    .voxel(brick_store::VoxelCoord(voxel(eye(planet, p, 1.6))))
+                    .is_none()
+            };
+            open(at)
+                && headings(at)
+                    .iter()
+                    .all(|w| open(along(planet, at, *w, 6.0)))
         })
         .max_by(|a, b| a.fields.drainage.total_cmp(&b.fields.drainage))
         .expect("temperate valley country near the Spawn");
@@ -382,7 +409,7 @@ fn canyon(planet: &Planet, spots: &[Spot]) -> Found {
     let mut candidates: Vec<&Spot> = spots
         .iter()
         .filter(|s| {
-            s.texel.biome != Biome::Snow
+            !is_snowy(&s.texel)
                 && s.metres() > 100.0
                 // Under the 2 km that the shots keep to (`the_shots_are_on_the_320_km_planet`):
                 // the canyon family (walls 120 m, generator 12) reaches the tall mountains.
@@ -494,7 +521,7 @@ fn steep_points(planet: &Planet, spots: &[Spot]) -> Vec<(f64, [f64; 3], [f64; 3]
     };
     let mut candidates: Vec<&Spot> = spots
         .iter()
-        .filter(|s| s.metres() > 80.0 && s.fields.rough > 0.6 && s.texel.biome != Biome::Snow)
+        .filter(|s| s.metres() > 80.0 && s.fields.rough > 0.6 && !is_snowy(&s.texel))
         .collect();
     candidates.sort_by(|a, b| b.fields.rough.total_cmp(&a.fields.rough));
     let mut steep: Vec<(f64, [f64; 3], [f64; 3])> = Vec::new();
@@ -542,7 +569,13 @@ fn cliff(planet: &Planet, steep: &[(f64, [f64; 3], [f64; 3])]) -> Found {
         .filter(|&(height, top, foot, way)| {
             let stand = (1.1 * height + 6.0).max(12.0);
             let from = along(planet, foot, way, stand);
-            length(plus(top, from, -1.0)) <= 55.0 * VPM
+            // Both stands of the camera are in the open: on the carved ground of rivers and lakes
+            // (#292) a stand can be in the water of one.
+            let open = |at: f64| {
+                let p = eye(planet, along(planet, foot, way, at * stand), 2.0);
+                planet.voxel(brick_store::VoxelCoord(voxel(p))).is_none()
+            };
+            length(plus(top, from, -1.0)) <= 55.0 * VPM && open(1.0) && open(0.7)
         })
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .expect("steep ground");
@@ -597,7 +630,7 @@ fn meadow(planet: &Planet, spots: &[Spot], not_near: [f64; 3]) -> (Found, [f64; 
     let best = spots
         .iter()
         .filter(|s| {
-            s.texel.biome == Biome::Temperate
+            is_temperate(&s.texel)
                 && (10.0..240.0).contains(&s.metres())
                 && s.fields.rough < 0.4
                 && s.fields.drainage < 0.1
@@ -754,7 +787,7 @@ fn descent(planet: &Planet, spots: &[Spot]) -> Found {
     let mut seen = std::collections::HashSet::new();
     for s in spots
         .iter()
-        .filter(|s| s.metres() > 40.0 && s.texel.biome != Biome::Snow)
+        .filter(|s| s.metres() > 40.0 && !is_snowy(&s.texel))
         .step_by(97)
         .take(60)
     {
@@ -881,7 +914,7 @@ fn crystal_caves(planet: &Planet, spots: &[Spot]) -> [Found; 2] {
                 // Under the 2 km that the shots keep to (`the_shots_are_on_the_320_km_planet`):
                 // the ground of generator 9 has crystal country on mountains of 3 km and more.
                 && s.metres() < 1_800.0
-                && s.texel.biome != Biome::Snow
+                && !is_snowy(&s.texel)
         })
         .collect();
     let mut all = Vec::new();

@@ -1,0 +1,727 @@
+//! The Biome table (#293, `docs/terrain.md`, "Biomes" and "Data files"): every Biome of the Planet,
+//! read once from `biomes.toml`.
+//!
+//! A texel of the world map stores the [`BiomeId`] of its centre, the row of the table that its
+//! Landform family, temperature and moisture choose ([`BiomeTable::choose`]); the ground under it
+//! (`planet::strata`), the roughness of the detail and the sea ice read the row. **The table is
+//! generator input**: it is compiled in with `include_str!` and parsed on first use, never read
+//! from disk at run time, so every machine has the same one. [`BiomeTable::content_hash`] hashes
+//! what was parsed, a test pins it beside `GENERATOR_VERSION`, and the world map's cache key holds
+//! it, so an edit to the data file without a version bump fails CI and never loads a stale cache.
+//!
+//! The file is in the style of `materials.toml`: every property is required and a missing or
+//! unknown one is a load error; Materials are named as `materials.toml` names them and resolved to
+//! ids when the table is loaded.
+
+use std::fmt;
+use std::sync::OnceLock;
+
+use brick_store::Material;
+use materials::MaterialTable;
+use serde::Deserialize;
+
+use crate::planet::STRATA_DEPTH;
+use crate::world_map::{Family, units, voxels};
+
+/// The data file the Planet ships with.
+const BUILT_IN: &str = include_str!("../biomes.toml");
+
+/// The coldest and the hottest temperature a texel stores, in degrees Celsius: a byte spans them.
+/// Colder (a polar summit) and hotter clamp.
+pub const TEMPERATURE_MIN: f64 = -50.0;
+pub const TEMPERATURE_MAX: f64 = 50.0;
+
+/// A row of the table, by its position in `biomes.toml`: what a texel of the world map stores.
+/// Rows are only ever appended, so an id means the same Biome in every saved Planet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BiomeId(pub u8);
+
+/// What a row allows or grows: a kind and a density scale. Empty in every row until the Formations
+/// (#297) and the Plants (#205) are built.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Allowance {
+    pub kind: String,
+    pub density: f64,
+}
+
+/// One band of the strata below the subsoil, as the file writes it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Band {
+    /// Metres below the ground where the band ends.
+    to: f64,
+    material: String,
+}
+
+/// One `[[biome]]` table, as the file writes it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RowDef {
+    name: String,
+    family: String,
+    temperature: f64,
+    moisture: f64,
+    variant: Vec<u8>,
+    min_depth: f64,
+    surface: String,
+    surface_depth: f64,
+    subsoil: String,
+    subsoil_depth: f64,
+    strata: Vec<Band>,
+    bedrock: String,
+    bank: String,
+    roughness: f64,
+    sea_ice: bool,
+    formations: Vec<Allowance>,
+    plants: Vec<Allowance>,
+}
+
+/// The shape of the data file.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    biome: Vec<RowDef>,
+}
+
+/// One Biome.
+#[derive(Clone, Debug)]
+pub struct Biome {
+    pub name: String,
+    /// The Landform family whose texels may take the row (plateau land and canyon land take the
+    /// plains and valley rows until wave 2: [`BiomeTable::choose`]).
+    pub family: Family,
+    /// The row's Climate point, as a texel stores its own (see [`temperature_byte`]).
+    pub temperature: u8,
+    pub moisture: u8,
+    /// The band of the variant field of a rare row; none in wave 1.
+    pub variant: Option<(u8, u8)>,
+    /// The shallowest depth below the sea, in elevation units, that an ocean row is for.
+    pub min_depth: i32,
+    pub surface: Material,
+    pub subsoil: Material,
+    pub bedrock: Material,
+    pub bank: Material,
+    /// Whether the surface is snow: the rows that land above the snowline takes
+    /// ([`BiomeTable::choose`]).
+    pub snowy: bool,
+    /// The ground: (the depth in Voxels at which each layer ends, Material), topmost first: the
+    /// surface, the subsoil, the bands, and the bedrock to [`STRATA_DEPTH`]. Deep rock is below.
+    pub strata: Vec<(i32, Material)>,
+    /// A share of 0 to 1 of the detail's roughness (`detail`).
+    pub roughness: f64,
+    /// Whether the water over it is frozen with 60 cm of sea ice.
+    pub sea_ice: bool,
+    pub formations: Vec<Allowance>,
+    pub plants: Vec<Allowance>,
+}
+
+/// Why the table could not be loaded.
+#[derive(Debug)]
+pub enum LoadError {
+    /// Not valid TOML, or a row is missing a property, has an unknown one or one of the wrong type.
+    Malformed(String),
+    /// A row is wrong in some way; the first one found.
+    Row { name: String, problem: String },
+    /// More rows than a texel's byte holds.
+    TooMany(usize),
+    /// A family the generator makes has no row, so a texel of it would have no Biome.
+    NoRow(Family),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Malformed(e) => write!(f, "malformed Biome table: {e}"),
+            Self::Row { name, problem } => write!(f, "Biome \"{name}\": {problem}"),
+            Self::TooMany(n) => write!(f, "{n} Biomes is more than a byte holds (256)"),
+            Self::NoRow(family) => write!(f, "no Biome for the {family:?} family"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+/// The byte that stores `celsius`: 0 at [`TEMPERATURE_MIN`] to 255 at [`TEMPERATURE_MAX`], clamped.
+pub fn temperature_byte(celsius: f64) -> u8 {
+    let t = (celsius - TEMPERATURE_MIN) / (TEMPERATURE_MAX - TEMPERATURE_MIN);
+    (t.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// The temperature a byte stands for, in degrees Celsius.
+pub fn temperature_celsius(byte: u8) -> f64 {
+    TEMPERATURE_MIN + f64::from(byte) * (TEMPERATURE_MAX - TEMPERATURE_MIN) / 255.0
+}
+
+/// The byte that stores a moisture of `share`, 0 (dry) to 1 (wet), clamped.
+pub fn moisture_byte(share: f64) -> u8 {
+    (share.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// The moisture a byte stands for, 0 to 1.
+pub fn moisture_share(byte: u8) -> f64 {
+    f64::from(byte) / 255.0
+}
+
+/// What one byte of moisture weighs against one of temperature in the distance of
+/// [`BiomeTable::choose`], as a fraction, `MOISTURE_WEIGHT / TEMPERATURE_WEIGHT` of the two
+/// squares below. A temperature byte is 100 / 255 = 0.39 °C and a moisture byte 1 / 255, so a
+/// weight of 0.3 makes the whole moisture range (255 bytes) count as 76 temperature bytes, about
+/// 30 °C (owner, #293's review): a gap of 0.1 in moisture is 3 °C, and not 10 °C as with equal
+/// weights per byte.
+const TEMPERATURE_WEIGHT: i32 = 100;
+const MOISTURE_WEIGHT: i32 = 9;
+
+/// The snowline (#293's review, owner): land that is colder than 0 °C and at least this high above
+/// the sea, in metres, takes a snow Biome whatever its moisture, if its family has one (the range
+/// and the plains do: Glacial peaks, Snowy plains). Cold low land, as at the poles, is chosen by
+/// its Climate point, so that the cold steppe and the tundra are still there.
+pub const SNOWLINE_METRES: f64 = 1000.0;
+
+/// A number that holds the choice rule's constants, for the world map's cache key: the tiny map
+/// the key also holds may not have a texel that the rule moves.
+pub fn choice_key() -> u64 {
+    [
+        TEMPERATURE_WEIGHT as u64,
+        MOISTURE_WEIGHT as u64,
+        SNOWLINE_METRES.to_bits(),
+        u64::from(temperature_byte(0.0)),
+    ]
+    .into_iter()
+    .fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+        (h ^ v).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// The family whose rows a texel of `family` chooses among: a plateau takes the plains and a
+/// canyon the valley until wave 2 has rows of its own (owner, 2026-11-28).
+pub fn stand_in(family: Family) -> Family {
+    match family {
+        Family::Plateau => Family::Plains,
+        Family::Canyon => Family::Valley,
+        other => other,
+    }
+}
+
+/// Every Biome, by [`BiomeId`].
+#[derive(Clone, Debug)]
+pub struct BiomeTable {
+    rows: Vec<Biome>,
+    /// The ids of the rows of each family, by [`Family::number`], ascending.
+    by_family: [Vec<u8>; 7],
+    hash: u64,
+}
+
+fn family_named(name: &str) -> Option<Family> {
+    Some(match name {
+        "range" => Family::Range,
+        "plateau" => Family::Plateau,
+        "canyon" => Family::Canyon,
+        "valley" => Family::Valley,
+        "plains" => Family::Plains,
+        "coast" => Family::Coast,
+        "ocean" => Family::Ocean,
+        _ => return None,
+    })
+}
+
+impl BiomeTable {
+    /// Reads a data file, naming its Materials as `materials` does. Names must be unique ignoring
+    /// case, every number in range, depths increasing, and every family the generator makes must
+    /// have a row.
+    pub fn parse(text: &str, materials: &MaterialTable) -> Result<BiomeTable, LoadError> {
+        let File { biome: defs } =
+            toml::from_str(text).map_err(|e| LoadError::Malformed(e.to_string()))?;
+        if defs.len() > 256 {
+            return Err(LoadError::TooMany(defs.len()));
+        }
+        let mut rows: Vec<Biome> = Vec::with_capacity(defs.len());
+        for def in &defs {
+            let bad = |problem: String| LoadError::Row {
+                name: def.name.clone(),
+                problem,
+            };
+            let material = |name: &str| {
+                materials
+                    .by_name(name)
+                    .map(|d| Material(d.id))
+                    .ok_or_else(|| bad(format!("no Material called \"{name}\"")))
+            };
+            if def.name.trim().is_empty() {
+                return Err(bad("the name is empty".into()));
+            }
+            if let Some(first) = rows
+                .iter()
+                .find(|r| r.name.to_lowercase() == def.name.to_lowercase())
+            {
+                return Err(bad(format!("the name is also \"{}\"", first.name)));
+            }
+            let family = family_named(&def.family)
+                .ok_or_else(|| bad(format!("\"{}\" is not a family", def.family)))?;
+            let within = |v: f64, lo: f64, hi: f64| (lo..=hi).contains(&v);
+            if !within(def.temperature, TEMPERATURE_MIN, TEMPERATURE_MAX) {
+                return Err(bad("temperature must be from -50 to 50".into()));
+            }
+            if !within(def.moisture, 0.0, 1.0) {
+                return Err(bad("moisture must be from 0 to 1".into()));
+            }
+            if !within(def.roughness, 0.0, 1.0) {
+                return Err(bad("roughness must be from 0 to 1".into()));
+            }
+            let variant = match def.variant.as_slice() {
+                [] => None,
+                &[low, high] if low < high => Some((low, high)),
+                _ => return Err(bad("variant is [] or [low, high] with low < high".into())),
+            };
+            if !within(def.min_depth, 0.0, 12_000.0)
+                || (family != Family::Ocean && def.min_depth != 0.0)
+            {
+                return Err(bad("min_depth is 0, or for an ocean row up to 12000".into()));
+            }
+            if def.sea_ice && family != Family::Ocean {
+                return Err(bad("only an ocean row can have sea ice".into()));
+            }
+            let mut strata = vec![
+                (voxels(def.surface_depth), material(&def.surface)?),
+                (voxels(def.subsoil_depth), material(&def.subsoil)?),
+            ];
+            for band in &def.strata {
+                strata.push((voxels(band.to), material(&band.material)?));
+            }
+            let bedrock = material(&def.bedrock)?;
+            strata.push((STRATA_DEPTH, bedrock));
+            // Each layer must end below the one above, in whole Voxels, and above the strata's end;
+            // the bedrock is what is left, so the one before it ends before the end.
+            let mut above = 0;
+            for &(end, _) in &strata {
+                if end <= above {
+                    return Err(bad(
+                        "depths must increase: surface < subsoil < each band < 48 m".into(),
+                    ));
+                }
+                above = end;
+            }
+            rows.push(Biome {
+                name: def.name.clone(),
+                family,
+                temperature: temperature_byte(def.temperature),
+                moisture: moisture_byte(def.moisture),
+                variant,
+                min_depth: units(def.min_depth),
+                surface: strata[0].1,
+                subsoil: strata[1].1,
+                bedrock,
+                bank: material(&def.bank)?,
+                snowy: strata[0].1 == material("snow")?,
+                strata,
+                roughness: def.roughness,
+                sea_ice: def.sea_ice,
+                formations: def.formations.clone(),
+                plants: def.plants.clone(),
+            });
+        }
+        let mut by_family: [Vec<u8>; 7] = Default::default();
+        for (id, row) in rows.iter().enumerate() {
+            by_family[usize::from(row.family.number())].push(id as u8);
+        }
+        // Every family the generator makes must be able to choose a row.
+        for family in Family::ALL {
+            if by_family[usize::from(stand_in(family).number())].is_empty() {
+                return Err(LoadError::NoRow(family));
+            }
+        }
+        let hash = hash_rows(&defs, &rows);
+        Ok(BiomeTable {
+            rows,
+            by_family,
+            hash,
+        })
+    }
+
+    /// The table the Planet ships with, parsed on first use.
+    ///
+    /// # Panics
+    ///
+    /// If `biomes.toml` is invalid, which a test rules out.
+    pub fn built_in() -> &'static BiomeTable {
+        static TABLE: OnceLock<BiomeTable> = OnceLock::new();
+        TABLE.get_or_init(|| {
+            Self::parse(BUILT_IN, MaterialTable::built_in()).expect("biomes.toml is valid")
+        })
+    }
+
+    /// How many Biomes there are.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The Biome with this id. Panics if the table has no such row: a map read from the cache has
+    /// had its ids checked ([`BiomeTable::contains`]).
+    pub fn get(&self, id: BiomeId) -> &Biome {
+        &self.rows[usize::from(id.0)]
+    }
+
+    /// Whether `id` is a row.
+    pub fn contains(&self, id: BiomeId) -> bool {
+        usize::from(id.0) < self.rows.len()
+    }
+
+    /// Every id, in order.
+    pub fn ids(&self) -> impl Iterator<Item = BiomeId> + use<> {
+        (0..self.rows.len() as u8).map(BiomeId)
+    }
+
+    /// The id of the Biome called `name` (ignoring case), if there is one.
+    pub fn find(&self, name: &str) -> Option<BiomeId> {
+        self.rows
+            .iter()
+            .position(|r| r.name.eq_ignore_ascii_case(name))
+            .map(|i| BiomeId(i as u8))
+    }
+
+    /// The Biome of a texel of Landform `family` at the Climate point (`temperature`, `moisture`:
+    /// the bytes a texel stores), under `depth` elevation units of sea (0 or less on land): the row
+    /// of the family nearest the point (the distance weighs a moisture byte at 0.3 of a temperature
+    /// byte: [`MOISTURE_WEIGHT`]), and a tie goes to the first row. Land colder than 0 °C and
+    /// [`SNOWLINE_METRES`] high takes the nearest snow row of its family, if it has one. A plateau takes the
+    /// nearest plains row and a canyon the nearest valley row ([`stand_in`]). In the ocean the
+    /// rows are those of the deepest class (`min_depth`) that `depth` reaches, so the shelf and the
+    /// deep sea are told apart before the climate is.
+    pub fn choose(&self, family: Family, depth: i32, temperature: u8, moisture: u8) -> BiomeId {
+        let candidates = &self.by_family[usize::from(stand_in(family).number())];
+        // The class of an ocean row: the greatest `min_depth` that is not below `depth`.
+        let class = candidates
+            .iter()
+            .map(|&id| self.rows[usize::from(id)].min_depth)
+            .filter(|&d| d <= depth.max(0))
+            .max()
+            .unwrap_or(0);
+        let distance = |row: &Biome| {
+            let dt = i32::from(temperature) - i32::from(row.temperature);
+            let dm = i32::from(moisture) - i32::from(row.moisture);
+            TEMPERATURE_WEIGHT * dt * dt + MOISTURE_WEIGHT * dm * dm
+        };
+        // Above the snowline only the snow rows are in the running, if the family has any.
+        let above_the_snowline = stand_in(family) != Family::Ocean
+            && temperature < temperature_byte(0.0)
+            && depth <= -units(SNOWLINE_METRES)
+            && candidates
+                .iter()
+                .any(|&id| self.rows[usize::from(id)].snowy);
+        let mut best = (i32::MAX, candidates[0]);
+        for &id in candidates {
+            let row = &self.rows[usize::from(id)];
+            if row.min_depth != class || (above_the_snowline && !row.snowy) {
+                continue;
+            }
+            let d = distance(row);
+            if d < best.0 {
+                best = (d, id);
+            }
+        }
+        BiomeId(best.1)
+    }
+
+    /// FNV-1a hash of everything that was parsed, in the order of the rows: what the world map's
+    /// cache key and the test beside `GENERATOR_VERSION` hold. Materials count by id, as the
+    /// output does, and so does the file's own numbers (not their formatting or comments).
+    pub fn content_hash(&self) -> u64 {
+        self.hash
+    }
+}
+
+/// The hash of the parsed rows: the file's numbers as bits and the Materials as ids.
+fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut push = |bytes: &[u8]| {
+        for &b in bytes {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    push(&(rows.len() as u64).to_le_bytes());
+    for (def, row) in defs.iter().zip(rows) {
+        push(&(def.name.len() as u64).to_le_bytes());
+        push(def.name.as_bytes());
+        push(&[row.family.number(), row.temperature, row.moisture]);
+        push(&def.temperature.to_bits().to_le_bytes());
+        push(&def.moisture.to_bits().to_le_bytes());
+        push(&def.variant);
+        push(&def.min_depth.to_bits().to_le_bytes());
+        push(&(row.strata.len() as u64).to_le_bytes());
+        for &(end, material) in &row.strata {
+            push(&end.to_le_bytes());
+            push(&material.0.to_le_bytes());
+        }
+        push(&row.bank.0.to_le_bytes());
+        push(&def.roughness.to_bits().to_le_bytes());
+        push(&[u8::from(row.sea_ice)]);
+        for list in [&row.formations, &row.plants] {
+            push(&(list.len() as u64).to_le_bytes());
+            for a in list {
+                push(&(a.kind.len() as u64).to_le_bytes());
+                push(a.kind.as_bytes());
+                push(&a.density.to_bits().to_le_bytes());
+            }
+        }
+    }
+    hash
+}
+
+/// The Planet's table: [`BiomeTable::built_in`].
+pub fn table() -> &'static BiomeTable {
+    BiomeTable::built_in()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The table's text with Unix line endings: a checkout on Windows may have CRLF, and the
+    /// edits below match text that has a line break in it. The loader reads either (see
+    /// `crlf_and_lf_are_the_same_table`).
+    fn built_in_text() -> String {
+        BUILT_IN.replace("\r\n", "\n")
+    }
+
+    fn parse(text: &str) -> Result<BiomeTable, LoadError> {
+        BiomeTable::parse(text, MaterialTable::built_in())
+    }
+
+    #[test]
+    fn the_table_has_the_26_rows_of_wave_1_in_five_families() {
+        let table = table();
+        assert_eq!(table.len(), 26);
+        let count = |family| {
+            table
+                .ids()
+                .filter(|&id| table.get(id).family == family)
+                .count()
+        };
+        assert_eq!(count(Family::Range), 5);
+        assert_eq!(count(Family::Valley), 5);
+        assert_eq!(count(Family::Plains), 7);
+        assert_eq!(count(Family::Coast), 3);
+        assert_eq!(count(Family::Ocean), 6);
+        // Wave 2's families have no rows yet: a plateau and a canyon stand in for others.
+        assert_eq!(count(Family::Plateau) + count(Family::Canyon), 0);
+    }
+
+    #[test]
+    fn every_material_of_every_row_is_in_the_materials_table() {
+        let materials = MaterialTable::built_in();
+        for id in table().ids() {
+            let row = table().get(id);
+            for material in row.strata.iter().map(|&(_, m)| m).chain([
+                row.surface,
+                row.subsoil,
+                row.bedrock,
+                row.bank,
+            ]) {
+                assert!(
+                    materials.get(material).is_some(),
+                    "{}: Material {material:?}",
+                    row.name
+                );
+            }
+            // The ground is as deep as the strata, and a Voxel is a whole one.
+            assert_eq!(row.strata.last().unwrap().0, STRATA_DEPTH, "{}", row.name);
+            assert!(
+                row.strata.windows(2).all(|w| w[0].0 < w[1].0),
+                "{}",
+                row.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_family_has_a_biome_for_every_climate_point() {
+        let table = table();
+        for family in Family::ALL {
+            let depths: &[i32] = if family == Family::Ocean {
+                &[0, units(100.0), units(150.0), units(3000.0)]
+            } else {
+                &[0]
+            };
+            for &depth in depths {
+                for t in (0..=255).step_by(5) {
+                    for m in (0..=255).step_by(5) {
+                        let id = table.choose(family, depth, t as u8, m as u8);
+                        assert!(table.contains(id));
+                        assert_eq!(table.get(id).family, stand_in(family));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_biome_is_the_row_of_its_family_nearest_the_point_and_the_sea_splits_at_150_m() {
+        let table = table();
+        // A point on a row's own Climate point chooses that row.
+        for id in table.ids() {
+            let row = table.get(id);
+            let depth = if row.family == Family::Ocean {
+                row.min_depth
+            } else {
+                0
+            };
+            assert_eq!(
+                table.choose(row.family, depth, row.temperature, row.moisture),
+                id
+            );
+        }
+        let name = |id| table.get(id).name.as_str();
+        let warm = temperature_byte(25.0);
+        let wet = moisture_byte(0.5);
+        assert_eq!(
+            name(table.choose(Family::Ocean, units(149.0), warm, wet)),
+            "Warm shelf"
+        );
+        assert_eq!(
+            name(table.choose(Family::Ocean, units(150.0), warm, wet)),
+            "Warm deep"
+        );
+        assert_eq!(
+            name(table.choose(Family::Ocean, units(500.0), temperature_byte(-20.0), wet)),
+            "Polar deep"
+        );
+        // A plateau takes the nearest plains Biome and a canyon the nearest valley Biome.
+        let (t, m) = (temperature_byte(12.0), moisture_byte(0.45));
+        assert_eq!(
+            table.choose(Family::Plateau, 0, t, m),
+            table.choose(Family::Plains, 0, t, m)
+        );
+        assert_eq!(
+            table.choose(Family::Canyon, 0, t, m),
+            table.choose(Family::Valley, 0, t, m)
+        );
+        assert_eq!(name(table.choose(Family::Plains, 0, t, m)), "Meadow");
+    }
+
+    #[test]
+    fn moisture_weighs_its_whole_range_as_about_30_c_of_temperature() {
+        // The weights make the span of the moisture bytes count as 255 * 0.3 = 76 temperature
+        // bytes = 30 degrees (owner, #293's review).
+        let span = 255.0 * (f64::from(MOISTURE_WEIGHT) / f64::from(TEMPERATURE_WEIGHT)).sqrt();
+        let degrees = span * 100.0 / 255.0;
+        assert!((29.0..=31.0).contains(&degrees), "{degrees}");
+        let table = table();
+        let name = |id| table.get(id).name.as_str();
+        // Low land at -10 degrees and a moisture of 0.7: with a weight per byte that is equal
+        // the nearest plains row was the Temperate forest, 19 degrees warmer (a wet point is not
+        // a warm one); at 0.3 it is the Snowy plains, 8 degrees colder.
+        let (t, m) = (temperature_byte(-10.0), moisture_byte(0.7));
+        assert_eq!(name(table.choose(Family::Plains, 0, t, m)), "Snowy plains");
+    }
+
+    #[test]
+    fn above_the_snowline_a_snow_biome_is_chosen_whatever_the_moisture() {
+        let table = table();
+        let name = |id| table.get(id).name.as_str();
+        let high = -units(SNOWLINE_METRES);
+        let below_zero = temperature_byte(-1.0);
+        for m in (0..=255).step_by(5) {
+            // A summit of the tropics (its temperature is below 0 at the snowline: the lapse
+            // rate puts it there; the choice takes the byte it is given) and a cold range.
+            for t in [temperature_byte(-25.0), temperature_byte(-10.0), below_zero] {
+                let id = table.choose(Family::Range, high, t, m as u8);
+                assert!(table.get(id).snowy, "{} at {t}, {m}", name(id));
+                let id = table.choose(Family::Plains, high - units(500.0), t, m as u8);
+                assert!(table.get(id).snowy, "{} at {t}, {m}", name(id));
+            }
+        }
+        // Not above the line: warmer than 0 degrees, lower than the snowline, or in the sea.
+        let alpine = table.choose(
+            Family::Range,
+            high,
+            temperature_byte(2.0),
+            moisture_byte(0.7),
+        );
+        assert_eq!(name(alpine), "Alpine highlands");
+        let low_cold = table.choose(
+            Family::Plains,
+            -units(SNOWLINE_METRES - 1.0),
+            temperature_byte(-2.0),
+            moisture_byte(0.2),
+        );
+        assert_eq!(name(low_cold), "Cold steppe");
+        // A family with no snow row (a valley, a coast) is chosen by distance as before.
+        let valley = table.choose(
+            Family::Valley,
+            high,
+            temperature_byte(-10.0),
+            moisture_byte(0.5),
+        );
+        assert!(!table.get(valley).snowy);
+        // The snow rows are the ones whose surface is snow.
+        let snowy: Vec<_> = table
+            .ids()
+            .filter(|&id| table.get(id).snowy)
+            .map(name)
+            .collect();
+        assert_eq!(snowy, ["Glacial peaks", "Snowy plains"]);
+    }
+
+    #[test]
+    fn the_hash_follows_every_edit_of_the_table() {
+        let base = parse(&built_in_text()).unwrap().content_hash();
+        assert_eq!(base, table().content_hash());
+        for (from, to) in [
+            (
+                "temperature = 12.0\nmoisture = 0.45",
+                "temperature = 12.5\nmoisture = 0.45",
+            ),
+            ("surface = \"sand\"", "surface = \"red sand\""),
+            (
+                "{ to = 12.0, material = \"clay\" }",
+                "{ to = 13.0, material = \"clay\" }",
+            ),
+            ("roughness = 0.65", "roughness = 0.66"),
+            ("name = \"Meadow\"", "name = \"Meadows\""),
+        ] {
+            assert!(built_in_text().contains(from), "{from}");
+            let edited = built_in_text().replacen(from, to, 1);
+            assert_ne!(parse(&edited).unwrap().content_hash(), base, "{from}");
+        }
+    }
+
+    #[test]
+    fn crlf_and_lf_are_the_same_table() {
+        let lf = built_in_text();
+        let crlf = lf.replace('\n', "\r\n");
+        assert_eq!(
+            parse(&crlf).expect("CRLF loads").content_hash(),
+            parse(&lf).unwrap().content_hash()
+        );
+    }
+
+    #[test]
+    fn a_missing_unknown_or_wrong_property_is_a_load_error() {
+        // The whole file with a property taken out of a row, put in that is not one, or made wrong.
+        let text = built_in_text();
+        for edited in [
+            text.replacen("bank = \"gravel\"\n", "", 1),
+            text.replacen("roughness = 0.8\n", "roughness = 0.8\nshine = 1\n", 1),
+            text.replacen("bank = \"gravel\"", "bank = \"granite dust\"", 1),
+            text.replacen("family = \"range\"", "family = \"mountain\"", 1),
+            text.replacen("moisture = 0.4\n", "moisture = 1.4\n", 1),
+            text.replacen("subsoil_depth = 4.0", "subsoil_depth = 0.2", 1),
+            text.replacen("name = \"Alpine highlands\"", "name = \"glacial PEAKS\"", 1),
+            text.replacen("sea_ice = false", "sea_ice = true", 1),
+            text.replacen("variant = []", "variant = [200, 100]", 1),
+            text.replacen("min_depth = 0.0", "min_depth = 20.0", 1),
+        ] {
+            assert!(parse(&edited).is_err(), "{}", &edited[..400]);
+        }
+        // A family with no row would leave texels with no Biome.
+        let no_coast: String = text.replace("family = \"coast\"", "family = \"plains\"");
+        assert!(matches!(
+            parse(&no_coast),
+            Err(LoadError::NoRow(Family::Coast))
+        ));
+    }
+}

@@ -731,10 +731,14 @@ fn every_edit_200_m_from_the_spawn_is_the_same_on_the_client_and_the_server_and_
     let edited = pair.server.store().content_hash();
     assert_ne!(edited, pristine);
     assert_eq!(pair.client.store().content_hash(), edited);
-    // What the Edits leave at the centre is the Material they place, not air (it was air on the
-    // smooth ground this was written on; the Edits are the same, the ground under their World-
-    // aligned shapes is not). The client and the server agree on it, which is the point.
-    assert_eq!(pair.client.store().voxel_at(0, centre), Some(Material(35)));
+    // What the Edits leave at the centre depends on the ground under their World-aligned shapes
+    // (air on the smooth ground this was written on, the Material they place on the eroded ground
+    // of #291, air again on the ground of #293's review). The client and the server agree on it,
+    // which is the point.
+    assert_eq!(
+        pair.client.store().voxel_at(0, centre),
+        pair.server.store().voxel_at(0, centre)
+    );
     assert!(read_alike(
         &pair.client.store(),
         pair.server.store(),
@@ -1344,7 +1348,9 @@ fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_an
 /// determinism jobs check (ADR 0003). The input of each tick is by the number of the tick and by
 /// nothing the character does. It climbs a wall and goes over its ledge, drops off the far side,
 /// climbs back over it, walks to a pond and swims across it, and then flies, boosts and lands.
-const GOLDEN_MODES: u64 = 0x5f9d_43b0_eaf6_1b69;
+/// It is the hash on the test Planet of #293 (the Spawn is clear of water): the run goes through
+/// every mode there as it did before, and only the ground it stands on moved.
+const GOLDEN_MODES: u64 = 0x8e89_9ca9_6a5d_de7f;
 
 /// FNV-1a over the bits of the state: the position, the velocity and the stamina, the mode and the
 /// two flags.
