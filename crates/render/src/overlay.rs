@@ -99,6 +99,9 @@ pub struct Info<'a> {
     /// for ([`Renderer::rt_note`](crate::Renderer::rt_note), #260): a restart is needed, the next
     /// launch makes the device without them, or the device could not be made with them.
     pub rt_note: Option<&'a str>,
+    /// How many GPU errors the device has had that nothing handled (#271): wgpu would have panicked,
+    /// the game logs the first few and counts the rest. Shown only when it is not 0.
+    pub gpu_errors: u64,
 }
 
 /// A time for the panel: milliseconds, or "n/a" where there is none.
@@ -177,6 +180,16 @@ fn rt_rows(ui: &mut egui::Ui, info: &Info, controls: &mut Controls) {
     }
     if let Some(note) = info.rt_note {
         ui.weak(note);
+    }
+    if info.gpu_errors > 0 {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!(
+                "GPU errors: {} (the log has the first {})",
+                info.gpu_errors,
+                crate::fallback::LOGGED_ERRORS
+            ),
+        );
     }
 }
 
@@ -510,6 +523,7 @@ mod tests {
             rt_active,
             rt_unavailable,
             rt_note: None,
+            gpu_errors: 0,
         }
     }
 
@@ -531,6 +545,16 @@ mod tests {
         info.rt_active = RtBackend::Hardware;
         let text = draw(&info, &mut setting);
         assert!(text.contains("until the next launch"), "{text}");
+    }
+
+    #[test]
+    fn the_panel_shows_the_count_of_gpu_errors_only_when_there_are_some() {
+        let (timings, cpu) = (Timings::default(), CpuBreakdown::default());
+        let mut info = info_with(&timings, &cpu, RtBackend::Hardware, None);
+        assert!(!draw(&info, &mut controls()).contains("GPU errors"));
+        info.gpu_errors = 12;
+        let text = draw(&info, &mut controls());
+        assert!(text.contains("GPU errors: 12"), "{text}");
     }
 
     #[test]
@@ -594,6 +618,7 @@ mod tests {
             rt_active: RtBackend::Hardware,
             rt_unavailable: None,
             rt_note: None,
+            gpu_errors: 0,
         };
         let text = draw(&info, &mut controls());
         assert!(text.contains("N: walk / noclip"), "{text}");
@@ -615,6 +640,7 @@ mod tests {
             rt_active: RtBackend::Hardware,
             rt_unavailable: None,
             rt_note: None,
+            gpu_errors: 0,
         };
         let text = draw(&info, &mut controls());
         for key in [
@@ -655,6 +681,7 @@ mod tests {
             rt_active: RtBackend::Hardware,
             rt_unavailable: None,
             rt_note: None,
+            gpu_errors: 0,
         };
         let text = draw(&info, &mut controls());
         for row in Row::ALL {
@@ -706,6 +733,7 @@ mod tests {
             rt_active: RtBackend::Hardware,
             rt_unavailable: None,
             rt_note: None,
+            gpu_errors: 0,
         };
         let text = draw(&info, &mut controls());
         for expected in [
@@ -748,6 +776,7 @@ mod tests {
             rt_active: RtBackend::Hardware,
             rt_unavailable: None,
             rt_note: None,
+            gpu_errors: 0,
         };
         let text = draw(&info, &mut controls());
         assert!(text.contains("GPU timers: not supported"), "{text}");
@@ -770,6 +799,7 @@ mod tests {
             rt_active: RtBackend::Hardware,
             rt_unavailable: None,
             rt_note: None,
+            gpu_errors: 0,
         };
         let mut controls = Controls {
             mode: Mode::Reference,

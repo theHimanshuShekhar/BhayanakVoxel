@@ -407,8 +407,14 @@ impl Offscreen {
         backend: RtBackend,
         hide_ray_queries: bool,
     ) -> Result<Self> {
-        let (adapter, device, queue, rt, _) =
+        let (adapter, device, queue, rt, rt_device) =
             request_gpu_for(shared_instance(), None, timers, backend, hide_ray_queries)?;
+        // A device that was made with fewer demands (the ray queries dropped, or the fewest, #271)
+        // is not the one that was asked for: say so, with the reason, so that a bench run that
+        // exits with no data on a machine like that explains itself.
+        if let Some(note) = rt_device.note(backend) {
+            eprintln!("bench device: {note}");
+        }
         let info = adapter.get_info();
         let info = GpuInfo {
             name: info.name,
