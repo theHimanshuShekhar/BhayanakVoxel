@@ -88,7 +88,7 @@ fn golden_brick_hashes() {
 /// map's algorithm is the same at every size.
 const WORLD_MAP_SIZE: u32 = 128;
 
-const WORLD_MAP_HASH: u64 = 0x2390d5851509c25d;
+const WORLD_MAP_HASH: u64 = 0x9097566568b5fc7d;
 
 #[test]
 fn golden_world_map_hash() {
@@ -106,15 +106,15 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([160002, 0, 0], Solid, 0xd97e511494bfdb25),
     ([0, 300000, 0], Solid, 0xd97e511494bfdb25),
     ([797329, 0, 0], Solid, 0xd97e511494bfdb25),
-    // Meadow, from the sky down: air, the ground, the strata and the boundaries between
+    // Cold steppe (it was a Meadow before the choice of #293's review), from the sky down: air, the ground, the strata and the boundaries between
     // them, and deep rock.
     ([314847, 603539, -420448], Air, 0x6ab05ef9aa8b9b25),
     ([314837, 603520, -420435], Air, 0x6ab05ef9aa8b9b25),
-    ([314836, 603519, -420434], Mixed, 0xd4f98a05b68d2645),
+    ([314836, 603519, -420434], Mixed, 0x2de2c76cc4574553),
     ([314834, 603516, -420432], Solid, 0xb3c594f58463b525),
-    ([314830, 603508, -420426], Solid, 0x6fa64afc62031525),
-    ([314822, 603492, -420415], Solid, 0xe0e4f56507851525),
-    ([314802, 603455, -420389], Solid, 0x4d3463ca4f10d325),
+    ([314830, 603508, -420426], Solid, 0x4a6835539d1e5b25),
+    ([314822, 603492, -420415], Solid, 0x4d3463ca4f10d325),
+    ([314802, 603455, -420389], Solid, 0x40312cd046acb525),
     ([314782, 603416, -420362], Solid, 0xd97e511494bfdb25),
     // The other Biomes of the Biome table (#293): Desert dunes (sand over sandstone over
     // limestone over shale), Snowy plains (snow over ice over gravel over shale over granite) and
@@ -155,7 +155,8 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([-29633, 791148, -38389], Mixed, 0x2a6272402b54f7db),
     ([-29633, 791147, -38389], Mixed, 0x0eed25106b48a08d),
     // Caves (#46), at the first mouth of the caves of each of two boxes of the map (the
-    // desert dunes and the arid peaks): the sky above a mouth, the mouth, a brick of ground
+    // desert dunes and the glacial peaks, which were the arid peaks before the choice of #293's
+    // review): the sky above a mouth, the mouth, a brick of ground
     // over the cave, and the strata below, which the caves did not change.
     ([160335, 221078, -751993], Air, 0x6ab05ef9aa8b9b25),
     ([160329, 221069, -751964], Air, 0x6ab05ef9aa8b9b25),
@@ -164,8 +165,8 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([160327, 221066, -751955], Solid, 0x0dc0fd820e036725),
     ([160321, 221058, -751927], Solid, 0xe0e4f56507851525),
     ([-321782, 566962, -467277], Air, 0x6ab05ef9aa8b9b25),
-    ([-321774, 566948, -467265], Mixed, 0x9fb93b56cbd1fe75),
-    ([-321771, 566942, -467260], Solid, 0x0dc0fd820e036725),
+    ([-321774, 566948, -467265], Mixed, 0x5c27342f56425bad),
+    ([-321771, 566942, -467260], Solid, 0x4a6835539d1e5b25),
     ([-321760, 566924, -467245], Solid, 0x40312cd046acb525),
     // Chambers, which are wide enough to be seen from further away: bricks wholly cave.
     ([155699, 215826, -754151], Air, 0x6ab05ef9aa8b9b25),
@@ -207,13 +208,14 @@ fn golden_caves_hash() {
     assert_eq!(actual, CAVES_GOLDEN, "actual {hex:?}");
 }
 
-/// Voxels around the ground that the region golden covers, and the ground: the temperate land
+/// Voxels around the ground that the region golden covers, and the ground: the cold steppe (a Meadow
+/// before the choice of #293's review)
 /// above, at the corner of its brick (which is within a brick of the ground).
 const REGION_REACH: i32 = 80;
 const REGION_GROUND: [f64; 3] = [2518688.0, 4828152.0, -3363472.0];
 
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0x3d9489a40742b5ff;
+const REGION_HASH: u64 = 0x0b0fd08906da6d88;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -222,9 +224,9 @@ fn planet() -> &'static Planet {
 
 /// The Spawn of this seed, to the bit (`f64::to_bits`): the same on every machine.
 const SPAWN_BITS: [u64; 3] = [
-    13928975958209607618,
-    4706915672353256353,
-    13923302356865728891,
+    4701924610081352360,
+    4704643731381082289,
+    4707061592328937725,
 ];
 
 #[test]
@@ -268,16 +270,16 @@ fn golden_region_hash() {
 /// in them, the sea, the sky and the interior did not.
 #[rustfmt::skip]
 const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
-    // Temperate land, from 5 cm Voxels up to orbit: a brick is 1.6 km across at level 12, 13 km at
+    // Cold steppe (it was a Meadow), from 5 cm Voxels up to orbit: a brick is 1.6 km across at level 12, 13 km at
     // level 15, 410 km at level 20, and at level 24 a Voxel is 840 km, which is wider than the
     // Planet, so it is air.
-    (2, [314836, 603519, -420434], Mixed, 0x084369c565f0c068),
-    (4, [314836, 603519, -420434], Mixed, 0xcdc4ef2a773dba1a),
-    (6, [314836, 603519, -420434], Mixed, 0xc7b03cd36026c5c0),
-    (9, [314836, 603519, -420434], Mixed, 0xe056961d92323c09),
-    (12, [314836, 603519, -420434], Mixed, 0x341f86b8df4d2077),
-    (15, [314836, 603519, -420434], Mixed, 0x4a63ac5856c36a1d),
-    (20, [314836, 603519, -420434], Mixed, 0xd45f5ccc97ca2359),
+    (2, [314836, 603519, -420434], Mixed, 0xe71312e9790ed95e),
+    (4, [314836, 603519, -420434], Mixed, 0x19b67c642febb73b),
+    (6, [314836, 603519, -420434], Mixed, 0x061d4f50838f333d),
+    (9, [314836, 603519, -420434], Mixed, 0xe787d7f365574cf1),
+    (12, [314836, 603519, -420434], Mixed, 0x9dc9d7728c1be901),
+    (15, [314836, 603519, -420434], Mixed, 0x02504e9cc0ad99b1),
+    (20, [314836, 603519, -420434], Mixed, 0xfd2ecb599ed9f21e),
     (24, [314836, 603519, -420434], Air, 0x6ab05ef9aa8b9b25),
     // The other Biomes, the sky above the land, the ocean, a coast and a polar sea.
     (3, [-84701, -796789, 56688], Mixed, 0x0511a1b0fcaebb50),
@@ -285,7 +287,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (3, [-457755, -343342, -565529], Mixed, 0x7bf182ad7160c949),
     (7, [-457755, -343342, -565529], Mixed, 0xf2b86a3519e862a4),
     (4, [-611036, 102746, 506424], Mixed, 0x4e187033520ca6a5),
-    (3, [314837, 603520, -420435], Mixed, 0x0f82bc019d52db5a),
+    (3, [314837, 603520, -420435], Mixed, 0x3c8c2639a60cb8e5),
     (5, [-704585, 367558, -91987], Mixed, 0xda5976fd34cc888d),
     (10, [-704585, 367558, -91987], Mixed, 0x43b8a7f4784868c9),
     (5, [-472297, 597676, -244375], Mixed, 0xa7812bd1c689f3d1),
@@ -297,8 +299,8 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (2, [160328, 221068, -751960], Mixed, 0xaa222d2f825c907d),
     (3, [160328, 221068, -751960], Mixed, 0xb66fa6bd3e33dbf5),
     (4, [160328, 221068, -751960], Mixed, 0x99c83e9a8ccabe00),
-    (3, [-321774, 566948, -467265], Mixed, 0xe1ac288217d77e85),
-    (4, [-321774, 566948, -467265], Mixed, 0xf4b8bfba03137c57),
+    (3, [-321774, 566948, -467265], Mixed, 0xfd44c8efb55aed28),
+    (4, [-321774, 566948, -467265], Mixed, 0xde9e63c47be043a4),
     (8, [160328, 221068, -751960], Mixed, 0xe352e5e38dec9fe0),
     // The core's edge. The molten core is 64 km, 1 280 000 Voxels, from the centre, which is
     // brick 92 376 along each axis of a diagonal (`under` is a brick of level 0). The level 2
@@ -367,8 +369,8 @@ const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [
 /// of it, before they are in any brick.
 const CRYSTALS_GOLDEN: [(usize, u64); 4] = [
     (15, 0x0c85f92a98042003),
-    (16, 0x58f55a7a7af0899d),
-    (177, 0x47bdb3a1614cd64f),
+    (15, 0xa80f44268efaade1),
+    (177, 0xcde9b53f58c79f53),
     (128, 0x71e1685fec211244),
 ];
 
@@ -400,10 +402,10 @@ const CRYSTAL_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (1, [358399, -141024, 109040], 45, 0xc0f9d367f4480219),
     (2, [179199, -70512, 54520], 9, 0x9a2ab493e8df7d09),
     (3, [89599, -35256, 27260], 2, 0x8f85d7d42c3b4d8d),
-    (0, [-539544, 457658, -375873], 257, 0x5c0cfd44e786021a),
-    (1, [-269772, 228829, -187937], 56, 0x7691c0175c0d2e6f),
-    (2, [-134886, 114414, -93969], 6, 0x1d0a1a6622565d40),
-    (3, [-67443, 57207, -46985], 1, 0x43b37ece23556f46),
+    (0, [-539544, 457658, -375873], 247, 0xa52b5016a9826c58),
+    (1, [-269772, 228829, -187937], 46, 0xf58169497aa8653f),
+    (2, [-134886, 114414, -93969], 7, 0x7000257485351651),
+    (3, [-67443, 57207, -46985], 1, 0x76defbb254378a0f),
     // Cave clusters.
     (0, [801837, -30144, 4368], 333, 0xfa964af5d7600c64),
     (1, [400918, -15072, 2184], 46, 0xf8d510c6ad0b9c49),

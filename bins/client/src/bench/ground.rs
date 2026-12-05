@@ -226,14 +226,15 @@ mod tests {
         };
         // The same map and relief give the same Spawn again.
         let stretch = Relief::of_metres(2_000.0, 1_000.0);
-        assert_eq!(spawn_on(48, Some(stretch)), spawn_on(48, Some(stretch)));
-        // Seed 48 of the test map is one whose Spawn moves with the relief (found by a scan of
-        // seeds 1 to 60 at 2, 4 and 12 km on the map of #293, whose Spawn is in a Biome of the
-        // table: seed 48 at 2 km, and no other; on the eroded map of #291 it was seed 51 at 2 km,
+        assert_eq!(spawn_on(62, Some(stretch)), spawn_on(62, Some(stretch)));
+        // Seed 62 of the test map is one whose Spawn moves with the relief (found by a scan of
+        // seeds 1 to 200 at 1, 2, 4 and 12 km on the map of #293 as its review changed the choice (the
+        // moisture weighs 0.3 and a snowline): seed 62 at 1 and 2 km is the first, and none of 1
+        // to 60 moves; before the review it was seed 48 at 2 km; on the eroded map of #291 it was seed 51 at 2 km,
         // and seeds 3 and 31 at 12 km; on the share 0.48 map of #290 seed 31, at 2 and at 4 km).
         assert!(
-            far(unit(spawn_on(48, None)), unit(spawn_on(48, Some(stretch)))),
-            "the Spawn of seed 48 did not move with the relief: the generator changed, and the \
+            far(unit(spawn_on(62, None)), unit(spawn_on(62, Some(stretch)))),
+            "the Spawn of seed 62 did not move with the relief: the generator changed, and the \
              seed that shows a Spawn that is picked again has to be found again"
         );
         // The bench's test Planet with a relief is on that map's Spawn, at that map's height

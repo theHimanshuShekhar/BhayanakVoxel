@@ -1496,12 +1496,12 @@ mod tests {
     /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
     /// multiple of a piece's rows, so that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0xb12b_6230_770e_f232),
-        (SEED, 128, TEST_RADIUS, 0x542f_fd12_73c0_54e1),
-        (SEED, 256, TEST_RADIUS, 0x6164_464c_a1b6_98d8),
-        (7, 100, TEST_RADIUS, 0x081c_36a2_c83f_d25c),
-        (SEED, 100, WORLD_RADIUS, 0x2b72_6275_bb05_ee2c),
-        (7, 64, WORLD_RADIUS / 2, 0xcf03_97a2_3a90_dcff),
+        (SEED, 64, TEST_RADIUS, 0xf27c_31a7_94a2_f84a),
+        (SEED, 128, TEST_RADIUS, 0x84e1_2989_d64c_31f4),
+        (SEED, 256, TEST_RADIUS, 0x8aae_1c1f_ac1a_309f),
+        (7, 100, TEST_RADIUS, 0xd4fe_d15f_3fc0_14e8),
+        (SEED, 100, WORLD_RADIUS, 0x5a4c_f342_762e_90fc),
+        (7, 64, WORLD_RADIUS / 2, 0xe3cc_389d_5ef3_5e64),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are

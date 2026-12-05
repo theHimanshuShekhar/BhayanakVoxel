@@ -12,14 +12,14 @@
 use brick_store::VOXELS_PER_METRE as VPM;
 use planet_gen::Tube;
 use planet_gen::biomes::{self, temperature_celsius};
-use planet_gen::planet::{Planet, tangents};
+use planet_gen::planet::{Planet, SPAWN_BIOMES, tangents};
 use planet_gen::world_map::{Fields, Regions, Texel};
 
 use super::{CavePalette, Hue, Key, Place, SHOTS, Shot, Stamp};
 
 /// The Biomes of temperate country (#293): what "temperate" meant of the four-kind map's land.
 pub(super) fn is_temperate(texel: &Texel) -> bool {
-    ["Meadow", "Temperate forest", "Lush valley"]
+    SPAWN_BIOMES
         .iter()
         .any(|name| biomes::table().find(name) == Some(texel.biome))
 }
@@ -319,6 +319,20 @@ fn forest_floor(planet: &Planet, spots: &[Spot]) -> (Found, [f64; 3]) {
             headings(s.ground(planet))
                 .iter()
                 .all(|w| rise(planet, s.ground(planet), *w, 25.0).abs() < 6.0)
+        })
+        .filter(|s| {
+            // The camera and the stamps stand on the ground and not in the water of a river or a
+            // lake (#292): the eye at the spot and 6 m on every way is in the open.
+            let at = s.ground(planet);
+            let open = |p: [f64; 3]| {
+                planet
+                    .voxel(brick_store::VoxelCoord(voxel(eye(planet, p, 1.6))))
+                    .is_none()
+            };
+            open(at)
+                && headings(at)
+                    .iter()
+                    .all(|w| open(along(planet, at, *w, 6.0)))
         })
         .max_by(|a, b| a.fields.drainage.total_cmp(&b.fields.drainage))
         .expect("temperate valley country near the Spawn");

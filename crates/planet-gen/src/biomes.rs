@@ -102,6 +102,9 @@ pub struct Biome {
     pub subsoil: Material,
     pub bedrock: Material,
     pub bank: Material,
+    /// Whether the surface is snow: the rows that land above the snowline takes
+    /// ([`BiomeTable::choose`]).
+    pub snowy: bool,
     /// The ground: (the depth in Voxels at which each layer ends, Material), topmost first: the
     /// surface, the subsoil, the bands, and the bedrock to [`STRATA_DEPTH`]. Deep rock is below.
     pub strata: Vec<(i32, Material)>,
@@ -158,6 +161,36 @@ pub fn moisture_byte(share: f64) -> u8 {
 /// The moisture a byte stands for, 0 to 1.
 pub fn moisture_share(byte: u8) -> f64 {
     f64::from(byte) / 255.0
+}
+
+/// What one byte of moisture weighs against one of temperature in the distance of
+/// [`BiomeTable::choose`], as a fraction, `MOISTURE_WEIGHT / TEMPERATURE_WEIGHT` of the two
+/// squares below. A temperature byte is 100 / 255 = 0.39 °C and a moisture byte 1 / 255, so a
+/// weight of 0.3 makes the whole moisture range (255 bytes) count as 76 temperature bytes, about
+/// 30 °C (owner, #293's review): a gap of 0.1 in moisture is 3 °C, and not 10 °C as with equal
+/// weights per byte.
+const TEMPERATURE_WEIGHT: i32 = 100;
+const MOISTURE_WEIGHT: i32 = 9;
+
+/// The snowline (#293's review, owner): land that is colder than 0 °C and at least this high above
+/// the sea, in metres, takes a snow Biome whatever its moisture, if its family has one (the range
+/// and the plains do: Glacial peaks, Snowy plains). Cold low land, as at the poles, is chosen by
+/// its Climate point, so that the cold steppe and the tundra are still there.
+pub const SNOWLINE_METRES: f64 = 1000.0;
+
+/// A number that holds the choice rule's constants, for the world map's cache key: the tiny map
+/// the key also holds may not have a texel that the rule moves.
+pub fn choice_key() -> u64 {
+    [
+        TEMPERATURE_WEIGHT as u64,
+        MOISTURE_WEIGHT as u64,
+        SNOWLINE_METRES.to_bits(),
+        u64::from(temperature_byte(0.0)),
+    ]
+    .into_iter()
+    .fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+        (h ^ v).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// The family whose rows a texel of `family` chooses among: a plateau takes the plains and a
@@ -279,6 +312,7 @@ impl BiomeTable {
                 subsoil: strata[1].1,
                 bedrock,
                 bank: material(&def.bank)?,
+                snowy: strata[0].1 == material("snow")?,
                 strata,
                 roughness: def.roughness,
                 sea_ice: def.sea_ice,
@@ -351,7 +385,9 @@ impl BiomeTable {
 
     /// The Biome of a texel of Landform `family` at the Climate point (`temperature`, `moisture`:
     /// the bytes a texel stores), under `depth` elevation units of sea (0 or less on land): the row
-    /// of the family nearest the point, and a tie goes to the first row. A plateau takes the
+    /// of the family nearest the point (the distance weighs a moisture byte at 0.3 of a temperature
+    /// byte: [`MOISTURE_WEIGHT`]), and a tie goes to the first row. Land colder than 0 °C and
+    /// [`SNOWLINE_METRES`] high takes the nearest snow row of its family, if it has one. A plateau takes the
     /// nearest plains row and a canyon the nearest valley row ([`stand_in`]). In the ocean the
     /// rows are those of the deepest class (`min_depth`) that `depth` reaches, so the shelf and the
     /// deep sea are told apart before the climate is.
@@ -367,12 +403,19 @@ impl BiomeTable {
         let distance = |row: &Biome| {
             let dt = i32::from(temperature) - i32::from(row.temperature);
             let dm = i32::from(moisture) - i32::from(row.moisture);
-            dt * dt + dm * dm
+            TEMPERATURE_WEIGHT * dt * dt + MOISTURE_WEIGHT * dm * dm
         };
+        // Above the snowline only the snow rows are in the running, if the family has any.
+        let above_the_snowline = stand_in(family) != Family::Ocean
+            && temperature < temperature_byte(0.0)
+            && depth <= -units(SNOWLINE_METRES)
+            && candidates
+                .iter()
+                .any(|&id| self.rows[usize::from(id)].snowy);
         let mut best = (i32::MAX, candidates[0]);
         for &id in candidates {
             let row = &self.rows[usize::from(id)];
-            if row.min_depth != class {
+            if row.min_depth != class || (above_the_snowline && !row.snowy) {
                 continue;
             }
             let d = distance(row);
@@ -557,6 +600,70 @@ mod tests {
             table.choose(Family::Valley, 0, t, m)
         );
         assert_eq!(name(table.choose(Family::Plains, 0, t, m)), "Meadow");
+    }
+
+    #[test]
+    fn moisture_weighs_its_whole_range_as_about_30_c_of_temperature() {
+        // The weights make the span of the moisture bytes count as 255 * 0.3 = 76 temperature
+        // bytes = 30 degrees (owner, #293's review).
+        let span = 255.0 * (f64::from(MOISTURE_WEIGHT) / f64::from(TEMPERATURE_WEIGHT)).sqrt();
+        let degrees = span * 100.0 / 255.0;
+        assert!((29.0..=31.0).contains(&degrees), "{degrees}");
+        let table = table();
+        let name = |id| table.get(id).name.as_str();
+        // Low land at -10 degrees and a moisture of 0.7: with a weight per byte that is equal
+        // the nearest plains row was the Temperate forest, 19 degrees warmer (a wet point is not
+        // a warm one); at 0.3 it is the Snowy plains, 8 degrees colder.
+        let (t, m) = (temperature_byte(-10.0), moisture_byte(0.7));
+        assert_eq!(name(table.choose(Family::Plains, 0, t, m)), "Snowy plains");
+    }
+
+    #[test]
+    fn above_the_snowline_a_snow_biome_is_chosen_whatever_the_moisture() {
+        let table = table();
+        let name = |id| table.get(id).name.as_str();
+        let high = -units(SNOWLINE_METRES);
+        let below_zero = temperature_byte(-1.0);
+        for m in (0..=255).step_by(5) {
+            // A summit of the tropics (its temperature is below 0 at the snowline: the lapse
+            // rate puts it there; the choice takes the byte it is given) and a cold range.
+            for t in [temperature_byte(-25.0), temperature_byte(-10.0), below_zero] {
+                let id = table.choose(Family::Range, high, t, m as u8);
+                assert!(table.get(id).snowy, "{} at {t}, {m}", name(id));
+                let id = table.choose(Family::Plains, high - units(500.0), t, m as u8);
+                assert!(table.get(id).snowy, "{} at {t}, {m}", name(id));
+            }
+        }
+        // Not above the line: warmer than 0 degrees, lower than the snowline, or in the sea.
+        let alpine = table.choose(
+            Family::Range,
+            high,
+            temperature_byte(2.0),
+            moisture_byte(0.7),
+        );
+        assert_eq!(name(alpine), "Alpine highlands");
+        let low_cold = table.choose(
+            Family::Plains,
+            -units(SNOWLINE_METRES - 1.0),
+            temperature_byte(-2.0),
+            moisture_byte(0.2),
+        );
+        assert_eq!(name(low_cold), "Cold steppe");
+        // A family with no snow row (a valley, a coast) is chosen by distance as before.
+        let valley = table.choose(
+            Family::Valley,
+            high,
+            temperature_byte(-10.0),
+            moisture_byte(0.5),
+        );
+        assert!(!table.get(valley).snowy);
+        // The snow rows are the ones whose surface is snow.
+        let snowy: Vec<_> = table
+            .ids()
+            .filter(|&id| table.get(id).snowy)
+            .map(name)
+            .collect();
+        assert_eq!(snowy, ["Glacial peaks", "Snowy plains"]);
     }
 
     #[test]

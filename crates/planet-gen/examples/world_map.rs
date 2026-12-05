@@ -21,7 +21,7 @@ use std::time::Instant;
 
 use brick_store::VOXELS_PER_METRE;
 use planet_gen::biomes::{self, temperature_celsius};
-use planet_gen::world_map::ErosionMode;
+use planet_gen::world_map::{self, ErosionMode};
 use planet_gen::world_map::{
     ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, NO_RECEIVER, PEAK, Regions, SEA_LEVEL, TRENCH,
     Texel, WORLD_RADIUS, WorldMap,
@@ -395,7 +395,6 @@ fn reach_of(map: &WorldMap, seed: &[bool], depth: u32) -> Vec<u32> {
     reach
 }
 
-/// What the PR reports of a map (#290).
 /// The shares of the Biomes (#293), by area: of the land for the land Biomes and of the sea for the
 /// ocean's, and the Climate of the land at 5/25/50/75/95%.
 fn biome_report(map: &WorldMap) {
@@ -432,6 +431,7 @@ fn biome_report(map: &WorldMap) {
             if ocean { "sea" } else { "land" }
         );
     }
+    snowline_report(map);
     temperature.sort_unstable();
     moisture.sort_unstable();
     let at = |v: &[u8], q: f64| v[((v.len() - 1) as f64 * q) as usize];
@@ -453,6 +453,78 @@ fn biome_report(map: &WorldMap) {
     );
 }
 
+/// The snowline's figures (#293's review), by area: how much of the tropical land above 4.6 km, of
+/// the land colder than -10 C and of the cold, wet land (colder than 0 C and wetter than 0.6) is
+/// a snow Biome, and the commonest Biome of each.
+fn snowline_report(map: &WorldMap) {
+    let table = biomes::table();
+    let size = map.size();
+    let cold = biomes::temperature_byte(-10.0);
+    let freezing = biomes::temperature_byte(0.0);
+    let wet = biomes::moisture_byte(0.6);
+    let metres =
+        |t: &Texel| f64::from(t.elevation) / f64::from(world_map::ELEVATION_UNITS_PER_METRE);
+    type Member<'a> = Box<dyn Fn(&Texel) -> bool + 'a>;
+    let sets: [(&str, Member); 4] = [
+        (
+            "tropical land above 4.6 km (20 C or warmer at the sea)",
+            Box::new(move |t| {
+                metres(t) > 4600.0
+                    && temperature_celsius(t.temperature) + 6.5 * metres(t) / 1000.0 >= 20.0
+            }),
+        ),
+        (
+            "land colder than -10 C",
+            Box::new(move |t| t.temperature < cold),
+        ),
+        (
+            "land colder than 0 C and wetter than 0.6",
+            Box::new(move |t| t.temperature < freezing && t.moisture > wet),
+        ),
+        (
+            "land above the snowline and colder than 0 C",
+            Box::new(move |t| metres(t) >= biomes::SNOWLINE_METRES && t.temperature < freezing),
+        ),
+    ];
+    for (name, member) in sets {
+        let mut area = vec![0.0f64; table.len()];
+        let mut total = 0.0;
+        for face in 0..6 {
+            for j in 0..size {
+                for i in 0..size {
+                    let t = map.texel(face, i, j);
+                    if !t.is_ocean() && member(&t) {
+                        let w = map.texel_area(i, j);
+                        area[usize::from(t.biome.0)] += w;
+                        total += w;
+                    }
+                }
+            }
+        }
+        let snow: f64 = table
+            .ids()
+            .filter(|&id| table.get(id).snowy)
+            .map(|id| area[usize::from(id.0)])
+            .sum();
+        let mut top: Vec<_> = table
+            .ids()
+            .map(|id| (area[usize::from(id.0)], id))
+            .collect();
+        top.sort_by(|a, b| b.0.total_cmp(&a.0));
+        println!(
+            "snowline: {name}: {:.1}% snow Biomes; {}",
+            100.0 * snow / total.max(1e-9),
+            top.iter()
+                .take(3)
+                .filter(|(a, _)| *a > 0.0)
+                .map(|(a, id)| format!("{} {:.0}%", table.get(*id).name, 100.0 * a / total))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+}
+
+/// What the PR reports of a map (#290).
 fn report(map: &WorldMap) {
     let size = map.size();
     let count = 6 * (size as usize).pow(2);

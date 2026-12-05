@@ -198,7 +198,7 @@ const SPAWN_ELEVATIONS: std::ops::RangeInclusive<i16> =
 const SPAWN_TRIES: u64 = 4096;
 
 /// The Biomes (by name in `biomes.toml`) that the Spawn's first choice is in: temperate country.
-const SPAWN_BIOMES: [&str; 3] = ["Meadow", "Temperate forest", "Lush valley"];
+pub const SPAWN_BIOMES: [&str; 3] = ["Meadow", "Temperate forest", "Lush valley"];
 
 /// Salt of the Spawn's tries, so that they are not the world map's own randomness.
 const SPAWN_SALT: u64 = 0x510e_527f_ade6_82d1;
@@ -630,7 +630,7 @@ impl Planet {
         if relief.bank && depth < rivers::BANK_DEPTH {
             // The bank of a river and the shore of a lake: one Material for now (#294 gives each
             // Biome its own), sand, or gravel where the Biome's surface is snow.
-            let snowy = biomes::table().get(biome()).surface == SNOW;
+            let snowy = biomes::table().get(biome()).snowy;
             return Some(if snowy { GRAVEL } else { SAND });
         }
         Some(at_depth(strata(biome()), depth))
@@ -2712,7 +2712,9 @@ mod tests {
         // from level 3 or 4, and the middle of one with ground in it is deep in the strata, but
         // the top of the ground is what is seen of it. This holds up to the level at which the
         // Voxels are wider than the country that the line goes down: beyond it, the Voxel at
-        // the top is another biome's.
+        // the top is another biome's (the first Meadow and the first Snowy plains of the test map, where the choice
+        // weighs the moisture at 0.3 and has a snowline, #293's review, are in smaller country:
+        // 8 and 6 levels, they were 9 and 9).
         let flat = |t: &Texel| t.rough < 100;
         let temperate =
             find(|t| t.biome == named("Meadow") && (120..240).contains(&t.elevation) && flat(t));
@@ -2726,8 +2728,8 @@ mod tests {
         let desert = find(|t| low(t, "Desert dunes"));
         let savanna = find(|t| low(t, "Savanna"));
         for (direction, top, levels) in [
-            (temperate, GRASSY_SOIL, 9),
-            (snow, SNOW, 9),
+            (temperate, GRASSY_SOIL, 8),
+            (snow, SNOW, 6),
             (desert, SAND, 7),
             (savanna, Material(21), 6),
         ] {

@@ -135,7 +135,7 @@ pub fn path_in(dir: &Path, seed: u64) -> PathBuf {
 /// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 15] = [
+    let numbers: [u64; 16] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
         landform::OCEAN_SHARE.to_bits(),
@@ -153,6 +153,7 @@ pub fn params_hash() -> u64 {
         // Climate point or Material moves texels the tiny map may not have).
         climate::key(),
         crate::biomes::table().content_hash(),
+        crate::biomes::choice_key(),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }
