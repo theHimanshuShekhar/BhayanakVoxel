@@ -1151,9 +1151,8 @@ fn drive(
     assert!(pair.server_state().identical(&pair.client_state()));
 }
 
-fn spot_pair(spot: &Spot, feet: [f64; 3]) -> Pair {
+fn spot_pair(feet: [f64; 3]) -> Pair {
     let mut pair = Pair::new(real_planet, None, 2);
-    let _ = spot;
     pair.spawn(feet);
     pair.run(1, 10, |_, _| MoveInput::default());
     pair
@@ -1162,7 +1161,7 @@ fn spot_pair(spot: &Spot, feet: [f64; 3]) -> Pair {
 #[test]
 fn the_client_and_the_server_agree_on_every_bit_of_climbing_a_wall_and_mantling_its_ledge() {
     let spot = Spot::new();
-    let mut pair = spot_pair(&spot, spot.at(0.0, 4.0));
+    let mut pair = spot_pair(spot.at(0.0, 4.0));
     pair.run(60, 1000, |_, _| MoveInput::default());
     // A block 4 m on a side, its near face 4.5 m ahead: a wall and a ledge 3 m up.
     pair.dig(spot.cube(Material(35), 40, 90.0 + 40.0, 20.0), true);
@@ -1203,7 +1202,7 @@ fn the_client_and_the_server_agree_on_every_bit_of_climbing_a_wall_and_mantling_
 fn the_client_and_the_server_agree_on_every_bit_of_hanging_on_until_the_stamina_is_out_and_falling()
 {
     let spot = Spot::new();
-    let mut pair = spot_pair(&spot, spot.at(0.0, 4.0));
+    let mut pair = spot_pair(spot.at(0.0, 4.0));
     pair.run(60, 1000, |_, _| MoveInput::default());
     pair.dig(spot.cube(Material(35), 40, 90.0 + 40.0, 20.0), true);
     pair.run(60, 1000, |_, _| MoveInput::default());
@@ -1251,7 +1250,7 @@ fn the_client_and_the_server_agree_on_every_bit_of_hanging_on_until_the_stamina_
 #[test]
 fn the_client_and_the_server_agree_on_every_bit_of_swimming_in_a_pond_and_getting_out_of_it() {
     let spot = Spot::new();
-    let mut pair = spot_pair(&spot, spot.at(0.0, 4.0));
+    let mut pair = spot_pair(spot.at(0.0, 4.0));
     pair.run(60, 1000, |_, _| MoveInput::default());
     // A pond: a block of water 4 m on a side whose bottom is 1 m under the ground.
     pair.dig(spot.cube(planet_gen::planet::WATER, 40, 100.0, 20.0), true);
@@ -1275,7 +1274,7 @@ fn the_client_and_the_server_agree_on_every_bit_of_swimming_in_a_pond_and_gettin
 #[test]
 fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_and_landing() {
     let spot = Spot::new();
-    let mut pair = spot_pair(&spot, spot.at(0.0, 4.0));
+    let mut pair = spot_pair(spot.at(0.0, 4.0));
     pair.run(60, 1000, |_, _| MoveInput::default());
     let mut modes = Modes::default();
     let fly = MoveInput {
@@ -1338,4 +1337,112 @@ fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_an
         modes.count("Fly") > 600 && modes.count("Walk") > 100,
         "{modes:?}"
     );
+}
+
+/// A scripted run through every mode, pinned: the client and the server agree on every bit of it
+/// (the same hash from both) and so does every machine, which is what CI's Linux and Windows
+/// determinism jobs check (ADR 0003). The input of each tick is by the number of the tick and by
+/// nothing the character does. It climbs a wall and goes over its ledge, drops off the far side,
+/// climbs back over it, walks to a pond and swims across it, and then flies, boosts and lands.
+const GOLDEN_MODES: u64 = 0x5f9d_43b0_eaf6_1b69;
+
+/// FNV-1a over the bits of the state: the position, the velocity and the stamina, the mode and the
+/// two flags.
+fn fingerprint_modes(hash: &mut u64, state: &BodyState) {
+    let words = state
+        .position
+        .into_iter()
+        .chain(state.velocity)
+        .chain([state.stamina])
+        .map(f64::to_bits)
+        .chain([
+            u64::from(state.grounded),
+            u64::from(state.crouching),
+            state.mode as u64,
+        ]);
+    for word in words {
+        for byte in word.to_le_bytes() {
+            *hash = (*hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
+fn the_run_through_every_mode() -> (u64, Modes) {
+    let spot = Spot::new();
+    let mut pair = spot_pair(spot.at(0.0, 4.0));
+    pair.run(60, 1000, |_, _| MoveInput::default());
+    // The Edits wait for each other: the server allows only so many Voxels a second.
+    pair.dig(spot.cube(Material(35), 40, 130.0, 20.0), true);
+    for _ in 0..600 {
+        pair.tick(MoveInput::default());
+    }
+    pair.dig(spot.cube(planet_gen::planet::WATER, 40, -100.0, 20.0), true);
+    for _ in 0..600 {
+        pair.tick(MoveInput::default());
+    }
+    assert_eq!((pair.client.pending(), pair.client.desyncs()), (0, 0));
+
+    let mut modes = Modes::default();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let back = MoveInput {
+        heading: spot.ahead.map(|c| -c),
+        ..spot.input()
+    };
+    let walk = MoveInput {
+        forward: 1,
+        ..spot.input()
+    };
+    let walk_back = MoveInput { forward: 1, ..back };
+    let fly = MoveInput {
+        fly: true,
+        ..spot.input()
+    };
+    let script: [(u64, MoveInput); 8] = [
+        (400, walk),
+        (900, walk_back),
+        (120, MoveInput { jump: true, ..fly }),
+        (120, MoveInput { forward: 1, ..fly }),
+        (
+            240,
+            MoveInput {
+                forward: 1,
+                run: true,
+                ..fly
+            },
+        ),
+        (60, fly),
+        (400, spot.input()),
+        (
+            200,
+            MoveInput {
+                crouch: true,
+                ..spot.input()
+            },
+        ),
+    ];
+    for (ticks, input) in script {
+        for i in 0..ticks {
+            pair.tick(input);
+            modes.note(&pair);
+            if i % 10 == 0 {
+                fingerprint_modes(&mut hash, &pair.server_state());
+            }
+        }
+    }
+    for _ in 0..=pair.lag {
+        pair.serve();
+    }
+    // At 50 m/s the client may be corrected (see the flight test); it ends in step regardless.
+    assert!(pair.server_state().identical(&pair.client_state()));
+    fingerprint_modes(&mut hash, &pair.server_state());
+    (hash, modes)
+}
+
+#[test]
+fn golden_the_client_and_the_server_agree_on_every_bit_of_a_run_through_every_mode() {
+    let (hash, modes) = the_run_through_every_mode();
+    for mode in ["Walk", "Climb", "Swim", "Fly"] {
+        assert!(modes.count(mode) > 30, "{mode}: {modes:?}");
+    }
+    assert_eq!(hash, GOLDEN_MODES, "actual {hash:#018x}");
 }
