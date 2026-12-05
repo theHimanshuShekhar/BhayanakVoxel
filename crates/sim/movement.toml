@@ -31,3 +31,31 @@ air_acceleration = 12.0
 
 # Fastest the character falls, in m/s.
 terminal_speed = 50.0
+
+# Swimming (in water Voxels): the character swims once water reaches this high above its feet, in
+# m (below that it wades), the speed in any direction, and how fast the velocity changes towards
+# the wanted one (m/s^2), so that it stops in a fraction of a second when the keys are let go, and
+# how fast the water slows a character that fell in, faster than it swims (m/s^2).
+swim_depth = 1.4
+swim_speed = 3.0
+swim_acceleration = 15.0
+swim_drag = 120.0
+
+# Climbing: the speed up, down or across a surface, and the angle from the Planet's radial up above
+# which a surface is climbed and not walked, in degrees (the same at every point of the Planet).
+# Holding towards a surface that is steeper clings to it.
+climb_speed = 1.5
+climb_angle = 60.0
+
+# Stamina runs from 1 (full) to 0. Climbing drains a full bar in this many seconds, and standing on
+# the ground fills an empty one in this many. At 0 the character lets go and falls, and it cannot
+# cling again before it has this much.
+stamina_seconds = 20.0
+stamina_regen_seconds = 5.0
+climb_start_stamina = 0.1
+
+# Flying: the speed, the boost (the run key) and how fast the velocity changes towards the wanted
+# one, in m/s^2. Generation is sized to keep up with the boost (decision in #14).
+fly_speed = 10.0
+fly_boost_speed = 50.0
+fly_acceleration = 40.0

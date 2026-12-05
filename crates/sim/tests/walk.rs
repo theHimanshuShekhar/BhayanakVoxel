@@ -296,6 +296,7 @@ fn script(i: u64) -> MoveInput {
         jump: i.is_multiple_of(83),
         run: i % 200 > 120,
         crouch: i % 310 > 270,
+        ..MoveInput::default()
     }
 }
 

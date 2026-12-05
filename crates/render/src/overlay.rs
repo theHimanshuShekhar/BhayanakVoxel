@@ -227,6 +227,9 @@ pub struct Hud<'a> {
     pub material: u16,
     /// How far the Dig being held has got, 0 to 1.
     pub dig: Option<f32>,
+    /// What is left of the stamina, 0 to 1, while the character is climbing (and `None` when it
+    /// is not, so there is no bar).
+    pub stamina: Option<f32>,
     /// The palette's search text, while the palette is open.
     pub palette: Option<&'a mut String>,
 }
@@ -276,6 +279,18 @@ pub fn hud(ctx: &Context, hud: Hud) -> Vec<HudEvent> {
             .interactable(false)
             .show(ctx, |ui| {
                 ui.add(egui::ProgressBar::new(progress).desired_width(120.0));
+            });
+    }
+    if let Some(stamina) = hud.stamina {
+        egui::Area::new(egui::Id::unique("stamina"))
+            .anchor(Align2::CENTER_CENTER, [0.0, 84.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.add(
+                    egui::ProgressBar::new(stamina.clamp(0.0, 1.0))
+                        .desired_width(120.0)
+                        .fill(Color32::from_rgb(214, 166, 52)),
+                );
             });
     }
     if let Some(query) = hud.palette {
@@ -426,7 +441,7 @@ pub fn show(ctx: &Context, info: &Info, controls: &mut Controls) {
                 ui.checkbox(&mut controls.stages.bloom, "bloom");
                 ui.checkbox(&mut controls.stages.smooth_normals, "smooth normals");
             });
-            ui.weak("N: walk / noclip, arrows: time of day, P: pause the clock, V: view, F1: hide, Esc: free the mouse");
+            ui.weak("N: walk / noclip, F: fly, arrows: time of day, P: pause the clock, V: view, F1: hide, Esc: free the mouse");
             ui.weak(TOOL_HELP);
         });
 }
@@ -817,6 +832,7 @@ mod tests {
                     status: "dig cube 210 cm",
                     material: 0,
                     dig,
+                    stamina: None,
                     palette,
                 },
             );
@@ -829,6 +845,41 @@ mod tests {
         let text = text_of(&output.shapes);
         output.drop_without_applying_deltas();
         text
+    }
+
+    /// How many shapes the HUD draws with this stamina.
+    fn hud_shapes(stamina: Option<f32>) -> usize {
+        let ctx = Context::default();
+        let mut run = |ctx: &Context| {
+            hud(
+                ctx,
+                Hud {
+                    slots: &[],
+                    selected: 0,
+                    status: "",
+                    material: 0,
+                    dig: None,
+                    stamina,
+                    palette: None,
+                },
+            );
+        };
+        for _ in 0..2 {
+            ctx.run_pass(RawInput::default(), &mut run)
+                .drop_without_applying_deltas();
+        }
+        let output = ctx.run_pass(RawInput::default(), &mut run);
+        let count = output.shapes.len();
+        output.drop_without_applying_deltas();
+        count
+    }
+
+    #[test]
+    fn the_stamina_bar_is_drawn_only_when_there_is_stamina_to_show() {
+        let none = hud_shapes(None);
+        assert!(hud_shapes(Some(0.5)) > none);
+        assert!(hud_shapes(Some(0.0)) > none);
+        assert_eq!(hud_shapes(None), none);
     }
 
     fn slots() -> Vec<String> {
@@ -876,6 +927,7 @@ mod tests {
                         status: "",
                         material: 0,
                         dig: Some(0.5),
+                        stamina: None,
                         palette: Some(&mut query),
                     },
                 );
