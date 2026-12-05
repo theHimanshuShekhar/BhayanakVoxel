@@ -23,7 +23,7 @@ use brick_store::{BrickStore, VOXELS_PER_METRE};
 use planet_gen::planet::Planet;
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 use render::LocalFrame;
-use render::daylight::hero_time_of_day;
+use render::daylight::{HERO_LATITUDE_DEGREES, PINNED_DATE, YEAR_DAYS, hero_time_of_day};
 use render::lod::Bands;
 use render::sun::DEFAULT_ANGULAR_RADIUS;
 use render::{Camera, DaySky, Look, NormalBias, Offscreen, Resolution, Stages, Sun, ToneCurve};
@@ -67,9 +67,10 @@ fn day_times() -> [(&'static str, f64); 5] {
     ]
 }
 
-const USAGE: &str = "usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day] [--untinted] [--shot NAME]...\n  \
+const USAGE: &str = "usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day] [--date N] [--latitude DEG] [--untinted] [--shot NAME]...\n  \
 --day (#203): instead of the combinations, the world clock's sky at dawn, the golden hour, noon, dusk and night\n  \
-(Reference and settled Primary) from the meadow, from orbit (the Zoom's far end) and in the cyan crystal cave\n  \
+(Reference and settled Primary) at day 3 (late spring) and the hero latitude, or at --date N (0 to 15 from the spring\n  \
+equinox) and --latitude DEG (#339), from the meadow, from orbit (the Zoom's far end) and in the cyan crystal cave\n  \
 (on lavapipe: client lookdev --out DIR --day --size 480x270 --spp 16)\n  \
 the 4090: client.exe lookdev --out DIR [--compare OLD_SHEET_DIR]   (1280x720, 64 spp)\n  \
 --gi (#54): instead of the combinations, each shot (and the emissive room) at the game's settings as the Reference\n  \
@@ -165,6 +166,13 @@ pub struct Options {
     /// The day sheet (#203): the sky of the world clock at dawn, the golden hour, noon, dusk and
     /// night, in both views, from the ground, from orbit and in a cave, in place of the combinations.
     pub day: bool,
+    /// The date of the Year (0 to 15, counted from the spring equinox) and the latitude, in degrees,
+    /// that the day sheet's sky is of (#339). They default to the pinned ones: day 3, late spring,
+    /// at the hero latitude, where the sky is today's to within a fifth of a degree at the golden
+    /// hour. The date is a jump of the World clock's date and the latitude is the point under the
+    /// camera's, for a look at the winter sun or a sky over a pole.
+    pub date: u32,
+    pub latitude: f64,
     /// The GI sheet (#54): each shot, and the emissive room, as the Reference has it, as Primary was
     /// with the flat ambient, and as Primary is with the radiance cache, in place of the
     /// combinations.
@@ -191,6 +199,8 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         descent_frames: 12,
         atmosphere: false,
         day: false,
+        date: PINNED_DATE,
+        latitude: HERO_LATITUDE_DEGREES,
         gi: false,
         untinted: false,
         only: Vec::new(),
@@ -219,6 +229,24 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--short" => options.short = true,
             "--atmosphere" => options.atmosphere = true,
             "--day" => options.day = true,
+            "--date" => {
+                let date: u32 = value("a day of the Year")?
+                    .parse()
+                    .map_err(|_| "--date is a day of the Year, 0 to 15")?;
+                if date >= YEAR_DAYS {
+                    return Err(format!("--date is a day of the Year, 0 to 15\n{USAGE}"));
+                }
+                options.date = date;
+            }
+            "--latitude" => {
+                let latitude: f64 = value("degrees")?
+                    .parse()
+                    .map_err(|_| "--latitude is degrees, -90 to 90")?;
+                if !(-90.0..=90.0).contains(&latitude) {
+                    return Err(format!("--latitude is degrees, -90 to 90\n{USAGE}"));
+                }
+                options.latitude = latitude;
+            }
             "--gi" => options.gi = true,
             "--untinted" => options.untinted = true,
             "--tour" => options.tour = true,
@@ -951,7 +979,7 @@ fn day_strip(
     for (view, reference) in [("reference", true), ("primary", false)] {
         for (name, time) in day_times() {
             let t = Instant::now();
-            let sky = DaySky::at(time);
+            let sky = DaySky::on(time, options.date, options.latitude);
             gpu.set_sky_frame(Some(sky_frame(&camera, &sky, name == "night")));
             gpu.set_day_sky(sky, true);
             let image = if reference {
@@ -1330,6 +1358,34 @@ mod tests {
         assert!(parse(args(&["--out", "d", "--size", "big"])).is_err());
         assert!(parse(args(&["--out", "d", "--spp", "0"])).is_err());
         assert!(parse(args(&["--out", "d", "--nope"])).is_err());
+    }
+
+    #[test]
+    fn the_day_sheet_pins_late_spring_at_the_hero_latitude_and_the_date_and_latitude_jump() {
+        let o = parse(args(&["--out", "d", "--day"])).unwrap();
+        assert_eq!((o.date, o.latitude), (3, HERO_LATITUDE_DEGREES));
+        let o = parse(args(&[
+            "--out",
+            "d",
+            "--day",
+            "--date",
+            "12",
+            "--latitude",
+            "-45.5",
+        ]))
+        .unwrap();
+        assert_eq!((o.date, o.latitude), (12, -45.5));
+        for bad in [
+            &["--date", "16"][..],
+            &["--date", "-1"],
+            &["--date", "x"],
+            &["--latitude", "91"],
+            &["--latitude", "nan"],
+        ] {
+            let mut a = vec!["--out", "d"];
+            a.extend_from_slice(bad);
+            assert!(parse(args(&a)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

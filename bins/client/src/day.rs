@@ -88,6 +88,7 @@ impl<K: PartialEq> DayClock<K> {
 mod tests {
     use super::*;
     use crate::world::STILL_FRAMES;
+    use render::daylight::HERO_LATITUDE_DEGREES;
 
     /// A day of the default half hour and frames of a sixtieth of a second: a step of the sun far
     /// under a jump's 2 degrees.
@@ -255,5 +256,57 @@ mod tests {
                 "frame {camera}"
             );
         }
+    }
+
+    #[test]
+    fn the_renderers_year_is_the_clocks_and_a_new_planets_date_is_the_pinned_one() {
+        assert_eq!(render::daylight::YEAR_DAYS, sim::YEAR_DAYS);
+        assert_eq!(
+            u64::from(render::daylight::PINNED_DATE),
+            sim::NEW_PLANET_DAY
+        );
+        assert_eq!(u64::from(clock().clock().date()), sim::NEW_PLANET_DAY);
+    }
+
+    #[test]
+    fn the_sky_is_the_dates_and_the_latitudes_and_a_date_jump_is_one_jump_of_the_sun() {
+        let mut day = clock();
+        let summer = day.frame(FRAME, 0, Mode::Primary, 45.0).sky;
+        day.clock_mut().set_date(12);
+        let winter = day.frame(FRAME, 0, Mode::Primary, 45.0);
+        assert!(winter.jumped);
+        // The same time of day and place, the other solstice: the sun is lower at noon's hour.
+        assert!(
+            winter.sky.sun[1] < summer.sun[1] - 0.3,
+            "{:?} {:?}",
+            winter.sky,
+            summer
+        );
+        assert!(!day.frame(FRAME, 0, Mode::Primary, 45.0).jumped);
+        // The latitude is the camera's: a step of it is a different sky at the same clock.
+        let south = day.frame(FRAME, 0, Mode::Primary, -45.0);
+        assert!(south.sky.sun[1] > winter.sky.sun[1] + 0.3);
+        // Setting the time of day keeps the date.
+        day.clock_mut().set_time_of_day(0.9);
+        assert_eq!(day.clock().date(), 12);
+    }
+
+    #[test]
+    fn a_new_planet_starts_at_the_spawns_golden_hour_of_the_pinned_date() {
+        for latitude in [0.0, 30.0, HERO_LATITUDE_DEGREES, -40.0, 75.0] {
+            let t = crate::start_time_of_day(latitude);
+            let sky = render::DaySky::on(t, render::daylight::PINNED_DATE, latitude);
+            assert!(
+                (sky.sun_elevation_degrees() - 8.0).abs() < 0.05,
+                "{latitude}"
+            );
+            assert!(t < 0.5, "a morning: {latitude} {t}");
+        }
+        // At the hero latitude it is the mirror of the hero time to within a minute of the day.
+        let t = crate::start_time_of_day(HERO_LATITUDE_DEGREES);
+        assert!(
+            (t - (1.0 - render::daylight::hero_time_of_day())).abs() < 0.001,
+            "{t}"
+        );
     }
 }
