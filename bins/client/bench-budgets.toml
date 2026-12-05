@@ -147,7 +147,8 @@ reference = 3.0
 # layers, from orbit), at the output resolution of the bench. Each case's `clouds` pass is held to its mean,
 # and each case's frame to the real-time mode's p99. Every key is needed.
 [clouds]
-# The pass's mean over a case on the default profile, at the ceiling of the tiers (the 4090).
+# The pass's mean over a case on the default profile, at the ceiling of the tiers (the 4090: half
+# resolution). The pass includes the copy of its result over the lit image.
 mean_ms = 2.0
 # The same under `--profile low-end`, where the pass is at the floor: quarter resolution, one
 # octave, no density cache, no shadow map. 0.25 ms of floor work on the 4090 is about 3 ms on a

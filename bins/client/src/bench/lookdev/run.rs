@@ -304,7 +304,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--weather-time" => {
                 weather_time = Some(
                     value("seconds")?
-                        .parse::<f32>()
+                        .parse::<f64>()
                         .ok()
                         .filter(|t| t.is_finite() && *t >= 0.0)
                         .ok_or(format!("--weather-time is seconds, not below 0\n{USAGE}"))?,

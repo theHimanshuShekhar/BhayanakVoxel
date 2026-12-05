@@ -10,7 +10,7 @@
 use render::{Regime, Weather, WeatherOverride};
 
 /// Seconds one press of the scrub keys moves the Weather's time by.
-pub const TIME_STEP_S: f32 = 60.0;
+pub const TIME_STEP_S: f64 = 60.0;
 /// How much one press of the cover keys changes the cover by.
 pub const COVER_STEP: f32 = 0.1;
 
@@ -32,15 +32,18 @@ pub struct Controls {
     pub cover: f32,
     /// The index into [`WINDS`].
     pub wind: usize,
-    pub time_s: f32,
+    /// Seconds, an f64: stepped by a frame's time every frame, an f32 stops at about 73 hours.
+    pub time_s: f64,
     pub paused: bool,
 }
 
 impl Default for Controls {
-    /// A fair sky of broken cumulus in a breeze: the stand-in for the seeded Weather.
+    /// A clear sky, so that the game window runs no cloud pass until it has been measured (the
+    /// 4090's run of #335) and the look is tuned (slice 1d): `K` turns the clouds on, at a fair sky
+    /// of broken cumulus in a breeze, the stand-in for the seeded Weather.
     fn default() -> Self {
         Self {
-            clear: false,
+            clear: true,
             regime: Regime::Cumulus,
             cover: Regime::Cumulus.default_cover(),
             wind: 1,
@@ -67,7 +70,7 @@ impl Controls {
     /// A frame of `dt` seconds: the Weather's time runs, unless it is held.
     pub fn step(&mut self, dt: f64) {
         if !self.paused {
-            self.time_s += dt as f32;
+            self.time_s += dt;
         }
     }
 
@@ -92,7 +95,7 @@ impl Controls {
 
     /// Moves the Weather's time by `steps` of [`TIME_STEP_S`] (negative goes back; never below 0).
     pub fn scrub(&mut self, steps: i32) {
-        self.time_s = (self.time_s + steps as f32 * TIME_STEP_S).max(0.0);
+        self.time_s = (self.time_s + f64::from(steps) * TIME_STEP_S).max(0.0);
     }
 
     pub fn toggle_pause(&mut self) {
@@ -120,8 +123,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_is_a_fair_sky_of_cumulus_that_the_clear_switch_turns_off() {
+    fn the_default_is_a_clear_sky_and_the_switch_turns_on_a_fair_sky_of_cumulus() {
         let mut c = Controls::default();
+        assert_eq!(
+            c.weather(),
+            Weather::Clear,
+            "no cloud pass until it is measured"
+        );
+        c.toggle_clear();
         match c.weather() {
             Weather::Override(w) => {
                 assert_eq!(w.regime, Regime::Cumulus);
@@ -134,6 +143,20 @@ mod tests {
         assert_eq!(c.weather(), Weather::Clear);
         c.toggle_clear();
         assert!(!c.weather().is_clear());
+    }
+
+    #[test]
+    fn the_time_keeps_a_frames_steps_after_days() {
+        // 80 hours in: an f32 would add nothing of a 8 ms frame (its spacing there is 0.03 s).
+        let mut c = Controls {
+            time_s: 80.0 * 3600.0,
+            ..Controls::default()
+        };
+        let start = c.time_s;
+        for _ in 0..1000 {
+            c.step(1.0 / 120.0);
+        }
+        assert!((c.time_s - start - 1000.0 / 120.0).abs() < 1e-6);
     }
 
     #[test]

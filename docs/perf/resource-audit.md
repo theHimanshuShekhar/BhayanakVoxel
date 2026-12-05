@@ -419,18 +419,25 @@ For the owner. None is filed (the ticket said to list them).
     would bring the peak under the gate: that is #296's rule (a valley with a range in view), and
     the 4090 run decides whether 521 MiB matters before it.
 
-13. **The cloud pass's tier is read from the profile's threads and ray queries, not from the GPU (#335):**
-    `CloudTier::for_machine` takes the floor (quarter resolution, one octave, 40 steps and 4 light steps,
-    no density cache, no shadow map) on the low-end profile or an adapter with no ray queries (the compute
-    tracer's class of GPU), and the ceiling of this slice (the same resolution and octave, 64 steps and 6
-    light steps) otherwise. Both ends are tested (`clouds::tests`), and `passes[clouds]` is held at 0.25 ms
-    at the floor and 2.0 ms at the ceiling (`[clouds]` in `bench-budgets.toml`). It is a proxy: a machine
-    with ray queries and a weak GPU, or a big GPU without them, gets the wrong tier, and the 4 GB of video
-    memory is not read (item 2). **Follow-up:** the adaptive controller of slice 1c (#337) steps the tier
-    by the pass's measured time, with a cap, which replaces the proxy; the resolution, octaves, density
-    cache and shadow map scale up from the floor there. The pass's memory is 1.4 MB at 256 x 144 (the
-    noise texture 1 MiB, and the history and the marched image at a sixteenth of the pixels), so at
-    1280 x 720 about 4 MB: not measured on a machine.
+13. **The cloud pass's tier is read from the profile's threads and the adapter's ray queries, not from its video memory (#335):**
+    `CloudTier::for_machine(profile, adapter_ray_queries)` takes the floor (quarter resolution, one octave, 40
+    steps and 4 light steps, no density cache, no shadow map) on the low-end profile (4 threads or fewer, or
+    `--no-ray-queries`) or **an adapter that has no ray queries** (a GTX 1650, an RX 570: the compute tracer's
+    class of GPU), and the ceiling of this slice (**half** resolution, the same octave, 64 steps and 6 light
+    steps) otherwise. The adapter's answer is `RtDevice::unavailable`, which the offscreen context and the window
+    hand to the tracer; the profile's `ray_queries` only says they are allowed. A player who picks the compute
+    backend on a capable GPU keeps the ceiling (the setting is not the GPU), and the tier is read when it is
+    used, so a backend switch cannot carry the old one. Tested at both ends (`clouds::tests`,
+    `crates/render/tests/clouds.rs`); `passes[clouds]` is held at 0.25 ms at the floor and 2.0 ms at the
+    ceiling (`[clouds]` in `bench-budgets.toml`, the pass including its copy over the lit image). It is a
+    proxy: a machine with ray queries and a weak GPU gets the ceiling, and the 4 GB of video memory is not read
+    (item 2). **Follow-up:** the adaptive controller of slice 1c (#337) steps the tier by the pass's measured
+    time, with a cap, which replaces the proxy; the resolution, octaves, density cache and shadow map scale up
+    from the floor there. The pass's memory is 1.4 MB at 256 x 144 at the floor (the noise texture 1 MiB, and
+    the history and the marched image at a sixteenth of the pixels; at the ceiling the images are four times
+    that), so at 1280 x 720 about 4 MB (about 10 MB at the ceiling): not measured on a machine. It is freed
+    when the Weather goes back to clear. **Not fixed:** the serial CPU part is nothing (one uniform write); the
+    GPU time of the ceiling at half resolution is unmeasured until the 4090's run.
 
 ## What the 4090 run has to report
 
