@@ -70,6 +70,131 @@ fn the_gradient_bound_is_proved_on_a_grid() {
     assert!(GRADIENT_BOUND < 3f64.sqrt() * AXIS_GRADIENT_BOUND + 0.01);
 }
 
+/// A deterministic stream of numbers in `[0, 1)`.
+fn stream(state: &mut u64) -> f64 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    (*state >> 11) as f64 / 9_007_199_254_740_992.0
+}
+
+#[test]
+fn the_interval_range_holds_at_every_lattice_point_of_a_box_in_one_cell() {
+    let (mut checked, mut width, mut samples_width) = (0, 0.0, 0.0);
+    for k in 0..1_500u64 {
+        let cell = 1 << (3 + k % 9);
+        let low = lattice_point(k, 1 << 20);
+        let extent = 1 + (mix(k + 77) % (cell as u64 / 4 + 1).min(24)) as i32;
+        let in_cell = |l: i32| (l | (cell - 1)) - l;
+        let high: [i32; 3] = std::array::from_fn(|a| low[a] + extent.min(in_cell(low[a])));
+        let seed = 100 + k % 7;
+        let (lo, hi) = lattice_range(seed, low, high, cell, &mut GradientCache::default()).unwrap();
+        let (mut least, mut greatest) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut cache = GradientCache::default();
+        for x in low[0]..=high[0] {
+            for y in low[1]..=high[1] {
+                for z in low[2]..=high[2] {
+                    let n = lattice_gradient(seed, [x, y, z], cell, &mut cache);
+                    assert!(lo <= n && n <= hi, "{k}: {lo} {n} {hi}");
+                    least = least.min(n);
+                    greatest = greatest.max(n);
+                    checked += 1;
+                }
+            }
+        }
+        width += hi - lo;
+        samples_width += greatest - least;
+    }
+    assert!(checked > 10_000, "{checked}");
+    // Not far above what the box really holds.
+    assert!(width < 4.0 * samples_width, "{width} {samples_width}");
+    // A box across cells is not given one.
+    assert!(lattice_range(1, [30, 0, 0], [40, 0, 0], 32, &mut GradientCache::default()).is_none());
+}
+
+#[test]
+fn the_taylor_range_holds_at_every_lattice_point_of_a_small_box_and_is_tight() {
+    let (mut checked, mut width, mut samples_width) = (0, 0.0, 0.0);
+    for k in 0..1_500u64 {
+        let cell = 1 << (7 + k % 5);
+        let low = lattice_point(k, 1 << 20);
+        let extent = 1 + (mix(k + 5) % 12) as i32;
+        let in_cell = |l: i32| (l | (cell - 1)) - l;
+        let high: [i32; 3] = std::array::from_fn(|a| low[a] + extent.min(in_cell(low[a])));
+        let seed = 200 + k % 5;
+        let (lo, hi) =
+            lattice_taylor(seed, low, high, cell, &mut GradientCache::default()).unwrap();
+        let (mut least, mut greatest) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut cache = GradientCache::default();
+        for x in low[0]..=high[0] {
+            for y in low[1]..=high[1] {
+                for z in low[2]..=high[2] {
+                    let n = lattice_gradient(seed, [x, y, z], cell, &mut cache);
+                    assert!(lo <= n && n <= hi, "{k}: {lo} {n} {hi}");
+                    least = least.min(n);
+                    greatest = greatest.max(n);
+                    checked += 1;
+                }
+            }
+        }
+        width += hi - lo;
+        samples_width += greatest - least;
+    }
+    assert!(checked > 10_000, "{checked}");
+    // Boxes of at most 12 points in cells of 128 and up: within a few times what they hold.
+    assert!(width < 4.0 * samples_width, "{width} {samples_width}");
+    assert!(lattice_taylor(1, [30, 0, 0], [40, 0, 0], 32, &mut GradientCache::default()).is_none());
+}
+
+#[test]
+fn the_hessian_bound_holds_by_finite_differences() {
+    // The second difference along a unit direction `v`, over `h²`, is `vᵀ H v` up to `O(h²)`:
+    // never above the largest eigenvalue of the Hessian, which is what `HESSIAN_BOUND` bounds.
+    let mut state = 7;
+    let h = 1e-3;
+    let mut largest = 0.0f64;
+    for k in 0..200_000 {
+        let p = [0, 1, 2].map(|_| 40.0 * stream(&mut state) - 20.0);
+        let v = [0, 1, 2].map(|_| stream(&mut state) - 0.5);
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let v = v.map(|c| c / len);
+        let at = |t: f64| gradient(11 + k % 5, [0, 1, 2].map(|i| p[i] + t * v[i]));
+        let second = (at(h) - 2.0 * at(0.0) + at(-h)).abs() / (h * h);
+        largest = largest.max(second);
+    }
+    assert!(largest < HESSIAN_BOUND, "{largest}");
+    // Not vacuous: the largest is within an order of magnitude of the constant.
+    assert!(largest > HESSIAN_BOUND / 20.0, "{largest}");
+}
+
+#[test]
+fn the_second_order_bound_holds_over_boxes_and_beats_the_first_order_one_when_small() {
+    let mut state = 3;
+    let (mut second_total, mut first_total) = (0.0, 0.0);
+    for k in 0..4_000 {
+        let c = [0, 1, 2].map(|_| 60.0 * stream(&mut state) - 30.0);
+        // Half-extents up to 0.05 of a cell: a brick in one of the finest octaves' cells.
+        let r = stream(&mut state) * 0.05 + 0.002;
+        let r = [
+            r,
+            r * (0.2 + stream(&mut state)),
+            r * (0.2 + stream(&mut state)),
+        ];
+        let half = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
+        let (value, grad) = gradient_d(5 + k % 3, c);
+        let (lo, hi) = centre_gradient_hessian(value, grad, HESSIAN_BOUND, half);
+        for _ in 0..40 {
+            let x = [0, 1, 2].map(|i| c[i] + r[i] * (2.0 * stream(&mut state) - 1.0));
+            let n = gradient(5 + k % 3, x);
+            assert!(lo <= n && n <= hi, "{k}: {lo} {n} {hi}");
+        }
+        let (flo, fhi) = centre_plus_gradient(value, GRADIENT_BOUND, half);
+        second_total += hi - lo;
+        first_total += fhi - flo;
+    }
+    assert!(second_total < first_total, "{second_total} {first_total}");
+}
+
 #[test]
 fn the_value_bound_follows_from_the_mean_square_distance() {
     // e(x) = (1 − u) x² + u (1 − x)² ≤ 1/4, so |n| ≤ √2 √(3/4) = √(3/2).
@@ -981,4 +1106,71 @@ fn the_check_is_exact_at_the_edge_of_the_box_and_refuses_what_is_beyond_it() {
     assert!(at(3.0 * secant, 3.0 * secant).is_ok());
     assert!(at(3.0 * secant * (1.0 + 1e-12), 0.0).is_err());
     assert!(at(0.0, -1e-300).is_err());
+}
+
+/// Eight hashed corner vectors of length at most `m` (the sphere's, and some on its axes).
+fn corner_vectors(i: u64, m: f64) -> [[f64; 3]; 8] {
+    std::array::from_fn(|c| {
+        let v = unit_vector(i * 8 + c as u64);
+        let length = m * if c % 3 == 0 {
+            1.0
+        } else {
+            unit(i * 8 + c as u64 + 1_000_003)
+        };
+        v.map(|x| x * length)
+    })
+}
+
+/// A blend of vectors that are not the table's (#295): within `UNIT_VALUE_BOUND · m`, with the
+/// gradient of `blend_cell_d` the finite differences of `blend_cell` and within
+/// `GRADIENT_BOUND · m`, and the Taylor margin over a box holding every point of it, from any
+/// centre in the cell.
+#[test]
+fn the_blend_of_vectors_is_within_its_bounds_and_its_gradient_and_margin_hold() {
+    let (mut worst_value, mut worst_gradient) = (0.0f64, 0.0f64);
+    for i in 0..200u64 {
+        let m = [1.0, 0.7, 0.2][i as usize % 3];
+        let v = corner_vectors(i, m);
+        for k in 0..40u64 {
+            let f = point(i * 100 + k + 5, 0.5).map(|c| c + 0.5);
+            let n = blend_cell(&v, f);
+            let (nd, g) = blend_cell_d(&v, f);
+            assert_eq!(n.to_bits(), nd.to_bits());
+            worst_value = worst_value.max(n.abs() / m);
+            worst_gradient = worst_gradient.max(norm(g) / m);
+            assert!(n.abs() <= UNIT_VALUE_BOUND * m, "{n} {m}");
+            assert!(norm(g) <= GRADIENT_BOUND * m, "{g:?} {m}");
+            // The analytic gradient against central differences.
+            let h = 1e-6;
+            for a in 0..3 {
+                let (mut up, mut down) = (f, f);
+                up[a] += h;
+                down[a] -= h;
+                let fd = (blend_cell(&v, up) - blend_cell(&v, down)) / (2.0 * h);
+                assert!(
+                    (fd - g[a]).abs() < 1e-5 * (1.0 + g[a].abs()),
+                    "{fd} {}",
+                    g[a]
+                );
+            }
+            // The margin of a box about `f` that stays in the cell.
+            let r = point(i * 100 + k + 77, 0.05).map(f64::abs);
+            let margin = taylor_margin(g, r, m);
+            for corner in 0..27 {
+                let at: [f64; 3] = std::array::from_fn(|a| {
+                    (f[a] + r[a] * f64::from(corner / 3i32.pow(a as u32) % 3 - 1)).clamp(0.0, 1.0)
+                });
+                let inside = (0..3).all(|a| (at[a] - f[a]).abs() <= r[a] + 1e-12);
+                if inside {
+                    assert!((blend_cell(&v, at) - n).abs() <= margin, "{i} {k} {margin}");
+                }
+            }
+        }
+    }
+    // The bounds are not vacuous: the value reaches over half of its bound and the gradient a
+    // good part of its.
+    assert!(
+        worst_value > 0.4 && worst_gradient > 1.0,
+        "{worst_value} {worst_gradient}"
+    );
 }
