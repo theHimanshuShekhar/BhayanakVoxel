@@ -1355,20 +1355,36 @@ fn the_boost_is_flown_at_45_m_s_or_more_for_10_s_with_no_correction_on_a_machine
     assert_eq!(flight.corrected, 0, "the client had to be corrected");
 }
 
-/// The low end (4 threads, `--profile low-end`) makes less ground in a tick than the boost needs,
-/// and the character is held at the edge of its leash: slower than 50 m/s, never stopped, never
-/// through ground that is not there, and better than the fixed rate that was.
+/// The low end (4 threads, `--profile low-end`) makes 2 000 bricks a tick at the most, which is what
+/// the boost needs to within a few per cent: it flies at 50 m/s too, with no snap.
 #[test]
-fn on_a_machine_of_4_threads_the_boost_is_slower_but_goes_on_and_the_ground_is_never_missing() {
+fn on_a_machine_of_4_threads_the_boost_is_flown_at_45_m_s_with_no_correction_too() {
     let ceiling = Ground::ceiling_for(4);
-    let flight = boosted_flight(ceiling, None, 10);
+    let flight = boosted_flight(ceiling, None, 11);
     eprintln!(
         "low end, ground ceiling {ceiling}: metres in each second of the boost: {:.0?}, \
          corrected {} times",
         flight.metres, flight.corrected
     );
+    for (second, metres) in flight.metres.iter().enumerate().skip(1) {
+        assert!(*metres >= 45.0, "second {second}: {metres:.1} m");
+    }
+    assert_eq!(flight.corrected, 0);
+}
+
+/// The floor: a machine of 1 or 2 threads makes the 1024 bricks a tick that it always did, and the
+/// boost is held at the edge of its leash, slower than 50 m/s and never stopped, through ground
+/// that is not there or in a hole. The client is corrected when it runs ahead of that edge.
+#[test]
+fn on_a_machine_of_2_threads_the_boost_is_held_to_the_ground_that_is_made_and_goes_on() {
+    assert_eq!(Ground::ceiling_for(2), 1024);
+    let flight = boosted_flight(Ground::ceiling_for(2), Some(1), 10);
+    eprintln!(
+        "floor: metres in each second of the boost: {:.0?}, corrected {} times",
+        flight.metres, flight.corrected
+    );
     let mean = flight.metres.iter().skip(1).sum::<f64>() / (flight.metres.len() - 1) as f64;
-    assert!(mean > 20.0, "{mean:.1} m/s");
+    assert!((10.0..45.0).contains(&mean), "{mean:.1} m/s");
     assert!(flight.metres.iter().all(|&m| m > 5.0), "stopped");
 }
 
