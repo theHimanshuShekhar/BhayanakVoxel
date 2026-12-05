@@ -414,6 +414,7 @@ mod tests {
                 "inside",
                 "peak",
                 "gap",
+                "towers",
                 "orbit"
             ]
         );
