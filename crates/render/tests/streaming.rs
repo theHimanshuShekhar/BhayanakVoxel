@@ -234,9 +234,18 @@ fn not_deeper_than_the_planet(scene: &Scene, rays: &[Ray], label: &str) -> usize
 /// stand-in that is too fat, but never a finer one than the oracle).
 /// Nor may the scene hit deeper than the Planet's own first Voxel along the ray (see
 /// [`not_deeper_than_the_planet`]), which the oracle's picture might be wrong about too.
+/// With `fresh` false (a live scene mid-walk) a finer brick than the oracle's is allowed: the live
+/// scene keeps a brick at the level it had within the hysteresis of a boundary, and where the
+/// ground the walk crosses has a boundary under the ray (the Spawn of #293's last choice) it does.
 /// Returns (rays that hit in the oracle, rays that the scene hits in a coarser brick than the
 /// oracle's, rays that were compared with the Planet's Voxels).
-fn compare(scene: &Scene, oracle: &Scene, camera: &Camera, label: &str) -> (usize, usize, usize) {
+fn compare(
+    scene: &Scene,
+    oracle: &Scene,
+    camera: &Camera,
+    label: &str,
+    fresh: bool,
+) -> (usize, usize, usize) {
     let (mut hits, mut coarser) = (0, 0);
     let rays = fan(camera);
     let compared = not_deeper_than_the_planet(scene, &rays, label);
@@ -254,7 +263,7 @@ fn compare(scene: &Scene, oracle: &Scene, camera: &Camera, label: &str) -> (usiz
         // Where the oracle draws nothing, the scene's brick has no finer one to be compared to.
         if let Some(there) = oracle.level_at(got.voxel) {
             assert!(
-                level >= there,
+                !fresh || level >= there,
                 "{label}: the scene hits level {level}, finer than the oracle's {there} there ({ray:?})"
             );
             coarser += usize::from(level > there);
@@ -276,7 +285,7 @@ fn the_horizon_has_no_sky_gaps_right_after_spawn() {
     let oracle = Scene::rings(&oracle_store, camera.position, bands(), bound()).unwrap();
     // Nothing but the Guard is refined: the rays are drawn from coarse bricks.
     assert!(scene.waiting() > 0);
-    let (hits, coarser, _) = compare(&scene, &oracle, &camera, "after spawn");
+    let (hits, coarser, _) = compare(&scene, &oracle, &camera, "after spawn", true);
     // The rays that go on to the horizon are among them: the ground is hit hundreds of metres
     // away, and the oracle is not looking at sky either.
     let far = fan(&camera)
@@ -318,7 +327,7 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
         oracle.recentre(&oracle_store, position).unwrap();
         loader.pump(&mut store, &mut scene, position, 6);
         if frame % 40 == 0 {
-            let (h, c, n) = compare(&scene, &oracle, &camera, &format!("frame {frame}"));
+            let (h, c, n) = compare(&scene, &oracle, &camera, &format!("frame {frame}"), false);
             (hits, coarser, compared, checks) = (hits + h, coarser + c, compared + n, checks + 1);
         }
     }
@@ -340,7 +349,7 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
         loader.pump(&mut store, &mut scene, camera.position, 200);
     }
     let oracle = Scene::rings(&oracle_store, camera.position, bands(), bound()).unwrap();
-    let (hits, coarser, compared) = compare(&scene, &oracle, &camera, "done");
+    let (hits, coarser, compared) = compare(&scene, &oracle, &camera, "done", true);
     assert!(
         hits > 100 && compared > 20,
         "{hits} hits, {compared} compared"

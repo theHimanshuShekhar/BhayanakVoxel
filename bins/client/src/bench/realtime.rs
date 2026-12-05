@@ -5239,10 +5239,13 @@ mod tests {
             position: std::array::from_fn(|a| spawn.position[a] + up[a] * 240.0),
             ..spawn
         };
-        let aim = within_reach(&session.world, &spawn).expect("the Spawn looks at the ground");
         let tool = Tool::default();
         let mut made = 0;
         loop {
+            // The aim is taken again for each Dig, as the session takes it: a Dig makes a crater,
+            // and an aim that is kept ends up out of reach of the ground under it, which spends
+            // nothing (at the Spawn that is clear of water the first crater does it, #293).
+            let aim = within_reach(&session.world, &spawn).expect("the Spawn looks at the ground");
             let before = session.world.edits_made();
             session.world.edit(&aim, &tool).expect("the link is up");
             if session.world.edits_made() == before {

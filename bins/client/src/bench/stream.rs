@@ -1209,7 +1209,7 @@ mod tests {
     /// until the eroded ground (#291, generator 10), and "8ed55705dccab73b" until that ground was
     /// eroded coarse to fine, "8f36257fd1fe6f65" until the rivers and lakes (#292, generator 11), "c655ab5b8be3c438" until their final ground (per-brick bounds, levees faded and floors cut last), "a82f9dbc11f6f30d" until the climate and the Biome table (#293, generator 13); the speed
     /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following).
-    const BEFORE_SPEED_SCALING: &str = "5c6bdfcaf4bedc6c";
+    const BEFORE_SPEED_SCALING: &str = "81b9babdd3a8da80";
 
     #[test]
     fn with_the_speed_scale_off_the_counts_are_those_the_run_had_before_it() {

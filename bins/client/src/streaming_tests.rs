@@ -512,15 +512,15 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 13 (the climate and the Biome table of #293 change most levels, the Spawn is another; before it, generator 11's rivers and lakes of #292 change one brick of the stand at level 6, 1636 to 1635, where the coarse tint and the carved gorge move a Voxel's solidity or a bound; the walk's levels 5 and 6, 1574 and 1613, are 1573 and 1612; that was the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
+    // The counts are those of the test Planet's ground of generator 13 (the climate and the Biome table of #293 change most levels, and the Spawn is another, clear of water now (its Spawn's counts moved again with it); before it, generator 11's rivers and lakes of #292 change one brick of the stand at level 6, 1636 to 1635, where the coarse tint and the carved gorge move a Voxel's solidity or a bound; the walk's levels 5 and 6, 1574 and 1613, are 1573 and 1612; that was the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1493, 1645, 1633, 1636, 1603, 1646, 1935, 1686, 1687, 1778, 1704, 1646, 1594, 1503, 419, 0,
+        1281, 1535, 1548, 1537, 1564, 1530, 1542, 1573, 1557, 1555, 1671, 1567, 1522, 1546, 417, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1942, 1588, 1607, 1578, 1594, 1676, 1943, 1678, 1687, 1778, 1704, 1646, 1594, 1503, 419, 0,
+        1859, 1547, 1521, 1553, 1532, 1588, 1606, 1579, 1554, 1555, 1671, 1567, 1522, 1546, 417, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -1883,12 +1883,15 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         } else {
             EditMode::Dig
         };
-        let aim = close_to_ground(&mut world, &camera, gap);
-        // The allowance is a tick's credit at a time: a rest of 10 seconds fills it.
+        // The allowance is a tick's credit at a time: a rest of 10 seconds fills it. The rest is
+        // before the camera is put the gap from the ground, so that the previous Edit's crater is
+        // in the scene that it is measured on (on the steeper ground of the Spawn that is clear of
+        // water it was not, and the gap came out 13 Voxels long, #293).
         for _ in 0..600 {
             world.walk(net::MoveInput::default()).unwrap();
         }
         world.hide_ghost();
+        let aim = close_to_ground(&mut world, &camera, gap);
         let before = crate::world::centre_hit(world.scene(), &aim).map(|h| h.t);
         assert!(
             before.is_some_and(|t| (t - gap).abs() < 3.1),
