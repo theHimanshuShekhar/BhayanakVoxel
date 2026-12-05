@@ -336,6 +336,8 @@ settle is the stop's, in seconds (reband + fill).
 | 5.5 | 3.4 | 207 (93 / 114) | 2 456 / 530 / 3 910 | 39.0 |
 | 6 | 11.9 | 204 (200 / 4) | 4 095 / 575 / 4 818 | 70.2 (12.4 + 57.8) |
 
+**Re-check on main after #292 (generator 12, `ba0b329`), a quiet box (load 3 to 4), same method:** depth 3 85 camera misses (2 / 83), settle 33.6 s (7.8 + 25.8); depth 5 (as built) 141 (30 / 111), settle 42.4 s (23.3 + 19.0). Other paths 0 and holes 0 in both. The same shape as before the rebase: on a quiet box 5 is not better than 3 (the spread of the quiet runs at 3 was 62 to 122); the case for 5 is the loaded one (311 at 3, 140 to 159 at 5), and the 4090's sweep decides. (The run's `speed ramp ends at` line prints the machine's depth; the test-only `SPEED_DEPTH` of the r3 run overrode it.)
+
 What it says: **the follow shortens with the depth** (4.8 s at 3, 2.5 to 2.9 s at 5), but **the camera
 misses do not fall with it on a quiet box** (62 and 122 at 3, 120 at 5, 151 to 207 between and
 beyond), and **fall to under half on a loaded one** (311 at 3, 140 to 159 at 5), which is the low-end
