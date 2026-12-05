@@ -220,7 +220,7 @@ The part of the Planet around a character that both client and server have gener
 _Avoid_: Terrain cache, collision set
 
 **Leash**:
-The region a character is confined to. The server keeps it within the Ground and moves it as the character walks; beyond it the character is blocked.
+The region a character is confined to. The server keeps it within the Ground and moves it as the character walks; beyond it the character is blocked. A fast character (above 12 m/s: the flight's 50 m/s boost) is given a smaller region that leads it along its heading, made by a ground that is sized from its speed and the machine's threads (#355).
 _Avoid_: Tether, bounds
 
 ### Visibility and streaming
