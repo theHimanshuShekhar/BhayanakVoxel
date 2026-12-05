@@ -19,6 +19,11 @@ use crate::tracer::{Target, Tracer, View};
 use crate::upscale::{DEFAULT_SCALE, Resolution};
 use crate::{Result, RtBackend, RtChoice, RtDevice, create_instance};
 
+/// **Debug builds only:** if this environment variable is set, the Planet's first hardware build
+/// fails, so that the replacement of the device (#271) can be run on a real window.
+#[cfg(debug_assertions)]
+const FORCE_FIRST_BUILD_FAILURE: &str = "BHAYANAK_FAIL_FIRST_HARDWARE_BUILD";
+
 /// How the Planet is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -33,8 +38,15 @@ pub enum Mode {
     Reference,
 }
 
+/// Makes the window's surface from an instance (see [`Renderer::adopt`]).
+type MakeSurface = Box<dyn Fn(&wgpu::Instance) -> Result<wgpu::Surface<'static>>>;
+
 /// Traces the Planet into an image and presents it.
 pub struct Renderer {
+    /// What `make_surface` made, which a replacement device (#271) needs made again: see
+    /// [`Renderer::adopt`].
+    instance: wgpu::Instance,
+    make_surface: MakeSurface,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     device: wgpu::Device,
@@ -101,14 +113,18 @@ impl Renderer {
     /// them it is made again without, and compute runs. An adapter without them runs the compute
     /// backend, with no error ([`Renderer::rt`] says why).
     pub fn new(
-        window: impl Into<wgpu::SurfaceTarget<'static>>,
+        window: impl Into<wgpu::SurfaceTarget<'static>> + Clone + 'static,
         width: u32,
         height: u32,
         scene: &Scene,
         backend: RtBackend,
     ) -> Result<Self> {
         let instance = create_instance();
-        let surface = instance.create_surface(window)?;
+        // Kept, so that the surface can be made again for a replacement device (#271): a surface
+        // is configured on one device, and the swapchain it holds cannot move to another.
+        let make_surface: MakeSurface =
+            Box::new(move |instance: &wgpu::Instance| Ok(instance.create_surface(window.clone())?));
+        let surface = make_surface(&instance)?;
         // Until a frame is drawn the camera is at the Planet's middle, which the hardware backend's
         // frame starts from.
         let camera_position = [0.0; 3];
@@ -154,6 +170,8 @@ impl Renderer {
             Resolution::scaled((config.width, config.height), DEFAULT_SCALE),
         );
         Ok(Self {
+            instance,
+            make_surface,
             surface,
             config,
             device,
@@ -216,6 +234,7 @@ impl Renderer {
     /// first build waits for the device; later ones do not, so a rebuild does not stall the frame
     /// thread. A device lost after the first build is the error.
     fn switch_tracer(&mut self, scene: &Scene, target: RtBackend) -> Result<()> {
+        let first = !self.planet_built;
         let replacement = switch(
             &self.adapter,
             &self.device,
@@ -225,13 +244,23 @@ impl Renderer {
             scene,
             self.camera_position,
             target,
-            !self.planet_built,
+            first,
             &|tracer, device, queue, scene, camera, backend| {
+                // Debug builds only (a release build has no such thing): lets the replacement of
+                // the device be run on a real window, with Vulkan validation on, by failing the
+                // Planet's first hardware build.
+                #[cfg(debug_assertions)]
+                if backend.is_hardware()
+                    && first
+                    && std::env::var_os(FORCE_FIRST_BUILD_FAILURE).is_some()
+                {
+                    return Err(format!("forced by {FORCE_FIRST_BUILD_FAILURE}").into());
+                }
                 tracer.switch_backend(device, queue, scene, camera, backend)
             },
         )?;
         if let Some(replacement) = replacement {
-            self.adopt(replacement);
+            self.adopt(replacement)?;
         }
         self.rt = self.rt_device.choose(
             self.rt.requested,
@@ -243,7 +272,15 @@ impl Renderer {
 
     /// Takes the device that replaces one whose hardware tracer failed (#271): the tracer is on it
     /// already, and everything else that was made on the old device is made again.
-    fn adopt(&mut self, replacement: crate::fallback::Replacement) {
+    ///
+    /// **The surface is made again, not reconfigured**: a surface holds a swapchain made on its
+    /// device, and wgpu-hal's Vulkan `configure` hands the old swapchain, with its fences and
+    /// semaphores, to the device that configures it next (`old.release_resources(new_device)`),
+    /// which is undefined behaviour for a different `VkDevice`. So a new surface is made from the
+    /// instance for the same window, the old one is dropped while the old device is still alive
+    /// (wgpu unconfigures a surface it drops, with its own device), and the new one is configured
+    /// on the new device. The old device is dropped last, when `self.device` takes the new one.
+    fn adopt(&mut self, replacement: crate::fallback::Replacement) -> Result<()> {
         let crate::fallback::Replacement {
             device,
             queue,
@@ -251,6 +288,8 @@ impl Renderer {
             why,
             reduced,
         } = replacement;
+        let surface = (self.make_surface)(&self.instance)?;
+        drop(std::mem::replace(&mut self.surface, surface));
         self.surface.configure(&device, &self.config);
         self.profiler = Profiler::new(&device, &queue);
         self.gui = egui_wgpu::Renderer::new(&device, self.config.format, Default::default());
@@ -266,6 +305,7 @@ impl Renderer {
         if reduced.is_some() {
             self.rt_device.reduced = reduced;
         }
+        Ok(())
     }
 
     /// Why the device was lost, if it was: the frame loop asks every frame (one atomic load until
@@ -680,7 +720,6 @@ impl Renderer {
     }
 }
 
-/// The attachment of a render pass that draws to `view` and keeps the result.
 /// Makes `ctx` send its textures (the font atlas) again with the next pass, for a device that has
 /// none (#271): new font definitions make egui rebuild its fonts, and a rebuilt atlas goes out in
 /// full. egui does nothing for definitions equal to what it has, so each replacement adds an unused
@@ -695,6 +734,7 @@ fn resend_egui_textures(ctx: &egui::Context, generation: u32) {
     ctx.set_fonts(fonts);
 }
 
+/// The attachment of a render pass that draws to `view` and keeps the result.
 fn color_attachment(
     view: &wgpu::TextureView,
     load: wgpu::LoadOp<wgpu::Color>,
@@ -742,11 +782,13 @@ mod tests {
         assert_eq!(atlas_sets(pass(&ctx)), 0, "and then it is not sent again");
         for generation in 1..=2 {
             resend_egui_textures(&ctx, generation);
-            let mut sent = atlas_sets(pass(&ctx));
-            if sent == 0 {
-                sent = atlas_sets(pass(&ctx));
-            }
-            assert_eq!(sent, 1, "replacement {generation} sends the atlas in full");
+            // The first pass after the new definitions, not a later one: the frame in between
+            // skips the overlay (`Renderer::render`), so no pass is drawn with a missing atlas.
+            assert_eq!(
+                atlas_sets(pass(&ctx)),
+                1,
+                "replacement {generation} sends the atlas in full with the next pass"
+            );
         }
     }
 }

@@ -64,8 +64,9 @@ impl std::fmt::Debug for DeviceWatch {
 impl DeviceWatch {
     /// Makes `device` report to a new watch: **an error that no scope takes is counted, and the
     /// first [`LOGGED_ERRORS`] are logged, not a panic** (wgpu's default), and a lost device is
-    /// recorded and logged. Only the game's window calls this: a test's, the bench's and the
-    /// goldens' devices keep the panic, which is how they notice a validation error.
+    /// recorded and logged. Only the game's window installs it, through [`start_tracer`] and
+    /// [`switch`] (the tests of those do too): the bench's and the goldens' devices, and the other
+    /// tests', keep the panic, which is how they notice a validation error.
     pub fn install(device: &wgpu::Device) -> Self {
         let watch = Self::default();
         let record = Arc::clone(&watch.record);
