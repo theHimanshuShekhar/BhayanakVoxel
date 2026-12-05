@@ -296,6 +296,7 @@ fn script(i: u64) -> MoveInput {
         jump: i.is_multiple_of(83),
         run: i % 200 > 120,
         crouch: i % 310 > 270,
+        ..MoveInput::default()
     }
 }
 
@@ -1050,4 +1051,402 @@ fn a_leash_from_before_a_respawn_that_arrives_after_it_is_ignored_and_the_walk_g
         "{server:?}\n{client_state:?}"
     );
     assert!(server.position[1] > 100.0, "the server's character walked");
+}
+
+// ---- Swimming, climbing and flying (#57): the client's prediction and the server agree on every
+// bit, in every mode, on the real Planet's ground with a wall or a pond built on it by Edits. ----
+
+/// A spot of the real Planet's ground 200 m from its spawn, and the frame there: the way up, the
+/// way ahead along the ground and `at`, the point `s` Voxels ahead and `h` up from the spot.
+struct Spot {
+    centre: VoxelCoord,
+    up: [f64; 3],
+    ahead: [f64; 3],
+}
+
+impl Spot {
+    fn new() -> Self {
+        let (centre, up) = ground_200_m_away();
+        Self {
+            centre,
+            up,
+            ahead: tangents(up).0,
+        }
+    }
+
+    fn at(&self, s: f64, h: f64) -> [f64; 3] {
+        std::array::from_fn(|a| f64::from(self.centre.0[a]) + self.ahead[a] * s + self.up[a] * h)
+    }
+
+    fn voxel(&self, s: f64, h: f64) -> VoxelCoord {
+        VoxelCoord(self.at(s, h).map(|c| c.round() as i32))
+    }
+
+    /// Height above the spot, in Voxels.
+    fn height(&self, p: [f64; 3]) -> f64 {
+        (0..3)
+            .map(|a| (p[a] - f64::from(self.centre.0[a])) * self.up[a])
+            .sum()
+    }
+
+    /// How far ahead of the spot, in Voxels.
+    fn ahead_of(&self, p: [f64; 3]) -> f64 {
+        (0..3)
+            .map(|a| (p[a] - f64::from(self.centre.0[a])) * self.ahead[a])
+            .sum()
+    }
+
+    fn input(&self) -> MoveInput {
+        MoveInput {
+            heading: self.ahead,
+            ..MoveInput::default()
+        }
+    }
+
+    /// A cube of `material`, `radius` Voxels from its middle to each face, laid on the local up.
+    fn cube(&self, material: Material, radius: u16, s: f64, h: f64) -> EditOp {
+        EditOp {
+            mode: EditMode::Place,
+            brush: Brush {
+                shape: Shape::Cube,
+                radius,
+            },
+            centre: self.voxel(s, h),
+            material,
+            alignment: Alignment::Local,
+            rotation: 0,
+        }
+    }
+}
+
+/// Counts the ticks that the server's character spent in each mode, as the run goes on.
+#[derive(Default, Debug)]
+struct Modes {
+    ticks: std::collections::BTreeMap<String, u64>,
+}
+
+impl Modes {
+    fn note(&mut self, pair: &Pair) {
+        let mode = pair.server.character(0).expect("spawned").state().mode;
+        *self.ticks.entry(format!("{mode:?}")).or_insert(0) += 1;
+    }
+
+    fn count(&self, mode: &str) -> u64 {
+        self.ticks.get(mode).copied().unwrap_or(0)
+    }
+}
+
+/// Runs `ticks` ticks, the input of each from what the server's character is doing, noting the
+/// modes, and lets the server's last words arrive. The two are then the same, to the bit.
+fn drive(
+    pair: &mut Pair,
+    modes: &mut Modes,
+    ticks: u64,
+    mut input: impl FnMut(&BodyState) -> MoveInput,
+) {
+    for _ in 0..ticks {
+        let next = input(&pair.server_state());
+        pair.tick(next);
+        modes.note(pair);
+    }
+    for _ in 0..=pair.lag {
+        pair.serve();
+    }
+    assert!(pair.server_state().identical(&pair.client_state()));
+}
+
+fn spot_pair(feet: [f64; 3]) -> Pair {
+    let mut pair = Pair::new(real_planet, None, 2);
+    pair.spawn(feet);
+    pair.run(1, 10, |_, _| MoveInput::default());
+    pair
+}
+
+#[test]
+fn the_client_and_the_server_agree_on_every_bit_of_climbing_a_wall_and_mantling_its_ledge() {
+    let spot = Spot::new();
+    let mut pair = spot_pair(spot.at(0.0, 4.0));
+    pair.run(60, 1000, |_, _| MoveInput::default());
+    // A block 4 m on a side, its near face 4.5 m ahead: a wall and a ledge 3 m up.
+    pair.dig(spot.cube(Material(35), 40, 90.0 + 40.0, 20.0), true);
+    pair.run(60, 1000, |_, _| MoveInput::default());
+    assert_eq!((pair.client.pending(), pair.client.desyncs()), (0, 0));
+    let start = spot.height(pair.server_state().position);
+
+    let mut modes = Modes::default();
+    let walk = MoveInput {
+        forward: 1,
+        ..spot.input()
+    };
+    // Up the wall and over its lip, and when it stands on the ledge it lets go of the keys.
+    let mut climbed = false;
+    drive(&mut pair, &mut modes, 300, |body| {
+        climbed |= body.mode == net::MoveMode::Climb;
+        if climbed && body.mode == net::MoveMode::Walk && body.grounded {
+            spot.input()
+        } else {
+            walk
+        }
+    });
+    pair.assert_agree();
+    let top = pair.server_state();
+    let up = spot.height(top.position) - start;
+    eprintln!("{modes:?}, {up} Voxels up");
+    assert!(modes.count("Climb") > 60, "{modes:?}");
+    assert_eq!(top.mode, net::MoveMode::Walk);
+    // 3 m up on the block (and the ground it is on may be 1 m either way), 4.5 to 8.5 m ahead.
+    assert!(
+        top.grounded && (40.0..80.0).contains(&up),
+        "{up} up, {top:?}"
+    );
+    assert!((90.0..180.0).contains(&spot.ahead_of(top.position)));
+}
+
+#[test]
+fn the_client_and_the_server_agree_on_every_bit_of_hanging_on_until_the_stamina_is_out_and_falling()
+{
+    let spot = Spot::new();
+    let mut pair = spot_pair(spot.at(0.0, 4.0));
+    pair.run(60, 1000, |_, _| MoveInput::default());
+    pair.dig(spot.cube(Material(35), 40, 90.0 + 40.0, 20.0), true);
+    pair.run(60, 1000, |_, _| MoveInput::default());
+
+    let mut modes = Modes::default();
+    let walk = MoveInput {
+        forward: 1,
+        ..spot.input()
+    };
+    // Takes hold, and goes up for a moment, then hangs there with the keys let go: 20 s of
+    // stamina at 60 ticks a second.
+    let floor = spot.height(pair.server_state().position);
+    drive(&mut pair, &mut modes, 160, |body| {
+        if spot.height(body.position) < floor + 30.0 {
+            walk
+        } else {
+            spot.input()
+        }
+    });
+    pair.assert_agree();
+    assert_eq!(pair.server_state().mode, net::MoveMode::Climb);
+    let before = spot.height(pair.server_state().position);
+    assert!(before > floor + 25.0, "{} up", before - floor);
+    drive(&mut pair, &mut modes, 900, |_| spot.input());
+    pair.assert_agree();
+    assert_eq!(pair.server_state().mode, net::MoveMode::Climb);
+    assert!(spot.height(pair.server_state().position) - before < 1.0);
+    let stamina = pair.server_state().stamina;
+    assert!((0.1..0.25).contains(&stamina), "{stamina} left");
+    drive(&mut pair, &mut modes, 240, |_| spot.input());
+    pair.assert_agree();
+    let end = pair.server_state();
+    eprintln!("{modes:?}");
+    assert_eq!(end.mode, net::MoveMode::Walk);
+    assert!(
+        end.grounded && spot.height(end.position) < before - 10.0,
+        "{end:?}"
+    );
+    // It had no stamina to fall with, and it gets it back standing on the ground.
+    drive(&mut pair, &mut modes, 600, |_| spot.input());
+    pair.assert_agree();
+    assert_eq!(pair.server_state().stamina, 1.0);
+}
+
+#[test]
+fn the_client_and_the_server_agree_on_every_bit_of_swimming_in_a_pond_and_getting_out_of_it() {
+    let spot = Spot::new();
+    let mut pair = spot_pair(spot.at(0.0, 4.0));
+    pair.run(60, 1000, |_, _| MoveInput::default());
+    // A pond: a block of water 4 m on a side whose bottom is 1 m under the ground.
+    pair.dig(spot.cube(planet_gen::planet::WATER, 40, 100.0, 20.0), true);
+    pair.run(60, 1000, |_, _| MoveInput::default());
+    assert_eq!((pair.client.pending(), pair.client.desyncs()), (0, 0));
+
+    let mut modes = Modes::default();
+    let walk = MoveInput {
+        forward: 1,
+        ..spot.input()
+    };
+    // In, swimming across it at 3 m/s, and out of the far side.
+    drive(&mut pair, &mut modes, 600, |_| walk);
+    eprintln!("{modes:?}, ended {:?}", pair.server_state());
+    assert!(modes.count("Swim") > 30, "{modes:?}");
+    let end = pair.server_state();
+    assert_eq!(end.mode, net::MoveMode::Walk);
+    assert!(spot.ahead_of(end.position) > 180.0, "{end:?}");
+}
+
+#[test]
+fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_and_landing() {
+    let spot = Spot::new();
+    let mut pair = spot_pair(spot.at(0.0, 4.0));
+    pair.run(60, 1000, |_, _| MoveInput::default());
+    let mut modes = Modes::default();
+    let fly = MoveInput {
+        fly: true,
+        ..spot.input()
+    };
+    // Up 20 m, forward at 10 m/s along the ground, forward at the boost's 50 m/s for 6 s, then
+    // stopped and let go: it falls from the air and lands.
+    drive(&mut pair, &mut modes, 120, |_| MoveInput {
+        jump: true,
+        ..fly
+    });
+    assert_eq!(pair.server_state().mode, net::MoveMode::Fly);
+    let at = |pair: &Pair| spot.ahead_of(pair.server_state().position);
+    let start = at(&pair);
+    drive(&mut pair, &mut modes, 180, |_| MoveInput {
+        forward: 1,
+        ..fly
+    });
+    let slow = (at(&pair) - start) / VOXELS_PER_METRE;
+    let before = at(&pair);
+    for second in 0..6 {
+        let from = at(&pair);
+        drive(&mut pair, &mut modes, 60, |_| MoveInput {
+            forward: 1,
+            run: true,
+            ..fly
+        });
+        eprintln!(
+            "boost, second {second}: {:.0} m, corrected {} times so far",
+            (at(&pair) - from) / VOXELS_PER_METRE,
+            pair.client.body_desyncs()
+        );
+    }
+    let fast = (at(&pair) - before) / VOXELS_PER_METRE;
+    // At 50 m/s the client runs ahead of the leashes that it has heard of, and is corrected now and
+    // then (the server never is): the two end in step all the same.
+    let corrected = pair.client.body_desyncs();
+    let (state, leash) = (
+        pair.server_state(),
+        pair.server.character(0).unwrap().leash().unwrap(),
+    );
+    eprintln!(
+        "flew {slow:.0} m in 3 s at 10 m/s, {fast:.0} m in 6 s boosted; ended {state:?}, \
+         {:.2} of its leash from the centre, corrected {corrected} times",
+        distance(state.position, leash.centre) / leash.radius
+    );
+    // The ground that is made ahead of it, and not the speed, is what holds the boost back (see
+    // the numbers above): it is far from 50 m/s but well beyond the 10 of the plain flight.
+    assert!(
+        slow > 25.0 && fast > 60.0,
+        "{slow} m in 3 s, {fast} m in 6 s boosted"
+    );
+    drive(&mut pair, &mut modes, 600, |_| spot.input());
+    assert_eq!(pair.client.body_desyncs(), corrected);
+    let end = pair.server_state();
+    assert_eq!(end.mode, net::MoveMode::Walk);
+    assert!(end.grounded);
+    assert!(
+        modes.count("Fly") > 600 && modes.count("Walk") > 100,
+        "{modes:?}"
+    );
+}
+
+/// A scripted run through every mode, pinned: the client and the server agree on every bit of it
+/// (the same hash from both) and so does every machine, which is what CI's Linux and Windows
+/// determinism jobs check (ADR 0003). The input of each tick is by the number of the tick and by
+/// nothing the character does. It climbs a wall and goes over its ledge, drops off the far side,
+/// climbs back over it, walks to a pond and swims across it, and then flies, boosts and lands.
+const GOLDEN_MODES: u64 = 0x5f9d_43b0_eaf6_1b69;
+
+/// FNV-1a over the bits of the state: the position, the velocity and the stamina, the mode and the
+/// two flags.
+fn fingerprint_modes(hash: &mut u64, state: &BodyState) {
+    let words = state
+        .position
+        .into_iter()
+        .chain(state.velocity)
+        .chain([state.stamina])
+        .map(f64::to_bits)
+        .chain([
+            u64::from(state.grounded),
+            u64::from(state.crouching),
+            state.mode as u64,
+        ]);
+    for word in words {
+        for byte in word.to_le_bytes() {
+            *hash = (*hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
+fn the_run_through_every_mode() -> (u64, Modes) {
+    let spot = Spot::new();
+    let mut pair = spot_pair(spot.at(0.0, 4.0));
+    pair.run(60, 1000, |_, _| MoveInput::default());
+    // The Edits wait for each other: the server allows only so many Voxels a second.
+    pair.dig(spot.cube(Material(35), 40, 130.0, 20.0), true);
+    for _ in 0..600 {
+        pair.tick(MoveInput::default());
+    }
+    pair.dig(spot.cube(planet_gen::planet::WATER, 40, -100.0, 20.0), true);
+    for _ in 0..600 {
+        pair.tick(MoveInput::default());
+    }
+    assert_eq!((pair.client.pending(), pair.client.desyncs()), (0, 0));
+
+    let mut modes = Modes::default();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let back = MoveInput {
+        heading: spot.ahead.map(|c| -c),
+        ..spot.input()
+    };
+    let walk = MoveInput {
+        forward: 1,
+        ..spot.input()
+    };
+    let walk_back = MoveInput { forward: 1, ..back };
+    let fly = MoveInput {
+        fly: true,
+        ..spot.input()
+    };
+    let script: [(u64, MoveInput); 8] = [
+        (400, walk),
+        (900, walk_back),
+        (120, MoveInput { jump: true, ..fly }),
+        (120, MoveInput { forward: 1, ..fly }),
+        (
+            240,
+            MoveInput {
+                forward: 1,
+                run: true,
+                ..fly
+            },
+        ),
+        (60, fly),
+        (400, spot.input()),
+        (
+            200,
+            MoveInput {
+                crouch: true,
+                ..spot.input()
+            },
+        ),
+    ];
+    for (ticks, input) in script {
+        for i in 0..ticks {
+            pair.tick(input);
+            modes.note(&pair);
+            if i % 10 == 0 {
+                fingerprint_modes(&mut hash, &pair.server_state());
+            }
+        }
+    }
+    for _ in 0..=pair.lag {
+        pair.serve();
+    }
+    // At 50 m/s the client may be corrected (see the flight test); it ends in step regardless.
+    assert!(pair.server_state().identical(&pair.client_state()));
+    fingerprint_modes(&mut hash, &pair.server_state());
+    (hash, modes)
+}
+
+#[test]
+fn golden_the_client_and_the_server_agree_on_every_bit_of_a_run_through_every_mode() {
+    let (hash, modes) = the_run_through_every_mode();
+    for mode in ["Walk", "Climb", "Swim", "Fly"] {
+        assert!(modes.count(mode) > 30, "{mode}: {modes:?}");
+    }
+    assert_eq!(hash, GOLDEN_MODES, "actual {hash:#018x}");
 }

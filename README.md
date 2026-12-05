@@ -113,6 +113,7 @@ prints the CPU prefetch simulator's report.
 | `Shift` | Run |
 | `Space` | Jump |
 | `Ctrl` or `C` | Crouch |
+| `F` | Turn the character's flight on or off: it flies where the view points (`Space` up, `Ctrl` or `C` down, `Shift` for the 50 m/s boost) and still collides; it stays on, landed or not, until `F` again |
 | `N` | Switch between walking and the debug noclip camera |
 | `1`-`9` | Pick a hotbar tool: dig sphere, cube or cylinder; place sphere, cube or cylinder; smooth sphere; flatten cube or cylinder |
 | Wheel | Step along the hotbar (mouse captured) |
@@ -126,9 +127,24 @@ prints the CPU prefetch simulator's report.
 | `P` | Stop or start the world clock |
 | `F1` | Show or hide the debug panel (the hotbar stays) |
 
+These are the defaults of `bins/client/bindings.toml`, which lists every action and says how an
+input is written. To rebind, make a `bindings.toml` of your own in the per-user config folder, beside
+`settings.toml` (or name it with `BHAYANAK_BINDINGS`), and list only the actions you change, each with
+its inputs (`forward = ["ArrowUp"]`, or `hotbar_scroll = ["Shift+Wheel"]` with `brush_scroll = ["Wheel"]`
+to swap what the wheel does). `use_tool` takes a mouse button, the two scroll actions the wheel and every
+other action a key. An input can do one action, so to swap two keys list both actions. A file with a mistake or a clash is refused
+whole: the game says why on stderr and starts with the defaults. The debug panel's help line still
+names the default keys.
+
 In noclip, `W` `A` `S` `D` fly along the view, `Space` and `Ctrl` or `C` go up and down, `Shift` flies
 faster, `Q` and `E` roll the camera and `X` levels it; nothing collides. Edits are made as the
 walking character, not from noclip.
+
+In water up to the chest the character swims at 3 m/s along the view (`Space` up, `Ctrl` or `C` down).
+Walking at a surface steeper than 60 degrees from the Planet's up clings to it, and `W` `S` climb
+up and down it at 1.5 m/s (`A` `D` across, `Space` jumps off, `Ctrl` or `C` lets go, and a ledge at
+the top is climbed over). Climbing drains stamina, shown by a bar under the middle of the window
+while it is climbing; at none the character lets go and falls, and stamina fills again on the ground.
 
 The character is 1.8 m tall, walks at 4.5 m/s, runs at 7, crouches at 2, jumps about 1.2 m and steps
 up 0.5 m (`crates/sim/movement.toml`). A Dig takes 0.15 s for each unit of the Material's hardness

@@ -957,6 +957,12 @@ impl World {
         self.predictor.character().and_then(sim::Character::leash)
     }
 
+    /// How the character is moving about and its stamina (0 to 1), if it has spawned.
+    pub fn body(&self) -> Option<(net::MoveMode, f64)> {
+        let state = self.predictor.character()?.state();
+        Some((state.mode, state.stamina))
+    }
+
     /// Where the character's eyes are, if it has spawned.
     pub fn eye(&self) -> Option<[f64; 3]> {
         self.predictor.character().map(sim::Character::eye)

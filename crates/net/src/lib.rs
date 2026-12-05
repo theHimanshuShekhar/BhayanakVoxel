@@ -127,9 +127,30 @@ pub struct MoveInput {
     /// The way "forward" points, as a vector the controller flattens onto the ground (so a
     /// camera's view direction will do) and normalises. Zero, or straight up, moves nowhere.
     pub heading: [f64; 3],
+    /// Jump on the ground, climb off a wall, swim up or fly up.
     pub jump: bool,
+    /// Run on the ground, or fly at the boost speed.
     pub run: bool,
+    /// Crouch on the ground, let go of a wall, swim down or fly down.
     pub crouch: bool,
+    /// Whether the player has flight on: the character flies for as long as it is, and falls once
+    /// it is not. It is the player's state and not a press, so an input that is lost on the way
+    /// cannot leave the two ends disagreeing about it.
+    pub fly: bool,
+}
+
+/// How a character is moving about, which decides what its keys do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MoveMode {
+    /// On the ground, or in the air after a jump or a fall: gravity pulls, and the keys walk.
+    #[default]
+    Walk,
+    /// In water: no gravity, and the keys swim, up and down included.
+    Swim,
+    /// Clinging to a surface steeper than the walking limit: the keys climb it. Stamina drains.
+    Climb,
+    /// Flying (the player asked for it with [`MoveInput::fly`]): no gravity, and the keys fly.
+    Fly,
 }
 
 /// Where a character is and how it is moving: everything that evolves from one tick to the next.
@@ -144,15 +165,20 @@ pub struct BodyState {
     /// Standing on something, so that it can jump and walk up steps.
     pub grounded: bool,
     pub crouching: bool,
+    pub mode: MoveMode,
+    /// What is left for climbing, from 0 (none) to 1 (full). It drains while climbing and fills
+    /// while standing on the ground.
+    pub stamina: f64,
 }
 
 impl BodyState {
     /// Whether every bit is the same, which `==` is not for `-0.0` against `0.0`.
     pub fn identical(&self, other: &Self) -> bool {
-        let bits = |s: &Self| [s.position, s.velocity].map(|v| v.map(f64::to_bits));
+        let bits = |s: &Self| [s.position, s.velocity, [s.stamina; 3]].map(|v| v.map(f64::to_bits));
         bits(self) == bits(other)
             && self.grounded == other.grounded
             && self.crouching == other.crouching
+            && self.mode == other.mode
     }
 }
 

@@ -27,6 +27,7 @@ pub mod daylight;
 mod debug_view;
 pub mod denoise;
 pub mod emitters;
+mod fallback;
 mod gpu_materials;
 pub mod hw;
 pub mod lod;
@@ -195,6 +196,13 @@ pub struct RtDevice {
     /// Why the request for a device with them failed, if it did and the device was made again
     /// without them.
     pub failed: Option<String>,
+    /// Why the hardware tracer could not be built on a device that has them, if that failed (#271):
+    /// a failed BLAS, TLAS or pipeline, a lost device, or a panic. Compute runs, and the next
+    /// launch tries again.
+    pub build_failed: Option<String>,
+    /// Why the device was made with fewer demands than the usual (#271): the optional features
+    /// (timers) dropped and the default limits, after every request with more failed.
+    pub reduced: Option<String>,
 }
 
 impl RtDevice {
@@ -209,7 +217,8 @@ impl RtDevice {
         limits: &wgpu::Limits,
     ) -> RtChoice {
         let mut choice = choose_backend(requested, features, limits);
-        if requested.is_hardware() && !self.on_device {
+        if requested.is_hardware() && (!self.on_device || self.build_failed.is_some()) {
+            choice.active = RtBackend::Compute;
             choice.fallback = Some(self.why_not());
         }
         choice
@@ -220,6 +229,8 @@ impl RtDevice {
             why.clone()
         } else if let Some(why) = &self.failed {
             format!("the device could not be made with ray queries ({why})")
+        } else if let Some(why) = &self.build_failed {
+            format!("the hardware tracer could not be built ({why})")
         } else {
             "this device was made without ray queries, for the compute setting: restart to use them"
                 .to_string()
@@ -230,7 +241,15 @@ impl RtDevice {
     /// for (the overlay says it): they are fixed when the device is made, so a change of the
     /// setting is a change of the next launch's device.
     pub fn note(&self, requested: RtBackend) -> Option<String> {
-        if requested.is_hardware() && !self.on_device && self.unavailable.is_none() {
+        let ray_queries = if requested.is_hardware()
+            && self.unavailable.is_none()
+            && let Some(why) = &self.build_failed
+        {
+            Some(format!(
+                "the hardware tracer could not be built, so compute runs ({why}); the next launch \
+                 tries again, and the compute setting skips it"
+            ))
+        } else if requested.is_hardware() && !self.on_device && self.unavailable.is_none() {
             Some(if let Some(why) = &self.failed {
                 format!(
                     "the device could not be made with ray queries, so compute runs ({why}); \
@@ -249,6 +268,16 @@ impl RtDevice {
             )
         } else {
             None
+        };
+        match (&self.reduced, ray_queries) {
+            (Some(why), Some(note)) => Some(format!(
+                "{note}; the device has fewer features and the default limits ({why})"
+            )),
+            (Some(why), None) => Some(format!(
+                "the device has fewer features (no timers) and the default limits: a request \
+                 with more failed ({why})"
+            )),
+            (None, note) => note,
         }
     }
 }
@@ -259,6 +288,8 @@ impl RtDevice {
 struct DeviceRequest {
     features: wgpu::Features,
     experimental: bool,
+    /// The last resort (#271): the default limits, not the adapter's.
+    default_limits: bool,
 }
 
 impl DeviceRequest {
@@ -282,6 +313,27 @@ impl DeviceRequest {
         Self {
             features,
             experimental: ray_queries,
+            default_limits: false,
+        }
+    }
+
+    /// The request with the fewest demands (#271): no optional features (no timers), no
+    /// experimental opt-in and wgpu's default limits. Made when every request with more failed.
+    fn fewest() -> Self {
+        Self {
+            features: wgpu::Features::empty(),
+            experimental: false,
+            default_limits: true,
+        }
+    }
+
+    /// The limits to ask for: the adapter's, which the Planet's one big storage buffer needs, or
+    /// the default ones for the last resort.
+    fn limits(self, adapter: &wgpu::Limits) -> wgpu::Limits {
+        if self.default_limits {
+            wgpu::Limits::default()
+        } else {
+            adapter.clone()
         }
     }
 
@@ -290,7 +342,7 @@ impl DeviceRequest {
             label: Some("bhayanak device"),
             required_features: self.features,
             // The Planet's bricks are one big storage buffer, well over the portable 128 MiB limit.
-            required_limits: adapter.limits(),
+            required_limits: self.limits(&adapter.limits()),
             experimental_features: if self.experimental {
                 // SAFETY: ray queries are experimental in wgpu 30 (ADR 0001): they may hit bugs of
                 // wgpu's that are undefined behaviour from safe code. Opted into only when the
@@ -307,32 +359,85 @@ impl DeviceRequest {
     }
 }
 
-/// Makes a device with `request(true)` if `with_ray_queries`, and if that fails, once more with
-/// `request(false)`: a driver, or wgpu's experimental path, that chokes on the ray-query features
-/// must not stop the game from starting (#260). Returns what was made, whether it has them, and
-/// why the first try failed if it did. If the second try fails too, that is the error. `request`
-/// is the seam that the tests of the fallback use, since a CI adapter does not fail.
+/// How much a device request asks for (#271), most first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Demands {
+    /// The ray-query features and the experimental opt-in, the timers, the adapter's limits.
+    RayQueries,
+    /// The timers and the adapter's limits, no ray queries.
+    NoRayQueries,
+    /// The default limits and no optional features at all ([`DeviceRequest::fewest`]).
+    Fewest,
+}
+
+/// A device that was made, and what it gave up to be made.
+struct Made<T> {
+    device: T,
+    /// Whether it has the ray-query features.
+    ray_queries: bool,
+    /// Why the request with ray queries failed, if it was asked for and did.
+    failed: Option<String>,
+    /// Why the request with the usual features and limits failed, if the device is the last
+    /// resort's.
+    reduced: Option<String>,
+}
+
+/// Makes a device with fewer demands each time one request fails (#271, after #260): with
+/// `with_ray_queries`, [`Demands::RayQueries`], then [`Demands::NoRayQueries`], then
+/// [`Demands::Fewest`]; without, the last two. A driver, or wgpu's experimental path, that chokes
+/// on the ray-query features, or on the timers or the adapter's limits, must not stop the game
+/// from starting. If the last request fails too, the error names every request's. `request` is
+/// the seam that the tests of the fallback use, since a CI adapter does not fail.
 fn make_device<T>(
     with_ray_queries: bool,
-    mut request: impl FnMut(bool) -> Result<T>,
-) -> Result<(T, bool, Option<String>)> {
-    if !with_ray_queries {
-        return Ok((request(false)?, false, None));
+    mut request: impl FnMut(Demands) -> Result<T>,
+) -> Result<Made<T>> {
+    let mut tries = vec![Demands::NoRayQueries, Demands::Fewest];
+    if with_ray_queries {
+        tries.insert(0, Demands::RayQueries);
     }
-    match request(true) {
-        Ok(device) => Ok((device, true, None)),
-        Err(why) => {
-            let why = why.to_string();
-            eprintln!("warning: no GPU device with ray queries ({why}); trying without them");
-            Ok((request(false)?, false, Some(why)))
+    let mut failures: Vec<(Demands, String)> = Vec::new();
+    for demands in tries {
+        match request(demands) {
+            Ok(device) => {
+                let why = |of: Demands| {
+                    failures
+                        .iter()
+                        .find(|(d, _)| *d == of)
+                        .map(|(_, why)| why.clone())
+                };
+                // The reason the usual request failed: the one without ray queries if there was
+                // one, as a compute device is the usual for the compute setting.
+                let reduced = (demands == Demands::Fewest)
+                    .then(|| why(Demands::NoRayQueries))
+                    .flatten();
+                return Ok(Made {
+                    device,
+                    ray_queries: demands == Demands::RayQueries,
+                    failed: why(Demands::RayQueries),
+                    reduced,
+                });
+            }
+            Err(why) => {
+                let why = why.to_string();
+                eprintln!(
+                    "warning: no GPU device with {demands:?} ({why}); trying with fewer demands"
+                );
+                failures.push((demands, why));
+            }
         }
     }
+    let all: Vec<String> = failures
+        .iter()
+        .map(|(demands, why)| format!("{demands:?}: {why}"))
+        .collect();
+    Err(format!("no GPU device could be made ({})", all.join("; ")).into())
 }
 
 /// [`request_gpu`] for a backend: with a hardware one, a device with ray queries if the adapter has
-/// them (and if that fails, one without), and the choice made (see [`choose_backend`]). With
-/// `hide_ray_queries` the adapter is taken to have none, for testing the fallback through the real
-/// device request.
+/// them (and if that fails, one with fewer demands, see [`make_device`]), and the choice made (see
+/// [`choose_backend`]). With `hide_ray_queries` the adapter is taken to have none, for testing the
+/// fallback through the real device request.
 fn request_gpu_for(
     instance: &wgpu::Instance,
     surface: Option<&wgpu::Surface<'_>>,
@@ -361,26 +466,39 @@ fn request_gpu_for(
                 .to_string(),
         );
     }
-    let with_ray_queries = choice.active.is_hardware();
-    let (device_queue, on_device, failed) = make_device(with_ray_queries, |ray_queries| {
-        let request = DeviceRequest::new(
-            adapter.features(),
-            timers,
-            ray_queries,
-            ray_queries && hw::process_wait(),
-        );
-        Ok(pollster::block_on(
-            adapter.request_device(&request.descriptor(&adapter)),
-        )?)
+    let made = make_device(choice.active.is_hardware(), |demands| {
+        request_on(&adapter, demands, timers)
     })?;
-    let (device, queue) = device_queue;
+    let (device, queue) = made.device;
     let rt_device = RtDevice {
         unavailable,
-        on_device,
-        failed,
+        on_device: made.ray_queries,
+        failed: made.failed,
+        build_failed: None,
+        reduced: made.reduced,
     };
     let choice = rt_device.choose(backend, device.features(), &device.limits());
     Ok((adapter, device, queue, choice, rt_device))
+}
+
+/// A device on `adapter` made with `demands` (see [`make_device`]).
+fn request_on(
+    adapter: &wgpu::Adapter,
+    demands: Demands,
+    timers: bool,
+) -> Result<(wgpu::Device, wgpu::Queue)> {
+    let request = match demands {
+        Demands::Fewest => DeviceRequest::fewest(),
+        Demands::RayQueries | Demands::NoRayQueries => DeviceRequest::new(
+            adapter.features(),
+            timers,
+            demands == Demands::RayQueries,
+            demands == Demands::RayQueries && hw::process_wait(),
+        ),
+    };
+    Ok(pollster::block_on(
+        adapter.request_device(&request.descriptor(adapter)),
+    )?)
 }
 
 /// Submits `encoder` and returns the first `size` bytes of `staging`, a `MAP_READ` buffer that
@@ -527,53 +645,103 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_device_that_fails_with_ray_queries_is_made_again_without() {
-        use std::cell::RefCell;
-        let asked = RefCell::new(Vec::new());
-        let (made, on_device, failed) = make_device(true, |ray_queries| {
-            asked.borrow_mut().push(ray_queries);
-            if ray_queries {
-                Err("the driver choked".into())
+    /// What `make_device` asked for, with `fail` of the demands failing.
+    fn ask(with_ray_queries: bool, fail: &[Demands]) -> (Result<Made<&'static str>>, Vec<Demands>) {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let made = make_device(with_ray_queries, |demands| {
+            asked.borrow_mut().push(demands);
+            if fail.contains(&demands) {
+                Err(format!("{demands:?} failed").into())
             } else {
                 Ok("device")
             }
-        })
-        .unwrap();
-        assert_eq!(made, "device");
-        assert!(!on_device);
-        assert_eq!(failed.as_deref(), Some("the driver choked"));
-        assert_eq!(*asked.borrow(), [true, false], "one retry, without them");
+        });
+        (made, asked.into_inner())
+    }
+
+    #[test]
+    fn a_device_that_fails_with_ray_queries_is_made_again_without() {
+        let (made, asked) = ask(true, &[Demands::RayQueries]);
+        let made = made.unwrap();
+        assert_eq!(made.device, "device");
+        assert!(!made.ray_queries);
+        assert_eq!(made.failed.as_deref(), Some("RayQueries failed"));
+        assert_eq!(
+            made.reduced, None,
+            "the usual features and limits were enough"
+        );
+        assert_eq!(asked, [Demands::RayQueries, Demands::NoRayQueries]);
 
         // It works the first time: no retry, and no failure to report.
-        let asked = RefCell::new(Vec::new());
-        let (_, on_device, failed) = make_device(true, |ray_queries| {
-            asked.borrow_mut().push(ray_queries);
-            Ok(())
-        })
-        .unwrap();
-        assert!(on_device && failed.is_none());
-        assert_eq!(*asked.borrow(), [true]);
+        let (made, asked) = made_ok(true);
+        assert!(made.ray_queries && made.failed.is_none() && made.reduced.is_none());
+        assert_eq!(asked, [Demands::RayQueries]);
 
         // Not asked for (compute, low-end): one request, without, and no warning.
-        let asked = RefCell::new(Vec::new());
-        let (_, on_device, failed) = make_device(false, |ray_queries| {
-            asked.borrow_mut().push(ray_queries);
-            Ok(())
-        })
-        .unwrap();
-        assert!(!on_device && failed.is_none());
-        assert_eq!(*asked.borrow(), [false]);
+        let (made, asked) = made_ok(false);
+        assert!(!made.ray_queries && made.failed.is_none());
+        assert_eq!(asked, [Demands::NoRayQueries]);
+    }
 
-        // If the device cannot be made without them either, that is the error: it is tried once.
-        let asked = RefCell::new(0);
-        let err = make_device(true, |_| -> Result<()> {
-            *asked.borrow_mut() += 1;
-            Err("no device at all".into())
-        })
-        .unwrap_err();
-        assert_eq!(err.to_string(), "no device at all");
-        assert_eq!(*asked.borrow(), 2);
+    fn made_ok(with_ray_queries: bool) -> (Made<&'static str>, Vec<Demands>) {
+        let (made, asked) = ask(with_ray_queries, &[]);
+        (made.unwrap(), asked)
+    }
+
+    /// #271: a device made to fail on the first two requests is made on the third, which asks for
+    /// the fewest things: no timers, no experimental opt-in, the default limits.
+    #[test]
+    fn a_device_that_fails_twice_is_made_with_the_fewest_demands() {
+        let (made, asked) = ask(true, &[Demands::RayQueries, Demands::NoRayQueries]);
+        let made = made.unwrap();
+        assert_eq!(
+            asked,
+            [Demands::RayQueries, Demands::NoRayQueries, Demands::Fewest]
+        );
+        assert!(!made.ray_queries);
+        assert_eq!(made.failed.as_deref(), Some("RayQueries failed"));
+        assert_eq!(made.reduced.as_deref(), Some("NoRayQueries failed"));
+
+        // The compute setting has only two to try, and the second is the fewest.
+        let (made, asked) = ask(false, &[Demands::NoRayQueries]);
+        let made = made.unwrap();
+        assert_eq!(asked, [Demands::NoRayQueries, Demands::Fewest]);
+        assert!(made.failed.is_none());
+        assert_eq!(made.reduced.as_deref(), Some("NoRayQueries failed"));
+
+        // What the last one asks for.
+        let fewest = DeviceRequest::fewest();
+        assert_eq!(fewest.features, wgpu::Features::empty());
+        assert!(!fewest.experimental);
+        let adapter = wgpu::Limits {
+            max_buffer_size: u64::MAX / 2,
+            ..wgpu::Limits::default()
+        };
+        assert_eq!(fewest.limits(&adapter), wgpu::Limits::default());
+        let usual = DeviceRequest::new(wgpu::Features::empty(), true, false, false);
+        assert_eq!(
+            usual.limits(&adapter),
+            adapter,
+            "the Planet's buffers need the adapter's"
+        );
+    }
+
+    /// If every request fails that is the error, and it names each one: tried once each.
+    #[test]
+    fn a_device_that_cannot_be_made_at_all_is_an_error_that_names_every_request() {
+        let all = [Demands::RayQueries, Demands::NoRayQueries, Demands::Fewest];
+        let (made, asked) = ask(true, &all);
+        let message = made.err().unwrap().to_string();
+        assert_eq!(asked, all);
+        for demands in all {
+            assert!(
+                message.contains(&format!("{demands:?} failed")),
+                "{message}"
+            );
+        }
+        let (made, asked) = ask(false, &all);
+        assert!(made.is_err());
+        assert_eq!(asked, [Demands::NoRayQueries, Demands::Fewest]);
     }
 
     #[test]
@@ -584,6 +752,8 @@ mod tests {
             unavailable: unavailable.map(str::to_string),
             on_device,
             failed: failed.map(str::to_string),
+            build_failed: None,
+            reduced: None,
         };
 
         // A device with them, the setting hardware: all as asked, nothing to say.
@@ -621,6 +791,50 @@ mod tests {
                 .contains("the driver choked")
         );
         assert_eq!(failed.note(RtBackend::Compute), None);
+
+        // #271: the device has them but the hardware tracer failed to build: compute whatever the
+        // device's features say, the failure said in the reason and the note, and no restart.
+        let broken = RtDevice {
+            build_failed: Some("the TLAS did not validate".to_string()),
+            ..device(None, true, None)
+        };
+        let choice = broken.choose(RtBackend::Hardware, with, &limits());
+        assert_eq!(choice.active, RtBackend::Compute);
+        assert!(
+            choice
+                .fallback
+                .unwrap()
+                .contains("the TLAS did not validate")
+        );
+        let note = broken.note(RtBackend::Hardware).unwrap();
+        assert!(note.contains("the TLAS did not validate") && note.contains("next launch"));
+        assert_eq!(
+            broken.choose(RtBackend::Compute, with, &limits()).fallback,
+            None
+        );
+        // #271: a device made with fewer demands says so, with or without the rest.
+        let reduced = RtDevice {
+            reduced: Some("no timers".to_string()),
+            ..device(None, false, None)
+        };
+        assert!(
+            reduced
+                .note(RtBackend::Compute)
+                .unwrap()
+                .contains("default limits")
+        );
+        assert!(
+            reduced
+                .note(RtBackend::Hardware)
+                .unwrap()
+                .contains("restart")
+        );
+        assert!(
+            reduced
+                .note(RtBackend::Hardware)
+                .unwrap()
+                .contains("no timers")
+        );
 
         // An adapter (or a profile) without them is not a restart: the reason, and no note.
         let held = device(Some("held off"), false, None);

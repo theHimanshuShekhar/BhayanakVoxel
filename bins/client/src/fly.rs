@@ -1,9 +1,11 @@
 //! Which movement keys are held, and what they do: move and roll the free-fly debug camera
-//! (noclip), or become the character's input for a tick.
+//! (noclip), or become the character's input for a tick, with whether the character's flight is on.
 
 use brick_store::VOXELS_PER_METRE;
 use net::MoveInput;
 use render::Camera;
+
+use crate::bindings::Action;
 
 /// Radians of turn per pixel of mouse movement.
 const LOOK_SENSITIVITY: f64 = 0.0025;
@@ -14,24 +16,22 @@ const FAST: f64 = 8.0;
 /// Radians per second the free camera rolls: 45 degrees.
 const ROLL_SPEED: f64 = std::f64::consts::FRAC_PI_4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    Forward,
-    Back,
-    Left,
-    Right,
-    Up,
-    Down,
-    Fast,
-    /// Lean the free camera to the left or the right (debug noclip only; the character does not
-    /// roll).
-    RollLeft,
-    RollRight,
+#[derive(Debug)]
+pub struct Fly {
+    /// Whether each action is held, by the action's number; only the moving ones ever are.
+    held: [bool; Action::COUNT],
+    /// Whether the character's flight is on (`ToggleFly`). It is the player's state, sent with each
+    /// input, so the server never has to be told of a press.
+    flight: bool,
 }
 
-#[derive(Debug, Default)]
-pub struct Fly {
-    held: [bool; 9],
+impl Default for Fly {
+    fn default() -> Self {
+        Self {
+            held: [false; Action::COUNT],
+            flight: false,
+        }
+    }
 }
 
 impl Fly {
@@ -39,12 +39,21 @@ impl Fly {
         self.held[action as usize] = pressed;
     }
 
+    /// Whether the character's flight is on.
+    pub fn flight(&self) -> bool {
+        self.flight
+    }
+
+    pub fn set_flight(&mut self, on: bool) {
+        self.flight = on;
+    }
+
     fn axis(&self, positive: Action, negative: Action) -> f64 {
         f64::from(i8::from(self.held[positive as usize]) - i8::from(self.held[negative as usize]))
     }
 
     /// The held keys as the character's input for one tick, heading where the camera looks.
-    /// Space jumps, Ctrl or C crouches, Shift runs.
+    /// Space jumps (or goes up), Ctrl or C crouches (or goes down), Shift runs (or boosts).
     pub fn move_input(&self, camera: &Camera) -> MoveInput {
         let held = |action: Action| self.held[action as usize];
         let axis = |positive, negative| held(positive) as i8 - held(negative) as i8;
@@ -55,6 +64,7 @@ impl Fly {
             jump: held(Action::Up),
             run: held(Action::Fast),
             crouch: held(Action::Down),
+            fly: self.flight,
         }
     }
 

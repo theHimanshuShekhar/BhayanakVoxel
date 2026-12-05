@@ -33,9 +33,11 @@ use std::mem::size_of;
 use std::sync::{Arc, OnceLock};
 
 use brick_store::{
-    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, BrickView, VOXELS_PER_METRE, VoxelCoord,
+    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, BrickView, Material, VOXELS_PER_METRE,
+    VoxelCoord,
 };
 use net::Leash;
+use planet_gen::planet::WATER;
 
 use crate::{Cell, Content, Occupancy};
 
@@ -292,7 +294,9 @@ impl Ground {
 
 /// The Voxels a character collides with: the bricks of the store (the Edits, and what the
 /// client or server holds besides) and else the ground's. Nothing else is read, so no query ever
-/// generates a brick: a Voxel that neither holds is [`Cell::Unloaded`], which is solid.
+/// generates a brick: a Voxel that neither holds is [`Cell::Unloaded`], which is solid. Water
+/// ([`planet_gen::planet::WATER`], static until the Fluid Milestone) is [`Cell::Water`], which a
+/// character swims in.
 pub struct Footing<'a> {
     store: &'a BrickStore,
     ground: &'a Ground,
@@ -309,8 +313,11 @@ impl Occupancy for Footing<'_> {
         let coord = voxel.brick();
         match self.store.brick(coord).or_else(|| self.ground.get(coord)) {
             None => Cell::Unloaded,
-            Some(brick) if brick.get(voxel.local()).is_some() => Cell::Solid,
-            Some(_) => Cell::Air,
+            Some(brick) => match brick.get(voxel.local()) {
+                Some(WATER) => Cell::Water,
+                Some(_) => Cell::Solid,
+                None => Cell::Air,
+            },
         }
     }
 
@@ -319,11 +326,39 @@ impl Occupancy for Footing<'_> {
             None => Content::Solid,
             Some(brick) => match brick.view() {
                 BrickView::Air => Content::Air,
+                BrickView::Solid(WATER) => Content::Water,
                 BrickView::Solid(_) => Content::Solid,
+                BrickView::Mixed {
+                    occupancy,
+                    palette,
+                    bits,
+                    indices,
+                } if palette.contains(&WATER) => wet(occupancy, palette, bits, indices),
                 BrickView::Mixed { occupancy, .. } => Content::Mixed(occupancy),
             },
         }
     }
+}
+
+/// The solid Voxels and the water ones of a mixed brick that has water in it.
+fn wet(occupancy: &[u64; 8], palette: &[Material], bits: u32, indices: &[u8]) -> Content<'static> {
+    let (mut solid, mut water) = (*occupancy, [0u64; 8]);
+    let read = |i: usize| -> usize {
+        match bits {
+            16 => usize::from(u16::from_le_bytes([indices[2 * i], indices[2 * i + 1]])),
+            _ => {
+                let at = i * bits as usize;
+                usize::from(indices[at / 8] >> (at % 8)) & ((1 << bits) - 1)
+            }
+        }
+    };
+    for i in 0..BRICK_SIZE.pow(3) as usize {
+        if occupancy[i / 64] >> (i % 64) & 1 == 1 && palette.get(read(i)) == Some(&WATER) {
+            solid[i / 64] &= !(1 << (i % 64));
+            water[i / 64] |= 1 << (i % 64);
+        }
+    }
+    Content::Wet { solid, water }
 }
 
 #[cfg(test)]
@@ -615,6 +650,7 @@ mod tests {
                     Content::Air => false,
                     Content::Solid => true,
                     Content::Mixed(words) => words[local as usize / 64] >> (local % 64) & 1 == 1,
+                    Content::Water | Content::Wet { .. } => unreachable!(),
                     Content::PerVoxel => unreachable!(),
                 };
                 assert_eq!(solid_content, solid_cell, "{voxel:?}");
