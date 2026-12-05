@@ -365,6 +365,26 @@ mod tests {
                 "terminal_speed = nan",
                 "terminal_speed",
             ),
+            ("swim_depth = 1.4", "swim_depth = 2.5", "swim_depth"),
+            ("swim_depth = 1.4", "swim_depth = 0.2", "swim_depth"),
+            ("swim_speed = 3.0", "swim_speed = 0.0", "swim_speed"),
+            ("climb_angle = 60.0", "climb_angle = 90.0", "climb_angle"),
+            ("climb_angle = 60.0", "climb_angle = 0.0", "climb_angle"),
+            (
+                "stamina_seconds = 20.0",
+                "stamina_seconds = 0.0",
+                "stamina_seconds",
+            ),
+            (
+                "climb_start_stamina = 0.1",
+                "climb_start_stamina = 1.5",
+                "climb_start_stamina",
+            ),
+            (
+                "fly_boost_speed = 50.0",
+                "fly_boost_speed = 5.0",
+                "fly_boost_speed",
+            ),
         ] {
             let text = BUILT_IN.replace(from, to);
             assert_ne!(text, BUILT_IN, "{from}");
@@ -372,6 +392,38 @@ mod tests {
                 Err(ConfigError::OutOfRange { property: p, .. }) => assert_eq!(p, property),
                 other => panic!("{property}: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn swimming_climbing_and_flying_are_the_numbers_of_decision_57() {
+        let m = Movement::default();
+        let v = |metres: f64| metres * VOXELS_PER_METRE;
+        assert_eq!(
+            (m.swim_speed, m.climb_speed, m.fly_speed, m.fly_boost_speed),
+            (v(3.0), v(1.5), v(10.0), v(50.0))
+        );
+        // 20 s of climbing empties the bar, and 5 s on the ground fills it.
+        assert_eq!((m.stamina_drain, m.stamina_regen), (0.05, 0.2));
+        // Slopes steeper than 60 degrees are climbed.
+        assert!((m.climb_cos - 0.5).abs() < 1e-14, "{}", m.climb_cos);
+    }
+
+    #[test]
+    fn the_cosine_of_an_angle_is_found_without_the_platforms_cosine() {
+        // The standard angles, and the ends of the range of a slope's.
+        for (degrees, cosine) in [
+            (0.0, 1.0),
+            (30.0, 3f64.sqrt() / 2.0),
+            (45.0, 0.5f64.sqrt()),
+            (60.0, 0.5),
+            (90.0, 0.0),
+        ] {
+            assert!(
+                (cos_degrees(degrees) - cosine).abs() < 1e-14,
+                "{degrees}: {}",
+                cos_degrees(degrees)
+            );
         }
     }
 }
