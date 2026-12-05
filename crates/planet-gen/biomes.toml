@@ -1,0 +1,546 @@
+# Every Biome of the Planet (docs/terrain.md, "Biomes" and "Data files"; #245, #249, #293). One
+# `[[biome]]` table each, in the style of `materials.toml`. This is the 26 rows of wave 1: the
+# range, valley, plains, coast and ocean families. Wave 2 (#304) adds the canyon, plateau and
+# volcanic rows and the rare ones; the cave rows come with #300. Until wave 2 a plateau takes the
+# nearest plains Biome and a canyon the nearest valley Biome by Climate (owner, 2026-11-28).
+#
+# THIS TABLE IS GENERATOR INPUT. It is compiled in (`include_str!`), never read at run time, and a
+# test pins its hash beside `GENERATOR_VERSION` (`tests/golden.rs`): an edit to anything below
+# changes the Planet, so it needs a `GENERATOR_VERSION` bump and new goldens. A row's position is
+# its Biome id (stored in the world map and its cache), so rows are only ever appended.
+#
+# Every property must be given; a missing or unknown one is a load error.
+#
+#   name           not empty, unique ignoring case.
+#   family         "range", "plateau", "canyon", "valley", "plains", "coast" or "ocean": the
+#                  Landform family whose texels the row can be chosen for. A texel takes the row of
+#                  its family nearest its Climate point (plateau land and canyon land take the
+#                  plains and valley rows until wave 2).
+#   temperature    the row's Climate point, in degrees Celsius, -50 to 50: the Planet runs from
+#                  30 at the equator to -30 at the poles, less 6.5 for each km of height.
+#   moisture       the row's Climate point, 0 (dry) to 1 (wet). Ocean rows are all 0.5, so that the
+#                  sea is told apart by its temperature alone.
+#   variant        the row's band of the variant field, [low, high] within 0..255, for a rare row
+#                  (wave 2); [] for a common one.
+#   min_depth      an ocean row's shallowest depth below the sea, in metres: 0 for the shelf rows,
+#                  150 for the deep ones (group A's split; group B uses the profile's shelf break).
+#                  A sea texel takes its Biome among the rows with the greatest `min_depth` that is
+#                  at most its depth. 0 on every other row.
+#   surface        the topmost Material, `surface_depth` metres thick.
+#   subsoil        the Material under it, down to `subsoil_depth` metres below the ground.
+#   strata         bands below the subsoil, each `{ to = metres below the ground, material }`.
+#   bedrock        the Material from the last band down to the strata's end (48 m,
+#                  `planet::STRATA_DEPTH`); deep rock lies below.
+#                  Depths increase: surface < subsoil < each band < 48.
+#   bank           the Material of river banks and lake shores (used from #292, #294).
+#   roughness      how rough the ground between the texels is made, a share of 0..1 (`detail`):
+#                  sand and snow are smoothed, jagged ground is not.
+#   sea_ice        an ocean row whose water is frozen over with 60 cm of ice (`planet::ICE_THICKNESS`).
+#   formations     the Formations the row allows, `{ kind, density }`; empty until group B (#297).
+#   plants         the Plants it grows, `{ kind, density }`; empty until #205.
+#
+# Materials are named as in `materials.toml`.
+
+# ---- Range ------------------------------------------------------------------------------------
+
+[[biome]]
+name = "Glacial peaks"
+family = "range"
+temperature = -12.0
+moisture = 0.4
+variant = []
+min_depth = 0.0
+surface = "snow"
+surface_depth = 0.6
+subsoil = "ice"
+subsoil_depth = 4.0
+strata = [{ to = 10.0, material = "gravel" }]
+bedrock = "granite"
+bank = "gravel"
+roughness = 0.8
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Alpine highlands"
+family = "range"
+temperature = 2.0
+moisture = 0.7
+variant = []
+min_depth = 0.0
+surface = "grassy soil"
+surface_depth = 0.4
+subsoil = "soil"
+subsoil_depth = 2.0
+strata = [{ to = 6.0, material = "gravel" }]
+bedrock = "granite"
+bank = "gravel"
+roughness = 0.85
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Rocky mountains"
+family = "range"
+temperature = 9.0
+moisture = 0.4
+variant = []
+min_depth = 0.0
+surface = "gravel"
+surface_depth = 0.6
+subsoil = "soil"
+subsoil_depth = 2.0
+strata = []
+bedrock = "granite"
+bank = "gravel"
+roughness = 0.9
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Jungle mountains"
+family = "range"
+temperature = 24.0
+moisture = 0.85
+variant = []
+min_depth = 0.0
+surface = "moss"
+surface_depth = 0.4
+subsoil = "soil"
+subsoil_depth = 3.0
+strata = [{ to = 8.0, material = "clay" }]
+bedrock = "granite"
+bank = "mud"
+roughness = 0.85
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Arid peaks"
+family = "range"
+temperature = 20.0
+moisture = 0.1
+variant = []
+min_depth = 0.0
+surface = "gravel"
+surface_depth = 0.8
+subsoil = "sandstone"
+subsoil_depth = 6.0
+strata = []
+bedrock = "granite"
+bank = "sand"
+roughness = 0.75
+sea_ice = false
+formations = []
+plants = []
+
+# ---- Valley -----------------------------------------------------------------------------------
+
+[[biome]]
+name = "Lush valley"
+family = "valley"
+temperature = 12.0
+moisture = 0.65
+variant = []
+min_depth = 0.0
+surface = "grassy soil"
+surface_depth = 0.5
+subsoil = "soil"
+subsoil_depth = 5.0
+strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bedrock = "shale"
+bank = "mud"
+roughness = 0.8
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Boreal valley"
+family = "valley"
+temperature = -3.0
+moisture = 0.55
+variant = []
+min_depth = 0.0
+surface = "moss"
+surface_depth = 0.3
+subsoil = "soil"
+subsoil_depth = 3.0
+strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
+bedrock = "granite"
+bank = "gravel"
+roughness = 0.8
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Wetlands"
+family = "valley"
+temperature = 22.0
+moisture = 0.85
+variant = []
+min_depth = 0.0
+surface = "peat"
+surface_depth = 0.8
+subsoil = "mud"
+subsoil_depth = 4.0
+strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bedrock = "shale"
+bank = "mud"
+roughness = 0.7
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Tundra valley"
+family = "valley"
+temperature = -15.0
+moisture = 0.25
+variant = []
+min_depth = 0.0
+surface = "gravel"
+surface_depth = 0.5
+subsoil = "soil"
+subsoil_depth = 2.0
+strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
+bedrock = "granite"
+bank = "gravel"
+roughness = 0.8
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Sandstone valley"
+family = "valley"
+temperature = 26.0
+moisture = 0.1
+variant = []
+min_depth = 0.0
+surface = "red sand"
+surface_depth = 1.0
+subsoil = "sandstone"
+subsoil_depth = 14.0
+strata = [{ to = 30.0, material = "limestone" }]
+bedrock = "shale"
+bank = "red sand"
+roughness = 0.65
+sea_ice = false
+formations = []
+plants = []
+
+# ---- Plains -----------------------------------------------------------------------------------
+
+[[biome]]
+name = "Meadow"
+family = "plains"
+temperature = 12.0
+moisture = 0.45
+variant = []
+min_depth = 0.0
+surface = "grassy soil"
+surface_depth = 0.4
+subsoil = "soil"
+subsoil_depth = 4.0
+strata = [{ to = 12.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bedrock = "shale"
+bank = "mud"
+roughness = 0.85
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Temperate forest"
+family = "plains"
+temperature = 9.0
+moisture = 0.75
+variant = []
+min_depth = 0.0
+surface = "grassy soil"
+surface_depth = 0.4
+subsoil = "soil"
+subsoil_depth = 6.0
+strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bedrock = "shale"
+bank = "mud"
+roughness = 0.85
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Jungle"
+family = "plains"
+temperature = 27.0
+moisture = 0.85
+variant = []
+min_depth = 0.0
+surface = "moss"
+surface_depth = 0.3
+subsoil = "soil"
+subsoil_depth = 5.0
+strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bedrock = "shale"
+bank = "mud"
+roughness = 0.85
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Savanna"
+family = "plains"
+temperature = 26.0
+moisture = 0.45
+variant = []
+min_depth = 0.0
+surface = "dry grass"
+surface_depth = 0.3
+subsoil = "soil"
+subsoil_depth = 3.0
+strata = [{ to = 10.0, material = "clay" }, { to = 30.0, material = "sandstone" }]
+bedrock = "shale"
+bank = "sand"
+roughness = 0.85
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Desert dunes"
+family = "plains"
+temperature = 27.0
+moisture = 0.07
+variant = []
+min_depth = 0.0
+surface = "sand"
+surface_depth = 1.0
+subsoil = "sandstone"
+subsoil_depth = 12.0
+strata = [{ to = 30.0, material = "limestone" }]
+bedrock = "shale"
+bank = "sand"
+roughness = 0.65
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Cold steppe"
+family = "plains"
+temperature = -2.0
+moisture = 0.2
+variant = []
+min_depth = 0.0
+surface = "dry grass"
+surface_depth = 0.3
+subsoil = "soil"
+subsoil_depth = 2.0
+strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
+bedrock = "granite"
+bank = "gravel"
+roughness = 0.85
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Snowy plains"
+family = "plains"
+temperature = -18.0
+moisture = 0.35
+variant = []
+min_depth = 0.0
+surface = "snow"
+surface_depth = 0.6
+subsoil = "ice"
+subsoil_depth = 4.0
+strata = [{ to = 10.0, material = "gravel" }, { to = 30.0, material = "shale" }]
+bedrock = "granite"
+bank = "gravel"
+roughness = 0.8
+sea_ice = false
+formations = []
+plants = []
+
+# ---- Coast ------------------------------------------------------------------------------------
+
+[[biome]]
+name = "Sandy beach"
+family = "coast"
+temperature = 20.0
+moisture = 0.4
+variant = []
+min_depth = 0.0
+surface = "sand"
+surface_depth = 1.0
+subsoil = "sandstone"
+subsoil_depth = 10.0
+strata = [{ to = 30.0, material = "limestone" }]
+bedrock = "shale"
+bank = "sand"
+roughness = 0.7
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Rocky cliff coast"
+family = "coast"
+temperature = 8.0
+moisture = 0.55
+variant = []
+min_depth = 0.0
+surface = "gravel"
+surface_depth = 0.3
+subsoil = "granite"
+subsoil_depth = 3.0
+strata = []
+bedrock = "granite"
+bank = "gravel"
+roughness = 0.9
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Frozen coast"
+family = "coast"
+temperature = -12.0
+moisture = 0.4
+variant = []
+min_depth = 0.0
+surface = "gravel"
+surface_depth = 0.5
+subsoil = "ice"
+subsoil_depth = 3.0
+strata = [{ to = 30.0, material = "shale" }]
+bedrock = "granite"
+bank = "gravel"
+roughness = 0.8
+sea_ice = false
+formations = []
+plants = []
+
+# ---- Ocean: the shelf (shallower than 150 m) and the deep sea ---------------------------------
+
+[[biome]]
+name = "Warm shelf"
+family = "ocean"
+temperature = 25.0
+moisture = 0.5
+variant = []
+min_depth = 0.0
+surface = "sand"
+surface_depth = 0.4
+subsoil = "clay"
+subsoil_depth = 6.0
+strata = [{ to = 30.0, material = "limestone" }]
+bedrock = "shale"
+bank = "sand"
+roughness = 0.85
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Temperate shelf"
+family = "ocean"
+temperature = 8.0
+moisture = 0.5
+variant = []
+min_depth = 0.0
+surface = "sand"
+surface_depth = 0.3
+subsoil = "gravel"
+subsoil_depth = 2.5
+strata = [{ to = 8.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bedrock = "shale"
+bank = "gravel"
+roughness = 0.85
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Frozen sea"
+family = "ocean"
+temperature = -15.0
+moisture = 0.5
+variant = []
+min_depth = 0.0
+surface = "gravel"
+surface_depth = 0.4
+subsoil = "clay"
+subsoil_depth = 6.0
+strata = [{ to = 30.0, material = "limestone" }]
+bedrock = "shale"
+bank = "gravel"
+roughness = 0.8
+sea_ice = true
+formations = []
+plants = []
+
+[[biome]]
+name = "Warm deep"
+family = "ocean"
+temperature = 25.0
+moisture = 0.5
+variant = []
+min_depth = 150.0
+surface = "sand"
+surface_depth = 0.4
+subsoil = "clay"
+subsoil_depth = 6.0
+strata = [{ to = 30.0, material = "limestone" }]
+bedrock = "basalt"
+bank = "sand"
+roughness = 0.85
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Temperate deep"
+family = "ocean"
+temperature = 8.0
+moisture = 0.5
+variant = []
+min_depth = 150.0
+surface = "clay"
+surface_depth = 0.5
+subsoil = "shale"
+subsoil_depth = 8.0
+strata = [{ to = 30.0, material = "limestone" }]
+bedrock = "basalt"
+bank = "gravel"
+roughness = 0.85
+sea_ice = false
+formations = []
+plants = []
+
+[[biome]]
+name = "Polar deep"
+family = "ocean"
+temperature = -15.0
+moisture = 0.5
+variant = []
+min_depth = 150.0
+surface = "gravel"
+surface_depth = 0.4
+subsoil = "clay"
+subsoil_depth = 6.0
+strata = [{ to = 30.0, material = "limestone" }]
+bedrock = "basalt"
+bank = "gravel"
+roughness = 0.8
+sea_ice = true
+formations = []
+plants = []

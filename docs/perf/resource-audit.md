@@ -68,6 +68,7 @@ prints the profile it runs with on its first line (`machine: ...`).
 | 9 | The constrained profile's ray queries, `request_gpu_for` in `crates/render/src/lib.rs` | the adapter's | `ray_queries = false` removes `EXPERIMENTAL_RAY_QUERY` from the requested features and the experimental opt-in from the device, as the compute setting does (#260), so the compute tracer runs on any machine. A hardware tracer that fails to build at start, or a device request that fails, falls back to compute or to fewer demands (#271) | the compute tracer | the adapter's |
 | 11 | The world map's plates and shape stages (#290), `world_map/plates.rs`, `landform.rs` | the old shape stage: **12.5 to 14 s in all** at 2048² on 8 threads (75 s of CPU, 540% of a core), **365 MiB** peak; 21 s, 70 s of CPU and 347 MiB on 4 pinned processors | **plates 10.7 s and shape 5.5 s, 25 to 27 s in all** on the shared dev box (136 to 165 s of CPU, 440 to 540% of a core; **788 MiB** peak: the stage's `Cell`s of 16-bit fields for 25 million texels). Every stage is in fixed pieces on `machine::par_*`, reduced in piece order; the same hash at 1, 4 and 8 threads. The sea early-outs to the sea-floor terms (the same heights). CPU adds up: 130 s of CPU over 4 processors is 33 s, and the low end took 36 to 37 s at 350% | **36 to 37 s, 350% of the 4 pinned processors, 787 MiB** (plates 16.6 to 17.3 s, shape 5.7 to 5.8 s): in the 5 GiB, and under the 2 minutes. Never fails | all threads, to the pieces |
 | 12 | The world map's stream-power erosion, lakes and routing (#291), `world_map/erosion.rs`, `routing.rs` | no such stage: **20.1 s** in all at 2048² on 8 threads (base `ac9a2c5`, generator 9), 788 MiB; 35.1 s on 4 pinned processors | **stream 2.4 s, lakes 0.3 s, drainage 0.7 s: 22.6 s in all** on 8 threads (167 s of CPU, 2 s of it system, 847 MiB; owner's coarse to fine, 17 + 3 steps, 2026-12-02), 37.8 s on 4 threads, 141.6 s on 1; amplify 20 on equal terms 30.6 s (stream 10.3 s, 224 s of CPU, 787 MiB). Every phase is in fixed pieces on `machine::par_*` or a `machine::Crew` that stays for the stage (the rounds of the levels), reduced in order, with integer heights and areas; the same hash at 1, 4 and 8 threads, and the map at 1, 2 and 64 threads with every round shared. **The stream stage scales 4.1 to 4.3 times** from 1 thread to 8 (round 1: 2.8; its 16.9 s of system time is 2.0 s now) and runs at 545 to 745% of 8 cores (round 1: 340 to 370%). Not cheap: area and solve scale 3.6 and 3.9 times (memory-bound rounds), follow-up 10 below | **56.6 s, 4 processors, never fails** | all threads, to the pieces |
+| 13 | The world map's climate (#293), `world_map/climate.rs` and the texels stage | no such stage: the texels stage was **2.5 s** at 2048² on 8 threads (base `0d9a270`, generator 10) and the Biome was a 4-kind rule per texel | **climate 16 to 20 ms** (a grid of 512 sine-latitude rows by 1 024 columns, each row its own ring walked twice, in pieces of 8 rows on `machine::par_chunks`, read back bilinearly by the texels) and **texels 2.3 s** (the bytes and the choice of the Biome, `par_fill`): **23.9 and 24.6 s in all** on 8 threads against 23.5 and 23.6 s for the base (`ba0b329`), back to back, two runs each, at the final head after the review's choice (a load of 4.6 to 8.1 from other work; plates 10.5 to 11.1 s), **peak 831 and 863 MiB** (837 and 828), 173 s of CPU (169 to 170); the same hash at 1, 4 and 8 threads, and the climate alone at 1, 4 and all. The Biome is a nearest-row search of at most 7 rows, no allocation | **84.1 s** on 4 pinned processors (`BHAYANAK_PROFILE=low-end`, `taskset -c 0-3`) against 81.9 s for the base (the box was at a load of 7 to 10 from other work: the 4 processors shared with it; #291's quiet figure was 38 s), peak **787 MiB** (787); the cache is 16 bytes a texel (14), 403 MB. Never fails | all threads, to the pieces; the grid's size is the map's (a quarter of its rows, 16 to 512) |
 Rows 1 to 3 are what the owner saw: the load, and the look-dev's shot build.
 
 The 4090 PC (16 threads) measured this branch (56a26fb) against `main` (89273fd), back to back, default profile, all gates passing, two runs: Guard 16.0 s to 8.4 s; the map at launch 15.5 to 16.0 s to 6.8 s cold and 0.09 to 0.12 s from the cache; time to control 1.10 s to 1.10 and 1.14 s; scene lag d0 max 1.49 to 1.46 to 1.52; frame time p99 9.78 ms to 9.62 to 10.4 ms; fill 119 s to 120 s; `resident_peak_mib` 8508 to 8607 to 8377 to 8850. `map-build`: 6.50 s cold on 16 threads, 23.1 s cold on 4 pinned threads, 81 ms from the cache, the same hash. During the load 15 threads ran at about 40% and one, the scene thread (follow-up 1 below), at 100%. The low-end profile (pinned to CPUs 0 to 3, bias 1.35) completed with no holes, over its soft-miss and time-to-control gates (108 frames, 2.25 s; #230 sets those), and its `resident_peak_mib` of 4941 to 5228 was over the 5 GiB: the memory model of item 8 was recalibrated from it (see the checklist below).
@@ -377,6 +378,37 @@ For the owner. None is filed (the ticket said to list them).
     held for the stage. **Follow-up:** the client's own run was measured by the review at about 100 MB
     above the build's peak; its cause is not traced here (the map is 352 MB at 14 bytes a texel and
     stays for the game), so it is the owner's to look at, and so is lowering the arrays of the stage.
+
+12. **The Spawn moved with the map, and each new Spawn costs more (#293):** the Spawn's first choice
+    is the table's Meadow, Temperate forest and Lush valley rows (`SPAWN_BIOMES`, until #296), so it
+    moves with every change of the Biomes. #291's Spawn was face 4 texel [1520, 241] (65 m, rough
+    0.35, crystal country); the rebase onto #292 gave face 4 [303, 330] (72 m, a Meadow); the owner's
+    review of the Biome choice (the moisture at 0.3 of the temperature, a snowline) gave **face 5
+    texel [361, 180]** (direction (0.4112, -0.5585, -0.7204), a Meadow, 46 m up, rough 0.55, not in
+    crystal country, **beside a river: every brick of its ring has water near**). **Why the ring
+    costs more, per site** (`gen_cost` is per brick, so the number of bricks cannot raise it; the
+    cost is the ground of the site; one thread, a quiet box, medians of 5 runs, back to back, the
+    Spawn pinned with a scratch hook): main `ba0b329`, its own site [1520, 241]: **3.85 µs**; main
+    at [303, 330]: 3.93; this PR's map at [1520, 241]: 3.85; at [303, 330]: **4.30**; at its own
+    Spawn [361, 180] (1.32 million bricks): **7.49** (every brick of the ring has a river
+    or lake near it, and the river set, which is all such bricks, pays 12 µs a brick). The step from [1520, 241] to [303, 330]
+    on one map (3.85 to 4.30, +0.45 µs; main's map 3.85 to 3.93) is the site's own ground: on main's
+    map [303, 330] is a Desert (roughness 0.65, texel rough 73), on this PR's a Meadow (0.85, rough
+    96), whose detail is dearer (the old site is a Cold steppe now and the Spawn skips it). The
+    other sets are not dearer than main's: river set 12.20 (12.22), range 4.42 (4.92), coast 4.23
+    (4.65). **The scene's peak is the site's too, not the map's** (owner's request, one full-size
+    no-GPU run each, back to back, the pinned at a load of 8 to 17 and the unpinned at 2, on the head before the review's choice): with
+    the Spawn **pinned to #291's site** the scene used peak is **464 MiB** (2.91 million bricks, 167
+    bytes a brick; main's was 493.5), **unpinned at [303, 330] 573 MiB** (3.34 million bricks, +15%,
+    179 bytes a brick, +8%): +12 to 16% of the bricks at levels 0 to 7, +26% at level 8 and **+94%
+    at level 9** (67 thousand against 35 thousand): the new site's ground makes more non-empty
+    coarse bricks at levels 8 and 9, and its country more bytes in each. After the review's choice
+    (the Spawn at [361, 180]; a box at a load of 30 to 47 from other work, so its soft misses are
+    not read): **517 MiB** (3.17 million bricks, 171 bytes a brick; the gate is 512), holes 0.
+    **Follow-up for the owner (#296 rewrites the Spawn; a change of the choice is not made here):** a
+    Spawn that skips ground with water near it, or that prefers a cheap ring, is the fix: on this map #291's
+    site [1520, 241] is 3.85 µs and 464 MiB (measured before the review's choice). Or accept the figures; the
+    4090 run decides.
 
 ## What the 4090 run has to report
 

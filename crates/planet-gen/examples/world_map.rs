@@ -20,10 +20,11 @@ use std::path::Path;
 use std::time::Instant;
 
 use brick_store::VOXELS_PER_METRE;
-use planet_gen::world_map::ErosionMode;
+use planet_gen::biomes::{self, temperature_celsius};
+use planet_gen::world_map::{self, ErosionMode};
 use planet_gen::world_map::{
-    Biome, ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, NO_RECEIVER, PEAK, Regions, SEA_LEVEL,
-    TRENCH, Texel, WORLD_RADIUS, WorldMap,
+    ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, NO_RECEIVER, PEAK, Regions, SEA_LEVEL, TRENCH,
+    Texel, WORLD_RADIUS, WorldMap,
 };
 
 const FACE_PIXELS: u32 = 512;
@@ -161,18 +162,69 @@ fn lake_colour(texel: Texel) -> Rgb {
     mix([140, 240, 255], [0, 60, 220], depth / 60.0)
 }
 
-fn biome_colour(texel: Texel) -> Rgb {
-    let land = match texel.biome {
-        Biome::Temperate => [70, 150, 70],
-        Biome::Desert => [225, 190, 100],
-        Biome::Snow => [240, 245, 250],
-        Biome::Volcanic => [170, 40, 20],
-    };
-    if texel.is_ocean() {
-        mix(land, [30, 70, 140], 0.6)
-    } else {
-        land
+/// The colour of a Biome of the table (#293), by name: greens for the forests and the grass, sand
+/// and reds for the dry, whites and blues for the cold, greys for the bare rock of a range.
+fn biome_rgb(name: &str) -> Rgb {
+    match name {
+        "Glacial peaks" => [235, 240, 250],
+        "Alpine highlands" => [130, 170, 120],
+        "Rocky mountains" => [140, 130, 120],
+        "Jungle mountains" => [20, 110, 70],
+        "Arid peaks" => [185, 150, 110],
+        "Lush valley" => [120, 200, 90],
+        "Boreal valley" => [60, 110, 90],
+        "Wetlands" => [70, 140, 130],
+        "Tundra valley" => [170, 180, 170],
+        "Sandstone valley" => [210, 130, 80],
+        "Meadow" => [150, 205, 100],
+        "Temperate forest" => [40, 130, 50],
+        "Jungle" => [0, 170, 60],
+        "Savanna" => [200, 180, 80],
+        "Desert dunes" => [235, 205, 120],
+        "Cold steppe" => [170, 170, 120],
+        "Snowy plains" => [250, 252, 255],
+        "Sandy beach" => [250, 235, 170],
+        "Rocky cliff coast" => [110, 100, 100],
+        "Frozen coast" => [200, 225, 235],
+        "Warm shelf" => [60, 190, 200],
+        "Temperate shelf" => [40, 120, 180],
+        "Frozen sea" => [190, 215, 240],
+        "Warm deep" => [20, 90, 160],
+        "Temperate deep" => [15, 50, 120],
+        "Polar deep" => [60, 80, 130],
+        _ => [128, 128, 128],
     }
+}
+
+fn biome_colour(texel: Texel) -> Rgb {
+    biome_rgb(&biomes::table().get(texel.biome).name)
+}
+
+/// The temperature of a texel, from violet (-50 °C) through blue, green and yellow to red (50 °C).
+fn temperature_colour(texel: Texel) -> Rgb {
+    let t = f64::from(texel.temperature) / 255.0;
+    let stops: [Rgb; 5] = [
+        [120, 40, 200],
+        [40, 90, 230],
+        [60, 200, 90],
+        [250, 220, 50],
+        [230, 40, 30],
+    ];
+    let x = t * 4.0;
+    let k = (x as usize).min(3);
+    mix(stops[k], stops[k + 1], x - k as f64)
+}
+
+/// The moisture of land, from tan (dry) to deep blue (wet); the sea is dark.
+fn moisture_colour(texel: Texel) -> Rgb {
+    if texel.is_ocean() {
+        return [15, 20, 45];
+    }
+    mix(
+        [225, 190, 120],
+        [20, 70, 190],
+        f64::from(texel.moisture) / 255.0,
+    )
 }
 
 /// Each region adds its own colour to a dark land or ocean.
@@ -341,6 +393,135 @@ fn reach_of(map: &WorldMap, seed: &[bool], depth: u32) -> Vec<u32> {
         frontier = next;
     }
     reach
+}
+
+/// The shares of the Biomes (#293), by area: of the land for the land Biomes and of the sea for the
+/// ocean's, and the Climate of the land at 5/25/50/75/95%.
+fn biome_report(map: &WorldMap) {
+    let size = map.size();
+    let table = biomes::table();
+    let mut area = vec![0.0f64; table.len()];
+    let (mut land, mut sea) = (0.0f64, 0.0f64);
+    let (mut temperature, mut moisture) = (Vec::new(), Vec::new());
+    for face in 0..6 {
+        for j in 0..size {
+            for i in 0..size {
+                let t = map.texel(face, i, j);
+                let w = map.texel_area(i, j);
+                area[usize::from(t.biome.0)] += w;
+                if t.is_ocean() {
+                    sea += w;
+                } else {
+                    land += w;
+                    temperature.push(t.temperature);
+                    moisture.push(t.moisture);
+                }
+            }
+        }
+    }
+    for id in table.ids() {
+        let row = table.get(id);
+        let ocean = row.family == Family::Ocean;
+        let share = 100.0 * area[usize::from(id.0)] / if ocean { sea } else { land };
+        println!(
+            "biome {:>2} {:<18} {:>5.2}% of the {}",
+            id.0,
+            row.name,
+            share,
+            if ocean { "sea" } else { "land" }
+        );
+    }
+    snowline_report(map);
+    temperature.sort_unstable();
+    moisture.sort_unstable();
+    let at = |v: &[u8], q: f64| v[((v.len() - 1) as f64 * q) as usize];
+    println!(
+        "land temperature (C) at 5/25/50/75/95%: {:.0} {:.0} {:.0} {:.0} {:.0}",
+        temperature_celsius(at(&temperature, 0.05)),
+        temperature_celsius(at(&temperature, 0.25)),
+        temperature_celsius(at(&temperature, 0.5)),
+        temperature_celsius(at(&temperature, 0.75)),
+        temperature_celsius(at(&temperature, 0.95)),
+    );
+    println!(
+        "land moisture at 5/25/50/75/95%: {:.2} {:.2} {:.2} {:.2} {:.2}",
+        biomes::moisture_share(at(&moisture, 0.05)),
+        biomes::moisture_share(at(&moisture, 0.25)),
+        biomes::moisture_share(at(&moisture, 0.5)),
+        biomes::moisture_share(at(&moisture, 0.75)),
+        biomes::moisture_share(at(&moisture, 0.95)),
+    );
+}
+
+/// The snowline's figures (#293's review), by area: how much of the tropical land above 4.6 km, of
+/// the land colder than -10 C and of the cold, wet land (colder than 0 C and wetter than 0.6) is
+/// a snow Biome, and the commonest Biome of each.
+fn snowline_report(map: &WorldMap) {
+    let table = biomes::table();
+    let size = map.size();
+    let cold = biomes::temperature_byte(-10.0);
+    let freezing = biomes::temperature_byte(0.0);
+    let wet = biomes::moisture_byte(0.6);
+    let metres =
+        |t: &Texel| f64::from(t.elevation) / f64::from(world_map::ELEVATION_UNITS_PER_METRE);
+    type Member<'a> = Box<dyn Fn(&Texel) -> bool + 'a>;
+    let sets: [(&str, Member); 4] = [
+        (
+            "tropical land above 4.6 km (20 C or warmer at the sea)",
+            Box::new(move |t| {
+                metres(t) > 4600.0
+                    && temperature_celsius(t.temperature) + 6.5 * metres(t) / 1000.0 >= 20.0
+            }),
+        ),
+        (
+            "land colder than -10 C",
+            Box::new(move |t| t.temperature < cold),
+        ),
+        (
+            "land colder than 0 C and wetter than 0.6",
+            Box::new(move |t| t.temperature < freezing && t.moisture > wet),
+        ),
+        (
+            "land above the snowline and colder than 0 C",
+            Box::new(move |t| metres(t) >= biomes::SNOWLINE_METRES && t.temperature < freezing),
+        ),
+    ];
+    for (name, member) in sets {
+        let mut area = vec![0.0f64; table.len()];
+        let mut total = 0.0;
+        for face in 0..6 {
+            for j in 0..size {
+                for i in 0..size {
+                    let t = map.texel(face, i, j);
+                    if !t.is_ocean() && member(&t) {
+                        let w = map.texel_area(i, j);
+                        area[usize::from(t.biome.0)] += w;
+                        total += w;
+                    }
+                }
+            }
+        }
+        let snow: f64 = table
+            .ids()
+            .filter(|&id| table.get(id).snowy)
+            .map(|id| area[usize::from(id.0)])
+            .sum();
+        let mut top: Vec<_> = table
+            .ids()
+            .map(|id| (area[usize::from(id.0)], id))
+            .collect();
+        top.sort_by(|a, b| b.0.total_cmp(&a.0));
+        println!(
+            "snowline: {name}: {:.1}% snow Biomes; {}",
+            100.0 * snow / total.max(1e-9),
+            top.iter()
+                .take(3)
+                .filter(|(a, _)| *a > 0.0)
+                .map(|(a, id)| format!("{} {:.0}%", table.get(*id).name, 100.0 * a / total))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
 }
 
 /// What the PR reports of a map (#290).
@@ -861,21 +1042,7 @@ fn main() {
     println!("hash {:#018x}", map.content_hash());
     report(&map);
     erosion_report(&map);
-    for (name, biome) in [
-        ("temperate", Biome::Temperate),
-        ("desert", Biome::Desert),
-        ("snow", Biome::Snow),
-        ("volcanic", Biome::Volcanic),
-    ] {
-        let n = (0..6)
-            .flat_map(|f| (0..size).flat_map(move |j| (0..size).map(move |i| (f, i, j))))
-            .filter(|&(f, i, j)| map.texel(f, i, j).biome == biome)
-            .count();
-        println!(
-            "{name} {:.1}% of texels",
-            100.0 * n as f64 / (6.0 * f64::from(size) * f64::from(size))
-        );
-    }
+    biome_report(&map);
 
     {
         let mut rough: Vec<u8> = Vec::new();
@@ -951,6 +1118,8 @@ fn main() {
         ("receivers", receiver_colour),
         ("lakes", lake_colour),
         ("biomes", biome_colour),
+        ("temperature", temperature_colour),
+        ("moisture", moisture_colour),
         ("regions", region_colour),
     ] {
         let path = Path::new(&out).join(format!("{name}.png"));

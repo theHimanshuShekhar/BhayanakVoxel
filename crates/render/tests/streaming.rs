@@ -266,10 +266,11 @@ fn compare(scene: &Scene, oracle: &Scene, camera: &Camera, label: &str) -> (usiz
 #[test]
 fn the_horizon_has_no_sky_gaps_right_after_spawn() {
     let store = spawned_store();
-    // 25 m from the Spawn: from the Spawn itself, on this Planet's ground (with its detail), the
-    // ground within the ring hides all that is beyond it, so no ray ends in a stand-in and the
-    // test would have nothing to compare.
-    let camera = camera_at(500.0);
+    // 40 m from the Spawn (25 m before #293's review chose the Biomes by a weight on the moisture
+    // and a snowline, which moved the test Planet's Spawn: no ray ended in a stand-in at 20 to 35 m): from the Spawn itself, on this Planet's ground (with its detail), the ground
+    // within the ring hides all that is beyond it, so no ray ends in a stand-in and the test would
+    // have nothing to compare.
+    let camera = camera_at(800.0);
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let oracle_store = oracle_store();
     let oracle = Scene::rings(&oracle_store, camera.position, bands(), bound()).unwrap();

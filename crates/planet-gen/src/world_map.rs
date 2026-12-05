@@ -46,16 +46,19 @@ use brick_store::VOXELS_PER_METRE;
 use machine::{par_chunks, par_fill};
 
 pub mod cache;
+pub mod climate;
 mod erosion;
 mod grid;
 mod landform;
 mod plates;
 pub mod routing;
 
+pub use crate::biomes::BiomeId;
 pub use erosion::{Change, ErosionMode, StreamParts};
 pub use routing::{NO_LAKE, NO_RECEIVER};
 
 use super::value_noise;
+use crate::biomes;
 
 /// Elevations in the map's texels are whole numbers of this many to the metre: 25 cm, whatever
 /// the size of a Voxel (#287; it was 10 cm). An `i16` holds 8.19 km of them, enough for the 8 km
@@ -179,18 +182,6 @@ const FACES: [[[i8; 3]; 3]; 6] = [
     [[0, 0, -1], [-1, 0, 0], [0, 1, 0]],
 ];
 
-/// The kinds of country, chosen by latitude, elevation and noise. Oceans are only ever
-/// [`Biome::Snow`] (ice) or [`Biome::Temperate`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Biome {
-    /// Forest and grassland.
-    Temperate,
-    Desert,
-    /// Snow, ice and tundra.
-    Snow,
-    Volcanic,
-}
-
 /// Which fantasy features a texel may host. M1b decides what, if anything, grows in each.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Regions(u8);
@@ -267,7 +258,15 @@ pub struct Texel {
     pub elevation: i16,
     /// Height lost to erosion, in the same units: negative where eroded material settled.
     pub erosion: i16,
-    pub biome: Biome,
+    /// The Biome of the texel's centre (#293): a row of the Biome table (`crate::biomes`), chosen
+    /// by the Landform family and the Climate below.
+    pub biome: BiomeId,
+    /// The temperature, a byte from -50 °C to 50 °C ([`crate::biomes::temperature_byte`]): by
+    /// latitude and height, with noise (`climate`). Ocean texels have the sea's.
+    pub temperature: u8,
+    /// The moisture, a byte from 0 (dry) to 1 (wet) ([`crate::biomes::moisture_byte`]): the rain
+    /// that the winds bring (`climate`). Every ocean texel has 0.5.
+    pub moisture: u8,
     pub regions: Regions,
     /// The Landform family of the texel (#290): the shape fields' choice for land, and
     /// [`Family::Ocean`] below the sea.
@@ -276,8 +275,8 @@ pub struct Texel {
     /// family apart (Terralith's "weirdness"), which the Biome table uses for its rare Biomes.
     pub variant: u8,
     /// How rough the ground is made between the texels, as a share of 255 of the roughest: from
-    /// the slope here (steeper is rougher), the biome (volcanic is jagged, snow and sand are
-    /// smoothed) and the drainage (smoother in a valley). See `detail`.
+    /// the slope here (steeper is rougher), the Biome's roughness (jagged rock against smooth
+    /// sand and snow) and the drainage (smoother in a valley). See `detail`.
     pub rough: u8,
     /// How much water drains through this texel: 16 times the log base 2 of the texels that drain
     /// into it (itself included; each texel splits its water among all its lower neighbours by
@@ -393,7 +392,9 @@ pub struct BuildTimes {
     pub lakes: Duration,
     /// The receivers and the MFD area that drains through each texel (#291).
     pub drainage: Duration,
-    /// Biome, regions and roughness of every texel.
+    /// The wind pass of the Climate: the moisture grid (#293).
+    pub climate: Duration,
+    /// Climate, Biome, regions and roughness of every texel.
     pub texels: Duration,
     /// The whole build.
     pub total: Duration,
@@ -535,7 +536,9 @@ impl WorldMap {
         let blank = Texel {
             elevation: 0,
             erosion: 0,
-            biome: Biome::Temperate,
+            biome: BiomeId(0),
+            temperature: 0,
+            moisture: 0,
             regions: Regions::default(),
             family: Family::Plains,
             variant: 0,
@@ -548,12 +551,16 @@ impl WorldMap {
         let routed = routing::route(&eroded, size, &weights, threads);
         drop(weights);
         lap();
+        // The Climate runs once, on the land that is left (#293): the winds' moisture on a grid
+        // of the sphere, then every texel's temperature, moisture and Biome.
+        let wind = climate::Grid::build(&eroded, size, threads);
+        let climate_took = lap();
+        let biomes = biomes::table();
         let mut texels = vec![blank; count];
         par_fill(&mut texels, PIECE, threads, |index| {
             let (face, i, j) = split(size, index);
             let direction = centre(size, face, i, j);
             let elevation = eroded[index];
-            let biome = biome(seed, noise, direction, elevation);
             let family = if elevation < SEA_LEVEL {
                 Family::Ocean
             } else {
@@ -565,16 +572,30 @@ impl WorldMap {
                     routed.drainage[index],
                 )
             };
+            let patch = |tag: u64| fractal(seed ^ tag, noise, direction, CLIMATE_CELL, 3);
+            let metres = f64::from(elevation) / f64::from(ELEVATION_UNITS_PER_METRE);
+            let temperature = biomes::temperature_byte(
+                climate::temperature(direction[1], metres)
+                    + climate::TEMPERATURE_NOISE * patch(WARMTH),
+            );
+            let moisture = if elevation < SEA_LEVEL {
+                biomes::moisture_byte(0.5)
+            } else {
+                biomes::moisture_byte(wind.at(direction) + climate::MOISTURE_NOISE * patch(ARIDITY))
+            };
+            let biome = biomes.choose(family, -i32::from(elevation), temperature, moisture);
             Texel {
                 elevation,
                 erosion: (i32::from(base[index]) - i32::from(elevation)) as i16,
                 biome,
+                temperature,
+                moisture,
                 regions: regions(seed, noise, direction),
                 family,
                 variant: variant[index],
                 rough: roughness(
                     slope(&eroded, size, units, index),
-                    biome,
+                    biomes.get(biome).roughness,
                     family,
                     routed.drainage[index],
                 ),
@@ -593,6 +614,7 @@ impl WorldMap {
             erode: erode_took,
             lakes: routed.lakes,
             drainage: routed.drainage_took,
+            climate: climate_took,
             texels: lap(),
             total: started.elapsed(),
             threads,
@@ -1002,7 +1024,9 @@ impl WorldMap {
                 e1,
                 r0,
                 r1,
-                texel.biome as u8,
+                texel.biome.0,
+                texel.temperature,
+                texel.moisture,
                 texel.regions.0,
                 texel.rough,
                 texel.drainage,
@@ -1221,7 +1245,6 @@ fn fractal(seed: u64, noise: i32, direction: [f64; 3], first: u32, octaves: u32)
 
 const WARMTH: u64 = 0x5be0_cd19_137e_2179;
 const ARIDITY: u64 = 0xcbbb_9d5d_c105_9ed8;
-const VOLCANISM: u64 = 0x629a_292a_367c_d507;
 const REGION: [u64; 4] = [
     0x9159_015a_3070_dd17,
     0x152f_ecd8_f70e_5939,
@@ -1231,7 +1254,7 @@ const REGION: [u64; 4] = [
 
 /// Where the climate's and the regions' noise cells start, as the power of two of lattice points
 /// (10 cm) of the widest: the sizes of what the map shows, fixed in kilometres whatever the radius.
-/// Climate and biomes: 13 km patches. Volcanic hot spots and the fantasy regions: 6.5 km patches.
+/// The Climate's noise: 13 km patches. The fantasy regions: 6.5 km patches.
 /// (The land's shape is the landform model's, `landform.rs`, in km: #290.)
 const CLIMATE_CELL: u32 = 17;
 const PATCH_CELL: u32 = 16;
@@ -1333,20 +1356,15 @@ fn slope(heights: &[i16], size: u32, radius_units: i32, index: usize) -> f64 {
     f64::from(rise) / run
 }
 
-/// How rough the ground between the texels is made, from the slope, the biome and the drainage:
+/// How rough the ground between the texels is made, from the slope, the Biome's roughness
+/// (`biome`, from the Biome table, 0 to 1) and the drainage:
 /// `[0, 255]` for `[0, 1]`. A slope of 0.2 is the steepest (#290: the landform model's land has a
 /// slope of 0.005, 0.035, 0.09, 0.23 and 0.34 at its 5th, 50th, 75th, 90th and 95th percentile
 /// at the full size, so a tenth of it is at the top; the old terrain, on the 12 km column, was
 /// over 0.12 nearly everywhere, and this one is over it on a fifth of the land). Only sums,
 /// products and quotients, so the same on every machine.
-fn roughness(slope: f64, biome: Biome, family: Family, drainage: u8) -> u8 {
+fn roughness(slope: f64, biome: f64, family: Family, drainage: u8) -> u8 {
     let steep = (slope / 0.2).min(1.0);
-    let biome = match biome {
-        Biome::Volcanic => 1.0,
-        Biome::Temperate => 0.85,
-        Biome::Snow => 0.8,
-        Biome::Desert => 0.65,
-    };
     let valley = 1.0 - 0.5 * f64::from(drainage) / 255.0;
     // The families that the erosion and the landform model make smooth (#291): a valley's floor
     // and a tableland's top; a canyon's walls are as rough as the slope says.
@@ -1421,28 +1439,6 @@ fn reclassify(heights: &[i16], size: u32, index: usize, model: Family, drainage:
     }
 }
 
-/// The biome at a texel: cold at the poles and on high ground, dry in a band of subtropical
-/// latitudes, volcanic in rare hot spots.
-fn biome(seed: u64, noise: i32, direction: [f64; 3], elevation: i16) -> Biome {
-    let latitude = direction[1].abs();
-    let land = elevation >= SEA_LEVEL;
-    let height = f64::from(elevation.max(SEA_LEVEL)) / f64::from(PEAK_UNITS);
-    let patch =
-        |tag: u64, first: u32, octaves: u32| fractal(seed ^ tag, noise, direction, first, octaves);
-    let warmth = 1.0 - latitude - 0.8 * height + 0.1 * patch(WARMTH, CLIMATE_CELL, 3);
-    let subtropics = (1.0 - (latitude - 0.35).abs() / 0.35).max(0.0);
-    let aridity = patch(ARIDITY, CLIMATE_CELL, 3) + 0.7 * subtropics;
-    if land && patch(VOLCANISM, PATCH_CELL, 4) > 0.4 {
-        Biome::Volcanic
-    } else if warmth < 0.2 {
-        Biome::Snow
-    } else if land && warmth > 0.4 && aridity > 0.3 {
-        Biome::Desert
-    } else {
-        Biome::Temperate
-    }
-}
-
 /// The fantasy regions at a texel: each a rare patch of its own noise.
 fn regions(seed: u64, noise: i32, direction: [f64; 3]) -> Regions {
     Regions(
@@ -1457,6 +1453,7 @@ fn regions(seed: u64, noise: i32, direction: [f64; 3]) -> Regions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brick_store::Material;
     use std::sync::OnceLock;
 
     const SEED: u64 = 0xB4A7_A9AC;
@@ -1487,23 +1484,24 @@ mod tests {
         assert_ne!(again.content_hash(), other.content_hash());
     }
 
-    /// The hashes of the maps of generator version 12 (#292: the canyon's walls at 120 m, which
-    /// changes the family of the texels and nothing else of the map). Version 10's (#291: the
-    /// stream-power erosion, the basin graph's lakes and the MFD routing) stood through version 11,
-    /// which has the walls at 250 m; version 9's were #290's landform model, with its plates
-    /// and splines, in place of the old noise continents). Version 8's (#287: the 12 km column and
+    /// The hashes of the maps of generator version 13 (#293: the climate and the Biome table, whose
+    /// texels hold a Biome, a temperature and a moisture; version 12's (#292) had the canyon's
+    /// walls at 120 m, and version 10's (#291: the stream-power erosion, the basin graph's lakes
+    /// and the MFD routing) stood through version 11, which had the walls at 250 m; version 9's
+    /// were #290's landform model, with its plates and splines, in place of the old noise
+    /// continents). Version 8's (#287: the 12 km column and
     /// 25 cm elevation units) were the hashes of the build before its stages were parallel (#264),
     /// until the column changed every height: the parallel build is the serial one's, bit for
     /// bit, and these are what both make now. The last two are at the reference radius, where the
     /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
     /// multiple of a piece's rows, so that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0xe97c_dca5_2030_f89d),
-        (SEED, 128, TEST_RADIUS, 0x0434_6e53_f5f7_326e),
-        (SEED, 256, TEST_RADIUS, 0x677b_c3a7_2fa8_7323),
-        (7, 100, TEST_RADIUS, 0x9fb7_af39_c199_54fb),
-        (SEED, 100, WORLD_RADIUS, 0xe42d_ba7f_61da_125b),
-        (7, 64, WORLD_RADIUS / 2, 0xe6a0_15c6_549e_48d0),
+        (SEED, 64, TEST_RADIUS, 0xf27c_31a7_94a2_f84a),
+        (SEED, 128, TEST_RADIUS, 0x84e1_2989_d64c_31f4),
+        (SEED, 256, TEST_RADIUS, 0x8aae_1c1f_ac1a_309f),
+        (7, 100, TEST_RADIUS, 0xd4fe_d15f_3fc0_14e8),
+        (SEED, 100, WORLD_RADIUS, 0x5a4c_f342_762e_90fc),
+        (7, 64, WORLD_RADIUS / 2, 0xe3cc_389d_5ef3_5e64),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are
@@ -1960,34 +1958,133 @@ mod tests {
         );
     }
 
+    /// The area of the map (by the texels' weights) that each Biome covers, and of the land and the
+    /// sea.
+    fn biome_areas(map: &WorldMap) -> (Vec<f64>, f64, f64) {
+        let mut area = vec![0.0; biomes::table().len()];
+        let (mut land, mut sea) = (0.0, 0.0);
+        for (_, i, j, t) in all_texels(map) {
+            let w = map.texel_area(i, j);
+            area[usize::from(t.biome.0)] += w;
+            if t.is_ocean() {
+                sea += w;
+            } else {
+                land += w;
+            }
+        }
+        (area, land, sea)
+    }
+
     #[test]
-    fn every_biome_occurs_and_sits_where_its_climate_puts_it() {
+    fn every_biome_occurs_and_none_takes_over_a_quarter_of_the_land() {
         let map = map();
-        let latitude = |face, i, j| centre(SIZE, face, i, j)[1].abs();
-        let count = |biome| all_texels(map).filter(|(.., t)| t.biome == biome).count();
-        for biome in [
-            Biome::Temperate,
-            Biome::Desert,
-            Biome::Snow,
-            Biome::Volcanic,
-        ] {
-            assert!(count(biome) > 1000, "{biome:?}: {}", count(biome));
+        let table = biomes::table();
+        let (area, land, sea) = biome_areas(map);
+        for id in table.ids() {
+            let row = table.get(id);
+            let ocean = row.family == Family::Ocean;
+            let share = area[usize::from(id.0)] / if ocean { sea } else { land };
+            assert!(share > 0.0, "{} does not occur", row.name);
+            assert!(
+                ocean || share <= 0.25,
+                "{} is {:.1}% of the land",
+                row.name,
+                100.0 * share
+            );
         }
+    }
+
+    #[test]
+    fn a_texel_has_the_biome_its_family_and_climate_choose_and_the_climate_follows_latitude() {
+        let map = map();
+        let table = biomes::table();
         for (face, i, j, texel) in all_texels(map) {
-            let latitude = latitude(face, i, j);
-            match texel.biome {
-                Biome::Desert => assert!(!texel.is_ocean() && latitude < 0.75, "{latitude}"),
-                Biome::Volcanic => assert!(!texel.is_ocean()),
-                _ if latitude > 0.92 => assert_eq!(texel.biome, Biome::Snow, "pole {latitude}"),
-                Biome::Snow => {
-                    assert!(latitude > 0.4 || i32::from(texel.elevation) > units(400.0));
+            let row = table.get(texel.biome);
+            assert_eq!(texel.is_ocean(), row.family == Family::Ocean);
+            assert_eq!(
+                biomes::stand_in(texel.family),
+                row.family,
+                "{:?} {}",
+                texel.family,
+                row.name
+            );
+            assert_eq!(
+                texel.biome,
+                table.choose(
+                    texel.family,
+                    -i32::from(texel.elevation),
+                    texel.temperature,
+                    texel.moisture
+                )
+            );
+            if texel.is_ocean() {
+                assert_eq!(texel.moisture, biomes::moisture_byte(0.5));
+                // Sea ice only on a polar sea.
+                if row.sea_ice {
+                    assert!(centre(SIZE, face, i, j)[1].abs() > 0.6, "{}", row.name);
                 }
-                Biome::Temperate => {}
-            }
-            if latitude < 0.15 && i32::from(texel.elevation) < units(500.0) {
-                assert_ne!(texel.biome, Biome::Snow, "snow at the equator");
             }
         }
+        // The equator is hot and the poles are cold: the sea's temperature, which has no height in
+        // it, is the latitude's up to the noise (15% of 60 degrees each way at the most).
+        let slack = climate::TEMPERATURE_NOISE + 1.0;
+        for (face, i, j, texel) in all_texels(map).filter(|(.., t)| t.is_ocean()) {
+            let sine = centre(SIZE, face, i, j)[1];
+            let t = biomes::temperature_celsius(texel.temperature);
+            assert!((t - climate::sea_level_temperature(sine)).abs() <= slack);
+        }
+    }
+
+    #[test]
+    fn a_range_that_crosses_climates_changes_biome_along_its_length_and_a_tropical_summit_is_snow()
+    {
+        let table = biomes::table();
+        // On the map: the range's land holds all the range Biomes that the climate allows, from the
+        // jungle at the foot of the equatorial range to the snow of its top.
+        let map = map();
+        let range: std::collections::BTreeSet<BiomeId> = all_texels(map)
+            .filter(|(.., t)| t.family == Family::Range)
+            .map(|(.., t)| t.biome)
+            .collect();
+        assert!(range.len() >= 2, "{range:?}");
+        // Along one range the Biome changes with the latitude: the same ground height at the
+        // equator and at 60 degrees falls in different Biomes, and so does the same place high and
+        // low (the lapse rate), at a moisture where nothing else decides.
+        let with = |sine: f64, metres: f64, moisture: f64| {
+            let t = biomes::temperature_byte(climate::temperature(sine, metres));
+            table.choose(Family::Range, 0, t, biomes::moisture_byte(moisture))
+        };
+        let at = |sine: f64, metres: f64| with(sine, metres, 0.7);
+        let along: std::collections::BTreeSet<BiomeId> =
+            (0..=10).map(|k| at(f64::from(k) / 10.0, 1500.0)).collect();
+        assert!(along.len() >= 3, "{along:?}");
+        assert_ne!(at(0.0, 500.0), at(0.0, 3500.0));
+        // The snowline is about 5 km at the equator: an 8 km tropical summit is above it and is
+        // the cold range Biome, snow over ice; its foot is not.
+        let glacial = table.find("Glacial peaks").unwrap();
+        assert_eq!(with(0.0, 8000.0, 0.4), glacial);
+        assert_ne!(with(0.0, 300.0, 0.4), glacial);
+        assert_eq!(table.get(glacial).surface, Material(14));
+    }
+
+    #[test]
+    fn the_climate_is_the_same_at_1_4_and_all_threads() {
+        let heights: Vec<i16> = all_texels(map()).map(|(.., t)| t.elevation).collect();
+        let sum = |threads: usize| {
+            let grid = climate::Grid::build(&heights, SIZE, threads);
+            let (rows, cols) = grid.shape();
+            // Every cell's moisture, bit for bit.
+            (0..rows * cols)
+                .map(|k| {
+                    let (r, c) = (k / cols, k % cols);
+                    let sine = -1.0 + (r as f64 + 0.5) * 2.0 / rows as f64;
+                    let t = (c as f64 + 0.5) * 4.0 / cols as f64;
+                    grid.at(climate::direction(sine, t)).to_bits()
+                })
+                .fold(0u64, |h, b| h.rotate_left(7) ^ b)
+        };
+        assert_eq!(sum(1), sum(4));
+        assert_eq!(sum(1), sum(machine::threads().max(16)));
     }
 
     #[test]

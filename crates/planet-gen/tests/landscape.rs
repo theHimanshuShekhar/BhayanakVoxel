@@ -5,8 +5,11 @@
 //! places.
 
 use brick_store::{VOXELS_PER_METRE, VoxelCoord};
+use planet_gen::biomes;
 use planet_gen::planet::{ICE, Planet, WATER};
-use planet_gen::world_map::{SEA_LEVEL, TEST_RADIUS, WORLD_RADIUS, WorldMap};
+use planet_gen::world_map::{
+    ELEVATION_UNITS_PER_METRE, Family, SEA_LEVEL, TEST_RADIUS, WORLD_RADIUS, WorldMap,
+};
 use std::sync::OnceLock;
 
 const SEED: u64 = 0x5EED_B41A_2024;
@@ -335,6 +338,158 @@ fn a_seed_has_four_to_eight_continents_and_none_is_most_of_the_land_7() {
 #[test]
 fn a_seed_has_four_to_eight_continents_and_none_is_most_of_the_land_123456789() {
     four_to_eight_continents_and_no_supercontinent(123_456_789);
+}
+
+/// The Biomes' shares of the land (#293), by area, on the map of [`CONTINENT_MAP_SIZE`] of three
+/// seeds (the ticket's measures: the commonest Biome is 17.3%, 19.5% and 13.2% of the land, the
+/// rarest 0.18%, 0.20% and 0.18%, a Boreal valley): every Biome of wave 1 occurs and none is over a
+/// quarter of the land (a sea Biome is held to its share of the sea only to occur).
+fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land(seed: u64) {
+    let map = WorldMap::generate(seed, CONTINENT_MAP_SIZE);
+    let table = biomes::table();
+    let mut area = vec![0.0f64; table.len()];
+    let (mut land, mut sea) = (0.0, 0.0);
+    for face in 0..6 {
+        for j in 0..map.size() {
+            for i in 0..map.size() {
+                let texel = map.texel(face, i, j);
+                let w = map.texel_area(i, j);
+                area[usize::from(texel.biome.0)] += w;
+                if texel.is_ocean() {
+                    sea += w;
+                } else {
+                    land += w;
+                }
+            }
+        }
+    }
+    for id in table.ids() {
+        let row = table.get(id);
+        let ocean = row.family == Family::Ocean;
+        let share = area[usize::from(id.0)] / if ocean { sea } else { land };
+        assert!(share > 0.0, "seed {seed}: {} does not occur", row.name);
+        assert!(
+            ocean || share <= 0.25,
+            "seed {seed}: {} is {:.1}% of the land",
+            row.name,
+            100.0 * share
+        );
+    }
+}
+
+#[test]
+fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land_3030886828() {
+    every_biome_occurs_and_none_is_over_a_quarter_of_the_land(3_030_886_828);
+}
+
+#[test]
+fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land_7() {
+    every_biome_occurs_and_none_is_over_a_quarter_of_the_land(7);
+}
+
+#[test]
+fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land_123456789() {
+    every_biome_occurs_and_none_is_over_a_quarter_of_the_land(123_456_789);
+}
+
+/// The snowline on a real map (#293's review, owner): on the map of [`CONTINENT_MAP_SIZE`] of a
+/// seed, by area, (1) the land above the snowline and colder than 0 C is a snow Biome wherever its
+/// family has one (a range or a plain: exactly, no threshold), and so the cold, wet summits are
+/// (2) a snow Biome; (3) tropical land above 4.6 km (20 C or warmer at the sea: the 8 km giants of
+/// `docs/terrain.md`) and (4) the land colder than -10 C are at least 85% snow Biomes (the share is
+/// below 100% where the family is a valley or a coast, which have no snow row). Before the review, on the client seed's 2048
+/// map, tropical land above 4.6 km was 35% Glacial peaks, the land colder than -10 C was 34% Cold
+/// steppe against 9% Snowy plains and the cold, wet land was 74% Alpine highlands: the distance
+/// weighed the moisture as much as the temperature, byte for byte.
+fn the_snowline_holds_on_a_real_map(seed: u64) {
+    let map = WorldMap::generate(seed, CONTINENT_MAP_SIZE);
+    let table = biomes::table();
+    let metres = |elevation: i16| f64::from(elevation) / f64::from(ELEVATION_UNITS_PER_METRE);
+    // (area that is snow, area) of the four sets.
+    let mut sets = [(0.0f64, 0.0f64); 4];
+    for face in 0..6 {
+        for j in 0..map.size() {
+            for i in 0..map.size() {
+                let texel = map.texel(face, i, j);
+                if texel.is_ocean() {
+                    continue;
+                }
+                let w = map.texel_area(i, j);
+                let row = table.get(texel.biome);
+                let height = metres(texel.elevation);
+                let celsius = biomes::temperature_celsius(texel.temperature);
+                let cold = celsius < 0.0;
+                let high = height >= biomes::SNOWLINE_METRES;
+                let has_snow_row = matches!(
+                    biomes::stand_in(texel.family),
+                    Family::Range | Family::Plains
+                );
+                if cold && high && has_snow_row {
+                    assert!(
+                        row.snowy,
+                        "seed {seed}: {} at {height:.0} m, {celsius:.1} C, moisture {:.2}, family {:?}",
+                        row.name,
+                        biomes::moisture_share(texel.moisture),
+                        texel.family
+                    );
+                }
+                let wet = biomes::moisture_share(texel.moisture) > 0.6;
+                let members = [
+                    cold && high && wet,
+                    height > 4600.0 && celsius + 6.5 * height / 1000.0 >= 20.0,
+                    celsius < -10.0,
+                    cold && wet,
+                ];
+                for (set, member) in sets.iter_mut().zip(members) {
+                    if member {
+                        set.1 += w;
+                        if row.snowy {
+                            set.0 += w;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let share = |k: usize| sets[k].0 / sets[k].1.max(f64::MIN_POSITIVE);
+    // A cold, wet summit has a snow Biome (its range's, or its plain's).
+    assert!(
+        sets[0].1 == 0.0 || share(0) >= 0.85,
+        "seed {seed}: cold, wet summits: {:.1}% snow",
+        100.0 * share(0)
+    );
+    // The tropics' giants and the cold land: map-wide, a seed may have little of either.
+    for (k, what) in [
+        (1, "tropical land above 4.6 km"),
+        (2, "land colder than -10 C"),
+    ] {
+        assert!(
+            sets[k].1 == 0.0 || share(k) >= 0.85,
+            "seed {seed}: {what}: {:.1}% snow Biomes",
+            100.0 * share(k)
+        );
+    }
+    assert!(sets[2].1 > 0.0, "seed {seed} has land colder than -10 C");
+    assert!(
+        sets[3].1 == 0.0 || share(3) >= 0.85,
+        "seed {seed}: cold, wet land: {:.1}% snow Biomes",
+        100.0 * share(3)
+    );
+}
+
+#[test]
+fn the_snowline_holds_on_a_real_map_3030886828() {
+    the_snowline_holds_on_a_real_map(3_030_886_828);
+}
+
+#[test]
+fn the_snowline_holds_on_a_real_map_7() {
+    the_snowline_holds_on_a_real_map(7);
+}
+
+#[test]
+fn the_snowline_holds_on_a_real_map_123456789() {
+    the_snowline_holds_on_a_real_map(123_456_789);
 }
 
 #[test]
