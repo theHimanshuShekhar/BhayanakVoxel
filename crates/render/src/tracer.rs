@@ -698,8 +698,12 @@ pub struct Tracer {
     ground_level: f64,
     /// The Weather the clouds draw (#335): clear until something sets it, and then no pass runs.
     weather: Weather,
-    /// What the cloud pass does (the floor, or the machine's step budgets).
-    cloud_tier: CloudTier,
+    /// A tier that a caller pinned ([`Tracer::set_cloud_tier`]: goldens and tests); none draws at
+    /// the machine's ([`Tracer::cloud_tier`]).
+    cloud_pin: Option<CloudTier>,
+    /// Whether the adapter has ray queries, which the machine's tier reads (the profile only says
+    /// they are allowed): set by whoever made the device ([`Tracer::set_adapter_ray_queries`]).
+    adapter_ray_queries: bool,
     /// Whether the cloud pass counts steps and history rejections (not for timing).
     cloud_counters: bool,
     /// Set by the frame's encode when the clouds draw: where the camera and the key light are.
@@ -1282,7 +1286,10 @@ impl Tracer {
         next.debug_view = self.debug_view;
         next.ground_level = self.ground_level;
         next.weather = self.weather;
-        next.cloud_tier = self.cloud_tier;
+        // The tier is not copied: it is the machine's again, read from the adapter's answer that
+        // the new tracer is told, unless a caller pinned one.
+        next.cloud_pin = self.cloud_pin;
+        next.adapter_ray_queries = self.adapter_ray_queries;
         next.cloud_counters = self.cloud_counters;
         next.look = self.look;
         next.stages = self.stages;
@@ -1634,7 +1641,8 @@ impl Tracer {
             atmosphere: AtmosphereTables::new(device),
             ground_level: 0.0,
             weather: Weather::Clear,
-            cloud_tier: CloudTier::for_machine(&machine::profile()),
+            cloud_pin: None,
+            adapter_ray_queries: false,
             cloud_counters: false,
             cloud_view: None,
             clouds: std::sync::Mutex::new(None),
@@ -2933,7 +2941,15 @@ impl Tracer {
     /// none and runs no pass. Needs a Planet ([`Tracer::set_ground_level`]): the layers are
     /// spheres about its centre. The Reference view has no clouds until slice 4 of
     /// `docs/clouds.md` (ADR 0005's Clouds row), so this restarts nothing of it.
+    ///
+    /// A clear sky holds no memory of the pass: going back to clear frees it (the kernels stay, so
+    /// that turning the clouds on again builds no pipeline).
     pub fn set_weather(&mut self, weather: Weather) {
+        if weather.is_clear()
+            && let Some(clouds) = self.clouds.get_mut().unwrap().as_mut()
+        {
+            clouds.release();
+        }
         self.weather = weather;
     }
 
@@ -2944,11 +2960,21 @@ impl Tracer {
     /// Sets what the cloud pass does. The default is the machine's ([`CloudTier::for_machine`]);
     /// goldens and tests pin [`CloudTier::FLOOR`].
     pub fn set_cloud_tier(&mut self, tier: CloudTier) {
-        self.cloud_tier = tier;
+        self.cloud_pin = Some(tier);
     }
 
     pub fn cloud_tier(&self) -> CloudTier {
-        self.cloud_tier
+        self.cloud_pin.unwrap_or_else(|| {
+            CloudTier::for_machine(&machine::profile(), self.adapter_ray_queries)
+        })
+    }
+
+    /// Tells the tracer whether the **adapter** has ray queries (what [`crate::RtDevice::unavailable`]
+    /// says: `None` is yes), which the machine's cloud tier reads: a machine whose adapter has none
+    /// (a GTX 1650, an RX 570) is at the floor whatever its threads, and one that has them but runs
+    /// the compute backend by the player's setting is not. Not what the device was made with.
+    pub fn set_adapter_ray_queries(&mut self, has: bool) {
+        self.adapter_ray_queries = has;
     }
 
     /// Whether the cloud pass counts its steps and its history's rejections ([`Counters`]); atomics
@@ -3003,7 +3029,7 @@ impl Tracer {
             encoder,
             view,
             weather,
-            &self.cloud_tier,
+            &self.cloud_tier(),
             self.cloud_counters,
             &self.atmosphere,
             &self.camera_buffer,

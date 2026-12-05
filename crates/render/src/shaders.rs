@@ -174,7 +174,13 @@ mod tests {
     fn the_cloud_kernels_are_valid_wgsl() {
         assert_eq!(
             entry_points(CLOUDS),
-            ["noise_init", "march_pass", "resolve_pass", "composite_pass"]
+            [
+                "noise_init",
+                "march_pass",
+                "resolve_pass",
+                "composite_pass",
+                "copy_pass"
+            ]
         );
     }
 
@@ -422,7 +428,7 @@ mod tests {
 
     /// The bindings the shaders have, none of which is a source of light that has no row. A new
     /// one fails the check until it is added here with a decision.
-    const BINDINGS: [&str; 44] = [
+    const BINDINGS: [&str; 45] = [
         "scene",
         "table",
         "regions",
@@ -488,6 +494,9 @@ mod tests {
         "nsamp",
         "counters",
         "noise_w",
+        // The composite's image, which `copy_pass` writes over the lit image as it is: the light was
+        // marked where the composite made it.
+        "cloud_out",
     ];
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is

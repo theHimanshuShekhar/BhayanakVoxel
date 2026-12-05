@@ -439,6 +439,7 @@ impl Offscreen {
         // renders here is a test of geometry, colours or the sun, whose frames must be a function of
         // the scene alone (GI is a noisy sample that depends on the cache's history), and goldens
         // of them stay as they were. The bench and the look-dev sheet turn GI on.
+        tracer.set_adapter_ray_queries(rt_device.unavailable.is_none());
         tracer.set_flat_ambient(true);
         // And no denoiser (#55), for the same reason: a frame that is a function of the scene alone
         // is the frame's samples as they are. The bench and the look-dev sheet draw Primary as the
