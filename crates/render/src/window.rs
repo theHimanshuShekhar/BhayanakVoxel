@@ -7,6 +7,7 @@ use crate::composite::Composite;
 use crate::cpu::RenderCpu;
 use crate::daylight::{DaySky, LocalFrame, Night};
 use crate::debug_view::DebugView;
+use crate::fallback::{DeviceWatch, Gpu, guarded, start_tracer};
 use crate::look::Look;
 use crate::post::Stages;
 use crate::profiler::Profiler;
@@ -16,7 +17,7 @@ use crate::sun::Sun;
 use crate::timing::Timings;
 use crate::tracer::{Target, Tracer, View};
 use crate::upscale::{DEFAULT_SCALE, Resolution};
-use crate::{Result, RtBackend, RtChoice, RtDevice, create_instance, request_gpu_for};
+use crate::{Result, RtBackend, RtChoice, RtDevice, create_instance};
 
 /// How the Planet is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,6 +46,9 @@ pub struct Renderer {
     /// What the device has of ray queries and why (#260): its features are fixed when it is made,
     /// from the setting of that launch.
     rt_device: RtDevice,
+    /// What the device has said that no error scope took (#271): errors are logged, not panics, and
+    /// a lost device is known.
+    watch: DeviceWatch,
     /// Where the camera was at the last frame: where the hardware backend's frame starts when the
     /// tracer is built again (a new Planet, or a change of backend).
     camera_position: [f64; 3],
@@ -96,8 +100,32 @@ impl Renderer {
     ) -> Result<Self> {
         let instance = create_instance();
         let surface = instance.create_surface(window)?;
-        let (adapter, device, queue, rt, rt_device) =
-            request_gpu_for(&instance, Some(&surface), true, backend, false)?;
+        // Until a frame is drawn the camera is at the Planet's middle, which the hardware backend's
+        // frame starts from.
+        let camera_position = [0.0; 3];
+        // The device and the tracer are made together (#271): a hardware tracer that fails to build
+        // on the device made for it, or loses it, is replaced by compute on a device made without
+        // the experimental features, and `rt` and `rt_device` say why.
+        let (
+            Gpu {
+                adapter,
+                device,
+                queue,
+                rt,
+                rt_device,
+                watch,
+            },
+            tracer,
+        ) = start_tracer(
+            &instance,
+            Some(&surface),
+            true,
+            backend,
+            false,
+            scene,
+            camera_position,
+            &Tracer::on_backend,
+        )?;
         let mut config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or("surface is not supported by the adapter")?;
@@ -110,10 +138,6 @@ impl Renderer {
         }
         surface.configure(&device, &config);
 
-        // Until a frame is drawn the camera is at the Planet's middle, which the hardware backend's
-        // frame starts from.
-        let camera_position = [0.0; 3];
-        let tracer = Tracer::on_backend(&device, &queue, scene, camera_position, rt.active)?;
         let profiler = Profiler::new(&device, &queue);
         let gui = egui_wgpu::Renderer::new(&device, config.format, Default::default());
         let composite = Composite::new(&device, config.format);
@@ -130,6 +154,7 @@ impl Renderer {
             tracer,
             rt,
             rt_device,
+            watch,
             camera_position,
             profiler,
             last_cpu: RenderCpu::default(),
@@ -168,8 +193,48 @@ impl Renderer {
     /// backend stays what it is** (#50): the tracer that replaces the old one is on the backend that
     /// [`Renderer::rt`] says, its acceleration structures made for the new Planet.
     pub fn set_scene(&mut self, scene: &Scene) -> Result<()> {
-        self.tracer
-            .replace_scene(&self.device, &self.queue, scene, self.camera_position)
+        self.switch_tracer(scene, self.tracer.backend())?;
+        self.rt = self.rt_device.choose(
+            self.rt.requested,
+            self.device.features(),
+            &self.device.limits(),
+        );
+        Ok(())
+    }
+
+    /// Rebuilds the tracer for `scene` on `target`, **and if a hardware tracer fails to build (or
+    /// the device is lost) runs compute on the same device instead** (#271): the failure is logged
+    /// and kept in `rt_device`, so that [`Renderer::rt`] and [`Renderer::rt_note`] say why. A lost
+    /// device cannot run anything, and that is the error. The build is not waited on, so a rebuild
+    /// of the Planet does not stall the frame thread: what the GPU fails at after it is the next
+    /// check's.
+    fn switch_tracer(&mut self, scene: &Scene, target: RtBackend) -> Result<()> {
+        if target.is_hardware() {
+            let failed = guarded(&self.device, &self.watch, false, || {
+                self.tracer.switch_backend(
+                    &self.device,
+                    &self.queue,
+                    scene,
+                    self.camera_position,
+                    target,
+                )
+            });
+            let Err(why) = failed else {
+                return Ok(());
+            };
+            if let Some(lost) = self.watch.lost() {
+                return Err(format!("the GPU device was lost ({lost}); {why}").into());
+            }
+            eprintln!("warning: the hardware tracer could not be built ({why}); running compute");
+            self.rt_device.build_failed = Some(why);
+        }
+        self.tracer.switch_backend(
+            &self.device,
+            &self.queue,
+            scene,
+            self.camera_position,
+            RtBackend::Compute,
+        )
     }
 
     /// Which way rays find the Planet: what the player asked for and what runs, and why not the
@@ -210,15 +275,12 @@ impl Renderer {
             .rt_device
             .choose(requested, self.device.features(), &self.device.limits());
         if rt.active != self.tracer.backend() {
-            self.tracer.switch_backend(
-                &self.device,
-                &self.queue,
-                scene,
-                self.camera_position,
-                rt.active,
-            )?;
+            self.switch_tracer(scene, rt.active)?;
         }
-        self.rt = rt;
+        // What runs may not be what was chosen, if the hardware tracer failed to build just now.
+        self.rt = self
+            .rt_device
+            .choose(requested, self.device.features(), &self.device.limits());
         Ok(())
     }
 
