@@ -224,9 +224,9 @@ fn planet() -> &'static Planet {
 
 /// The Spawn of this seed, to the bit (`f64::to_bits`): the same on every machine.
 const SPAWN_BITS: [u64; 3] = [
-    4701924610081352360,
-    4704643731381082289,
-    4707061592328937725,
+    4701510758623575237,
+    4706916996239616140,
+    4705211415598035168,
 ];
 
 #[test]

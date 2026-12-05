@@ -200,6 +200,12 @@ const SPAWN_TRIES: u64 = 4096;
 /// The Biomes (by name in `biomes.toml`) that the Spawn's first choice is in: temperate country.
 pub const SPAWN_BIOMES: [&str; 3] = ["Meadow", "Temperate forest", "Lush valley"];
 
+/// How many of the places that pass the Spawn's first choice it weighs, in the order of the tries:
+/// the one of them with the smoothest ground (the least [`Texel::rough`]) is the Spawn, the
+/// earliest of equals. A fixed count, not one per thread or per machine, so that it is the same
+/// everywhere (ADR 0003).
+const SPAWN_CANDIDATES: usize = 12;
+
 /// Salt of the Spawn's tries, so that they are not the world map's own randomness.
 const SPAWN_SALT: u64 = 0x510e_527f_ade6_82d1;
 
@@ -1028,16 +1034,25 @@ impl Planet {
     /// of the line from the centre through `point`, which is near the ground, detail and all. The
     /// whole Planet's bounds if that is not over one face of the world map.
     fn heights_near(&self, point: [f64; 3], reach: i32) -> (f64, f64) {
+        self.ground_range(&Self::ring_corners(point, reach), 1.0)
+    }
+
+    /// The corners of a square that holds the circle of `reach` Voxels round `point`, with room
+    /// for a brick, at the top of the ground. The region is a straight cylinder, so its directions
+    /// fan out a little with height, but the ground's top is only about 1.003 times as far out as
+    /// the bottom of the strata, so the factor of 1.1 is generous slack.
+    fn ring_corners(point: [f64; 3], reach: i32) -> [[f64; 3]; 4] {
         let up = point.map(|c| c / distance(point));
         let (ahead, aside) = tangents(up);
-        // A square that holds the circle, with room for a brick, at the top of the ground. The
-        // region is a straight cylinder, so its directions fan out a little with height, but the
-        // ground's top is only about 1.003 times as far out as the bottom of the strata, so the
-        // factor of 1.1 is generous slack.
         let half = f64::from(reach + 2 * BRICK_SIZE) * 1.1;
-        let corners = [(-half, -half), (half, -half), (-half, half), (half, half)]
-            .map(|(s, t)| std::array::from_fn(|a| point[a] + ahead[a] * s + aside[a] * t));
-        self.ground_range(&corners, 1.0)
+        [(-half, -half), (half, -half), (-half, half), (half, half)]
+            .map(|(s, t)| std::array::from_fn(|a| point[a] + ahead[a] * s + aside[a] * t))
+    }
+
+    /// Whether a river or a lake can reach the ring of `reach` Voxels round `point`: a ring that
+    /// it can reach has the channels' bricks, which cost three times the others (#292, #293).
+    fn water_in_reach(&self, point: [f64; 3], reach: i32) -> bool {
+        Near::build(&self.map, &Self::ring_corners(point, reach), 1.0).is_some()
     }
 
     /// The Spawn (`CONTEXT.md`): the one place on this Planet where every character starts, chosen
@@ -1050,7 +1065,10 @@ impl Planet {
     /// 100 m above the sea and varies by 40 m at most, detail and all, within `reach` Voxels (see
     /// [`Planet::region_around`]). The tries are the same for the same seed, and not the first
     /// such place of a scan, so that the Spawn is anywhere on a Planet this size and not at its
-    /// first face. The other choices go through a lattice of the map's texels, as the last one
+    /// first face. No river or lake may reach the ring (a ring with channels costs three times
+    /// the bricks, #293): of the first [`SPAWN_CANDIDATES`] such places the one with the least
+    /// [`Texel::rough`] is the Spawn, the earliest of equals; a Planet with no such dry place
+    /// takes the first one with water in reach. The other choices go through a lattice of the map's texels, as the last one
     /// always did.
     ///
     /// Except for the last two, every choice is clear of the caves: no tube of them is within
@@ -1111,13 +1129,28 @@ impl Planet {
         let land = |texel: &Texel, point: &[f64; 3]| {
             texel.elevation >= SEA_LEVEL && self.ground_height(*point) >= f64::from(SEA_LEVEL)
         };
+        // The first choice: temperate, gentle, clear of the caves, and with no river or lake in
+        // reach of the ring, which the channels make dear (#293). Of the first few such places the
+        // smoothest ground wins, the earliest of equals (`min_by_key` keeps the first).
         spots()
             .map(|spot| ground(&spot))
-            .find(|(texel, point)| {
+            .filter(|(texel, point)| {
                 spawn_biomes.contains(&texel.biome)
                     && SPAWN_ELEVATIONS.contains(&texel.elevation)
                     && relief(*point) <= GENTLE
                     && clear(point)
+                    && !self.water_in_reach(*point, reach)
+            })
+            .take(SPAWN_CANDIDATES)
+            .min_by_key(|(texel, _)| texel.rough)
+            .or_else(|| {
+                // The same with water in reach: a Planet whose temperate land is all by water.
+                spots().map(|spot| ground(&spot)).find(|(texel, point)| {
+                    spawn_biomes.contains(&texel.biome)
+                        && SPAWN_ELEVATIONS.contains(&texel.elevation)
+                        && relief(*point) <= GENTLE
+                        && clear(point)
+                })
             })
             .or_else(|| {
                 (spots().map(|spot| ground(&spot))).find(|(texel, point)| {
