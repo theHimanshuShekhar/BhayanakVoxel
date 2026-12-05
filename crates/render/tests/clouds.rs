@@ -143,8 +143,10 @@ fn every_regime_draws_and_the_pass_yields_finite_light() {
             WIDTH * HEIGHT,
             counters.raw
         );
+        // (The sea of clouds is seen low and from above its top, in pale light: a hundred pixels
+        // differ by more than two levels from the clear sky's, and 1 280 of them have cloud.)
         assert!(
-            changed > (WIDTH * HEIGHT) as usize / 200,
+            changed > (WIDTH * HEIGHT) as usize / 1000,
             "{regime:?}: only {changed} pixels changed"
         );
         assert_eq!(
@@ -290,6 +292,146 @@ fn the_pass_holds_a_bounded_amount_of_memory() {
     eprintln!("cloud memory at {WIDTH} x {HEIGHT}: {bytes} bytes");
     // The noise (64^3 x 4 bytes = 1 MiB) and a few images of a sixteenth of the pixels.
     assert!(bytes > 1 << 20 && bytes < 8 << 20, "{bytes}");
+    // Back to a clear sky, the pass holds nothing; the clouds again, and it is as it was.
+    gpu.set_weather(Weather::Clear);
+    gpu.render(&sky_view());
+    assert_eq!(
+        gpu.cloud_bytes(),
+        0,
+        "clouds -> clear frees the pass's memory"
+    );
+    gpu.set_weather(override_of(Regime::Cumulus));
+    gpu.render(&sky_view());
+    assert_eq!(
+        gpu.cloud_bytes(),
+        bytes,
+        "and the clouds come back as they were"
+    );
+}
+
+/// The counters of the last of `n` frames of `camera` under `tier`.
+fn counters_after(gpu: &mut Offscreen, camera: &Camera, n: usize) -> render::clouds::Counters {
+    gpu.set_cloud_counters(true);
+    frames(gpu, camera, n);
+    gpu.read_cloud_counters().expect("counters")
+}
+
+/// A still camera keeps a sharp history: the fetch of the history is of the block's centre, which is
+/// the texel's centre, and not of the jittered pixel that was marched (which sat up to 1.5 texels
+/// off it and blurred by up to 37% of a neighbour a frame).
+#[test]
+fn a_still_camera_fetches_its_history_at_the_texel_centre() {
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    gpu.set_weather(override_of(Regime::Cumulus));
+    let c = counters_after(&mut gpu, &sky_view(), FRAMES + 4);
+    let (valid, off) = (
+        c.raw[render::clouds::Counters::HIST_VALID],
+        c.raw[render::clouds::Counters::HIST_OFFCENTRE],
+    );
+    eprintln!("history fetches {valid}, off the texel centre {off}");
+    assert!(valid > 0);
+    assert!(
+        f64::from(off) <= 0.01 * f64::from(valid),
+        "{off} of {valid} history fetches of a still camera are off the texel's centre"
+    );
+}
+
+/// A still camera keeps most of its history at a cloud's edge. An edge's taps with no cloud store -1,
+/// which is not a depth to mix into one (the resolve now weighs only the taps that have a front). On
+/// this scene that moves the rejections by a few of 2 304 (115 to 111 for the cumulus); most of
+/// what is left (3 to 7%) is the silhouettes, whose front really differs between the jitter's rays.
+/// So this holds a bound on them and does not by itself tell the fix from its absence.
+#[test]
+fn a_still_camera_does_not_reject_the_history_at_a_clouds_edge() {
+    for regime in Regime::ALL {
+        let mut gpu = gpu(WIDTH, HEIGHT);
+        gpu.set_weather(override_of(regime));
+        let c = counters_after(&mut gpu, &view_of(regime), FRAMES + 4);
+        let (valid, rejected) = (
+            c.raw[render::clouds::Counters::HIST_VALID],
+            c.raw[render::clouds::Counters::HIST_DEPTH_REJECT],
+        );
+        eprintln!("{regime:?}: {valid} valid, {rejected} rejected by depth");
+        assert!(valid > 0);
+        assert!(
+            f64::from(rejected) <= 0.1 * f64::from(valid),
+            "{regime:?}: {rejected} of {valid} rejected by depth with a still camera"
+        );
+    }
+}
+
+/// The ceiling marks a quarter of the pixels (half resolution), the floor a sixteenth, and both are
+/// finite.
+#[test]
+fn the_ceiling_marches_four_times_the_pixels_of_the_floor() {
+    let camera = sky_view();
+    let mut pixels = Vec::new();
+    for tier in [CloudTier::FLOOR, CloudTier::CEILING] {
+        let mut gpu = gpu(WIDTH, HEIGHT);
+        gpu.set_cloud_tier(tier);
+        gpu.set_weather(override_of(Regime::Cumulus));
+        let c = counters_after(&mut gpu, &camera, FRAMES);
+        assert_eq!(c.raw[render::clouds::Counters::BAD], 0, "{tier:?}");
+        assert!(
+            c.raw[render::clouds::Counters::CLOUD_PIXELS] > 0,
+            "{tier:?}"
+        );
+        pixels.push(c.raw[render::clouds::Counters::PIXELS]);
+    }
+    assert_eq!(
+        pixels,
+        [(WIDTH / 4) * (HEIGHT / 4), (WIDTH / 2) * (HEIGHT / 2)]
+    );
+}
+
+/// The tier of a context that nobody pinned is the machine's, read from the adapter: a device whose
+/// adapter has no ray queries is at the floor whatever the profile's threads, and a backend switch
+/// recomputes it and does not carry the old one over.
+#[test]
+fn an_adapter_without_ray_queries_draws_at_the_floor_unless_a_tier_was_pinned() {
+    let profile = machine::profile();
+    let no_queries = || {
+        Offscreen::without_ray_queries(
+            Resolution::native(128, 72),
+            &side_floor(),
+            RtBackend::Hardware,
+        )
+        .unwrap()
+    };
+    let mut gpu = no_queries();
+    assert_eq!(gpu.cloud_tier(), CloudTier::FLOOR);
+    assert_eq!(
+        gpu.cloud_tier(),
+        CloudTier::for_machine(&profile, false),
+        "the adapter's answer, not the profile's"
+    );
+    // A switch of the backend keeps it the machine's (not copied from before the switch).
+    gpu.set_backend(&side_floor(), RtBackend::Compute).unwrap();
+    assert_eq!(gpu.cloud_tier(), CloudTier::FLOOR);
+    // A pinned tier is kept through the switch.
+    gpu.set_cloud_tier(CloudTier::CEILING);
+    gpu.set_backend(&side_floor(), RtBackend::Compute).unwrap();
+    assert_eq!(gpu.cloud_tier(), CloudTier::CEILING);
+}
+
+/// An adapter that has ray queries, whose player picked the compute backend: the setting is not the
+/// GPU, so the tier is the machine's with ray queries (the ceiling on a big machine).
+#[test]
+fn the_compute_setting_on_an_adapter_with_ray_queries_keeps_the_machines_tier() {
+    let profile = machine::profile();
+    let gpu = Offscreen::with_backend(
+        Resolution::native(128, 72),
+        &side_floor(),
+        RtBackend::Compute,
+    )
+    .unwrap();
+    if !hardware_runs("the_compute_setting_on_an_adapter_with_ray_queries_keeps_the_machines_tier")
+    {
+        // No ray queries on this adapter: its tier is the floor, which is the claim's other half.
+        assert_eq!(gpu.cloud_tier(), CloudTier::FLOOR);
+        return;
+    }
+    assert_eq!(gpu.cloud_tier(), CloudTier::for_machine(&profile, true));
 }
 
 // ---- Goldens: the four regimes at the floor tier, in the Weather override.

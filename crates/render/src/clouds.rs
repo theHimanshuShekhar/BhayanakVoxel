@@ -4,10 +4,11 @@
 //! temporal history of its own and composites `L = L_cloud + T_cloud * L_surface` over the lit
 //! image.
 //!
-//! - **One timed pass, `clouds`**: the march, the history's resolve and the composite are three
-//!   dispatches of one pass, so `passes[clouds]` in the bench's report is what the clouds cost a
-//!   frame (the gate of `docs/clouds.md`, "The gates"). The tileable noise is made once, in a pass
-//!   of its own (`cloud_noise`).
+//! - **One timed pass, `clouds`**: the march, the history's resolve, the composite and the copy of
+//!   its result back over the lit image are four dispatches of one pass, so `passes[clouds]` in the
+//!   bench's report is what the clouds cost a frame (the gate of `docs/clouds.md`, "The gates"),
+//!   the copy too. The tileable noise is made once, outside it, in a submission of its own, the
+//!   first time the pass runs (and again after the clouds were released).
 //! - **The floor tier only** ([`CloudTier::FLOOR`]): quarter resolution, one octave, no density
 //!   cache, no shadow map. The shadow map is slice 1b, the cache and the controller 1c.
 //! - **The Weather** ([`Weather`]) feeds the pass: a clear sky, or the Weather override (a regime, a
@@ -87,8 +88,9 @@ pub struct WeatherOverride {
     /// The wind's velocity in metres a second, in the Planet's frame: the clouds drift with it.
     pub wind: [f32; 3],
     /// The Weather's time in seconds, which the drift is of. A test or a golden holds it; the
-    /// game steps it with the World clock.
-    pub time_s: f32,
+    /// game steps it with the World clock. An f64, so that stepping it by a frame's time stays exact
+    /// for days (an f32 stops adding 16 ms at about 73 hours); the GPU gets it as an f32.
+    pub time_s: f64,
 }
 
 impl WeatherOverride {
@@ -116,7 +118,7 @@ impl WeatherOverride {
         self
     }
 
-    pub fn at_time(mut self, time_s: f32) -> Self {
+    pub fn at_time(mut self, time_s: f64) -> Self {
         self.time_s = time_s;
         self
     }
@@ -171,21 +173,32 @@ impl CloudTier {
         light_steps: 4,
     };
 
-    /// The most that this slice's march does: the steps of the spike's default profile. Resolution,
-    /// octaves, the cache and the shadow map stay at the floor until slices 1b and 1c.
+    /// The most that this slice's march does: half resolution (a quarter of the pixels, which the
+    /// spike measured at 0.26 to 0.48 ms on the 4090) and the steps of the spike's default profile.
+    /// Octaves, the cache and the shadow map stay at the floor until slices 1b and 1c.
     pub const CEILING: CloudTier = CloudTier {
+        block: 2,
         near_steps: 64,
         light_steps: 6,
         ..Self::FLOOR
     };
 
-    /// The tier for a machine, from `machine::profile()`'s: the floor on the low end (the low-end
-    /// profile, or an adapter with no ray queries, which is the compute tracer's class of GPU),
-    /// and the ceiling on a machine that has hardware ray queries and more than the low end's
-    /// threads. The controller that steps between them by the measured time of the pass is slice
-    /// 1c's; this reads what the profile knows today (it has no video memory's figure yet).
-    pub fn for_machine(profile: &machine::Profile) -> CloudTier {
-        if profile.is_low_end() || !profile.ray_queries {
+    /// The block the march is of: the Bayer tables are of 2 x 2 and 4 x 4 blocks, so a tier of 3 is
+    /// a 4 and one of 1 is a 2.
+    pub fn march_block(&self) -> u32 {
+        if self.block <= 2 { 2 } else { 4 }
+    }
+
+    /// The tier for a machine: the floor on the low end, and the ceiling elsewhere. The low end is
+    /// the low-end profile (`profile`, `machine::profile()`'s: 4 threads, or a run held to it), or an
+    /// adapter that has no ray queries (`adapter_ray_queries` false: a GTX 1650 or RX 570, the compute
+    /// tracer's class of GPU). It is the **adapter's** answer, which [`crate::RtDevice::unavailable`]
+    /// holds, and not the profile's `ray_queries`, which only says whether ray queries are allowed.
+    /// A player who picks the compute backend on a capable GPU keeps the ceiling: the setting is not
+    /// the GPU. The controller that steps between them by the measured time of the pass is slice
+    /// 1c's; this reads what is known today (there is no video memory's figure yet).
+    pub fn for_machine(profile: &machine::Profile, adapter_ray_queries: bool) -> CloudTier {
+        if profile.is_low_end() || !profile.ray_queries || !adapter_ray_queries {
             Self::FLOOR
         } else {
             Self::CEILING
@@ -234,6 +247,9 @@ impl Counters {
     pub const L_MAX: usize = 10;
     /// Marched pixels whose radiance was not finite or sane (dropped).
     pub const BAD: usize = 11;
+    /// Valid history fetches that are not of a low-resolution texel's centre (to 0.02 of a texel):
+    /// none for a still camera, whose fetch is of the block's centre and so does not blur.
+    pub const HIST_OFFCENTRE: usize = 12;
 
     /// The mean steps of a ray that met a layer.
     pub fn steps_per_ray(&self) -> Option<f64> {
@@ -450,6 +466,32 @@ struct Targets {
     hist: [Plane; 2],
     hist_aux: [Plane; 2],
     out: Plane,
+    /// Counts the sets made, to tell them apart in a [`GroupKey`].
+    id: u64,
+}
+
+/// What the bind groups are of: the tracer's resources that the pass reads or writes, which
+/// are the same from frame to frame unless the target is made again (a resize).
+#[derive(PartialEq)]
+struct GroupKey {
+    camera: wgpu::Buffer,
+    frame: wgpu::Buffer,
+    gbuffer: wgpu::Texture,
+    lit_hdr: wgpu::Texture,
+    /// Which set of `Targets` (they are made again when the sizes change).
+    targets: u64,
+}
+
+/// The bind groups of the four kernels, made when `key` changes and not every frame: the history's
+/// two images swap, so the resolve and the composite have one group for each of the two slots.
+struct Groups {
+    key: GroupKey,
+    march: wgpu::BindGroup,
+    /// Indexed by the history image that is read (the other is written).
+    resolve: [wgpu::BindGroup; 2],
+    /// Indexed by the history image that the resolve wrote.
+    composite: [wgpu::BindGroup; 2],
+    copy: wgpu::BindGroup,
 }
 
 /// The cloud pass's GPU state: kernels, the noise, the history and the images.
@@ -458,12 +500,15 @@ pub struct Clouds {
     march_kernel: Kernel,
     resolve_kernel: Kernel,
     composite_kernel: Kernel,
+    copy_kernel: Kernel,
     uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
     counters: wgpu::Buffer,
-    noise: wgpu::TextureView,
-    noise_made: bool,
+    /// The tileable noise, made (and submitted) by the first frame that needs it.
+    noise: Option<wgpu::TextureView>,
     sized: Option<Targets>,
+    /// The bind groups of the pass, for the images in `sized` and the tracer's own resources.
+    groups: Option<Groups>,
     /// The history image that the last frame wrote.
     which: usize,
     frame: u32,
@@ -546,6 +591,12 @@ impl Clouds {
                 tex2(9),
             ],
         );
+        let copy_kernel = Kernel::new(
+            device,
+            &module,
+            "copy_pass",
+            &[store2(1, rgba16), uni(24), tex2(27)],
+        );
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("clouds"),
             size: size_of::<CloudUniform>() as u64,
@@ -570,33 +621,18 @@ impl Clouds {
                 | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let noise = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("cloud noise"),
-                size: wgpu::Extent3d {
-                    width: NOISE_SIZE,
-                    height: NOISE_SIZE,
-                    depth_or_array_layers: NOISE_SIZE,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D3,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             noise_kernel,
             march_kernel,
             resolve_kernel,
             composite_kernel,
+            copy_kernel,
             uniform,
             sampler,
             counters,
-            noise,
-            noise_made: false,
+            noise: None,
             sized: None,
+            groups: None,
             which: 0,
             frame: 0,
             prev: None,
@@ -609,10 +645,72 @@ impl Clouds {
         self.prev = None;
     }
 
+    /// Frees the GPU memory of the pass (the noise, the history and the images) and forgets the
+    /// history: what the Weather going back to clear does. The kernels stay, so that turning the
+    /// clouds on again does not build the pipelines again; the next frame makes the rest.
+    pub fn release(&mut self) {
+        self.noise = None;
+        self.sized = None;
+        self.groups = None;
+        self.prev = None;
+        self.last = None;
+        self.which = 0;
+    }
+
+    /// The tileable noise, made now in a submission of its own, once: it is the pass's, and not the
+    /// frame's, so that a frame whose encoder is dropped (or that is never submitted) cannot leave
+    /// the pass believing that the noise exists. The submission goes before the frame's commands.
+    fn noise_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> &wgpu::TextureView {
+        if self.noise.is_none() {
+            let view = device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("cloud noise"),
+                    size: wgpu::Extent3d {
+                        width: NOISE_SIZE,
+                        height: NOISE_SIZE,
+                        depth_or_array_layers: NOISE_SIZE,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D3,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud noise"),
+                layout: &self.noise_kernel.layout,
+                entries: &[view_entry(30, &view)],
+            });
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("cloud noise"),
+            });
+            {
+                // untimed: once, in a submission of its own
+                let descriptor = wgpu::ComputePassDescriptor {
+                    label: Some("cloud_noise"),
+                    timestamp_writes: None,
+                };
+                let mut pass = encoder.begin_compute_pass(&descriptor); // untimed
+                pass.set_pipeline(&self.noise_kernel.pipeline);
+                pass.set_bind_group(1, &group, &[]);
+                let g = NOISE_SIZE.div_ceil(4);
+                pass.dispatch_workgroups(g, g, g);
+            }
+            queue.submit([encoder.finish()]);
+            self.noise = Some(view);
+            // The bind groups hold the old noise (there was none).
+            self.groups = None;
+        }
+        self.noise.as_ref().expect("made above")
+    }
+
     /// Records the pass over `lit_hdr` (which gets the result) for a frame of `view` under `weather`
-    /// at `tier`: the noise once (`cloud_noise`), then the one timed pass `clouds`. The uniform is
-    /// written now, so the frame must be submitted before the next is encoded. `frame_buffer` and
-    /// `camera_buffer` are the tracer's.
+    /// at `tier`: the one timed pass `clouds`. The noise is made first, in a submission of its own
+    /// (see [`Clouds::noise_view`]). The uniform is written now, so the frame must be submitted
+    /// before the next is encoded. `frame_buffer` and `camera_buffer` are the tracer's.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
@@ -631,7 +729,7 @@ impl Clouds {
         lit_hdr: &Plane,
     ) {
         let full = view.internal;
-        let block = tier.block.clamp(2, 4);
+        let block = tier.march_block();
         let low = (full.0.div_ceil(block), full.1.div_ceil(block));
         if self
             .sized
@@ -641,6 +739,7 @@ impl Clouds {
             let plane = |label: &str, size, format| Plane::new(device, label, size, format);
             let rgba16 = wgpu::TextureFormat::Rgba16Float;
             let rg32 = wgpu::TextureFormat::Rg32Float;
+            let id = self.sized.as_ref().map_or(0, |z| z.id + 1);
             self.sized = Some(Targets {
                 low,
                 full,
@@ -649,6 +748,7 @@ impl Clouds {
                 hist: [0, 1].map(|i| plane(&format!("cloud history {i}"), low, rgba16)),
                 hist_aux: [0, 1].map(|i| plane(&format!("cloud history depth {i}"), low, rg32)),
                 out: plane("cloud composite", full, rgba16),
+                id,
             });
             self.prev = None;
         }
@@ -665,7 +765,7 @@ impl Clouds {
         let prev = self.prev.unwrap_or(now);
         let flags = u32::from(count) | (u32::from(had_prev) << 1);
         let uniform = CloudUniform {
-            cam: [now.cam[0], now.cam[1], now.cam[2], weather.time_s],
+            cam: [now.cam[0], now.cam[1], now.cam[2], weather.time_s as f32],
             key_dir: f4(view.key_dir, view.planet_radius_m as f32),
             key_rad: f4(view.key_radiance, f32::from(view.key_is_moon)),
             sizes: [low.0, low.1, full.0, full.1],
@@ -692,27 +792,68 @@ impl Clouds {
         if count {
             encoder.clear_buffer(&self.counters, 0, None);
         }
+        self.noise_view(device, queue);
+        let z = self.sized.as_ref().expect("sized above");
+        let key = GroupKey {
+            camera: camera_buffer.clone(),
+            frame: frame_buffer.clone(),
+            gbuffer: gbuffer.texture.clone(),
+            lit_hdr: lit_hdr.texture.clone(),
+            targets: z.id,
+        };
+        if self.groups.as_ref().is_none_or(|g| g.key != key) {
+            self.groups = Some(self.make_groups(
+                device,
+                key,
+                atmosphere,
+                camera_buffer,
+                frame_buffer,
+                gbuffer,
+                lit_hdr,
+            ));
+        }
+        let groups = self.groups.as_ref().expect("made above");
+        // The history: read the one the last frame wrote, write the other.
+        let (hist_in, hist_out) = (self.which, 1 - self.which);
+        {
+            let mut pass = profiler.compute_pass(encoder, "clouds");
+            pass.set_pipeline(&self.march_kernel.pipeline);
+            pass.set_bind_group(1, &groups.march, &[]);
+            pass.dispatch_workgroups(low.0.div_ceil(8), low.1.div_ceil(8), 1);
+            pass.set_pipeline(&self.resolve_kernel.pipeline);
+            pass.set_bind_group(1, &groups.resolve[hist_in], &[]);
+            pass.dispatch_workgroups(low.0.div_ceil(8), low.1.div_ceil(8), 1);
+            pass.set_pipeline(&self.composite_kernel.pipeline);
+            pass.set_bind_group(1, &groups.composite[hist_out], &[]);
+            pass.dispatch_workgroups(full.0.div_ceil(8), full.1.div_ceil(8), 1);
+            // The result goes back over the lit image, which `post` reads: a kernel's copy, so that
+            // it is inside the timed pass (a `copy_texture_to_texture` would be outside it).
+            pass.set_pipeline(&self.copy_kernel.pipeline);
+            pass.set_bind_group(1, &groups.copy, &[]);
+            pass.dispatch_workgroups(full.0.div_ceil(8), full.1.div_ceil(8), 1);
+        }
+        self.which = hist_out;
+        self.frame = self.frame.wrapping_add(1);
+    }
+
+    /// The bind groups for the images of `sized` and the tracer's resources in `key`.
+    #[allow(clippy::too_many_arguments)]
+    fn make_groups(
+        &self,
+        device: &wgpu::Device,
+        key: GroupKey,
+        atmosphere: &AtmosphereTables,
+        camera_buffer: &wgpu::Buffer,
+        frame_buffer: &wgpu::Buffer,
+        gbuffer: &Plane,
+        lit_hdr: &Plane,
+    ) -> Groups {
+        let z = self.sized.as_ref().expect("sized");
+        let noise = self.noise.as_ref().expect("the noise is made first");
         let sampler = wgpu::BindGroupEntry {
             binding: 22,
             resource: wgpu::BindingResource::Sampler(&self.sampler),
         };
-        // The noise, once.
-        if !self.noise_made {
-            self.noise_made = true;
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("cloud noise"),
-                layout: &self.noise_kernel.layout,
-                entries: &[view_entry(30, &self.noise)],
-            });
-            let mut pass = profiler.compute_pass(encoder, "cloud_noise");
-            pass.set_pipeline(&self.noise_kernel.pipeline);
-            pass.set_bind_group(1, &group, &[]);
-            let g = NOISE_SIZE.div_ceil(4);
-            pass.dispatch_workgroups(g, g, g);
-        }
-        let z = self.sized.as_ref().expect("sized above");
-        // The history: read the one the last frame wrote, write the other.
-        let (hist_in, hist_out) = (self.which, 1 - self.which);
         let march = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("clouds march"),
             layout: &self.march_kernel.layout,
@@ -723,7 +864,7 @@ impl Clouds {
                 plane_entry(5, gbuffer),
                 plane_entry(6, &z.cur),
                 plane_entry(7, &z.cur_aux),
-                view_entry(21, &self.noise),
+                view_entry(21, noise),
                 sampler,
                 buffer_entry(26, &self.counters),
             ]
@@ -731,57 +872,54 @@ impl Clouds {
             .chain(atmosphere.entries())
             .collect::<Vec<_>>(),
         });
-        let resolve = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("clouds temporal"),
-            layout: &self.resolve_kernel.layout,
+        let resolve = [0, 1].map(|hist_in| {
+            let hist_out = 1 - hist_in;
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("clouds temporal"),
+                layout: &self.resolve_kernel.layout,
+                entries: &[
+                    buffer_entry(0, camera_buffer),
+                    buffer_entry(24, &self.uniform),
+                    plane_entry(8, &z.hist[hist_in]),
+                    plane_entry(9, &z.hist_aux[hist_in]),
+                    plane_entry(10, &z.hist[hist_out]),
+                    plane_entry(18, &z.hist_aux[hist_out]),
+                    plane_entry(19, &z.cur),
+                    plane_entry(20, &z.cur_aux),
+                    buffer_entry(26, &self.counters),
+                ],
+            })
+        });
+        let composite = [0, 1].map(|hist_out| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("clouds composite"),
+                layout: &self.composite_kernel.layout,
+                entries: &[
+                    plane_entry(1, &z.out),
+                    buffer_entry(24, &self.uniform),
+                    plane_entry(5, gbuffer),
+                    plane_entry(25, lit_hdr),
+                    plane_entry(8, &z.hist[hist_out]),
+                    plane_entry(9, &z.hist_aux[hist_out]),
+                ],
+            })
+        });
+        let copy = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("clouds copy"),
+            layout: &self.copy_kernel.layout,
             entries: &[
-                buffer_entry(0, camera_buffer),
+                plane_entry(1, lit_hdr),
                 buffer_entry(24, &self.uniform),
-                plane_entry(8, &z.hist[hist_in]),
-                plane_entry(9, &z.hist_aux[hist_in]),
-                plane_entry(10, &z.hist[hist_out]),
-                plane_entry(18, &z.hist_aux[hist_out]),
-                plane_entry(19, &z.cur),
-                plane_entry(20, &z.cur_aux),
-                buffer_entry(26, &self.counters),
+                plane_entry(27, &z.out),
             ],
         });
-        let composite = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("clouds composite"),
-            layout: &self.composite_kernel.layout,
-            entries: &[
-                plane_entry(1, &z.out),
-                buffer_entry(24, &self.uniform),
-                plane_entry(5, gbuffer),
-                plane_entry(25, lit_hdr),
-                plane_entry(8, &z.hist[hist_out]),
-                plane_entry(9, &z.hist_aux[hist_out]),
-            ],
-        });
-        {
-            let mut pass = profiler.compute_pass(encoder, "clouds");
-            pass.set_pipeline(&self.march_kernel.pipeline);
-            pass.set_bind_group(1, &march, &[]);
-            pass.dispatch_workgroups(low.0.div_ceil(8), low.1.div_ceil(8), 1);
-            pass.set_pipeline(&self.resolve_kernel.pipeline);
-            pass.set_bind_group(1, &resolve, &[]);
-            pass.dispatch_workgroups(low.0.div_ceil(8), low.1.div_ceil(8), 1);
-            pass.set_pipeline(&self.composite_kernel.pipeline);
-            pass.set_bind_group(1, &composite, &[]);
-            pass.dispatch_workgroups(full.0.div_ceil(8), full.1.div_ceil(8), 1);
+        Groups {
+            key,
+            march,
+            resolve,
+            composite,
+            copy,
         }
-        // The result goes back over the lit image, which `post` reads.
-        encoder.copy_texture_to_texture(
-            z.out.texture.as_image_copy(),
-            lit_hdr.texture.as_image_copy(),
-            wgpu::Extent3d {
-                width: full.0,
-                height: full.1,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.which = hist_out;
-        self.frame = self.frame.wrapping_add(1);
     }
 
     /// The counters of the last frame drawn with counting on.
@@ -802,7 +940,11 @@ impl Clouds {
 
     /// Bytes of GPU memory the clouds hold: the noise and the images.
     pub fn bytes(&self) -> u64 {
-        let noise = u64::from(NOISE_SIZE).pow(3) * 4;
+        let noise = if self.noise.is_some() {
+            u64::from(NOISE_SIZE).pow(3) * 4
+        } else {
+            0
+        };
         let sized = self.sized.as_ref().map_or(0, |z| {
             let low = u64::from(z.low.0) * u64::from(z.low.1);
             let full = u64::from(z.full.0) * u64::from(z.full.1);
@@ -832,31 +974,70 @@ mod tests {
             video_memory: None,
             ray_queries: true,
         };
-        // The low-end profile, and a big machine pinned to it, run the floor; a machine without ray
-        // queries, whatever its threads, does too.
+        // The low-end profile, and a big machine pinned to it, run the floor; a machine whose
+        // profile holds ray queries off, whatever its threads, does too.
         assert_eq!(
-            CloudTier::for_machine(&machine::Profile::LOW_END),
+            CloudTier::for_machine(&machine::Profile::LOW_END, true),
             CloudTier::FLOOR
         );
         assert_eq!(
-            CloudTier::for_machine(&big.limited_to(machine::Profile::LOW_END)),
+            CloudTier::for_machine(&big.limited_to(machine::Profile::LOW_END), true),
             CloudTier::FLOOR
         );
         assert_eq!(
-            CloudTier::for_machine(&machine::Profile {
-                ray_queries: false,
-                ..big
-            }),
+            CloudTier::for_machine(
+                &machine::Profile {
+                    ray_queries: false,
+                    ..big
+                },
+                true
+            ),
             CloudTier::FLOOR
         );
-        // A big one with ray queries runs the ceiling, which does more of the same march and no
-        // more of the other knobs (slices 1b and 1c).
-        let ceiling = CloudTier::for_machine(&big);
+        // A big one with ray queries runs the ceiling, which does more of the same march at a
+        // higher resolution and no more of the other knobs (slices 1b and 1c).
+        let ceiling = CloudTier::for_machine(&big, true);
         assert_eq!(ceiling, CloudTier::CEILING);
         assert!(ceiling.near_steps > CloudTier::FLOOR.near_steps);
         assert!(ceiling.light_steps > CloudTier::FLOOR.light_steps);
         assert!(ceiling.light_steps <= 8);
-        assert_eq!((ceiling.block, ceiling.octaves), (4, 1));
+        assert_eq!(
+            (ceiling.octaves, ceiling.density_cache, ceiling.shadow_map),
+            (1, false, false)
+        );
+    }
+
+    #[test]
+    fn an_adapter_without_ray_queries_is_at_the_floor_whatever_the_profile_allows() {
+        // The profile's `ray_queries` only says they are allowed (it is true on every machine
+        // that is not held off): a GTX 1650 with 16 threads allows them and has none.
+        let big = machine::Profile {
+            threads: 16,
+            memory: 32 * machine::GIB,
+            video_memory: None,
+            ray_queries: true,
+        };
+        assert_eq!(CloudTier::for_machine(&big, false), CloudTier::FLOOR);
+        assert_eq!(CloudTier::for_machine(&big, true), CloudTier::CEILING);
+    }
+
+    #[test]
+    fn the_floor_is_quarter_resolution_and_the_ceiling_half() {
+        assert_eq!(CloudTier::FLOOR.block, 4);
+        assert_eq!(CloudTier::CEILING.block, 2);
+        // The floor's block is the smallest resolution the Bayer tables have and the ceiling's the
+        // next: no other block (3, say) is drawn.
+        for tier in [CloudTier::FLOOR, CloudTier::CEILING] {
+            assert!(matches!(tier.block, 2 | 4));
+        }
+        let with = |block| CloudTier {
+            block,
+            ..CloudTier::FLOOR
+        };
+        assert_eq!(
+            [0, 1, 2, 3, 4, 8].map(|b| with(b).march_block()),
+            [2, 2, 2, 4, 4, 4]
+        );
     }
 
     #[test]

@@ -140,7 +140,7 @@ impl Renderer {
                 rt_device,
                 watch,
             },
-            tracer,
+            mut tracer,
         ) = start_tracer(
             &instance,
             Some(&surface),
@@ -149,6 +149,7 @@ impl Renderer {
             camera_position,
             &Tracer::on_backend,
         )?;
+        tracer.set_adapter_ray_queries(rt_device.unavailable.is_none());
         let mut config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or("surface is not supported by the adapter")?;

@@ -65,6 +65,8 @@ struct CloudU {
 @group(1) @binding(20) var cur_aux_r: texture_2d<f32>;
 @group(1) @binding(21) var noise: texture_3d<f32>;
 @group(1) @binding(22) var nsamp: sampler;
+// The composite's image, which `copy_pass` writes over the lit image.
+@group(1) @binding(27) var cloud_out: texture_2d<f32>;
 @group(1) @binding(26) var<storage, read_write> counters: array<atomic<u32>, 16>;
 @group(1) @binding(30) var noise_w: texture_storage_3d<rgba8unorm, write>;
 
@@ -85,6 +87,9 @@ const C_CLOUD_PIXELS = 8u;
 const C_HIST_NEW = 9u;
 const C_LMAX = 10u;
 const C_BAD = 11u;
+// Valid history fetches whose position is not a low-resolution texel's centre by more than 0.02
+// texel: none for a still camera (the fetch is of the block's centre, so it does not blur).
+const C_HIST_OFFCENTRE = 12u;
 
 fn counters_on() -> bool {
     return (cu.cfg.z & 1u) != 0u;
@@ -512,7 +517,8 @@ fn march(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>) -> M
         let through = hazed(out.l, front_voxels, uv, rd);
         // lighting: Sky and atmosphere
         let air = hazed(vec3<f32>(0.0), front_voxels, uv, rd);
-        out.l = through - air * out.t;
+        // The air's own light cannot be more than the light that went through it, up to rounding.
+        out.l = max(through - air * out.t, vec3<f32>(0.0));
     }
     return out;
 }
@@ -626,9 +632,15 @@ fn resolve_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let off = block_offset(cu.run.x, block);
     let px = min(id.xy * block + off, full - vec2<u32>(1u));
     let size = vec2<f32>(full);
-    let rd = pixel_dir(vec2<f32>(px) + 0.5, size);
-    // Where the history of this ray is: the world point at the front depth, seen by the old camera
-    // (a ray with no cloud is reprojected as a point far away).
+    // Where the history of this sample is: the world point at the front depth, seen by the old
+    // camera (a ray with no cloud is reprojected as a point far away). The ray is the one through
+    // the **block's centre**, which is where the history texel is taken to be (the composite's
+    // texel-centre assumption), and not the jittered pixel that was marched: the front depth is
+    // that of the jittered ray, and the clouds' fronts are smooth over a block. With the jittered
+    // ray a still camera would fetch the history off the texel's centre every frame, and the
+    // bilinear fetch would blur by up to 37% of a neighbour a frame.
+    let centre_px = vec2<f32>(id.xy * block) + 0.5 * f32(block);
+    let rd = pixel_dir(centre_px, size);
     let depth = select(aux.x, 60000.0, aux.x < 0.0);
     let point = cu.cam.xyz + rd * depth;
     let rel = point - cu.prev_cam.xyz;
@@ -648,24 +660,36 @@ fn resolve_pass(@builtin(global_invocation_id) id: vec3<u32>) {
             let i0 = vec2<i32>(floor(f));
             let fr = f - floor(f);
             var h = vec4<f32>(0.0);
-            var ha = vec2<f32>(0.0);
+            // The front depth of the taps that have a cloud, weighted: a tap with none stores -1,
+            // which must not be mixed into a depth.
+            var depth_sum = 0.0;
+            var depth_w = 0.0;
             for (var k = 0u; k < 4u; k++) {
                 let o = vec2<i32>(i32(k & 1u), i32(k >> 1u));
                 let q = clamp(i0 + o, vec2<i32>(0), vec2<i32>(low) - vec2<i32>(1));
                 let wk = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
                 h += textureLoad(hist_r, vec2<u32>(q), 0) * wk;
-                ha += textureLoad(hist_aux_r, vec2<u32>(q), 0).xy * wk;
+                let tap_depth = textureLoad(hist_aux_r, vec2<u32>(q), 0).x;
+                if tap_depth >= 0.0 {
+                    depth_sum += tap_depth * wk;
+                    depth_w += wk;
+                }
             }
+            let hist_depth = select(-1.0, depth_sum / depth_w, depth_w > 1.0e-4);
             let hc = clamp(h, lo, hi);
             // A history whose front depth disagrees with this frame's is another cloud.
             var depth_ok = true;
-            if aux.x >= 0.0 && ha.x >= 0.0 {
-                depth_ok = abs(ha.x - aux.x) < 0.3 * max(aux.x, 50.0);
-            } else if (aux.x >= 0.0) != (ha.x >= 0.0) && max(cur.w, h.w) < 0.9 {
+            if aux.x >= 0.0 && hist_depth >= 0.0 {
+                depth_ok = abs(hist_depth - aux.x) < 0.3 * max(aux.x, 50.0);
+            } else if (aux.x >= 0.0) != (hist_depth >= 0.0) && max(cur.w, h.w) < 0.9 {
                 depth_ok = false;
             }
             if counters_on() {
                 atomicAdd(&counters[C_HIST_VALID], 1u);
+                let off_centre = abs(fr - round(fr));
+                if max(off_centre.x, off_centre.y) > 0.02 {
+                    atomicAdd(&counters[C_HIST_OFFCENTRE], 1u);
+                }
                 if length(hc - h) > 0.05 * (0.05 + length(h)) {
                     atomicAdd(&counters[C_HIST_CLAMPED], 1u);
                 }
@@ -676,8 +700,8 @@ fn resolve_pass(@builtin(global_invocation_id) id: vec3<u32>) {
             // Stationary samples average over the frames of the block's rotation.
             let alpha = select(1.0, 1.0 / f32(block * block + 2u), depth_ok);
             result = mix(hc, cur, max(alpha, 0.06));
-            if depth_ok && ha.x >= 0.0 && aux.x >= 0.0 {
-                depth_out = mix(ha.x, aux.x, max(alpha, 0.06));
+            if depth_ok && hist_depth >= 0.0 && aux.x >= 0.0 {
+                depth_out = mix(hist_depth, aux.x, max(alpha, 0.06));
             }
         }
     }
@@ -722,4 +746,16 @@ fn composite_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = acc / wsum;
     // lighting: Clouds
     textureStore(output, id.xy, vec4<f32>(c.xyz + c.w * lit.xyz, lit.w));
+}
+
+// ------------------------------------------------------------------------------------------
+// The composite's image over the lit image, inside the timed pass (a copy command would not be).
+
+@compute @workgroup_size(8, 8)
+fn copy_pass(@builtin(global_invocation_id) id: vec3<u32>) {
+    let full = vec2<u32>(cu.sizes.zw);
+    if id.x >= full.x || id.y >= full.y {
+        return;
+    }
+    textureStore(output, id.xy, textureLoad(cloud_out, id.xy, 0));
 }
