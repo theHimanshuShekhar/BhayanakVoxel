@@ -115,7 +115,7 @@ Packing a region's mixed bricks together writes about three times as much over t
 
 ### The ground ball
 
-- `sim::Ground::REACH` is 8 m (160 Voxels), with a ring buffer of 64 bricks a side and 1024 new bricks a tick at the most (they were 80, 32 and 128 at 10 cm).
+- `sim::Ground::REACH` is 8 m (160 Voxels), with a ring buffer of 64 bricks a side and 1024 new bricks a tick at the most for a walker (they were 80, 32 and 128 at 10 cm). Above 12 m/s the rate goes up with the speed, to the machine's ceiling (2 095 at the boost's 50 m/s; 2 000 on 4 threads), the ball shrinks to 6 m and its centre leads the character by 3 m (#355; `docs/perf/resource-audit.md`, row 13).
 - `Ground::MAX_BYTES`, the bound, is 308 MB (294 MiB; 38 MB at 10 cm). The most a ground held in the kilometre walk, on the client and on the server alike, was 14.6 MB (2.4 MB at 10 cm).
 
 ### The Edit budget (#137, #156)
