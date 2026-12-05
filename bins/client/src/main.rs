@@ -35,7 +35,9 @@ use net::{EditMode, Leash};
 use planet_gen::planet::Planet;
 use planet_gen::world_map::{WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap};
 use render::cpu::{CpuBreakdown, Row};
-use render::daylight::hero_time_of_day;
+use render::daylight::{
+    HERO_LATITUDE_DEGREES, PINNED_DATE, golden_hour, hero_time_of_day, latitude_degrees,
+};
 use render::lod::{self, Bands};
 use render::overlay::{self, Controls, DayControls, Hud, HudEvent, LodInfo, SceneMemory};
 use render::scene::Bound;
@@ -809,6 +811,13 @@ struct App {
     error: Option<Box<dyn Error>>,
 }
 
+/// The time of day a new Planet starts at over `latitude_degrees`: the morning's golden hour of the
+/// pinned date (day 3), when the sun is where hero light B has it, on its way up. Where the sun
+/// never crosses that height, the hero time's mirror.
+fn start_time_of_day(latitude_degrees: f64) -> f64 {
+    golden_hour(PINNED_DATE, latitude_degrees, true).unwrap_or(1.0 - hero_time_of_day())
+}
+
 /// A camera [`SPAWN_HEIGHT`] above `ground`, a point on the Planet's ground, with the horizon
 /// level to the Planet's radial up, heading along the ground the way
 /// [`planet_gen::planet::tangents`] says, and pitched down to [`SPAWN_PITCH`].
@@ -900,10 +909,12 @@ impl App {
             dig_seconds: 0.0,
             bindings,
             modifiers: Mods::default(),
-            // The morning's golden hour: the sun where hero light B has it, on its way up (the
-            // evening's would be a minute from sunset, at the default pace).
+            // A new Planet's clock: day 3 after the spring equinox (late spring), at the morning's
+            // golden hour, the sun where hero light B has it on its way up (the evening's would be
+            // a minute from sunset, at the default pace). The golden hour moves to the Spawn's own
+            // latitude when the Planet arrives ([`App::poll_loading`]).
             day: DayClock::new(WorldClock::new(
-                1.0 - hero_time_of_day(),
+                start_time_of_day(HERO_LATITUDE_DEGREES),
                 DEFAULT_DAY_LENGTH_SECONDS,
             )),
             bias: default_bias(),
@@ -1002,6 +1013,12 @@ impl App {
                     world.set_buffer_limit(renderer.buffer_limit_words());
                 }
                 world.spawn(spawn_point)?;
+                // The hero look holds at the Spawn's latitude (#329): a clock that nobody has set
+                // yet starts at the golden hour there.
+                if self.day.clock().epoch() == 0 {
+                    let start = start_time_of_day(latitude_degrees(loaded.ground));
+                    self.day.clock_mut().set_time_of_day(start);
+                }
                 self.spawn = Some(loaded.ground);
                 self.world = Some(world);
                 self.filling_since = Some(Instant::now());
@@ -1280,9 +1297,14 @@ impl App {
             .renderer
             .as_ref()
             .map_or((0, 0), Renderer::reference_size);
-        let drive = self
-            .day
-            .frame(seconds, (self.camera, self.bias, edits, size), mode);
+        // The sun's path is tilted by the latitude of the point under the camera, at every height.
+        let latitude = latitude_degrees(self.camera.position);
+        let drive = self.day.frame(
+            seconds,
+            (self.camera, self.bias, edits, size),
+            mode,
+            latitude,
+        );
         if let Some(renderer) = &mut self.renderer {
             renderer.set_day_sky(drive.sky, drive.jumped);
         }
@@ -1339,6 +1361,7 @@ impl App {
                 hours: (self.day.clock().time_of_day() * f64::from(DayControls::HOURS)) as f32,
                 day_minutes: (self.day.clock().day_length_seconds() / 60.0) as f32,
                 paused: self.day.clock().is_paused(),
+                date: self.day.clock().date(),
             },
             stages: renderer.stages(),
             bias: self.bias,
@@ -1429,6 +1452,9 @@ impl App {
         }
         if controls.day.paused != before.day.paused {
             day.set_paused(controls.day.paused);
+        }
+        if controls.day.date != before.day.date {
+            day.set_date(controls.day.date);
         }
         if controls.bias != before.bias
             && let Err(err) = self.set_bias(controls.bias)
