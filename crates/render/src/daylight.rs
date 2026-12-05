@@ -21,20 +21,31 @@
 //! a disc in the sky, not a place). The stars turn with the sky about the circle's axis.
 //!
 //! **The sun's latitude and date (#339, #329).** [`DaySky::on`] is the sky of a place: a function of
-//! the time of day, the date in the Year and the latitude of the point under the camera. The time
-//! of day is still one for the whole Planet; the sun's path is tilted by the latitude and by the
-//! date, as the real sun's is (the declination follows [`AXIAL_TILT_DEGREES`] over the Year of
-//! [`YEAR_DAYS`] days, counted from the spring equinox). That gives a lower winter sun, polar day and
-//! night, and opposite seasons in the two hemispheres. The Planet's poles are on the world's `y`
-//! axis, north up, so latitude is the angle of a position above the `xz` plane. [`DaySky::on`]
-//! has no height in it: the tilt follows the point under the camera at every height, from the
-//! ground to orbit and during Zoom, with no blend.
+//! the time of day, the date in the Year and the latitude of the point under the camera
+//! ([`latitude_degrees`], which has no height in it: the tilt follows the point under the camera at
+//! every height, from the ground to orbit and during Zoom, with no blend). The time of day is still
+//! one for the whole Planet; the sun's path is tilted by the latitude and the date, so that the
+//! winter sun is lower than the summer's, there is polar day and night, and the two hemispheres
+//! have opposite seasons. It stays in the camera's own frame, as the hero fit above is.
 //!
-//! [`DaySky::at`] is the sky with no place: the sun path of the hero fit above, the same for every
-//! place and day, which the goldens that name a time of day alone hold. At [`PINNED_DATE`] and
-//! [`REFERENCE_LATITUDE_DEGREES`] the new sky's sun at [`hero_time_of_day`] is within a degree of
-//! the old one's, so what pins that place and date (look-dev, and a new Planet's start) keeps the
-//! hero look. A place's own golden hour is [`golden_hour`].
+//! The path is the real one's where that matters and today's where today's look is. The sun is on a
+//! circle about the sky's pole. The pole is as high above the horizon as the place's *effective
+//! latitude*: the latitude, leaned by [`LEAN_DEGREES`] at the equator so that the noon sun stays at
+//! the hero fit's [`MAX_ELEVATION`] there, the lean fading by mid-latitudes. The circle is the sun's
+//! declination from the celestial equator, [`AXIAL_TILT_DEGREES`] times the sine of the Year's
+//! phase. The noon sun is `90 - |effective latitude - declination|` degrees high at every place, as it
+//! is on Earth. The declination goes into the path's *shape* only from [`HERO_LATITUDE_DEGREES`] to
+//! the polar circle, where the path is the real thing: a sun that does not set, or does not rise.
+//! Before that the season tilts a great circle (12 hours of day all year, the sun rising due east).
+//! That is the compromise that lets the hero look hold: the sun at golden hour is near where its
+//! path meets the horizon, and a tilt moves it little (a tenth of a degree for each degree), while a
+//! declination of 22 degrees in the shape would move it by more than 4.
+//!
+//! [`DaySky::at`] is the sky with no place: today's, the same for every place and day, which the
+//! goldens that name a time of day alone hold. [`DaySky::on`] is within a degree of it at the
+//! equator on the equinox, and at [`PINNED_DATE`] and [`HERO_LATITUDE_DEGREES`], the date that look-dev
+//! and the goldens pin and the latitude of the hero look, its sun at [`hero_time_of_day`] is
+//! within 0.2 degrees of the old one's.
 //!
 //! **Jump and drift.** A running clock moves the sun a little every frame, and a clock that is set
 //! (or a step of many minutes) puts it somewhere else. The light's caches follow the first and must
@@ -87,11 +98,24 @@ pub const YEAR_DAYS: u32 = 16;
 /// equinox, late spring (`sim::NEW_PLANET_DAY`).
 pub const PINNED_DATE: u32 = 3;
 
-/// The latitude that look-dev and the goldens pin, in degrees: the equator. There the day is 12
-/// hours all year and the sun rises and sets at the clock's quarter and three quarters, as the
-/// hero fit's does; at [`PINNED_DATE`] the new sun at [`hero_time_of_day`] is 0.1 degrees off the
-/// old one's. A Planet's own Spawn is at its own latitude: see [`golden_hour`].
-pub const REFERENCE_LATITUDE_DEGREES: f64 = 0.0;
+/// How far the sky's pole is leaned at the equator, in degrees: the 25 that today's path has (its
+/// noon sun is [`MAX_ELEVATION`] high, 90 less this). It fades with the cosine of the latitude, to
+/// the power [`LEAN_FADE_POWER`], so that mid-latitudes and the poles are the true geometry.
+pub const LEAN_DEGREES: f64 = 90.0 - MAX_ELEVATION;
+
+/// The power of the latitude's cosine that fades the equator's lean: 8, which leaves 1.6 degrees of
+/// it at 45 and none at the poles, so that a winter sun and a summer one are the same height either
+/// side of the equator to within about 3 degrees.
+pub const LEAN_FADE_POWER: i32 = 8;
+
+/// The latitude of the hero look, in degrees: where, at [`PINNED_DATE`], the sun's path is today's
+/// great circle to within a tenth of a degree (the effective latitude there, less the declination
+/// of the pinned day, is the 25 degrees of today's lean). It is the latitude that look-dev and the
+/// goldens pin. The Planet's Spawn is at its own, on temperate land.
+pub const HERO_LATITUDE_DEGREES: f64 = 46.0;
+
+/// The polar circle: where the sun does not set at the solstice, 90 degrees less the tilt.
+const POLAR_CIRCLE_DEGREES: f64 = 90.0 - AXIAL_TILT_DEGREES;
 
 const DEGREES: f64 = std::f64::consts::PI / 180.0;
 
@@ -101,6 +125,9 @@ struct Orbit {
     rise: [f64; 3],
     /// The point at a quarter of the way round (noon).
     noon: [f64; 3],
+    /// The horizontal unit vector, a quarter of a turn from `rise`, that the noon sun leans towards:
+    /// the way of the equator, south in the north.
+    across: [f64; 3],
 }
 
 impl Orbit {
@@ -119,7 +146,7 @@ impl Orbit {
         let rise = at(rise_azimuth);
         let across = at(rise_azimuth + std::f64::consts::FRAC_PI_2);
         let noon = [cos_e * across[0], sin_e, cos_e * across[2]];
-        Self { rise, noon }
+        Self { rise, noon, across }
     }
 
     /// The point of the circle at `angle` radians (0 sunrise, a quarter noon, a half sunset).
@@ -132,6 +159,61 @@ impl Orbit {
     fn axis(&self) -> [f64; 3] {
         cross(self.rise, self.noon)
     }
+
+    /// The point `angle` radians along the path of a place (0 sunrise, a quarter noon, a half
+    /// sunset): the circle `path.declination` from the celestial equator about the pole that is
+    /// `path.pole` above the horizon, on the side of `-across`. With a pole of 25 degrees and no
+    /// declination it is [`Orbit::at`], today's.
+    fn on(&self, angle: f64, path: &Path) -> [f64; 3] {
+        let (s, c) = angle.sin_cos();
+        let (sin_pole, cos_pole) = path.pole.sin_cos();
+        let (sin_dec, cos_dec) = path.declination.sin_cos();
+        std::array::from_fn(|a| {
+            let up = if a == 1 { 1.0 } else { 0.0 };
+            let noon = cos_pole * up + sin_pole * self.across[a];
+            let pole = sin_pole * up - cos_pole * self.across[a];
+            cos_dec * (c * self.rise[a] + s * noon) + sin_dec * pole
+        })
+    }
+
+    /// The vector that the sky of a path turns about: its pole, which is `cross(rise, noon)` of
+    /// the same path.
+    fn pole(&self, path: &Path) -> [f64; 3] {
+        let (sin_pole, cos_pole) = path.pole.sin_cos();
+        std::array::from_fn(|a| {
+            sin_pole * if a == 1 { 1.0 } else { 0.0 } - cos_pole * self.across[a]
+        })
+    }
+}
+
+/// The path of the sun and the moon at a place and date.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Path {
+    /// How high above the horizon the sky's pole is, in radians.
+    pole: f64,
+    /// How far the circle is from the celestial equator, in radians.
+    declination: f64,
+}
+
+impl Path {
+    /// The path at `latitude_degrees` (clamped to the poles) when the sun's declination is
+    /// `declination` radians: see the module's account of the model.
+    fn at(latitude_degrees: f64, declination: f64) -> Path {
+        let latitude = clamp_latitude(latitude_degrees);
+        let effective = latitude + LEAN_DEGREES * (latitude * DEGREES).cos().powi(LEAN_FADE_POWER);
+        // The declination goes into the circle's shape from the hero latitude to the polar circle,
+        // and tilts the path before that: either way the noon sun is the same height.
+        let shape = smooth(HERO_LATITUDE_DEGREES, POLAR_CIRCLE_DEGREES, latitude.abs());
+        Path {
+            pole: effective * DEGREES - (1.0 - shape) * declination,
+            declination: shape * declination,
+        }
+    }
+}
+
+fn smooth(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// The angle round the circle at a time of day: 0 at sunrise.
@@ -167,9 +249,6 @@ pub struct DaySky {
     pub turn: f32,
     /// The unit vector that the sky turns about, in the local frame.
     pub axis: [f32; 3],
-    /// Whether this is a place's sky ([`DaySky::on`]), whose local frame is the Planet's own, north
-    /// aligned ([`LocalFrame::for_sky`]); [`DaySky::at`]'s is in the camera's own.
-    pub on_planet: bool,
 }
 
 /// The latitude, in degrees, of the point on the Planet under `position` (a position from the
@@ -196,79 +275,23 @@ fn clamp_latitude(degrees: f64) -> f64 {
 }
 
 /// The sun's declination on `date` at `time_of_day`, in radians: the tilt times the sine of the
-/// Year's phase, where the phase is 0 at the spring equinox and runs on through the day.
+/// Year's phase. The phase is 0 at the start of day 0 (the spring equinox: spring is days 0 to 3) and
+/// runs on through every day, a sixteenth of the Year each, so that day 4 starts at the summer
+/// solstice, day 8 at the autumn equinox and day 12 at the winter solstice.
 fn declination(date: u32, time_of_day: f64) -> f64 {
     let phase = (f64::from(date % YEAR_DAYS) + time_of_day) / f64::from(YEAR_DAYS);
     AXIAL_TILT_DEGREES * DEGREES * (std::f64::consts::TAU * phase).sin()
 }
 
-/// The sun's hour angle at a time of day, in radians: 0 at noon, growing to the west.
-fn hour_angle(time_of_day: f64) -> f64 {
-    (time_of_day - 0.5) * std::f64::consts::TAU
-}
-
-/// The direction of a point of the sky at `declination` and `hour` angle, seen from `latitude`, in
-/// the horizon frame `[east, north, up]`.
-fn sun_enu(latitude: f64, declination: f64, hour: f64) -> [f64; 3] {
-    let (sin_lat, cos_lat) = latitude.sin_cos();
-    let (sin_dec, cos_dec) = declination.sin_cos();
-    let (sin_h, cos_h) = hour.sin_cos();
-    [
-        -cos_dec * sin_h,
-        sin_dec * cos_lat - cos_dec * sin_lat * cos_h,
-        sin_dec * sin_lat + cos_dec * cos_lat * cos_h,
-    ]
-}
-
-/// The sun's elevation at a place, date and time, in radians.
-fn elevation_at(latitude: f64, date: u32, time_of_day: f64) -> f64 {
-    sun_enu(
-        latitude,
-        declination(date, time_of_day),
-        hour_angle(time_of_day),
-    )[2]
-    .clamp(-1.0, 1.0)
-    .asin()
-}
-
-/// How far the horizon frame `[east, north, up]` is turned about the up from the sky's local
-/// frame (`x` to the side, `z` to the back), in radians: the bearing of north from the local `z`,
-/// towards the local `x`. It is fixed by the hero fit: at the reference place, on [`PINNED_DATE`],
-/// at [`hero_time_of_day`] the sun stands at hero light B's azimuth.
-fn north_bearing() -> f64 {
-    static BEARING: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *BEARING.get_or_init(|| {
-        let t = hero_time_of_day();
-        let [east, north, _] = sun_enu(
-            REFERENCE_LATITUDE_DEGREES * DEGREES,
-            declination(PINNED_DATE, t),
-            hour_angle(t),
-        );
-        // The sun's bearing from north towards the west is atan2(-east, north), and the local
-        // azimuth is that plus the north's bearing.
-        f64::from(DEFAULT_AZIMUTH) - (-east).atan2(north)
-    })
-}
-
-/// The horizon frame's vector `[east, north, up]` in the sky's local frame.
-fn enu_to_local([east, north, up]: [f64; 3]) -> [f64; 3] {
-    let (sin_a, cos_a) = north_bearing().sin_cos();
-    [
-        -east * cos_a + north * sin_a,
-        up,
-        east * sin_a + north * cos_a,
-    ]
-}
-
-/// The time of day at which the sun, going up or down through [`DEFAULT_ELEVATION`] (hero light
-/// B's 8 degrees) on `date` at `latitude_degrees`, is at golden hour: in the morning if `rising`,
-/// else in the evening. `None` where the sun never crosses it (polar day, or polar night, or a
-/// noon sun below it). At [`REFERENCE_LATITUDE_DEGREES`] on [`PINNED_DATE`] it is within a few
-/// minutes of [`hero_time_of_day`] (or its mirror).
+/// The time of day at which the sun, going up or down through [`DEFAULT_ELEVATION`] (hero light B's
+/// 8 degrees) on `date` at `latitude_degrees`, is at golden hour: in the morning if `rising`, else
+/// in the evening. `None` where the sun never crosses it (polar day or night, or a noon sun
+/// below it). At [`HERO_LATITUDE_DEGREES`] on [`PINNED_DATE`] it is within minutes of
+/// [`hero_time_of_day`] (or its mirror): a place elsewhere has its own, and a Planet's start is the
+/// morning one of its Spawn's.
 pub fn golden_hour(date: u32, latitude_degrees: f64, rising: bool) -> Option<f64> {
-    let latitude = clamp_latitude(latitude_degrees) * DEGREES;
-    let hero = f64::from(DEFAULT_ELEVATION);
-    let above = |t: f64| elevation_at(latitude, date, t) > hero;
+    let hero = DEFAULT_ELEVATION.to_degrees();
+    let above = |t: f64| DaySky::on(t, date, latitude_degrees).sun_elevation_degrees() > hero;
     if !above(0.5) {
         return None;
     }
@@ -279,7 +302,7 @@ pub fn golden_hour(date: u32, latitude_degrees: f64, rising: bool) -> Option<f64
     let at = |k: u32| 0.5 + sign * 0.5 * f64::from(k) / f64::from(STEPS);
     let first = (1..=STEPS).find(|&k| !above(at(k)))?;
     let (mut high, mut low) = (at(first - 1), at(first));
-    for _ in 0..50 {
+    for _ in 0..40 {
         let mid = 0.5 * (high + low);
         if above(mid) {
             high = mid;
@@ -287,7 +310,7 @@ pub fn golden_hour(date: u32, latitude_degrees: f64, rising: bool) -> Option<f64
             low = mid;
         }
     }
-    Some((0.5 * (high + low)).rem_euclid(1.0))
+    Some(0.5 * (high + low))
 }
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -321,44 +344,36 @@ impl DaySky {
             moon_visible: 1.0 - smoothstep(0.0, 30.0, elevation),
             turn: angle as f32,
             axis: unit(orbit.axis()).map(|c| c as f32),
-            on_planet: false,
         }
     }
 
     /// The sky of a place (#339): at `time_of_day` (wrapped into `[0, 1)`), on `date` (the day in
     /// the Year, wrapped at [`YEAR_DAYS`]), at `latitude_degrees` (north positive, clamped to the
-    /// poles; not-finite is the equator). The directions are in the local frame that
-    /// [`LocalFrame::for_sky`] gives, whose horizon has the Planet's north in it at a fixed
-    /// bearing, so that a place's sun is where it is in the world whatever way the camera was
-    /// carried.
+    /// poles; not-finite is the equator). In the camera's own frame, like [`DaySky::at`]: the
+    /// bearing of the sun does not depend on the place, only its path's tilt does.
     ///
-    /// The sun is where the real one is: it goes round the celestial pole, which is `latitude`
-    /// above the north horizon, along a circle `declination` from the celestial equator. The
-    /// declination is [`AXIAL_TILT_DEGREES`] times the sine of the Year's phase, which runs on
-    /// through the day so that the sun never jumps at midnight. The moon is full: opposite the sun
-    /// in the sky, as far round the same turn as [`MOON_PHASE_OFFSET`] ahead of it. Day and night,
-    /// the stars and the moon's disc follow the sun's elevation as they do for [`DaySky::at`].
+    /// The declination follows the Year, [`AXIAL_TILT_DEGREES`] times the sine of its phase, which
+    /// is 0 at the start of day 0 (the equinox), a quarter at the start of day 4 (the northern
+    /// summer's solstice) and runs on through every day, so that the sun never jumps at midnight or
+    /// at the New Year. The moon stays on the sun's circle, a half turn and [`MOON_PHASE_OFFSET`] ahead
+    /// of it: always full. Night, the stars and the moon's disc follow the sun's elevation, as for
+    /// [`DaySky::at`].
     pub fn on(time_of_day: f64, date: u32, latitude_degrees: f64) -> DaySky {
         let t = if time_of_day.is_finite() {
             time_of_day.rem_euclid(1.0)
         } else {
             0.0
         };
-        let latitude = clamp_latitude(latitude_degrees) * DEGREES;
-        let declination = declination(date, t);
-        let hour = hour_angle(t);
-        let to_local = |v: [f64; 3]| enu_to_local(v).map(|c| c as f32);
-        let sun = to_local(sun_enu(latitude, declination, hour));
-        // The opposite point of the sun's sky, a little further along the turn.
-        let moon = to_local(sun_enu(
-            latitude,
-            -declination,
-            hour + std::f64::consts::PI + MOON_PHASE_OFFSET * DEGREES,
-        ));
-        // The sky turns about the pole as the sun does, the sun going the way of a negative turn
-        // about it; the star matrix undoes `turn` about `axis`, so the axis is the pole reversed.
-        let pole = [0.0, latitude.cos(), latitude.sin()];
-        let axis = to_local(pole).map(|c| -c);
+        let orbit = Orbit::new();
+        let path = Path::at(latitude_degrees, declination(date, t));
+        let angle = angle_of(t);
+        let sun = orbit.on(angle, &path).map(|c| c as f32);
+        let moon = orbit
+            .on(
+                angle + std::f64::consts::PI + MOON_PHASE_OFFSET * DEGREES,
+                &path,
+            )
+            .map(|c| c as f32);
         let elevation = sun[1].clamp(-1.0, 1.0).asin().to_degrees();
         DaySky {
             time_of_day: t,
@@ -367,9 +382,8 @@ impl DaySky {
             night: 1.0 - smoothstep(-24.0, -4.0, elevation),
             stars: 1.0 - smoothstep(-18.0, -6.0, elevation),
             moon_visible: 1.0 - smoothstep(0.0, 30.0, elevation),
-            turn: hour as f32,
-            axis,
-            on_planet: true,
+            turn: angle as f32,
+            axis: unit(orbit.pole(&path)).map(|c| c as f32),
         }
     }
 
@@ -435,43 +449,6 @@ impl LocalFrame {
             side: cross(up, back),
             up,
             back,
-        }
-    }
-
-    /// The frame that a place's sky ([`DaySky::on`]) is in: the Planet's north aligned. The local
-    /// up is the camera's `horizon_up`, and the local frame is turned about it so that the north of
-    /// the sky's horizon (see [`north_bearing`]) is towards the Planet's north pole (the world's
-    /// `+y`) along the ground. At a pole, where no way is north, it is the way the zero-yaw camera
-    /// looks away from.
-    pub fn on_planet(camera: &Camera) -> Self {
-        let up = camera.horizon_up;
-        let along = up[1];
-        let north = std::array::from_fn::<f64, 3, _>(|a| [0.0, 1.0, 0.0][a] - up[a] * along);
-        let length = north.iter().map(|c| c * c).sum::<f64>().sqrt();
-        let north = if length > 1e-6 {
-            north.map(|c| c / length)
-        } else {
-            camera.back.map(|c| -c)
-        };
-        let east = cross(north, up);
-        let (sin_a, cos_a) = north_bearing().sin_cos();
-        // See `enu_to_local`: the local `back` is `cos a * north + sin a * east`, the `side` the up
-        // crossed with it.
-        let back = std::array::from_fn(|i| cos_a * north[i] + sin_a * east[i]);
-        Self {
-            side: cross(up, back),
-            up,
-            back,
-        }
-    }
-
-    /// The frame that `sky` is in for a frame seen from `camera`: the Planet's for a place's sky,
-    /// the camera's own for the sky of a time of day alone.
-    pub fn for_sky(camera: &Camera, sky: &DaySky) -> Self {
-        if sky.on_planet {
-            Self::on_planet(camera)
-        } else {
-            Self::of(camera)
         }
     }
 
@@ -886,87 +863,135 @@ mod tests {
         on(0.5, date, latitude).sun_elevation_degrees()
     }
 
-    #[test]
-    fn at_the_pinned_date_and_place_the_hero_sun_is_where_it_was_within_a_degree() {
-        let hero = hero_time_of_day();
-        let old = DaySky::at(hero);
-        let new = on(hero, PINNED_DATE, REFERENCE_LATITUDE_DEGREES);
-        let off = angle_between(old.sun, new.sun).to_degrees();
-        assert!(off < 1.0, "{off} degrees: {:?} {:?}", old.sun, new.sun);
-        // The same all through the golden hour: a quarter of an hour of the day either side.
-        for dt in [-0.01, 0.01] {
-            let off = angle_between(
-                DaySky::at(hero + dt).sun,
-                on(hero + dt, PINNED_DATE, REFERENCE_LATITUDE_DEGREES).sun,
-            )
-            .to_degrees();
-            assert!(off < 1.5, "{dt}: {off}");
-        }
-        // The light that follows the sun's height is the same: no night and no stars, and the moon's
-        // disc as faint as it was.
-        assert_eq!((new.night, new.stars), (old.night, old.stars));
-        assert!((new.moon_visible - old.moon_visible).abs() < 0.02);
+    /// How many thousandths of the day the sun is above the horizon.
+    fn up(date: u32, latitude: f64) -> usize {
+        (0..1000)
+            .filter(|n| on(f64::from(*n) / 1000.0, date, latitude).sun[1] > 0.0)
+            .count()
     }
 
     #[test]
-    fn at_the_equator_the_day_is_twelve_hours_all_year_as_the_old_sky_has_it() {
-        for date in [0, 4, 8, 12] {
-            for (time, up) in [(0.26, true), (0.24, false), (0.74, true), (0.76, false)] {
-                let sky = on(time, date, 0.0);
-                assert_eq!(sky.sun[1] > 0.0, up, "date {date}, time {time}");
+    fn at_the_equator_on_the_equinox_the_sun_path_is_todays() {
+        // The equinox is the start of day 0 (and of day 8), where the declination is nought: the
+        // sky of a place on the equator is today's there, to the last bit of an f32.
+        for date in [0, 8] {
+            let (old, new) = (DaySky::at(0.0), on(0.0, date, 0.0));
+            assert!(near(old.sun, new.sun, 1e-5), "{:?} {:?}", old.sun, new.sun);
+            assert!(near(old.moon, new.moon, 1e-5));
+            assert!(near(old.axis, new.axis, 1e-5));
+            // The declination tilts the path about the line from sunrise to sunset as the day
+            // goes (9 degrees by its end), so the sun rises and sets where today's does, and is
+            // within the declination of today's between.
+            for n in 0..200 {
+                let t = f64::from(n) / 200.0;
+                let off = angle_between(DaySky::at(t).sun, on(t, date, 0.0).sun).to_degrees();
+                assert!(off < 9.0, "date {date}, time {t}: {off} degrees");
             }
-            let count = (0..1000)
-                .filter(|n| on(f64::from(*n) / 1000.0, date, 0.0).sun[1] > 0.0)
-                .count();
-            assert!((499..=501).contains(&count), "date {date}: {count}");
+            for t in [0.25, 0.75] {
+                let off = angle_between(DaySky::at(t).sun, on(t, date, 0.0).sun).to_degrees();
+                assert!(off < 0.5, "date {date}, time {t}: {off}");
+            }
         }
-        // Near the equinox the sun rises due east and goes through the zenith: its path is the old
-        // sky's in timing and in shape, but runs straight up (the old sky leans it 25 degrees, to
-        // reach hero light B). Noon is half a day after the equinox's midnight: a declination of
-        // 4.5 degrees, so the sun is 4.5 degrees off the zenith.
-        assert!((noon(0, 0.0) - 85.5).abs() < 0.5, "{}", noon(0, 0.0));
-        assert!((noon(8, 0.0) - 85.5).abs() < 0.5);
-        assert!((DaySky::at(0.5).sun_elevation_degrees() - 65.0).abs() < 1e-3);
+        // Away from the equinox it is not today's: the summer solstice's noon is 22 degrees higher.
+        assert!((noon(4, 0.0) - 87.6).abs() < 0.5 && noon(4, 0.0) > noon(0, 0.0) + 15.0);
+    }
+
+    #[test]
+    fn at_the_pinned_date_and_place_the_hero_sun_is_where_it_was_within_a_degree() {
+        for t in [hero_time_of_day(), 1.0 - hero_time_of_day()] {
+            let (old, new) = (DaySky::at(t), on(t, PINNED_DATE, HERO_LATITUDE_DEGREES));
+            let off = angle_between(old.sun, new.sun).to_degrees();
+            assert!(off < 0.2, "{t}: {off} degrees: {:?} {:?}", old.sun, new.sun);
+            // The light that follows the sun's height is the same.
+            assert_eq!((new.night, new.stars), (old.night, old.stars));
+            assert!((new.moon_visible - old.moon_visible).abs() < 0.02);
+        }
+        // And all through the golden hour, a quarter of an hour of the day either side.
+        for dt in [-0.01, -0.005, 0.005, 0.01] {
+            let t = hero_time_of_day() + dt;
+            let off = angle_between(
+                DaySky::at(t).sun,
+                on(t, PINNED_DATE, HERO_LATITUDE_DEGREES).sun,
+            )
+            .to_degrees();
+            assert!(off < 0.5, "{dt}: {off}");
+        }
+        // The pinned date is day 3 after the spring equinox, as the clock's new Planet has it.
+        assert_eq!(PINNED_DATE, 3);
     }
 
     #[test]
     fn the_winter_sun_is_lower_than_the_summer_one_at_45_degrees_and_the_hemispheres_are_opposite()
     {
-        // The summer solstice is day 4 and the winter's day 12 (spring is days 0 to 3).
+        // The summer solstice starts day 4 and the winter's day 12 (spring is days 0 to 3).
         let (summer, winter) = (noon(4, 45.0), noon(12, 45.0));
-        assert!((summer - 68.0).abs() < 0.5, "{summer}");
-        assert!((winter - 22.0).abs() < 0.5, "{winter}");
+        assert!((summer - 66.0).abs() < 0.5, "{summer}");
+        assert!((winter - 20.9).abs() < 0.5, "{winter}");
         assert!(summer > winter + 40.0);
-        // The same sun is the other way round in the south.
+        // The same sun is the other way round in the south, to within the lean's few degrees.
         let (south_summer, south_winter) = (noon(12, -45.0), noon(4, -45.0));
-        assert!((south_summer - summer).abs() < 0.5, "{south_summer}");
-        assert!((south_winter - winter).abs() < 0.5, "{south_winter}");
+        assert!(
+            (south_summer - summer).abs() < 3.5,
+            "{south_summer} {summer}"
+        );
+        assert!(
+            (south_winter - winter).abs() < 3.5,
+            "{south_winter} {winter}"
+        );
         assert!(noon(4, 45.0) > noon(4, -45.0) && noon(12, 45.0) < noon(12, -45.0));
-        // The equinoxes are in between: the sun is 4.5 degrees north of the equator at noon of
-        // day 0 and as far south at noon of day 8.
-        assert!((noon(0, 45.0) - 49.5).abs() < 0.5, "{}", noon(0, 45.0));
-        assert!((noon(8, 45.0) - 40.5).abs() < 0.5, "{}", noon(8, 45.0));
-        assert!((noon(0, -45.0) - 40.5).abs() < 0.5 && (noon(8, -45.0) - 49.5).abs() < 0.5);
-        // Spring is the way to summer, autumn the way to winter.
+        // The equinoxes are in between, and the Seasons run in order.
+        assert!(noon(8, 45.0) > winter && noon(8, 45.0) < summer);
         assert!(noon(0, 45.0) < noon(2, 45.0) && noon(2, 45.0) < noon(4, 45.0));
+        assert!(noon(4, 45.0) > noon(6, 45.0) && noon(6, 45.0) > noon(8, 45.0));
         assert!(noon(8, 45.0) > noon(10, 45.0) && noon(10, 45.0) > noon(12, 45.0));
+        assert!(noon(12, 45.0) < noon(14, 45.0) && noon(14, 45.0) < noon(16, 45.0));
     }
 
     #[test]
-    fn the_days_are_longer_in_summer_and_shorter_in_winter() {
-        let up = |date, latitude| {
-            (0..1000)
-                .filter(|n| on(f64::from(*n) / 1000.0, date, latitude).sun[1] > 0.0)
-                .count()
+    fn the_noon_sun_is_on_the_equators_side_of_the_zenith_at_mid_latitudes() {
+        // The noon sun leans towards `across`, the way of the equator: south in the north, and at
+        // 45 degrees south the other way, at every date of the Year.
+        let lean = |latitude: f64, date: u32| {
+            let sky = on(0.5, date, latitude);
+            let across = Orbit::new().across.map(|c| c as f32);
+            (0..3).map(|a| sky.sun[a] * across[a]).sum::<f32>()
         };
+        for date in 0..YEAR_DAYS {
+            assert!(lean(45.0, date) > 0.3, "date {date}: {}", lean(45.0, date));
+            assert!(
+                lean(-45.0, date) < -0.3,
+                "date {date}: {}",
+                lean(-45.0, date)
+            );
+        }
+    }
+
+    #[test]
+    fn the_days_are_longer_in_summer_and_shorter_in_winter_toward_the_poles() {
+        // Between the equator and the hero latitude the season tilts the path and the day stays 12
+        // hours; poleward it takes the declination into its shape.
+        for latitude in [0.0, 30.0, 45.0] {
+            assert!((499..=501).contains(&up(4, latitude)), "{latitude}");
+            assert!((499..=501).contains(&up(12, latitude)), "{latitude}");
+        }
         assert!(
-            up(4, 45.0) > 600 && up(12, 45.0) < 400,
+            up(4, 60.0) > 600 && up(12, 60.0) < 300,
             "{} {}",
-            up(4, 45.0),
-            up(12, 45.0)
+            up(4, 60.0),
+            up(12, 60.0)
         );
-        assert!(up(4, -45.0) < 400 && up(12, -45.0) > 600);
-        assert!((up(0, 45.0) as i32 - 500).abs() < 40, "{}", up(0, 45.0));
+        assert!(up(4, -60.0) < 300 && up(12, -60.0) > 600);
+        assert!((up(0, 60.0) as i32 - 500).abs() < 60, "{}", up(0, 60.0));
+        // The change is smooth in the latitude: no step of the day's length for a step of a degree.
+        let mut last = up(4, 40.0);
+        for degrees in 41..=90 {
+            let now = up(4, f64::from(degrees));
+            assert!(
+                now + 1 >= last && now - last < 120,
+                "{degrees}: {last} {now}"
+            );
+            last = now;
+        }
     }
 
     #[test]
@@ -974,23 +999,54 @@ mod tests {
         let all = |date, latitude, test: &dyn Fn(f32) -> bool| {
             (0..100).all(|n| test(on(f64::from(n) / 100.0, date, latitude).sun_elevation_degrees()))
         };
-        // The north pole: the summer solstice's sun circles at about 23 degrees (it is the
-        // declination, and eases from 23 to 21 over the day), the winter's is as far under.
-        assert!(all(4, 90.0, &|e| (e - 22.0).abs() < 1.5));
-        assert!(all(12, 90.0, &|e| (e + 22.0).abs() < 1.5));
+        // The north pole: the summer solstice's sun circles at about 22 degrees (the declination
+        // eases from 23 to 21 over the day), the winter's is as far under.
+        assert!(all(4, 90.0, &|e| (e - 22.2).abs() < 1.2));
+        assert!(all(12, 90.0, &|e| (e + 22.2).abs() < 1.2));
         // The south pole is the other way round.
-        assert!(all(12, -90.0, &|e| (e - 22.0).abs() < 1.5));
-        assert!(all(4, -90.0, &|e| (e + 22.0).abs() < 1.5));
-        // Polar day is a sky with no night in it and polar night one with nothing but.
+        assert!(all(12, -90.0, &|e| (e - 22.2).abs() < 1.2));
+        assert!(all(4, -90.0, &|e| (e + 22.2).abs() < 1.2));
+        // Polar day is a sky with no night in it; polar night one with nothing but.
         assert!((0..100).all(|n| on(f64::from(n) / 100.0, 4, 90.0).night == 0.0));
         assert!((0..100).all(|n| on(f64::from(n) / 100.0, 12, 90.0).night > 0.9));
         assert!((0..100).all(|n| on(f64::from(n) / 100.0, 12, 90.0).stars > 0.9));
-        // The sun crosses the horizon at the equinoxes, the day the Year turns from half to half.
-        assert!(on(0.5, 0, 90.0).sun_elevation_degrees().abs() < 5.0);
-        assert!(on(0.5, 8, 90.0).sun_elevation_degrees().abs() < 5.0);
+        // At the pole the sun goes round the horizon, level, whatever the hour.
+        let azimuth = |t: f64| Sun::new(on(t, 4, 90.0).sun, 0.1).unwrap().angles().0;
+        assert!(
+            (azimuth(0.5) - azimuth(0.25)).abs() > 1.0,
+            "the sun goes round"
+        );
+        // The sun crosses the horizon at the equinoxes: half day, half night.
+        let low = |date| {
+            (0..100)
+                .map(|n| {
+                    on(f64::from(n) / 100.0, date, 90.0)
+                        .sun_elevation_degrees()
+                        .abs()
+                })
+                .fold(f32::MAX, f32::min)
+        };
+        assert!(low(0) < 5.0 && low(8) < 5.0);
         // Latitudes past the poles are the poles; a latitude that is not a number is the equator.
         assert_eq!(on(0.3, 4, 123.0), on(0.3, 4, 90.0));
         assert_eq!(on(0.3, 4, f64::NAN), on(0.3, 4, 0.0));
+    }
+
+    #[test]
+    fn the_polar_circle_is_where_the_sun_stops_setting_at_the_solstice() {
+        let elevations = |date, latitude| {
+            (0..400).map(move |n| on(f64::from(n) / 400.0, date, latitude).sun_elevation_degrees())
+        };
+        let lowest = |date, latitude| elevations(date, latitude).fold(f32::MAX, f32::min);
+        let highest = |date, latitude| elevations(date, latitude).fold(f32::MIN, f32::max);
+        assert!(lowest(4, 62.0) < -1.0, "{}", lowest(4, 62.0));
+        assert!(lowest(4, 70.0) > 0.0, "{}", lowest(4, 70.0));
+        assert!(lowest(4, 90.0) > 20.0);
+        assert!(
+            highest(12, 62.0) > 1.0 && highest(12, 70.0) < 0.0,
+            "{}",
+            highest(12, 70.0)
+        );
     }
 
     #[test]
@@ -999,29 +1055,30 @@ mod tests {
         let ground = [3.0e6, 3.0e6, 4.0e6];
         let latitude = latitude_degrees(ground);
         assert!((latitude - (3.0e6f64 / (34.0e12f64).sqrt()).asin().to_degrees()).abs() < 1e-9);
-        for height in [1.0, 1.001, 2.0, 10.0, 1000.0] {
+        for height in [0.5, 1.0, 1.001, 2.0, 10.0, 1000.0] {
             let at = ground.map(|c| c * height);
             assert!((latitude_degrees(at) - latitude).abs() < 1e-9, "{height}");
         }
-        // The poles, the equator, the south and the centre, where no point is under the camera.
+        // The poles, the equator, the south, the centre (where no point is under the camera) and
+        // positions that are not numbers.
         assert!((latitude_degrees([0.0, 5.0, 0.0]) - 90.0).abs() < 1e-9);
         assert!((latitude_degrees([0.0, -5.0, 1e-9]) + 90.0).abs() < 1e-3);
         assert_eq!(latitude_degrees([7.0, 0.0, -3.0]), 0.0);
         assert_eq!(latitude_degrees([0.0; 3]), 0.0);
         assert_eq!(latitude_degrees([f64::NAN, 0.0, 0.0]), 0.0);
-        // And the sky is a function of that latitude alone, so there is no blend to be had: the
-        // latitude steps of a descent from orbit land on the same skies as the ground's.
-        let same = (0..8).all(|k| {
+        assert!((latitude_degrees([0.0, 1.0, 1.0]) - 45.0).abs() < 1e-9);
+        // The sky is a function of that latitude alone, so there is no blend to be had: a descent
+        // from orbit lands on the ground's own sky at every height.
+        for k in 0..8 {
             let height = 1.0 + f64::from(k) * 5.0;
             let lat = latitude_degrees(ground.map(|c| c * height));
-            on(0.4, 6, lat) == on(0.4, 6, latitude)
-        });
-        assert!(same);
+            assert_eq!(on(0.4, 6, lat), on(0.4, 6, latitude), "{height}");
+        }
     }
 
     #[test]
-    fn the_directions_are_unit_vectors_and_the_moon_is_full_opposite_the_sun() {
-        for latitude in [-90.0, -45.0, 0.0, 30.0, 90.0] {
+    fn the_directions_are_unit_vectors_and_the_moon_is_on_the_suns_circle() {
+        for latitude in [-90.0, -45.0, 0.0, 30.0, 70.0, 90.0] {
             for date in [0, 4, 9, 12] {
                 for n in 0..50 {
                     let sky = on(f64::from(n) / 50.0, date, latitude);
@@ -1029,167 +1086,80 @@ mod tests {
                         let l: f32 = v.iter().map(|c| c * c).sum::<f32>().sqrt();
                         assert!((l - 1.0).abs() < 1e-5, "{l}");
                     }
-                    // Up to the 15 degrees of the moon's lead and the declination: opposite.
-                    let apart = angle_between(sky.sun, sky.moon).to_degrees();
-                    assert!(apart > 155.0 && apart <= 180.0 + 1e-3, "{apart}");
+                    // The sun and the moon are the same angle from the sky's pole: on one circle.
+                    let from_pole = |v: [f32; 3]| (0..3).map(|a| v[a] * sky.axis[a]).sum::<f32>();
+                    assert!(
+                        (from_pole(sky.sun) - from_pole(sky.moon)).abs() < 1e-4,
+                        "{latitude} {date} {n}"
+                    );
+                    // And never at each other's place.
+                    assert!(
+                        angle_between(sky.sun, sky.moon) > 0.04,
+                        "{latitude} {date} {n}"
+                    );
                 }
             }
         }
-        // The full moon is as high in winter as the sun is in summer.
-        let moon_at_midnight = |date, latitude| on(0.0, date, latitude).moon_elevation_degrees();
-        assert!(moon_at_midnight(12, 45.0) > moon_at_midnight(4, 45.0) + 25.0);
+        // At a mid-latitude the moon is opposite the sun to within the moon's lead.
+        let sky = on(0.2, 6, 30.0);
+        assert!(angle_between(sky.sun, sky.moon).to_degrees() > 150.0);
     }
 
     #[test]
     fn the_night_comes_on_with_the_sun_going_down_at_any_place() {
-        let mut last = on(0.0, 6, 50.0);
-        for n in 1..=1000 {
-            let sky = on(f64::from(n) / 1000.0, 6, 50.0);
-            for (a, b) in [
-                (last.night, sky.night),
-                (last.stars, sky.stars),
-                (last.moon_visible, sky.moon_visible),
-            ] {
-                assert!((a - b).abs() < 0.06, "{n}: {a} {b}");
+        for latitude in [-60.0, 0.0, 50.0, 80.0] {
+            let mut last = on(0.0, 6, latitude);
+            for n in 1..1000 {
+                let sky = on(f64::from(n) / 1000.0, 6, latitude);
+                for (a, b) in [
+                    (last.night, sky.night),
+                    (last.stars, sky.stars),
+                    (last.moon_visible, sky.moon_visible),
+                ] {
+                    assert!((a - b).abs() < 0.06, "{latitude} {n}: {a} {b}");
+                }
+                last = sky;
             }
-            last = sky;
         }
     }
 
     #[test]
-    fn the_sun_is_continuous_over_midnight_and_over_the_new_year() {
+    fn the_sun_is_continuous_over_midnight_over_the_new_year_and_over_latitude() {
         // The date turns with the day: no step of the sun where one day ends and the next begins,
         // not even at the end of the Year (day 15 to day 0).
-        for (date, next) in [(5, 6), (15, 0)] {
-            let before = on(0.999_999, date, 40.0);
-            let after = on(0.0, next, 40.0);
-            assert!(angle_between(before.sun, after.sun) < 1e-4, "{date}");
-            assert!(angle_between(before.moon, after.moon) < 1e-4, "{date}");
+        for latitude in [-70.0, 40.0, 75.0] {
+            for (date, next) in [(5, 6), (15, 0)] {
+                let (before, after) = (on(0.999_999, date, latitude), on(0.0, next, latitude));
+                assert!(angle_between(before.sun, after.sun) < 1e-4, "{date}");
+                assert!(angle_between(before.moon, after.moon) < 1e-4, "{date}");
+            }
         }
         // The date wraps at the Year's length.
         assert_eq!(on(0.3, 19, 20.0), on(0.3, 3, 20.0));
-    }
-
-    #[test]
-    fn the_golden_hour_is_where_the_sun_is_8_degrees_up_on_its_way_down_or_up() {
-        for (date, latitude) in [(3, 0.0), (3, 45.0), (12, 45.0), (4, -30.0), (8, 60.0)] {
-            for rising in [false, true] {
-                let t = golden_hour(date, latitude, rising).expect("the sun crosses 8 degrees");
-                let sky = on(t, date, latitude);
-                assert!(
-                    (sky.sun_elevation_degrees() - 8.0).abs() < 1e-3,
-                    "{date} {latitude}: {}",
-                    sky.sun_elevation_degrees()
-                );
-                // Evening is after noon and morning before it.
-                assert_eq!(t > 0.5, !rising, "{date} {latitude} {t}");
+        // A step of a tenth of a degree of latitude moves the sun by less than six tenths, at
+        // any date or hour: a camera flying over the Planet drifts the sun, and jumps it only if it
+        // goes far in a frame.
+        for date in [0, 3, 4, 12] {
+            for n in 0..20 {
+                let t = f64::from(n) / 20.0;
+                let mut last = on(t, date, -90.0);
+                let mut latitude = -90.0;
+                while latitude < 90.0 {
+                    latitude += 0.1;
+                    let sky = on(t, date, latitude);
+                    let step = angle_between(last.sun, sky.sun).to_degrees();
+                    assert!(step < 0.6, "date {date} t {t} lat {latitude}: {step}");
+                    last = sky;
+                }
             }
         }
-        // At the pinned place it is the hero time, within a few minutes of a half-hour day.
-        let t = golden_hour(PINNED_DATE, REFERENCE_LATITUDE_DEGREES, false).unwrap();
-        assert!((t - hero_time_of_day()).abs() < 0.002, "{t}");
-        // Where the sun does not cross 8 degrees there is no golden hour.
-        assert_eq!(golden_hour(4, 90.0, false), None, "polar day at 23 degrees");
-        assert_eq!(golden_hour(12, 90.0, true), None, "polar night");
-        assert_eq!(
-            golden_hour(12, 80.0, false),
-            None,
-            "a noon sun under 8 degrees"
-        );
-    }
-
-    /// A camera `height` Voxels above the point at `latitude` and `longitude` degrees, its frame
-    /// carried from the `y` axis by way of `via`.
-    fn planet_camera(latitude: f64, longitude: f64, height: f64, via: [f64; 3]) -> Camera {
-        let (lat, lon) = (latitude.to_radians(), longitude.to_radians());
-        let up = [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()];
-        let mut camera = Camera::looking_at([0.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
-        camera.position = up.map(|c| c * height);
-        camera.carry_up(via);
-        camera.carry_up(camera.position);
-        camera
-    }
-
-    #[test]
-    fn a_places_sun_is_where_it_is_in_the_world_however_the_camera_was_carried() {
-        let sky = on(0.55, 5, 38.0);
-        let a = planet_camera(38.0, 70.0, 6.4e6, [1.0, 0.0, 0.0]);
-        let b = planet_camera(38.0, 70.0, 6.4e6, [-0.3, -0.2, 1.0]);
-        // The frames differ by a yaw, and the worlds' suns do not.
-        assert!(angle_between(a.back.map(|c| c as f32), b.back.map(|c| c as f32)) > 0.1);
-        let (fa, fb) = (LocalFrame::for_sky(&a, &sky), LocalFrame::for_sky(&b, &sky));
-        let (wa, wb) = (fa.to_world(sky.sun), fb.to_world(sky.sun));
-        assert!(near(wa, wb, 1e-4), "{wa:?} {wb:?}");
-        // The sky with no place is in the camera's own frame, as it was.
-        let old = DaySky::at(0.55);
-        assert_eq!(LocalFrame::for_sky(&a, &old), LocalFrame::of(&a));
-        assert!(!old.on_planet && sky.on_planet);
-        // The sun is as high above this camera's horizon as the sky says.
-        let up = a.horizon_up.map(|c| c as f32);
-        let height: f32 = (0..3).map(|i| wa[i] * up[i]).sum();
-        assert!((height - sky.sun[1]).abs() < 1e-4);
-    }
-
-    #[test]
-    fn the_noon_sun_is_south_of_the_zenith_in_the_north_and_north_of_it_in_the_south() {
-        let toward_north = |latitude: f64, date: u32| -> f32 {
-            let camera = planet_camera(latitude, 20.0, 6.4e6, [0.0, 0.0, 1.0]);
-            let sky = on(0.5, date, latitude);
-            let world = LocalFrame::for_sky(&camera, &sky).to_world(sky.sun);
-            // The world's north along this ground: the pole's way, less the up.
-            let up = camera.horizon_up;
-            let pole: [f64; 3] = std::array::from_fn(|a| [0.0, 1.0, 0.0][a] - up[a] * up[1]);
-            let l = pole.iter().map(|c| c * c).sum::<f64>().sqrt();
-            (0..3).map(|a| world[a] * (pole[a] / l) as f32).sum()
-        };
-        assert!(toward_north(45.0, 8) < -0.3, "{}", toward_north(45.0, 8));
-        assert!(toward_north(-45.0, 8) > 0.3);
-        // In the tropics in the summer it can be either: north of the zenith at 10 degrees in
-        // the northern summer, south of it in the winter.
-        assert!(toward_north(10.0, 4) > 0.0 && toward_north(10.0, 12) < 0.0);
-        // The sun at a place's own noon is up in the world's `y` as well in the north's summer.
-        assert!(toward_north(60.0, 4) < 0.0);
-    }
-
-    #[test]
-    fn the_sun_goes_from_east_to_west_through_the_south_in_the_north() {
-        let camera = planet_camera(40.0, -30.0, 6.4e6, [1.0, 0.0, 0.0]);
-        let world = |t: f64| {
-            let sky = on(t, 8, 40.0);
-            LocalFrame::for_sky(&camera, &sky).to_world(sky.sun)
-        };
-        // East of the camera is the direction of the way of the sun's rise: west to east is the
-        // way the longitude grows (the pole is +y, `x` to `z` is east), so east is
-        // `up x north`... The sun is east of the meridian in the morning and west in the evening.
-        let up = camera.horizon_up;
-        let pole: [f64; 3] = std::array::from_fn(|a| [0.0, 1.0, 0.0][a] - up[a] * up[1]);
-        let l = pole.iter().map(|c| c * c).sum::<f64>().sqrt();
-        let north = pole.map(|c| c / l);
-        let east = cross(north, up);
-        let along = |v: [f32; 3]| (0..3).map(|a| f64::from(v[a]) * east[a]).sum::<f64>();
-        assert!(along(world(0.3)) > 0.3 && along(world(0.7)) < -0.3);
-        assert!(along(world(0.5)).abs() < 0.05);
-    }
-
-    #[test]
-    fn at_a_pole_the_frame_still_has_a_horizon() {
-        let mut camera = Camera::looking_at([0.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
-        camera.position = [0.0, 6.4e6, 0.0];
-        camera.carry_up(camera.position);
-        let frame = LocalFrame::on_planet(&camera);
-        for axis in [frame.side, frame.up, frame.back] {
-            let l: f64 = axis.iter().map(|c| c * c).sum::<f64>().sqrt();
-            assert!((l - 1.0).abs() < 1e-9, "{l}");
-        }
-        let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
-        assert!(dot(frame.side, frame.back).abs() < 1e-9 && dot(frame.up, frame.back).abs() < 1e-9);
     }
 
     #[test]
     fn the_stars_turn_about_the_pole_with_the_sun() {
         // At the solstice the sun's declination hardly moves in a day: the star it stands on is the
         // same at any time of the day, at any latitude.
-        for latitude in [-60.0, 0.0, 50.0] {
+        for latitude in [-60.0, 0.0, 50.0, 85.0] {
             let star = |t: f64| {
                 let sky = on(t, 4, latitude);
                 let rows = sky.star_rows();
@@ -1201,12 +1171,19 @@ mod tests {
             let base = star(0.5);
             for t in [0.1, 0.3, 0.7, 0.9] {
                 let off = angle_between(base, star(t)).to_degrees();
-                assert!(off < 1.5, "{latitude} {t}: {off}");
+                assert!(off < 2.0, "{latitude} {t}: {off}");
             }
         }
-        // The axis the sky turns about is the pole: as high above the horizon as the latitude.
-        let sky = on(0.3, 4, 33.0);
-        assert!((sky.axis[1].abs().asin().to_degrees() - 33.0).abs() < 1e-3);
+        // The axis the sky turns about is the pole: as high above the horizon as the effective
+        // latitude less the declination says (at 33 degrees the declination is all in the tilt).
+        let sky = on(0.5, 0, 33.0);
+        let effective = 33.0 + LEAN_DEGREES * (33.0f64 * DEGREES).cos().powi(LEAN_FADE_POWER);
+        let pole = effective - declination(0, 0.5).to_degrees();
+        assert!((f64::from(sky.axis[1]).asin().to_degrees() - pole).abs() < 0.01);
+        // At a pole it is the zenith (and the declination is all in the circle); at the equator at
+        // the equinox it is today's.
+        assert!((on(0.5, 0, 90.0).axis[1] - 1.0).abs() < 1e-3);
+        assert!(near(on(0.0, 0, 0.0).axis, DaySky::at(0.0).axis, 1e-5));
     }
 
     #[test]
@@ -1219,11 +1196,48 @@ mod tests {
             latitude += 0.005;
             assert!(!daylight.step_on(0.4, 6, latitude, 0).jumped, "{latitude}");
         }
-        // A Zoom or a flight that puts it 40 degrees away is a jump, and the next frame is not.
-        assert!(daylight.step_on(0.4, 6, -10.0, 0).jumped);
-        assert!(!daylight.step_on(0.4, 6, -10.0, 0).jumped);
-        // So is a date set.
-        assert!(daylight.step_on(0.4, 12, -10.0, 1).jumped);
+        // A Zoom or a flight that puts it 80 degrees away is a jump, and the next frame is not.
+        assert!(daylight.step_on(0.4, 6, -40.0, 0).jumped);
+        assert!(!daylight.step_on(0.4, 6, -40.0, 0).jumped);
+        // So is a date set, whatever the date is set to.
+        assert!(daylight.step_on(0.4, 6, -40.0, 1).jumped);
+    }
+
+    #[test]
+    fn the_golden_hour_is_where_the_sun_is_8_degrees_up_on_its_way_down_or_up() {
+        for (date, latitude) in [
+            (3, 0.0),
+            (3, 46.0),
+            (12, 45.0),
+            (4, -30.0),
+            (8, 60.0),
+            (3, 70.0),
+        ] {
+            for rising in [false, true] {
+                let t = golden_hour(date, latitude, rising).expect("the sun crosses 8 degrees");
+                let sky = on(t, date, latitude);
+                assert!(
+                    (sky.sun_elevation_degrees() - 8.0).abs() < 1e-3,
+                    "{date} {latitude}: {}",
+                    sky.sun_elevation_degrees()
+                );
+                // Evening is after noon and morning before it.
+                assert_eq!(t > 0.5, !rising, "{date} {latitude} {t}");
+            }
+        }
+        // At the pinned place it is the hero time, to within a minute of a half-hour day.
+        let t = golden_hour(PINNED_DATE, HERO_LATITUDE_DEGREES, false).unwrap();
+        assert!((t - hero_time_of_day()).abs() < 0.001, "{t}");
+        let t = golden_hour(PINNED_DATE, HERO_LATITUDE_DEGREES, true).unwrap();
+        assert!((t - (1.0 - hero_time_of_day())).abs() < 0.001, "{t}");
+        // Where the sun does not cross 8 degrees there is no golden hour.
+        assert_eq!(golden_hour(4, 90.0, false), None, "polar day at 23 degrees");
+        assert_eq!(golden_hour(12, 90.0, true), None, "polar night");
+        assert_eq!(
+            golden_hour(12, 80.0, false),
+            None,
+            "a noon sun under 8 degrees"
+        );
     }
 
     #[test]

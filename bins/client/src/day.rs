@@ -12,6 +12,10 @@
 //! the scene's without the sun). In Primary, and in Reference while the camera moves, the shown
 //! sky is the clock's, frame by frame.
 //!
+//! **The sky is the date's and the camera's place's** (#339, #329): `DaySky::on` of the clock's time
+//! of day and date and the latitude of the point under the camera ([`render::daylight::latitude_degrees`]),
+//! at every height. The latitude is part of the camera's own view, so a still camera holds it too.
+//!
 //! When the view stops being Still the shown sky catches up with the clock in one step. It is a
 //! jump of the sun if it is more than [`render::daylight::JUMP_ANGLE`] away (the usual
 //! [`Daylight::step`] rule, applied to the sky last shown), a drift if it is less. A clock that is
@@ -56,11 +60,11 @@ impl<K: PartialEq> DayClock<K> {
         &mut self.clock
     }
 
-    /// Takes in a frame of `seconds` drawn in `mode` whose camera's view has the key `key`: runs
-    /// the clock, and says what sky to show, and whether it was put there or drifted
+    /// Takes in a frame of `seconds` drawn in `mode` whose camera's view has the key `key` and is
+    /// over the point at `latitude_degrees`: runs the clock, and says what sky to show, and whether it was put there or drifted
     /// ([`Daylight::step`]). The sky is the one last shown while the Reference view is
     /// accumulating a Still view (the rule of this module), unless the clock was set.
-    pub fn frame(&mut self, seconds: f64, key: K, mode: Mode) -> Drive {
+    pub fn frame(&mut self, seconds: f64, key: K, mode: Mode, latitude_degrees: f64) -> Drive {
         let still_frames = self.still.observe(key);
         self.clock.advance(seconds);
         if let Some((sky, epoch)) = self.shown
@@ -69,9 +73,12 @@ impl<K: PartialEq> DayClock<K> {
         {
             return Drive { sky, jumped: false };
         }
-        let drive = self
-            .daylight
-            .step(self.clock.time_of_day(), self.clock.epoch());
+        let drive = self.daylight.step_on(
+            self.clock.time_of_day(),
+            self.clock.date(),
+            latitude_degrees,
+            self.clock.epoch(),
+        );
         self.shown = Some((drive.sky, self.clock.epoch()));
         drive
     }
@@ -88,6 +95,8 @@ mod tests {
         DayClock::new(WorldClock::new(0.5, 1800.0))
     }
 
+    /// Over the Planet's equator: the place does not matter to these.
+    const LAT: f64 = 0.0;
     const FRAME: f64 = 1.0 / 60.0;
     const STEP: f64 = FRAME / 1800.0;
 
@@ -95,9 +104,9 @@ mod tests {
     /// one more), and gives the sky held.
     fn hold(day: &mut DayClock<u32>, key: u32) -> DaySky {
         for _ in 0..=STILL_FRAMES {
-            day.frame(FRAME, key, Mode::Reference);
+            day.frame(FRAME, key, Mode::Reference, LAT);
         }
-        let held = day.frame(FRAME, key, Mode::Reference);
+        let held = day.frame(FRAME, key, Mode::Reference, LAT);
         assert!(!held.jumped);
         held.sky
     }
@@ -106,10 +115,10 @@ mod tests {
     fn a_moving_camera_runs_the_clock_and_shows_it_a_frame_at_a_time() {
         for mode in [Mode::Primary, Mode::Reference] {
             let mut day = clock();
-            day.frame(FRAME, 0, mode);
-            let mut last = day.frame(FRAME, 1, mode).sky;
+            day.frame(FRAME, 0, mode, LAT);
+            let mut last = day.frame(FRAME, 1, mode, LAT).sky;
             for camera in 2..=30 {
-                let sky = day.frame(FRAME, camera, mode).sky;
+                let sky = day.frame(FRAME, camera, mode, LAT).sky;
                 assert!((sky.time_of_day - last.time_of_day - STEP).abs() < 1e-9);
                 last = sky;
             }
@@ -120,10 +129,10 @@ mod tests {
     #[test]
     fn in_primary_a_player_standing_still_does_not_stop_the_day() {
         let mut day = clock();
-        day.frame(FRAME, 7, Mode::Primary);
-        let mut last = day.frame(FRAME, 7, Mode::Primary).sky;
+        day.frame(FRAME, 7, Mode::Primary, LAT);
+        let mut last = day.frame(FRAME, 7, Mode::Primary, LAT).sky;
         for _ in 0..600 {
-            let drive = day.frame(FRAME, 7, Mode::Primary);
+            let drive = day.frame(FRAME, 7, Mode::Primary, LAT);
             assert!(!drive.jumped);
             assert!((drive.sky.time_of_day - last.time_of_day - STEP).abs() < 1e-9);
             last = drive.sky;
@@ -134,11 +143,11 @@ mod tests {
     #[test]
     fn a_still_reference_view_holds_the_sky_it_shows_and_the_clock_runs_on() {
         let mut day = clock();
-        day.frame(FRAME, 0, Mode::Reference);
+        day.frame(FRAME, 0, Mode::Reference, LAT);
         let held = hold(&mut day, 1);
         let before = day.clock().time_of_day();
         for _ in 0..600 {
-            let drive = day.frame(FRAME, 1, Mode::Reference);
+            let drive = day.frame(FRAME, 1, Mode::Reference, LAT);
             assert_eq!(drive.sky, held);
             assert!(!drive.jumped);
         }
@@ -152,7 +161,7 @@ mod tests {
         // Frame n of a camera that stays has been unchanged for n frames; the scene's hold (and so
         // the sky's) begins at STILL_FRAMES.
         let shown: Vec<f64> = (0..STILL_FRAMES + 3)
-            .map(|_| day.frame(FRAME, 5, Mode::Reference).sky.time_of_day)
+            .map(|_| day.frame(FRAME, 5, Mode::Reference, LAT).sky.time_of_day)
             .collect();
         for n in 1..STILL_FRAMES as usize {
             assert!(shown[n] > shown[n - 1], "frame {n} still runs: {shown:?}");
@@ -165,13 +174,13 @@ mod tests {
     #[test]
     fn a_view_that_moves_again_catches_the_shown_sky_up_with_the_clock() {
         let mut day = clock();
-        day.frame(FRAME, 0, Mode::Reference);
+        day.frame(FRAME, 0, Mode::Reference, LAT);
         let held = hold(&mut day, 1);
         // A short stand (4 s of a half hour's day, under a degree): the catch-up is a drift.
         for _ in 0..240 {
-            day.frame(FRAME, 1, Mode::Reference);
+            day.frame(FRAME, 1, Mode::Reference, LAT);
         }
-        let moved = day.frame(FRAME, 2, Mode::Reference);
+        let moved = day.frame(FRAME, 2, Mode::Reference, LAT);
         assert!(!moved.jumped);
         assert_eq!(moved.sky.time_of_day, day.clock().time_of_day());
         assert!(moved.sky.time_of_day - held.time_of_day > 200.0 * STEP);
@@ -180,29 +189,29 @@ mod tests {
     #[test]
     fn a_catch_up_beyond_the_jump_threshold_is_a_jump() {
         let mut day = clock();
-        day.frame(FRAME, 0, Mode::Reference);
+        day.frame(FRAME, 0, Mode::Reference, LAT);
         hold(&mut day, 1);
         // Two minutes of a half hour's day: 24 degrees of the sun's turn at the time of noon and
         // more, well over the 2 a jump is.
         for _ in 0..(120 * 60) {
-            day.frame(FRAME, 1, Mode::Reference);
+            day.frame(FRAME, 1, Mode::Reference, LAT);
         }
-        let moved = day.frame(FRAME, 2, Mode::Reference);
+        let moved = day.frame(FRAME, 2, Mode::Reference, LAT);
         assert!(moved.jumped);
         assert_eq!(moved.sky.time_of_day, day.clock().time_of_day());
         // And it is one jump: the frame after is a drift again.
-        assert!(!day.frame(FRAME, 3, Mode::Reference).jumped);
+        assert!(!day.frame(FRAME, 3, Mode::Reference, LAT).jumped);
     }
 
     #[test]
     fn leaving_reference_for_primary_releases_the_hold_too() {
         let mut day = clock();
-        day.frame(FRAME, 0, Mode::Reference);
+        day.frame(FRAME, 0, Mode::Reference, LAT);
         let held = hold(&mut day, 1);
         for _ in 0..30 {
-            day.frame(FRAME, 1, Mode::Reference);
+            day.frame(FRAME, 1, Mode::Reference, LAT);
         }
-        let primary = day.frame(FRAME, 1, Mode::Primary);
+        let primary = day.frame(FRAME, 1, Mode::Primary, LAT);
         assert_eq!(primary.sky.time_of_day, day.clock().time_of_day());
         assert!(primary.sky.time_of_day > held.time_of_day);
     }
@@ -210,14 +219,14 @@ mod tests {
     #[test]
     fn setting_the_clock_while_the_sky_is_held_shows_it_at_once_as_one_jump_and_then_holds_again() {
         let mut day = clock();
-        day.frame(FRAME, 0, Mode::Reference);
+        day.frame(FRAME, 0, Mode::Reference, LAT);
         hold(&mut day, 7);
         day.clock_mut().set_time_of_day(0.8);
-        let set = day.frame(FRAME, 7, Mode::Reference);
+        let set = day.frame(FRAME, 7, Mode::Reference, LAT);
         assert!(set.jumped);
         assert!((set.sky.time_of_day - 0.8 - STEP).abs() < 1e-9);
         for _ in 0..10 {
-            let drive = day.frame(FRAME, 7, Mode::Reference);
+            let drive = day.frame(FRAME, 7, Mode::Reference, LAT);
             assert!(!drive.jumped);
             assert_eq!(drive.sky, set.sky);
         }
@@ -226,10 +235,10 @@ mod tests {
     #[test]
     fn a_paused_clock_does_not_run_under_a_moving_camera() {
         let mut day = clock();
-        let first = day.frame(FRAME, 0, Mode::Primary);
+        let first = day.frame(FRAME, 0, Mode::Primary, LAT);
         day.clock_mut().set_paused(true);
         for camera in 1..30 {
-            assert_eq!(day.frame(FRAME, camera, Mode::Primary).sky, first.sky);
+            assert_eq!(day.frame(FRAME, camera, Mode::Primary, LAT).sky, first.sky);
         }
     }
 
@@ -237,12 +246,12 @@ mod tests {
     fn a_running_clock_under_a_moving_camera_drifts_and_does_not_jump() {
         let mut day = clock();
         assert!(
-            day.frame(FRAME, 0, Mode::Primary).jumped,
+            day.frame(FRAME, 0, Mode::Primary, LAT).jumped,
             "the first sky is a jump"
         );
         for camera in 1..600 {
             assert!(
-                !day.frame(FRAME, camera, Mode::Primary).jumped,
+                !day.frame(FRAME, camera, Mode::Primary, LAT).jumped,
                 "frame {camera}"
             );
         }
