@@ -34,6 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod crystals;
+mod surface;
 pub use crystals::{
     ACCENT_SHARE, CAVE_CHANCE, CAVE_SPACING, CrystalSite, GROUND_CHANCE, HUE_NAMES, HUES,
     MAX_LEVEL as CRYSTAL_MAX_LEVEL, MAX_PRISM_LENGTH, MIN_PRISM_LENGTH, Place,
@@ -44,13 +45,16 @@ pub use crystals::{
 use brick_store::{BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VoxelCoord};
 
 pub use crate::SOIL;
-use crate::biomes::{self, BiomeId};
+use crate::biomes;
+use surface::{Column, Cover, Mixer};
+pub use surface::{REEF, SNOWLINE, STEEP_FROM, STEEP_FULL};
 use crate::caves::{self, Caves, Tube};
 use crate::cost::ExtraCost;
 use crate::detail::{self, Detail};
 use crate::rivers::{self, Near};
 use crate::world_map::{
-    ElevationCell, Fields, Relief, SEA_LEVEL, Texel, WORLD_RADIUS, WorldMap, units, voxels,
+    Blend, ElevationCell, Fields, GroundSet, Relief, SEA_LEVEL, Texel, WORLD_RADIUS, WorldMap,
+    units, voxels,
 };
 use crate::{Corners, distance, par_bricks};
 
@@ -148,32 +152,6 @@ impl Shape {
     fn inside_interior(&self, level: usize, coord: BrickCoord) -> bool {
         coord.within_ball_at(level, self.interior)
     }
-}
-
-/// What the ground is made of, topmost first, as (depth at which the layer ends in Voxels,
-/// Material), the depths written in metres. The last ends at [`STRATA_DEPTH`].
-type Strata = [(i32, Material)];
-
-/// The strata of the ground in a Biome (#293): the row's surface, subsoil, bands and bedrock in
-/// the Biome table. A sea floor is the strata of its own Biome row (the ocean's).
-fn strata(biome: BiomeId) -> &'static Strata {
-    &biomes::table().get(biome).strata
-}
-
-/// The Material at `depth` Voxels below the ground in `strata`: deep rock below them.
-fn at_depth(strata: &Strata, depth: f64) -> Material {
-    let layer = strata.iter().find(|&&(end, _)| depth < f64::from(end));
-    layer.map_or(DEEP_ROCK, |&(_, material)| material)
-}
-
-/// The Material if everything from depth `shallow` to `deep` in `strata` is one.
-fn one_layer(strata: &Strata, shallow: f64, deep: f64) -> Option<Material> {
-    let material = at_depth(strata, shallow);
-    (at_depth(strata, deep) == material
-        && strata
-            .iter()
-            .all(|&(end, _)| !(shallow..deep).contains(&f64::from(end))))
-    .then_some(material)
 }
 
 /// Thickness of the ice on the top of polar seas, those whose Biome row has `sea_ice`, in Voxels:
@@ -304,22 +282,19 @@ fn radii_of_box(low: [f64; 3], high: [f64; 3]) -> (f64, f64) {
 
 /// What is known of the ground under a brick's Voxels, from the corners of the box that holds
 /// the points sampled (see [`Planet::generate`]): the ground there, with its detail, is between
-/// `low` and `high` above sea level and in one biome, so that most of the Voxels are told from
-/// these, and the rest from the one interpolation cell that the map's elevation is read from, if
-/// it is in one.
+/// `low` and `high` above sea level and of the Biomes of `set`, so that most of the Voxels are
+/// told from these, and the rest from the one interpolation cell that the map's fields are read
+/// from, if it is in one.
 struct GroundBounds {
     low: f64,
     high: f64,
     /// The highest the water of a river or lake near the brick is, above sea level (negative
     /// infinity with none): air is above it as well as above the ground.
     water: f64,
-    /// How far below the ground the bank Material may go: 0, or [`rivers::BANK_DEPTH`] where a
-    /// river or lake is near.
-    bank: f64,
-    biome: BiomeId,
     cell: Option<ElevationCell>,
-    /// The strata of the ground, if it is all land or all sea floor.
-    strata: Option<&'static Strata>,
+    /// The Biomes that can weigh over the brick and how deep the rules for the top of the ground
+    /// can reach, if the ground is all land or all sea floor and in a few texels.
+    layers: Option<(GroundSet, f64)>,
 }
 
 impl GroundBounds {
@@ -344,17 +319,24 @@ impl GroundBounds {
         if deep <= 0.0 && radius >= sea + self.water.max(0.0) {
             return None;
         }
-        if shallow > self.bank
-            && let Some(strata) = self.strata
-            && let Some(material) = one_layer(strata, shallow, deep)
+        if let Some((set, top)) = &self.layers
+            && shallow > *top
+            && let Some(material) = surface::one_layer_in(
+                Cover {
+                    biomes: set.biomes(),
+                    top: *top,
+                },
+                shallow,
+                deep,
+            )
         {
             return Some(material);
         }
-        let fields = self
+        let (fields, blend) = self
             .cell
-            .and_then(|cell| cell.fields_at(point))
-            .unwrap_or_else(|| planet.map.fields_at(point));
-        planet.ground_below(point, radius, fields, size, cache, Some(self.biome))
+            .and_then(|cell| cell.fields_and_blend_at(point))
+            .unwrap_or_else(|| planet.map.fields_and_blend_at(point));
+        planet.ground_below(point, radius, fields, &blend, size, cache)
     }
 }
 
@@ -366,6 +348,8 @@ pub struct Planet {
     caves: Arc<Caves>,
     shape: Shape,
     detail: Detail,
+    /// The noises that mix the Biomes where they meet (#294).
+    mixer: Mixer,
     /// The bench's artificial cost of each brick generated (#242); none for the game's Planet.
     extra_cost: Option<Arc<ExtraCost>>,
 }
@@ -390,6 +374,7 @@ impl Planet {
         Planet {
             shape: Shape::new(map.radius(), map.relief()),
             detail: Detail::new(map.seed(), map.radius()),
+            mixer: Mixer::new(map.seed(), map.radius()),
             caves: Arc::new(Caves::new(map.clone())),
             extra_cost: None,
             map,
@@ -604,42 +589,46 @@ impl Planet {
         if let Some(material) = self.shape.interior(radius) {
             return Some(material);
         }
-        let fields = self.map.fields_at(point);
-        self.ground_below(point, radius, fields, size, cache, None)
+        let (fields, blend) = self.map.fields_and_blend_at(point);
+        self.ground_below(point, radius, fields, &blend, size, cache)
     }
 
-    /// [`Planet::ground_at`] outside the interior, where the map's elevation is `elevation`, and
-    /// the biome is `biome` if it is known.
+    /// [`Planet::ground_at`] outside the interior, where the map's fields are `fields` and its
+    /// Biomes `blend`: the Material of the Biome that the point's column takes (`surface`).
     fn ground_below(
         &self,
         point: [f64; 3],
         radius: f64,
         fields: Fields,
+        blend: &Blend,
         size: f64,
         cache: &mut detail::Cache,
-        biome: Option<BiomeId>,
     ) -> Option<Material> {
         let sea = self.shape.sea;
         let relief = self.relief_at(point, radius, fields, size, cache);
         let height = fields.elevation + relief.offset;
         let depth = sea + height - radius;
-        let biome = || biome.unwrap_or_else(|| self.map.sample(point).biome);
+        if depth <= 0.0 && radius >= sea {
+            // Above the ground and the sea: air, or the water that a river or lake holds above
+            // the ground, up to its surface.
+            return (radius <= sea + relief.water).then_some(WATER);
+        }
+        let mut column = Column::new(
+            blend,
+            &self.mixer,
+            point,
+            radius,
+            size,
+            height,
+            relief.bank,
+            cache,
+        );
         if depth <= 0.0 {
-            // Above the ground: water below sea level, else air, and ice on a polar sea. A river
-            // or lake holds water above the ground up to its surface.
-            if radius >= sea {
-                return (radius <= sea + relief.water).then_some(WATER);
-            }
-            let frozen = radius >= sea - ICE_THICKNESS && biomes::table().get(biome()).sea_ice;
+            // Below sea level: water, and ice on a polar sea.
+            let frozen = radius >= sea - ICE_THICKNESS && biomes::table().get(column.biome()).sea_ice;
             return Some(if frozen { ICE } else { WATER });
         }
-        if relief.bank && depth < rivers::BANK_DEPTH {
-            // The bank of a river and the shore of a lake: one Material for now (#294 gives each
-            // Biome its own), sand, or gravel where the Biome's surface is snow.
-            let snowy = biomes::table().get(biome()).snowy;
-            return Some(if snowy { GRAVEL } else { SAND });
-        }
-        Some(at_depth(strata(biome()), depth))
+        Some(column.material(depth))
     }
 
     /// Whether a river or a lake can reach the brick at `coord` of mip `level`, or the Voxels
@@ -757,9 +746,11 @@ impl Planet {
             // All water, unless it reaches the ice on a polar sea.
             if far < sea
                 && (far < sea - ICE_THICKNESS
-                    || self
-                        .single_texel(&corners)
-                        .is_some_and(|texel| !biomes::table().get(texel.biome).sea_ice))
+                    || self.map.ground_over(&corners).is_some_and(|set| {
+                        set.biomes()
+                            .iter()
+                            .all(|&id| !biomes::table().get(id).sea_ice)
+                    }))
             {
                 return Brick::solid(WATER);
             }
@@ -767,18 +758,13 @@ impl Planet {
             if shallowest >= f64::from(STRATA_DEPTH) {
                 return Brick::solid(DEEP_ROCK);
             }
-            // The top of the ground by a river or lake is the bank Material (for 50 cm).
-            let bank = if river.is_some() {
-                rivers::BANK_DEPTH
-            } else {
-                0.0
-            };
-            if shallowest > bank && (low >= 0.0 || high < 0.0) {
-                // Below the ground, all land or all sea floor, and one stratum if it is all in
-                // one biome, which it is if the corners are in one texel.
-                if let Some(texel) = self.single_texel(&corners) {
-                    let strata = strata(texel.biome);
-                    if let Some(material) = one_layer(strata, shallowest, deepest) {
+            if low >= 0.0 || high < 0.0 {
+                // Below the ground, all land or all sea floor, and one stratum if every Biome
+                // that can weigh over the brick has the same one there, below what the rules for
+                // the top of the ground (the banks, snow, reef and bare rock) can reach.
+                if let Some(set) = self.map.ground_over(&corners) {
+                    let cover = Cover::new(set.biomes(), &set, river.is_some(), low, high);
+                    if let Some(material) = surface::one_layer_in(cover, shallowest, deepest) {
                         return Brick::solid(material);
                     }
                 }
@@ -828,14 +814,6 @@ impl Planet {
         Some(self.evaluate_with(samples, &[], None))
     }
 
-    /// The texel that all of a brick's corners are in, if they are in one. Then so is the whole
-    /// brick, as a texel is a box in the face's cube coordinates and a brick is convex.
-    fn single_texel(&self, corners: &[[f64; 3]; 8]) -> Option<Texel> {
-        let at = self.map.locate(corners[0]);
-        (corners.iter().all(|&c| self.map.locate(c) == at))
-            .then(|| self.map.texel(at.0, at.1, at.2))
-    }
-
     /// The brick sampled at `samples`, every Voxel worked out.
     ///
     /// A Voxel of a coarse brick is the Planet at its middle, except where it is exposed: solid,
@@ -879,10 +857,7 @@ impl Planet {
                 for x in 0..8 {
                     let point = samples.at([x, y, z]);
                     voxels[usize::from(x) | usize::from(y) << 3 | usize::from(z) << 6] =
-                        match &bounds {
-                            Some(bounds) => bounds.ground_at(self, point, samples.size, &mut cache),
-                            None => self.ground_at(point, samples.size, &mut cache),
-                        };
+                        bounds.ground_at(self, point, samples.size, &mut cache);
                 }
             }
         }
@@ -909,27 +884,30 @@ impl Planet {
         brick
     }
 
-    /// What is known of the ground under every Voxel of the brick sampled at `samples`, if the
-    /// brick is over one texel of the world map: `None` if it is not.
-    fn ground_bounds(&self, samples: &Samples, near: Option<&Near>) -> Option<GroundBounds> {
+    /// What is known of the ground under every Voxel of the brick sampled at `samples`.
+    fn ground_bounds(&self, samples: &Samples, near: Option<&Near>) -> GroundBounds {
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
-        let texel = self.single_texel(&corners)?;
         let rivers::Bounds {
             reached,
             low,
             high,
             water,
         } = self.ground_range_water(&corners, samples.size, near);
-        Some(GroundBounds {
+        let layers = (low >= 0.0 || high < 0.0)
+            .then(|| self.map.ground_over(&corners))
+            .flatten()
+            .map(|set| {
+                let top = Cover::new(set.biomes(), &set, reached, low, high).top;
+                (set, top)
+            });
+        GroundBounds {
             low,
             high,
             water,
-            bank: if reached { rivers::BANK_DEPTH } else { 0.0 },
-            biome: texel.biome,
             cell: self.map.elevation_cell(&corners),
-            strata: (low >= 0.0 || high < 0.0).then(|| strata(texel.biome)),
-        })
+            layers,
+        }
     }
 
     /// Makes air of the Voxels of `brick`, sampled at `samples`, that the `tubes` carve.
@@ -1712,7 +1690,9 @@ impl BrickSource for RegionSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::biomes::BiomeId;
     use crate::world_map::{PEAK, SEA_LEVEL, TEST_MAP_SIZE, TEST_RADIUS, Texel};
+    use surface::strata;
     use brick_store::VOXELS_PER_METRE;
     use std::sync::OnceLock;
 
