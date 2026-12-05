@@ -409,7 +409,7 @@ The build comes right after #271 and before the rest of M1b-1 (#207 and the rest
 Visible clouds come first. #331 gave six slices. The review of this record (2026-12-04) split the big ones into tickets of a reviewable size, which keep the slice's number. Each merges on green CI and its own checks; the labelled ones also take their own 4090 run, and besides those the usual group run happens once per 3–4 merged tickets and at the end (`docs/agents/benchmarking.md`).
 
 1. **The Primary cloud pass** (#322, #324, #328). `needs-benchmark` on each part.
-   - **1a:** the pass, its history and haze, the Weather override interface, the look-dev and debug controls, the cloud bench cases and the `clouds` budget, and the Clouds markers in the shaders (ADR 0005's row is "primary only"). Floor tier. The FLIP gate runs on the clear-sky views only.
+   - **1a** (#335, built; waiting for its 4090 run): the pass, its history and haze, the Weather override interface, the look-dev and debug controls, the cloud bench cases and the `clouds` budget, and the Clouds markers in the shaders (ADR 0005's row is "primary only"). Floor tier. The FLIP gate runs on the clear-sky views only.
    - **1b:** the Beer shadow map (256² up to cascades, scrolling, filled over frames), terrain dimming, and clouds over black in the sun-free sky table.
    - **1c:** the clipmap density cache, octaves 1–3, resolution up to full, the extras (ground bounce, per-step transmittance), the adaptive controller, the Auto, Low, Medium and High cap with hysteresis, and floor and ceiling tests.
    - **1d:** look tuning against the board (#319) and the new look-dev shots, judged by the owner by eye.
