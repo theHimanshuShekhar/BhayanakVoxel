@@ -975,6 +975,10 @@ impl App {
                 self.camera = loaded.camera;
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_scene(&loaded.scene)?;
+                    // The Planet's first hardware build can fall back too (#271).
+                    if let Some(note) = renderer.rt_note() {
+                        eprintln!("ray tracing: {note}");
+                    }
                 }
                 let (client_end, server_end) = net::loopback();
                 let server_store = loaded.server_store;
@@ -1354,6 +1358,7 @@ impl App {
             rt_active: renderer.rt().active,
             rt_unavailable: renderer.rt_unavailable(),
             rt_note: rt_note.as_deref(),
+            gpu_errors: renderer.gpu_errors(),
         };
         let input = gui.state.take_egui_input(window);
         let camera = &self.camera;
@@ -1671,6 +1676,13 @@ impl ApplicationHandler for App {
                     self.scene_work.record(scene_started.elapsed());
                 }
                 let ctx = self.gui.as_ref().map(|gui| gui.ctx.clone());
+                // A lost device draws nothing: end with the reason, not a frozen window (#271).
+                // One atomic load while it is not lost.
+                if let Some(why) = self.renderer.as_ref().and_then(Renderer::device_lost) {
+                    self.error = Some(format!("the GPU device was lost: {why}").into());
+                    event_loop.exit();
+                    return;
+                }
                 if let Some(renderer) = &mut self.renderer {
                     renderer.render(&self.camera, overlay.zip(ctx.as_ref()).map(|(o, c)| (c, o)));
                     let drawn = renderer.last_cpu();
