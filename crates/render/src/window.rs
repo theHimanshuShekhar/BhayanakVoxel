@@ -533,6 +533,16 @@ impl Renderer {
         self.tracer.set_ground_level(voxels);
     }
 
+    /// Sets the Weather that Primary's clouds draw (#335); the Reference view has none until slice
+    /// 4 of `docs/clouds.md`. [`Weather::Clear`] draws none.
+    pub fn set_weather(&mut self, weather: crate::clouds::Weather) {
+        self.tracer.set_weather(weather);
+    }
+
+    pub fn weather(&self) -> crate::clouds::Weather {
+        self.tracer.weather()
+    }
+
     /// Switches the stages of the art direction (see [`Stages`]).
     pub fn set_stages(&mut self, stages: Stages) {
         self.tracer.set_stages(stages);

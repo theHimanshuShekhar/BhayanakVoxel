@@ -24,7 +24,7 @@ use crate::timing::{FrameTimes, Slot, Timings, frame_times};
 pub const FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY;
 
 /// Passes timed in one frame; further passes run untimed.
-const MAX_PASSES: usize = 16;
+const MAX_PASSES: usize = 24;
 const MAX_QUERIES: u32 = MAX_PASSES as u32 * 2;
 const QUERY_BYTES: u64 = size_of::<u64>() as u64;
 

@@ -21,6 +21,7 @@ pub mod accumulation;
 pub mod atmosphere;
 pub mod batch;
 pub mod camera;
+pub mod clouds;
 mod composite;
 pub mod cpu;
 pub mod daylight;
@@ -51,6 +52,7 @@ mod window;
 use std::error::Error;
 
 pub use camera::Camera;
+pub use clouds::{CloudTier, Regime, Weather, WeatherOverride};
 pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, Night};
 pub use debug_view::DebugView;
 pub use denoise::Denoise;
