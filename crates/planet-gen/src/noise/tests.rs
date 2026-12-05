@@ -1107,3 +1107,70 @@ fn the_check_is_exact_at_the_edge_of_the_box_and_refuses_what_is_beyond_it() {
     assert!(at(3.0 * secant * (1.0 + 1e-12), 0.0).is_err());
     assert!(at(0.0, -1e-300).is_err());
 }
+
+/// Eight hashed corner vectors of length at most `m` (the sphere's, and some on its axes).
+fn corner_vectors(i: u64, m: f64) -> [[f64; 3]; 8] {
+    std::array::from_fn(|c| {
+        let v = unit_vector(i * 8 + c as u64);
+        let length = m * if c % 3 == 0 {
+            1.0
+        } else {
+            unit(i * 8 + c as u64 + 1_000_003)
+        };
+        v.map(|x| x * length)
+    })
+}
+
+/// A blend of vectors that are not the table's (#295): within `UNIT_VALUE_BOUND · m`, with the
+/// gradient of `blend_cell_d` the finite differences of `blend_cell` and within
+/// `GRADIENT_BOUND · m`, and the Taylor margin over a box holding every point of it, from any
+/// centre in the cell.
+#[test]
+fn the_blend_of_vectors_is_within_its_bounds_and_its_gradient_and_margin_hold() {
+    let (mut worst_value, mut worst_gradient) = (0.0f64, 0.0f64);
+    for i in 0..200u64 {
+        let m = [1.0, 0.7, 0.2][i as usize % 3];
+        let v = corner_vectors(i, m);
+        for k in 0..40u64 {
+            let f = point(i * 100 + k + 5, 0.5).map(|c| c + 0.5);
+            let n = blend_cell(&v, f);
+            let (nd, g) = blend_cell_d(&v, f);
+            assert_eq!(n.to_bits(), nd.to_bits());
+            worst_value = worst_value.max(n.abs() / m);
+            worst_gradient = worst_gradient.max(norm(g) / m);
+            assert!(n.abs() <= UNIT_VALUE_BOUND * m, "{n} {m}");
+            assert!(norm(g) <= GRADIENT_BOUND * m, "{g:?} {m}");
+            // The analytic gradient against central differences.
+            let h = 1e-6;
+            for a in 0..3 {
+                let (mut up, mut down) = (f, f);
+                up[a] += h;
+                down[a] -= h;
+                let fd = (blend_cell(&v, up) - blend_cell(&v, down)) / (2.0 * h);
+                assert!(
+                    (fd - g[a]).abs() < 1e-5 * (1.0 + g[a].abs()),
+                    "{fd} {}",
+                    g[a]
+                );
+            }
+            // The margin of a box about `f` that stays in the cell.
+            let r = point(i * 100 + k + 77, 0.05).map(f64::abs);
+            let margin = taylor_margin(g, r, m);
+            for corner in 0..27 {
+                let at: [f64; 3] = std::array::from_fn(|a| {
+                    (f[a] + r[a] * f64::from(corner / 3i32.pow(a as u32) % 3 - 1)).clamp(0.0, 1.0)
+                });
+                let inside = (0..3).all(|a| (at[a] - f[a]).abs() <= r[a] + 1e-12);
+                if inside {
+                    assert!((blend_cell(&v, at) - n).abs() <= margin, "{i} {k} {margin}");
+                }
+            }
+        }
+    }
+    // The bounds are not vacuous: the value reaches over half of its bound and the gradient a
+    // good part of its.
+    assert!(
+        worst_value > 0.4 && worst_gradient > 1.0,
+        "{worst_value} {worst_gradient}"
+    );
+}
