@@ -378,6 +378,19 @@ For the owner. None is filed (the ticket said to list them).
     above the build's peak; its cause is not traced here (the map is 352 MB at 14 bytes a texel and
     stays for the game), so it is the owner's to look at, and so is lowering the arrays of the stage.
 
+12. **The ridged layer's corner vectors are read from the map per cell, on one thread (#295):** a
+    cell of an octave takes eight reads of `WorldMap::grain_at` (sixteen texel reads and two
+    `node` calls each, about 0.2 µs), made once per cell and thread: a brick keeps its last cell of
+    each octave and each thread a table of 64 cells an octave (keyed by the map's `uid`). The layer
+    adds about 2.6 µs a brick on the range set of `gen_cost` (7.66 µs against 5.03), nothing
+    measurable on the spawn ring (4.24 against 3.92 to 3.97, which is the thicker band of bricks
+    that the gradient noise's looser bounds ask for, 9.4% more bricks) and on the coast. The bricks
+    are made on every thread already (`machine::par_map`), and the tables are thread-local, so
+    there is nothing serial in it; what is not cheap is the **bound**: the Hessian bound of the
+    gradient noise (122, against a measured maximum of about 14) makes the detail's per-brick
+    bounds 8 times looser than they need be in the second-order term, which is what makes the band
+    thicker. **Follow-up:** a bound from the corners' own gradients would take most of it back.
+
 ## What the 4090 run has to report
 
 For the `needs-stream-bench` run, on **the default profile and on `--profile low-end`** (the same
