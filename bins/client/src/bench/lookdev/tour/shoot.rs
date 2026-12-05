@@ -126,6 +126,8 @@ fn draw(
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
     gpu.set_ground_level(planet.sea_radius());
+    // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
+    gpu.set_weather(options.weather);
     gpu.set_look(look(found, options.untinted));
     gpu.set_stages(stages(found));
     let key = Keyframe { position, target };

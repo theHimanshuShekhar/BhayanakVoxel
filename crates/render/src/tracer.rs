@@ -11,6 +11,7 @@ use crate::accumulation::Accumulator;
 use crate::atmosphere::{AtmosphereTables, AtmosphereView};
 use crate::batch::max_samples;
 use crate::camera::{Camera, CameraUniform};
+use crate::clouds::{CloudTier, CloudView, Clouds, Counters, Weather};
 use crate::daylight::{MOON_DISC, Night};
 use crate::debug_view::DebugView;
 use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
@@ -695,6 +696,19 @@ pub struct Tracer {
     /// up), the Planet's radius over the Planet ([`Tracer::set_ground_level`]).
     atmosphere: AtmosphereTables,
     ground_level: f64,
+    /// The Weather the clouds draw (#335): clear until something sets it, and then no pass runs.
+    weather: Weather,
+    /// A tier that a caller pinned ([`Tracer::set_cloud_tier`]: goldens and tests); none draws at
+    /// the machine's ([`Tracer::cloud_tier`]).
+    cloud_pin: Option<CloudTier>,
+    /// Whether the adapter has ray queries, which the machine's tier reads (the profile only says
+    /// they are allowed): set by whoever made the device ([`Tracer::set_adapter_ray_queries`]).
+    adapter_ray_queries: bool,
+    /// Whether the cloud pass counts steps and history rejections (not for timing).
+    cloud_counters: bool,
+    /// Set by the frame's encode when the clouds draw: where the camera and the key light are.
+    cloud_view: Option<CloudView>,
+    clouds: std::sync::Mutex<Option<Box<Clouds>>>,
     /// The light's palette, and which stages of the art direction are on.
     look: Look,
     stages: Stages,
@@ -1271,6 +1285,12 @@ impl Tracer {
         let mut next = Self::on_backend(device, queue, scene, camera, backend)?;
         next.debug_view = self.debug_view;
         next.ground_level = self.ground_level;
+        next.weather = self.weather;
+        // The tier is not copied: it is the machine's again, read from the adapter's answer that
+        // the new tracer is told, unless a caller pinned one.
+        next.cloud_pin = self.cloud_pin;
+        next.adapter_ray_queries = self.adapter_ray_queries;
+        next.cloud_counters = self.cloud_counters;
         next.look = self.look;
         next.stages = self.stages;
         next.sun_and_sky_only = self.sun_and_sky_only;
@@ -1620,6 +1640,12 @@ impl Tracer {
             shadow_weight: ShadowWeight::default(),
             atmosphere: AtmosphereTables::new(device),
             ground_level: 0.0,
+            weather: Weather::Clear,
+            cloud_pin: None,
+            adapter_ray_queries: false,
+            cloud_counters: false,
+            cloud_view: None,
+            clouds: std::sync::Mutex::new(None),
             look: Look::default(),
             stages: Stages::default(),
             last_frame_at: None,
@@ -1699,6 +1725,7 @@ impl Tracer {
             camera.position,
         );
         let key = self.settle_key(camera, sun);
+        self.note_clouds(camera, &key, target.resolution.internal);
         self.write_uniforms(queue, camera, &key, (0, CENTRE, 0), 0);
         self.encode_atmosphere(
             device,
@@ -1758,6 +1785,7 @@ impl Tracer {
     ) {
         // The key light is settled first: a change of its hands is a new sun (see `KeyLight`).
         let key = self.settle_key(camera, sun);
+        self.note_clouds(camera, &key, target.resolution.internal);
         // A new sun starts the history over, whatever else is the same: the lit image's shadows
         // are the sun's, and nothing of the old sun's is to be carried into the new one.
         if self.history_sun_epoch != self.sun_epoch {
@@ -2888,6 +2916,11 @@ impl Tracer {
             self.dispatch_gi(device, profiler, encoder, target);
             let written = self.dispatch_denoise(device, queue, profiler, encoder, target, denoise);
             self.dispatch_shade(device, profiler, encoder, target, written);
+            // The clouds go over the lit image, after `shade` and before `post` (and not over a
+            // debug view's colours).
+            if !debug {
+                self.dispatch_clouds(device, queue, profiler, encoder, target);
+            }
         }
         self.post.encode(
             device,
@@ -2901,6 +2934,108 @@ impl Tracer {
             debug,
             Exposed::Primary,
             Metering::Adapt(rate),
+        );
+    }
+
+    /// Sets the Weather that Primary's clouds draw (#335): [`Weather::Clear`] (the default) draws
+    /// none and runs no pass. Needs a Planet ([`Tracer::set_ground_level`]): the layers are
+    /// spheres about its centre. The Reference view has no clouds until slice 4 of
+    /// `docs/clouds.md` (ADR 0005's Clouds row), so this restarts nothing of it.
+    ///
+    /// A clear sky holds no memory of the pass: going back to clear frees it (the kernels stay, so
+    /// that turning the clouds on again builds no pipeline).
+    pub fn set_weather(&mut self, weather: Weather) {
+        if weather.is_clear()
+            && let Some(clouds) = self.clouds.get_mut().unwrap().as_mut()
+        {
+            clouds.release();
+        }
+        self.weather = weather;
+    }
+
+    pub fn weather(&self) -> Weather {
+        self.weather
+    }
+
+    /// Sets what the cloud pass does. The default is the machine's ([`CloudTier::for_machine`]);
+    /// goldens and tests pin [`CloudTier::FLOOR`].
+    pub fn set_cloud_tier(&mut self, tier: CloudTier) {
+        self.cloud_pin = Some(tier);
+    }
+
+    pub fn cloud_tier(&self) -> CloudTier {
+        self.cloud_pin.unwrap_or_else(|| {
+            CloudTier::for_machine(&machine::profile(), self.adapter_ray_queries)
+        })
+    }
+
+    /// Tells the tracer whether the **adapter** has ray queries (what [`crate::RtDevice::unavailable`]
+    /// says: `None` is yes), which the machine's cloud tier reads: a machine whose adapter has none
+    /// (a GTX 1650, an RX 570) is at the floor whatever its threads, and one that has them but runs
+    /// the compute backend by the player's setting is not. Not what the device was made with.
+    pub fn set_adapter_ray_queries(&mut self, has: bool) {
+        self.adapter_ray_queries = has;
+    }
+
+    /// Whether the cloud pass counts its steps and its history's rejections ([`Counters`]); atomics
+    /// in the march, so not for a timed frame.
+    pub fn set_cloud_counters(&mut self, on: bool) {
+        self.cloud_counters = on;
+    }
+
+    /// The counters of the last frame drawn with counting on.
+    pub fn cloud_counters(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Counters> {
+        let guard = self.clouds.lock().unwrap();
+        guard.as_deref().map(|c| c.read_counters(device, queue))
+    }
+
+    /// Bytes of GPU memory the clouds hold.
+    pub fn cloud_bytes(&self) -> u64 {
+        let guard = self.clouds.lock().unwrap();
+        guard.as_deref().map_or(0, |c| c.bytes())
+    }
+
+    /// Notes the view of a frame for the cloud pass: it draws only under a Weather, over a Planet.
+    fn note_clouds(&mut self, camera: &Camera, key: &KeyLight, internal: (u32, u32)) {
+        let on = !self.weather.is_clear() && self.ground_level > 0.0;
+        self.cloud_view = on.then(|| CloudView {
+            camera: *camera,
+            key_dir: key.light.direction(),
+            key_radiance: key.radiance,
+            key_is_moon: key.is_moon,
+            planet_radius_m: self.ground_level / brick_store::VOXELS_PER_METRE,
+            internal,
+        });
+    }
+
+    /// The cloud pass over the lit image of `target`, if the frame has clouds (`note_clouds`).
+    fn dispatch_clouds(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+    ) {
+        let (Some(view), Weather::Override(weather)) = (&self.cloud_view, &self.weather) else {
+            return;
+        };
+        let mut guard = self.clouds.lock().unwrap();
+        let clouds = guard.get_or_insert_with(|| Box::new(Clouds::new(device)));
+        clouds.encode(
+            device,
+            queue,
+            profiler,
+            encoder,
+            view,
+            weather,
+            &self.cloud_tier(),
+            self.cloud_counters,
+            &self.atmosphere,
+            &self.camera_buffer,
+            &self.frame_buffer,
+            &target.gbuffer,
+            &target.lit_hdr,
         );
     }
 

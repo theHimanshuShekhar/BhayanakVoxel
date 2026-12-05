@@ -140,3 +140,19 @@ gi_p99_ms = 3.0
 primary = 8.6
 # One reference sample, measured like the reference pass above.
 reference = 3.0
+
+# The cloud cases (`client bench --clouds`, #335, `docs/clouds.md` "The gates", ADR 0013): the
+# Primary view's cloud pass timed from seven places under a Weather override (broken cumulus,
+# overcast and towers from the ground, inside a layer, from a peak over a sea of clouds, between two
+# layers, from orbit), at the output resolution of the bench. Each case's `clouds` pass is held to its mean,
+# and each case's frame to the real-time mode's p99. Every key is needed.
+[clouds]
+# The pass's mean over a case on the default profile, at the ceiling of the tiers (the 4090: half
+# resolution). The pass includes the copy of its result over the lit image.
+mean_ms = 2.0
+# The same under `--profile low-end`, where the pass is at the floor: quarter resolution, one
+# octave, no density cache, no shadow map. 0.25 ms of floor work on the 4090 is about 3 ms on a
+# GTX 1650 (estimated, #323).
+low_end_mean_ms = 0.25
+# A case's frame time, p99: a 60 Hz frame.
+frame_p99_ms = 16.7

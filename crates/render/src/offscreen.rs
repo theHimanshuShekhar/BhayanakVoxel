@@ -439,6 +439,7 @@ impl Offscreen {
         // renders here is a test of geometry, colours or the sun, whose frames must be a function of
         // the scene alone (GI is a noisy sample that depends on the cache's history), and goldens
         // of them stay as they were. The bench and the look-dev sheet turn GI on.
+        tracer.set_adapter_ray_queries(rt_device.unavailable.is_none());
         tracer.set_flat_ambient(true);
         // And no denoiser (#55), for the same reason: a frame that is a function of the scene alone
         // is the frame's samples as they are. The bench and the look-dev sheet draw Primary as the
@@ -658,6 +659,40 @@ impl Offscreen {
     /// world that is not a Planet.
     pub fn set_ground_level(&mut self, voxels: f64) {
         self.tracer.set_ground_level(voxels);
+    }
+
+    /// Sets the Weather that the Primary view's clouds draw (#335; [`Weather::Clear`] is the default:
+    /// no clouds, no pass). A Planet is needed ([`Offscreen::set_ground_level`]).
+    pub fn set_weather(&mut self, weather: crate::clouds::Weather) {
+        self.tracer.set_weather(weather);
+    }
+
+    pub fn weather(&self) -> crate::clouds::Weather {
+        self.tracer.weather()
+    }
+
+    /// Sets what the cloud pass does; goldens and tests pin [`CloudTier::FLOOR`](crate::CloudTier::FLOOR).
+    pub fn set_cloud_tier(&mut self, tier: crate::clouds::CloudTier) {
+        self.tracer.set_cloud_tier(tier);
+    }
+
+    pub fn cloud_tier(&self) -> crate::clouds::CloudTier {
+        self.tracer.cloud_tier()
+    }
+
+    /// Turns the cloud pass's counters on (atomics in the march: not for a timed frame).
+    pub fn set_cloud_counters(&mut self, on: bool) {
+        self.tracer.set_cloud_counters(on);
+    }
+
+    /// The counters of the last frame drawn with them on.
+    pub fn read_cloud_counters(&self) -> Option<crate::clouds::Counters> {
+        self.tracer.cloud_counters(&self.device, &self.queue)
+    }
+
+    /// Bytes of GPU memory the clouds hold.
+    pub fn cloud_bytes(&self) -> u64 {
+        self.tracer.cloud_bytes()
     }
 
     /// Switches the stages of the art direction (see [`Stages`](crate::Stages)); all on by default.
