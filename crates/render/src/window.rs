@@ -506,7 +506,7 @@ impl Renderer {
     /// The sun and the night for a frame seen from `camera`.
     fn sky_for(&self, camera: &Camera) -> (Sun, Night) {
         if let Some(sky) = &self.day_sky {
-            let frame = LocalFrame::for_sky(camera, sky);
+            let frame = LocalFrame::of(camera);
             return (sky.sun_in(&frame), sky.night_in(&frame));
         }
         let sun = match self.local_sun {
