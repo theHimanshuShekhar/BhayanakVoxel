@@ -1,4 +1,5 @@
 mod bench;
+mod bindings;
 mod clock;
 mod day;
 mod dig;
@@ -22,11 +23,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+use bindings::{Action, Bindings, Mods};
 use brick_store::{BrickStore, Budget, VOXELS_PER_METRE};
 use day::DayClock;
 use dig::Dig;
 use editor::{Editor, Grab, Input};
-use fly::{Action, Fly};
+use fly::Fly;
 use growth::GrowthWatch;
 use loader::{GUARD_FIRST, Loader};
 use net::{EditMode, Leash};
@@ -44,11 +46,8 @@ use sim::{
     DEFAULT_DAY_LENGTH_SECONDS, FixedTimestep, Predictor, ServerHandle, TICK_RATE_HZ, WorldClock,
 };
 use winit::application::ApplicationHandler;
-use winit::event::{
-    DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
-};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 use world::{SceneWork, Stillness, World};
 
@@ -782,8 +781,10 @@ struct App {
     dig: Dig,
     /// How long the Dig being held takes, for the bar that shows it.
     dig_seconds: f64,
-    /// Whether `Alt` is held, which makes the wheel size the Brush.
-    alt: bool,
+    /// Which action each key, button and wheel does (#150).
+    bindings: Bindings,
+    /// The modifier keys held, which choose what the wheel does.
+    modifiers: Mods,
     /// The world clock (#203), which always runs, and the hold of the sky it shows while the
     /// Reference view accumulates a Still view. The key is the view's without the sun: the camera,
     /// the LOD bias, the Edits made and the reference image's size (what the scene's key has, so
@@ -863,6 +864,10 @@ impl App {
                 }
                 settings
             });
+        let (bindings, warning) = Bindings::load(bindings::path().as_deref());
+        if let Some(warning) = warning {
+            eprintln!("warning: {warning}; the default bindings are used");
+        }
         Self {
             window: None,
             renderer: None,
@@ -887,7 +892,8 @@ impl App {
             digging: false,
             dig: Dig::default(),
             dig_seconds: 0.0,
-            alt: false,
+            bindings,
+            modifiers: Mods::default(),
             // The morning's golden hour: the sun where hero light B has it, on its way up (the
             // evening's would be a minute from sunset, at the default pace).
             day: DayClock::new(WorldClock::new(
@@ -1449,19 +1455,88 @@ fn lod_info(world: &World) -> Option<LodInfo> {
     })
 }
 
-fn action_for(code: KeyCode) -> Option<Action> {
-    Some(match code {
-        KeyCode::KeyW => Action::Forward,
-        KeyCode::KeyS => Action::Back,
-        KeyCode::KeyA => Action::Left,
-        KeyCode::KeyD => Action::Right,
-        KeyCode::Space => Action::Up,
-        KeyCode::ControlLeft | KeyCode::KeyC => Action::Down,
-        KeyCode::ShiftLeft | KeyCode::ShiftRight => Action::Fast,
-        KeyCode::KeyQ => Action::RollLeft,
-        KeyCode::KeyE => Action::RollRight,
-        _ => return None,
-    })
+impl App {
+    /// Does `action`, which its key has just `pressed` or released (`repeat`: held down and sent
+    /// again), unless the overlay has the key. The order is what the keys did when they were
+    /// matched one by one: the overlay's toggle, the palette's own keys, moving, then the rest.
+    fn key_action(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        action: Action,
+        pressed: bool,
+        repeat: bool,
+        used_by_overlay: bool,
+    ) {
+        if action == Action::ToggleOverlay {
+            if pressed
+                && !repeat
+                && let Some(gui) = &mut self.gui
+            {
+                gui.visible = !gui.visible;
+            }
+        } else if pressed
+            && !repeat
+            && (action == Action::Palette
+                || (action == Action::FreeMouse && self.editor.palette_open))
+        {
+            // The palette's own keys, which its search box would otherwise take.
+            let grab = self.editor.input(Input::Action(action), self.grabbed);
+            self.apply_grab(grab);
+        } else if action.is_held() {
+            // A key the overlay is typing with does not move the camera, but its
+            // release always counts, or the camera would keep going.
+            if !(pressed && used_by_overlay) {
+                self.fly.set(action, pressed);
+            }
+        } else if pressed && !used_by_overlay && !self.editor.palette_open {
+            match action {
+                Action::FreeMouse if !repeat => self.grab(false),
+                // Switches between walking and the debug noclip camera.
+                Action::ToggleNoclip if !repeat => {
+                    if let Err(err) = self.toggle_noclip() {
+                        self.error = Some(err);
+                        event_loop.exit();
+                    }
+                }
+                // Levels the noclip camera after a roll.
+                Action::LevelRoll if !repeat => self.camera.roll = 0.0,
+                // Cycles through the debug views.
+                Action::CycleDebugView if !repeat => {
+                    if let Some(renderer) = &mut self.renderer {
+                        renderer.set_debug_view(renderer.debug_view().next());
+                    }
+                }
+                // Switches between primary visibility and the reference path tracer.
+                Action::ToggleReference if !repeat => {
+                    if let Some(renderer) = &mut self.renderer {
+                        renderer.set_mode(match renderer.mode() {
+                            Mode::Primary => Mode::Reference,
+                            Mode::Reference => Mode::Primary,
+                        });
+                    }
+                }
+                // The time of day, by half an hour of the 24.
+                Action::TimeBack => {
+                    let t = self.day.clock().time_of_day();
+                    self.set_time_of_day(t - TIME_STEP);
+                }
+                Action::TimeForward => {
+                    let t = self.day.clock().time_of_day();
+                    self.set_time_of_day(t + TIME_STEP);
+                }
+                // Stops and starts the world clock.
+                Action::PauseClock if !repeat => {
+                    let clock = self.day.clock_mut();
+                    clock.set_paused(!clock.is_paused());
+                }
+                // The editor's actions; the ones that size and pick may repeat.
+                action if !repeat || editor::repeats(action) => {
+                    self.editor.input(Input::Action(action), self.grabbed);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 impl ApplicationHandler for App {
@@ -1486,117 +1561,51 @@ impl ApplicationHandler for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
-                if let PhysicalKey::Code(code) = event.physical_key {
-                    if code == KeyCode::F1 {
-                        if pressed
-                            && !event.repeat
-                            && let Some(gui) = &mut self.gui
-                        {
-                            gui.visible = !gui.visible;
+                let action = bindings::Input::of_key(event.physical_key)
+                    .and_then(|input| self.bindings.action_for(input));
+                if let Some(action) = action {
+                    self.key_action(event_loop, action, pressed, event.repeat, used_by_overlay);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let action = bindings::Input::button(button)
+                    .and_then(|input| self.bindings.action_for(input));
+                if action == Some(Action::UseTool) {
+                    if state == ElementState::Pressed {
+                        // A click on the overlay is not for the camera. The click that captures
+                        // the mouse does not dig, and with the palette open there is nothing to
+                        // capture it for. A Dig is made when its hold has lasted, and the other
+                        // tools at once.
+                        if !used_by_overlay && !self.editor.palette_open {
+                            if !self.grabbed {
+                                self.grab(true);
+                            } else if self.editor.tool.mode == EditMode::Dig {
+                                self.digging = true;
+                            } else if let Err(err) = self.edit() {
+                                self.error = Some(err);
+                                event_loop.exit();
+                            }
                         }
-                    } else if pressed
-                        && !event.repeat
-                        && (code == KeyCode::Tab
-                            || (code == KeyCode::Escape && self.editor.palette_open))
-                    {
-                        // The palette's own keys, which its search box would otherwise take.
-                        let grab = self.editor.input(Input::Key(code), self.grabbed);
-                        self.apply_grab(grab);
-                    } else if let Some(action) = action_for(code) {
-                        // A key the overlay is typing with does not move the camera, but its
-                        // release always counts, or the camera would keep going.
-                        if !(pressed && used_by_overlay) {
-                            self.fly.set(action, pressed);
-                        }
-                    } else if pressed && !used_by_overlay && !self.editor.palette_open {
-                        match code {
-                            KeyCode::Escape if !event.repeat => self.grab(false),
-                            // Switches between walking and the debug noclip camera.
-                            KeyCode::KeyN if !event.repeat => {
-                                if let Err(err) = self.toggle_noclip() {
-                                    self.error = Some(err);
-                                    event_loop.exit();
-                                }
-                            }
-                            // Levels the noclip camera after a roll.
-                            KeyCode::KeyX if !event.repeat => self.camera.roll = 0.0,
-                            // Cycles through the debug views.
-                            KeyCode::KeyV if !event.repeat => {
-                                if let Some(renderer) = &mut self.renderer {
-                                    renderer.set_debug_view(renderer.debug_view().next());
-                                }
-                            }
-                            // Switches between primary visibility and the reference path tracer.
-                            KeyCode::KeyR if !event.repeat => {
-                                if let Some(renderer) = &mut self.renderer {
-                                    renderer.set_mode(match renderer.mode() {
-                                        Mode::Primary => Mode::Reference,
-                                        Mode::Reference => Mode::Primary,
-                                    });
-                                }
-                            }
-                            // The time of day, by half an hour of the 24.
-                            KeyCode::ArrowLeft | KeyCode::ArrowDown => {
-                                let t = self.day.clock().time_of_day();
-                                self.set_time_of_day(t - TIME_STEP);
-                            }
-                            KeyCode::ArrowRight | KeyCode::ArrowUp => {
-                                let t = self.day.clock().time_of_day();
-                                self.set_time_of_day(t + TIME_STEP);
-                            }
-                            // Stops and starts the world clock.
-                            KeyCode::KeyP if !event.repeat => {
-                                let clock = self.day.clock_mut();
-                                clock.set_paused(!clock.is_paused());
-                            }
-                            // The editor's keys; the ones that size and pick may repeat.
-                            code if !event.repeat || editor::repeats(code) => {
-                                self.editor.input(Input::Key(code), self.grabbed);
-                            }
-                            _ => {}
-                        }
+                    } else {
+                        self.digging = false;
+                        self.dig.release();
                     }
                 }
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } => {
-                // A click on the overlay is not for the camera. The click that captures the mouse
-                // does not dig, and with the palette open there is nothing to capture it for. A
-                // Dig is made when its hold has lasted, and the other tools at once.
-                if !used_by_overlay && !self.editor.palette_open {
-                    if !self.grabbed {
-                        self.grab(true);
-                    } else if self.editor.tool.mode == EditMode::Dig {
-                        self.digging = true;
-                    } else if let Err(err) = self.edit() {
-                        self.error = Some(err);
-                        event_loop.exit();
-                    }
-                }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = Mods::from(modifiers.state());
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Left,
-                ..
-            } => {
-                self.digging = false;
-                self.dig.release();
-            }
-            WindowEvent::ModifiersChanged(modifiers) => self.alt = modifiers.state().alt_key(),
             WindowEvent::MouseWheel { delta, .. } if !used_by_overlay => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(position) => position.y as f32 / PIXELS_PER_LINE,
                 };
-                let wheel = Input::Wheel {
-                    lines,
-                    alt: self.alt,
-                };
-                let grab = self.editor.input(wheel, self.grabbed);
-                self.apply_grab(grab);
+                if let Some(action) = self.bindings.scroll(self.modifiers) {
+                    let grab = self
+                        .editor
+                        .input(Input::Scroll { action, lines }, self.grabbed);
+                    self.apply_grab(grab);
+                }
             }
             WindowEvent::Focused(false) => {
                 self.grab(false);

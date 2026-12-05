@@ -136,6 +136,10 @@ _Avoid_: Modification, build
 The shape and size an Edit applies to the Planet (e.g. a 1 m sphere).
 _Avoid_: Tool size (a Tool is what a character holds), cursor
 
+**Action binding**:
+The table from a physical input (a key, a mouse button, the wheel with modifiers) to a named action such as forward or brush bigger. Gameplay and the window ask for actions and never name a key; the defaults are `bins/client/bindings.toml` and a player's own file replaces individual actions (#150).
+_Avoid_: Keymap, hotkey
+
 **Piece**:
 A ready-made Voxel model, such as a brick Piece or a log, about a metre across, that a player places whole in a single Edit. Once placed it is ordinary Voxels and the Planet does not remember it. A Piece snaps to any face of the Piece it is placed against, in line or staggered, and turned square to it; with nothing to snap to it starts a new build.
 _Avoid_: Block, prefab, tile, brick (a brick is the 8×8×8 Voxel storage unit; say "brick Piece")
