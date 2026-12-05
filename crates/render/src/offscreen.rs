@@ -627,7 +627,9 @@ impl Offscreen {
     /// tracer: what every frame of this renderer is lit by.
     fn lit_sun(&mut self, camera: &Camera) -> Sun {
         let (sun, night) = if let Some(sky) = &self.day_sky {
-            let frame = self.sky_frame.unwrap_or_else(|| LocalFrame::of(camera));
+            let frame = self
+                .sky_frame
+                .unwrap_or_else(|| LocalFrame::for_sky(camera, sky));
             (sky.sun_in(&frame), sky.night_in(&frame))
         } else {
             let sun = match self.local_sun {

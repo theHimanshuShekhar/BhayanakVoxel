@@ -339,7 +339,16 @@ mod tests {
         clock.advance(10.0);
         // The Year turns over: day 16 is date 0 of the next one.
         assert_eq!((clock.day(), clock.date(), clock.season()), (16, 0, 0));
-        for (day, season) in [(3, 0), (4, 1), (7, 1), (8, 2), (11, 2), (12, 3), (15, 3), (19, 0)] {
+        for (day, season) in [
+            (3, 0),
+            (4, 1),
+            (7, 1),
+            (8, 2),
+            (11, 2),
+            (12, 3),
+            (15, 3),
+            (19, 0),
+        ] {
             assert_eq!(WorldClock::default().on_day(day).season(), season, "{day}");
         }
     }
