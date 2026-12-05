@@ -109,7 +109,7 @@ Read `clouds` in each `report.json` (and `exit status 2` if over; no `--no-fail`
 | Field | Limit |
 | --- | --- |
 | `clouds.cases[].clouds_pass.mean_ms` (`passes[clouds]` in each of the seven cases: `broken-cumulus`, `overcast`, `inside`, `peak`, `gap`, `towers`, `orbit`), default profile | at most `[clouds] mean_ms`: **2.0 ms** |
-| the same under `--profile low-end` (the floor tier: quarter resolution, one octave, no density cache, no shadow map) | at most `[clouds] low_end_mean_ms`: **0.25 ms** |
+| the same under `--profile low-end` (the floor tier: quarter resolution, one octave, no density cache, no shadow map; the default profile on a ray-query adapter runs the ceiling, half resolution, 64 steps) | at most `[clouds] low_end_mean_ms`: **0.25 ms** |
 | `clouds.cases[].frame_p99_ms` | at most `[clouds] frame_p99_ms`: **16.7 ms** |
 | `clouds.gates.over` | empty |
 

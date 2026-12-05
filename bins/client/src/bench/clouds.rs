@@ -393,6 +393,18 @@ pub fn exit_code(report: &CloudsReport, no_fail: bool) -> u8 {
     }
 }
 
+/// The exit status of the cloud phase for a run: `asked` is whether `--clouds` was given and `report`
+/// is what ran. **Cases that were asked for and did not run are a failure**, the same status as a
+/// gate that is over: nothing checked the `[clouds]` gates, and a run that exits 0 with `clouds`
+/// null would pass a PR that never measured them. `no_fail` (report only) silences both.
+pub fn phase_exit_code(asked: bool, report: Option<&CloudsReport>, no_fail: bool) -> u8 {
+    match report {
+        Some(report) => exit_code(report, no_fail),
+        None if asked && !no_fail => super::budget::EXIT_OVER_BUDGET,
+        None => 0,
+    }
+}
+
 /// A camera for tests: the case's first.
 #[cfg(test)]
 pub fn first_camera(case: &Case, sea_level: f64) -> render::Camera {
@@ -467,5 +479,47 @@ mod tests {
         let times: Vec<f64> = (1..=100).map(f64::from).collect();
         assert_eq!(p99(&times), Some(99.0));
         assert_eq!(p99(&[]), None);
+    }
+
+    #[test]
+    fn cloud_cases_that_were_asked_for_and_did_not_run_fail_the_bench() {
+        // Asked for, no report: nothing checked the gates, so the run fails like a gate over.
+        assert_eq!(
+            phase_exit_code(true, None, false),
+            super::super::budget::EXIT_OVER_BUDGET
+        );
+        // Report only, or not asked for: no failure.
+        assert_eq!(phase_exit_code(true, None, true), 0);
+        assert_eq!(phase_exit_code(false, None, false), 0);
+        // A report is judged by its gates, as before.
+        let report = CloudsReport {
+            profile: String::new(),
+            low_end: false,
+            tier: TierReport {
+                block: 2,
+                octaves: 1,
+                density_cache: false,
+                shadow_map: false,
+                near_steps: 64,
+                light_steps: 6,
+            },
+            mean_limit_ms: 2.0,
+            frame_p99_limit_ms: 16.7,
+            cases: Vec::new(),
+            bytes: 0,
+            gates: CloudGates { over: Vec::new() },
+        };
+        assert_eq!(phase_exit_code(true, Some(&report), false), 0);
+        let over = CloudsReport {
+            gates: CloudGates {
+                over: vec!["x".into()],
+            },
+            ..report
+        };
+        assert_eq!(
+            phase_exit_code(true, Some(&over), false),
+            super::super::budget::EXIT_OVER_BUDGET
+        );
+        assert_eq!(phase_exit_code(true, Some(&over), true), 0);
     }
 }

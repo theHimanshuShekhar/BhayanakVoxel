@@ -325,7 +325,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         match clouds::run(&mut gpu, sea_level, plan.patch, &cloud_budgets) {
             Ok(report) => Some(report),
             Err(e) => {
-                eprintln!("warning: the cloud cases failed, and are left out of the report: {e}");
+                eprintln!("error: the cloud cases failed, and are left out of the report: {e}");
                 None
             }
         }
@@ -594,7 +594,13 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     let clouds_code = match &report.clouds {
         Some(c) if !c.gates.over.is_empty() => {
             eprintln!("clouds: over its gates: {}", c.gates.over.join(", "));
-            clouds::exit_code(c, args.no_fail)
+            clouds::phase_exit_code(args.clouds, Some(c), args.no_fail)
+        }
+        None if args.clouds => {
+            eprintln!(
+                "clouds: the cases were asked for and did not run, so nothing checked their gates"
+            );
+            clouds::phase_exit_code(args.clouds, None, args.no_fail)
         }
         _ => 0,
     };

@@ -2056,7 +2056,8 @@ scene is the test Planet at the origin), so every ray is a sky ray: the most the
   profile) and `frame_p99_limit_ms` (`frame_p99_ms`, 16.7): **the gates**.
 - `cases[]`: `name`, `regime`, `cover`, `height_m`, `pitch_deg`, `frames`;
   `clouds_pass` (**`passes[clouds]`**: `samples`, `mean_ms`, `p95_ms`, `max_ms` of the timed pass: the
-  march, the history's resolve and the composite are one timed pass) with its `clouds_status`;
+  march, the history's resolve, the composite and the copy of its result over the lit image are one timed
+  pass; the one-time noise is outside it) with its `clouds_status`;
   `gpu_total` (the profiler frame); `frame_ms` and `frame_p99_ms` (the draw's wall time) with
   `frame_p99_status`; and `counters` from two diagnostic frames after the timed ones (atomics are not in a
   timed frame): `marched_pixels`, `rays` (marched pixels whose ray met a layer), `steps_per_ray_mean`,
@@ -2081,7 +2082,8 @@ pass and draws what it drew before the clouds, so their numbers do not change wi
 Primary images are drawn under that override (the Reference's have no clouds until slice 4 of
 `docs/clouds.md`). In the window the debug keys, by the binding layer (`bindings.toml`: `toggle_clouds` K,
 `cycle_regime` J, `cover_less` `,`, `cover_more` `.`, `cycle_wind` M, `weather_time_back` `;`,
-`weather_time_forward` `'`, `pause_weather` L), steer the stand-in Weather until the seeded Weather of slice 3a.
+`weather_time_forward` `'`, `pause_weather` L), steer the stand-in Weather until the seeded Weather of slice 3a (the window starts on a clear sky: K turns
+the clouds on).
 
 **`client lookdev --out DIR --day`** is the sheet for the eye: the shots **meadow** (ground), **pull-out
 to the Planet** (orbit: the Zoom's far end) and **crystal cave, cyan** at **dawn, golden hour (hero light B's
