@@ -419,17 +419,20 @@ For the owner. None is filed (the ticket said to list them).
     would bring the peak under the gate: that is #296's rule (a valley with a range in view), and
     the 4090 run decides whether 521 MiB matters before it.
 
-13. **Bricks in a Biome border's mixing band are worked out Voxel by Voxel (#294):** a brick over a
-    cell where the Biomes of the four texels differ, and within the band where more than one weighs
-    (a texel weighs only above 0.2 of its bilinear weight), cannot be decided as one layer, and costs
-    about 100 µs against 4 for a decided one (from the border set's figures). `gen_cost`'s border set (the middle of a cell between two
-    land texels of different Biomes) is 15.5 µs a brick against main's 4.7 (82% of the bricks decided by
-    bounds against 92.6%); the sets at a texel's centre are within the noise of main's (spawn ring 4.19
-    against 4.00, coast 4.79 against 4.16, river 14.83 against 11.99 at the same load, back to back).
-    The share of the land in a band was not measured. **Follow-up:** the mixing noise is smooth, so its range over
-    a brick (its eight corners, three octaves) says which Biome can be picked, and
-    most bricks of the band would be decided; and the per-Voxel `Blend` could be kept in the elevation
-    cell (the river set's +20%).
+13. **Bricks in a Biome border's mixing band (#294):** a brick over a cell where the Biomes of
+    the four texels differ, and within the band where more than one weighs (a texel weighs only
+    above 0.2 of its bilinear weight), cannot be decided as one layer while the mixing noise can
+    pick more than one Biome over it. The brick's narrowed set (`Planet::narrowed`: the noise's
+    range over the brick, `Mixer::mixing_range`, against the weights' range, `CellBox`) keeps
+    the Biomes that can be picked, and the brick is decided by bounds where one is left: the border
+    set (the middle of a cell between two land texels of different Biomes) is 7.76 µs a brick
+    against main's 5.44 (15.5 before the narrowing; 92.0% of the bricks decided by bounds against
+    92.6%), the spawn ring 4.25 against 4.51, coast 4.44 against 4.76, range 5.13 against 5.00,
+    river 17.50 against 13.85 (`--stride 2`, medians of 5, back to back at a load of about 13).
+    The kilometre-walk tick p99 is 13.1 ms against main's 10.7 (mean 3.16 against 3.2 ms). The share
+    of the land in a band was not measured. **Follow-up:** the per-Voxel `Blend` (the slope's square
+    root, the column's setup) could be kept in the elevation cell: a brick that is worked out
+    costs 10 to 25% more than on main (the river set's +25%).
 
 ## What the 4090 run has to report
 

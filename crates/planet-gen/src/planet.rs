@@ -48,7 +48,7 @@ pub use crystals::{
 use brick_store::{BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VoxelCoord};
 
 pub use crate::SOIL;
-use crate::biomes;
+use crate::biomes::{self, BiomeId};
 use crate::caves::{self, Caves, Tube};
 use crate::cost::ExtraCost;
 use crate::detail::{self, Detail};
@@ -348,7 +348,13 @@ impl GroundBounds {
             .cell
             .and_then(|cell| cell.fields_and_blend_at(point))
             .unwrap_or_else(|| planet.map.fields_and_blend_at(point));
-        planet.ground_below(point, radius, fields, &blend, size, cache)
+        // Where one Biome can weigh over the whole brick, every column of it is that one's.
+        let only = self
+            .layers
+            .as_ref()
+            .and_then(|(set, _)| <[BiomeId; 1]>::try_from(set.biomes()).ok())
+            .map(|[id]| id);
+        planet.ground_below(point, radius, fields, &blend, only, size, cache)
     }
 }
 
@@ -602,17 +608,19 @@ impl Planet {
             return Some(material);
         }
         let (fields, blend) = self.map.fields_and_blend_at(point);
-        self.ground_below(point, radius, fields, &blend, size, cache)
+        self.ground_below(point, radius, fields, &blend, None, size, cache)
     }
 
     /// [`Planet::ground_at`] outside the interior, where the map's fields are `fields` and its
     /// Biomes `blend`: the Material of the Biome that the point's column takes (`surface`).
+    #[allow(clippy::too_many_arguments)]
     fn ground_below(
         &self,
         point: [f64; 3],
         radius: f64,
         fields: Fields,
         blend: &Blend,
+        only: Option<BiomeId>,
         size: f64,
         cache: &mut detail::Cache,
     ) -> Option<Material> {
@@ -633,6 +641,7 @@ impl Planet {
             size,
             height,
             relief.bank,
+            only,
             cache,
         );
         if depth <= 0.0 {
@@ -776,6 +785,7 @@ impl Planet {
                 // that can weigh over the brick has the same one there, below what the rules for
                 // the top of the ground (the banks, snow, reef and bare rock) can reach.
                 if let Some(set) = self.map.ground_over(&corners) {
+                    let set = self.narrowed(set, &corners, samples.size);
                     let cover = Cover::new(set.biomes(), &set, river.is_some(), low, high);
                     if let Some(material) = surface::one_layer_in(cover, shallowest, deepest) {
                         return Brick::solid(material);
@@ -896,6 +906,23 @@ impl Planet {
         brick
     }
 
+    /// `set` with only the Biomes that a column over the brick whose corners are `corners` can
+    /// take, where the brick is Voxels (not coarse) in one cell of the map: the mixing noise
+    /// that picks the Biome is smooth, so over a brick it is within a small range, and the
+    /// weights at the brick say which Biomes it can pick in that range (`CellBox::picked`). In
+    /// the band where Biomes mix that is mostly one, and the brick is decided like any other.
+    fn narrowed(&self, set: GroundSet, corners: &[[f64; 3]; 8], size: f64) -> GroundSet {
+        if size != 1.0 || set.biomes().len() < 2 {
+            return set;
+        }
+        let Some(cell) = set.cell else {
+            return set;
+        };
+        let (low, high) = self.mixer.mixing_range(corners, size);
+        let (ids, n) = cell.picked(low, high);
+        if n == 0 { set } else { set.narrowed(&ids[..n]) }
+    }
+
     /// What is known of the ground under every Voxel of the brick sampled at `samples`.
     fn ground_bounds(&self, samples: &Samples, near: Option<&Near>) -> GroundBounds {
         let corners: [[f64; 3]; 8] =
@@ -910,6 +937,7 @@ impl Planet {
             .then(|| self.map.ground_over(&corners))
             .flatten()
             .map(|set| {
+                let set = self.narrowed(set, &corners, samples.size);
                 let top = Cover::new(set.biomes(), &set, reached, low, high).top;
                 (set, top)
             });

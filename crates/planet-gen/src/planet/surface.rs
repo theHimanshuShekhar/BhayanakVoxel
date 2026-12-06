@@ -43,6 +43,7 @@ use brick_store::{Material, VOXELS_PER_METRE};
 
 use crate::biomes::{self, BiomeId, SNOW_DEPTH, SNOWLINE_METRES};
 use crate::detail::Cache;
+use crate::distance;
 use crate::rivers;
 use crate::value_noise;
 use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT};
@@ -200,6 +201,91 @@ impl Mixer {
     }
 }
 
+impl Mixer {
+    /// The least and the greatest that [`Mixer::noise`] (with these `octaves` and `salt`) can be
+    /// at any point of the box that has `corners` (the eight, of a box at most a few Voxels
+    /// wide), of the octaves that a Voxel `size` wide has. The point of the noise is the point
+    /// brought to sea level along its radius and rounded to a lattice point: the box of those is
+    /// found with a margin, cut at the lattice planes, and the noise is between the least and the
+    /// greatest of its values at the corners of the pieces (in a lattice cell the noise is
+    /// multilinear in the fades of the point, so it is most and least at the corners of a box).
+    fn range(
+        &self,
+        salt: u64,
+        octaves: &[(i32, f64)],
+        corners: &[[f64; 3]; 8],
+        size: f64,
+    ) -> (f64, f64) {
+        // The box of lattice points: each corner's, and a margin for the points between them
+        // (the projection to sea level bends the box's edges by about its width squared over its
+        // radius) and for the rounding.
+        let diameter = corners
+            .iter()
+            .map(|c| distance(std::array::from_fn(|a| c[a] - corners[0][a])))
+            .fold(0.0, f64::max);
+        let nearest = (corners
+            .iter()
+            .map(|c| distance(*c))
+            .fold(f64::INFINITY, f64::min)
+            - diameter)
+            .max(1.0);
+        let reach = 2.0 + 2.0 * diameter * diameter / nearest / VOXELS_PER_POINT;
+        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for c in corners {
+            let scale = self.sea / distance(*c);
+            for a in 0..3 {
+                let at = c[a] * scale;
+                low[a] = low[a].min(at);
+                high[a] = high[a].max(at);
+            }
+        }
+        let low = low.map(|v| (v - reach).floor() as i32);
+        let high = high.map(|v| (v + reach).ceil() as i32);
+        let (mut least, mut most) = (0.0, 0.0);
+        for (k, &(cell, weight)) in octaves.iter().enumerate() {
+            if f64::from(cell) * VOXELS_PER_POINT < 4.0 * size {
+                continue;
+            }
+            let salt = self.seed ^ salt ^ (k as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            // The noise is, in each lattice cell, a blend of the cell's corner values by fades
+            // that rise with the point, so over a box in one cell it is least and greatest at
+            // the box's corners; and it is continuous across the cells' faces. So cut the box
+            // at the lattice planes and take the noise at every corner of the pieces.
+            let along = |d: usize| {
+                let mut cuts = vec![low[d]];
+                let mut plane = (low[d] >> cell.trailing_zeros() << cell.trailing_zeros()) + cell;
+                while plane < high[d] {
+                    cuts.push(plane);
+                    plane += cell;
+                }
+                cuts.push(high[d]);
+                cuts
+            };
+            let (xs, ys, zs) = (along(0), along(1), along(2));
+            let (mut a, mut b) = (f64::INFINITY, f64::NEG_INFINITY);
+            let mut kept = None;
+            for &x in &xs {
+                for &y in &ys {
+                    for &z in &zs {
+                        let v = value_noise(salt, [x, y, z], cell, &mut kept);
+                        a = a.min(v);
+                        b = b.max(v);
+                    }
+                }
+            }
+            least += weight * a;
+            most += weight * b;
+        }
+        let map = |total: f64| (0.5 + 0.5 * GAIN * total).clamp(0.0, 1.0);
+        (map(least), map(most))
+    }
+
+    /// The least and the greatest of the mixing noise over a box, see [`Mixer::range`].
+    pub fn mixing_range(&self, corners: &[[f64; 3]; 8], size: f64) -> (f64, f64) {
+        self.range(0x01, &MIX, corners, size)
+    }
+}
+
 /// The ground at one point: what the Material of a depth in its column is. See the module
 /// documentation.
 pub(super) struct Column<'a> {
@@ -227,6 +313,7 @@ impl<'a> Column<'a> {
         size: f64,
         height: f64,
         bank: bool,
+        biome: Option<BiomeId>,
         cache: &'a mut Cache,
     ) -> Column<'a> {
         Column {
@@ -238,7 +325,7 @@ impl<'a> Column<'a> {
             size,
             mixer,
             cache,
-            biome: None,
+            biome,
             mixing: None,
         }
     }

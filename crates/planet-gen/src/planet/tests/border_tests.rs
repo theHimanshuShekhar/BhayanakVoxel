@@ -357,3 +357,68 @@ fn the_bricks_over_a_border_a_steep_face_and_a_summit_are_the_same_at_1_4_and_al
         assert_eq!(hashes(threads), alone, "{threads} threads");
     }
 }
+
+/// Along the band between two texels' centres, brick after brick: the Biome of every Voxel is
+/// one of those that the brick's narrowed set (`Planet::narrowed`: the mixing noise's range over
+/// the brick against the weights) keeps, and the set is often one Biome where the band holds two.
+#[test]
+fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
+    let map = planet().map();
+    let (mut bricks, mut narrowed, mut two) = (0, 0, 0);
+    for border in some_borders(150) {
+        let up = border.middle;
+        let length = up.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let up = up.map(|c| c / length);
+        let (ahead, _) = tangents(up);
+        let ground = planet().sea_radius() + planet().ground_height(up);
+        // Along the row of texels, which is along one tangent or the other: try both.
+        for way in [ahead, tangents(up).1] {
+            for step in -90..=90 {
+                let along = f64::from(step) * 25.0;
+                let point: [f64; 3] =
+                    std::array::from_fn(|a| up[a] * (ground - 3.0) + way[a] * along);
+                let coord = VoxelCoord(point.map(|c| c.round() as i32)).brick();
+                let samples = Samples::new(0, coord);
+                let corners: [[f64; 3]; 8] =
+                    std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
+                let Some(set) = map.ground_over(&corners) else {
+                    continue;
+                };
+                let kept = planet().narrowed(set, &corners, 1.0);
+                bricks += 1;
+                narrowed += usize::from(kept.biomes().len() < set.biomes().len());
+                two += usize::from(kept.biomes().len() > 1);
+                let mut cache = crate::detail::Cache::default();
+                for i in 0..512usize {
+                    let local = [(i % 8) as u8, (i / 8 % 8) as u8, (i / 64) as u8];
+                    let at = samples.at(local);
+                    let (_, blend) = map.fields_and_blend_at(at);
+                    let mut column = Column::new(
+                        &blend,
+                        &planet().mixer,
+                        at,
+                        distance(at),
+                        1.0,
+                        0.0,
+                        false,
+                        None,
+                        &mut cache,
+                    );
+                    let biome = column.biome();
+                    assert!(
+                        kept.biomes().contains(&biome),
+                        "{coord:?} at {local:?}: {biome:?} is not in {:?} (of {:?})",
+                        kept.biomes(),
+                        set.biomes()
+                    );
+                }
+            }
+        }
+    }
+    assert!(bricks > 500, "{bricks} bricks");
+    assert!(narrowed * 2 > bricks, "{narrowed} of {bricks} narrowed");
+    assert!(
+        two > 0,
+        "no brick keeps two Biomes: the test does not reach a threshold"
+    );
+}

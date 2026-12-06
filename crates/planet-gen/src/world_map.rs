@@ -378,12 +378,69 @@ pub struct GroundSet {
     pub coldest: f64,
     /// The greatest slope: that of the steepest cell.
     pub steepest: f64,
+    /// What the four Biomes of the cell weigh over the box, if the box is in one cell.
+    pub cell: Option<CellBox>,
 }
 
 impl GroundSet {
     /// The Biomes, each once.
     pub fn biomes(&self) -> &[BiomeId] {
         &self.ids[..self.len]
+    }
+
+    /// This set with the Biomes `ids` (some of its own) in place of them.
+    pub fn narrowed(&self, ids: &[BiomeId]) -> GroundSet {
+        let mut set = *self;
+        set.ids[..ids.len()].copy_from_slice(ids);
+        set.len = ids.len();
+        set
+    }
+}
+
+/// What the four texels of a cell weigh over a box in the cell ([`GroundSet::cell`]): for each,
+/// the least and the greatest of what it keeps of its bilinear weight ([`BLEND_FLOOR`]) at the
+/// corners of the box, which bound it over all of the box (it is bilinear in the cell, and the
+/// floor is monotone). The weights [`Blend::weights`] are these scaled to sum to 1.
+#[derive(Clone, Copy, Debug)]
+pub struct CellBox {
+    pub biomes: [BiomeId; 4],
+    kept_least: [f64; 4],
+    kept_most: [f64; 4],
+}
+
+impl CellBox {
+    /// The widest a box is for [`GroundSet::cell`], in cells.
+    pub const MAX_EXTENT: f64 = 0.01;
+
+    /// The Biomes that a column over the box can take if the mixing noise it picks by (see
+    /// `planet::surface`) is in `[low, high]` everywhere over the box, and how many: a Biome with
+    /// a weight is taken where the noise is from the sum of the weights before it to the sum with
+    /// its own, and the last one with a weight takes the noise above the whole sum. A Biome that
+    /// cannot be taken is left out, and one that perhaps can is in.
+    pub fn picked(&self, low: f64, high: f64) -> ([BiomeId; 4], usize) {
+        // A weight is what is kept over the total kept: at least the least kept over the greatest
+        // total, and at most the greatest kept over the least total (which is above 0: the
+        // bilinear weights sum to 1, so one is over a quarter, and the floor is a fifth).
+        let total_most: f64 = self.kept_most.iter().sum();
+        let total_least: f64 = self.kept_least.iter().sum();
+        let least = self.kept_least.map(|k| k / total_most);
+        let most = self.kept_most.map(|k| (k / total_least).min(1.0));
+        let mut found = ([BiomeId(0); 4], 0);
+        let (mut start_least, mut end_most) = (0.0, 0.0);
+        for k in 0..4 {
+            end_most += most[k];
+            if self.kept_most[k] > 0.0 {
+                // The last Biome with a weight has no end: it takes all above the sum.
+                let last = self.kept_least[k + 1..].iter().all(|&l| l <= 0.0);
+                let end = if last { f64::INFINITY } else { end_most };
+                if high >= start_least - 1e-9 && low < end + 1e-9 {
+                    found.0[found.1] = self.biomes[k];
+                    found.1 += 1;
+                }
+            }
+            start_least += least[k];
+        }
+        found
     }
 }
 
@@ -398,20 +455,32 @@ type Corner = ([f64; 3], BiomeId, u8);
 /// the middle of a cell, so a sum of the four is never zero.
 pub const BLEND_FLOOR: f64 = 0.2;
 
+/// The bilinear weights of the four texels of a cell at `(fx, fy)` in it, in the order of
+/// [`Blend::biomes`].
+fn bilinear_weights(fx: f64, fy: f64) -> [f64; 4] {
+    [
+        (1.0 - fx) * (1.0 - fy),
+        fx * (1.0 - fy),
+        (1.0 - fx) * fy,
+        fx * fy,
+    ]
+}
+
+/// What each texel weighs at `(fx, fy)` before the four are scaled to sum to 1: the bilinear
+/// weight less [`BLEND_FLOOR`], not below 0.
+fn kept_weights(fx: f64, fy: f64) -> [f64; 4] {
+    bilinear_weights(fx, fy).map(|w| (w - BLEND_FLOOR).max(0.0))
+}
+
 impl Blend {
     fn new(corners: [Corner; 4], fx: f64, fy: f64, chord: f64) -> Blend {
-        let bilinear = [
-            (1.0 - fx) * (1.0 - fy),
-            fx * (1.0 - fy),
-            (1.0 - fx) * fy,
-            fx * fy,
-        ];
+        let bilinear = bilinear_weights(fx, fy);
         let byte: f64 = bilinear
             .iter()
             .zip(&corners)
             .map(|(w, c)| w * f64::from(c.2))
             .sum();
-        let kept = bilinear.map(|w| (w - BLEND_FLOOR).max(0.0));
+        let kept = kept_weights(fx, fy);
         let total: f64 = kept.iter().sum();
         let [e00, e10, e01, e11] = corners.map(|c| c.0[0]);
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
@@ -962,6 +1031,7 @@ impl WorldMap {
             len: 0,
             coldest: f64::INFINITY,
             steepest: 0.0,
+            cell: None,
         };
         let chord = self.chord();
         let corner = |i, j| self.corner_beyond(face, i, j);
@@ -1000,6 +1070,26 @@ impl WorldMap {
                 let dy = (c01.0[0] - c00.0[0]).abs().max((c11.0[0] - c10.0[0]).abs());
                 set.steepest = set.steepest.max((dx * dx + dy * dy).sqrt() / chord);
             }
+        }
+        // In one cell and small in it, the weights of its Biomes are bounded by those at the
+        // corners of the box (a bilinear weight is least and greatest at a corner).
+        if i0 == i1 && j0 == j1 && x1 - x0 <= CellBox::MAX_EXTENT && y1 - y0 <= CellBox::MAX_EXTENT
+        {
+            let [c00, c10, c01, c11] =
+                [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| corner(i0 + di, j0 + dj));
+            let (fx0, fx1) = (x0 - f64::from(i0), x1 - f64::from(i0));
+            let (fy0, fy1) = (y0 - f64::from(j0), y1 - f64::from(j0));
+            let at =
+                [(fx0, fy0), (fx1, fy0), (fx0, fy1), (fx1, fy1)].map(|(x, y)| kept_weights(x, y));
+            set.cell = Some(CellBox {
+                biomes: [c00.1, c10.1, c01.1, c11.1],
+                kept_least: std::array::from_fn(|k| {
+                    at.iter().map(|w| w[k]).fold(f64::INFINITY, f64::min)
+                }),
+                kept_most: std::array::from_fn(|k| {
+                    at.iter().map(|w| w[k]).fold(f64::NEG_INFINITY, f64::max)
+                }),
+            });
         }
         Some(set)
     }
