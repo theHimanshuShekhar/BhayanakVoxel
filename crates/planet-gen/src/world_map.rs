@@ -341,12 +341,175 @@ pub struct ElevationCell {
     j: i32,
     /// The fields at `(i, j)`, `(i + 1, j)`, `(i, j + 1)` and `(i + 1, j + 1)`.
     a: [[f64; 3]; 4],
+    /// The Biome and temperature byte of the same four texels (#294).
+    biomes: [(BiomeId, u8); 4],
+    /// A texel's nominal width in Voxels (the slope's run).
+    chord: f64,
+}
+
+/// What the ground of a point of the map is made of (#294): the Biomes of the four texels whose
+/// centres surround it, each weighed by the bilinear weight that the elevation has of that texel
+/// less [`BLEND_FLOOR`] (and scaled to sum to 1), so that the weights are continuous across the
+/// map (and across the cube's edges, as the elevation is) and a texel's own Biome weighs 1 at its
+/// centre and about it; and the temperature there. See `planet::surface`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blend {
+    /// The Biomes of the texels at `(i, j)`, `(i + 1, j)`, `(i, j + 1)` and `(i + 1, j + 1)`
+    /// (two of them may be one Biome).
+    pub biomes: [BiomeId; 4],
+    /// The weights of the four, which sum to 1.
+    pub weights: [f64; 4],
+    /// The temperature at the point, in degrees Celsius: the four texels' interpolated.
+    pub temperature: f64,
+    /// The slope of the map's elevation at the point: the gradient of the bilinear elevation over
+    /// a texel's nominal width (rise over run, as the build's `slope` makes the texels' own).
+    pub slope: f64,
+}
+
+/// What can be at any point of a block of the map (#294): the distinct Biomes that can weigh
+/// there (those of the texels that the points are interpolated between), the coldest the
+/// temperature can be and the steepest that [`Blend::slope`] can be. At most 16 Biomes
+/// ([`WorldMap::ground_over`]).
+#[derive(Clone, Copy, Debug)]
+pub struct GroundSet {
+    ids: [BiomeId; 16],
+    len: usize,
+    /// The least temperature of the texels, in degrees Celsius.
+    pub coldest: f64,
+    /// The greatest slope: that of the steepest cell.
+    pub steepest: f64,
+    /// What the four Biomes of the cell weigh over the box, if the box is in one cell.
+    pub cell: Option<CellBox>,
+}
+
+impl GroundSet {
+    /// The Biomes, each once.
+    pub fn biomes(&self) -> &[BiomeId] {
+        &self.ids[..self.len]
+    }
+
+    /// This set with the Biomes `ids` (some of its own) in place of them.
+    pub fn narrowed(&self, ids: &[BiomeId]) -> GroundSet {
+        let mut set = *self;
+        set.ids[..ids.len()].copy_from_slice(ids);
+        set.len = ids.len();
+        set
+    }
+}
+
+/// What the four texels of a cell weigh over a box in the cell ([`GroundSet::cell`]): for each,
+/// the least and the greatest of what it keeps of its bilinear weight ([`BLEND_FLOOR`]) at the
+/// corners of the box, which bound it over all of the box (it is bilinear in the cell, and the
+/// floor is monotone). The weights [`Blend::weights`] are these scaled to sum to 1.
+#[derive(Clone, Copy, Debug)]
+pub struct CellBox {
+    pub biomes: [BiomeId; 4],
+    kept_least: [f64; 4],
+    kept_most: [f64; 4],
+}
+
+impl CellBox {
+    /// The widest a box is for [`GroundSet::cell`], in cells.
+    pub const MAX_EXTENT: f64 = 0.01;
+
+    /// The Biomes that a column over the box can take if the mixing noise it picks by (see
+    /// `planet::surface`) is in `[low, high]` everywhere over the box, and how many: a Biome with
+    /// a weight is taken where the noise is from the sum of the weights before it to the sum with
+    /// its own, and the last one with a weight takes the noise above the whole sum. A Biome that
+    /// cannot be taken is left out, and one that perhaps can is in.
+    pub fn picked(&self, low: f64, high: f64) -> ([BiomeId; 4], usize) {
+        // A weight is what is kept over the total kept: at least the least kept over the greatest
+        // total, and at most the greatest kept over the least total (which is above 0: the
+        // bilinear weights sum to 1, so one is over a quarter, and the floor is a fifth).
+        let total_most: f64 = self.kept_most.iter().sum();
+        let total_least: f64 = self.kept_least.iter().sum();
+        let least = self.kept_least.map(|k| k / total_most);
+        let most = self.kept_most.map(|k| (k / total_least).min(1.0));
+        let mut found = ([BiomeId(0); 4], 0);
+        let (mut start_least, mut end_most) = (0.0, 0.0);
+        for k in 0..4 {
+            end_most += most[k];
+            if self.kept_most[k] > 0.0 {
+                // The last Biome with a weight has no end: it takes all above the sum.
+                let last = self.kept_least[k + 1..].iter().all(|&l| l <= 0.0);
+                let end = if last { f64::INFINITY } else { end_most };
+                if high >= start_least - 1e-9 && low < end + 1e-9 {
+                    found.0[found.1] = self.biomes[k];
+                    found.1 += 1;
+                }
+            }
+            start_least += least[k];
+        }
+        found
+    }
+}
+
+/// A texel as the ground blend reads it: its fields, Biome and temperature byte.
+type Corner = ([f64; 3], BiomeId, u8);
+
+/// What the bilinear weight of a texel falls short by before it counts in the mix of Biomes: a
+/// texel weighs `max(0, w - BLEND_FLOOR)` (then the four are scaled to sum to 1). The Biomes
+/// then mix in a band across the middle of the cell, 60% of its width at most (between two
+/// centres, from 0.2 to 0.8 of the way: 147 m of a texel's 245 m), and a Biome has no say over
+/// the rest, which is what lets a brick of ground away from a border be decided by the
+/// bounds ([`WorldMap::ground_over`]). It is below a quarter, the weight of each of four texels at
+/// the middle of a cell, so a sum of the four is never zero.
+pub const BLEND_FLOOR: f64 = 0.2;
+
+/// The bilinear weights of the four texels of a cell at `(fx, fy)` in it, in the order of
+/// [`Blend::biomes`].
+fn bilinear_weights(fx: f64, fy: f64) -> [f64; 4] {
+    [
+        (1.0 - fx) * (1.0 - fy),
+        fx * (1.0 - fy),
+        (1.0 - fx) * fy,
+        fx * fy,
+    ]
+}
+
+/// What each texel weighs at `(fx, fy)` before the four are scaled to sum to 1: the bilinear
+/// weight less [`BLEND_FLOOR`], not below 0.
+fn kept_weights(fx: f64, fy: f64) -> [f64; 4] {
+    bilinear_weights(fx, fy).map(|w| (w - BLEND_FLOOR).max(0.0))
+}
+
+impl Blend {
+    fn new(corners: [Corner; 4], fx: f64, fy: f64, chord: f64) -> Blend {
+        let bilinear = bilinear_weights(fx, fy);
+        let byte: f64 = bilinear
+            .iter()
+            .zip(&corners)
+            .map(|(w, c)| w * f64::from(c.2))
+            .sum();
+        let kept = kept_weights(fx, fy);
+        let total: f64 = kept.iter().sum();
+        let [e00, e10, e01, e11] = corners.map(|c| c.0[0]);
+        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        let (dx, dy) = (
+            lerp(e10 - e00, e11 - e01, fy),
+            lerp(e01 - e00, e11 - e10, fx),
+        );
+        Blend {
+            biomes: corners.map(|c| c.1),
+            weights: kept.map(|w| w / total),
+            temperature: biomes::TEMPERATURE_MIN
+                + byte * (biomes::TEMPERATURE_MAX - biomes::TEMPERATURE_MIN) / 255.0,
+            slope: (dx * dx + dy * dy).sqrt() / chord,
+        }
+    }
 }
 
 impl ElevationCell {
     /// What [`WorldMap::fields_at`] says of `direction`, by the same sums, if it is in this cell;
     /// else `None`.
     pub fn fields_at(&self, direction: [f64; 3]) -> Option<Fields> {
+        self.fields_and_blend_at(direction)
+            .map(|(fields, _)| fields)
+    }
+
+    /// [`ElevationCell::fields_at`] and what [`WorldMap::fields_and_blend_at`] says of the Biomes
+    /// there, if `direction` is in this cell.
+    pub fn fields_and_blend_at(&self, direction: [f64; 3]) -> Option<(Fields, Blend)> {
         let (face, x, y) = position(self.size, direction);
         let (x, y) = (x - 0.5, y - 0.5);
         let (i, j) = (x.floor() as i32, y.floor() as i32);
@@ -358,11 +521,15 @@ impl ElevationCell {
         let [a00, a10, a01, a11] = self.a;
         let [elevation, rough, drainage] =
             std::array::from_fn(|k| lerp(lerp(a00[k], a10[k], fx), lerp(a01[k], a11[k], fx), fy));
-        Some(Fields {
-            elevation,
-            rough,
-            drainage,
-        })
+        let corners = std::array::from_fn(|k| (self.a[k], self.biomes[k].0, self.biomes[k].1));
+        Some((
+            Fields {
+                elevation,
+                rough,
+                drainage,
+            },
+            Blend::new(corners, fx, fy, self.chord),
+        ))
     }
 }
 
@@ -785,6 +952,149 @@ impl WorldMap {
         }
     }
 
+    /// A texel's nominal width in Voxels: a quarter of a great circle over a face's texels, as the
+    /// build's `slope` takes it, the run of a [`Blend::slope`].
+    fn chord(&self) -> f64 {
+        f64::from(self.radius) * std::f64::consts::FRAC_PI_2 / f64::from(self.size)
+    }
+
+    /// The fields, Biome and temperature byte of texel `(i, j)` of `face`, where either may be one
+    /// beyond the face's edge: across it, and at a cube corner the fields' mean of the three
+    /// around it (as [`WorldMap::fields_beyond`]) and the Biome and temperature of the texel
+    /// that is inside.
+    fn corner_beyond(&self, face: usize, i: i32, j: i32) -> Corner {
+        let last = self.size as i32 - 1;
+        let (inner_i, inner_j) = (i.clamp(0, last), j.clamp(0, last));
+        let (ci, cj) = (inner_i as u32, inner_j as u32);
+        let at = match (i != inner_i, j != inner_j) {
+            (false, false) | (true, true) => (face, ci, cj),
+            (true, false) => step(self.size, face, ci, cj, usize::from(i > 0)),
+            (false, true) => step(self.size, face, ci, cj, 2 + usize::from(j > 0)),
+        };
+        let texel = self.texel(at.0, at.1, at.2);
+        (
+            self.fields_beyond(face, i, j),
+            texel.biome,
+            texel.temperature,
+        )
+    }
+
+    /// What the ground of the ray from the Planet's centre along `direction` is made of, and the
+    /// fields there: [`WorldMap::fields_at`] and [`Blend`] with one lookup of the position.
+    pub fn fields_and_blend_at(&self, direction: [f64; 3]) -> (Fields, Blend) {
+        let (face, x, y) = position(self.size, direction);
+        let (x, y) = (x - 0.5, y - 0.5);
+        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (fx, fy) = (x - f64::from(i), y - f64::from(j));
+        let at = |di, dj| self.corner_beyond(face, i + di, j + dj);
+        let corners = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
+        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        let [a00, a10, a01, a11] = corners.map(|c| c.0);
+        let [elevation, rough, drainage] =
+            std::array::from_fn(|k| lerp(lerp(a00[k], a10[k], fx), lerp(a01[k], a11[k], fx), fy));
+        (
+            Fields {
+                elevation,
+                rough,
+                drainage,
+            },
+            Blend::new(corners, fx, fy, self.chord()),
+        )
+    }
+
+    /// What can be at any point in the hull of `directions` ([`GroundSet`]): the texels that the
+    /// box's points are interpolated between. `None` if the box is not over one face or is
+    /// more than three cells across.
+    pub fn ground_over(&self, directions: &[[f64; 3]]) -> Option<GroundSet> {
+        let mut places = directions.iter().map(|&d| position(self.size, d));
+        let (face, x, y) = places.next().expect("directions must not be empty");
+        // The box in the cells' coordinates (a texel's centre is a whole number).
+        let (mut x0, mut x1, mut y0, mut y1) = (x - 0.5, x - 0.5, y - 0.5, y - 0.5);
+        for (f, x, y) in places {
+            if f != face {
+                return None;
+            }
+            (x0, x1) = (x0.min(x - 0.5), x1.max(x - 0.5));
+            (y0, y1) = (y0.min(y - 0.5), y1.max(y - 0.5));
+        }
+        let (i0, i1, j0, j1) = (
+            x0.floor() as i32,
+            x1.floor() as i32,
+            y0.floor() as i32,
+            y1.floor() as i32,
+        );
+        // The cells from `i0` to `i1` read the texels from `i0` to `i1 + 1`.
+        if i1 + 1 - i0 > 3 || j1 + 1 - j0 > 3 {
+            return None;
+        }
+        let mut set = GroundSet {
+            ids: [BiomeId(0); 16],
+            len: 0,
+            coldest: f64::INFINITY,
+            steepest: 0.0,
+            cell: None,
+        };
+        let chord = self.chord();
+        let corner = |i, j| self.corner_beyond(face, i, j);
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let [c00, c10, c01, c11] =
+                    [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| corner(i + di, j + dj));
+                // Where the box is in the cell, and so the greatest weight each texel has in it:
+                // the bilinear weight at the point of the box nearest the texel.
+                let (fx0, fx1) = (
+                    (x0 - f64::from(i)).clamp(0.0, 1.0),
+                    (x1 - f64::from(i)).clamp(0.0, 1.0),
+                );
+                let (fy0, fy1) = (
+                    (y0 - f64::from(j)).clamp(0.0, 1.0),
+                    (y1 - f64::from(j)).clamp(0.0, 1.0),
+                );
+                let nearest = [
+                    (fx0, fy0),
+                    (1.0 - fx1, fy0),
+                    (fx0, 1.0 - fy1),
+                    (1.0 - fx1, 1.0 - fy1),
+                ];
+                for (c, (ax, ay)) in [c00, c10, c01, c11].into_iter().zip(nearest) {
+                    // A slack for the sums of the weights that the points of the box are
+                    // read with.
+                    if (1.0 - ax) * (1.0 - ay) > BLEND_FLOOR - 1e-6 && !set.biomes().contains(&c.1)
+                    {
+                        set.ids[set.len] = c.1;
+                        set.len += 1;
+                    }
+                    set.coldest = set.coldest.min(biomes::temperature_celsius(c.2));
+                }
+                // A bilinear cell's gradient is at most the greater difference along each axis.
+                let dx = (c10.0[0] - c00.0[0]).abs().max((c11.0[0] - c01.0[0]).abs());
+                let dy = (c01.0[0] - c00.0[0]).abs().max((c11.0[0] - c10.0[0]).abs());
+                set.steepest = set.steepest.max((dx * dx + dy * dy).sqrt() / chord);
+            }
+        }
+        // In one cell and small in it, the weights of its Biomes are bounded by those at the
+        // corners of the box (a bilinear weight is least and greatest at a corner).
+        if i0 == i1 && j0 == j1 && x1 - x0 <= CellBox::MAX_EXTENT && y1 - y0 <= CellBox::MAX_EXTENT
+        {
+            let [c00, c10, c01, c11] =
+                [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| corner(i0 + di, j0 + dj));
+            let (fx0, fx1) = (x0 - f64::from(i0), x1 - f64::from(i0));
+            let (fy0, fy1) = (y0 - f64::from(j0), y1 - f64::from(j0));
+            let at =
+                [(fx0, fy0), (fx1, fy0), (fx0, fy1), (fx1, fy1)].map(|(x, y)| kept_weights(x, y));
+            set.cell = Some(CellBox {
+                biomes: [c00.1, c10.1, c01.1, c11.1],
+                kept_least: std::array::from_fn(|k| {
+                    at.iter().map(|w| w[k]).fold(f64::INFINITY, f64::min)
+                }),
+                kept_most: std::array::from_fn(|k| {
+                    at.iter().map(|w| w[k]).fold(f64::NEG_INFINITY, f64::max)
+                }),
+            });
+        }
+        Some(set)
+    }
+
     /// The texel one step from `(face, i, j)`: `side` 0 and 1 are `i - 1` and `i + 1`, 2 and 3 are
     /// `j - 1` and `j + 1`, across a face's edge onto the adjacent face. For tools that walk the map
     /// (the debug images and the statistics of `examples/world_map.rs`).
@@ -951,6 +1261,11 @@ impl WorldMap {
                 i: i0,
                 j: j0,
                 a: [a00, a10, a01, a11],
+                biomes: [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| {
+                    let (_, biome, temperature) = self.corner_beyond(face, i0 + di, j0 + dj);
+                    (biome, temperature)
+                }),
+                chord: self.chord(),
             }
         })
     }

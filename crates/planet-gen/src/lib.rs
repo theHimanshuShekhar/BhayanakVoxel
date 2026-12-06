@@ -40,8 +40,10 @@ pub use caves::Tube;
 /// canyon's walls at 120 m, so the canyon family is 0.78% of the land and the valleys 0.84%
 /// (#292, the owner's decision): the map's family changed, and the roughness and strata with it.
 /// 13 has the Climate and the Biome table (#293): every texel's Biome is a row of `biomes.toml`,
-/// and the ground under it is the row's.
-pub const GENERATOR_VERSION: u32 = 13;
+/// and the ground under it is the row's. 14 blends the Biomes where they meet and gives each
+/// its surface, strata, bedrock and bank, with bare rock on steep ground, snow above the snowline
+/// and the warm shelf's reef (#294).
+pub const GENERATOR_VERSION: u32 = 14;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

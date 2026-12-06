@@ -115,6 +115,9 @@ fn has(o: Octave, size: f64) -> bool {
 #[derive(Default)]
 pub(crate) struct Cache {
     corners: [Option<Corners>; OCTAVES.len()],
+    /// The corners of the octaves of the Biomes' mixing noise and the reef's patches
+    /// (`planet::surface`, #294).
+    pub(crate) mix: [Option<Corners>; 5],
     sums: Vec<Option<([i32; 3], f64)>>,
     /// The rivers and lakes near the points asked for (#292): for one brick, those that can reach
     /// it (`Some(None)` when none can), made once with its bounds; else those near the last point,

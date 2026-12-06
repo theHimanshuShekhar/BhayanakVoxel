@@ -71,7 +71,7 @@ pub(crate) const REACH: f64 = 190.0;
 const THICK_MAX: f64 = 128.0;
 /// Lakes' water reaches this many texel-chords from the lake texel's centre.
 const LAKE_REACH: f64 = 1.25;
-/// How deep the bank Material goes, in Voxels: 50 cm.
+/// How deep the bank Material goes, in Voxels: 50 cm. The Material is the Biome's own `bank` (#294).
 pub(crate) const BANK_DEPTH: f64 = 0.5 * VPM;
 
 /// `2^(k/32)` for `k` in 0 to 31, by repeated multiplication (no `powf`).

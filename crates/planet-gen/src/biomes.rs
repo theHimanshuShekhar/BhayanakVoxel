@@ -73,6 +73,7 @@ struct RowDef {
     bank: String,
     roughness: f64,
     sea_ice: bool,
+    reef_depth: f64,
     formations: Vec<Allowance>,
     plants: Vec<Allowance>,
 }
@@ -112,6 +113,9 @@ pub struct Biome {
     pub roughness: f64,
     /// Whether the water over it is frozen with 60 cm of sea ice.
     pub sea_ice: bool,
+    /// How shallow the sea floor must be for a reef to grow on it, in Voxels: 0 for a row with no
+    /// reef (#294).
+    pub reef_depth: i32,
     pub formations: Vec<Allowance>,
     pub plants: Vec<Allowance>,
 }
@@ -192,6 +196,9 @@ pub fn choice_key() -> u64 {
         (h ^ v).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
+
+/// How thick the snow is above the snowline, in Voxels: 60 cm, as the Glacial peaks' own (#294).
+pub const SNOW_DEPTH: i32 = voxels(0.6);
 
 /// The family whose rows a texel of `family` chooses among: a plateau takes the plains and a
 /// canyon the valley until wave 2 has rows of its own (owner, 2026-11-28).
@@ -281,6 +288,13 @@ impl BiomeTable {
             if def.sea_ice && family != Family::Ocean {
                 return Err(bad("only an ocean row can have sea ice".into()));
             }
+            if !within(def.reef_depth, 0.0, 12_000.0)
+                || (family != Family::Ocean && def.reef_depth != 0.0)
+            {
+                return Err(bad(
+                    "reef_depth is 0, or for an ocean row up to 12000".into()
+                ));
+            }
             let mut strata = vec![
                 (voxels(def.surface_depth), material(&def.surface)?),
                 (voxels(def.subsoil_depth), material(&def.subsoil)?),
@@ -290,6 +304,7 @@ impl BiomeTable {
             }
             let bedrock = material(&def.bedrock)?;
             strata.push((STRATA_DEPTH, bedrock));
+
             // Each layer must end below the one above, in whole Voxels, and above the strata's end;
             // the bedrock is what is left, so the one before it ends before the end.
             let mut above = 0;
@@ -316,6 +331,7 @@ impl BiomeTable {
                 strata,
                 roughness: def.roughness,
                 sea_ice: def.sea_ice,
+                reef_depth: voxels(def.reef_depth),
                 formations: def.formations.clone(),
                 plants: def.plants.clone(),
             });
@@ -459,6 +475,7 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&row.bank.0.to_le_bytes());
         push(&def.roughness.to_bits().to_le_bytes());
         push(&[u8::from(row.sea_ice)]);
+        push(&def.reef_depth.to_bits().to_le_bytes());
         for list in [&row.formations, &row.plants] {
             push(&(list.len() as u64).to_le_bytes());
             for a in list {
