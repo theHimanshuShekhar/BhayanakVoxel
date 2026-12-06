@@ -32,6 +32,7 @@ mod ridged;
 
 use brick_store::VOXELS_PER_METRE;
 
+use crate::Corners;
 use crate::detail::ridged::Ridged;
 use crate::noise::{
     GRADIENT_BOUND, GradientCache, HESSIAN_BOUND, Linear, VALUE_BOUND, centre_gradient_hessian,
@@ -177,6 +178,9 @@ fn has(o: Octave, size: f64) -> bool {
 #[derive(Default)]
 pub(crate) struct Cache {
     corners: [GradientCache; OCTAVES.len()],
+    /// The corners of the octaves of the Biomes' mixing noise and the reef's patches
+    /// (`planet::surface`, #294).
+    pub(crate) mix: [Option<Corners>; 5],
     /// The octaves' sum and, when it has been asked for, the ridged layer's, at a lattice point.
     sums: Vec<Option<Sum>>,
     ridged: ridged::Cache,

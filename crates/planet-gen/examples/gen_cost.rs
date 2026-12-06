@@ -27,6 +27,10 @@
 //!    order): a ring half land and half sea;
 //! 4. **a river** (#292), at the land texel in the middle of the big rivers (drainage 160) in the
 //!    map's order, where bricks sample a river: the cost of the channels, which the others do not see.
+//! 5. **a border** (#294), at the middle between two land texels of different Biomes (the middle
+//!    one in the map's order that has no river or lake in either): where the Biomes mix, so
+//!    bricks are worked out Voxel by Voxel more than anywhere else, the dearest ground of the
+//!    blend. The ring of a texel's centre (all of the sets above) is in the one Biome.
 //!
 //! 5. **steep ground** (#295): balls of [`BALL`] bricks' radius, air and all, round the ground of
 //!    the [`BALL_SITES`] steepest of [`SITES`] texel sites spread over the land above
@@ -142,9 +146,9 @@ struct Measured {
     micros: Vec<f64>,
     /// The CPU time of each run, in µs a brick, where the system says it (see [`cpu_seconds`]).
     cpu: Vec<f64>,
-    /// How many of the bricks made the bounds on the ground could not decide, so that they were
-    /// worked out Voxel by Voxel (the cost of the layers of detail is in this share).
-    undecided: usize,
+    /// How many of the bricks made were worked out Voxel by Voxel, and not decided by the
+    /// shortcuts (#294): the rest are the share that the bounds decide.
+    worked_out: usize,
 }
 
 impl Measured {
@@ -198,7 +202,6 @@ fn measure(
     let coords: Vec<_> = all.iter().copied().step_by(stride).collect();
     let mut micros = Vec::with_capacity(runs);
     let mut cpu = Vec::new();
-    let before = planet_gen::planet::evaluated_bricks();
     for run in 0..runs {
         let (started, cpu_started) = (Instant::now(), cpu_seconds());
         for &coord in &coords {
@@ -217,7 +220,6 @@ fn measure(
                 .map_or(String::new(), |c| format!(", {c:.2} us of CPU"))
         );
     }
-    let undecided = (planet_gen::planet::evaluated_bricks() - before) / runs;
     let mut scans: Vec<f64> = (0..runs)
         .map(|_| {
             let started = Instant::now();
@@ -249,7 +251,13 @@ fn measure(
         times[times.len() / 2]
     };
     let water_micros = (each(&wet), each(&dry));
+    let before = planet_gen::planet::bricks_worked_out();
+    for &coord in &coords {
+        std::hint::black_box(planet.brick(coord));
+    }
+    let worked_out = planet_gen::planet::bricks_worked_out() - before;
     Measured {
+        worked_out,
         name,
         height_m,
         bricks: coords.len(),
@@ -262,7 +270,6 @@ fn measure(
             .count(),
         micros,
         cpu,
-        undecided,
     }
 }
 
@@ -276,15 +283,30 @@ fn ground_of(planet: &Planet, face: usize, i: u32, j: u32) -> [f64; 3] {
     up.map(|u| u * radius)
 }
 
+/// The ground above the middle between texel `(face, i, j)` and the next along `i`.
+fn between(planet: &Planet, face: usize, i: u32, j: u32) -> [f64; 3] {
+    let map = planet.map();
+    let (a, b) = (
+        map.texel_direction(face, i, j),
+        map.texel_direction(face, i + 1, j),
+    );
+    let middle = [0, 1, 2].map(|k| a[k] + b[k]);
+    let length = middle.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let up = middle.map(|d| d / length);
+    let radius = planet.sea_radius() + planet.ground_height(up);
+    up.map(|u| u * radius)
+}
+
 /// The texel of the highest elevation (the first in the map's order), and the land texel in the
 /// middle of the coastal ones in the map's order, both of whole-map scans on one thread (a few
 /// tens of ms at 2048).
-fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 3] {
+fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 4] {
     let size = map.size();
     let mut highest = (0, 0, 0);
     let mut high = i16::MIN;
     let mut coast = Vec::new();
     let mut rivers = Vec::new();
+    let mut borders = Vec::new();
     for face in 0..6 {
         for j in 0..size {
             for i in 0..size {
@@ -296,6 +318,17 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 3] {
                 // A big river (drainage 160, 1 000 texels) on land with no lake (#292).
                 if texel.elevation >= SEA_LEVEL && texel.drainage >= 160 && texel.lake == NO_LAKE {
                     rivers.push((face, i, j));
+                }
+                if i + 1 < size && texel.elevation >= SEA_LEVEL && texel.drainage < 100 {
+                    let next = map.texel(face, i + 1, j);
+                    if next.biome != texel.biome
+                        && next.elevation >= SEA_LEVEL
+                        && next.drainage < 100
+                        && next.lake == NO_LAKE
+                        && texel.lake == NO_LAKE
+                    {
+                        borders.push((face, i, j));
+                    }
                 }
                 if texel.elevation < SEA_LEVEL || i == 0 || j == 0 || i + 1 == size || j + 1 == size
                 {
@@ -312,7 +345,8 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 3] {
     }
     let coast = coast.get(coast.len() / 2).copied().unwrap_or(highest);
     let river = rivers.get(rivers.len() / 2).copied().unwrap_or(highest);
-    [highest, coast, river]
+    let border = borders.get(borders.len() / 2).copied().unwrap_or(highest);
+    [highest, coast, river, border]
 }
 
 /// The steep set (#295): the balls of bricks round the ground of the steepest sites, and the first
@@ -415,7 +449,7 @@ fn main() {
             "stretched"
         }
     );
-    let [highest, coast, river] = fixed_places(&map);
+    let [highest, coast, river, border] = fixed_places(&map);
     let planet = Planet::new(map);
     let spawn = planet.spawn(options.reach);
     {
@@ -450,6 +484,10 @@ fn main() {
             let at = ground_of(&planet, river.0, river.1, river.2);
             ("river", at, ring(at))
         },
+        {
+            let at = between(&planet, border.0, border.1, border.2);
+            ("border", at, ring(at))
+        },
         ("steep", steep_at, steep_bricks),
     ];
     println!(
@@ -468,11 +506,11 @@ fn main() {
         .collect();
     println!();
     println!(
-        "set          bricks     median us  mean us  least   most    height  with water near  of it: the scan us  undecided  cpu us"
+        "set          bricks     median us  mean us  least   most    height  with water near  of it: the scan us  decided by bounds  cpu us"
     );
     for m in &measured {
         println!(
-            "{:<12} {:>9}  {:>9.2}  {:>7.2}  {:>5.2}  {:>5.2}  {:>6.0} m  {:>5.1}%  {:>17.2}  {:>8.1}%  {:>6.2}{}",
+            "{:<12} {:>9}  {:>9.2}  {:>7.2}  {:>5.2}  {:>5.2}  {:>6.0} m  {:>5.1}%  {:>17.2}  {:>9.1}%  {:>6.2}{}",
             m.name,
             m.full,
             m.median(),
@@ -482,7 +520,7 @@ fn main() {
             m.height_m,
             100.0 * m.near_water as f64 / m.bricks as f64,
             m.scan_micros,
-            100.0 * m.undecided as f64 / m.bricks as f64,
+            100.0 * (1.0 - m.worked_out as f64 / m.bricks as f64),
             m.cpu_median(),
             if m.name == "spawn ring" {
                 "  <- gated"
@@ -517,14 +555,14 @@ fn json(options: &Options, measured: &[Measured]) -> String {
         .iter()
         .map(|m| {
             format!(
-                "    {{\"name\": \"{}\", \"bricks\": {}, \"bricks_made\": {}, \"ground_height_m\": {:.1}, \"near_water\": {}, \"scan_us_per_brick\": {:.3}, \"undecided\": {}, \"cpu_us_per_brick_median\": {:.3}, \"us_per_brick\": {{\"median\": {:.3}, \"mean\": {:.3}, \"least\": {:.3}, \"most\": {:.3}, \"runs\": [{}]}}}}",
+                "    {{\"name\": \"{}\", \"bricks\": {}, \"bricks_made\": {}, \"ground_height_m\": {:.1}, \"near_water\": {}, \"scan_us_per_brick\": {:.3}, \"worked_out\": {}, \"cpu_us_per_brick_median\": {:.3}, \"us_per_brick\": {{\"median\": {:.3}, \"mean\": {:.3}, \"least\": {:.3}, \"most\": {:.3}, \"runs\": [{}]}}}}",
                 m.name,
                 m.full,
                 m.bricks,
                 m.height_m,
                 m.near_water,
                 m.scan_micros,
-                m.undecided,
+                m.worked_out,
                 m.cpu_median(),
                 m.median(),
                 m.mean(),

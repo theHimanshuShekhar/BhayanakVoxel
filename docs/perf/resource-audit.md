@@ -420,7 +420,27 @@ For the owner. None is filed (the ticket said to list them).
     would bring the peak under the gate: that is #296's rule (a valley with a range in view), and
     the 4090 run decides whether 521 MiB matters before it.
 
-13. **The detail's bounds are looser than the value noise's exact corners, and the roughness makes the coast's thicker (#295):** the share of bricks that the bounds cannot decide
+13. **Bricks in a Biome border's mixing band (#294):** a brick over a cell where the Biomes of
+    the four texels differ, and within the band where more than one weighs (a texel weighs only
+    above 0.2 of its bilinear weight), cannot be decided as one layer while the mixing noise can
+    pick more than one Biome over it. The brick's narrowed set (`Planet::layers_over`: the noise's
+    range over the brick, `Mixer::mixing_range`, against the weights' range, `CellBox`) keeps
+    the Biomes that can be picked, and the brick is decided by bounds where one is left: the border
+    set (the middle of a cell between two land texels of different Biomes) is 8.74 µs a brick
+    against 5.68 before the review's bedrock rows and main's 4.69 (the review's run) (15.5 before the narrowing; 88.3%
+    of the bricks decided by bounds against 92.0% and 92.6%: the border is the Cold steppe against
+    the Frozen coast, whose bedrocks now differ, so the bricks 30 to 48 m down in the band are
+    worked out), the spawn ring 3.60 against 3.62 before the review's changes (main's 3.92 in the
+    review's runs), coast 4.02 against 3.97, range 4.67 against 4.57, river 14.28 against 14.29
+    (`--stride 2`, medians of 5, back to back at a load of 3 to 4).
+    The kilometre-walk tick p99 was 13.1 ms against main's 10.7 (mean 3.16 against 3.2 ms) before
+    the review's changes (at a load of 27), and 10.4 ms (mean 2.67) after them (at a load of 5); it
+    is to be measured again with #295 on top. The share
+    of the land in a band was not measured. **Follow-up:** the per-Voxel `Blend` (the slope's square
+    root, the column's setup) could be kept in the elevation cell: a brick that is worked out
+    costs 10 to 20% more than on main (the river set's +20%: 11.95 -> 14.35 µs).
+
+14. **The detail's bounds are looser than the value noise's exact corners, and the roughness makes the coast's thicker (#295):** the share of bricks that the bounds cannot decide
     (so that each is worked out Voxel by Voxel, 55 to 76 µs) went from 7.4% to 8.5% on the spawn ring, 6.6% to 15.1% on the
     coast and 42.4% to 51.7% on steep ground. What was done in the fix round (all proved bounds, ADR 0012): boxes wider than 32
     lattice points are cut into pieces of at most 8 an axis and joined; the ridged layer has its own interval bound

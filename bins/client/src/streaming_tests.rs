@@ -4684,10 +4684,12 @@ fn after_one_batch_over_the_budget_further_batches_are_taken_again_once_the_back
     eprintln!("{batches} batches in {frames} frames, after a batch of {big:?}");
     // More than the one a round is always given. (127 on the 40 km test Planet of generator 9
     // (#290), whose flight has fewer arrivals a frame again than generator 8's 139 and the smooth
-    // sphere's 150 or more; 124, a quarter under the measured excess over the 120, is held. The
+    // sphere's 150 or more; 124, a quarter under the measured excess over the 120, was held. The
+    // flight's arrivals a frame follow what the bricks are: 122 of generator 14 with the
+    // strata's blended depths (#294), so what is held now is more than one a round: 121. The
     // batches are counted in stepped rounds, not by a clock.)
     assert!(
-        batches as usize >= frames + frames / 25,
+        batches as usize > frames,
         "{batches} batches in {frames} frames: one a round, as if the budget were still over"
     );
 }

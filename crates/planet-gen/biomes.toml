@@ -30,12 +30,19 @@
 #   subsoil        the Material under it, down to `subsoil_depth` metres below the ground.
 #   strata         bands below the subsoil, each `{ to = metres below the ground, material }`.
 #   bedrock        the Material from the last band down to the strata's end (48 m,
-#                  `planet::STRATA_DEPTH`); deep rock lies below.
+#                  `planet::STRATA_DEPTH`); deep rock lies below. Granite in a range, basalt on
+#                  the deep sea floor, sandstone or limestone in sediment (#294); also what a
+#                  steep slope shows.
 #                  Depths increase: surface < subsoil < each band < 48.
-#   bank           the Material of river banks and lake shores (used from #292, #294).
+#   bank           the Material of the river banks and lake shores in the row (#294): the top 50 cm
+#                  by the water, where a river or lake is near.
 #   roughness      how rough the ground between the texels is made, a share of 0..1 (`detail`):
 #                  sand and snow are smoothed, jagged ground is not.
-#   sea_ice        an ocean row whose water is frozen over with 60 cm of ice (`planet::ICE_THICKNESS`).
+#   sea_ice        an ocean row whose water is frozen over with 60 cm of ice
+#                  (`planet::ICE_THICKNESS`).
+#   reef_depth     an ocean row's reef: in metres, how shallow the sea floor is for the surface to
+#                  be reef, in patches (`planet::surface`, #294); 0 for a row with none, which is
+#                  every row but the warm shelf's.
 #   formations     the Formations the row allows, `{ kind, density }`; empty until group B (#297).
 #   plants         the Plants it grows, `{ kind, density }`; empty until #205.
 #
@@ -52,13 +59,14 @@ variant = []
 min_depth = 0.0
 surface = "snow"
 surface_depth = 0.6
-subsoil = "ice"
+subsoil = "packed ice"
 subsoil_depth = 4.0
 strata = [{ to = 10.0, material = "gravel" }]
 bedrock = "granite"
 bank = "gravel"
 roughness = 0.8
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -78,6 +86,7 @@ bedrock = "granite"
 bank = "gravel"
 roughness = 0.85
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -97,6 +106,7 @@ bedrock = "granite"
 bank = "gravel"
 roughness = 0.9
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -116,6 +126,7 @@ bedrock = "granite"
 bank = "mud"
 roughness = 0.85
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -135,6 +146,7 @@ bedrock = "granite"
 bank = "sand"
 roughness = 0.75
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -152,10 +164,11 @@ surface_depth = 0.5
 subsoil = "soil"
 subsoil_depth = 5.0
 strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
-bedrock = "shale"
+bedrock = "limestone"
 bank = "mud"
 roughness = 0.8
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -166,15 +179,16 @@ temperature = -3.0
 moisture = 0.55
 variant = []
 min_depth = 0.0
-surface = "moss"
+surface = "podzol"
 surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 3.0
 strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
-bedrock = "granite"
+bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -190,10 +204,11 @@ surface_depth = 0.8
 subsoil = "mud"
 subsoil_depth = 4.0
 strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
-bedrock = "shale"
+bedrock = "limestone"
 bank = "mud"
 roughness = 0.7
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -209,10 +224,11 @@ surface_depth = 0.5
 subsoil = "soil"
 subsoil_depth = 2.0
 strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
-bedrock = "granite"
+bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -228,10 +244,11 @@ surface_depth = 1.0
 subsoil = "sandstone"
 subsoil_depth = 14.0
 strata = [{ to = 30.0, material = "limestone" }]
-bedrock = "shale"
+bedrock = "sandstone"
 bank = "red sand"
 roughness = 0.65
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -249,10 +266,11 @@ surface_depth = 0.4
 subsoil = "soil"
 subsoil_depth = 4.0
 strata = [{ to = 12.0, material = "clay" }, { to = 30.0, material = "limestone" }]
-bedrock = "shale"
+bedrock = "limestone"
 bank = "mud"
 roughness = 0.85
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -268,10 +286,11 @@ surface_depth = 0.4
 subsoil = "soil"
 subsoil_depth = 6.0
 strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
-bedrock = "shale"
+bedrock = "limestone"
 bank = "mud"
 roughness = 0.85
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -287,10 +306,11 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 5.0
 strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
-bedrock = "shale"
+bedrock = "limestone"
 bank = "mud"
 roughness = 0.85
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -306,10 +326,11 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 3.0
 strata = [{ to = 10.0, material = "clay" }, { to = 30.0, material = "sandstone" }]
-bedrock = "shale"
+bedrock = "sandstone"
 bank = "sand"
 roughness = 0.85
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -325,10 +346,11 @@ surface_depth = 1.0
 subsoil = "sandstone"
 subsoil_depth = 12.0
 strata = [{ to = 30.0, material = "limestone" }]
-bedrock = "shale"
+bedrock = "sandstone"
 bank = "sand"
 roughness = 0.65
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -344,10 +366,11 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 2.0
 strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
-bedrock = "granite"
+bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.85
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -360,13 +383,14 @@ variant = []
 min_depth = 0.0
 surface = "snow"
 surface_depth = 0.6
-subsoil = "ice"
+subsoil = "packed ice"
 subsoil_depth = 4.0
 strata = [{ to = 10.0, material = "gravel" }, { to = 30.0, material = "shale" }]
-bedrock = "granite"
+bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -384,10 +408,11 @@ surface_depth = 1.0
 subsoil = "sandstone"
 subsoil_depth = 10.0
 strata = [{ to = 30.0, material = "limestone" }]
-bedrock = "shale"
+bedrock = "sandstone"
 bank = "sand"
 roughness = 0.7
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -407,6 +432,7 @@ bedrock = "granite"
 bank = "gravel"
 roughness = 0.9
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -419,13 +445,14 @@ variant = []
 min_depth = 0.0
 surface = "gravel"
 surface_depth = 0.5
-subsoil = "ice"
+subsoil = "packed ice"
 subsoil_depth = 3.0
 strata = [{ to = 30.0, material = "shale" }]
 bedrock = "granite"
 bank = "gravel"
 roughness = 0.8
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -443,10 +470,11 @@ surface_depth = 0.4
 subsoil = "clay"
 subsoil_depth = 6.0
 strata = [{ to = 30.0, material = "limestone" }]
-bedrock = "shale"
+bedrock = "limestone"
 bank = "sand"
 roughness = 0.85
 sea_ice = false
+reef_depth = 40.0
 formations = []
 plants = []
 
@@ -462,10 +490,11 @@ surface_depth = 0.3
 subsoil = "gravel"
 subsoil_depth = 2.5
 strata = [{ to = 8.0, material = "clay" }, { to = 30.0, material = "limestone" }]
-bedrock = "shale"
+bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.85
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -481,10 +510,11 @@ surface_depth = 0.4
 subsoil = "clay"
 subsoil_depth = 6.0
 strata = [{ to = 30.0, material = "limestone" }]
-bedrock = "shale"
+bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
 sea_ice = true
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -504,6 +534,7 @@ bedrock = "basalt"
 bank = "sand"
 roughness = 0.85
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -523,6 +554,7 @@ bedrock = "basalt"
 bank = "gravel"
 roughness = 0.85
 sea_ice = false
+reef_depth = 0.0
 formations = []
 plants = []
 
@@ -542,5 +574,6 @@ bedrock = "basalt"
 bank = "gravel"
 roughness = 0.8
 sea_ice = true
+reef_depth = 0.0
 formations = []
 plants = []
