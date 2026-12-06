@@ -178,6 +178,29 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     // was not told from the sea). And a lake of the map, with its water level with the lake's.
     ([609260, -510791, -98871], Mixed, 0x5e0738a4a0fa7e65),
     ([578665, -548821, -75548], Mixed, 0xcbac947cd83ec786),
+    // The Biomes mix at a border, and the ground takes what its Biome picked (#294): on the
+    // border of two Biomes of the map (Biome 10 and Biome 2, half way between the centres of
+    // their texels, where each weighs a half) from the sky to the strata; on the steepest ground
+    // of the map (the Glacial peaks' bedrock, a slope of 0.64) and on a summit above the
+    // snowline (snow over its strata, 5.7 km up and -27 C).
+    ([571717, -553957, -92505], Air, 0x6ab05ef9aa8b9b25),
+    ([571715, -553954, -92504], Mixed, 0xd4555976e217508c),
+    ([571714, -553954, -92504], Mixed, 0xa8f6778de422b322),
+    ([571713, -553953, -92504], Solid, 0xb3c594f58463b525),
+    ([571710, -553949, -92504], Solid, 0xb3c594f58463b525),
+    ([571688, -553929, -92500], Solid, 0xe0e4f56507851525),
+    ([481731, -624668, 163398], Air, 0x6ab05ef9aa8b9b25),
+    ([481729, -624666, 163397], Mixed, 0x8f2012e6b390d8b8),
+    ([481728, -624666, 163397], Mixed, 0xf0d35dbfce1fae66),
+    ([481727, -624664, 163397], Mixed, 0x14b03b71d1ce1ce5),
+    ([481724, -624660, 163396], Mixed, 0xaa4f410936d11362),
+    ([481706, -624637, 163390], Solid, 0x40312cd046acb525),
+    ([-280188, -526144, -554756], Air, 0x6ab05ef9aa8b9b25),
+    ([-280187, -526143, -554754], Mixed, 0x71d583bd59d95031),
+    ([-280187, -526142, -554753], Mixed, 0x432c8dcf0a90df9c),
+    ([-280187, -526141, -554752], Solid, 0xceeb28d52e1fe325),
+    ([-280185, -526138, -554749], Solid, 0xceeb28d52e1fe325),
+    ([-280175, -526118, -554728], Solid, 0x40312cd046acb525),
 ];
 
 /// Boxes of Voxels from the centre, a few caves' cubes each, that [`CAVES_GOLDEN`] hashes the

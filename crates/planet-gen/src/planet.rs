@@ -7,8 +7,11 @@
 //! sky down, a Voxel is:
 //! - **air**, or **water** if it is below sea level (static until Fluids), frozen to a thin
 //!   sea ice at the top in polar seas;
-//! - one of the biome's **strata** for [`STRATA_DEPTH`] Voxels below the ground, the topmost
-//!   being the biome's surface Material (the sea floor has strata of its own);
+//! - one of the **strata** of the Biome of the column for [`STRATA_DEPTH`] Voxels below the
+//!   ground, the topmost being the Biome's surface Material (the sea floor has strata of its
+//!   own), where the Biomes of the map's texels blend at their borders, and steep ground shows
+//!   its bedrock, the snowline its snow, a river's banks their Material and a warm shelf its reef
+//!   (`surface`, #294);
 //! - **deep rock**, below the strata, and
 //! - the glowing **molten core**, within a fifth of the radius of the centre.
 //!
@@ -1728,7 +1731,7 @@ mod tests {
     }
 
     /// The direction of the middle of the first texel for which `pick` holds, with no river or
-    /// lake near it (a bank is sand, and the tests of the strata want the biome's own surface).
+    /// lake near it (a bank is its Biome's bank Material, and the tests of the strata want the Biome's own surface).
     fn find(pick: impl Fn(&Texel) -> bool) -> [f64; 3] {
         let map = planet().map();
         (0..6)

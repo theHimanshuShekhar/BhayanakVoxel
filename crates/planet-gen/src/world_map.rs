@@ -348,10 +348,10 @@ pub struct ElevationCell {
 }
 
 /// What the ground of a point of the map is made of (#294): the Biomes of the four texels whose
-/// centres surround it, each weighed by the bilinear weight that the elevation has of that texel,
-/// so that the weights are continuous across the map (and across the cube's edges, as the
-/// elevation is) and a texel's own Biome weighs 1 at its centre; and the temperature there. See
-/// `planet::surface`.
+/// centres surround it, each weighed by the bilinear weight that the elevation has of that texel
+/// less [`BLEND_FLOOR`] (and scaled to sum to 1), so that the weights are continuous across the
+/// map (and across the cube's edges, as the elevation is) and a texel's own Biome weighs 1 at its
+/// centre and about it; and the temperature there. See `planet::surface`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Blend {
     /// The Biomes of the texels at `(i, j)`, `(i + 1, j)`, `(i, j + 1)` and `(i + 1, j + 1)`

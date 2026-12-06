@@ -3,9 +3,12 @@
 //! there.
 //!
 //! **The blend.** A point's ground is of the Biomes of the four texels whose centres surround it
-//! (the 3 by 3 texels round the one it is over: [`Blend`]), each weighed by the bilinear weight
-//! that the elevation has of its texel, so the weights are continuous across the map and a texel's
-//! centre is wholly its own Biome. The Landform settings blend with them already: the detail's
+//! ([`Blend`]), each weighed by the bilinear weight that the elevation has of its texel less
+//! [`BLEND_FLOOR`] (and then scaled to sum to 1), so the weights are continuous across the map and
+//! a texel's centre, and the fifth of the cell about it, is wholly its own Biome: the Biomes mix in
+//! a band across the cell and not over all of it, which is what lets the bounds decide the bricks
+//! that are not in the band (a ring of bricks at a texel's centre costs what it did before the
+//! blend; a brick in the band is worked out Voxel by Voxel, `gen_cost`'s border set). The Landform settings blend with them already: the detail's
 //! `rough` is the Biome's roughness baked into the texel and interpolated like the elevation, so
 //! the Relief has no step at a border (`the_relief_has_no_step_at_a_border`).
 //!
@@ -42,7 +45,7 @@ use crate::biomes::{self, BiomeId, SNOW_DEPTH, SNOWLINE_METRES};
 use crate::detail::Cache;
 use crate::rivers;
 use crate::value_noise;
-use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT};
+use crate::world_map::{BLEND_FLOOR, Blend, GroundSet, VOXELS_PER_POINT};
 
 use super::{DEEP_ROCK, SNOW, STRATA_DEPTH};
 
