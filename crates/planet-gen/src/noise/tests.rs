@@ -1234,3 +1234,45 @@ fn the_gradient_range_holds_over_a_box_and_bounds_the_noise_tightly() {
     assert!(width < 5.0 * samples_width, "{width} {samples_width}");
     assert!(lattice_linear(1, [30, 0, 0], [40, 0, 0], 32, &mut GradientCache::default()).is_none());
 }
+
+/// The expansion's bounds hold the noise at every lattice point of a box in one cell, for boxes
+/// from a point to a quarter of a cell wide (the box is not centred in its cell, and negative as
+/// often as not), and they are not far above what the box holds when the box is small.
+#[test]
+fn the_expansions_bounds_hold_at_every_lattice_point_of_a_box() {
+    let (mut checked, mut width, mut samples_width) = (0, 0.0, 0.0);
+    for k in 0..1_500u64 {
+        let cell = 1 << (4 + k % 9);
+        let low = lattice_point(k + 7_000, 1 << 20);
+        let extent = (mix(k + 91) % (cell as u64 / 4 + 1).min(24)) as i32;
+        let in_cell = |l: i32| (l | (cell - 1)) - l;
+        let high: [i32; 3] = std::array::from_fn(|a| low[a] + extent.min(in_cell(low[a])));
+        let seed = 500 + k % 7;
+        let expansion =
+            lattice_expansion(seed, low, high, cell, &mut GradientCache::default()).unwrap();
+        let (lo, hi) = expansion.bounds();
+        let (mut least, mut greatest) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut cache = GradientCache::default();
+        for x in low[0]..=high[0] {
+            for y in low[1]..=high[1] {
+                for z in low[2]..=high[2] {
+                    let n = lattice_gradient(seed, [x, y, z], cell, &mut cache);
+                    assert!(lo <= n && n <= hi, "{k}: {lo} {n} {hi}");
+                    least = least.min(n);
+                    greatest = greatest.max(n);
+                    checked += 1;
+                }
+            }
+        }
+        if cell >= 256 {
+            width += hi - lo;
+            samples_width += greatest - least;
+        }
+    }
+    assert!(checked > 10_000, "{checked}");
+    assert!(width < 6.0 * samples_width, "{width} {samples_width}");
+    // A box across two cells has none.
+    assert!(
+        lattice_expansion(1, [30, 0, 0], [40, 0, 0], 32, &mut GradientCache::default()).is_none()
+    );
+}

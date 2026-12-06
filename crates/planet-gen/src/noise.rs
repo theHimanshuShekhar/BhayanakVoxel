@@ -618,6 +618,68 @@ pub fn lattice_taylor(
     Some((value - margin, value + margin))
 }
 
+/// The noise over a box in one cell as its second-order expansion at the box's centre point: for
+/// every point `x` of the box, `noise(x) = value + g . (x - centre) + e` for some `|e| <=` [`Expansion::remainder`],
+/// where `g` is the exact [`Expansion::gradient`] at the centre. The sum of several octaves' is the
+/// sum of their values and gradients (the gradients cancel as the octaves' do), plus the sum of the
+/// remainders: tighter than the sum of each one's own range, and one evaluation of the noise and
+/// its gradient where [`lattice_linear`]'s is two passes of interval arithmetic.
+#[derive(Clone, Copy, Debug)]
+pub struct Expansion {
+    /// The noise at the box's centre lattice point.
+    pub value: f64,
+    /// Its gradient there, per lattice point.
+    pub gradient: [f64; 3],
+    /// The half-extents of the box from its centre point, in lattice points: to the farthest end.
+    pub half: [f64; 3],
+    /// How far the noise is from its linear part, at the most, with room for rounding (`value`'s
+    /// and the gradient's are the analytic ones, the points' the same formula in another order).
+    pub remainder: f64,
+}
+
+/// [`Expansion`] for the box of lattice points from `low` to `high` in one cell of `cell` points
+/// (a power of two): `None` if it is in more than one. The remainder is `½ Σ |Hᵢⱼ| rᵢ rⱼ` with each
+/// `Hᵢⱼ` at its greatest (36 on the diagonal and 42 off it, "Proven bounds"): small for a box that
+/// is a small share of the cell (`r` under about 0.02 of it), where [`lattice_taylor`] is tight too.
+pub fn lattice_expansion(
+    seed: u64,
+    low: [i32; 3],
+    high: [i32; 3],
+    cell: i32,
+    cache: &mut GradientCache,
+) -> Option<Expansion> {
+    let shift = cell.trailing_zeros();
+    if (0..3).any(|a| low[a] >> shift != high[a] >> shift) {
+        return None;
+    }
+    let centre: [i32; 3] = std::array::from_fn(|a| low[a] + (high[a] - low[a]) / 2);
+    let half: [f64; 3] =
+        std::array::from_fn(|a| f64::from((centre[a] - low[a]).max(high[a] - centre[a])));
+    let (value, gradient) = lattice_gradient_d(seed, centre, cell, cache);
+    let inverse = 1.0 / f64::from(cell);
+    let quadratic = 0.5
+        * inverse
+        * inverse
+        * (36.0 * (half[0] * half[0] + half[1] * half[1] + half[2] * half[2])
+            + 84.0 * (half[0] * half[1] + half[0] * half[2] + half[1] * half[2]));
+    Some(Expansion {
+        value,
+        gradient,
+        half,
+        remainder: quadratic * (1.0 + SLACK) + SLACK * (1.0 + value.abs()),
+    })
+}
+
+impl Expansion {
+    /// Bounds on the noise itself over the box: the value plus and minus the linear part's
+    /// greatest and the remainder (the same as [`lattice_taylor`]'s).
+    pub fn bounds(&self) -> (f64, f64) {
+        let linear: f64 = (0..3).map(|a| self.gradient[a].abs() * self.half[a]).sum();
+        let margin = linear * (1.0 + SLACK) + self.remainder;
+        (self.value - margin, self.value + margin)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Bounds over a box.
 

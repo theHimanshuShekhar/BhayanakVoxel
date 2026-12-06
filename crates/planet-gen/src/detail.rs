@@ -35,9 +35,9 @@ use brick_store::VOXELS_PER_METRE;
 use crate::Corners;
 use crate::detail::ridged::Ridged;
 use crate::noise::{
-    GRADIENT_BOUND, GradientCache, HESSIAN_BOUND, Linear, VALUE_BOUND, centre_gradient_hessian,
-    centre_plus_gradient, gradient_d, lattice_gradient, lattice_linear, lattice_range,
-    lattice_taylor,
+    Expansion, GRADIENT_BOUND, GradientCache, HESSIAN_BOUND, Linear, VALUE_BOUND,
+    centre_gradient_hessian, centre_plus_gradient, gradient_d, lattice_expansion, lattice_gradient,
+    lattice_linear, lattice_range, lattice_taylor,
 };
 use crate::rivers::Near;
 use crate::world_map::{FieldRange, Fields, VOXELS_PER_POINT, WorldMap};
@@ -380,31 +380,37 @@ impl Detail {
     /// The box of lattice points that holds the sphere of sea level's points under the box that
     /// has `corners` among its corners; `None` near the centre, where there is none to give.
     fn lattice_box(&self, corners: &[[f64; 3]]) -> Option<([i32; 3], [i32; 3])> {
-        // Where the box's points are on the sphere of sea level, in lattice points: the box that
-        // holds the corners', and room for the sphere's curve between them and the rounding.
-        let mut low = [i32::MAX; 3];
-        let mut high = [i32::MIN; 3];
+        // Where the box's points are on the sphere of sea level, in lattice points, as real
+        // numbers before the rounding to the lattice: the box that holds the corners', and room
+        // for the sphere's curve between them.
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
         for &corner in corners {
             let radius = crate::distance(corner);
             // Near the centre the directions of the box's points are not those of its corners.
             if radius < self.sea * VOXELS_PER_POINT / 2.0 {
                 return None;
             }
-            let at = self.lattice(corner, radius);
+            let scale = self.sea / radius;
             for a in 0..3 {
-                low[a] = low[a].min(at[a]);
-                high[a] = high[a].max(at[a]);
+                let at = corner[a] * scale;
+                low[a] = low[a].min(at);
+                high[a] = high[a].max(at);
             }
         }
-        let span = (0..3)
-            .map(|a| f64::from(high[a] - low[a]))
-            .fold(0.0, f64::max);
-        // The rounding of a point to its lattice point is monotone, so a point of the box is
-        // within the corners' lattice points but for the sphere's curve between them. A box that
-        // straddles two coordinate planes at a face's centre bulges across both: the cap over a
-        // box `span` wide is `span^2 / (4 sea)` deep, twice what one axis's bulge is.
-        let margin = 1 + (span * span / (4.0 * self.sea)).ceil() as i32;
-        Some((low.map(|l| l - margin), high.map(|h| h + margin)))
+        let span = (0..3).map(|a| high[a] - low[a]).fold(0.0, f64::max);
+        // A point of the box is within the corners' projections but for the sphere's curve between
+        // them: a box that straddles two coordinate planes at a face's centre bulges across both,
+        // the cap over a box `span` wide being `span^2 / (4 sea)` deep, twice what one axis's
+        // bulge is. The room is of the real projection, not of the rounded one, so that a box a
+        // few points wide is a few points wide (a whole point each way for the rounding, and
+        // another for any curve at all, was twice its width), and the rounding to the lattice is
+        // monotone, so the points of the box round to within the rounded ends.
+        let room = (span + 1.0) * (span + 1.0) / (4.0 * self.sea) + 1e-6;
+        Some((
+            low.map(|l| (l - room).round() as i32),
+            high.map(|h| (h + room).round() as i32),
+        ))
     }
 
     /// Bounds on the sum of the octaves, before it is scaled, and on the ridged layer's, before its
@@ -501,12 +507,46 @@ impl Detail {
     fn octaves_bounds(&self, low: [i32; 3], high: [i32; 3], size: f64) -> (f64, f64) {
         let (mut sum_lo, mut sum_hi) = (0.0, 0.0);
         let mut joint = Joint::default();
+        // A brick's box, a few points wide: the shortcuts below are for it. A wide box (a ring's,
+        // hundreds of points) has the ranges, which are tighter there (the remainder of the
+        // expansion and the linear form's grows with the square of the box, the ranges' by less).
+        let small = (0..3).all(|a| high[a] - low[a] <= SMALL_BOX);
         for (k, o) in OCTAVES.into_iter().enumerate() {
             if !has(o, size) {
                 continue;
             }
             let seed = salt(self.seed, k);
-            let (n_lo, n_hi) = noise_range(seed, k, low, high, o.cell);
+            // A box in one cell of an octave of big cells is a small share of it: its noise is its
+            // value and gradient at the centre and a small remainder, one evaluation, which the
+            // sum over the octaves adds up exactly; the ranges below are two to ten times its own
+            // variation and cost two passes of interval arithmetic.
+            let expansion = if o.cell >= EXPAND_FROM && small {
+                with_kept(k, |cache| lattice_expansion(seed, low, high, o.cell, cache))
+            } else {
+                None
+            };
+            // A plain octave in one cell has its linear form for the joint, whose own bounds
+            // (the value at the centre and the gradient's greatest times the half-extents) are
+            // the octave's, so the range of its blend (a pass of interval arithmetic more) is
+            // not made: the joint is the bound that counts.
+            let mut linear = None;
+            let (n_lo, n_hi) = match &expansion {
+                Some(expansion) => {
+                    let (lo, hi) = expansion.bounds();
+                    ((lo * UNIT).max(-LIFT), (hi * UNIT).min(LIFT))
+                }
+                None if !o.ridged && small => {
+                    linear = with_kept(k, |cache| lattice_linear(seed, low, high, o.cell, cache));
+                    match &linear {
+                        Some(linear) => {
+                            let (lo, hi) = linear.bounds();
+                            ((lo * UNIT).max(-LIFT), (hi * UNIT).min(LIFT))
+                        }
+                        None => noise_range(seed, k, low, high, o.cell),
+                    }
+                }
+                None => noise_range(seed, k, low, high, o.cell),
+            };
             let (s_lo, s_hi) = shape_bounds(o, n_lo, n_hi);
             sum_lo += amplitude(o) * s_lo;
             sum_hi += amplitude(o) * s_hi;
@@ -520,13 +560,24 @@ impl Detail {
             } else {
                 None
             };
-            let linear = slope.and_then(|slope| {
-                with_kept(k, |cache| lattice_linear(seed, low, high, o.cell, cache))
-                    .map(|linear| (slope, linear))
-            });
-            match linear {
-                Some((slope, linear)) => joint.add(amplitude(o) * UNIT, slope, o.ridged, &linear),
-                None => {
+            let scale = amplitude(o) * UNIT;
+            match (slope, expansion) {
+                (Some(slope), Some(expansion)) => {
+                    joint.add_expansion(scale, slope, o.ridged, &expansion)
+                }
+                (Some(slope), None) => {
+                    let linear = linear.or_else(|| {
+                        with_kept(k, |cache| lattice_linear(seed, low, high, o.cell, cache))
+                    });
+                    match linear {
+                        Some(linear) => joint.add(scale, slope, o.ridged, &linear),
+                        None => {
+                            joint.other.0 += amplitude(o) * s_lo;
+                            joint.other.1 += amplitude(o) * s_hi;
+                        }
+                    }
+                }
+                (None, _) => {
                     joint.other.0 += amplitude(o) * s_lo;
                     joint.other.1 += amplitude(o) * s_hi;
                 }
@@ -559,6 +610,8 @@ struct Joint {
     /// Per axis, the range of the sum of `c ∂ₐ n`.
     gradient: [(f64, f64); 3],
     half: [f64; 3],
+    /// The sum of the expansions' remainders (times the octaves' scales).
+    remainder: f64,
     /// The bounds of the octaves that are not in it, summed.
     other: (f64, f64),
 }
@@ -582,6 +635,24 @@ impl Joint {
         self.half = linear.half;
     }
 
+    /// [`Joint::add`] for an octave whose noise over the box is the expansion `expansion`: its
+    /// gradient is exact, and its remainder is added to the margin.
+    fn add_expansion(&mut self, scale: f64, slope: f64, folded: bool, expansion: &Expansion) {
+        let c = scale * slope;
+        self.any = true;
+        self.centre += c * expansion.value;
+        self.size += (c * expansion.value).abs();
+        if folded {
+            self.centre -= scale / UNIT;
+        }
+        for a in 0..3 {
+            let x = c * expansion.gradient[a];
+            self.gradient[a] = (self.gradient[a].0 + x, self.gradient[a].1 + x);
+        }
+        self.remainder += c.abs() * expansion.remainder;
+        self.half = expansion.half;
+    }
+
     fn bounds(&self) -> (f64, f64) {
         if !self.any {
             return (f64::NEG_INFINITY, f64::INFINITY);
@@ -590,6 +661,7 @@ impl Joint {
             .map(|a| self.gradient[a].0.abs().max(self.gradient[a].1.abs()) * self.half[a])
             .sum::<f64>()
             * (1.0 + 1e-9)
+            + self.remainder
             + 1e-9 * (1.0 + self.size);
         (
             self.centre - margin + self.other.0,
@@ -617,6 +689,20 @@ fn with_kept<T>(k: usize, f: impl FnOnce(&mut GradientCache) -> T) -> T {
     }
     KEPT.with(|kept| f(&mut kept.borrow_mut()[k]))
 }
+
+/// The cells from which the noise over a box is its expansion at the centre ([`lattice_expansion`]),
+/// not the range of its gradient over the box (`lattice_linear`, two passes of interval
+/// arithmetic): a brick's box is 5 lattice points, 0.008 of a cell of 256, where the remainder
+/// (the worst Hessian, the same for every cell) is 0.4 Voxel of ground at the most and falls with
+/// the square of the cell. Below 256 it is more, and more bricks are worked out: measured over
+/// the spawn ring, with the expansion from 128, 256, 512 and never, 4.55, 4.36, 4.64 and 5.39 us a
+/// brick (one thread, about 5% of noise between runs), and the bounds' tightness (the joint over
+/// boxes 4 to 9 points wide, against what their points hold) 4.07, 3.55, 3.27 and 2.78 times (#295).
+const EXPAND_FROM: i32 = 256;
+
+/// The widest box, in lattice points, that has the shortcuts of an expansion and a linear form:
+/// a brick's is 5 to 8 points wide at level 0 (a ring's or a region's is hundreds).
+const SMALL_BOX: i32 = 16;
 
 /// The cells from which a box is bounded by `lattice_taylor` too: from 128 lattice points, a brick
 /// is under 0.04 of one, and the bound is under 1.3 times the box's own variation.
@@ -871,9 +957,10 @@ mod tests {
             }
         }
         assert!(checked > 50_000, "{checked}");
-        // The boxes of a brick's width (to 9 points) are within under three times what they hold (the
-        // octaves' own bounds summed are four to five times).
-        assert!(width < 3.5 * held, "{width} {held}");
+        // The boxes of a brick's width (to 9 points) are within 3.55 times what they hold with the
+        // expansion from the cells of 256 (see `EXPAND_FROM`; 2.78 times with none), where the
+        // octaves' own bounds summed are four to five times.
+        assert!(width < 3.7 * held, "{width} {held}");
     }
 
     #[test]
@@ -1013,6 +1100,59 @@ mod tests {
             }
         }
         assert!(worst <= 0, "{worst} lattice points outside the box");
+    }
+
+    /// A brick's box of lattice points is a few points wide (a brick's corners, projected onto the
+    /// sphere of sea level, then rounded), not the hundreds an over-wide margin made of it, and it
+    /// holds the lattice point of every Voxel of the brick.
+    #[test]
+    fn a_bricks_lattice_box_is_a_few_points_wide_and_holds_every_voxel_of_it() {
+        let detail = Detail::new(0, SEA);
+        let sea = f64::from(SEA);
+        let mut widest = 0;
+        for k in 0..400u64 {
+            let unit = |i: u64| {
+                let mut z = (k * 8 + i).wrapping_add(0x9e37_79b9_7f4a_7c15);
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                ((z ^ (z >> 31)) >> 11) as f64 / 9_007_199_254_740_992.0
+            };
+            let face = (k % 3) as usize;
+            let at = |u: f64, v: f64, w: f64| {
+                let mut p = [0.0; 3];
+                p[face] = sea + w;
+                p[(face + 1) % 3] = u;
+                p[(face + 2) % 3] = v;
+                p
+            };
+            let (u, v) = ((unit(0) - 0.5) * 8_000.0, (unit(1) - 0.5) * 8_000.0);
+            let w = (unit(2) - 0.5) * 60.0;
+            let corners: Vec<[f64; 3]> = (0..8)
+                .map(|i| {
+                    at(
+                        u + 8.0 * f64::from(i & 1),
+                        v + 8.0 * f64::from(i >> 1 & 1),
+                        w + 8.0 * f64::from(i >> 2 & 1),
+                    )
+                })
+                .collect();
+            let (low, high) = detail.lattice_box(&corners).unwrap();
+            for a in 0..3 {
+                widest = widest.max(high[a] - low[a]);
+            }
+            for i in 0..=8 {
+                for j in 0..=8 {
+                    for l in [0.0, 8.0] {
+                        let p = at(u + f64::from(i), v + f64::from(j), w + l);
+                        let held = detail.lattice(p, crate::distance(p));
+                        for a in 0..3 {
+                            assert!(low[a] <= held[a] && held[a] <= high[a], "{k} {a}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(widest <= 8, "{widest} points wide");
     }
 
     #[test]
