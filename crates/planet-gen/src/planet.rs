@@ -238,8 +238,20 @@ pub fn tangents(up: [f64; 3]) -> ([f64; 3], [f64; 3]) {
 thread_local! {
     /// How many times this thread has been through [`Planet::generate`]; tests count them.
     static BRICKS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// How many bricks this thread has had to work out Voxel by Voxel ([`Planet::evaluate`]).
+}
+
+thread_local! {
+    /// How many bricks this thread has had to work out Voxel by Voxel ([`Planet::evaluate`]): the
+    /// ones that the bounds on the ground could not decide. Tests count them, and the generator
+    /// bench reports their share of a set (#295).
     static EVALUATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many bricks this thread has worked out Voxel by Voxel, since it started: for the generator
+/// bench's share of undecided bricks.
+#[doc(hidden)]
+pub fn evaluated_bricks() -> usize {
+    EVALUATED.with(|made| made.get())
 }
 
 /// Where the Voxels of a brick of some mip level are sampled. A Voxel of mip `level` is
@@ -873,7 +885,6 @@ impl Planet {
     /// [`Planet::evaluate`], with the `tubes` that may carve its Voxels and the rivers and lakes
     /// `river` that can reach them and the Voxels beside them.
     fn evaluate_with(&self, samples: &Samples, tubes: &[Tube], river: Option<Rc<Near>>) -> Brick {
-        #[cfg(test)]
         EVALUATED.with(|made| made.set(made.get() + 1));
         let bounds = self.ground_bounds(samples, river.as_deref());
         let mut voxels = [None; 512];
@@ -1832,12 +1843,12 @@ mod tests {
             assert_eq!(strata.last().unwrap().0, STRATA_DEPTH);
         }
         // Nothing the world map decides is inside the interior.
-        // The test Planet's: 40 km, less the 4 km trench, the detail's 467 Voxels (the octaves'
-        // 20.32 m and the valleys' 3 m) and the strata.
-        assert_eq!(planet().interior_radius(), 800_000 - 80_000 - 467 - 960);
+        // The test Planet's: 40 km, less the 4 km trench, the detail's 500 Voxels (the octaves'
+        // reach down, 21.95 m, and the channels' 3 m) and the strata.
+        assert_eq!(planet().interior_radius(), 800_000 - 80_000 - 500 - 960);
         assert_eq!(
             interior_radius(WORLD_RADIUS),
-            6_400_000 - 80_000 - 467 - 960
+            6_400_000 - 80_000 - 500 - 960
         );
         assert_eq!(planet().molten_radius(), 160_000);
         assert!(planet().molten_radius() < planet().interior_radius());
@@ -2651,7 +2662,7 @@ mod tests {
     /// and are not what this is about. It is one step from the finer level, as `ORBIT_TOLERANCE`
     /// is, and a Voxel that is air in the pyramid and solid in the Planet counts against it.
     ///
-    /// The fraction grows with the level, from under half a percent at levels 1 to 3 to 11% at
+    /// The fraction grows with the level, from under 0.7% at levels 1 to 3 to 11% at
     /// level 15 (its limit is 28%), because a Voxel then is wider than the ground's relief and
     /// the strata, and the two choices differ in what they look at: the Voxel's top for one, and
     /// for the other the Voxels of the finer level that have air beside them, which are lower
@@ -2659,8 +2670,8 @@ mod tests {
     /// off). Without the surface rule it was 9% to 48% from level 4 to level 12, and 13% at
     /// level 15, where the Voxel's middle is in the deep rock.
     const EXPOSED_TOLERANCE: [f64; 15] = [
-        0.005, 0.005, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141, 0.155,
-        0.191, 0.277,
+        0.0065, 0.0065, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141,
+        0.155, 0.191, 0.277,
     ];
 
     #[test]

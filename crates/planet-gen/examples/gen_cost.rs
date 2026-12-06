@@ -28,6 +28,12 @@
 //! 4. **a river** (#292), at the land texel in the middle of the big rivers (drainage 160) in the
 //!    map's order, where bricks sample a river: the cost of the channels, which the others do not see.
 //!
+//! 5. **steep ground** (#295): balls of [`BALL`] bricks' radius, air and all, round the ground of
+//!    the [`BALL_SITES`] steepest of [`SITES`] texel sites spread over the land above
+//!    [`SITE_FROM_M`] (every n-th such texel in map order; the steepest is the most elevation
+//!    change to the next texel's): ground that a layer of detail has to be told from the sky by
+//!    the bounds, which the spawn ring's gentle ground does not ask of it.
+//!
 //! The others are fixed by the map and not gated (spec, "Decided with the owner"
 //! 8). A build ticket that makes a cost depend on where the ring is reads them all.
 //!
@@ -38,10 +44,16 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use brick_store::VOXELS_PER_METRE;
+use brick_store::{BrickCoord, VOXELS_PER_METRE, VoxelCoord};
 use planet_gen::planet::Planet;
 use planet_gen::world_map::cache;
 use planet_gen::world_map::{NO_LAKE, Relief, SEA_LEVEL, WORLD_RADIUS, WorldMap};
+
+/// The steep set's sites, balls and what counts as land (#295).
+const SITES: usize = 240;
+const SITE_FROM_M: f64 = 300.0;
+const BALL: i32 = 10;
+const BALL_SITES: usize = 6;
 
 /// The client's seed (`bins/client`).
 const SEED: u64 = 0xB4A7_A9AC;
@@ -98,6 +110,19 @@ fn parse() -> Options {
     options
 }
 
+/// The CPU time this thread has used, in seconds (Linux: `/proc/thread-self/stat`, in clock ticks of
+/// 10 ms), or `None` elsewhere. On a loaded machine the wall time of a one-thread run rises with
+/// the other work on it, and this much less: the table has both columns, and the load is to be
+/// noted beside them.
+fn cpu_seconds() -> Option<f64> {
+    let stat = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
+    // The fields after the command's closing parenthesis: utime and stime are the 12th and 13th.
+    let after = &stat[stat.rfind(')')? + 2..];
+    let mut fields = after.split(' ');
+    let (utime, stime): (f64, f64) = (fields.nth(11)?.parse().ok()?, fields.next()?.parse().ok()?);
+    Some((utime + stime) / 100.0)
+}
+
 /// A set of bricks and what generating it cost, per run, in µs a brick.
 struct Measured {
     name: &'static str,
@@ -115,6 +140,11 @@ struct Measured {
     /// of the channels, from the same set (NaN if the set has none of one).
     water_micros: (f64, f64),
     micros: Vec<f64>,
+    /// The CPU time of each run, in µs a brick, where the system says it (see [`cpu_seconds`]).
+    cpu: Vec<f64>,
+    /// How many of the bricks made the bounds on the ground could not decide, so that they were
+    /// worked out Voxel by Voxel (the cost of the layers of detail is in this share).
+    undecided: usize,
 }
 
 impl Measured {
@@ -132,6 +162,13 @@ impl Measured {
         } else {
             (sorted[mid - 1] + sorted[mid]) / 2.0
         }
+    }
+
+    /// The median CPU µs a brick (NaN where the system does not say).
+    fn cpu_median(&self) -> f64 {
+        let mut sorted = self.cpu.clone();
+        sorted.sort_by(f64::total_cmp);
+        sorted.get(sorted.len() / 2).copied().unwrap_or(f64::NAN)
     }
 
     fn mean(&self) -> f64 {
@@ -152,24 +189,35 @@ fn measure(
     planet: &Planet,
     name: &'static str,
     at: [f64; 3],
-    reach: i32,
+    all: Vec<BrickCoord>,
     runs: usize,
     stride: usize,
 ) -> Measured {
     let length = at.iter().map(|c| c * c).sum::<f64>().sqrt();
     let height_m = (length - planet.sea_radius()) / VOXELS_PER_METRE;
-    let all = planet.crust_coords(at, reach);
     let coords: Vec<_> = all.iter().copied().step_by(stride).collect();
     let mut micros = Vec::with_capacity(runs);
+    let mut cpu = Vec::new();
+    let before = planet_gen::planet::evaluated_bricks();
     for run in 0..runs {
-        let started = Instant::now();
+        let (started, cpu_started) = (Instant::now(), cpu_seconds());
         for &coord in &coords {
             std::hint::black_box(planet.brick(coord));
         }
         let took = started.elapsed().as_secs_f64() * 1e6;
         micros.push(took / coords.len() as f64);
-        eprintln!("  {name}, run {}: {:.2} us a brick", run + 1, micros[run]);
+        if let (Some(a), Some(b)) = (cpu_started, cpu_seconds()) {
+            cpu.push((b - a) * 1e6 / coords.len() as f64);
+        }
+        eprintln!(
+            "  {name}, run {}: {:.2} us a brick{}",
+            run + 1,
+            micros[run],
+            cpu.get(run)
+                .map_or(String::new(), |c| format!(", {c:.2} us of CPU"))
+        );
     }
+    let undecided = (planet_gen::planet::evaluated_bricks() - before) / runs;
     let mut scans: Vec<f64> = (0..runs)
         .map(|_| {
             let started = Instant::now();
@@ -213,6 +261,8 @@ fn measure(
             .filter(|&&coord| planet.water_near(0, coord))
             .count(),
         micros,
+        cpu,
+        undecided,
     }
 }
 
@@ -263,6 +313,67 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 3] {
     let coast = coast.get(coast.len() / 2).copied().unwrap_or(highest);
     let river = rivers.get(rivers.len() / 2).copied().unwrap_or(highest);
     [highest, coast, river]
+}
+
+/// The steep set (#295): the balls of bricks round the ground of the steepest sites, and the first
+/// of the sites' ground (for its height).
+fn steep_ground(planet: &Planet) -> ([f64; 3], Vec<BrickCoord>) {
+    let map = planet.map();
+    let size = map.size();
+    let mut land = Vec::new();
+    for face in 0..6 {
+        for j in 0..size {
+            for i in 0..size {
+                let texel = map.texel(face, i, j);
+                let metres = f64::from(texel.elevation)
+                    / f64::from(planet_gen::world_map::ELEVATION_UNITS_PER_METRE);
+                if metres >= SITE_FROM_M {
+                    land.push((face, i, j));
+                }
+            }
+        }
+    }
+    let step = (land.len() / SITES).max(1);
+    let sites: Vec<[f64; 3]> = land
+        .iter()
+        .step_by(step)
+        .map(|&(f, i, j)| {
+            let d = map.texel_direction(f, i, j);
+            let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+            d.map(|c| c / length)
+        })
+        .collect();
+    let sea = planet.sea_radius();
+    let height = |d: [f64; 3]| planet.ground_height(d.map(|c| c * sea));
+    let mut steep: Vec<(f64, [f64; 3])> = sites
+        .iter()
+        .map(|&d| {
+            let beside = [d[0] + 4e-5, d[1], d[2] - 4e-5];
+            let n = beside.iter().map(|c| c * c).sum::<f64>().sqrt();
+            ((height(beside.map(|c| c / n)) - height(d)).abs(), d)
+        })
+        .collect();
+    steep.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut ring = Vec::new();
+    let mut first = [0.0; 3];
+    for (n, &(_, d)) in steep.iter().take(BALL_SITES).enumerate() {
+        let radius = sea + height(d);
+        let at = d.map(|c| c * radius);
+        if n == 0 {
+            first = at;
+        }
+        let centre = VoxelCoord(at.map(|c| c.round() as i32)).brick().0;
+        for x in -BALL..=BALL {
+            for y in -BALL..=BALL {
+                for z in -BALL..=BALL {
+                    if x * x + y * y + z * z <= BALL * BALL {
+                        ring.push(BrickCoord([centre[0] + x, centre[1] + y, centre[2] + z]));
+                    }
+                }
+            }
+        }
+    }
+    (first, ring)
 }
 
 fn main() {
@@ -323,11 +434,23 @@ fn main() {
             texel.rough
         );
     }
+    let (steep_at, steep_bricks) = steep_ground(&planet);
+    let ring = |at| planet.crust_coords(at, options.reach);
     let places = [
-        ("spawn ring", spawn),
-        ("range", ground_of(&planet, highest.0, highest.1, highest.2)),
-        ("coast", ground_of(&planet, coast.0, coast.1, coast.2)),
-        ("river", ground_of(&planet, river.0, river.1, river.2)),
+        ("spawn ring", spawn, ring(spawn)),
+        {
+            let at = ground_of(&planet, highest.0, highest.1, highest.2);
+            ("range", at, ring(at))
+        },
+        {
+            let at = ground_of(&planet, coast.0, coast.1, coast.2);
+            ("coast", at, ring(at))
+        },
+        {
+            let at = ground_of(&planet, river.0, river.1, river.2);
+            ("river", at, ring(at))
+        },
+        ("steep", steep_at, steep_bricks),
     ];
     println!(
         "generating on one thread, {} runs of each set, ring of {} m{}",
@@ -341,24 +464,15 @@ fn main() {
     );
     let measured: Vec<Measured> = places
         .into_iter()
-        .map(|(name, at)| {
-            measure(
-                &planet,
-                name,
-                at,
-                options.reach,
-                options.runs,
-                options.stride,
-            )
-        })
+        .map(|(name, at, coords)| measure(&planet, name, at, coords, options.runs, options.stride))
         .collect();
     println!();
     println!(
-        "set          bricks     median us  mean us  least   most    height  with water near  of it: the scan us"
+        "set          bricks     median us  mean us  least   most    height  with water near  of it: the scan us  undecided  cpu us"
     );
     for m in &measured {
         println!(
-            "{:<12} {:>9}  {:>9.2}  {:>7.2}  {:>5.2}  {:>5.2}  {:>6.0} m  {:>5.1}%  {:>17.2}{}",
+            "{:<12} {:>9}  {:>9.2}  {:>7.2}  {:>5.2}  {:>5.2}  {:>6.0} m  {:>5.1}%  {:>17.2}  {:>8.1}%  {:>6.2}{}",
             m.name,
             m.full,
             m.median(),
@@ -368,6 +482,8 @@ fn main() {
             m.height_m,
             100.0 * m.near_water as f64 / m.bricks as f64,
             m.scan_micros,
+            100.0 * m.undecided as f64 / m.bricks as f64,
+            m.cpu_median(),
             if m.name == "spawn ring" {
                 "  <- gated"
             } else {
@@ -401,13 +517,15 @@ fn json(options: &Options, measured: &[Measured]) -> String {
         .iter()
         .map(|m| {
             format!(
-                "    {{\"name\": \"{}\", \"bricks\": {}, \"bricks_made\": {}, \"ground_height_m\": {:.1}, \"near_water\": {}, \"scan_us_per_brick\": {:.3}, \"us_per_brick\": {{\"median\": {:.3}, \"mean\": {:.3}, \"least\": {:.3}, \"most\": {:.3}, \"runs\": [{}]}}}}",
+                "    {{\"name\": \"{}\", \"bricks\": {}, \"bricks_made\": {}, \"ground_height_m\": {:.1}, \"near_water\": {}, \"scan_us_per_brick\": {:.3}, \"undecided\": {}, \"cpu_us_per_brick_median\": {:.3}, \"us_per_brick\": {{\"median\": {:.3}, \"mean\": {:.3}, \"least\": {:.3}, \"most\": {:.3}, \"runs\": [{}]}}}}",
                 m.name,
                 m.full,
                 m.bricks,
                 m.height_m,
                 m.near_water,
                 m.scan_micros,
+                m.undecided,
+                m.cpu_median(),
                 m.median(),
                 m.mean(),
                 m.least(),

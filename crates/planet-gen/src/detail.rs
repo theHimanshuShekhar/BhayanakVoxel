@@ -7,7 +7,7 @@
 //! texel centres, see `WorldMap::elevation_at`) plus the *detail*: a sum of octaves of gradient noise (#289's)
 //! on the sphere of sea level, in the 10 cm lattice of the map, with cells from 205 m down to
 //! 3.2 m. Each octave's amplitude is [`AMPLITUDE`] of its cell, so the ground gets rougher at
-//! every scale alike (hills of 10 m on 205 m, rises of 0.2 m on 3 m). The three widest are
+//! every scale alike (hills of 17 m on 205 m, rises of 0.3 m on 3 m). The three widest are
 //! *ridged* (`2|n| - 1`), which cuts a valley along each line where the noise is zero: the small
 //! valleys of the issue. The whole is scaled by how rough the map says the ground is there, which
 //! is [`factor`] of the map's height (the sea floor and the lowlands are gentle, the mountains
@@ -34,8 +34,9 @@ use brick_store::VOXELS_PER_METRE;
 
 use crate::detail::ridged::Ridged;
 use crate::noise::{
-    GRADIENT_BOUND, GradientCache, HESSIAN_BOUND, VALUE_BOUND, centre_gradient_hessian,
-    centre_plus_gradient, gradient_d, lattice_gradient, lattice_range, lattice_taylor,
+    GRADIENT_BOUND, GradientCache, HESSIAN_BOUND, Linear, VALUE_BOUND, centre_gradient_hessian,
+    centre_plus_gradient, gradient_d, lattice_gradient, lattice_linear, lattice_range,
+    lattice_taylor,
 };
 use crate::rivers::Near;
 use crate::world_map::{FieldRange, Fields, VOXELS_PER_POINT, WorldMap};
@@ -64,10 +65,17 @@ const OCTAVES: [Octave; 7] = [
 /// An octave's amplitude as a share of its cell.
 const AMPLITUDE: f64 = 0.05;
 
+/// How much rougher than gradient noise made to fill `[-1, 1]` an octave's noise is made: gradient
+/// noise is smoother than the value noise the octaves had, its root mean square is 0.22 where the
+/// value noise's was 0.37, so a hill was 40% lower and a ridged octave's valleys were wider. The
+/// noise is scaled by this to have the old root mean square back (a test holds it), so the
+/// amplitudes are the old octaves' scale again and not their bound: the noise (and a ridged
+/// octave's fold of it) goes to `LIFT` times its amplitude where it is greatest.
+const LIFT: f64 = 1.68;
+
 /// The gradient noise of #289 is within `VALUE_BOUND` (about 1.22; the largest found is 1.04), so
-/// each octave's noise is scaled by this to be within `[-1, 1]` and the amplitudes are the most an
-/// octave moves the ground.
-const UNIT: f64 = 1.0 / VALUE_BOUND;
+/// each octave's noise is scaled by this to be within `[-LIFT, LIFT]`.
+const UNIT: f64 = LIFT / VALUE_BOUND;
 
 /// An octave's amplitude in Voxels.
 const fn amplitude(o: Octave) -> f64 {
@@ -80,20 +88,40 @@ const fn amplitude(o: Octave) -> f64 {
 /// 23 m it was with the valley, and the planet's radii do not move).
 const CHANNEL: f64 = 3.0 * VOXELS_PER_METRE;
 
+/// How far an octave's shape goes below and above its amplitude, whatever the noise: a plain
+/// octave's noise is within `[-LIFT, LIFT]`; a ridged one's fold of it (`2|n| - 1`) is within
+/// `[-1, 2 LIFT - 1]`.
+const fn extent(o: Octave) -> (f64, f64) {
+    if o.ridged {
+        (-1.0, 2.0 * LIFT - 1.0)
+    } else {
+        (-LIFT, LIFT)
+    }
+}
+
 /// The most that the detail and the channels lower the ground from the map's, in Voxels: the
-/// amplitudes' sum (20 m) and [`CHANNEL`]. The ridged layer does not lower it.
+/// octaves' amplitudes times how far each can go down, and [`CHANNEL`]. The ridged layer does not
+/// lower it.
 pub const REACH_DOWN: f64 = {
     let (mut sum, mut k) = (0.0, 0);
     while k < OCTAVES.len() {
-        sum += amplitude(OCTAVES[k]);
+        sum -= amplitude(OCTAVES[k]) * extent(OCTAVES[k]).0;
         k += 1;
     }
     sum + CHANNEL
 };
 
 /// The most that the detail, the ridged layer and the channels raise the ground above the map's,
-/// in Voxels (ADR 0012's declared reach): [`REACH_DOWN`] and the ridged layer's amplitudes (13.4 m).
-pub const REACH: f64 = REACH_DOWN + ridged::REACH;
+/// in Voxels (ADR 0012's declared reach): the octaves' amplitudes times how far each can go up,
+/// the ridged layer's amplitudes, and [`CHANNEL`] (a margin, as the channels do not raise it).
+pub const REACH: f64 = {
+    let (mut sum, mut k) = (0.0, 0);
+    while k < OCTAVES.len() {
+        sum += amplitude(OCTAVES[k]) * extent(OCTAVES[k]).1;
+        k += 1;
+    }
+    sum + ridged::REACH + CHANNEL
+};
 
 /// The height in metres below which the ridged layer is not and from which it is whole, at the
 /// point (a corner of its cells has its own, higher, ramp): so that a box under it has none.
@@ -128,6 +156,12 @@ fn scale(elevation: f64, rough: f64) -> f64 {
     factor(elevation) * (0.35 + 0.65 * rough)
 }
 
+/// How much of the ridged layer is kept where the map's `rough` is as given: the octaves' share
+/// of the roughness, so that smooth ground (ice, a desert) has crests no more than it has hills.
+fn ridge_scale(rough: f64) -> f64 {
+    0.35 + 0.65 * rough
+}
+
 /// Whether a brick sampled `size` Voxels apart has the octave.
 fn has(o: Octave, size: f64) -> bool {
     f64::from(o.cell) * VOXELS_PER_POINT >= MIN_CELL * size
@@ -143,7 +177,8 @@ fn has(o: Octave, size: f64) -> bool {
 #[derive(Default)]
 pub(crate) struct Cache {
     corners: [GradientCache; OCTAVES.len()],
-    sums: Vec<Option<([i32; 3], f64, f64)>>,
+    /// The octaves' sum and, when it has been asked for, the ridged layer's, at a lattice point.
+    sums: Vec<Option<Sum>>,
     ridged: ridged::Cache,
     /// The rivers and lakes near the points asked for (#292): for one brick, those that can reach
     /// it (`Some(None)` when none can), made once with its bounds; else those near the last point,
@@ -151,6 +186,9 @@ pub(crate) struct Cache {
     near: Option<Option<Rc<Near>>>,
     for_brick: bool,
 }
+
+/// The octaves' sum at a lattice point, and the ridged layer's there if it has been asked for.
+type Sum = ([i32; 3], f64, Option<f64>);
 
 /// Lattice points whose sums a [`Cache`] keeps.
 const SUMS: usize = 256;
@@ -265,29 +303,47 @@ impl Detail {
             ^ at[2].wrapping_mul(83_492_791)) as u32 as usize
             % SUMS;
         let share = ridged_share(elevation);
-        if let Some(Some((kept, total, ridge))) = cache.sums.get(slot)
-            && *kept == at
-        {
-            return total * scale(elevation, rough) + ridge * share;
-        }
-        let mut total = 0.0;
-        for (k, (o, cached)) in OCTAVES.into_iter().zip(&mut cache.corners).enumerate() {
-            if has(o, size) {
-                let n = lattice_gradient(salt(self.seed, k), at, o.cell, cached) * UNIT;
-                total += amplitude(o) * shape(o, n);
-            }
-        }
-        // The ridged layer is where the ground is high, at the point and at the corners of its
-        // cells, so most of the Planet pays nothing for it.
-        let ridge = if share > 0.0 {
-            self.ridged.height(at, size, map, &mut cache.ridged)
-        } else {
-            0.0
+        let kept = match cache.sums.get(slot) {
+            Some(Some((kept, total, ridge))) if *kept == at => Some((*total, *ridge)),
+            _ => None,
         };
-        if let Some(kept) = cache.sums.get_mut(slot) {
-            *kept = Some((at, total, ridge));
-        }
-        total * scale(elevation, rough) + ridge * share
+        let (total, ridge) = match kept {
+            Some((total, Some(ridge))) => (total, ridge),
+            Some((total, None)) if share == 0.0 => {
+                return total * scale(elevation, rough);
+            }
+            kept => {
+                let total = kept.map_or_else(
+                    || {
+                        let mut total = 0.0;
+                        for (k, (o, cached)) in
+                            OCTAVES.into_iter().zip(&mut cache.corners).enumerate()
+                        {
+                            if has(o, size) {
+                                let n =
+                                    lattice_gradient(salt(self.seed, k), at, o.cell, cached) * UNIT;
+                                total += amplitude(o) * shape(o, n);
+                            }
+                        }
+                        total
+                    },
+                    |(total, _)| total,
+                );
+                // The ridged layer is where the ground is high, at the point and at the corners
+                // of its cells, so most of the Planet pays nothing for it. A sum kept without it
+                // (from a point where it was not wanted) has it made when it is.
+                let ridge =
+                    (share > 0.0).then(|| self.ridged.height(at, size, map, &mut cache.ridged));
+                if let Some(kept) = cache.sums.get_mut(slot) {
+                    *kept = Some((at, total, ridge));
+                }
+                match ridge {
+                    Some(ridge) => (total, ridge),
+                    None => return total * scale(elevation, rough),
+                }
+            }
+        };
+        total * scale(elevation, rough) + ridge * share * ridge_scale(rough)
     }
 
     /// Bounds `(lowest, highest)` on [`Detail::height`] at every point in the box that has
@@ -305,11 +361,11 @@ impl Detail {
         let rough = scale(fields.elevation.1, fields.rough.1);
         let ((lo, hi), (ridge_lo, ridge_hi)) = self.sum_bounds(map, corners, size, fields);
         let extremes = [lo * calm, lo * rough, hi * calm, hi * rough];
-        // The ridged share rises with the height, and the layer is not negative: its least is
-        // at the least share and its greatest at the greatest.
+        // The ridged share and its scale rise with the height and the roughness, and the layer is
+        // not negative: its least is at the least of both and its greatest at the greatest.
         let (share_lo, share_hi) = (
-            ridged_share(fields.elevation.0),
-            ridged_share(fields.elevation.1),
+            ridged_share(fields.elevation.0) * ridge_scale(fields.rough.0),
+            ridged_share(fields.elevation.1) * ridge_scale(fields.rough.1),
         );
         (
             extremes.into_iter().fold(f64::INFINITY, f64::min) + ridge_lo * share_lo - SLACK,
@@ -349,6 +405,12 @@ impl Detail {
 
     /// Bounds on the sum of the octaves, before it is scaled, and on the ridged layer's, before its
     /// share of the height.
+    ///
+    /// A box wider than [`PIECE`] lattice points along an axis is cut into equal pieces along it,
+    /// at most [`PIECES`] of them, and the pieces' bounds joined: the bound over a box is no
+    /// tighter than its variation, and a wide box's is the amplitudes' whole where each piece's is
+    /// the ground's own. The sum is of each piece's octaves together (the pieces' joined, not each
+    /// octave's across the pieces).
     fn sum_bounds(
         &self,
         map: &WorldMap,
@@ -360,40 +422,198 @@ impl Detail {
             return (self.whole(size), (0.0, ridged::whole(size)));
         };
         // None of the layer is under the height where it starts: nothing to read of the map.
-        let ridge = if ridged_share(fields.elevation.1) > 0.0 {
-            self.ridged.bounds(low, high, size, map)
-        } else {
-            (0.0, 0.0)
+        let ridged = ridged_share(fields.elevation.1) > 0.0;
+        let cuts: [i32; 3] =
+            std::array::from_fn(|a| ((high[a] - low[a] + 1 + PIECE - 1) / PIECE).clamp(1, PIECES));
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut ridge_lo, mut ridge_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        // The piece `n` of `cuts` along axis `a`: lattice points from `first` to `last`.
+        let piece = |a: usize, n: i32| {
+            let points = i64::from(high[a] - low[a] + 1);
+            let cut = |n: i64| low[a] + (points * n / i64::from(cuts[a])) as i32;
+            (cut(i64::from(n)), cut(i64::from(n) + 1) - 1)
         };
-        let (mut lo, mut hi) = (0.0, 0.0);
+        for x in 0..cuts[0] {
+            for y in 0..cuts[1] {
+                for z in 0..cuts[2] {
+                    let (px, py, pz) = (piece(0, x), piece(1, y), piece(2, z));
+                    let (from, to) = ([px.0, py.0, pz.0], [px.1, py.1, pz.1]);
+                    if !self.near_sea(from, to) {
+                        continue;
+                    }
+                    let (piece_lo, piece_hi) = self.octaves_bounds(from, to, size);
+                    lo = lo.min(piece_lo);
+                    hi = hi.max(piece_hi);
+                    let (a, b) = if ridged {
+                        self.ridged.bounds(from, to, size, map)
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    ridge_lo = ridge_lo.min(a);
+                    ridge_hi = ridge_hi.max(b);
+                }
+            }
+        }
+        if lo > hi {
+            // No piece has a point of the sphere (a box's bounds are those of its cap, so this is
+            // not for a box of the Planet's, but no bound is wrong to give).
+            return (self.whole(size), (0.0, ridged::whole(size)));
+        }
+        ((lo, hi), (ridge_lo, ridge_hi))
+    }
+
+    /// Whether the box of lattice points from `low` to `high` is within a lattice point of the
+    /// sphere of sea level's shell: the points of the sphere are rounded to the lattice, by up to
+    /// `sqrt(3) / 2` each way, so no point of one is in a box that is farther than that.
+    fn near_sea(&self, low: [i32; 3], high: [i32; 3]) -> bool {
+        let (mut near, mut far) = (0.0, 0.0);
+        for a in 0..3 {
+            let (l, h) = (f64::from(low[a]), f64::from(high[a]));
+            let nearest = if l > 0.0 {
+                l
+            } else if h < 0.0 {
+                -h
+            } else {
+                0.0
+            };
+            let farthest = l.abs().max(h.abs());
+            near += nearest * nearest;
+            far += farthest * farthest;
+        }
+        near.sqrt() <= self.sea + 1.0 && far.sqrt() >= self.sea - 1.0
+    }
+
+    /// Bounds on the sum of the octaves over the box of lattice points from `low` to `high`.
+    ///
+    /// Each octave's own bounds ([`noise_range`], through the shape) summed, and, for the octaves
+    /// in one cell over the box whose shape is linear in the noise there (a plain octave, or a
+    /// ridged one whose noise is all of one sign), their *joint* bound: the sum of their values at
+    /// the box's centre, plus and minus, over the axes, the greatest `|Σ cₖ ∂ₐ nₖ|` over the box
+    /// times the half-extent ([`lattice_linear`]'s range of each gradient: the mean value
+    /// theorem). The octaves' gradients point every way, so their sum is less than the sum of
+    /// their sizes, and each octave is the same share of its own cell, so each adds as much
+    /// slope as the next: the joint bound is much tighter over a brick's box than the sum of the
+    /// octaves' own. The tighter of the two at each end is taken.
+    fn octaves_bounds(&self, low: [i32; 3], high: [i32; 3], size: f64) -> (f64, f64) {
+        let (mut sum_lo, mut sum_hi) = (0.0, 0.0);
+        let mut joint = Joint::default();
         for (k, o) in OCTAVES.into_iter().enumerate() {
             if !has(o, size) {
                 continue;
             }
-            let (n_lo, n_hi) = noise_range(salt(self.seed, k), k, low, high, o.cell);
+            let seed = salt(self.seed, k);
+            let (n_lo, n_hi) = noise_range(seed, k, low, high, o.cell);
             let (s_lo, s_hi) = shape_bounds(o, n_lo, n_hi);
-            lo += amplitude(o) * s_lo;
-            hi += amplitude(o) * s_hi;
+            sum_lo += amplitude(o) * s_lo;
+            sum_hi += amplitude(o) * s_hi;
+            // The slope of the shape in the noise, where it is the same over the box.
+            let slope = if !o.ridged {
+                Some(1.0)
+            } else if n_lo >= 0.0 {
+                Some(2.0)
+            } else if n_hi <= 0.0 {
+                Some(-2.0)
+            } else {
+                None
+            };
+            let linear = slope.and_then(|slope| {
+                with_kept(k, |cache| lattice_linear(seed, low, high, o.cell, cache))
+                    .map(|linear| (slope, linear))
+            });
+            match linear {
+                Some((slope, linear)) => joint.add(amplitude(o) * UNIT, slope, o.ridged, &linear),
+                None => {
+                    joint.other.0 += amplitude(o) * s_lo;
+                    joint.other.1 += amplitude(o) * s_hi;
+                }
+            }
         }
-        ((lo, hi), ridge)
+        let (joint_lo, joint_hi) = joint.bounds();
+        (sum_lo.max(joint_lo), sum_hi.min(joint_hi))
     }
 
     /// The bounds over the whole Planet.
     fn whole(&self, size: f64) -> (f64, f64) {
-        let sum: f64 = OCTAVES
+        OCTAVES
             .into_iter()
             .filter(|&o| has(o, size))
-            .map(amplitude)
-            .sum();
-        (-sum, sum)
+            .fold((0.0, 0.0), |(lo, hi), o| {
+                let (below, above) = extent(o);
+                (lo + amplitude(o) * below, hi + amplitude(o) * above)
+            })
     }
+}
+
+/// The octaves of a box that are bounded together: see `Detail::octaves_bounds`.
+#[derive(Default)]
+struct Joint {
+    any: bool,
+    /// The sum of `c n(centre)` and of the shapes' constants.
+    centre: f64,
+    /// The sum over the octaves of `|c n(centre)|` (the rounding is of this).
+    size: f64,
+    /// Per axis, the range of the sum of `c ∂ₐ n`.
+    gradient: [(f64, f64); 3],
+    half: [f64; 3],
+    /// The bounds of the octaves that are not in it, summed.
+    other: (f64, f64),
+}
+
+impl Joint {
+    /// Adds an octave whose shape has the slope `slope` in the noise, whose amplitude times
+    /// `UNIT` is `scale`, and whose noise over the box is `linear`.
+    fn add(&mut self, scale: f64, slope: f64, folded: bool, linear: &Linear) {
+        let c = scale * slope;
+        self.any = true;
+        self.centre += c * linear.value;
+        self.size += (c * linear.value).abs();
+        if folded {
+            // A ridged octave is `2|n| - 1`, and the `2|n|` is `slope n`: the `-1` is its constant.
+            self.centre -= scale / UNIT;
+        }
+        for a in 0..3 {
+            let (x, y) = (c * linear.gradient[a].0, c * linear.gradient[a].1);
+            self.gradient[a] = (self.gradient[a].0 + x.min(y), self.gradient[a].1 + x.max(y));
+        }
+        self.half = linear.half;
+    }
+
+    fn bounds(&self) -> (f64, f64) {
+        if !self.any {
+            return (f64::NEG_INFINITY, f64::INFINITY);
+        }
+        let margin: f64 = (0..3)
+            .map(|a| self.gradient[a].0.abs().max(self.gradient[a].1.abs()) * self.half[a])
+            .sum::<f64>()
+            * (1.0 + 1e-9)
+            + 1e-9 * (1.0 + self.size);
+        (
+            self.centre - margin + self.other.0,
+            self.centre + margin + self.other.1,
+        )
+    }
+}
+
+/// A box wider than this many lattice points along an axis is cut into pieces for its bounds, of
+/// this many points each (3.2 m), and at most [`PIECES`] of them along an axis.
+const PIECE: i32 = 32;
+const PIECES: i32 = 8;
+
+/// The corner gradients of the last cell of octave `k` that this thread made bounds in, which the
+/// bounds of the bricks one after another share. It only saves the hash.
+fn with_kept<T>(k: usize, f: impl FnOnce(&mut GradientCache) -> T) -> T {
+    thread_local! {
+        static KEPT: std::cell::RefCell<[GradientCache; OCTAVES.len()]> =
+            std::cell::RefCell::new([GradientCache::default(); OCTAVES.len()]);
+    }
+    KEPT.with(|kept| f(&mut kept.borrow_mut()[k]))
 }
 
 /// The cells from which a box is bounded by `lattice_taylor` too: from 128 lattice points, a brick
 /// is under 0.04 of one, and the bound is under 1.3 times the box's own variation.
 const TAYLOR_FROM: i32 = 128;
 
-/// Bounds on octave `k`'s noise (scaled to `[-1, 1]`) at every lattice point of the box from `low`
+/// Bounds on octave `k`'s noise (scaled to `[-LIFT, LIFT]`) at every lattice point of the box from `low`
 /// to `high`, for a cell of `cell` points.
 ///
 /// A box in one cell is bounded by interval arithmetic on the cell's blend
@@ -406,10 +626,6 @@ const TAYLOR_FROM: i32 = 128;
 /// gradient there and the greatest Hessian, the tighter of each end ([`noise`]'s "Proven
 /// bounds"), and never beyond the noise's own range.
 fn noise_range(seed: u64, k: usize, low: [i32; 3], high: [i32; 3], cell: i32) -> (f64, f64) {
-    thread_local! {
-        static KEPT: std::cell::RefCell<[GradientCache; OCTAVES.len()]> =
-            std::cell::RefCell::new([GradientCache::default(); OCTAVES.len()]);
-    }
     let shift = cell.trailing_zeros();
     let (first, last) = (low.map(|l| l >> shift), high.map(|h| h >> shift));
     if (0..3).any(|a| last[a] - first[a] > 1) {
@@ -426,8 +642,7 @@ fn noise_range(seed: u64, k: usize, low: [i32; 3], high: [i32; 3], cell: i32) ->
     };
     let (xs, ys, zs) = (pieces(0), pieces(1), pieces(2));
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    KEPT.with(|kept| {
-        let cache = &mut kept.borrow_mut()[k];
+    with_kept(k, |cache| {
         for x in xs.into_iter().flatten() {
             for y in ys.into_iter().flatten() {
                 for z in zs.into_iter().flatten() {
@@ -446,7 +661,7 @@ fn noise_range(seed: u64, k: usize, low: [i32; 3], high: [i32; 3], cell: i32) ->
             }
         }
     });
-    ((lo * UNIT).max(-1.0), (hi * UNIT).min(1.0))
+    ((lo * UNIT).max(-LIFT), (hi * UNIT).min(LIFT))
 }
 
 /// [`noise_range`] for a box from its centre: see there.
@@ -465,7 +680,7 @@ fn wide_range(seed: u64, low: [i32; 3], high: [i32; 3], cell: i32) -> (f64, f64)
     let (second_lo, second_hi) = centre_gradient_hessian(value, gradient, HESSIAN_BOUND, half);
     let lo = first_lo.max(second_lo) * UNIT;
     let hi = first_hi.min(second_hi) * UNIT;
-    (lo.max(-1.0), hi.min(1.0))
+    (lo.max(-LIFT), hi.min(LIFT))
 }
 
 /// Room for the rounding of the sums in the bounds.
@@ -497,7 +712,7 @@ mod tests {
                 // Sample the box's lattice points on a stride (every one for the small boxes).
                 let stride = (width / 40).max(1) as usize;
                 let (lo, hi) = noise_range(seed, k, low, high, o.cell);
-                assert!(-1.0 <= lo && hi <= 1.0 && lo <= hi);
+                assert!(-LIFT <= lo && hi <= LIFT && lo <= hi);
                 let mut cache = GradientCache::default();
                 for x in (low[0]..=high[0]).step_by(stride) {
                     for y in (low[1]..=high[1]).step_by(stride) {
@@ -514,13 +729,142 @@ mod tests {
     }
 
     #[test]
-    fn the_amplitudes_sum_to_twenty_metres_and_the_channels_are_three_more() {
+    fn the_reaches_are_the_amplitudes_times_how_far_each_octave_goes_and_the_channels() {
         let ridged = ridged::REACH / VOXELS_PER_METRE;
         assert!((ridged - 13.44).abs() < 0.01, "{ridged}");
+        // The ridged octaves (17.92 m of amplitude) go down by it and up by 2 LIFT - 1 times it,
+        // the plain ones (2.4 m) by LIFT times it either way, and the channels 3 m.
+        let (plain, folded) = (2.4, 17.92);
+        let down = folded + plain * LIFT + 3.0;
+        let up = folded * (2.0 * LIFT - 1.0) + plain * LIFT + 3.0 + ridged;
         assert!(
-            (REACH / VOXELS_PER_METRE - 23.32 - ridged).abs() < 0.01,
-            "{REACH}"
+            (REACH_DOWN / VOXELS_PER_METRE - down).abs() < 0.01,
+            "{REACH_DOWN}"
         );
+        assert!((REACH / VOXELS_PER_METRE - up).abs() < 0.01, "{REACH}");
+    }
+
+    /// The octaves are as rough as the value noise they were: a plain octave's noise has a root
+    /// mean square of 0.37 (gradient noise scaled to fill `[-1, 1]` has 0.22, a hill 40% lower),
+    /// and a ridged octave's `2|n| - 1` the mean of -0.395 (it was -0.641, valleys too wide).
+    #[test]
+    fn the_octaves_have_the_roughness_of_the_value_noise_they_replaced() {
+        let n = 400_000usize;
+        let mut cache = GradientCache::default();
+        let (mut square, mut folded) = (0.0, 0.0);
+        for (k, cell) in [(0usize, 256), (1, 128), (2, 64), (3, 32)] {
+            let seed = salt(21, k);
+            let (mut sq, mut fold) = (0.0, 0.0);
+            for t in 0..n {
+                // Lattice points spread over many cells and across each one.
+                let h = |m: i32| ((t as i32).wrapping_mul(7_919 + m * 104_729) >> 3) % 40_000;
+                let v = lattice_gradient(seed, [h(1), h(2), h(3)], cell, &mut cache) * UNIT;
+                sq += v * v;
+                fold += 2.0 * v.abs() - 1.0;
+            }
+            square += sq / n as f64;
+            folded += fold / n as f64;
+        }
+        let (rms, mean) = ((square / 4.0).sqrt(), folded / 4.0);
+        assert!((rms - 0.37).abs() < 0.01, "root mean square {rms}");
+        assert!((mean + 0.395).abs() < 0.02, "ridged mean {mean}");
+    }
+
+    /// The ridged layer is scaled by the Biome's roughness as the octaves are: where it is smooth the
+    /// crests are a third of what they are where it is rough, whatever the height (#295).
+    #[test]
+    fn the_ridged_layer_follows_the_roughness_of_the_map() {
+        let detail = Detail::new(5, SEA);
+        let map = map();
+        let fields = |rough| Fields {
+            elevation: 40_000.0,
+            rough,
+            drainage: 0.0,
+        };
+        let (mut seen, mut ratio) = (0, 0.0f64);
+        for at in points() {
+            let radius = crate::distance(at);
+            let h = |rough: f64| {
+                let mut cache = Cache::default();
+                let with = detail.height(&map, at, radius, fields(rough), 1.0, &mut cache);
+                // The octaves alone, at the same fields: the layer is the difference.
+                let at_point = detail.lattice(at, radius);
+                let octaves: f64 = OCTAVES
+                    .into_iter()
+                    .enumerate()
+                    .map(|(k, o)| {
+                        let n = lattice_gradient(
+                            salt(detail.seed, k),
+                            at_point,
+                            o.cell,
+                            &mut GradientCache::default(),
+                        ) * UNIT;
+                        amplitude(o) * shape(o, n)
+                    })
+                    .sum::<f64>()
+                    * scale(40_000.0, rough);
+                with - octaves
+            };
+            let (smooth, rough) = (h(0.0), h(1.0));
+            if rough.abs() > 1e-6 {
+                seen += 1;
+                ratio = ratio.max((smooth / rough - 0.35).abs());
+            }
+        }
+        assert!(seen > 5, "{seen} points have the layer");
+        assert!(ratio < 1e-9, "{ratio}");
+    }
+
+    /// The bounds on the octaves' sum over a box (the joint and the separate) hold at every lattice
+    /// point of it, for boxes of the width of a brick to 40 lattice points at every octave's
+    /// cells, and are not far above what a brick's holds.
+    #[test]
+    fn the_octaves_bounds_hold_at_every_lattice_point_of_a_box_and_the_joint_is_tight() {
+        let detail = Detail::new(13, SEA);
+        let (mut checked, mut width, mut held) = (0, 0.0, 0.0);
+        for n in 0..400i32 {
+            let h = |m: i32| (n * 7919 + m * 104_729) % 8_191 - 4_095;
+            let low = [h(1), h(2), h(3)];
+            let side = [4, 6, 9, 17, 40][n as usize % 5];
+            let high = low.map(|l| l + side);
+            let (lo, hi) = detail.octaves_bounds(low, high, 1.0);
+            let mut caches = [GradientCache::default(); OCTAVES.len()];
+            let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+            for x in low[0]..=high[0] {
+                for y in low[1]..=high[1] {
+                    for z in low[2]..=high[2] {
+                        let total: f64 = OCTAVES
+                            .into_iter()
+                            .enumerate()
+                            .map(|(k, o)| {
+                                let v = lattice_gradient(
+                                    salt(detail.seed, k),
+                                    [x, y, z],
+                                    o.cell,
+                                    &mut caches[k],
+                                ) * UNIT;
+                                amplitude(o) * shape(o, v)
+                            })
+                            .sum();
+                        assert!(
+                            lo <= total && total <= hi,
+                            "{low:?} {side}: {lo} {total} {hi}"
+                        );
+                        least = least.min(total);
+                        most = most.max(total);
+                        checked += 1;
+                    }
+                }
+            }
+            if side <= 9 {
+                width += hi - lo;
+                held += most - least;
+            }
+        }
+        assert!(checked > 50_000, "{checked}");
+        // The boxes of a brick's width (to 9 points) are within under three times what they hold (the
+        // octaves' own bounds summed are four to five times).
+        assert!(width < 3.5 * held, "{width} {held}");
     }
 
     #[test]
@@ -577,6 +921,9 @@ mod tests {
                     ((0.0, 5_000.0), (0.2, 0.6), (0.3, 0.9)),
                     ((-200.0, -100.0), (0.5, 0.5), (0.0, 0.0)),
                     ((1_000.0, 3_000.0), (0.0, 1.0), (0.5, 0.5)),
+                    // High ground, where the ridged layer is whole, smooth and rough.
+                    ((10_000.0, 30_000.0), (0.0, 1.0), (0.0, 1.0)),
+                    ((20_000.0, 20_000.0), (0.0, 0.0), (0.0, 0.0)),
                 ] {
                     let range = FieldRange {
                         elevation,
@@ -676,10 +1023,10 @@ mod tests {
         assert!(high - low < 30.0 * VOXELS_PER_METRE, "{low} {high}");
         let wide = [[0.0, 0.0, 1.0], [f64::from(SEA) * 2.0, 0.0, 1.0]];
         let (low, high) = detail.bounds(&map, &wide, 1.0, still(50_000.0, 1.0, 1.0));
-        // The octaves' sum, down, and up with the ridged layer's all.
-        let octaves = REACH_DOWN - CHANNEL;
+        // The octaves' sums, down, and up with the ridged layer's all.
+        let (down, up) = (REACH_DOWN - CHANNEL, REACH - CHANNEL - ridged::REACH);
         assert!(
-            (high - octaves - ridged::REACH).abs() < 1e-3 && (low + octaves).abs() < 1e-3,
+            (high - up - ridged::REACH).abs() < 1e-3 && (low + down).abs() < 1e-3,
             "{low} {high} {REACH}"
         );
     }

@@ -1174,3 +1174,63 @@ fn the_blend_of_vectors_is_within_its_bounds_and_its_gradient_and_margin_hold() 
         "{worst_value} {worst_gradient}"
     );
 }
+
+/// The range of the gradient over a box holds the analytic gradient at every point sampled in the
+/// box, the blend's interval range holds the blend, and the bound from the gradient's range holds
+/// the noise at every lattice point of a box in one cell and is not far above what the box holds.
+#[test]
+fn the_gradient_range_holds_over_a_box_and_bounds_the_noise_tightly() {
+    for i in 0..120u64 {
+        let m = [1.0, 0.5][i as usize % 2];
+        let v = corner_vectors(i, m);
+        let lo: [f64; 3] = point(i + 900, 0.5).map(|c| c + 0.5);
+        let hi: [f64; 3] = std::array::from_fn(|a| (lo[a] + unit(i * 7 + a as u64) * 0.3).min(1.0));
+        let range = blend_cell_gradient_range(&v, lo, hi);
+        let (n_lo, n_hi) = blend_cell_range(&v, lo, hi);
+        for k in 0..60u64 {
+            let at: [f64; 3] = std::array::from_fn(|a| {
+                lo[a] + (hi[a] - lo[a]) * unit(i * 1000 + k * 3 + a as u64)
+            });
+            let (n, g) = blend_cell_d(&v, at);
+            for a in 0..3 {
+                assert!(
+                    range[a].0 <= g[a] && g[a] <= range[a].1,
+                    "{i} {a}: {:?} {}",
+                    range[a],
+                    g[a]
+                );
+            }
+            assert!(n_lo <= n && n <= n_hi, "{i}: {n_lo} {n} {n_hi}");
+        }
+    }
+    let (mut checked, mut width, mut samples_width) = (0, 0.0, 0.0);
+    for k in 0..1_500u64 {
+        let cell = 1 << (4 + k % 8);
+        let low = lattice_point(k, 1 << 20);
+        let extent = 1 + (mix(k + 31) % (cell as u64 / 4 + 1).min(24)) as i32;
+        let in_cell = |l: i32| (l | (cell - 1)) - l;
+        let high: [i32; 3] = std::array::from_fn(|a| low[a] + extent.min(in_cell(low[a])));
+        let seed = 300 + k % 7;
+        let (lo, hi) = lattice_linear(seed, low, high, cell, &mut GradientCache::default())
+            .unwrap()
+            .bounds();
+        let (mut least, mut greatest) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut cache = GradientCache::default();
+        for x in low[0]..=high[0] {
+            for y in low[1]..=high[1] {
+                for z in low[2]..=high[2] {
+                    let n = lattice_gradient(seed, [x, y, z], cell, &mut cache);
+                    assert!(lo <= n && n <= hi, "{k}: {lo} {n} {hi}");
+                    least = least.min(n);
+                    greatest = greatest.max(n);
+                    checked += 1;
+                }
+            }
+        }
+        width += hi - lo;
+        samples_width += greatest - least;
+    }
+    assert!(checked > 10_000, "{checked}");
+    assert!(width < 5.0 * samples_width, "{width} {samples_width}");
+    assert!(lattice_linear(1, [30, 0, 0], [40, 0, 0], 32, &mut GradientCache::default()).is_none());
+}

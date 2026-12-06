@@ -372,10 +372,16 @@ pub fn lattice_range(
     let inverse = 1.0 / f64::from(cell);
     // The fraction of the high end, from the low end's cell: exact, as the box is in one cell.
     let f_hi: [f64; 3] = std::array::from_fn(|a| f_lo[a] + f64::from(high[a] - low[a]) * inverse);
+    let vectors: [[f64; 3]; 8] = std::array::from_fn(|i| gradient_of(grads[i]));
+    Some(blend_cell_range(&vectors, f_lo, f_hi))
+}
+
+/// Bounds on [`blend_cell`] over the box of fractions from `f_lo` to `f_hi` of one cell: the same
+/// interval arithmetic as [`lattice_range`], for corner vectors that are not the table's.
+pub fn blend_cell_range(vectors: &[[f64; 3]; 8], f_lo: [f64; 3], f_hi: [f64; 3]) -> (f64, f64) {
     let fades: [(f64, f64); 3] = std::array::from_fn(|a| (fade(f_lo[a]).0, fade(f_hi[a]).0));
     let (mut lo, mut hi) = (0.0, 0.0);
-    for (i, &h) in grads.iter().enumerate() {
-        let g = gradient_of(h);
+    for (i, &g) in vectors.iter().enumerate() {
         let mut w = (1.0, 1.0);
         let mut a = (0.0, 0.0);
         for k in 0..3 {
@@ -401,7 +407,166 @@ pub fn lattice_range(
         hi += p_hi;
     }
     let margin = SLACK * (1.0 + lo.abs().max(hi.abs()));
-    Some((lo - margin, hi + margin))
+    (lo - margin, hi + margin)
+}
+
+/// An interval, for the bounds on a gradient over a box.
+#[derive(Clone, Copy)]
+struct Iv(f64, f64);
+
+impl Iv {
+    fn point(x: f64) -> Iv {
+        Iv(x, x)
+    }
+
+    fn add(self, o: Iv) -> Iv {
+        Iv(self.0 + o.0, self.1 + o.1)
+    }
+
+    fn sub(self, o: Iv) -> Iv {
+        Iv(self.0 - o.1, self.1 - o.0)
+    }
+
+    /// The product with `o`, which is not negative.
+    fn mul_nonneg(self, o: Iv) -> Iv {
+        Iv(
+            if self.0 >= 0.0 {
+                o.0 * self.0
+            } else {
+                o.1 * self.0
+            },
+            if self.1 >= 0.0 {
+                o.1 * self.1
+            } else {
+                o.0 * self.1
+            },
+        )
+    }
+
+    /// The product with the number `k`.
+    fn scale(self, k: f64) -> Iv {
+        if k >= 0.0 {
+            Iv(self.0 * k, self.1 * k)
+        } else {
+            Iv(self.1 * k, self.0 * k)
+        }
+    }
+
+    /// `(1 - t) a + t b`, for `t` within `[0, 1]`.
+    fn lerp(t: Iv, a: Iv, b: Iv) -> Iv {
+        a.mul_nonneg(Iv(1.0 - t.1, 1.0 - t.0)).add(b.mul_nonneg(t))
+    }
+}
+
+/// The interval of the fade `6t⁵ − 15t⁴ + 10t³` over `[lo, hi]` and of its derivative: the fade
+/// rises, and its derivative `30 t² (t − 1)²` rises to `t = ½` and falls after.
+fn fade_range(lo: f64, hi: f64) -> (Iv, Iv) {
+    let (a, b) = (fade(lo), fade(hi));
+    let top = fade(0.5_f64.clamp(lo, hi)).1;
+    (Iv(a.0, b.0), Iv(a.1.min(b.1), top))
+}
+
+/// Bounds on each component of the gradient of [`blend_cell`] with respect to `f`, over the box
+/// of fractions from `f_lo` to `f_hi` of one cell: the formula of [`blend_cell_d`] in interval
+/// arithmetic. Each is the range of one partial derivative over the whole box, so the value over
+/// the box is within the centre's plus and minus the sum of the greatest of each `|∂ᵢ|` times the
+/// half-extent `rᵢ` (the mean value theorem along the segment from the centre).
+pub fn blend_cell_gradient_range(
+    vectors: &[[f64; 3]; 8],
+    f_lo: [f64; 3],
+    f_hi: [f64; 3],
+) -> [(f64, f64); 3] {
+    let [(u, du), (v, dv), (w, dw)] = [0, 1, 2].map(|a| fade_range(f_lo[a], f_hi[a]));
+    // The offsets `f - corner` along each axis, for a corner's bit 0 and 1.
+    let d = |a: usize, bit: usize| Iv(f_lo[a] - bit as f64, f_hi[a] - bit as f64);
+    let corner: [Iv; 8] = std::array::from_fn(|i| {
+        (0..3).fold(Iv::point(0.0), |sum, a| {
+            sum.add(d(a, (i >> a) & 1).scale(vectors[i][a]))
+        })
+    });
+    let lerp = Iv::lerp;
+    let tri = |c: [Iv; 8]| {
+        lerp(
+            w,
+            lerp(v, lerp(u, c[0], c[1]), lerp(u, c[2], c[3])),
+            lerp(v, lerp(u, c[4], c[5]), lerp(u, c[6], c[7])),
+        )
+    };
+    let bx: [Iv; 4] = std::array::from_fn(|j| lerp(u, corner[2 * j], corner[2 * j + 1]));
+    let across_x = lerp(
+        w,
+        lerp(v, corner[1].sub(corner[0]), corner[3].sub(corner[2])),
+        lerp(v, corner[5].sub(corner[4]), corner[7].sub(corner[6])),
+    );
+    let across_y = lerp(w, bx[1].sub(bx[0]), bx[3].sub(bx[2]));
+    let by: [Iv; 2] = std::array::from_fn(|j| lerp(v, bx[2 * j], bx[2 * j + 1]));
+    let across_z = by[1].sub(by[0]);
+    let blend = |axis: usize| tri(std::array::from_fn(|i| Iv::point(vectors[i][axis])));
+    let grad = [
+        blend(0).add(across_x.mul_nonneg(du)),
+        blend(1).add(across_y.mul_nonneg(dv)),
+        blend(2).add(across_z.mul_nonneg(dw)),
+    ];
+    grad.map(|g| {
+        let m = SLACK * (1.0 + g.0.abs().max(g.1.abs()));
+        (g.0 - m, g.1 + m)
+    })
+}
+
+/// The noise over a box in one cell as its value at the box's centre and the range of its gradient
+/// over the box: `noise(x) = value + g . (x - centre)` for some `g` within [`Linear::gradient`]
+/// (the mean value theorem along the segment from the centre to `x`), for every point `x` of the box.
+#[derive(Clone, Copy, Debug)]
+pub struct Linear {
+    /// The noise at the box's centre lattice point.
+    pub value: f64,
+    /// The range of each partial derivative over the box, per lattice point.
+    pub gradient: [(f64, f64); 3],
+    /// The half-extents of the box from its centre point, in lattice points: to the farthest end.
+    pub half: [f64; 3],
+}
+
+/// [`Linear`] for the box of lattice points from `low` to `high` in one cell of `cell` points (a
+/// power of two): `None` if it is in more than one. The range of the gradient is
+/// [`blend_cell_gradient_range`]'s, the formula of the analytic gradient in interval arithmetic.
+pub fn lattice_linear(
+    seed: u64,
+    low: [i32; 3],
+    high: [i32; 3],
+    cell: i32,
+    cache: &mut GradientCache,
+) -> Option<Linear> {
+    let shift = cell.trailing_zeros();
+    if (0..3).any(|a| low[a] >> shift != high[a] >> shift) {
+        return None;
+    }
+    let centre: [i32; 3] = std::array::from_fn(|a| low[a] + (high[a] - low[a]) / 2);
+    let (grads, f_lo) = lattice_cell(seed, low, cell, cache);
+    let inverse = 1.0 / f64::from(cell);
+    let f_hi: [f64; 3] = std::array::from_fn(|a| f_lo[a] + f64::from(high[a] - low[a]) * inverse);
+    let vectors: [[f64; 3]; 8] = std::array::from_fn(|i| gradient_of(grads[i]));
+    let (value, _) = lattice_gradient_d(seed, centre, cell, cache);
+    let range = blend_cell_gradient_range(&vectors, f_lo, f_hi);
+    Some(Linear {
+        value,
+        gradient: range.map(|(lo, hi)| (lo * inverse, hi * inverse)),
+        half: std::array::from_fn(|a| f64::from((centre[a] - low[a]).max(high[a] - centre[a]))),
+    })
+}
+
+impl Linear {
+    /// Bounds on the noise itself over the box: the centre's value plus and minus the greatest
+    /// `|∂ₐ|` over the box times the half-extent along each axis, with room for rounding.
+    pub fn bounds(&self) -> (f64, f64) {
+        let sum: f64 = (0..3)
+            .map(|a| {
+                let (lo, hi) = self.gradient[a];
+                lo.abs().max(hi.abs()) * self.half[a]
+            })
+            .sum();
+        let margin = sum * (1.0 + SLACK) + SLACK * (1.0 + self.value.abs());
+        (self.value - margin, self.value + margin)
+    }
 }
 
 /// How far a noise of corner vectors of length at most `m` can be from its value at the centre of

@@ -35,8 +35,8 @@ use std::cell::RefCell;
 use brick_store::VOXELS_PER_METRE;
 
 use crate::noise::{
-    GRADIENT_BOUND, UNIT_VALUE_BOUND, blend_cell, blend_cell_d, centre_plus_gradient, fold,
-    taylor_margin,
+    GRADIENT_BOUND, UNIT_VALUE_BOUND, blend_cell, blend_cell_d, blend_cell_range,
+    centre_plus_gradient, fold, taylor_margin,
 };
 use crate::world_map::{VOXELS_PER_POINT, WorldMap};
 use crate::{corner_value, distance};
@@ -146,10 +146,11 @@ fn make_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap) -> Cell {
 }
 
 /// The cells that a thread made last, shared by the bricks it makes one after another: a table
-/// per octave indexed by the cell's hash, each entry of the map (`WorldMap::uid`) and the cell.
+/// per octave indexed by the cell's hash, each entry of the map (`WorldMap::uid`), the layer's seed
+/// and the cell.
 const KEPT: usize = 64;
 
-type Kept = [Vec<Option<(u64, [i32; 3], Cell)>>; OCTAVES.len()];
+type Kept = [Vec<Option<(u64, u64, [i32; 3], Cell)>>; OCTAVES.len()];
 
 thread_local! {
     static CELLS: RefCell<Kept> = RefCell::new(std::array::from_fn(|_| vec![None; KEPT]));
@@ -164,14 +165,15 @@ fn kept_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap) -> Cell {
     let uid = map.uid();
     CELLS.with(|cells| {
         let mut cells = cells.borrow_mut();
-        if let Some((u, i, cell)) = cells[k][slot]
+        if let Some((u, sd, i, cell)) = cells[k][slot]
             && u == uid
+            && sd == seed
             && i == idx
         {
             return cell;
         }
         let cell = make_cell(seed, k, idx, map);
-        cells[k][slot] = Some((uid, idx, cell));
+        cells[k][slot] = Some((uid, seed, idx, cell));
         cell
     })
 }
@@ -236,7 +238,9 @@ impl Ridged {
         (lo, hi)
     }
 
-    /// Bounds on octave `k`'s [`shape`], in `[0, 1]`, over the box.
+    /// Bounds on octave `k`'s [`shape`], in `[0, 1]`, over the box: a box across the face between
+    /// two cells along an axis is cut there into up to eight, each in one cell, and the bounds
+    /// joined (the points are lattice points, so each is in one of the pieces).
     fn octave_bounds(&self, k: usize, low: [i32; 3], high: [i32; 3], map: &WorldMap) -> (f64, f64) {
         let o = OCTAVES[k];
         let shift = o.cell.trailing_zeros();
@@ -244,40 +248,58 @@ impl Ridged {
         if (0..3).any(|a| last[a] - first[a] > 1) {
             return (0.0, 1.0);
         }
-        if first == last {
-            let cell = kept_cell(self.seed, k, first, map);
-            if cell.m == 0.0 {
-                return (0.0, 0.0);
+        let pieces = |a: usize| {
+            if first[a] == last[a] {
+                [Some((low[a], high[a])), None]
+            } else {
+                let face = last[a] << shift;
+                [Some((low[a], face - 1)), Some((face, high[a]))]
             }
-            let inverse = 1.0 / f64::from(o.cell);
-            let origin = first.map(|c| f64::from(c) * f64::from(o.cell));
-            // The box's centre and half-extents, in fractions of the cell.
-            let centre: [f64; 3] =
-                std::array::from_fn(|a| (f64::from(low[a]) + f64::from(high[a])) * 0.5);
-            let f = std::array::from_fn(|a| (centre[a] - origin[a]) * inverse);
-            let r: [f64; 3] =
-                std::array::from_fn(|a| (f64::from(high[a]) - f64::from(low[a])) * 0.5 * inverse);
-            let (n, grad) = blend_cell_d(&cell.v, f);
-            let half = distance(r);
-            let (l_lo, l_hi) = centre_plus_gradient(n, GRADIENT_BOUND * cell.m, half);
-            let t = taylor_margin(grad, r, cell.m);
-            let slack = 1e-9 * (1.0 + n.abs());
-            let reach = UNIT_VALUE_BOUND * cell.m * (1.0 + 1e-9);
-            let lo = l_lo.max(n - t - slack).max(-reach);
-            let hi = l_hi.min(n + t + slack).min(reach);
-            return shape_range(lo, hi);
-        }
-        // Across a face between cells: the value bound over every cell the box is in.
-        let mut m: f64 = 0.0;
-        for x in first[0]..=last[0] {
-            for y in first[1]..=last[1] {
-                for z in first[2]..=last[2] {
-                    m = m.max(kept_cell(self.seed, k, [x, y, z], map).m);
+        };
+        let (xs, ys, zs) = (pieces(0), pieces(1), pieces(2));
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for x in xs.into_iter().flatten() {
+            for y in ys.into_iter().flatten() {
+                for z in zs.into_iter().flatten() {
+                    let (a, b) = self.piece_bounds(k, [x.0, y.0, z.0], [x.1, y.1, z.1], map);
+                    lo = lo.min(a);
+                    hi = hi.max(b);
                 }
             }
         }
-        let reach = UNIT_VALUE_BOUND * m * (1.0 + 1e-9);
-        shape_range(-reach, reach)
+        (lo, hi)
+    }
+
+    /// Bounds on octave `k`'s [`shape`] over a box in one cell: the interval arithmetic of the
+    /// cell's blend ([`blend_cell_range`]) and the second-order bound from the noise and its
+    /// gradient at the centre, each the tighter where it is, and the value bound of the cell.
+    fn piece_bounds(&self, k: usize, low: [i32; 3], high: [i32; 3], map: &WorldMap) -> (f64, f64) {
+        let o = OCTAVES[k];
+        let shift = o.cell.trailing_zeros();
+        let idx = low.map(|p| p >> shift);
+        let cell = kept_cell(self.seed, k, idx, map);
+        if cell.m == 0.0 {
+            return (0.0, 0.0);
+        }
+        let inverse = 1.0 / f64::from(o.cell);
+        let origin = idx.map(|c| f64::from(c) * f64::from(o.cell));
+        let at = |p: [i32; 3]| -> [f64; 3] {
+            std::array::from_fn(|a| (f64::from(p[a]) - origin[a]) * inverse)
+        };
+        let (f_lo, f_hi) = (at(low), at(high));
+        // The box's centre and half-extents, in fractions of the cell.
+        let f: [f64; 3] = std::array::from_fn(|a| (f_lo[a] + f_hi[a]) * 0.5);
+        let r: [f64; 3] = std::array::from_fn(|a| (f_hi[a] - f_lo[a]) * 0.5);
+        let (n, grad) = blend_cell_d(&cell.v, f);
+        let half = distance(r);
+        let (l_lo, l_hi) = centre_plus_gradient(n, GRADIENT_BOUND * cell.m, half);
+        let t = taylor_margin(grad, r, cell.m);
+        let slack = 1e-9 * (1.0 + n.abs());
+        let (i_lo, i_hi) = blend_cell_range(&cell.v, f_lo, f_hi);
+        let reach = UNIT_VALUE_BOUND * cell.m * (1.0 + 1e-9);
+        let lo = l_lo.max(n - t - slack).max(i_lo).max(-reach);
+        let hi = l_hi.min(n + t + slack).min(i_hi).min(reach);
+        shape_range(lo, hi)
     }
 }
 
