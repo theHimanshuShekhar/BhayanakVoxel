@@ -87,6 +87,8 @@ pub const STRATA_DEPTH: i32 = voxels(48.0);
 
 /// The detail's reach, in Voxels, rounded up: how far it moves the ground from the map's.
 const DETAIL_REACH: i32 = detail::REACH as i32 + 1;
+/// The least the detail lowers the ground, in Voxels: without the ridged layer, which only raises it.
+const DETAIL_REACH_DOWN: i32 = detail::REACH_DOWN as i32 + 1;
 
 /// Radius of the molten core of a Planet of `radius` Voxels, in Voxels.
 pub const fn molten_radius(radius: i32) -> i32 {
@@ -101,7 +103,7 @@ pub const fn interior_radius(radius: i32) -> i32 {
 
 /// [`interior_radius`] for a ground that goes as low as `relief` says (#242).
 pub const fn interior_radius_for(radius: i32, relief: Relief) -> i32 {
-    radius - relief.trench - DETAIL_REACH - STRATA_DEPTH
+    radius - relief.trench - DETAIL_REACH_DOWN - STRATA_DEPTH
 }
 
 /// Every Voxel of a Planet of `radius` Voxels is within this many Voxels of its centre: sea
@@ -476,7 +478,9 @@ impl Planet {
         size: f64,
         cache: &mut detail::Cache,
     ) -> rivers::Shaped {
-        let detail = self.detail.height(point, radius, fields, size, cache);
+        let detail = self
+            .detail
+            .height(&self.map, point, radius, fields, size, cache);
         match cache.near(&self.map, point, size) {
             Some(near) => near.shape(point, fields.elevation, detail, size),
             None => rivers::Shaped {
@@ -522,7 +526,7 @@ impl Planet {
     ) -> rivers::Bounds {
         let fields = self.map.field_range(corners);
         let (low, high) = fields.elevation;
-        let (below, above) = self.detail.bounds(corners, size, fields);
+        let (below, above) = self.detail.bounds(&self.map, corners, size, fields);
         match near.map(|near| near.bounds(corners, fields.elevation, (below, above))) {
             Some(b) if b.reached => b,
             _ => rivers::Bounds {
@@ -1864,12 +1868,12 @@ mod tests {
             assert_eq!(strata.last().unwrap().0, STRATA_DEPTH);
         }
         // Nothing the world map decides is inside the interior.
-        // The test Planet's: 40 km, less the 4 km trench, the detail's 467 Voxels (the octaves'
-        // 20.32 m and the valleys' 3 m) and the strata.
-        assert_eq!(planet().interior_radius(), 800_000 - 80_000 - 467 - 960);
+        // The test Planet's: 40 km, less the 4 km trench, the detail's 500 Voxels (the octaves'
+        // reach down, 21.95 m, and the channels' 3 m) and the strata.
+        assert_eq!(planet().interior_radius(), 800_000 - 80_000 - 500 - 960);
         assert_eq!(
             interior_radius(WORLD_RADIUS),
-            6_400_000 - 80_000 - 467 - 960
+            6_400_000 - 80_000 - 500 - 960
         );
         assert_eq!(planet().molten_radius(), 160_000);
         assert!(planet().molten_radius() < planet().interior_radius());
@@ -2685,7 +2689,7 @@ mod tests {
     /// and are not what this is about. It is one step from the finer level, as `ORBIT_TOLERANCE`
     /// is, and a Voxel that is air in the pyramid and solid in the Planet counts against it.
     ///
-    /// The fraction grows with the level, from under half a percent at levels 1 to 3 to 11% at
+    /// The fraction grows with the level, from under 0.7% at levels 1 to 3 to 11% at
     /// level 15 (its limit is 28%), because a Voxel then is wider than the ground's relief and
     /// the strata, and the two choices differ in what they look at: the Voxel's top for one, and
     /// for the other the Voxels of the finer level that have air beside them, which are lower
@@ -2693,8 +2697,8 @@ mod tests {
     /// off). Without the surface rule it was 9% to 48% from level 4 to level 12, and 13% at
     /// level 15, where the Voxel's middle is in the deep rock.
     const EXPOSED_TOLERANCE: [f64; 15] = [
-        0.005, 0.005, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141, 0.155,
-        0.191, 0.277,
+        0.0065, 0.0065, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141,
+        0.155, 0.191, 0.277,
     ];
 
     #[test]
@@ -3528,7 +3532,7 @@ mod tests {
                 }
             }
         }
-        // Measured: 2.6 Voxels in all, at both ends of a brick, of its 512 Voxels' heights.
+        // Measured: 5.1 Voxels in all (2.6 with the value noise's exact corner bound), at both ends of a brick, of its 512 Voxels' heights.
         let mean = loose / f64::from(bricks);
         assert!(mean < 6.0, "{mean} Voxels loose in all");
     }

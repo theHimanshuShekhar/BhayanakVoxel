@@ -330,3 +330,41 @@ fn the_guard_of_the_tall_planet_covers_its_taller_column() {
         "the peak's cell holds ground at level {top} (a brick is {size} Voxels)"
     );
 }
+
+/// The bricks over the peak and the steepest ground, where the ridged layer of the detail is
+/// whole (#295), are the same at 1, 4 and all threads, level by level: its corner vectors are
+/// kept per cell and per thread, and what a thread kept is never what it makes.
+#[test]
+fn the_bricks_over_the_range_are_the_same_at_1_4_and_all_threads() {
+    let places = places();
+    let hashes = |threads: usize| -> Vec<u64> {
+        let mut all = Vec::new();
+        for level in [0usize, 2, 5] {
+            let mut coords = Vec::new();
+            for &place in &places[..3] {
+                let ground = tall().ground_height(place);
+                let middle = ancestor(along(place, tall().sea_radius() + ground).brick(), level);
+                for dx in -3..=3 {
+                    for dy in -3..=3 {
+                        for dz in -3..=3 {
+                            coords.push(BrickCoord([
+                                middle.0[0] + dx,
+                                middle.0[1] + dy,
+                                middle.0[2] + dz,
+                            ]));
+                        }
+                    }
+                }
+            }
+            all.extend(machine::par_map(&coords, 4, threads, |&coord| {
+                tall().generate(level, coord).content_hash()
+            }));
+        }
+        all
+    };
+    let alone = hashes(1);
+    assert!(alone.iter().any(|&h| h != alone[0]));
+    for threads in [4, machine::threads()] {
+        assert_eq!(hashes(threads), alone, "{threads} threads");
+    }
+}
