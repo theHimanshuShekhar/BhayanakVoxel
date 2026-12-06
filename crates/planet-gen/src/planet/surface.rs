@@ -4,7 +4,7 @@
 //!
 //! **The blend.** A point's ground is of the Biomes of the four texels whose centres surround it
 //! ([`Blend`]), each weighed by the bilinear weight that the elevation has of its texel less
-//! [`BLEND_FLOOR`] (and then scaled to sum to 1), so the weights are continuous across the map and
+//! [`BLEND_FLOOR`](crate::world_map::BLEND_FLOOR) (and then scaled to sum to 1), so the weights are continuous across the map and
 //! a texel's centre, and the fifth of the cell about it, is wholly its own Biome: the Biomes mix in
 //! a band across the cell and not over all of it, which is what lets the bounds decide the bricks
 //! that are not in the band (a ring of bricks at a texel's centre costs what it did before the
@@ -45,7 +45,7 @@ use crate::biomes::{self, BiomeId, SNOW_DEPTH, SNOWLINE_METRES};
 use crate::detail::Cache;
 use crate::rivers;
 use crate::value_noise;
-use crate::world_map::{BLEND_FLOOR, Blend, GroundSet, VOXELS_PER_POINT};
+use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT};
 
 use super::{DEEP_ROCK, SNOW, STRATA_DEPTH};
 

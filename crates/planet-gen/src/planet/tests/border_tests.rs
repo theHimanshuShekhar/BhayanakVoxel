@@ -100,7 +100,13 @@ fn steepest_walk(pick: impl Fn(&Texel, &Texel) -> bool) -> (f64, usize) {
                     map.texel_direction(face, i, j),
                     map.texel_direction(face, i + 1, j),
                 );
-                let length = (0..3).map(|k| (da[k] - db[k]).powi(2)).sum::<f64>().sqrt();
+                let length = (0..3)
+                    .map(|k| {
+                        let d = da[k] - db[k];
+                        d * d
+                    })
+                    .sum::<f64>()
+                    .sqrt();
                 let voxels = length * planet().sea_radius();
                 let steps = (voxels / step).ceil() as usize;
                 let height = |n: usize| {
