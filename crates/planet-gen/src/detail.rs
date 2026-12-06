@@ -601,7 +601,12 @@ impl Joint {
 /// A box wider than this many lattice points along an axis is cut into pieces for its bounds, of
 /// this many points each (3.2 m), and at most [`PIECES`] of them along an axis.
 const PIECE: i32 = 32;
-const PIECES: i32 = 8;
+/// The most pieces along an axis: **1, which is no cut.** A piece costs about 25 us (every octave's
+/// bounds, the joint bound and the ridged layer's) where a coarse brick costs 30 to 60 us whole,
+/// so that with 8 (the first version) a brick of levels 4 to 9 cost 140 to 580 us against `main`'s
+/// 33 to 20 and the real-time tests' cold start took 20 times as long (#295). A level 0 brick is
+/// 5 lattice points wide, and never is cut. The cut is kept for a measure that shows it pays.
+const PIECES: i32 = 1;
 
 /// The corner gradients of the last cell of octave `k` that this thread made bounds in, which the
 /// bounds of the bricks one after another share. It only saves the hash.
