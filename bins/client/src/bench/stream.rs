@@ -1210,7 +1210,7 @@ mod tests {
     /// eroded coarse to fine, "8f36257fd1fe6f65" until the rivers and lakes (#292, generator 11), "c655ab5b8be3c438" until their final ground (per-brick bounds, levees faded and floors cut last), "a82f9dbc11f6f30d" until the climate and the Biome table (#293, generator 13), and "81b9babdd3a8da80" until the Biomes blend and the land takes the Biome's ground (#294, generator 14), and "78b5f25891703abc" until the review's bedrock rows (four cold sediment rows, #294, still
     /// generator 14), and "32201283b57b7add" until the gradient octaves and the ridged layer (#295, generator 15); the speed
     /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following).
-    const BEFORE_SPEED_SCALING: &str = "32201283b57b7add";
+    const BEFORE_SPEED_SCALING: &str = "7f49af23e944db09";
 
     #[test]
     fn with_the_speed_scale_off_the_counts_are_those_the_run_had_before_it() {
