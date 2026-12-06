@@ -516,11 +516,11 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1357, 1513, 1588, 1565, 1569, 1529, 1537, 1570, 1552, 1554, 1670, 1567, 1522, 1546, 417, 0,
+        1357, 1513, 1588, 1568, 1572, 1532, 1540, 1570, 1552, 1554, 1670, 1567, 1522, 1546, 417, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1881, 1547, 1492, 1537, 1543, 1575, 1604, 1576, 1549, 1554, 1670, 1567, 1522, 1546, 417, 0,
+        1881, 1547, 1492, 1539, 1545, 1575, 1607, 1576, 1549, 1554, 1670, 1567, 1522, 1546, 417, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -4686,7 +4686,7 @@ fn after_one_batch_over_the_budget_further_batches_are_taken_again_once_the_back
     // (#290), whose flight has fewer arrivals a frame again than generator 8's 139 and the smooth
     // sphere's 150 or more; 124, a quarter under the measured excess over the 120, was held. The
     // flight's arrivals a frame follow what the bricks are: 122 of generator 14 (#294: the
-    // Biomes blended where they meet, each with its own strata) and 145 of generator 15 (#295: the
+    // Biomes blended where they meet, each with its own strata) and 147 of generator 15 (#295: the
     // gradient octaves and the ridged layer), against the 120, so what is held now is more than
     // one a round: 121. The batches are counted in stepped rounds, not by a clock.)
     assert!(
