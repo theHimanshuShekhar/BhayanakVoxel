@@ -1350,7 +1350,7 @@ fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_an
 /// climbs back over it, walks to a pond and swims across it, and then flies, boosts and lands.
 /// It is the hash on the test Planet of #293 (the Spawn is clear of water): the run goes through
 /// every mode there as it did before, and only the ground it stands on moved.
-const GOLDEN_MODES: u64 = 0x8e89_9ca9_6a5d_de7f;
+const GOLDEN_MODES: u64 = 0x7edf_2b8a_4013_cd84;
 
 /// FNV-1a over the bits of the state: the position, the velocity and the stamina, the mode and the
 /// two flags.
