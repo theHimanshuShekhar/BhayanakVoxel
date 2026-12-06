@@ -422,12 +422,12 @@ For the owner. None is filed (the ticket said to list them).
 13. **Bricks in a Biome border's mixing band are worked out Voxel by Voxel (#294):** a brick over a
     cell where the Biomes of the four texels differ, and within the band where more than one weighs
     (a texel weighs only above 0.2 of its bilinear weight), cannot be decided as one layer, and costs
-    about 110 µs against 4 for a decided one. `gen_cost`'s border set (the middle of a cell between two
+    about 100 µs against 4 for a decided one (from the border set's figures). `gen_cost`'s border set (the middle of a cell between two
     land texels of different Biomes) is 15.5 µs a brick against main's 4.7 (82% of the bricks decided by
     bounds against 92.6%); the sets at a texel's centre are within the noise of main's (spawn ring 4.19
     against 4.00, coast 4.79 against 4.16, river 14.83 against 11.99 at the same load, back to back).
-    The band is a few percent of the land. **Follow-up:** the mixing noise is smooth, so its range over
-    a brick (eight corners of the three octaves, about 0.05 wide) says which Biome can be picked, and
+    The share of the land in a band was not measured. **Follow-up:** the mixing noise is smooth, so its range over
+    a brick (its eight corners, three octaves) says which Biome can be picked, and
     most bricks of the band would be decided; and the per-Voxel `Blend` could be kept in the elevation
     cell (the river set's +20%).
 
