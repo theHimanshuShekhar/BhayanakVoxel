@@ -4,40 +4,43 @@
 //!
 //! **The blend.** A point's ground is of the Biomes of the four texels whose centres surround it
 //! ([`Blend`]), each weighed by the bilinear weight that the elevation has of its texel less
-//! [`BLEND_FLOOR`](crate::world_map::BLEND_FLOOR) (and then scaled to sum to 1), so the weights are continuous across the map and
-//! a texel's centre, and the fifth of the cell about it, is wholly its own Biome: the Biomes mix in
-//! a band across the cell and not over all of it, which is what lets the bounds decide the bricks
-//! that are not in the band (a ring of bricks at a texel's centre costs what it did before the
-//! blend; a brick in the band is worked out Voxel by Voxel, `gen_cost`'s border set). The Landform settings blend with them already: the detail's
-//! `rough` is the Biome's roughness baked into the texel and interpolated like the elevation, so
-//! the Relief has no step at a border (`the_relief_has_no_step_at_a_border`).
+//! [`BLEND_FLOOR`](crate::world_map::BLEND_FLOOR) (and then scaled to sum to 1). So the weights
+//! are continuous across the map, and a texel's centre, and the fifth of the cell about it, is
+//! wholly its own Biome: the Biomes mix in a band across the cell and not over all of it (at most
+//! 60% of a texel, 147 m of 245, between two centres). That is what lets the bounds decide the
+//! bricks that are not in the band: a ring of bricks at a texel's centre costs what it did
+//! before the blend, and a brick in the band is worked out Voxel by Voxel (`gen_cost`'s border
+//! set). The Landform settings blend with them already: the detail's `rough` is the Biome's
+//! roughness baked into the texel and interpolated like the elevation, so the Relief has no
+//! step at a border (`the_relief_has_no_step_at_a_border`).
 //!
 //! A point's **column** takes one of the weighed Biomes, chosen by a smooth noise of the point's
 //! place ([`Column::biome`]) against the cumulative weights: the share of a Biome among the
-//! columns of a place is its weight, and the border is a few hundred metres of patches and
-//! tongues (the noise's cells are 205 m, 51 m and 13 m, the texels 245 m apart), where the
-//! prototype's was a straight line along the texels' edges. The noise is of the place and not of
-//! the depth, so a column keeps its Biome from the surface to the deep rock, and the strata are
-//! each Biome's own. A coarse Voxel samples the same noise at the point it stands for, the cells
-//! narrower than a few Voxels left out, so that a coarse border is the line where the weights
-//! are even.
+//! columns of a place is its weight, and the border is patches and tongues within the band (the
+//! noise's cells are 205 m, 51 m and 13 m), where the prototype's was a straight line along the
+//! texels' edges. The noise is of the place and not of the depth, so a column keeps its Biome
+//! from the surface to the deep rock, and the strata, their Materials and their depths, are its
+//! Biome's own: the depths do not blend across the band (`docs/terrain.md`, "Built in #294":
+//! blending them costs the border's bricks their shortcuts). A coarse Voxel samples the same noise at the point it stands for, the
+//! cells narrower than a few Voxels left out, so that a coarse border is the line where the
+//! weights are even.
 //!
-//! **The ground of a column** is its Biome's layers (the surface Material, a subsoil of the row's
-//! depth, its strata bands, then the bedrock to [`STRATA_DEPTH`], deep rock below), and four rules
-//! that come first, in this order:
+//! **The ground of a column** is its Biome's layers (the surface Material, a subsoil of the
+//! row's depth, its strata bands, then the bedrock to [`STRATA_DEPTH`], deep rock below), and
+//! four rules that come first, in this order:
 //!
 //! * **banks:** by a river or a lake, the top 50 cm is the Biome's bank Material;
 //! * **steep ground** shows the Biome's bedrock in place of its surface and subsoil: where the
 //!   map's slope is over [`STEEP_FROM`], in patches of a share that rises with the slope, and
 //!   everywhere from [`STEEP_FULL`];
-//! * **above the snowline** (colder than 0 °C, the edge ragged by the noise, and [`SNOWLINE`] above
-//!   the sea) the top [`SNOW_DEPTH`] is snow, whatever the Biome;
-//! * **a reef** grows on the sea floor of a Biome that has a `reef_depth`, where the sea is shallower
-//!   than that, in patches: the Biome's surface layer is [`REEF`].
+//! * **above the snowline** (colder than 0 °C, the edge ragged by the noise, and [`SNOWLINE`]
+//!   above the sea) the top [`SNOW_DEPTH`] is snow, whatever the Biome;
+//! * **a reef** grows on the sea floor of a Biome that has a `reef_depth`, where the sea is
+//!   shallower than that, in patches: the Biome's surface layer is [`REEF`].
 //!
-//! The rules reach only the top (the subsoil's end at the most), so the shortcuts of `planet` decide
-//! a brick to be one layer where every Biome that can weigh at it agrees and no rule can reach it
-//! ([`Cover`], [`one_layer_in`]).
+//! The rules reach only the top (the subsoil's end at the most), so the shortcuts of `planet`
+//! decide a brick to be one layer where every Biome that can weigh at it agrees and no rule can
+//! reach it ([`Cover`], [`one_layer_in`]).
 
 use brick_store::{Material, VOXELS_PER_METRE};
 
@@ -79,14 +82,24 @@ pub(super) fn strata(biome: BiomeId) -> &'static Strata {
     &biomes::table().get(biome).strata
 }
 
+/// Where the surface layer of a row ends, in Voxels below the ground.
+fn surface_end(row: &biomes::Biome) -> f64 {
+    f64::from(row.strata[0].0)
+}
+
+/// Where the subsoil of a row ends.
+fn subsoil_end(row: &biomes::Biome) -> f64 {
+    f64::from(row.strata[1].0)
+}
+
 /// The Material at `depth` Voxels below the ground in `strata`: deep rock below them.
-pub(super) fn at_depth(strata: &Strata, depth: f64) -> Material {
+fn at_depth(strata: &Strata, depth: f64) -> Material {
     let layer = strata.iter().find(|&&(end, _)| depth < f64::from(end));
     layer.map_or(DEEP_ROCK, |&(_, material)| material)
 }
 
 /// The Material if everything from depth `shallow` to `deep` in `strata` is one.
-pub(super) fn one_layer(strata: &Strata, shallow: f64, deep: f64) -> Option<Material> {
+fn one_layer(strata: &Strata, shallow: f64, deep: f64) -> Option<Material> {
     let material = at_depth(strata, shallow);
     (at_depth(strata, deep) == material
         && strata
@@ -98,7 +111,7 @@ pub(super) fn one_layer(strata: &Strata, shallow: f64, deep: f64) -> Option<Mate
 /// What can be at the ground over a brick, for the shortcuts that decide it one layer.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Cover<'a> {
-    /// The Biomes that can weigh over the brick.
+    /// The Biomes that can be picked over the brick.
     pub biomes: &'a [BiomeId],
     /// How deep the top rules that can apply to the brick reach, in Voxels: the banks of a river
     /// or lake near it, the snow if it can be cold and above the snowline, the reef, and the
@@ -107,32 +120,29 @@ pub(super) struct Cover<'a> {
 }
 
 impl<'a> Cover<'a> {
-    /// The cover of a brick over the ground that `set` says: `banks` if a river or a lake can reach
-    /// it, `highest` the highest the ground gets over it (in Voxels above the sea) and `lowest` the
-    /// lowest.
-    pub fn new(
-        biomes: &'a [BiomeId],
-        set: &GroundSet,
-        banks: bool,
-        lowest: f64,
-        highest: f64,
-    ) -> Cover<'a> {
+    /// The cover of a brick over the ground that `set` says: `banks` if a river or a lake can
+    /// reach it, `highest` the highest the ground gets over it (in Voxels above the sea) and
+    /// `lowest` the lowest.
+    pub fn new(set: &'a GroundSet, banks: bool, lowest: f64, highest: f64) -> Cover<'a> {
         let table = crate::biomes::table();
         let mut top: f64 = if banks { rivers::BANK_DEPTH } else { 0.0 };
         if highest >= SNOWLINE && set.coldest < SNOW_EDGE {
             top = top.max(f64::from(SNOW_DEPTH));
         }
-        for &id in biomes {
+        for &id in set.biomes() {
             let row = table.get(id);
             if set.steepest > STEEP_FROM {
-                top = top.max(f64::from(row.strata[1].0));
+                top = top.max(subsoil_end(row));
             }
             // A reef grows on the sea floor shallower than the row's depth.
             if row.reef_depth > 0 && highest > -f64::from(row.reef_depth) && lowest < 0.0 {
-                top = top.max(f64::from(row.strata[0].0));
+                top = top.max(surface_end(row));
             }
         }
-        Cover { biomes, top }
+        Cover {
+            biomes: set.biomes(),
+            top,
+        }
     }
 }
 
@@ -199,9 +209,7 @@ impl Mixer {
         }
         (0.5 + 0.5 * GAIN * total).clamp(0.0, 1.0)
     }
-}
 
-impl Mixer {
     /// The least and the greatest that [`Mixer::noise`] (with these `octaves` and `salt`) can be
     /// at any point of the box that has `corners` (the eight, of a box at most a few Voxels
     /// wide), of the octaves that a Voxel `size` wide has. The point of the noise is the point
@@ -251,22 +259,28 @@ impl Mixer {
             // that rise with the point, so over a box in one cell it is least and greatest at
             // the box's corners; and it is continuous across the cells' faces. So cut the box
             // at the lattice planes and take the noise at every corner of the pieces.
+            // The box of a brick is a few Voxels wide and the cells are at least 256: at most two
+            // planes cut it. A wider box (not asked for) is bounded by the whole range.
             let along = |d: usize| {
-                let mut cuts = vec![low[d]];
+                let mut cuts = [low[d]; 4];
+                let mut n = 1;
                 let mut plane = (low[d] >> cell.trailing_zeros() << cell.trailing_zeros()) + cell;
-                while plane < high[d] {
-                    cuts.push(plane);
+                while plane < high[d] && n < 3 {
+                    cuts[n] = plane;
+                    n += 1;
                     plane += cell;
                 }
-                cuts.push(high[d]);
-                cuts
+                cuts[n] = high[d];
+                (plane >= high[d]).then_some((cuts, n + 1))
             };
-            let (xs, ys, zs) = (along(0), along(1), along(2));
+            let (Some(xs), Some(ys), Some(zs)) = (along(0), along(1), along(2)) else {
+                return (0.0, 1.0);
+            };
             let (mut a, mut b) = (f64::INFINITY, f64::NEG_INFINITY);
             let mut kept = None;
-            for &x in &xs {
-                for &y in &ys {
-                    for &z in &zs {
+            for &x in &xs.0[..xs.1] {
+                for &y in &ys.0[..ys.1] {
+                    for &z in &zs.0[..zs.1] {
                         let v = value_noise(salt, [x, y, z], cell, &mut kept);
                         a = a.min(v);
                         b = b.max(v);
@@ -394,7 +408,7 @@ impl<'a> Column<'a> {
             return row.bank;
         }
         let slope = self.blend.slope;
-        if slope > STEEP_FROM && depth < f64::from(row.strata[1].0) {
+        if slope > STEEP_FROM && depth < subsoil_end(row) {
             let share = ((slope - STEEP_FROM) / (STEEP_FULL - STEEP_FROM)).min(1.0);
             if share >= 1.0 || self.patches() < share {
                 return row.bedrock;
@@ -408,7 +422,7 @@ impl<'a> Column<'a> {
             return SNOW;
         }
         if row.reef_depth > 0
-            && depth < f64::from(row.strata[0].0)
+            && depth < surface_end(row)
             && self.height < 0.0
             && self.height > -f64::from(row.reef_depth)
             && self.patches() < REEF_SHARE

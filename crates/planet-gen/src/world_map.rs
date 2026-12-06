@@ -449,8 +449,9 @@ type Corner = ([f64; 3], BiomeId, u8);
 
 /// What the bilinear weight of a texel falls short by before it counts in the mix of Biomes: a
 /// texel weighs `max(0, w - BLEND_FLOOR)` (then the four are scaled to sum to 1). The Biomes
-/// then mix in a band across the middle of the cell, half its width, and a Biome has no say
-/// over the rest, which is what lets a brick of ground away from a border be decided by the
+/// then mix in a band across the middle of the cell, 60% of its width at most (between two
+/// centres, from 0.2 to 0.8 of the way: 147 m of a texel's 245 m), and a Biome has no say over
+/// the rest, which is what lets a brick of ground away from a border be decided by the
 /// bounds ([`WorldMap::ground_over`]). It is below a quarter, the weight of each of four texels at
 /// the middle of a cell, so a sum of the four is never zero.
 pub const BLEND_FLOOR: f64 = 0.2;

@@ -29,19 +29,20 @@
 #   surface        the topmost Material, `surface_depth` metres thick.
 #   subsoil        the Material under it, down to `subsoil_depth` metres below the ground.
 #   strata         bands below the subsoil, each `{ to = metres below the ground, material }`.
-#   bedrock        the Material from the last band down to the strata's end (48 m, granite in a range,
-#                  basalt on the deep sea floor, sandstone or limestone in sediment (#294); also what a
-#                  steep slope shows;
-#                  `planet::STRATA_DEPTH`); deep rock lies below.
+#   bedrock        the Material from the last band down to the strata's end (48 m,
+#                  `planet::STRATA_DEPTH`); deep rock lies below. Granite in a range, basalt on
+#                  the deep sea floor, sandstone or limestone in sediment (#294); also what a
+#                  steep slope shows.
 #                  Depths increase: surface < subsoil < each band < 48.
 #   bank           the Material of the river banks and lake shores in the row (#294): the top 50 cm
 #                  by the water, where a river or lake is near.
 #   roughness      how rough the ground between the texels is made, a share of 0..1 (`detail`):
 #                  sand and snow are smoothed, jagged ground is not.
-#   sea_ice        an ocean row whose water is frozen over with 60 cm of ice (`planet::ICE_THICKNESS`).
-#   reef_depth     an ocean row's reef: in metres, how shallow the sea floor is for the surface to be
-#                  reef, in patches (`planet::surface`, #294); 0 for a row with none, which is every
-#                  row but the warm shelf's.
+#   sea_ice        an ocean row whose water is frozen over with 60 cm of ice
+#                  (`planet::ICE_THICKNESS`).
+#   reef_depth     an ocean row's reef: in metres, how shallow the sea floor is for the surface to
+#                  be reef, in patches (`planet::surface`, #294); 0 for a row with none, which is
+#                  every row but the warm shelf's.
 #   formations     the Formations the row allows, `{ kind, density }`; empty until group B (#297).
 #   plants         the Plants it grows, `{ kind, density }`; empty until #205.
 #
@@ -183,7 +184,7 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 3.0
 strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
-bedrock = "granite"
+bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
 sea_ice = false
@@ -223,7 +224,7 @@ surface_depth = 0.5
 subsoil = "soil"
 subsoil_depth = 2.0
 strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
-bedrock = "granite"
+bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
 sea_ice = false
@@ -365,7 +366,7 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 2.0
 strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
-bedrock = "granite"
+bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.85
 sea_ice = false
@@ -385,7 +386,7 @@ surface_depth = 0.6
 subsoil = "packed ice"
 subsoil_depth = 4.0
 strata = [{ to = 10.0, material = "gravel" }, { to = 30.0, material = "shale" }]
-bedrock = "granite"
+bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
 sea_ice = false

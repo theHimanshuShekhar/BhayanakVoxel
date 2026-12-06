@@ -423,7 +423,7 @@ fluid = "none"
         };
         // 32 of the decided mix, the eight crystal hues of #204 and the Materials that the terrain's
         // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it").
-        assert!((28..=80).contains(&count(Category::Natural)));
+        assert!((28..=48).contains(&count(Category::Natural)));
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

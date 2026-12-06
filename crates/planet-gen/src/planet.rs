@@ -32,6 +32,7 @@
 //! is never read at run time: the output depends on these numbers and `GENERATOR_VERSION`, not
 //! on what the data file calls a Material.
 
+use std::cell::OnceCell;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -213,13 +214,11 @@ pub fn tangents(up: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     (ahead, aside)
 }
 
-#[cfg(test)]
 thread_local! {
     /// How many times this thread has been through [`Planet::generate`]; tests count them.
+    #[cfg(test)]
     static BRICKS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
 
-thread_local! {
     /// How many bricks this thread has had to work out Voxel by Voxel ([`Planet::evaluate`]).
     static EVALUATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -737,6 +736,8 @@ impl Planet {
         }
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
+        // The Biomes over the brick, found once if the shortcuts or the Voxels ask for them.
+        let layers = OnceCell::new();
         // The rivers and lakes that can reach the brick's Voxels, and the ones beside them (#292),
         // found once: a brick with none near costs the scan of the texels.
         let river =
@@ -784,16 +785,17 @@ impl Planet {
                 // Below the ground, all land or all sea floor, and one stratum if every Biome
                 // that can weigh over the brick has the same one there, below what the rules for
                 // the top of the ground (the banks, snow, reef and bare rock) can reach.
-                if let Some(set) = self.map.ground_over(&corners) {
-                    let set = self.narrowed(set, &corners, samples.size);
-                    let cover = Cover::new(set.biomes(), &set, river.is_some(), low, high);
+                if let Some(layers) =
+                    layers.get_or_init(|| self.layers_over(&corners, samples.size))
+                {
+                    let cover = Cover::new(layers, river.is_some(), low, high);
                     if let Some(material) = surface::one_layer_in(cover, shallowest, deepest) {
                         return Brick::solid(material);
                     }
                 }
             }
         }
-        self.evaluate_with(&samples, &tubes, river)
+        self.evaluate_with(&samples, &tubes, river, &layers)
     }
 
     /// Whether no Voxel of the brick sampled at `samples` can have air beside it, on one of its
@@ -834,7 +836,7 @@ impl Planet {
             inner = f64::from(outer);
         }
         // No tube is in the interior: it is deeper than any cave goes, and no river.
-        Some(self.evaluate_with(samples, &[], None))
+        Some(self.evaluate_with(samples, &[], None, &OnceCell::new()))
     }
 
     /// The brick sampled at `samples`, every Voxel worked out.
@@ -856,7 +858,7 @@ impl Planet {
         let tubes = self.tubes_near(samples, shallowest, high);
         let river =
             Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
-        self.evaluate_with(samples, &tubes, river)
+        self.evaluate_with(samples, &tubes, river, &OnceCell::new())
     }
 
     /// [`Planet::evaluate`] with no tube, for the tests of the caves.
@@ -864,14 +866,21 @@ impl Planet {
     fn evaluate_without_tubes(&self, samples: &Samples) -> Brick {
         let river =
             Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
-        self.evaluate_with(samples, &[], river)
+        self.evaluate_with(samples, &[], river, &OnceCell::new())
     }
 
     /// [`Planet::evaluate`], with the `tubes` that may carve its Voxels and the rivers and lakes
-    /// `river` that can reach them and the Voxels beside them.
-    fn evaluate_with(&self, samples: &Samples, tubes: &[Tube], river: Option<Rc<Near>>) -> Brick {
+    /// `river` that can reach them and the Voxels beside them, and the Biomes over the brick
+    /// `layers` if they are known.
+    fn evaluate_with(
+        &self,
+        samples: &Samples,
+        tubes: &[Tube],
+        river: Option<Rc<Near>>,
+        layers: &OnceCell<Option<GroundSet>>,
+    ) -> Brick {
         EVALUATED.with(|made| made.set(made.get() + 1));
-        let bounds = self.ground_bounds(samples, river.as_deref());
+        let bounds = self.ground_bounds(samples, river.as_deref(), layers);
         let mut voxels = [None; 512];
         let mut cache = detail::Cache::for_brick(samples.size).with_near(river);
         for z in 0..8 {
@@ -906,25 +915,33 @@ impl Planet {
         brick
     }
 
-    /// `set` with only the Biomes that a column over the brick whose corners are `corners` can
-    /// take, where the brick is Voxels (not coarse) in one cell of the map: the mixing noise
-    /// that picks the Biome is smooth, so over a brick it is within a small range, and the
-    /// weights at the brick say which Biomes it can pick in that range (`CellBox::picked`). In
-    /// the band where Biomes mix that is mostly one, and the brick is decided like any other.
-    fn narrowed(&self, set: GroundSet, corners: &[[f64; 3]; 8], size: f64) -> GroundSet {
-        if size != 1.0 || set.biomes().len() < 2 {
-            return set;
-        }
-        let Some(cell) = set.cell else {
-            return set;
-        };
-        let (low, high) = self.mixer.mixing_range(corners, size);
-        let (ids, n) = cell.picked(low, high);
-        if n == 0 { set } else { set.narrowed(&ids[..n]) }
+    /// The Biomes over a brick whose corners are `corners`, if the map says: those of the
+    /// texels it is between, the least that a column of it can take, where the brick is Voxels
+    /// (not coarse) in one cell of the map.
+    ///
+    /// The mixing noise that picks the Biome is smooth, so over a brick it is within a small
+    /// range, and the weights at the brick say which Biomes it can pick in that range
+    /// (`CellBox::picked`). In the band where Biomes mix that is mostly one, and the brick is
+    /// decided like any other.
+    fn layers_over(&self, corners: &[[f64; 3]; 8], size: f64) -> Option<GroundSet> {
+        let set = self.map.ground_over(corners)?;
+        Some(match set.cell {
+            Some(cell) if size == 1.0 && set.biomes().len() >= 2 => {
+                let (low, high) = self.mixer.mixing_range(corners, size);
+                let (ids, n) = cell.picked(low, high);
+                if n == 0 { set } else { set.narrowed(&ids[..n]) }
+            }
+            _ => set,
+        })
     }
 
     /// What is known of the ground under every Voxel of the brick sampled at `samples`.
-    fn ground_bounds(&self, samples: &Samples, near: Option<&Near>) -> GroundBounds {
+    fn ground_bounds(
+        &self,
+        samples: &Samples,
+        near: Option<&Near>,
+        layers: &OnceCell<Option<GroundSet>>,
+    ) -> GroundBounds {
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
         let rivers::Bounds {
@@ -934,11 +951,10 @@ impl Planet {
             water,
         } = self.ground_range_water(&corners, samples.size, near);
         let layers = (low >= 0.0 || high < 0.0)
-            .then(|| self.map.ground_over(&corners))
+            .then(|| *layers.get_or_init(|| self.layers_over(&corners, samples.size)))
             .flatten()
             .map(|set| {
-                let set = self.narrowed(set, &corners, samples.size);
-                let top = Cover::new(set.biomes(), &set, reached, low, high).top;
+                let top = Cover::new(&set, reached, low, high).top;
                 (set, top)
             });
         GroundBounds {

@@ -62,7 +62,7 @@ fn golden_generator_version() {
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
 /// every property and every Voxel depth, so an edit to `biomes.toml` shows here before it shows
 /// in a brick. It is part of the cache key too.
-const BIOME_TABLE_HASH: u64 = 0x5139dd7484d0dfb9;
+const BIOME_TABLE_HASH: u64 = 0x87ae77bb8dc58b73;
 
 #[test]
 fn golden_biome_table_hash() {
@@ -114,7 +114,7 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([314834, 603516, -420432], Solid, 0xb3c594f58463b525),
     ([314830, 603508, -420426], Solid, 0x4a6835539d1e5b25),
     ([314822, 603492, -420415], Solid, 0x4d3463ca4f10d325),
-    ([314802, 603455, -420389], Solid, 0x40312cd046acb525),
+    ([314802, 603455, -420389], Solid, 0x0dc0fd820e036725),
     ([314782, 603416, -420362], Solid, 0xd97e511494bfdb25),
     // The other Biomes of the Biome table (#293): Desert dunes (sand over sandstone over
     // limestone over shale), Snowy plains (snow over ice over gravel over shale over granite) and
@@ -128,7 +128,7 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([-84701, -796785, 56688], Solid, 0xceeb28d52e1fe325),
     ([-84700, -796774, 56687], Solid, 0x4a6835539d1e5b25),
     ([-84698, -796753, 56686], Solid, 0x4d3463ca4f10d325),
-    ([-84692, -796705, 56682], Solid, 0x40312cd046acb525),
+    ([-84692, -796705, 56682], Solid, 0x0dc0fd820e036725),
     ([-457755, -343342, -565529], Mixed, 0x911639a97386e4e1),
     ([-457752, -343340, -565526], Solid, 0xb3c594f58463b525),
     ([-457746, -343336, -565518], Solid, 0x40312cd046acb525),
@@ -238,7 +238,7 @@ const REGION_REACH: i32 = 80;
 const REGION_GROUND: [f64; 3] = [2518688.0, 4828152.0, -3363472.0];
 
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0x0b0fd08906da6d88;
+const REGION_HASH: u64 = 0xb9a0963e3feee613;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -299,14 +299,14 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (2, [314836, 603519, -420434], Mixed, 0xe71312e9790ed95e),
     (4, [314836, 603519, -420434], Mixed, 0x19b67c642febb73b),
     (6, [314836, 603519, -420434], Mixed, 0x061d4f50838f333d),
-    (9, [314836, 603519, -420434], Mixed, 0xe787d7f365574cf1),
+    (9, [314836, 603519, -420434], Mixed, 0x5c10f324888b16fd),
     (12, [314836, 603519, -420434], Mixed, 0x9dc9d7728c1be901),
     (15, [314836, 603519, -420434], Mixed, 0x02504e9cc0ad99b1),
     (20, [314836, 603519, -420434], Mixed, 0xfd2ecb599ed9f21e),
     (24, [314836, 603519, -420434], Air, 0x6ab05ef9aa8b9b25),
     // The other Biomes, the sky above the land, the ocean, a coast and a polar sea.
     (3, [-84701, -796789, 56688], Mixed, 0x52941fe521dfda3a),
-    (7, [-84701, -796789, 56688], Mixed, 0x9089fde8550d94d8),
+    (7, [-84701, -796789, 56688], Mixed, 0xcb639c715017bdf2),
     (3, [-457755, -343342, -565529], Mixed, 0x7bf182ad7160c949),
     (7, [-457755, -343342, -565529], Mixed, 0xf2b86a3519e862a4),
     (4, [-611036, 102746, 506424], Mixed, 0x4e187033520ca6a5),

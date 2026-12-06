@@ -344,6 +344,42 @@ fn bricks_over_a_border_a_steep_face_and_a_summit_are_their_voxels() {
     }
 }
 
+/// The coarse bricks of levels 1 to 3 over the same places are the Planet at the middle of their
+/// Voxels, but for the exposed surface (as `a_coarse_brick_is_what_the_planet_is_at_the_middle...`
+/// holds them): the shortcuts that decide a coarse brick over a border, a steep face and a summit
+/// are not wrong.
+#[test]
+fn the_coarse_bricks_over_a_border_a_steep_face_and_a_summit_are_the_planet_at_their_voxels() {
+    let places = bricks_over(&sites());
+    for level in 1..=3usize {
+        let coarse: std::collections::BTreeSet<BrickCoord> =
+            places.iter().map(|&c| ancestor(c, level)).collect();
+        assert!(coarse.len() > 60, "level {level}: {} bricks", coarse.len());
+        let (mut exact, mut exposed) = (0, 0);
+        for coord in coarse {
+            let brick = planet().coarse_brick(level, coord);
+            for local in locals() {
+                let middle = middle(level, coord, local);
+                let at_middle = planet().material_sized(middle, f64::from(1 << level));
+                if brick.get(local) == at_middle {
+                    exact += 1;
+                    continue;
+                }
+                exposed += 1;
+                assert!(at_middle.is_some(), "level {level} {coord:?} {local:?}");
+                assert!(
+                    brick.get(local).is_some() && air_beside(level, middle),
+                    "level {level} {coord:?} {local:?}"
+                );
+            }
+        }
+        assert!(
+            exact > 50 * exposed,
+            "level {level}: {exact} exact, {exposed} exposed"
+        );
+    }
+}
+
 #[test]
 fn the_bricks_over_a_border_a_steep_face_and_a_summit_are_the_same_at_1_4_and_all_threads() {
     let bricks: Vec<BrickCoord> = bricks_over(&sites()).into_iter().collect();
@@ -359,7 +395,7 @@ fn the_bricks_over_a_border_a_steep_face_and_a_summit_are_the_same_at_1_4_and_al
 }
 
 /// Along the band between two texels' centres, brick after brick: the Biome of every Voxel is
-/// one of those that the brick's narrowed set (`Planet::narrowed`: the mixing noise's range over
+/// one of those that the brick's narrowed set (`Planet::layers_over`: the mixing noise's range over
 /// the brick against the weights) keeps, and the set is often one Biome where the band holds two.
 #[test]
 fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
@@ -381,10 +417,10 @@ fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
                 let samples = Samples::new(0, coord);
                 let corners: [[f64; 3]; 8] =
                     std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
-                let Some(set) = map.ground_over(&corners) else {
+                let Some(kept) = planet().layers_over(&corners, 1.0) else {
                     continue;
                 };
-                let kept = planet().narrowed(set, &corners, 1.0);
+                let set = map.ground_over(&corners).unwrap();
                 bricks += 1;
                 narrowed += usize::from(kept.biomes().len() < set.biomes().len());
                 two += usize::from(kept.biomes().len() > 1);
