@@ -332,10 +332,10 @@ pub const CEILING_THREADS: usize = 16;
 
 /// How many levels coarser than at rest the near levels' bands are at [`FLIGHT_SPEED`] on the
 /// low-end reference (#312): the depth at which its scene thread keeps up with a flight (fitted
-/// from the dev box's full-size no-GPU run under `--profile low-end`: 5 is the depth at which it
-/// has the fewest camera soft misses on the flight at 2 m when the scene thread is short of
-/// CPU, and no worse than 3 when it is not; ADR 0009's amendment of 2026-12-04).
-pub const LOW_END_DEPTH: f64 = 5.0;
+/// from the 4090's low-end real-time sweep of 2026-12-10: depth 3 had 62 to 66 camera soft-miss
+/// frames, 4 had 85 to 123 and 5 had 72 to 80, so the best measured depth is today's 3 and the
+/// curve is flat until a measured depth beats it; ADR 0009's amendment of 2026-12-10). It is the
+/// mechanism that a deeper floor is set in, with a test at each end.
 
 /// The depth the ramp ends at for a machine of `threads` logical processors (ADR 0009's amendment
 /// of 2026-12-04, #312): [`LOW_END_DEPTH`] at [`FLOOR_THREADS`] and under, [`MOST_DEPTH`] at
@@ -2071,9 +2071,9 @@ mod tests {
         for threads in [0, 1, 2, 3, FLOOR_THREADS] {
             assert_eq!(most_depth_for(threads), LOW_END_DEPTH, "{threads} threads");
         }
-        // The low end is drawn coarser than a big machine, never finer, and in steps of the half
-        // level that `SpeedScale` moves in.
-        const { assert!(LOW_END_DEPTH > MOST_DEPTH) };
+        // The low end is drawn as coarse as a big machine or coarser, never finer, and in steps
+        // of the half level that `SpeedScale` moves in.
+        const { assert!(LOW_END_DEPTH >= MOST_DEPTH) };
         let mut last = f64::INFINITY;
         for threads in 1..=64 {
             let depth = most_depth_for(threads);

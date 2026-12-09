@@ -260,8 +260,9 @@ use super::stream::StreamReport;
 /// no other number changes.
 ///
 /// 41 (#312) adds `machine.profile.speed_ramp_depth`: the depth in levels that ADR 0009's speed ramp
-/// ends at on the run's profile (3 on a machine of 16 threads or more, more on fewer; the low end's
-/// is the deepest). Reported and not gated; nothing else is changed.
+/// ends at on the run's profile (3 on a machine of 16 threads or more, and `LOW_END_DEPTH`, 3 as
+/// built, on fewer: the low end's is not deeper today). Reported and not gated; nothing else is
+/// changed.
 pub const SCHEMA_VERSION: u32 = 41;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
