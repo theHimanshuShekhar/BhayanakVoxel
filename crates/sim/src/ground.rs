@@ -30,7 +30,8 @@
 //! A character that is faster than it runs (the flight's boost is 50 m/s) crosses the ball so
 //! fast that a fixed [`RATE`] cannot keep the ground ahead of it: the leash is everything the ball
 //! has made, and beyond it is solid, so at 1024 bricks a fill a boosted flier was held to about
-//! 19 m/s (#355). So above [`FAST_FROM`] the ground is sized from the speed ([`Ground::follow_moving`]):
+//! 17 m/s (#355; 19 m/s with the lead and the smaller ball, at the same 1024). So above
+//! [`FAST_FROM`] the ground is sized from the speed ([`Ground::follow_moving`]):
 //!
 //! * **The rate** is what the speed needs: the bricks of the ball's cross-section for each brick
 //!   the character advances, with some headroom ([`HEADROOM`]), never fewer than [`RATE`] (the
@@ -199,7 +200,8 @@ pub struct Ground {
     next: usize,
     /// How many new bricks a fill makes at the most: [`Ground::set_budget`] sets it from the speed.
     rate: usize,
-    /// `Some`: the rate was fixed by [`Ground::with_rate`], and the speed changes nothing.
+    /// Whether the rate was fixed by [`Ground::with_rate`]: the speed then changes neither the
+    /// rate, the reach nor the lead.
     fixed: bool,
     /// The most that the speed may make the rate (the machine's), at least [`RATE`].
     ceiling: usize,
