@@ -336,6 +336,7 @@ pub const CEILING_THREADS: usize = 16;
 /// frames, 4 had 85 to 123 and 5 had 72 to 80, so the best measured depth is today's 3 and the
 /// curve is flat until a measured depth beats it; ADR 0009's amendment of 2026-12-10). It is the
 /// mechanism that a deeper floor is set in, with a test at each end.
+pub const LOW_END_DEPTH: f64 = 3.0;
 
 /// The depth the ramp ends at for a machine of `threads` logical processors (ADR 0009's amendment
 /// of 2026-12-04, #312): [`LOW_END_DEPTH`] at [`FLOOR_THREADS`] and under, [`MOST_DEPTH`] at
