@@ -22,6 +22,11 @@
 #   hardness            how long it takes to dig, 0 (none) .. 10 (slowest); soil 2, rock 6.
 #   density             kg/m^3; the mass of Debris made of it.
 #   fluid               "none", "water", "sand" or "lava": how it flows once Fluids exist.
+#   walk_through        whether a character walks through a Voxel of it (#205): leaves, grass and
+#                       flowers, which are drawn, diggable and cast shadows but do not stop a
+#                       character. Wood, logs, cactus and the ground stay solid. The ground's
+#                       surface Materials are never walk-through, so "dry grass" (a Biome's
+#                       surface) is not: the grass tufts of #273 are Materials of their own.
 #
 # Glass (transparency, ior) and metalness are stored now; only M1b shades them.
 
@@ -42,6 +47,7 @@ ior = 1.0
 hardness = 6.0
 density = 2700.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 2
@@ -60,6 +66,7 @@ ior = 1.0
 hardness = 2.0
 density = 1500.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 3
@@ -78,6 +85,7 @@ ior = 1.0
 hardness = 2.0
 density = 1400.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 4
@@ -96,6 +104,7 @@ ior = 1.0
 hardness = 2.5
 density = 1800.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 5
@@ -114,6 +123,7 @@ ior = 1.0
 hardness = 3.0
 density = 1700.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 6
@@ -132,6 +142,7 @@ ior = 1.0
 hardness = 1.0
 density = 1600.0
 fluid = "sand"
+walk_through = false
 
 [[material]]
 id = 7
@@ -150,6 +161,7 @@ ior = 1.0
 hardness = 4.0
 density = 2300.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 8
@@ -168,6 +180,7 @@ ior = 1.0
 hardness = 4.0
 density = 2400.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 9
@@ -186,6 +199,7 @@ ior = 1.0
 hardness = 4.5
 density = 2500.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 10
@@ -204,6 +218,7 @@ ior = 1.0
 hardness = 7.0
 density = 2700.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 11
@@ -222,6 +237,7 @@ ior = 1.0
 hardness = 7.0
 density = 3000.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 12
@@ -240,6 +256,7 @@ ior = 1.0
 hardness = 8.0
 density = 2400.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 13
@@ -258,6 +275,7 @@ ior = 1.0
 hardness = 9.0
 density = 3300.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 14
@@ -276,6 +294,7 @@ ior = 1.0
 hardness = 0.5
 density = 300.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 15
@@ -294,6 +313,7 @@ ior = 1.31
 hardness = 2.0
 density = 920.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 16
@@ -312,6 +332,7 @@ ior = 1.0
 hardness = 10.0
 density = 9000.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 17
@@ -330,6 +351,7 @@ ior = 1.55
 hardness = 6.0
 density = 2600.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 18
@@ -348,6 +370,7 @@ ior = 1.0
 hardness = 2.5
 density = 600.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 19
@@ -366,6 +389,7 @@ ior = 1.0
 hardness = 2.5
 density = 650.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 20
@@ -384,6 +408,7 @@ ior = 1.0
 hardness = 0.5
 density = 120.0
 fluid = "none"
+walk_through = true
 
 [[material]]
 id = 21
@@ -402,6 +427,7 @@ ior = 1.0
 hardness = 0.5
 density = 100.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 22
@@ -420,6 +446,7 @@ ior = 1.0
 hardness = 0.5
 density = 150.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 23
@@ -438,6 +465,7 @@ ior = 1.0
 hardness = 0.5
 density = 100.0
 fluid = "none"
+walk_through = true
 
 [[material]]
 id = 24
@@ -456,6 +484,7 @@ ior = 1.0
 hardness = 1.5
 density = 700.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 25
@@ -474,6 +503,7 @@ ior = 1.0
 hardness = 0.5
 density = 200.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 26
@@ -492,6 +522,7 @@ ior = 1.0
 hardness = 0.5
 density = 150.0
 fluid = "none"
+walk_through = false
 
 # Water is solid to the generator's proofs: a brick wholly under the sea is "solid below" and
 # sealed, so deep water is never generated or drawn (#142). Transparent water (M1b) must revisit
@@ -513,6 +544,7 @@ ior = 1.33
 hardness = 0.0
 density = 1000.0
 fluid = "water"
+walk_through = false
 
 [[material]]
 id = 28
@@ -531,6 +563,7 @@ ior = 1.0
 hardness = 0.0
 density = 2800.0
 fluid = "lava"
+walk_through = false
 
 [[material]]
 id = 29
@@ -549,6 +582,7 @@ ior = 1.0
 hardness = 1.0
 density = 1600.0
 fluid = "sand"
+walk_through = false
 
 [[material]]
 id = 30
@@ -567,6 +601,7 @@ ior = 1.0
 hardness = 3.0
 density = 1400.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 31
@@ -585,6 +620,7 @@ ior = 1.0
 hardness = 1.0
 density = 1700.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 32
@@ -603,6 +639,7 @@ ior = 1.0
 hardness = 1.5
 density = 800.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 33
@@ -621,6 +658,7 @@ ior = 1.0
 hardness = 2.5
 density = 650.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 34
@@ -639,6 +677,7 @@ ior = 1.0
 hardness = 2.5
 density = 700.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 35
@@ -657,6 +696,7 @@ ior = 1.0
 hardness = 6.0
 density = 2500.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 36
@@ -675,6 +715,7 @@ ior = 1.0
 hardness = 5.0
 density = 1900.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 37
@@ -693,6 +734,7 @@ ior = 1.0
 hardness = 6.5
 density = 2400.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 38
@@ -711,6 +753,7 @@ ior = 1.0
 hardness = 5.0
 density = 2700.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 39
@@ -729,6 +772,7 @@ ior = 1.0
 hardness = 8.0
 density = 7870.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 40
@@ -747,6 +791,7 @@ ior = 1.0
 hardness = 9.0
 density = 7850.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 41
@@ -765,6 +810,7 @@ ior = 1.0
 hardness = 5.0
 density = 8960.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 42
@@ -783,6 +829,7 @@ ior = 1.5
 hardness = 3.0
 density = 2500.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 43
@@ -801,6 +848,7 @@ ior = 1.5
 hardness = 3.0
 density = 2500.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 44
@@ -819,6 +867,7 @@ ior = 1.5
 hardness = 3.0
 density = 2500.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 45
@@ -837,6 +886,7 @@ ior = 1.0
 hardness = 4.0
 density = 1900.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 46
@@ -855,6 +905,7 @@ ior = 1.0
 hardness = 0.5
 density = 300.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 47
@@ -873,6 +924,7 @@ ior = 1.0
 hardness = 0.5
 density = 300.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 48
@@ -891,6 +943,7 @@ ior = 1.0
 hardness = 0.5
 density = 400.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 49
@@ -909,6 +962,7 @@ ior = 1.0
 hardness = 0.5
 density = 200.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 50
@@ -927,6 +981,7 @@ ior = 1.0
 hardness = 2.0
 density = 1000.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 51
@@ -945,6 +1000,7 @@ ior = 1.0
 hardness = 2.0
 density = 1000.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 52
@@ -963,6 +1019,7 @@ ior = 1.0
 hardness = 2.0
 density = 1000.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 53
@@ -981,6 +1038,7 @@ ior = 1.0
 hardness = 2.0
 density = 1000.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 54
@@ -999,6 +1057,7 @@ ior = 1.0
 hardness = 2.0
 density = 1000.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 55
@@ -1017,6 +1076,7 @@ ior = 1.0
 hardness = 2.0
 density = 1000.0
 fluid = "none"
+walk_through = false
 
 # The crystal hues (#135, #148, #204): six to eight opaque, glossy, emissive crystals that the
 # generator's clusters are made of, one Material a hue, in the order of `planet_gen::crystals::HUES`.
@@ -1041,6 +1101,7 @@ ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 57
@@ -1059,6 +1120,7 @@ ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 58
@@ -1077,6 +1139,7 @@ ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 59
@@ -1095,6 +1158,7 @@ ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 60
@@ -1113,6 +1177,7 @@ ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 61
@@ -1131,6 +1196,7 @@ ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 62
@@ -1149,6 +1215,7 @@ ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 63
@@ -1167,6 +1234,7 @@ ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
+walk_through = false
 
 # ---- Added for the Biomes' ground (#294) --------------------------------------------------------
 
@@ -1187,6 +1255,7 @@ ior = 1.0
 hardness = 2.0
 density = 1300.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 65
@@ -1205,6 +1274,7 @@ ior = 1.0
 hardness = 3.0
 density = 917.0
 fluid = "none"
+walk_through = false
 
 [[material]]
 id = 66
@@ -1223,3 +1293,80 @@ ior = 1.0
 hardness = 3.0
 density = 1500.0
 fluid = "none"
+walk_through = false
+
+[[material]]
+id = 67
+name = "conifer needles"
+category = "natural"
+colour = [0.05, 0.17, 0.09]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 68
+name = "jungle leaves"
+category = "natural"
+colour = [0.05, 0.27, 0.06]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 69
+name = "savanna leaves"
+category = "natural"
+colour = [0.30, 0.34, 0.10]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 70
+name = "dry leaves"
+category = "natural"
+colour = [0.33, 0.40, 0.08]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
