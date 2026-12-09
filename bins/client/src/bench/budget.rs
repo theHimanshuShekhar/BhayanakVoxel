@@ -29,6 +29,25 @@ pub struct Budgets {
     /// required when the table is there, so that a missing one does not turn a gate off.
     #[serde(default)]
     pub streaming: Option<StreamingBudgets>,
+    /// The gates of the cloud cases (`--clouds`, #335). Every key is required when the table is
+    /// there, and `--clouds` refuses a budgets file without it.
+    #[serde(default)]
+    pub clouds: Option<CloudBudgets>,
+}
+
+/// What the cloud cases are held to (`docs/clouds.md`, "The gates"; ADR 0013): the `clouds` pass's
+/// mean over each case, and each case's frame p99.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudBudgets {
+    /// The pass's mean GPU time over a case, on the default profile, in milliseconds: 2.0, at the
+    /// ceiling of the tiers (the 4090).
+    pub mean_ms: f64,
+    /// The same under the low-end profile ([`machine::Profile::is_low_end`]), where the pass runs at
+    /// the floor: 0.25 ms of floor work (about 3 ms on a GTX 1650, estimated).
+    pub low_end_mean_ms: f64,
+    /// A case's frame time, p99, in milliseconds: a 60 Hz frame, the real-time mode's limit.
+    pub frame_p99_ms: f64,
 }
 
 /// What the real-time streaming mode is held to: the worst of its runs must be within each.
@@ -106,6 +125,19 @@ impl Budgets {
                 if !(value.is_finite() && value > 0.0) {
                     return Err(format!(
                         "the budget `streaming.{name}` is {value}, which is not a positive number"
+                    ));
+                }
+            }
+        }
+        if let Some(c) = &budgets.clouds {
+            for (name, value) in [
+                ("mean_ms", c.mean_ms),
+                ("low_end_mean_ms", c.low_end_mean_ms),
+                ("frame_p99_ms", c.frame_p99_ms),
+            ] {
+                if !(value.is_finite() && value > 0.0) {
+                    return Err(format!(
+                        "the budget `clouds.{name}` is {value}, which is not a positive number"
                     ));
                 }
             }
@@ -265,6 +297,27 @@ mod tests {
                 gi_p99_ms: 3.0,
             })
         );
+    }
+
+    #[test]
+    fn the_clouds_table_is_the_cases_gates_and_needs_every_key_and_positive_numbers() {
+        let embedded = Budgets::parse(EMBEDDED).unwrap();
+        assert_eq!(
+            embedded.clouds,
+            Some(CloudBudgets {
+                mean_ms: 2.0,
+                low_end_mean_ms: 0.25,
+                frame_p99_ms: 16.7
+            })
+        );
+        assert_eq!(Budgets::parse("").unwrap().clouds, None);
+        for bad in [
+            "[clouds]\nmean_ms = 2\nlow_end_mean_ms = 0.25\n",
+            "[clouds]\nmean_ms = 0\nlow_end_mean_ms = 0.25\nframe_p99_ms = 16.7\n",
+            "[clouds]\nmean_ms = 2\nlow_end_mean_ms = 0.25\nframe_p99_ms = 16.7\nextra = 1\n",
+        ] {
+            assert!(Budgets::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -46,6 +46,7 @@ release: a debug build's CPU side is slow enough to distort the frame times.
 | `--time-of-day H` | Light the flight, sweep and Edits by the world clock's sky at H hours (0 to 24), stopped there, in place of the fixed hero sun (#203). |
 | `--day-cycle` | Also run the day cycle after the flight (#203): a day of the world clock sped up. Adds a `day_cycle` block. |
 | `--day-seconds N` | With `--day-cycle`, how long the sped-up day is, in seconds of the clock. Default 60 (6 with `--short`), at least 4. |
+| `--clouds` | Also run the cloud cases after the flight (#335): the Primary view's cloud pass from seven places under a Weather override. Adds a `clouds` block (schema 40) and exit status 2 if a case's `clouds` pass is over its mean limit or its frame p99 is over 16.7 ms ("The clouds (#335)", below). |
 | `--no-fail` | Exit with status 0 even if a pass is over budget, a frame of the streaming mode has a hole, or a gate of the real-time mode is over. |
 
 It runs unattended. Without the convergence phase it takes a minute or so (generating the whole Planet was about 22 s of it, measured before the world map's cache and parallel build of #264, and not measured again); the convergence phase, on by default, adds about 45 s on the 4090 at the default `--truth-spp`, and more on a slower GPU or with a larger `--truth-spp`.
@@ -56,7 +57,7 @@ to stderr.
 could not be timed) or, with `--streaming`, if any frame had a hole, or, with `--real-time`, if a
 gate of the real-time mode is over (below), or if a gate of the convergence phase's Primary-against-truth
 checks is over (`convergence.gi.gates.over`, #54, #55), or, with `--day-cycle`, if a frame or the
-p99 of the day cycle is over 16.7 ms (`day_cycle.gates.over`, #203); 1 if the bench could not run (no Vulkan device, an
+p99 of the day cycle is over 16.7 ms (`day_cycle.gates.over`, #203), or, with `--clouds`, if a cloud case is over its limits (`clouds.gates.over`, #335); 1 if the bench could not run (no Vulkan device, an
 unreadable budgets file, a bad option, `--real-time` with budgets that have no `[streaming]`
 table, or a run of the real-time mode that stopped on an error: that is 1 even with `--no-fail`,
 and `report.json` is still written, with everything done before it and the error, see "When a run
@@ -2034,6 +2035,55 @@ client.exe bench --day-cycle --day-seconds 120 --time-of-day 21 --no-convergence
 
 The first is the day cycle after the ordinary bench; the second adds a 2-minute day and a night flight.
 `--short --day-cycle` runs on the test Planet as a smoke test (its day is 6 s).
+
+### The clouds (#335): the cloud cases and the Weather flags
+
+**`client bench --clouds`** runs, after the day cycle (if any) and on the flight's GPU, **the Primary view's
+cloud pass from seven places** under a Weather override, and adds a `clouds` block to `report.json`
+(schema 40; null without the flag). The cases (`name`: regime, cover, height, pitch) are `broken-cumulus`
+(cumulus at its own cover, from the ground, 12 degrees up), `overcast` (a deck at 0.95 under cirrus, from
+the ground, 25 up), `inside` (cumulus at 0.6, 1000 m up, inside the layer), `peak` (a sea of clouds, 1500 m
+up, 8 down), `gap` (a deck at 0.8 and its cirrus, 2800 m up, between them), `towers` (towers with anvils
+at 0.5, from the ground) and `orbit` (cumulus at 0.5 from 400 km, 72 degrees down). Each is drawn the way the
+player's frame is (the upscaled Primary with the denoiser), for 24 settle frames and then 90 timed ones
+(6 and 6 with `--short`), the camera swaying by 2 m so that the pass's history is reprojected, the Weather's
+time held at 0. The scene is out of view (the cases are over the real Planet's sea level and the bench's
+scene is the test Planet at the origin), so every ray is a sky ray: the most the pass does.
+
+- `profile`, `low_end`, `tier` (`block`, `octaves`, `density_cache`, `shadow_map`, `near_steps`,
+  `light_steps`: what the pass ran at; the floor is `block` 4, 1 octave, no cache, no shadow map).
+- `mean_limit_ms` (the budgets' `[clouds] mean_ms`, 2.0, or `low_end_mean_ms`, 0.25, on the low-end
+  profile) and `frame_p99_limit_ms` (`frame_p99_ms`, 16.7): **the gates**.
+- `cases[]`: `name`, `regime`, `cover`, `height_m`, `pitch_deg`, `frames`;
+  `clouds_pass` (**`passes[clouds]`**: `samples`, `mean_ms`, `p95_ms`, `max_ms` of the timed pass: the
+  march, the history's resolve, the composite and the copy of its result over the lit image are one timed
+  pass; the one-time noise is outside it) with its `clouds_status`;
+  `gpu_total` (the profiler frame); `frame_ms` and `frame_p99_ms` (the draw's wall time) with
+  `frame_p99_status`; and `counters` from two diagnostic frames after the timed ones (atomics are not in a
+  timed frame): `marched_pixels`, `rays` (marched pixels whose ray met a layer), `steps_per_ray_mean`,
+  `steps_per_ray_worst`, `history_valid`, `history_clamped`, **`history_depth_rejected`** (pixels of the
+  cloud history that the front-depth check threw away), `history_new`, `cloud_pixels` (pixels with any
+  cloud in them), `rays_starting_inside` and `bad` (non-finite radiances dropped: 0).
+- `bytes` (GPU memory the clouds hold) and `gates.over` (a string for each case and limit that is over,
+  or has no time to check: empty is a pass).
+
+On the 4090 (the cases are their own run, on both profiles):
+
+```
+client.exe bench --clouds --no-convergence --out bench-clouds
+client.exe --profile low-end bench --clouds --no-convergence --out bench-clouds-low
+```
+
+The flight, the sweep, the Edit stress and the convergence phase run under the clear sky, which runs no
+pass and draws what it drew before the clouds, so their numbers do not change with this schema.
+
+**The Weather's flags.** `client lookdev` takes `--weather REGIME` (`cumulus`, `deck`, `tower`, `sea`;
+`clear` is the default), `--cover F`, `--wind X,Z` (m/s in the Planet's frame) and `--weather-time S`: the
+Primary images are drawn under that override (the Reference's have no clouds until slice 4 of
+`docs/clouds.md`). In the window the debug keys, by the binding layer (`bindings.toml`: `toggle_clouds` K,
+`cycle_regime` J, `cover_less` `,`, `cover_more` `.`, `cycle_wind` M, `weather_time_back` `;`,
+`weather_time_forward` `'`, `pause_weather` L), steer the stand-in Weather until the seeded Weather of slice 3a (the window starts on a clear sky: K turns
+the clouds on).
 
 **`client lookdev --out DIR --day`** is the sheet for the eye: the shots **meadow** (ground), **pull-out
 to the Planet** (orbit: the Zoom's far end) and **crystal cave, cyan** at **dawn, golden hour (hero light B's

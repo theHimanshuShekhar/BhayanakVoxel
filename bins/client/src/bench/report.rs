@@ -4,6 +4,7 @@
 use serde::Serialize;
 
 use super::budget::{Budgets, Status, status};
+use super::clouds::CloudsReport;
 use super::convergence::ConvergenceReport;
 use super::daycycle::DayCycleReport;
 use super::edits::EditsReport;
@@ -246,7 +247,18 @@ use super::stream::StreamReport;
 /// 39 (#309) adds `streaming_real_time.runs[].ground`: the Spawn's direction, face, texel, height,
 /// crystal country and roughness, and for each flight the share of its points in crystal country
 /// and their mean roughness. Reported and not gated; nothing else is changed.
-pub const SCHEMA_VERSION: u32 = 39;
+///
+/// 40 (#335) adds the cloud cases: the report's `clouds` (null without `--clouds`): `profile`,
+/// `low_end`, the `tier` the pass ran at, `mean_limit_ms` (the budgets' `[clouds]` `mean_ms`, or
+/// `low_end_mean_ms` on the low-end profile) and `frame_p99_limit_ms`, the `cases` (`name`,
+/// `regime`, `cover`, `height_m`, `pitch_deg`, `frames`, `clouds_pass` (the `clouds` pass's mean,
+/// p95 and max, which is `passes[clouds]`), `clouds_status`, `gpu_total`, `frame_ms`, `frame_p99_ms`,
+/// `frame_p99_status` and `counters`: marched pixels and rays, `steps_per_ray_mean`,
+/// `steps_per_ray_worst`, the history's valid, clamped, `history_depth_rejected` and new pixels,
+/// `cloud_pixels`, `rays_starting_inside` and `bad`), `bytes` and `gates.over`. The budgets file's
+/// new `[clouds]` table holds them. The flight and every other phase run under the clear sky, so
+/// no other number changes.
+pub const SCHEMA_VERSION: u32 = 40;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -558,6 +570,9 @@ pub struct Report {
     /// The day cycle (`--day-cycle`, #203): a day of the world clock run fast over the flight. Null
     /// without the flag.
     pub day_cycle: Option<DayCycleReport>,
+    /// The cloud cases (`--clouds`, #335): the Primary view's cloud pass from seven places under a
+    /// Weather override. Null without the flag.
+    pub clouds: Option<CloudsReport>,
 }
 
 #[cfg(test)]
@@ -753,6 +768,7 @@ mod tests {
                 hw_group_regions: "4".into(),
             },
             day_cycle: None,
+            clouds: None,
         };
         let json = serde_json::to_value(&report).unwrap();
         let keys = |v: &serde_json::Value| -> Vec<String> {
@@ -765,6 +781,7 @@ mod tests {
                 "budgets",
                 "build",
                 "caves",
+                "clouds",
                 "config",
                 "convergence",
                 "day_cycle",
@@ -779,11 +796,12 @@ mod tests {
                 "streaming_real_time"
             ]
         );
-        assert_eq!(json["schema_version"], 39);
+        assert_eq!(json["schema_version"], 40);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);
         assert_eq!(json["day_cycle"], serde_json::Value::Null);
+        assert_eq!(json["clouds"], serde_json::Value::Null);
         assert_eq!(json["convergence"], serde_json::Value::Null);
         assert_eq!(json["streaming"], serde_json::Value::Null);
         assert_eq!(json["streaming_real_time"], serde_json::Value::Null);

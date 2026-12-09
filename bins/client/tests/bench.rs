@@ -324,7 +324,7 @@ fn check_convergence(convergence: &Value, out: &Path) {
 }
 
 fn check_schema(report: &Value, out: &Path) {
-    assert_eq!(report["schema_version"], 39);
+    assert_eq!(report["schema_version"], 40);
     // The default is the game's own choice (#50, Part 2): hardware ray queries where the adapter
     // has them, and compute, with the reason, where it has not.
     assert_eq!(report["rt"]["requested"], "auto");
@@ -342,6 +342,10 @@ fn check_schema(report: &Value, out: &Path) {
     assert!(report["rt"]["comparison"].is_null());
     // The day cycle is asked for (see its own test); the others do not.
     assert!(report["day_cycle"].is_null());
+    assert!(
+        report["clouds"].is_null(),
+        "no cloud cases without --clouds"
+    );
     assert!(report["config"]["time_of_day"].is_null());
     // The Edit stress is of the whole Planet, which the patch is not.
     assert!(report["edits"].is_null());
@@ -610,6 +614,84 @@ fn the_day_cycle_reports_a_sped_up_day_with_its_frames_exposure_and_cache() {
     assert_eq!(day["cache_follow"].as_array().unwrap().len(), 8);
     assert!(day["gates"]["over"].is_array());
     assert!(stderr.contains("day cycle:"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn the_cloud_cases_report_the_pass_the_frame_and_what_the_march_did() {
+    // #335: the seven cases on the test Planet's patch, over a few frames each. A software renderer
+    // has timestamp queries or not and is far from the limits, which is the gates' business and
+    // not this test's: `--no-fail` ignores them.
+    let out = scratch("clouds");
+    let run = bench(&[
+        "--short",
+        "--rt-backend",
+        "compute",
+        "--no-fail",
+        "--no-convergence",
+        "--clouds",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "{stderr}");
+    let report = read_report(&out);
+    let clouds = &report["clouds"];
+    assert!(clouds.is_object(), "{stderr}");
+    assert_eq!(number(&clouds["frame_p99_limit_ms"]), 16.7);
+    let limit = number(&clouds["mean_limit_ms"]);
+    assert!(limit == 2.0 || limit == 0.25, "{limit}");
+    assert_eq!(clouds["tier"]["octaves"], 1);
+    let cases = clouds["cases"].as_array().unwrap();
+    let names: Vec<&str> = cases.iter().map(|c| string(&c["name"])).collect();
+    assert_eq!(
+        names,
+        [
+            "broken-cumulus",
+            "overcast",
+            "inside",
+            "peak",
+            "gap",
+            "towers",
+            "orbit"
+        ]
+    );
+    for case in cases {
+        check_stats(&case["clouds_pass"]);
+        check_stats(&case["frame_ms"]);
+        number_or_null(&case["frame_p99_ms"]);
+        assert!(case["frame_ms"]["samples"].as_u64().unwrap() > 0, "{case}");
+        // The march ran (the diagnostic frames' counters) and dropped nothing that was not finite.
+        let counters = &case["counters"];
+        assert!(counters["marched_pixels"].as_u64().unwrap() > 0, "{case}");
+        assert_eq!(counters["bad"], 0, "{case}");
+        number_or_null(&counters["steps_per_ray_mean"]);
+        assert!(counters["history_depth_rejected"].is_u64());
+    }
+    assert!(clouds["bytes"].as_u64().unwrap() > 0);
+    assert!(clouds["gates"]["over"].is_array());
+    // The flight itself ran under the clear sky: it has no `clouds` pass.
+    let passes = report["modes"]["primary"]["passes"].as_array().unwrap();
+    assert!(passes.iter().all(|p| string(&p["name"]) != "clouds"));
+    assert!(stderr.contains("clouds:"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn a_budgets_file_without_the_clouds_table_refuses_the_cloud_cases() {
+    let out = scratch("clouds-no-table");
+    let file = out.join("budgets.toml");
+    std::fs::write(&file, "[passes]\nprimary = 1.0\n").unwrap();
+    let run = bench(&[
+        "--short",
+        "--clouds",
+        "--budgets",
+        file.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(run.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("[clouds]"));
     let _ = std::fs::remove_dir_all(&out);
 }
 
