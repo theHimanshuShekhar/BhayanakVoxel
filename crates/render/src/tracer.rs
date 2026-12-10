@@ -397,6 +397,14 @@ impl Plane {
     }
 }
 
+/// A bind group entry for a texture view that is not a [`Plane`]'s.
+fn view_entry(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
+    }
+}
+
 /// A bind group entry for the whole of `plane`.
 pub(crate) fn plane_entry(binding: u32, plane: &Plane) -> wgpu::BindGroupEntry<'_> {
     wgpu::BindGroupEntry {
@@ -724,7 +732,12 @@ pub struct Tracer {
     cloud_counters: bool,
     /// Set by the frame's encode when the clouds draw: where the camera and the key light are.
     cloud_view: Option<CloudView>,
+    /// A hard edge for the cloud shadow map's fill to draw in place of the clouds (tests only).
+    cloud_test_edge: Option<(f32, f32)>,
     clouds: std::sync::Mutex<Option<Box<Clouds>>>,
+    /// What the lit image's kernels bind for the cloud shadow map when there is none this frame: a
+    /// uniform of zeros (no map: a place is lit) and a texel (#336).
+    unshadowed: (wgpu::Buffer, wgpu::TextureView),
     /// The light's palette, and which stages of the art direction are on.
     look: Look,
     stages: Stages,
@@ -1463,6 +1476,7 @@ impl Tracer {
             ]
             .into_iter()
             .chain(AtmosphereTables::layout_entries())
+            .chain(crate::clouds::shadow_layout_entries())
             .collect::<Vec<_>>(),
         });
         let gi_resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1487,6 +1501,7 @@ impl Tracer {
             ]
             .into_iter()
             .chain(AtmosphereTables::layout_entries())
+            .chain(crate::clouds::shadow_layout_entries())
             .collect::<Vec<_>>(),
         });
         let samples_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1662,7 +1677,9 @@ impl Tracer {
             adapter_ray_queries: false,
             cloud_counters: false,
             cloud_view: None,
+            cloud_test_edge: None,
             clouds: std::sync::Mutex::new(None),
+            unshadowed: crate::clouds::unshadowed(device),
             look: Look::default(),
             stages: Stages::default(),
             last_frame_at: None,
@@ -1918,6 +1935,8 @@ impl Tracer {
             sun,
             target.reference_size,
         );
+        // The Reference draws no clouds: the sun-free sky it reads is the one the air made.
+        self.restore_clear_sky(device, queue, profiler, encoder);
         self.dispatch(
             device,
             profiler,
@@ -2941,17 +2960,19 @@ impl Tracer {
         );
         let debug = !matches!(self.debug_view, DebugView::Lit | DebugView::HistoryLength);
         if !drawn_early {
+            // The clouds' shadow map and sky come first: the bounce light and the lit image read
+            // them (and not for a debug view's colours).
+            let clouds = !debug && self.prepare_clouds(device, queue, profiler, encoder, target);
             if self.stages.smooth_normals {
                 self.dispatch_normals(device, profiler, encoder, target);
             }
             self.dispatch_shadows(device, profiler, encoder, target);
-            self.dispatch_gi(device, profiler, encoder, target);
+            self.dispatch_gi(device, profiler, encoder, target, clouds);
             let written = self.dispatch_denoise(device, queue, profiler, encoder, target, denoise);
-            self.dispatch_shade(device, profiler, encoder, target, written);
-            // The clouds go over the lit image, after `shade` and before `post` (and not over a
-            // debug view's colours).
-            if !debug {
-                self.dispatch_clouds(device, queue, profiler, encoder, target);
+            self.dispatch_shade(device, profiler, encoder, target, written, clouds);
+            // The clouds go over the lit image, after `shade` and before `post`.
+            if clouds {
+                self.encode_clouds(profiler, encoder);
             }
         }
         self.post.encode(
@@ -3021,6 +3042,30 @@ impl Tracer {
         guard.as_deref().map(|c| c.read_counters(device, queue))
     }
 
+    /// Has the cloud shadow map's fill draw a hard edge `metres` along the plane's right axis in
+    /// place of the clouds, for tests of what the denoiser does to a cloud shadow's edge.
+    pub fn set_cloud_test_edge(&mut self, edge: Option<(f32, f32)>) {
+        self.cloud_test_edge = edge;
+    }
+
+    /// The cloud shadow map the lit image reads, texels by cascade (tests).
+    pub fn read_cloud_shadow_map(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Option<Vec<Vec<[f32; 4]>>> {
+        let guard = self.clouds.lock().unwrap();
+        guard
+            .as_deref()
+            .and_then(|c| c.read_shadow_map(device, queue))
+    }
+
+    /// The cloud shadow map of the last frame: its plan, rows and memory.
+    pub fn cloud_shadow_stats(&self) -> Option<crate::clouds::ShadowStats> {
+        let guard = self.clouds.lock().unwrap();
+        guard.as_deref().and_then(Clouds::shadow_stats)
+    }
+
     /// Bytes of GPU memory the clouds hold.
     pub fn cloud_bytes(&self) -> u64 {
         let guard = self.clouds.lock().unwrap();
@@ -3040,21 +3085,34 @@ impl Tracer {
         });
     }
 
-    /// The cloud pass over the lit image of `target`, if the frame has clouds (`note_clouds`).
-    fn dispatch_clouds(
+    /// What the clouds do before the lit image is drawn, if the frame has clouds (`note_clouds`):
+    /// the shadow map's rows and the sky table with the clouds in it ([`Clouds::prepare`]). Returns
+    /// whether it did. A frame with no clouds puts the sky table back as the air made it.
+    fn prepare_clouds(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
         target: &Target,
-    ) {
+    ) -> bool {
         let (Some(view), Weather::Override(weather)) = (&self.cloud_view, &self.weather) else {
-            return;
+            self.restore_clear_sky(device, queue, profiler, encoder);
+            return false;
         };
         let mut guard = self.clouds.lock().unwrap();
         let clouds = guard.get_or_insert_with(|| Box::new(Clouds::new(device)));
-        clouds.encode(
+        clouds.set_test_edge(self.cloud_test_edge);
+        // The time the last frames' fill took, which sets how many frames a generation is spread
+        // over (unless a test pinned the tier).
+        if let Some(ms) = profiler
+            .timings()
+            .pass("cloud_shadow")
+            .and_then(|pass| pass.times.last())
+        {
+            clouds.note_fill_ms(ms);
+        }
+        clouds.prepare(
             device,
             queue,
             profiler,
@@ -3063,12 +3121,47 @@ impl Tracer {
             weather,
             &self.cloud_tier(),
             self.cloud_counters,
+            self.cloud_pin.is_none(),
             &self.atmosphere,
             &self.camera_buffer,
             &self.frame_buffer,
             &target.gbuffer,
             &target.lit_hdr,
         );
+        true
+    }
+
+    /// The cloud pass over the lit image, after [`Tracer::prepare_clouds`] of the frame.
+    fn encode_clouds(&self, profiler: &mut Profiler, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(clouds) = self.clouds.lock().unwrap().as_mut() {
+            clouds.encode(profiler, encoder);
+        }
+    }
+
+    /// Puts the sun-free sky table back as the air made it, if the clouds were in it.
+    fn restore_clear_sky(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        if let Some(clouds) = self.clouds.lock().unwrap().as_mut() {
+            clouds.restore_sky(device, queue, profiler, encoder, &self.atmosphere);
+        }
+    }
+
+    /// What the lit image's kernels bind for the cloud shadows: the frame's map if the clouds drew
+    /// one (`clouds`) and a generation is filled, and nothing to read otherwise.
+    fn cloud_shadow_bindings<'a>(
+        &'a self,
+        clouds: Option<&'a Clouds>,
+        drawn: bool,
+    ) -> (&'a wgpu::Buffer, &'a wgpu::TextureView) {
+        clouds
+            .filter(|_| drawn)
+            .and_then(Clouds::shadow_binding)
+            .unwrap_or((&self.unshadowed.0, &self.unshadowed.1))
     }
 
     /// The smooth normal of every hit of the G-buffer (`normals` in `shade.wgsl`).
@@ -3146,8 +3239,11 @@ impl Tracer {
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
         target: &Target,
+        clouds: bool,
     ) {
         let view = plane_entry;
+        let guard = self.clouds.lock().unwrap();
+        let (shadow_uniform, shadow_map) = self.cloud_shadow_bindings(guard.as_deref(), clouds);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gi"),
             layout: &self.gi_layout,
@@ -3162,6 +3258,8 @@ impl Tracer {
                 buffer_entry(EMITTERS_BINDING, &self.emitter_buffer),
                 buffer_entry(GI_CACHE_BINDING, &self.gi_cache),
                 view(20, &target.gi_light),
+                buffer_entry(28, shadow_uniform),
+                view_entry(29, shadow_map),
             ]
             .into_iter()
             .chain(self.atmosphere.entries())
@@ -3257,8 +3355,11 @@ impl Tracer {
         encoder: &mut wgpu::CommandEncoder,
         target: &Target,
         written: Option<usize>,
+        clouds: bool,
     ) {
         let view = plane_entry;
+        let guard = self.clouds.lock().unwrap();
+        let (shadow_uniform, shadow_map) = self.cloud_shadow_bindings(guard.as_deref(), clouds);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shade"),
             layout: &self.shade_layout,
@@ -3284,6 +3385,8 @@ impl Tracer {
                     DENOISED_BINDING,
                     target.denoise.result(self.denoise, written),
                 ),
+                buffer_entry(28, shadow_uniform),
+                view_entry(29, shadow_map),
             ]
             .into_iter()
             .chain(self.atmosphere.entries())

@@ -702,6 +702,24 @@ impl Offscreen {
         self.tracer.cloud_bytes()
     }
 
+    /// The cloud shadow map of the last frame: its plan, the rows it filled and its memory (#336).
+    pub fn cloud_shadow_stats(&self) -> Option<crate::clouds::ShadowStats> {
+        self.tracer.cloud_shadow_stats()
+    }
+
+    /// The cloud shadow map that the lit image reads, each cascade's texels as (front, mean
+    /// extinction, maximum optical depth, 1 under a cloud): for tests.
+    pub fn read_cloud_shadow_map(&self) -> Option<Vec<Vec<[f32; 4]>>> {
+        self.tracer.read_cloud_shadow_map(&self.device, &self.queue)
+    }
+
+    /// Has the cloud shadow map's fill draw a hard edge `edge` metres along the plane's right axis
+    /// from the camera in place of the clouds (thick cloud beyond it), in a map that covers `half`
+    /// metres either side of it, for tests of the denoiser's edge. `None` is the clouds.
+    pub fn set_cloud_test_edge(&mut self, edge: Option<(f32, f32)>) {
+        self.tracer.set_cloud_test_edge(edge);
+    }
+
     /// Switches the stages of the art direction (see [`Stages`](crate::Stages)); all on by default.
     pub fn set_stages(&mut self, stages: crate::post::Stages) {
         self.tracer.set_stages(stages);

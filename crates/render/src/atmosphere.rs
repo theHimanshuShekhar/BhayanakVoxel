@@ -414,6 +414,9 @@ pub struct AtmosphereTables {
     multiscatter: Table,
     sky_view: Table,
     ground_sky: Table,
+    /// The sun-free sky as the air made it, with no clouds (#336): the clouds' pass composites
+    /// them over black into `ground_sky`, which the views read, from this.
+    ground_sky_clear: Table,
     aerial_scatter: Table,
     aerial_transmittance: Table,
     /// The cumulative distribution of the sun-free sky's brightness (see `sky.wgsl`).
@@ -438,6 +441,8 @@ pub enum TableId {
     SkyView,
     /// The sun-free sky, by the azimuth from the sun and the sine of the elevation.
     SunFreeSky,
+    /// The sun-free sky with no clouds in it (#336): what the air made, the clouds' own ambient.
+    SunFreeSkyClear,
 }
 
 struct Kernel {
@@ -621,6 +626,7 @@ impl AtmosphereTables {
                     sampled(3, D2),
                     sampled(4, D2),
                     written(8, D2),
+                    written(13, D2),
                 ],
             ),
             cdf: kernel(
@@ -659,6 +665,7 @@ impl AtmosphereTables {
             ),
             sky_view: table_2d(device, "sky view", SKY_VIEW_SIZE),
             ground_sky: table_2d(device, "sun-free sky", GROUND_SKY_SIZE),
+            ground_sky_clear: table_2d(device, "sun-free sky, clear", GROUND_SKY_SIZE),
             aerial_scatter: table_3d(device, "aerial perspective (added)", AERIAL_SIZE),
             aerial_transmittance: table_3d(device, "aerial perspective (let through)", AERIAL_SIZE),
             cdf,
@@ -782,6 +789,7 @@ impl AtmosphereTables {
                 entry(3, tex(&self.transmittance.view)),
                 entry(4, tex(&self.multiscatter.view)),
                 entry(8, tex(&self.ground_sky.view)),
+                entry(13, tex(&self.ground_sky_clear.view)),
             ],
         );
         let cdf = group(
@@ -855,7 +863,37 @@ impl AtmosphereTables {
             ),
             TableId::SkyView => (&self.sky_view.texture, SKY_VIEW_SIZE),
             TableId::SunFreeSky => (&self.ground_sky.texture, GROUND_SKY_SIZE),
+            TableId::SunFreeSkyClear => (&self.ground_sky_clear.texture, GROUND_SKY_SIZE),
         }
+    }
+
+    /// The sun-free sky with no clouds (the cloud pass takes its ambient from it) and the table the
+    /// views read (which the cloud pass writes the clouds over black into), as views.
+    pub(crate) fn sky_tables(&self) -> (&wgpu::TextureView, &wgpu::TextureView) {
+        (&self.ground_sky_clear.view, &self.ground_sky.view)
+    }
+
+    /// The sampling distribution of the sun-free table, made again from the table as it is now: the
+    /// cloud pass changes the table after the atmosphere pass made it (#336), so the sky's importance
+    /// sampling (the Reference's, and the bounce's) follows the clouds.
+    pub(crate) fn encode_cdf(&self, device: &wgpu::Device, pass: &mut wgpu::ComputePass<'_>) {
+        let cdf = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.kernels.cdf.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(&self.ground_sky.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: self.cdf.as_entire_binding(),
+                },
+            ],
+        });
+        pass.set_pipeline(&self.kernels.cdf.pipeline);
+        pass.set_bind_group(0, &cdf, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
     }
 
     /// The buffer of the sky's cumulative distribution, for tests that read it back.
