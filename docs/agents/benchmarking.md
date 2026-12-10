@@ -55,6 +55,7 @@ Report headers that decide whether the numbers mean anything: `machine.device_ty
 | `--gen-extra-us N` | With `--real-time` (#242): N µs (0 to 1000) of artificial CPU for each brick generated, at every level. For the headroom curve of the streaming gates before a costlier terrain. The report's `gen_extra_us_measured` should be near `gen_extra_us_asked`; far from it, the machine was too busy for the point to mean what it says. |
 | `--peak-m M`, `--trench-m M` | With `--real-time` (#242): the world map with its heights stretched to peaks of M m (default 8000, the map's own) and trenches of M m (default 4000); either alone changes only that side. A cost proxy for another ground column (the map's own is 12 km, #287). `report.relief` says what ran. |
 | `--rt-backend auto\|compute\|hw\|hw-nearest\|both` | How rays find the Planet. `auto` (default) is what the game does: hardware ray queries where the adapter has them, else compute with the reason in `rt.fallback`. `compute` measures the player's compute setting. `hw` must not fall back (an error in the real-time mode on an adapter without ray queries). `both` compares them. |
+| `--clouds` | Also run the cloud cases (#335): the Primary view's `clouds` pass timed from seven places under a Weather override, each over 90 frames at the output resolution. Adds a `clouds` block and its gates (the pass's mean and each case's frame p99, the budgets' `[clouds]` table). Run it on both profiles (see "The cloud cases" below). |
 | `--no-convergence` | Leave out the convergence phase (it runs by default, about 45 s at `--truth-spp 1024`). |
 | `--short` | A tiny run that checks the bench runs and the report's shape. CI uses it; its timings mean nothing. |
 | `--diag LIST` | `no-follow`, `no-upload`, `no-flush`, `gap-ms=F`: finding out where time goes. The budgets are not checked, and it is an error with `--real-time`. |
@@ -66,7 +67,7 @@ Other flags (`--size`, `--bias`, `--budgets`, `--truth-spp`, `--shadow-rays`, `-
 ## Exit status
 
 - **0**: every budget and gate is met (or `--no-fail`).
-- **2**: a pass is over its budget, or has a budget and could not be timed (`no-data`: the GPU has no timestamp queries); with `--streaming`, a frame had a hole; with `--real-time`, a gate of `[streaming]` is over; the convergence phase's Primary-against-truth gates are over (`convergence.gi.gates.over`); or, with `--day-cycle`, a frame or the p99 is over 16.7 ms.
+- **2**: a pass is over its budget, or has a budget and could not be timed (`no-data`: the GPU has no timestamp queries); with `--streaming`, a frame had a hole; with `--real-time`, a gate of `[streaming]` is over; the convergence phase's Primary-against-truth gates are over (`convergence.gi.gates.over`); or, with `--day-cycle`, a frame or the p99 is over 16.7 ms; or, with `--clouds`, a case's `clouds` pass is over its mean limit or a case's frame p99 is over 16.7 ms (`clouds.gates.over`).
 - **1**: the bench could not run (no Vulkan device, an unreadable budgets file, a bad option, `--real-time` with budgets that have no `[streaming]` table), or a real-time run stopped on an error. That is 1 even with `--no-fail`; `report.json` is still written with what was done and `streaming_real_time.error`.
 - A panic in the normal bench before the real-time mode ends the process with status 101 and no report; a process abort leaves only stderr.
 
@@ -93,6 +94,28 @@ Reported and not gated: the time to level 0 under the camera, the scene thread's
 **The convergence phase** (ADR 0005) scores Primary and the Reference against 8192-sample truths with FLIP. Its gates are in `convergence.gi.gates`: Primary's settled FLIP mean at most 0.05 in every view (`primary-flip:VIEW`), the GI image no further from truth than the flat one (`no-further:VIEW`), the dig settling within 500 ms (`settle`), and the emissive room's Reference reaching FLIP 0.05 within 0.3 s of GPU time (`reference-room`; owner, 2026-11-20). The outdoor views' still-view acceptance (FLIP at most 0.05 at 0.25 s) is reported ("met" or "NOT met"), and a regression is a curve worse than main's by more than the floor, compared per checkpoint from two reports with the same `--truth-spp`. A truth is for the machine, driver and build that made it: never compare one between machines, and never put one in `tests/golden/`.
 
 **A regression in a pass whose work did not change** (`upscale` does not read the Planet) points at how the frames are paced, not at the pass: the bench draws a frame at a time and the GPU idles while the CPU follows the camera. Run with `--diag` and compare: `no-follow` bringing `upscale` back to main's means following the camera; `no-follow,gap-ms=N` (N about `scene_update_ms`) staying high means the idle gap; `no-upload` staying high means the CPU's time, not the writes; `no-flush` bringing it back means the writes being sent ahead of the frame.
+
+## The cloud cases
+
+A PR that changes the Primary view's cloud pass (`crates/render/src/clouds.rs`, `shaders/clouds.wgsl`) carries `needs-benchmark` and the 4090 runs the cloud cases on both profiles (#335, `docs/clouds.md` "The gates", ADR 0013). The cases are their own part of a bench run (`--clouds`); the flight and every phase before it run under the clear sky, which draws no clouds and runs no pass, so none of their numbers change.
+
+```
+client.exe bench --clouds --no-convergence --out bench-clouds
+client.exe --profile low-end bench --clouds --no-convergence --out bench-clouds-low
+```
+
+Read `clouds` in each `report.json` (and `exit status 2` if over; no `--no-fail`):
+
+| Field | Limit |
+| --- | --- |
+| `clouds.cases[].clouds_pass.mean_ms` (`passes[clouds]` in each of the seven cases: `broken-cumulus`, `overcast`, `inside`, `peak`, `gap`, `towers`, `orbit`), default profile | at most `[clouds] mean_ms`: **2.0 ms** |
+| the same under `--profile low-end` (the floor tier: quarter resolution, one octave, no density cache, no shadow map; the default profile on a ray-query adapter runs the ceiling, half resolution, 64 steps) | at most `[clouds] low_end_mean_ms`: **0.25 ms** |
+| `clouds.cases[].frame_p99_ms` | at most `[clouds] frame_p99_ms`: **16.7 ms** |
+| `clouds.gates.over` | empty |
+
+Also read, reported and not gated: `clouds.tier` (what ran), `clouds.cases[].counters.steps_per_ray_mean` and `steps_per_ray_worst` (the march's steps), `history_depth_rejected` (pixels of the cloud history thrown away by the front-depth check; large next to `history_valid` means the reprojection is failing), `bad` (marched radiances that were not finite: must be 0) and `clouds.bytes`. A report with `machine.device_type` `Cpu` or no timestamp queries means nothing (the pass is `no-data`).
+
+The cases look at the sky from the real Planet's heights, where the bench's scene is out of view: every ray is a sky ray, which is the pass's most work, so the times are an upper bound for a frame with ground in it. The low-end profile's 0.25 ms is the floor's work measured on the 4090 (about 3 ms on a GTX 1650 by throughput, an estimate).
 
 ## The machine profile and the world map cache
 

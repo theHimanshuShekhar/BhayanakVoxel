@@ -140,7 +140,7 @@ impl Renderer {
                 rt_device,
                 watch,
             },
-            tracer,
+            mut tracer,
         ) = start_tracer(
             &instance,
             Some(&surface),
@@ -149,6 +149,7 @@ impl Renderer {
             camera_position,
             &Tracer::on_backend,
         )?;
+        tracer.set_adapter_ray_queries(rt_device.unavailable.is_none());
         let mut config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or("surface is not supported by the adapter")?;
@@ -531,6 +532,16 @@ impl Renderer {
     /// [`Tracer::set_ground_level`]).
     pub fn set_ground_level(&mut self, voxels: f64) {
         self.tracer.set_ground_level(voxels);
+    }
+
+    /// Sets the Weather that Primary's clouds draw (#335); the Reference view has none until slice
+    /// 4 of `docs/clouds.md`. [`Weather::Clear`] draws none.
+    pub fn set_weather(&mut self, weather: crate::clouds::Weather) {
+        self.tracer.set_weather(weather);
+    }
+
+    pub fn weather(&self) -> crate::clouds::Weather {
+        self.tracer.weather()
     }
 
     /// Switches the stages of the art direction (see [`Stages`]).

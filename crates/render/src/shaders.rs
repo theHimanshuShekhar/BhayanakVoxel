@@ -70,6 +70,23 @@ pub const ATMOSPHERE: &str = concat!(
     include_str!("shaders/atmosphere.wgsl")
 );
 
+/// The Primary view's clouds (#335): the pass between `shade` and `post`, which marches the cloud
+/// layers over the G-buffer's hit distance and composites over the lit image. It has no ray: it
+/// reads the G-buffer, the lit image and textures, so it is the same on the hardware and the
+/// compute backends. It is joined from the files that `hazed` and the sky's tables need (the
+/// Planet's walk is in `trace.wgsl` and no kernel of this module calls it).
+pub const CLOUDS: &str = concat!(
+    include_str!("shaders/trace.wgsl"),
+    "\n",
+    include_str!("shaders/common.wgsl"),
+    "\n",
+    include_str!("shaders/atmosphere_model.wgsl"),
+    "\n",
+    include_str!("shaders/sky.wgsl"),
+    "\n",
+    include_str!("shaders/clouds.wgsl")
+);
+
 /// Random numbers and the distributions the path tracer samples. It needs nothing else, so tests
 /// can compile it alone.
 #[cfg(test)]
@@ -151,6 +168,48 @@ mod tests {
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
         module.entry_points.iter().map(|e| e.name.clone()).collect()
+    }
+
+    #[test]
+    fn the_cloud_kernels_are_valid_wgsl() {
+        assert_eq!(
+            entry_points(CLOUDS),
+            [
+                "noise_init",
+                "march_pass",
+                "resolve_pass",
+                "composite_pass",
+                "copy_pass"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_cloud_kernels_never_walk_the_planet_so_they_are_the_same_on_both_backends() {
+        // The pass reads the G-buffer, the lit image and textures: no `trace(` call, no scene
+        // binding, no ray query. That is what makes it one pass on the hardware and the compute
+        // backends (ADR 0013).
+        let clouds = include_str!("shaders/clouds.wgsl");
+        for source in [
+            "trace(",
+            "scene.",
+            "bricks[",
+            "ray_query",
+            "rayQuery",
+            "frame.sun",
+        ] {
+            assert!(
+                !clouds
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("//"))
+                    .any(|l| l.contains(source)),
+                "clouds.wgsl uses {source}"
+            );
+        }
+        assert!(!CLOUDS.contains("enable wgpu_ray_query"));
+        // One function is a Cloud's light, called from the march, so that the Reference (slice 4)
+        // can call the very same one.
+        assert_eq!(CLOUDS.matches("fn cloud_light(").count(), 1);
     }
 
     #[test]
@@ -337,7 +396,7 @@ mod tests {
     }
 
     /// What reads a source of light, and the feature it is: an identifier of the shaders.
-    const READS: [(&str, &str); 13] = [
+    const READS: [(&str, &str); 15] = [
         ("frame.sun", "sun and shadows"),
         // The sun's light at the hit, which `shadows` wrote: the lit image's read of it.
         ("textureLoad(sun_weights", "sun and shadows"),
@@ -354,6 +413,11 @@ mod tests {
         // its first hit.
         ("escaped_sky(", "sky and atmosphere"),
         ("hazed(", "sky and atmosphere"),
+        // The Primary's cloud pass (#335): a Cloud's light is one function, `cloud_light`, which the
+        // march calls, and the sun-free sky's light at the cloud's height is read from the
+        // ground-sky table through `sky_table(`.
+        ("cloud_light(", "clouds"),
+        ("sky_table(", "sky and atmosphere"),
         // The moon's disc and halo and the stars, which the camera ray sees where it finds no
         // hit (#203). The moon's *light* is the key light, read as `frame.sun`.
         ("night_marks(", "moon and stars"),
@@ -364,7 +428,7 @@ mod tests {
 
     /// The bindings the shaders have, none of which is a source of light that has no row. A new
     /// one fails the check until it is added here with a decision.
-    const BINDINGS: [&str; 30] = [
+    const BINDINGS: [&str; 45] = [
         "scene",
         "table",
         "regions",
@@ -412,11 +476,32 @@ mod tests {
         // "Bounce light" and "Sun and shadows", read through `denoised_gi(` and `denoised_sun(`.
         "samples_out",
         "denoised_light",
+        // The Primary's cloud pass (#335): its uniform (the key light's direction and radiance are
+        // read from it by `cloud_light`'s caller, marked there), the lit image it composites over,
+        // its history and the noise that erodes the density. They carry the "Clouds" row's light,
+        // read through `cloud_light(` and the composite's store, both marked.
+        "cu",
+        "lit_in",
+        "cur_w",
+        "cur_aux_w",
+        "hist_r",
+        "hist_aux_r",
+        "hist_w",
+        "hist_aux_w",
+        "cur_r",
+        "cur_aux_r",
+        "noise",
+        "nsamp",
+        "counters",
+        "noise_w",
+        // The composite's image, which `copy_pass` writes over the lit image as it is: the light was
+        // marked where the composite made it.
+        "cloud_out",
     ];
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is
     /// listed here.
-    const FILES: [&str; 19] = [
+    const FILES: [&str; 20] = [
         "trace.wgsl",
         // The hardware backend's boxes, made on the GPU (#236): lights nothing, joined to trace.wgsl by `boxes`.
         "hw_boxes.wgsl",
@@ -444,6 +529,9 @@ mod tests {
         // Primary's denoiser (#55): a module of its own over the two signals, which reads no source
         // of light.
         "denoise.wgsl",
+        // Primary's clouds (#335): a pass of its own, joined as `CLOUDS`, whose Cloud light is the
+        // "Clouds" row.
+        "clouds.wgsl",
     ];
 
     /// Whether `line` (trimmed, code) contains `needle` as a call or member, not in `fn needle(`.
@@ -479,6 +567,16 @@ mod tests {
         ("cache.wgsl", include_str!("shaders/cache.wgsl")),
         ("shade.wgsl", include_str!("shaders/shade.wgsl")),
         ("gi.wgsl", include_str!("shaders/gi.wgsl")),
+    ];
+    const CLOUD_FILES: [(&str, &str); 5] = [
+        ("trace.wgsl", include_str!("shaders/trace.wgsl")),
+        ("common.wgsl", include_str!("shaders/common.wgsl")),
+        (
+            "atmosphere_model.wgsl",
+            include_str!("shaders/atmosphere_model.wgsl"),
+        ),
+        ("sky.wgsl", include_str!("shaders/sky.wgsl")),
+        ("clouds.wgsl", include_str!("shaders/clouds.wgsl")),
     ];
     const PATHTRACE_FILES: [(&str, &str); 7] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
@@ -590,6 +688,7 @@ mod tests {
         assert_eq!(join(&PRIMARY_FILES), PRIMARY);
         assert_eq!(join(&SHADE_FILES), SHADE);
         assert_eq!(join(&PATHTRACE_FILES), PATHTRACE);
+        assert_eq!(join(&CLOUD_FILES), CLOUDS);
     }
 
     #[test]
@@ -623,6 +722,7 @@ mod tests {
         for (name, files) in [
             ("Primary", &PRIMARY_FILES[..]),
             ("Primary's light", &SHADE_FILES[..]),
+            ("Primary's clouds", &CLOUD_FILES[..]),
             ("the Reference", &PATHTRACE_FILES[..]),
         ] {
             let problems = lighting_problems(files, &rows);
@@ -668,6 +768,7 @@ mod tests {
             named(include_str!("shaders/primary.wgsl")),
             named(include_str!("shaders/shade.wgsl")),
             named(include_str!("shaders/gi.wgsl")),
+            named(include_str!("shaders/clouds.wgsl")),
         ]
         .concat();
         for feature in primary {

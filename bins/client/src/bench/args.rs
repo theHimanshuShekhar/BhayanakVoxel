@@ -134,6 +134,17 @@ Options:
                    convergence phase, for `Primary converged` (#55): the error of each view is split
                    into its bias (FLIP of that against truth) and the denoiser's residual (FLIP of
                    the denoised image against it) [default: 1024; 0 leaves it out]
+  --clouds         Also run the cloud cases (#335, the gates of docs/clouds.md): the Primary view's
+                   cloud pass under a Weather override, from seven places (broken cumulus, an
+                   overcast deck and towers from the ground, inside a layer, from a peak over a sea of clouds,
+                   between two layers, from orbit), each timed over 90 frames at the output
+                   resolution, on the flight's GPU after the flight. The report's `clouds` block has each case's
+                   `clouds` pass (mean, p95, max), frame p99, and what the march did (steps a ray,
+                   the worst ray, the history's pixels thrown away by the depth check). The pass's
+                   mean is held to the budgets' [clouds] table (2.0 ms; 0.25 ms of floor work under
+                   --profile low-end) and each case's frame p99 to 16.7 ms: exit status 2 if over.
+                   Run it on both profiles. The flight, the other phases and the convergence phase
+                   run under the clear sky and are unchanged
   --no-fail        Exit with status 0 even if a pass is over its budget, there is a hole or a
                    real-time gate is over
   -h, --help       Print this";
@@ -208,6 +219,8 @@ pub struct Args {
     /// `--day-cycle` and `--day-seconds`: the day cycle phase, and the length of its day if said.
     pub day_cycle: bool,
     pub day_seconds: Option<f64>,
+    /// `--clouds`: the cloud cases (#335).
+    pub clouds: bool,
     /// `--shadow-weight W`: which weight of the sun's shadow rays the convergence phase's gates are
     /// held on (#55); the other is reported beside it.
     pub shadow_weight: Option<render::ShadowWeight>,
@@ -254,6 +267,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         time_of_day: None,
         day_cycle: false,
         day_seconds: None,
+        clouds: false,
         shadow_weight: None,
         converged_frames: None,
         size: None,
@@ -309,6 +323,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             "--hw-wait" => parsed.hw_wait = true,
             "--time-of-day" => parsed.time_of_day = Some(time_of_day(&value("--time-of-day")?)?),
             "--day-cycle" => parsed.day_cycle = true,
+            "--clouds" => parsed.clouds = true,
             "--day-seconds" => parsed.day_seconds = Some(day_seconds(&value("--day-seconds")?)?),
             "--converged-frames" => {
                 parsed.converged_frames = Some(converged_frames(&value("--converged-frames")?)?);
@@ -573,6 +588,7 @@ mod tests {
                 time_of_day: None,
                 day_cycle: false,
                 day_seconds: None,
+                clouds: false,
                 shadow_weight: None,
                 converged_frames: None,
                 size: None,
@@ -899,6 +915,12 @@ mod tests {
             assert!(parse_all(bad).is_err(), "{bad:?}");
         }
         assert!(parse_all(&["--nope"]).unwrap_err().contains("--nope"));
+    }
+
+    #[test]
+    fn the_cloud_cases_are_a_switch() {
+        assert!(run(&["--clouds"]).clouds);
+        assert!(!run(&[]).clouds);
     }
 
     #[test]
