@@ -384,6 +384,21 @@ impl fmt::Debug for Planet {
     }
 }
 
+/// The square that holds a region's ring (see [`Planet::ring_corners`]).
+struct RingSquare {
+    point: [f64; 3],
+    ahead: [f64; 3],
+    aside: [f64; 3],
+    half: f64,
+}
+
+impl RingSquare {
+    /// The point `s` ahead and `t` aside of the ring's centre, in the tangent plane.
+    fn at(&self, s: f64, t: f64) -> [f64; 3] {
+        std::array::from_fn(|a| self.point[a] + self.ahead[a] * s + self.aside[a] * t)
+    }
+}
+
 /// The tiles along an axis of the ring's square that its height bounds are taken over
 /// ([`Planet::heights_near`]): 64 evaluations once per region, 0.2 to 1.1 ms.
 const RING_TILES: usize = 8;
@@ -1097,37 +1112,36 @@ impl Planet {
     /// fan out a little with height, but the ground's top is only about 1.003 times as far out as
     /// the bottom of the strata, so the factor of 1.1 is generous slack.
     fn ring_corners(point: [f64; 3], reach: i32) -> [[f64; 3]; 4] {
-        let (corner, [(s0, t0), (s1, t1)]) = Self::ring_square(point, reach);
-        [(s0, t0), (s1, t0), (s0, t1), (s1, t1)].map(|(s, t)| corner(s, t))
+        let square = Self::ring_square(point, reach);
+        let half = square.half;
+        [(-half, -half), (half, -half), (-half, half), (half, half)].map(|(s, t)| square.at(s, t))
     }
 
-    /// The ring's square as a map from the offsets `(ahead, aside)` to a point, and its two
-    /// corners as offsets.
-    fn ring_square(
-        point: [f64; 3],
-        reach: i32,
-    ) -> (impl Fn(f64, f64) -> [f64; 3], [(f64, f64); 2]) {
+    /// The ring's square: the point, the two tangent directions and the half-side.
+    fn ring_square(point: [f64; 3], reach: i32) -> RingSquare {
         let up = point.map(|c| c / distance(point));
         let (ahead, aside) = tangents(up);
         let half = f64::from(reach + 2 * BRICK_SIZE) * 1.1;
-        (
-            move |s: f64, t: f64| std::array::from_fn(|a| point[a] + ahead[a] * s + aside[a] * t),
-            [(-half, -half), (half, half)],
-        )
+        RingSquare {
+            point,
+            ahead,
+            aside,
+            half,
+        }
     }
 
     /// [`Planet::ring_corners`] cut into [`RING_TILES`] by [`RING_TILES`] squares, each as its
     /// own four corners, in a fixed order.
     fn ring_tiles(point: [f64; 3], reach: i32) -> Vec<[[f64; 3]; 4]> {
-        let (corner, [(s0, t0), (s1, t1)]) = Self::ring_square(point, reach);
+        let square = Self::ring_square(point, reach);
         let n = RING_TILES;
-        let at = |from: f64, to: f64, i: usize| from + (to - from) * i as f64 / n as f64;
+        let half = square.half;
+        let at = |i: usize| -half + 2.0 * half * i as f64 / n as f64;
         let mut tiles = Vec::with_capacity(n * n);
         for i in 0..n {
             for j in 0..n {
-                let (sa, sb) = (at(s0, s1, i), at(s0, s1, i + 1));
-                let (ta, tb) = (at(t0, t1, j), at(t0, t1, j + 1));
-                tiles.push([(sa, ta), (sb, ta), (sa, tb), (sb, tb)].map(|(s, t)| corner(s, t)));
+                let (sa, sb, ta, tb) = (at(i), at(i + 1), at(j), at(j + 1));
+                tiles.push([(sa, ta), (sb, ta), (sa, tb), (sb, tb)].map(|(s, t)| square.at(s, t)));
             }
         }
         tiles
@@ -2281,11 +2295,12 @@ mod tests {
                 wide_low <= low && high <= wide_high,
                 "{site:?}: tiles are tighter"
             );
-            let (corner, [(s0, t0), (s1, t1)]) = Planet::ring_square(site, SPAWN_REACH);
+            let square = Planet::ring_square(site, SPAWN_REACH);
+            let (s0, t0, s1, t1) = (-square.half, -square.half, square.half, square.half);
             let (mut least, mut greatest) = (f64::INFINITY, f64::NEG_INFINITY);
             for i in 0..=40 {
                 for j in 0..=40 {
-                    let at = corner(
+                    let at = square.at(
                         s0 + (s1 - s0) * f64::from(i) / 40.0,
                         t0 + (t1 - t0) * f64::from(j) / 40.0,
                     );
@@ -2305,7 +2320,7 @@ mod tests {
                 wide_high - wide_low
             );
             assert!(
-                high - low <= 2.0 * (greatest - least) + f64::from(VOXELS_PER_METRE),
+                high - low <= 2.0 * (greatest - least) + VOXELS_PER_METRE,
                 "{report}"
             );
         }
