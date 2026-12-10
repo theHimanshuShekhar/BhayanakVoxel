@@ -183,6 +183,18 @@ pub fn beer_od(front: f32, mean: f32, max_od: f32, depth: f32) -> f32 {
     max_od.min(mean * (front - depth).max(0.0))
 }
 
+/// Whether the Planet is between the place `p` (metres from the Planet's centre) and the key light
+/// `light` (a unit vector): the place is behind the plane through the centre, and the line to the
+/// light passes inside `radius`. The map's fill stores the clouds on the light's side of that plane
+/// only, so for such a place it holds the far hemisphere's clouds, which are nothing to it: a place
+/// there is lit as if nothing were over it (`cloud_shadow.wgsl`, `cloud_light_is_behind_planet`,
+/// which this mirrors).
+pub fn light_is_behind_planet(p: [f32; 3], light: [f32; 3], radius: f32) -> bool {
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let depth = dot(p, light);
+    depth < 0.0 && dot(p, p) - depth * depth < radius * radius
+}
+
 /// One generation of the map: where its planes are. All of it is in the Planet's frame, in metres
 /// from its centre.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -361,6 +373,28 @@ impl FillSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_with_the_planet_between_it_and_the_light_is_behind_it() {
+        let r = 6.4e6_f32;
+        let up = [0.0, 0.0, 1.0];
+        let on_the_surface = [0.0, 0.0, r + 100.0];
+        // The light overhead, on the horizon, a little below it, and straight below.
+        assert!(!light_is_behind_planet(on_the_surface, up, r));
+        assert!(!light_is_behind_planet(on_the_surface, [1.0, 0.0, 0.0], r));
+        let below = |deg: f32| [deg.to_radians().cos(), 0.0, -deg.to_radians().sin()];
+        assert!(!light_is_behind_planet(on_the_surface, below(0.0), r));
+        assert!(light_is_behind_planet(on_the_surface, below(0.5), r));
+        assert!(light_is_behind_planet(on_the_surface, below(20.0), r));
+        assert!(light_is_behind_planet(on_the_surface, [0.0, 0.0, -1.0], r));
+        // A place high over the Planet, off to the side of the line through its centre, sees the
+        // light past the limb even from behind the plane.
+        assert!(!light_is_behind_planet(
+            [2.0 * r, 0.0, -0.1 * r],
+            [0.0, 0.0, -1.0],
+            r
+        ));
+    }
 
     fn big() -> machine::Profile {
         machine::Profile {

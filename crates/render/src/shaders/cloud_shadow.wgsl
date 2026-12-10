@@ -20,6 +20,9 @@ struct CloudShadowU {
     up: vec4<f32>,
     // Each cascade's centre in the plane's coordinates and its half side in metres.
     casc: array<vec4<f32>, 4>,
+    // The Planet's radius in metres in x: a place whose line to the key light crosses the Planet
+    // has no cloud over it to count.
+    planet: vec4<f32>,
 }
 
 @group(1) @binding(28) var<uniform> cloud_shadow_u: CloudShadowU;
@@ -53,12 +56,25 @@ fn cloud_shadow_cascade(c: u32, a: f32, b: f32, depth: f32) -> vec2<f32> {
     return vec2<f32>(through, od);
 }
 
+// Whether the Planet is between `p` and the key light: the place is on the night side of the
+// plane through the Planet's centre, and the line to the light passes inside the Planet's radius.
+// The map's fill stores only the clouds on the light's side of the plane (`t_in > 0`), so what it
+// holds for such a place is the far hemisphere's clouds, which are nothing to it. (On a moonless
+// night the key light falls back to the sun, below the horizon: the sun's weight there is 0 and the
+// sky's light is not dimmed by clouds a Planet away.)
+fn cloud_light_is_behind_planet(p: vec3<f32>) -> bool {
+    let depth = dot(p, cloud_shadow_u.light.xyz);
+    let r = cloud_shadow_u.planet.x;
+    return depth < 0.0 && dot(p, p) - depth * depth < r * r;
+}
+
 // The cloud shadow over `p` (in the Planet's frame, metres): how much of the key light gets through
 // (x, 1 where nothing is in the way) and the optical depth over it (y). The finest cascade that has
 // the place is read, and near a cascade's edge it is blended into the next, the outermost into
-// nothing, so that no cascade has an edge you can see.
+// nothing, so that no cascade has an edge you can see. A place with the Planet between it and the
+// light has (1, 0).
 fn cloud_shadow_at(p: vec3<f32>) -> vec2<f32> {
-    if cloud_shadow_u.cam.w < 0.5 {
+    if cloud_shadow_u.cam.w < 0.5 || cloud_light_is_behind_planet(p) {
         return vec2<f32>(1.0, 0.0);
     }
     let a = dot(p, cloud_shadow_u.right.xyz);
@@ -81,6 +97,8 @@ fn cloud_shadow_at(p: vec3<f32>) -> vec2<f32> {
 
 // What share of the sky's light a place keeps under `od` of cloud over it (the key light's way
 // through): all of it in a gap, and the sky's strength less at most (`up.w`) under thick cloud.
+// It is for the sky's light only: where a bounce ray escapes to the sky table. Emitters and the
+// sun's bounce are not the sky's, and the cache holds light that was dimmed once, at its source.
 fn cloud_sky_dim(od: f32) -> f32 {
     return 1.0 - cloud_shadow_u.up.w * (1.0 - exp(-0.35 * od));
 }

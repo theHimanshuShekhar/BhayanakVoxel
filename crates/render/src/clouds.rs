@@ -309,6 +309,8 @@ pub(crate) struct ShadowUniform {
     right: [f32; 4],
     up: [f32; 4],
     casc: [[f32; 4]; MAX_CASCADES],
+    /// The Planet's radius in metres in x.
+    planet: [f32; 4],
 }
 
 /// The share of the sky's light that a place under a cloud thick enough loses, at most: the dimming
@@ -317,7 +319,7 @@ pub(crate) struct ShadowUniform {
 pub const SKY_DIM: f32 = 0.5;
 
 impl ShadowUniform {
-    fn new(geometry: &Geometry, camera_m: [f32; 3]) -> Self {
+    fn new(geometry: &Geometry, camera_m: [f32; 3], planet_radius_m: f32) -> Self {
         let mut casc = [[0.0; 4]; MAX_CASCADES];
         for (k, c) in casc.iter_mut().enumerate().take(geometry.cascades as usize) {
             *c = [
@@ -333,6 +335,7 @@ impl ShadowUniform {
             right: f4(geometry.right, geometry.cascades as f32),
             up: f4(geometry.up, SKY_DIM),
             casc,
+            planet: [planet_radius_m, 0.0, 0.0, 0.0],
         }
     }
 }
@@ -618,14 +621,13 @@ pub struct ShadowStats {
     pub live: bool,
 }
 
-/// The two generations of the map: a texture of one layer a cascade each, as it is read (`read`) and
-/// as it is written (`write`).
+/// The two generations of the map: a texture of one layer a cascade each, and its view (a 2D array:
+/// a generation is bound to be read, or to be written, by the same view).
 struct ShadowMaps {
     size: u32,
     cascades: u32,
-    _textures: [wgpu::Texture; 2],
-    read: [wgpu::TextureView; 2],
-    write: [wgpu::TextureView; 2],
+    textures: [wgpu::Texture; 2],
+    views: [wgpu::TextureView; 2],
 }
 
 impl ShadowMaps {
@@ -658,9 +660,8 @@ impl ShadowMaps {
         Self {
             size: plan.size,
             cascades: plan.cascades,
-            read: [view(&textures[0]), view(&textures[1])],
-            write: [view(&textures[0]), view(&textures[1])],
-            _textures: textures,
+            views: [view(&textures[0]), view(&textures[1])],
+            textures,
         }
     }
 }
@@ -1059,7 +1060,9 @@ impl Clouds {
         self.live = step.as_ref().and_then(|s| s.live).map(|(_, slot)| slot);
         let camera_f32 = camera_m.map(|v| v as f32);
         let shadow_uniform = match step.as_ref().and_then(|s| s.live) {
-            Some((geometry, _)) => ShadowUniform::new(&geometry, camera_f32),
+            Some((geometry, _)) => {
+                ShadowUniform::new(&geometry, camera_f32, view.planet_radius_m as f32)
+            }
             None => ShadowUniform::zeroed(),
         };
         queue.write_buffer(&self.shadow_uniform, 0, bytemuck::bytes_of(&shadow_uniform));
@@ -1166,7 +1169,7 @@ impl Clouds {
                     view_entry(21, noise),
                     sampler.clone(),
                     buffer_entry(26, &self.counters),
-                    view_entry(33, &maps.write[step.build_slot]),
+                    view_entry(33, &maps.views[step.build_slot]),
                 ],
             });
             let mut pass = profiler.compute_pass(encoder, "cloud_shadow");
@@ -1325,7 +1328,7 @@ impl Clouds {
     pub(crate) fn shadow_binding(&self) -> Option<(&wgpu::Buffer, &wgpu::TextureView)> {
         let slot = self.live?;
         let maps = self.maps.as_ref()?;
-        Some((&self.shadow_uniform, &maps.read[slot]))
+        Some((&self.shadow_uniform, &maps.views[slot]))
     }
 
     /// The generation of the shadow map that the lit image reads, for tests: each cascade's texels
@@ -1338,7 +1341,7 @@ impl Clouds {
     ) -> Option<Vec<Vec<[f32; 4]>>> {
         let slot = self.live?;
         let maps = self.maps.as_ref()?;
-        let texture = &maps._textures[slot];
+        let texture = &maps.textures[slot];
         let row = (maps.size * 16).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let layer_bytes = u64::from(row) * u64::from(maps.size);
         let staging = crate::staging_buffer(device, layer_bytes * u64::from(maps.cascades));

@@ -468,6 +468,9 @@ fn a_sea_of_clouds_matches_its_golden() {
 /// The frames a generation of the floor's map takes, and one more for it to be read.
 const SETTLED: usize = 8 + 3;
 
+/// The frames the light measurements run: the map's generation, and the radiance cache's warm-up.
+const WARM: usize = SETTLED + 40;
+
 /// The floor tier with no shadow map: the clouds are drawn and the sky table has them in it, and a
 /// place is lit as if nothing were over it.
 fn no_shadows() -> CloudTier {
@@ -488,6 +491,23 @@ fn mean_light(gpu: &mut Offscreen) -> f32 {
     let ((_, _, hdr), _) = gpu.read_hdr_and_bloom();
     let sum: f32 = hdr.iter().map(|p| (p[0] + p[1] + p[2]) / 3.0).sum();
     sum / hdr.len() as f32
+}
+
+/// The lit image's light at each pixel (linear, before the display transform), of the last frame.
+fn pixel_light(gpu: &mut Offscreen) -> Vec<f32> {
+    let ((_, _, hdr), _) = gpu.read_hdr_and_bloom();
+    hdr.iter().map(|p| (p[0] + p[1] + p[2]) / 3.0).collect()
+}
+
+/// How far two frames of the same view differ at their worst pixel, in units of the first's mean:
+/// 0 where the clouds changed nothing in it.
+fn worst_difference(a: &[f32], b: &[f32]) -> f32 {
+    let mean = a.iter().sum::<f32>() / a.len() as f32;
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max)
+        / mean
 }
 
 /// The optical depth of the clouds over the camera's place (the centre texel of the finest cascade,
@@ -513,9 +533,11 @@ fn gap() -> Weather {
 /// optical depth over the camera.
 fn ground_under(tier: CloudTier, weather: Weather) -> (f32, f32) {
     let mut gpu = gpu(64, 36);
+    // With GI, as the window draws: the flat ambient has no sky in it for the clouds to take.
+    gpu.set_flat_ambient(false);
     gpu.set_cloud_tier(tier);
     gpu.set_weather(weather);
-    frames(&mut gpu, &ground_view(), SETTLED + 6);
+    frames(&mut gpu, &ground_view(), WARM);
     let od = if tier.shadow.is_some() {
         od_over_the_camera(&gpu)
     } else {
@@ -524,9 +546,9 @@ fn ground_under(tier: CloudTier, weather: Weather) -> (f32, f32) {
     (mean_light(&mut gpu), od)
 }
 
-/// (Measured on lavapipe: the overcast ground has 0.52 of the gap's light: the key light is gone
-/// under a thick cloud (the transmittance of an optical depth of 14), and the sky's light is cut by
-/// `SKY_DIM`, 0.5.)
+/// (Measured on lavapipe, with GI as the window draws it: the overcast ground has 0.53 of the gap's
+/// light, 0.909 against 1.703: the key light is gone under a thick cloud (the transmittance of an
+/// optical depth of 14), and the sky's light is cut by `SKY_DIM`, 0.5.)
 #[test]
 fn overcast_ground_is_darker_than_a_gap_in_the_clouds() {
     let (dark, thick) = ground_under(CloudTier::FLOOR, overcast());
@@ -857,4 +879,152 @@ fn the_denoiser_does_not_smear_a_cloud_shadows_edge() {
         "the denoiser took the edge from {sharp} to {smooth}"
     );
     check_golden("clouds_shadow_edge_128x72.png", &denoised, &PRIMARY);
+}
+
+// ---- What the clouds take of which light (review of #336).
+
+/// The side floor with a lid and four walls round it, closed, and a warm lamp on the floor under
+/// the camera: the inside of `ground_view()`'s world is lit by the lamp and by nothing else (the
+/// sun and the sky cannot get in). `lamp_on` false makes the lamp rock, to show what it lights.
+fn lamp_room(lamp_on: bool) -> Scene {
+    let table = materials::MaterialTable::built_in();
+    let rock = Material(table.by_name("rock").unwrap().id);
+    let lamp = Material(
+        table
+            .by_name(if lamp_on { "warm light" } else { "rock" })
+            .unwrap()
+            .id,
+    );
+    let mut store = BrickStore::new();
+    let g = GROUND_LEVEL as i32;
+    let (half, height) = (96, 140);
+    for x in g - 3..g + height + 2 {
+        for y in -half - 2..half + 2 {
+            for z in -half - 2..half + 2 {
+                let inside = (g..g + height).contains(&x)
+                    && (-half..half).contains(&y)
+                    && (-half..half).contains(&z);
+                if !inside {
+                    store.set(VoxelCoord([x, y, z]), Some(rock));
+                }
+            }
+        }
+    }
+    for x in g..g + 3 {
+        for y in -5..5 {
+            for z in -5..5 {
+                store.set(VoxelCoord([x, y, z]), Some(lamp));
+            }
+        }
+    }
+    Scene::new(&store, None)
+}
+
+/// The light at each pixel of `ground_view()` of `scene` under `weather` with `tier`, once the map has
+/// been filled, and the optical depth that the map holds over the camera (NaN with no map).
+fn light_in(
+    scene: &Scene,
+    tier: CloudTier,
+    weather: Weather,
+    sun_elevation_deg: f32,
+) -> (Vec<f32>, f32) {
+    let mut gpu =
+        Offscreen::with_backend(Resolution::native(64, 36), scene, RtBackend::Compute).unwrap();
+    gpu.set_ground_level(GROUND_LEVEL);
+    gpu.set_local_sun(0.0, sun_elevation_deg.to_radians(), DEFAULT_ANGULAR_RADIUS);
+    gpu.set_flat_ambient(false);
+    gpu.set_cloud_tier(tier);
+    gpu.set_weather(weather);
+    frames(&mut gpu, &ground_view(), WARM);
+    let od = if tier.shadow.is_some() {
+        od_over_the_camera(&gpu)
+    } else {
+        f32::NAN
+    };
+    (pixel_light(&mut gpu), od)
+}
+
+/// Overcast takes the *sky's* light and the key light, and nothing else: a room that only a lamp
+/// lights is as bright under a thick cloud as under a clear sky. (The sky's dimming was once applied
+/// to everything the bounce gathers, so it took up to `SKY_DIM` of the lamp's light too, and again
+/// from what the cache had been fed.)
+#[test]
+fn a_room_lit_by_a_lamp_is_as_bright_under_an_overcast_sky_as_with_no_cloud_shadows() {
+    let (with_map, thick) = light_in(&lamp_room(true), CloudTier::FLOOR, overcast(), 40.0);
+    let (without, _) = light_in(&lamp_room(true), no_shadows(), overcast(), 40.0);
+    let (dark, _) = light_in(&lamp_room(false), no_shadows(), overcast(), 40.0);
+    let (change, lamp) = (
+        worst_difference(&without, &with_map),
+        worst_difference(&without, &dark),
+    );
+    eprintln!(
+        "lamp room: the clouds change the image by at most {change:.6} of its mean (od {thick:.2}); \
+         the lamp itself changes it by {lamp:.3}"
+    );
+    assert!(thick > 5.0, "the clouds are thick over the room: {thick}");
+    assert!(lamp > 0.05, "the lamp lights the room: {lamp}");
+    assert!(
+        change <= 1e-3,
+        "the clouds took light from a room they cannot be seen from: {change}"
+    );
+}
+
+/// On a night with no moon the key light falls back to the sun, below the horizon. The map holds
+/// the clouds of the far, sunlit hemisphere for a place there, and they are nothing to it: the sky's
+/// light is not dimmed by them (and the sun's weight there is 0).
+#[test]
+fn clouds_on_the_far_side_of_the_planet_do_not_dim_a_place_in_the_night() {
+    let (with_map, thick) = light_in(&side_floor(), CloudTier::FLOOR, overcast(), -20.0);
+    let (without, _) = light_in(&side_floor(), no_shadows(), overcast(), -20.0);
+    let change = worst_difference(&without, &with_map);
+    let glow = without.iter().sum::<f32>() / without.len() as f32;
+    eprintln!(
+        "night ground: the clouds change the image by at most {change:.6} of its mean {glow:.6} (od in the map {thick:.2})"
+    );
+    assert!(
+        thick > 5.0,
+        "the map holds the far clouds for the place, which is the fault's precondition: {thick}"
+    );
+    assert!(glow > 0.0, "the night has a glow: {glow}");
+    assert!(
+        change <= 1e-3,
+        "clouds a Planet away dimmed the night: {change}"
+    );
+}
+
+/// The real map, quantised, held to a golden: the `shadow_fill` march itself (the other golden's
+/// edge is a synthetic one). One texel of each of the three things the lit image reads is a pixel:
+/// red is the optical depth over the place (0..4), green is 1 under a cloud, blue the mean
+/// extinction (0..0.01 per metre). The Weather is held (an override, at time
+/// 0) and the tier pinned, so neither moves it.
+#[test]
+fn the_shadow_map_that_the_march_fills_matches_its_golden() {
+    let mut gpu = gpu(64, 36);
+    gpu.set_weather(override_of(Regime::Cumulus));
+    frames(&mut gpu, &sky_view(), SETTLED + 2);
+    let map = gpu.read_cloud_shadow_map().expect("a generation is live");
+    let size = ShadowPlan::FLOOR.size as usize;
+    assert_eq!(map[0].len(), size * size);
+    let quantise = |v: f32, full: f32| (v / full * 255.0).round().clamp(0.0, 255.0) as u8;
+    let mut rgba = Vec::with_capacity(size * size * 4);
+    for texel in &map[0] {
+        rgba.extend([
+            quantise(texel[2], 4.0),
+            quantise(texel[3], 1.0),
+            quantise(texel[1], 0.01),
+            255,
+        ]);
+    }
+    let image = Image {
+        width: size as u32,
+        height: size as u32,
+        rgba,
+    };
+    let covered = map[0].iter().filter(|t| t[3] > 0.5).count();
+    eprintln!("{covered} of {} texels are under a cloud", size * size);
+    assert!(
+        covered > size * size / 20 && covered < size * size * 19 / 20,
+        "the map has both cloud and gap: {covered}"
+    );
+    check_golden("clouds_shadow_map_256x256.png", &image, &PRIMARY);
 }
