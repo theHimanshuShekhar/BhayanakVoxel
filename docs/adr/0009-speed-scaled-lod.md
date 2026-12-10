@@ -50,3 +50,31 @@ The acceptance becomes: no holes, ever; zero soft misses at the speed-scaled lev
 ## Amendment, 2026-11-27 (#251)
 
 The flights at 2 m, which the bullets above report as not met on the dev box, were the scene thread's taking in (ADR 0006's amendment of the same date). With the fix main's gated full-size streaming bench passes 5 of 5 runs on the 4090 with 0 camera soft-miss frames, frame time p99 9.0 to 9.5 ms, and a scene lag of 1.46 to 1.52 `d0` at most (#264's run), against the lag gate that is still 8.0 in `bench-budgets.toml` and "to tighten to about 2". The curve is as built in #168.
+
+## Amendment, 2026-12-04 (#312): the ramp's depth comes from the machine
+
+The owner chose "curve from the machine" (2026-12-02). The depth that the ramp ends at at 50 m/s is no longer 3 everywhere: it is a function of `machine::profile().threads` (`render::lod::most_depth_for`), on the client only (the server and the generator do not know the curve, as above), with a floor and a ceiling:
+
+- **The ceiling is the curve as built in #168, 3 levels, from 16 threads up**: the 4090 PC's threads (16 in #264's run; the audit has also noted 30), so its bands, its flights and every golden and hash are what they were. The stepped (deterministic) run always has the ceiling's curve, whatever machine it runs on (`SceneWorker::start_stepped`), so `streaming-counts.golden` does not depend on the CPU.
+- **The floor is the low-end reference, 4 threads and under, and is 3 levels as measured** (`LOW_END_DEPTH`; the dev box suggested 5, and the 4090's sweep of 2026-12-10, below, overruled it): the curve is flat today, the same depth at every thread count, and the mechanism stays so that a depth that measures better can be set in one constant. A deeper floor would put the near levels' bands at 50 m/s at `d0 · 2^-depth`; the levels past `NEAR_LEVELS` keep `FAR_DEPTH`, 1.5, so the bands stay in order and the far levels' bricks are what they were.
+- **In between** a line in the doublings of the threads (4 to 8 is as far as 8 to 16), taken in steps of half a level so that `SpeedScale`'s steps stay where they were; with the floor at 3 it is 3 at every thread count. `--profile low-end` is the floor on any machine.
+- **`BHAYANAK_SPEED_DEPTH`** (levels, half steps) sets another depth for the real scene thread (0 to 8: a larger value is held to 8 and a bad one is ignored, each with a warning), so that one build can be fitted on the machine that is the one to fit it for (the 4090's low-end run). The report's `machine.profile.speed_ramp_depth` says which depth a run had (schema 41).
+
+**How the dev box's 5 was found, and why it is not the floor** (dev box, 8 CPUs allowed, the process pinned to 4 of them, `--profile low-end`, the full-size no-GPU run, `docs/perf/resource-audit.md`, "The speed ramp from the machine"; camera soft-miss frames of `flight at 2 m` under the camera, one run each, the box shared with other agents so the load at the start is given): at a load of 7 to 11 the depths 3, 4, 5, 5 again and 6 gave 311, 421, 159, 140 and 204; with a quiet box (a load of 3 to 6) 3, 3.5, 4, 4.5, 5 and 5.5 gave 62 (122 in another run), 102, 151, 155, 120 and 207. **A deeper ramp is not better when the scene thread has its core**: the depth takes the 2 m flight's late, loader-side misses away (at 5 the loader's queue is empty) and puts early ones in their place, in the first five seconds, while the relook of a change of depth (`reband`, 70% of the scene thread in them) has the nodes under the camera parked. **It is better by half or more when the scene thread is short of CPU** (a load of 7 to 11 on the 4 CPUs: 311 to 140 to 159), which is what a low-end CPU is, and beyond 5 the lag takes over (6: 200 of the 204 misses are the scene lagging the camera; level 0 reaches about 1.6 m from the camera there, and the scene is a frame or two behind it). 5 is the depth that is no worse than 3 when the box is quiet (within the spread of 3's own two runs, 62 and 122) and about half of it when it is not. **Zero soft misses on the low end is not reached on the dev box with any depth**, and the 4090's low-end run is the yardstick: the PR lists the sweep to run there (`BHAYANAK_SPEED_DEPTH` 3, 4, 5, 6), and the depth is re-fitted from it (done, next paragraph). The follow-up that the numbers point at is the relook parking the nodes under the camera at the start of a flight (`Selection::park_relook`), not a deeper curve.
+
+**The 4090's sweep, 2026-12-10, overrules the dev box.** The real-time streaming run on the low-end profile at head `2a91e06`, the depth set by `BHAYANAK_SPEED_DEPTH`:
+
+| Depth (`BHAYANAK_SPEED_DEPTH`) | `flight at 2 m` camera soft-miss frames, 4090, `--profile low-end` |
+| --- | --- |
+| 3 | 62 to 66 |
+| 4 | 85 to 123 |
+| 5 | 72 to 80 |
+| 6 | not run: the trend ruled it out |
+
+Default profile, same head (`2a91e06`): exit 0, every gate within, `speed_ramp_depth` 3.0.
+
+A deeper ramp did not reduce the 4090's low-end soft misses: 3 is the best measured, so `LOW_END_DEPTH` is 3 and the curve is flat (floor = ceiling). Zero soft misses on the low end is not reached by the curve; the relook's order (#351) is the follow-up. Perf numbers are recorded and do not gate (owner, 2026-12-10).
+
+**The settle.** A deeper ramp has more to refine after a stop; the gate is 55 s. On the dev box's low-end profile the settle was 31 to 66 s at depth 3 and 38 to 46 s at depth 5 (the spread is the box's load and the loader's one worker: `fill_s` 18 to 54 s); it is not made worse by the depth in these runs, and the 4090's run reads it.
+
+**Not changed:** the speeds (10 and 50 m/s), the half-level steps, the hysteresis and hold, the release rebuild, `FAR_DEPTH`, `NEAR_LEVELS`.

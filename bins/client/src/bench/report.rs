@@ -258,7 +258,12 @@ use super::stream::StreamReport;
 /// `cloud_pixels`, `rays_starting_inside` and `bad`), `bytes` and `gates.over`. The budgets file's
 /// new `[clouds]` table holds them. The flight and every other phase run under the clear sky, so
 /// no other number changes.
-pub const SCHEMA_VERSION: u32 = 40;
+///
+/// 41 (#312) adds `machine.profile.speed_ramp_depth`: the depth in levels that ADR 0009's speed ramp
+/// ends at on the run's profile (3 on a machine of 16 threads or more, and `LOW_END_DEPTH`, 3 as
+/// built, on fewer: the low end's is not deeper today). Reported and not gated; nothing else is
+/// changed.
+pub const SCHEMA_VERSION: u32 = 41;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -796,7 +801,7 @@ mod tests {
                 "streaming_real_time"
             ]
         );
-        assert_eq!(json["schema_version"], 40);
+        assert_eq!(json["schema_version"], 41);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);
