@@ -13,11 +13,11 @@ This spec is for [#363](https://github.com/theHimanshuShekhar/bhayanakvoxel/issu
 Rivers flow downstream, the sea and lakes move, falls pour, and mist hangs at their foot. The water stays static Voxels. Only its look moves.
 
 - **Scope** (owner, 2026-12-10). The look of moving water for a showcase, not a fluid simulation. No Voxel moves. Fluids stay with M4 and #172.
-- **Flow** (owner, 2026-12-10). Each water brick (8³ Voxels) carries one flow vector in a small side table. The generator writes it, and it is uploaded with the brick.
-- **Waves** (owner, 2026-12-10). Animated normals in shading only, scaled by the Weather wind. Lakes are calmer by fetch. Shore foam comes from a neighbour test.
+- **Flow** (owner, 2026-12-10). Each river, lake or fall brick (8³ Voxels) carries one flow vector in a small, sparse side table. The generator writes it, and it is uploaded with the brick.
+- **Waves** (owner, 2026-12-10). Animated normals in shading only, weighted by the Weather wind. Lakes are calmer by fetch. Shore foam comes from a neighbour test, near the camera only (owner, 2026-12-10).
 - **Falls** (owner, 2026-12-10). A thin curtain of water Voxels down each drop, marked in the side table. The shader streaks it downward, and a light mist sits at its foot.
-- **See-through** (owner, 2026-12-10). In the Primary view the bed shows through shallow water: to 2 m on the low-end floor and 8 m on the 4090. The colour fades to opaque with depth. The deep sea stays sealed, and the tint hides where it starts.
-- **Reflections** (owner, 2026-12-10). One traced reflection ray per water pixel where the machine has ray queries. Sky and clouds only on the floor.
+- **See-through** (owner, 2026-12-10). In the Primary view the bed shows through shallow water, to the tier's depth D: 2 m on the low-end floor and 8 m on the 4090. The colour fades to opaque with depth. The bed is drawn to the same D, and the deep sea stays sealed. The tint hides where the bed stops.
+- **Reflections** (owner, 2026-12-10). One traced reflection ray per water pixel where the machine has ray queries, and the sky alone on the floor. Clouds show in reflections only once #336 (in progress) puts them in the sky table. Ticket 3b marches no clouds.
 - **Style** (owner, 2026-12-10). Stylised clear: turquoise shallows into deep teal, crisp white foam, glinting sun. The hero look over physical accuracy.
 - **Cost** (owner, 2026-12-10, "visuals first, guardrails"). Perf is recorded, not gated. The hard floors still gate: no holes, no stalls or out-of-memory, determinism, a graceful low end, and the scene's memory under 512 MiB.
 
@@ -27,7 +27,8 @@ Rivers flow downstream, the sea and lakes move, falls pour, and mist hangs at th
 - **It is not a fluid simulation.** A river never drains, a lake never fills, and digging beside a river floods nothing. Those are M4 and #172. When Fluids arrive, a simulated brick's flux can replace its side-table entry. The side table stays for the water the simulation does not wake.
 - **Out of scope** (owner, 2026-12-10, unless named):
   - refraction, transparent shadows (light reaching the bed through water, caustics), and opening the sea to the depth light reaches: all M1b-2;
-  - the view from under the water (a swimmer's camera, #57): unchanged, M1b-2;
+  - the view from under the water (a swimmer's camera): unchanged, M1b-2;
+  - foam far from the camera, for example a shore band from the world map: a follow-up (owner, 2026-12-10), listed under "Open", not a build ticket;
   - moving geometry (a wave never raises a Voxel), splash particles, spray, ice and frozen rivers, and the sound of water (M1b-3).
 
 ## What the code has today
@@ -36,6 +37,7 @@ Verified on `main` at d58a9b2.
 
 - **Water is Material 27** (`crates/materials/materials.toml`): colour [0.1, 0.3, 0.5], roughness 0.02, transparency 0.9, IOR 1.33, `fluid = "water"`, category natural. It is stored like any Voxel in palette-compressed 8³ bricks (`crates/brick-store/src/brick.rs`; the GPU layout is in `crates/render/src/scene.rs`). A brick that is all water is one word, `SOLID_FLAG | 27`. No brick carries any data besides its Voxels.
 - **Water shades as an opaque, diffuse surface.** `transparency` and `ior` are uploaded in the Material table (record 3, `common.wgsl`, `gpu_materials.rs`), and no shader reads them. Roughness and metalness are not read either: there is no specular term anywhere. Being natural, water takes the smooth computed normal of #202 within 30 m.
+- **The smooth normal's window reads occupancy, not Materials.** `solid_at` (`trace.wgsl`) asks whether a Voxel is solid, from the brick's occupancy bits or its uniform flag. It never reads the palette.
 - **A hit knows its Voxel and Material, not its brick.** The tracer's `Hit` (`trace.wgsl`) holds `t`, the position, the face normal, the level-0 Voxel and the Material. Both backends walk a brick with the same `walk_brick`. The hardware backend (`trace_hw.wgsl`) runs it on each candidate box, one box per non-empty brick.
 - **Only the clouds have a time.** The cloud pass gets the Weather's time in `CloudU.cam.w` (`clouds.wgsl`). The sky gets only the sun's direction. Primary's frame uniform (`Frame`, `common.wgsl`) has no time.
 - **The shown sky is held while Still. The Weather's time is not, yet.** `bins/client/src/day.rs` holds the shown sky while the Reference view accumulates. `bins/client/src/weather.rs` steps the Weather's time every frame (`Controls::step`, called from `main.rs`). Holding it while Still waits on the Reference's clouds (#342).
@@ -43,15 +45,15 @@ Verified on `main` at d58a9b2.
 - **Flow on the world map.** `Texel::flow` is the mean flow direction as a pseudo-angle of 256 steps, `Texel::drainage` the drained area (16 × log₂ texels) and `Texel::lake` the lake's level (`crates/planet-gen/src/world_map.rs`). A river edge is a Hermite spline whose end tangents come from `Texel::flow` (`crates/planet-gen/src/rivers.rs`, `Near::make`). Its water level falls from the upstream node along `level_at`.
 - **No drop is marked.** `Near::by_a_fall` finds a test-only fall: channels whose water meets at a node 2 m or more apart. #334 plans to cap those junction walls at about 0.5 m.
 - **The bed under water is mostly not drawn.**
-  - The generator proves a brick wholly inside the sea solid (`Planet::solid_below`), and the loader does not make it.
-  - The renderer's burial test (`render::scene::select::classify`) counts any full brick as solid, and water fills a brick. So a brick with full bricks on all six faces is not drawn, in a river and a lake as much as in the sea.
+  - The generator proves a brick wholly inside the sea solid (`Planet::solid_below`). The loader leaves out a child that is proven solid with proven-solid bricks on all six faces (`children_to_generate`, `crates/brick-store/src/lod.rs`). A brick the source does not prove solid is unknown, and unknown means generate.
+  - The renderer's burial test (`render::scene::select::classify`) counts any full brick as solid, and water fills a brick. For a neighbour it does not hold it asks `BrickStore::is_full_known`, which in a streaming store is the source's proof. So a brick with full bricks on all six faces is not drawn, in a river and a lake as much as in the sea.
   - About two bricks of water under the surface are drawn at each level. At level 0 that is 0.4 to 0.8 m.
 
 ## The water data (ADR 0014)
 
 ### The per-brick side table (owner, 2026-12-10)
 
-The generator writes one water entry for a brick that holds river or lake water or a fall. It is made with the brick, uploaded with it and evicted with it.
+The generator writes one water entry for a brick that holds river or lake water or a fall. It is made with the brick, uploaded with it and evicted with it. **The table is sparse:** only those bricks have entries, not every brick ref.
 
 - **Fields** (the target is 4 bytes; ticket 1 measures it and may change it):
   - **flow**: a velocity on the local tangent plane, two signed bytes. The direction is the river edge's Hermite tangent at the nearest point of its polyline. The world map's `Texel::flow` sets the tangents at the edge's ends. 0 on a lake.
@@ -61,10 +63,10 @@ The generator writes one water entry for a brick that holds river or lake water 
 - **The sea has no entries.** Its flow is zero, and its calm is the open sea's. A water face with no entry is the sea if it is within about a metre of sea level, and still water otherwise. This keeps the table to river, lake and fall bricks, which are a small share of what is resident. Water an Edit places has no entry either and shades as still water.
 - **Coarse levels:** a coarse brick's entry is the flow of the channel nearest its centre. A river below the 1/8 cutoff has no channel and no entry (`terrain.md`, "Narrower than a texel").
 - **Why per brick:** a river turns over tens of metres, and a level-0 brick is 0.4 m, so a vector per brick is finer than the look needs. A vector per Voxel would be 512 times larger. The GPU cannot read the world map for this, because the map's texel is 245 m and the tangent lives in the carved spline, which only the generator has.
-- **Memory** (a hard floor, owner, 2026-12-10). The scene's peak must stay under 512 MiB (`[streaming] scene_mib`). The owner puts it at about 500 MiB today, and the last full-size runs recorded read 465 to 467 MiB (`docs/measurements.md`). At about 156 bytes a brick (`WORDS_PER_BRICK` 39), 466 MiB is about 3 million bricks. An entry of 4 bytes on every one of them would be about 12 MiB, all of the headroom the owner's figure leaves. River, lake and fall bricks only should be far smaller. Ticket 1 measures it on the 320 km Planet's real-time paths and puts the number in its PR.
+- **Memory** (a hard floor, owner, 2026-12-10). The scene's peak must stay under 512 MiB (`[streaming] scene_mib`). The owner puts it at about 500 MiB today, and the last full-size runs recorded read 465 to 467 MiB (`docs/measurements.md`). At about 156 bytes a brick (`WORDS_PER_BRICK` 39), 466 MiB is about 3 million bricks. An entry of 4 bytes on every one of them would be about 12 MiB, all of the headroom the owner's figure leaves. That is why the table is sparse: river, lake and fall bricks only should be far smaller. Ticket 1 measures it on the 320 km Planet's real-time paths and puts the number in its PR.
 - **Layout** is ticket 1's choice. Two candidates, measured against each other:
   - a word inside a mixed brick's record, flagged by a header bit (bit 31 is free), plus a home for the rare all-water brick with an exposed face;
-  - a small table keyed by the brick's entry in `brick_refs`.
+  - a small table keyed by the brick's entry in `brick_refs`, holding only the bricks that have an entry.
 
   Both backends reach the brick's entry already (`hw_brick_entry`, `hit_brick`), so either works on hardware RT and on the compute DDA. Every listed river or lake brick with an exposed water face must find its entry, and a test holds it.
 
@@ -73,8 +75,14 @@ The generator writes one water entry for a brick that holds river or lake water 
 - **A water time joins Primary's and the Reference's frame uniform.** The client sets it from the **shown** World clock, in seconds: (day + time of day) × the day's length. The renderer is only given a number. Offscreen renders and goldens set it themselves, and leave it 0 when unset.
 - **It is held with the Reference.** While the Reference view accumulates a Still view the shown clock is held, by the gate `day.rs` already has (#94, ADR 0005), so every sample sees the same water. When the view moves, the water catches up in one step, as the sky does.
 - **It does not wait for the clouds.** The Weather's time is not held while Still today (above). The water's time is held from ticket 1, because the Reference draws water.
-- **Precision:** the CPU keeps the time in f64 and wraps it to a period P before it becomes an f32. Every animated layer's period divides P exactly, so the wrap never shows. P is open.
 - **A paused World clock holds the water.** That follows from "a function of World time". Look-dev gets a held water time of its own, like the Weather override's held time.
+
+### Wave time and coordinates (precision)
+
+- **The time wraps without a seam.** The CPU keeps the time in f64 and wraps it to a period P before it becomes an f32. P is open.
+- **A fixed bank of layers.** Every animated layer has a fixed direction and a temporal frequency of 2πk/P, for a whole number k. The flow map's cycle divides P too. So at the wrap every layer is back at the same phase, and the wrap never shows.
+- **The wind only weights the bank.** It never sets a layer's speed or direction, because a phase that follows a changing wind jumps when the wind changes. The wind's strength sets how much of the long, steep layers shows, and its direction weights the layers that point nearest it. A change of wind fades layers in and out, and nothing jumps.
+- **The detail's coordinates come from the Voxel, not the position.** The f32 position has a spacing of about half a Voxel at 320 km. The detail and the waves read the hit's i32 level-0 Voxel modulo the tile (a whole number of Voxels), plus the hit's offset inside its Voxel, which f32 holds finely.
 
 ### The wind
 
@@ -85,7 +93,7 @@ The generator writes one water entry for a brick that holds river or lake water 
 
 ### Rivers: flow-mapped normals
 
-- **Method.** The shading normal of river water is a function of the surface point, the brick's flow and the water time. A tileable normal detail is scrolled along the flow in the two-phase flow-map form: two copies offset by half a cycle and blended by a triangle weight, so it never stretches and the seam never shows. The detail is a small tileable texture made once on the GPU, as the cloud noise is.
+- **Method.** The shading normal of river water is a function of the hit's Voxel, the brick's flow and the water time. A tileable normal detail is scrolled along the flow in the two-phase flow-map form: two copies offset by half a cycle and blended by a triangle weight, so it never stretches and the seam never shows. The detail is a small tileable texture made once on the GPU, as the cloud noise is.
 - **What moves** is the normal: glints, foam lines and reflections slide downstream. The silhouette and the Voxel edges do not.
 - **Why this method** (the issue asked for a comparison):
 
@@ -98,22 +106,24 @@ The generator writes one water entry for a brick that holds river or lake water 
 
 ### The sea and lakes: waves
 
-- **The sea:** a few directional wave layers of animated normals, with no geometry. Their direction and size follow the Weather wind: a calm dawn is a low ripple, and a gale is a steep chop.
+- **The sea:** the fixed bank of directional wave layers above, as animated normals with no geometry. The wind weights them: a calm dawn is a low ripple, and a gale is a steep chop.
 - **Lakes are calmer by fetch.** The generator takes the fetch from the lake's size: the share of the texels around the brick (the 5 × 5 that a brick reads) that are under the same lake. It writes the result as the entry's calm, so the shader reads no map. A pond is nearly still. A lake of a few kilometres approaches a calm sea.
 - **Rivers** get a small ripple on top of their flow, scaled by speed.
 - **The body's light uses the still normal.** The animated normal drives the reflection, the Fresnel term, the glints and the foam. The diffuse light of the water's body uses the still smooth normal, so the denoiser's signals at a water pixel do not flicker with the waves.
 
-### Shore foam
+### Shore foam (owner, 2026-12-10: near the camera only)
 
-- **A neighbour test:** a water surface Voxel is foamy where Voxels beside it, or just under it, are solid and not water. It reuses the window of Voxels that the smooth normal already reads (`normals`, 5 × 5 × 5), so it adds no new walk. Like the smooth normal, it fades out over 24 to 30 m.
+- **A neighbour test:** a water surface Voxel is foamy where Voxels beside it, or just under it, are solid and not water.
+- **Near the camera only** (owner, 2026-12-10). Foam is drawn within about 30 m and fades out over 24 to 30 m, as the smooth normal does. Far foam, for example a shore band from the world map, is a follow-up (see "Open in the build").
+- **It is a new cost.** The smooth normal's window reads occupancy only (`solid_at`, above), which cannot tell water from rock. The foam test needs the Material of each Voxel it reads: a palette read per Voxel on top of the occupancy bit. Ticket 2 measures it, and may read fewer Voxels than the 5 × 5 × 5 window (the face neighbours and the Voxels under them) if the line still reads.
 - **The look:** a crisp white line broken by noise, which pulses with the water time and the waves' size. There is also foam at the foot of a fall, from the fall flag.
-- **Width, pulse and the far fade** are open. A wider line than the window gives would need a wider search, which is a cost to measure.
+- **Width and pulse** are open.
 
 ## Falls (owner, 2026-12-10)
 
 - **Where the drops are:**
   1. A river's stepped ledges, where channels with water at different heights meet at a node: `by_a_fall`'s rule, made a generator function.
-  2. Stretches where a river's surface falls faster than a threshold slope along its edge. Today that is where a river reaches a cliff coast: the channel cuts down to the sea along `level_at`.
+  2. Stretches where a river's surface falls faster than a threshold slope along its edge. Today that is where a river reaches a cliff coast: the channel cuts down to the sea along `level_at`. **Those mouths stay a steep gorge marked as a fall** (owner, 2026-12-10). The channel's shape does not change into a lip with a free fall.
   3. Later, #207's sky-island falls, which use the same fill.
 - **The curtain.** The generator fills a thin sheet of water Voxels down the face of each drop, a Voxel or two thick and as wide as the river at the lip, from the upper water to the lower water or the ground. It sets the fall flag on those bricks. The curtain is Material 27, so both tracers draw it and walking and swimming meet water.
 - **It is a pure function** of the same carve as the river (the seed, the world map and the brick's coordinate), so it is the same at every level and thread count. At coarse levels a curtain follows the river's cutoff: it is drawn while the river is.
@@ -140,25 +150,27 @@ L       = F * reflected radiance  +  (1 - F) * albedo * (the light that reaches 
 - **No refraction.** The bed seen is the one straight along the view ray.
 - **The Material's fields get their first readers.** `ior` gives the Fresnel term, and `transparency` gives how much of the bed shows at zero depth.
 - **Rays other than the camera's** (shadow rays and bounce rays) meet water as they do today: a surface. Water is still opaque to them.
-- **The first hit gets all of it.** The animated normal and the foam apply at a camera path's first hit, as the smooth normal does (ADR 0005's ledger). At a later hit on water both views use the same model with the face normal and no foam.
+- **The first hit gets all of it.** The animated normal and the foam apply at a camera path's first hit, as the smooth normal does. At a later hit on water both views use the same model with the face normal and no foam. ADR 0005's ledger records it (see "The Reference").
 
 ### The colour
 
 - **The body tint** runs from turquoise in the shallows to deep teal at depth D, as a function of d. Where the ray meets no bed within D (the deep sea, or a deep lake) the water is the deep teal. So the deep sea shows its tint, and the depth where the bed is no longer drawn never shows as an edge.
 - **Style** (owner, 2026-12-10): stylised clear. Saturated but soft, so that it sits with the hazy pastel sky (`clouds.md`, "The look"). Foam is a crisp white, and the sun's glints are bright. The owner judges it by eye.
-- **The numbers** (the two tints, the falloff's shape, the foam's white) are tuned by eye in tickets 2 and 3.
+- **The numbers** (the two tints, the falloff's shape, the foam's white) are tuned by eye in tickets 2 and 3b.
 
-### The deep sea stays sealed (owner, 2026-12-10; ADR 0007 amended)
+### The bed within reach is drawn; the deep sea stays sealed (ADR 0007 amended)
 
-- **Beyond the reach, nothing changes.** Water deeper than the see-through reach under its own surface stays solid to the generator's proofs and to the renderer's burial test. The deep sea is neither made nor drawn (ADR 0007).
+- **The reach is the tier's D** (owner, 2026-12-10): 2 m on the floor and 8 m on the 4090. The bed is drawn as deep as the straight-on ray reads, and no deeper.
+- **Beyond the reach, nothing changes.** Water deeper than D under its own surface stays solid to the generator's proofs and to the renderer's burial test. The deep sea is neither made nor drawn (ADR 0007).
 - **Within the reach, water no longer buries the bed.** Without that, a bed under more than about two bricks of water is not drawn (see "What the code has today"). The straight-on ray would then pass through where the bed should be, and show the deep tint over a shallow bed.
-- **What ticket 3 changes:**
-  - **The sea:** `Planet::solid_below` stops proving a sea brick solid within the reach of sea level.
-  - **Every water body:** the burial test stops counting water within the reach of its surface as full for the bricks around it.
-  - **All-water bricks under the surface are not drawn.** The straight-on ray skips water anyway, so they would only add bricks and hardware boxes.
-- **The reach is the ceiling's 8 m on every machine,** not the tier's depth. Then what is drawn is the same on every machine, and the stepped streaming run and its hash do not depend on the tier.
-- **What it costs:** the bed of shelves, coasts, rivers and lakes down to 8 m is drawn, where today it is not. The cost is the bricks drawn, the hardware boxes, upload and memory. Ticket 3 measures it on the real-time paths, and the 512 MiB floor holds.
-- **The straight-on ray never reads past D,** so it cannot reach the sealed sea below. The tier's D is never more than the reach.
+- **What ticket 3a changes:**
+  - **The sea proof stays.** `Planet::solid_below` keeps proving sea bricks solid. A false there means "unknown, so generate" (`children_to_generate`, `BrickStore::is_full_known`), so un-proving it would make the loader generate and hold every all-water brick down to the reach across the whole resident sea.
+  - **A new query beside it: "clear water within reach".** The source answers whether a brick is all water and lies within D of its water body's surface: sea level, the lake's level (`Texel::lake`) or the river's `level_at`. At a coarse level a brick is within reach if any part of it is. It is a pure function like `solid_below`, asked without generating, and memoised the same way (`memo.rs`).
+  - **Both readers use it.** `children_to_generate` and `classify`'s `full_at` (for a neighbour the store holds and for one it does not) count a neighbour that is clear water within reach as not full. The bed brick beside it is then not buried, so it is made and drawn.
+  - **The water bricks themselves stay unmade.** An all-water brick under the surface is still neither made nor drawn: the straight-on ray skips water, so it would only add bricks and hardware boxes. Only the water bricks that the camera's ray enters from the air, at the surface, are made, as today. The exact test that finds them without generating is ticket 3a's, and a test holds that an all-water brick with no face to the air is not made.
+- **What is drawn now depends on the tier.** The stepped streaming run, its hash and the goldens pin a tier (see "Determinism"). The source takes D from the tier when it is built. What happens when the tier changes while the game runs is ticket 3a's (open).
+- **What it costs:** the bed of shelves, coasts, rivers and lakes down to D is drawn, where today it is not. The cost is the bricks drawn, the hardware boxes, upload and memory. Ticket 3a records it on the real-time paths at both tiers, and the spawn ring's time and memory under `--profile low-end`. The 512 MiB floor holds.
+- **The straight-on ray never reads past D,** so it reaches neither the sealed sea below nor a bed that is not drawn.
 
 ## Reflections (owner, 2026-12-10)
 
@@ -166,7 +178,7 @@ L       = F * reflected radiance  +  (1 - F) * albedo * (the light that reaches 
   - The reflected hit is lit from the radiance cache, as GI's later bounces are (`cache_incident`), so a reflection costs one ray and one cache read.
   - The reflected segment gets the same haze (`hazed`) as a camera ray of that length, so that distant hills are as hazy in the water as above it.
 - **At the floor:** no ray. The reflected direction reads the sky from the sky tables.
-- **Clouds** show in reflections at both tiers once #336 renders them over black into the sun-free sky table, which the reflected direction then reads for them. That table is coarse (64 × 32), so the reflected clouds are soft. Until #336, reflections show the clear sky. A sharper reflected cloud (a march along the mirror ray) is open.
+- **Clouds in reflections wait for #336** (owner, 2026-12-10). #336 is in progress: it renders the clouds over black into the sun-free sky table. Once it lands, the reflected direction reads the clouds there at both tiers. That table is coarse (64 × 32), so the reflected clouds are soft. Until then reflections show the clear sky. Ticket 3b marches no clouds along the mirror ray. A sharper reflected cloud is beyond these tickets.
 - **Glints** are the sun's disc mirrored in the animated normals, so they move with the waves. They are visible only where the surface's own sun weight says the sun reaches it.
 - **Which machines** follow `CloudTier::for_machine`: the floor on the low-end profile or an adapter with no ray queries, and the ceiling elsewhere. A player who picks the compute backend on a capable GPU keeps the traced reflection, on the compute walk.
 
@@ -174,59 +186,68 @@ L       = F * reflected radiance  +  (1 - F) * albedo * (the light that reaches 
 
 The Reference describes the same world as Primary, without bias. Each part:
 
-- **The animated normals: one function.** Waves, flow and streaks are a deterministic function of the position, the side table and the water time. Both views call the same WGSL function at the same held time, so the Reference shades exactly Primary's surface.
-- **The see-through: the same path, so no ledger row.** At a water hit the Reference traces the same straight-on ray, finds the same bed and d, and uses the same T, D and tint, so the albedo is identical. The lack of refraction and light transport under water is part of the shared model, not a bias between the views. The model is judged by eye, as the sky's tint is.
-- **The reflection: exact.** The Reference follows the mirror path with weight F (or chooses it with probability F; ticket 3 states which, and both are unbiased).
-  - A mirror ray that escapes reads the sky *with* the sun disc, because next-event estimation cannot sample a mirror lobe. Every other escaping ray reads the sun-free table as now.
-  - The reflected segment is hazed as in Primary.
+- **The animated normals: one function.** Waves, flow and streaks are a deterministic function of the Voxel, the side table and the water time. Both views call the same WGSL function at the same held time, so the Reference shades exactly Primary's surface.
+- **The see-through: the same path.** At a water hit the Reference traces the same straight-on ray, finds the same bed and d, and uses the same T, D and tint, so the albedo is identical. The lack of refraction and light transport under water is part of the shared model, not a bias between the views. The model is judged by eye, as the sky's tint is.
+- **The reflection: exact.** The Reference follows the mirror path with weight F (or chooses it with probability F; ticket 2 states which, and both are unbiased).
   - Primary's floor (sky only) and its reflected hits lit from the cache are Primary's shortcuts. FLIP measures them on the 4090, at the ceiling.
 - **Foam and the body tint** are shading functions of the same data, shared by both views.
 - **The curtain** is geometry, so both views trace it.
 - **The mist** follows the clouds' approach (owner, 2026-12-10). It is part of the cloud march, so it is "primary only" until the Reference's clouds land (#342). It then becomes "approximate, shared model" with them, integrated by the same tracking. Until then the bench's FLIP views carry no fall.
 - **The tier** is part of the model in that frame, as the clouds' octaves are. Both views read the same tier and the same D, and goldens pin it. The FLIP gate runs on the 4090 at the ceiling.
-- **ADR 0005's table** gets a "Water" row, "approximate, shared model", with the `// lighting: Water` markers, in ticket 2 (the first ticket that shades water differently). Ticket 3 extends it. From ticket 2 the Reference follows the full mirror path, while Primary reflects only the sky until ticket 3's traced ray. That gap is Primary's, and the convergence phase reports it.
+
+### ADR 0005's accounting
+
+Each of these is a dated note or row in ADR 0005, written by this spec as a note and filled in by the ticket named:
+
+- **A "Water" row, "approximate, shared model"** (orchestrator, 2026-12-10, following the clouds' precedent), with the `// lighting: Water` markers, in ticket 2, the first ticket that shades water differently. The "Glass and transparency" row's "must enter as exact" gets a dated note: it holds for glass and for M1b-2's full water transport, and the showcase water is its own row.
+- **"Glossy reflections"** gets a dated note: water's mirror reflection enters with the Water row. The row stays absent for the glossy reflections of other Materials.
+- **The first-hit rule** extends the ledger row "Smooth computed normals at the first hit only": the animated normal and the foam apply only at a camera path's first hit, and face normals with no foam at every later hit, in both views. Ticket 2 adds its test.
+- **The hazed mirror segment departs from "No haze on bounce rays".** Both views haze the mirror segment, so it is not a bias between them. That row still holds for every other bounce. A dated note in it says so.
+- **An escaping mirror ray reads the sky with the sun disc,** which departs from the Estimator's "Sky" rule (an escaped ray reads the sun-free table). Next-event estimation cannot sample a mirror lobe, so the mirror ray carries the sun itself. **The sun's next-event sample and the sky's sampling must leave out the mirror lobe:** they weight only the (1 − F) body, or the sun is counted twice. A dated note in the Estimator says so, and ticket 2 adds a test that a mirror under the sun is not counted twice.
+- **From ticket 2 the Reference follows the full mirror path,** while Primary reflects only the sky until ticket 3b's traced ray. That gap is Primary's, and the convergence phase reports it.
 
 ## Scaling (owner, 2026-12-10)
 
-A `WaterTier` (in `crates/render`) holds the choices, with `FLOOR`, `CEILING` and `for_machine`, tested at both ends, as `CloudTier` is. Ticket 2 adds it, and ticket 3 extends it.
+A `WaterTier` (in `crates/render`) holds the choices, with `FLOOR`, `CEILING` and `for_machine`, tested at both ends, as `CloudTier` is. Ticket 2 adds it, and ticket 3a and 3b extend it.
 
 | | Floor (low-end profile, or no ray queries) | Ceiling (the 4090) |
 |---|---|---|
-| See-through depth D | 2 m | 8 m |
+| See-through depth D, and the bed drawn to it | 2 m | 8 m |
 | Reflection | sky tables, no ray | one traced mirror ray a water pixel, its hit lit from the radiance cache |
-| Wave layers | the fewest that read as waves | more, with finer detail (counts open) |
-| Foam | the neighbour test | the same, with the pulse |
+| Wave layers | the fewest of the bank that read as waves | more of the bank, with finer detail (counts open) |
+| Foam | the neighbour test, near only | the same, with the pulse |
 | Falls' feet given mist | a few, nearest first | more (counts open) |
 
+- **Floor and ceiling only, for now** (orchestrator, 2026-12-10). "Scaled to the machine" is met by a floor and a ceiling with no tiers between them, as `CloudTier` is. `WaterTier` leaves room for middle tiers, and a controller and a player's cap like the clouds' (#337) are open.
 - **Never fails:** the floor casts at most one 2 m straight-on ray a water pixel on the compute walk, and needs no ray queries.
-- **Between the floor and the ceiling** there are no tiers yet. A controller and a player's cap like the clouds' (#337) are open.
-- **Recorded, not gated:** the water's rays run in a timed pass of their own, `water` (`passes[water]`), so their cost has a line in the bench. Each ticket records it at the floor and the ceiling, on the 4090 and under `--profile low-end`. Anything not cheap goes into `perf/resource-audit.md` with its cost.
+- **Recorded, not gated:** the water's rays run in a timed pass of their own, `water` (`passes[water]`), from ticket 3b, the first ticket with water rays. Each ticket records its cost at the floor and the ceiling, on the 4090 and under `--profile low-end`. Anything not cheap goes into `perf/resource-audit.md` with its cost.
 
 ## Determinism (ADR 0003)
 
-- **The animation is a pure function** of the water time, the position and the side table. It has no state and no history.
+- **The animation is a pure function** of the water time, the hit's Voxel and the side table. It has no state and no history.
 - **The side table is CPU work and bit-identical.** It uses only the operations `terrain.md` lists ("Determinism and the whole machine"). It is quantised to integers, and it is a function of the seed, the world map, the level and the brick's coordinate alone.
 - **The same at 1, 4 and all threads:** a test makes the bricks round a river, a lake, a fall and a coast at 1, 4 and all threads and hashes their entries (and in ticket 4 the curtain's Voxels). The side table has a pinned hash of its own, so a change to it changes that hash and not every golden.
-- **Goldens pin a time and a tier.** A golden that shows water sets the water time and a `WaterTier`, as the cloud goldens pin a Weather override and a tier.
-- **The GPU's detail only has to look the same** on every machine, as the clouds' noise does. The side table, the water time and the curtain must be bit-identical.
+- **What is drawn depends on the tier, so every run that is hashed pins one.** "Clear water within reach" is a pure function of the seed, the world map, the brick and D, so at a pinned tier it is the same on every machine and thread count. The stepped streaming run, its hash, the selection tests and the goldens pin a `WaterTier` (and so a D), as the cloud goldens pin a Weather override and a tier. Ticket 3a remakes the stepped streaming golden once, at its pinned tier, and a test shows the same drawn set at 1, 4 and all threads at both tiers.
+- **Goldens pin a time and a tier.** A golden that shows water sets the water time and a `WaterTier`.
+- **The GPU's detail only has to look the same** on every machine, as the clouds' noise does. The side table, the water time, the reach query and the curtain must be bit-identical.
 
 ## Testing and look-dev
 
 - **Look-dev controls:** hold and scrub the water time, set the wind, and pin the tier, in the debug UI and as `client lookdev` flags.
 - **Tour shots** (`terrain.md`, "The look-dev tour"): the river mouth and the lake shots show the water as it is, and ticket 4 adds a shot that finds a fall. Each water ticket posts its sheet from the 4090.
-- **Bench cases** for the `water` pass: a river, a lake shore, a sea shore and a fall. Ticket 1 adds the pass's line and the cases, and each later ticket fills them.
+- **Bench cases:** a river, a lake shore, a sea shore and a fall. Ticket 1 adds the cases, and ticket 3b adds the `water` pass's line that they fill.
 
 ## What changes in today's code
 
 | Where | Today | Becomes |
 |---|---|---|
-| `crates/planet-gen` (`rivers.rs`, `planet.rs`) | channels and lakes carved; no water data; `by_a_fall` test-only | the brick's water entry (ticket 1); drop detection and the curtain (ticket 4, `GENERATOR_VERSION` bump); `solid_below` within the reach of sea level (ticket 3) |
-| `crates/brick-store` | a brick is its Voxels | the entry kept beside a brick, evicted with it, never saved |
-| `crates/render/src/scene.rs`, `scene/select.rs` | no water data; water buries like rock | the entry packed and uploaded (ticket 1); water within the reach does not bury (ticket 3) |
-| `crates/render` shaders | water opaque and diffuse; no time | a shared water module (normals, flow, foam, tint, T, Fresnel) included by both views; the water time; the straight-on and mirror rays in a `water` pass; the mist in the cloud march |
+| `crates/planet-gen` (`rivers.rs`, `planet.rs`) | channels and lakes carved; no water data; `by_a_fall` test-only | the brick's water entry (ticket 1); "clear water within reach" beside `solid_below`, which keeps its sea proof (ticket 3a); drop detection and the curtain (ticket 4, `GENERATOR_VERSION` bump) |
+| `crates/brick-store` (`lod.rs`, `memo.rs`, `store.rs`) | a brick is its Voxels; full water buries | the entry kept beside a brick, evicted with it, never saved (ticket 1); `children_to_generate` reads the reach query, and the memo holds it (ticket 3a) |
+| `crates/render/src/scene.rs`, `scene/select.rs` | no water data; water buries like rock | the entry packed and uploaded (ticket 1); `full_at` reads the reach query (ticket 3a) |
+| `crates/render` shaders | water opaque and diffuse; no time | a shared water module (normals, flow, foam, tint, T, Fresnel) included by both views; the water time; the straight-on and mirror rays in a `water` pass (ticket 3b); the mist in the cloud march |
 | `crates/render` (new) | none | `WaterTier`, as `CloudTier` |
 | `bins/client` | the shown sky held while Still | the water time from the shown clock; look-dev controls; bench cases |
-| `docs/adr/0005` | "Glass and transparency" holds water | a "Water" row (ticket 2); Volumetrics notes the mist (ticket 5) |
+| `docs/adr/0005` | "Glass and transparency" holds water | a "Water" row and the notes of "ADR 0005's accounting" (ticket 2); Volumetrics notes the mist (ticket 5) |
 
 ## The look reference board
 
@@ -238,22 +259,23 @@ The owner judges the look by eye against a board. The style targets (owner, 2026
 - saturated but soft, so it sits with the hazy pastel sky;
 - the hero look over physical accuracy.
 
-**References: none named yet.** *Placeholder: the owner's games, footage or screenshots go here.* The tuning passes of tickets 2 to 5 wait for them, and this spec does not guess them.
+**References: none named yet** (owner, 2026-12-10: a placeholder until the owner names them). *Placeholder: the owner's games, footage or screenshots go here.* The tuning passes of tickets 2 to 5 wait for them, and this spec does not guess them.
 
 ## The build tickets (owner, 2026-12-10)
 
-Five tickets, in this order. The drafts are in the PR that records this spec, and the orchestrator files them. Each carries `AGENTS.md`'s whole-machine check and a cost note, and merges on green CI. Each changes shaders or GPU uploads, so each is `needs-benchmark` (recorded, not gated). Tickets 1 and 3 are also `needs-stream-bench`: ticket 1 for the scene's memory, and ticket 3 because what the loader makes and the scene draws changes.
+Six tickets, in this order. The owner approved five; the review split the third in two (orchestrator, 2026-12-10), and the orchestrator notes the split when filing. The drafts are in the PR that records this spec. Each carries `AGENTS.md`'s whole-machine check and a cost note, and merges on green CI. Each changes shaders, GPU uploads or what is drawn, so each is `needs-benchmark` (recorded, not gated). Tickets 1 and 3a are also `needs-stream-bench`: ticket 1 for the scene's memory, and ticket 3a because what the loader makes and the scene draws changes.
 
-1. **Water data:** the per-brick flow, the fall marker and the water time.
-2. **The moving surface:** river flow, sea and lake waves, shore foam. The motion shows through the Fresnel reflection of the sky from the sky tables and the sun's glints, on every machine: the floor's reflection, so that the animated normals are seen before ticket 3.
-3. **Shallow see-through, depth tint and reflections,** with the tiers: the straight-on ray, the bed drawn to 8 m, and the traced mirror ray at the ceiling.
-4. **Falls:** curtains and streaks.
-5. **Mist** at the foot of falls.
+- **1, water data:** the per-brick flow, the fall marker and the water time.
+- **2, the moving surface:** river flow, sea and lake waves, shore foam. The motion shows through the Fresnel reflection of the sky from the sky tables and the sun's glints, on every machine: the floor's reflection, so that the animated normals are seen before ticket 3b.
+- **3a, beds within reach are drawn:** the reach query in the generator, the loader and the selection, with no shading change. It can follow ticket 1, beside ticket 2.
+- **3b, see-through, depth tint and reflections,** with the tiers: the straight-on ray, the tint, and the traced mirror ray at the ceiling, in the `water` pass.
+- **4, falls:** curtains and streaks.
+- **5, mist** at the foot of falls.
 
 **The curtains are in ticket 4, not ticket 1** (decided in this spec, 2026-12-10). A curtain changes brick content, so it bumps `GENERATOR_VERSION` and remakes the terrain goldens. In ticket 4:
 
 - Ticket 1 changes no Voxel. It can merge quickly with only its own hash pinned, and its memory and determinism numbers measure the side table alone.
-- The curtain is judged with the streaks that make it read as a fall. A curtain landing in ticket 1 would stand as a frozen wall of water for two tickets.
+- The curtain is judged with the streaks that make it read as a fall. A curtain landing in ticket 1 would stand as a frozen wall of water for several tickets.
 - The junction ledges are the same geometry #334 reshapes (it caps the junction water walls at about 0.5 m). Ticket 4 comes after #334, so the curtain is drawn on the final ledge and the goldens are remade once.
 - Ticket 1 still writes the fall marker for the drops that exist today, which ticket 4 extends to the curtain's bricks.
 
@@ -262,15 +284,18 @@ Five tickets, in this order. The drafts are in the PR that records this spec, an
 None of these blocks the build. Each is for the ticket named, or the owner.
 
 - **The side table's bytes per brick and the total memory** (ticket 1). The target is 4 bytes for river, lake and fall bricks only. Measure the total on the 320 km Planet against the 512 MiB floor, and choose the layout.
-- **Speeds** (tickets 1 and 2): the speed curve from drainage and slope, the scroll rate in metres a second, the flow-map's cycle and the detail's tile size, and the wrap period P.
-- **The waves** (ticket 2): layer counts per tier, the wind-to-size curve, and the fetch's formula (the 5 × 5 share, or a lake's size stored with the world map, which would change the map).
-- **Foam** (ticket 2): its width, its pulse and its far fade, and whether a wider search than the normal's window is worth its cost.
-- **The see-through** (ticket 3): the falloff's shape and the tints, how the burial test learns the depth under a lake's or a river's surface, and the measured cost of the beds drawn to 8 m.
-- **The Reference's water** (ticket 3): splitting at F or choosing by F, and the Sobol dimensions it uses.
-- **The TAAU and moving glints** (tickets 2 and 3): whether water pixels need a lighter history to avoid smearing.
-- **Falls** (ticket 4): the drop threshold (`by_a_fall` uses 2 m), the threshold slope of a steep stretch, the curtain's thickness, and how a fall that lands in the sea ends. Whether a river mouth on a cliff coast should become a lip with a free fall (a change to the channel's shape, for the owner) or keep its steep gorge marked as a fall.
+- **Speeds** (tickets 1 and 2): the speed curve from drainage and slope, the scroll rate in metres a second, the flow map's cycle and the detail's tile size, and the wrap period P.
+- **The waves** (ticket 2): the bank's layers and their whole numbers k, the counts per tier, the wind-to-weight curve, the frame the layers' directions are fixed in, and the fetch's formula (the 5 × 5 share, or a lake's size stored with the world map, which would change the map).
+- **Foam** (ticket 2): its width and pulse, the Voxels its test reads, and the measured cost of its Material reads.
+- **Far foam** (owner, 2026-12-10: a follow-up, not a build ticket): foam beyond about 30 m, for example a shore band from the world map.
+- **The reach** (ticket 3a): the test that finds the surface's water bricks without generating, how a tier changed while the game runs re-selects, and the measured cost of the beds drawn to D at both tiers.
+- **The see-through** (ticket 3b): the falloff's shape and the tints.
+- **The Reference's water** (ticket 2): splitting at F or choosing by F, and the Sobol dimensions it uses.
+- **The TAAU and moving glints** (tickets 2 and 3b): whether water pixels need a lighter history to avoid smearing.
+- **Falls** (ticket 4): the drop threshold (`by_a_fall` uses 2 m), the threshold slope of a steep stretch, the curtain's thickness, and how a fall that lands in the sea ends.
 - **Mist** (ticket 5): its size and density, the falls' list floor and ceiling, and the cost of running the cloud pass under a clear sky.
 - **Per-tier costs** of the straight-on ray, the mirror ray, the wave layers and the mist, at the floor and the ceiling (tickets 2 to 5).
+- **Middle tiers** between the floor and the ceiling, and a player's cap (orchestrator, 2026-12-10: room is left, none built).
 - **The look board** (owner).
 
 ## Decided with the owner (2026-12-10, on #363)
@@ -278,10 +303,23 @@ None of these blocks the build. Each is for the ticket named, or the owner.
 1. **Scope:** the look of moving water for a showcase, not a fluid simulation. No Voxel moves. Fluids stay M4 and #172.
 2. **River flow:** per-brick flow. One flow vector per water brick, direction from `Texel::flow` and the channel's Hermite tangent, speed from drainage and slope. It is uploaded with the brick as a small side table, is deterministic, and works on both tracers.
 3. **See-through:** shallow, in the Primary view, to a depth from `machine::profile()`: 2 m on the floor, 8 m on the 4090. The colour fades to opaque by depth. The deep sea stays sealed, and the tint hides it. Refraction, transparent shadows and unsealing stay in M1b-2.
-4. **Reflections:** one traced reflection ray per water pixel on ray-query machines (banks, trees, clouds). Sky and clouds only on the floor.
+4. **Reflections:** one traced reflection ray per water pixel on ray-query machines (banks, trees, the sky). Sky only on the floor. Clouds in reflections, at both tiers, wait for #336 (see 12).
 5. **Falls:** a voxel curtain down each drop, marked in the side table, streaked downward by the shader, with a light mist at the foot that reuses the clouds' volume code.
 6. **Waves:** animated normals in shading only, scaled by the Weather wind. Lakes are calmer by fetch. Shore foam comes from a neighbour test.
 7. **Style:** stylised clear. Turquoise shallows into deep teal, crisp white foam lines, glinting highlights, saturated but soft.
 8. **Perf:** recorded, not gated. The hard floors hold (no holes, no stalls or out-of-memory, determinism, a graceful low end, the scene under 512 MiB), as does the whole-machine rule.
-9. **Tickets:** the five above, in that order.
+9. **Tickets:** five, in the order data, moving surface, see-through and reflections, falls, mist. The review split the third into 3a and 3b (see "The build tickets").
 10. **The look board:** no references yet. The spec holds the targets and a placeholder.
+
+The owner's answers to the review of this spec's PR (2026-12-10):
+
+11. **The reach is the tier's D:** water stops burying the bed to the see-through depth, 2 m on the low end and 8 m on the 4090, not a fixed 8 m. Tests, the stepped streaming run and goldens pin the tier.
+12. **Clouds in reflections wait for #336,** which is in progress. Ticket 3b marches no clouds.
+13. **Shore foam is near only for the showcase,** within about 30 m. Far foam (for example a shore band from the world map) is a follow-up, listed as open, not a build ticket.
+14. **Cliff-coast river mouths stay a steep gorge marked as a fall.**
+15. **The look board stays a placeholder** until the owner names references.
+
+The orchestrator's decisions on the review's other questions (2026-12-10):
+
+16. **Water enters ADR 0005 as its own "approximate, shared model" row,** following the clouds' precedent, with a dated note on the "must enter as exact" wording.
+17. **"Scaled to the machine" is met for now by a floor and a ceiling** with no tiers between them, as `CloudTier` is, leaving room for middle tiers.

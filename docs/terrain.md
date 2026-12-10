@@ -510,7 +510,7 @@ Whatever is chosen keeps a proven per-brick bound and declares its reach (ADR 00
   - They are deepest near the middle of the arc, down to 4 km.
   - The arc's volcanoes stand on a raised ridge behind the trench.
 - **Detail: full on shelves, coarse in the deep.**
-  - Shelves and the upper slope, down to about 200 m, get the full per-brick detail: rocks, sandbars, reefs and ripples. The floor shows through the static water there, whose transparency is 0.9. *Since 2026-12-10 ([`water.md`](water.md)): through the shallow see-through, to 2 m on the low-end floor and 8 m on the 4090; deeper, the depth tint hides it, and water within 8 m of the surface no longer hides the bed from the renderer.*
+  - Shelves and the upper slope, down to about 200 m, get the full per-brick detail: rocks, sandbars, reefs and ripples. The floor shows through the static water there, whose transparency is 0.9. *Amended 2026-12-10 ([`water.md`](water.md)): from ticket 3a and 3b, through the shallow see-through, to the tier's depth (2 m on the low-end floor, 8 m on the 4090). From ticket 3a, water within that depth of the surface no longer hides the bed from the loader and the renderer; deeper, the depth tint hides it.*
   - The deep floor gets only the map's shape plus cheap noise. Deep detail comes with Fluids (M4), when players can dive.
 - **Rivers:** deltas, fans and submarine canyons (see "Rivers and lakes").
 
