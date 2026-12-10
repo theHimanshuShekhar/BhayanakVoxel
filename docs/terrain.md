@@ -76,7 +76,7 @@ A brick is still a function of the seed, the world map and its coordinate alone 
    - **the detail layer chosen in #267** (see "Detail below the texel");
    - cinder cones and crater rims on volcanoes (#257, group B);
    - shelf-only detail at sea (#258, group B).
-3. **Rivers and lakes** (#206, #266). River channels and lake water, with the river tint and canyon thickening at coarse levels.
+3. **Rivers and lakes** (#206, #266). River channels and lake water, with the river tint and canyon thickening at coarse levels. From the water build (#363, [`water.md`](water.md)): the brick's water entry, and the curtains down the falls.
 4. **Biome blend** (#245). The weights of the nearest Biomes come from the 3×3 texels. Landform settings blend smoothly, and surface Materials mix over a few hundred metres with noise.
 5. **Surface Materials** (#249). These are the surface, the subsoil, the strata bands and the bedrock by Landform, with the shared rules for steep slopes, the snowline and river banks.
 6. **Formations** (#244, #256, #259, group B). Added kinds come first, then carved kinds, so carving wins. Caves are a carving kind.
@@ -365,8 +365,8 @@ With the new continents the three seeds have 3, 2 and 3 massifs over 6 km and su
 - **Caves.**
   - Caves meet rivers under the bed.
   - A river never pours into a Cave except at a karst sink (#259, group B).
-  - Waterfalls where a river leaves a cliff belong to "Sky-island waterfalls and glowing Plants" (#207).
-- **Water is static** until Fluids (M4).
+  - Waterfalls where a river leaves a cliff belong to "Sky-island waterfalls and glowing Plants" (#207). *Amended 2026-12-10 (#363, [`water.md`](water.md)): the river's falls (its stepped ledges and its steep stretches to a cliff coast) get a curtain of water Voxels in the water build (ticket 4, a `GENERATOR_VERSION` bump), and #207's sky-island falls use the same fill.*
+- **Water is static** until Fluids (M4). Its look moves from #363 ([`water.md`](water.md), ADR 0014, 2026-12-10): the generator writes each river, lake and fall brick a small water entry (the flow from the channel's tangent and `Texel::flow`, speed from drainage and slope, a lake's calm, a fall marker), and the shader animates it. No Voxel moves.
 - **Replaced:** `detail.rs`'s valley (`VALLEY`, `valley()`, up to 3 m where much drains) is gone (#292): the channels cut the drainage's valley, and the detail no longer reads the drainage.
 
 **Narrower than a texel, seen from orbit (#266).** A coarse Voxel is about one pixel (ADR 0002, ADR 0009).
@@ -510,7 +510,7 @@ From 5 km and on the ground, #246's shots read as smooth swells, because the val
   - They are deepest near the middle of the arc, down to 4 km.
   - The arc's volcanoes stand on a raised ridge behind the trench.
 - **Detail: full on shelves, coarse in the deep.**
-  - Shelves and the upper slope, down to about 200 m, get the full per-brick detail: rocks, sandbars, reefs and ripples. The floor shows through the static water there, whose transparency is 0.9.
+  - Shelves and the upper slope, down to about 200 m, get the full per-brick detail: rocks, sandbars, reefs and ripples. The floor shows through the static water there, whose transparency is 0.9. *Amended 2026-12-10 ([`water.md`](water.md)): from ticket 3a and 3b, through the shallow see-through, to the tier's depth (2 m on the low-end floor, 8 m on the 4090). From ticket 3a, water within that depth of the surface no longer hides the bed from the loader and the renderer; deeper, the depth tint hides it.*
   - The deep floor gets only the map's shape plus cheap noise. Deep detail comes with Fluids (M4), when players can dive.
 - **Rivers:** deltas, fans and submarine canyons (see "Rivers and lakes").
 
