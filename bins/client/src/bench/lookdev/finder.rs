@@ -1097,8 +1097,11 @@ pub fn source(planet: &Planet, found: &[Found]) -> String {
     out
 }
 
+/// The Planet the finder searches: the ground without its Plants (#205), whose trees would stand
+/// in the way of a search for open, level ground, so the places are those of the ground alone
+/// (the recorded shots are drawn on the Planet as the game has it).
 pub fn full_planet() -> Planet {
-    Planet::new(crate::world_map().0)
+    Planet::new(crate::world_map().0).without_plants()
 }
 
 #[test]

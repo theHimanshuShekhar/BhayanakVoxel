@@ -35,9 +35,12 @@ const D0: f64 = 64.0;
 /// #167 raised the real one from 9 to 13, and the tests' sizes and budgets are made for it).
 const GUARD_FIRST: usize = crate::loader::GUARD_FIRST - 2;
 
+/// The test Planet, without Plants (#205): these tests count and compare what the scene holds and
+/// draws, and their sizes and budgets are those of the ground alone (the Plants' bricks are
+/// those of the stepped bench's counts, `bench::stream`, which has them).
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
-    PLANET.get_or_init(|| Planet::new(WorldMap::for_tests(SEED)))
+    PLANET.get_or_init(|| Planet::new(WorldMap::for_tests(SEED)).without_plants())
 }
 
 fn ground() -> [f64; 3] {

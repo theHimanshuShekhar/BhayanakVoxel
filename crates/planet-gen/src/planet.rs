@@ -440,9 +440,9 @@ impl Planet {
     }
 
     /// This Planet without Plants: its terrain and crystals only, for the tests that read the
-    /// ground through them.
-    #[cfg(test)]
-    fn without_plants(mut self) -> Planet {
+    /// ground through them, and those whose character runs a kilometre along it, which a trunk
+    /// would stop.
+    pub fn without_plants(mut self) -> Planet {
         self.plants = false;
         self
     }
