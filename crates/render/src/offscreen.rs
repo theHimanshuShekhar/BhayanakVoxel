@@ -606,6 +606,13 @@ impl Offscreen {
         self.local_sun = None;
     }
 
+    /// Sets the water time, in seconds of the shown World clock (docs/water.md, "The water time"):
+    /// both views read it from the frame uniform. 0 until it is set, so an offscreen render and a
+    /// golden that never set it draw the water at time 0.
+    pub fn set_water_time(&mut self, seconds: f64) {
+        self.tracer.set_water_time(seconds);
+    }
+
     /// The frame that the day's sky is in, in place of each camera's own: for a view whose sun is
     /// put relative to where it looks (the look-dev sheet's), not to the Planet's zero-yaw heading.
     pub fn set_sky_frame(&mut self, frame: Option<LocalFrame>) {

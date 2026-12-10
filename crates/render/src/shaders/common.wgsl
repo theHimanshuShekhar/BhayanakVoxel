@@ -67,6 +67,11 @@ struct Frame {
     star_x: vec4<f32>,
     star_y: vec4<f32>,
     star_z: vec4<f32>,
+    // The water time (#366, docs/water.md): seconds of the shown World clock, wrapped to the period
+    // the water's animation repeats in (tracer.rs, `WATER_PERIOD`), held while the Reference
+    // accumulates a Still view, 0 when nothing sets it; then three unused. Primary and the Reference
+    // read the same number, so they shade the same water.
+    water: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> camera: Camera;
