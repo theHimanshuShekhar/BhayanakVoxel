@@ -111,6 +111,49 @@ fn the_hardware_path_finds_the_same_entries_as_the_compute_path() {
     assert!(a.iter().flatten().filter(|h| h.water.is_some()).count() >= 2);
 }
 
+/// A water face with no entry reads as the sea within a metre of sea level and as still water
+/// elsewhere, and one with an entry reads as its own: the shader's `water_read` is
+/// `WaterEntry::read` (#366; nothing draws with it until ticket 2).
+#[test]
+fn a_water_face_with_no_entry_reads_as_the_sea_near_sea_level_and_still_water_elsewhere() {
+    let (store, [pool, flood]) = hand_made();
+    let scene = Scene::new(&store, None);
+    let mut gpu = Offscreen::new(8, 8, &scene).unwrap();
+    // The two bricks that have entries, and the brick of water that has none, at heights over
+    // the sea that are on both sides of the band's edge.
+    let heights = [-30.0f32, -1.0, -0.5, 0.0, 0.99, 1.0, 1.01, 2.0, 400.0];
+    let at = |v: [i32; 3]| heights.map(|h| (down_at(v), h));
+    let rays: Vec<(Ray, f32)> = [[3, 1, 3], [4 * 8 + 3, 7, 3], [12 * 8 + 3, 7, 3]]
+        .into_iter()
+        .flat_map(at)
+        .collect();
+    let (just_rays, over): (Vec<Ray>, Vec<f32>) = rays.iter().copied().unzip();
+    let reads = gpu.trace_rays_reading_water(&just_rays, &over);
+    let (mut own, mut sea, mut still) = (0, 0, 0);
+    for ((ray, over), read) in rays.iter().zip(&reads) {
+        let (hit, read) = read.expect("a hit");
+        assert_eq!(hit.water, trace(&scene, ray).unwrap().water);
+        assert_eq!(
+            read,
+            WaterEntry::read(hit.water, f64::from(*over)),
+            "{over} m"
+        );
+        match hit.water {
+            Some(entry) => {
+                assert_eq!(read, entry);
+                own += 1;
+            }
+            None if read == WaterEntry::SEA => sea += 1,
+            None => {
+                assert_eq!(read, WaterEntry::STILL);
+                still += 1;
+            }
+        }
+    }
+    assert_eq!((own, sea, still), (18, 5, 4));
+    assert!(own > 0 && [pool, flood].iter().all(|e| *e != WaterEntry::SEA));
+}
+
 // ---------------------------------------------------------------------------------------------
 // The test Planet's own rivers and lakes, at every level of the pyramid.
 

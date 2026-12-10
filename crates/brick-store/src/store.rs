@@ -608,6 +608,13 @@ impl BrickStore {
     /// will be at once: see [`Self::hold_water`]'s callers), replacing any. It goes when the brick
     /// does ([`Self::remove`], [`Self::discard`], [`Self::evict_children`]), is not saved and is
     /// not in [`Self::content_hash`]. Panics if there is no such level.
+    ///
+    /// **An Edit keeps the entry a brick has.** [`Self::brick_mut`] and [`Self::insert`] leave the
+    /// table alone, so a held brick that an Edit changes keeps its entry, even if the Edit took
+    /// all its water away: an entry is read only at a water face (ticket 2), so a stale one on a
+    /// brick without water is never read. A brick that an Edit puts in and that was not held has
+    /// none, and one that streams in after an Edit does not take the source's over its own
+    /// ([`Self::hold_children_with_water`] holds entries only for the children it holds).
     pub fn hold_water(&mut self, level: usize, coord: BrickCoord, entry: WaterEntry) {
         if level == 0 {
             self.water.insert(coord, entry);
@@ -1029,6 +1036,19 @@ impl BrickStore {
         coord: BrickCoord,
         bricks: Vec<(BrickCoord, Brick, bool)>,
     ) -> usize {
+        self.hold_children_with_water(level, coord, bricks, &[])
+    }
+
+    /// [`Self::hold_children_solid`], with the water entries of the children
+    /// ([`crate::children_water`]): an entry is kept for a child that is held now, and for no
+    /// child that was held already (an Edit's, which keeps what it has: see [`Self::hold_water`]).
+    pub fn hold_children_with_water(
+        &mut self,
+        level: usize,
+        coord: BrickCoord,
+        bricks: Vec<(BrickCoord, Brick, bool)>,
+        water: &[(BrickCoord, WaterEntry)],
+    ) -> usize {
         let below = level - 1;
         let mut held = 0;
         for (child, brick, solid) in bricks {
@@ -1036,6 +1056,9 @@ impl BrickStore {
                 continue;
             }
             self.hold(below, child, brick, solid);
+            if let Some((_, entry)) = water.iter().find(|(c, _)| *c == child) {
+                self.hold_water(below, child, *entry);
+            }
             held += 1;
         }
         self.set_children_resident(level, coord);
@@ -2864,6 +2887,39 @@ mod tests {
         assert_eq!(store.evict_children(unit.0, unit.1, NEVER), Some(2));
         assert_eq!(store.water_at(0, wet), None);
         assert_eq!(store.water_len(), 0);
+    }
+
+    #[test]
+    fn an_edited_child_that_was_held_first_takes_no_entry_from_the_source_and_keeps_its_own() {
+        let mut store = BrickStore::new();
+        store.set_source(River);
+        store.build_lod(3);
+        store.stream_from(3);
+        let unit = (1, BrickCoord([0, 0, 0]));
+        let (wet, other) = (BrickCoord([0, 0, 1]), BrickCoord([0, 0, 0]));
+        // An Edit puts a brick of stone where the river is, before the children arrive.
+        store.insert(wet, Brick::solid(ROCK));
+        let kids = crate::children_with_solid(&*store.source().unwrap(), unit.0, unit.1, |_| false);
+        let water = crate::children_water(&*store.source().unwrap(), 0, &kids);
+        assert!(
+            water.iter().any(|(c, _)| *c == wet),
+            "the source has one for it"
+        );
+        store.hold_children_with_water(unit.0, unit.1, kids, &water);
+        assert_eq!(*store.brick_at(0, wet), Brick::solid(ROCK));
+        assert_eq!(
+            store.water_at(0, wet),
+            None,
+            "the Edit's brick has no entry"
+        );
+        assert_eq!(store.water_at(0, other), Some(river_entry(other)));
+
+        // An Edit of a held brick keeps its entry, even when it has no water left: the entry
+        // is read at a water face, and there is none.
+        *store.brick_mut(other).unwrap() = Brick::solid(ROCK);
+        assert_eq!(store.water_at(0, other), Some(river_entry(other)));
+        store.insert(other, Brick::AIR);
+        assert_eq!(store.water_at(0, other), Some(river_entry(other)));
     }
 
     #[test]

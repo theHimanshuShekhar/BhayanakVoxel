@@ -2795,11 +2795,9 @@ impl Engine {
                     match arrival {
                         Arrival::Children { key, bricks, water } => {
                             self.work.arrived_bricks += bricks.len() as u64;
-                            store.hold_children_solid(key.0, key.1, bricks);
-                            // The children are of the level below the brick's (#366).
-                            for (coord, entry) in water {
-                                store.hold_water(key.0 - 1, coord, entry);
-                            }
+                            // The children are of the level below the brick's, and only the
+                            // ones held now take an entry: an Edited one keeps its own (#366).
+                            store.hold_children_with_water(key.0, key.1, bricks, &water);
                             resident.push(key);
                         }
                         Arrival::Dropped(key) => {

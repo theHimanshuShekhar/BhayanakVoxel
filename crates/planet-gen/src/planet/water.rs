@@ -38,9 +38,10 @@ use crate::world_map::NO_LAKE;
 const RIVER_CALM_PER_METRE: f64 = 1.1;
 const RIVER_CALM_MOST: f64 = 128.0;
 
-/// How many widths of a brick under a lake's surface a brick of water alone has an entry down to:
-/// the reach draws two bricks of water under the surface (`docs/water.md`), and one more is the
-/// margin.
+/// How many widths of a brick under a lake's surface a brick of water alone has an entry down to
+/// (the surface brick and the two under it, and one more for the margin). Water on water stays
+/// buried under 3a, and 3b's ray reads only the surface brick's entry, so the rest of the depths
+/// have no face to shade (`docs/water.md`, "Which bricks have an entry").
 const LAKE_DEPTH_BRICKS: f64 = 3.0;
 
 /// The most a flow byte holds, either way.
@@ -97,11 +98,13 @@ impl Planet {
             WaterAt::Lake { level, centre } => {
                 // The depths of a lake are bricks of water, one Material, and the bricks of a
                 // lake that is 20 m deep are most of the bricks over it: a third of a ring that is
-                // over a lake (#366, measured). None of them can show a face: the selection buries
-                // a full brick, the reach (ticket 3a) draws two or three bricks of water under the
-                // surface, and no ray hits the water of the depths. So a brick of one Material
-                // that is more than `LAKE_DEPTH_BRICKS` of its own widths under the surface has no
-                // entry, and the table is the surface's bricks and the shore's.
+                // over a lake (#366, measured). A brick of one Material that is more than
+                // `LAKE_DEPTH_BRICKS` of its own widths under the surface has no entry, and the
+                // table is the surface's bricks and the shore's. It holds because ticket 3a
+                // (ADR 0007 as amended) un-buries the bed, to the tier's reach, and leaves water
+                // on water buried as it was: no face of a brick down there is drawn, and ticket
+                // 3b's ray needs only the entry of the surface brick it hits. Widths of the
+                // brick, not metres, so the table is the same at every tier.
                 if let BrickView::Solid(_) = brick.view()
                     && far + LAKE_DEPTH_BRICKS * 8.0 * samples.size <= sea + level
                 {
@@ -210,6 +213,30 @@ mod tests {
         has_water_above(brick, &samples, planet().sea_radius())
     }
 
+    /// Whether a face of the brick at `coord` of `level` is open to air: a Voxel of the layer
+    /// that touches it, in the brick next to it, is air. That is where a water face of the brick
+    /// would show, so a brick with none of them can draw no water of its own.
+    fn has_a_face_open_to_air(level: usize, coord: BrickCoord) -> bool {
+        let last = BRICK_SIZE as usize - 1;
+        (0..3).any(|axis| {
+            [-1i32, 1].into_iter().any(|step| {
+                let mut next = coord.0;
+                next[axis] += step;
+                let next = planet().generate(level, BrickCoord(next));
+                // The layer of `next` that touches `coord`: the first one going up, the last
+                // one going down.
+                let layer = if step > 0 { 0 } else { last };
+                (0..BRICK_SIZE as usize * BRICK_SIZE as usize).any(|k| {
+                    let mut local = [0usize; 3];
+                    local[axis] = layer;
+                    local[(axis + 1) % 3] = k % BRICK_SIZE as usize;
+                    local[(axis + 2) % 3] = k / BRICK_SIZE as usize;
+                    next.get(local.map(|v| v as u8)).is_none()
+                })
+            })
+        })
+    }
+
     #[test]
     fn a_brick_has_an_entry_exactly_when_it_holds_river_or_lake_water_that_the_channels_reach() {
         let (mut with, mut without_water, mut sea_only, mut deep) = (0, 0, 0, 0);
@@ -226,6 +253,12 @@ mod tests {
                     assert!(
                         matches!(brick.view(), BrickView::Solid(WATER)),
                         "level {level} {coord:?} has river water and no entry"
+                    );
+                    // The rule rests on this: a brick without an entry has no face open to air,
+                    // so it can show no water face that wants one.
+                    assert!(
+                        !has_a_face_open_to_air(level, coord),
+                        "level {level} {coord:?} has no entry and a face open to air"
                     );
                     deep += 1;
                 } else if holds_water(&brick) {
@@ -261,15 +294,19 @@ mod tests {
                         let coord = brick_store::VoxelCoord(voxel).brick();
                         let brick = planet().generate(0, coord);
                         let entry = planet().water_entry(0, coord, &brick);
-                        (brick, entry)
+                        (coord, brick, entry)
                     };
                     let sea = planet().sea_radius();
                     // Five bricks under the surface, and a Voxel under it.
-                    let (under, entry) = at(sea + level - 44.0);
+                    let (deep_coord, under, entry) = at(sea + level - 44.0);
                     if matches!(under.view(), BrickView::Solid(WATER)) {
                         assert_eq!(entry, None, "texel {f} {i} {j}: deep water has an entry");
+                        assert!(
+                            !has_a_face_open_to_air(0, deep_coord),
+                            "texel {f} {i} {j}: deep water with a face open to air"
+                        );
                         deep += 1;
-                        let (top, entry) = at(sea + level - 1.0);
+                        let (_, top, entry) = at(sea + level - 1.0);
                         assert!(holds_water(&top) && entry.is_some(), "texel {f} {i} {j}");
                         surface += 1;
                     }

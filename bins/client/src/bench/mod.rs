@@ -29,6 +29,7 @@ mod report;
 mod rt;
 mod stats;
 mod stream;
+mod water;
 
 use std::error::Error;
 use std::fs::{self, File};
@@ -346,6 +347,20 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         cave_stills(&plan, &budgets, &args.out)?
     };
     screenshots.extend(cave_shots);
+    // The water cases (#366) have a scene and a GPU of their own for each place, like the cave
+    // stills: they run after the flight and every phase that is timed against the budgets, and
+    // are not gated (the owner's policy of 2026-12-10: recorded, not blocking).
+    let water = if args.water {
+        match realtime::catching(|| water::run((plan.width, plan.height), plan.patch)) {
+            Ok(report) => Some(report),
+            Err(e) => {
+                eprintln!("warning: the water cases failed, and are left out of the report: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     // `--rt-backend both`: the hardware backend's flight, after what is timed against the budgets.
     let (comparison, compare_fallback) = if args.rt == RtMode::Both {
         match realtime::catching(|| {
@@ -511,6 +526,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         rt,
         day_cycle,
         clouds,
+        water,
     };
     let json = serde_json::to_string_pretty(&report)?;
     let file = args.out.join(REPORT_FILE);

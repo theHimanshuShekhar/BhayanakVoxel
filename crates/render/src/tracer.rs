@@ -3364,6 +3364,36 @@ impl Tracer {
         queue: &wgpu::Queue,
         rays: &[Ray],
     ) -> Vec<Option<Hit>> {
+        self.probe(device, queue, rays, &[])
+            .into_iter()
+            .map(|(hit, _)| hit)
+            .collect()
+    }
+
+    /// [`Self::trace_rays`], with the entry that a water face at each hit reads: the hit's own, or
+    /// the sea's or still water's by `metres_over_sea` of that ray (zero for a ray without one;
+    /// the shader's `water_read`, #366), as `Hit.water`'s word unpacked.
+    pub fn trace_rays_reading_water(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rays: &[Ray],
+        metres_over_sea: &[f32],
+    ) -> Vec<Option<(Hit, WaterEntry)>> {
+        self.probe(device, queue, rays, metres_over_sea)
+            .into_iter()
+            .map(|(hit, read)| hit.map(|hit| (hit, WaterEntry::unpack(read))))
+            .collect()
+    }
+
+    /// The probe: each ray's hit and the word that `water_read` gives for it.
+    fn probe(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rays: &[Ray],
+        metres_over_sea: &[f32],
+    ) -> Vec<(Option<Hit>, u32)> {
         if rays.is_empty() {
             return Vec::new();
         }
@@ -3372,12 +3402,15 @@ impl Tracer {
         // Three vec4s per ray: cell, origin, direction.
         let input: Vec<[u32; 4]> = rays
             .iter()
-            .flat_map(|r| {
-                let bits = |v: [f32; 3]| [v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), 0];
+            .enumerate()
+            .flat_map(|(n, r)| {
+                let bits = |v: [f32; 3], w: f32| {
+                    [v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), w.to_bits()]
+                };
                 [
                     [r.cell[0] as u32, r.cell[1] as u32, r.cell[2] as u32, 0],
-                    bits(r.origin),
-                    bits(r.dir),
+                    bits(r.origin, 0.0),
+                    bits(r.dir, metres_over_sea.get(n).copied().unwrap_or(0.0)),
                 ]
             })
             .collect();
@@ -3443,7 +3476,8 @@ impl Tracer {
             .chunks(4)
             .map(|c| {
                 let float = |w: u32| f32::from_bits(w);
-                (c[1][3] == 1).then(|| Hit {
+                let read = c[3][1];
+                let hit = (c[1][3] == 1).then(|| Hit {
                     t: float(c[0][3]),
                     position: [float(c[0][0]), float(c[0][1]), float(c[0][2])],
                     normal: [float(c[1][0]), float(c[1][1]), float(c[1][2])].map(|n| n as i32),
@@ -3451,7 +3485,8 @@ impl Tracer {
                     material: c[2][3] as u16,
                     // A real entry's top byte has its three reserved bits clear, NO_WATER's does not.
                     water: (c[3][0] != u32::MAX).then(|| WaterEntry::unpack(c[3][0])),
-                })
+                });
+                (hit, read)
             })
             .collect()
     }

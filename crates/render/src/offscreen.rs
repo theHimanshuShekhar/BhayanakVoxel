@@ -1466,6 +1466,18 @@ impl Offscreen {
     pub fn trace_rays(&mut self, rays: &[Ray]) -> Vec<Option<Hit>> {
         self.tracer.trace_rays(&self.device, &self.queue, rays)
     }
+
+    /// [`Self::trace_rays`], with the water entry that a water face at each hit reads (#366): the
+    /// hit's own, else the sea's within a metre of sea level and still water elsewhere, by
+    /// `metres_over_sea` of each ray.
+    pub fn trace_rays_reading_water(
+        &mut self,
+        rays: &[Ray],
+        metres_over_sea: &[f32],
+    ) -> Vec<Option<(Hit, brick_store::WaterEntry)>> {
+        self.tracer
+            .trace_rays_reading_water(&self.device, &self.queue, rays, metres_over_sea)
+    }
 }
 
 /// The environment variable that makes every `Offscreen` that was not asked for a backend run on

@@ -21,6 +21,10 @@ use crate::coord::BrickCoord;
 /// Metres a second that one step of a flow byte is: a byte goes to 7.9 m/s either way.
 pub const FLOW_STEP: f32 = 1.0 / 16.0;
 
+/// How far from sea level, in metres, a water face with no entry is still the sea (`docs/water.md`,
+/// "Which bricks have an entry": about a metre).
+pub const SEA_BAND_M: f64 = 1.0;
+
 /// The fastest a flow goes, in metres a second (the generator clamps to it): a flood is not the
 /// look.
 pub const FLOW_MAX: f64 = 6.0;
@@ -71,6 +75,32 @@ impl WaterEntry {
         } else {
             2
         }
+    }
+
+    /// What the sea reads as: no flow, as rough as the open sea (calm 255). The sea has no entries.
+    pub const SEA: WaterEntry = WaterEntry {
+        flow: [0, 0],
+        calm: 255,
+        flags: 0,
+    };
+    /// What water with no entry that is not the sea reads as: no flow, no waves. An Edit's water.
+    pub const STILL: WaterEntry = WaterEntry {
+        flow: [0, 0],
+        calm: 0,
+        flags: 0,
+    };
+
+    /// The entry that a water face reads, given what the brick has (`entry`) and how high the
+    /// face is over sea level (`metres_over_sea`): the brick's own if it has one; else the sea's
+    /// ([`Self::SEA`]) within [`SEA_BAND_M`] of sea level either way, and still water
+    /// ([`Self::STILL`]) elsewhere. The WGSL `water_read` in `trace.wgsl` does the same on words.
+    /// Nothing reads it until ticket 2: it changes no pixel.
+    pub fn read(entry: Option<WaterEntry>, metres_over_sea: f64) -> WaterEntry {
+        entry.unwrap_or(if metres_over_sea.abs() <= SEA_BAND_M {
+            Self::SEA
+        } else {
+            Self::STILL
+        })
     }
 
     pub fn is_fall(&self) -> bool {
@@ -148,6 +178,29 @@ pub fn water_hash(entries: impl IntoIterator<Item = (usize, BrickCoord, WaterEnt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_water_face_with_no_entry_is_the_sea_within_a_metre_of_sea_level_and_still_water_elsewhere()
+    {
+        let own = WaterEntry::new([0.0, 1.0, 0.0], [3, -4], 90, WaterEntry::RIVER);
+        // An entry is read as its own, wherever it is.
+        for over in [-50.0, 0.0, 0.5, 30.0] {
+            assert_eq!(WaterEntry::read(Some(own), over), own);
+        }
+        for over in [-1.0, -0.2, 0.0, 0.99, 1.0] {
+            assert_eq!(WaterEntry::read(None, over), WaterEntry::SEA, "{over} m");
+        }
+        for over in [-1.01, -40.0, 1.01, 2.0, 600.0] {
+            assert_eq!(WaterEntry::read(None, over), WaterEntry::STILL, "{over} m");
+        }
+        // The sea is as rough as the open sea and still water has no waves; neither flows or falls.
+        assert_eq!((WaterEntry::SEA.calm, WaterEntry::STILL.calm), (255, 0));
+        assert!(WaterEntry::SEA.flow == [0, 0] && !WaterEntry::SEA.is_fall());
+        // The words the shader's constants are.
+        assert_eq!(WaterEntry::SEA.pack(), 0x00ff_0000);
+        assert_eq!(WaterEntry::STILL.pack(), 0);
+        assert_eq!(WaterEntry::unpack(WaterEntry::SEA.pack()), WaterEntry::SEA);
+    }
 
     #[test]
     fn an_entry_is_four_bytes_that_unpack_to_what_was_packed() {

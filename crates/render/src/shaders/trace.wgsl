@@ -88,6 +88,11 @@ struct Hit {
 // `Hit.water` of a hit in a brick that has no water entry. The top byte of a real entry has its
 // three reserved bits clear, so no entry is this.
 const NO_WATER = 0xffffffffu;
+// What a water face with no entry reads as (`WaterEntry::read`, docs/water.md): the sea's within a
+// metre of sea level, and still water elsewhere. The words are `WaterEntry::SEA` and `STILL` packed.
+const SEA_BAND_M = 1.0;
+const SEA_WATER = 0x00ff0000u;
+const STILL_WATER = 0u;
 // Bit 31 of a mixed brick's header: the last word of its record is a water entry (scene.rs).
 const WATER_FLAG = 0x80000000u;
 
@@ -170,6 +175,16 @@ fn mixed_material(at: u32, bit: u32) -> u32 {
     let position = bit * bits;
     let index = (bricks[indices + position / 32u] >> (position % 32u)) & ((1u << bits) - 1u);
     return (bricks[palette + index / 2u] >> ((index % 2u) * 16u)) & 0xffffu;
+}
+
+// The entry a water face reads: `word` (a `Hit.water`) if it is one, else the sea's if the face is
+// within SEA_BAND_M of sea level, else still water. Nothing calls it until ticket 2 of the water
+// (#366), so it changes no pixel; the probe has it for the test that holds it to `WaterEntry::read`.
+fn water_read(word: u32, metres_over_sea: f32) -> u32 {
+    if word != NO_WATER {
+        return word;
+    }
+    return select(STILL_WATER, SEA_WATER, abs(metres_over_sea) <= SEA_BAND_M);
 }
 
 // The water entry of the mixed brick at `at` in `bricks`, or NO_WATER: the word after the palette's

@@ -101,17 +101,45 @@ struct Drawn {
     seconds: f64,
 }
 
-/// Builds the place of `found` and draws it twice: the Primary image, settled over the frames that
-/// the window shows a view that has stopped over, and the Reference.
-fn draw(
+/// What a place is built with.
+#[derive(Clone, Copy)]
+pub struct Settings {
+    pub size: (u32, u32),
+    pub weather: render::Weather,
+    pub water_time: f64,
+    pub untinted: bool,
+}
+
+impl Settings {
+    fn of(options: &Options) -> Self {
+        Self {
+            size: options.size,
+            weather: options.weather,
+            water_time: options.water_time,
+            untinted: options.untinted,
+        }
+    }
+}
+
+/// A place built: the GPU with its scene, the camera of the shot, and how many water entries the
+/// store held.
+pub struct Placed {
+    pub gpu: Offscreen,
+    pub camera: render::Camera,
+    pub water_entries: usize,
+    pub water_bytes: usize,
+}
+
+/// Builds the place of `found`: the level 0 ring round it, the Guard, and the GPU set up as the
+/// game draws it (the look, the sun, the Weather and the water time of `settings`).
+pub fn place(
     planet: &Planet,
     world: &World,
     found: &Found,
     guard_first: usize,
-    options: &Options,
-) -> Result<Drawn, Box<dyn Error>> {
-    let began = Instant::now();
-    let (w, h) = options.size;
+    settings: &Settings,
+) -> Result<Placed, Box<dyn Error>> {
+    let (w, h) = settings.size;
     let d0 = f64::from(h) / (2.0 * 35f64.to_radians().tan());
     let (position, target, site) = (
         found.camera.resolve(world),
@@ -122,14 +150,15 @@ fn draw(
     crate::loader::hold_guard(&mut store, planet, guard_first);
     let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
     caves::fill(&mut scene, &mut store, site)?;
+    let (water_entries, water_bytes) = (store.water_len(), store.water_bytes());
     let mut gpu = Offscreen::with_resolution(Resolution::native(w, h), &scene)?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
     gpu.set_ground_level(planet.sea_radius());
     // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
-    gpu.set_weather(options.weather);
-    gpu.set_water_time(options.water_time);
-    gpu.set_look(look(found, options.untinted));
+    gpu.set_weather(settings.weather);
+    gpu.set_water_time(settings.water_time);
+    gpu.set_look(look(found, settings.untinted));
     gpu.set_stages(stages(found));
     let key = Keyframe { position, target };
     let camera = CameraPath::new(vec![key, key]).radial().camera_at(0, 1);
@@ -138,6 +167,27 @@ fn draw(
             .expect("a direction"),
         Sun::Elevation(degrees) => sun_at(&camera, degrees),
     });
+    Ok(Placed {
+        gpu,
+        camera,
+        water_entries,
+        water_bytes,
+    })
+}
+
+/// Builds the place of `found` and draws it twice: the Primary image, settled over the frames that
+/// the window shows a view that has stopped over, and the Reference.
+fn draw(
+    planet: &Planet,
+    world: &World,
+    found: &Found,
+    guard_first: usize,
+    options: &Options,
+) -> Result<Drawn, Box<dyn Error>> {
+    let began = Instant::now();
+    let Placed {
+        mut gpu, camera, ..
+    } = place(planet, world, found, guard_first, &Settings::of(options))?;
     eprintln!(
         "    place ready in {:.0} s; {}",
         began.elapsed().as_secs_f64(),
