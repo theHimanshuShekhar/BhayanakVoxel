@@ -16,7 +16,12 @@
 //! largest of up's, so dividing by it is safe ([`WaterEntry::velocity`]). There is no pole to
 //! trip on: every direction has a longest axis.
 
+use crate::brick::Material;
 use crate::coord::BrickCoord;
+
+/// The Material of water (`materials.toml`, 27): a brick of it alone is clear water to the
+/// store's readers (ADR 0014, ticket 3a).
+pub const WATER_MATERIAL: Material = Material(27);
 
 /// Metres a second that one step of a flow byte is: a byte goes to 7.9 m/s either way.
 pub const FLOW_STEP: f32 = 1.0 / 16.0;

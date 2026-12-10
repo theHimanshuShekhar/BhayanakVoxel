@@ -50,6 +50,28 @@ pub trait BrickSource: Debug + Send + Sync {
         false
     }
 
+    /// Whether the brick at `coord` of `level` is all water (clear: no ice, no rock, no air), which
+    /// the source knows without reading its Voxels, at any depth: an answer of `true` must be
+    /// exact, and `false` means "not known". It is the proof of the sea's water that
+    /// [`Self::solid_below`] has, with the ice left out, and it proves nothing of the water of a
+    /// lake or a river, which only the brick says (ADR 0014, ticket 3a).
+    ///
+    /// A pure function of the brick, remembered as [`Self::solid_below`] is.
+    fn clear_water(&self, _level: usize, _coord: BrickCoord) -> bool {
+        false
+    }
+
+    /// Whether some part of the brick at `coord` of `level` is within the reach D (the tier's: 2 m
+    /// on the floor, 8 m at the ceiling) under the surface of the water above it: the sea's, a
+    /// lake's or a river's. Geometry alone: it says nothing of what is in the brick, so a caller
+    /// combines it with [`Self::clear_water`] or with the brick it holds. `false` for a source
+    /// that has no reach, which is how it was before the reach (ADR 0014).
+    ///
+    /// A pure function of the brick, remembered as [`Self::solid_below`] is.
+    fn water_in_reach(&self, _level: usize, _coord: BrickCoord) -> bool {
+        false
+    }
+
     /// The water entry of `brick`, the brick that [`Self::brick`] gave for `coord` of `level`: for
     /// a brick that holds river or lake water or a fall, what the generator knows of the water that
     /// the Voxels do not say (ADR 0014); none for any other. The brick is passed so that the
@@ -81,7 +103,10 @@ pub trait BrickSource: Debug + Send + Sync {
 /// - buried: [`BrickSource::solid_below`] says that of it and of the six bricks that touch its
 ///   faces that every Voxel is solid, so that it is full with full bricks all round, which no ray
 ///   from outside reaches (the bricks that the renderer takes out of its tree for good: see
-///   `render::scene::select`).
+///   `render::scene::select`). **A brick of clear water within reach of the surface does not bury
+///   a brick beside it that is not clear water itself** ([`BrickSource::clear_water`] and
+///   [`BrickSource::water_in_reach`]): the bed is drawn to the reach (ADR 0014). Water still buries
+///   water, and what is made stays what `solid_below` proves.
 ///
 /// A child left out reads as the source gives it, all the same: [`crate::BrickStore`] reads air
 /// for what is not held under a brick whose children are resident and is not proven solid, and
@@ -104,18 +129,30 @@ pub fn children_to_generate(
         if skip(child) || source.air_below(below, child) {
             continue;
         }
-        let buried = solid_at(i)
-            && (0..6).all(|face| {
+        let buried = solid_at(i) && {
+            // Whether this brick is clear water, asked only if a neighbour is clear water within
+            // reach (a neighbour that is water within reach is rare: the bricks of a shore).
+            let mut itself: Option<bool> = None;
+            (0..6).all(|face| {
                 let mut at = [i & 1, i >> 1 & 1, i >> 2].map(|bit| bit as i32);
                 at[face / 2] += if face % 2 == 0 { -1 } else { 1 };
-                if at.iter().all(|a| (0..2).contains(a)) {
-                    solid_at((at[0] | at[1] << 1 | at[2] << 2) as usize)
+                let (neighbour, solid) = if at.iter().all(|a| (0..2).contains(a)) {
+                    let j = (at[0] | at[1] << 1 | at[2] << 2) as usize;
+                    (children[j], solid_at(j))
                 } else {
                     let mut next = child.0;
                     next[face / 2] += if face % 2 == 0 { -1 } else { 1 };
-                    source.solid_below(below, BrickCoord(next))
-                }
-            });
+                    (
+                        BrickCoord(next),
+                        source.solid_below(below, BrickCoord(next)),
+                    )
+                };
+                solid
+                    && (!(source.water_in_reach(below, neighbour)
+                        && source.clear_water(below, neighbour))
+                        || *itself.get_or_insert_with(|| source.clear_water(below, child)))
+            })
+        };
         if !buried {
             out.push(child);
         }
@@ -587,6 +624,91 @@ mod tests {
         // What is generated is what is counted, and what is left out reads as it would.
         let (bricks, generated) = children_generated(&source, 2, parent, |_| false);
         assert_eq!((bricks.len(), generated, source.generated()), (4, 4, 4));
+    }
+
+    /// A sea over a bed, in rows of bricks (y) at every level: rock for y below -3, water (clear,
+    /// and proven solid as the sea is) for y -3 to -1, and air from 0. The water within reach is
+    /// the rows from `reach` up.
+    #[derive(Debug)]
+    struct Sea {
+        reach: i32,
+    }
+
+    impl BrickSource for Sea {
+        fn brick(&self, _: usize, coord: BrickCoord) -> Brick {
+            match coord.0[1] {
+                ..=-4 => Brick::solid(ROCK),
+                -3..=-1 => Brick::solid(crate::water::WATER_MATERIAL),
+                _ => Brick::AIR,
+            }
+        }
+        fn solid_below(&self, _: usize, coord: BrickCoord) -> bool {
+            coord.0[1] < 0
+        }
+        fn air_below(&self, _: usize, coord: BrickCoord) -> bool {
+            coord.0[1] >= 0
+        }
+        fn clear_water(&self, _: usize, coord: BrickCoord) -> bool {
+            (-3..0).contains(&coord.0[1])
+        }
+        fn water_in_reach(&self, _: usize, coord: BrickCoord) -> bool {
+            coord.0[1] >= self.reach
+        }
+    }
+
+    fn made_rows(source: &Sea, parent_y: i32) -> Vec<i32> {
+        let mut rows: Vec<i32> =
+            children_to_generate(source, 2, BrickCoord([0, parent_y, 0]), |_| false)
+                .iter()
+                .map(|c| c.0[1])
+                .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    }
+
+    #[test]
+    fn the_bed_under_water_within_reach_is_generated_and_the_bed_deeper_stays_buried() {
+        // Children of the parent at y = -2 are the rows -4 (rock) and -3 (water), and the water
+        // above the rock is out of reach, so today's rule holds: all buried.
+        let deep = Sea { reach: -2 };
+        assert!(made_rows(&deep, -2).is_empty());
+        // With the reach down to row -3 the rock at -4 has water within reach on its top face.
+        let near = Sea { reach: -3 };
+        assert_eq!(made_rows(&near, -2), [-4]);
+        // And the rows further down are rock beside rock: buried.
+        assert!(made_rows(&near, -3).is_empty());
+    }
+
+    #[test]
+    fn water_within_reach_still_buries_water() {
+        // Rows -3 and -2 are water with water or rock beside them; row -2 is within reach of the
+        // surface and so is -3, and neither is generated beside the other (the parent at y = -2's
+        // children are rows -4 and -3; the one at y = -1's are -2 and -1, and only -1 has air above
+        // it, which is not proven solid).
+        let near = Sea { reach: -3 };
+        assert_eq!(made_rows(&near, -1), [-1]);
+        assert!(!made_rows(&near, -2).contains(&-3));
+    }
+
+    #[test]
+    fn a_source_with_no_reach_buries_the_bed_as_before() {
+        // The default of a source that says nothing of water in reach: nothing changes.
+        #[derive(Debug)]
+        struct Plain(Sea);
+        impl BrickSource for Plain {
+            fn brick(&self, l: usize, c: BrickCoord) -> Brick {
+                self.0.brick(l, c)
+            }
+            fn solid_below(&self, l: usize, c: BrickCoord) -> bool {
+                self.0.solid_below(l, c)
+            }
+            fn air_below(&self, l: usize, c: BrickCoord) -> bool {
+                self.0.air_below(l, c)
+            }
+        }
+        let plain = Plain(Sea { reach: -3 });
+        assert!(children_to_generate(&plain, 2, BrickCoord([0, -2, 0]), |_| false).is_empty());
     }
 
     #[test]

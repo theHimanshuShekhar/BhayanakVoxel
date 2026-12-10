@@ -172,7 +172,7 @@ L       = F * reflected radiance  +  (1 - F) * albedo * (the light that reaches 
     - lake and river water is made today, so keeping it costs no memory over today. It is a small share beside the sea.
   - **A test holds it:** in a streaming store, a lake's and a river's water under the surface reads as water (`voxel_at`, `brick_at`, an Edit's neighbour), not air.
 - **What it costs:** the bed of shelves, coasts, rivers and lakes down to D is drawn, where today it is not. The cost is the bed bricks made and drawn, the hardware boxes, upload and memory. Ticket 3a records it on the real-time paths at both tiers, and the spawn ring's time and memory under `--profile low-end`. The 512 MiB floor holds.
-- **What is drawn now depends on the tier.** The stepped streaming run, its hash and the goldens pin a tier (see "Determinism"). The source takes D from the tier when it is built. What happens when the tier changes while the game runs is ticket 3a's (open).
+- **What is drawn now depends on the tier.** The stepped streaming run, its hash and the goldens pin a tier (see "Determinism"). The source takes D from the tier when it is built. What happens when the tier changes while the game runs: **nothing, as built (ticket 3a).** The client reads the tier once, when it builds the Planet (`planet_of`, `BHAYANAK_WATER_TIER`), so D is fixed for a run; a change takes a restart. Re-selecting the resident bricks on a change is left to the ticket that makes the tier a player setting.
 - **The straight-on ray never reads past D,** so it reaches neither the sealed sea below nor a bed that is not drawn.
 
 ## Reflections (owner, 2026-12-10)
@@ -291,7 +291,7 @@ None of these blocks the build. Each is for the ticket named, or the owner.
 - **The waves** (ticket 2): the bank's layers and their whole numbers k, the counts per tier, the wind-to-weight curve, the frame the layers' directions are fixed in, and the fetch's formula (the 5 × 5 share, or a lake's size stored with the world map, which would change the map).
 - **Foam** (ticket 2): its width and pulse, the Voxels its test reads, and the measured cost of its Material reads.
 - **Far foam** (owner, 2026-12-10: a follow-up, not a build ticket): foam beyond about 30 m, for example a shore band from the world map.
-- **The reach** (ticket 3a): how a tier changed while the game runs re-selects, and the measured cost of the beds drawn to D at both tiers.
+- **The reach** (ticket 3a): the tier is read once, at the build (a restart changes it); a runtime change that re-selects is open. The measured cost of the beds drawn to D is in the 3a section of `docs/perf/resource-audit.md`.
 - **The see-through** (ticket 3b): the falloff's shape and the tints.
 - **The Reference's water** (ticket 2): splitting at F or choosing by F, and the Sobol dimensions it uses.
 - **The TAAU and moving glints** (tickets 2 and 3b): whether water pixels need a lighter history to avoid smearing.

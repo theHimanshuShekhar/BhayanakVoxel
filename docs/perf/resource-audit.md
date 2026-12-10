@@ -602,3 +602,20 @@ Windows artifact: `client.exe --profile low-end bench --streaming --real-time`):
   drainage of rounds is that of the texels highest first (`world_map`), the cache reads back to the
   same hash (`world_map::cache`), and the bricks of a box and the Guard's cells are the same at 1,
   4 and all threads (`planet-gen`).
+
+## The bed within reach (#367, water ticket 3a)
+
+What the reach adds, `docs/water.md` "The bed within reach is drawn". The dev box (Ryzen 7 5700G class, 12 threads, no GPU, other sessions running), release build, `a_full_size_run_with_no_gpu` (the real loader and scene thread at full size), one run each, `BHAYANAK_MEMORY_MIB=5300` so that all runs have the same budget (an unpinned first set had 5.2 and 6.6 GiB and is not comparable). `BHAYANAK_WATER_TIER=none|floor|ceiling` pins the tier (`none` is no reach, as `main`).
+
+| run | scene used peak, cold start (worst path) | level 7 bricks at the end of the cold start | level 8 | holes |
+|---|---|---|---|---|
+| no reach | 267.4 MiB (268.0) | 160 768 | 134 829 | 0 |
+| floor, D = 2 m | 267.5 MiB (268.1) | 161 113 (+345) | 134 959 (+130) | 0 |
+| ceiling, D = 8 m | 267.5 MiB (268.3) | 161 365 (+597) | 135 004 (+175) | 0 |
+
+- **The scene's peak does not move** (+0.1 to +0.3 MiB) on this box's paths: the Spawn is a meadow and the flights fly over land, so they pass few coasts. Levels 0 to 6 hold the same counts (the budget governs them); the added bricks are the bed at the lakes and the sea shelf at levels 7 and 8 of the paths' end. **This does not measure the 4090's `streaming_real_time` peak (502 of 512 MiB)**, which is a different, budget-capped run; the PR says so and the orchestrator's run is the figure that confirms it.
+- **Per place** (the test Planet, `the_bed_within_reach_adds_drawn_bricks...`, ignored, release): drawn bricks / scene words, no reach, floor, ceiling. River 5 077 / 199 150, 5 111 / 200 850, 5 227 / 206 389 (the ceiling +3.0 percent bricks, +3.6 percent words). Lake shore 4 613 / 174 867, 4 874 / 184 041, 4 874 / 184 041 (+5.7 percent, +5.2). Fall 4 485 / 188 298, 4 552 / 191 051, 4 758 / 198 420 (+6.1 percent, +5.4). The sea shore case has no place on the test Planet. So a place with water draws about 3 to 6 percent more at the ceiling, which is a few MiB over a full-size ring; the 4090's run decides the 512 MiB floor.
+- **`--profile low-end`** (4 threads, ray queries off, 5.0 GiB, 4 GB of video memory; D = 2 m): load 2.9 s, level 0 under the camera 3.2 s with no reach; with the floor 4.5 s and 4.8 s (one run each on a box shared with other sessions: the same Spawn and a ring with no water, so this is run-to-run spread, not measured to be the reach; the first run's load took 6.5 s and 4.6 s unpinned and pinned at 12 threads, 1.9 s and 2.0 s for the floor and the ceiling); scene used peak 252.8 MiB both; holes 0; no stall, no out-of-memory.
+- **`gen_cost`**: `Planet::brick` and the generator's version are untouched, so the brick's cost is as before (the reach is asked by the loader's burial test and the renderer's classify, not by the generator). Not re-measured.
+- **The queries are memoised** (`Memoized`, 16 bits a slot now: solid, air, clear water, water within reach), and the reach is asked only of a brick that is full and beside water.
+- **Not cheap, on the follow-up list:** the tier is read once at the Planet's build (a runtime change needs a restart); the adapter's ray-query flag is unknown then, so the client assumes the ceiling off the low-end profile; the 4090 numbers are the orchestrator's.

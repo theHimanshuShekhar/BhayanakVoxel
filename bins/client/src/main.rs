@@ -478,6 +478,32 @@ struct Ground {
     took: Duration,
 }
 
+/// The environment variable that pins the water tier (`floor` or `ceiling`), for the look-dev and
+/// the benches: the machine's own otherwise ([`render::WaterTier::for_machine`]). `none` is no reach
+/// at all, as before ticket 3a, for the benches' before-numbers.
+const WATER_TIER_VARIABLE: &str = "BHAYANAK_WATER_TIER";
+
+/// The water tier of this run (ADR 0014): what the generator makes of the bed under water, so it
+/// is read once, when the Planet is made, and holds for the run. It is the machine's, as the cloud
+/// tier is: the floor on the low-end profile and the ceiling elsewhere, whichever the adapter's ray
+/// queries are (the adapter is not known when the Planet is made). `BHAYANAK_WATER_TIER` pins it.
+pub(crate) fn water_tier() -> render::WaterTier {
+    match std::env::var(WATER_TIER_VARIABLE).as_deref() {
+        Ok("floor") => render::WaterTier::FLOOR,
+        Ok("ceiling") => render::WaterTier::CEILING,
+        _ => render::WaterTier::for_machine(&machine::profile(), true),
+    }
+}
+
+/// The Planet of `map`, with the bed under water drawn to the run's water tier ([`water_tier`]).
+pub(crate) fn planet_of(map: WorldMap) -> Planet {
+    let metres = match std::env::var(WATER_TIER_VARIABLE).as_deref() {
+        Ok("none") => 0.0,
+        _ => water_tier().depth(),
+    };
+    Planet::new(map).with_water_reach(metres)
+}
+
 /// Generates the spawn ring on gentle land of the Planet of `map`: the full crust at level 0
 /// within `reach` Voxels, on all the cores, in a store with a pyramid of `levels` levels that
 /// reads the Planet itself where it holds nothing ([`Planet::crust_around`]).
@@ -490,7 +516,7 @@ fn generate_ground(
     levels: usize,
     extra: Option<std::sync::Arc<planet_gen::cost::ExtraCost>>,
 ) -> Ground {
-    let mut planet = Planet::new(map);
+    let mut planet = planet_of(map);
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }

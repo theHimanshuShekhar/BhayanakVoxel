@@ -9,7 +9,7 @@ use brick_store::VOXELS_PER_METRE as VPM;
 /// Bricks of level `level` near the river and lake texels of the test Planet's map, chosen by a
 /// hash: the same ones every run. Each is over a place within a few bricks of a river or a lake,
 /// at the ground, above it or under it.
-fn bricks_near_water(level: usize, count: usize, salt: i32) -> Vec<BrickCoord> {
+pub(super) fn bricks_near_water(level: usize, count: usize, salt: i32) -> Vec<BrickCoord> {
     let map = planet().map();
     let mut texels = Vec::new();
     for f in 0..6 {
