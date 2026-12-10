@@ -18,6 +18,13 @@
 //! Planet's [`SkyFit`] to its Spawn. The latitude is part of the camera's own view, so a still camera
 //! holds it too.
 //!
+//! **The water time** (#366, `docs/water.md`) is the clock's, in seconds, `(day + time of day) × the
+//! day's length`, and it is held and caught up exactly as the sky is: it is the *shown* clock's, so
+//! the Reference view accumulates samples of water at one time while the view is Still, and the water
+//! is at the clock's time again, in one step, the frame the view moves. A paused clock holds it by
+//! being a function of the clock. It is kept in f64 and the renderer wraps it
+//! ([`render::WATER_PERIOD`]).
+//!
 //! When the view stops being Still the shown sky catches up with the clock in one step. It is a
 //! jump of the sun if it is more than [`render::daylight::JUMP_ANGLE`] away (the usual
 //! [`Daylight::step`] rule, applied to the sky last shown), a drift if it is less. A clock that is
@@ -43,6 +50,9 @@ pub struct DayClock<K> {
     still: Stillness<K>,
     /// The sky last shown, and the epoch of the clock it was shown for.
     shown: Option<(DaySky, u32)>,
+    /// The water time shown, in seconds: the clock's at the frame the sky was last stepped, so it
+    /// is held while the sky is.
+    water: f64,
 }
 
 impl<K: PartialEq> DayClock<K> {
@@ -53,7 +63,14 @@ impl<K: PartialEq> DayClock<K> {
             daylight: Daylight::new(),
             still: Stillness::default(),
             shown: None,
+            water: 0.0,
         }
+    }
+
+    /// The water time to show, in seconds: the clock's, held while the shown sky is held. Of the
+    /// last [`DayClock::frame`].
+    pub fn water_time(&self) -> f64 {
+        self.water
     }
 
     pub fn clock(&self) -> &WorldClock {
@@ -95,8 +112,15 @@ impl<K: PartialEq> DayClock<K> {
             self.clock.epoch(),
         );
         self.shown = Some((drive.sky, self.clock.epoch()));
+        self.water = water_time_of(&self.clock);
         drive
     }
+}
+
+/// The clock's water time, in seconds: the days it has run and the part of this one, times the length
+/// of a day.
+fn water_time_of(clock: &WorldClock) -> f64 {
+    (clock.day() as f64 + clock.time_of_day()) * clock.day_length_seconds()
 }
 
 #[cfg(test)]
@@ -183,6 +207,73 @@ mod tests {
         }
         for n in STILL_FRAMES as usize..shown.len() {
             assert_eq!(shown[n], shown[n - 1], "frame {n} is held: {shown:?}");
+        }
+    }
+
+    #[test]
+    fn the_water_time_is_the_clocks_in_seconds_held_while_the_sky_is_and_caught_up_in_one_step() {
+        let mut day = clock();
+        day.frame(FRAME, 0, Mode::Reference, LAT);
+        let in_seconds = |day: &DayClock<u32>| {
+            (day.clock().day() as f64 + day.clock().time_of_day())
+                * day.clock().day_length_seconds()
+        };
+        assert_eq!(day.water_time(), in_seconds(&day));
+        hold(&mut day, 1);
+        let held = day.water_time();
+        // Held for as long as the view is Still, and the clock goes on.
+        for _ in 0..600 {
+            day.frame(FRAME, 1, Mode::Reference, LAT);
+            assert_eq!(day.water_time(), held);
+        }
+        // The clock ran the 600 frames, and the frames of the hold's own before the first held one.
+        let ran = in_seconds(&day) - held;
+        assert!((10.0..10.2).contains(&ran), "{ran}");
+        // The view moves: it catches up in the one step, to the clock's own time.
+        day.frame(FRAME, 2, Mode::Reference, LAT);
+        assert_eq!(day.water_time(), in_seconds(&day));
+        assert!(day.water_time() - held > 10.0);
+    }
+
+    #[test]
+    fn the_water_time_runs_in_primary_whatever_the_camera_and_a_paused_clock_holds_it() {
+        let mut day = clock();
+        let mut last = {
+            day.frame(FRAME, 7, Mode::Primary, LAT);
+            day.water_time()
+        };
+        for _ in 0..120 {
+            day.frame(FRAME, 7, Mode::Primary, LAT);
+            assert!((day.water_time() - last - FRAME).abs() < 1e-6);
+            last = day.water_time();
+        }
+        day.clock_mut().set_paused(true);
+        for camera in 0..30 {
+            day.frame(FRAME, camera, Mode::Primary, LAT);
+            assert_eq!(day.water_time(), last);
+        }
+    }
+
+    #[test]
+    fn setting_the_clock_shows_the_water_at_its_new_time_at_once_even_while_held() {
+        let mut day = clock();
+        day.frame(FRAME, 0, Mode::Reference, LAT);
+        hold(&mut day, 7);
+        let held = day.water_time();
+        day.clock_mut().set_time_of_day(0.8);
+        day.frame(FRAME, 7, Mode::Reference, LAT);
+        let want = (day.clock().day() as f64 + 0.8 + STEP) * 1800.0;
+        assert!(
+            (day.water_time() - want).abs() < 1e-6,
+            "{} for {want}",
+            day.water_time()
+        );
+        assert_ne!(day.water_time(), held);
+        // And it holds again.
+        let shown = day.water_time();
+        for _ in 0..10 {
+            day.frame(FRAME, 7, Mode::Reference, LAT);
+            assert_eq!(day.water_time(), shown);
         }
     }
 

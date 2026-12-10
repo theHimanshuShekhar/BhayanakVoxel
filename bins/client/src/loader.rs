@@ -94,11 +94,16 @@ fn guard_entries(
     planet: &planet_gen::planet::Planet,
     guard: &[(usize, BrickCoord, Brick, bool)],
 ) -> Vec<(usize, BrickCoord, WaterEntry)> {
-    machine::par_map(guard, 256, machine::threads(), |(level, coord, brick, _)| {
-        planet
-            .water_entry(*level, *coord, brick)
-            .map(|entry| (*level, *coord, entry))
-    })
+    machine::par_map(
+        guard,
+        256,
+        machine::threads(),
+        |(level, coord, brick, _)| {
+            planet
+                .water_entry(*level, *coord, brick)
+                .map(|entry| (*level, *coord, entry))
+        },
+    )
     .into_iter()
     .flatten()
     .collect()
