@@ -2883,7 +2883,10 @@ mod tests {
         // Coarse levels keep theirs apart.
         store.hold(1, BrickCoord([0, 0, 0]), Brick::solid(WATER), false);
         store.hold_water(1, BrickCoord([0, 0, 0]), river_entry(BrickCoord([0, 0, 0])));
-        assert_eq!(store.water_at(1, BrickCoord([0, 0, 0])).map(|e| e.calm), Some(7));
+        assert_eq!(
+            store.water_at(1, BrickCoord([0, 0, 0])).map(|e| e.calm),
+            Some(7)
+        );
         assert_eq!(store.water_at(0, BrickCoord([0, 0, 0])), None);
     }
 }

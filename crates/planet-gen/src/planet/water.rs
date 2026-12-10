@@ -1,0 +1,345 @@
+//! The water side table's entries (#366, `docs/water.md` "The water data", ADR 0014): what the
+//! generator knows of the water in a brick that its Voxels do not say, made with the brick by the
+//! thread that made it ([`BrickSource::water`]).
+//!
+//! **Which bricks have one.** A brick that holds river or lake water: a Voxel of Material water at
+//! or above the sea's radius (the sea's own water is below it, and has no entry: its flow is zero
+//! and its calm is the open sea's), with a river's channel or a lake's water reaching the brick
+//! ([`Near::water_at`]). A brick with no water, a brick of the sea, and a brick an Edit made have
+//! none. A drop that has no water in its brick has none either: there is no water face there to
+//! shade, and ticket 4's curtain brings the water to the fall's bricks. Nothing about a Voxel
+//! changes: [`crate::GENERATOR_VERSION`] and the goldens are as they were.
+//!
+//! **What is in it.** The entry's fields are quantised to integers from the brick's middle, so the
+//! same entry is made at any thread count (ADR 0003: `+ - * /` and `sqrt` only).
+//!
+//! - **Flow** (river): the unit tangent of the nearest channel's polyline, downstream, times the
+//!   speed. The speed is from the river's width (the root of its drainage, so bigger rivers run
+//!   faster) and the slope of its surface along the edge, clamped ([`rivers::WaterAt`]). A lake has
+//!   none.
+//! - **Calm:** a lake's is the share of the 5 by 5 texels about the brick's that are under the
+//!   same lake (its fetch: a pond of a texel is nearly still, and a lake of a few kilometres is as
+//!   rough as the sea); a river's is its width, to half the sea's at 113 m.
+//! - **Flags:** a river, and a fall where the stretch is steeper than [`rivers::STEEP`] or the
+//!   brick is by a ledge ([`Near::ledge_near`], `by_a_fall`'s rule).
+//!
+//! **At coarse levels** the brick's middle is the point (the channel nearest the centre, as the
+//! spec has it), and a river below the level's cutoff has no channel and so no entry
+//! ([`rivers::CUTOFF`]).
+
+use brick_store::{Brick, BrickCoord, BrickView, FLOW_STEP, WaterEntry};
+
+use super::{Planet, Samples, WATER, distance};
+use crate::rivers::{Near, WaterAt};
+use crate::world_map::NO_LAKE;
+
+/// A river's calm, in 255ths of the open sea's, is its width in metres times this, to
+/// [`RIVER_CALM_MOST`]: the widest river is about half as rough as the sea.
+const RIVER_CALM_PER_METRE: f64 = 1.1;
+const RIVER_CALM_MOST: f64 = 128.0;
+
+/// The most a flow byte holds, either way.
+const FLOW_BYTE: f64 = 127.0;
+
+impl Planet {
+    /// The water entry of `brick`, the brick that [`Planet::generate`] gave for `coord` of
+    /// mip `level`: none unless it holds river or lake water (see the module docs). Costs nothing
+    /// for a brick with no water, and a few hundred nanoseconds for one that has some: the
+    /// rivers `Near` it are found by the same scan that made it (a thread keeps the last few).
+    pub fn water_entry(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+        brick: &Brick,
+    ) -> Option<WaterEntry> {
+        if !holds_water(brick) {
+            return None;
+        }
+        let samples = Samples::new(level, coord);
+        let sea = self.shape.sea;
+        let (near, far) = samples.radii();
+        // The sea's water is under its radius; the rest is a river's or a lake's.
+        if far < sea || (near < sea && !has_water_above(brick, &samples, sea)) {
+            return None;
+        }
+        let river = Near::build(&self.map, &samples.corners_with_neighbours(), samples.size)?;
+        let middle = samples.first.map(|f| f + 3.5 * samples.size);
+        let (calm, flow, flags) = match river.water_at(middle, samples.size)? {
+            WaterAt::River {
+                flow,
+                speed,
+                width,
+                fall,
+            } => {
+                let up = middle;
+                let (a, _) = WaterEntry::new(up, [0, 0], 0, 0).frame();
+                let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+                let step = f64::from(FLOW_STEP);
+                let byte = |component: f64| -> i8 {
+                    let steps = component * speed / step;
+                    // Rounded half away from zero, and kept inside a byte.
+                    let rounded = if steps < 0.0 {
+                        steps - 0.5
+                    } else {
+                        steps + 0.5
+                    };
+                    rounded.clamp(-FLOW_BYTE, FLOW_BYTE) as i8
+                };
+                let calm = (width * RIVER_CALM_PER_METRE).min(RIVER_CALM_MOST) as u8;
+                let flags = WaterEntry::RIVER | if fall { WaterEntry::FALL } else { 0 };
+                (calm, [byte(flow[b]), byte(flow[c])], flags)
+            }
+            WaterAt::Lake { level, centre } => (self.lake_calm(centre, level), [0, 0], 0),
+        };
+        Some(WaterEntry::new(middle, flow, calm, flags))
+    }
+
+    /// How rough a lake of `level` (Voxels above sea level) is at the texel under `centre`, from
+    /// 0 to 255: the share of the 5 by 5 texels about it that are under a lake of that level.
+    fn lake_calm(&self, centre: [f64; 3], level: f64) -> u8 {
+        let map = &self.map;
+        let (face, x, y) = map.position_of(centre);
+        let (i, j) = (x as i32, y as i32);
+        let mut under = 0u32;
+        for dj in -2..=2 {
+            for di in -2..=2 {
+                let (f, ti, tj) = map.resolve(face, i + di, j + dj);
+                let texel = map.texel(f, ti, tj);
+                under += u32::from(texel.lake != NO_LAKE && map.lake_level(texel.lake) == level);
+            }
+        }
+        (under * 255 / 25) as u8
+    }
+}
+
+/// Whether `brick` has any Voxel of water.
+fn holds_water(brick: &Brick) -> bool {
+    match brick.view() {
+        BrickView::Air => false,
+        BrickView::Solid(material) => material == WATER,
+        BrickView::Mixed { palette, .. } => palette.contains(&WATER),
+    }
+}
+
+/// Whether a Voxel of water of `brick` (sampled at `samples`) is at or above the sea's radius.
+fn has_water_above(brick: &Brick, samples: &Samples, sea: f64) -> bool {
+    (0..512usize).any(|k| {
+        let local = [k & 7, k >> 3 & 7, k >> 6].map(|v| v as u8);
+        brick.get(local) == Some(WATER) && distance(samples.at(local)) >= sea
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::planet::tests::planet;
+    use crate::world_map::NO_RECEIVER;
+    use brick_store::{BRICK_SIZE, water_hash};
+
+    const SEED: u64 = 0xB4A7_A9AC;
+
+    /// Bricks of level `level` near the river and lake texels of the test Planet's map, chosen by
+    /// a hash (the same ones every run), at the ground, above it and under it.
+    fn bricks_near_water(level: usize, count: usize, salt: i32) -> Vec<BrickCoord> {
+        let map = planet().map();
+        let mut texels = Vec::new();
+        for f in 0..6 {
+            for j in 0..map.size() {
+                for i in 0..map.size() {
+                    let t = map.texel(f, i, j);
+                    if t.lake != NO_LAKE || (t.drainage >= 112 && t.receiver != NO_RECEIVER) {
+                        texels.push((f, i, j));
+                    }
+                }
+            }
+        }
+        let size = f64::from(BRICK_SIZE << level);
+        (0..count as i32)
+            .map(|k| {
+                let h = |n: i32| crate::hash(SEED ^ 0x366, [k, n, salt]);
+                let (f, i, j) = texels[h(0) as usize % texels.len()];
+                let spread = std::f64::consts::FRAC_PI_2 / f64::from(map.size()) * 0.5;
+                let middle = map.texel_direction(f, i, j);
+                let shifted: [f64; 3] = std::array::from_fn(|a| {
+                    middle[a] + ((h(1 + a as i32) % 2001) as f64 / 1000.0 - 1.0) * spread
+                });
+                let d = shifted.map(|c| c / distance(shifted));
+                let height = planet().ground_height(d) + ((h(5) % 4) as f64 - 1.0) * size;
+                let radius = planet().sea_radius() + height;
+                let voxel = d.map(|c| (c * radius).round() as i32);
+                (0..level).fold(brick_store::VoxelCoord(voxel).brick(), |c, _| c.parent())
+            })
+            .collect()
+    }
+
+    /// The bricks of levels 0 to 8 near water, made, with their entries.
+    fn made(level: usize, count: usize) -> Vec<(BrickCoord, Brick, Option<WaterEntry>)> {
+        bricks_near_water(level, count, level as i32)
+            .into_iter()
+            .map(|coord| {
+                let brick = planet().generate(level, coord);
+                let entry = planet().water_entry(level, coord, &brick);
+                (coord, brick, entry)
+            })
+            .collect()
+    }
+
+    /// Whether a Voxel of the brick is water at or over the sea's radius, worked out Voxel by
+    /// Voxel as `water_entry` says it must be.
+    fn has_river_or_lake_water(level: usize, coord: BrickCoord, brick: &Brick) -> bool {
+        let samples = Samples::new(level, coord);
+        has_water_above(brick, &samples, planet().sea_radius())
+    }
+
+    #[test]
+    fn a_brick_has_an_entry_exactly_when_it_holds_river_or_lake_water_that_the_channels_reach() {
+        let (mut with, mut without_water, mut sea_only) = (0, 0, 0);
+        for level in 0..=8 {
+            for (coord, brick, entry) in made(level, 150) {
+                let wet = has_river_or_lake_water(level, coord, &brick);
+                if entry.is_some() {
+                    assert!(wet, "level {level} {coord:?}: an entry and no river water");
+                    with += 1;
+                } else if wet {
+                    // Water above the sea that no channel or lake claims is a brick the near
+                    // scan did not reach: it must not happen.
+                    panic!("level {level} {coord:?} has river water and no entry");
+                } else if holds_water(&brick) {
+                    sea_only += 1;
+                } else {
+                    without_water += 1;
+                }
+            }
+        }
+        assert!(
+            with > 40 && without_water > 40 && sea_only > 0,
+            "{with} with, {without_water} dry, {sea_only} of the sea"
+        );
+    }
+
+    #[test]
+    fn an_entry_is_a_rivers_or_a_lakes_and_its_flow_is_tangent_and_no_faster_than_the_clamp() {
+        let (mut rivers, mut lakes) = (0, 0);
+        for level in 0..=8 {
+            for (coord, _, entry) in made(level, 150) {
+                let Some(entry) = entry else { continue };
+                let up = Samples::new(level, coord)
+                    .first
+                    .map(|f| f + 3.5 * f64::from(1u32 << level));
+                let v = entry.velocity(up);
+                let along: f64 = (0..3).map(|a| v[a] * up[a]).sum::<f64>() / distance(up);
+                let speed = distance(v);
+                assert!(speed <= brick_store::FLOW_MAX + 0.2, "{speed} m/s");
+                // Tangent up to the rounding of two bytes of 1/16 m/s.
+                assert!(along.abs() < 1e-9, "{along} along up");
+                if entry.is_river() {
+                    rivers += 1;
+                    assert!(speed >= 0.2, "a river at {speed} m/s");
+                } else {
+                    lakes += 1;
+                    assert_eq!(entry.flow, [0, 0], "a lake does not flow");
+                }
+            }
+        }
+        assert!(
+            rivers > 20 && lakes > 5,
+            "{rivers} river bricks, {lakes} lake bricks"
+        );
+    }
+
+    /// A lake of one texel is nearly still and one of many is as rough as the sea; a river's calm
+    /// is its width.
+    #[test]
+    fn a_lakes_calm_is_its_fetch_and_a_rivers_its_width() {
+        let mut calms: Vec<(u8, bool)> = Vec::new();
+        for level in 0..=5 {
+            for (_, _, entry) in made(level, 150) {
+                if let Some(e) = entry {
+                    calms.push((e.calm, e.is_river()));
+                }
+            }
+        }
+        let lake: Vec<u8> = calms.iter().filter(|c| !c.1).map(|c| c.0).collect();
+        let river: Vec<u8> = calms.iter().filter(|c| c.1).map(|c| c.0).collect();
+        assert!(!lake.is_empty() && !river.is_empty());
+        assert!(
+            lake.iter().min() < lake.iter().max(),
+            "lakes differ in fetch: {lake:?}"
+        );
+        assert!(
+            river.iter().all(|&c| c <= RIVER_CALM_MOST as u8),
+            "{river:?}"
+        );
+        assert!(
+            river.iter().min() < river.iter().max(),
+            "rivers differ in width"
+        );
+    }
+
+    #[test]
+    fn a_brick_of_the_open_sea_has_no_entry() {
+        // Far from every river: under the sea at the south of the world.
+        let sea = planet().sea_radius();
+        let coord = brick_store::VoxelCoord([0, 0, -(sea as i32) + 100]).brick();
+        let brick = planet().generate(0, coord);
+        assert!(planet().water_entry(0, coord, &brick).is_none());
+        let wet = Brick::solid(WATER);
+        let sea_brick = brick_store::VoxelCoord([0, 0, -(sea as i32) + 80]).brick();
+        assert!(planet().water_entry(0, sea_brick, &wet).is_none());
+    }
+
+    /// Some bricks are falls, from a ledge or a steep stretch, and most river bricks are not.
+    #[test]
+    fn some_river_bricks_are_falls_and_most_are_not() {
+        let (mut falls, mut rivers) = (0, 0);
+        for level in 0..=6 {
+            for (_, _, entry) in made(level, 250) {
+                if let Some(e) = entry.filter(WaterEntry::is_river) {
+                    rivers += 1;
+                    falls += usize::from(e.is_fall());
+                }
+            }
+        }
+        assert!(
+            falls > 0 && falls * 4 < rivers,
+            "{falls} falls of {rivers} river bricks"
+        );
+    }
+
+    /// The entries of bricks round a river, a lake, a fall and a coast are the same at 1, 4 and all
+    /// threads, level by level, and their hash is pinned: a change to the side table changes this
+    /// number and no golden.
+    #[test]
+    fn the_entries_are_the_same_at_1_4_and_all_threads_and_their_hash_is_pinned() {
+        let hash = |threads: usize| -> u64 {
+            let mut all = Vec::new();
+            for level in [0usize, 1, 2, 4, 6, 8] {
+                let coords = bricks_near_water(level, 250, 900 + level as i32);
+                let entries = machine::par_map(&coords, 4, threads, |&coord| {
+                    let brick = planet().generate(level, coord);
+                    planet().water_entry(level, coord, &brick)
+                });
+                all.extend(
+                    coords
+                        .iter()
+                        .zip(entries)
+                        .filter_map(|(&c, e)| Some((level, c, e?))),
+                );
+            }
+            assert!(all.len() > 100, "{} entries", all.len());
+            water_hash(all)
+        };
+        let alone = hash(1);
+        for threads in [4, machine::threads()] {
+            assert_eq!(hash(threads), alone, "{threads} threads");
+        }
+        assert_eq!(
+            alone, PINNED_ENTRY_HASH,
+            "the side table changed: {alone:#018x}"
+        );
+    }
+
+    /// The hash of the entries of the bricks that the test above makes. It changes when the side
+    /// table does, which is on purpose and says so; the terrain's goldens do not.
+    const PINNED_ENTRY_HASH: u64 = 0x7ea7_6c0f_418e_a491;
+}

@@ -39,6 +39,7 @@ use std::sync::Arc;
 
 mod crystals;
 mod surface;
+mod water;
 pub use crystals::{
     ACCENT_SHARE, CAVE_CHANCE, CAVE_SPACING, CrystalSite, GROUND_CHANCE, HUE_NAMES, HUES,
     MAX_LEVEL as CRYSTAL_MAX_LEVEL, MAX_PRISM_LENGTH, MIN_PRISM_LENGTH, Place,
@@ -46,7 +47,9 @@ pub use crystals::{
     Wall,
 };
 
-use brick_store::{BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VoxelCoord};
+use brick_store::{
+    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VoxelCoord, WaterEntry,
+};
 
 pub use crate::SOIL;
 use crate::biomes::{self, BiomeId};
@@ -1703,6 +1706,10 @@ impl BrickSource for PlanetSource {
 
     fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
         self.planet.air_below(level, coord)
+    }
+
+    fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
+        self.planet.water_entry(level, coord, brick)
     }
 
     fn guard_cell(

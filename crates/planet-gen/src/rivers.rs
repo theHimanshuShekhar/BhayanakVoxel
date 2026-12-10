@@ -74,6 +74,14 @@ const LAKE_REACH: f64 = 1.25;
 /// How deep the bank Material goes, in Voxels: 50 cm. The Material is the Biome's own `bank` (#294).
 pub(crate) const BANK_DEPTH: f64 = 0.5 * VPM;
 
+/// The slope of a river's surface along its edge (metres of fall a metre along) from which a
+/// stretch is a fall (#366, `docs/water.md` "Falls"): the water at 0.3 falls a metre in three, a
+/// gorge's cascade. Where a river reaches a cliff coast the channel cuts down to the sea along
+/// [`Edge::level_at`], and is steeper than this over its last stretch.
+pub(crate) const STEEP: f64 = 0.3;
+/// The two metres of fall at a node, or more, that make a ledge a fall (`by_a_fall`'s rule).
+const LEDGE: f64 = 2.0;
+
 /// `2^(k/32)` for `k` in 0 to 31, by repeated multiplication (no `powf`).
 const ROOT: [f64; 32] = {
     let step = 1.021_897_148_654_116_7; // 2^(1/32)
@@ -796,6 +804,93 @@ impl Near {
     }
 }
 
+/// What the water near a point is, for the water side table (#366, `docs/water.md`): the data of
+/// one brick's entry before it is quantised.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum WaterAt {
+    /// A river: the unit vector downstream along the tangent plane (the polyline's tangent at the
+    /// nearest point of the nearest channel, whose ends come from `Texel::flow`), the speed in
+    /// metres a second, the width in metres, and whether the stretch is a fall.
+    River {
+        flow: [f64; 3],
+        speed: f64,
+        width: f64,
+        fall: bool,
+    },
+    /// A lake: its level in Voxels above sea level, and the unit direction of the middle of its
+    /// nearest texel.
+    Lake { level: f64, centre: [f64; 3] },
+}
+
+/// The slowest and the fastest a river runs, in metres a second, and the speed of the smallest
+/// river (5 m wide) and of the widest (113 m): about walking pace to a brisk run, never a flood.
+/// A steep stretch adds [`SLOPE_SPEED`] metres a second for each metre it falls a metre along.
+const SPEED: (f64, f64) = (0.25, brick_store::FLOW_MAX);
+const SPEED_SMALL: f64 = 0.5;
+const SPEED_WIDE: f64 = 2.0;
+const SLOPE_SPEED: f64 = 12.0;
+/// The half-width at which a river has the speed of the widest.
+const HALF_WIDE: f64 = 56.0;
+
+impl Near {
+    /// The water that the Voxels of a brick centred on `point` (any radius) have, whose Voxels are
+    /// `size` Voxels wide, if they have river or lake water: the river whose channel the brick
+    /// overlaps (the nearest by the gap between its edge and the brick), else the lake whose water
+    /// reaches it, else none. The brick is within `7 * size` Voxels of its middle.
+    pub(crate) fn water_at(&self, point: [f64; 3], size: f64) -> Option<WaterAt> {
+        let dir = norm(point);
+        let reach = REACH * VPM / self.planet;
+        let size_m = size / VPM;
+        // Half a brick's diagonal, and the half Voxel that a coarse gorge is thickened by.
+        let around_m = 7.0 * size_m + 0.5 * size_m;
+        let mut best: Option<(f64, &Edge, f64, f64, f64)> = None;
+        for e in &self.edges {
+            if chord(dir, e.centre) > e.radius + reach {
+                continue;
+            }
+            let (s, t) = e.nearest(dir, self.planet);
+            let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
+            if 2.0 * hw < size_m * CUTOFF {
+                continue;
+            }
+            let gap = s - hw;
+            if best.is_none_or(|(g, ..)| gap < g) {
+                best = Some((gap, e, s, t, hw));
+            }
+        }
+        if let Some((gap, e, _, t, hw)) = best
+            && gap <= around_m
+        {
+            let flow = e.tangent_at(dir);
+            // How fast the surface falls along the edge: the derivative of `level_at` over the
+            // chord's length, both in Voxels.
+            let length = chord(e.pts[0], e.pts[PARTS]) * self.planet;
+            let slope = 2.0 * (e.level[0] - e.level[1]).max(0.0) * (1.0 - t) / length.max(1.0);
+            let base = SPEED_SMALL + (SPEED_WIDE - SPEED_SMALL) * (hw / HALF_WIDE).min(1.0);
+            let speed = (base + SLOPE_SPEED * slope).clamp(SPEED.0, SPEED.1);
+            let fall = slope > STEEP || self.ledge_near(dir, around_m);
+            return Some(WaterAt::River {
+                flow,
+                speed,
+                width: 2.0 * hw,
+                fall,
+            });
+        }
+        // The lake whose texel's water reaches the brick.
+        let lake_reach = LAKE_REACH * self.texel_chord + around_m * VPM / self.planet;
+        let mut nearest: Option<(f64, f64, [f64; 3])> = None;
+        for &(c, level) in &self.lakes {
+            let d = chord(dir, c);
+            if nearest.is_none_or(|(best, ..)| d < best) {
+                nearest = Some((d, level, c));
+            }
+        }
+        nearest
+            .filter(|&(d, ..)| d < lake_reach)
+            .map(|(_, level, centre)| WaterAt::Lake { level, centre })
+    }
+}
+
 impl Edge {
     /// The water's surface in Voxels above sea level a share `t` of the way along the chord: it
     /// falls fast from the upstream node and flattens as it nears the downstream one, so that the
@@ -955,6 +1050,24 @@ impl Edge {
         let t = (dot(sub(dir, self.pts[0]), chord) / dot(chord, chord)).clamp(0.0, 1.0);
         (best.sqrt() * planet / VPM, t)
     }
+
+    /// The unit direction of the water's flow at the point of the polyline nearest `dir`, along
+    /// the sphere's tangent plane at `dir`: the segment's direction from the upstream end, taken
+    /// off its component along `dir`. The first segment of equally near ones wins.
+    fn tangent_at(&self, dir: [f64; 3]) -> [f64; 3] {
+        let (mut best, mut along) = (f64::INFINITY, sub(self.pts[1], self.pts[0]));
+        for seg in self.pts.windows(2) {
+            let d = sub(seg[1], seg[0]);
+            let u = (dot(sub(dir, seg[0]), d) / dot(d, d)).clamp(0.0, 1.0);
+            let e = sub(dir, add(seg[0], mul(d, u)));
+            let miss = dot(e, e);
+            if miss < best {
+                best = miss;
+                along = d;
+            }
+        }
+        norm(sub(along, mul(dir, dot(along, dir))))
+    }
 }
 
 impl Near {
@@ -971,22 +1084,28 @@ impl Near {
         })
     }
 
-    /// For the tests: whether the point `dir` is by a fall, where channels of different heights
-    /// meet at a node (the water of one ends 2 m or more over the other's, the texels' own
-    /// elevations being what they are): the ground there has the fall's wall.
+    /// For the tests: whether the point `dir` is by a fall ([`Near::ledge_near`], with no margin).
     #[cfg(test)]
     pub(crate) fn by_a_fall(&self, dir: [f64; 3]) -> bool {
+        self.ledge_near(dir, 0.0)
+    }
+
+    /// Whether the point `dir` (a unit direction) is by a ledge, where channels of different
+    /// heights meet at a node (the water of one ends [`LEDGE`] metres or more over the other's, the
+    /// texels' own elevations being what they are): the ground there has the fall's wall. `margin`
+    /// metres widen what is by one, for a box of that half-width about the point.
+    pub(crate) fn ledge_near(&self, dir: [f64; 3], margin: f64) -> bool {
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
         for e in &self.edges {
             let (s, t) = e.nearest(dir, self.planet);
             let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
-            if s < 3.0 * hw + 10.0 {
+            if s < 3.0 * hw + 10.0 + margin {
                 let w = e.level_at(t) / VPM;
                 low = low.min(w);
                 high = high.max(w);
             }
         }
-        high - low > 2.0
+        high - low > LEDGE
     }
 
     /// For the tests: whether a lake is near.

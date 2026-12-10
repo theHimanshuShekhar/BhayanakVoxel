@@ -96,7 +96,10 @@ impl WaterEntry {
         let (a, _) = self.frame();
         let (b, c) = ((a + 1) % 3, (a + 2) % 3);
         let step = f64::from(FLOW_STEP);
-        let (vb, vc) = (f64::from(self.flow[0]) * step, f64::from(self.flow[1]) * step);
+        let (vb, vc) = (
+            f64::from(self.flow[0]) * step,
+            f64::from(self.flow[1]) * step,
+        );
         let mut v = [0.0; 3];
         v[b] = vb;
         v[c] = vc;
@@ -209,8 +212,17 @@ mod tests {
         let one = water_hash([(0, BrickCoord([1, 2, 3]), e), (1, BrickCoord([0, 0, 0]), f)]);
         let other = water_hash([(1, BrickCoord([0, 0, 0]), f), (0, BrickCoord([1, 2, 3]), e)]);
         assert_eq!(one, other);
-        assert_ne!(one, water_hash([(0, BrickCoord([1, 2, 3]), f), (1, BrickCoord([0, 0, 0]), f)]));
-        assert_ne!(one, water_hash([(0, BrickCoord([1, 2, 4]), e), (1, BrickCoord([0, 0, 0]), f)]));
-        assert_ne!(one, water_hash([(2, BrickCoord([1, 2, 3]), e), (1, BrickCoord([0, 0, 0]), f)]));
+        assert_ne!(
+            one,
+            water_hash([(0, BrickCoord([1, 2, 3]), f), (1, BrickCoord([0, 0, 0]), f)])
+        );
+        assert_ne!(
+            one,
+            water_hash([(0, BrickCoord([1, 2, 4]), e), (1, BrickCoord([0, 0, 0]), f)])
+        );
+        assert_ne!(
+            one,
+            water_hash([(2, BrickCoord([1, 2, 3]), e), (1, BrickCoord([0, 0, 0]), f)])
+        );
     }
 }

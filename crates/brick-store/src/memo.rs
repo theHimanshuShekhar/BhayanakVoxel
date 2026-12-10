@@ -19,8 +19,8 @@ use std::sync::Mutex;
 
 use crate::brick::Brick;
 use crate::coord::BrickCoord;
-use crate::water::WaterEntry;
 use crate::lod::BrickSource;
+use crate::water::WaterEntry;
 
 /// Slots for each thread of the machine.
 const SLOTS_PER_THREAD: usize = 1 << 16;
