@@ -317,3 +317,108 @@ fn an_entry_survives_the_camera_leaving_and_coming_back_through_ring_patches() {
     let fresh = Scene::rings(&store, out(0.0), bands, bound).unwrap();
     assert_eq!(fresh.water_entry_of(0, coord), Some(want));
 }
+
+/// The side table's memory on the full-size Planet (#366): the spawn ring (20 m) and the Guard at a
+/// river's and a lake's shore, packed as the client packs its first scene: how many bricks have an
+/// entry, the words that they add to the scene, and what an entry is. Run by hand (it makes the
+/// 320 km map and a ring of a million bricks):
+/// `cargo test --release -p render --test water_entry -- --ignored --nocapture memory`
+#[test]
+#[ignore = "measures, on the full-size Planet; run by hand"]
+fn memory_of_the_side_table_at_a_river_and_a_lake_on_the_full_size_planet() {
+    use planet_gen::world_map::{WORLD_RADIUS, cache};
+    use render::scene::{SOLID_FLAG, header_has_water, header_palette_len};
+    let loaded = cache::load_or_build(
+        cache::default_dir().as_deref(),
+        SEED,
+        2048,
+        WORLD_RADIUS,
+        machine::threads(),
+    );
+    let planet = Planet::new(loaded.map);
+    let map = planet.map();
+    let site = |wanted: &dyn Fn(&planet_gen::world_map::Texel) -> bool| {
+        let mut found = Vec::new();
+        for f in 0..6 {
+            for j in 0..map.size() {
+                for i in 0..map.size() {
+                    if wanted(&map.texel(f, i, j)) {
+                        found.push((f, i, j));
+                    }
+                }
+            }
+        }
+        let (f, i, j) = found[found.len() / 2];
+        let d = map.texel_direction(f, i, j);
+        let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let up = d.map(|c| c / length);
+        let radius = planet.sea_radius() + planet.ground_height(up);
+        up.map(|u| u * radius)
+    };
+    let river = site(&|t| t.elevation >= 0 && t.drainage >= 160 && t.lake == NO_LAKE);
+    let lake = site(&|t| t.lake != NO_LAKE);
+    for (name, at) in [("river", river), ("lake", lake)] {
+        let ring = 400;
+        let mut store = planet.crust_around(at, ring, render::lod::LEVELS - 1);
+        let guard = planet.guard(render::lod::GUARD_FIRST..=render::lod::LEVELS - 1);
+        for (level, coord, brick, solid) in guard {
+            let entry = planet.water_entry(level, coord, &brick);
+            store.hold(level, coord, brick, solid);
+            if let Some(entry) = entry {
+                store.hold_water(level, coord, entry);
+            }
+        }
+        store.stream_from(render::lod::GUARD_FIRST);
+        let bound = Bound {
+            centre: [0; 3],
+            radius: planet.max_radius(),
+        };
+        let eye: [f64; 3] = {
+            let l = at.iter().map(|c| c * c).sum::<f64>().sqrt();
+            std::array::from_fn(|a| at[a] * (1.0 + 40.0 / l))
+        };
+        let scene = Scene::rings(&store, eye, Bands::standard(1.0), bound).unwrap();
+        let (mut with_entry, mut promoted) = (0usize, 0usize);
+        for &entry in &scene.brick_refs {
+            if entry & SOLID_FLAG != 0 {
+                continue;
+            }
+            let header = scene.bricks[entry as usize + 16];
+            if header_has_water(header) {
+                with_entry += 1;
+                if header_palette_len(header) == 1 {
+                    promoted += 1;
+                }
+            }
+        }
+        // The ring's own entries (the scene lists the Guard only until the loader splits it): the
+        // bricks of water alone among them cost a 35 word record if they are drawn, the rest a word.
+        let (mut alone, mut mixed) = (0usize, 0usize);
+        for coord in planet.crust_coords(at, ring) {
+            if store.water_at(0, coord).is_some() {
+                match store.brick(coord).map(|b| b.view()) {
+                    Some(brick_store::BrickView::Solid(_)) => alone += 1,
+                    _ => mixed += 1,
+                }
+            }
+        }
+        eprintln!(
+            "{name}: the 20 m ring has {alone} entries on bricks of water alone and {mixed} on mixed \
+             ones; drawn in full that is {:.2} MiB in the scene (35 words for the first, 1 for the rest)",
+            (alone * 35 + mixed) as f64 * 4.0 / (1024.0 * 1024.0)
+        );
+        let refs = scene.brick_refs.len();
+        // A promoted brick is a record of 35 words where a one-Material brick was a handle, and
+        // any other brick with an entry has one word more.
+        let added_words = promoted * 35 + (with_entry - promoted);
+        eprintln!(
+            "{name}: store entries {} ({} B each in its table), scene bricks listed {refs} of {} words; \
+             {with_entry} have an entry, {promoted} of them promoted from one Material; the entries add \
+             {added_words} words = {:.3} MiB of the scene",
+            store.water_len(),
+            size_of::<(BrickCoord, WaterEntry)>(),
+            scene.bricks.len(),
+            added_words as f64 * 4.0 / (1024.0 * 1024.0),
+        );
+    }
+}

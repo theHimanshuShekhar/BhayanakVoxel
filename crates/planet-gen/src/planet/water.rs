@@ -38,6 +38,11 @@ use crate::world_map::NO_LAKE;
 const RIVER_CALM_PER_METRE: f64 = 1.1;
 const RIVER_CALM_MOST: f64 = 128.0;
 
+/// How many widths of a brick under a lake's surface a brick of water alone has an entry down to:
+/// the reach draws two bricks of water under the surface (`docs/water.md`), and one more is the
+/// margin.
+const LAKE_DEPTH_BRICKS: f64 = 3.0;
+
 /// The most a flow byte holds, either way.
 const FLOW_BYTE: f64 = 127.0;
 
@@ -89,7 +94,21 @@ impl Planet {
                 let flags = WaterEntry::RIVER | if fall { WaterEntry::FALL } else { 0 };
                 (calm, [byte(flow[b]), byte(flow[c])], flags)
             }
-            WaterAt::Lake { level, centre } => (self.lake_calm(centre, level), [0, 0], 0),
+            WaterAt::Lake { level, centre } => {
+                // The depths of a lake are bricks of water, one Material, and the bricks of a
+                // lake that is 20 m deep are most of the bricks over it: a third of a ring that is
+                // over a lake (#366, measured). None of them can show a face: the selection buries
+                // a full brick, the reach (ticket 3a) draws two or three bricks of water under the
+                // surface, and no ray hits the water of the depths. So a brick of one Material
+                // that is more than `LAKE_DEPTH_BRICKS` of its own widths under the surface has no
+                // entry, and the table is the surface's bricks and the shore's.
+                if let BrickView::Solid(_) = brick.view()
+                    && far + LAKE_DEPTH_BRICKS * 8.0 * samples.size <= sea + level
+                {
+                    return None;
+                }
+                (self.lake_calm(centre, level), [0, 0], 0)
+            }
         };
         Some(WaterEntry::new(middle, flow, calm, flags))
     }
@@ -193,7 +212,7 @@ mod tests {
 
     #[test]
     fn a_brick_has_an_entry_exactly_when_it_holds_river_or_lake_water_that_the_channels_reach() {
-        let (mut with, mut without_water, mut sea_only) = (0, 0, 0);
+        let (mut with, mut without_water, mut sea_only, mut deep) = (0, 0, 0, 0);
         for level in 0..=8 {
             for (coord, brick, entry) in made(level, 150) {
                 let wet = has_river_or_lake_water(level, coord, &brick);
@@ -202,8 +221,13 @@ mod tests {
                     with += 1;
                 } else if wet {
                     // Water above the sea that no channel or lake claims is a brick the near
-                    // scan did not reach: it must not happen.
-                    panic!("level {level} {coord:?} has river water and no entry");
+                    // scan did not reach: it must not happen. The one that has none is a brick
+                    // of water alone, deep under a lake's surface (`LAKE_DEPTH_BRICKS`).
+                    assert!(
+                        matches!(brick.view(), BrickView::Solid(WATER)),
+                        "level {level} {coord:?} has river water and no entry"
+                    );
+                    deep += 1;
                 } else if holds_water(&brick) {
                     sea_only += 1;
                 } else {
@@ -213,7 +237,51 @@ mod tests {
         }
         assert!(
             with > 40 && without_water > 40 && sea_only > 0,
-            "{with} with, {without_water} dry, {sea_only} of the sea"
+            "{with} with, {without_water} dry, {sea_only} of the sea, {deep} deep in a lake"
+        );
+    }
+
+    #[test]
+    fn a_brick_of_water_alone_deep_under_a_lakes_surface_has_no_entry_and_the_surfaces_bricks_have_one()
+     {
+        let map = planet().map();
+        let (mut deep, mut surface) = (0, 0);
+        'texels: for f in 0..6 {
+            for j in 0..map.size() {
+                for i in 0..map.size() {
+                    let t = map.texel(f, i, j);
+                    if t.lake == NO_LAKE {
+                        continue;
+                    }
+                    let level = map.lake_level(t.lake);
+                    let d = map.texel_direction(f, i, j);
+                    let d = d.map(|c| c / distance(d));
+                    let at = |radius: f64| {
+                        let voxel = d.map(|c| (c * radius).round() as i32);
+                        let coord = brick_store::VoxelCoord(voxel).brick();
+                        let brick = planet().generate(0, coord);
+                        let entry = planet().water_entry(0, coord, &brick);
+                        (brick, entry)
+                    };
+                    let sea = planet().sea_radius();
+                    // Five bricks under the surface, and a Voxel under it.
+                    let (under, entry) = at(sea + level - 44.0);
+                    if matches!(under.view(), BrickView::Solid(WATER)) {
+                        assert_eq!(entry, None, "texel {f} {i} {j}: deep water has an entry");
+                        deep += 1;
+                        let (top, entry) = at(sea + level - 1.0);
+                        assert!(holds_water(&top) && entry.is_some(), "texel {f} {i} {j}");
+                        surface += 1;
+                    }
+                    if deep >= 8 {
+                        break 'texels;
+                    }
+                }
+            }
+        }
+        assert!(
+            deep >= 4 && surface == deep,
+            "{deep} deep, {surface} at the surface"
         );
     }
 
@@ -341,5 +409,5 @@ mod tests {
 
     /// The hash of the entries of the bricks that the test above makes. It changes when the side
     /// table does, which is on purpose and says so; the terrain's goldens do not.
-    const PINNED_ENTRY_HASH: u64 = 0x7ea7_6c0f_418e_a491;
+    const PINNED_ENTRY_HASH: u64 = 0x5049_4208_dba0_9680;
 }
