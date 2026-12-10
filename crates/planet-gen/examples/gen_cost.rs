@@ -32,11 +32,15 @@
 //!    bricks are worked out Voxel by Voxel more than anywhere else, the dearest ground of the
 //!    blend. The ring of a texel's centre (all of the sets above) is in the one Biome.
 //!
-//! 5. **steep ground** (#295): balls of [`BALL`] bricks' radius, air and all, round the ground of
+//! 6. **steep ground** (#295): balls of [`BALL`] bricks' radius, air and all, round the ground of
 //!    the [`BALL_SITES`] steepest of [`SITES`] texel sites spread over the land above
 //!    [`SITE_FROM_M`] (every n-th such texel in map order; the steepest is the most elevation
 //!    change to the next texel's): ground that a layer of detail has to be told from the sky by
 //!    the bounds, which the spawn ring's gentle ground does not ask of it.
+//!
+//! 7. **a forest** (#205), at the middle of the Temperate forest's land texels (in the map's
+//!    order) that have no river or lake: the ring of trees, which only a generator with Plants has
+//!    in it, and where the Plants cost what they cost.
 //!
 //! The others are fixed by the map and not gated (spec, "Decided with the owner"
 //! 8). A build ticket that makes a cost depend on where the ring is reads them all.
@@ -300,13 +304,15 @@ fn between(planet: &Planet, face: usize, i: u32, j: u32) -> [f64; 3] {
 /// The texel of the highest elevation (the first in the map's order), and the land texel in the
 /// middle of the coastal ones in the map's order, both of whole-map scans on one thread (a few
 /// tens of ms at 2048).
-fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 4] {
+fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 5] {
     let size = map.size();
     let mut highest = (0, 0, 0);
     let mut high = i16::MIN;
     let mut coast = Vec::new();
     let mut rivers = Vec::new();
     let mut borders = Vec::new();
+    let mut forests = Vec::new();
+    let forest = planet_gen::biomes::table().find("Temperate forest");
     for face in 0..6 {
         for j in 0..size {
             for i in 0..size {
@@ -318,6 +324,13 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 4] {
                 // A big river (drainage 160, 1 000 texels) on land with no lake (#292).
                 if texel.elevation >= SEA_LEVEL && texel.drainage >= 160 && texel.lake == NO_LAKE {
                     rivers.push((face, i, j));
+                }
+                if Some(texel.biome) == forest
+                    && texel.elevation >= SEA_LEVEL
+                    && texel.drainage < 100
+                    && texel.lake == NO_LAKE
+                {
+                    forests.push((face, i, j));
                 }
                 if i + 1 < size && texel.elevation >= SEA_LEVEL && texel.drainage < 100 {
                     let next = map.texel(face, i + 1, j);
@@ -346,7 +359,8 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 4] {
     let coast = coast.get(coast.len() / 2).copied().unwrap_or(highest);
     let river = rivers.get(rivers.len() / 2).copied().unwrap_or(highest);
     let border = borders.get(borders.len() / 2).copied().unwrap_or(highest);
-    [highest, coast, river, border]
+    let forest = forests.get(forests.len() / 2).copied().unwrap_or(highest);
+    [highest, coast, river, border, forest]
 }
 
 /// The steep set (#295): the balls of bricks round the ground of the steepest sites, and the first
@@ -449,7 +463,7 @@ fn main() {
             "stretched"
         }
     );
-    let [highest, coast, river, border] = fixed_places(&map);
+    let [highest, coast, river, border, forest] = fixed_places(&map);
     let planet = Planet::new(map);
     let spawn = planet.spawn(options.reach);
     {
@@ -487,6 +501,10 @@ fn main() {
         {
             let at = between(&planet, border.0, border.1, border.2);
             ("border", at, ring(at))
+        },
+        {
+            let at = ground_of(&planet, forest.0, forest.1, forest.2);
+            ("forest", at, ring(at))
         },
         ("steep", steep_at, steep_bricks),
     ];

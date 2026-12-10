@@ -36,6 +36,7 @@ use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, Regions}
 use self::world::{Survey, V3, World, add, dot, frame, lat_lon, mul, norm};
 use super::run::Options;
 
+mod forests;
 mod sheet;
 mod shoot;
 mod world;
@@ -113,8 +114,9 @@ struct Shot {
     search: fn(&Tour) -> Result<Found, String>,
 }
 
-/// The shots of #239 in order (the range twice: at noon and at dusk), with #206's lake shot.
-const SHOTS: [Shot; 14] = [
+/// The shots of #239 in order (the range twice: at noon and at dusk), with #206's lake shot and
+/// the four of the Plants (#205).
+const SHOTS: [Shot; 18] = [
     Shot {
         name: "orbit",
         subject: "the whole Planet from 2.3 radii, the biggest continent facing the camera",
@@ -184,6 +186,26 @@ const SHOTS: [Shot; 14] = [
         name: "lake",
         subject: "the biggest lake from 500 m above its shore, looking across it (#206, #291)",
         search: lake,
+    },
+    Shot {
+        name: "forest floor",
+        subject: "the floor of a temperate forest at eye height, looking at a trunk 12 m away (#205)",
+        search: forests::forest_floor,
+    },
+    Shot {
+        name: "snowy conifers",
+        subject: "conifers in snow from 50 m, the tallest in the middle (#205)",
+        search: forests::snowy_conifers,
+    },
+    Shot {
+        name: "jungle canopy",
+        subject: "a jungle's canopy from 500 m up and 500 m back (#205)",
+        search: forests::jungle_canopy,
+    },
+    Shot {
+        name: "forest edge",
+        subject: "a forest's edge, with open land beside it, from 20 km and 1.5 km up (#205)",
+        search: forests::forest_edge,
     },
 ];
 
