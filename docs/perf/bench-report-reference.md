@@ -74,7 +74,7 @@ RX 570 class that the project's low end is. The process is **pinned to 4 logical
 that its threads, not only the work's, compete for 4 as on that machine (on Windows every thread; on
 Linux all but Mesa's shader disk-cache thread, which resets its own mask); the report's
 `machine.profile` says which (`pinned_cpus`, or why it was not pinned), the memory found and the
-LOD bias the client started at (1.5 at 5 GiB: the default 1.0 needs 9.7 GiB free). **A full-size
+LOD bias the client started at (1.5 at 5 GiB: the default 1.0 needs 9.7 GiB free). `speed_ramp_depth` is the depth, in levels, that ADR 0009's speed ramp ends at on that profile (#312): 3.0 on 16 threads and over (the 4090) and, as `LOW_END_DEPTH` is 3.0, on every profile today (a deeper floor would be on 4 threads and under, in steps of half a level in between: `render::lod::most_depth_for`), or `BHAYANAK_SPEED_DEPTH`'s (held to 8); it is what the 50 m/s flights of **`streaming_real_time`** were drawn at. It does not describe the stepped `streaming` section, which always runs at 3.0 (the deterministic counts do not depend on the machine). **A full-size
 real-time run of the default profile that did not start at 1.0 has `starting_bias` in
 `gates.over`**, since the gates are budgeted for 1.0; a run on fewer threads or less memory than the
 machine has (`machine.profile.lowered`) is not held to that. `--no-ray-queries` and
@@ -1721,14 +1721,15 @@ rays; those that need ray queries skip themselves, printing why, where there are
 
 ```
 {
-  "schema_version": 39,
+  "schema_version": 41,
   "build":   { "version", "commit" },          // commit: CI builds only, else null; on a PR
                                                // build it is GitHub's merge commit, not the head
   "machine": { "gpu", "device_type", "driver", "driver_info", "backend", "os", "arch",
                "timers_supported",
                "profile": { "threads", "memory_mib", "video_memory_mib", "ray_queries",
                             "found_threads", "found_memory_mib", "constrained", "pinning",
-                            "pinned_cpus", "starting_bias", "default_bias" } },  // #264
+                            "pinned_cpus", "starting_bias", "default_bias",
+                            "speed_ramp_depth" } },  // #264; #312
   "config":  { "width", "height", "output_width", "output_height", "scene", "path",
                "keyframes", "bias", "diag" },          // width, height: traced; output_*: upscaled
   "modes": {

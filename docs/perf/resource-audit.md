@@ -301,6 +301,84 @@ of a run, or appending, changes the layout the GPU reads, which the dev box has 
 Writing only the touched bricks (a lookup of only those) was tried and gained nothing. The follow-up
 for the owner: `follow` and `reband` first (8.2 to 8.5 s), and the layout of a region's run second (0.7 s).
 
+## The speed ramp from the machine (#312)
+
+ADR 0009's ramp ended at 3 levels on every machine; on the low end the scene thread (follow and
+reband 8.2 to 8.5 s of its 9.9 s, #309's entries above) could not keep up with a flight at 50 m/s,
+and the owner chose "curve from the machine" (2026-12-02). `render::lod::most_depth_for(threads)` is
+a depth between `LOW_END_DEPTH` at 4 threads and under (the low-end reference) and 3 at 16 and over
+(the 4090 PC: its curve, bands and goldens are unchanged), a line in the doublings of the threads in
+half levels. **`LOW_END_DEPTH` is 3 as built** (see the 4090's sweep below: the dev box's 5 did not
+hold on the 4090), so the curve is flat today and the mechanism is what is kept; `--profile low-end` is the floor on any machine. The stepped run has
+the ceiling's curve always. `BHAYANAK_SPEED_DEPTH` sets another depth for a fit and the report's
+`machine.profile.speed_ramp_depth` (schema 41) says which one ran. Tests: the floor, the ceiling,
+the steps and the order at 1 to 64 threads, a deeper ramp's bands in order, and the environment's
+override (`render::lod`); the stepped counts' committed hash on a 4-thread profile.
+
+**Measured** (dev box: 8 CPUs allowed, the process pinned to 4 of them with `taskset`,
+`BHAYANAK_PROFILE=low-end`, `a_full_size_run_with_no_gpu_reports_what_the_scene_thread_did`, one run
+each, the same base binary with the test-only `SPEED_DEPTH` set (since replaced by `BHAYANAK_SPEED_DEPTH`, which the printed depth follows); the box is shared with other agents and its load
+moves every count, so the 1-minute load at the start is in the table and the runs at a load of 30 to
+45 (depth 4.5, 5 and 5.5: 170, 483 and 379 frames; and 183 at 5.5 at 32) are left out). The flight at 50 m, the take-off,
+the turn, the sea-level crossing and the held path had 0 camera misses and 0 holes in every run. Camera
+misses are of `flight at 2 m`, frames under the camera, split into lag side and loader side; the
+settle is the stop's, in seconds (reband + fill).
+
+| Depth | Load at start | Camera misses (lag / loader) | Scene thread follow / pack / reband, ms | Settle, s |
+| --- | --- | --- | --- | --- |
+| 3 (before) | 9.6 | 311 (11 / 300) | 4 838 / 923 / 3 622 | 50.8 (11.6 + 39.2) |
+| 3 | 1.7 | 122 (2 / 120) | 4 091 / 1 578 / 3 901 | 65.6 (12.0 + 53.6) |
+| 3 | 6.0 | 62 (0 / 62) | 3 846 / 1 871 / 3 795 | 31.1 (6.7 + 24.4) |
+| 3.5 | 3.4 | 102 (7 / 95) | 3 491 / 1 637 / 3 836 | 36.6 (10.1 + 26.5) |
+| 4 | 7.3 | 421 (26 / 395) | 4 376 / 1 045 / 4 148 | 46.0 (22.9 + 23.0) |
+| 4 | 3.2 | 151 (9 / 142) | 3 076 / 1 326 / 3 879 | 37.9 |
+| 4.5 | 3.4 | 155 (14 / 141) | 2 947 / 1 126 / 4 073 | 38.3 (20.5 + 17.8) |
+| 5 | 8.5 | 159 (32 / 127) | 2 660 / 850 / 3 990 | 46.2 (10.4 + 35.8) |
+| 5 | 10.7 | 140 (48 / 92) | 2 759 / 782 / 4 071 | 39.6 (21.2 + 18.4) |
+| 5 | 3.2 | 120 (28 / 92) | 2 591 / 701 / 3 928 | 38.5 (20.3 + 18.2) |
+| 5 (then the machine's depth) | 5.6 | 141 (48 / 93) | 2 775 / 744 / 4 060 | 39.2 (20.7 + 18.5) |
+| 5.5 | 3.4 | 207 (93 / 114) | 2 456 / 530 / 3 910 | 39.0 |
+| 6 | 11.9 | 204 (200 / 4) | 4 095 / 575 / 4 818 | 70.2 (12.4 + 57.8) |
+
+**Re-check on main after #292 (generator 12, `ba0b329`), a quiet box (load 3 to 4), same method:** depth 3 85 camera misses (2 / 83), settle 33.6 s (7.8 + 25.8); depth 5 141 (30 / 111), settle 42.4 s (23.3 + 19.0). Other paths 0 and holes 0 in both. The same shape as before the rebase: on a quiet box 5 is not better than 3 (the spread of the quiet runs at 3 was 62 to 122); the case for 5 is the loaded one (311 at 3, 140 to 159 at 5), and the 4090's sweep decides. (The r3 run's `speed ramp ends at 5` line printed the machine's depth: the test-only `SPEED_DEPTH` that set 3 for it was not read by the print. That knob is gone and the print follows `BHAYANAK_SPEED_DEPTH`.)
+
+What it says: **the follow shortens with the depth** (4.8 s at 3, 2.5 to 2.9 s at 5), but **the camera
+misses do not fall with it on a quiet box** (62 and 122 at 3, 120 at 5, 151 to 207 between and
+beyond), and **fall to under half on a loaded one** (311 at 3, 140 to 159 at 5), which is the low-end
+CPU's case: the scene thread there has half a core. At 5 the loader's queue is empty (mean 75, against
+3 200 at 3) and the late misses of depth 3 (seconds 7 and 8 of the flight, the loader's one worker at
+100%) are gone; early ones come in their place, in seconds 1 to 5, **while the scene thread's reband is
+at 70% of its time** (`reband` 670 to 760 ms in each of those seconds, the nodes of the change listed
+and parked, `Selection::park_relook`, so those under the camera cannot split until the relook reaches
+them) and are gone when the reband ends. At 5.5 and 6 the lag side is most of the misses (level 0 is
+within 1.6 m of the camera at 6, the scene a frame or two behind it). **Zero is not reached on this box
+at any depth.** The dev box suggested 5 as the depth that is within the spread of 3 on a quiet box and half
+of it on a loaded one. The settle is not longer with the depth (3: 31 to 66 s, 5: 38 to 46 s, `fill_s`
+being the loader's one worker).
+
+**Follow-up (#312 review, for #230): the line between 4 and 16 threads is unmeasured.** Only the two ends are fitted (the dev box's 4 threads; the 4090's 16 and over keep the old curve); 8 threads getting 4 levels is interpolation. And the thread count stands in for two different things: the loader's capacity (workers: `machine::loader_workers()`) and the scene thread's speed (one thread whatever the count, and its clock is not the count's). The candidate is an adaptive curve, driven by how the scene thread keeps up (its follow and reband time against the frame's, or the camera misses it is causing), which needs no machine table; it belongs with #230. The owner accepts the line for now. The relook's order is #351.
+
+**The 4090's sweep (2026-12-10, head `2a91e06`, `--profile low-end`, real-time streaming, depth set with `BHAYANAK_SPEED_DEPTH`), and what it decided.**
+
+| Depth (`BHAYANAK_SPEED_DEPTH`) | `flight at 2 m` camera soft-miss frames, 4090, `--profile low-end` |
+| --- | --- |
+| 3 | 62 to 66 |
+| 4 | 85 to 123 |
+| 5 | 72 to 80 |
+| 6 | not run: the trend ruled it out |
+
+Default profile, same head (`2a91e06`): exit 0, every gate within, `speed_ramp_depth` 3.0.
+
+The 4090 reverses the dev box's reading: on the 4090's low-end run **depth 3 is the best measured**, and 4 and 5 are worse (a deeper ramp costs the relook of a change of depth more than it saves the loader). So `LOW_END_DEPTH` is 3 (the floor equals the ceiling), the dev box's 5 is not used, and the dev box's no-GPU run is a poor proxy for this choice (it cannot tell the scene thread's relook from the loader's). Depth 6 was not run. Zero is not reached at any depth; the follow-up is the relook's order (#351). Perf is recorded, not gating (owner, 2026-12-10).
+
+**For the owner, not done:** the relook of a change of depth parks the split nodes nearest the
+camera last (coarsest first), which is what the 2 m flight's early misses at depth 4 and over look
+like; fixing it is the scene thread's relook order and not the curve.
+
+**What the 4090 has to report** (the low-end run, the full-size real-time run): see the PR's list of
+commands, and `streaming_real_time.gates.over`, `camera_soft_miss_frames` per flight, `settle_s`
+(limit 55) and `machine.profile.speed_ramp_depth`.
+
 ## Not fixed: what is not cheap, and what it measured
 
 For the owner. None is filed (the ticket said to list them).
