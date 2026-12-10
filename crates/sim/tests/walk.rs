@@ -1466,7 +1466,8 @@ fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_an
 /// the ground that the old fixed rate made, so it goes at 50 m/s and not at 17, and the run ends
 /// further on. The walking tests' goldens did not change. The ground is made with the ceiling
 /// pinned ([`PINNED_CEILING`]), so that the run does not depend on the machine's threads.
-const GOLDEN_MODES: u64 = 0xe1bf_2d9c_c7b4_5479;
+/// Remade again for #295's ground (generator 15: it was `0xe1bf_2d9c_c7b4_5479` on generator 14's).
+const GOLDEN_MODES: u64 = 0x664f_344d_5318_2894;
 
 /// FNV-1a over the bits of the state: the position, the velocity and the stamina, the mode and the
 /// two flags.
