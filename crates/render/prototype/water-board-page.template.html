@@ -81,7 +81,7 @@ textarea.note:focus, button:focus-visible, input:focus-visible, select:focus-vis
 pre.values { margin: 0; font: 12px/1.5 var(--font-mono); white-space: pre-wrap; background: var(--bg); border-radius: 6px; padding: 8px; }
 .btn { font: 600 13px var(--font-body); border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
 .btn.ghost { background: transparent; color: var(--accent); }
-.parts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.parts { display: grid; grid-template-columns: 1fr; gap: 6px; }
 .parts label { grid-template-columns: 70px 1fr; }
 
 /* variant legend */
@@ -106,6 +106,7 @@ pre.values { margin: 0; font: 12px/1.5 var(--font-mono); white-space: pre-wrap; 
 .lightbox { position: fixed; inset: 0; background: rgba(10,9,14,.88); display: grid; place-items: center; z-index: 20;
   padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
 .lightbox img { max-width: 100%; max-height: 90vh; border-radius: 8px; }
+.lightbox[hidden] { display: none; }
 .export textarea { width: 100%; box-sizing: border-box; min-height: 120px; font: 12px var(--font-mono); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
 </style>
