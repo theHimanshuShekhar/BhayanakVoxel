@@ -268,6 +268,23 @@ enum Shape {
     },
 }
 
+impl Shape {
+    /// A sphere (centre, radius) that holds the shape at level 0.
+    fn sphere(&self) -> ([f64; 3], f64) {
+        match *self {
+            Shape::Limb { a, ab, ra, rb, .. } => {
+                (plus(a, ab, 0.5), 0.5 * distance(ab) + ra.max(rb))
+            }
+            Shape::Blob { c, r } => (c, r[0].max(r[1]).max(r[2])),
+            Shape::Cone {
+                base,
+                height,
+                radius,
+            } => (base, (height * height + radius * radius).sqrt()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Prim {
     shape: Shape,
@@ -812,7 +829,17 @@ impl Tree {
     /// [`Tree::claim`] without the early answer that the point is beyond the tree's bound: what
     /// the shapes say, which the tests hold the bound to.
     fn parts(&self, p: [f64; 3], size: f64) -> Option<(Material, bool)> {
-        for prim in &self.prims {
+        self.parts_of(0..self.prims.len(), p, size)
+    }
+
+    /// What the shapes numbered `which` (in order) say of the point `p`, a Voxel `size` wide.
+    fn parts_of(
+        &self,
+        which: impl Iterator<Item = usize>,
+        p: [f64; 3],
+        size: f64,
+    ) -> Option<(Material, bool)> {
+        for prim in which.map(|k| &self.prims[k]) {
             if size > 1.0 && prim.width * 8.0 < size {
                 continue;
             }
@@ -832,6 +859,23 @@ impl Tree {
         None
     }
 
+    /// The numbers of the shapes that can be at a point of the box from `low` to `high`, or a
+    /// Voxel `size` wide above one (snow looks a Voxel up), in order: the others are left out
+    /// without changing what any point says, because a shape is within a sphere that this tests
+    /// with 2 Voxels to spare (a part is at least half a Voxel wide, and a trunk's base goes down
+    /// a Voxel).
+    fn shapes_in(&self, low: [f64; 3], high: [f64; 3], size: f64, live: &mut Vec<usize>) {
+        live.clear();
+        let slack = 3.0 * size;
+        for (k, prim) in self.prims.iter().enumerate() {
+            let (c, r) = prim.shape.sphere();
+            let near = distance(std::array::from_fn(|a| c[a].clamp(low[a], high[a]) - c[a]));
+            if near <= r + slack {
+                live.push(k);
+            }
+        }
+    }
+
     /// The Material of the tree at `p`, a Voxel `size` wide: [`Tree::claim`], and snow on a leaf
     /// with nothing of the tree above it if the ground is snow.
     fn material_at(&self, p: [f64; 3], size: f64) -> Option<Material> {
@@ -839,6 +883,26 @@ impl Tree {
         if leaf && self.snowy {
             let above = plus(p, self.frame[2], size.max(1.0));
             if self.claim(above, size).is_none() {
+                return Some(SNOW);
+            }
+        }
+        Some(material)
+    }
+
+    /// [`Tree::material_at`] among the shapes numbered `live` (see [`Tree::shapes_in`]).
+    fn material_among(&self, live: &[usize], p: [f64; 3], size: f64) -> Option<Material> {
+        let d = minus(p, self.anchor);
+        let reach = self.bound + 1.5 * size;
+        if dot(d, d) > reach * reach {
+            return None;
+        }
+        let (material, leaf) = self.parts_of(live.iter().copied(), p, size)?;
+        if leaf && self.snowy {
+            let above = plus(p, self.frame[2], size.max(1.0));
+            let d = minus(above, self.anchor);
+            if dot(d, d) > reach * reach
+                || self.parts_of(live.iter().copied(), above, size).is_none()
+            {
                 return Some(SNOW);
             }
         }
@@ -859,15 +923,23 @@ impl Square for f64 {
 
 // ---- The sites ----------------------------------------------------------------------------
 
-/// How many cubes of sites a thread keeps, direct-mapped by the cube.
+/// How many cubes of sites with Plants a thread keeps, direct-mapped by the cube.
 const KEPT: usize = 4096;
 
+/// How many cubes of sites without Plants a thread remembers, direct-mapped by the cube: most of
+/// the cubes a brick asks about are air or rock, and a Plant's reach is tall, so a brick asks
+/// about a hundred of them; a cube costs 32 bytes here and so 2 MiB a thread.
+const KEPT_EMPTY: usize = 1 << 16;
+
 type Slot = Option<(u64, [i32; 3], Arc<Vec<Tree>>)>;
+type EmptySlot = Option<(u64, [i32; 3])>;
 
 thread_local! {
-    /// The cubes of sites this thread made last. It only saves work: a cube is the same however
-    /// it is got.
+    /// The cubes of sites with Plants this thread made last. It only saves work: a cube is the
+    /// same however it is got.
     static CUBES: RefCell<Vec<Slot>> = const { RefCell::new(Vec::new()) };
+    /// The cubes of sites that this thread found to have none, by Planet and cube.
+    static EMPTY: RefCell<Vec<EmptySlot>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The index along an axis of the cube of sites that holds the coordinate `c`.
@@ -976,8 +1048,7 @@ impl Planet {
         for z in first[2]..=last[2] {
             for y in first[1]..=last[1] {
                 for x in first[0]..=last[0] {
-                    let trees = self.trees_in([x, y, z]);
-                    if !trees.is_empty() {
+                    if let Some(trees) = self.trees_in([x, y, z]) {
                         cubes.push(trees);
                     }
                 }
@@ -986,10 +1057,12 @@ impl Planet {
         cubes
     }
 
-    /// The Plants anchored in the cube `cube` of sites, from this thread's kept cubes or made.
-    fn trees_in(&self, cube: [i32; 3]) -> Arc<Vec<Tree>> {
+    /// The Plants anchored in the cube `cube` of sites, from this thread's kept cubes or made:
+    /// `None` if there are none.
+    fn trees_in(&self, cube: [i32; 3]) -> Option<Arc<Vec<Tree>>> {
         let id = self.caves.id();
-        let at = (crate::hash(id, cube) % KEPT as u64) as usize;
+        let hash = crate::hash(id, cube);
+        let at = (hash % KEPT as u64) as usize;
         let kept = CUBES.with(|kept| {
             kept.borrow()
                 .get(at)
@@ -997,18 +1070,40 @@ impl Planet {
                 .filter(|(planet, held, _)| *planet == id && *held == cube)
                 .map(|(.., made)| made.clone())
         });
-        if let Some(kept) = kept {
+        if kept.is_some() {
             return kept;
         }
-        let made = Arc::new(self.make_trees(cube));
-        CUBES.with(|kept| {
-            let mut kept = kept.borrow_mut();
-            if kept.is_empty() {
-                kept.resize(KEPT, None);
-            }
-            kept[at] = Some((id, cube, made.clone()));
+        let none = (hash >> 20) as usize % KEPT_EMPTY;
+        let known_empty = EMPTY.with(|empty| {
+            empty
+                .borrow()
+                .get(none)
+                .is_some_and(|slot| *slot == Some((id, cube)))
         });
-        made
+        if known_empty {
+            return None;
+        }
+        let made = self.make_trees(cube);
+        if made.is_empty() {
+            EMPTY.with(|empty| {
+                let mut empty = empty.borrow_mut();
+                if empty.is_empty() {
+                    empty.resize(KEPT_EMPTY, None);
+                }
+                empty[none] = Some((id, cube));
+            });
+            None
+        } else {
+            let made = Arc::new(made);
+            CUBES.with(|kept| {
+                let mut kept = kept.borrow_mut();
+                if kept.is_empty() {
+                    kept.resize(KEPT, None);
+                }
+                kept[at] = Some((id, cube, made.clone()));
+            });
+            Some(made)
+        }
     }
 
     /// Makes the Plants anchored in the cube: nothing in it depends on the order it is asked in,
@@ -1245,7 +1340,12 @@ impl Planet {
             .flat_map(|cube| cube.iter())
             .filter(|t| t.reaches(reach_low, reach_high, size))
             .collect();
+        let mut live = Vec::new();
         for tree in near {
+            tree.shapes_in(low, high, size, &mut live);
+            if live.is_empty() {
+                continue;
+            }
             // The Voxels that the tree's bound can touch.
             let range = |a: usize| {
                 let reach = tree.bound + 1.5 * size;
@@ -1261,7 +1361,8 @@ impl Planet {
                         if brick.get(local).is_some() {
                             continue;
                         }
-                        if let Some(material) = tree.material_at(samples.at(local), size) {
+                        if let Some(material) = tree.material_among(&live, samples.at(local), size)
+                        {
                             brick.set(local, Some(material));
                         }
                     }
