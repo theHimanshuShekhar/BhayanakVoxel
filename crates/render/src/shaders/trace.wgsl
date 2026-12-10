@@ -79,7 +79,17 @@ struct Hit {
     // inside it that the hit is in: on the face the ray entered through.
     voxel: vec3<i32>,
     material: u32,
+    // The water entry of the brick the hit is in (`water_entry`, #366): the four bytes that
+    // `WaterEntry::pack` makes, or NO_WATER for a brick without one (or a hit in a region or a brick of
+    // one Material). A look only: nothing in the walk reads it.
+    water: u32,
 }
+
+// `Hit.water` of a hit in a brick that has no water entry. The top byte of a real entry has its
+// three reserved bits clear, so no entry is this.
+const NO_WATER = 0xffffffffu;
+// Bit 31 of a mixed brick's header: the last word of its record is a water entry (scene.rs).
+const WATER_FLAG = 0x80000000u;
 
 fn hash_region(key: vec3<i32>) -> u32 {
     let k = bitcast<vec3<u32>>(key);
@@ -162,9 +172,22 @@ fn mixed_material(at: u32, bit: u32) -> u32 {
     return (bricks[palette + index / 2u] >> ((index % 2u) * 16u)) & 0xffffu;
 }
 
+// The water entry of the mixed brick at `at` in `bricks`, or NO_WATER: the word after the palette's
+// indices, which are 16 words for each bit of an index (512 Voxels).
+fn water_entry(at: u32) -> u32 {
+    let header = bricks[at + 16u];
+    if (header & WATER_FLAG) == 0u {
+        return NO_WATER;
+    }
+    let bits = header_bits(header);
+    let indices = at + 17u + (header_palette_len(header) + 1u) / 2u;
+    return bricks[indices + 16u * bits];
+}
+
 fn miss() -> Hit {
     var h: Hit;
     h.hit = false;
+    h.water = NO_WATER;
     return h;
 }
 
@@ -176,6 +199,7 @@ fn hit_at(ray: Ray, t: f32, normal: vec3<f32>, voxel: vec3<i32>, material: u32) 
     h.normal = normal;
     h.voxel = voxel;
     h.material = material;
+    h.water = NO_WATER;
     return h;
 }
 
@@ -240,7 +264,9 @@ fn walk_brick(ray: Ray, w: Walk, level: u32, entry: u32, brick: vec3<i32>, first
         let local = vec3<u32>(voxel - origin);
         let bit = local.x | (local.y << 3u) | (local.z << 6u);
         if ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u {
-            return hit_level_voxel(ray, w, level, t, normal, voxel, mixed_material(entry, bit));
+            var h = hit_level_voxel(ray, w, level, t, normal, voxel, mixed_material(entry, bit));
+            h.water = water_entry(entry);
+            return h;
         }
         let axis = first_axis(next);
         t = min3(next);

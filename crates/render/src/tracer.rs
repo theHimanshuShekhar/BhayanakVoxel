@@ -2,7 +2,7 @@
 //! Windowed and offscreen rendering share this, so the golden image test exercises the same
 //! code path the window does.
 
-use brick_store::BrickCoord;
+use brick_store::{BrickCoord, WaterEntry};
 use bytemuck::{Pod, Zeroable};
 use materials::MaterialTable;
 use wgpu::util::DeviceExt;
@@ -3354,7 +3354,7 @@ impl Tracer {
             contents: bytemuck::cast_slice(&input),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let hits_size = (rays.len() * 3 * 16) as u64;
+        let hits_size = (rays.len() * 4 * 16) as u64;
         let hits_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("probe hits"),
             size: hits_size,
@@ -3408,7 +3408,7 @@ impl Tracer {
         let bytes = crate::read_buffer(device, queue, encoder, &hits_buffer, hits_size);
         let words: &[[u32; 4]] = bytemuck::cast_slice(&bytes);
         words
-            .chunks(3)
+            .chunks(4)
             .map(|c| {
                 let float = |w: u32| f32::from_bits(w);
                 (c[1][3] == 1).then(|| Hit {
@@ -3417,6 +3417,8 @@ impl Tracer {
                     normal: [float(c[1][0]), float(c[1][1]), float(c[1][2])].map(|n| n as i32),
                     voxel: [c[2][0] as i32, c[2][1] as i32, c[2][2] as i32],
                     material: c[2][3] as u16,
+                    // A real entry's top byte has its three reserved bits clear, NO_WATER's does not.
+                    water: (c[3][0] != u32::MAX).then(|| WaterEntry::unpack(c[3][0])),
                 })
             })
             .collect()

@@ -3,8 +3,8 @@
 
 // Three vec4s per ray: its cell (as i32 bits), origin and direction (w unused).
 @group(1) @binding(0) var<storage, read> probe_rays: array<vec4<f32>>;
-// Three vec4s per ray, as raw bits: position and t; normal and 1 for a hit (0 for a miss);
-// Voxel and Material.
+// Four vec4s per ray, as raw bits: position and t; normal and 1 for a hit (0 for a miss);
+// Voxel and Material; the hit's water entry (`Hit.water`, NO_WATER for none) and three unused.
 @group(1) @binding(1) var<storage, read_write> probe_hits: array<vec4<u32>>;
 
 @compute @workgroup_size(64)
@@ -21,7 +21,8 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = bitcast<vec3<u32>>(h.position);
     let n = bitcast<vec3<u32>>(h.normal);
     let v = bitcast<vec3<u32>>(h.voxel);
-    probe_hits[id.x * 3u] = vec4<u32>(p, bitcast<u32>(h.t));
-    probe_hits[id.x * 3u + 1u] = vec4<u32>(n, select(0u, 1u, h.hit));
-    probe_hits[id.x * 3u + 2u] = vec4<u32>(v, h.material);
+    probe_hits[id.x * 4u] = vec4<u32>(p, bitcast<u32>(h.t));
+    probe_hits[id.x * 4u + 1u] = vec4<u32>(n, select(0u, 1u, h.hit));
+    probe_hits[id.x * 4u + 2u] = vec4<u32>(v, h.material);
+    probe_hits[id.x * 4u + 3u] = vec4<u32>(h.water, 0u, 0u, 0u);
 }
