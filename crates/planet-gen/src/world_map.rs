@@ -310,6 +310,16 @@ pub struct Fields {
     pub drainage: f64,
 }
 
+/// What the ridged detail layer reads of the ground at a place (#295): see [`WorldMap::grain_at`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Grain {
+    /// The map's elevation there, in Voxels (as [`WorldMap::elevation_at`]).
+    pub elevation: f64,
+    /// The slope: the gradient of the elevation along the ground, uphill, in Voxels of rise over
+    /// Voxels of run, so its length is the steepness.
+    pub slope: [f64; 3],
+}
+
 /// Bounds on [`Fields`] over a box.
 #[derive(Clone, Copy, Debug)]
 pub struct FieldRange {
@@ -891,6 +901,93 @@ impl WorldMap {
             lerp(at(0, 1), at(1, 1), fx),
             fy,
         )
+    }
+
+    /// The elevation and the slope of the ground along `direction`: the elevation bilinear between
+    /// the texel centres, as [`WorldMap::elevation_at`], and the slope as a vector along the ground
+    /// that is the bilinear blend of the four texel centres' around the point, each made in its own
+    /// texel's frame ([`WorldMap::texel_slope`]). So the direction of the slope is continuous
+    /// across the texels' borders (a stored direction per texel, or the gradient of the bilinear
+    /// elevation, jumps at them), and across the faces' edges, where a texel centre has the same
+    /// slope from either face. Pure `+ - * /` and `sqrt`, so the same on every machine (#295).
+    pub(crate) fn grain_at(&self, direction: [f64; 3]) -> Grain {
+        let (face, x, y) = position(self.size, direction);
+        let (x, y) = (x - 0.5, y - 0.5);
+        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (fx, fy) = (x - f64::from(i), y - f64::from(j));
+        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        let elevation = |di, dj| self.elevation_beyond(face, i + di, j + dj);
+        let slope = |di, dj| self.slope_beyond(face, i + di, j + dj);
+        let (s00, s10, s01, s11) = (slope(0, 0), slope(1, 0), slope(0, 1), slope(1, 1));
+        Grain {
+            elevation: lerp(
+                lerp(elevation(0, 0), elevation(1, 0), fx),
+                lerp(elevation(0, 1), elevation(1, 1), fx),
+                fy,
+            ),
+            slope: std::array::from_fn(|k| {
+                lerp(lerp(s00[k], s10[k], fx), lerp(s01[k], s11[k], fx), fy)
+            }),
+        }
+    }
+
+    /// The slope of the ground at texel `(i, j)` of `face` as [`WorldMap::fields_beyond`] reads the
+    /// texel, where either may be one beyond the face's edge: the texel across it, and at a cube
+    /// corner the mean of the three around it.
+    fn slope_beyond(&self, face: usize, i: i32, j: i32) -> [f64; 3] {
+        let last = self.size as i32 - 1;
+        let (inner_i, inner_j) = (i.clamp(0, last), j.clamp(0, last));
+        let (ci, cj) = (inner_i as u32, inner_j as u32);
+        let inner = self.texel_slope(face, ci, cj);
+        let across = |side: usize| {
+            let (f, a, b) = step(self.size, face, ci, cj, side);
+            self.texel_slope(f, a, b)
+        };
+        match (i != inner_i, j != inner_j) {
+            (false, false) => inner,
+            (true, false) => across(usize::from(i > 0)),
+            (false, true) => across(2 + usize::from(j > 0)),
+            (true, true) => {
+                let (a, b) = (across(usize::from(i > 0)), across(2 + usize::from(j > 0)));
+                std::array::from_fn(|k| (inner[k] + a[k] + b[k]) / 3.0)
+            }
+        }
+    }
+
+    /// The slope of the ground at the centre of texel `(i, j)` of `face`, as a vector along the
+    /// ground in Voxels of rise per Voxel: from the central differences of the elevation one texel
+    /// either way along the face's axes (reaching across the face's edge to the texel there, which
+    /// is the one the plane continued puts there), turned into a vector by the metric of the face's
+    /// mapping at the centre (the tangents are central differences too). It is made in the texel's
+    /// own face, so it is the same from every face that reads the texel.
+    fn texel_slope(&self, face: usize, i: u32, j: u32) -> [f64; 3] {
+        let (fi, fj) = (f64::from(i), f64::from(j));
+        let at = |di: i32, dj: i32| self.elevation_beyond(face, i as i32 + di, j as i32 + dj);
+        let (dx, dy) = ((at(1, 0) - at(-1, 0)) * 0.5, (at(0, 1) - at(0, -1)) * 0.5);
+        // The tangent vectors of the face's mapping at the centre, per texel along each axis, in
+        // Voxels at sea level.
+        let radius = f64::from(self.radius);
+        let tangent = |a: [f64; 3], b: [f64; 3]| {
+            std::array::from_fn::<f64, 3, _>(|k| (a[k] - b[k]) * 0.5 * radius)
+        };
+        let ex = tangent(
+            node(self.size, face, fi + 1.0, fj),
+            node(self.size, face, fi - 1.0, fj),
+        );
+        let ey = tangent(
+            node(self.size, face, fi, fj + 1.0),
+            node(self.size, face, fi, fj - 1.0),
+        );
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let (a11, a12, a22) = (dot(ex, ex), dot(ex, ey), dot(ey, ey));
+        let det = a11 * a22 - a12 * a12;
+        if det.abs() < 1e-12 {
+            return [0.0; 3];
+        }
+        // The vector in the span of `ex` and `ey` whose dot with each is the elevation's change
+        // along it.
+        let (u, w) = ((dx * a22 - dy * a12) / det, (dy * a11 - dx * a12) / det);
+        std::array::from_fn(|k| u * ex[k] + w * ey[k])
     }
 
     /// The elevation of texel `(i, j)` of `face`, where either may be one beyond the face's edge.
@@ -1786,6 +1883,95 @@ mod tests {
                 (0..map.size()).map(move |i| (face, i, j, map.texel(face, i, j)))
             })
         })
+    }
+
+    /// The slope of the ground (#295) is along the ground, agrees with the elevation's change
+    /// along it to the smoothing of a central difference, and does not jump across a texel's
+    /// border, where the elevation's own gradient does.
+    #[test]
+    fn the_grain_is_along_the_ground_follows_the_elevation_and_is_continuous() {
+        let map = map();
+        let (mut steep, mut checked, mut worst_jump) = (0, 0, 0.0f64);
+        for face in 0..6 {
+            for j in (2..map.size() - 2).step_by(5) {
+                for i in (2..map.size() - 2).step_by(5) {
+                    let d = map.texel_direction(face, i, j);
+                    let grain = map.grain_at(d);
+                    assert!((grain.elevation - map.elevation_at(d)).abs() < 1e-6);
+                    // Along the ground: the part of it along the vertical is the chord's against
+                    // the arc of a texel, a few thousandths of its length at the test radius.
+                    let up_part: f64 = (0..3).map(|k| grain.slope[k] * d[k]).sum();
+                    let length = crate::distance(grain.slope);
+                    assert!(up_part.abs() <= 1e-2 * length + 1e-9, "{up_part} {length}");
+                    // Across the border of the texel (a hair either side) it is the same.
+                    for (di, dj) in [(0.5, 0.0), (0.0, 0.5)] {
+                        let at = |eps: f64| {
+                            let (fi, fj) = (
+                                f64::from(i) + di + eps * di * 2.0,
+                                f64::from(j) + dj + eps * dj * 2.0,
+                            );
+                            map.grain_at(node(map.size(), face, fi, fj))
+                        };
+                        let (a, b) = (at(-1e-7), at(1e-7));
+                        let jump = (0..3)
+                            .map(|k| (a.slope[k] - b.slope[k]).abs())
+                            .fold(0.0, f64::max);
+                        worst_jump = worst_jump.max(jump);
+                    }
+                    steep += i32::from(length > 0.1);
+                    checked += 1;
+                }
+            }
+        }
+        assert!(steep > 20 && checked > 1000, "{steep} {checked}");
+        assert!(worst_jump < 1e-4, "{worst_jump}");
+    }
+
+    /// The pairs of directions a hair either side of every face's edges, at `along` positions
+    /// along each, and at the cube corners: the edge is at `-0.5` and `size - 0.5` in texels.
+    fn across_the_edges(map: &WorldMap, along: usize) -> Vec<([f64; 3], [f64; 3])> {
+        let size = f64::from(map.size());
+        let edges = [-0.5, size - 0.5];
+        let mut pairs = Vec::new();
+        for face in 0..6 {
+            for &edge in &edges {
+                for k in 0..=along {
+                    let t = -0.5 + size * k as f64 / along as f64;
+                    let eps = 1e-9;
+                    // Across an edge in `i` (and `j` along it), and in `j`.
+                    pairs.push((
+                        node(map.size(), face, edge - eps, t),
+                        node(map.size(), face, edge + eps, t),
+                    ));
+                    pairs.push((
+                        node(map.size(), face, t, edge - eps),
+                        node(map.size(), face, t, edge + eps),
+                    ));
+                }
+            }
+        }
+        pairs
+    }
+
+    /// The slope does not jump across the edges of the cube's faces (#295): where a texel centre
+    /// is read from either face it has one slope, and the blend of four of them is continuous. It
+    /// is as continuous as inside a face, which it is held to.
+    #[test]
+    fn the_grain_is_continuous_across_the_edges_of_the_cube_and_at_its_corners() {
+        let map = map();
+        let (mut worst, mut checked, mut steep) = (0.0f64, 0, 0);
+        for (a, b) in across_the_edges(map, 300) {
+            let (ga, gb) = (map.grain_at(a), map.grain_at(b));
+            let length = crate::distance(ga.slope).max(crate::distance(gb.slope));
+            let jump = crate::distance(std::array::from_fn(|k| ga.slope[k] - gb.slope[k]));
+            // Relative to the slope where there is one, else (a flat texel) to 0.1.
+            worst = worst.max(jump / length.max(0.1));
+            assert!((ga.elevation - gb.elevation).abs() < 1e-3, "{ga:?} {gb:?}");
+            steep += i32::from(length > 0.1);
+            checked += 1;
+        }
+        assert!(steep > 100 && checked > 3_000, "{steep} {checked}");
+        assert!(worst < 1e-3, "{worst}");
     }
 
     #[test]

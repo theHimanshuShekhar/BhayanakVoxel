@@ -87,8 +87,15 @@ fn slope(planet: &Planet, sites: &[CrystalSite]) -> Keyframe {
     let site = sites
         .iter()
         // Not white ([`WHITE_CRYSTAL`]): white has no hue for the check below to find, and the longest
-        // of the ground clusters of the 12 km column (#287) is one.
-        .filter(|s| s.place == Place::Ground && s.material.0 != WHITE_CRYSTAL)
+        // of the ground clusters of the 12 km column (#287) is one. Not magenta either
+        // ([`MAGENTA_CRYSTAL`]): at generator 15 the longest cluster (they are all at the 32 m cap,
+        // so the longest is the one furthest on in x) is one, on snow, where its glow is a pale pink
+        // that is 0 of the 289 pixels at the middle over the spread.
+        .filter(|s| {
+            s.place == Place::Ground
+                && s.material.0 != WHITE_CRYSTAL
+                && s.material.0 != MAGENTA_CRYSTAL
+        })
         .max_by(|a, b| {
             a.length
                 .total_cmp(&b.length)
@@ -242,6 +249,9 @@ fn mse(a: &Image, b: &Image) -> f64 {
 
 /// The Material of the white crystal, which has no hue for [`crystal_pixels_at_the_centre`] to find.
 const WHITE_CRYSTAL: u16 = 62;
+
+/// The Material of the magenta crystal, whose glow on snow is a pale pink (see `slope`).
+const MAGENTA_CRYSTAL: u16 = 59;
 
 /// How far apart the brightest and dimmest channel of a pixel are for it to be a crystal's colour:
 /// a crystal hue reaches 115 to 118 in the views before the 12 km column of #287 and 70 to 90 in

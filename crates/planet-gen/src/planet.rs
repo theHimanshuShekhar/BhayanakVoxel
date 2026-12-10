@@ -87,6 +87,8 @@ pub const STRATA_DEPTH: i32 = voxels(48.0);
 
 /// The detail's reach, in Voxels, rounded up: how far it moves the ground from the map's.
 const DETAIL_REACH: i32 = detail::REACH as i32 + 1;
+/// The least the detail lowers the ground, in Voxels: without the ridged layer, which only raises it.
+const DETAIL_REACH_DOWN: i32 = detail::REACH_DOWN as i32 + 1;
 
 /// Radius of the molten core of a Planet of `radius` Voxels, in Voxels.
 pub const fn molten_radius(radius: i32) -> i32 {
@@ -101,7 +103,7 @@ pub const fn interior_radius(radius: i32) -> i32 {
 
 /// [`interior_radius`] for a ground that goes as low as `relief` says (#242).
 pub const fn interior_radius_for(radius: i32, relief: Relief) -> i32 {
-    radius - relief.trench - DETAIL_REACH - STRATA_DEPTH
+    radius - relief.trench - DETAIL_REACH_DOWN - STRATA_DEPTH
 }
 
 /// Every Voxel of a Planet of `radius` Voxels is within this many Voxels of its centre: sea
@@ -382,6 +384,25 @@ impl fmt::Debug for Planet {
     }
 }
 
+/// The square that holds a region's ring (see [`Planet::ring_corners`]).
+struct RingSquare {
+    point: [f64; 3],
+    ahead: [f64; 3],
+    aside: [f64; 3],
+    half: f64,
+}
+
+impl RingSquare {
+    /// The point `s` ahead and `t` aside of the ring's centre, in the tangent plane.
+    fn at(&self, s: f64, t: f64) -> [f64; 3] {
+        std::array::from_fn(|a| self.point[a] + self.ahead[a] * s + self.aside[a] * t)
+    }
+}
+
+/// The tiles along an axis of the ring's square that its height bounds are taken over
+/// ([`Planet::heights_near`]): 64 evaluations once per region, 0.2 to 1.1 ms.
+const RING_TILES: usize = 8;
+
 impl Planet {
     /// The Planet of `map`, whose seed and radius are the Planet's: the radius is the map's, a
     /// value, so Planets of different radii can be made in one process. The caves its seed grows
@@ -476,7 +497,9 @@ impl Planet {
         size: f64,
         cache: &mut detail::Cache,
     ) -> rivers::Shaped {
-        let detail = self.detail.height(point, radius, fields, size, cache);
+        let detail = self
+            .detail
+            .height(&self.map, point, radius, fields, size, cache);
         match cache.near(&self.map, point, size) {
             Some(near) => near.shape(point, fields.elevation, detail, size),
             None => rivers::Shaped {
@@ -522,7 +545,7 @@ impl Planet {
     ) -> rivers::Bounds {
         let fields = self.map.field_range(corners);
         let (low, high) = fields.elevation;
-        let (below, above) = self.detail.bounds(corners, size, fields);
+        let (below, above) = self.detail.bounds(&self.map, corners, size, fields);
         match near.map(|near| near.bounds(corners, fields.elevation, (below, above))) {
             Some(b) if b.reached => b,
             _ => rivers::Bounds {
@@ -1067,8 +1090,21 @@ impl Planet {
     /// Bounds `(lowest, highest)` on the ground's height above sea level within `reach` Voxels
     /// of the line from the centre through `point`, which is near the ground, detail and all. The
     /// whole Planet's bounds if that is not over one face of the world map.
+    ///
+    /// It is the union of the bounds over [`RING_TILES`] squared tiles of the ring's square, not
+    /// the bounds over the one wide box: the detail's bounds over a box hundreds of lattice points
+    /// wide are the sum of the octaves' own worst cases, many times the ground's own variation
+    /// (the range's was 60.9 m for 6.9 m of ground, against `main`'s 24.1 for 10.6), and that
+    /// slack is the brick sets' excess: it sets how high and how deep the region's bricks go
+    /// (#295). A tile is two or three lattice points wide, which the detail bounds tightly.
     fn heights_near(&self, point: [f64; 3], reach: i32) -> (f64, f64) {
-        self.ground_range(&Self::ring_corners(point, reach), 1.0)
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for tile in Self::ring_tiles(point, reach) {
+            let (l, h) = self.ground_range(&tile, 1.0);
+            low = low.min(l);
+            high = high.max(h);
+        }
+        (low, high)
     }
 
     /// The corners of a square that holds the circle of `reach` Voxels round `point`, with room
@@ -1076,11 +1112,39 @@ impl Planet {
     /// fan out a little with height, but the ground's top is only about 1.003 times as far out as
     /// the bottom of the strata, so the factor of 1.1 is generous slack.
     fn ring_corners(point: [f64; 3], reach: i32) -> [[f64; 3]; 4] {
+        let square = Self::ring_square(point, reach);
+        let half = square.half;
+        [(-half, -half), (half, -half), (-half, half), (half, half)].map(|(s, t)| square.at(s, t))
+    }
+
+    /// The ring's square: the point, the two tangent directions and the half-side.
+    fn ring_square(point: [f64; 3], reach: i32) -> RingSquare {
         let up = point.map(|c| c / distance(point));
         let (ahead, aside) = tangents(up);
         let half = f64::from(reach + 2 * BRICK_SIZE) * 1.1;
-        [(-half, -half), (half, -half), (-half, half), (half, half)]
-            .map(|(s, t)| std::array::from_fn(|a| point[a] + ahead[a] * s + aside[a] * t))
+        RingSquare {
+            point,
+            ahead,
+            aside,
+            half,
+        }
+    }
+
+    /// [`Planet::ring_corners`] cut into [`RING_TILES`] by [`RING_TILES`] squares, each as its
+    /// own four corners, in a fixed order.
+    fn ring_tiles(point: [f64; 3], reach: i32) -> Vec<[[f64; 3]; 4]> {
+        let square = Self::ring_square(point, reach);
+        let n = RING_TILES;
+        let half = square.half;
+        let at = |i: usize| -half + 2.0 * half * i as f64 / n as f64;
+        let mut tiles = Vec::with_capacity(n * n);
+        for i in 0..n {
+            for j in 0..n {
+                let (sa, sb, ta, tb) = (at(i), at(i + 1), at(j), at(j + 1));
+                tiles.push([(sa, ta), (sb, ta), (sa, tb), (sb, tb)].map(|(s, t)| square.at(s, t)));
+            }
+        }
+        tiles
     }
 
     /// Whether a river or a lake can reach the ring of `reach` Voxels round `point`: a ring that
@@ -1864,12 +1928,12 @@ mod tests {
             assert_eq!(strata.last().unwrap().0, STRATA_DEPTH);
         }
         // Nothing the world map decides is inside the interior.
-        // The test Planet's: 40 km, less the 4 km trench, the detail's 467 Voxels (the octaves'
-        // 20.32 m and the valleys' 3 m) and the strata.
-        assert_eq!(planet().interior_radius(), 800_000 - 80_000 - 467 - 960);
+        // The test Planet's: 40 km, less the 4 km trench, the detail's 500 Voxels (the octaves'
+        // reach down, 21.95 m, and the channels' 3 m) and the strata.
+        assert_eq!(planet().interior_radius(), 800_000 - 80_000 - 500 - 960);
         assert_eq!(
             interior_radius(WORLD_RADIUS),
-            6_400_000 - 80_000 - 467 - 960
+            6_400_000 - 80_000 - 500 - 960
         );
         assert_eq!(planet().molten_radius(), 160_000);
         assert!(planet().molten_radius() < planet().interior_radius());
@@ -2207,6 +2271,60 @@ mod tests {
                 "seed {seed}: a smoother place was one of the first few"
             );
         }
+    }
+
+    /// The bounds of the ring's heights (`heights_near`, which sets how high and how deep the
+    /// region's bricks go) hold the ground at every sampled point of its square, are not wider
+    /// than the one wide box's, and are within twice the ground's own variation (and a metre): the bound
+    /// over the one wide box was 2 to 9 times it (#295: the sets' excess bricks were that slack).
+    #[test]
+    fn the_rings_height_bounds_hold_the_ground_and_are_near_its_variation() {
+        let planet = planet();
+        let mut sites = vec![planet.spawn(SPAWN_REACH)];
+        // A low, a middling and a high site of the land (the test map's elevations are bytes).
+        for from in [SEA_LEVEL + 2, SEA_LEVEL + 30, SEA_LEVEL + 70] {
+            let direction = find(|t| (from..from + 25).contains(&t.elevation));
+            sites.push(planet.ground_point(direction));
+        }
+        let mut report = String::new();
+        for site in sites {
+            let (low, high) = planet.heights_near(site, SPAWN_REACH);
+            let (wide_low, wide_high) =
+                planet.ground_range(&Planet::ring_corners(site, SPAWN_REACH), 1.0);
+            assert!(
+                wide_low <= low && high <= wide_high,
+                "{site:?}: tiles are tighter"
+            );
+            let square = Planet::ring_square(site, SPAWN_REACH);
+            let (s0, t0, s1, t1) = (-square.half, -square.half, square.half, square.half);
+            let (mut least, mut greatest) = (f64::INFINITY, f64::NEG_INFINITY);
+            for i in 0..=40 {
+                for j in 0..=40 {
+                    let at = square.at(
+                        s0 + (s1 - s0) * f64::from(i) / 40.0,
+                        t0 + (t1 - t0) * f64::from(j) / 40.0,
+                    );
+                    let height = planet.ground_height(at);
+                    assert!(
+                        low <= height && height <= high,
+                        "{site:?}: {low} {height} {high}"
+                    );
+                    least = least.min(height);
+                    greatest = greatest.max(height);
+                }
+            }
+            report += &format!(
+                "{:.1} Voxels of bound over {:.1} of ground, the wide box {:.1}\n",
+                high - low,
+                greatest - least,
+                wide_high - wide_low
+            );
+            assert!(
+                high - low <= 2.0 * (greatest - least) + VOXELS_PER_METRE,
+                "{report}"
+            );
+        }
+        eprintln!("{report}");
     }
 
     #[test]
@@ -2685,7 +2803,7 @@ mod tests {
     /// and are not what this is about. It is one step from the finer level, as `ORBIT_TOLERANCE`
     /// is, and a Voxel that is air in the pyramid and solid in the Planet counts against it.
     ///
-    /// The fraction grows with the level, from under half a percent at levels 1 to 3 to 11% at
+    /// The fraction grows with the level, from under 0.7% at levels 1 to 3 to 11% at
     /// level 15 (its limit is 28%), because a Voxel then is wider than the ground's relief and
     /// the strata, and the two choices differ in what they look at: the Voxel's top for one, and
     /// for the other the Voxels of the finer level that have air beside them, which are lower
@@ -2693,8 +2811,8 @@ mod tests {
     /// off). Without the surface rule it was 9% to 48% from level 4 to level 12, and 13% at
     /// level 15, where the Voxel's middle is in the deep rock.
     const EXPOSED_TOLERANCE: [f64; 15] = [
-        0.005, 0.005, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141, 0.155,
-        0.191, 0.277,
+        0.0065, 0.0065, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141,
+        0.155, 0.191, 0.277,
     ];
 
     #[test]
@@ -3528,7 +3646,7 @@ mod tests {
                 }
             }
         }
-        // Measured: 2.6 Voxels in all, at both ends of a brick, of its 512 Voxels' heights.
+        // Measured: 5.1 Voxels in all (2.6 with the value noise's exact corner bound), at both ends of a brick, of its 512 Voxels' heights.
         let mean = loose / f64::from(bricks);
         assert!(mean < 6.0, "{mean} Voxels loose in all");
     }
