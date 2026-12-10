@@ -1,0 +1,468 @@
+<title>Water Look Board</title>
+<meta name="claude:search" content="A look board for picking how the water of a voxel planet should look. Twenty credited reference stills of stylised and real clear water sit beside a live WebGL ray marcher that shows a river, a lake shore, a sea shore and a small fall in four style variants, at three lights and two heights. Each still and each render has a pick or reject toggle and a note, with sliders for tints, falloff, foam and glints and a saved personal mix.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one long working sheet: the stills wall, then the live view beside its controls, then the 24 cells as rows of four variants. */
+:root {
+  --bg: #f2f0f5; --surface: #ffffff; --ink: #1d1b26; --muted: #615c70; --line: #dcd7e4;
+  --accent: #0f8f86; --accent-ink: #ffffff; --pick: #12855d; --reject: #b2413f; --peach: #e9a487;
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #15141b; --surface: #1e1c27; --ink: #efecf5; --muted: #a9a3b8; --line: #34303f;
+  --accent: #6fd8cb; --accent-ink: #0b2422; --pick: #5fd39f; --reject: #f08a86; --peach: #f0b399; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #15141b; --surface: #1e1c27; --ink: #efecf5; --muted: #a9a3b8; --line: #34303f;
+  --accent: #6fd8cb; --accent-ink: #0b2422; --pick: #5fd39f; --reject: #f08a86; --peach: #f0b399; color-scheme: dark; }
+
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font-body); }
+.wrap { max-width: 1240px; margin: 0 auto; padding-block: 24px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 40px; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(28px, 4vw, 40px); letter-spacing: -0.01em; }
+h2 { font-size: 22px; }
+h3 { font-size: 16px; }
+p { margin: 0; max-width: 68ch; }
+a { color: var(--accent); }
+.eyebrow { font: 500 12px var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.muted { color: var(--muted); }
+header.top { display: grid; gap: 10px; }
+.status { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; font: 12px var(--font-mono); color: var(--muted); }
+.status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: 1px; }
+.status .dot.ok { background: var(--pick); }
+.status .dot.err { background: var(--reject); }
+nav.jump { display: flex; flex-wrap: wrap; gap: 8px; }
+nav.jump a { font-weight: 600; text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; color: var(--ink); }
+nav.jump a:hover { border-color: var(--accent); }
+section { display: grid; gap: 16px; }
+.sec-head { display: grid; gap: 6px; }
+
+/* the pick/reject control, shared by stills and cells */
+.verdict { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.verdict button { font: 600 12px var(--font-body); border: 0; background: transparent; color: var(--muted); padding: 4px 10px; cursor: pointer; }
+.verdict button + button { border-left: 1px solid var(--line); }
+.verdict button[aria-pressed="true"][data-v="pick"] { background: var(--pick); color: var(--surface); }
+.verdict button[aria-pressed="true"][data-v="reject"] { background: var(--reject); color: var(--surface); }
+textarea.note { width: 100%; box-sizing: border-box; font: 13px/1.4 var(--font-body); color: var(--ink); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; resize: vertical; min-height: 34px; }
+textarea.note:focus, button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.card.is-pick { box-shadow: inset 0 0 0 2px var(--pick); }
+.card.is-reject { opacity: .62; }
+
+/* stills */
+.stills { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+.still { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: grid; grid-template-rows: auto 1fr; min-width: 0; }
+.still img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: var(--line); cursor: zoom-in; }
+.still .body { padding: 10px 12px 12px; display: grid; gap: 8px; align-content: start; min-width: 0; }
+.still .title { font-weight: 600; }
+.still .credit { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.tag { font: 500 11px var(--font-mono); text-transform: uppercase; letter-spacing: .05em; padding: 1px 7px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); }
+.row { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+
+/* live view */
+.live { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .live { grid-template-columns: 1fr; } }
+.live canvas { width: 100%; aspect-ratio: 16 / 9; display: block; border-radius: 10px; background: #000; max-width: 100%; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
+.panel label { display: grid; grid-template-columns: 104px 1fr 52px; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
+.panel label output { font: 12px var(--font-mono); color: var(--ink); text-align: right; }
+.panel select { font: 13px var(--font-body); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px; width: 100%; }
+.panel input[type=range] { width: 100%; accent-color: var(--accent); }
+.panel input[type=color] { width: 100%; height: 26px; border: 1px solid var(--line); border-radius: 6px; background: none; padding: 0; }
+.selects { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.vpick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.vpick button { font: 700 14px var(--font-display); padding: 6px 0; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
+.vpick button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+pre.values { margin: 0; font: 12px/1.5 var(--font-mono); white-space: pre-wrap; background: var(--bg); border-radius: 6px; padding: 8px; }
+.btn { font: 600 13px var(--font-body); border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+.btn.ghost { background: transparent; color: var(--accent); }
+.parts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.parts label { grid-template-columns: 70px 1fr; }
+
+/* variant legend */
+.legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.vcard { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: grid; gap: 6px; min-width: 0; }
+.vcard .swatch { height: 18px; border-radius: 4px; }
+.vcard .nums { font: 11.5px/1.5 var(--font-mono); color: var(--muted); }
+.vletter { font: 700 20px var(--font-display); color: var(--accent); margin-right: 6px; }
+
+/* the grid of cells */
+.body-block { display: grid; gap: 12px; }
+.cellrow { display: grid; grid-template-columns: 130px repeat(4, minmax(0, 1fr)); gap: 10px; align-items: start; }
+.cellrow .lab { font: 500 12px var(--font-mono); color: var(--muted); padding-top: 4px; }
+.cellrow .lab b { display: block; font: 600 14px var(--font-body); color: var(--ink); }
+@media (max-width: 900px) { .cellrow { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cellrow .lab { grid-column: 1 / -1; } }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; display: grid; min-width: 0; }
+.tile canvas { width: 100%; aspect-ratio: 16 / 9; display: block; background: var(--line); cursor: pointer; max-width: 100%; }
+.tile .body { padding: 6px; display: grid; gap: 6px; }
+.tile .vname { font: 700 13px var(--font-display); }
+.tile textarea.note { min-height: 30px; font-size: 12px; }
+
+.lightbox { position: fixed; inset: 0; background: rgba(10,9,14,.88); display: grid; place-items: center; z-index: 20;
+  padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
+.lightbox img { max-width: 100%; max-height: 90vh; border-radius: 8px; }
+.export textarea { width: 100%; box-sizing: border-box; min-height: 120px; font: 12px var(--font-mono); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <div class="eyebrow">#374 · water look board · under #363</div>
+    <h1>Water look board</h1>
+    <p>Pick what the showcase water should look like. The spec's five targets: turquoise shallows into deep teal, crisp white foam lines, glinting sun highlights, saturated but soft so it sits with the hazy pastel sky, and the hero look over physical accuracy. Mark each still and each render <b>pick</b> or <b>reject</b> and add a note where it helps. Pick one variant, or mix them per part and save your mix from the live view.</p>
+    <div class="status" id="status"><span><span class="dot" id="sdot"></span><span id="stext">Loading your picks…</span></span><span id="scount"></span></div>
+    <nav class="jump"><a href="#stills">Outside stills</a><a href="#live">Live view and my mix</a><a href="#cells">The 24 cells</a><a href="#overall">Overall note</a></nav>
+  </header>
+
+  <section id="stills">
+    <div class="sec-head">
+      <div class="eyebrow">Half one</div>
+      <h2>Outside stills</h2>
+      <p class="muted">Stylised and real clear water. Click a still to see it large. These stay off the repo; only titles, links and your notes go into it.</p>
+    </div>
+    <div class="stills" id="stillGrid"></div>
+  </section>
+
+  <section id="live">
+    <div class="sec-head">
+      <div class="eyebrow">Half two · in engine</div>
+      <h2>Live view and my mix</h2>
+      <p class="muted">A WebGL stand-in for docs/water.md's model: depth-faded see-through to the bed, Fresnel sky reflection, moving wave normals, crisp shore foam and sun glints, under our sky. Voxels are 0.25 m here so the style reads. Click any render below to open it here, then move the sliders and save what you settle on as your mix.</p>
+    </div>
+    <div class="legend" id="legend"></div>
+    <div class="live">
+      <canvas id="liveCanvas" width="960" height="540" aria-label="Live render of the selected cell"></canvas>
+      <div class="panel">
+        <div class="selects">
+          <select id="selBody" aria-label="Water body"></select>
+          <select id="selLight" aria-label="Light"></select>
+          <select id="selView" aria-label="View"></select>
+        </div>
+        <div class="vpick" id="vpick"></div>
+        <label for="pShallow">Shallow tint <input type="color" id="pShallow"><output id="oShallow"></output></label>
+        <label for="pDeep">Deep tint <input type="color" id="pDeep"><output id="oDeep"></output></label>
+        <label for="pFalloff">Falloff D <input type="range" id="pFalloff" min="1" max="12" step="0.25"><output id="oFalloff"></output></label>
+        <label for="pFoam">Foam width <input type="range" id="pFoam" min="0" max="2" step="0.05"><output id="oFoam"></output></label>
+        <label for="pGlint">Glint <input type="range" id="pGlint" min="0" max="2.5" step="0.05"><output id="oGlint"></output></label>
+        <label for="pPastel">Pastel <input type="range" id="pPastel" min="0" max="0.6" step="0.01"><output id="oPastel"></output></label>
+        <label for="pTransp">See-through <input type="range" id="pTransp" min="0" max="1" step="0.01"><output id="oTransp"></output></label>
+        <label for="pAnim">Moving water <input type="checkbox" id="pAnim" checked><output></output></label>
+        <pre class="values" id="values"></pre>
+        <h3>My mix</h3>
+        <div class="parts" id="parts"></div>
+        <textarea class="note" id="mixNote" placeholder="What this mix is for, or what to change"></textarea>
+        <div class="row"><button class="btn" id="saveMix">Save as my mix</button><button class="btn ghost" id="loadMix">Load my mix</button></div>
+        <div class="muted" id="mixInfo">No mix saved yet.</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="cells">
+    <div class="sec-head">
+      <div class="eyebrow">24 cells × 4 variants</div>
+      <h2>The cells</h2>
+      <p class="muted">Each body at the hero light, at sunset and at night, from eye height and from about 50 m. The renders fill in as you scroll; each is a still moment of the moving water.</p>
+    </div>
+    <div id="cellGrid" style="display:grid;gap:28px"></div>
+  </section>
+
+  <section id="overall">
+    <div class="sec-head"><h2>Overall note</h2><p class="muted">Anything that cuts across the picks: what to keep, what to avoid, which still is closest.</p></div>
+    <textarea class="note" id="overallNote" style="min-height:96px" placeholder="Overall direction"></textarea>
+    <details class="export"><summary class="muted">Copy all picks as JSON</summary>
+      <div style="display:grid;gap:8px;margin-top:8px"><button class="btn ghost" id="copyJson" style="justify-self:start">Copy</button><textarea id="jsonOut" readonly aria-label="All picks as JSON"></textarea></div>
+    </details>
+  </section>
+</div>
+<div class="lightbox" id="lightbox" hidden><img id="lightImg" alt=""></div>
+<canvas id="thumbCanvas" width="2" height="2" hidden></canvas>
+
+<script>
+const STILLS = /*STILLS_JSON*/[];
+</script>
+/*RENDERER_BLOCK*/
+<script>
+// ---------------------------------------------------------------------------------------------
+// Where picks live. Collections and documents (all fields plain JSON):
+//   stills/<s01..s20>                        { still_id, title, source, link, body, light, verdict, note, updated_at }
+//   cells/<body>-<light>-<view>-<variant>    { body, light, view, variant, verdict, note, updated_at }
+//   board/overall                            { note, updated_at }
+//   board/my-mix                             { shallow, deep, falloff_m, foam_m, glint, pastel, transparency,
+//                                              parts: { tints, falloff, foam, glints }, from: { body, light, view, variant },
+//                                              note, updated_at }
+// verdict is "pick", "reject" or "" (cleared).
+// This adapter keeps them in this browser only. The published page replaces Store.load and
+// Store.put with the page's shared store (the db capability), keeping these shapes.
+// ---------------------------------------------------------------------------------------------
+const Store = {
+  shared: false,
+  key: 'water-look-board-374',
+  async load() {
+    try { return JSON.parse(localStorage.getItem(this.key) || '{}'); } catch { return {}; }
+  },
+  async put(collection, id, doc) {
+    let all = {};
+    try { all = JSON.parse(localStorage.getItem(this.key) || '{}'); } catch {}
+    (all[collection] ||= {})[id] = doc;
+    try { localStorage.setItem(this.key, JSON.stringify(all)); } catch { throw new Error('This browser blocked saving'); }
+  },
+};
+
+const { SCENES, VIEWS, LIGHTS, VARIANTS, PARAM_KEYS, paramsOf, formatParams, Renderer } = WaterBoard;
+const $ = (id) => document.getElementById(id);
+const data = { stills: {}, cells: {}, board: {} };
+const BODY_KEYS = Object.keys(SCENES), LIGHT_KEYS = Object.keys(LIGHTS), VIEW_KEYS = Object.keys(VIEWS), VAR_KEYS = Object.keys(VARIANTS);
+const now = () => new Date().toISOString();
+
+function setStatus(kind, text) {
+  $('sdot').className = 'dot' + (kind ? ' ' + kind : '');
+  $('stext').textContent = text;
+  const picks = [...Object.values(data.stills), ...Object.values(data.cells)].filter(d => d.verdict === 'pick').length;
+  const rejects = [...Object.values(data.stills), ...Object.values(data.cells)].filter(d => d.verdict === 'reject').length;
+  $('scount').textContent = `${picks} picked · ${rejects} rejected`;
+}
+async function save(collection, id, doc) {
+  doc.updated_at = now();
+  data[collection][id] = doc;
+  setStatus('', 'Saving…');
+  try { await Store.put(collection, id, doc); setStatus('ok', Store.shared ? 'Saved for everyone with the link' : 'Saved in this browser'); }
+  catch (e) { setStatus('err', `Not saved: ${e.message}. Your change is still on screen; try again.`); }
+  refreshJson();
+}
+function debounce(fn, ms) { const t = {}; return (k, ...a) => { clearTimeout(t[k]); t[k] = setTimeout(() => fn(...a), ms); }; }
+const saveSoon = debounce(save, 600);
+
+// A pick/reject toggle and a note, bound to one document.
+function verdictUI(collection, id, base, card) {
+  const wrap = document.createElement('div'); wrap.className = 'verdict'; wrap.setAttribute('role', 'group'); wrap.setAttribute('aria-label', 'Pick or reject');
+  const note = document.createElement('textarea'); note.className = 'note'; note.rows = 1; note.placeholder = 'Note'; note.id = `note-${collection}-${id}`;
+  const doc = () => data[collection][id] || { ...base, verdict: '', note: '' };
+  const paint = () => {
+    const d = doc();
+    for (const b of wrap.children) b.setAttribute('aria-pressed', String(b.dataset.v === d.verdict));
+    card.classList.toggle('is-pick', d.verdict === 'pick'); card.classList.toggle('is-reject', d.verdict === 'reject');
+    if (document.activeElement !== note) note.value = d.note || '';
+  };
+  for (const [v, label] of [['pick', 'Pick'], ['reject', 'Reject']]) {
+    const b = document.createElement('button'); b.type = 'button'; b.dataset.v = v; b.textContent = label;
+    b.onclick = () => { const d = { ...doc() }; d.verdict = d.verdict === v ? '' : v; save(collection, id, d); paint(); };
+    wrap.appendChild(b);
+  }
+  note.oninput = () => { const d = { ...doc(), note: note.value }; data[collection][id] = d; saveSoon(collection + id, collection, id, d); };
+  paint();
+  card._paint = paint;
+  return { wrap, note };
+}
+
+// ---- stills ----
+function buildStills() {
+  const g = $('stillGrid'); g.textContent = '';
+  for (const s of STILLS) {
+    const card = document.createElement('article'); card.className = 'still card';
+    const img = document.createElement('img'); img.src = 'stills/' + s.file; img.alt = s.title; img.loading = 'lazy';
+    img.onclick = () => { $('lightImg').src = img.src; $('lightImg').alt = s.title; $('lightbox').hidden = false; };
+    const body = document.createElement('div'); body.className = 'body';
+    const t = document.createElement('div'); t.className = 'title'; t.textContent = s.title;
+    const c = document.createElement('div'); c.className = 'credit';
+    const a = document.createElement('a'); a.href = s.link; a.target = '_blank'; a.rel = 'noopener'; a.textContent = s.source;
+    c.append('Source: ', a);
+    const tags = document.createElement('div'); tags.className = 'tags';
+    for (const x of [s.id, s.body, s.light]) { const sp = document.createElement('span'); sp.className = 'tag'; sp.textContent = x; tags.appendChild(sp); }
+    const n = document.createElement('div'); n.className = 'muted'; n.style.fontSize = '12.5px'; n.textContent = s.note;
+    const { wrap, note } = verdictUI('stills', s.id, { still_id: s.id, title: s.title, source: s.source, link: s.link, body: s.body, light: s.light }, card);
+    const row = document.createElement('div'); row.className = 'row'; row.append(tags, wrap);
+    body.append(t, c, n, row, note);
+    card.append(img, body); g.appendChild(card);
+  }
+}
+$('lightbox').onclick = () => { $('lightbox').hidden = true; };
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('lightbox').hidden = true; });
+
+// ---- variant legend ----
+function buildLegend() {
+  const g = $('legend'); g.textContent = '';
+  for (const k of VAR_KEYS) {
+    const v = VARIANTS[k];
+    const c = document.createElement('div'); c.className = 'vcard';
+    c.innerHTML = `<div><span class="vletter"></span><b></b></div><div class="swatch"></div><div class="muted" style="font-size:12.5px"></div><div class="nums"></div>`;
+    c.querySelector('.vletter').textContent = k; c.querySelector('b').textContent = v.label;
+    c.querySelector('.swatch').style.background = `linear-gradient(90deg, ${v.shallow}, ${v.deep})`;
+    c.querySelector('.muted').textContent = v.note;
+    c.querySelector('.nums').textContent = formatParams(paramsOf(v)).replace(/\n/g, ' · ');
+    g.appendChild(c);
+  }
+}
+
+// ---- rendering ----
+let R = null;
+const renderErr = (e) => setStatus('err', 'This browser cannot draw the renders (WebGL2 is off). The stills and notes still work.');
+try { R = new Renderer($('thumbCanvas')); } catch (e) { console.error(e); }
+const live = { body: 'sea', light: 'hero', view: 'eye', variant: 'A', params: paramsOf(VARIANTS.A) };
+
+// The thumbnails: one renderer, one tile per frame, visible tiles first.
+const queue = [];
+const visible = new Set();
+let pumping = false;
+function pump() {
+  if (!R) return;
+  pumping = true;
+  let i = queue.findIndex(t => visible.has(t));
+  if (i < 0) { pumping = false; return; }
+  const tile = queue.splice(i, 1)[0];
+  const cv = tile._canvas;
+  R.draw({ scene: tile._cell.body, light: tile._cell.light, view: tile._cell.view, params: paramsOf(VARIANTS[tile._cell.variant]), time: 3.0, width: cv.width * 2, height: cv.height * 2 });
+  cv.getContext('2d').drawImage(R.canvas, 0, 0, cv.width, cv.height);
+  requestAnimationFrame(pump);
+}
+const io = 'IntersectionObserver' in window ? new IntersectionObserver((es) => {
+  for (const e of es) { if (e.isIntersecting) visible.add(e.target); else visible.delete(e.target); }
+  if (!pumping) requestAnimationFrame(pump);
+}, { rootMargin: '400px 0px' }) : null;
+
+function buildCells() {
+  const g = $('cellGrid'); g.textContent = '';
+  for (const b of BODY_KEYS) {
+    const block = document.createElement('div'); block.className = 'body-block';
+    const h = document.createElement('h3'); h.textContent = SCENES[b].name; block.appendChild(h);
+    for (const l of LIGHT_KEYS) for (const v of VIEW_KEYS) {
+      const row = document.createElement('div'); row.className = 'cellrow';
+      const lab = document.createElement('div'); lab.className = 'lab';
+      lab.innerHTML = `<b></b>`; lab.querySelector('b').textContent = LIGHTS[l].name; lab.append(VIEWS[v]);
+      row.appendChild(lab);
+      for (const k of VAR_KEYS) {
+        const id = `${b}-${l}-${v}-${k}`;
+        const tile = document.createElement('article'); tile.className = 'tile card';
+        const cv = document.createElement('canvas'); cv.width = 384; cv.height = 216;
+        cv.setAttribute('aria-label', `${SCENES[b].name}, ${LIGHTS[l].name}, ${VIEWS[v]}, variant ${k}`);
+        cv.title = 'Open in the live view';
+        cv.onclick = () => openLive(b, l, v, k);
+        const body = document.createElement('div'); body.className = 'body';
+        const { wrap, note } = verdictUI('cells', id, { body: b, light: l, view: v, variant: k }, tile);
+        const top = document.createElement('div'); top.className = 'row';
+        const nm = document.createElement('span'); nm.className = 'vname'; nm.textContent = k; nm.title = VARIANTS[k].label;
+        top.append(nm, wrap);
+        body.append(top, note);
+        tile.append(cv, body); row.appendChild(tile);
+        tile._canvas = cv; tile._cell = { body: b, light: l, view: v, variant: k };
+        queue.push(tile);
+        if (io) io.observe(tile); else visible.add(tile);
+      }
+      block.appendChild(row);
+    }
+    g.appendChild(block);
+  }
+  if (!io) requestAnimationFrame(pump);
+}
+
+// ---- the live view ----
+const liveCv = $('liveCanvas');
+let liveR = null;
+try { liveR = new Renderer(document.createElement('canvas')); } catch (e) { console.error(e); }
+const ctl = { shallow: 'pShallow', deep: 'pDeep', falloff: 'pFalloff', foam: 'pFoam', glint: 'pGlint', pastel: 'pPastel', transparency: 'pTransp' };
+const out = { shallow: 'oShallow', deep: 'oDeep', falloff: 'oFalloff', foam: 'oFoam', glint: 'oGlint', pastel: 'oPastel', transparency: 'oTransp' };
+const fmt = { shallow: x => x, deep: x => x, falloff: x => (+x).toFixed(2) + ' m', foam: x => (+x).toFixed(2) + ' m', glint: x => (+x).toFixed(2), pastel: x => (+x).toFixed(2), transparency: x => (+x).toFixed(2) };
+function fill(sel, keys, name) { for (const k of keys) sel.add(new Option(name(k), k)); }
+fill($('selBody'), BODY_KEYS, k => SCENES[k].name); fill($('selLight'), LIGHT_KEYS, k => LIGHTS[k].name); fill($('selView'), VIEW_KEYS, k => VIEWS[k]);
+for (const k of VAR_KEYS) {
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = k; b.title = VARIANTS[k].label;
+  b.onclick = () => { live.variant = k; live.params = paramsOf(VARIANTS[k]); syncLive(); };
+  $('vpick').appendChild(b);
+}
+const PARTS = { tints: 'Tints', falloff: 'Falloff', foam: 'Foam', glints: 'Glints' };
+for (const [k, name] of Object.entries(PARTS)) {
+  const lab = document.createElement('label'); lab.htmlFor = 'part-' + k; lab.textContent = name;
+  const s = document.createElement('select'); s.id = 'part-' + k;
+  s.add(new Option('from sliders', '')); for (const v of VAR_KEYS) s.add(new Option('like ' + v, v));
+  s.onchange = () => {
+    const v = VARIANTS[s.value]; if (!v) return;
+    if (k === 'tints') { live.params.shallow = v.shallow; live.params.deep = v.deep; live.params.pastel = v.pastel; }
+    if (k === 'falloff') { live.params.falloff = v.falloff; live.params.transparency = v.transparency; }
+    if (k === 'foam') live.params.foam = v.foam;
+    if (k === 'glints') live.params.glint = v.glint;
+    live.variant = null; syncLive();
+  };
+  lab.appendChild(s); $('parts').appendChild(lab);
+}
+for (const [k, id] of Object.entries(ctl)) $(id).addEventListener('input', (e) => {
+  live.params[k] = e.target.type === 'color' ? e.target.value : +e.target.value; live.variant = null; syncLive();
+});
+$('selBody').onchange = (e) => { live.body = e.target.value; syncLive(); };
+$('selLight').onchange = (e) => { live.light = e.target.value; syncLive(); };
+$('selView').onchange = (e) => { live.view = e.target.value; syncLive(); };
+function syncLive() {
+  $('selBody').value = live.body; $('selLight').value = live.light; $('selView').value = live.view;
+  for (const b of $('vpick').children) b.setAttribute('aria-pressed', String(b.textContent === live.variant));
+  for (const [k, id] of Object.entries(ctl)) { $(id).value = live.params[k]; $(out[k]).textContent = fmt[k](live.params[k]); }
+  $('values').textContent = (live.variant ? `Variant ${live.variant}: ${VARIANTS[live.variant].label}\n` : 'Your sliders\n') + formatParams(live.params);
+  liveDirty = true;
+}
+function openLive(b, l, v, k) {
+  Object.assign(live, { body: b, light: l, view: v, variant: k, params: paramsOf(VARIANTS[k]) });
+  syncLive(); $('live').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+let liveDirty = true, liveVisible = true, t0 = performance.now(), frozenT = 3.0;
+if ('IntersectionObserver' in window) new IntersectionObserver((es) => { liveVisible = es[0].isIntersecting; }).observe(liveCv);
+function liveFrame() {
+  if (liveR && liveVisible && ($('pAnim').checked || liveDirty)) {
+    const w = Math.min(1280, Math.round(liveCv.clientWidth * Math.min(devicePixelRatio || 1, 1.5)));
+    const h = Math.round(w * 9 / 16);
+    if (liveCv.width !== w) { liveCv.width = w; liveCv.height = h; }
+    const time = $('pAnim').checked ? (frozenT = 3.0 + (performance.now() - t0) / 1000) : frozenT;
+    liveR.draw({ scene: live.body, light: live.light, view: live.view, params: live.params, time, width: w, height: h });
+    liveCv.getContext('2d').drawImage(liveR.canvas, 0, 0);
+    liveDirty = false;
+  }
+  requestAnimationFrame(liveFrame);
+}
+
+// ---- my mix ----
+function mixDoc() {
+  const P = live.params;
+  const parts = {}; for (const k of Object.keys(PARTS)) parts[k] = $('part-' + k).value || 'sliders';
+  return { shallow: P.shallow, deep: P.deep, falloff_m: +P.falloff, foam_m: +P.foam, glint: +P.glint, pastel: +P.pastel, transparency: +P.transparency,
+    parts, from: { body: live.body, light: live.light, view: live.view, variant: live.variant || 'sliders' }, note: $('mixNote').value };
+}
+function showMix() {
+  const m = data.board['my-mix'];
+  if (!m) { $('mixInfo').textContent = 'No mix saved yet.'; return; }
+  $('mixInfo').textContent = `Saved ${new Date(m.updated_at).toLocaleString()}: ${m.shallow} → ${m.deep}, D ${(+m.falloff_m).toFixed(2)} m, foam ${(+m.foam_m).toFixed(2)} m, glint ${(+m.glint).toFixed(2)}.`;
+  if (document.activeElement !== $('mixNote')) $('mixNote').value = m.note || '';
+}
+$('saveMix').onclick = async () => { await save('board', 'my-mix', mixDoc()); showMix(); };
+$('loadMix').onclick = () => {
+  const m = data.board['my-mix']; if (!m) return;
+  live.params = { shallow: m.shallow, deep: m.deep, falloff: m.falloff_m, foam: m.foam_m, glint: m.glint, pastel: m.pastel, transparency: m.transparency };
+  live.variant = null; for (const k of Object.keys(PARTS)) $('part-' + k).value = VARIANTS[m.parts?.[k]] ? m.parts[k] : '';
+  syncLive();
+};
+
+// ---- overall note and export ----
+$('overallNote').oninput = () => { const d = { note: $('overallNote').value }; data.board.overall = d; saveSoon('overall', 'board', 'overall', d); };
+function refreshJson() { $('jsonOut').value = JSON.stringify(data, null, 1); }
+$('copyJson').onclick = async () => {
+  refreshJson();
+  try { await navigator.clipboard.writeText($('jsonOut').value); $('copyJson').textContent = 'Copied'; }
+  catch { $('jsonOut').select(); $('copyJson').textContent = 'Press Ctrl+C or Cmd+C'; }
+  setTimeout(() => { $('copyJson').textContent = 'Copy'; }, 2000);
+};
+
+// ---- start ----
+buildStills(); buildLegend(); buildCells(); syncLive();
+if (!R || !liveR) renderErr();
+requestAnimationFrame(liveFrame);
+(async () => {
+  try {
+    const all = await Store.load();
+    for (const c of ['stills', 'cells', 'board']) Object.assign(data[c], all[c] || {});
+    document.querySelectorAll('.card').forEach(c => c._paint && c._paint());
+    $('overallNote').value = data.board.overall?.note || '';
+    showMix(); refreshJson();
+    setStatus('ok', Store.shared ? 'Picks are shared with everyone who has the link' : 'Picks are kept in this browser');
+  } catch (e) { setStatus('err', `Could not load saved picks: ${e.message}`); }
+})();
+</script>
