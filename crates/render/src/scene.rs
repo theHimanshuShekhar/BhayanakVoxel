@@ -28,6 +28,15 @@
 //! through that box and no more of it: the compute walk (`hit_brick`) and the ray-query boxes
 //! (`hw.rs`). A brick is packed whenever an Edit changes it, so the box is as new as the mask.
 //!
+//! **The water entry** (#366, ADR 0014). A brick with river or lake water or a fall has one word more,
+//! at the end of its record, and bit 31 of its header is set ([`WATER_FLAG`]): the entry's four bytes,
+//! as [`WaterEntry::pack`] makes them. A brick of one Material that has an entry is packed as a mixed
+//! brick (a full mask, a palette of one) so that it has a record to hold it: only bricks that have
+//! an entry, and some face of which the selection draws, cost that, which is the rare all-water brick
+//! with air above. The tight box and the palette are where they were, since both are read through
+//! masks that leave bit 31 alone. Both backends find the entry through the hit's brick entry
+//! (`water_entry` in `trace.wgsl`).
+//!
 //! `table` holds 4 words per slot: the region's coordinate (3 × i32 as u32), then its index in
 //! `regions` plus one, or 0 for an empty slot.
 //!
@@ -50,7 +59,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use brick_store::{Brick, BrickCoord, BrickStore, BrickView, Material};
+use brick_store::{Brick, BrickCoord, BrickStore, BrickView, Material, WaterEntry};
 
 mod rings;
 pub mod select;
@@ -80,6 +89,8 @@ pub const BRICK_PALETTE_WORD: usize = 17;
 pub const MAX_PALETTE: usize = 1023;
 /// Set in a brick entry for a brick that is one Material throughout.
 pub const SOLID_FLAG: u32 = 0x8000_0000;
+/// Set in a mixed brick's header when the last word of its record is a water entry.
+pub const WATER_FLAG: u32 = 0x8000_0000;
 /// Most levels a scene can have. Level `n` has regions `64 << n` Voxels across, which must stay
 /// within `i32` Voxel coordinates: that is about 22 levels, so 20 leaves room.
 /// `MAX_LEVELS` in `trace.wgsl` is the same number.
@@ -305,6 +316,11 @@ pub fn pack_header(bits: u32, palette_len: usize, tight: ([u8; 3], [u8; 3])) -> 
     bits.trailing_zeros() | (palette_len as u32) << 3 | pack_box(tight) << 13
 }
 
+/// Whether header word `header` says that the brick's record ends with a water entry.
+pub fn header_has_water(header: u32) -> bool {
+    header & WATER_FLAG != 0
+}
+
 /// Bits per palette index that header word `header` says.
 pub fn header_bits(header: u32) -> u32 {
     1 << (header & 7)
@@ -350,13 +366,15 @@ pub fn tight_box(mask: &[u32]) -> Option<([u8; 3], [u8; 3])> {
     })
 }
 
-/// Appends the words of a mixed brick to `out`, laid out as in the table in the module docs.
+/// Appends the words of a mixed brick to `out`, laid out as in the table in the module docs, with
+/// the word of a water entry at the end if it has one.
 fn encode_mixed(
     out: &mut Vec<u32>,
     occupancy: &[u64; 8],
     palette: &[Material],
     bits: u32,
     indices: &[u8],
+    water: Option<WaterEntry>,
 ) {
     let mask: [u32; 16] = std::array::from_fn(|i| (occupancy[i / 2] >> (32 * (i % 2))) as u32);
     out.extend(mask);
@@ -366,7 +384,9 @@ fn encode_mixed(
         palette.len()
     );
     let tight = tight_box(&mask).unwrap_or(([0; 3], [7; 3]));
-    out.push(pack_header(bits, palette.len(), tight));
+    out.push(
+        pack_header(bits, palette.len(), tight) | if water.is_some() { WATER_FLAG } else { 0 },
+    );
     for pair in palette.chunks(2) {
         let low = u32::from(pair[0].0);
         let high = pair.get(1).map_or(0, |m| u32::from(m.0));
@@ -378,6 +398,48 @@ fn encode_mixed(
             .chunks(4)
             .map(|c| u32::from_le_bytes(c.try_into().expect("indices are whole words"))),
     );
+    out.extend(water.map(|entry| entry.pack()));
+}
+
+/// Appends the record of a brick that is `material` throughout and has a water entry: a mixed
+/// brick with every Voxel set and a palette of one (the indices are all 0, one bit each).
+fn encode_solid_with_water(out: &mut Vec<u32>, material: Material, entry: WaterEntry) {
+    encode_mixed(
+        out,
+        &[u64::MAX; 8],
+        &[material],
+        1,
+        &[0; BRICK_INDEX_BYTES_1BIT],
+        Some(entry),
+    );
+}
+
+/// Bytes of the palette indices of a brick whose indices are one bit each.
+const BRICK_INDEX_BYTES_1BIT: usize = 512 / 8;
+
+/// The words that `brick` takes in `bricks` when it has the water entry `water`: none for a solid
+/// brick with none (it is its `brick_refs` entry), and else a mixed brick's.
+fn encode_view(out: &mut Vec<u32>, view: BrickView<'_>, water: Option<WaterEntry>) -> Option<u32> {
+    match (view, water) {
+        (BrickView::Air, _) => unreachable!("air bricks are skipped"),
+        (BrickView::Solid(material), None) => Some(SOLID_FLAG | u32::from(material.0)),
+        (BrickView::Solid(material), Some(entry)) => {
+            encode_solid_with_water(out, material, entry);
+            None
+        }
+        (
+            BrickView::Mixed {
+                occupancy,
+                palette,
+                bits,
+                indices,
+            },
+            water,
+        ) => {
+            encode_mixed(out, occupancy, palette, bits, indices, water);
+            None
+        }
+    }
 }
 
 /// Fills in the bricks of `core` that the store does not hold.
@@ -490,6 +552,14 @@ impl Scene {
                 let first_ref = scene.brick_refs.len() as u32;
                 for (bit, brick) in bricks {
                     mask[bit / 32] |= 1 << (bit % 32);
+                    let water = brick.and_then(|_| {
+                        store.water_at(
+                            0,
+                            BrickCoord(std::array::from_fn(|a| {
+                                key[a] * REGION_BRICKS + (bit >> (3 * a) & 7) as i32
+                            })),
+                        )
+                    });
                     let view = brick.map_or_else(
                         || {
                             BrickView::Solid(
@@ -498,7 +568,7 @@ impl Scene {
                         },
                         Brick::view,
                     );
-                    let entry = scene.pack_brick(view);
+                    let entry = scene.pack_brick(view, water);
                     scene.brick_refs.push(entry);
                 }
                 scene.regions.extend(mask);
@@ -509,22 +579,11 @@ impl Scene {
         scene
     }
 
-    /// Appends `view`'s data and returns its entry for `brick_refs`.
-    fn pack_brick(&mut self, view: BrickView<'_>) -> u32 {
-        match view {
-            BrickView::Air => unreachable!("air bricks are skipped"),
-            BrickView::Solid(material) => SOLID_FLAG | u32::from(material.0),
-            BrickView::Mixed {
-                occupancy,
-                palette,
-                bits,
-                indices,
-            } => {
-                let offset = self.bricks.len() as u32;
-                encode_mixed(&mut self.bricks, occupancy, palette, bits, indices);
-                offset
-            }
-        }
+    /// Appends `view`'s data, with the word of its water entry if it has one, and returns its
+    /// entry for `brick_refs`.
+    fn pack_brick(&mut self, view: BrickView<'_>, water: Option<WaterEntry>) -> u32 {
+        let offset = self.bricks.len() as u32;
+        encode_view(&mut self.bricks, view, water).unwrap_or(offset)
     }
 
     /// Lists the region at `key` of mip `level`, whose record in `regions` is `index`. Returns
@@ -673,7 +732,9 @@ impl Scene {
                 let entry = if changed.contains(&coord) {
                     let old = self.entry(index, bit);
                     self.garbage += old.map_or(0, |entry| self.mixed_words(entry));
-                    self.resolve(store, coord).map(|view| self.pack_brick(view))
+                    let water = store.water_at(0, coord);
+                    self.resolve(store, coord)
+                        .map(|view| self.pack_brick(view, water))
                 } else {
                     self.entry(index, bit)
                 };
@@ -718,8 +779,11 @@ impl Scene {
         }
         let header = self.bricks[entry as usize + 16];
         let (bits, palette_len) = (header_bits(header) as usize, header_palette_len(header));
-        // Occupancy and header, the palette, then 512 indices of `bits` bits.
-        BRICK_PALETTE_WORD + palette_len.div_ceil(2) + 512 * bits / 32
+        // Occupancy and header, the palette, then 512 indices of `bits` bits, and the water entry.
+        BRICK_PALETTE_WORD
+            + palette_len.div_ceil(2)
+            + 512 * bits / 32
+            + usize::from(header_has_water(header))
     }
 
     /// How the scene shows the brick at `coord`: as the store has it, else as the core, else air.
@@ -749,6 +813,25 @@ impl Scene {
         let lower: u32 = mask[..bit / 32].iter().map(|w| w.count_ones()).sum::<u32>()
             + (mask[bit / 32] & ((1u32 << (bit % 32)) - 1)).count_ones();
         Some(self.brick_refs[(first_ref + lower) as usize])
+    }
+
+    /// The water entry of the brick at absolute brick coordinate `brick` of mip `level`, read from
+    /// the words the GPU reads: `None` for a brick the scene does not list, one that is one Material
+    /// with no entry, and one whose header says it has none. The CPU's `water_entry` of
+    /// `trace.wgsl`, for the tests, the Reference's copy of the walk and the debug view's oracle.
+    pub fn water_entry_of(&self, level: usize, brick: BrickCoord) -> Option<WaterEntry> {
+        let index = self.find_region(level, region_of(brick))?;
+        let entry = self.entry(index, bit_of(brick))?;
+        self.water_entry_at(entry)
+    }
+
+    /// [`Scene::water_entry_of`] for a brick that has `brick_refs` entry `entry`.
+    pub fn water_entry_at(&self, entry: u32) -> Option<WaterEntry> {
+        if entry & SOLID_FLAG != 0 || !header_has_water(self.bricks[entry as usize + 16]) {
+            return None;
+        }
+        let last = entry as usize + self.mixed_words(entry) - 1;
+        Some(WaterEntry::unpack(self.bricks[last]))
     }
 
     /// The radius that rays are clipped to, if the scene has a [`Bound`]: its radius, and the
@@ -930,6 +1013,101 @@ mod tests {
         let mut store = BrickStore::new();
         store.insert(BrickCoord([500, 0, 0]), Brick::AIR);
         assert!(Scene::new(&store, None).levels.is_empty());
+    }
+
+    const WATER: Material = Material(27);
+
+    fn river(calm: u8) -> WaterEntry {
+        WaterEntry::new([0.0, 1.0, 0.0], [12, -5], calm, WaterEntry::RIVER)
+    }
+
+    /// A store with a mixed brick of water and air with an entry, a brick of water with an
+    /// entry, a brick of water with none and a brick of rock, in one region.
+    fn watery() -> (BrickStore, [BrickCoord; 4]) {
+        let wet = [
+            BrickCoord([0, 0, 0]),
+            BrickCoord([1, 0, 0]),
+            BrickCoord([2, 0, 0]),
+            BrickCoord([3, 0, 0]),
+        ];
+        let mut store = BrickStore::new();
+        let mut surface = Brick::solid(WATER);
+        for i in 0..512usize {
+            if i >> 3 & 7 >= 5 {
+                surface.set([(i & 7) as u8, (i >> 3 & 7) as u8, (i >> 6) as u8], None);
+            }
+        }
+        store.insert(wet[0], surface);
+        store.insert(wet[1], Brick::solid(WATER));
+        store.insert(wet[2], Brick::solid(WATER));
+        store.insert(wet[3], Brick::solid(ROCK));
+        store.hold_water(0, wet[0], river(3));
+        store.hold_water(0, wet[1], river(77));
+        (store, wet)
+    }
+
+    #[test]
+    fn a_brick_with_a_water_entry_carries_it_as_its_last_word_behind_a_header_flag() {
+        let (store, wet) = watery();
+        let scene = Scene::new(&store, None);
+        assert_eq!(scene.water_entry_of(0, wet[0]), Some(river(3)));
+        assert_eq!(scene.water_entry_of(0, wet[1]), Some(river(77)));
+        assert_eq!(scene.water_entry_of(0, wet[2]), None);
+        assert_eq!(scene.water_entry_of(0, wet[3]), None);
+        assert_eq!(scene.water_entry_of(0, BrickCoord([9, 9, 9])), None);
+        let region = scene.find_region(0, [0, 0, 0]).unwrap();
+        let entries: Vec<u32> = (0..4).map(|b| scene.entry(region, b).unwrap()).collect();
+        // A brick of one Material that has an entry is a mixed brick, one with none is a flag.
+        assert_eq!(entries[2], SOLID_FLAG | 27);
+        assert_eq!(entries[3], SOLID_FLAG | 1);
+        for e in &entries[..2] {
+            assert_eq!(e & SOLID_FLAG, 0);
+            assert!(header_has_water(scene.bricks[*e as usize + 16]));
+        }
+        // The all-water brick is 16 mask words, the header, a palette word, 16 index words and the
+        // entry: 35 words of 4 bytes, for a brick that was one word of `brick_refs`.
+        assert_eq!(scene.mixed_words(entries[1]), 35);
+        let words = &scene.bricks[entries[1] as usize..][..35];
+        assert!(words[..16].iter().all(|&w| w == u32::MAX));
+        assert_eq!(header_bits(words[16]), 1);
+        assert_eq!(header_palette_len(words[16]), 1);
+        assert_eq!(header_box(words[16]), ([0; 3], [7; 3]));
+        assert_eq!(words[17], 27);
+        assert_eq!(words[34], river(77).pack());
+    }
+
+    #[test]
+    fn the_entry_changes_no_voxel_the_scene_has_and_only_the_bricks_with_one_grow() {
+        let (store, wet) = watery();
+        let with = Scene::new(&store, None);
+        let mut plain = BrickStore::new();
+        for &c in &wet {
+            plain.insert(c, store.brick(c).unwrap().clone());
+        }
+        let without = Scene::new(&plain, None);
+        assert_same_voxels(&with, &without, [0, 0, 0], [32, 8, 8]);
+        // One word on the mixed brick, 35 words for the water brick that was one flag, none else.
+        assert_eq!(with.bricks.len() - without.bricks.len(), 1 + 35);
+        assert_eq!(with.brick_refs.len(), without.brick_refs.len());
+    }
+
+    #[test]
+    fn an_update_that_changes_nothing_in_a_water_brick_leaves_its_entry_and_a_dug_one_keeps_it() {
+        let (mut store, wet) = watery();
+        let mut scene = Scene::new(&store, None);
+        // Digging the water out of the mixed brick: it is repacked with its entry.
+        store.set(VoxelCoord([3, 1, 1]), None);
+        scene.update(&store, &[wet[0]]).unwrap();
+        assert_eq!(scene.water_entry_of(0, wet[0]), Some(river(3)));
+        // A new entry is picked up by the next update of that brick.
+        store.hold_water(0, wet[2], river(9));
+        scene.update(&store, &[wet[2]]).unwrap();
+        assert_eq!(scene.water_entry_of(0, wet[2]), Some(river(9)));
+        assert_eq!(scene.water_entry_of(0, wet[1]), Some(river(77)));
+        let fresh = Scene::new(&store, None);
+        for &c in &wet {
+            assert_eq!(scene.water_entry_of(0, c), fresh.water_entry_of(0, c));
+        }
     }
 
     #[test]
