@@ -299,6 +299,19 @@ impl Predictor {
         self
     }
 
+    /// Lets the character's speed make the ground at most `ceiling` bricks per tick instead of
+    /// what this machine can ([`Ground::ceiling_for`]), and makes it on `threads` threads if
+    /// given: for a test that is to be the same on every machine.
+    pub fn with_ground_limits(mut self, ceiling: Option<usize>, threads: Option<usize>) -> Self {
+        if let Some(ceiling) = ceiling {
+            self.ground = self.ground.with_ceiling(ceiling);
+        }
+        if let Some(threads) = threads {
+            self.ground = self.ground.with_threads(threads);
+        }
+        self
+    }
+
     /// The ground around the character.
     pub fn ground(&self) -> &Ground {
         &self.ground
@@ -392,7 +405,8 @@ impl Predictor {
             });
             ClientMessage::Input { seq, input }
         });
-        self.ground.follow(character.state().position);
+        self.ground
+            .follow_moving(character.state().position, character.state().velocity);
         if !filled {
             let filling = Instant::now();
             self.ground.fill();

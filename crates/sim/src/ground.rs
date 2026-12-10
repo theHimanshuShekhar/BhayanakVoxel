@@ -25,6 +25,31 @@
 //! character that outruns the generator waits at the edge of the ball, and a ball that is moved
 //! mostly holds the bricks it needs already.
 //!
+//! # Sized from the speed and the machine
+//!
+//! A character that is faster than it runs (the flight's boost is 50 m/s) crosses the ball so
+//! fast that a fixed [`RATE`] cannot keep the ground ahead of it: the leash is everything the ball
+//! has made, and beyond it is solid, so at 1024 bricks a fill a boosted flier was held to about
+//! 17 m/s (#355; 19 m/s with the lead and the smaller ball, at the same 1024). So above
+//! [`FAST_FROM`] the ground is sized from the speed ([`Ground::follow_moving`]):
+//!
+//! * **The rate** is what the speed needs: the bricks of the ball's cross-section for each brick
+//!   the character advances, with some headroom ([`HEADROOM`]), never fewer than [`RATE`] (the
+//!   floor, which is what a walker needs and what the goldens were made at) and never more than
+//!   the machine can give ([`Ground::ceiling_for`]: its threads, from [`machine::profile`], and
+//!   the time a tick has). A machine that cannot give what the speed needs makes the ground at
+//!   its ceiling and the character is held at the leash, as before: it is slower, not stalled.
+//! * **The reach** of the ball shrinks from [`REACH`] to [`FAST_REACH`] as the speed goes up to
+//!   [`FAST_TO`]: the cross-section, and so the bricks to be made, goes with its square. The
+//!   ball is whole again, and fills to [`REACH`], when the character slows.
+//! * **The centre leads** the character along its velocity (at most [`MAX_LEAD`]), so that the
+//!   ground ahead is the ground that is made first.
+//!
+//! All three are functions of the character's velocity, which the client and the server have
+//! the same, and of nothing else but the ceiling, which only the server's leashes depend on (the
+//! client follows the leashes it is told). The bricks are made on the machine's threads in pieces
+//! of a fixed size (`machine::par_map_joined`), so the ground is the same at any number of them.
+//!
 //! The order is what makes the ball's *ready radius* simple: every brick that a ball of that radius
 //! touches comes before the first brick that is missing. [`Ground::ready`] is that ball, as the
 //! [`Leash`] the server may hold the character to.
@@ -59,6 +84,40 @@ const RECENTRE: u32 = 3;
 /// tick in a kilometre, so it is 1024. A tick of the server or the client cost 2.2 ms in the mean at
 /// 10 cm and costs 12.8 ms at 5 cm (ADR 0007).
 const RATE: usize = 1024;
+/// Bricks of a piece of a fill: the next free thread takes the next piece, so a few bricks that
+/// cost more (the surface, against the air above it) leave no thread idle at the end. The same
+/// whatever the machine, as a fixed piece size must be.
+const PIECE: usize = 16;
+/// The fewest bricks that a thread of a fill is started for: 64 are 250 microseconds or more.
+const PER_THREAD: usize = 64;
+/// The speed above which the ground leads the character and shrinks its ball, in Voxels a
+/// second: 12 m/s, above a run (7) and the plain flight (10), so that walking and plain flying
+/// are what they were.
+const FAST_FROM: f64 = 12.0 * VOXELS_PER_METRE;
+/// The speed at which the ball is at its smallest and the lead at its longest: the flight's boost,
+/// 50 m/s.
+const FAST_TO: f64 = 50.0 * VOXELS_PER_METRE;
+/// The reach of the ball at [`FAST_TO`]: 6 m, which is the 2.4 m that a leash must clear the
+/// character by ([`crate::server`]), its lead, and room to go on in while the next ground is made.
+const FAST_REACH: f64 = 6.0 * VOXELS_PER_METRE;
+/// The farthest the centre of the ball leads the character, in Voxels: 3 m.
+const MAX_LEAD: f64 = 3.0 * VOXELS_PER_METRE;
+// The least ball still holds what a leash must clear a character by (2.4 m, `server::CLEARANCE`)
+// and the character's lead.
+const _: () = assert!(FAST_REACH >= 2.4 * VOXELS_PER_METRE + MAX_LEAD);
+/// What the rate is over what the speed needs by the count: the ball is moved a few bricks at a
+/// time, and what is held of the old ball is not all of the new one's.
+const HEADROOM: f64 = 1.25;
+/// What the machine gives one ground in a tick, as the share of a tick on each of its bulk threads:
+/// the server's ground and the client's both make bricks in the same tick, and the loader and
+/// the renderer have the rest.
+const SHARE: f64 = 0.5;
+/// What a brick costs to generate on one thread at the surface of the Planet, in microseconds:
+/// 12.5 (the 12.8 ms of a fill of 1024, in the note on [`RATE`]); the air above it is a third of
+/// that. It sets how many bricks the machine's threads make in a tick, so that the ceiling is bricks
+/// and not time (a time budget would make the leash depend on the clock, and the sim's time is the
+/// inputs).
+const BRICK_MICROS: f64 = 12.5;
 /// What a mixed brick takes besides its palette and its Voxels' indices: its occupancy mask, the
 /// two vectors' headers and the rest of its fields.
 const MIXED_HEADER: usize = 64 + 24 + 24 + 8;
@@ -139,7 +198,17 @@ pub struct Ground {
     centre: Option<BrickCoord>,
     /// How many of [`offsets`] are held around the centre: all those before this one.
     next: usize,
+    /// How many new bricks a fill makes at the most: [`Ground::set_budget`] sets it from the speed.
     rate: usize,
+    /// Whether the rate was fixed by [`Ground::with_rate`]: the speed then changes neither the
+    /// rate, the reach nor the lead.
+    fixed: bool,
+    /// The most that the speed may make the rate (the machine's), at least [`RATE`].
+    ceiling: usize,
+    /// How many of [`offsets`] the ball is to hold: those within the reach the speed leaves it.
+    wanted: usize,
+    /// Threads that [`Ground::fill`] makes bricks on.
+    threads: usize,
     /// Bricks generated since this ground was made, for the client's frame breakdown.
     generated: u64,
 }
@@ -158,14 +227,96 @@ impl Ground {
             centre: None,
             next: 0,
             rate: RATE,
+            fixed: false,
+            ceiling: Self::ceiling_for(machine::threads()),
+            wanted: offsets().len(),
+            threads: machine::bulk_threads(),
             generated: 0,
         }
     }
 
-    /// Generates at most `rate` bricks per [`Ground::fill`] instead of the usual.
+    /// Generates at most `rate` bricks per [`Ground::fill`], whatever the speed (and the whole ball
+    /// around the character, with no lead), instead of the usual.
     pub fn with_rate(mut self, rate: usize) -> Self {
         self.rate = rate;
+        self.fixed = true;
         self
+    }
+
+    /// Lets the speed make the rate up to `ceiling` bricks (at least [`RATE`]) instead of what
+    /// this machine gives ([`Ground::ceiling_for`]): for a test that must be the same on every
+    /// machine.
+    pub fn with_ceiling(mut self, ceiling: usize) -> Self {
+        self.ceiling = ceiling.max(RATE);
+        self
+    }
+
+    /// The most bricks a ground makes in a tick on a machine with `cores` threads, as the speed
+    /// asks: the bulk threads' share of a tick, in bricks ([`BRICK_MICROS`] each). It is never
+    /// less than [`RATE`], so a small machine does what it always did, and it goes up with the
+    /// threads, so a big one makes the ground for a faster flier.
+    pub fn ceiling_for(cores: usize) -> usize {
+        let threads = machine::bulk_threads_for(cores) as f64;
+        let tick_micros = 1e6 / f64::from(crate::TICK_RATE_HZ);
+        ((threads * tick_micros * SHARE / BRICK_MICROS) as usize).max(RATE)
+    }
+
+    /// The most that the speed may make the rate.
+    pub fn ceiling(&self) -> usize {
+        self.ceiling
+    }
+
+    /// The reach, in Voxels, that the ball has for a character that goes at `speed` Voxels a
+    /// second: [`REACH`] up to [`FAST_FROM`], then less, to [`FAST_REACH`] at [`FAST_TO`].
+    pub fn reach_at(speed: f64) -> f64 {
+        let reach = f64::from(REACH);
+        reach - (reach - FAST_REACH) * ((speed - FAST_FROM) / (FAST_TO - FAST_FROM)).clamp(0.0, 1.0)
+    }
+
+    /// The bricks that a fill makes at the most for a character that goes at `speed` Voxels a
+    /// second, on a machine whose ceiling is `ceiling`: what the speed needs, between [`RATE`] and
+    /// the ceiling.
+    pub fn rate_at(speed: f64, ceiling: usize) -> usize {
+        // The bricks of the ball's cross-section (a brick more across each way, for the bricks
+        // that it only touches), for each brick the character goes in a tick.
+        let across = Self::reach_at(speed) / f64::from(BRICK_SIZE) + 1.0;
+        let bricks_a_tick = speed / f64::from(BRICK_SIZE) / f64::from(crate::TICK_RATE_HZ);
+        let needed = (std::f64::consts::PI * across * across * bricks_a_tick * HEADROOM).ceil();
+        (needed as usize).clamp(RATE, ceiling.max(RATE))
+    }
+
+    /// How far ahead of a character that goes at `velocity` (Voxels a second) the centre of the
+    /// ball is: along the velocity, none up to [`FAST_FROM`], then more, to [`MAX_LEAD`].
+    fn lead(velocity: [f64; 3]) -> [f64; 3] {
+        let speed = velocity.iter().map(|c| c * c).sum::<f64>().sqrt();
+        if !speed.is_finite() || speed <= FAST_FROM {
+            return [0.0; 3];
+        }
+        let lead = MAX_LEAD * ((speed - FAST_FROM) / (FAST_TO - FAST_FROM)).min(1.0);
+        velocity.map(|c| c / speed * lead)
+    }
+
+    /// Sizes the ball and the fill for a character going at `speed` Voxels a second (see the
+    /// module's "Sized from the speed and the machine"). A ground with a fixed rate is not.
+    fn set_budget(&mut self, speed: f64) {
+        if self.fixed || !speed.is_finite() {
+            return;
+        }
+        self.rate = Self::rate_at(speed, self.ceiling);
+        let reach = Self::reach_at(speed);
+        self.wanted = offsets().partition_point(|o| f64::from(o.gap2) <= reach * reach);
+    }
+
+    /// Makes bricks on `threads` threads (at least one) instead of the machine's
+    /// ([`machine::bulk_threads`]): the ground is the same at any number.
+    pub fn with_threads(mut self, threads: usize) -> Self {
+        self.threads = threads.max(1);
+        self
+    }
+
+    /// Threads that [`Ground::fill`] makes bricks on.
+    pub fn threads(&self) -> usize {
+        self.threads
     }
 
     /// New bricks one [`Ground::fill`] generates, at the most.
@@ -207,15 +358,32 @@ impl Ground {
         self.follow(position);
     }
 
-    /// Whether every brick of the ball around the centre is held.
+    /// Whether every brick of the ball around the centre that is wanted is held: the whole ball of
+    /// [`REACH`], or the smaller one that a fast character is given.
     pub fn is_complete(&self) -> bool {
-        self.next == offsets().len()
+        self.next >= self.wanted
     }
 
     /// Moves the ball to be around the character at `position`, if it is [`RECENTRE`] bricks from
-    /// the centre and the ball is complete.
+    /// the centre and the ball is complete. For a character that is at rest or walks: see
+    /// [`Ground::follow_moving`].
     pub fn follow(&mut self, position: [f64; 3]) {
-        let brick = brick_of(position);
+        self.follow_moving(position, [0.0; 3]);
+    }
+
+    /// [`Ground::follow`] for a character going at `velocity`, in Voxels a second: the fill, the
+    /// reach and the centre are sized for its speed and lead it along its velocity (see the
+    /// module's "Sized from the speed and the machine"). Both sides pass the character's own
+    /// velocity, so the ground is a function of the inputs.
+    pub fn follow_moving(&mut self, position: [f64; 3], velocity: [f64; 3]) {
+        let speed = velocity.iter().map(|c| c * c).sum::<f64>().sqrt();
+        self.set_budget(speed);
+        let lead = if self.fixed {
+            [0.0; 3]
+        } else {
+            Self::lead(velocity)
+        };
+        let brick = brick_of(std::array::from_fn(|a| position[a] + lead[a]));
         match self.centre {
             None => self.centre_on_brick(brick),
             Some(centre) => {
@@ -230,6 +398,12 @@ impl Ground {
     /// Moves the ball to be around `leash`'s centre, for a ground that must hold what a leash it
     /// has been told of reaches, and does not.
     pub fn centre_on(&mut self, leash: &Leash) {
+        // The ground that the leash reaches is wanted, however small the ball has been made.
+        if leash.radius <= f64::from(REACH) {
+            self.wanted = self.wanted.max(
+                offsets().partition_point(|o| f64::from(o.gap2) <= leash.radius * leash.radius),
+            );
+        }
         self.centre_on_brick(brick_of(leash.centre));
     }
 
@@ -241,25 +415,34 @@ impl Ground {
     }
 
     /// Generates the bricks of the ball that are missing, nearest the centre first, at most
-    /// [`Ground::rate`] of them.
+    /// [`Ground::rate`] of them, in pieces of [`PIECE`] on [`Ground::threads`] threads.
+    ///
+    /// Which bricks are made is decided first, on this thread, by walking [`offsets`]; making them
+    /// is then a pure function of each coordinate (the [`BrickSource`]), so the ground is the same
+    /// whatever the threads, which ADR 0003 needs, and they are put in their slots in order.
     pub fn fill(&mut self) {
         let Some(centre) = self.centre else { return };
-        let mut made = 0;
-        for offset in &offsets()[self.next..] {
+        let mut missing = Vec::new();
+        for offset in offsets().get(self.next..self.wanted).unwrap_or_default() {
             let coord = beside(centre, offset);
             if self.get(coord).is_none() {
-                if made == self.rate {
-                    return;
+                if missing.len() == self.rate {
+                    break;
                 }
-                let brick = self
-                    .source
-                    .as_ref()
-                    .map_or(Brick::AIR, |source| source.brick(0, coord));
-                self.slots[slot_of(coord)] = Some((coord, brick));
-                made += 1;
-                self.generated += 1;
+                missing.push(coord);
             }
             self.next += 1;
+        }
+        let source = self.source.as_deref();
+        // A thread is worth its start (some tens of microseconds) from a few hundred microseconds
+        // of bricks: a small fill, which is most of a walker's, is made on this thread.
+        let threads = self.threads.min(missing.len() / PER_THREAD).max(1);
+        let made = machine::par_map_joined(&missing, PIECE, threads, |&coord| {
+            source.map_or(Brick::AIR, |source| source.brick(0, coord))
+        });
+        self.generated += made.len() as u64;
+        for (coord, brick) in missing.into_iter().zip(made) {
+            self.slots[slot_of(coord)] = Some((coord, brick));
         }
     }
 
@@ -588,6 +771,218 @@ mod tests {
             radius: f64::from(REACH) + 1.0,
             ..wide
         }));
+    }
+
+    /// Voxels a second at `metres` m/s.
+    fn at(metres: f64) -> f64 {
+        metres * VOXELS_PER_METRE
+    }
+
+    #[test]
+    fn the_rate_is_the_floor_for_a_walker_and_a_flier_and_what_the_speed_needs_above_it() {
+        let ceiling = Ground::ceiling_for(32);
+        // Standing, running and the plain flight need no more than they ever had.
+        for speed in [0.0, 4.5, 7.0, 10.0, 12.0] {
+            assert_eq!(Ground::rate_at(at(speed), ceiling), RATE, "{speed} m/s");
+        }
+        let rates: Vec<usize> = (12..=60)
+            .map(|speed| Ground::rate_at(at(f64::from(speed)), ceiling))
+            .collect();
+        assert!(rates.windows(2).all(|w| w[0] <= w[1]), "{rates:?}");
+        // The boost needs the bricks of the ball's cross-section for each brick it goes.
+        let boost = Ground::rate_at(at(50.0), ceiling);
+        assert!((1800..2400).contains(&boost), "{boost}");
+        assert!(boost > 2 * RATE);
+        // Not a number, or no speed that a body has: the floor and the ceiling, never a panic.
+        assert_eq!(Ground::rate_at(f64::MAX, ceiling), ceiling);
+        assert_eq!(Ground::rate_at(f64::NAN, ceiling), RATE);
+    }
+
+    #[test]
+    fn the_ceiling_has_a_floor_on_a_small_machine_and_grows_with_the_threads_of_a_big_one() {
+        // One or two threads: the rate it always was, and never less.
+        assert_eq!(Ground::ceiling_for(1), RATE);
+        assert_eq!(Ground::ceiling_for(2), RATE);
+        let ceilings: Vec<usize> = (1..=64).map(Ground::ceiling_for).collect();
+        assert!(ceilings.windows(2).all(|w| w[0] <= w[1]), "{ceilings:?}");
+        // The low end (4 threads) makes the ground of the boost, and so does the dev box's 8, which
+        // also leaves it room; a machine of 32 makes it with a lot to spare, and the ceiling goes on
+        // up with the threads, with no top of its own.
+        let boost = Ground::rate_at(at(50.0), usize::MAX);
+        assert!(
+            Ground::ceiling_for(4) >= boost * 9 / 10,
+            "{}",
+            Ground::ceiling_for(4)
+        );
+        assert!(Ground::ceiling_for(8) > boost);
+        assert!(Ground::ceiling_for(32) > 3 * boost);
+        // A machine that cannot make it is held at its ceiling, which the ground is made at.
+        let small = Ground::rate_at(at(50.0), Ground::ceiling_for(2));
+        assert_eq!(small, RATE);
+        // The default ground takes the ceiling of the machine it runs on.
+        assert_eq!(
+            Ground::new(None).ceiling(),
+            Ground::ceiling_for(machine::threads())
+        );
+    }
+
+    #[test]
+    fn the_ball_shrinks_with_the_speed_and_the_centre_leads_only_a_fast_character() {
+        assert_eq!(Ground::reach_at(0.0), f64::from(REACH));
+        assert_eq!(Ground::reach_at(FAST_FROM), f64::from(REACH));
+        assert_eq!(Ground::reach_at(FAST_TO), FAST_REACH);
+        assert_eq!(Ground::reach_at(at(500.0)), FAST_REACH);
+        assert!(Ground::reach_at(at(30.0)) < f64::from(REACH));
+        assert!(Ground::reach_at(at(30.0)) > FAST_REACH);
+        assert_eq!(Ground::lead([at(7.0), 0.0, 0.0]), [0.0; 3]);
+        assert_eq!(Ground::lead([f64::NAN, 0.0, 0.0]), [0.0; 3]);
+        assert_eq!(Ground::lead([f64::INFINITY, 0.0, 0.0]), [0.0; 3]);
+        let lead = Ground::lead([0.0, -at(50.0), 0.0]);
+        assert_eq!(lead, [0.0, -MAX_LEAD, 0.0]);
+        let half = Ground::lead([at(31.0), 0.0, 0.0])[0];
+        assert!(half > 0.0 && half < MAX_LEAD, "{half}");
+
+        // A ground that is told of a fast character puts its centre ahead of it, and its ball is
+        // the smaller one; a slow one is as it was, with the whole ball.
+        let mut fast = Ground::new(None);
+        fast.follow_moving([100.0, 3.0, 3.0], [at(50.0), 0.0, 0.0]);
+        let slow = {
+            let mut slow = Ground::new(None);
+            slow.follow_moving([100.0, 3.0, 3.0], [at(5.0), 0.0, 0.0]);
+            slow
+        };
+        assert_eq!(fast.centre, Some(brick_of([100.0 + MAX_LEAD, 3.0, 3.0])));
+        assert_eq!(slow.centre, Some(brick_of([100.0, 3.0, 3.0])));
+        assert!(fast.wanted < slow.wanted);
+        assert_eq!(slow.wanted, offsets().len());
+        assert_eq!(slow.rate, RATE);
+        assert!(fast.rate > RATE);
+    }
+
+    #[test]
+    fn a_fast_character_is_given_the_small_ball_and_the_whole_one_when_it_slows() {
+        let source = Arc::new(Counting::default());
+        let mut ground = Ground::new(Some(source)).with_ceiling(4096);
+        ground.follow_moving([4.0; 3], [at(50.0), 0.0, 0.0]);
+        while !ground.is_complete() {
+            ground.fill();
+        }
+        let small = ground.ready().unwrap();
+        assert!(
+            small.radius <= FAST_REACH + f64::from(BRICK_SIZE) && small.radius > 0.0,
+            "{small:?}"
+        );
+        assert!(!ground.covers(&Leash {
+            radius: f64::from(REACH),
+            ..small
+        }));
+        // Slowing down fills what the whole ball lacks.
+        ground.follow_moving([4.0; 3], [at(5.0), 0.0, 0.0]);
+        assert!(!ground.is_complete());
+        while !ground.is_complete() {
+            ground.fill();
+        }
+        assert_eq!(ground.ready().unwrap().radius, f64::from(REACH));
+    }
+
+    #[test]
+    fn a_leash_wider_than_the_fast_ball_is_made_whole_by_centring_on_it() {
+        let (_, mut ground) = counting(100_000);
+        ground.follow_moving([4.0; 3], [at(50.0), 0.0, 0.0]);
+        let leash = Leash {
+            centre: [200.0, 4.0, 4.0],
+            radius: f64::from(REACH) - 16.0,
+        };
+        ground.centre_on(&leash);
+        while !ground.is_complete() {
+            ground.fill();
+        }
+        assert!(ground.covers(&leash));
+    }
+
+    #[test]
+    fn a_fixed_rate_is_what_it_was_whatever_the_speed() {
+        let (_, mut ground) = counting(50);
+        ground.follow_moving([4.0; 3], [at(50.0), 0.0, 0.0]);
+        assert_eq!(ground.rate(), 50);
+        assert_eq!(ground.wanted, offsets().len());
+        assert_eq!(ground.centre, Some(brick_of([4.0; 3])));
+    }
+
+    /// A source of bricks that differ from one another all through: stone below a rolling
+    /// surface, air above, and a bump, a pit or a wall in the brick that the surface is in.
+    #[derive(Debug)]
+    struct Rolling;
+
+    impl BrickSource for Rolling {
+        fn brick(&self, _: usize, coord: BrickCoord) -> Brick {
+            let [x, y, z] = coord.0;
+            let height = (x.rem_euclid(9) + z.rem_euclid(7)) / 3;
+            if y < height - 1 {
+                return Brick::solid(STONE);
+            }
+            if y > height {
+                return Brick::AIR;
+            }
+            let mut brick = Brick::solid(STONE);
+            for lx in 0..8u8 {
+                for lz in 0..8u8 {
+                    for ly in (lx ^ lz) % 5 + 1..8 {
+                        brick.set([lx, ly, lz], None);
+                    }
+                }
+            }
+            brick
+        }
+    }
+
+    /// The ground of a character that flies along +x at the speed of the boost, fed and filled as
+    /// the server does, on `threads` threads: a hash of what it holds, how many bricks it made, and
+    /// the leash it was ready to give, after each of its fills.
+    fn flown_on(threads: usize) -> Vec<(u64, u64, [u64; 4])> {
+        let mut ground = Ground::new(Some(Arc::new(Rolling)))
+            .with_ceiling(4096)
+            .with_threads(threads);
+        let mut position = [100.0, 40.0, 7.0];
+        ground.reset(position);
+        let mut seen = Vec::new();
+        for tick in 0..240 {
+            // From rest, up to the boost in a second, and on.
+            let speed = at(50.0).min(at(10.0) + tick as f64 * at(40.0) / 60.0);
+            position[0] += speed / 60.0;
+            ground.follow_moving(position, [speed, 0.0, 0.0]);
+            ground.fill();
+            // What it holds is hashed now and then, which takes a while; the rest, every fill.
+            let held = if tick % 40 == 39 {
+                let mut store = BrickStore::new();
+                for slot in ground.slots.iter().flatten() {
+                    store.insert(slot.0, slot.1.clone());
+                }
+                store.content_hash()
+            } else {
+                0
+            };
+            let ready = ground.ready().map_or([0; 4], |l| {
+                [
+                    l.centre[0].to_bits(),
+                    l.centre[1].to_bits(),
+                    l.centre[2].to_bits(),
+                    l.radius.to_bits(),
+                ]
+            });
+            seen.push((held, ground.generated(), ready));
+        }
+        seen
+    }
+
+    #[test]
+    fn the_ground_of_a_boosted_flight_is_the_same_on_1_4_and_all_threads() {
+        let one = flown_on(1);
+        // It made a good deal, and went through a good many centres.
+        assert!(one.last().unwrap().1 > 20_000, "{}", one.last().unwrap().1);
+        for threads in [4, machine::threads().max(2)] {
+            assert_eq!(flown_on(threads), one, "{threads} threads");
+        }
     }
 
     /// Bricks of every kind: stone below y = 0, air above y = 8, and a mixed brick between that has
