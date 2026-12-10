@@ -310,7 +310,7 @@ a depth between `LOW_END_DEPTH` at 4 threads and under (the low-end reference) a
 half levels. **`LOW_END_DEPTH` is 3 as built** (see the 4090's sweep below: the dev box's 5 did not
 hold on the 4090), so the curve is flat today and the mechanism is what is kept; `--profile low-end` is the floor on any machine. The stepped run has
 the ceiling's curve always. `BHAYANAK_SPEED_DEPTH` sets another depth for a fit and the report's
-`machine.profile.speed_ramp_depth` (schema 40) says which one ran. Tests: the floor, the ceiling,
+`machine.profile.speed_ramp_depth` (schema 41) says which one ran. Tests: the floor, the ceiling,
 the steps and the order at 1 to 64 threads, a deeper ramp's bands in order, and the environment's
 override (`render::lod`); the stepped counts' committed hash on a 4-thread profile.
 
