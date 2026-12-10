@@ -48,7 +48,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use brick_store::{Brick, BrickCoord, BrickSource, BrickStore, TableSize, children_generated};
+use brick_store::{
+    Brick, BrickCoord, BrickSource, BrickStore, TableSize, WaterEntry, children_generated,
+    children_water, guard_water,
+};
 use render::lod::{Bands, Class, Reach, brick_distance};
 use render::scene::select::Key;
 
@@ -74,11 +77,31 @@ pub fn hold_guard(
     let top = store.level_count() - 1;
     let guard = planet.guard(first..=top);
     let held = guard.len();
+    let water = guard_entries(planet, &guard);
     for (level, coord, brick, solid) in guard {
         store.hold(level, coord, brick, solid);
     }
+    for (level, coord, entry) in water {
+        store.hold_water(level, coord, entry);
+    }
     store.stream_from(first);
     held
+}
+
+/// The water entries (#366) of the bricks of a Guard, `(level, coordinate, entry)`, worked out on all
+/// the cores in pieces of a fixed size and in the order of `guard`.
+fn guard_entries(
+    planet: &planet_gen::planet::Planet,
+    guard: &[(usize, BrickCoord, Brick, bool)],
+) -> Vec<(usize, BrickCoord, WaterEntry)> {
+    machine::par_map(guard, 256, machine::threads(), |(level, coord, brick, _)| {
+        planet
+            .water_entry(*level, *coord, brick)
+            .map(|entry| (*level, *coord, entry))
+    })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// How many of the loader's workers at most make cells of the Guard while there is other work to do
@@ -135,8 +158,12 @@ pub fn hold_guard_cells(
     let top = store.level_count() - 1;
     let guard = planet.guard_in(first..=top, top, now);
     let held = guard.len();
+    let water = guard_entries(planet, &guard);
     for (level, coord, brick, solid) in guard {
         store.hold(level, coord, brick, solid);
+    }
+    for (level, coord, entry) in water {
+        store.hold_water(level, coord, entry);
     }
     store.defer_guard(later.iter().copied());
     store.stream_from(first);
@@ -413,6 +440,10 @@ pub enum Arrival {
     Children {
         key: Key,
         bricks: Vec<(BrickCoord, Brick, bool)>,
+        /// The water entries of those bricks that have one (#366), worked out on the worker
+        /// ([`brick_store::children_water`]): for [`brick_store::BrickStore::hold_water`] at the level
+        /// below `key`'s.
+        water: Vec<(BrickCoord, WaterEntry)>,
     },
     /// The camera went before the children of `key` were generated: they were not.
     Dropped(Key),
@@ -422,6 +453,8 @@ pub enum Arrival {
     Guard {
         cell: BrickCoord,
         bricks: Vec<(usize, BrickCoord, Brick, bool)>,
+        /// The water entries of the bricks that have one, with their levels (#366).
+        water: Vec<(usize, BrickCoord, WaterEntry)>,
     },
 }
 
@@ -802,13 +835,13 @@ impl Loader {
                         self.latency.add(&stamps, Instant::now());
                     }
                     match arrival {
-                        Arrival::Children { key, bricks } => {
+                        Arrival::Children { key, bricks, water } => {
                             counted += 1;
                             if self.requested.get(&key) == Some(&ticket) {
                                 self.requested.remove(&key);
                             }
                             // Held either way: the children are what the generator makes.
-                            out.push(Arrival::Children { key, bricks });
+                            out.push(Arrival::Children { key, bricks, water });
                         }
                         Arrival::Dropped(key) => {
                             // A brick asked for again since is not given up on by the old
@@ -818,10 +851,18 @@ impl Loader {
                                 out.push(Arrival::Dropped(key));
                             }
                         }
-                        Arrival::Guard { cell, bricks } => {
+                        Arrival::Guard {
+                            cell,
+                            bricks,
+                            water,
+                        } => {
                             counted += 1;
                             self.guard_asked.remove(&cell);
-                            out.push(Arrival::Guard { cell, bricks });
+                            out.push(Arrival::Guard {
+                                cell,
+                                bricks,
+                                water,
+                            });
                         }
                     }
                 }
@@ -1042,9 +1083,11 @@ fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: R
         shared
             .generated
             .fetch_add(generated as u64, Atomic::Relaxed);
+        let water = children_water(&*shared.source, level - 1, &bricks);
         Arrival::Children {
             key: job.key,
             bricks,
+            water,
         }
     } else {
         Arrival::Dropped(job.key)
@@ -1071,9 +1114,12 @@ fn complete(
 
 /// What a worker makes of a cell of the Guard: its bricks. Runs with no lock held.
 fn guard_cell(shared: &Shared, job: GuardJob) -> Arrival {
+    let bricks = shared.source.guard_cell(job.first, job.top, job.cell);
+    let water = guard_water(&*shared.source, &bricks);
     Arrival::Guard {
         cell: job.cell,
-        bricks: shared.source.guard_cell(job.first, job.top, job.cell),
+        bricks,
+        water,
     }
 }
 
@@ -1295,7 +1341,7 @@ mod tests {
             .iter()
             .take(4)
             .map(|arrival| match arrival {
-                Arrival::Guard { cell, bricks } => {
+                Arrival::Guard { cell, bricks, .. } => {
                     assert_eq!(bricks.len(), 1, "the source's answer is passed on");
                     *cell
                 }
@@ -1462,6 +1508,50 @@ mod tests {
             self.cells.fetch_add(1, Atomic::Relaxed);
             vec![(first, cell, Brick::solid(brick_store::Material(1)), true)]
         }
+
+        /// A river entry for a brick at an even x, none for the others (#366).
+        fn water(&self, _: usize, coord: BrickCoord, _: &Brick) -> Option<WaterEntry> {
+            (coord.0[0] % 2 == 0).then(|| river([coord.0[1] as i8, coord.0[2] as i8]))
+        }
+    }
+
+    fn river(flow: [i8; 2]) -> WaterEntry {
+        WaterEntry::new([0.0, 1.0, 0.0], flow, 3, WaterEntry::RIVER)
+    }
+
+    #[test]
+    fn the_workers_work_out_the_water_entries_of_what_they_make_and_send_them_with_it() {
+        let source = Arc::new(Counting::default());
+        let mut loader = new_loader(source);
+        loader.request(&BrickStore::new(), [(3, BrickCoord([0, 0, 0]))], [0.0; 3]);
+        loader.request_guard(11, 13, [cell(2), cell(3)]);
+        loader.sync([0.0; 3], bands());
+        loader.step(100);
+        let mut children = 0;
+        let mut cells = Vec::new();
+        for arrival in loader.receive(100) {
+            match arrival {
+                Arrival::Children { bricks, water, .. } => {
+                    // The 8 children of the brick of level 3, at x of 0 and 1: the 4 at x = 0.
+                    assert_eq!(bricks.len(), 8);
+                    let mut want: Vec<_> = bricks
+                        .iter()
+                        .filter(|(c, ..)| c.0[0] % 2 == 0)
+                        .map(|(c, ..)| (*c, river([c.0[1] as i8, c.0[2] as i8])))
+                        .collect();
+                    want.sort_by_key(|(c, _)| c.0);
+                    let mut got = water;
+                    got.sort_by_key(|(c, _)| c.0);
+                    assert_eq!((got.len(), got), (4, want));
+                    children += 1;
+                }
+                Arrival::Guard { cell, water, .. } => cells.push((cell, water.len())),
+                Arrival::Dropped(key) => panic!("{key:?} was dropped"),
+            }
+        }
+        assert_eq!(children, 1);
+        // The cell at x = 2 has its brick's entry, the one at x = 3 has none.
+        assert_eq!(cells, [(cell(2), 1), (cell(3), 0)]);
     }
 
     fn bands() -> Bands {

@@ -1445,8 +1445,17 @@ impl Planet {
         // Room for all of them first: the table doubled and moved its entries a dozen times over
         // a million bricks, on one thread, in the time the player waits (#269).
         store.reserve(&[found.len()]);
-        for (coord, brick) in found {
+        // The water entries of the ring's bricks (#366), worked out on all the threads in pieces of
+        // a fixed size: a brick with no water costs a scan of its palette, so the million bricks
+        // of the ring must not be one thread's loop.
+        let entries = machine::par_map(&found, 512, machine::threads(), |(coord, brick)| {
+            self.water_entry(0, *coord, brick)
+        });
+        for ((coord, brick), entry) in found.into_iter().zip(entries) {
             store.insert(coord, brick);
+            if let Some(entry) = entry {
+                store.hold_water(0, coord, entry);
+            }
         }
         store
     }
