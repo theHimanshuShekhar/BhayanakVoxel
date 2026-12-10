@@ -726,7 +726,7 @@ The tour is the yardstick every terrain step is judged by on the 4090, against t
   14. a forest floor at eye height, looking at a trunk 12 m away (#205);
   15. snowy conifers from 50 m (#205);
   16. a jungle's canopy from 500 m up and 500 m back (#205);
-  17. a forest's edge from 20 km and 1.5 km up (#205).
+  17. a forest's edge from 20 km and 3.5 km up (#205).
 - **Added later:** #205 added four shots (14 to 17 above), and #285 adds two (an ore-streaked cliff from 10 m, and a Lumenite pocket in a Cave).
 - **When each shot finds its feature:**
   - shots 1–4 and 6–8 from the landform model and its erosion (#246's prototype found a canyon rim 1.26 km deep);
