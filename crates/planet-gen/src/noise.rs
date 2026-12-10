@@ -569,16 +569,26 @@ impl Linear {
     }
 }
 
+/// The greatest `|∂ᵢ² n|` of the gradient noise, per unit of the in-cell fraction squared
+/// ("Proven bounds").
+const HESSIAN_DIAGONAL: f64 = 36.0;
+/// The greatest `|∂ᵢ∂ⱼ n|`, `i ≠ j`.
+const HESSIAN_OFF_DIAGONAL: f64 = 42.0;
+
+/// `Σ |Hᵢⱼ| rᵢ rⱼ` over the box's half-extents `r`, each `Hᵢⱼ` at its greatest: the diagonal's
+/// `36 Σ rᵢ²` and the off-diagonal's, which count twice, `2 · 42 Σ rᵢ rⱼ` (`i < j`).
+fn hessian_form(r: [f64; 3]) -> f64 {
+    HESSIAN_DIAGONAL * (r[0] * r[0] + r[1] * r[1] + r[2] * r[2])
+        + 2.0 * HESSIAN_OFF_DIAGONAL * (r[0] * r[1] + r[0] * r[2] + r[1] * r[2])
+}
+
 /// How far a noise of corner vectors of length at most `m` can be from its value at the centre of
 /// a box, whose half-extents are `r` (in fractions of the cell), where its gradient there is
 /// `gradient`: the linear part's exact range over a box, and `½ Σ |Hᵢⱼ| rᵢ rⱼ` with each `Hᵢⱼ` at its
 /// greatest (36 on the diagonal and 42 off it, "Proven bounds"), times `m`.
 pub fn taylor_margin(gradient: [f64; 3], r: [f64; 3], m: f64) -> f64 {
     let linear: f64 = (0..3).map(|a| gradient[a].abs() * r[a]).sum();
-    let quadratic = 0.5
-        * m
-        * (36.0 * (r[0] * r[0] + r[1] * r[1] + r[2] * r[2])
-            + 84.0 * (r[0] * r[1] + r[0] * r[2] + r[1] * r[2]));
+    let quadratic = 0.5 * m * hessian_form(r);
     (linear + quadratic) * (1.0 + SLACK)
 }
 
@@ -609,11 +619,7 @@ pub fn lattice_taylor(
     let inverse = 1.0 / f64::from(cell);
     let linear: f64 = (0..3).map(|a| gradient[a].abs() * r[a]).sum();
     // `H` is per unit of the fraction, `r` in lattice points.
-    let quadratic = 0.5
-        * inverse
-        * inverse
-        * (36.0 * (r[0] * r[0] + r[1] * r[1] + r[2] * r[2])
-            + 84.0 * (r[0] * r[1] + r[0] * r[2] + r[1] * r[2]));
+    let quadratic = 0.5 * inverse * inverse * hessian_form(r);
     let margin = (linear + quadratic) * (1.0 + SLACK) + SLACK * (1.0 + value.abs());
     Some((value - margin, value + margin))
 }
@@ -657,11 +663,7 @@ pub fn lattice_expansion(
         std::array::from_fn(|a| f64::from((centre[a] - low[a]).max(high[a] - centre[a])));
     let (value, gradient) = lattice_gradient_d(seed, centre, cell, cache);
     let inverse = 1.0 / f64::from(cell);
-    let quadratic = 0.5
-        * inverse
-        * inverse
-        * (36.0 * (half[0] * half[0] + half[1] * half[1] + half[2] * half[2])
-            + 84.0 * (half[0] * half[1] + half[0] * half[2] + half[1] * half[2]));
+    let quadratic = 0.5 * inverse * inverse * hessian_form(half);
     Some(Expansion {
         value,
         gradient,

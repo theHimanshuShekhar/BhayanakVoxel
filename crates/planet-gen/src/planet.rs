@@ -384,6 +384,10 @@ impl fmt::Debug for Planet {
     }
 }
 
+/// The tiles along an axis of the ring's square that its height bounds are taken over
+/// ([`Planet::heights_near`]): 64 evaluations once per region, 0.2 to 1.1 ms.
+const RING_TILES: usize = 8;
+
 impl Planet {
     /// The Planet of `map`, whose seed and radius are the Planet's: the radius is the map's, a
     /// value, so Planets of different radii can be made in one process. The caves its seed grows
@@ -1071,8 +1075,21 @@ impl Planet {
     /// Bounds `(lowest, highest)` on the ground's height above sea level within `reach` Voxels
     /// of the line from the centre through `point`, which is near the ground, detail and all. The
     /// whole Planet's bounds if that is not over one face of the world map.
+    ///
+    /// It is the union of the bounds over [`RING_TILES`] squared tiles of the ring's square, not
+    /// the bounds over the one wide box: the detail's bounds over a box hundreds of lattice points
+    /// wide are the sum of the octaves' own worst cases, many times the ground's own variation
+    /// (the range's was 60.9 m for 6.9 m of ground, against `main`'s 24.1 for 10.6), and that
+    /// slack is the brick sets' excess: it sets how high and how deep the region's bricks go
+    /// (#295). A tile is two or three lattice points wide, which the detail bounds tightly.
     fn heights_near(&self, point: [f64; 3], reach: i32) -> (f64, f64) {
-        self.ground_range(&Self::ring_corners(point, reach), 1.0)
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for tile in Self::ring_tiles(point, reach) {
+            let (l, h) = self.ground_range(&tile, 1.0);
+            low = low.min(l);
+            high = high.max(h);
+        }
+        (low, high)
     }
 
     /// The corners of a square that holds the circle of `reach` Voxels round `point`, with room
@@ -1080,11 +1097,40 @@ impl Planet {
     /// fan out a little with height, but the ground's top is only about 1.003 times as far out as
     /// the bottom of the strata, so the factor of 1.1 is generous slack.
     fn ring_corners(point: [f64; 3], reach: i32) -> [[f64; 3]; 4] {
+        let (corner, [(s0, t0), (s1, t1)]) = Self::ring_square(point, reach);
+        [(s0, t0), (s1, t0), (s0, t1), (s1, t1)].map(|(s, t)| corner(s, t))
+    }
+
+    /// The ring's square as a map from the offsets `(ahead, aside)` to a point, and its two
+    /// corners as offsets.
+    fn ring_square(
+        point: [f64; 3],
+        reach: i32,
+    ) -> (impl Fn(f64, f64) -> [f64; 3], [(f64, f64); 2]) {
         let up = point.map(|c| c / distance(point));
         let (ahead, aside) = tangents(up);
         let half = f64::from(reach + 2 * BRICK_SIZE) * 1.1;
-        [(-half, -half), (half, -half), (-half, half), (half, half)]
-            .map(|(s, t)| std::array::from_fn(|a| point[a] + ahead[a] * s + aside[a] * t))
+        (
+            move |s: f64, t: f64| std::array::from_fn(|a| point[a] + ahead[a] * s + aside[a] * t),
+            [(-half, -half), (half, half)],
+        )
+    }
+
+    /// [`Planet::ring_corners`] cut into [`RING_TILES`] by [`RING_TILES`] squares, each as its
+    /// own four corners, in a fixed order.
+    fn ring_tiles(point: [f64; 3], reach: i32) -> Vec<[[f64; 3]; 4]> {
+        let (corner, [(s0, t0), (s1, t1)]) = Self::ring_square(point, reach);
+        let n = RING_TILES;
+        let at = |from: f64, to: f64, i: usize| from + (to - from) * i as f64 / n as f64;
+        let mut tiles = Vec::with_capacity(n * n);
+        for i in 0..n {
+            for j in 0..n {
+                let (sa, sb) = (at(s0, s1, i), at(s0, s1, i + 1));
+                let (ta, tb) = (at(t0, t1, j), at(t0, t1, j + 1));
+                tiles.push([(sa, ta), (sb, ta), (sa, tb), (sb, tb)].map(|(s, t)| corner(s, t)));
+            }
+        }
+        tiles
     }
 
     /// Whether a river or a lake can reach the ring of `reach` Voxels round `point`: a ring that
@@ -2211,6 +2257,59 @@ mod tests {
                 "seed {seed}: a smoother place was one of the first few"
             );
         }
+    }
+
+    /// The bounds of the ring's heights (`heights_near`, which sets how high and how deep the
+    /// region's bricks go) hold the ground at every sampled point of its square, are not wider
+    /// than the one wide box's, and are within twice the ground's own variation (and a metre): the bound
+    /// over the one wide box was 2 to 9 times it (#295: the sets' excess bricks were that slack).
+    #[test]
+    fn the_rings_height_bounds_hold_the_ground_and_are_near_its_variation() {
+        let planet = planet();
+        let mut sites = vec![planet.spawn(SPAWN_REACH)];
+        // A low, a middling and a high site of the land (the test map's elevations are bytes).
+        for from in [SEA_LEVEL + 2, SEA_LEVEL + 30, SEA_LEVEL + 70] {
+            let direction = find(|t| (from..from + 25).contains(&t.elevation));
+            sites.push(planet.ground_point(direction));
+        }
+        let mut report = String::new();
+        for site in sites {
+            let (low, high) = planet.heights_near(site, SPAWN_REACH);
+            let (wide_low, wide_high) =
+                planet.ground_range(&Planet::ring_corners(site, SPAWN_REACH), 1.0);
+            assert!(
+                wide_low <= low && high <= wide_high,
+                "{site:?}: tiles are tighter"
+            );
+            let (corner, [(s0, t0), (s1, t1)]) = Planet::ring_square(site, SPAWN_REACH);
+            let (mut least, mut greatest) = (f64::INFINITY, f64::NEG_INFINITY);
+            for i in 0..=40 {
+                for j in 0..=40 {
+                    let at = corner(
+                        s0 + (s1 - s0) * f64::from(i) / 40.0,
+                        t0 + (t1 - t0) * f64::from(j) / 40.0,
+                    );
+                    let height = planet.ground_height(at);
+                    assert!(
+                        low <= height && height <= high,
+                        "{site:?}: {low} {height} {high}"
+                    );
+                    least = least.min(height);
+                    greatest = greatest.max(height);
+                }
+            }
+            report += &format!(
+                "{:.1} Voxels of bound over {:.1} of ground, the wide box {:.1}\n",
+                high - low,
+                greatest - least,
+                wide_high - wide_low
+            );
+            assert!(
+                high - low <= 2.0 * (greatest - least) + f64::from(VOXELS_PER_METRE),
+                "{report}"
+            );
+        }
+        eprintln!("{report}");
     }
 
     #[test]

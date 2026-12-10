@@ -416,11 +416,12 @@ impl Detail {
     /// Bounds on the sum of the octaves, before it is scaled, and on the ridged layer's, before its
     /// share of the height.
     ///
-    /// A box wider than [`PIECE`] lattice points along an axis is cut into equal pieces along it,
-    /// at most [`PIECES`] of them, and the pieces' bounds joined: the bound over a box is no
-    /// tighter than its variation, and a wide box's is the amplitudes' whole where each piece's is
-    /// the ground's own. The sum is of each piece's octaves together (the pieces' joined, not each
-    /// octave's across the pieces).
+    /// The box is not cut into pieces for its bounds: that was built (a box wider than 32 lattice
+    /// points cut into up to 8 an axis, the pieces' bounds joined) and is off, since a piece costs
+    /// about 25 us and a coarse brick 30 to 60, so a brick of levels 4 to 9 cost 140 to 580 us
+    /// against `main`'s 33 to 20 (`docs/terrain.md`, "Bounds and reach"). A level 0 brick is 5
+    /// lattice points wide and was never cut. The ring's own bound is cut into tiles instead
+    /// (`Planet::heights_near`).
     fn sum_bounds(
         &self,
         map: &WorldMap,
@@ -431,45 +432,19 @@ impl Detail {
         let Some((low, high)) = self.lattice_box(corners) else {
             return (self.whole(size), (0.0, ridged::whole(size)));
         };
-        // None of the layer is under the height where it starts: nothing to read of the map.
-        let ridged = ridged_share(fields.elevation.1) > 0.0;
-        let cuts: [i32; 3] =
-            std::array::from_fn(|a| ((high[a] - low[a] + 1 + PIECE - 1) / PIECE).clamp(1, PIECES));
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        let (mut ridge_lo, mut ridge_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        // The piece `n` of `cuts` along axis `a`: lattice points from `first` to `last`.
-        let piece = |a: usize, n: i32| {
-            let points = i64::from(high[a] - low[a] + 1);
-            let cut = |n: i64| low[a] + (points * n / i64::from(cuts[a])) as i32;
-            (cut(i64::from(n)), cut(i64::from(n) + 1) - 1)
-        };
-        for x in 0..cuts[0] {
-            for y in 0..cuts[1] {
-                for z in 0..cuts[2] {
-                    let (px, py, pz) = (piece(0, x), piece(1, y), piece(2, z));
-                    let (from, to) = ([px.0, py.0, pz.0], [px.1, py.1, pz.1]);
-                    if !self.near_sea(from, to) {
-                        continue;
-                    }
-                    let (piece_lo, piece_hi) = self.octaves_bounds(from, to, size);
-                    lo = lo.min(piece_lo);
-                    hi = hi.max(piece_hi);
-                    let (a, b) = if ridged {
-                        self.ridged.bounds(from, to, size, map)
-                    } else {
-                        (0.0, 0.0)
-                    };
-                    ridge_lo = ridge_lo.min(a);
-                    ridge_hi = ridge_hi.max(b);
-                }
-            }
-        }
-        if lo > hi {
-            // No piece has a point of the sphere (a box's bounds are those of its cap, so this is
-            // not for a box of the Planet's, but no bound is wrong to give).
+        // No point of the sphere in the box (a box's bounds are those of its cap, so this is not
+        // for a box of the Planet's, but no bound is wrong to give).
+        if !self.near_sea(low, high) {
             return (self.whole(size), (0.0, ridged::whole(size)));
         }
-        ((lo, hi), (ridge_lo, ridge_hi))
+        let (lo, hi) = self.octaves_bounds(low, high, size);
+        // None of the layer is under the height where it starts: nothing to read of the map.
+        let ridge = if ridged_share(fields.elevation.1) > 0.0 {
+            self.ridged.bounds(low, high, size, map)
+        } else {
+            (0.0, 0.0)
+        };
+        ((lo, hi), ridge)
     }
 
     /// Whether the box of lattice points from `low` to `high` is within a lattice point of the
@@ -669,16 +644,6 @@ impl Joint {
         )
     }
 }
-
-/// A box wider than this many lattice points along an axis is cut into pieces for its bounds, of
-/// this many points each (3.2 m), and at most [`PIECES`] of them along an axis.
-const PIECE: i32 = 32;
-/// The most pieces along an axis: **1, which is no cut.** A piece costs about 25 us (every octave's
-/// bounds, the joint bound and the ridged layer's) where a coarse brick costs 30 to 60 us whole,
-/// so that with 8 (the first version) a brick of levels 4 to 9 cost 140 to 580 us against `main`'s
-/// 33 to 20 and the real-time tests' cold start took 20 times as long (#295). A level 0 brick is
-/// 5 lattice points wide, and never is cut. The cut is kept for a measure that shows it pays.
-const PIECES: i32 = 1;
 
 /// The corner gradients of the last cell of octave `k` that this thread made bounds in, which the
 /// bounds of the bricks one after another share. It only saves the hash.

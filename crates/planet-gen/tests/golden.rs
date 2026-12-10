@@ -238,7 +238,7 @@ const REGION_REACH: i32 = 80;
 const REGION_GROUND: [f64; 3] = [2518688.0, 4828152.0, -3363472.0];
 
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0x15b77a0291328e92;
+const REGION_HASH: u64 = 0xf18afcf13eadfa18;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
