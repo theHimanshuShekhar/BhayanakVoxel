@@ -568,12 +568,10 @@ with Plants can no longer be decided to be air (`air_below`, `region_top`), and 
 it. Its time on one thread went from 5.1 s to 14.8 s (the loader's threads share it).
 
 What made it that cheap (the first cut was 30 µs a brick on the ring, 73 on the river set, 8 times
-the ring): a brick asks for the sites of a hundred cubes (the reach of a tree is a box 8 + 2 × 840 Voxels
-tall), and the thread's 4 096 kept cubes were fewer than the cubes of a ring, so each ask made them
+the ring): a brick asks for the sites of a hundred cubes (a tree reaches 840 Voxels up and 250 to the side), and the thread's 4 096 kept cubes were fewer than the cubes of a ring, so each ask made them
 again. A thread now remembers the cubes **without** Plants (most of them: air and rock) in a table of
 its own, 65 536 direct-mapped entries of 32 bytes (2 MiB a thread, a fixed table that only saves work
-and that no result depends on), and the cubes with Plants stay in the table of 4 096, which holds
-a few kilobytes each. A tree's shapes that cannot touch the brick are left out of the brick's Voxel
+and that no result depends on), and the cubes with Plants stay in the table of 4 096. A tree's shapes that cannot touch the brick are left out of the brick's Voxel
 loop (`Tree::shapes_in`). The goldens and the 1, 4 and all threads test did not move.
 
 The scene's peak, the full-size no-GPU run on the dev box (`a_full_size_run_with_no_gpu`, one run):
@@ -593,7 +591,7 @@ For the owner, **not cheap**:
    a Voxel). `MAX_LEVEL` is 7 (the tour's jungle canopy from 500 m draws them); lowering it to 6 gives the
    forest tint from 25 m Voxels and saves the level's bricks. The owner's look decides it.
 3. **The kept cubes are a fixed table** (4 096 with Plants, 65 536 without, per thread): it only saves
-   work, its size changes no result, and a low-end thread's 2 MiB is under 1% of its share. Sizing it from
+   work, its size changes no result, and it is 2 MiB a thread on the low end too. Sizing it from
    the thread's work (the ring's cubes) is possible, not measured.
 4. **Wind sway** (#152) and the leaf Materials' look at dusk are the other tickets'.
 
