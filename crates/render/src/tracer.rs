@@ -2,7 +2,7 @@
 //! Windowed and offscreen rendering share this, so the golden image test exercises the same
 //! code path the window does.
 
-use brick_store::BrickCoord;
+use brick_store::{BrickCoord, WaterEntry};
 use bytemuck::{Pod, Zeroable};
 use materials::MaterialTable;
 use wgpu::util::DeviceExt;
@@ -342,6 +342,20 @@ struct FrameUniform {
     night: [f32; 4],
     /// The rows of the matrix from a world direction to the stars' own (the fourth of each unused).
     star_rows: [[f32; 4]; 3],
+    /// The water time in seconds (see [`Tracer::set_water_time`]), then three unused.
+    water: [f32; 4],
+}
+
+/// The period of the water's animation, in seconds, that the water time is wrapped to (docs/water.md,
+/// "The water time", where P was open): the animation's cycles are chosen to divide it (a whole number
+/// of them in P, a power of two of seconds), so the wrap is not seen. An f32 keeps a millisecond to
+/// about 16 000 s, so 4096 s keeps the flow's phase exact enough for a session of any length.
+pub const WATER_PERIOD: f64 = 4096.0;
+
+/// The water time that the shaders get for `seconds` of the shown clock: in f64 wrapped to
+/// [`WATER_PERIOD`], then an f32.
+pub fn wrapped_water_time(seconds: f64) -> f32 {
+    seconds.rem_euclid(WATER_PERIOD) as f32
 }
 
 /// Where primary visibility traces when nothing moves it: the centre of the pixel.
@@ -685,6 +699,8 @@ pub struct Tracer {
     /// last frame's key light was the moon (see [`KeyLight`]).
     night: Night,
     key_is_moon: bool,
+    /// The water time in seconds, in the frame uniform (see [`Tracer::set_water_time`]).
+    water_time: f32,
     /// Whether the view has neither GI nor emitters (see [`Tracer::set_sun_and_sky_only`]).
     sun_and_sky_only: bool,
     /// The shadow rays a pixel casts (see [`Tracer::set_shadow_rays`]).
@@ -1635,6 +1651,7 @@ impl Tracer {
             history_sun_epoch: 0,
             night: Night::NONE,
             key_is_moon: false,
+            water_time: 0.0,
             sun_and_sky_only: false,
             shadow_rays: DEFAULT_SHADOW_RAYS,
             shadow_weight: ShadowWeight::default(),
@@ -2546,6 +2563,20 @@ impl Tracer {
         self.night
     }
 
+    /// Sets the water time (#366): seconds of the shown World clock, which both views read from the
+    /// frame uniform (`Frame.water.x`). Nothing reads it yet (the water's look is a later ticket),
+    /// and it restarts nothing: whoever holds it still while the Reference accumulates (the client's
+    /// `DayClock`) is the one that keeps the Reference's samples of one time. It is kept in f64 by
+    /// the caller and wrapped here to [`WATER_PERIOD`] before it becomes an f32, so that it keeps
+    /// its precision through a long session.
+    pub fn set_water_time(&mut self, seconds: f64) {
+        self.water_time = wrapped_water_time(seconds);
+    }
+
+    pub fn water_time(&self) -> f32 {
+        self.water_time
+    }
+
     /// The key light of a frame of `camera` under `sun` and the night's moon: the stronger of the
     /// two lights as a surface on the ground of `camera`'s up gets them (the air takes the light of
     /// a body that is low, and all of it below the horizon), faded where they are alike (see
@@ -2870,6 +2901,7 @@ impl Tracer {
                 0.0,
             ],
             star_rows: self.night.star_rows.map(|[x, y, z]| [x, y, z, 0.0]),
+            water: [self.water_time, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
     }
@@ -3332,6 +3364,36 @@ impl Tracer {
         queue: &wgpu::Queue,
         rays: &[Ray],
     ) -> Vec<Option<Hit>> {
+        self.probe(device, queue, rays, &[])
+            .into_iter()
+            .map(|(hit, _)| hit)
+            .collect()
+    }
+
+    /// [`Self::trace_rays`], with the entry that a water face at each hit reads: the hit's own, or
+    /// the sea's or still water's by `metres_over_sea` of that ray (zero for a ray without one;
+    /// the shader's `water_read`, #366), as `Hit.water`'s word unpacked.
+    pub fn trace_rays_reading_water(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rays: &[Ray],
+        metres_over_sea: &[f32],
+    ) -> Vec<Option<(Hit, WaterEntry)>> {
+        self.probe(device, queue, rays, metres_over_sea)
+            .into_iter()
+            .map(|(hit, read)| hit.map(|hit| (hit, WaterEntry::unpack(read))))
+            .collect()
+    }
+
+    /// The probe: each ray's hit and the word that `water_read` gives for it.
+    fn probe(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rays: &[Ray],
+        metres_over_sea: &[f32],
+    ) -> Vec<(Option<Hit>, u32)> {
         if rays.is_empty() {
             return Vec::new();
         }
@@ -3340,12 +3402,15 @@ impl Tracer {
         // Three vec4s per ray: cell, origin, direction.
         let input: Vec<[u32; 4]> = rays
             .iter()
-            .flat_map(|r| {
-                let bits = |v: [f32; 3]| [v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), 0];
+            .enumerate()
+            .flat_map(|(n, r)| {
+                let bits = |v: [f32; 3], w: f32| {
+                    [v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), w.to_bits()]
+                };
                 [
                     [r.cell[0] as u32, r.cell[1] as u32, r.cell[2] as u32, 0],
-                    bits(r.origin),
-                    bits(r.dir),
+                    bits(r.origin, 0.0),
+                    bits(r.dir, metres_over_sea.get(n).copied().unwrap_or(0.0)),
                 ]
             })
             .collect();
@@ -3354,7 +3419,7 @@ impl Tracer {
             contents: bytemuck::cast_slice(&input),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let hits_size = (rays.len() * 3 * 16) as u64;
+        let hits_size = (rays.len() * 4 * 16) as u64;
         let hits_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("probe hits"),
             size: hits_size,
@@ -3408,16 +3473,20 @@ impl Tracer {
         let bytes = crate::read_buffer(device, queue, encoder, &hits_buffer, hits_size);
         let words: &[[u32; 4]] = bytemuck::cast_slice(&bytes);
         words
-            .chunks(3)
+            .chunks(4)
             .map(|c| {
                 let float = |w: u32| f32::from_bits(w);
-                (c[1][3] == 1).then(|| Hit {
+                let read = c[3][1];
+                let hit = (c[1][3] == 1).then(|| Hit {
                     t: float(c[0][3]),
                     position: [float(c[0][0]), float(c[0][1]), float(c[0][2])],
                     normal: [float(c[1][0]), float(c[1][1]), float(c[1][2])].map(|n| n as i32),
                     voxel: [c[2][0] as i32, c[2][1] as i32, c[2][2] as i32],
                     material: c[2][3] as u16,
-                })
+                    // A real entry's top byte has its three reserved bits clear, NO_WATER's does not.
+                    water: (c[3][0] != u32::MAX).then(|| WaterEntry::unpack(c[3][0])),
+                });
+                (hit, read)
             })
             .collect()
     }
@@ -3523,6 +3592,20 @@ fn merged_boost_box(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_water_time_wraps_in_f64_to_the_period_and_keeps_a_millisecond_after_a_day() {
+        use super::{WATER_PERIOD, wrapped_water_time};
+        assert_eq!(wrapped_water_time(0.0), 0.0);
+        assert_eq!(wrapped_water_time(12.5), 12.5);
+        assert_eq!(wrapped_water_time(WATER_PERIOD), 0.0);
+        // A day and a bit: the f32 that is made is the wrapped f64's, not a wrapped f32's.
+        let t: f64 = 86_400.0 * 30.0 + 1234.567;
+        let want = t.rem_euclid(WATER_PERIOD);
+        assert!((f64::from(wrapped_water_time(t)) - want).abs() < 1e-3);
+        // A step across the wrap goes back to the start of the cycle, and no time is negative.
+        assert!(wrapped_water_time(-1.0) > 4000.0);
+    }
+
     #[test]
     fn a_sun_change_then_an_edit_keeps_the_whole_world_box() {
         let reach = ([0, 0, 0], [200, 200, 200]);

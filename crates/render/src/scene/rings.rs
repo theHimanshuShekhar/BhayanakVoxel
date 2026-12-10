@@ -50,7 +50,7 @@ use brick_store::{Brick, BrickCoord, BrickStore, BrickView, TableSize};
 use super::select::{self, Selection};
 use super::{
     Bound, Level, MAX_LEVELS, REGION_BRICKS, REGION_FIRST_REF, REGION_VOXELS, REGION_WORDS,
-    SOLID_FLAG, Scene, SceneUpdate, bit_of, encode_mixed, region_of,
+    SOLID_FLAG, Scene, SceneUpdate, bit_of, encode_view, region_of,
 };
 use crate::lod::{AHEAD, Bands, Horizon, LEVELS, Margins, Reach};
 use crate::tracer::SceneHeader;
@@ -1650,18 +1650,15 @@ impl Scene {
                     Some(brick) => Cow::Borrowed(brick),
                     None => store.brick_at(level, coord),
                 };
+                let water = store.water_at(level, coord);
                 match brick.view() {
                     BrickView::Air => Want::Absent,
-                    BrickView::Solid(material) => Want::Solid(SOLID_FLAG | u32::from(material.0)),
-                    BrickView::Mixed {
-                        occupancy,
-                        palette,
-                        bits,
-                        indices,
-                    } => {
+                    view => {
                         let from = words.len();
-                        encode_mixed(&mut words, occupancy, palette, bits, indices);
-                        Want::Mixed(from..words.len())
+                        match encode_view(&mut words, view, water) {
+                            Some(entry) => Want::Solid(entry),
+                            None => Want::Mixed(from..words.len()),
+                        }
                     }
                 }
             } else {

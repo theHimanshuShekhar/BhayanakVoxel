@@ -144,6 +144,11 @@ struct Measured {
     /// of the channels, from the same set (NaN if the set has none of one).
     water_micros: (f64, f64),
     micros: Vec<f64>,
+    /// The water side table's cost on top of the brick (#366): the median µs a brick of
+    /// `Planet::water_entry` over the bricks of the sample, once they are made, and how many of
+    /// them have an entry.
+    entry_micros: f64,
+    entries: usize,
     /// The CPU time of each run, in µs a brick, where the system says it (see [`cpu_seconds`]).
     cpu: Vec<f64>,
     /// How many of the bricks made were worked out Voxel by Voxel, and not decided by the
@@ -251,6 +256,23 @@ fn measure(
         times[times.len() / 2]
     };
     let water_micros = (each(&wet), each(&dry));
+    // The side table's entry of each brick, over the bricks made once (not timed).
+    let made: Vec<_> = coords.iter().map(|&c| (c, planet.brick(c))).collect();
+    let entries = made
+        .iter()
+        .filter(|(c, b)| planet.water_entry(0, *c, b).is_some())
+        .count();
+    let mut entry_times: Vec<f64> = (0..runs)
+        .map(|_| {
+            let started = Instant::now();
+            for (coord, brick) in &made {
+                std::hint::black_box(planet.water_entry(0, *coord, brick));
+            }
+            started.elapsed().as_secs_f64() * 1e6 / made.len() as f64
+        })
+        .collect();
+    entry_times.sort_by(f64::total_cmp);
+    drop(made);
     let before = planet_gen::planet::bricks_worked_out();
     for &coord in &coords {
         std::hint::black_box(planet.brick(coord));
@@ -269,6 +291,8 @@ fn measure(
             .filter(|&&coord| planet.water_near(0, coord))
             .count(),
         micros,
+        entry_micros: entry_times[entry_times.len() / 2],
+        entries,
         cpu,
     }
 }
@@ -529,6 +553,15 @@ fn main() {
             }
         );
     }
+    println!(
+        "the water side table (#366): entries, and the median us a brick that `water_entry` adds:"
+    );
+    for m in &measured {
+        println!(
+            "  {:<12} {:>7} entries of {} bricks made, {:.3} us a brick",
+            m.name, m.entries, m.bricks, m.entry_micros
+        );
+    }
     println!("median us a brick with water near / without, in the same set:");
     for m in &measured {
         println!(
@@ -555,7 +588,7 @@ fn json(options: &Options, measured: &[Measured]) -> String {
         .iter()
         .map(|m| {
             format!(
-                "    {{\"name\": \"{}\", \"bricks\": {}, \"bricks_made\": {}, \"ground_height_m\": {:.1}, \"near_water\": {}, \"scan_us_per_brick\": {:.3}, \"worked_out\": {}, \"cpu_us_per_brick_median\": {:.3}, \"us_per_brick\": {{\"median\": {:.3}, \"mean\": {:.3}, \"least\": {:.3}, \"most\": {:.3}, \"runs\": [{}]}}}}",
+                "    {{\"name\": \"{}\", \"bricks\": {}, \"bricks_made\": {}, \"ground_height_m\": {:.1}, \"near_water\": {}, \"scan_us_per_brick\": {:.3}, \"worked_out\": {}, \"entries\": {}, \"entry_us_per_brick\": {:.3}, \"cpu_us_per_brick_median\": {:.3}, \"us_per_brick\": {{\"median\": {:.3}, \"mean\": {:.3}, \"least\": {:.3}, \"most\": {:.3}, \"runs\": [{}]}}}}",
                 m.name,
                 m.full,
                 m.bricks,
@@ -563,6 +596,8 @@ fn json(options: &Options, measured: &[Measured]) -> String {
                 m.near_water,
                 m.scan_micros,
                 m.worked_out,
+                m.entries,
+                m.entry_micros,
                 m.cpu_median(),
                 m.median(),
                 m.mean(),
