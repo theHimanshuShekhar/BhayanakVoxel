@@ -31,7 +31,7 @@ mod run;
 #[cfg_attr(not(test), allow(dead_code))]
 mod shots;
 mod stamps;
-mod tour;
+pub(crate) mod tour;
 
 pub use run::main;
 

@@ -2793,9 +2793,11 @@ impl Engine {
                     .expect("the store's lock is not poisoned");
                 for arrival in arrivals {
                     match arrival {
-                        Arrival::Children { key, bricks } => {
+                        Arrival::Children { key, bricks, water } => {
                             self.work.arrived_bricks += bricks.len() as u64;
-                            store.hold_children_solid(key.0, key.1, bricks);
+                            // The children are of the level below the brick's, and only the
+                            // ones held now take an entry: an Edited one keeps its own (#366).
+                            store.hold_children_with_water(key.0, key.1, bricks, &water);
                             resident.push(key);
                         }
                         Arrival::Dropped(key) => {
@@ -2803,10 +2805,17 @@ impl Engine {
                             // The scene looks at it again: that is work for the next round.
                             took = true;
                         }
-                        Arrival::Guard { cell, bricks } => {
+                        Arrival::Guard {
+                            cell,
+                            bricks,
+                            water,
+                        } => {
                             self.work.arrived_bricks += bricks.len() as u64;
                             // Held and no longer pending in one go; the scene is told below.
                             store.hold_guard_cell(cell, bricks);
+                            for (level, coord, entry) in water {
+                                store.hold_water(level, coord, entry);
+                            }
                             cells.push(cell);
                         }
                     }

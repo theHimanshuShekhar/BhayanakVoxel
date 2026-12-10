@@ -48,7 +48,7 @@ fn main() {
         started.elapsed()
     );
     println!(
-        "first  levels  bricks      mixed       payload MiB  with handles MiB  seconds  load after"
+        "first  levels  bricks      mixed       payload MiB  with handles MiB  seconds  load after  water entries  entry MiB (store)  entry seconds"
     );
     for first in firsts {
         let started = Instant::now();
@@ -59,13 +59,25 @@ fn main() {
         let payload: usize = guard.iter().map(|g| g.2.storage_bytes()).sum();
         let handles = bricks * size_of::<brick_store::Brick>();
         let mib = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+        // The water side table's entries of the Guard (#366), worked out on all the threads as the
+        // client does, and the bytes of a table that holds them (an entry and its key).
+        let started = Instant::now();
+        let entries = machine::par_map(&guard, 256, threads, |(level, coord, brick, _)| {
+            planet.water_entry(*level, *coord, brick).is_some()
+        })
+        .into_iter()
+        .filter(|&has| has)
+        .count();
+        let entry_seconds = started.elapsed().as_secs_f64();
+        let entry_bytes = entries * size_of::<(brick_store::BrickCoord, brick_store::WaterEntry)>();
         let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
         println!(
-            "{first:>5}  {first:>2}..={top:<3}  {bricks:>9}  {mixed:>9}  {:>11.1}  {:>16.1}  {:>7.2}  {}",
+            "{first:>5}  {first:>2}..={top:<3}  {bricks:>9}  {mixed:>9}  {:>11.1}  {:>16.1}  {:>7.2}  {}  {entries:>13}  {:>9.3}  {entry_seconds:>13.2}",
             mib(payload),
             mib(payload + handles),
             took.as_secs_f64(),
             load.split(' ').next().unwrap_or("?"),
+            mib(entry_bytes),
         );
     }
 }

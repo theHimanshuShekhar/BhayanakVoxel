@@ -606,6 +606,13 @@ impl Offscreen {
         self.local_sun = None;
     }
 
+    /// Sets the water time, in seconds of the shown World clock (docs/water.md, "The water time"):
+    /// both views read it from the frame uniform. 0 until it is set, so an offscreen render and a
+    /// golden that never set it draw the water at time 0.
+    pub fn set_water_time(&mut self, seconds: f64) {
+        self.tracer.set_water_time(seconds);
+    }
+
     /// The frame that the day's sky is in, in place of each camera's own: for a view whose sun is
     /// put relative to where it looks (the look-dev sheet's), not to the Planet's zero-yaw heading.
     pub fn set_sky_frame(&mut self, frame: Option<LocalFrame>) {
@@ -1476,6 +1483,18 @@ impl Offscreen {
     /// Casts `rays` through the GPU `trace()` and returns the hits, in order.
     pub fn trace_rays(&mut self, rays: &[Ray]) -> Vec<Option<Hit>> {
         self.tracer.trace_rays(&self.device, &self.queue, rays)
+    }
+
+    /// [`Self::trace_rays`], with the water entry that a water face at each hit reads (#366): the
+    /// hit's own, else the sea's within a metre of sea level and still water elsewhere, by
+    /// `metres_over_sea` of each ray.
+    pub fn trace_rays_reading_water(
+        &mut self,
+        rays: &[Ray],
+        metres_over_sea: &[f32],
+    ) -> Vec<Option<(Hit, brick_store::WaterEntry)>> {
+        self.tracer
+            .trace_rays_reading_water(&self.device, &self.queue, rays, metres_over_sea)
     }
 }
 

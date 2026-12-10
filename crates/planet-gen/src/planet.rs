@@ -39,6 +39,7 @@ use std::sync::Arc;
 
 mod crystals;
 mod surface;
+mod water;
 pub use crystals::{
     ACCENT_SHARE, CAVE_CHANCE, CAVE_SPACING, CrystalSite, GROUND_CHANCE, HUE_NAMES, HUES,
     MAX_LEVEL as CRYSTAL_MAX_LEVEL, MAX_PRISM_LENGTH, MIN_PRISM_LENGTH, Place,
@@ -46,7 +47,9 @@ pub use crystals::{
     Wall,
 };
 
-use brick_store::{BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VoxelCoord};
+use brick_store::{
+    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VoxelCoord, WaterEntry,
+};
 
 pub use crate::SOIL;
 use crate::biomes::{self, BiomeId};
@@ -1442,8 +1445,17 @@ impl Planet {
         // Room for all of them first: the table doubled and moved its entries a dozen times over
         // a million bricks, on one thread, in the time the player waits (#269).
         store.reserve(&[found.len()]);
-        for (coord, brick) in found {
+        // The water entries of the ring's bricks (#366), worked out on all the threads in pieces of
+        // a fixed size: a brick with no water costs a scan of its palette, so the million bricks
+        // of the ring must not be one thread's loop.
+        let entries = machine::par_map(&found, 512, machine::threads(), |(coord, brick)| {
+            self.water_entry(0, *coord, brick)
+        });
+        for ((coord, brick), entry) in found.into_iter().zip(entries) {
             store.insert(coord, brick);
+            if let Some(entry) = entry {
+                store.hold_water(0, coord, entry);
+            }
         }
         store
     }
@@ -1703,6 +1715,10 @@ impl BrickSource for PlanetSource {
 
     fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
         self.planet.air_below(level, coord)
+    }
+
+    fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
+        self.planet.water_entry(level, coord, brick)
     }
 
     fn guard_cell(

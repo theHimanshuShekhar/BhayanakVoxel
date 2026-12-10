@@ -1320,6 +1320,8 @@ impl App {
         );
         if let Some(renderer) = &mut self.renderer {
             renderer.set_day_sky(drive.sky, drive.jumped);
+            // The water's time is the shown clock's, held and caught up as the sky is (#366).
+            renderer.set_water_time(self.day.water_time());
         }
     }
 

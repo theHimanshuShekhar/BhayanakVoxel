@@ -33,7 +33,8 @@ use planet_gen::biomes::temperature_celsius;
 use planet_gen::planet::{CrystalSite, Place, Planet, tangents};
 use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, Regions};
 
-use self::world::{Survey, V3, World, add, dot, frame, lat_lon, mul, norm};
+pub use self::world::World;
+use self::world::{Survey, V3, add, dot, frame, lat_lon, mul, norm};
 use super::run::Options;
 
 mod sheet;
@@ -867,6 +868,104 @@ fn lake(t: &Tour) -> Result<Found, String> {
     })
 }
 
+// The water bench cases' places ---------------------------------------------------------------
+
+/// The places of `client bench --water` (#366, `docs/water.md`, "Testing and look-dev"): a river
+/// (the river mouth's), a lake shore (the lake's), a sea shore (the cliff coast's) and a fall, each
+/// as the tour finds it, with its name for the report.
+pub fn water_cases(world: &World) -> Vec<(&'static str, Result<Found, String>)> {
+    let tour = Tour::new(world);
+    let shot = |name: &str| {
+        SHOTS
+            .iter()
+            .find(|s| s.name == name)
+            .map_or_else(|| Err(format!("no shot {name}")), |s| (s.search)(&tour))
+    };
+    vec![
+        ("river", shot("river mouth")),
+        ("lake shore", shot("lake")),
+        ("sea shore", shot("cliff coast")),
+        ("fall", fall(&tour)),
+    ]
+}
+
+/// How many river texels are looked at for a fall, the biggest rivers first, and how many are
+/// looked at in a piece of work.
+const FALL_CANDIDATES: usize = 8192;
+const FALL_PIECE: usize = 256;
+
+/// The heights, in metres over the ground, at which a brick is looked at for a fall's entry: the
+/// water of a channel is over its bed.
+const FALL_HEIGHTS_M: [f64; 4] = [0.0, 1.0, 2.0, 4.0];
+
+/// A fall: a river's texel whose water has the entry's fall flag (a stretch steeper than 0.3, or
+/// a ledge, as `water.rs` of `planet-gen` makes it), the biggest river first (the lowest texel
+/// breaks a tie), from 50 m north of it and 15 m up. Not a fall of ticket 4's curtain (none exists
+/// yet): the drops that the generator has today.
+fn fall(t: &Tour) -> Result<Found, String> {
+    let (w, map) = (t.world, t.world.map);
+    let size = map.size() as usize;
+    let rows = machine::par_pieces(6 * size, w.threads, |row| {
+        let (face, j) = (row / size, (row % size) as u32);
+        (0..size as u32)
+            .filter_map(|i| {
+                let texel = map.texel(face, i, j);
+                (texel.elevation >= 0 && f64::from(texel.drainage) >= RIVER).then_some((
+                    texel.drainage,
+                    face,
+                    i,
+                    j,
+                ))
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut rivers: Vec<(u8, usize, u32, u32)> = rows.into_iter().flatten().collect();
+    // The biggest first, and in the order of `(face, i, j)` among the same.
+    rivers
+        .sort_unstable_by_key(|&(drainage, face, i, j)| (std::cmp::Reverse(drainage), face, i, j));
+    rivers.truncate(FALL_CANDIDATES);
+    let looked = rivers.len();
+    for batch in rivers.chunks(FALL_PIECE * 4) {
+        let found = machine::par_pieces(batch.len(), w.threads, |k| {
+            let (drainage, face, i, j) = batch[k];
+            let d = map.texel_direction(face, i, j);
+            has_a_fall(w, d).then_some((drainage, d))
+        });
+        // The first of the batch, which is the biggest river, and the lowest texel of its size.
+        if let Some((drainage, d)) = found.into_iter().flatten().next() {
+            return Ok(Found {
+                note: format!(
+                    "a river of drainage {drainage} at {} with the fall flag in its water's entry; from 50 m north, 15 m up",
+                    degrees(d)
+                ),
+                camera: Spot::Eye(w.walk(d, 0.0, 0.05), 15.0),
+                target: Spot::Eye(d, 0.0),
+                site: Spot::Eye(d, 0.0),
+                sun: Sun::Elevation(NOON),
+                haze: Some(0.015),
+                cave: false,
+            });
+        }
+    }
+    Err(format!(
+        "no fall among the {looked} biggest river texels (drainage of {RIVER:.0} or more): the generator has no drop there until ticket 4"
+    ))
+}
+
+/// Whether a brick of the water over the ground at `d` has the fall flag.
+fn has_a_fall(w: &World, d: V3) -> bool {
+    let ground = w.eye(d, 0.0);
+    let length = dot(ground, ground).sqrt();
+    FALL_HEIGHTS_M.iter().any(|&height| {
+        let p = mul(norm(ground), length + height * VOXELS_PER_METRE);
+        let coord = VoxelCoord(p.map(|c| c.round() as i32)).brick();
+        let brick = w.planet.brick(coord);
+        w.planet
+            .water_entry(0, coord, &brick)
+            .is_some_and(|e| e.is_fall())
+    })
+}
+
 // 12. A crystal cave -------------------------------------------------------------------------
 
 /// How many places of the crystal country are looked at, spread evenly through them.
@@ -1017,6 +1116,9 @@ fn cave_view(planet: &Planet, d: V3) -> Option<(f64, CaveView)> {
 }
 
 // The run ------------------------------------------------------------------------------------
+
+/// The place of a shot, built and ready to draw: see [`shoot::place`].
+pub use shoot::{Settings, place};
 
 /// Runs `client lookdev --tour`.
 pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {

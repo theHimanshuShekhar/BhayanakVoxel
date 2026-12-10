@@ -8,6 +8,7 @@ use std::fmt::Debug;
 
 use crate::brick::{BRICK_VOXELS, Brick, BrickView, Material};
 use crate::coord::BrickCoord;
+use crate::water::WaterEntry;
 
 /// What a brick reads as where the store holds none, at any mip level. Without one, that is
 /// air. The store asks it for the level 0 bricks that it does not hold, and for the children
@@ -47,6 +48,15 @@ pub trait BrickSource: Debug + Send + Sync {
     /// tree.
     fn air_below(&self, _level: usize, _coord: BrickCoord) -> bool {
         false
+    }
+
+    /// The water entry of `brick`, the brick that [`Self::brick`] gave for `coord` of `level`: for
+    /// a brick that holds river or lake water or a fall, what the generator knows of the water that
+    /// the Voxels do not say (ADR 0014); none for any other. The brick is passed so that the
+    /// answer costs only what the water costs: it is asked of the thread that made the brick. It
+    /// must be a pure function of the source, the level, the coordinate and the brick.
+    fn water(&self, _level: usize, _coord: BrickCoord, _brick: &Brick) -> Option<WaterEntry> {
+        None
     }
 
     /// The part of the Guard that lies under `cell`, a brick of level `top`, for a source that
@@ -163,6 +173,34 @@ pub fn children_generated(
         })
         .collect();
     (bricks, generated)
+}
+
+/// The water entries of `bricks`, the children of the brick of level `level` + 1 as
+/// [`children_with_solid`] gave them: what [`crate::BrickStore::hold_water`] takes, worked out on
+/// the thread that generated them, which the one that holds them does not need to.
+pub fn children_water(
+    source: &dyn BrickSource,
+    level: usize,
+    bricks: &[(BrickCoord, Brick, bool)],
+) -> Vec<(BrickCoord, WaterEntry)> {
+    bricks
+        .iter()
+        .filter_map(|(coord, brick, _)| Some((*coord, source.water(level, *coord, brick)?)))
+        .collect()
+}
+
+/// [`children_water`] for the bricks of a cell of the Guard, as
+/// [`BrickSource::guard_cell`] gave them, each with its level.
+pub fn guard_water(
+    source: &dyn BrickSource,
+    bricks: &[(usize, BrickCoord, Brick, bool)],
+) -> Vec<(usize, BrickCoord, WaterEntry)> {
+    bricks
+        .iter()
+        .filter_map(|(level, coord, brick, _)| {
+            Some((*level, *coord, source.water(*level, *coord, brick)?))
+        })
+        .collect()
 }
 
 /// A ball at the Planet's centre made of one Material, so that none of its bricks need be held.
