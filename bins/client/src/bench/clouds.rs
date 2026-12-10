@@ -129,6 +129,10 @@ pub fn path_of(case: &Case, sea_level: f64) -> CameraPath {
     CameraPath::new(vec![key(0.0, 0.0), key(2.0 * metres, 200.0)])
 }
 
+/// The passes that are the clouds' cost: the march over the lit image, the shadow map's fill and the
+/// sky table's composite. `passes[clouds]` is their sum.
+const CLOUD_PASSES: [&str; 3] = ["clouds", "cloud_shadow", "cloud_sky"];
+
 /// What one case measured.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CaseReport {
@@ -138,9 +142,22 @@ pub struct CaseReport {
     pub height_m: f64,
     pub pitch_deg: f64,
     pub frames: u32,
-    /// `passes[clouds]`: the pass's GPU time over the frames, and its status against the limit.
+    /// `passes[clouds]`: what the clouds cost a frame over the frames, and its status against the
+    /// limit. Since #336 it is the sum, frame by frame, of the march (`clouds_march`), the shadow
+    /// map's fill (`shadow_fill`) and the sky table's composite (`sky_composite`); the cloud shadows'
+    /// apply is a few instructions inside the lit image's own passes and is not a pass of its own
+    /// (`docs/perf/resource-audit.md`).
     pub clouds_pass: Stats,
     pub clouds_status: Status,
+    /// The march, the history's resolve, the composite and the copy: the `clouds` pass alone.
+    pub clouds_march: Stats,
+    /// `shadow fill ms` (#336): the `cloud_shadow` pass, the rows a frame fills of the shadow map's
+    /// next generation (mean, p95, and the worst frame in `max_ms`). A whole generation is this over
+    /// the share of its rows a frame fills (`ShadowReport::rows_per_frame`).
+    pub shadow_fill: Stats,
+    /// The `cloud_sky` pass: the clouds over black in the sun-free sky table, and its sampling
+    /// distribution made again.
+    pub sky_composite: Stats,
     /// The whole profiler frame's GPU time.
     pub gpu_total: Stats,
     /// The frames' wall time, in ms, with the 99th percentile (nearest rank), which is held to the
@@ -211,9 +228,42 @@ pub struct TierReport {
     pub block: u32,
     pub octaves: u32,
     pub density_cache: bool,
-    pub shadow_map: bool,
+    /// The Beer shadow map (null where the tier has none): size, cascades and what they cost in
+    /// memory.
+    pub shadow: Option<ShadowReport>,
     pub near_steps: u32,
     pub light_steps: u32,
+}
+
+/// The shadow map a tier has (`render::cloud_shadow::ShadowPlan`), from the machine's profile and
+/// the measured fill: floor 256² of one cascade, ceiling up to three cascades of 512².
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ShadowReport {
+    /// Texels on a side of a cascade, and the cascades.
+    pub size: u32,
+    pub cascades: u32,
+    /// Frames a generation is filled over, and the rows a frame fills of its `total_rows`.
+    pub fill_frames: u32,
+    pub rows_per_frame: u32,
+    pub total_rows: u32,
+    /// GPU bytes of both generations of every cascade.
+    pub bytes: u64,
+    /// Texels' side in the finest cascade, in metres.
+    pub finest_texel_m: f32,
+}
+
+impl ShadowReport {
+    fn of(plan: &render::cloud_shadow::ShadowPlan) -> Self {
+        Self {
+            size: plan.size,
+            cascades: plan.cascades,
+            fill_frames: plan.fill_frames,
+            rows_per_frame: plan.rows_per_frame(),
+            total_rows: plan.total_rows(),
+            bytes: plan.bytes(),
+            finest_texel_m: plan.finest_texel_m(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -244,6 +294,23 @@ fn pass_tail(gpu: &Offscreen, name: &str, n: usize) -> Vec<f64> {
             h[h.len().saturating_sub(n)..].to_vec()
         })
         .unwrap_or_default()
+}
+
+/// The last `n` frames' times of the passes `names` added up frame by frame (the clouds' work is in
+/// three passes, and a profiler frame names a pass once). The tails are aligned at their ends: a pass
+/// that has fewer samples than another is missing its earliest frames and not its latest.
+fn summed_tail(gpu: &Offscreen, names: &[&str], n: usize) -> Vec<f64> {
+    let tails: Vec<Vec<f64>> = names.iter().map(|name| pass_tail(gpu, name, n)).collect();
+    let len = tails.iter().map(Vec::len).max().unwrap_or(0);
+    (0..len)
+        .map(|k| {
+            tails
+                .iter()
+                .filter(|t| k + t.len() >= len)
+                .map(|t| t[k + t.len() - len])
+                .sum()
+        })
+        .collect()
 }
 
 /// Runs the cases on `gpu`, whose ground level is `sea_level` Voxels (set by the caller); the
@@ -296,7 +363,10 @@ pub fn run(
             gpu.draw_upscaled(&camera);
             wall.push(began.elapsed().as_secs_f64() * 1e3);
         }
-        let pass = pass_tail(gpu, "clouds", frames as usize);
+        let pass = summed_tail(gpu, &CLOUD_PASSES, frames as usize);
+        let march = pass_tail(gpu, "clouds", frames as usize);
+        let fill = pass_tail(gpu, "cloud_shadow", frames as usize);
+        let sky = pass_tail(gpu, "cloud_sky", frames as usize);
         let total = gpu.timings().total().history();
         let total = total[total.len().saturating_sub(frames as usize)..].to_vec();
         // The diagnostic frames, after the timed ones: atomics are not in a timed frame.
@@ -308,14 +378,17 @@ pub fn run(
         gpu.set_cloud_counters(false);
 
         let clouds_pass = Stats::of(&pass);
+        let shadow_fill = Stats::of(&fill);
         let clouds_status = status(Some(mean_limit), clouds_pass.mean_ms);
         let frame_p99 = p99(&wall);
         let frame_p99_status = status(Some(budgets.frame_p99_ms), frame_p99);
         let cover = weather_cover(&weather);
         eprintln!(
-            "  {:<15} clouds {} ms, frame p99 {} ms, steps/ray {} (worst {}), depth-rejected {}",
+            "  {:<15} clouds {} ms (shadow fill {} ms, worst {}), frame p99 {} ms, steps/ray {} (worst {}), depth-rejected {}",
             case.name,
             fmt(clouds_pass.mean_ms),
+            fmt(shadow_fill.mean_ms),
+            fmt(shadow_fill.max_ms),
             fmt(frame_p99),
             fmt(counters.as_ref().and_then(|c| c.steps_per_ray_mean)),
             counters.as_ref().map_or(0, |c| c.steps_per_ray_worst),
@@ -345,6 +418,9 @@ pub fn run(
             frames,
             clouds_pass,
             clouds_status,
+            clouds_march: Stats::of(&march),
+            shadow_fill,
+            sky_composite: Stats::of(&sky),
             gpu_total: Stats::of(&total),
             frame_ms: Stats::of(&wall),
             frame_p99_ms: frame_p99,
@@ -353,6 +429,8 @@ pub fn run(
         });
     }
     let bytes = gpu.cloud_bytes();
+    // The plan the last frame ran (the frames a generation takes follow the measured fill).
+    let plan = gpu.cloud_shadow_stats().map(|s| s.plan).or(tier.shadow);
     gpu.set_weather(Weather::Clear);
     Ok(CloudsReport {
         profile: profile.describe(),
@@ -361,7 +439,7 @@ pub fn run(
             block: tier.block,
             octaves: tier.octaves,
             density_cache: tier.density_cache,
-            shadow_map: tier.shadow_map,
+            shadow: plan.as_ref().map(ShadowReport::of),
             near_steps: tier.near_steps,
             light_steps: tier.light_steps,
         },
@@ -482,6 +560,29 @@ mod tests {
     }
 
     #[test]
+    fn the_shadow_report_is_the_plans_size_cascades_rows_and_memory() {
+        use render::cloud_shadow::ShadowPlan;
+        let floor = ShadowReport::of(&ShadowPlan::FLOOR);
+        assert_eq!((floor.size, floor.cascades), (256, 1));
+        assert_eq!(floor.bytes, 2 * 256 * 256 * 16);
+        assert_eq!(floor.total_rows, 256);
+        assert!(floor.rows_per_frame > 0 && floor.rows_per_frame < floor.total_rows);
+        let ceiling = ShadowReport::of(&ShadowPlan::CEILING);
+        assert_eq!((ceiling.size, ceiling.cascades), (512, 3));
+        assert!(ceiling.bytes > floor.bytes && ceiling.finest_texel_m < floor.finest_texel_m);
+    }
+
+    #[test]
+    fn the_clouds_passes_are_one_name_each_and_the_gate_is_their_sum() {
+        // A profiler frame names a pass once, so the clouds' three are three names.
+        let mut names = CLOUD_PASSES.to_vec();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), CLOUD_PASSES.len());
+        assert_eq!(CLOUD_PASSES[0], "clouds");
+    }
+
+    #[test]
     fn cloud_cases_that_were_asked_for_and_did_not_run_fail_the_bench() {
         // Asked for, no report: nothing checked the gates, so the run fails like a gate over.
         assert_eq!(
@@ -499,7 +600,7 @@ mod tests {
                 block: 2,
                 octaves: 1,
                 density_cache: false,
-                shadow_map: false,
+                shadow: None,
                 near_steps: 64,
                 light_steps: 6,
             },

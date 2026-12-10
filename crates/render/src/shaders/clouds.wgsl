@@ -48,6 +48,18 @@ struct CloudU {
     prev_right: vec4<f32>,
     prev_up: vec4<f32>,
     prev_fwd: vec4<f32>,
+    // The Beer shadow map of the generation being filled (cloud_shadow.rs, `Geometry`): the unit
+    // vector towards the key light, then the plane's right and up (unit vectors across the light),
+    // and for each cascade the centre of its square in the plane's coordinates (`dot(p, right)`,
+    // `dot(p, up)`) and its half side in metres.
+    sm_light: vec4<f32>,
+    sm_right: vec4<f32>,
+    sm_up: vec4<f32>,
+    sm_casc: array<vec4<f32>, 4>,
+    // The rows this frame fills: the first, how many, the map's size, and in w the cascades (the
+    // low 16 bits), the test pattern's flag (bit 16, see `shadow_fill`) and the flag that the sky
+    // pass writes the clear table as it is (bit 17: the sky has no clouds in it).
+    sm_fill: vec4<u32>,
 }
 
 // The camera, the frame and `output` (the composite's image) are common.wgsl's.
@@ -69,6 +81,13 @@ struct CloudU {
 @group(1) @binding(27) var cloud_out: texture_2d<f32>;
 @group(1) @binding(26) var<storage, read_write> counters: array<atomic<u32>, 16>;
 @group(1) @binding(30) var noise_w: texture_storage_3d<rgba8unorm, write>;
+// The sun-free sky table as the atmosphere made it, with no clouds: what a cloud takes its ambient
+// light from (the table the views read, `ground_sky`, has the clouds over black in it: `sky_clouds_pass`).
+@group(1) @binding(31) var ground_sky_clear: texture_2d<f32>;
+@group(1) @binding(32) var ground_sky_w: texture_storage_2d<rgba16float, write>;
+// The Beer shadow map being filled: one layer a cascade, a texel of (front, mean extinction,
+// maximum optical depth, 1 where there is a cloud).
+@group(1) @binding(33) var shadow_w: texture_storage_2d_array<rgba32float, write>;
 
 const PI = 3.14159265358979;
 const NO_DEPTH = 1.0e9;
@@ -379,7 +398,7 @@ fn key_visible(p: vec3<f32>) -> f32 {
 // The sun-free sky as a surface sees it, by the cosine with the up: the light a cloud takes from
 // the sky.
 fn sky_table(mu: f32) -> vec3<f32> {
-    return textureSampleLevel(ground_sky, sky_sampler, vec2<f32>(0.5, clamp(mu, 0.0, 1.0)), 0.0).xyz;
+    return textureSampleLevel(ground_sky_clear, nsamp, vec2<f32>(0.5, clamp(mu, 0.0, 1.0)), 0.0).xyz;
 }
 
 // The light a cloud sends towards the camera from a point at the height fraction `hf` of its
@@ -404,7 +423,7 @@ struct Marched {
     entered: bool,
 }
 
-fn march(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>) -> Marched {
+fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32) -> Marched {
     var out: Marched;
     out.l = vec3<f32>(0.0);
     out.t = 1.0;
@@ -506,6 +525,12 @@ fn march(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>) -> M
         out.front = dsum / wsum;
     }
     out.steps = steps;
+    return out;
+}
+
+// The march seen from the camera: the air between it and the cloud's front is applied.
+fn march(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>) -> Marched {
+    var out = march_core(ro, rd, t_max, jit);
     if out.front >= 0.0 {
         // The air between the camera and the cloud's front, applied once, with the `hazed` the
         // lit image's surfaces are hazed with: the cloud's light goes through it, and the air's own
@@ -758,4 +783,114 @@ fn copy_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     textureStore(output, id.xy, textureLoad(cloud_out, id.xy, 0));
+}
+
+// ------------------------------------------------------------------------------------------
+// The Beer shadow map (#336, slice 1b): for each texel of a plane across the key light, the clouds
+// on the line along the light through it: where the first one is (`front`, the line's coordinate
+// `dot(p, light)` in metres), the mean extinction from there to the last, and the optical depth of
+// them all. A place's depth is read against them (`cloud_shadow.wgsl`, in the lit image's module).
+// The line is through the Planet's centre's plane, so its closest point to the centre is the
+// texel's own and the chords of the shells are `sqrt(r^2 - m^2)` from it. A frame fills a few rows
+// (`cu.sm_fill`); the generation is read from the frame after its last.
+
+@compute @workgroup_size(8, 8)
+fn shadow_fill(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = cu.sm_fill.z;
+    if id.x >= size || id.y >= cu.sm_fill.y {
+        return;
+    }
+    let grow = cu.sm_fill.x + id.y;
+    let cascade = grow / size;
+    if cascade >= (cu.sm_fill.w & 0xffffu) {
+        return;
+    }
+    let row = grow % size;
+    let cs = cu.sm_casc[cascade];
+    let uv = (vec2<f32>(f32(id.x), f32(row)) + 0.5) / f32(size) * 2.0 - 1.0;
+    let a = cs.x + uv.x * cs.z;
+    let b = cs.y + uv.y * cs.z;
+    var texel = vec4<f32>(0.0);
+    if ((cu.sm_fill.w >> 16u) & 1u) != 0u {
+        // The test pattern: a hard edge in the plane's `right` coordinate, at `sm_light.w` metres
+        // (the Planet's own clouds have none that sharp), a thick cloud from it on. For a test of
+        // what the denoiser does to a cloud shadow's edge (tests/clouds.rs).
+        if a > cu.sm_light.w {
+            texel = vec4<f32>(1.0e6, 4.0e-3, 4.0, 1.0);
+        }
+        textureStore(shadow_w, vec2<u32>(id.x, row), cascade, texel);
+        return;
+    }
+    let o = cu.sm_right.xyz * a + cu.sm_up.xyz * b;
+    let l = cu.sm_light.xyz;
+    let m = sqrt(a * a + b * b);
+    let radius = cu.key_dir.w;
+    var od = 0.0;
+    var front = -1.0e9;
+    var back = 0.0;
+    // The layers from the highest down, so that the light's way is followed.
+    for (var j = 0u; j < layer_count(); j++) {
+        let ls = layer_of(layer_count() - 1u - j);
+        let r1 = radius + ls.top;
+        if m >= r1 {
+            continue;
+        }
+        let r0 = radius + ls.base;
+        let t_out = sqrt((r1 - m) * (r1 + m));
+        let t_in = select(-t_out, sqrt((r0 - m) * (r0 + m)), m < r0);
+        let len = t_out - t_in;
+        let n = clamp(u32(ceil(len / 200.0)), 8u, 48u);
+        let dt = len / f32(n);
+        for (var k = 0u; k < n; k++) {
+            let t = t_out - (f32(k) + 0.5) * dt;
+            let e = ext_at(o + l * t, false);
+            od += e * dt;
+            if e > 1.0e-4 {
+                if front < -1.0e8 {
+                    front = t;
+                }
+                back = t;
+            }
+        }
+    }
+    if front > -1.0e8 && od > 0.0 {
+        texel = vec4<f32>(front, od / max(front - back, 30.0), od, 1.0);
+    }
+    textureStore(shadow_w, vec2<u32>(id.x, row), cascade, texel);
+}
+
+// ------------------------------------------------------------------------------------------
+// The clouds over black in the sun-free sky table (Frostbite's recipe): the table the views read as
+// the sky a surface sees is `clouds + transmittance * clear sky`, each texel from the camera's
+// view of the sky in that direction, the mean of its two mirrored azimuths (the table is of the
+// azimuth from the sun, 0 to pi, the same on both sides of the sun's plane, and a cloud's sky is not).
+
+@compute @workgroup_size(8, 8)
+fn sky_clouds_pass(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= GROUND_SKY_W || id.y >= GROUND_SKY_H {
+        return;
+    }
+    let clear = textureLoad(ground_sky_clear, id.xy, 0);
+    if ((cu.sm_fill.w >> 17u) & 1u) != 0u {
+        // A sky with no clouds in it (the Reference's frames, a clear Weather): the table as the
+        // atmosphere made it.
+        textureStore(ground_sky_w, id.xy, clear);
+        return;
+    }
+    let dphi = (f32(id.x) + 0.5) / f32(GROUND_SKY_W) * ATMO_PI;
+    let sin_el = (f32(id.y) + 0.5) / f32(GROUND_SKY_H);
+    let cos_el = sqrt(max(1.0 - sin_el * sin_el, 0.0));
+    let up = atmo.up.xyz;
+    let towards = sun_horizontal();
+    let across = cross(up, towards);
+    let flat_a = cos(dphi) * towards + sin(dphi) * across;
+    let flat_b = cos(dphi) * towards - sin(dphi) * across;
+    let da = normalize(cos_el * flat_a + sin_el * up);
+    let db = normalize(cos_el * flat_b + sin_el * up);
+    let ma = march_core(cu.cam.xyz, da, 1.0e9, 0.5);
+    let mb = march_core(cu.cam.xyz, db, 1.0e9, 0.5);
+    let l = 0.5 * (ma.l + mb.l);
+    let t = 0.5 * (ma.t + mb.t);
+    // lighting: Clouds
+    textureStore(ground_sky_w, id.xy, vec4<f32>(l + t * clear.xyz, clear.w));
 }

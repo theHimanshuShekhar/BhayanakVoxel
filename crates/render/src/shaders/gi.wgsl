@@ -117,8 +117,11 @@ fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
     let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, u);
     // lighting: Sun and shadows
     if dot(hit.normal, to_sun) > 0.0 && !occluded(leave(ray, hit, to_sun), GI_SUN_REACH) {
+        // The clouds over the landing take their share of the sun, as they do at the pixels.
+        // lighting: Clouds
+        let through = cloud_shadow_at(cloud_shadow_landing(ray, hit)).x;
         // lighting: Sun and shadows
-        return frame.sun_radiance.xyz * diffuse;
+        return frame.sun_radiance.xyz * diffuse * through;
     }
     return vec3<f32>(0.0);
 }
@@ -321,8 +324,12 @@ fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
         if pixel_hash(id.xy, GI_SEED ^ frame.gi.x) % GI_FEED_ONE_IN == 0u {
             // The surface's own sample, with the sun's light there as `shadows` found it, is what
             // the cell holds.
+            // The clouds over the surface take their share of the key light and of the sky's.
+            // lighting: Clouds
+            let cloud = cloud_shadow_at(cloud_shadow_place(ray, hit));
             // lighting: Sun and shadows
-            let incident = gi + frame.sun_radiance.xyz * textureLoad(sun_weights, id.xy, 0).x;
+            // lighting: Clouds
+            let incident = gi * cloud_sky_dim(cloud.y) + frame.sun_radiance.xyz * textureLoad(sun_weights, id.xy, 0).x * cloud.x;
             // lighting: Bounce light
             let own = cache_incident(hit.voxel, hit.normal, hit.t);
             cache_add(own, incident);

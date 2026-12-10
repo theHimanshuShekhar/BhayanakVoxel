@@ -537,6 +537,29 @@ For the owner. None is filed (the ticket said to list them).
     that), so at 1280 x 720 about 4 MB (about 10 MB at the ceiling): not measured on a machine. It is freed
     when the Weather goes back to clear. **Not fixed:** the serial CPU part is nothing (one uniform write); the
     GPU time of the ceiling at half resolution is unmeasured until the 4090's run.
+15. **The cloud shadow map scales from the machine, and what it holds (#336):** `ShadowPlan::for_machine`
+    gives the floor (256² of one cascade, 24 km square, 94 m texels) to the low-end profile and to an adapter
+    with no ray queries, two cascades of 512² on a machine under 12 threads or 24 GiB, and the ceiling (three
+    cascades of 512², half sides 3, 12 and 48 km, finest texel 11.7 m) above. **GPU memory, measured
+    (`the_floor_map_is_256_squared_and_the_ceiling_is_cascaded_and_each_is_the_memory_it_says`): 2.0 MiB at the
+    floor (2 x 256² x 16 bytes), 16 MiB at two cascades, 24.0 MiB at the ceiling (2 x 3 x 512² x 16), so the
+    cloud pass holds 3.0 MiB at the floor and 25.0 MiB at the ceiling at 256 x 144,** against the scene's peak
+    of 512 MiB: the maps are not the memory's limit on any tier. **The fill's time is not fixed:** the frames
+    a generation takes follow the measured `cloud_shadow` pass (a running mean scaled to a whole generation,
+    held to 0.1 ms a frame, 4 to 64 frames, moved only by two frames or more), so a slow GPU takes longer for
+    a generation and never stalls a frame; the floor and the ceiling are tested (`cloud_shadow::tests`, and
+    `tests/clouds.rs`: never all rows in a frame on either). The spike's worst full fill was 0.44 ms on the
+    4090 and an estimated 5 ms on a GTX 1650, which the plan spreads over 5 and 50 frames; the 4090's run
+    of this PR measures `shadow fill ms` per tier (`clouds.cases[].shadow_fill`). **Not measured here:** GPU
+    times (the dev box has lavapipe only). **Follow-ups for the owner:** (a) **the apply is not a pass of its
+    own:** the dimming is a map lookup (four texel loads a cascade, up to three cascades blended at an edge)
+    in `shade_pass`, `gi_trace` and `gi_sun`, so its cost is inside `passes[shade]` and `passes[gi]`
+    and not in `passes[clouds]`; the 4090's A/B is `shadow: None` against the tier's plan (the tests have
+    both) for the real figure. (b) **The sky composite marches 2 x 64 x 32 rays every frame** with one jitter
+    (`cloud_sky`); it could be spread over frames like the map, and a thick regime would want its own
+    jitter. (c) **The fill's march is 8 to 48 steps a texel and the density is the function, not the cache**
+    (slice 1c's cache would make the fill cheaper). (d) **The ceiling's cascades are fixed in metres** (3, 12,
+    48 km), not from the camera's height; a high flight sees the finest cascade as a speck.
 
 ## What the 4090 run has to report
 

@@ -9,8 +9,15 @@
 //!   bench's report is what the clouds cost a frame (the gate of `docs/clouds.md`, "The gates"),
 //!   the copy too. The tileable noise is made once, outside it, in a submission of its own, the
 //!   first time the pass runs (and again after the clouds were released).
-//! - **The floor tier only** ([`CloudTier::FLOOR`]): quarter resolution, one octave, no density
-//!   cache, no shadow map. The shadow map is slice 1b, the cache and the controller 1c.
+//! - **The tiers** ([`CloudTier`]): the floor is quarter resolution, one octave, no density cache and
+//!   a 256² shadow map; the ceiling half resolution and cascaded maps. The cache and the controller
+//!   are slice 1c.
+//! - **Cloud shadows and sky light (#336, slice 1b)**: before the lit image is drawn the pass
+//!   fills a few rows a frame of a Beer shadow map (`cloud_shadow.rs`, two generations, the other
+//!   read), and composites the clouds over black into the sun-free sky table the views read (the
+//!   atmosphere's clear copy of it is what the clouds take their own ambient from). The lit image
+//!   reads the map after the denoiser (`cloud_shadow.wgsl`). Two more timed passes, `cloud_shadow`
+//!   and `cloud_sky`, which with `clouds` are what the clouds cost a frame.
 //! - **The Weather** ([`Weather`]) feeds the pass: a clear sky, or the Weather override (a regime, a
 //!   cover, a wind and a held time). The seeded Weather of slice 3a comes in through the same
 //!   [`WeatherOverride`] values: the pass does not know where they are from.
@@ -23,6 +30,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::atmosphere::AtmosphereTables;
 use crate::camera::Camera;
+use crate::cloud_shadow::{FillSchedule, Geometry, MAX_CASCADES, ShadowPlan};
 use crate::profiler::Profiler;
 use crate::shaders;
 use crate::tracer::{Plane, buffer_binding, buffer_entry, layout_entry, plane_entry};
@@ -153,8 +161,9 @@ pub struct CloudTier {
     pub octaves: u32,
     /// Whether the light's density marches read a cache (slice 1c) and not the function. Off.
     pub density_cache: bool,
-    /// Whether the Beer shadow map is filled and read (slice 1b). Off.
-    pub shadow_map: bool,
+    /// The Beer shadow map (slice 1b): its size, cascades and the frames a generation takes; none
+    /// draws no cloud shadows.
+    pub shadow: Option<ShadowPlan>,
     /// The most steps of the march on a ray's segment of one layer.
     pub near_steps: u32,
     /// Samples of the march toward the key light, at most 8.
@@ -162,24 +171,26 @@ pub struct CloudTier {
 }
 
 impl CloudTier {
-    /// The floor (`docs/clouds.md`, "Scaling"): quarter resolution, one octave, no density cache, no
-    /// shadow map, and the lightest march (the spike's low-end settings). Goldens and tests pin it.
+    /// The floor (`docs/clouds.md`, "Scaling"): quarter resolution, one octave, no density cache, the
+    /// 256² shadow map of one cascade, and the lightest march (the spike's low-end settings).
+    /// Goldens and tests pin it.
     pub const FLOOR: CloudTier = CloudTier {
         block: 4,
         octaves: 1,
         density_cache: false,
-        shadow_map: false,
+        shadow: Some(ShadowPlan::FLOOR),
         near_steps: 40,
         light_steps: 4,
     };
 
-    /// The most that this slice's march does: half resolution (a quarter of the pixels, which the
-    /// spike measured at 0.26 to 0.48 ms on the 4090) and the steps of the spike's default profile.
-    /// Octaves, the cache and the shadow map stay at the floor until slices 1b and 1c.
+    /// The most that this slice does: half resolution (a quarter of the pixels, which the spike
+    /// measured at 0.26 to 0.48 ms on the 4090), the steps of the spike's default profile and the
+    /// shadow map's three cascades of 512². Octaves and the cache stay at the floor until slice 1c.
     pub const CEILING: CloudTier = CloudTier {
         block: 2,
         near_steps: 64,
         light_steps: 6,
+        shadow: Some(ShadowPlan::CEILING),
         ..Self::FLOOR
     };
 
@@ -196,12 +207,16 @@ impl CloudTier {
     /// holds, and not the profile's `ray_queries`, which only says whether ray queries are allowed.
     /// A player who picks the compute backend on a capable GPU keeps the ceiling: the setting is not
     /// the GPU. The controller that steps between them by the measured time of the pass is slice
-    /// 1c's; this reads what is known today (there is no video memory's figure yet).
+    /// 1c's; this reads what is known today (there is no video memory's figure yet). The shadow map
+    /// is the machine's own ([`ShadowPlan::for_machine`]): two cascades, or three on a big one.
     pub fn for_machine(profile: &machine::Profile, adapter_ray_queries: bool) -> CloudTier {
         if profile.is_low_end() || !profile.ray_queries || !adapter_ray_queries {
             Self::FLOOR
         } else {
-            Self::CEILING
+            CloudTier {
+                shadow: Some(ShadowPlan::for_machine(profile, adapter_ray_queries)),
+                ..Self::CEILING
+            }
         }
     }
 }
@@ -277,6 +292,49 @@ pub(crate) struct CloudUniform {
     prev_right: [f32; 4],
     prev_up: [f32; 4],
     prev_fwd: [f32; 4],
+    /// The shadow map being filled (the shader's `sm_*`).
+    sm_light: [f32; 4],
+    sm_right: [f32; 4],
+    sm_up: [f32; 4],
+    sm_casc: [[f32; 4]; MAX_CASCADES],
+    sm_fill: [u32; 4],
+}
+
+/// What the lit image's kernels read of the shadow map (`cloud_shadow.wgsl`'s `CloudShadowU`).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct ShadowUniform {
+    cam: [f32; 4],
+    light: [f32; 4],
+    right: [f32; 4],
+    up: [f32; 4],
+    casc: [[f32; 4]; MAX_CASCADES],
+}
+
+/// The share of the sky's light that a place under a cloud thick enough loses, at most: the dimming
+/// of the ground under an overcast sky (the sky's light is the table's, with the clouds in it, and
+/// this is the clouds' shade over what is below them).
+pub const SKY_DIM: f32 = 0.5;
+
+impl ShadowUniform {
+    fn new(geometry: &Geometry, camera_m: [f32; 3]) -> Self {
+        let mut casc = [[0.0; 4]; MAX_CASCADES];
+        for (k, c) in casc.iter_mut().enumerate().take(geometry.cascades as usize) {
+            *c = [
+                geometry.centres[k][0],
+                geometry.centres[k][1],
+                geometry.halves[k],
+                0.0,
+            ];
+        }
+        Self {
+            cam: f4(camera_m, 1.0),
+            light: f4(geometry.light, geometry.size as f32),
+            right: f4(geometry.right, geometry.cascades as f32),
+            up: f4(geometry.up, SKY_DIM),
+            casc,
+        }
+    }
 }
 
 const NOISE_SIZE: u32 = 64;
@@ -376,6 +434,18 @@ fn uint2(binding: u32) -> wgpu::BindGroupLayoutEntry {
         binding,
         wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Uint,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+    )
+}
+
+/// A 2D texture that the kernel samples with a filtering sampler.
+fn tex2f(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    layout_entry(
+        binding,
+        wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
         },
@@ -501,6 +571,8 @@ pub struct Clouds {
     resolve_kernel: Kernel,
     composite_kernel: Kernel,
     copy_kernel: Kernel,
+    shadow_kernel: Kernel,
+    sky_kernel: Kernel,
     uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
     counters: wgpu::Buffer,
@@ -514,6 +586,130 @@ pub struct Clouds {
     frame: u32,
     prev: Option<Basis>,
     last: Option<(Regime, u32, u32)>,
+    /// The shadow map (#336): the schedule of its fill, its two generations' textures, what the lit
+    /// image reads of it, and what the fill has cost.
+    schedule: FillSchedule,
+    maps: Option<ShadowMaps>,
+    shadow_uniform: wgpu::Buffer,
+    /// The slot of the generation that this frame's lit image reads, if one is filled.
+    live: Option<usize>,
+    /// The measured time of a whole generation's fill, a running mean, and the frames it is spread
+    /// over for it (held until the measure asks for two more or fewer).
+    fill_ms: Option<f64>,
+    fill_frames: Option<u32>,
+    /// What the last frame filled, for the next one's measure.
+    last_fill: Option<ShadowStats>,
+    /// Whether `ground_sky` has the clouds in it (and so is to be restored when they are gone).
+    sky_clouded: bool,
+    /// A hard edge for the fill to draw in place of the clouds (tests: [`Clouds::set_test_edge`]).
+    test_edge: Option<(f32, f32)>,
+}
+
+/// What the shadow map is, as the last frame had it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowStats {
+    pub plan: ShadowPlan,
+    /// Rows of the map that the frame filled, and of the whole of a generation.
+    pub rows: u32,
+    pub total_rows: u32,
+    /// GPU bytes of both generations.
+    pub bytes: u64,
+    /// Whether a generation was filled and read.
+    pub live: bool,
+}
+
+/// The two generations of the map: a texture of one layer a cascade each, as it is read (`read`) and
+/// as it is written (`write`).
+struct ShadowMaps {
+    size: u32,
+    cascades: u32,
+    _textures: [wgpu::Texture; 2],
+    read: [wgpu::TextureView; 2],
+    write: [wgpu::TextureView; 2],
+}
+
+impl ShadowMaps {
+    fn new(device: &wgpu::Device, plan: &ShadowPlan) -> Self {
+        let textures = [0, 1].map(|i| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(&format!("cloud shadow map {i}")),
+                size: wgpu::Extent3d {
+                    width: plan.size,
+                    height: plan.size,
+                    depth_or_array_layers: plan.cascades,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                // COPY_SRC is for the tests' read-back of the map.
+                usage: wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        });
+        let view = |t: &wgpu::Texture| {
+            t.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            })
+        };
+        Self {
+            size: plan.size,
+            cascades: plan.cascades,
+            read: [view(&textures[0]), view(&textures[1])],
+            write: [view(&textures[0]), view(&textures[1])],
+            _textures: textures,
+        }
+    }
+}
+
+/// The two bindings that the lit image's kernels have for the shadow map: the uniform (28) and the
+/// map (29, one layer a cascade). Added to the layouts of `shade_pass` and `gi_trace`.
+pub(crate) fn shadow_layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
+    [
+        uni(28),
+        layout_entry(
+            29,
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+        ),
+    ]
+}
+
+/// What the lit image binds when there is no map: a uniform of zeros, whose flag says there is
+/// nothing to read (a place is lit), and a texel to bind.
+pub(crate) fn unshadowed(device: &wgpu::Device) -> (wgpu::Buffer, wgpu::TextureView) {
+    let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("no cloud shadow"),
+        size: size_of::<ShadowUniform>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM,
+        mapped_at_creation: false,
+    });
+    let view = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("no cloud shadow map"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+    (uniform, view)
 }
 
 impl Clouds {
@@ -560,7 +756,47 @@ impl Clouds {
                 tex3(21),
                 sampler_entry,
                 counters_entry,
+                tex2f(31),
             ]),
+        );
+        // The shadow map's fill reads no image: the density and the layers. The sky pass marches
+        // the clouds in each direction of the table and writes the table the views read, so it has
+        // no read of that table (the atmosphere's 15) and has the clear copy.
+        let shadow_kernel = Kernel::new(
+            device,
+            &module,
+            "shadow_fill",
+            &[
+                uni(24),
+                tex3(21),
+                sampler_entry,
+                counters_entry,
+                store(
+                    33,
+                    wgpu::TextureFormat::Rgba32Float,
+                    wgpu::TextureViewDimension::D2Array,
+                ),
+            ],
+        );
+        let sky_kernel = Kernel::new(
+            device,
+            &module,
+            "sky_clouds_pass",
+            &[
+                uni(24),
+                tex3(21),
+                sampler_entry,
+                counters_entry,
+                tex2f(31),
+                store2(32, rgba16),
+            ]
+            .into_iter()
+            .chain(
+                AtmosphereTables::layout_entries()
+                    .into_iter()
+                    .filter(|e| e.binding != 15),
+            )
+            .collect::<Vec<_>>(),
         );
         let resolve_kernel = Kernel::new(
             device,
@@ -627,9 +863,25 @@ impl Clouds {
             resolve_kernel,
             composite_kernel,
             copy_kernel,
+            shadow_kernel,
+            sky_kernel,
             uniform,
             sampler,
             counters,
+            shadow_uniform: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cloud shadow"),
+                size: size_of::<ShadowUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            schedule: FillSchedule::new(),
+            maps: None,
+            live: None,
+            fill_ms: None,
+            fill_frames: None,
+            last_fill: None,
+            sky_clouded: false,
+            test_edge: None,
             noise: None,
             sized: None,
             groups: None,
@@ -655,6 +907,12 @@ impl Clouds {
         self.prev = None;
         self.last = None;
         self.which = 0;
+        self.schedule.reset();
+        self.maps = None;
+        self.live = None;
+        self.fill_ms = None;
+        self.fill_frames = None;
+        self.last_fill = None;
     }
 
     /// The tileable noise, made now in a submission of its own, once: it is the pass's, and not the
@@ -707,12 +965,19 @@ impl Clouds {
         self.noise.as_ref().expect("made above")
     }
 
-    /// Records the pass over `lit_hdr` (which gets the result) for a frame of `view` under `weather`
-    /// at `tier`: the one timed pass `clouds`. The noise is made first, in a submission of its own
-    /// (see [`Clouds::noise_view`]). The uniform is written now, so the frame must be submitted
-    /// before the next is encoded. `frame_buffer` and `camera_buffer` are the tracer's.
+    /// The frame's work that comes **before** the lit image is drawn, for a frame of `view` under
+    /// `weather` at `tier`: the uniform, the noise, the images, then two timed passes. `cloud_shadow`
+    /// fills the next rows of the shadow map's generation being filled (see [`FillSchedule`]), and
+    /// `cloud_sky` composites the clouds over black into the sun-free sky table that the views read
+    /// and makes its sampling distribution again. After this, [`Clouds::shadow_binding`] says what
+    /// the lit image reads, and [`Clouds::encode`] draws the clouds over it.
+    ///
+    /// The uniform is written now, so the frame must be submitted before the next is encoded.
+    /// `adapt` lets the frames a generation is spread over follow the measured time of the fill
+    /// (the tier is the machine's, not a test's pin). `frame_buffer` and `camera_buffer` are the
+    /// tracer's.
     #[allow(clippy::too_many_arguments)]
-    pub fn encode(
+    pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -722,6 +987,7 @@ impl Clouds {
         weather: &WeatherOverride,
         tier: &CloudTier,
         count: bool,
+        adapt: bool,
         atmosphere: &AtmosphereTables,
         camera_buffer: &wgpu::Buffer,
         frame_buffer: &wgpu::Buffer,
@@ -753,17 +1019,69 @@ impl Clouds {
             self.prev = None;
         }
         // A regime or a size of the march that changes is another sky: the history of the old one
-        // is not carried into it.
+        // is not carried into it, nor the shadows of its clouds.
         let key = (weather.regime, block, tier.octaves);
         if self.last != Some(key) {
             self.last = Some(key);
             self.prev = None;
+            self.schedule.reset();
+            self.live = None;
         }
         let (lay, count_layers) = layers(weather.regime, weather.cover);
         let had_prev = self.prev.is_some();
         let now = basis(&view.camera);
         let prev = self.prev.unwrap_or(now);
         let flags = u32::from(count) | (u32::from(had_prev) << 1);
+
+        // The shadow map: the plan (the tier's, with the frames a generation takes following the
+        // measured fill), the rows of this frame and the generation that is read.
+        let plan = tier.shadow.map(|plan| self.adapted(plan, adapt));
+        let camera_m = view
+            .camera
+            .position
+            .map(|v| v / brick_store::VOXELS_PER_METRE);
+        let light = view.key_dir.map(f64::from);
+        let step = plan.map(|plan| self.schedule.step(plan, camera_m, light));
+        if step.is_none() {
+            self.schedule.reset();
+        }
+        if let Some(plan) = &plan
+            && self
+                .maps
+                .as_ref()
+                .is_none_or(|m| (m.size, m.cascades) != (plan.size, plan.cascades))
+        {
+            self.maps = Some(ShadowMaps::new(device, plan));
+        }
+        if plan.is_none() {
+            self.maps = None;
+        }
+        self.live = step.as_ref().and_then(|s| s.live).map(|(_, slot)| slot);
+        let camera_f32 = camera_m.map(|v| v as f32);
+        let shadow_uniform = match step.as_ref().and_then(|s| s.live) {
+            Some((geometry, _)) => ShadowUniform::new(&geometry, camera_f32),
+            None => ShadowUniform::zeroed(),
+        };
+        queue.write_buffer(&self.shadow_uniform, 0, bytemuck::bytes_of(&shadow_uniform));
+        let (building, rows) = match (&step, &plan) {
+            (Some(s), Some(_)) => (s.building, s.rows.clone()),
+            _ => (Geometry::new(&ShadowPlan::FLOOR, camera_m, light), 0..0),
+        };
+        let mut sm_casc = [[0.0; 4]; MAX_CASCADES];
+        for (k, c) in sm_casc
+            .iter_mut()
+            .enumerate()
+            .take(building.cascades as usize)
+        {
+            *c = [
+                building.centres[k][0],
+                building.centres[k][1],
+                building.halves[k],
+                0.0,
+            ];
+        }
+        let edge_flag = u32::from(self.test_edge.is_some()) << 16;
+
         let uniform = CloudUniform {
             cam: [now.cam[0], now.cam[1], now.cam[2], weather.time_s as f32],
             key_dir: f4(view.key_dir, view.planet_radius_m as f32),
@@ -786,6 +1104,23 @@ impl Clouds {
             prev_right: prev.right,
             prev_up: prev.up,
             prev_fwd: prev.fwd,
+            sm_light: f4(
+                building.light,
+                self.test_edge.map_or(0.0, |(edge, _)| {
+                    // The edge is `edge` metres along the plane's right axis from the camera.
+                    let right = building.right.map(f64::from);
+                    (dot(camera_m, right) + f64::from(edge)) as f32
+                }),
+            ),
+            sm_right: f4(building.right, 0.0),
+            sm_up: f4(building.up, 0.0),
+            sm_casc,
+            sm_fill: [
+                rows.start,
+                rows.end - rows.start,
+                building.size,
+                building.cascades | edge_flag,
+            ],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.prev = Some(now);
@@ -812,7 +1147,277 @@ impl Clouds {
                 lit_hdr,
             ));
         }
-        let groups = self.groups.as_ref().expect("made above");
+        let noise = self.noise.as_ref().expect("made above");
+        let sampler = wgpu::BindGroupEntry {
+            binding: 22,
+            resource: wgpu::BindingResource::Sampler(&self.sampler),
+        };
+        let (clear, _) = atmosphere.sky_tables();
+
+        // The rows of the map's next generation.
+        if let (Some(step), Some(maps)) = (&step, &self.maps)
+            && !rows.is_empty()
+        {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud shadow fill"),
+                layout: &self.shadow_kernel.layout,
+                entries: &[
+                    buffer_entry(24, &self.uniform),
+                    view_entry(21, noise),
+                    sampler.clone(),
+                    buffer_entry(26, &self.counters),
+                    view_entry(33, &maps.write[step.build_slot]),
+                ],
+            });
+            let mut pass = profiler.compute_pass(encoder, "cloud_shadow");
+            pass.set_pipeline(&self.shadow_kernel.pipeline);
+            pass.set_bind_group(1, &group, &[]);
+            pass.dispatch_workgroups(
+                building.size.div_ceil(8),
+                (rows.end - rows.start).div_ceil(8),
+                1,
+            );
+        }
+        // The clouds over black in the sky table.
+        self.sky_pass(device, profiler, encoder, atmosphere, noise, clear);
+        self.sky_clouded = true;
+
+        if let Some(plan) = plan {
+            self.last_fill = Some(ShadowStats {
+                plan,
+                rows: rows.end - rows.start,
+                total_rows: plan.total_rows(),
+                bytes: plan.bytes(),
+                live: self.live.is_some(),
+            });
+        } else {
+            self.last_fill = None;
+        }
+    }
+
+    /// The plan with the frames a generation takes following the measured time of the fill (a
+    /// running mean of the last frames' `cloud_shadow` pass, over the share of the generation it
+    /// filled), if `adapt`. The frames change only when the measure asks for two more or fewer, so
+    /// that a time that wobbles does not.
+    fn adapted(&mut self, plan: ShadowPlan, adapt: bool) -> ShadowPlan {
+        if !adapt {
+            self.fill_frames = Some(plan.fill_frames);
+            return plan;
+        }
+        let want = self
+            .fill_ms
+            .map_or(plan.fill_frames, |ms| plan.with_measured(ms).fill_frames);
+        let held = self.fill_frames.unwrap_or(plan.fill_frames);
+        let frames = if held.abs_diff(want) >= 2 || self.fill_frames.is_none() {
+            want
+        } else {
+            held
+        };
+        self.fill_frames = Some(frames);
+        ShadowPlan {
+            fill_frames: frames,
+            ..plan
+        }
+    }
+
+    /// Takes in the time that the last frame's fill took on the GPU, in milliseconds: it is for the
+    /// rows that frame filled, which this scales to the whole generation. The tracer reads it from
+    /// the profiler before it encodes a frame.
+    pub fn note_fill_ms(&mut self, ms: f64) {
+        let Some(last) = &self.last_fill else { return };
+        if last.rows == 0 || !ms.is_finite() || ms < 0.0 {
+            return;
+        }
+        let full = ms * f64::from(last.total_rows) / f64::from(last.rows);
+        self.fill_ms = Some(self.fill_ms.map_or(full, |mean| mean * 0.8 + full * 0.2));
+    }
+
+    /// The sky pass: the table the views read, from the clear one (as it is when the uniform's flag
+    /// says there are no clouds). Then the sky's sampling distribution of the result.
+    #[allow(clippy::too_many_arguments)]
+    fn sky_pass(
+        &self,
+        device: &wgpu::Device,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        atmosphere: &AtmosphereTables,
+        noise: &wgpu::TextureView,
+        clear: &wgpu::TextureView,
+    ) {
+        let (_, live_table) = atmosphere.sky_tables();
+        let entries: Vec<wgpu::BindGroupEntry<'_>> = [
+            buffer_entry(24, &self.uniform),
+            view_entry(21, noise),
+            wgpu::BindGroupEntry {
+                binding: 22,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+            buffer_entry(26, &self.counters),
+            view_entry(31, clear),
+            view_entry(32, live_table),
+        ]
+        .into_iter()
+        .chain(atmosphere.entries().into_iter().filter(|e| e.binding != 15))
+        .collect();
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cloud sky"),
+            layout: &self.sky_kernel.layout,
+            entries: &entries,
+        });
+        let mut pass = profiler.compute_pass(encoder, "cloud_sky");
+        pass.set_pipeline(&self.sky_kernel.pipeline);
+        pass.set_bind_group(1, &group, &[]);
+        pass.dispatch_workgroups(
+            crate::atmosphere::GROUND_SKY_SIZE.0.div_ceil(8),
+            crate::atmosphere::GROUND_SKY_SIZE.1.div_ceil(8),
+            1,
+        );
+        atmosphere.encode_cdf(device, &mut pass);
+    }
+
+    /// Puts the sun-free sky table back as the atmosphere made it, if the clouds were in it: for a
+    /// frame that draws none (the Reference's, a clear Weather). The noise is not needed; the
+    /// pass writes the clear table as it is.
+    pub fn restore_sky(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        atmosphere: &AtmosphereTables,
+    ) {
+        if !self.sky_clouded {
+            return;
+        }
+        self.sky_clouded = false;
+        let mut uniform = CloudUniform::zeroed();
+        uniform.sm_fill[3] = 1 << 17;
+        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        // The pass reads no noise, but its layout has one: a texel to bind.
+        let noise = self.blank_noise(device);
+        let (clear, _) = atmosphere.sky_tables();
+        self.sky_pass(device, profiler, encoder, atmosphere, &noise, clear);
+    }
+
+    /// A 1-texel stand-in for the noise, for the pass that does not read it.
+    fn blank_noise(&self, device: &wgpu::Device) -> wgpu::TextureView {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("cloud noise, none"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// What the lit image reads of the shadow map this frame: the uniform and the generation that
+    /// is filled. `None` when there is none yet (the first generation is still being filled) or no
+    /// map: a place is lit, as it was before there were clouds.
+    pub(crate) fn shadow_binding(&self) -> Option<(&wgpu::Buffer, &wgpu::TextureView)> {
+        let slot = self.live?;
+        let maps = self.maps.as_ref()?;
+        Some((&self.shadow_uniform, &maps.read[slot]))
+    }
+
+    /// The generation of the shadow map that the lit image reads, for tests: each cascade's texels
+    /// as (front, mean extinction, maximum optical depth, 1 where there is a cloud), rows from the
+    /// first. `None` while there is none.
+    pub fn read_shadow_map(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Option<Vec<Vec<[f32; 4]>>> {
+        let slot = self.live?;
+        let maps = self.maps.as_ref()?;
+        let texture = &maps._textures[slot];
+        let row = (maps.size * 16).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let layer_bytes = u64::from(row) * u64::from(maps.size);
+        let staging = crate::staging_buffer(device, layer_bytes * u64::from(maps.cascades));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(maps.size),
+                },
+            },
+            wgpu::Extent3d {
+                width: maps.size,
+                height: maps.size,
+                depth_or_array_layers: maps.cascades,
+            },
+        );
+        let bytes = crate::finish_and_read(
+            device,
+            queue,
+            encoder,
+            &staging,
+            layer_bytes * u64::from(maps.cascades),
+        );
+        Some(
+            (0..maps.cascades as usize)
+                .map(|c| {
+                    let layer = &bytes[c * layer_bytes as usize..(c + 1) * layer_bytes as usize];
+                    layer
+                        .chunks(row as usize)
+                        .flat_map(|r| {
+                            r[..(maps.size * 16) as usize]
+                                .chunks(16)
+                                .map(|t| {
+                                    std::array::from_fn(|i| {
+                                        f32::from_le_bytes(t[i * 4..i * 4 + 4].try_into().unwrap())
+                                    })
+                                })
+                                .collect::<Vec<[f32; 4]>>()
+                        })
+                        .collect()
+                })
+                .collect(),
+        )
+    }
+
+    /// The shadow map of the last frame: its plan, what it filled and the GPU memory it holds.
+    pub fn shadow_stats(&self) -> Option<ShadowStats> {
+        self.last_fill
+    }
+
+    /// Has the fill draw a hard edge at `edge_m` metres along the plane's right axis from the camera
+    /// in place of the clouds (thick cloud on the far side of it), for tests of the denoiser's edge. `None` is the
+    /// clouds.
+    ///
+    /// The map covers `half_m` metres either side of the camera (a patch of floor is a few metres
+    /// across, and the game's texel is a hundred), so that the edge is as sharp as the picture.
+    pub fn set_test_edge(&mut self, edge: Option<(f32, f32)>) {
+        if self.test_edge != edge {
+            self.test_edge = edge;
+            self.schedule
+                .set_halves(edge.map(|(_, half)| [half; MAX_CASCADES]));
+            self.schedule.reset();
+            self.live = None;
+        }
+    }
+
+    /// Draws the clouds over the lit image `lit_hdr` after it is drawn: the march, the history's
+    /// resolve, the composite and the copy of its result back over the lit image, the one timed
+    /// pass `clouds`. It follows [`Clouds::prepare`] of the same frame.
+    pub fn encode(&mut self, profiler: &mut Profiler, encoder: &mut wgpu::CommandEncoder) {
+        let Some(z) = self.sized.as_ref() else { return };
+        let Some(groups) = self.groups.as_ref() else {
+            return;
+        };
+        let (low, full) = (z.low, z.full);
         // The history: read the one the last frame wrote, write the other.
         let (hist_in, hist_out) = (self.which, 1 - self.which);
         {
@@ -867,6 +1472,7 @@ impl Clouds {
                 view_entry(21, noise),
                 sampler,
                 buffer_entry(26, &self.counters),
+                view_entry(31, atmosphere.sky_tables().0),
             ]
             .into_iter()
             .chain(atmosphere.entries())
@@ -938,7 +1544,17 @@ impl Clouds {
         Counters { raw }
     }
 
-    /// Bytes of GPU memory the clouds hold: the noise and the images.
+    /// Bytes of GPU memory of the shadow map: both generations of every cascade.
+    pub fn shadow_bytes(&self) -> u64 {
+        self.maps.as_ref().map_or(0, |m| {
+            2 * u64::from(m.size)
+                * u64::from(m.size)
+                * u64::from(m.cascades)
+                * crate::cloud_shadow::TEXEL_BYTES
+        })
+    }
+
+    /// Bytes of GPU memory the clouds hold: the noise, the images and the shadow map.
     pub fn bytes(&self) -> u64 {
         let noise = if self.noise.is_some() {
             u64::from(NOISE_SIZE).pow(3) * 4
@@ -950,7 +1566,7 @@ impl Clouds {
             let full = u64::from(z.full.0) * u64::from(z.full.1);
             low * (8 + 8) * 2 + low * 8 * 2 + full * 8
         });
-        noise + sized
+        noise + sized + self.shadow_bytes()
     }
 }
 
@@ -963,7 +1579,8 @@ mod tests {
         let floor = CloudTier::FLOOR;
         assert_eq!(floor.block, 4);
         assert_eq!(floor.octaves, 1);
-        assert!(!floor.density_cache && !floor.shadow_map);
+        assert!(!floor.density_cache);
+        assert_eq!(floor.shadow, Some(ShadowPlan::FLOOR));
     }
 
     #[test]
@@ -995,16 +1612,27 @@ mod tests {
             CloudTier::FLOOR
         );
         // A big one with ray queries runs the ceiling, which does more of the same march at a
-        // higher resolution and no more of the other knobs (slices 1b and 1c).
+        // higher resolution, with cascaded shadow maps and none of the other knobs (slice 1c's).
         let ceiling = CloudTier::for_machine(&big, true);
         assert_eq!(ceiling, CloudTier::CEILING);
         assert!(ceiling.near_steps > CloudTier::FLOOR.near_steps);
         assert!(ceiling.light_steps > CloudTier::FLOOR.light_steps);
         assert!(ceiling.light_steps <= 8);
-        assert_eq!(
-            (ceiling.octaves, ceiling.density_cache, ceiling.shadow_map),
-            (1, false, false)
-        );
+        assert_eq!((ceiling.octaves, ceiling.density_cache), (1, false));
+        // The shadow map is the floor's 256² of one cascade on the low end and cascaded above it,
+        // and the machine in between has what it can carry.
+        let map = |tier: CloudTier| tier.shadow.expect("every tier has a shadow map");
+        assert_eq!(map(CloudTier::FLOOR), ShadowPlan::FLOOR);
+        assert_eq!(map(ceiling), ShadowPlan::CEILING);
+        let mid = machine::Profile {
+            threads: 8,
+            memory: 16 * machine::GIB,
+            ..big
+        };
+        let mid_map = map(CloudTier::for_machine(&mid, true));
+        assert!(mid_map.cascades > ShadowPlan::FLOOR.cascades);
+        assert!(mid_map.cascades < ShadowPlan::CEILING.cascades);
+        assert!(mid_map.size >= ShadowPlan::FLOOR.size && mid_map.size <= ShadowPlan::CEILING.size);
     }
 
     #[test]

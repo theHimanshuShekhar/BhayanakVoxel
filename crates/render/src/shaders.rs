@@ -35,6 +35,8 @@ pub const SHADE: &str = concat!(
     "\n",
     include_str!("shaders/cache.wgsl"),
     "\n",
+    include_str!("shaders/cloud_shadow.wgsl"),
+    "\n",
     include_str!("shaders/shade.wgsl"),
     "\n",
     include_str!("shaders/gi.wgsl")
@@ -179,7 +181,9 @@ mod tests {
                 "march_pass",
                 "resolve_pass",
                 "composite_pass",
-                "copy_pass"
+                "copy_pass",
+                "shadow_fill",
+                "sky_clouds_pass"
             ]
         );
     }
@@ -396,7 +400,7 @@ mod tests {
     }
 
     /// What reads a source of light, and the feature it is: an identifier of the shaders.
-    const READS: [(&str, &str); 15] = [
+    const READS: [(&str, &str); 17] = [
         ("frame.sun", "sun and shadows"),
         // The sun's light at the hit, which `shadows` wrote: the lit image's read of it.
         ("textureLoad(sun_weights", "sun and shadows"),
@@ -417,6 +421,11 @@ mod tests {
         // march calls, and the sun-free sky's light at the cloud's height is read from the
         // ground-sky table through `sky_table(`.
         ("cloud_light(", "clouds"),
+        // The cloud shadow map (#336): what the clouds over a place take of the key light and of the
+        // sky's, read where a place is lit (`shade_pass` and the bounce light's two feeds), after the
+        // denoiser. The shadow map's own fill is the clouds pass's.
+        ("cloud_shadow_at(", "clouds"),
+        ("cloud_sky_dim(", "clouds"),
         ("sky_table(", "sky and atmosphere"),
         // The moon's disc and halo and the stars, which the camera ray sees where it finds no
         // hit (#203). The moon's *light* is the key light, read as `frame.sun`.
@@ -428,7 +437,7 @@ mod tests {
 
     /// The bindings the shaders have, none of which is a source of light that has no row. A new
     /// one fails the check until it is added here with a decision.
-    const BINDINGS: [&str; 45] = [
+    const BINDINGS: [&str; 51] = [
         "scene",
         "table",
         "regions",
@@ -497,11 +506,21 @@ mod tests {
         // The composite's image, which `copy_pass` writes over the lit image as it is: the light was
         // marked where the composite made it.
         "cloud_out",
+        // The cloud shadow map (#336): the fill's output (`shadow_w`), the uniform and the map that
+        // the lit image's two feeds read through `cloud_shadow_at(`, marked wherever it is, and the
+        // sun-free sky table with and without the clouds (`ground_sky_clear` is read by the march
+        // through `sky_table(`; `ground_sky_w` is the clouded copy that the sky pass writes).
+        "ground_sky_clear",
+        "ground_sky_w",
+        "shadow_w",
+        "cloud_shadow_u",
+        "cloud_shadow_map",
+        "ground_sky_clear_out",
     ];
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is
     /// listed here.
-    const FILES: [&str; 20] = [
+    const FILES: [&str; 21] = [
         "trace.wgsl",
         // The hardware backend's boxes, made on the GPU (#236): lights nothing, joined to trace.wgsl by `boxes`.
         "hw_boxes.wgsl",
@@ -532,6 +551,9 @@ mod tests {
         // Primary's clouds (#335): a pass of its own, joined as `CLOUDS`, whose Cloud light is the
         // "Clouds" row.
         "clouds.wgsl",
+        // The cloud shadow map's reads (#336): joined to the lit image's kernels as `SHADE` is, the
+        // "Clouds" row's.
+        "cloud_shadow.wgsl",
     ];
 
     /// Whether `line` (trimmed, code) contains `needle` as a call or member, not in `fn needle(`.
@@ -554,7 +576,7 @@ mod tests {
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("primary.wgsl", include_str!("shaders/primary.wgsl")),
     ];
-    const SHADE_FILES: [(&str, &str); 9] = [
+    const SHADE_FILES: [(&str, &str); 10] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
@@ -565,6 +587,10 @@ mod tests {
         ("sky.wgsl", include_str!("shaders/sky.wgsl")),
         ("emitters.wgsl", include_str!("shaders/emitters.wgsl")),
         ("cache.wgsl", include_str!("shaders/cache.wgsl")),
+        (
+            "cloud_shadow.wgsl",
+            include_str!("shaders/cloud_shadow.wgsl"),
+        ),
         ("shade.wgsl", include_str!("shaders/shade.wgsl")),
         ("gi.wgsl", include_str!("shaders/gi.wgsl")),
     ];

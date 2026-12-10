@@ -263,7 +263,14 @@ use super::stream::StreamReport;
 /// ends at on the run's profile (3 on a machine of 16 threads or more, and `LOW_END_DEPTH`, 3 as
 /// built, on fewer: the low end's is not deeper today). Reported and not gated; nothing else is
 /// changed.
-pub const SCHEMA_VERSION: u32 = 41;
+///
+/// 42 (#336) adds the cloud shadows to the `clouds` report: each case's `clouds_march` (the `clouds`
+/// pass alone), `shadow_fill` (the `cloud_shadow` pass: `shadow fill ms`, with its worst frame in
+/// `max_ms`) and `sky_composite` (the `cloud_sky` pass), and `clouds_pass` (`passes[clouds]`, which is
+/// the one gated) is now their sum; and `tier.shadow_map` (a bool) is replaced by `tier.shadow`, null
+/// or the map's `size`, `cascades`, `fill_frames`, `rows_per_frame`, `total_rows`, `bytes` and
+/// `finest_texel_m`. Nothing else is changed.
+pub const SCHEMA_VERSION: u32 = 42;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -801,7 +808,7 @@ mod tests {
                 "streaming_real_time"
             ]
         );
-        assert_eq!(json["schema_version"], 41);
+        assert_eq!(json["schema_version"], 42);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);
