@@ -155,7 +155,7 @@ L       = F * reflected radiance  +  (1 - F) * albedo * (the light that reaches 
 
 - **The body tint** runs from turquoise in the shallows to deep teal at depth D, as a function of d. Where the ray meets no bed within D (the deep sea, or a deep lake) the water is the deep teal. So the deep sea shows its tint, and the depth where the bed is no longer drawn never shows as an edge.
 - **Style** (owner, 2026-12-10): stylised clear. Saturated but soft, so that it sits with the hazy pastel sky (`clouds.md`, "The look"). Foam is a crisp white, and the sun's glints are bright. The owner judges it by eye.
-- **The numbers** (the two tints, the falloff's shape, the foam's white) are tuned by eye in tickets 2 and 3b.
+- **The numbers** (the two tints, the falloff's shape, the foam's white) start from the five style targets ("The look reference board"). Ticket 2 sets its starting numbers from them, and 3b sets the tints' from them. A look pass after 3b retunes the tints, the foam and the glints to the owner's picks from the board (owner, 2026-12-11).
 
 ### The bed within reach is drawn; the deep sea stays sealed (ADR 0007 amended)
 
@@ -262,7 +262,21 @@ The owner judges the look by eye against a board. The style targets (owner, 2026
 - saturated but soft, so it sits with the hazy pastel sky;
 - the hero look over physical accuracy.
 
-**References: none named yet** (owner, 2026-12-10: a placeholder until the owner names them). *Placeholder: the owner's games, footage or screenshots go here.* The tuning passes of tickets 2 to 5 wait for them, and this spec does not guess them.
+**The board is #374** (owner, 2026-12-11). It is the water counterpart of the cloud board (#319). It is one private claude.ai page in two halves:
+
+- **Outside stills:** 12 to 20, from Sea of Thieves, Breath of the Wild and Tears of the Kingdom, Genshin Impact, Teardown, John Lin's voxel engine, the Elements engine, Ghibli backgrounds, and real Caribbean or alpine shallows. Each is credited with its title and source link. They cover each body at least once, and each light where a source has it.
+- **In-engine variants:** an HTML and WebGL prototype, like #319's. It ray-marches a stand-in river, lake shore, sea shore and fall, with mist at the fall's foot, under our sky's colours. Each body is shown at the hero light, at sunset and at night, from eye height and from about 50 m: about 24 cells. Each cell shows four variants:
+  - A: the targets taken literally;
+  - B: softer and more pastel;
+  - C: more saturated, tropical turquoise;
+  - D: deeper, cooler teal, with less glint.
+
+  Sliders set the shallow and deep tints, the falloff depth, the foam's width and the glints' strength.
+- **Picking:** each still and each cell has a pick or reject toggle and a note box, kept in the page's shared store. The owner picks one variant, or mixes them per part, and records the slider values settled on. The orchestrator reads the picks back.
+
+**The outside stills stay off the repo** (owner, 2026-12-11), because the repo is public. The repo gets only their titles, links and the owner's notes. Our own renders and the prototype go on a throwaway branch, `prototype/water-board`, that never merges, as #319's did.
+
+**No ticket waits for the board** (owner, 2026-12-11). Ticket 2 (#368) builds now and sets its starting numbers from the five targets above. A look pass after 3b retunes the tints, the foam and the glints to the owner's picks. A second PR, after the picks, fills in this section with the references picked and the owner's notes.
 
 ## The build tickets (owner, 2026-12-10)
 
@@ -299,7 +313,7 @@ None of these blocks the build. Each is for the ticket named, or the owner.
 - **Mist** (ticket 5): its size and density, the falls' list floor and ceiling, and the cost of running the cloud pass under a clear sky.
 - **Per-tier costs** of the straight-on ray, the mirror ray, the wave layers and the mist, at the floor and the ceiling (tickets 2 to 5).
 - **Middle tiers** between the floor and the ceiling, and a player's cap (orchestrator, 2026-12-10: room is left, none built).
-- **The look board** (owner).
+- **The look board's picks** (owner, #374), and the look pass after 3b that tunes to them.
 
 ## Decided with the owner (2026-12-10, on #363)
 
@@ -326,3 +340,9 @@ The orchestrator's decisions on the review's other questions (2026-12-10):
 
 16. **Water enters ADR 0005 as its own "approximate, shared model" row,** as the Sky row's non-physical tint is (the precedent, corrected on the re-check of 2026-12-10), with a dated note on the "must enter as exact" wording.
 17. **"Scaled to the machine" is met for now by a floor and a ceiling** with no tiers between them, as `CloudTier` is, leaving room for middle tiers.
+
+The owner's decisions on the look board (2026-12-11, on #374). They replace 10 and 15:
+
+18. **The board is #374:** one private claude.ai page with 12 to 20 outside stills and an in-engine prototype of four variants (A to D) over the four bodies, three lights and two heights, with a pick or reject toggle and a note on each (see "The look reference board").
+19. **The outside stills stay off the repo,** which is public. The repo gets titles, links and the owner's notes. Our renders and the prototype go on `prototype/water-board`, which never merges.
+20. **The build does not wait for the board.** Ticket 2 (#368) builds now and sets its starting numbers from the five targets. A look pass after 3b retunes the tints, the foam and the glints to the owner's picks.
