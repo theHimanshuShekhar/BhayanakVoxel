@@ -264,3 +264,56 @@ fn every_water_brick_near_a_river_or_lake_finds_its_entry_at_levels_0_to_8_on_bo
     }
     eprintln!("{checked} bricks found their entry, {gpu_checked} on the GPU");
 }
+
+/// A ring patch (`recentre`) that takes a brick out and one that puts it back keep its entry: the
+/// word moves with the brick's record, and a region that is packed again has it too.
+#[test]
+fn an_entry_survives_the_camera_leaving_and_coming_back_through_ring_patches() {
+    let source = planet();
+    let bands = Bands::with_d0(256.0);
+    let bound = Bound {
+        centre: [0; 3],
+        radius: the_planet().max_radius(),
+    };
+    let (coord, brick, want, point) = bricks_near_water(0, 160)
+        .into_iter()
+        .find_map(|coord| {
+            let brick = source.brick(0, coord);
+            let want = source.water(0, coord, &brick)?;
+            let point = a_water_voxel(0, coord, &brick)?;
+            Some((coord, brick, want, point))
+        })
+        .expect("a level 0 brick with water");
+    let mut store = BrickStore::new();
+    store.build_lod(8);
+    let mut above = coord;
+    for l in 1..=8 {
+        above = above.parent();
+        store.hold(l, above, brick.clone(), false);
+    }
+    store.hold(0, coord, brick, false);
+    store.hold_water(0, coord, want);
+    let length = point.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let out = |distance: f64| -> [f64; 3] {
+        std::array::from_fn(|a| point[a] * (1.0 + distance / length))
+    };
+    let mut scene = Scene::rings(&store, out(200.0), bands, bound).unwrap();
+    assert_eq!(scene.water_entry_of(0, coord), Some(want), "made");
+    // Away in steps of 150 Voxels until the brick has left level 0 (from 512), then back.
+    let mut left = false;
+    for step in (2..=10).chain((0..=9).rev()) {
+        scene
+            .recentre(&store, out(150.0 * f64::from(step)))
+            .unwrap();
+        let here = scene.water_entry_of(0, coord);
+        left |= here.is_none();
+        if step <= 3 {
+            assert_eq!(here, Some(want), "at {step} steps out");
+        }
+    }
+    assert!(left, "the brick left level 0");
+    assert_eq!(scene.water_entry_of(0, coord), Some(want), "back");
+    // And a scene made fresh where it ended up reads the same.
+    let fresh = Scene::rings(&store, out(0.0), bands, bound).unwrap();
+    assert_eq!(fresh.water_entry_of(0, coord), Some(want));
+}
