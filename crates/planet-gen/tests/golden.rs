@@ -62,7 +62,7 @@ fn golden_generator_version() {
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
 /// every property and every Voxel depth, so an edit to `biomes.toml` shows here before it shows
 /// in a brick. It is part of the cache key too.
-const BIOME_TABLE_HASH: u64 = 0x87ae77bb8dc58b73;
+const BIOME_TABLE_HASH: u64 = 0xd39cdddaeb0155fd;
 
 #[test]
 fn golden_biome_table_hash() {
@@ -302,7 +302,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (9, [314836, 603519, -420434], Mixed, 0xb995037671991797),
     (12, [314836, 603519, -420434], Mixed, 0x9dc9d7728c1be901),
     (15, [314836, 603519, -420434], Mixed, 0x02504e9cc0ad99b1),
-    (20, [314836, 603519, -420434], Mixed, 0xfd2ecb599ed9f21e),
+    (20, [314836, 603519, -420434], Mixed, 0x91277b02a87f5051),
     (24, [314836, 603519, -420434], Air, 0x6ab05ef9aa8b9b25),
     // The other Biomes, the sky above the land, the ocean, a coast and a polar sea.
     (3, [-84701, -796789, 56688], Air, 0x6ab05ef9aa8b9b25),
@@ -635,4 +635,168 @@ mod noise_golden {
         }
         assert_eq!(d.0, NOISE_HASH, "actual {:#018x}", d.0);
     }
+}
+
+/// Boxes of Voxels from the centre, (low, high), whose Plants (#205) [`PLANTS_GOLDEN`] hashes bit
+/// for bit, anchors, shapes and Materials: a temperate forest, a boreal forest, the snowy
+/// conifers of the snowy plains, a jungle, a savanna and the riparian trees and cacti of the desert.
+const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
+    (
+        [4_507_165.0, 4_554_529.0, 70_739.0],
+        [4_509_725.0, 4_557_089.0, 73_299.0],
+    ),
+    (
+        [3_633_929.0, 5_216_962.0, 744_532.0],
+        [3_636_489.0, 5_219_522.0, 747_092.0],
+    ),
+    (
+        [-822_052.0, 4_485_981.0, 4_533_122.0],
+        [-819_492.0, 4_488_541.0, 4_535_682.0],
+    ),
+    (
+        [4_092_830.0, -409_817.0, -4_941_106.0],
+        [4_095_390.0, -407_257.0, -4_938_546.0],
+    ),
+    (
+        [1_529_661.0, 805_491.0, -6_180_866.0],
+        [1_532_221.0, 808_051.0, -6_178_306.0],
+    ),
+    (
+        [-5_406_710.0, 1_263_968.0, 3_186_309.0],
+        [-5_404_150.0, 1_266_528.0, 3_188_869.0],
+    ),
+];
+
+/// The hash of the Plants in each of the boxes above, and how many there are: the rules that place
+/// them (the lattice, the Biome's chances, the slope, the water), the dice that grow them and the
+/// floats under all of it, before they are in any brick.
+const PLANTS_GOLDEN: [(usize, u64); 6] = [
+    (728, 0x80e473db3d91f5de),
+    (511, 0x31c5424adb84ba67),
+    (144, 0xd9fb804038f0777d),
+    (157, 0xe9aeab5e61ce8d57),
+    (99, 0x58eef5301f09f162),
+    (264, 0xffe6b2772ac6442c),
+];
+
+#[test]
+fn golden_plants_hash() {
+    let actual: Vec<(usize, u64)> = PLANT_BOXES
+        .iter()
+        .map(|(low, high)| {
+            (
+                planet().plant_sites(*low, *high).len(),
+                planet().plants_hash(*low, *high),
+            )
+        })
+        .collect();
+    let hex: Vec<String> = actual
+        .iter()
+        .map(|(n, h)| format!("({n}, {h:#018x})"))
+        .collect();
+    assert_eq!(actual, PLANTS_GOLDEN, "actual {hex:?}");
+}
+
+/// The Materials that Plants are made of (not snow): bark, wood, leaves, cactus and the four
+/// leaf Materials of the kinds.
+fn is_plant(material: Option<brick_store::Material>) -> bool {
+    material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70))
+}
+
+/// Bricks over the tallest Plant of each box above, at levels 0, 2, 4 and 7 (the last with shapes):
+/// (mip level, brick, how many of its Voxels are Plant Materials, hash).
+#[rustfmt::skip]
+const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
+    (0, [563752, 569374, 8964], 512, 0x6be5b1a2753e70ca),
+    (2, [140938, 142343, 2241], 512, 0x1eb6835866fa2caf),
+    (4, [35234, 35585, 560], 205, 0xa38f7ced40f8557a),
+    (7, [4404, 4448, 70], 41, 0xba184caa969e3ee2),
+    (0, [454407, 652347, 93241], 512, 0x2634a0aa02baa725),
+    (2, [113601, 163086, 23310], 512, 0xfe6e5b072a1f5fc6),
+    (4, [28400, 40771, 5827], 235, 0xe9ccb906bcc9750d),
+    (7, [3550, 5096, 728], 40, 0x74844e268b93de1e),
+    (0, [-102547, 561096, 566696], 512, 0x2634a0aa02baa725),
+    (2, [-25637, 140274, 141674], 512, 0x0b71c12846cc1eda),
+    (4, [-6410, 35068, 35418], 126, 0xe39a55b49f3afcb2),
+    (7, [-802, 4383, 4427], 16, 0xa3ff506d4640d31c),
+    (0, [511766, -51070, -617554], 0, 0x6ab05ef9aa8b9b25),
+    (2, [127941, -12768, -154389], 17, 0xb940926c0ded6054),
+    (4, [31985, -3192, -38598], 317, 0xd782bda1f21216b2),
+    (7, [3998, -399, -4825], 140, 0x165c70741adc4ef7),
+    (0, [191536, 100778, -772444], 512, 0x363f5865e19eb525),
+    (2, [47884, 25194, -193111], 512, 0x363f5865e19eb525),
+    (4, [11971, 6298, -48278], 363, 0x48e288bd45feb0ef),
+    (7, [1496, 787, -6035], 39, 0x1107f0909a44e17f),
+    (0, [-675770, 158185, 398370], 512, 0x363f5865e19eb525),
+    (2, [-168943, 39546, 99592], 512, 0x363f5865e19eb525),
+    (4, [-42236, 9886, 24898], 504, 0xc32b61912709d42e),
+    (7, [-5280, 1235, 3112], 60, 0xb78b6b4bc2693ffc),
+];
+
+#[test]
+fn golden_plant_brick_hashes() {
+    let mut report = String::new();
+    let mut failed = false;
+    for (level, coord, want_count, want_hash) in PLANT_BRICKS {
+        let coord = BrickCoord(*coord);
+        let brick = match level {
+            0 => planet().brick(coord),
+            n => planet().coarse_brick(*n, coord),
+        };
+        let count = (0..512usize)
+            .filter(|&i| is_plant(brick.get([(i % 8) as u8, (i / 8 % 8) as u8, (i / 64) as u8])))
+            .count();
+        let hash = brick.content_hash();
+        failed |= count != *want_count || hash != *want_hash;
+        report += &format!(
+            "({level}, {:?}) {count} Plant Voxels, actual {hash:#018x} want {want_hash:#018x}\n",
+            coord.0
+        );
+    }
+    assert!(!failed, "golden mismatch:\n{report}");
+}
+
+#[test]
+#[ignore = "prints the data of the plants goldens"]
+fn print_plant_goldens() {
+    let planet = planet();
+    let mut hashes = Vec::new();
+    for (low, high) in PLANT_BOXES {
+        let sites = planet.plant_sites(low, high);
+        hashes.push(format!(
+            "({}, {:#018x})",
+            sites.len(),
+            planet.plants_hash(low, high)
+        ));
+        let tallest = sites
+            .iter()
+            .max_by(|a, b| a.height.total_cmp(&b.height))
+            .unwrap();
+        let at = |f: f64| -> [f64; 3] {
+            std::array::from_fn(|a| tallest.anchor[a] + tallest.up[a] * tallest.height * f)
+        };
+        for level in [0usize, 2, 4, 7] {
+            let p = at(0.6);
+            let mut coord = brick_store::VoxelCoord(p.map(|c| c.round() as i32)).brick();
+            for _ in 0..level {
+                coord = coord.parent();
+            }
+            let brick = if level == 0 {
+                planet.brick(coord)
+            } else {
+                planet.coarse_brick(level, coord)
+            };
+            let count = (0..512usize)
+                .filter(|&i| {
+                    is_plant(brick.get([(i % 8) as u8, (i / 8 % 8) as u8, (i / 64) as u8]))
+                })
+                .count();
+            println!(
+                "    ({level}, {:?}, {count}, {:#018x}),",
+                coord.0,
+                brick.content_hash()
+            );
+        }
+    }
+    println!("PLANTS_GOLDEN {hashes:?}");
 }

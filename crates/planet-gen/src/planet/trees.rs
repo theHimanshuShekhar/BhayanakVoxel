@@ -1,0 +1,1943 @@
+//! Plants that stand on the ground: trees, cacti, and fallen logs and stumps (#205, M1b-1). Each
+//! Biome's row of `biomes.toml` lists the Plant kinds it grows and how densely (`plants`); the
+//! Planet grows each Plant from the seed alone, so every brick, at any level, and the server agree
+//! on it (ADR 0002, ADR 0003). A Plant's Voxels are ordinary Voxels: the Planet does not remember
+//! which belong to which Plant, and a cut crown floats until Debris exists.
+//!
+//! **Growers.** A Plant kind has a parametric grower, seeded per Plant by a [`Dice`] of the cube
+//! of sites it is in, so every tree differs and nothing is authored: a trunk of tapering capsules
+//! that leans, branches that are capsules, and crowns of leaf clumps (an ellipsoid or a cone),
+//! solid inside, with a **broken leafy shell** 2 to 4 Voxels deep (a Voxel at depth `d` in the
+//! shell is there with the chance `d` over the shell's depth, by a hash of the Voxel, so the
+//! shell is ragged and the core of a crown is uniform leaf bricks, which cost nothing).
+//! Wood (trunks, branches, logs, cactus) is first in a tree's list, so it wins over leaves.
+//! A [`Kind`] is each grower: a conifer (stacked cones), a broadleaf (a trunk, branches to
+//! leaf lobes), a jungle tree (buttress roots, a high flat crown), a flat-topped savanna tree, a
+//! cactus, and a fallen log or a stump.
+//!
+//! **Where the Plants are** is a lattice of cubes of [`SITE_CELL`] Voxels, as the crystal
+//! clusters' (`crystals`): [`SLOTS`] candidates a cube, each a point of the cube whose direction
+//! from the centre is where it grows; it is kept only if the ground there, which is made from the
+//! world map alone (the Relief with its detail, the Biome's column, the river's water), has its
+//! anchor in the same cube, so each Plant is made in exactly one cube whatever brick asks. The
+//! chance is weighed by how long the ray through the candidate is inside the cube, so the density
+//! on the ground does not depend on how the cubes lie against the way up. A candidate's Biome
+//! (the column's, as the ground's Material is) says which of its entries it can be: the chances
+//! of the entries are laid end to end under one draw, so a Biome that lists a conifer at 0.6 and
+//! fallen logs at 0.08 has a tree in 60% of its candidates and a log in 8%. The anchor is the
+//! ground's height at level 0, whatever the level of the brick asks, and the Plant is a function of
+//! it: a coarse brick sees the same trees as a fine one.
+//!
+//! **Where they are not:** under water, below [`LAND_MIN`], on slopes steeper than the kind's, on
+//! bare rock that steep ground shows, and in Biomes whose row lists none. A dry Biome lists
+//! "riparian" broadleaf trees, which are placed only within [`BAND`] of a river or a lake.
+//! "Copse" broadleaf trees are placed in patches of a low-frequency noise (Meadows have a few
+//! lone trees and copses).
+//!
+//! **A Plant only fills air**, as a crystal cluster does: the ground, the water and the caves are
+//! what the terrain says, so every shortcut that proves a brick solid stays true and the ones
+//! that prove it air know the reach ([`Planet::tree_reach`], [`UP_REACH`]).
+//!
+//! **Levels (ADR 0002, ADR 0012).** A Voxel of level `L` is sampled at its middle, `size` Voxels
+//! of level 0 across. A part of a Plant (a trunk, a branch, a clump) is there while it is at least
+//! 1/8 of the Voxel wide, and is then at least half a Voxel in radius (so a line never shows
+//! thinner than a Voxel and is never more than 8 times its width), as a river's line is
+//! (#266). Beyond [`MAX_LEVEL`] the Plants' shapes are gone and a coarse ground Voxel takes the
+//! canopy Material wherever the Biome's canopy covers more than half the ground
+//! ([`Planet::canopy_tint`]), so a forest reads as forest from orbit. The shell's breaks are for
+//! the levels whose Voxels are no wider than 2.
+//!
+//! **Snow.** A leaf Voxel of a tree whose ground is snow, with nothing of its tree above it, is
+//! snow: the cap of a conifer.
+//!
+//! The floats are `+ - * /`, `sqrt` and comparisons only (ADR 0003).
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use brick_store::{Material, VOXELS_PER_METRE};
+
+use super::crystals::{dot, minus, plus, unit};
+use super::*;
+use crate::caves::Dice;
+use crate::rivers::Near;
+
+/// Metres to Voxels.
+const M: f64 = VOXELS_PER_METRE;
+
+/// The Materials of the Plants: ids 18, 19, 20, 24 and 67 to 70 of `materials.toml` (a test checks
+/// them against it), and snow, which is [`SNOW`].
+pub const BARK: Material = Material(18);
+pub const WOOD: Material = Material(19);
+pub const LEAVES: Material = Material(20);
+pub const CACTUS: Material = Material(24);
+pub const CONIFER_NEEDLES: Material = Material(67);
+pub const JUNGLE_LEAVES: Material = Material(68);
+pub const SAVANNA_LEAVES: Material = Material(69);
+pub const DRY_LEAVES: Material = Material(70);
+
+/// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
+pub const LEAF_MATERIALS: [Material; 5] = [
+    LEAVES,
+    CONIFER_NEEDLES,
+    JUNGLE_LEAVES,
+    SAVANNA_LEAVES,
+    DRY_LEAVES,
+];
+
+/// The coarsest mip level that has Plants' shapes: 6.4 m Voxels. A conifer's crown is at least
+/// 4 m wide, which is 1/8 of a Voxel of level 9, and the over-budget order of #205 raises the
+/// cutoff by lowering this: above it the canopy is a tint.
+pub const MAX_LEVEL: usize = 7;
+
+/// Voxels along a cube of the lattice of sites: 6.4 m.
+pub const SITE_CELL: i32 = voxels(6.4);
+/// Candidates in each cube: with [`SITE_CELL`] about one to every 20 m squared of ground.
+pub const SLOTS: u64 = 2;
+
+/// How far above its anchor a Voxel of a Plant of level 0 can be, in Voxels: 42 m.
+pub const UP_REACH: f64 = 42.0 * M;
+/// How far to the side of the way up through its anchor: 12.5 m.
+pub const SIDE_REACH: f64 = 12.5 * M;
+/// How far below its anchor: the roots' embedding, 30 cm, and the foot of a trunk or a buttress,
+/// up to a metre across.
+pub const DOWN_REACH: f64 = 1.5 * M;
+
+/// The least height of ground that has a Plant above the sea, in Voxels: 2 m.
+const LAND_MIN: f64 = 2.0 * M;
+/// How far from a river's or a lake's water the band of riparian trees reaches: 40 m.
+pub const BAND: f64 = 40.0;
+/// How far into the shell a leaf clump's breaks go, in Voxels: from 2 to 4.
+const SHELL: (f64, f64) = (2.0, 4.0);
+/// The Voxel size, in Voxels, up to which the shell is broken.
+const BREAKS_UP_TO: f64 = 2.0;
+
+/// The names that a Biome's `plants` use. "copse" is broadleaf in patches, and "riparian" is
+/// broadleaf only within [`BAND`] of water.
+pub const KIND_NAMES: [&str; 8] = [
+    "conifer",
+    "broadleaf",
+    "jungle",
+    "savanna",
+    "cactus",
+    "log",
+    "copse",
+    "riparian",
+];
+
+/// A Plant kind: what grows (see the module's text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Conifer,
+    Broadleaf,
+    Jungle,
+    Savanna,
+    Cactus,
+    /// A fallen log or a stump.
+    Log,
+}
+
+/// Where a kind of a Biome's list is placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Anywhere,
+    /// In patches (a noise of the place).
+    Copse,
+    /// Within [`BAND`] of water.
+    Riparian,
+}
+
+impl Kind {
+    /// The kind and where of a name in a Biome's `plants`, if it is one of [`KIND_NAMES`].
+    fn parse(name: &str) -> Option<(Kind, Mode)> {
+        Some(match name {
+            "conifer" => (Kind::Conifer, Mode::Anywhere),
+            "broadleaf" => (Kind::Broadleaf, Mode::Anywhere),
+            "jungle" => (Kind::Jungle, Mode::Anywhere),
+            "savanna" => (Kind::Savanna, Mode::Anywhere),
+            "cactus" => (Kind::Cactus, Mode::Anywhere),
+            "log" => (Kind::Log, Mode::Anywhere),
+            "copse" => (Kind::Broadleaf, Mode::Copse),
+            "riparian" => (Kind::Broadleaf, Mode::Riparian),
+            _ => return None,
+        })
+    }
+
+    /// How many candidates a unit of the Biome's density is: a tree's crown covers some of the
+    /// ground and trees overlap, so the chance of a candidate is the cover wanted times this, and
+    /// tests measure that the cover is what the row says (`tests::the_canopy_is_...`).
+    fn pack(self) -> f64 {
+        match self {
+            Kind::Conifer => 1.1,
+            Kind::Broadleaf => 1.0,
+            Kind::Jungle => 1.0,
+            Kind::Savanna => 1.0,
+            Kind::Cactus => 1.0,
+            Kind::Log => 1.0,
+        }
+    }
+
+    /// The ground, in square metres, that the crown of a tree of the kind covers on average.
+    fn crown_area(self) -> f64 {
+        match self {
+            Kind::Conifer => 40.0,
+            Kind::Broadleaf => 60.0,
+            Kind::Jungle => 220.0,
+            Kind::Savanna => 120.0,
+            Kind::Cactus | Kind::Log => 0.0,
+        }
+    }
+
+    /// The steepest ground (the map's slope: a rise over a run) a Plant of the kind grows on.
+    fn max_slope(self) -> f64 {
+        match self {
+            Kind::Conifer => 0.5,
+            Kind::Broadleaf => 0.4,
+            Kind::Jungle => 0.55,
+            Kind::Savanna => 0.3,
+            Kind::Cactus => 0.25,
+            Kind::Log => 0.4,
+        }
+    }
+
+    /// The Material of the kind's leaves, if it has any.
+    fn leaf(self) -> Option<Material> {
+        match self {
+            Kind::Conifer => Some(CONIFER_NEEDLES),
+            Kind::Broadleaf => Some(LEAVES),
+            Kind::Jungle => Some(JUNGLE_LEAVES),
+            Kind::Savanna => Some(SAVANNA_LEAVES),
+            Kind::Cactus | Kind::Log => None,
+        }
+    }
+}
+
+/// What a Biome's row grows, as [`Kind::parse`] reads it.
+fn entries(row: &crate::biomes::Biome) -> impl Iterator<Item = (Kind, Mode, f64)> + '_ {
+    row.plants
+        .iter()
+        .filter_map(|a| Kind::parse(&a.kind).map(|(k, m)| (k, m, a.density)))
+}
+
+/// The Material that a Biome's canopy gives a coarse ground Voxel, if its trees cover more than
+/// half the ground: the leaves of the kind that covers the most. The cover is read from the row
+/// as the places' share of a crown's area over a cube's (`crown_area`), and a tree's crown covers
+/// more than half the ground where the load, which is the cover that would be if crowns did not
+/// overlap, is over `ln 2` (the share left bare of Poisson crowns is `e` to the minus load).
+fn canopy_of(row: &crate::biomes::Biome) -> Option<Material> {
+    let cell = f64::from(SITE_CELL) / M;
+    let load = |kind: Kind, density: f64| {
+        density * kind.pack() * SLOTS as f64 * kind.crown_area() / (cell * cell)
+    };
+    let trees: Vec<(Kind, f64)> = entries(row)
+        .filter(|(kind, mode, _)| *mode == Mode::Anywhere && kind.leaf().is_some())
+        .map(|(kind, _, density)| (kind, load(kind, density)))
+        .collect();
+    let total: f64 = trees.iter().map(|t| t.1).sum();
+    if total < std::f64::consts::LN_2 {
+        return None;
+    }
+    trees
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .and_then(|t| t.0.leaf())
+}
+
+// ---- The shapes ---------------------------------------------------------------------------
+
+/// One solid of a Plant, in Voxels from the Planet's centre.
+#[derive(Clone, Copy, Debug)]
+enum Shape {
+    /// A capsule whose radius goes from `ra` at `a` to `rb` at `a + ab`.
+    Limb {
+        a: [f64; 3],
+        ab: [f64; 3],
+        ra: f64,
+        rb: f64,
+        /// A trunk's base goes down by a Voxel of a coarse level, to the ground that the level
+        /// has under it.
+        rooted: bool,
+    },
+    /// An ellipsoid of leaves, along the tree's frame.
+    Blob { c: [f64; 3], r: [f64; 3] },
+    /// A cone of leaves, apex up: its base's middle, its height and its base's radius.
+    Cone {
+        base: [f64; 3],
+        height: f64,
+        radius: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Prim {
+    shape: Shape,
+    material: Material,
+    leaf: bool,
+    /// How wide the part is, in Voxels, which says at which levels it is there (1/8 of a Voxel).
+    width: f64,
+}
+
+/// A Plant: its anchor on the ground, its frame (the way ahead, the way across and up) and its
+/// shapes, wood first.
+#[derive(Clone, Debug)]
+pub(crate) struct Tree {
+    anchor: [f64; 3],
+    frame: [[f64; 3]; 3],
+    kind: Kind,
+    /// Whether the ground it grows on is snow.
+    snowy: bool,
+    /// How deep the broken shell of its leaves goes, in Voxels.
+    shell: f64,
+    seed: u64,
+    prims: Vec<Prim>,
+    /// How far from the anchor any Voxel of the Plant is at level 0.
+    bound: f64,
+    /// How high above the anchor and how far to its side the Plant reaches, in Voxels.
+    height: f64,
+    width: f64,
+}
+
+/// A Plant as the tools and the tests see it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlantSite {
+    pub anchor: [f64; 3],
+    pub up: [f64; 3],
+    pub kind: Kind,
+    pub snowy: bool,
+    /// How far from the anchor its farthest Voxel is, at level 0, in Voxels.
+    pub bound: f64,
+    /// How high it is, in Voxels above the anchor.
+    pub height: f64,
+    /// Its widest reach to the side of the way up through the anchor, in Voxels.
+    pub width: f64,
+}
+
+/// What was built of a tree: the numbers its constructor checks against the reach.
+#[derive(Default)]
+struct Extents {
+    bound: f64,
+    low: f64,
+    high: f64,
+    side: f64,
+}
+
+/// Builds a tree's shapes in the frame at its anchor, with local coordinates in metres (x ahead,
+/// y across, z up).
+struct Builder<'a> {
+    anchor: [f64; 3],
+    frame: [[f64; 3]; 3],
+    wood: Vec<Prim>,
+    leaf: Vec<Prim>,
+    dice: &'a mut Dice,
+    extents: Extents,
+}
+
+fn length(l: [f64; 3]) -> f64 {
+    distance(l)
+}
+
+impl<'a> Builder<'a> {
+    fn new(anchor: [f64; 3], frame: [[f64; 3]; 3], dice: &'a mut Dice) -> Builder<'a> {
+        Builder {
+            anchor,
+            frame,
+            wood: Vec::new(),
+            leaf: Vec::new(),
+            dice,
+            extents: Extents::default(),
+        }
+    }
+
+    /// A local point in metres as a point of the Planet, in Voxels.
+    fn at(&self, l: [f64; 3]) -> [f64; 3] {
+        let [a, s, u] = self.frame;
+        let mut p = self.anchor;
+        p = plus(p, a, l[0] * M);
+        p = plus(p, s, l[1] * M);
+        plus(p, u, l[2] * M)
+    }
+
+    fn track(&mut self, l: [f64; 3], rx: f64, rz: f64) {
+        let side = (l[0] * l[0] + l[1] * l[1]).sqrt() * M + rx * M;
+        let e = &mut self.extents;
+        e.side = e.side.max(side);
+        e.low = e.low.min(l[2] * M - rz * M);
+        e.high = e.high.max(l[2] * M + rz * M);
+        e.bound = e.bound.max(length(l.map(|c| c * M)) + rx.max(rz) * M);
+    }
+
+    /// A capsule from `a` to `b`, `ra` and `rb` in radius.
+    fn limb(&mut self, a: [f64; 3], b: [f64; 3], (ra, rb): (f64, f64), material: Material) {
+        self.limb_rooted(a, b, (ra, rb), material, false);
+    }
+
+    fn limb_rooted(
+        &mut self,
+        a: [f64; 3],
+        b: [f64; 3],
+        (ra, rb): (f64, f64),
+        material: Material,
+        rooted: bool,
+    ) {
+        let (pa, pb) = (self.at(a), self.at(b));
+        self.track(a, ra, ra);
+        self.track(b, rb, rb);
+        self.wood.push(Prim {
+            shape: Shape::Limb {
+                a: pa,
+                ab: minus(pb, pa),
+                ra: ra * M,
+                rb: rb * M,
+                rooted,
+            },
+            material,
+            leaf: false,
+            width: (ra + rb) * M,
+        });
+    }
+
+    /// A clump of leaves: an ellipsoid with the radii `r` (x, y, z) at `c`.
+    fn blob(&mut self, c: [f64; 3], r: [f64; 3], material: Material) {
+        self.track(c, r[0].max(r[1]), r[2]);
+        self.leaf.push(Prim {
+            shape: Shape::Blob {
+                c: self.at(c),
+                r: r.map(|r| r * M),
+            },
+            material,
+            leaf: true,
+            width: 2.0 * M * r[0].min(r[1]).min(r[2]),
+        });
+    }
+
+    /// A cone of leaves, apex up, from its base at `base`.
+    fn cone(&mut self, base: [f64; 3], height: f64, radius: f64, material: Material) {
+        self.track(base, radius, 0.0);
+        self.track([base[0], base[1], base[2] + height], 0.0, 0.0);
+        self.leaf.push(Prim {
+            shape: Shape::Cone {
+                base: self.at(base),
+                height: height * M,
+                radius: radius * M,
+            },
+            material,
+            leaf: true,
+            width: 2.0 * M * radius,
+        });
+    }
+
+    /// A random direction along the ground, in the frame's x and y.
+    fn heading(&mut self) -> [f64; 2] {
+        let (x, y) = (
+            self.dice.between((-1.0, 1.0)),
+            self.dice.between((-1.0, 1.0)),
+        );
+        let n = (x * x + y * y).sqrt();
+        if n < 1e-6 { [1.0, 0.0] } else { [x / n, y / n] }
+    }
+}
+
+/// How far down the base of a trunk goes: it is joined to the ground, in metres.
+const EMBED: f64 = 0.3;
+
+impl Builder<'_> {
+    fn broadleaf(&mut self, leaf: Material) {
+        let d = &mut *self.dice;
+        let u = d.next();
+        let height = 8.0 + 22.0 * u * u;
+        let trunk = 0.18 + 0.011 * height;
+        let clear = height * d.between((0.38, 0.5));
+        let lean = [
+            d.between((-1.0, 1.0)) * 0.04 * height,
+            d.between((-1.0, 1.0)) * 0.04 * height,
+        ];
+        let crown = (0.2 * height + 1.5).min(8.0);
+        let (lobes, heading, spread) = (d.count((4, 6)), d.between((0.0, 1.0)), d.next());
+        let mid = [lean[0] * 0.5, lean[1] * 0.5, clear * 0.5];
+        let top = [lean[0], lean[1], clear];
+        self.limb_rooted([0.0, 0.0, -EMBED], mid, (trunk, trunk * 0.8), BARK, true);
+        self.limb(mid, top, (trunk * 0.8, trunk * 0.6), BARK);
+        let leader = [lean[0], lean[1], height * 0.78];
+        self.limb(top, leader, (trunk * 0.6, trunk * 0.3), WOOD);
+        let span = height - clear;
+        // The crown on top: a wide lobe at the head of the leader.
+        let rz = span * 0.4;
+        self.blob(
+            [lean[0], lean[1], height - rz],
+            [crown * 0.85, crown * 0.85, rz],
+            leaf,
+        );
+        for k in 0..lobes {
+            let turn = self.heading();
+            let reach = crown * (0.45 + 0.15 * spread);
+            let phase = (heading + k as f64) % 1.0;
+            let rise = clear + span * (0.3 + 0.35 * phase);
+            let rz = (span * 0.3).min(height - rise);
+            let to = [lean[0] + turn[0] * reach, lean[1] + turn[1] * reach, rise];
+            let from_z = clear * (0.75 + 0.25 * phase);
+            self.limb(
+                [lean[0], lean[1], from_z],
+                to,
+                (trunk * 0.35, trunk * 0.12),
+                WOOD,
+            );
+            self.blob(to, [crown * 0.6, crown * 0.6, rz.max(1.0)], leaf);
+        }
+    }
+
+    fn conifer(&mut self, leaf: Material) {
+        let d = &mut *self.dice;
+        let u = d.next();
+        let height = 15.0 + 25.0 * u * u;
+        let trunk = 0.15 + 0.009 * height;
+        let lean = [
+            d.between((-1.0, 1.0)) * 0.02 * height,
+            d.between((-1.0, 1.0)) * 0.02 * height,
+        ];
+        let start = 0.16 * height + 1.5;
+        let widest = (0.12 * height + 1.2).min(6.5);
+        let tiers = 6 + (height / 6.0) as u64;
+        let mid = [lean[0] * 0.5, lean[1] * 0.5, height * 0.5];
+        self.limb_rooted([0.0, 0.0, -EMBED], mid, (trunk, trunk * 0.6), BARK, true);
+        self.limb(
+            mid,
+            [lean[0], lean[1], height * 0.97],
+            (trunk * 0.6, 0.06),
+            BARK,
+        );
+        for i in 0..tiers {
+            let t = i as f64 / tiers as f64;
+            let z = start + (height - start) * t * 0.93;
+            let wobble = 0.8 + 0.4 * self.dice.next();
+            let radius = (widest * (1.0 - t) * wobble).max(0.6);
+            let h = ((height - start) / tiers as f64 * 2.4).min(height - z);
+            let sway = [lean[0] * z / height, lean[1] * z / height, z];
+            self.cone(sway, h.max(0.8), radius, leaf);
+        }
+    }
+
+    fn jungle(&mut self, leaf: Material) {
+        let d = &mut *self.dice;
+        let height = 20.0 + 18.0 * d.next();
+        let trunk = 0.35 + 0.008 * height;
+        let lean = [
+            d.between((-1.0, 1.0)) * 0.03 * height,
+            d.between((-1.0, 1.0)) * 0.03 * height,
+        ];
+        let fins = d.count((4, 6));
+        let reach = (0.27 * height + 2.0).min(10.0);
+        let lobes = d.count((3, 5));
+        self.limb_rooted(
+            [0.0, 0.0, -EMBED],
+            [lean[0], lean[1], height * 0.7],
+            (trunk, trunk * 0.7),
+            BARK,
+            true,
+        );
+        // Buttress roots: capsules from the ground, out to the side, up to the trunk.
+        for _ in 0..fins {
+            let dir = self.heading();
+            let out = self.dice.between((1.4, 2.4));
+            let up = self.dice.between((2.5, 5.0));
+            self.limb(
+                [dir[0] * out, dir[1] * out, -EMBED],
+                [dir[0] * trunk * 0.6, dir[1] * trunk * 0.6, up],
+                (0.3, 0.12),
+                BARK,
+            );
+        }
+        let rz = 0.13 * height + 1.2;
+        let crown = [lean[0], lean[1], height - rz];
+        self.limb(
+            [lean[0], lean[1], height * 0.7],
+            crown,
+            (trunk * 0.7, trunk * 0.4),
+            WOOD,
+        );
+        self.blob(crown, [reach, reach, rz], leaf);
+        for _ in 0..lobes {
+            let dir = self.heading();
+            let out = reach * 0.6;
+            let z = height * self.dice.between((0.6, 0.85));
+            let to = [lean[0] + dir[0] * out, lean[1] + dir[1] * out, z];
+            self.limb(
+                [lean[0], lean[1], height * 0.62],
+                to,
+                (trunk * 0.35, 0.15),
+                WOOD,
+            );
+            let rz = (rz * 0.8).min(height - z);
+            self.blob(to, [reach * 0.45, reach * 0.45, rz.max(1.0)], leaf);
+        }
+    }
+
+    fn savanna(&mut self, leaf: Material) {
+        let d = &mut *self.dice;
+        let height = 6.0 + 8.0 * d.next();
+        let trunk = 0.2 + 0.012 * height;
+        let lean = [
+            d.between((-1.0, 1.0)) * 0.1 * height,
+            d.between((-1.0, 1.0)) * 0.1 * height,
+        ];
+        let width = (0.55 * height + 2.0).min(9.5);
+        let forks = d.count((2, 3));
+        let fork_z = height * 0.5;
+        self.limb_rooted(
+            [0.0, 0.0, -EMBED],
+            [lean[0], lean[1], fork_z],
+            (trunk, trunk * 0.8),
+            BARK,
+            true,
+        );
+        let rz = 0.07 * height + 0.6;
+        self.blob([lean[0], lean[1], height - rz], [width, width, rz], leaf);
+        for _ in 0..forks {
+            let dir = self.heading();
+            let out = width * self.dice.between((0.3, 0.55));
+            let to = [lean[0] + dir[0] * out, lean[1] + dir[1] * out, height - rz];
+            self.limb(
+                [lean[0], lean[1], fork_z],
+                to,
+                (trunk * 0.5, trunk * 0.25),
+                WOOD,
+            );
+            self.blob(to, [width * 0.4, width * 0.4, rz], leaf);
+        }
+    }
+
+    fn cactus(&mut self) {
+        let d = &mut *self.dice;
+        let height = 2.0 + 5.0 * d.next();
+        let r = 0.2 + 0.03 * height;
+        let arms = d.count((0, 3));
+        self.limb_rooted(
+            [0.0, 0.0, -EMBED],
+            [0.0, 0.0, height],
+            (r, r * 0.85),
+            CACTUS,
+            true,
+        );
+        for _ in 0..arms {
+            let dir = self.heading();
+            let z = height * self.dice.between((0.3, 0.6));
+            let out = self.dice.between((0.6, 1.3));
+            let up = self.dice.between((0.8, height * 0.4));
+            let elbow = [dir[0] * out, dir[1] * out, z];
+            self.limb([0.0, 0.0, z], elbow, (r * 0.6, r * 0.6), CACTUS);
+            self.limb(
+                elbow,
+                [elbow[0], elbow[1], z + up],
+                (r * 0.6, r * 0.5),
+                CACTUS,
+            );
+        }
+    }
+
+    /// A stump: a short trunk with a flare at its foot.
+    fn stump(&mut self) {
+        let d = &mut *self.dice;
+        let height = d.between((0.4, 1.1));
+        let r = d.between((0.25, 0.5));
+        self.limb_rooted(
+            [0.0, 0.0, -EMBED],
+            [0.0, 0.0, height],
+            (r, r * 0.85),
+            BARK,
+            true,
+        );
+        self.limb(
+            [0.0, 0.0, -EMBED],
+            [0.0, 0.0, height * 0.3],
+            (r * 1.3, r * 1.1),
+            BARK,
+        );
+    }
+
+    /// A log lying along the ground from `from` to `to`, in local metres, `r` thick.
+    fn log(&mut self, from: [f64; 3], to: [f64; 3], r: f64) {
+        self.limb(from, to, (r, r * 0.9), BARK);
+    }
+}
+
+impl Tree {
+    fn new(
+        anchor: [f64; 3],
+        up: [f64; 3],
+        kind: Kind,
+        snowy: bool,
+        leaf: Option<Material>,
+        dice: &mut Dice,
+        log: Option<(f64, [f64; 2], f64)>,
+    ) -> Tree {
+        let (ahead, aside) = tangents(up);
+        let frame = [ahead, aside, up];
+        let seed = dice.seed ^ crate::hash(dice.seed, dice.cube);
+        let shell = dice.between(SHELL);
+        let mut b = Builder::new(anchor, frame, dice);
+        let leaf = leaf.unwrap_or(LEAVES);
+        match kind {
+            Kind::Broadleaf => b.broadleaf(leaf),
+            Kind::Conifer => b.conifer(leaf),
+            Kind::Jungle => b.jungle(leaf),
+            Kind::Savanna => b.savanna(leaf),
+            Kind::Cactus => b.cactus(),
+            Kind::Log => match log {
+                Some((half, heading, rise)) => {
+                    let r = b.dice.between((0.2, 0.45));
+                    let l = [heading[0] * half, heading[1] * half];
+                    b.log(
+                        [-l[0], -l[1], r * 0.5 - rise * 0.5],
+                        [l[0], l[1], r * 0.5 + rise * 0.5],
+                        r,
+                    );
+                }
+                None => b.stump(),
+            },
+        }
+        let Builder {
+            mut wood,
+            leaf: leaves,
+            extents,
+            ..
+        } = b;
+        debug_assert!(extents.side <= SIDE_REACH, "{kind:?} {}", extents.side);
+        debug_assert!(extents.high <= UP_REACH, "{kind:?} {}", extents.high);
+        debug_assert!(extents.low >= -DOWN_REACH, "{kind:?} {}", extents.low);
+        wood.extend(leaves);
+        Tree {
+            anchor,
+            frame,
+            kind,
+            snowy,
+            shell,
+            seed,
+            prims: wood,
+            bound: extents.bound,
+            height: extents.high,
+            width: extents.side,
+        }
+    }
+
+    fn site(&self) -> PlantSite {
+        PlantSite {
+            anchor: self.anchor,
+            up: self.frame[2],
+            kind: self.kind,
+            snowy: self.snowy,
+            bound: self.bound,
+            height: self.height,
+            width: self.width,
+        }
+    }
+
+    /// Whether the tree can have a Voxel of the level whose Voxels are `size` wide in the box
+    /// from `low` to `high`: the anchor is within the tree's bound, a Voxel's width more for the
+    /// parts made thicker and the base made longer at a coarse level, of the box.
+    fn reaches(&self, low: [f64; 3], high: [f64; 3], size: f64) -> bool {
+        let near = distance(std::array::from_fn(|a| {
+            self.anchor[a].clamp(low[a], high[a]) - self.anchor[a]
+        }));
+        near <= self.bound + 1.5 * size
+    }
+
+    /// How deep inside `prim` the point `p` is, if it is, for Voxels `size` wide. A part thinner
+    /// than 1/8 of a Voxel is not there, and a part is at least half a Voxel in radius.
+    fn depth(&self, prim: &Prim, p: [f64; 3], size: f64) -> Option<f64> {
+        let half = size * 0.5;
+        let [ahead, aside, up] = self.frame;
+        match prim.shape {
+            Shape::Limb {
+                a,
+                ab,
+                ra,
+                rb,
+                rooted,
+            } => {
+                let (a, ab) = if rooted && size > 1.0 {
+                    (plus(a, up, -size), plus(ab, up, size))
+                } else {
+                    (a, ab)
+                };
+                let len2 = dot(ab, ab);
+                let t = if len2 > 0.0 {
+                    (dot(minus(p, a), ab) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let r = (ra + (rb - ra) * t).max(half);
+                let q = distance(minus(p, plus(a, ab, t)));
+                (q <= r).then_some(r - q)
+            }
+            Shape::Blob { c, r } => {
+                let d = minus(p, c);
+                let r = r.map(|r| r.max(half));
+                let (x, y, z) = (
+                    dot(d, ahead) / r[0],
+                    dot(d, aside) / r[1],
+                    dot(d, up) / r[2],
+                );
+                let rho2 = x * x + y * y + z * z;
+                (rho2 <= 1.0).then(|| (1.0 - rho2.sqrt()) * r[0].min(r[1]).min(r[2]))
+            }
+            Shape::Cone {
+                base,
+                height,
+                radius,
+            } => {
+                let d = minus(p, base);
+                let z = dot(d, up);
+                if z < 0.0 || z > height {
+                    return None;
+                }
+                let radius = radius.max(half);
+                let q = (dot(d, ahead).powi_2() + dot(d, aside).powi_2()).sqrt();
+                let at = radius * (1.0 - z / height);
+                let slant = height / (height * height + radius * radius).sqrt();
+                (q <= at).then(|| ((at - q) * slant).min(z))
+            }
+        }
+    }
+
+    /// The Material of the part of the tree at `p`, a Voxel `size` wide, with whether it is a
+    /// leaf: wood before leaves, which are broken in their shell.
+    fn claim(&self, p: [f64; 3], size: f64) -> Option<(Material, bool)> {
+        let d = minus(p, self.anchor);
+        let reach = self.bound + 1.5 * size;
+        if dot(d, d) > reach * reach {
+            return None;
+        }
+        self.parts(p, size)
+    }
+
+    /// [`Tree::claim`] without the early answer that the point is beyond the tree's bound: what
+    /// the shapes say, which the tests hold the bound to.
+    fn parts(&self, p: [f64; 3], size: f64) -> Option<(Material, bool)> {
+        for prim in &self.prims {
+            if size > 1.0 && prim.width * 8.0 < size {
+                continue;
+            }
+            let Some(depth) = self.depth(prim, p, size) else {
+                continue;
+            };
+            if prim.leaf && size <= BREAKS_UP_TO && depth < self.shell {
+                // A Voxel in the shell is there with the chance `depth` over the shell's depth.
+                let cell = p.map(|c| (c / size).floor() as i32);
+                let h = crate::hash(self.seed, cell) >> 11;
+                if (h as f64 * (1.0 / 9_007_199_254_740_992.0)) * self.shell >= depth {
+                    continue;
+                }
+            }
+            return Some((prim.material, prim.leaf));
+        }
+        None
+    }
+
+    /// The Material of the tree at `p`, a Voxel `size` wide: [`Tree::claim`], and snow on a leaf
+    /// with nothing of the tree above it if the ground is snow.
+    fn material_at(&self, p: [f64; 3], size: f64) -> Option<Material> {
+        let (material, leaf) = self.claim(p, size)?;
+        if leaf && self.snowy {
+            let above = plus(p, self.frame[2], size.max(1.0));
+            if self.claim(above, size).is_none() {
+                return Some(SNOW);
+            }
+        }
+        Some(material)
+    }
+}
+
+/// `x * x`, for the floats of a tree's shapes, which `powi` may not be (`clippy.toml`).
+trait Square {
+    fn powi_2(self) -> f64;
+}
+
+impl Square for f64 {
+    fn powi_2(self) -> f64 {
+        self * self
+    }
+}
+
+// ---- The sites ----------------------------------------------------------------------------
+
+/// How many cubes of sites a thread keeps, direct-mapped by the cube.
+const KEPT: usize = 4096;
+
+type Slot = Option<(u64, [i32; 3], Arc<Vec<Tree>>)>;
+
+thread_local! {
+    /// The cubes of sites this thread made last. It only saves work: a cube is the same however
+    /// it is got.
+    static CUBES: RefCell<Vec<Slot>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The index along an axis of the cube of sites that holds the coordinate `c`.
+fn cube_of(c: f64) -> i32 {
+    (c / f64::from(SITE_CELL)).floor() as i32
+}
+
+/// The part of the ray from the centre along `up` that is in the cube whose corner is `low`:
+/// the distances along it where it enters and leaves, if it does.
+fn chord(up: [f64; 3], low: [f64; 3]) -> Option<(f64, f64)> {
+    let cell = f64::from(SITE_CELL);
+    let (mut near, mut far) = (f64::NEG_INFINITY, f64::INFINITY);
+    for a in 0..3 {
+        if up[a].abs() < 1e-12 {
+            if low[a] > 0.0 || low[a] + cell <= 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let (t0, t1) = (low[a] / up[a], (low[a] + cell) / up[a]);
+        near = near.max(t0.min(t1));
+        far = far.min(t0.max(t1));
+    }
+    (far > near).then_some((near, far))
+}
+
+/// What the map and the column say of the ground at a place that a Plant could grow on.
+struct Spot {
+    up: [f64; 3],
+    anchor: [f64; 3],
+    slope: f64,
+    biome: BiomeId,
+    snowy: bool,
+    moisture: f64,
+}
+
+/// Salts that tell the Plants' streams of randomness from the other generators'.
+const SITE_SALT: u64 = 0x2d71_c3a4_90b5_e861;
+const COPSE_SALT: u64 = 0x58e3_0f1d_a2c6_47b9;
+/// How wide a copse noise's patches are, in Voxels: a power of two, 102 m.
+const COPSE_CELL: i32 = 2048;
+/// A copse's patches are where the noise is above this; elsewhere only lone trees.
+const COPSE_FROM: f64 = 0.18;
+/// The share of a copse's chance that a lone tree outside a patch has.
+const LONE: f64 = 0.04;
+
+impl Planet {
+    /// Whether the Biomes of the texels at any of `points` grow Plants that stand (those with a
+    /// tree kind, a cactus or logs): where a brick may have one.
+    pub(super) fn plant_country(&self, points: &[[f64; 3]]) -> bool {
+        let table = biomes::table();
+        points.iter().any(|&p| {
+            entries(table.get(self.map.sample(p).biome))
+                .next()
+                .is_some()
+        })
+    }
+
+    /// The ground at the direction `up` and what grows there: its height with the detail and the
+    /// rivers' channels, the column's Biome, the map's slope, and whether the ground is snow.
+    /// `None` where it is under water or bare rock that steep ground shows.
+    fn plant_spot(&self, up: [f64; 3]) -> Option<Spot> {
+        let (fields, blend) = self.map.fields_and_blend_at(up);
+        let mut cache = detail::Cache::default();
+        let relief = self.relief_at(up, 1.0, fields, 1.0, &mut cache);
+        let height = fields.elevation + relief.offset;
+        if height < LAND_MIN || relief.water > height {
+            return None;
+        }
+        let radius = self.shape.sea + height;
+        let anchor = up.map(|u| u * radius);
+        let mut column = Column::new(
+            &blend,
+            &self.mixer,
+            anchor,
+            radius,
+            1.0,
+            height,
+            relief.bank,
+            None,
+            &mut cache,
+        );
+        let biome = column.biome();
+        let top = column.material(0.5);
+        let row = biomes::table().get(biome);
+        // Steep ground shows the Biome's bedrock in place of its surface, and nothing grows in it.
+        if top == row.bedrock && row.surface != row.bedrock {
+            return None;
+        }
+        let moisture = biomes::moisture_share(self.map.sample(up).moisture);
+        Some(Spot {
+            up,
+            anchor,
+            slope: blend.slope,
+            biome,
+            snowy: top == SNOW,
+            moisture,
+        })
+    }
+
+    /// The cubes of sites from the one with `low` to the one with `high`: each as the Plants that
+    /// are anchored in it, those cubes that have any.
+    fn trees_in_box(&self, low: [f64; 3], high: [f64; 3]) -> Vec<Arc<Vec<Tree>>> {
+        let (first, last) = (low.map(cube_of), high.map(cube_of));
+        let mut cubes = Vec::new();
+        for z in first[2]..=last[2] {
+            for y in first[1]..=last[1] {
+                for x in first[0]..=last[0] {
+                    let trees = self.trees_in([x, y, z]);
+                    if !trees.is_empty() {
+                        cubes.push(trees);
+                    }
+                }
+            }
+        }
+        cubes
+    }
+
+    /// The Plants anchored in the cube `cube` of sites, from this thread's kept cubes or made.
+    fn trees_in(&self, cube: [i32; 3]) -> Arc<Vec<Tree>> {
+        let id = self.caves.id();
+        let at = (crate::hash(id, cube) % KEPT as u64) as usize;
+        let kept = CUBES.with(|kept| {
+            kept.borrow()
+                .get(at)
+                .and_then(Option::as_ref)
+                .filter(|(planet, held, _)| *planet == id && *held == cube)
+                .map(|(.., made)| made.clone())
+        });
+        if let Some(kept) = kept {
+            return kept;
+        }
+        let made = Arc::new(self.make_trees(cube));
+        CUBES.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            if kept.is_empty() {
+                kept.resize(KEPT, None);
+            }
+            kept[at] = Some((id, cube, made.clone()));
+        });
+        made
+    }
+
+    /// Makes the Plants anchored in the cube: nothing in it depends on the order it is asked in,
+    /// or on the mip level of the brick that asks.
+    fn make_trees(&self, cube: [i32; 3]) -> Vec<Tree> {
+        let low = cube.map(|c| f64::from(c) * f64::from(SITE_CELL));
+        // The origin has no direction, and nothing grows there.
+        if distance(low) < f64::from(SITE_CELL) * 2.0 {
+            return Vec::new();
+        }
+        (0..SLOTS)
+            .filter_map(|slot| self.tree_candidate(cube, low, slot))
+            .collect()
+    }
+
+    /// The Plant of the candidate `slot` of the cube `cube` of sites (`low` its corner), if the
+    /// candidate is one (see the module's text).
+    fn tree_candidate(&self, cube: [i32; 3], low: [f64; 3], slot: u64) -> Option<Tree> {
+        let mut dice = Dice {
+            seed: self.map.seed() ^ SITE_SALT ^ slot.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+            cube,
+            drawn: 0,
+        };
+        let cell = f64::from(SITE_CELL);
+        let pick = dice.next();
+        let point: [f64; 3] = std::array::from_fn(|a| low[a] + dice.next() * cell);
+        let weight = dice.next();
+        let radius = distance(point);
+        let up = point.map(|c| c / radius);
+        let (near, far) = chord(up, low)?;
+        // The density is the same whichever way the cube lies against up: a long chord keeps less.
+        if weight * (far - near) >= cell {
+            return None;
+        }
+        let ground = self.shape.sea + self.map.elevation_at(up);
+        let slack = f64::from(DETAIL_REACH) + 2.0;
+        if far < ground - slack
+            || near > ground + slack
+            || ground + slack < self.shape.sea + LAND_MIN
+        {
+            return None;
+        }
+        let (_, blend) = self.map.fields_and_blend_at(up);
+        let table = biomes::table();
+        let most = blend
+            .biomes
+            .iter()
+            .map(|&id| entries(table.get(id)).map(|(_, _, d)| d).sum::<f64>())
+            .fold(0.0, f64::max);
+        // The least pick of any of the Biomes' chances is under the most any of them has.
+        if pick >= most * 1.3 {
+            return None;
+        }
+        let spot = self.plant_spot(up)?;
+        let anchor = spot.anchor;
+        if (0..3).any(|a| anchor[a] < low[a] || anchor[a] >= low[a] + cell) {
+            return None;
+        }
+        let row = table.get(spot.biome);
+        let mut total = 0.0;
+        for (kind, mode, density) in entries(row) {
+            let chance = density
+                * kind.pack()
+                * match mode {
+                    Mode::Copse => self.copse_share(anchor),
+                    _ => 1.0,
+                };
+            total += chance;
+            if pick >= total {
+                continue;
+            }
+            // This entry's: the place must be one it grows in.
+            if spot.slope > kind.max_slope() {
+                return None;
+            }
+            if mode == Mode::Riparian && !self.by_water(up) {
+                return None;
+            }
+            if spot.snowy && kind == Kind::Cactus {
+                return None;
+            }
+            return Some(self.grow(kind, &spot, &mut dice));
+        }
+        None
+    }
+
+    /// The share of a copse's chance at `anchor`: all of it in a patch of the noise, and a few
+    /// lone trees outside.
+    fn copse_share(&self, anchor: [f64; 3]) -> f64 {
+        let at = anchor.map(|c| c.round() as i32);
+        let n = crate::value_noise(self.map.seed() ^ COPSE_SALT, at, COPSE_CELL, &mut None);
+        if 0.5 + 0.5 * n > COPSE_FROM + 0.5 {
+            1.0
+        } else {
+            LONE
+        }
+    }
+
+    /// Whether the direction `up` is within [`BAND`] metres of the water of a river or a lake.
+    fn by_water(&self, up: [f64; 3]) -> bool {
+        Near::build(&self.map, &[up], 1.0).is_some_and(|near| near.within(up, BAND))
+    }
+
+    /// Grows the Plant of `kind` at `spot` from `dice`.
+    fn grow(&self, kind: Kind, spot: &Spot, dice: &mut Dice) -> Tree {
+        // Leaves are yellower in a dry Climate: a draw against how dry the place is.
+        let dry = ((0.65 - spot.moisture) / 0.35).clamp(0.0, 1.0);
+        let yellow = dice.next() < dry;
+        let leaf = kind.leaf().map(|m| {
+            if kind == Kind::Broadleaf && yellow {
+                DRY_LEAVES
+            } else {
+                m
+            }
+        });
+        let log = (kind == Kind::Log && dice.next() < 0.7).then(|| {
+            let half = dice.between((1.5, 4.0));
+            let (x, y) = (dice.between((-1.0, 1.0)), dice.between((-1.0, 1.0)));
+            let n = (x * x + y * y).sqrt().max(1e-6);
+            let heading = [x / n, y / n];
+            (half, heading, self.log_rise(spot, heading, half))
+        });
+        Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, log)
+    }
+
+    /// How far, in metres, the ground is higher at the far end of a log than at its near end: the
+    /// log lies along `heading` (in the frame's ahead and across), `half` metres either way from
+    /// its middle, and its ends follow the ground's slope, within a metre (so it is a lean, not a
+    /// ramp).
+    fn log_rise(&self, spot: &Spot, heading: [f64; 2], half: f64) -> f64 {
+        let (ahead, aside) = tangents(spot.up);
+        let along = plus(
+            [
+                ahead[0] * heading[0],
+                ahead[1] * heading[0],
+                ahead[2] * heading[0],
+            ],
+            aside,
+            heading[1],
+        );
+        let at = |d: f64| self.ground_height(plus(spot.anchor, along, d * half * M));
+        ((at(1.0) - at(-1.0)) / M).clamp(-1.0, 1.0)
+    }
+
+    /// The Plants whose bound can reach a Voxel of the brick of mip `level` in the box from `low`
+    /// to `high` (the Voxels sampled), in the order of the cubes of sites and of each cube's list.
+    pub(super) fn trees_reaching(
+        &self,
+        level: usize,
+        low: [f64; 3],
+        high: [f64; 3],
+    ) -> Vec<Arc<Vec<Tree>>> {
+        let size = f64::from(1u32 << level);
+        let (lo, hi) = Self::tree_box(low, high, size);
+        self.trees_in_box(lo, hi)
+    }
+
+    /// The box of cubes that can hold the anchor of a Plant with a Voxel in the box from `low` to
+    /// `high` at a level of Voxels `size` wide: the Plant is up to [`UP_REACH`] above its anchor
+    /// along the way up and [`SIDE_REACH`] to its side, so the box is the one swept by the
+    /// cylinder along up, at each corner (and more for how much up turns across the box).
+    fn tree_box(low: [f64; 3], high: [f64; 3], size: f64) -> ([f64; 3], [f64; 3]) {
+        let (up_reach, side_reach, down_reach) = (
+            UP_REACH + 1.5 * size,
+            SIDE_REACH + 1.5 * size,
+            DOWN_REACH + 1.5 * size,
+        );
+        let centre: [f64; 3] = std::array::from_fn(|a| (low[a] + high[a]) / 2.0);
+        let half = distance(std::array::from_fn(|a| (high[a] - low[a]) / 2.0));
+        let near = (distance(centre) - half).max(1.0);
+        // Up turns by at most this many radians across the box, so it moves the top of a Plant
+        // by this much of its height.
+        let turn = (half / near).min(2.0);
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for i in 0..8 {
+            let corner: [f64; 3] =
+                std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] });
+            let up = unit(corner).unwrap_or([0.0, 1.0, 0.0]);
+            for a in 0..3 {
+                let lateral = (1.0 - up[a] * up[a]).max(0.0).sqrt() * side_reach;
+                // The anchor is `t` below the point along up, for t from -down to up_reach.
+                let (t_lo, t_hi) = (-down_reach * up[a], up_reach * up[a]);
+                lo[a] = lo[a].min(corner[a] - t_lo.max(t_hi) - lateral);
+                hi[a] = hi[a].max(corner[a] - t_lo.min(t_hi) + lateral);
+            }
+        }
+        let margin = up_reach * turn;
+        (lo.map(|c| c - margin), hi.map(|c| c + margin))
+    }
+
+    /// How far above the ground a Voxel of the brick or box from `low` to `high` of mip `level`
+    /// may be and still be a Plant's: the most that a Plant with a Voxel there is high, and 0 if
+    /// none can be. A brick of a level with shapes, in a country with Plants, within reach of one.
+    pub(super) fn tree_reach(&self, level: usize, low: [f64; 3], high: [f64; 3]) -> f64 {
+        if !self.plants || level > MAX_LEVEL {
+            return 0.0;
+        }
+        let size = f64::from(1u32 << level);
+        let (wide_low, wide_high) = (low.map(|c| c - UP_REACH), high.map(|c| c + UP_REACH));
+        if !self.plant_country(&Self::box_points(wide_low, wide_high)) {
+            return 0.0;
+        }
+        let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
+        let reached = self
+            .trees_reaching(level, low, high)
+            .iter()
+            .flat_map(|cube| cube.iter())
+            .any(|t| t.reaches(near_low, near_high, size));
+        if reached { UP_REACH } else { 0.0 }
+    }
+
+    /// Makes plant of the air Voxels of `brick`, the brick at `coord` of mip `level`, that a Plant
+    /// has: the middle of a Voxel of the brick is in one. Does nothing above [`MAX_LEVEL`], or
+    /// where no Plant is within reach: only air Voxels change.
+    pub(super) fn plant_trees(&self, level: usize, coord: BrickCoord, brick: &mut Brick) {
+        if !self.plants || level > MAX_LEVEL {
+            return;
+        }
+        let samples = Samples::new(level, coord);
+        let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
+        let (near, far) = samples.radii();
+        if near >= f64::from(self.shape.max) || far < f64::from(self.shape.interior) {
+            return;
+        }
+        let (wide_low, wide_high) = (low.map(|c| c - UP_REACH), high.map(|c| c + UP_REACH));
+        if !self.plant_country(&Self::box_points(wide_low, wide_high)) {
+            return;
+        }
+        let size = samples.size;
+        let (reach_low, reach_high) = (low.map(|c| c - size), high.map(|c| c + size));
+        let cubes = self.trees_reaching(level, low, high);
+        let near: Vec<&Tree> = cubes
+            .iter()
+            .flat_map(|cube| cube.iter())
+            .filter(|t| t.reaches(reach_low, reach_high, size))
+            .collect();
+        for tree in near {
+            // The Voxels that the tree's bound can touch.
+            let range = |a: usize| {
+                let reach = tree.bound + 1.5 * size;
+                let first = ((tree.anchor[a] - reach - samples.first[a]) / size).ceil();
+                let last = ((tree.anchor[a] + reach - samples.first[a]) / size).floor();
+                (first.max(0.0) as usize, last.clamp(-1.0, 7.0) as i32)
+            };
+            let (rx, ry, rz) = (range(0), range(1), range(2));
+            for z in rz.0 as i32..=rz.1 {
+                for y in ry.0 as i32..=ry.1 {
+                    for x in rx.0 as i32..=rx.1 {
+                        let local = [x as u8, y as u8, z as u8];
+                        if brick.get(local).is_some() {
+                            continue;
+                        }
+                        if let Some(material) = tree.material_at(samples.at(local), size) {
+                            brick.set(local, Some(material));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The Material of the Plant that `point` is in, a Voxel `size` Voxels wide (see
+    /// [`Planet::terrain_sized`] for the terrain): `None` if it is in none. Level 0 is `size` 1.
+    pub fn plant_at(&self, point: [f64; 3], size: f64) -> Option<Material> {
+        if !self.plants || !(1.0..=f64::from(1u32 << MAX_LEVEL)).contains(&size) {
+            return None;
+        }
+        let (low, high) = (point.map(|c| c - UP_REACH), point.map(|c| c + UP_REACH));
+        if !self.plant_country(&Self::box_points(low, high)) {
+            return None;
+        }
+        let (box_low, box_high) = Self::tree_box(point, point, size);
+        self.trees_in_box(box_low, box_high)
+            .iter()
+            .flat_map(|cube| cube.iter())
+            .find_map(|t| t.material_at(point, size))
+    }
+
+    /// The Plants whose anchor is in the box from `low` to `high`, in the order of the cubes of
+    /// sites (x fastest, then y, then z) and of the cube's list: for the tools that look for
+    /// one and the tests.
+    pub fn plant_sites(&self, low: [f64; 3], high: [f64; 3]) -> Vec<PlantSite> {
+        self.trees_in_box(low, high)
+            .iter()
+            .flat_map(|cube| cube.iter())
+            .filter(|t| (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a]))
+            .map(Tree::site)
+            .collect()
+    }
+
+    /// The Material that a coarse ground Voxel takes where the canopy covers more than half the
+    /// ground (see the module's text): `None` at the levels that have Plants' shapes, and where
+    /// the ground at `point` is not the Biome's own surface, or too steep for its trees. `size` is
+    /// the Voxel's width, `radius` the point's distance from the centre and `surface` the Material
+    /// that the Voxel has without the tint.
+    pub(super) fn canopy_tint(
+        &self,
+        point: [f64; 3],
+        radius: f64,
+        size: f64,
+        surface: Material,
+        cache: &mut detail::Cache,
+    ) -> Option<Material> {
+        if !self.plants || size <= f64::from(1u32 << MAX_LEVEL) {
+            return None;
+        }
+        let (_, blend) = self.map.fields_and_blend_at(point);
+        let mut column = Column::new(
+            &blend,
+            &self.mixer,
+            point,
+            radius,
+            size,
+            self.shape.sea.max(radius) - self.shape.sea,
+            false,
+            None,
+            cache,
+        );
+        let biome = column.biome();
+        let row = biomes::table().get(biome);
+        let canopy = canopy_of(row)?;
+        // Only the Biome's own ground: snow, water, bedrock and banks stay what they are.
+        if surface != row.surface || blend.slope > Kind::Conifer.max_slope() {
+            return None;
+        }
+        Some(canopy)
+    }
+
+    /// FNV-1a hash of the Plants whose anchor is in the box from `low` to `high`, bit for bit
+    /// (their anchors, kinds and every shape), in the order of [`Planet::plant_sites`]: what the
+    /// golden test holds the placement and the growers to, on every platform.
+    pub fn plants_hash(&self, low: [f64; 3], high: [f64; 3]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut feed =
+            |byte: u8| hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        for tree in self
+            .trees_in_box(low, high)
+            .iter()
+            .flat_map(|cube| cube.iter())
+            .filter(|t| (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a]))
+        {
+            let mut numbers: Vec<f64> = tree.anchor.to_vec();
+            numbers.push(tree.bound);
+            numbers.push(tree.shell);
+            for prim in &tree.prims {
+                numbers.push(prim.width);
+                match prim.shape {
+                    Shape::Limb { a, ab, ra, rb, .. } => {
+                        numbers.extend(a.into_iter().chain(ab).chain([ra, rb]));
+                    }
+                    Shape::Blob { c, r } => numbers.extend(c.into_iter().chain(r)),
+                    Shape::Cone {
+                        base,
+                        height,
+                        radius,
+                    } => numbers.extend(base.into_iter().chain([height, radius])),
+                }
+            }
+            for n in numbers {
+                n.to_bits().to_le_bytes().into_iter().for_each(&mut feed);
+            }
+            for byte in [tree.kind as u8, u8::from(tree.snowy)] {
+                feed(byte);
+            }
+            for prim in &tree.prims {
+                prim.material
+                    .0
+                    .to_le_bytes()
+                    .into_iter()
+                    .for_each(&mut feed);
+            }
+        }
+        hash
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::planet::tests::planet;
+    use brick_store::VoxelCoord;
+    use std::sync::OnceLock;
+
+    /// The directions of up to `n` texels of land of the test Planet whose Biome is `name`,
+    /// spread over the Planet.
+    pub(in crate::planet) fn texels_of(name: &str, n: usize) -> Vec<[f64; 3]> {
+        let map = planet().map();
+        let id = biomes::table().find(name).expect(name);
+        let mut found = Vec::new();
+        for face in 0..6 {
+            for j in 0..map.size() {
+                for i in 0..map.size() {
+                    let t = map.texel(face, i, j);
+                    if t.biome == id && t.elevation > 8 {
+                        found.push(map.texel_direction(face, i, j));
+                    }
+                }
+            }
+        }
+        let step = (found.len() / n.max(1)).max(1);
+        found.into_iter().step_by(step).take(n).collect()
+    }
+
+    /// A box of `half` Voxels round the ground in the direction `up`.
+    pub(in crate::planet) fn box_at(up: [f64; 3], half: f64) -> ([f64; 3], [f64; 3]) {
+        let planet = planet();
+        let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
+        (at.map(|c| c - half), at.map(|c| c + half))
+    }
+
+    /// The Biomes the tests look in: forests, the dry ones with their riparian trees and cacti,
+    /// the snowy conifers and the meadows' copses.
+    const COUNTRIES: [&str; 10] = [
+        "Temperate forest",
+        "Jungle",
+        "Boreal valley",
+        "Savanna",
+        "Meadow",
+        "Desert dunes",
+        "Snowy plains",
+        "Wetlands",
+        "Sandstone valley",
+        "Lush valley",
+    ];
+
+    /// Where the test Planet has Plants: boxes round texels of the Biomes of [`COUNTRIES`], and
+    /// the Plants anchored in them.
+    pub(in crate::planet) struct Scan {
+        pub boxes: Vec<([f64; 3], [f64; 3])>,
+        pub sites: Vec<PlantSite>,
+    }
+
+    pub(in crate::planet) fn scan() -> &'static Scan {
+        static SCAN: OnceLock<Scan> = OnceLock::new();
+        SCAN.get_or_init(|| {
+            let (mut boxes, mut sites) = (Vec::new(), Vec::new());
+            for name in COUNTRIES {
+                for up in texels_of(name, 3) {
+                    let (low, high) = box_at(up, 1280.0);
+                    sites.extend(planet().plant_sites(low, high));
+                    boxes.push((low, high));
+                }
+            }
+            Scan { boxes, sites }
+        })
+    }
+
+    fn kind_count(kind: Kind) -> usize {
+        scan().sites.iter().filter(|s| s.kind == kind).count()
+    }
+
+    /// The brick of mip `level` that holds `point`.
+    fn brick_of(point: [f64; 3], level: usize) -> BrickCoord {
+        let mut coord = VoxelCoord(point.map(|c| c.round() as i32)).brick();
+        for _ in 0..level {
+            coord = coord.parent();
+        }
+        coord
+    }
+
+    /// A point on a site's trunk, a metre above the anchor.
+    fn on_trunk(site: &PlantSite) -> [f64; 3] {
+        plus(site.anchor, site.up, M)
+    }
+
+    /// Every Plant of the scan, made again, with its sites, for the tests that look inside.
+    fn trees() -> Vec<Tree> {
+        scan()
+            .boxes
+            .iter()
+            .flat_map(|&(low, high)| planet().trees_in_box(low, high))
+            .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
+            .collect()
+    }
+
+    #[test]
+    fn the_kind_names_are_parsed_and_the_materials_are_the_files() {
+        for name in KIND_NAMES {
+            assert!(Kind::parse(name).is_some(), "{name}");
+        }
+        assert!(Kind::parse("oak").is_none());
+        let by_name = |name: &str| {
+            Material(
+                materials::MaterialTable::built_in()
+                    .by_name(name)
+                    .unwrap()
+                    .id,
+            )
+        };
+        assert_eq!(BARK, by_name("bark"));
+        assert_eq!(WOOD, by_name("wood"));
+        assert_eq!(LEAVES, by_name("leaves"));
+        assert_eq!(CACTUS, by_name("cactus"));
+        assert_eq!(CONIFER_NEEDLES, by_name("conifer needles"));
+        assert_eq!(JUNGLE_LEAVES, by_name("jungle leaves"));
+        assert_eq!(SAVANNA_LEAVES, by_name("savanna leaves"));
+        assert_eq!(DRY_LEAVES, by_name("dry leaves"));
+        assert_eq!(SNOW, by_name("snow"));
+        for leaf in LEAF_MATERIALS {
+            assert!(materials::MaterialTable::walk_through(leaf), "{leaf:?}");
+        }
+        for solid in [BARK, WOOD, CACTUS] {
+            assert!(!materials::MaterialTable::walk_through(solid), "{solid:?}");
+        }
+    }
+
+    #[test]
+    fn every_kind_of_plant_grows_in_the_biomes_that_list_it() {
+        for kind in [
+            Kind::Conifer,
+            Kind::Broadleaf,
+            Kind::Jungle,
+            Kind::Savanna,
+            Kind::Cactus,
+            Kind::Log,
+        ] {
+            assert!(kind_count(kind) > 0, "{kind:?} is in no box of the scan");
+        }
+    }
+
+    #[test]
+    fn no_plant_is_higher_or_wider_than_the_reach_or_has_a_voxel_past_its_bound() {
+        let sites = &scan().sites;
+        assert!(sites.len() > 1000, "{}", sites.len());
+        for site in sites {
+            assert!(site.height <= UP_REACH, "{site:?}");
+            assert!(site.width <= SIDE_REACH, "{site:?}");
+            assert!(site.bound >= site.height.max(site.width) - 1.0, "{site:?}");
+        }
+        // The bound is where the Voxels are: no part of a tree is further, at any level.
+        for tree in trees().iter().step_by(7) {
+            let gap = 2.0 * tree.bound + 8.0;
+            for level in [0, 1, 3, 5, 7] {
+                let size = f64::from(1u32 << level);
+                let steps = (gap / (size * 4.0)).ceil() as i32;
+                for k in 0..steps.pow(3).min(40_000) {
+                    let (i, j, h) = (k % steps, k / steps % steps, k / steps / steps);
+                    let local = [i, j, h].map(|c| (f64::from(c) + 0.5) * size * 4.0 - gap / 2.0);
+                    let point = plus(
+                        plus(
+                            plus(tree.anchor, tree.frame[0], local[0]),
+                            tree.frame[1],
+                            local[1],
+                        ),
+                        tree.frame[2],
+                        local[2] + gap / 2.0 - 4.0,
+                    );
+                    if tree.parts(point, size).is_some() {
+                        let d = distance(minus(point, tree.anchor));
+                        assert!(
+                            d <= tree.bound + 1.5 * size,
+                            "{:?} level {level}: {d} beyond {}",
+                            tree.kind,
+                            tree.bound
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_plant_only_fills_air() {
+        let planet = planet();
+        let (mut plant, mut bricks) = (0, 0);
+        for site in scan().sites.iter().step_by(40) {
+            for level in [0, 2] {
+                let coord = brick_of(on_trunk(site), level);
+                let made = planet.generate(level, coord);
+                let terrain = planet.terrain(level, coord);
+                bricks += 1;
+                for z in 0..8u8 {
+                    for y in 0..8u8 {
+                        for x in 0..8u8 {
+                            let local = [x, y, z];
+                            match terrain.get(local) {
+                                Some(m) => assert_eq!(made.get(local), Some(m)),
+                                None => plant += usize::from(made.get(local).is_some()),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            bricks > 30 && plant > 1000,
+            "{bricks} bricks, {plant} Voxels"
+        );
+    }
+
+    #[test]
+    fn a_voxel_is_what_its_brick_says_in_the_bricks_with_plants() {
+        let planet = planet();
+        let mut plant = 0;
+        for site in scan().sites.iter().step_by(150) {
+            let coord = brick_of(on_trunk(site), 0);
+            let brick = planet.brick(coord);
+            for z in 0..8u8 {
+                for y in 0..8u8 {
+                    for x in 0..8u8 {
+                        let local = [x, y, z];
+                        let voxel = coord.voxel(local);
+                        assert_eq!(brick.get(local), planet.voxel(voxel), "{coord:?} {local:?}");
+                        plant += usize::from(brick.get(local).is_some_and(|m| {
+                            m == BARK || m == CACTUS || LEAF_MATERIALS.contains(&m)
+                        }));
+                    }
+                }
+            }
+        }
+        assert!(plant > 200, "{plant}");
+    }
+
+    #[test]
+    fn the_plants_are_the_same_from_a_fresh_thread_and_a_warm_cache() {
+        let planet = planet();
+        let (low, high) = scan().boxes[3];
+        let first = planet.plants_hash(low, high);
+        assert_ne!(first, planets_hash_of_nothing());
+        let again = planet.plants_hash(low, high);
+        let fresh =
+            std::thread::scope(|s| s.spawn(|| planet.plants_hash(low, high)).join().unwrap());
+        assert_eq!(first, again);
+        assert_eq!(first, fresh);
+        // And the sites asked of a box in two halves are those of the whole.
+        let mid = (low[0] + high[0]) / 2.0;
+        let (a, b) = (
+            planet.plant_sites(low, [mid, high[1], high[2]]),
+            planet.plant_sites([mid, low[1], low[2]], high),
+        );
+        let whole = planet.plant_sites(low, high);
+        assert!(whole.len() > 50);
+        assert_eq!(a.len() + b.len(), whole.len());
+    }
+
+    fn planets_hash_of_nothing() -> u64 {
+        planet().plants_hash([0.0; 3], [1.0; 3])
+    }
+
+    #[test]
+    fn the_bricks_of_a_forest_are_the_same_at_1_4_and_all_threads() {
+        let site = scan()
+            .sites
+            .iter()
+            .find(|s| s.kind == Kind::Broadleaf)
+            .unwrap();
+        let centre = brick_of(on_trunk(site), 0);
+        let (min, max) = (
+            BrickCoord(centre.0.map(|c| c - 3)),
+            BrickCoord(centre.0.map(|c| c + 3)),
+        );
+        let hashes = |threads: usize| {
+            crate::par_bricks_on(threads, min, max, |coord| {
+                Some(planet().brick(coord).content_hash())
+            })
+        };
+        let alone = hashes(1);
+        assert_eq!(alone.len(), 7 * 7 * 7);
+        for threads in [4, machine::threads(), 3 * machine::threads()] {
+            assert_eq!(hashes(threads), alone, "{threads} threads");
+        }
+    }
+
+    /// The share of the ground in the box round the ground in the direction `up` that has leaves
+    /// above it, seen from straight above: a grid of `n` by `n` places `step` Voxels apart, each
+    /// looked at every metre of height from 3 m to the reach, at Voxels a metre wide.
+    fn cover(up: [f64; 3], n: usize, step: f64) -> f64 {
+        let planet = planet();
+        let (ahead, aside) = tangents(up);
+        let ground = planet.sea_radius() + planet.ground_height(up);
+        let centre = up.map(|u| u * ground);
+        let mut covered = 0;
+        for j in 0..n {
+            for i in 0..n {
+                let (a, b) = (
+                    (i as f64 - n as f64 / 2.0) * step,
+                    (j as f64 - n as f64 / 2.0) * step,
+                );
+                let base = plus(plus(centre, ahead, a), aside, b);
+                let dir = unit(base).unwrap();
+                let height = planet.ground_height(dir);
+                let foot = dir.map(|d| d * (planet.sea_radius() + height));
+                let seen = (3..42).any(|m| {
+                    let p = plus(foot, dir, f64::from(m) * M);
+                    planet
+                        .plant_at(p, 20.0)
+                        .is_some_and(|mat| LEAF_MATERIALS.contains(&mat) || mat == SNOW)
+                });
+                covered += usize::from(seen);
+            }
+        }
+        covered as f64 / (n * n) as f64
+    }
+
+    /// The mean cover of the land of the Biome `name`, over up to `texels` places of it that have
+    /// any Plants at all (a texel on a beach or a bare slope has none).
+    fn mean_cover(name: &str, texels: usize) -> f64 {
+        let shares: Vec<f64> = texels_of(name, texels + 2)
+            .into_iter()
+            .map(|up| cover(up, 24, 60.0))
+            .filter(|&c| c > 0.0)
+            .take(texels)
+            .collect();
+        assert!(!shares.is_empty(), "{name} has no Plants");
+        shares.iter().sum::<f64>() / shares.len() as f64
+    }
+
+    #[test]
+    fn the_canopy_covers_the_share_of_the_ground_that_the_biomes_ask_for() {
+        // Seen from above, with 1 m Voxels (which fatten a crown a little): the Issue's shares are
+        // about 80% in the Temperate forest and the Jungle, about 60% in the Boreal forest and
+        // 5 to 10% in the Savanna.
+        for (name, low, high) in [
+            ("Temperate forest", 0.7, 0.92),
+            ("Jungle", 0.7, 0.92),
+            ("Boreal valley", 0.5, 0.72),
+            ("Savanna", 0.03, 0.14),
+            ("Meadow", 0.0, 0.3),
+        ] {
+            let share = mean_cover(name, 3);
+            assert!(
+                (low..=high).contains(&share),
+                "{name}: {share:.2} is not from {low} to {high}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dry_biomes_broadleaf_trees_stand_by_water_only() {
+        let planet = planet();
+        let (mut trees, mut by_water) = (0, 0);
+        for name in ["Desert dunes", "Sandstone valley", "Cold steppe"] {
+            for up in texels_of(name, 40) {
+                let (low, high) = box_at(up, 2000.0);
+                for tree in trees_in_box_of(low, high) {
+                    let up = unit(tree.anchor).unwrap();
+                    let in_dry = planet.plant_spot(up).is_some_and(|spot| {
+                        ["Desert dunes", "Sandstone valley", "Cold steppe"]
+                            .contains(&biomes::table().get(spot.biome).name.as_str())
+                    });
+                    if tree.kind != Kind::Broadleaf || !in_dry {
+                        continue;
+                    }
+                    trees += 1;
+                    assert!(planet.by_water(up), "a riparian tree is by water: {up:?}");
+                    by_water += 1;
+                }
+            }
+        }
+        assert!(trees > 0 && by_water == trees, "{trees} riparian trees");
+    }
+
+    fn trees_in_box_of(low: [f64; 3], high: [f64; 3]) -> Vec<Tree> {
+        planet()
+            .trees_in_box(low, high)
+            .iter()
+            .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
+            .filter(|t| (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a]))
+            .collect()
+    }
+
+    #[test]
+    fn snow_lies_on_the_leaves_of_a_snowy_tree_that_nothing_of_it_covers() {
+        let all = trees();
+        let snowy = all
+            .iter()
+            .find(|t| t.snowy && t.kind == Kind::Conifer)
+            .expect("a snowy conifer in the scan");
+        let (mut snow, mut leaves, mut bare) = (0, 0, 0);
+        let reach = (snowy.bound / 8.0) as i32 + 1;
+        for k in 0..(2 * reach + 1).pow(3) {
+            let c = [
+                k % (2 * reach + 1),
+                k / (2 * reach + 1) % (2 * reach + 1),
+                k / (2 * reach + 1).pow(2),
+            ]
+            .map(|c| f64::from(c - reach) * 8.0);
+            let p = plus(
+                plus(
+                    plus(snowy.anchor, snowy.frame[0], c[0]),
+                    snowy.frame[1],
+                    c[1],
+                ),
+                snowy.frame[2],
+                c[2] + snowy.bound / 2.0,
+            );
+            match snowy.material_at(p, 2.0) {
+                Some(m) if m == SNOW => {
+                    snow += 1;
+                    // Nothing of the tree is over it.
+                    assert!(snowy.claim(plus(p, snowy.frame[2], 2.0), 2.0).is_none());
+                }
+                Some(m) if LEAF_MATERIALS.contains(&m) => leaves += 1,
+                _ => bare += 1,
+            }
+        }
+        assert!(
+            snow > 5 && leaves > 5,
+            "{snow} snow, {leaves} leaves, {bare} other"
+        );
+        // A tree on bare ground has no snow.
+        let clear = all
+            .iter()
+            .find(|t| !t.snowy && t.kind == Kind::Conifer)
+            .expect("a conifer with no snow");
+        let top = plus(clear.anchor, clear.frame[2], clear.height * 0.9);
+        assert_ne!(clear.material_at(top, 2.0), Some(SNOW));
+    }
+
+    #[test]
+    fn the_crown_of_every_kind_of_tree_is_there_at_every_level_with_shapes() {
+        for tree in trees()
+            .iter()
+            .filter(|t| t.kind != Kind::Cactus && t.kind != Kind::Log)
+            .step_by(5)
+        {
+            let crown = tree
+                .prims
+                .iter()
+                .filter(|p| p.leaf)
+                .max_by(|a, b| a.width.total_cmp(&b.width))
+                .unwrap();
+            let middle = match crown.shape {
+                Shape::Blob { c, .. } => c,
+                Shape::Cone { base, height, .. } => plus(base, tree.frame[2], height * 0.3),
+                Shape::Limb { .. } => unreachable!(),
+            };
+            for level in 0..=MAX_LEVEL {
+                let size = f64::from(1u32 << level);
+                let made = tree.material_at(middle, size);
+                // Leaves, or the wood of a branch that runs through the middle of the crown.
+                assert!(made.is_some(), "{:?} level {level}", tree.kind);
+            }
+        }
+    }
+
+    #[test]
+    fn a_forests_coarse_ground_takes_the_canopy_above_the_last_level_with_shapes_and_not_below() {
+        let planet = planet();
+        for (name, canopy) in [
+            ("Temperate forest", LEAVES),
+            ("Jungle", JUNGLE_LEAVES),
+            ("Boreal valley", CONIFER_NEEDLES),
+        ] {
+            let mut tinted = 0;
+            for up in texels_of(name, 6) {
+                let radius = planet.sea_radius() + planet.ground_height(up);
+                let point = up.map(|u| u * radius);
+                let size = f64::from(1u32 << (MAX_LEVEL + 1));
+                let top = planet.top_within(point, size, &mut detail::Cache::default());
+                tinted += usize::from(top == Some(canopy));
+                // Not at the levels that have the shapes.
+                let below = planet.top_within(point, size / 2.0, &mut detail::Cache::default());
+                assert_ne!(below, Some(canopy), "{name} at level {MAX_LEVEL}");
+            }
+            assert!(tinted > 0, "{name} has no canopy");
+        }
+        for name in ["Meadow", "Desert dunes", "Savanna"] {
+            for up in texels_of(name, 6) {
+                let radius = planet.sea_radius() + planet.ground_height(up);
+                let point = up.map(|u| u * radius);
+                let top = planet.top_within(point, 256.0, &mut detail::Cache::default());
+                assert!(
+                    top.is_none_or(|m| !LEAF_MATERIALS.contains(&m)),
+                    "{name}: {top:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_brick_with_a_plant_in_it_has_the_reach_and_one_far_above_every_plant_has_none() {
+        let planet = planet();
+        for site in scan().sites.iter().step_by(97) {
+            let top = plus(site.anchor, site.up, site.height * 0.9);
+            for level in [0, 2, 5] {
+                let coord = brick_of(top, level);
+                let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+                let low = coord.0.map(|c| f64::from(c) * width);
+                let high = low.map(|l| l + width);
+                assert_eq!(planet.tree_reach(level, low, high), UP_REACH, "{site:?}");
+                assert!(!planet.air_below(level, coord), "{site:?} level {level}");
+            }
+            // 200 m above the tree there is no plant to reach it, whatever the country.
+            let sky = plus(site.anchor, site.up, 200.0 * M);
+            let coord = brick_of(sky, 0);
+            let low = coord.0.map(|c| f64::from(c) * f64::from(BRICK_SIZE));
+            let high = low.map(|l| l + f64::from(BRICK_SIZE));
+            assert_eq!(planet.tree_reach(0, low, high), 0.0, "{site:?}");
+        }
+    }
+
+    #[test]
+    fn a_region_is_as_tall_as_its_trees_in_and_near_a_forest_and_no_taller_elsewhere() {
+        let planet = planet();
+        let across = f64::from(100 + BRICK_SIZE) + UP_REACH;
+        let plain = planet.sea_radius() + 30.0 + f64::from(BRICK_SIZE);
+        let tree = scan()
+            .sites
+            .iter()
+            .find(|s| s.kind == Kind::Broadleaf)
+            .unwrap();
+        let spawn = tree.anchor;
+        let top = planet.region_top(30.0, spawn, across);
+        assert!(top >= plain + UP_REACH - 1.0, "{top} over {plain}");
+        // Where no Biome with Plants is within the region and the reach of a tree: the plain top.
+        let table = biomes::table();
+        let map = planet.map();
+        let mut clear = 0;
+        for face in 0..6 {
+            for j in (0..map.size()).step_by(9) {
+                for i in (0..map.size()).step_by(9) {
+                    let up = map.texel_direction(face, i, j);
+                    let spawn = up.map(|c| c * (planet.sea_radius() + 100.0));
+                    let near = (0..125).any(|n| {
+                        let p: [f64; 3] = std::array::from_fn(|a| {
+                            spawn[a] + ((n / 5usize.pow(a as u32) % 5) as f64 - 2.0) * across
+                        });
+                        entries(table.get(map.sample(p).biome)).next().is_some()
+                    });
+                    if !near {
+                        clear += 1;
+                        assert!(
+                            planet.region_top(30.0, spawn, across) < plain + 1.0 + crystals::REACH
+                        );
+                    }
+                }
+            }
+        }
+        assert!(clear > 0, "{clear} places away from every Plant");
+    }
+}

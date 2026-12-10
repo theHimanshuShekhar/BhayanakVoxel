@@ -36,8 +36,8 @@ pub const TEMPERATURE_MAX: f64 = 50.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BiomeId(pub u8);
 
-/// What a row allows or grows: a kind and a density scale. Empty in every row until the Formations
-/// (#297) and the Plants (#205) are built.
+/// What a row allows or grows: a kind and a density scale (a Formation's, until group B builds them
+/// (#297), is not read; a Plant's is a share of the ground's candidate places, #205).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Allowance {
@@ -294,6 +294,22 @@ impl BiomeTable {
                 return Err(bad(
                     "reef_depth is 0, or for an ocean row up to 12000".into()
                 ));
+            }
+            // The Plants (#205): known kinds, each with a share of 0 to 1, together at most 1.
+            for plant in &def.plants {
+                if !crate::planet::PLANT_KINDS.contains(&plant.kind.as_str()) {
+                    return Err(bad(format!(
+                        "\"{}\" is not a Plant kind ({})",
+                        plant.kind,
+                        crate::planet::PLANT_KINDS.join(", ")
+                    )));
+                }
+                if !within(plant.density, 0.0, 1.0) {
+                    return Err(bad("a Plant's density is from 0 to 1".into()));
+                }
+            }
+            if def.plants.iter().map(|p| p.density).sum::<f64>() > 1.0 {
+                return Err(bad("the Plants' densities add up to at most 1".into()));
             }
             let mut strata = vec![
                 (voxels(def.surface_depth), material(&def.surface)?),

@@ -39,6 +39,7 @@ use std::sync::Arc;
 
 mod crystals;
 mod surface;
+mod trees;
 pub use crystals::{
     ACCENT_SHARE, CAVE_CHANCE, CAVE_SPACING, CrystalSite, GROUND_CHANCE, HUE_NAMES, HUES,
     MAX_LEVEL as CRYSTAL_MAX_LEVEL, MAX_PRISM_LENGTH, MIN_PRISM_LENGTH, Place,
@@ -61,6 +62,12 @@ use crate::world_map::{
 use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
 pub use surface::{REEF, SNOWLINE, STEEP_FROM, STEEP_FULL};
+pub use trees::{
+    BAND as RIPARIAN_BAND, BARK, CACTUS, CONIFER_NEEDLES, DOWN_REACH as PLANT_DOWN_REACH,
+    DRY_LEAVES, JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS,
+    LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, PlantSite, SAVANNA_LEAVES,
+    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, UP_REACH as PLANT_UP_REACH, WOOD,
+};
 
 pub const GRASSY_SOIL: Material = Material(3);
 pub const CLAY: Material = Material(4);
@@ -115,7 +122,12 @@ pub const fn max_radius(radius: i32) -> i32 {
 
 /// [`max_radius`] for a ground that goes as high as `relief` says (#242).
 pub const fn max_radius_for(radius: i32, relief: Relief) -> i32 {
-    radius + relief.peak + DETAIL_REACH + crystals::REACH as i32 + 1
+    let reach = if crystals::REACH > trees::UP_REACH {
+        crystals::REACH
+    } else {
+        trees::UP_REACH
+    };
+    radius + relief.peak + DETAIL_REACH + reach as i32 + 1
 }
 
 /// The default Planet's [`max_radius`].
@@ -371,6 +383,9 @@ pub struct Planet {
     mixer: Mixer,
     /// The bench's artificial cost of each brick generated (#242); none for the game's Planet.
     extra_cost: Option<Arc<ExtraCost>>,
+    /// Whether Plants (#205) grow: always, but in the tests of the terrain, which they would
+    /// hide (see `tests::terrain_planet`).
+    plants: bool,
 }
 
 impl fmt::Debug for Planet {
@@ -408,8 +423,13 @@ impl Planet {
     /// value, so Planets of different radii can be made in one process. The caves its seed grows
     /// under it are made as they are asked for.
     pub fn new(map: WorldMap) -> Planet {
-        let map = Arc::new(map);
+        Planet::of(Arc::new(map))
+    }
+
+    /// [`Planet::new`] for a map that is shared.
+    fn of(map: Arc<WorldMap>) -> Planet {
         Planet {
+            plants: true,
             shape: Shape::new(map.radius(), map.relief()),
             detail: Detail::new(map.seed(), map.radius()),
             mixer: Mixer::new(map.seed(), map.radius()),
@@ -417,6 +437,14 @@ impl Planet {
             extra_cost: None,
             map,
         }
+    }
+
+    /// This Planet without Plants: its terrain and crystals only, for the tests that read the
+    /// ground through them.
+    #[cfg(test)]
+    fn without_plants(mut self) -> Planet {
+        self.plants = false;
+        self
     }
 
     /// This Planet with an artificial cost for each brick it generates, a hook for the bench
@@ -570,9 +598,10 @@ impl Planet {
     /// [`Planet::material_at`] for a Voxel `size` Voxels wide (see [`Samples`]): the Material that
     /// a brick sampled so far apart has at `point`, with the detail and the caves that it has.
     fn material_sized(&self, point: [f64; 3], size: f64) -> Option<Material> {
-        // Only air can be a crystal's (see `crystals`): the terrain first.
+        // Only air can be a crystal's or a Plant's (see `crystals`, `trees`): the terrain first.
         self.terrain_sized(point, size)
             .or_else(|| self.crystal_at(point, size))
+            .or_else(|| self.plant_at(point, size))
     }
 
     /// Whether the Voxel sampled at `point`, a solid one of the ground, is a cave: inside one of
@@ -734,6 +763,9 @@ impl Planet {
         let mut brick = self.terrain(level, coord);
         if level <= CRYSTAL_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_crystals(level, coord, &mut brick);
+        }
+        if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+            self.plant_trees(level, coord, &mut brick);
         }
         brick
     }
@@ -1084,7 +1116,13 @@ impl Planet {
         let tinted = cache
             .near(&self.map, point, size)
             .is_some_and(|near| near.crosses(point, radius - sea, size));
-        Some(if tinted { WATER } else { surface })
+        Some(if tinted {
+            WATER
+        } else {
+            // A forest's coarse ground reads as forest (#205, ADR 0002).
+            self.canopy_tint(point, radius, size, surface, cache)
+                .unwrap_or(surface)
+        })
     }
 
     /// Bounds `(lowest, highest)` on the ground's height above sea level within `reach` Voxels
@@ -1355,7 +1393,9 @@ impl Planet {
         let top = self.shape.sea + high.max(0.0) + f64::from(BRICK_SIZE);
         let low = spawn.map(|c| c - across);
         let high_corner = spawn.map(|c| c + across);
-        top + self.crystal_reach(0, low, high_corner)
+        top + self
+            .crystal_reach(0, low, high_corner)
+            .max(self.tree_reach(0, low, high_corner))
     }
 
     /// The region round `spawn`: the cylinder of bricks that [`Planet::region_bricks`] makes and
@@ -1520,7 +1560,9 @@ impl Planet {
         }
         // A crystal cluster (#204) stands up to its reach above the ground, in the air of a brick
         // of its levels, and grows on ground that is up to its reach to the side.
-        let reach = self.crystal_reach(level, low, high);
+        let reach = self
+            .crystal_reach(level, low, high)
+            .max(self.tree_reach(level, low, high));
         let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
             std::array::from_fn(|a| {
                 if i >> a & 1 == 0 {
@@ -1830,6 +1872,13 @@ mod tests {
     pub(super) fn planet() -> &'static Planet {
         static PLANET: OnceLock<Planet> = OnceLock::new();
         PLANET.get_or_init(|| Planet::new(WorldMap::with_radius(SEED, SIZE, TEST_RADIUS)))
+    }
+
+    /// [`planet`] without Plants (#205): for the tests that hold the ground to what its Biomes
+    /// and strata say, which a tree standing on it would hide.
+    pub(super) fn terrain_planet() -> &'static Planet {
+        static PLANET: OnceLock<Planet> = OnceLock::new();
+        PLANET.get_or_init(|| Planet::of(planet().shared_map()).without_plants())
     }
 
     /// The Voxel `radius` Voxels from the centre along `direction`.
@@ -2330,7 +2379,7 @@ mod tests {
     #[test]
     fn a_region_is_as_tall_as_its_clusters_only_in_and_near_crystal_country() {
         use crate::planet::crystals::tests::scan;
-        let planet = planet();
+        let planet = terrain_planet();
         let across = f64::from(SPAWN_REACH + BRICK_SIZE) + REACH;
         let plain = planet.shape.sea + 30.0 + f64::from(BRICK_SIZE);
         // Round a cluster of the country: a brick above the ground and what a cluster stands up.
@@ -2897,7 +2946,7 @@ mod tests {
         (0..6).any(|face| {
             let mut next = point;
             next[face / 2] += if face % 2 == 0 { -size } else { size };
-            planet().material_sized(next, size).is_none()
+            terrain_planet().material_sized(next, size).is_none()
         })
     }
 
@@ -2936,14 +2985,14 @@ mod tests {
     /// short enough not to miss a corner of a Voxel that the line only clips.
     fn top_of_the_ground(direction: [f64; 3], level: usize) -> Option<Material> {
         let size = 1 << level;
-        let surface = planet().ground_height(direction);
+        let surface = terrain_planet().ground_height(direction);
         let mut h = surface + 3.0 * f64::from(size);
         while h > surface - 3.0 * f64::from(size) {
-            let at = along(direction, planet().sea_radius() + h);
+            let at = along(direction, terrain_planet().sea_radius() + h);
             let voxel = at.0.map(|c| c.div_euclid(size));
             let brick = BrickCoord(voxel.map(|v| v.div_euclid(8)));
             let local = voxel.map(|v| v.rem_euclid(8) as u8);
-            if let Some(material) = planet().coarse_brick(level, brick).get(local) {
+            if let Some(material) = terrain_planet().coarse_brick(level, brick).get(local) {
                 return Some(material);
             }
             h -= f64::from(size) / 16.0;
@@ -3002,8 +3051,8 @@ mod tests {
             let around =
                 bricks_over_the_ground(level, lines().into_iter().chain(spread()).collect());
             for coord in coarse_bricks_to_check(level).into_iter().chain(around) {
-                let brick = planet().coarse_brick(level, coord);
-                let all = planet().evaluate(&Samples::new(level, coord));
+                let brick = terrain_planet().coarse_brick(level, coord);
+                let all = terrain_planet().evaluate(&Samples::new(level, coord));
                 assert_eq!(brick, all, "level {level} {coord:?}");
                 compared += 1;
             }
