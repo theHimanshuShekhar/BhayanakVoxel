@@ -545,6 +545,58 @@ For the owner. None is filed (the ticket said to list them).
 
     **For the optimisation pass (dropped from #295 by the owner's decision of 2026-12-10: the look first, the µs recorded and not gating):** the coast set is +70% a brick (4.0 -> 6.9 µs; the share decided fell from 93.4% to 91.1%) and was not profiled: profile it as the ring was (a SIGPROF sampler, `ground_range_water` and `evaluate_with` by call). `noise::scale_interval` could use `Iv::mul_nonneg`; `MIN_CELL` and `has` are copied in `ridged.rs` and could be shared with `detail.rs`; `blend_cell_d` is a pass-through; the stale shares in this item's text above (92.1%, 87.2%, 43.1%) are those of the first version and row 14 and `docs/terrain.md` have the current ones. Spec gaps of #295 for the A-3 tour: the ridged octave is folded and its corner vectors follow the slope (`ridged.rs`), but the **sample point is not slope-warped** as #289's ridges are; and the acceptance's **per-layer cost shares** (plain octaves, ridged layer, bounds) **against #267's prototype figures** (+38.3 / +11.0 µs) are not measured.
 
+## The Plants (#205): what they cost, and what is not cheap
+
+Measured on the dev box (12 threads, a load of 7 to 15 from other work, so read the ratios and not
+the figures), `gen_cost` back to back with `main` (31c2b0d, the same bench file), one thread, medians
+of 3 runs, µs a brick (the bricks of the set in brackets):
+
+| set | main | head |
+|---|---|---|
+| spawn ring | 4.38 (1 166 330) | **7.20** (2 051 885) |
+| range | 5.90 (1 513 752) | 5.89 (1 513 752) |
+| coast | 8.08 (1 252 372) | 8.37 (1 252 372) |
+| river | 17.10 (1 462 015) | 19.95 (2 347 508) |
+| border | 9.21 (1 235 978) | 12.72 (1 235 978) |
+| forest (new, #205) | 5.24 (1 382 029) | 21.85 (2 267 524) |
+| steep | 33.08 (25 014) | 39.52 (25 014) |
+
+The range and the coast have no Plants and are the noise of the box (0 to 4%). A brick in a forest
+costs about 2.8 µs more on the ring (inside #247's 30 µs), and **the ring has 1.76 times the bricks**:
+a Plant is up to 42 m tall (`UP_REACH`), so a brick of air within 42 m above the ground of a country
+with Plants can no longer be decided to be air (`air_below`, `region_top`), and the ring's crust takes
+it. Its time on one thread went from 5.1 s to 14.8 s (the loader's threads share it).
+
+What made it that cheap (the first cut was 30 µs a brick on the ring, 73 on the river set, 8 times
+the ring): a brick asks for the sites of a hundred cubes (the reach of a tree is a box 8 + 2 × 840 Voxels
+tall), and the thread's 4 096 kept cubes were fewer than the cubes of a ring, so each ask made them
+again. A thread now remembers the cubes **without** Plants (most of them: air and rock) in a table of
+its own, 65 536 direct-mapped entries of 32 bytes (2 MiB a thread, a fixed table that only saves work
+and that no result depends on), and the cubes with Plants stay in the table of 4 096, which holds
+a few kilobytes each. A tree's shapes that cannot touch the brick are left out of the brick's Voxel
+loop (`Tree::shapes_in`). The goldens and the 1, 4 and all threads test did not move.
+
+The scene's peak, the full-size no-GPU run on the dev box (`a_full_size_run_with_no_gpu`, one run):
+**492.7 MiB** at the most ("flight at 50 m"; 492.2 at the cold start), against the gate's 512, holes
+0. The same run on `main` was not made on this box (a run takes more than an hour at this load); the
+4090's `client bench --streaming --real-time` decides it (the PR has `needs-stream-bench`).
+
+For the owner, **not cheap**:
+
+1. **The air bricks above a forest** (the ring's 1.76 times the bricks, and the 4090's scene has them
+   too). `UP_REACH` is the tallest tree of any kind, 42 m; a Biome whose tallest Plant is 15 m (the
+   Meadow's lone trees) could carry its own, which `air_below` and `region_top` would take
+   (`Biome::tallest`, a table's data). It would take the bricks 15 to 42 m above a Meadow back to the
+   decided-air path. Not measured; the ring's loader work is the most of it.
+2. **Levels 5 to 7 have the dearest Plant bricks**: a brick of level 7 is 51 m across, so it asks
+   for the trees of a hundred and more cubes and grows the shapes of each (a part shows from 1/8 of
+   a Voxel). `MAX_LEVEL` is 7 (the tour's jungle canopy from 500 m draws them); lowering it to 6 gives the
+   forest tint from 25 m Voxels and saves the level's bricks. The owner's look decides it.
+3. **The kept cubes are a fixed table** (4 096 with Plants, 65 536 without, per thread): it only saves
+   work, its size changes no result, and a low-end thread's 2 MiB is under 1% of its share. Sizing it from
+   the thread's work (the ring's cubes) is possible, not measured.
+4. **Wind sway** (#152) and the leaf Materials' look at dusk are the other tickets'.
+
 ## What the 4090 run has to report
 
 For the `needs-stream-bench` run, on **the default profile and on `--profile low-end`** (the same
