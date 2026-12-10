@@ -19,6 +19,7 @@ use std::sync::Mutex;
 
 use crate::brick::Brick;
 use crate::coord::BrickCoord;
+use crate::water::WaterEntry;
 use crate::lod::BrickSource;
 
 /// Slots for each thread of the machine.
@@ -164,6 +165,10 @@ impl<S: BrickSource> BrickSource for Memoized<S> {
 
     fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
         self.answer(2, level, coord, || self.inner.air_below(level, coord))
+    }
+
+    fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
+        self.inner.water(level, coord, brick)
     }
 
     fn guard_cell(

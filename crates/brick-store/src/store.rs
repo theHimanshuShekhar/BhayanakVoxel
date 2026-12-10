@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::brick::{Brick, Material};
 use crate::coord::{BrickCoord, VoxelCoord};
 use crate::lod::{BrickSource, downsample};
+use crate::water::WaterEntry;
 
 /// The Planet's bricks. A brick that is absent reads as air.
 ///
@@ -31,6 +32,10 @@ pub struct BrickStore {
     /// In the stores of the coarse levels: the bricks held there that have only solid Voxels of
     /// level 0 under them, exactly (see [`BrickStore::solid_below`]). Empty at level 0.
     solid_below: HashSet<BrickCoord>,
+    /// The water side table (ADR 0014): the entries of the bricks of this level that hold river
+    /// or lake water or a fall, and no others. Kept beside the brick, taken out with it, and not
+    /// part of what is saved or hashed ([`Self::content_hash`]).
+    water: HashMap<BrickCoord, WaterEntry>,
     /// Mip levels 1 and up, finest first. Empty when there is no pyramid; the stores in it have
     /// no pyramid or source of their own.
     coarse: Vec<BrickStore>,
@@ -511,6 +516,7 @@ impl BrickStore {
     /// back. [`Self::discard`] removes without that.
     pub fn remove(&mut self, coord: BrickCoord) -> Option<Brick> {
         let removed = self.bricks.remove(&coord);
+        self.water.remove(&coord);
         self.diverged.unmark(coord);
         if self.streaming.is_some()
             && let Some(source) = &self.source
@@ -518,6 +524,9 @@ impl BrickStore {
         {
             let generated = source.brick(0, coord);
             if !generated.is_air() {
+                if let Some(entry) = source.water(0, coord, &generated) {
+                    self.water.insert(coord, entry);
+                }
                 self.bricks.insert(coord, generated);
             }
         }
@@ -528,6 +537,7 @@ impl BrickStore {
     /// to work on, and was known to read as the source gives it when it was.
     pub fn discard(&mut self, coord: BrickCoord) -> Option<Brick> {
         self.diverged.unmark(coord);
+        self.water.remove(&coord);
         self.bricks.remove(&coord)
     }
 
@@ -594,6 +604,50 @@ impl BrickStore {
             .is_some_and(|source| !source.air_below(level, coord))
     }
 
+    /// Keeps `entry` as the water entry of the brick at `coord` of mip `level`, which is held (or
+    /// will be at once: see [`Self::hold_water`]'s callers), replacing any. It goes when the brick
+    /// does ([`Self::remove`], [`Self::discard`], [`Self::evict_children`]), is not saved and is
+    /// not in [`Self::content_hash`]. Panics if there is no such level.
+    pub fn hold_water(&mut self, level: usize, coord: BrickCoord, entry: WaterEntry) {
+        if level == 0 {
+            self.water.insert(coord, entry);
+        } else {
+            self.coarse[level - 1].water.insert(coord, entry);
+        }
+    }
+
+    /// The water entry of the brick at `coord` of mip `level`, if it has one and it is held:
+    /// bricks that hold river or lake water or a fall have one, and a brick an Edit made has not.
+    pub fn water_at(&self, level: usize, coord: BrickCoord) -> Option<WaterEntry> {
+        self.level(level)?.water.get(&coord).copied()
+    }
+
+    /// How many water entries are held, at every level.
+    pub fn water_len(&self) -> usize {
+        self.water.len() + self.coarse.iter().map(|s| s.water.len()).sum::<usize>()
+    }
+
+    /// The bytes that the water entries are: an entry and its key in a table (a hash table's own
+    /// control bytes and spare slots are in [`Self::table_sizes`]).
+    pub fn water_bytes(&self) -> usize {
+        self.water_len() * size_of::<(BrickCoord, WaterEntry)>()
+    }
+
+    /// A hash of the water entries held, with their places ([`crate::water_hash`]): the side
+    /// table's own, which changes when the entries do and no brick does.
+    pub fn water_hash(&self) -> u64 {
+        crate::water::water_hash(
+            std::iter::once((0, self))
+                .chain(self.coarse.iter().enumerate().map(|(i, s)| (i + 1, s)))
+                .flat_map(|(level, store)| {
+                    store
+                        .water
+                        .iter()
+                        .map(move |(&coord, &entry)| (level, coord, entry))
+                }),
+        )
+    }
+
     /// Holds `brick` as the brick at `coord` of mip `level`, replacing any held there: the way a
     /// coarse brick that was generated directly (see [`BrickSource`]) gets into the pyramid, as
     /// [`Self::insert`] does for level 0. Like it, this does not touch the levels above: the
@@ -655,6 +709,11 @@ impl BrickStore {
             self.bricks.len(),
             self.bricks.capacity(),
         )];
+        sizes.push(TableSize::hash::<(BrickCoord, WaterEntry)>(
+            "store level 0 water",
+            self.water.len(),
+            self.water.capacity(),
+        ));
         for (level, store) in self.coarse.iter().enumerate() {
             let level = level + 1;
             sizes.push(TableSize::hash::<(BrickCoord, Brick)>(
@@ -666,6 +725,11 @@ impl BrickStore {
                 format!("store level {level} solid_below"),
                 store.solid_below.len(),
                 store.solid_below.capacity(),
+            ));
+            sizes.push(TableSize::hash::<(BrickCoord, WaterEntry)>(
+                format!("store level {level} water"),
+                store.water.len(),
+                store.water.capacity(),
             ));
         }
         if let Some(streaming) = &self.streaming {
@@ -926,6 +990,7 @@ impl BrickStore {
             };
             removed += usize::from(store.bricks.remove(&child).is_some());
             store.solid_below.remove(&child);
+            store.water.remove(&child);
         }
         let s = self.streaming.as_mut().expect("it was streaming");
         s.resident.remove(&(level, coord));
@@ -2740,5 +2805,85 @@ mod tests {
         }
         assert_eq!(store.streamed_len(), 45, "five units of nine are gone");
         assert!(!store.over_limit() && !store.over_budget());
+    }
+
+    /// Rock under y = 0 and, in the bricks at x = 0, water in the bricks at y = 0, with a water
+    /// entry for them: a source with a river in it.
+    #[derive(Debug)]
+    struct River;
+
+    const WATER: Material = Material(27);
+
+    fn river_entry(coord: BrickCoord) -> WaterEntry {
+        WaterEntry::new([0.0, 1.0, 0.0], [coord.0[2] as i8, 3], 7, WaterEntry::RIVER)
+    }
+
+    impl BrickSource for River {
+        fn brick(&self, _: usize, coord: BrickCoord) -> Brick {
+            match coord.0[1] {
+                ..0 => Brick::solid(ROCK),
+                0 if coord.0[0] == 0 => Brick::solid(WATER),
+                _ => Brick::AIR,
+            }
+        }
+        fn water(&self, _: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
+            (*brick == Brick::solid(WATER)).then(|| river_entry(coord))
+        }
+    }
+
+    #[test]
+    fn a_water_entry_is_kept_beside_its_brick_and_goes_with_it_and_is_not_in_the_hash() {
+        let mut store = BrickStore::new();
+        store.set_source(River);
+        store.build_lod(3);
+        store.stream_from(3);
+        let (unit, wet) = ((1, BrickCoord([0, 0, 0])), BrickCoord([0, 0, 1]));
+        let hash = store.content_hash();
+        let kids = crate::children_with_solid(&*store.source().unwrap(), unit.0, unit.1, |_| false);
+        let water = crate::children_water(&*store.source().unwrap(), 0, &kids);
+        assert_eq!(water.len(), 2, "the two bricks at x = 0, y = 0: {water:?}");
+        store.hold_children_solid(unit.0, unit.1, kids);
+        for (coord, entry) in water {
+            store.hold_water(0, coord, entry);
+        }
+        assert_eq!(store.water_at(0, wet), Some(river_entry(wet)));
+        assert_eq!(store.water_at(0, BrickCoord([1, 0, 1])), None);
+        assert_eq!(store.water_len(), 2);
+        assert!(store.water_bytes() >= 8);
+        let held = store.water_hash();
+        assert_ne!(held, BrickStore::new().water_hash());
+        // The entries are not the content: the same bricks hash as they would with none.
+        assert_ne!(store.content_hash(), hash);
+        let mut without = store.clone();
+        without.water.clear();
+        without.coarse.iter_mut().for_each(|c| c.water.clear());
+        assert_eq!(without.content_hash(), store.content_hash());
+        assert_ne!(without.water_hash(), held);
+
+        // Evicted with its bricks: none is left, and they come back with the loader's call.
+        assert_eq!(store.evict_children(unit.0, unit.1, NEVER), Some(2));
+        assert_eq!(store.water_at(0, wet), None);
+        assert_eq!(store.water_len(), 0);
+    }
+
+    #[test]
+    fn taking_an_edit_back_puts_the_entry_back_with_the_brick_and_an_edit_has_none() {
+        let mut store = BrickStore::new();
+        store.set_source(River);
+        store.build_lod(3);
+        store.stream_from(3);
+        let wet = BrickCoord([0, 0, 1]);
+        store.insert(wet, Brick::AIR);
+        assert_eq!(store.water_at(0, wet), None);
+        store.remove(wet);
+        assert_eq!(*store.brick_at(0, wet), Brick::solid(WATER));
+        assert_eq!(store.water_at(0, wet), Some(river_entry(wet)));
+        store.discard(wet);
+        assert_eq!(store.water_at(0, wet), None);
+        // Coarse levels keep theirs apart.
+        store.hold(1, BrickCoord([0, 0, 0]), Brick::solid(WATER), false);
+        store.hold_water(1, BrickCoord([0, 0, 0]), river_entry(BrickCoord([0, 0, 0])));
+        assert_eq!(store.water_at(1, BrickCoord([0, 0, 0])).map(|e| e.calm), Some(7));
+        assert_eq!(store.water_at(0, BrickCoord([0, 0, 0])), None);
     }
 }
