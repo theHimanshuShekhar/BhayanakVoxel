@@ -145,6 +145,14 @@ Options:
                    --profile low-end) and each case's frame p99 to 16.7 ms: exit status 2 if over.
                    Run it on both profiles. The flight, the other phases and the convergence phase
                    run under the clear sky and are unchanged
+  --water          Also run the water cases (#366): the Primary frame from a river, a lake shore, a
+                   sea shore and a fall (places the look-dev tour's searches find on the 320 km
+                   Planet, about 25 s for the map and a few seconds for each place), 60 frames each
+                   at the output resolution, the water time held. The report's `water` block has
+                   each case's whole-frame GPU time, every pass's time (the `water` pass of ticket
+                   3b appears in it by itself), the frame's p99 and the side table's entries and
+                   bytes at the place. Recorded, not gated: no exit status. A case whose place is
+                   not found says why
   --no-fail        Exit with status 0 even if a pass is over its budget, there is a hole or a
                    real-time gate is over
   -h, --help       Print this";
@@ -221,6 +229,8 @@ pub struct Args {
     pub day_seconds: Option<f64>,
     /// `--clouds`: the cloud cases (#335).
     pub clouds: bool,
+    /// `--water`: the water cases (#366).
+    pub water: bool,
     /// `--shadow-weight W`: which weight of the sun's shadow rays the convergence phase's gates are
     /// held on (#55); the other is reported beside it.
     pub shadow_weight: Option<render::ShadowWeight>,
@@ -268,6 +278,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         day_cycle: false,
         day_seconds: None,
         clouds: false,
+        water: false,
         shadow_weight: None,
         converged_frames: None,
         size: None,
@@ -324,6 +335,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             "--time-of-day" => parsed.time_of_day = Some(time_of_day(&value("--time-of-day")?)?),
             "--day-cycle" => parsed.day_cycle = true,
             "--clouds" => parsed.clouds = true,
+            "--water" => parsed.water = true,
             "--day-seconds" => parsed.day_seconds = Some(day_seconds(&value("--day-seconds")?)?),
             "--converged-frames" => {
                 parsed.converged_frames = Some(converged_frames(&value("--converged-frames")?)?);
@@ -589,6 +601,7 @@ mod tests {
                 day_cycle: false,
                 day_seconds: None,
                 clouds: false,
+                water: false,
                 shadow_weight: None,
                 converged_frames: None,
                 size: None,
@@ -915,6 +928,12 @@ mod tests {
             assert!(parse_all(bad).is_err(), "{bad:?}");
         }
         assert!(parse_all(&["--nope"]).unwrap_err().contains("--nope"));
+    }
+
+    #[test]
+    fn the_water_cases_are_a_switch() {
+        assert!(run(&["--water"]).water);
+        assert!(!run(&[]).water);
     }
 
     #[test]

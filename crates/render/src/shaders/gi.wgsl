@@ -117,8 +117,11 @@ fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
     let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, u);
     // lighting: Sun and shadows
     if dot(hit.normal, to_sun) > 0.0 && !occluded(leave(ray, hit, to_sun), GI_SUN_REACH) {
+        // The clouds over the landing take their share of the sun, as they do at the pixels.
+        // lighting: Clouds
+        let through = cloud_shadow_at(cloud_shadow_landing(ray, hit)).x;
         // lighting: Sun and shadows
-        return frame.sun_radiance.xyz * diffuse;
+        return frame.sun_radiance.xyz * diffuse * through;
     }
     return vec3<f32>(0.0);
 }
@@ -153,8 +156,12 @@ fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> vec3<f32> {
     // lighting: Bounce light
     let landed = trace_within(next, GI_REACH);
     if !landed.hit {
+        // The sky's light at the landing, less what the clouds over it take (once: the cell holds
+        // it dimmed, and nothing dims it again).
+        // lighting: Clouds
+        let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_landing(ray, hit)).y);
         // lighting: Sky and atmosphere
-        return light + escaped_sky(next.dir);
+        return light + escaped_sky(next.dir) * dim;
     }
     light += gi_emitted(next, landed, hit.voxel);
     // lighting: Bounce light
@@ -174,8 +181,12 @@ fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> vec3<f32
     // lighting: Bounce light
     let landed = trace_within(next, GI_REACH);
     if !landed.hit {
+        // The sky's light at the pixel's surface, less what the clouds over it take: once, here,
+        // and not on the emitters' light or the bounce's, which are not the sky's.
+        // lighting: Clouds
+        let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_place(ray, hit)).y);
         // lighting: Sky and atmosphere
-        return light + escaped_sky(next.dir);
+        return light + escaped_sky(next.dir) * dim;
     }
     light += gi_emitted(next, landed, hit.voxel);
     // lighting: Bounce light
@@ -321,8 +332,13 @@ fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
         if pixel_hash(id.xy, GI_SEED ^ frame.gi.x) % GI_FEED_ONE_IN == 0u {
             // The surface's own sample, with the sun's light there as `shadows` found it, is what
             // the cell holds.
+            // The clouds over the surface take their share of the key light; `gi` has the sky's
+            // share taken already, where its rays escaped.
+            // lighting: Clouds
+            let through = cloud_shadow_at(cloud_shadow_place(ray, hit)).x;
             // lighting: Sun and shadows
-            let incident = gi + frame.sun_radiance.xyz * textureLoad(sun_weights, id.xy, 0).x;
+            // lighting: Clouds
+            let incident = gi + frame.sun_radiance.xyz * textureLoad(sun_weights, id.xy, 0).x * through;
             // lighting: Bounce light
             let own = cache_incident(hit.voxel, hit.normal, hit.t);
             cache_add(own, incident);

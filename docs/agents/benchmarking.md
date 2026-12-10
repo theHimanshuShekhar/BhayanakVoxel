@@ -57,6 +57,7 @@ Report headers that decide whether the numbers mean anything: `machine.device_ty
 | `--peak-m M`, `--trench-m M` | With `--real-time` (#242): the world map with its heights stretched to peaks of M m (default 8000, the map's own) and trenches of M m (default 4000); either alone changes only that side. A cost proxy for another ground column (the map's own is 12 km, #287). `report.relief` says what ran. |
 | `--rt-backend auto\|compute\|hw\|hw-nearest\|both` | How rays find the Planet. `auto` (default) is what the game does: hardware ray queries where the adapter has them, else compute with the reason in `rt.fallback`. `compute` measures the player's compute setting. `hw` must not fall back (an error in the real-time mode on an adapter without ray queries). `both` compares them. |
 | `--clouds` | Also run the cloud cases (#335): the Primary view's `clouds` pass timed from seven places under a Weather override, each over 90 frames at the output resolution. Adds a `clouds` block and its gates (the pass's mean and each case's frame p99, the budgets' `[clouds]` table). Run it on both profiles (see "The cloud cases" below). |
+| `--water` | Also run the water cases (#366): the Primary frame from a river, a lake shore, a sea shore and a fall, places the look-dev tour's searches find on the 320 km Planet (about 25 s for the map, a few seconds a place), 60 frames each at the output resolution, the water time held. Adds a `water` block: each case's whole-frame GPU time, **every pass's time** (ticket 3b's `water` pass appears in it by itself), the frame p99 and the side table's entries and bytes at the place. Recorded, not gated: no exit status 2. A place that is not found says why. Run it before and after a water PR (3a, 2, 3b) for the numbers. |
 | `--no-convergence` | Leave out the convergence phase (it runs by default, about 45 s at `--truth-spp 1024`). |
 | `--short` | A tiny run that checks the bench runs and the report's shape. CI uses it; its timings mean nothing. |
 | `--diag LIST` | `no-follow`, `no-upload`, `no-flush`, `gap-ms=F`: finding out where time goes. The budgets are not checked, and it is an error with `--real-time`. |
@@ -98,7 +99,7 @@ Reported and not gated: the time to level 0 under the camera, the scene thread's
 
 ## The cloud cases
 
-A PR that changes the Primary view's cloud pass (`crates/render/src/clouds.rs`, `shaders/clouds.wgsl`) carries `needs-benchmark` and the 4090 runs the cloud cases on both profiles (#335, `docs/clouds.md` "The gates", ADR 0013). The cases are their own part of a bench run (`--clouds`); the flight and every phase before it run under the clear sky, which draws no clouds and runs no pass, so none of their numbers change.
+A PR that changes the Primary view's cloud pass (`crates/render/src/clouds.rs`, `cloud_shadow.rs`, `shaders/clouds.wgsl`, `shaders/cloud_shadow.wgsl`) carries `needs-benchmark` and the 4090 runs the cloud cases on both profiles (#335, `docs/clouds.md` "The gates", ADR 0013). The cases are their own part of a bench run (`--clouds`); the flight and every phase before it run under the clear sky, which draws no clouds and runs no pass, so none of their numbers change.
 
 ```
 client.exe bench --clouds --no-convergence --out bench-clouds
@@ -110,9 +111,11 @@ Read `clouds` in each `report.json` (and `exit status 2` if over; no `--no-fail`
 | Field | Limit |
 | --- | --- |
 | `clouds.cases[].clouds_pass.mean_ms` (`passes[clouds]` in each of the seven cases: `broken-cumulus`, `overcast`, `inside`, `peak`, `gap`, `towers`, `orbit`), default profile | at most `[clouds] mean_ms`: **2.0 ms** |
-| the same under `--profile low-end` (the floor tier: quarter resolution, one octave, no density cache, no shadow map; the default profile on a ray-query adapter runs the ceiling, half resolution, 64 steps) | at most `[clouds] low_end_mean_ms`: **0.25 ms** |
+| the same under `--profile low-end` (the floor tier: quarter resolution, one octave, no density cache, the 256² shadow map of one cascade; the default profile on a ray-query adapter runs the ceiling, half resolution, 64 steps and cascaded shadow maps) | at most `[clouds] low_end_mean_ms`: **0.25 ms** |
 | `clouds.cases[].frame_p99_ms` | at most `[clouds] frame_p99_ms`: **16.7 ms** |
 | `clouds.gates.over` | empty |
+
+Since #336 `clouds_pass` is the sum of the three passes of the clouds, frame by frame: `clouds_march` (the `clouds` pass alone), `shadow_fill` (the `cloud_shadow` pass, **`shadow fill ms`**: the rows a frame fills of the shadow map's next generation; its `max_ms` is the worst frame, and a whole generation is this over `clouds.tier.shadow.rows_per_frame / total_rows`; the spike's worst full fill was 0.44 ms on the 4090) and `sky_composite` (the `cloud_sky` pass). Read `clouds.tier.shadow` too: the map's `size`, `cascades`, `fill_frames` (the frames a generation takes, which follow the measured fill), `bytes` (the shadow map's GPU memory: 2 MiB at the floor, 24 MiB at three cascades of 512²) and `finest_texel_m`. Reported and not gated beyond the sum: the policy of 2026-12-10.
 
 Also read, reported and not gated: `clouds.tier` (what ran), `clouds.cases[].counters.steps_per_ray_mean` and `steps_per_ray_worst` (the march's steps), `history_depth_rejected` (pixels of the cloud history thrown away by the front-depth check; large next to `history_valid` means the reprojection is failing), `bad` (marched radiances that were not finite: must be 0) and `clouds.bytes`. A report with `machine.device_type` `Cpu` or no timestamp queries means nothing (the pass is `no-data`).
 

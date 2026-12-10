@@ -209,6 +209,11 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         sun = denoised_sun(id.xy);
         // lighting: Bounce light
         gi = denoised_gi(id.xy);
+        // The clouds over the place take their share of the key light, after the denoiser: a
+        // cloud's shadow is no noise for it to filter, and it never smears one. (The sky's share is
+        // taken once, where a bounce ray escapes to the sky: `gi_gather` and `gi_fill`.)
+        // lighting: Clouds
+        sun *= cloud_shadow_at(cloud_shadow_place(ray, hit)).x;
     }
     let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
     textureStore(output, id.xy, vec4<f32>(shade(ray, hit, colour, sun, gi, uv), 1.0));

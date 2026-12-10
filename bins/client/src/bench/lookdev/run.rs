@@ -96,7 +96,9 @@ a smoke test on any device: client lookdev --out DIR --short (with --tour: the t
 --weather REGIME (#335): the Primary images (not the Reference's, which has no clouds until slice 4 of\n  \
 docs/clouds.md) are drawn under a Weather override: cumulus, deck, tower or sea (clear, the default, is no\n  \
 clouds). With it: --cover F (0 to 1, the regime's own if not given), --wind X,Z (metres a second in the\n  \
-Planet's frame, a light breeze if not given) and --weather-time S (seconds, held: default 0)";
+Planet's frame, a light breeze if not given) and --weather-time S (seconds, held: default 0)\n  \
+--water-time S (#366): the water's time in seconds, held for every image (default 0; nothing draws it until the\n  \
+water's look arrives, docs/water.md)";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +202,8 @@ pub struct Options {
     /// The Weather the Primary images are drawn under (#335): the clear sky unless `--weather` says
     /// a regime. The Reference's images have no clouds until slice 4 of `docs/clouds.md`.
     pub weather: render::Weather,
+    /// The water's time in seconds, held for every image (`--water-time`, #366).
+    pub water_time: f64,
 }
 
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -219,6 +223,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         tour: false,
         short: false,
         weather: render::Weather::Clear,
+        water_time: 0.0,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
     let (mut have_date, mut have_latitude) = (false, false);
@@ -309,6 +314,13 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                         .filter(|t| t.is_finite() && *t >= 0.0)
                         .ok_or(format!("--weather-time is seconds, not below 0\n{USAGE}"))?,
                 );
+            }
+            "--water-time" => {
+                options.water_time = value("seconds")?
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|t| t.is_finite() && *t >= 0.0)
+                    .ok_or(format!("--water-time is seconds, not below 0\n{USAGE}"))?;
             }
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -693,6 +705,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         gpu.set_ground_level(ground_level);
         // The Primary images are drawn under the Weather the flags say (#335); clear by default.
         gpu.set_weather(options.weather);
+        gpu.set_water_time(options.water_time);
         if options.untinted {
             gpu.set_look(Look::HERO_B_UNTINTED);
         }
@@ -1486,6 +1499,16 @@ mod tests {
             let mut a = vec!["--out", "d"];
             a.extend_from_slice(bad);
             assert!(parse(args(&a)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_water_time_flag_is_seconds_not_below_zero_and_defaults_to_zero() {
+        assert_eq!(parse(args(&["--out", "d"])).unwrap().water_time, 0.0);
+        let o = parse(args(&["--out", "d", "--water-time", "12.5"])).unwrap();
+        assert_eq!(o.water_time, 12.5);
+        for bad in ["-1", "x", "inf"] {
+            assert!(parse(args(&["--out", "d", "--water-time", bad])).is_err());
         }
     }
 

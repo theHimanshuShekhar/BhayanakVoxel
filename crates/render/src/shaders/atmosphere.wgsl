@@ -38,6 +38,9 @@ struct CameraBasis {
 @group(0) @binding(8) var ground_sky_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var aerial_scatter_out: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(10) var aerial_transmittance_out: texture_storage_3d<rgba16float, write>;
+// The sun-free table as the atmosphere made it, kept apart from `ground_sky_out` (which the cloud
+// pass writes the clouds over black into, #336): the clouds take their ambient light from this one.
+@group(0) @binding(13) var ground_sky_clear_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(11) var ground_sky_in: texture_2d<f32>;
 @group(0) @binding(12) var<storage, read_write> sky_cdf_out: array<f32>;
 
@@ -262,7 +265,9 @@ fn ground_sky_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let mu = (f32(id.y) + 0.5) / f32(GROUND_SKY_H);
     let mu_s = clamp(dot(atmo.sun_dir.xyz, atmo.up.xyz), -1.0, 1.0);
     let nu = cos_between(mu, mu_s, dphi);
-    textureStore(ground_sky_out, id.xy, vec4<f32>(tint_sky(integrate_ray(r, mu, mu_s, nu, SKY_STEPS), mu) + night_floor(r, mu), 1.0));
+    let sky = vec4<f32>(tint_sky(integrate_ray(r, mu, mu_s, nu, SKY_STEPS), mu) + night_floor(r, mu), 1.0);
+    textureStore(ground_sky_out, id.xy, sky);
+    textureStore(ground_sky_clear_out, id.xy, sky);
 }
 
 var<workgroup> row_sums: array<f32, 32>;

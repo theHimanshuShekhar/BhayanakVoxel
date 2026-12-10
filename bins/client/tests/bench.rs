@@ -324,7 +324,7 @@ fn check_convergence(convergence: &Value, out: &Path) {
 }
 
 fn check_schema(report: &Value, out: &Path) {
-    assert_eq!(report["schema_version"], 41);
+    assert_eq!(report["schema_version"], 43);
     // The default is the game's own choice (#50, Part 2): hardware ray queries where the adapter
     // has them, and compute, with the reason, where it has not.
     assert_eq!(report["rt"]["requested"], "auto");
@@ -642,6 +642,20 @@ fn the_cloud_cases_report_the_pass_the_frame_and_what_the_march_did() {
     let limit = number(&clouds["mean_limit_ms"]);
     assert!(limit == 2.0 || limit == 0.25, "{limit}");
     assert_eq!(clouds["tier"]["octaves"], 1);
+    // The tier's shadow map (#336): the floor's 256² of one cascade, or the machine's cascades.
+    let shadow = &clouds["tier"]["shadow"];
+    assert!(shadow.is_object(), "{shadow}");
+    let size = shadow["size"].as_u64().unwrap();
+    let cascades = shadow["cascades"].as_u64().unwrap();
+    assert!(
+        (256..=512).contains(&size) && (1..=3).contains(&cascades),
+        "{shadow}"
+    );
+    assert_eq!(
+        shadow["bytes"].as_u64().unwrap(),
+        2 * size * size * cascades * 16
+    );
+    assert!(shadow["rows_per_frame"].as_u64().unwrap() < shadow["total_rows"].as_u64().unwrap());
     let cases = clouds["cases"].as_array().unwrap();
     let names: Vec<&str> = cases.iter().map(|c| string(&c["name"])).collect();
     assert_eq!(
@@ -658,6 +672,10 @@ fn the_cloud_cases_report_the_pass_the_frame_and_what_the_march_did() {
     );
     for case in cases {
         check_stats(&case["clouds_pass"]);
+        // The clouds' passes it is the sum of: the shadow map's fill is `shadow fill ms`.
+        check_stats(&case["clouds_march"]);
+        check_stats(&case["shadow_fill"]);
+        check_stats(&case["sky_composite"]);
         check_stats(&case["frame_ms"]);
         number_or_null(&case["frame_p99_ms"]);
         assert!(case["frame_ms"]["samples"].as_u64().unwrap() > 0, "{case}");

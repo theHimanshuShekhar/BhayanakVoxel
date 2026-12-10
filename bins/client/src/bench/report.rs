@@ -12,6 +12,7 @@ use super::realtime::RealTimeReport;
 use super::rt::RtReport;
 use super::stats::Stats;
 use super::stream::StreamReport;
+use super::water::WaterReport;
 
 /// 8 added `streaming_real_time` (#162). Reports of the earlier versions are the same without it.
 /// 9 added the slow-frame fields to its paths (`frames_over_limit`, `slowest`, `end_look_ms`) and
@@ -263,7 +264,21 @@ use super::stream::StreamReport;
 /// ends at on the run's profile (3 on a machine of 16 threads or more, and `LOW_END_DEPTH`, 3 as
 /// built, on fewer: the low end's is not deeper today). Reported and not gated; nothing else is
 /// changed.
-pub const SCHEMA_VERSION: u32 = 41;
+///
+/// 42 (#366) adds the water cases: the report's `water` (null without `--water`): `profile`,
+/// `low_end`, the `water_time` held and the `cases` (`river`, `lake shore`, `sea shore` and `fall`,
+/// each with `name`, `found` (what the search found) or `missing` (why not), `frames`,
+/// `water_entries` and `water_entry_bytes` held at the place, `gpu_total`, `passes` (each pass's
+/// name and mean, p95 and max: the `water` pass of ticket 3b is one of them), `frame_ms` and
+/// `frame_p99_ms`). Recorded and not gated. Nothing else is changed.
+///
+/// 43 (#336) adds the cloud shadows to the `clouds` report: each case's `clouds_march` (the `clouds`
+/// pass alone), `shadow_fill` (the `cloud_shadow` pass: `shadow fill ms`, with its worst frame in
+/// `max_ms`) and `sky_composite` (the `cloud_sky` pass), and `clouds_pass` (`passes[clouds]`, which is
+/// the one gated) is now their sum; and `tier.shadow_map` (a bool) is replaced by `tier.shadow`, null
+/// or the map's `size`, `cascades`, `fill_frames`, `rows_per_frame`, `total_rows`, `bytes` and
+/// `finest_texel_m`. Nothing else is changed.
+pub const SCHEMA_VERSION: u32 = 43;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -578,6 +593,9 @@ pub struct Report {
     /// The cloud cases (`--clouds`, #335): the Primary view's cloud pass from seven places under a
     /// Weather override. Null without the flag.
     pub clouds: Option<CloudsReport>,
+    /// The water cases (`--water`, #366): the Primary frame from a river, a lake shore, a sea
+    /// shore and a fall. Null without the flag.
+    pub water: Option<WaterReport>,
 }
 
 #[cfg(test)]
@@ -774,6 +792,7 @@ mod tests {
             },
             day_cycle: None,
             clouds: None,
+            water: None,
         };
         let json = serde_json::to_value(&report).unwrap();
         let keys = |v: &serde_json::Value| -> Vec<String> {
@@ -798,15 +817,17 @@ mod tests {
                 "schema_version",
                 "screenshots",
                 "streaming",
-                "streaming_real_time"
+                "streaming_real_time",
+                "water"
             ]
         );
-        assert_eq!(json["schema_version"], 41);
+        assert_eq!(json["schema_version"], 43);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);
         assert_eq!(json["day_cycle"], serde_json::Value::Null);
         assert_eq!(json["clouds"], serde_json::Value::Null);
+        assert_eq!(json["water"], serde_json::Value::Null);
         assert_eq!(json["convergence"], serde_json::Value::Null);
         assert_eq!(json["streaming"], serde_json::Value::Null);
         assert_eq!(json["streaming_real_time"], serde_json::Value::Null);

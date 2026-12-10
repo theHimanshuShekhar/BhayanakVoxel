@@ -21,6 +21,7 @@ pub mod accumulation;
 pub mod atmosphere;
 pub mod batch;
 pub mod camera;
+pub mod cloud_shadow;
 pub mod clouds;
 mod composite;
 pub mod cpu;
@@ -70,7 +71,7 @@ pub use sun::Sun;
 pub use timing::Timings;
 pub use tracer::{
     DEFAULT_SHADOW_RAYS, EmitterEstimator, Fault, MAX_SHADOW_RAYS, ReferenceOptions, ShadowWeight,
-    SkyEstimator,
+    SkyEstimator, WATER_PERIOD,
 };
 pub use upscale::Resolution;
 pub use window::{Mode, Renderer};

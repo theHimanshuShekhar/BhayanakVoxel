@@ -12,6 +12,8 @@
 
 use std::cell::Cell;
 
+use brick_store::WaterEntry;
+
 use crate::scene::{
     BRICK_HEADER_WORD, BRICK_PALETTE_WORD, REGION_WORDS, SOLID_FLAG, Scene, header_bits,
     header_box, header_palette_len,
@@ -86,6 +88,9 @@ pub struct Hit {
     /// level 0 inside it that the hit is in: on the face it was entered through.
     pub voxel: [i32; 3],
     pub material: u16,
+    /// The water entry of the mixed brick the hit is in, if it has one (`Hit.water` in
+    /// `trace.wgsl`; #366). A look only: nothing in the walk reads it.
+    pub water: Option<WaterEntry>,
 }
 
 /// Brick entries are walked with at most this many steps: a ray crosses at most 3 * 8 - 2.
@@ -158,6 +163,7 @@ fn hit_at(ray: &Ray, t: f32, normal: [i32; 3], voxel: [i32; 3], material: u32) -
         normal,
         voxel,
         material: material as u16,
+        water: None,
     }
 }
 
@@ -249,7 +255,9 @@ fn walk_brick(
         let bit = local[0] | local[1] << 3 | local[2] << 6;
         if scene.bricks[entry + (bit >> 5) as usize] >> (bit & 31) & 1 != 0 {
             let material = mixed_material(scene, entry, bit);
-            return Some(hit_level_voxel(ray, w, level, t, normal, voxel, material));
+            let mut hit = hit_level_voxel(ray, w, level, t, normal, voxel, material);
+            hit.water = scene.water_entry_at(entry as u32);
+            return Some(hit);
         }
         let axis = first_axis(next);
         t = min3(next);

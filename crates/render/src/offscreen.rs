@@ -606,6 +606,13 @@ impl Offscreen {
         self.local_sun = None;
     }
 
+    /// Sets the water time, in seconds of the shown World clock (docs/water.md, "The water time"):
+    /// both views read it from the frame uniform. 0 until it is set, so an offscreen render and a
+    /// golden that never set it draw the water at time 0.
+    pub fn set_water_time(&mut self, seconds: f64) {
+        self.tracer.set_water_time(seconds);
+    }
+
     /// The frame that the day's sky is in, in place of each camera's own: for a view whose sun is
     /// put relative to where it looks (the look-dev sheet's), not to the Planet's zero-yaw heading.
     pub fn set_sky_frame(&mut self, frame: Option<LocalFrame>) {
@@ -693,6 +700,24 @@ impl Offscreen {
     /// Bytes of GPU memory the clouds hold.
     pub fn cloud_bytes(&self) -> u64 {
         self.tracer.cloud_bytes()
+    }
+
+    /// The cloud shadow map of the last frame: its plan, the rows it filled and its memory (#336).
+    pub fn cloud_shadow_stats(&self) -> Option<crate::clouds::ShadowStats> {
+        self.tracer.cloud_shadow_stats()
+    }
+
+    /// The cloud shadow map that the lit image reads, each cascade's texels as (front, mean
+    /// extinction, maximum optical depth, 1 under a cloud): for tests.
+    pub fn read_cloud_shadow_map(&self) -> Option<Vec<Vec<[f32; 4]>>> {
+        self.tracer.read_cloud_shadow_map(&self.device, &self.queue)
+    }
+
+    /// Has the cloud shadow map's fill draw a hard edge `edge` metres along the plane's right axis
+    /// from the camera in place of the clouds (thick cloud beyond it), in a map that covers `half`
+    /// metres either side of it, for tests of the denoiser's edge. `None` is the clouds.
+    pub fn set_cloud_test_edge(&mut self, edge: Option<(f32, f32)>) {
+        self.tracer.set_cloud_test_edge(edge);
     }
 
     /// Switches the stages of the art direction (see [`Stages`](crate::Stages)); all on by default.
@@ -1458,6 +1483,18 @@ impl Offscreen {
     /// Casts `rays` through the GPU `trace()` and returns the hits, in order.
     pub fn trace_rays(&mut self, rays: &[Ray]) -> Vec<Option<Hit>> {
         self.tracer.trace_rays(&self.device, &self.queue, rays)
+    }
+
+    /// [`Self::trace_rays`], with the water entry that a water face at each hit reads (#366): the
+    /// hit's own, else the sea's within a metre of sea level and still water elsewhere, by
+    /// `metres_over_sea` of each ray.
+    pub fn trace_rays_reading_water(
+        &mut self,
+        rays: &[Ray],
+        metres_over_sea: &[f32],
+    ) -> Vec<Option<(Hit, brick_store::WaterEntry)>> {
+        self.tracer
+            .trace_rays_reading_water(&self.device, &self.queue, rays, metres_over_sea)
     }
 }
 

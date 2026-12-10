@@ -2,7 +2,7 @@
 //! Windowed and offscreen rendering share this, so the golden image test exercises the same
 //! code path the window does.
 
-use brick_store::BrickCoord;
+use brick_store::{BrickCoord, WaterEntry};
 use bytemuck::{Pod, Zeroable};
 use materials::MaterialTable;
 use wgpu::util::DeviceExt;
@@ -342,6 +342,20 @@ struct FrameUniform {
     night: [f32; 4],
     /// The rows of the matrix from a world direction to the stars' own (the fourth of each unused).
     star_rows: [[f32; 4]; 3],
+    /// The water time in seconds (see [`Tracer::set_water_time`]), then three unused.
+    water: [f32; 4],
+}
+
+/// The period of the water's animation, in seconds, that the water time is wrapped to (docs/water.md,
+/// "The water time", where P was open): the animation's cycles are chosen to divide it (a whole number
+/// of them in P, a power of two of seconds), so the wrap is not seen. An f32 keeps a millisecond to
+/// about 16 000 s, so 4096 s keeps the flow's phase exact enough for a session of any length.
+pub const WATER_PERIOD: f64 = 4096.0;
+
+/// The water time that the shaders get for `seconds` of the shown clock: in f64 wrapped to
+/// [`WATER_PERIOD`], then an f32.
+pub fn wrapped_water_time(seconds: f64) -> f32 {
+    seconds.rem_euclid(WATER_PERIOD) as f32
 }
 
 /// Where primary visibility traces when nothing moves it: the centre of the pixel.
@@ -380,6 +394,14 @@ impl Plane {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self { texture, view }
+    }
+}
+
+/// A bind group entry for a texture view that is not a [`Plane`]'s.
+fn view_entry(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
     }
 }
 
@@ -685,6 +707,8 @@ pub struct Tracer {
     /// last frame's key light was the moon (see [`KeyLight`]).
     night: Night,
     key_is_moon: bool,
+    /// The water time in seconds, in the frame uniform (see [`Tracer::set_water_time`]).
+    water_time: f32,
     /// Whether the view has neither GI nor emitters (see [`Tracer::set_sun_and_sky_only`]).
     sun_and_sky_only: bool,
     /// The shadow rays a pixel casts (see [`Tracer::set_shadow_rays`]).
@@ -708,7 +732,12 @@ pub struct Tracer {
     cloud_counters: bool,
     /// Set by the frame's encode when the clouds draw: where the camera and the key light are.
     cloud_view: Option<CloudView>,
+    /// A hard edge for the cloud shadow map's fill to draw in place of the clouds (tests only).
+    cloud_test_edge: Option<(f32, f32)>,
     clouds: std::sync::Mutex<Option<Box<Clouds>>>,
+    /// What the lit image's kernels bind for the cloud shadow map when there is none this frame: a
+    /// uniform of zeros (no map: a place is lit) and a texel (#336).
+    unshadowed: (wgpu::Buffer, wgpu::TextureView),
     /// The light's palette, and which stages of the art direction are on.
     look: Look,
     stages: Stages,
@@ -1447,6 +1476,7 @@ impl Tracer {
             ]
             .into_iter()
             .chain(AtmosphereTables::layout_entries())
+            .chain(crate::clouds::shadow_layout_entries())
             .collect::<Vec<_>>(),
         });
         let gi_resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1471,6 +1501,7 @@ impl Tracer {
             ]
             .into_iter()
             .chain(AtmosphereTables::layout_entries())
+            .chain(crate::clouds::shadow_layout_entries())
             .collect::<Vec<_>>(),
         });
         let samples_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1635,6 +1666,7 @@ impl Tracer {
             history_sun_epoch: 0,
             night: Night::NONE,
             key_is_moon: false,
+            water_time: 0.0,
             sun_and_sky_only: false,
             shadow_rays: DEFAULT_SHADOW_RAYS,
             shadow_weight: ShadowWeight::default(),
@@ -1645,7 +1677,9 @@ impl Tracer {
             adapter_ray_queries: false,
             cloud_counters: false,
             cloud_view: None,
+            cloud_test_edge: None,
             clouds: std::sync::Mutex::new(None),
+            unshadowed: crate::clouds::unshadowed(device),
             look: Look::default(),
             stages: Stages::default(),
             last_frame_at: None,
@@ -1901,6 +1935,8 @@ impl Tracer {
             sun,
             target.reference_size,
         );
+        // The Reference draws no clouds: the sun-free sky it reads is the one the air made.
+        self.restore_clear_sky(device, queue, profiler, encoder);
         self.dispatch(
             device,
             profiler,
@@ -2546,6 +2582,20 @@ impl Tracer {
         self.night
     }
 
+    /// Sets the water time (#366): seconds of the shown World clock, which both views read from the
+    /// frame uniform (`Frame.water.x`). Nothing reads it yet (the water's look is a later ticket),
+    /// and it restarts nothing: whoever holds it still while the Reference accumulates (the client's
+    /// `DayClock`) is the one that keeps the Reference's samples of one time. It is kept in f64 by
+    /// the caller and wrapped here to [`WATER_PERIOD`] before it becomes an f32, so that it keeps
+    /// its precision through a long session.
+    pub fn set_water_time(&mut self, seconds: f64) {
+        self.water_time = wrapped_water_time(seconds);
+    }
+
+    pub fn water_time(&self) -> f32 {
+        self.water_time
+    }
+
     /// The key light of a frame of `camera` under `sun` and the night's moon: the stronger of the
     /// two lights as a surface on the ground of `camera`'s up gets them (the air takes the light of
     /// a body that is low, and all of it below the horizon), faded where they are alike (see
@@ -2870,6 +2920,7 @@ impl Tracer {
                 0.0,
             ],
             star_rows: self.night.star_rows.map(|[x, y, z]| [x, y, z, 0.0]),
+            water: [self.water_time, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
     }
@@ -2909,17 +2960,19 @@ impl Tracer {
         );
         let debug = !matches!(self.debug_view, DebugView::Lit | DebugView::HistoryLength);
         if !drawn_early {
+            // The clouds' shadow map and sky come first: the bounce light and the lit image read
+            // them (and not for a debug view's colours).
+            let clouds = !debug && self.prepare_clouds(device, queue, profiler, encoder, target);
             if self.stages.smooth_normals {
                 self.dispatch_normals(device, profiler, encoder, target);
             }
             self.dispatch_shadows(device, profiler, encoder, target);
-            self.dispatch_gi(device, profiler, encoder, target);
+            self.dispatch_gi(device, profiler, encoder, target, clouds);
             let written = self.dispatch_denoise(device, queue, profiler, encoder, target, denoise);
-            self.dispatch_shade(device, profiler, encoder, target, written);
-            // The clouds go over the lit image, after `shade` and before `post` (and not over a
-            // debug view's colours).
-            if !debug {
-                self.dispatch_clouds(device, queue, profiler, encoder, target);
+            self.dispatch_shade(device, profiler, encoder, target, written, clouds);
+            // The clouds go over the lit image, after `shade` and before `post`.
+            if clouds {
+                self.encode_clouds(profiler, encoder);
             }
         }
         self.post.encode(
@@ -2989,6 +3042,30 @@ impl Tracer {
         guard.as_deref().map(|c| c.read_counters(device, queue))
     }
 
+    /// Has the cloud shadow map's fill draw a hard edge `metres` along the plane's right axis in
+    /// place of the clouds, for tests of what the denoiser does to a cloud shadow's edge.
+    pub fn set_cloud_test_edge(&mut self, edge: Option<(f32, f32)>) {
+        self.cloud_test_edge = edge;
+    }
+
+    /// The cloud shadow map the lit image reads, texels by cascade (tests).
+    pub fn read_cloud_shadow_map(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Option<Vec<Vec<[f32; 4]>>> {
+        let guard = self.clouds.lock().unwrap();
+        guard
+            .as_deref()
+            .and_then(|c| c.read_shadow_map(device, queue))
+    }
+
+    /// The cloud shadow map of the last frame: its plan, rows and memory.
+    pub fn cloud_shadow_stats(&self) -> Option<crate::clouds::ShadowStats> {
+        let guard = self.clouds.lock().unwrap();
+        guard.as_deref().and_then(Clouds::shadow_stats)
+    }
+
     /// Bytes of GPU memory the clouds hold.
     pub fn cloud_bytes(&self) -> u64 {
         let guard = self.clouds.lock().unwrap();
@@ -3008,21 +3085,34 @@ impl Tracer {
         });
     }
 
-    /// The cloud pass over the lit image of `target`, if the frame has clouds (`note_clouds`).
-    fn dispatch_clouds(
+    /// What the clouds do before the lit image is drawn, if the frame has clouds (`note_clouds`):
+    /// the shadow map's rows and the sky table with the clouds in it ([`Clouds::prepare`]). Returns
+    /// whether it did. A frame with no clouds puts the sky table back as the air made it.
+    fn prepare_clouds(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
         target: &Target,
-    ) {
+    ) -> bool {
         let (Some(view), Weather::Override(weather)) = (&self.cloud_view, &self.weather) else {
-            return;
+            self.restore_clear_sky(device, queue, profiler, encoder);
+            return false;
         };
         let mut guard = self.clouds.lock().unwrap();
         let clouds = guard.get_or_insert_with(|| Box::new(Clouds::new(device)));
-        clouds.encode(
+        clouds.set_test_edge(self.cloud_test_edge);
+        // The time the last frames' fill took, which sets how many frames a generation is spread
+        // over (unless a test pinned the tier).
+        if let Some(ms) = profiler
+            .timings()
+            .pass("cloud_shadow")
+            .and_then(|pass| pass.times.last())
+        {
+            clouds.note_fill_ms(ms);
+        }
+        clouds.prepare(
             device,
             queue,
             profiler,
@@ -3031,12 +3121,47 @@ impl Tracer {
             weather,
             &self.cloud_tier(),
             self.cloud_counters,
+            self.cloud_pin.is_none(),
             &self.atmosphere,
             &self.camera_buffer,
             &self.frame_buffer,
             &target.gbuffer,
             &target.lit_hdr,
         );
+        true
+    }
+
+    /// The cloud pass over the lit image, after [`Tracer::prepare_clouds`] of the frame.
+    fn encode_clouds(&self, profiler: &mut Profiler, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(clouds) = self.clouds.lock().unwrap().as_mut() {
+            clouds.encode(profiler, encoder);
+        }
+    }
+
+    /// Puts the sun-free sky table back as the air made it, if the clouds were in it.
+    fn restore_clear_sky(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        if let Some(clouds) = self.clouds.lock().unwrap().as_mut() {
+            clouds.restore_sky(device, queue, profiler, encoder, &self.atmosphere);
+        }
+    }
+
+    /// What the lit image's kernels bind for the cloud shadows: the frame's map if the clouds drew
+    /// one (`clouds`) and a generation is filled, and nothing to read otherwise.
+    fn cloud_shadow_bindings<'a>(
+        &'a self,
+        clouds: Option<&'a Clouds>,
+        drawn: bool,
+    ) -> (&'a wgpu::Buffer, &'a wgpu::TextureView) {
+        clouds
+            .filter(|_| drawn)
+            .and_then(Clouds::shadow_binding)
+            .unwrap_or((&self.unshadowed.0, &self.unshadowed.1))
     }
 
     /// The smooth normal of every hit of the G-buffer (`normals` in `shade.wgsl`).
@@ -3114,8 +3239,11 @@ impl Tracer {
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
         target: &Target,
+        clouds: bool,
     ) {
         let view = plane_entry;
+        let guard = self.clouds.lock().unwrap();
+        let (shadow_uniform, shadow_map) = self.cloud_shadow_bindings(guard.as_deref(), clouds);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gi"),
             layout: &self.gi_layout,
@@ -3130,6 +3258,8 @@ impl Tracer {
                 buffer_entry(EMITTERS_BINDING, &self.emitter_buffer),
                 buffer_entry(GI_CACHE_BINDING, &self.gi_cache),
                 view(20, &target.gi_light),
+                buffer_entry(28, shadow_uniform),
+                view_entry(29, shadow_map),
             ]
             .into_iter()
             .chain(self.atmosphere.entries())
@@ -3225,8 +3355,11 @@ impl Tracer {
         encoder: &mut wgpu::CommandEncoder,
         target: &Target,
         written: Option<usize>,
+        clouds: bool,
     ) {
         let view = plane_entry;
+        let guard = self.clouds.lock().unwrap();
+        let (shadow_uniform, shadow_map) = self.cloud_shadow_bindings(guard.as_deref(), clouds);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shade"),
             layout: &self.shade_layout,
@@ -3252,6 +3385,8 @@ impl Tracer {
                     DENOISED_BINDING,
                     target.denoise.result(self.denoise, written),
                 ),
+                buffer_entry(28, shadow_uniform),
+                view_entry(29, shadow_map),
             ]
             .into_iter()
             .chain(self.atmosphere.entries())
@@ -3332,6 +3467,36 @@ impl Tracer {
         queue: &wgpu::Queue,
         rays: &[Ray],
     ) -> Vec<Option<Hit>> {
+        self.probe(device, queue, rays, &[])
+            .into_iter()
+            .map(|(hit, _)| hit)
+            .collect()
+    }
+
+    /// [`Self::trace_rays`], with the entry that a water face at each hit reads: the hit's own, or
+    /// the sea's or still water's by `metres_over_sea` of that ray (zero for a ray without one;
+    /// the shader's `water_read`, #366), as `Hit.water`'s word unpacked.
+    pub fn trace_rays_reading_water(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rays: &[Ray],
+        metres_over_sea: &[f32],
+    ) -> Vec<Option<(Hit, WaterEntry)>> {
+        self.probe(device, queue, rays, metres_over_sea)
+            .into_iter()
+            .map(|(hit, read)| hit.map(|hit| (hit, WaterEntry::unpack(read))))
+            .collect()
+    }
+
+    /// The probe: each ray's hit and the word that `water_read` gives for it.
+    fn probe(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rays: &[Ray],
+        metres_over_sea: &[f32],
+    ) -> Vec<(Option<Hit>, u32)> {
         if rays.is_empty() {
             return Vec::new();
         }
@@ -3340,12 +3505,15 @@ impl Tracer {
         // Three vec4s per ray: cell, origin, direction.
         let input: Vec<[u32; 4]> = rays
             .iter()
-            .flat_map(|r| {
-                let bits = |v: [f32; 3]| [v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), 0];
+            .enumerate()
+            .flat_map(|(n, r)| {
+                let bits = |v: [f32; 3], w: f32| {
+                    [v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), w.to_bits()]
+                };
                 [
                     [r.cell[0] as u32, r.cell[1] as u32, r.cell[2] as u32, 0],
-                    bits(r.origin),
-                    bits(r.dir),
+                    bits(r.origin, 0.0),
+                    bits(r.dir, metres_over_sea.get(n).copied().unwrap_or(0.0)),
                 ]
             })
             .collect();
@@ -3354,7 +3522,7 @@ impl Tracer {
             contents: bytemuck::cast_slice(&input),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let hits_size = (rays.len() * 3 * 16) as u64;
+        let hits_size = (rays.len() * 4 * 16) as u64;
         let hits_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("probe hits"),
             size: hits_size,
@@ -3408,16 +3576,20 @@ impl Tracer {
         let bytes = crate::read_buffer(device, queue, encoder, &hits_buffer, hits_size);
         let words: &[[u32; 4]] = bytemuck::cast_slice(&bytes);
         words
-            .chunks(3)
+            .chunks(4)
             .map(|c| {
                 let float = |w: u32| f32::from_bits(w);
-                (c[1][3] == 1).then(|| Hit {
+                let read = c[3][1];
+                let hit = (c[1][3] == 1).then(|| Hit {
                     t: float(c[0][3]),
                     position: [float(c[0][0]), float(c[0][1]), float(c[0][2])],
                     normal: [float(c[1][0]), float(c[1][1]), float(c[1][2])].map(|n| n as i32),
                     voxel: [c[2][0] as i32, c[2][1] as i32, c[2][2] as i32],
                     material: c[2][3] as u16,
-                })
+                    // A real entry's top byte has its three reserved bits clear, NO_WATER's does not.
+                    water: (c[3][0] != u32::MAX).then(|| WaterEntry::unpack(c[3][0])),
+                });
+                (hit, read)
             })
             .collect()
     }
@@ -3523,6 +3695,20 @@ fn merged_boost_box(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_water_time_wraps_in_f64_to_the_period_and_keeps_a_millisecond_after_a_day() {
+        use super::{WATER_PERIOD, wrapped_water_time};
+        assert_eq!(wrapped_water_time(0.0), 0.0);
+        assert_eq!(wrapped_water_time(12.5), 12.5);
+        assert_eq!(wrapped_water_time(WATER_PERIOD), 0.0);
+        // A day and a bit: the f32 that is made is the wrapped f64's, not a wrapped f32's.
+        let t: f64 = 86_400.0 * 30.0 + 1234.567;
+        let want = t.rem_euclid(WATER_PERIOD);
+        assert!((f64::from(wrapped_water_time(t)) - want).abs() < 1e-3);
+        // A step across the wrap goes back to the start of the cycle, and no time is negative.
+        assert!(wrapped_water_time(-1.0) > 4000.0);
+    }
+
     #[test]
     fn a_sun_change_then_an_edit_keeps_the_whole_world_box() {
         let reach = ([0, 0, 0], [200, 200, 200]);
