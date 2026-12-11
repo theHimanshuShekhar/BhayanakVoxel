@@ -511,6 +511,18 @@ impl Renderer {
         self.tracer.set_water_time(seconds);
     }
 
+    /// Pins what the water does (`docs/water.md`, "Scaling"): the wave layers and the reflection.
+    /// The default is the machine's; goldens and tests pin one.
+    pub fn set_water_tier(&mut self, tier: crate::WaterTier) {
+        self.tracer.set_water_tier(tier);
+    }
+
+    /// Sets the wind the water's waves are weighted by (metres a second in the Planet's frame), or
+    /// `None` for the Weather's. For look-dev.
+    pub fn set_water_wind(&mut self, wind: Option<[f32; 3]>) {
+        self.tracer.set_water_wind(wind);
+    }
+
     /// The sun and the night for a frame seen from `camera`.
     fn sky_for(&self, camera: &Camera) -> (Sun, Night) {
         if let Some(sky) = &self.day_sky {

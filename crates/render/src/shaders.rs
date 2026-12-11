@@ -7,6 +7,11 @@
 #[cfg(test)]
 const TRACE: &str = include_str!("shaders/trace.wgsl");
 
+/// The water's animated normal, as a pure function with no binding (#368): the waves, the river's
+/// flow-mapped ripple, the Fresnel term. A test runs it alone; `water.wgsl` calls it.
+#[cfg(test)]
+pub const WATER_WAVES: &str = include_str!("shaders/water_waves.wgsl");
+
 /// Primary visibility: the compute kernel that casts one ray per pixel and writes the G-buffer.
 pub const PRIMARY: &str = concat!(
     include_str!("shaders/trace.wgsl"),

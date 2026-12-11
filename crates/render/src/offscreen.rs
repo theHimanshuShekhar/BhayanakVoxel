@@ -613,6 +613,18 @@ impl Offscreen {
         self.tracer.set_water_time(seconds);
     }
 
+    /// Pins what the water does (`docs/water.md`, "Scaling"): the wave layers and the reflection.
+    /// The default is the machine's; goldens and tests pin one.
+    pub fn set_water_tier(&mut self, tier: crate::WaterTier) {
+        self.tracer.set_water_tier(tier);
+    }
+
+    /// Sets the wind the water's waves are weighted by (metres a second in the Planet's frame), or
+    /// `None` for the Weather's. For look-dev.
+    pub fn set_water_wind(&mut self, wind: Option<[f32; 3]>) {
+        self.tracer.set_water_wind(wind);
+    }
+
     /// The frame that the day's sky is in, in place of each camera's own: for a view whose sun is
     /// put relative to where it looks (the look-dev sheet's), not to the Planet's zero-yaw heading.
     pub fn set_sky_frame(&mut self, frame: Option<LocalFrame>) {
