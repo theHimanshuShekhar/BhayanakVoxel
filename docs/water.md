@@ -19,7 +19,7 @@ Rivers flow downstream, the sea and lakes move, falls pour, and mist hangs at th
 - **See-through** (owner, 2026-12-10). In the Primary view the bed shows through shallow water, to the tier's depth D: 2 m on the low-end floor and 8 m on the 4090. The colour fades to opaque with depth. The bed is drawn to the same D, and the deep sea stays sealed. The tint hides where the bed stops.
 - **Reflections** (owner, 2026-12-10). One traced reflection ray per water pixel where the machine has ray queries, and the sky alone on the floor. Clouds show in reflections from the sky table, where #336 puts them (merged in #372, 2026-12-11). Ticket 3b marches no clouds.
 - **Style** (owner, 2026-12-10). Stylised clear: turquoise shallows into deep teal, crisp white foam, glinting sun. The hero look over physical accuracy.
-- **Cost** (owner, 2026-12-10, "visuals first, guardrails"). Perf is recorded, not gated. The hard floors still gate: no holes, no stalls or out-of-memory, determinism, a graceful low end, and the scene's memory under 512 MiB.
+- **Cost** (owner, 2026-12-10, "visuals first, guardrails"). Perf is recorded, not gated. The hard floors still gate: no holes, no stalls or out-of-memory, determinism, a graceful low end, and the scene's memory under 512 MiB. Primary's FLIP at most 0.05 against the Reference is a hard floor too (owner, 2026-12-11; `docs/agents/benchmarking.md`).
 
 ## What it is and is not
 

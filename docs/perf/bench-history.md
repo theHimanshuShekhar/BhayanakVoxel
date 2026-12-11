@@ -475,6 +475,8 @@ Pointer: the table, the reading and the open follow-up are in `docs/perf/resourc
 
 Pointer: the policy is in `docs/agents/benchmarking.md`, "What blocks a merge until the showcase". Until the visual showcase the look comes before perf, and only the hard floors block a merge: holes, stalls or out-of-memory, determinism (ADR 0003), a graceful low end (`--profile low-end`), and the scene peak under 512 MiB on the 4090's default real-time run. Frame time, soft misses, settle time and the other perf numbers are recorded, not gating. This sets aside #13's "a pass over its budget blocks the merge" (2026-10-28, above) until the showcase. The 4090's real-time run is once per group of 3 to 4 merged tickets, plus a labelled PR's own memory or hard-floor check, and one optimisation pass after the showcase replaces the pass per group of 2026-11-28. The demo order: "Water and plants first".
 
+The owner's answers of 2026-12-11: Primary's FLIP at most 0.05 against the Reference stays a hard floor (it protects the look); the spec's Milestone rule "a benchmark within budget" and M1a's acceptance budgets are recorded, not gating, until the showcase; whether perf gates again after the showcase is decided then; and the 4090 run at the end of a wave (2026-11-28) is dropped.
+
 ### 2026-12-11, #372 (#336, clouds 1b): the hard floors on `1fb38ff`
 
 The 4090's `client bench --clouds` on head `1fb38ff`, default and `--profile low-end`: the hard floors passed. The PR's last head is `d622a1e` (the merge with main), merged as `59d60a4`; that merge touched only water shaders that had already been benched, so it was not run again.

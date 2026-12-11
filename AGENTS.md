@@ -18,7 +18,7 @@ Which CI jobs gate merges and which do not, and how to bump the pinned Rust and 
 
 ### Benchmarking
 
-PRs that can change GPU timings (shaders, passes, the tracer, GPU uploads) get the `needs-benchmark` label, and PRs that touch the loader, prefetch or eviction get `needs-stream-bench`; the orchestrating agent runs them on the 4090. **Visuals first, with guardrails** (owner, 2026-12-10): until the visual showcase only the hard floors block a merge (holes, stalls or out-of-memory, determinism, a graceful low end, the scene under 512 MiB), and perf numbers are recorded. The real-time run happens once per group of 3 to 4 merged tickets, and one optimisation pass comes after the showcase. See `docs/agents/benchmarking.md`.
+PRs that can change GPU timings (shaders, passes, the tracer, GPU uploads) get the `needs-benchmark` label, and PRs that touch the loader, prefetch or eviction get `needs-stream-bench`; the orchestrating agent runs them on the 4090. **Visuals first, with guardrails** (owner, 2026-12-10): until the visual showcase only the hard floors block a merge (holes, stalls or out-of-memory, determinism, a graceful low end, the scene under 512 MiB, Primary's FLIP at most 0.05 against the Reference), and perf numbers are recorded. The real-time run happens once per group of 3 to 4 merged tickets, plus a labelled PR's own run. After the showcase comes one optimisation pass, and whether perf gates again is decided then. See `docs/agents/benchmarking.md`.
 
 ## Use the whole machine
 

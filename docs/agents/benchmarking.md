@@ -18,10 +18,11 @@ Where to look:
   - stalls or out-of-memory (a run that hangs, stops on an error or runs out of memory);
   - determinism (ADR 0003: the determinism matrix, the goldens and the hashes);
   - a graceful low end (`--profile low-end` streams, holds its memory and loads, and never fails, stalls or runs out of memory);
-  - memory: the scene peak (`scene_used_peak_mib`) under 512 MiB on the 4090's default real-time run (`memory` in `gates.over`).
-- **Perf is recorded, not gating:** frame time, frame-thread CPU, pass times, soft misses, settle time, the time to control, the clouds' limits and the generation cost. The run is still exit status 2 when one of these is over, so read `gates.over` for which. The numbers go in the PR comment and in `docs/perf/bench-history.md`.
-- **The 4090's real-time run** happens once per group of 3 to 4 merged tickets, plus a labelled PR's own run for its memory or hard floors.
-- **One optimisation pass, after the showcase.** It replaces the pass per group of 2026-11-28.
+  - memory: the scene peak (`scene_used_peak_mib`) under 512 MiB on the 4090's default real-time run (`memory` in `gates.over`);
+  - the look: Primary's settled FLIP at most 0.05 against the Reference's truth in every view (`primary-flip:VIEW` in `convergence.gi.gates.over`; owner, 2026-12-11).
+- **Perf is recorded, not gating:** frame time, frame-thread CPU, pass times, soft misses, settle time, the time to control, the clouds' limits and the generation cost. So are the spec's Milestone rule "a benchmark within budget" and M1a's acceptance budgets (owner, 2026-12-11). The run is still exit status 2 when one of these is over, so read `gates.over` for which. The numbers go in the PR comment and in `docs/perf/bench-history.md`.
+- **The 4090's real-time run** happens once per group of 3 to 4 merged tickets, plus a labelled PR's own run for its memory and hard floors. The run at the end of a wave is dropped (owner, 2026-12-11).
+- **After the showcase:** one optimisation pass. Whether perf gates again is decided then (owner, 2026-12-11). It replaces the pass per group of 2026-11-28.
 
 The budgets below stay as they are: they are what the numbers are recorded against, and what the optimisation pass works to.
 
@@ -37,10 +38,10 @@ The 4090 is slow (the real-time run takes tens of minutes). The cadence (owner, 
 | A terrain or generator PR | Merges on green CI, plus the dev box's generation cost in µs per brick against the budget of #247: `cargo run --release -p planet-gen --example gen_cost -- --json out.json` (one thread, the spawn ring's level-0 bricks at the tall relief; median and spread, plus a range, a coast and a river set that are read and not gated). The PR posts its median against the baseline in `docs/terrain.md` ("Cost budget and the measure"). Until the showcase the cost is recorded, not gating (owner, 2026-12-10). |
 | Any other PR, including CPU-only work that is performance-sensitive (brick packing, the sim hot path) | Merges on green CI. The bench measures GPU passes and cannot see CPU-only work: CI targets and tests guard its throughput. |
 
-**A group run, in place of a run for each PR.** Once per group of 3 to 4 merged tickets, and at the end of a wave, the orchestrator runs `client bench --streaming --real-time` on the 4090 against `main`. It is not run for each PR.
+**A group run, in place of a run for each PR.** Once per group of 3 to 4 merged tickets, the orchestrator runs `client bench --streaming --real-time` on the 4090 against `main`. It is not run for each PR.
 
 - If a group run breaks a hard floor, the orchestrator bisects it with the merged commits' CI artifacts (`bench-pr.sh` with `SHA=<commit>`, a script on the orchestrator's machine and not in the repo) and fixes forward before the next group starts.
-- ~~One optimisation pass per group, at the group boundary.~~ Superseded (owner, 2026-12-10): one optimisation pass after the showcase.
+- ~~One optimisation pass per group, at the group boundary.~~ Superseded (owner, 2026-12-10): after the showcase, one optimisation pass; whether perf gates again is decided then.
 
 **The PR body** says which label applies and why, which passes or gates it expects to change, and **what the 4090 must report** for it: the report fields and the limits they are held to (for example "`passes[shadows]` mean at most 0.4 ms; `streaming_real_time.gates.over` empty; `convergence.shadows.first_frame.flip.flip_mean`"). A ticket's acceptance names the fields in the same way. Until the showcase it says which of them are hard floors and which are recorded. A PR that deliberately changes a budget in `bench-budgets.toml` says so and why.
 
@@ -93,7 +94,7 @@ Other flags (`--size`, `--bias`, `--budgets`, `--truth-spp`, `--shadow-rays`, `-
 
 A pass is `within` when its **mean** over the run is at most its budget; `p95_ms` and `max_ms` are for stutter. The pass and total budgets (`[passes]`, `[gpu_total]`) are GPU milliseconds on the 4090 at 1440p output (1280x720 traced): `primary`, `reference` (one sample, catches a gross regression), `upscale`, `shadows`, `atmosphere`, `gi`, `denoise`, the totals, and, as CPU time, `edits` (the Edit stress's mean per frame, hardware acceleration-structure update included) and `edit_frame_thread` (its longest Edit). A pass with no budget is `no-budget`; a stage's budget is uncommented when its pass exists, named as the pass is.
 
-The `[streaming]` gates are held to the worst of the runs of `--streaming --real-time`, and `gates.over` names the ones that are over. Until the showcase only `holes` and `memory` among them block a merge; the rest are recorded (owner, 2026-12-10). All limits are in `bins/client/bench-budgets.toml`; do not copy them here.
+The `[streaming]` gates are held to the worst of the runs of `--streaming --real-time`, and `gates.over` names the ones that are over. Until the showcase only `holes` and `memory` among them block a merge; the rest are recorded (owner, 2026-12-10). In the convergence phase, `primary-flip:VIEW` is a hard floor and blocks a merge (owner, 2026-12-11). All limits are in `bins/client/bench-budgets.toml`; do not copy them here.
 
 | `gates.over` | Means |
 | --- | --- |
