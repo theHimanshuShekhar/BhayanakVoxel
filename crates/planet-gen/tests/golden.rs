@@ -62,7 +62,7 @@ fn golden_generator_version() {
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
 /// every property and every Voxel depth, so an edit to `biomes.toml` shows here before it shows
 /// in a brick. It is part of the cache key too.
-const BIOME_TABLE_HASH: u64 = 0xd39cdddaeb0155fd;
+const BIOME_TABLE_HASH: u64 = 0xcaa228ffa5c11569;
 
 #[test]
 fn golden_biome_table_hash() {
@@ -675,8 +675,8 @@ const PLANTS_GOLDEN: [(usize, u64); 6] = [
     (505, 0x666abc6a0b850976),
     (124, 0x55c05ee3eac25702),
     (156, 0x8e675a1757565f85),
-    (59, 0xa8d5c53e895c1f0f),
-    (258, 0xf166fd54097718a6),
+    (464, 0x0e3ea1ebb968de7a),
+    (538, 0x7a71d76c4afbe90a),
 ];
 
 #[test]
@@ -726,11 +726,11 @@ const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (0, [191336, 100815, -772520], 389, 0xd8520e2f64274b80),
     (2, [47834, 25203, -193130], 164, 0x81c75af329188411),
     (4, [11958, 6300, -48283], 208, 0x7bb4bea7a6b1bf92),
-    (7, [1494, 787, -6036], 26, 0x75d87fbb1538ee44),
+    (7, [1494, 787, -6036], 96, 0xbdeda0b0b00ac5c5),
     (0, [-675772, 158185, 398370], 512, 0x363f5865e19eb525),
     (2, [-168943, 39546, 99592], 512, 0x363f5865e19eb525),
     (4, [-42236, 9886, 24898], 484, 0x4c484ee34b512fca),
-    (7, [-5280, 1235, 3112], 60, 0xbc42dc70bdc701c9),
+    (7, [-5280, 1235, 3112], 126, 0x5b1d50c19805bc7b),
 ];
 
 #[test]

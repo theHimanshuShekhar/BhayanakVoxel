@@ -220,12 +220,12 @@ fn entries(row: &crate::biomes::Biome) -> impl Iterator<Item = (Kind, Mode, f64)
         .filter_map(|a| Kind::parse(&a.kind).map(|(k, m)| (k, m, a.density)))
 }
 
-/// The Material that a Biome's canopy gives a coarse ground Voxel, if its trees cover more than
-/// half the ground: the leaves of the kind that covers the most. The cover is read from the row
+/// The kind of tree whose leaves a Biome's canopy gives a coarse ground Voxel, if its trees cover
+/// more than half the ground: the kind that covers the most. The cover is read from the row
 /// as the places' share of a crown's area over a cube's (`crown_area`), and a tree's crown covers
 /// more than half the ground where the load, which is the cover that would be if crowns did not
 /// overlap, is over `ln 2` (the share left bare of Poisson crowns is `e` to the minus load).
-fn canopy_of(row: &crate::biomes::Biome) -> Option<Material> {
+fn canopy_of(row: &crate::biomes::Biome) -> Option<Kind> {
     let cell = f64::from(SITE_CELL) / M;
     let load = |kind: Kind, density: f64| {
         density * kind.pack() * SLOTS as f64 * kind.crown_area() / (cell * cell)
@@ -238,10 +238,7 @@ fn canopy_of(row: &crate::biomes::Biome) -> Option<Material> {
     if total < std::f64::consts::LN_2 {
         return None;
     }
-    trees
-        .iter()
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .and_then(|t| t.0.leaf())
+    trees.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|t| t.0)
 }
 
 // ---- The shapes ---------------------------------------------------------------------------
@@ -913,19 +910,37 @@ impl Tree {
 
     /// The Material of the tree at `p`, a Voxel `size` wide: [`Tree::claim`], and snow on a leaf
     /// with nothing of the tree above it if the ground is snow.
+    #[cfg(test)]
     fn material_at(&self, p: [f64; 3], size: f64) -> Option<Material> {
+        self.material_with(p, size, &|_| false)
+    }
+
+    /// [`Tree::material_at`], where snow lies only on a leaf with open sky over it: `covered`
+    /// says whether another Plant (a neighbour's crown) has the point.
+    fn material_with(
+        &self,
+        p: [f64; 3],
+        size: f64,
+        covered: &dyn Fn([f64; 3]) -> bool,
+    ) -> Option<Material> {
         let (material, leaf) = self.claim(p, size)?;
         if leaf && self.snowy {
             let above = plus(p, self.frame[2], size.max(1.0));
-            if self.claim(above, size).is_none() {
+            if self.claim(above, size).is_none() && !covered(above) {
                 return Some(SNOW);
             }
         }
         Some(material)
     }
 
-    /// [`Tree::material_at`] among the shapes numbered `live` (see [`Tree::shapes_in`]).
-    fn material_among(&self, live: &[usize], p: [f64; 3], size: f64) -> Option<Material> {
+    /// [`Tree::material_with`] among the shapes numbered `live` (see [`Tree::shapes_in`]).
+    fn material_among(
+        &self,
+        live: &[usize],
+        p: [f64; 3],
+        size: f64,
+        covered: &dyn Fn([f64; 3]) -> bool,
+    ) -> Option<Material> {
         let d = minus(p, self.anchor);
         let reach = self.bound + 1.5 * size;
         if dot(d, d) > reach * reach {
@@ -935,14 +950,23 @@ impl Tree {
         if leaf && self.snowy {
             let above = plus(p, self.frame[2], size.max(1.0));
             let d = minus(above, self.anchor);
-            if dot(d, d) > reach * reach
-                || self.parts_of(live.iter().copied(), above, size).is_none()
+            if (dot(d, d) > reach * reach
+                || self.parts_of(live.iter().copied(), above, size).is_none())
+                && !covered(above)
             {
                 return Some(SNOW);
             }
         }
         Some(material)
     }
+}
+
+/// Whether a Plant other than `me` has `point`, a Voxel `size` wide: what keeps snow off a leaf
+/// that a neighbour's crown is over.
+fn covered_by_other(trees: &[&Tree], me: &Tree, point: [f64; 3], size: f64) -> bool {
+    trees
+        .iter()
+        .any(|t| !std::ptr::eq(*t, me) && t.claim(point, size).is_some())
 }
 
 /// `x * x`, for the floats of a tree's shapes, which `powi` may not be (`clippy.toml`).
@@ -1634,7 +1658,7 @@ impl Planet {
             .filter(|t| t.reaches(reach_low, reach_high, size))
             .collect();
         let mut live = Vec::new();
-        for tree in near {
+        for &tree in &near {
             tree.shapes_in(low, high, size, &mut live);
             if live.is_empty() {
                 continue;
@@ -1654,7 +1678,9 @@ impl Planet {
                         if brick.get(local).is_some() {
                             continue;
                         }
-                        if let Some(material) = tree.material_among(&live, samples.at(local), size)
+                        let covered = |above| covered_by_other(&near, tree, above, size);
+                        if let Some(material) =
+                            tree.material_among(&live, samples.at(local), size, &covered)
                         {
                             brick.set(local, Some(material));
                         }
@@ -1675,10 +1701,13 @@ impl Planet {
             return None;
         }
         let (box_low, box_high) = Self::tree_box(point, point, size);
-        self.trees_in_box(box_low, box_high)
-            .iter()
-            .flat_map(|cube| cube.iter())
-            .find_map(|t| t.material_at(point, size))
+        let cubes = self.trees_in_box(box_low, box_high);
+        let trees: Vec<&Tree> = cubes.iter().flat_map(|cube| cube.iter()).collect();
+        trees.iter().find_map(|t| {
+            t.material_with(point, size, &|above| {
+                covered_by_other(&trees, t, above, size)
+            })
+        })
     }
 
     /// The Plants whose anchor is in the box from `low` to `high`, in the order of the cubes of
@@ -1723,12 +1752,14 @@ impl Planet {
         );
         let biome = column.biome();
         let row = biomes::table().get(biome);
-        let canopy = canopy_of(row)?;
-        // Only the Biome's own ground: snow, water, bedrock and banks stay what they are.
-        if surface != row.surface || blend.slope > Kind::Conifer.max_slope() {
+        let kind = canopy_of(row)?;
+        // Only the Biome's own ground: snow, water, bedrock and banks stay what they are. And only
+        // where the canopy's own kind grows (`Kind::max_slope`), as the levels with shapes do: a
+        // slope that is bare at level 7 is not green at level 8.
+        if surface != row.surface || blend.slope > kind.max_slope() {
             return None;
         }
-        Some(canopy)
+        kind.leaf()
     }
 
     /// FNV-1a hash of the Plants whose anchor is in the box from `low` to `high`, bit for bit
@@ -2239,15 +2270,27 @@ pub(super) mod tests {
         covered as f64 / (n * n) as f64
     }
 
-    /// The mean cover of the land of the Biome `name`, over up to `texels` places of it that have
-    /// any Plants at all (a texel on a beach or a bare slope has none).
-    fn mean_cover(name: &str, texels: usize) -> f64 {
-        let shares: Vec<f64> = texels_of(name, texels + 2)
+    /// The cover of up to `texels` places of the land of the Biome `name` that have any Plants at
+    /// all (a texel on a beach or a bare slope has none), those by water (within [`BAND`] of a
+    /// river or a lake, over a 36 m square) if `wet`, else those that are not (a 72 m square).
+    fn covers(name: &str, texels: usize, wet: bool) -> Vec<f64> {
+        let places: Vec<[f64; 3]> = texels_of(name, 200)
             .into_iter()
-            .map(|up| cover(up, 24, 60.0))
+            .filter(|&up| planet().by_water(up) == wet)
+            .collect();
+        let step = (places.len() / (texels + 2)).max(1);
+        places
+            .into_iter()
+            .step_by(step)
+            .map(|up| cover(up, if wet { 12 } else { 24 }, 60.0))
             .filter(|&c| c > 0.0)
             .take(texels)
-            .collect();
+            .collect()
+    }
+
+    /// The mean cover of the land of the Biome `name` away from water.
+    fn mean_cover(name: &str, texels: usize) -> f64 {
+        let shares = covers(name, texels, false);
         assert!(!shares.is_empty(), "{name} has no Plants");
         shares.iter().sum::<f64>() / shares.len() as f64
     }
@@ -2264,12 +2307,98 @@ pub(super) mod tests {
             ("Savanna", 0.03, 0.14),
             ("Meadow", 0.0, 0.3),
         ] {
-            let share = mean_cover(name, 3);
+            let share = mean_cover(name, 8);
             assert!(
                 (low..=high).contains(&share),
                 "{name}: {share:.2} is not from {low} to {high}"
             );
         }
+    }
+
+    #[test]
+    fn the_band_by_water_of_a_dry_biome_has_trees_at_the_density_of_a_forest() {
+        // The Issue: "in dry Biomes (Savanna, Arid peaks, Sandstone valley, Desert), a band along
+        // rivers and lake shores gets trees at forest density": about 80% of the ground under
+        // crowns, as the Temperate forest has, and the ground away from the water is what the row
+        // has (the Desert dunes and the peaks are bare).
+        for name in [
+            "Savanna",
+            "Arid peaks",
+            "Sandstone valley",
+            "Desert dunes",
+            "Cold steppe",
+        ] {
+            let wet = covers(name, 3, true);
+            assert!(!wet.is_empty(), "{name} has no band of trees");
+            let share = wet.iter().sum::<f64>() / wet.len() as f64;
+            assert!(
+                (0.55..=0.95).contains(&share),
+                "{name}: {share:.2} of the band is under crowns, not from 0.55 to 0.95"
+            );
+        }
+        for name in ["Arid peaks", "Desert dunes"] {
+            assert!(
+                covers(name, 3, false).iter().all(|&c| c < 0.05),
+                "{name} is bare away from water"
+            );
+        }
+    }
+
+    #[test]
+    fn snow_stays_off_a_leaf_that_a_neighbours_crown_is_over() {
+        let all = trees();
+        let snowy: Vec<&Tree> = all
+            .iter()
+            .filter(|t| t.snowy && t.kind == Kind::Conifer)
+            .collect();
+        assert!(snowy.len() >= 2, "snowy conifers in the scan");
+        let (a, b) = (snowy[0], snowy[1]);
+        // A leaf of `a` that is open to the sky for `a` alone has snow, and under a crown of `b`
+        // it does not.
+        let step = 1.0;
+        let reach = (a.bound / 8.0) as i32 + 1;
+        let mut tested = 0;
+        for z in -reach..=reach {
+            for y in -reach..=reach {
+                for x in -reach..=reach {
+                    let c = [
+                        f64::from(x) * 8.0,
+                        f64::from(y) * 8.0,
+                        f64::from(z) * 8.0 + a.bound / 2.0,
+                    ];
+                    let p = plus(
+                        plus(plus(a.anchor, a.frame[0], c[0]), a.frame[1], c[1]),
+                        a.frame[2],
+                        c[2],
+                    );
+                    if a.material_at(p, step) != Some(SNOW) {
+                        continue;
+                    }
+                    let leaf = a.claim(p, step).map(|(m, _)| m).expect("a leaf");
+                    assert_eq!(a.material_with(p, step, &|_| true), Some(leaf));
+                    assert_eq!(a.material_with(p, step, &|_| false), Some(SNOW));
+                    tested += 1;
+                }
+            }
+        }
+        assert!(tested > 0, "a snowy leaf in the first tree");
+        // `covered_by_other` says what it should: a point in `b` is covered for `a`, not for `b`.
+        let inside = b.prims.iter().find_map(|prim| match prim.shape {
+            Shape::Blob { c, .. } => Some(c),
+            _ => None,
+        });
+        if let Some(c) = inside.filter(|&c| b.claim(c, step).is_some()) {
+            assert!(covered_by_other(&[a, b], a, c, step));
+            assert!(!covered_by_other(&[b], b, c, step));
+        }
+    }
+
+    #[test]
+    fn the_canopys_tint_is_of_the_kind_that_covers_the_most_and_goes_by_its_slope() {
+        let kind = |name: &str| canopy_of(biomes::table().get(biomes::table().find(name).unwrap()));
+        assert_eq!(kind("Temperate forest"), Some(Kind::Broadleaf));
+        assert_eq!(kind("Boreal valley"), Some(Kind::Conifer));
+        assert_eq!(kind("Jungle"), Some(Kind::Jungle));
     }
 
     #[test]

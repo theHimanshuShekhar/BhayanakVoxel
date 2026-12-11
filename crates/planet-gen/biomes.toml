@@ -52,7 +52,8 @@
 #                  candidate places, laid end to end, so a row's sum is at most 1; what share of
 #                  the ground the crowns cover is measured by `planet::trees` tests (about 80% for
 #                  the Temperate forest and the Jungle, 60% for the Boreal valley, 5 to 10% for the
-#                  Savanna). Empty for a row with no Plants.
+#                  Savanna away from water, and about 80% in the band of a dry row's "riparian"
+#                  trees, which is 0.65 as in the forests). Empty for a row with no Plants.
 #
 # Materials are named as in `materials.toml`.
 
@@ -164,7 +165,9 @@ roughness = 0.75
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "riparian", density = 0.65 },
+]
 
 # ---- Valley -----------------------------------------------------------------------------------
 
@@ -280,7 +283,7 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 plants = [
-    { kind = "riparian", density = 0.25 },
+    { kind = "riparian", density = 0.65 },
     { kind = "cactus", density = 0.015 },
 ]
 
@@ -376,7 +379,7 @@ reef_depth = 0.0
 formations = []
 plants = [
     { kind = "savanna", density = 0.01 },
-    { kind = "riparian", density = 0.08 },
+    { kind = "riparian", density = 0.65 },
 ]
 
 [[biome]]
@@ -398,7 +401,7 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 plants = [
-    { kind = "riparian", density = 0.3 },
+    { kind = "riparian", density = 0.65 },
     { kind = "cactus", density = 0.012 },
 ]
 
@@ -421,7 +424,7 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 plants = [
-    { kind = "riparian", density = 0.3 },
+    { kind = "riparian", density = 0.65 },
     { kind = "conifer", density = 0.01 },
 ]
 
