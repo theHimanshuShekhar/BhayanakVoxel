@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 
 use brick_store::{BrickCoord, BrickStore, VOXELS_PER_METRE, VoxelCoord, children_from};
-use planet_gen::planet::{Planet, tangents};
+use planet_gen::planet::{BARK, CACTUS, LEAF_MATERIALS, PLANT_MAX_LEVEL, Planet, WOOD, tangents};
 use planet_gen::world_map::WorldMap;
 use render::lod::{Bands, brick_distance};
 use render::reference::{Ray, trace};
@@ -26,20 +26,23 @@ const D0: f64 = 64.0;
 
 struct World {
     planet: Planet,
+    /// The same Planet without Plants: what the ground is, which the holes are measured against
+    /// (a Plant is thinner than a stand-in's Voxel, and is not ground).
+    bare: Planet,
     ground: [f64; 3],
 }
 
 fn world() -> &'static World {
     static WORLD: OnceLock<World> = OnceLock::new();
     WORLD.get_or_init(|| {
-        // The bare ground: this is a test of the loader and the scene's stand-ins, which are never
-        // finer than what they stand in for. A Plant is: above `MAX_LEVEL` a brick has no shapes
-        // (ADR 0002), and this test's bands are squeezed (`D0`), so a level 8 stand-in is 160 m
-        // from the camera and a tree that the oracle has in a level 5 brick is not in it. The
-        // oracle hit leaves (material 20) where the scene was sky, at frame 40 of the walk (#205).
-        let planet = Planet::new(WorldMap::for_tests(SEED)).without_plants();
+        let planet = Planet::new(WorldMap::for_tests(SEED));
         let ground = planet.spawn(100);
-        World { planet, ground }
+        let bare = Planet::new(WorldMap::for_tests(SEED)).without_plants();
+        World {
+            planet,
+            bare,
+            ground,
+        }
     })
 }
 
@@ -168,7 +171,7 @@ const TRUTH_REACH: f64 = 1500.0;
 /// The distance along the ray from its origin to the first solid Voxel of level 0 of the Planet
 /// (`Planet::voxel`) that it passes through, by stepping Voxel to Voxel, if it is within `max`.
 fn truth(ray: &Ray, max: f64) -> Option<f64> {
-    let planet = &world().planet;
+    let planet = &world().bare;
     let origin: [f64; 3] =
         std::array::from_fn(|a| f64::from(ray.cell[a]) + f64::from(ray.origin[a]));
     let dir = ray.dir.map(f64::from);
@@ -242,24 +245,47 @@ fn not_deeper_than_the_planet(scene: &Scene, rays: &[Ray], label: &str) -> usize
 /// With `fresh` false (a live scene mid-walk) a finer brick than the oracle's is allowed: the live
 /// scene keeps a brick at the level it had within the hysteresis of a boundary, and where the
 /// ground the walk crosses has a boundary under the ray (the Spawn of #293's last choice) it does.
-/// Returns (rays that hit in the oracle, rays that the scene hits in a coarser brick than the
-/// oracle's, rays that were compared with the Planet's Voxels).
-fn compare(
-    scene: &Scene,
-    oracle: &Scene,
-    camera: &Camera,
-    label: &str,
-    fresh: bool,
-) -> (usize, usize, usize) {
-    let (mut hits, mut coarser) = (0, 0);
+/// A Plant that a brick above `PLANT_MAX_LEVEL` does not have (ADR 0002: a stand-in coarser than
+/// that has no shapes, the canopy tints its ground instead) is the one miss that is allowed, and
+/// only where the oracle hit a Plant: the ray goes on to sky or ground behind it, in a brick that
+/// is above that level. They are counted, and the caller bounds them. Any other ray that the oracle
+/// hits and the scene does not is a hole, and so is a Plant missed in a brick at or below the level.
+/// Returns what the comparison counted.
+fn compare(scene: &Scene, oracle: &Scene, camera: &Camera, label: &str, fresh: bool) -> Counts {
+    let mut counts = Counts::default();
     let rays = fan(camera);
-    let compared = not_deeper_than_the_planet(scene, &rays, label);
+    counts.compared = not_deeper_than_the_planet(scene, &rays, label);
     for ray in rays {
         let Some(want) = trace(oracle, &ray) else {
             continue;
         };
-        hits += 1;
-        let got = trace(scene, &ray).unwrap_or_else(|| {
+        counts.hits += 1;
+        let got = trace(scene, &ray);
+        // A Plant that the scene's brick is too coarse to have: the ray hits what is behind it, or
+        // nothing, and the brick at the Plant's Voxel is above the last level with shapes.
+        if is_plant(want.material)
+            && got
+                .as_ref()
+                .is_none_or(|g| !is_plant(g.material) && g.t > want.t + 1.0)
+        {
+            let there = scene.level_at(want.voxel);
+            let oracle_level = oracle.level_at(want.voxel);
+            // Too coarse to have it: above the last level with shapes, or (a stand-in mid-walk)
+            // coarser than the brick that the oracle has there, a Voxel that a trunk is thinner than.
+            assert!(
+                there.is_some_and(|level| {
+                    level > PLANT_MAX_LEVEL || oracle_level.is_some_and(|o| level > o)
+                }),
+                "{label}: a Plant is missed in a brick of level {there:?} (the oracle's is {oracle_level:?}, and the last with shapes is {PLANT_MAX_LEVEL}): the oracle hits material {} at {:?} and the scene {got:?} ({ray:?})",
+                want.material,
+                want.t
+            );
+            counts.plants_missed += 1;
+            if got.is_none() {
+                continue;
+            }
+        }
+        let got = got.unwrap_or_else(|| {
             panic!("{label}: a hole: the oracle hits at {want:?} and the scene is sky ({ray:?})")
         });
         let level = scene
@@ -271,10 +297,31 @@ fn compare(
                 !fresh || level >= there,
                 "{label}: the scene hits level {level}, finer than the oracle's {there} there ({ray:?})"
             );
-            coarser += usize::from(level > there);
+            counts.coarser += usize::from(level > there);
         }
     }
-    (hits, coarser, compared)
+    counts
+}
+
+/// What a [`compare`] counted.
+#[derive(Default, Debug)]
+struct Counts {
+    /// Rays that hit in the oracle.
+    hits: usize,
+    /// Rays that the scene hits in a coarser brick than the oracle's.
+    coarser: usize,
+    /// Rays that were compared with the Planet's Voxels.
+    compared: usize,
+    /// Rays that hit a Plant in the oracle, in a brick of the scene that is too coarse to have it.
+    plants_missed: usize,
+}
+
+/// Whether the Material is one of a Plant's.
+fn is_plant(material: u16) -> bool {
+    [BARK, WOOD, CACTUS]
+        .iter()
+        .chain(&LEAF_MATERIALS)
+        .any(|m| m.0 == material)
 }
 
 #[test]
@@ -290,7 +337,7 @@ fn the_horizon_has_no_sky_gaps_right_after_spawn() {
     let oracle = Scene::rings(&oracle_store, camera.position, bands(), bound()).unwrap();
     // Nothing but the Guard is refined: the rays are drawn from coarse bricks.
     assert!(scene.waiting() > 0);
-    let (hits, coarser, _) = compare(&scene, &oracle, &camera, "after spawn", true);
+    let Counts { hits, coarser, .. } = compare(&scene, &oracle, &camera, "after spawn", true);
     // The rays that go on to the horizon are among them: the ground is hit hundreds of metres
     // away, and the oracle is not looking at sky either.
     let far = fan(&camera)
@@ -316,7 +363,7 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
     let ahead = tangents(camera.horizon_up).0;
     // 5 m/s at 60 frames a second; 8 seconds, past the ring and its 8 m.
     let step = 5.0 * VOXELS_PER_METRE / 60.0;
-    let (mut hits, mut coarser, mut compared, mut checks) = (0, 0, 0, 0);
+    let (mut hits, mut coarser, mut compared, mut missed, mut checks) = (0, 0, 0, 0, 0);
     for frame in 0..480 {
         // Along the ground, 4 m over it, as a walker is: a camera that goes straight on is in
         // the hill ahead of it before the walk is over.
@@ -332,8 +379,12 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
         oracle.recentre(&oracle_store, position).unwrap();
         loader.pump(&mut store, &mut scene, position, 6);
         if frame % 40 == 0 {
-            let (h, c, n) = compare(&scene, &oracle, &camera, &format!("frame {frame}"), false);
-            (hits, coarser, compared, checks) = (hits + h, coarser + c, compared + n, checks + 1);
+            let c = compare(&scene, &oracle, &camera, &format!("frame {frame}"), false);
+            hits += c.hits;
+            coarser += c.coarser;
+            compared += c.compared;
+            missed += c.plants_missed;
+            checks += 1;
         }
     }
     assert!(checks == 12 && hits > 1000, "{checks} checks, {hits} hits");
@@ -341,6 +392,11 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
     // The loader is slow enough that some of the rays are on a stand-in, and fast enough that
     // not all of them are.
     assert!(coarser > 0 && coarser < hits, "{coarser} of {hits}");
+    // The Plants that a stand-in above the last level with shapes does not have are a few of the
+    // rays, not a forest gone: a sixth of those that hit (8 % measured) (the bands are squeezed (`D0`) here, so
+    // a level 8 stand-in is 160 m away, where the real one is 13 km).
+    println!("walk: {missed} Plants missed of {hits} hits, {coarser} on a stand-in");
+    assert!(missed * 6 <= hits, "{missed} Plants missed of {hits} hits");
     // Left alone it finishes, and then the picture is the oracle's.
     while !loader.idle(&scene) {
         loader.pump(&mut store, &mut scene, camera.position, 200);
@@ -354,12 +410,39 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
         loader.pump(&mut store, &mut scene, camera.position, 200);
     }
     let oracle = Scene::rings(&oracle_store, camera.position, bands(), bound()).unwrap();
-    let (hits, coarser, compared) = compare(&scene, &oracle, &camera, "done", true);
+    let Counts {
+        hits,
+        coarser,
+        compared,
+        plants_missed,
+    } = compare(&scene, &oracle, &camera, "done", true);
     assert!(
         hits > 100 && compared > 20,
         "{hits} hits, {compared} compared"
     );
     assert_eq!(coarser, 0, "every ray is at the level the bands say");
+    // A scene at the level the bands say has every Plant that its level has.
+    assert_eq!(
+        plants_missed, 0,
+        "a Plant is missed at the level of the bands"
+    );
+}
+
+#[test]
+fn a_settled_scene_has_every_plant_that_a_finer_one_has_up_to_the_last_level_with_shapes() {
+    // The game's rule, scaled (`D0` here, 51.4 m there), with the scene made whole and the camera
+    // still. The oracle is the same rule at four times the distance: two levels finer all round.
+    // What it has that the scene does not is what a coarser brick drops, and no ray that hits a
+    // Plant in the oracle may miss it in a brick of level 7 or finer (`compare` fails on it). The
+    // Plants that are missed are above that, where the canopy tints the ground (ADR 0002).
+    let store = oracle_store();
+    let camera = camera_at(0.0);
+    let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
+    let finer = Bands::with_d0(D0 * 4.0);
+    let oracle = Scene::rings(&store, camera.position, finer, bound()).unwrap();
+    let counts = compare(&scene, &oracle, &camera, "settled", true);
+    assert!(counts.hits > 100, "{counts:?}");
+    println!("{counts:?}");
 }
 
 #[test]
@@ -446,7 +529,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 /// The radius of the ground under `position`: where the Voxels on the line to the centre are
 /// first solid, looking down from a little above.
 fn ground_radius(position: [f64; 3]) -> f64 {
-    let planet = &world().planet;
+    let planet = &world().bare;
     let up = unit(position);
     let length = position.iter().map(|c| c * c).sum::<f64>().sqrt();
     let at = |r: f64| VoxelCoord(up.map(|u| (u * r).floor() as i32));
