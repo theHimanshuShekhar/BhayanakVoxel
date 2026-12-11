@@ -587,3 +587,47 @@ fn flying_at_20_m_per_s_leaves_no_hole_in_the_ground_ahead_of_the_camera() {
     // less a ninth.)
     assert!(checked > 800, "{checked} rays compared with the Planet");
 }
+
+#[test]
+#[ignore = "prints the scene's bricks and words by level with and without Plants"]
+fn print_the_scenes_size_with_and_without_plants() {
+    let w = world();
+    let map = w.planet.map();
+    let table = planet_gen::biomes::table();
+    let name = std::env::var("BIOME").unwrap_or_else(|_| "Temperate forest".to_string());
+    let id = table.find(&name).expect("a Biome");
+    let mut found = Vec::new();
+    for face in 0..6 {
+        for j in 0..map.size() {
+            for i in 0..map.size() {
+                let t = map.texel(face, i, j);
+                if t.biome == id && t.elevation > 8 {
+                    found.push(map.texel_direction(face, i, j));
+                }
+            }
+        }
+    }
+    let up = found[found.len() / 2];
+    let ground = up.map(|u| u * (w.planet.sea_radius() + w.planet.ground_height(up)));
+    for (label, planet) in [("with", &w.planet), ("without", &w.bare)] {
+        let store = planet.crust_around(ground, RING, PYRAMID);
+        for metres in [4.0, 50.0] {
+            let position: [f64; 3] =
+                std::array::from_fn(|a| ground[a] + up[a] * metres * VOXELS_PER_METRE);
+            let scene = Scene::rings(&store, position, bands(), bound()).unwrap();
+            let words = scene.words_by_level();
+            println!(
+                "{label} at {metres} m over {name}: used {} KiB",
+                scene.used_bytes() / 1024
+            );
+            for l in 0..10 {
+                println!(
+                    "  level {l}: {} bricks, {} refs, {} words",
+                    scene.level_bricks(l),
+                    words[l].0,
+                    words[l].1
+                );
+            }
+        }
+    }
+}
