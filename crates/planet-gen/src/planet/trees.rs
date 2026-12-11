@@ -47,8 +47,10 @@
 //! ([`Planet::canopy_tint`]), so a forest reads as forest from orbit. The shell's breaks are for
 //! the levels whose Voxels are no wider than 2.
 //!
-//! **Snow.** A leaf Voxel of a tree whose ground is snow, with nothing of its tree above it, is
-//! snow: the cap of a conifer.
+//! **Snow.** A leaf Voxel of a tree whose ground is snow, with open sky over it, is snow: the cap
+//! of a conifer. Open sky is nothing of its own tree above it and no neighbour's crown above it
+//! either (a leaf under another tree's crown stays a leaf), so the rule reads the other trees
+//! that reach the Voxel ([`covered_by_other`]).
 //!
 //! The floats are `+ - * /`, `sqrt` and comparisons only (ADR 0003).
 
@@ -1054,18 +1056,26 @@ const SHARDS: usize = 64;
 struct Sites {
     cubes: Vec<Mutex<Vec<Slot>>>,
     blocks: Vec<Mutex<Vec<Option<Block>>>>,
+    /// The slots in each shard of `cubes` and of `blocks`, the same for every shard, kept here so
+    /// that a lookup does not take a lock to read it (shard 0's, on every thread, was a serial
+    /// path).
+    cube_slots: usize,
+    block_slots: usize,
 }
 
 impl Sites {
     fn new(budget: SiteBudget) -> Sites {
         let part = |n: usize| (n / SHARDS).max(4);
+        let (cube_slots, block_slots) = (part(budget.cubes), part(budget.blocks));
         Sites {
             cubes: (0..SHARDS)
-                .map(|_| Mutex::new(vec![None; part(budget.cubes)]))
+                .map(|_| Mutex::new(vec![None; cube_slots]))
                 .collect(),
             blocks: (0..SHARDS)
-                .map(|_| Mutex::new(vec![None; part(budget.blocks)]))
+                .map(|_| Mutex::new(vec![None; block_slots]))
                 .collect(),
+            cube_slots,
+            block_slots,
         }
     }
 
@@ -1077,11 +1087,7 @@ impl Sites {
 
     /// The cube's Plants, if the cache has them.
     fn cube(&self, id: u64, cube: [i32; 3]) -> Option<Arc<Vec<Tree>>> {
-        let (shard, at) = slot_of(
-            crate::hash(id, cube),
-            self.cubes.len(),
-            self.cubes[0].lock_len(),
-        );
+        let (shard, at) = slot_of(crate::hash(id, cube), self.cubes.len(), self.cube_slots);
         locked(&self.cubes[shard])[at]
             .as_ref()
             .filter(|(planet, held, _)| *planet == id && *held == cube)
@@ -1089,20 +1095,12 @@ impl Sites {
     }
 
     fn keep_cube(&self, id: u64, cube: [i32; 3], made: Arc<Vec<Tree>>) {
-        let (shard, at) = slot_of(
-            crate::hash(id, cube),
-            self.cubes.len(),
-            self.cubes[0].lock_len(),
-        );
+        let (shard, at) = slot_of(crate::hash(id, cube), self.cubes.len(), self.cube_slots);
         locked(&self.cubes[shard])[at] = Some((id, cube, made));
     }
 
     fn block(&self, id: u64, at: [i32; 3]) -> Option<Block> {
-        let (shard, slot) = slot_of(
-            block_hash(id, at),
-            self.blocks.len(),
-            self.blocks[0].lock_len(),
-        );
+        let (shard, slot) = slot_of(block_hash(id, at), self.blocks.len(), self.block_slots);
         locked(&self.blocks[shard])[slot].filter(|b| b.planet == id && b.at == at)
     }
 
@@ -1110,7 +1108,7 @@ impl Sites {
         let (shard, slot) = slot_of(
             block_hash(block.planet, block.at),
             self.blocks.len(),
-            self.blocks[0].lock_len(),
+            self.block_slots,
         );
         locked(&self.blocks[shard])[slot] = Some(block);
     }
@@ -1118,17 +1116,6 @@ impl Sites {
 
 fn block_hash(id: u64, at: [i32; 3]) -> u64 {
     crate::hash(id ^ BLOCK_SALT, at)
-}
-
-/// A lock's table length, for the shards all have the same.
-trait TableLen {
-    fn lock_len(&self) -> usize;
-}
-
-impl<T> TableLen for Mutex<Vec<T>> {
-    fn lock_len(&self) -> usize {
-        locked(self).len()
-    }
 }
 
 /// The lock of a shard, whether or not a thread that held it panicked: what it holds is only
@@ -1222,14 +1209,17 @@ const COPSE_FROM: f64 = 0.18;
 const LONE: f64 = 0.04;
 
 impl Planet {
-    /// Whether the Biomes of the texels at any of `points` grow Plants that stand (those with a
-    /// tree kind, a cactus or logs): where a brick may have one.
+    /// Whether the Biomes that can weigh at any point in the hull of `points` grow Plants that
+    /// stand (those with a tree kind, a cactus or logs): where a brick may have one. A tree's
+    /// Biome is one of the four texels' of the blend, which weighs over [`BLEND_FLOOR`](crate::world_map::BLEND_FLOOR) up to a
+    /// texel and a half from its centre, not the nearest texel's only ([`WorldMap::ground_over`](crate::world_map::WorldMap::ground_over),
+    /// which reads the texels' weights). A box over more than three cells, or over two faces, may.
     pub(super) fn plant_country(&self, points: &[[f64; 3]]) -> bool {
         let table = biomes::table();
-        points.iter().any(|&p| {
-            entries(table.get(self.map.sample(p).biome))
-                .next()
-                .is_some()
+        self.map.ground_over(points).is_none_or(|set| {
+            set.biomes()
+                .iter()
+                .any(|&b| entries(table.get(b)).next().is_some())
         })
     }
 
@@ -2171,6 +2161,28 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn every_shard_of_the_cache_holds_the_slots_that_it_says_it_does() {
+        // The count is read without a lock on every lookup, so it must be every shard's length.
+        let sites = Sites::new(SiteBudget {
+            cubes: 10 * SHARDS,
+            blocks: 3 * SHARDS,
+        });
+        assert_eq!((sites.cube_slots, sites.block_slots), (10, 4));
+        assert!(
+            sites
+                .cubes
+                .iter()
+                .all(|s| locked(s).len() == sites.cube_slots)
+        );
+        assert!(
+            sites
+                .blocks
+                .iter()
+                .all(|s| locked(s).len() == sites.block_slots)
+        );
+    }
+
+    #[test]
     fn the_cache_of_sites_is_sized_from_the_machine_between_a_floor_and_a_ceiling() {
         let of = |memory| {
             SiteBudget::of(&machine::Profile {
@@ -2293,6 +2305,64 @@ pub(super) mod tests {
         for threads in [4, machine::threads(), 3 * machine::threads()] {
             assert_eq!(hashes(threads), alone, "{threads} threads");
         }
+    }
+
+    /// Borders of the map between a texel whose Biome has Plants and one that has none, on land:
+    /// the direction of the middle of the two, as many as `n`, spread over the Planet.
+    fn borders(n: usize) -> Vec<[f64; 3]> {
+        let map = planet().map();
+        let table = biomes::table();
+        let grows = |t: crate::world_map::Texel| {
+            t.elevation > 8 && entries(table.get(t.biome)).next().is_some()
+        };
+        let bare = |t: crate::world_map::Texel| {
+            t.elevation > 8 && entries(table.get(t.biome)).next().is_none()
+        };
+        let mut found = Vec::new();
+        for face in 0..6 {
+            for j in 0..map.size() - 1 {
+                for i in 0..map.size() - 1 {
+                    let here = map.texel(face, i, j);
+                    for (di, dj) in [(1, 0), (0, 1)] {
+                        let there = map.texel(face, i + di, j + dj);
+                        if (grows(here) && bare(there)) || (bare(here) && grows(there)) {
+                            let a = map.texel_direction(face, i, j);
+                            let b = map.texel_direction(face, i + di, j + dj);
+                            found.push(unit(plus(a, b, 1.0)).unwrap());
+                        }
+                    }
+                }
+            }
+        }
+        let step = (found.len() / n.max(1)).max(1);
+        found.into_iter().step_by(step).take(n).collect()
+    }
+
+    #[test]
+    fn a_tree_at_a_border_of_the_map_is_within_reach_where_it_stands() {
+        // A tree's Biome is the blend's of four texels, and a texel that weighs over the floor
+        // keeps its Biome's trees up to a texel and a half from its centre, so a tree can stand
+        // where the nearest texel has none: the brick and the Voxel there must know it.
+        let planet = planet();
+        let texel = 2.0 * planet.sea_radius() * std::f64::consts::FRAC_PI_2
+            / f64::from(planet.map().size())
+            / 2.0;
+        let (mut trees, mut unreached) = (0, Vec::new());
+        for up in borders(40) {
+            let (low, high) = box_at(up, 1.5 * texel);
+            for site in planet.plant_sites(low, high) {
+                trees += 1;
+                if !planet.plants_may_reach(site.anchor, site.anchor) {
+                    unreached.push((site.kind, site.anchor));
+                }
+            }
+        }
+        assert!(trees > 100, "{trees} trees at the borders");
+        assert!(
+            unreached.is_empty(),
+            "{} of {trees}: {unreached:?}",
+            unreached.len()
+        );
     }
 
     /// The share of the ground in the box round the ground in the direction `up` that has leaves
