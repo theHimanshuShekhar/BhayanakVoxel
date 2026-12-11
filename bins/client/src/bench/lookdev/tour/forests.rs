@@ -4,7 +4,7 @@
 //! for the one it frames, so the tour follows the generator whatever it grows: a pure function of
 //! the seed and the map, on the survey's nodes in order (see the tour's text).
 
-use brick_store::VOXELS_PER_METRE;
+use brick_store::{VOXELS_PER_METRE, VoxelCoord};
 use planet_gen::biomes::{self, BiomeId};
 use planet_gen::planet::{PlantKind, PlantSite, tangents};
 
@@ -54,9 +54,12 @@ fn from_segment(p: V3, a: V3, b: V3) -> f64 {
     dot(off, off).sqrt()
 }
 
-/// Where to stand to see `tree` from `metres` away, `alt` metres up: of the eight ways round it,
-/// the one whose line of sight passes the other trees at the greatest distance past the reach of
-/// their crowns (the first of equals), so the camera is never inside a crown.
+/// Where to stand to see `tree` from `metres` away, from `alt` metres up or higher: of the eight
+/// ways round it, the one whose line of sight passes the other trees at the greatest distance past
+/// the reach of their crowns (the first of equals), at the lowest of the heights `alt`, and 4, 9,
+/// 16 and 24 metres more, where the camera is in the open: no Voxel of the Planet (a crown is made
+/// of them) at it or 1.5 m from it. A forest of a dense canopy has no open place at eye height, and
+/// a camera in a crown sees nothing (the snowy conifers' frame was black).
 fn clear_view(w: &World, tree: &PlantSite, others: &[PlantSite], metres: f64, alt: f64) -> V3 {
     let (ahead, across) = tangents(tree.up);
     let half = std::f64::consts::FRAC_1_SQRT_2;
@@ -70,22 +73,49 @@ fn clear_view(w: &World, tree: &PlantSite, others: &[PlantSite], metres: f64, al
         mul(add(mul(ahead, -1.0), across), half),
         mul(add(mul(ahead, -1.0), mul(across, -1.0)), half),
     ];
-    let clearance = |way: V3| {
-        let eye = on_ground(w, tree.anchor, way, metres, alt);
+    let open = |eye: V3| {
+        let reach = 1.5 * M;
+        let free = |p: V3| {
+            w.planet
+                .voxel(VoxelCoord(p.map(|c| c.floor() as i32)))
+                .is_none()
+        };
+        free(eye)
+            && (0..3).all(|a| {
+                [-reach, reach].into_iter().all(|d| {
+                    let mut p = eye;
+                    p[a] += d;
+                    free(p)
+                })
+            })
+    };
+    let clearance = |eye: V3| {
         others
             .iter()
             .filter(|o| o.anchor != tree.anchor && o.kind != PlantKind::Log)
             .map(|o| from_segment(o.anchor, eye, tree.anchor) - o.width)
             .fold(f64::INFINITY, f64::min)
     };
-    let best = ways
-        .iter()
-        .copied()
-        .fold((f64::NEG_INFINITY, ahead), |best, way| {
-            let c = clearance(way);
-            if c > best.0 { (c, way) } else { best }
-        });
-    on_ground(w, tree.anchor, best.1, metres, alt)
+    let mut first = None;
+    for up in [0.0, 4.0, 9.0, 16.0, 24.0] {
+        let best = ways
+            .iter()
+            .map(|&way| on_ground(w, tree.anchor, way, metres, alt + up))
+            .map(|eye| (clearance(eye), eye))
+            .fold(None::<(f64, V3, bool)>, |best, (c, eye)| {
+                let open = open(eye);
+                match best {
+                    Some((b, _, was)) if (was, b) >= (open, c) => best,
+                    _ => Some((c, eye, open)),
+                }
+            })
+            .expect("eight ways");
+        first.get_or_insert(best.1);
+        if best.2 {
+            return best.1;
+        }
+    }
+    first.expect("a way")
 }
 
 /// A point on the ground `metres` from `anchor` along `way` (a unit vector across the ground),

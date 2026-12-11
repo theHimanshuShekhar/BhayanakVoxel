@@ -230,6 +230,14 @@ fn a_found_shot_has_a_camera_that_is_not_in_the_ground_and_looks_at_something() 
                 r.name
             );
         }
+        // A camera at eye height among the Plants is in none of them (a crown is Voxels of the
+        // Planet, and a camera inside one sees black: the snowy conifers' frame was).
+        if ["forest floor", "snowy conifers"].contains(&r.name) {
+            let inside = world
+                .planet
+                .voxel(brick_store::VoxelCoord(camera.map(|c| c.floor() as i32)));
+            assert!(inside.is_none(), "{}: the camera is in {inside:?}", r.name);
+        }
         assert!(!found.note.is_empty(), "{}", r.name);
     }
 }
