@@ -1056,6 +1056,51 @@ mod tests {
         assert!(whole <= REACH + REACH_DOWN, "{whole}");
     }
 
+    /// The bounds that a Plant's candidate site is first judged by (the coarse octaves as they
+    /// are, the fine ones as bounds) hold the height at the finest size, are inside the bounds of
+    /// the fields alone, and are narrower than them where the ground is calm: the candidates they
+    /// leave out are ones that the whole height would have left out (#205).
+    #[test]
+    fn the_height_is_within_the_bounds_that_the_coarse_octaves_give_at_a_point() {
+        let detail = Detail::new(9, SEA);
+        let map = map();
+        let (mut checked, mut width_near, mut width_at) = (0, 0.0, 0.0);
+        for at in points() {
+            let radius = crate::distance(at);
+            for elevation in [-500.0, 0.0, 800.0, 3_000.0, 10_000.0, 30_000.0] {
+                for rough in [0.0, 0.3, 1.0] {
+                    let fields = Fields {
+                        elevation,
+                        rough,
+                        drainage: 0.0,
+                    };
+                    let mut cache = Cache::default();
+                    let (low, high) = detail.height_bounds_near(at, radius, fields, &mut cache);
+                    let (low_at, high_at) = Detail::height_bounds_at(fields);
+                    let h = detail.height(&map, at, radius, fields, 1.0, &mut Cache::default());
+                    assert!(
+                        low <= h && h <= high,
+                        "{at:?} {fields:?}: {h} not in [{low}, {high}]"
+                    );
+                    assert!(
+                        low_at - 1e-6 <= low && high <= high_at + 1e-6,
+                        "{at:?} {fields:?}: [{low}, {high}] not in [{low_at}, {high_at}]"
+                    );
+                    if elevation == 800.0 && rough == 0.3 {
+                        width_near += high - low;
+                        width_at += high_at - low_at;
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 1000, "{checked}");
+        assert!(
+            width_near < 0.7 * width_at,
+            "narrower where calm: {width_near} against {width_at}"
+        );
+    }
+
     #[test]
     fn the_height_is_within_its_bounds_everywhere_in_a_box() {
         let detail = Detail::new(9, SEA);

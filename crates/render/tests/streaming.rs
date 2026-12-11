@@ -260,6 +260,7 @@ fn compare(scene: &Scene, oracle: &Scene, camera: &Camera, label: &str, fresh: b
             continue;
         };
         counts.hits += 1;
+        counts.plant_hits += usize::from(is_plant(want.material));
         let got = trace(scene, &ray);
         // A Plant that the scene's brick is too coarse to have: the ray hits what is behind it, or
         // nothing, and the brick at the Plant's Voxel is above the last level with shapes.
@@ -314,6 +315,8 @@ struct Counts {
     compared: usize,
     /// Rays that hit a Plant in the oracle, in a brick of the scene that is too coarse to have it.
     plants_missed: usize,
+    /// The rays that hit a Plant in the oracle.
+    plant_hits: usize,
 }
 
 /// Whether the Material is one of a Plant's.
@@ -417,6 +420,7 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
         coarser,
         compared,
         plants_missed,
+        ..
     } = compare(&scene, &oracle, &camera, "done", true);
     assert!(
         hits > 100 && compared > 20,
@@ -431,7 +435,8 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
 }
 
 #[test]
-fn a_settled_scene_has_every_plant_that_a_finer_one_has_up_to_the_last_level_with_shapes() {
+fn a_settled_scene_misses_only_thin_parts_of_the_plants_that_a_finer_one_has_up_to_the_last_level_with_shapes()
+ {
     // The game's rule, scaled (`D0` here, 51.4 m there), with the scene made whole and the camera
     // still. The oracle is the same rule at four times the distance: two levels finer all round.
     // What it has that the scene does not is what a coarser brick drops, and no ray that hits a
@@ -444,6 +449,12 @@ fn a_settled_scene_has_every_plant_that_a_finer_one_has_up_to_the_last_level_wit
     let oracle = Scene::rings(&store, camera.position, finer, bound()).unwrap();
     let counts = compare(&scene, &oracle, &camera, "settled", true);
     assert!(counts.hits > 100, "{counts:?}");
+    // The test is of Plants: the oracle's rays do hit them, and the scene has nearly all of them.
+    // What it lacks is a thin part (a trunk, a limb) in a brick coarser than the oracle's, which
+    // `compare` allows and counts: a tenth of the rays that hit a Plant at most (1 of 32
+    // measured), and never a Plant in a brick as fine as the oracle's.
+    assert!(counts.plant_hits >= 20, "{counts:?}");
+    assert!(counts.plants_missed * 10 <= counts.plant_hits, "{counts:?}");
     println!("{counts:?}");
 }
 

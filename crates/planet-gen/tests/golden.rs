@@ -703,7 +703,8 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
     material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70))
 }
 
-/// Bricks over the tallest Plant of each box above, at levels 0, 2, 4 and 7 (the last with shapes):
+/// Bricks over the tallest Plant of each box above, at levels 0, 2, 4 and 7 (all with shapes; the
+/// last level with them is `MAX_LEVEL`, 8):
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
