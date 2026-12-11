@@ -244,6 +244,7 @@ ior = 1.0
 hardness = 1.0
 density = 1000.0
 fluid = "none"
+walk_through = false
 "#
         )
     };

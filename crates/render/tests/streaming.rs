@@ -32,7 +32,12 @@ struct World {
 fn world() -> &'static World {
     static WORLD: OnceLock<World> = OnceLock::new();
     WORLD.get_or_init(|| {
-        let planet = Planet::new(WorldMap::for_tests(SEED));
+        // The bare ground: this is a test of the loader and the scene's stand-ins, which are never
+        // finer than what they stand in for. A Plant is: above `MAX_LEVEL` a brick has no shapes
+        // (ADR 0002), and this test's bands are squeezed (`D0`), so a level 8 stand-in is 160 m
+        // from the camera and a tree that the oracle has in a level 5 brick is not in it. The
+        // oracle hit leaves (material 20) where the scene was sky, at frame 40 of the walk (#205).
+        let planet = Planet::new(WorldMap::for_tests(SEED)).without_plants();
         let ground = planet.spawn(100);
         World { planet, ground }
     })
