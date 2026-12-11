@@ -88,6 +88,9 @@ pub struct WaterReport {
     pub profile: String,
     pub low_end: bool,
     pub water_time: f64,
+    /// Whether the device can time passes. Without it every pass has no samples, and that is no
+    /// bug.
+    pub gpu_timestamps: bool,
     pub cases: Vec<CaseReport>,
 }
 
@@ -136,6 +139,7 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
         untinted: false,
     };
     let mut cases = Vec::new();
+    let mut gpu_timestamps = false;
     for (name, found) in places {
         let found = match found {
             Ok(found) => found,
@@ -148,6 +152,10 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
         let began = Instant::now();
         let mut placed = place(&planet, &world, &found, guard_first, &settings)?;
         let built = began.elapsed().as_secs_f64();
+        gpu_timestamps = placed.gpu.timers_supported();
+        // A series keeps its values only when asked to: without this every pass and the total
+        // read back as no samples, whatever the GPU timed (#368).
+        placed.gpu.set_keep_history(true);
         for _ in 0..warmup {
             placed.gpu.draw_upscaled(&placed.camera);
         }
@@ -199,6 +207,7 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
         profile: profile.describe(),
         low_end: profile.is_low_end(),
         water_time: WATER_TIME,
+        gpu_timestamps,
         cases,
     })
 }
@@ -244,6 +253,16 @@ mod tests {
             if case.found.is_some() {
                 assert_eq!(case.frames, SHORT_FRAMES);
                 assert_eq!(case.frame_ms.samples, SHORT_FRAMES as usize);
+                // The GPU's times are in the report whenever the device can take them: the
+                // cases had every pass at 0 samples on the 4090 (#368).
+                if report.gpu_timestamps {
+                    assert!(case.gpu_total.samples > 0, "{}: no total", case.name);
+                    assert!(
+                        case.passes.iter().any(|p| p.stats.samples > 0),
+                        "{}: no pass was timed",
+                        case.name
+                    );
+                }
             }
         }
     }
