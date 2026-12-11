@@ -614,6 +614,14 @@ has 1.7 times the bricks since the dry Biomes' riparian bands (below) carry Plan
 set is the one that is all Plants: 13.05 µs a brick against 5.24, 29.6 s against 7.2 s for the set.
 #247's 30 µs a brick is for the ring and for the other sets, which hold.
 
+**At the merged head (f0c1aa5 and after, with #377's beds, `MAX_LEVEL` 8)** `gen_cost` was run once
+at a load of 50 to 67 from other work, 3 runs, median µs a brick: spawn ring 4.99, range 7.11, coast 9.75,
+river 13.75, border 8.17, forest 13.90, steep 54.8. The range, the coast and the steep ground have no
+Plants and are 10 to 50% over their quiet figures above (steep 35), so these are the load's, and
+the ring and the forest are within it of the head figures above (4.63 and 13.05): **the level 0
+brick's cost did not move with the far trees** (the levels 8 and 9 are not in `gen_cost`; they are in
+the table below). A quiet re-run is for the 4090's.
+
 ### The cost by level (`plant_level_cost`)
 
 `cargo run --release -p planet-gen --example plant_level_cost -- --levels 0..9`: a block of 343
@@ -624,16 +632,21 @@ same load.
 
 | Biome, level | without: mean | with, first cut: mean | with, now: mean | p99 | worst | now / without |
 |---|---|---|---|---|---|---|
-| Temperate forest 5 | 94 | 316 | **232** | 685 | 775 | 2.5 |
-| Temperate forest 6 | 75 | 505 | **245** | 970 | 1 120 | 3.3 |
-| Temperate forest 7 | 59 | 2 079 (p99 14 600, worst 24 600) | **278** | 1 440 | 1 685 | 4.7 |
-| Jungle 5 | 61 | | **130** | 378 | 488 | 2.1 |
-| Jungle 6 | 50 | | **145** | 734 | 833 | 2.9 |
-| Jungle 7 | 36 | 789 | **127** | 691 | 790 | 3.6 |
+| Temperate forest 5 | 97 | 316 | **229** | 675 | 772 | 2.4 |
+| Temperate forest 6 | 74 | 505 | **250** | 995 | 1 371 | 3.4 |
+| Temperate forest 7 | 59 | 2 079 (p99 14 600, worst 24 600) | **296** | 1 319 | 2 013 | 5.0 |
+| Temperate forest 8 | 43 | not made (a tint) | **845** | 5 935 | 9 389 | 19.6 |
+| Jungle 5 | 63 | | **128** | 378 | 414 | 2.0 |
+| Jungle 6 | 49 | | **147** | 718 | 835 | 3.0 |
+| Jungle 7 | 36 | 789 | **128** | 613 | 739 | 3.5 |
+| Jungle 8 | 30 | not made | **266** | 1 188 | 1 769 | 8.8 |
 
-At level 7 the Plants cost 35 times the brick before, and 4.7 times now. The goldens did not move
-(the pruning is lossless: the Plants' hashes, the plant bricks' and the landscape's are the same
-bit for bit), and the hash at 1, 4 and all threads is the same.
+(Level 9 and up are the tint, which costs what the bare brick does: 45 and 31 µs at levels 9 and 10.)
+`MAX_LEVEL` is 8 now (the section below). At level 7 the Plants cost 35 times the brick before, and
+5 times now. The goldens did not move (the pruning is lossless: the Plants' hashes, the plant
+bricks' and the landscape's are the same bit for bit, apart from the savanna's flat crowns, `middle`,
+which the coarse levels keep), and the hash at 1, 4 and all threads is the same (the coarse
+bricks of a forest up to level 9 are tested at 1, 4, all and three times all threads).
 
 **What the cost was.** A level 7 brick is 51 m wide and a tree reaches 42 m up and 12.5 m to the
 side, so it read the cubes of sites of a box 100 m by 100 m by 145 m: about 5 500 cubes of 6.4 m,
@@ -660,27 +673,45 @@ of the machine's memory (`machine::profile().memory`), from the floor of 32 MiB 
 512 MiB (`SITE_MEMORY`): 40 MiB on the low-end reference (5 GiB), about 150 MiB on the 4090 (18.7 GiB
 free), 512 MiB from 64 GiB. Tested at both ends (`SiteBudget::of`). No result depends on its size.
 
-### Levels 8 and 9 (`MAX_LEVEL`)
+### Far trees: levels 8 and 9 (`MAX_LEVEL`)
 
-`MAX_LEVEL` is 7: above it a brick has no Plants' shapes and the canopy tints the ground
-(ADR 0002). The review asked for the cost of 8 and 9 (a 4 m crown is 1/8 of a level 9 Voxel).
-Measured with `MAX_LEVEL` set to each, the same probe, and the walk of
-`crates/render/tests/streaming.rs` (480 frames, the squeezed bands, `D0` 64 Voxels), which counts the
-rays that hit a Plant in the oracle and miss it in the scene because a stand-in above the last level
-with shapes has none:
+**The owner's decision of 2026-12-11 is to keep far trees**: a forest reads as trees on a distant hill
+and a single tree does not vanish at the border of two levels (`docs/terrain.md`). The first cut
+stopped the shapes at level 7. Measured with `MAX_LEVEL` set to each, the same probe on a quiet box,
+and the walk of `crates/render/tests/streaming.rs` (480 frames, the squeezed bands, `D0` 64 Voxels),
+which counts the rays that hit a Plant in the oracle and miss it in the scene because a stand-in
+above the last level with shapes has none (or one coarser than the oracle's brick, in a catch-up):
 
-| `MAX_LEVEL` | Plants missed on the walk (of about 1 685 hits) | Temperate forest level 8: mean (p99, worst) | level 9 | Jungle level 8 / 9 |
-|---|---|---|---|---|
-| **7** (now) | 140 (8.3%) | 45 (245, 556) | 46 (433, 581) | 220 / 218 |
-| 8 | 18 (1.1%) | 784 (6 290, 10 670) | 46 | 226 / 218 |
-| 9 | 10 (0.6%) | 784 | **7 404 (60 600, 114 300)** | 226 / 1 865 |
+| `MAX_LEVEL` | Plants missed on the walk (of about 1 685 hits) | Temperate forest level 8: mean (p99, worst) | level 9 | Jungle level 8 / 9 | the catch-up test (Linux, release, quiet) |
+|---|---|---|---|---|---|
+| 7 | 140 (8.3%) | 45 (245, 556) | 46 | 30 / 28 | 7.8 s (`main` 7.2 to 8.4) |
+| **8** (now) | 18 (1.1%) | **845 (5 935, 9 389)** | 45 | 266 / 27 | 8.2 s |
+| 9 | 10 (0.6%) | 845 | **7 600 to 8 000 (50 000, 91 000)** | 266 / 1 730 (8 300, 14 800) | 13.2 s |
 
-(Level 8's brick is 102 m wide.) A level 8 brick costs 17 times what it costs at 7 (the tint),
-a level 9 brick 160 times: **level 8 is affordable (0.8 ms a brick, the 4090's wanted bricks of level 8
-are few), level 9 is not** (7.4 ms mean, 114 ms at the worst, which stalls a loader thread). The
-owner picks the level; **recommendation: 7 now** (the look is decided by the 4090's run and the
-tour), and 8 if the forests pop at the 13 km of level 8's start in the first playtest, which is one
-constant (`MAX_LEVEL`) and a remade golden.
+(Level 8's brick is 102 m wide, level 9's 205 m.) The cost a brick follows the ground it holds: a
+level 9 brick has 4 times the ground of level 8 and 6 to 9 times the cost, the trees' candidates
+being 2 a 6.4 m cube over 3 600 cubes. **Where a level 9 brick's time goes** (a profile with the
+cycle counter, 1.9 million candidates for the 343 bricks): 2 candidates of 3 are dropped by the chord
+and the fields' bounds in 0.1 to 0.3 µs, the rest need the height of the ground at the candidate (the
+seven octaves of the detail, 1.4 µs) and 72% of those are for a ground that is not in the cube after
+all (the cube is 6.4 m and the ground's bounds are tens of metres in rough country): that is, the
+height is the cost (86% of `plant_spot_with`), and a tree's own shape is 2.4 µs. Done, and
+lossless (the goldens): **the coarse octaves of the detail as they are at the candidate and the
+fine ones as bounds** (`Detail::height_bounds_near`, four octaves cached for the cell the neighbouring
+candidates share) judge the candidate before its height, which is 5 to 15% of a level 9 brick (the
+runs are noisy). Tried and not kept: a per-cube radial prune from the block's ground range (no
+gain), a lattice on the surface instead of cubes (a new placement, which the goldens and
+all the Plants would follow; too much for this ticket).
+
+**The owner's two limits meet here.** "Keep far trees" asks for 9 ("at least 9, or shapes in
+every level where a tree covers about a pixel"), and "the catch-up test and the 4090's 512 MiB must still
+pass" is a floor. Level 9 costs the catch-up test 13.2 s against 8.2 s at 8 (and 7.2 to 8.4 on
+`main`): the test is 104 to 115 s on a Windows runner on `main` (cap 120 s, `docs/agents/ci.md`:
+not to be raised), so level 9 would not pass it there and level 8 may only just. A tree of 12 to 20 m is 1 to 1.5
+Voxels at level 8 (a pixel at its bands) and 0.5 to 0.8 at level 9. **Recommendation: 8 now** (the
+trees are kept to 26 km at the standard bands, level 8's reach, where one is about a pixel), and level 9 when the loader's cost of a Plant brick
+is cut by the surface lattice below or by the 4090's threads being worth it; it is one constant
+and a golden.
 
 The scene's peak, the full-size no-GPU run on the dev box (`a_full_size_run_with_no_gpu`, one run):
 **492.7 MiB** at the most ("flight at 50 m"; 492.2 at the cold start), against the gate's 512, holes
@@ -696,15 +727,23 @@ For the owner, **not cheap**:
    Meadow's lone trees) could carry its own, which `air_below` and `region_top` would take
    (`Biome::tallest`, a table's data). It would take the bricks 15 to 42 m above a Meadow back to the
    decided-air path. Not measured; the ring's loader work is the most of it.
-2. **Levels 5 to 7 still have the dearest Plant bricks** (130 to 280 µs a brick against 30 µs for
-   the ring's, 1.4 ms at the p99 of level 7 in a forest). They are few (a ring of a few hundred of
-   each level), so they are noise in the loader's time, but a level 7 brick in a forest has the
-   worst brick of the loader. Lowering `MAX_LEVEL` to 6 saves them and gives the tint from 25 m Voxels.
-3. **Levels 8 and 9** above: 0.8 and 7.4 ms a brick.
+2. **Levels 5 to 8 have the dearest Plant bricks** (130 to 850 µs a brick against 30 µs for the
+   ring's; 1.3 ms at the p99 of level 7 and 5.9 ms at level 8 in a forest, 9.4 ms the worst). They
+   are few (a ring of a few hundred of each level), so they are noise in the loader's time, but a
+   level 8 brick in a forest is the worst brick of the loader (it holds 100 m of ground and about
+   190 trees). Lowering `MAX_LEVEL` to 7 saves them and was the first cut (8% of a walk's Plant rays
+   missed, and every single tree gone at level 8's border).
+3. **Level 9 for far trees** (7.6 to 8 ms a brick in a forest, 91 ms at the worst, 1.7 ms in a jungle,
+   +5 s on the catch-up test): **the height of the ground at a candidate is the cost**
+   (1.4 µs, and 72% of the candidates that get one are for a ground outside the cube). The cure that
+   is left is **a lattice of sites on the surface** (a cell of the ground's own coordinates, so a
+   candidate's anchor is its cell's and no height is wasted): a new placement, so every Plant moves
+   and all the goldens are remade; about 3 times cheaper at level 9 by the counts, and it would
+   take level 9 into the budget. Not done here.
 4. **Wind sway** (#152) and the leaf Materials' look at dusk are the other tickets'.
 5. **The Plant tour's look**: the forest tint covers only the dense Biomes (a row whose trees
    cover over half the ground), so the Savanna, the copses, the riparian bands, the cacti and the
-   Alpine, Rocky and Snowy rows lose their trees above level 7 with no tint.
+   Alpine, Rocky and Snowy rows lose their trees above level 8 with no tint.
 
 ## What the 4090 run has to report
 
