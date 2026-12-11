@@ -565,3 +565,25 @@ fn a_crew_raises_the_panic_of_a_piece_and_can_be_left() {
     });
     assert!(ran.is_err());
 }
+
+#[test]
+fn with_cores_says_how_many_threads_the_machine_has_inside_it_and_puts_them_back() {
+    let own = threads();
+    let (bulk, workers) = (bulk_threads(), loader_workers());
+    with_cores(1, || {
+        assert_eq!((threads(), bulk_threads(), loader_workers()), (1, 1, 1));
+    });
+    with_cores(4, || {
+        assert_eq!(threads(), 4.min(own));
+        assert_eq!(bulk_threads(), bulk_threads_for(4.min(own)));
+        assert_eq!(loader_workers(), loader_workers_for(4.min(own)));
+        // Another thread sees it too: the scene thread and the loader's workers are other threads.
+        std::thread::scope(|s| assert_eq!(s.spawn(threads).join().unwrap(), 4.min(own)));
+    });
+    // A caller that panics puts them back.
+    let _ = std::panic::catch_unwind(|| with_cores(2, || panic!("inside")));
+    assert_eq!(
+        (threads(), bulk_threads(), loader_workers()),
+        (own, bulk, workers)
+    );
+}

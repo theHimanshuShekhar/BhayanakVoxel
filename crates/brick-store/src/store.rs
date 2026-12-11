@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::brick::{Brick, Material};
+use crate::brick::{Brick, BrickView, Material};
 use crate::coord::{BrickCoord, VoxelCoord};
 use crate::lod::{BrickSource, downsample};
 use crate::water::WaterEntry;
@@ -1107,6 +1107,44 @@ impl BrickStore {
             Some(brick) => brick.is_full(),
             None if self.streaming.is_some() => self.source_solid_below(level, coord),
             None => self.brick_at(level, coord).is_full(),
+        }
+    }
+
+    /// Whether the brick at `coord` of mip `level` is clear water (all water, no ice and no rock),
+    /// as far as is known without generating it: a brick that is held is one of water alone, and in
+    /// a store that streams a brick that is not held is one only if the source proves it
+    /// ([`BrickSource::clear_water`]: the open sea's). Otherwise the same as reading it.
+    pub fn is_clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+        match self.level(level).and_then(|l| l.bricks.get(&coord)) {
+            Some(brick) => {
+                matches!(brick.view(), BrickView::Solid(m) if m == crate::water::WATER_MATERIAL)
+            }
+            None if self.streaming.is_some() => self
+                .source
+                .as_ref()
+                .is_some_and(|source| source.clear_water(level, coord)),
+            None => matches!(
+                self.brick_at(level, coord).view(),
+                BrickView::Solid(m) if m == crate::water::WATER_MATERIAL
+            ),
+        }
+    }
+
+    /// Whether the brick at `coord` of mip `level` is clear water within reach of its surface
+    /// ([`Self::is_clear_water`] and [`BrickSource::water_in_reach`]): the water that does not
+    /// bury the bed beside it (ADR 0014). Asked beside every full brick that is looked at, so it
+    /// asks what is cheapest first: a held brick its Voxels, one that is not held the geometry
+    /// (most are far from any surface) and then the proof.
+    pub fn is_clear_water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+        let Some(source) = &self.source else {
+            return false;
+        };
+        match self.level(level).and_then(|l| l.bricks.get(&coord)) {
+            Some(brick) => {
+                matches!(brick.view(), BrickView::Solid(m) if m == crate::water::WATER_MATERIAL)
+                    && source.water_in_reach(level, coord)
+            }
+            None => source.water_in_reach(level, coord) && self.is_clear_water(level, coord),
         }
     }
 

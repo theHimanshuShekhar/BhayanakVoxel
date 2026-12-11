@@ -568,9 +568,38 @@ fn pin(_wanted: usize) -> Pinning {
     Pinning::NotNeeded
 }
 
+/// The cores [`with_cores`] says the machine has (0: the machine's own), for every thread.
+static CORES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Runs `f` as if the machine had `cores` threads: [`threads`], [`bulk_threads`] and
+/// [`loader_workers`] answer for `cores` (the machine's own if that is fewer) on every thread,
+/// the scene thread and the loader's included, while `f` runs. It is for the tests that show that
+/// the same work gives the same result at 1, 4 and all threads (ADR 0003) through code that reads
+/// the machine itself. Callers are one at a time. A test in the same process that reads the
+/// machine meanwhile sees the smaller one, which only slows it: nothing here changes a result.
+pub fn with_cores<R>(cores: usize, f: impl FnOnce() -> R) -> R {
+    use std::sync::atomic::Ordering;
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _only = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    CORES.store(cores.max(1), Ordering::SeqCst);
+    // Put back even if `f` panics.
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CORES.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _restore = Restore;
+    f()
+}
+
 /// Threads of the machine (see [`Profile::threads`]), at least one.
 pub fn threads() -> usize {
-    profile().threads.max(1)
+    let own = profile().threads.max(1);
+    match CORES.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => own,
+        cores => cores.min(own),
+    }
 }
 
 /// Threads for bulk work that a thread of the game waits on (the scene thread's selection of the

@@ -1117,6 +1117,8 @@ fn cave_view(planet: &Planet, d: V3) -> Option<(f64, CaveView)> {
 
 // The run ------------------------------------------------------------------------------------
 
+#[cfg(test)]
+pub use shoot::build;
 /// The place of a shot, built and ready to draw: see [`shoot::place`].
 pub use shoot::{Settings, place};
 

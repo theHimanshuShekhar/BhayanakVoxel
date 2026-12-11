@@ -48,7 +48,8 @@ pub use crystals::{
 };
 
 use brick_store::{
-    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VoxelCoord, WaterEntry,
+    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VOXELS_PER_METRE, VoxelCoord,
+    WaterEntry,
 };
 
 pub use crate::SOIL;
@@ -80,7 +81,7 @@ pub const SNOW: Material = Material(14);
 pub const ICE: Material = Material(15);
 /// The one Material of the terrain that gives off light.
 pub const MOLTEN_CORE: Material = Material(16);
-pub const WATER: Material = Material(27);
+pub const WATER: Material = brick_store::WATER_MATERIAL;
 
 /// The molten core's share of the radius: a fifth (3.2 km of 16 km, 64 km of 320 km). It scales
 /// with the Planet, as the core of a bigger one would.
@@ -374,6 +375,10 @@ pub struct Planet {
     mixer: Mixer,
     /// The bench's artificial cost of each brick generated (#242); none for the game's Planet.
     extra_cost: Option<Arc<ExtraCost>>,
+    /// How far under the surface of its water the bed is drawn, in Voxels (the tier's D, ADR 0014);
+    /// 0 for a Planet that has no reach, which is every Planet but the game's and the tests that pin
+    /// one (see [`Planet::water_surface_in_reach`]).
+    water_reach: f64,
 }
 
 impl fmt::Debug for Planet {
@@ -418,8 +423,24 @@ impl Planet {
             mixer: Mixer::new(map.seed(), map.radius()),
             caves: Arc::new(Caves::new(map.clone())),
             extra_cost: None,
+            water_reach: 0.0,
             map,
         }
+    }
+
+    /// This Planet with the bed drawn to `metres` under the surface of its water (ADR 0014,
+    /// ticket 3a): the see-through depth D of the tier (2 m on the floor, 8 m at the ceiling),
+    /// which only [`Planet::water_surface_in_reach`], and so what the loader makes and the scene draws,
+    /// reads. No Voxel changes and the generator's version does not. The default is none, which
+    /// is the Planet as it was before the reach.
+    pub fn with_water_reach(mut self, metres: f64) -> Planet {
+        self.water_reach = (metres * VOXELS_PER_METRE).max(0.0);
+        self
+    }
+
+    /// The reach under the surface of water that the bed is drawn to, in metres (0 for none).
+    pub fn water_reach_metres(&self) -> f64 {
+        self.water_reach / VOXELS_PER_METRE
     }
 
     /// This Planet with an artificial cost for each brick it generates, a hook for the bench
@@ -556,6 +577,7 @@ impl Planet {
                 low: low + below,
                 high: high + above,
                 water: f64::NEG_INFINITY,
+                water_low: f64::INFINITY,
             },
         }
     }
@@ -975,6 +997,7 @@ impl Planet {
             low,
             high,
             water,
+            ..
         } = self.ground_range_water(&corners, samples.size, near);
         let layers = (low >= 0.0 || high < 0.0)
             .then(|| *layers.get_or_init(|| self.layers_over(&corners, samples.size)))
@@ -1715,6 +1738,14 @@ impl BrickSource for PlanetSource {
 
     fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
         self.planet.air_below(level, coord)
+    }
+
+    fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+        self.planet.clear_water(level, coord)
+    }
+
+    fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+        self.planet.water_surface_in_reach(level, coord)
     }
 
     fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
@@ -3618,6 +3649,7 @@ mod tests {
 
     mod border_tests;
     mod cave_tests;
+    mod reach_tests;
     mod relief_tests;
     mod river_tests;
 

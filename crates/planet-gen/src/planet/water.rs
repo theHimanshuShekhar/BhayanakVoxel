@@ -29,9 +29,11 @@
 
 use brick_store::{Brick, BrickCoord, BrickView, FLOW_STEP, WaterEntry};
 
-use super::{Planet, Samples, WATER, distance};
+use super::{ICE_THICKNESS, Planet, SLACK, Samples, WATER, distance, radii_of_box};
+use crate::biomes;
 use crate::rivers::{Near, WaterAt};
 use crate::world_map::NO_LAKE;
+use brick_store::BRICK_SIZE;
 
 /// A river's calm, in 255ths of the open sea's, is its width in metres times this, to
 /// [`RIVER_CALM_MOST`]: the widest river is about half as rough as the sea.
@@ -114,6 +116,79 @@ impl Planet {
             }
         };
         Some(WaterEntry::new(middle, flow, calm, flags))
+    }
+
+    /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is water, for
+    /// certain and without generating it, at any depth: it is wholly above the ground and wholly
+    /// below sea level, and no ice on a polar sea is in it. It is the sea proof that
+    /// [`Planet::solid_below`] has with the ice left out (the generator makes the same bricks
+    /// `Brick::solid(WATER)` by the same bounds). `false` means that it is not known: the water of
+    /// a lake or a river is not proved here, only the brick says it (ADR 0014, ticket 3a).
+    pub fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+        let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+        let low = coord.0.map(|c| f64::from(c) * width);
+        let high = low.map(|l| l + width);
+        let (near, far) = radii_of_box(low, high);
+        let sea = self.shape.sea;
+        if far >= sea {
+            return false;
+        }
+        let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+            std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] })
+        });
+        let (_, highest) = self.ground_range(&corners, 1.0);
+        if sea + highest - near + SLACK > 0.0 {
+            return false;
+        }
+        far < sea - ICE_THICKNESS
+            || self.map.ground_over(&corners).is_some_and(|set| {
+                set.biomes()
+                    .iter()
+                    .all(|&id| !biomes::table().get(id).sea_ice)
+            })
+    }
+
+    /// Whether some part of the brick at `coord` of mip `level` is within the reach (the tier's D,
+    /// [`Planet::with_water_reach`]) under the surface of the water over it: the sea's (sea
+    /// level), a lake's (its level) or a river's (the lowest and the highest its water is over the brick, as
+    /// the bounds on the ground have them: a fall has two pools). Geometry alone, with nothing said of what is in the brick:
+    /// the readers combine it with [`Planet::clear_water`] or with the brick. A pure function of
+    /// the seed, the map, the brick and the reach, in the operations ADR 0003 lists, so the same
+    /// at any thread count. Always `false` for a Planet with no reach.
+    pub fn water_surface_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+        let reach = self.water_reach;
+        if reach <= 0.0 {
+            return false;
+        }
+        let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+        let low = coord.0.map(|c| f64::from(c) * width);
+        let high = low.map(|l| l + width);
+        let (near, far) = radii_of_box(low, high);
+        let sea = self.shape.sea;
+        // Every surface is at sea level or above it, so a brick more than the reach below the sea
+        // has none within reach.
+        if far + reach < sea {
+            return false;
+        }
+        if near <= sea {
+            return true;
+        }
+        // Above sea level: a lake's or a river's surface, if one is over the brick.
+        let samples = Samples::new(level, coord);
+        let Some(river) = Near::build(&self.map, &samples.corners_with_neighbours(), samples.size)
+        else {
+            return false;
+        };
+        let corners: [[f64; 3]; 8] =
+            std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
+        let found = river.bounds(&corners, (0.0, 0.0), (0.0, 0.0));
+        // The water over the brick is between its lowest surface and its highest (a brick over a
+        // fall has an upper pool and a lower one). Some part of the brick is within the reach of
+        // one of them when its bottom is no higher than the highest surface and its top is no more
+        // than the reach under the lowest: measured from the highest alone, the bed under the lower
+        // pool would read as out of reach.
+        let (highest, lowest) = (sea + found.water, sea + found.water_low);
+        highest.is_finite() && lowest.is_finite() && near <= highest && far + reach >= lowest
     }
 
     /// How rough a lake of `level` (Voxels above sea level) is at the texel under `centre`, from

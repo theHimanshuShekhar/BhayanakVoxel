@@ -128,6 +128,29 @@ pub struct Placed {
     pub camera: render::Camera,
     pub water_entries: usize,
     pub water_bytes: usize,
+    /// The bricks the scene draws, in all (each is a box of the hardware path), and the words of its
+    /// `brick_refs` and `bricks` buffers that are in use (4 bytes each): what the bed within reach
+    /// of the water adds (ADR 0014, ticket 3a).
+    pub drawn_bricks: usize,
+    pub scene_words: (usize, usize),
+}
+
+/// The store and the scene of the place of `found`, for an image of `size`: the level 0 ring round
+/// it, the Guard, and the rings' bricks the camera asks for. No GPU is touched.
+pub fn build(
+    planet: &Planet,
+    world: &World,
+    found: &Found,
+    guard_first: usize,
+    size: (u32, u32),
+) -> Result<(brick_store::BrickStore, render::Scene), Box<dyn Error>> {
+    let d0 = f64::from(size.1) / (2.0 * 35f64.to_radians().tan());
+    let site = found.site.resolve(world);
+    let mut store = planet.crust_around(site, RING, crate::RING_LEVELS - 1);
+    crate::loader::hold_guard(&mut store, planet, guard_first);
+    let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
+    caves::fill(&mut scene, &mut store, site)?;
+    Ok((store, scene))
 }
 
 /// Builds the place of `found`: the level 0 ring round it, the Guard, and the GPU set up as the
@@ -140,17 +163,13 @@ pub fn place(
     settings: &Settings,
 ) -> Result<Placed, Box<dyn Error>> {
     let (w, h) = settings.size;
-    let d0 = f64::from(h) / (2.0 * 35f64.to_radians().tan());
-    let (position, target, site) = (
-        found.camera.resolve(world),
-        found.target.resolve(world),
-        found.site.resolve(world),
-    );
-    let mut store = planet.crust_around(site, RING, crate::RING_LEVELS - 1);
-    crate::loader::hold_guard(&mut store, planet, guard_first);
-    let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
-    caves::fill(&mut scene, &mut store, site)?;
+    let (position, target) = (found.camera.resolve(world), found.target.resolve(world));
+    let (store, scene) = build(planet, world, found, guard_first, settings.size)?;
     let (water_entries, water_bytes) = (store.water_len(), store.water_bytes());
+    let drawn_bricks = (0..render::lod::LEVELS)
+        .map(|l| scene.level_bricks(l))
+        .sum();
+    let scene_words = scene.used_words().unwrap_or_default();
     let mut gpu = Offscreen::with_resolution(Resolution::native(w, h), &scene)?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
@@ -172,6 +191,8 @@ pub fn place(
         camera,
         water_entries,
         water_bytes,
+        drawn_bricks,
+        scene_words,
     })
 }
 
@@ -231,7 +252,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         eprintln!("making the 320 km world map (about 25 s)...");
         let (map, took) = crate::world_map();
         (
-            Planet::new(map),
+            crate::planet_of(map),
             crate::loader::GUARD_FIRST,
             took.as_secs_f64(),
         )
