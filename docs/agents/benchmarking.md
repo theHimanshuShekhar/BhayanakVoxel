@@ -9,24 +9,40 @@ Where to look:
 - What a report field means: [`docs/perf/bench-report-reference.md`](../perf/bench-report-reference.md).
 - Past runs, per-PR results and superseded decisions: [`docs/perf/bench-history.md`](../perf/bench-history.md).
 
+## What blocks a merge until the showcase
+
+**Visuals first, with guardrails** (owner, 2026-12-10). The look comes before perf until the visual showcase. The demo order is "Water and plants first".
+
+- **The hard floors block a merge**, and nothing else from the bench does:
+  - holes (`holes` in `gates.over`, or a hole in a stepped run);
+  - stalls or out-of-memory (a run that hangs, stops on an error or runs out of memory);
+  - determinism (ADR 0003: the determinism matrix, the goldens and the hashes);
+  - a graceful low end (`--profile low-end` streams, holds its memory and loads, and never fails, stalls or runs out of memory);
+  - memory: the scene peak (`scene_used_peak_mib`) under 512 MiB on the 4090's default real-time run (`memory` in `gates.over`).
+- **Perf is recorded, not gating:** frame time, frame-thread CPU, pass times, soft misses, settle time, the time to control, the clouds' limits and the generation cost. The run is still exit status 2 when one of these is over, so read `gates.over` for which. The numbers go in the PR comment and in `docs/perf/bench-history.md`.
+- **The 4090's real-time run** happens once per group of 3 to 4 merged tickets, plus a labelled PR's own run for its memory or hard floors.
+- **One optimisation pass, after the showcase.** It replaces the pass per group of 2026-11-28.
+
+The budgets below stay as they are: they are what the numbers are recorded against, and what the optimisation pass works to.
+
 ## Which PRs are benchmarked
 
-The 4090 is the gate, and it is slow (the real-time run takes tens of minutes). The cadence (owner, 2026-11-28):
+The 4090 is slow (the real-time run takes tens of minutes). The cadence (owner, 2026-11-28; what blocks a merge is the section above):
 
 | PR | What it gets |
 | --- | --- |
-| Shaders, passes, the tracer, the scene's GPU layout, GPU uploads | `needs-benchmark`: its own 4090 run of `client bench` before merge. |
-| The loader, prefetch, eviction, the scene thread's streaming | `needs-stream-bench`: its own 4090 run of `client bench --streaming --real-time` before merge. |
+| Shaders, passes, the tracer, the scene's GPU layout, GPU uploads | `needs-benchmark`: its own 4090 run of `client bench` before merge, for its hard floors; its timings are recorded. |
+| The loader, prefetch, eviction, the scene thread's streaming | `needs-stream-bench`: its own 4090 run of `client bench --streaming --real-time` before merge, for its memory and hard floors. |
 | Both kinds of change | Both labels. One real-time run answers both. |
-| A terrain or generator PR | Merges on green CI, plus the dev box's generation cost in µs per brick staying within the budget of #247: `cargo run --release -p planet-gen --example gen_cost -- --json out.json` (one thread, the spawn ring's level-0 bricks at the tall relief; median and spread, plus a range, a coast and a river set that are read and not gated). The PR posts its median against the baseline in `docs/terrain.md` ("Cost budget and the measure"). |
+| A terrain or generator PR | Merges on green CI, plus the dev box's generation cost in µs per brick against the budget of #247: `cargo run --release -p planet-gen --example gen_cost -- --json out.json` (one thread, the spawn ring's level-0 bricks at the tall relief; median and spread, plus a range, a coast and a river set that are read and not gated). The PR posts its median against the baseline in `docs/terrain.md` ("Cost budget and the measure"). Until the showcase the cost is recorded, not gating (owner, 2026-12-10). |
 | Any other PR, including CPU-only work that is performance-sensitive (brick packing, the sim hot path) | Merges on green CI. The bench measures GPU passes and cannot see CPU-only work: CI targets and tests guard its throughput. |
 
 **A group run, in place of a run for each PR.** Once per group of 3 to 4 merged tickets, and at the end of a wave, the orchestrator runs `client bench --streaming --real-time` on the 4090 against `main`. It is not run for each PR.
 
-- If a group run fails, the orchestrator bisects it with the merged commits' CI artifacts (`bench-pr.sh` with `SHA=<commit>`, a script on the orchestrator's machine and not in the repo) and fixes forward before the next group starts.
-- One optimisation pass per group, at the group boundary.
+- If a group run breaks a hard floor, the orchestrator bisects it with the merged commits' CI artifacts (`bench-pr.sh` with `SHA=<commit>`, a script on the orchestrator's machine and not in the repo) and fixes forward before the next group starts.
+- ~~One optimisation pass per group, at the group boundary.~~ Superseded (owner, 2026-12-10): one optimisation pass after the showcase.
 
-**The PR body** says which label applies and why, which passes or gates it expects to change, and **what the 4090 must report** for it: the report fields and the limits they are held to (for example "`passes[shadows]` mean at most 0.4 ms; `streaming_real_time.gates.over` empty; `convergence.shadows.first_frame.flip.flip_mean`"). A ticket's acceptance names the fields in the same way. A PR that deliberately changes a budget in `bench-budgets.toml` says so and why.
+**The PR body** says which label applies and why, which passes or gates it expects to change, and **what the 4090 must report** for it: the report fields and the limits they are held to (for example "`passes[shadows]` mean at most 0.4 ms; `streaming_real_time.gates.over` empty; `convergence.shadows.first_frame.flip.flip_mean`"). A ticket's acceptance names the fields in the same way. Until the showcase it says which of them are hard floors and which are recorded. A PR that deliberately changes a budget in `bench-budgets.toml` says so and why.
 
 ## What the orchestrator does
 
@@ -36,7 +52,7 @@ The 4090 is the gate, and it is slow (the real-time run takes tens of minutes). 
    - `needs-stream-bench`, and every group run: `client.exe bench --streaming --real-time --out bench-out`. Run it once per invocation: `--runs` defaults to 3 inside the process, and the report keeps each run with the least and the most of every number (`min`, `max`) and gates on the worst. A PR that changes the load or the loader also runs it with `--profile low-end` (below).
    - A PR whose acceptance asks for convergence curves: add `--truth-spp 8192` (ADR 0005's baseline, about 2.5 minutes for the phase).
 3. Post `report.json` in a PR comment with a screenshot or two, and the fields the PR body asked for.
-4. A pass or gate over its budget blocks the merge. Remove the label once the report is in and nothing is over; merge on green CI and review.
+4. A broken hard floor blocks the merge (see "What blocks a merge until the showcase"). A pass or gate over its budget that is not a hard floor is recorded in the comment, and does not block. Remove the label once the report is in and no hard floor is broken; merge on green CI and review.
 
 Run a release build (the artifact is). A debug build's CPU side distorts the frame times. Do not run a bench while the owner is gaming; the 4090 runs with both clocks locked and the live wallpaper stopped (`bench-pr.sh` does it).
 
@@ -77,7 +93,7 @@ Other flags (`--size`, `--bias`, `--budgets`, `--truth-spp`, `--shadow-rays`, `-
 
 A pass is `within` when its **mean** over the run is at most its budget; `p95_ms` and `max_ms` are for stutter. The pass and total budgets (`[passes]`, `[gpu_total]`) are GPU milliseconds on the 4090 at 1440p output (1280x720 traced): `primary`, `reference` (one sample, catches a gross regression), `upscale`, `shadows`, `atmosphere`, `gi`, `denoise`, the totals, and, as CPU time, `edits` (the Edit stress's mean per frame, hardware acceleration-structure update included) and `edit_frame_thread` (its longest Edit). A pass with no budget is `no-budget`; a stage's budget is uncommented when its pass exists, named as the pass is.
 
-The `[streaming]` gates are held to the worst of the runs of `--streaming --real-time`, and `gates.over` names the ones that are over. All limits are in `bins/client/bench-budgets.toml`; do not copy them here.
+The `[streaming]` gates are held to the worst of the runs of `--streaming --real-time`, and `gates.over` names the ones that are over. Until the showcase only `holes` and `memory` among them block a merge; the rest are recorded (owner, 2026-12-10). All limits are in `bins/client/bench-budgets.toml`; do not copy them here.
 
 | `gates.over` | Means |
 | --- | --- |
@@ -106,7 +122,7 @@ client.exe bench --clouds --no-convergence --out bench-clouds
 client.exe --profile low-end bench --clouds --no-convergence --out bench-clouds-low
 ```
 
-Read `clouds` in each `report.json` (and `exit status 2` if over; no `--no-fail`):
+Read `clouds` in each `report.json` (and `exit status 2` if over; no `--no-fail`). Until the showcase these limits are recorded and do not block a merge (owner, 2026-12-10):
 
 | Field | Limit |
 | --- | --- |
