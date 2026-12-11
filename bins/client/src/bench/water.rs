@@ -243,6 +243,7 @@ mod tests {
     #[test]
     fn a_short_run_reports_the_four_cases_found_or_missing() {
         let report = run((64, 36), true).unwrap();
+        eprintln!("GPU timestamps on this device: {}", report.gpu_timestamps);
         let names: Vec<&str> = report.cases.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["river", "lake shore", "sea shore", "fall"]);
         for case in &report.cases {

@@ -118,6 +118,61 @@ impl Controls {
     }
 }
 
+/// What the water's debug keys have set (#368): the wind its waves read and its tier. The renderer's
+/// own are the Weather's wind (a breeze under a clear sky) and the machine's tier; these override
+/// them for a look at the other winds and at the floor's and the ceiling's water on one machine.
+/// `BHAYANAK_WATER_TIER` ([`crate::WaterPin`]) is where the tier starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaterControls {
+    /// 0: the Weather's wind; `n` above 0: [`WINDS`]`[n - 1]`.
+    pub wind: usize,
+    pub tier: crate::WaterPin,
+}
+
+impl WaterControls {
+    /// The controls of a run whose environment pins the tier as `pin`.
+    pub fn starting_at(pin: crate::WaterPin) -> Self {
+        Self {
+            wind: 0,
+            // `None` is the Planet's having no reach; the renderer keeps the machine's tier.
+            tier: match pin {
+                crate::WaterPin::None => crate::WaterPin::Machine,
+                other => other,
+            },
+        }
+    }
+
+    pub fn next_wind(&mut self) {
+        self.wind = (self.wind + 1) % (WINDS.len() + 1);
+    }
+
+    pub fn next_tier(&mut self) {
+        self.tier = match self.tier {
+            crate::WaterPin::Machine | crate::WaterPin::None => crate::WaterPin::Floor,
+            crate::WaterPin::Floor => crate::WaterPin::Ceiling,
+            crate::WaterPin::Ceiling => crate::WaterPin::Machine,
+        };
+    }
+
+    /// The wind to give the renderer: `None` leaves it the Weather's.
+    pub fn wind(&self) -> Option<[f32; 3]> {
+        self.wind.checked_sub(1).map(|i| WINDS[i])
+    }
+
+    /// The tier to pin the renderer to: `None` leaves it the machine's.
+    pub fn tier(&self) -> Option<render::WaterTier> {
+        self.tier.pinned()
+    }
+
+    /// One line for the log when a key changes something.
+    pub fn describe(&self) -> String {
+        let wind = self
+            .wind()
+            .map_or("the Weather's".to_string(), |w| format!("{w:?} m/s"));
+        format!("water: wind {wind}, tier {:?}", self.tier)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +249,36 @@ mod tests {
         assert_eq!(c.time_s, 0.5 + 2.0 * TIME_STEP_S);
         c.scrub(-1000);
         assert_eq!(c.time_s, 0.0);
+    }
+
+    #[test]
+    fn the_waters_keys_step_the_wind_and_the_tier_and_come_round() {
+        let mut w = WaterControls::starting_at(crate::WaterPin::Machine);
+        assert_eq!((w.wind(), w.tier()), (None, None), "the renderer's own");
+        let mut winds = vec![];
+        for _ in 0..WINDS.len() {
+            w.next_wind();
+            winds.push(w.wind().unwrap());
+        }
+        assert_eq!(winds, WINDS);
+        w.next_wind();
+        assert_eq!(w.wind(), None, "round again");
+        w.next_tier();
+        assert_eq!(w.tier(), Some(render::WaterTier::FLOOR));
+        w.next_tier();
+        assert_eq!(w.tier(), Some(render::WaterTier::CEILING));
+        w.next_tier();
+        assert_eq!(w.tier(), None);
+    }
+
+    #[test]
+    fn the_environments_pin_is_where_the_waters_tier_starts() {
+        use crate::WaterPin;
+        let at = |pin| WaterControls::starting_at(pin).tier();
+        assert_eq!(at(WaterPin::Floor), Some(render::WaterTier::FLOOR));
+        assert_eq!(at(WaterPin::Ceiling), Some(render::WaterTier::CEILING));
+        assert_eq!(at(WaterPin::Machine), None);
+        assert_eq!(at(WaterPin::None), None);
     }
 
     #[test]

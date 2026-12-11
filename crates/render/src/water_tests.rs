@@ -79,10 +79,60 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     out[id.x * 4u + 2u] = bitcast<u32>(n.z);
     out[id.x * 4u + 3u] = bitcast<u32>(water_fresnel(vec3<f32>(0.0, -0.7071, 0.7071), n, 1.33));
 }
+
+// The wind the waves see in the frame of the up's axis: out.xy, and its speed in out.z.
+@compute @workgroup_size(64)
+fn wind(@builtin(global_invocation_id) id: vec3<u32>) {
+    let count = arrayLength(&inp) / 16u;
+    if id.x >= count {
+        return;
+    }
+    let w = id.x * 16u;
+    let up = vec3<f32>(bitcast<f32>(inp[w + 6u]), bitcast<f32>(inp[w + 7u]), bitcast<f32>(inp[w + 8u]));
+    let wind = vec3<f32>(bitcast<f32>(inp[w + 11u]), bitcast<f32>(inp[w + 12u]), bitcast<f32>(inp[w + 13u]));
+    let seen = water_frame_wind(wind, up, water_axis(up));
+    out[id.x * 4u] = bitcast<u32>(seen.x);
+    out[id.x * 4u + 1u] = bitcast<u32>(seen.y);
+    out[id.x * 4u + 2u] = bitcast<u32>(length(seen));
+}
+
+// Schlick's term for a view along the case's `offset` (a direction, towards the surface) onto its `up`.
+@compute @workgroup_size(64)
+fn fresnel(@builtin(global_invocation_id) id: vec3<u32>) {
+    let count = arrayLength(&inp) / 16u;
+    if id.x >= count {
+        return;
+    }
+    let w = id.x * 16u;
+    let view = normalize(vec3<f32>(bitcast<f32>(inp[w + 3u]), bitcast<f32>(inp[w + 4u]), bitcast<f32>(inp[w + 5u])));
+    let up = vec3<f32>(bitcast<f32>(inp[w + 6u]), bitcast<f32>(inp[w + 7u]), bitcast<f32>(inp[w + 8u]));
+    out[id.x * 4u] = bitcast<u32>(water_fresnel(view, up, 1.33));
+}
+
+// What the foam's reach is multiplied by: out.x, for the case's wind speed, entry and time.
+@compute @workgroup_size(64)
+fn foam(@builtin(global_invocation_id) id: vec3<u32>) {
+    let count = arrayLength(&inp) / 16u;
+    if id.x >= count {
+        return;
+    }
+    let w = id.x * 16u;
+    let voxel = vec3<i32>(bitcast<i32>(inp[w]), bitcast<i32>(inp[w + 1u]), bitcast<i32>(inp[w + 2u]));
+    let offset = vec3<f32>(bitcast<f32>(inp[w + 3u]), bitcast<f32>(inp[w + 4u]), bitcast<f32>(inp[w + 5u]));
+    let wind = vec3<f32>(bitcast<f32>(inp[w + 11u]), bitcast<f32>(inp[w + 12u]), bitcast<f32>(inp[w + 13u]));
+    let size = water_wave_size(length(wind), water_calm(inp[w + 9u]));
+    let p = water_tile_point(voxel, offset, 1u);
+    out[id.x * 4u] = bitcast<u32>(water_foam_scale(size, p, bitcast<f32>(inp[w + 10u])));
+}
 "#;
 
 /// The normals of `cases`, and the Fresnel term for a view at 45 degrees onto each.
 fn run(cases: &[Case]) -> Vec<([f32; 3], f32)> {
+    run_entry(cases, "probe")
+}
+
+/// The four words that the kernel's entry point `entry` gives for each of `cases`.
+fn run_entry(cases: &[Case], entry: &str) -> Vec<([f32; 3], f32)> {
     let (_adapter, device, queue) = request_gpu(shared_instance(), None, true).unwrap();
     let source = format!("{}\n{KERNEL}", shaders::WATER_WAVES);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -93,7 +143,7 @@ fn run(cases: &[Case]) -> Vec<([f32; 3], f32)> {
         label: Some("water probe"),
         layout: None,
         module: &module,
-        entry_point: Some("probe"),
+        entry_point: Some(entry),
         compilation_options: Default::default(),
         cache: None,
     });
@@ -145,6 +195,14 @@ fn run(cases: &[Case]) -> Vec<([f32; 3], f32)> {
         .0
         .iter()
         .map(|w| ([w[0], w[1], w[2]], w[3]))
+        .collect()
+}
+
+/// The wind that the waves see (along the frame's b and c) for each case, and its speed.
+fn seen_winds(cases: &[Case]) -> Vec<([f32; 2], f32)> {
+    run_entry(cases, "wind")
+        .into_iter()
+        .map(|(w, _)| ([w[0], w[1]], w[2]))
         .collect()
 }
 
@@ -407,12 +465,175 @@ fn the_floors_layers_are_fewer_than_the_ceilings_and_the_nearer_the_more_detail(
 
 #[test]
 fn the_fresnel_term_is_schlicks_for_water() {
-    let up = Case::at(10, 10);
-    let (_, f) = run(&[up])[0];
-    // 45 degrees onto a flat surface: r0 + (1 - r0) (1 - cos)^5 with r0 = ((1.33 - 1)/(2.33))^2.
-    let r0 = ((1.33f32 - 1.0) / 2.33).powi(2);
-    let want = r0 + (1.0 - r0) * (1.0 - std::f32::consts::FRAC_1_SQRT_2).powi(5);
-    // The waves tilt the normal a little, so it is near.
-    assert!((f - want).abs() < 0.03, "{f} against {want}");
-    assert!(r0 > 0.019 && r0 < 0.021);
+    // Schlick's r0 + (1 - r0) (1 - cos)^5 with r0 = ((1.33 - 1) / 2.33)^2 = 0.02006, at the angles
+    // of incidence 0, 45, 60 and 80 degrees from the normal, as worked out by hand, and a ray
+    // grazing the surface mirrors nearly everything.
+    let at = |degrees: f32| -> f32 {
+        let a = degrees.to_radians();
+        // The view runs towards the surface (down along -y), tilted by `a` from the normal.
+        let case = Case {
+            offset: [a.sin(), -a.cos(), 0.0],
+            ..Case::at(0, 0)
+        };
+        run_entry(&[case], "fresnel")[0].0[0]
+    };
+    for (degrees, want) in [
+        (0.0, 0.02006),
+        (45.0, 0.02217),
+        (60.0, 0.05068),
+        (80.0, 0.39766),
+    ] {
+        let got = at(degrees);
+        assert!(
+            (got - want).abs() < 1e-3,
+            "{degrees} degrees: {got}, want {want}"
+        );
+    }
+    assert!(at(89.5) > 0.9);
+    // Looking from under the surface or along it is no more than 1.
+    assert!(at(90.0) <= 1.0);
+}
+
+/// The unit vector along `v`.
+fn unit(v: [f32; 3]) -> [f32; 3] {
+    let len = v.iter().map(|c| c * c).sum::<f32>().sqrt();
+    [v[0] / len, v[1] / len, v[2] / len]
+}
+
+#[test]
+fn the_waves_see_the_wind_on_the_surfaces_plane_at_its_own_speed_in_every_frame() {
+    // A breeze (7 m/s along +x and a little along z) on the Planet's up at different places: the
+    // waves' wind is the part of it that is along the surface, whichever axis the frame is on. (The
+    // frame's b and c alone gave 3.5 m/s on one and 7.8 on another.)
+    let wind = [7.0f32, 1.0, 3.5];
+    for up in [
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        unit([0.6, 0.8, 0.0]),
+        unit([0.3, 0.9, 0.6]),
+        unit([-0.5, 0.2, -0.9]),
+        unit([0.7, 0.7, 0.2]),
+    ] {
+        let case = Case {
+            up,
+            wind,
+            ..Case::at(10, 10)
+        };
+        let dot = (0..3).map(|i| wind[i] * up[i]).sum::<f32>();
+        let tangent: Vec<f32> = (0..3).map(|i| wind[i] - up[i] * dot).collect();
+        let want = tangent.iter().map(|c| c * c).sum::<f32>().sqrt();
+        let (_, speed) = seen_winds(&[case])[0];
+        assert!(
+            (speed - want).abs() < 1e-3 * want.max(1.0),
+            "up {up:?}: the waves see {speed} m/s, the wind along the surface is {want}"
+        );
+    }
+}
+
+#[test]
+fn the_normal_has_no_seam_where_the_frames_axis_switches() {
+    // Along an arc of the Planet from y-longest to x-longest, at one Voxel and one time: the up turns
+    // by a hair either side of the switch (|x| = |y|) and the normal must not jump, where each frame
+    // alone has a different pattern. The three switches the sea's arcs have: x/y, y/z and z/x, and
+    // one off the plane of an axis pair.
+    let points: Vec<Case> = grid().into_iter().step_by(5).collect();
+    let arcs: [fn(f32) -> [f32; 3]; 4] = [
+        |t| [t.sin(), t.cos(), 0.0],
+        |t| [0.0, t.cos(), t.sin()],
+        |t| [t.cos(), 0.0, t.sin()],
+        |t| unit([t.sin(), t.cos(), 0.4]),
+    ];
+    // Each switch is where the two angles are equal: pi / 4.
+    let at = std::f32::consts::FRAC_PI_4;
+    for (n, arc) in arcs.iter().enumerate() {
+        let normals_at = |t: f32| -> Vec<[f32; 3]> {
+            let cases: Vec<Case> = points
+                .iter()
+                .map(|c| Case {
+                    up: arc(t),
+                    wind: [7.0, 2.0, 3.5],
+                    ..*c
+                })
+                .collect();
+            normals(&cases)
+        };
+        let (before, after) = (normals_at(at - 2e-4), normals_at(at + 2e-4));
+        let worst = before
+            .iter()
+            .zip(&after)
+            .map(|(a, b)| distance(*a, *b))
+            .fold(0.0f32, f32::max);
+        // The turn itself moves the normal by 4e-4; the waves' slope is of the order of 0.1.
+        assert!(
+            worst < 0.01,
+            "arc {n}: the normal jumps by {worst} at the switch"
+        );
+    }
+}
+
+#[test]
+fn the_foam_widens_with_the_waves_and_swells_and_recedes_with_the_time() {
+    let at = |wind: f32, calm: u8, time: f32| -> Vec<f32> {
+        let word = WaterEntry::new([0.0, 1.0, 0.0], [0, 0], calm, 0).pack();
+        let cases: Vec<Case> = (0..32)
+            .map(|i| Case {
+                word,
+                time,
+                wind: [wind, 0.0, 0.0],
+                ..Case::at(i * 37, i * 91)
+            })
+            .collect();
+        run_entry(&cases, "foam")
+            .into_iter()
+            .map(|(f, _)| f[0])
+            .collect()
+    };
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+    // Over the swash's cycle (6.4 s), the span of the mean across the shore and of one point.
+    let times: Vec<f32> = (0..16).map(|k| 0.4 * k as f32).collect();
+    let span_in_time = |wind: f32, calm: u8| -> f32 {
+        let one: Vec<f32> = times.iter().map(|t| at(wind, calm, *t)[3]).collect();
+        one.iter().cloned().fold(f32::MIN, f32::max) - one.iter().cloned().fold(f32::MAX, f32::min)
+    };
+    let (flat, breeze, gale) = (at(0.0, 255, 1.0), at(7.0, 255, 1.0), at(18.0, 255, 1.0));
+    assert!(mean(&flat) < mean(&breeze) && mean(&breeze) < mean(&gale));
+    // A lake with no waves is narrower than the sea in the same wind.
+    assert!(mean(&at(7.0, 0, 1.0)) < mean(&breeze));
+    // It swells and recedes with the size of the waves: much in a gale, hardly when flat.
+    assert!(span_in_time(18.0, 255) > 0.2, "{}", span_in_time(18.0, 255));
+    assert!(span_in_time(18.0, 255) > 4.0 * span_in_time(0.0, 255));
+    assert!(span_in_time(0.0, 0) < 1e-6);
+}
+
+#[test]
+fn the_shaders_water_numbers_are_the_rust_ones() {
+    // The id of the water Material and the Voxels to the metre are written in the WGSL (it has no
+    // access to the crates): a number changed on one side only is a sea that is not water, or waves
+    // of the wrong size.
+    let water = include_str!("shaders/water.wgsl");
+    let waves = shaders::WATER_WAVES;
+    assert!(
+        water.contains(&format!(
+            "const WATER_MATERIAL = {}u;",
+            brick_store::WATER_MATERIAL.0
+        )),
+        "water.wgsl's WATER_MATERIAL is not brick_store's"
+    );
+    assert!(
+        waves.contains(&format!(
+            "const WATER_VOXELS_PER_M = {:.1};",
+            brick_store::VOXELS_PER_METRE
+        )),
+        "water_waves.wgsl's WATER_VOXELS_PER_M is not brick_store's"
+    );
+    // And the Material of that id is the one named water in the table the renderer is given.
+    let table = materials::MaterialTable::built_in();
+    assert_eq!(
+        table.by_name("water").unwrap().id,
+        brick_store::WATER_MATERIAL.0
+    );
+    // The tile is a whole number of Voxels of that many to the metre.
+    let tile_voxels = 1024.0;
+    assert!((WAVE_TILE_M * brick_store::VOXELS_PER_METRE - tile_voxels).abs() < 1e-6);
 }

@@ -182,9 +182,7 @@ pub fn place(
     gpu.set_weather(settings.weather);
     gpu.set_water_time(settings.water_time);
     gpu.set_water_wind(settings.water_wind);
-    if let Some(tier) = settings.water_tier {
-        gpu.set_water_tier(tier);
-    }
+    gpu.pin_water_tier(settings.water_tier);
     gpu.set_look(look(found, settings.untinted));
     gpu.set_stages(stages(found));
     let key = Keyframe { position, target };

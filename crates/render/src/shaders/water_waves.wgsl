@@ -24,6 +24,10 @@ const WATER_TILE_M = 51.2;
 const WATER_PERIOD = 4096.0;
 // Wind speed (m/s) at which every layer is fully there.
 const WATER_WIND_FULL = 16.0;
+// Where two axes of the surface's up are nearly as long (the Planet's 12 arcs where the frame's axis
+// switches), the normal is the mix of the two frames': across a band of this much of the up's
+// components' difference, from half and half at the switch to one frame alone.
+const WATER_FRAME_BLEND = 0.15;
 
 // The bank (`WAVE_BANK` in water.rs holds the same numbers, and a test reads them from here): each
 // layer's whole cycles across the tile along the frame's b and c, and its cycles in the period.
@@ -62,9 +66,55 @@ fn water_axis(up: vec3<f32>) -> u32 {
     return select(2u, 1u, m.y >= m.z);
 }
 
+// The frames across a switch of the axis: the longest axis of `up` (`a`), the second longest (`a2`),
+// and how much the first counts, 0.5 at the switch (where the two are the same length) up to 1.
+struct WaterFrames {
+    a: u32,
+    a2: u32,
+    weight: f32,
+}
+
+fn water_frames(up: vec3<f32>) -> WaterFrames {
+    let a = water_axis(up);
+    let m = abs(up);
+    let b = (a + 1u) % 3u;
+    let c = (a + 2u) % 3u;
+    let a2 = select(c, b, m[b] >= m[c]);
+    let gap = m[a] - m[a2];
+    return WaterFrames(a, a2, 0.5 + 0.5 * smoothstep(0.0, WATER_FRAME_BLEND, gap));
+}
+
 // How much of the open sea's waves the entry has, 0 to 1 (`WaterEntry::calm`).
 fn water_calm(word: u32) -> f32 {
     return f32((word >> 16u) & 255u) / 255.0;
+}
+
+// How big the waves are, 0 to 1: the wind's weight times the entry's share of the open sea's waves.
+fn water_wave_size(speed: f32, calm: f32) -> f32 {
+    return water_wind_master(speed) * calm;
+}
+
+// What the foam's reach is multiplied by at the tile point `p` and `time`, for waves of `size`: narrow
+// where the sea is flat (0.7) and wider as it grows (up to 1.2), and swelling and receding with a slow
+// swash (6.4 s: 640 whole cycles in the period) whose swing grows with the size, out of step along
+// the shore so that the whole line does not breathe at once.
+fn water_foam_scale(size: f32, p: vec2<f32>, time: f32) -> f32 {
+    let r = fract(p / WATER_TILE_M);
+    let swash = sin(WATER_TAU * (fract(640.0 * time / WATER_PERIOD) + dot(vec2<f32>(3.0, -2.0), r)));
+    return 0.7 + 0.5 * size + 0.3 * size * swash;
+}
+
+// The wind that the waves in the frame of axis `a` see, in m/s along b and c: the wind on the
+// surface's plane (its component along `up` takes no part), at its own speed whichever frame's two
+// axes it is read in, along the plane's direction as these axes show it.
+fn water_frame_wind(wind: vec3<f32>, up: vec3<f32>, a: u32) -> vec2<f32> {
+    let tangent = wind - up * dot(wind, up);
+    let across = vec2<f32>(tangent[(a + 1u) % 3u], tangent[(a + 2u) % 3u]);
+    let len = length(across);
+    if len < 1e-5 {
+        return vec2<f32>(0.0);
+    }
+    return across / len * length(tangent);
 }
 
 // The entry's flow as a velocity in m/s, in the plane of the frame of axis `a` that the caller works
@@ -158,25 +208,37 @@ fn water_flow_slope(p: vec2<f32>, time: f32, flow: vec2<f32>, dist_m: f32) -> ve
     return (a * w0 + b * w1) * (clamp(speed / FLOW_FULL, 0.0, 1.0) * fade);
 }
 
-// The surface's animated normal at the level-0 Voxel `voxel`, `offset` into it (0 to 1 along each
-// axis), for the entry `word` (what a water face reads: `water_read`), the surface's `up` (unit), the
-// water `time`, the wind in the Planet's frame (m/s), the tier's `layers` and `dist_m` metres from the
-// camera. The still surface is `up`; the waves and the river's flow tilt it.
-fn water_normal_at(
+// The tilt of the surface (a vector in its plane) in the frame of axis `a`, from the waves and the flow.
+fn water_frame_tilt(
     voxel: vec3<i32>, offset: vec3<f32>, up: vec3<f32>, word: u32, time: f32,
-    wind: vec3<f32>, layers: u32, dist_m: f32,
+    wind: vec3<f32>, layers: u32, dist_m: f32, a: u32,
 ) -> vec3<f32> {
-    let a = water_axis(up);
     let b = (a + 1u) % 3u;
     let c = (a + 2u) % 3u;
     let p = water_tile_point(voxel, offset, a);
-    let wind2 = vec2<f32>(wind[b], wind[c]);
-    var slope = water_wave_slope(p, time, wind2, layers, dist_m, water_calm(word));
+    var slope = water_wave_slope(p, time, water_frame_wind(wind, up, a), layers, dist_m, water_calm(word));
     slope += water_flow_slope(p, time, water_flow(word, up, a), dist_m);
     var tilt = vec3<f32>(0.0);
     tilt[b] = -slope.x;
     tilt[c] = -slope.y;
-    tilt -= up * dot(tilt, up);
+    return tilt - up * dot(tilt, up);
+}
+
+// The surface's animated normal at the level-0 Voxel `voxel`, `offset` into it (0 to 1 along each
+// axis), for the entry `word` (what a water face reads: `water_read`), the surface's `up` (unit), the
+// water `time`, the wind in the Planet's frame (m/s), the tier's `layers` and `dist_m` metres from the
+// camera. The still surface is `up`; the waves and the river's flow tilt it. Where the frame's axis
+// switches the tilt is the mix of the two frames' (`water_frames`), so there is no seam on the Planet.
+fn water_normal_at(
+    voxel: vec3<i32>, offset: vec3<f32>, up: vec3<f32>, word: u32, time: f32,
+    wind: vec3<f32>, layers: u32, dist_m: f32,
+) -> vec3<f32> {
+    let frames = water_frames(up);
+    var tilt = water_frame_tilt(voxel, offset, up, word, time, wind, layers, dist_m, frames.a);
+    if frames.weight < 1.0 {
+        let other = water_frame_tilt(voxel, offset, up, word, time, wind, layers, dist_m, frames.a2);
+        tilt = mix(other, tilt, frames.weight);
+    }
     return normalize(up + tilt);
 }
 

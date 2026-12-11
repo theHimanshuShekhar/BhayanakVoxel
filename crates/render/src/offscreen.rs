@@ -619,6 +619,12 @@ impl Offscreen {
         self.tracer.set_water_tier(tier);
     }
 
+    /// Pins the water's tier, or gives it back to the machine with `None` (what a flag that may be
+    /// absent hands over).
+    pub fn pin_water_tier(&mut self, tier: Option<crate::WaterTier>) {
+        self.tracer.pin_water_tier(tier);
+    }
+
     /// Sets the wind the water's waves are weighted by (metres a second in the Planet's frame), or
     /// `None` for the Weather's. For look-dev.
     pub fn set_water_wind(&mut self, wind: Option<[f32; 3]>) {

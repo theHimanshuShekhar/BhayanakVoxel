@@ -10,7 +10,7 @@ mod common;
 use brick_store::{BrickStore, Material, VoxelCoord};
 use common::{PRIMARY, REFERENCE, check_golden};
 use materials::MaterialTable;
-use render::{Camera, Offscreen, ReferenceOptions, Resolution, Scene, Sun, WaterTier};
+use render::{Camera, Offscreen, ReferenceOptions, Resolution, Scene, Stages, Sun, WaterTier};
 
 const ROCK: Material = Material(1);
 const WATER: Material = Material(27);
@@ -162,13 +162,67 @@ fn a_mirror_under_the_sun_is_counted_once_in_the_reference() {
     // The coin that chooses the mirror is the only noise, and it is the same in both images (same
     // seed, same F), so the difference is what the mirror caught, less 4 % of itself at most.
     assert!(
-        (measured - expected).abs() < 0.06 * expected,
+        (measured - expected).abs() < 0.04 * expected,
         "the water gains {measured}, expected {expected}"
     );
     // Counting the disc by both the mirror and a sample of the sun's lobe would gain twice the mirror's share.
     assert!(
         (measured - 2.0 * fresnel * disc).abs() > 0.5 * fresnel * disc,
         "the mirror's sun is counted twice: {measured}"
+    );
+}
+
+#[test]
+fn the_sun_glints_as_much_in_primary_as_in_the_reference_when_it_is_low() {
+    // The disc in a mirror shows wherever the sun is not hidden: its cosine to the still surface
+    // dims the water's body (and the sun's body-light is Primary's own estimate of that), not the disc.
+    // A sun 3 degrees over the sea is the case where the cosine is 0.05: the gain from the sun in
+    // Primary's lit image must be the Reference's, the mirror of the disc and the body's small share.
+    let mut store = BrickStore::new();
+    slab(&mut store, WATER, 0, 16, 8);
+    let scene = Scene::new(&store, None);
+    let (azimuth, elevation, radius) = (0.5f32, 0.05f32, 0.1f32);
+    let sun = Sun::from_angles(azimuth, elevation, radius);
+    let below = Sun::from_angles(azimuth, -0.3, radius);
+    let to_sun = [
+        f64::from(azimuth.sin() * elevation.cos()),
+        f64::from(elevation.sin()),
+        f64::from(azimuth.cos() * elevation.cos()),
+    ];
+    let camera = camera_along(
+        [8.0, 8.0, 8.0],
+        [to_sun[0], -to_sun[1], to_sun[2]],
+        20.0,
+        0.02,
+    );
+    let mut image = offscreen(&scene, 16);
+    let gain = |image: &mut Offscreen, primary: bool| -> f64 {
+        let mut mean = |sun: Sun| {
+            image.set_sun(sun);
+            if primary {
+                image.set_stages(Stages::NONE);
+                image.render(&camera);
+                let ((_, _, light), _) = image.read_hdr_and_bloom();
+                light.iter().map(|p| f64::from(p[1])).sum::<f64>() / light.len() as f64
+            } else {
+                image.reset_accumulation();
+                for _ in 0..64 {
+                    image.reference_sample(&camera);
+                }
+                channel_mean(&image.read_accumulation(), 1)
+            }
+        };
+        mean(sun) - mean(below)
+    };
+    let (primary, reference) = (gain(&mut image, true), gain(&mut image, false));
+    eprintln!("the sun's gain over the sea: Primary {primary:.4}, the Reference {reference:.4}");
+    assert!(reference > 0.1, "no glint in the Reference: {reference}");
+    // The two weigh the disc and the body in different ways (a hashed coin there, a Fresnel mix
+    // here), and Primary's shadow rays are 2 against the Reference's 64 samples: they are within
+    // 15 % (10 % is measured). Primary had half the glint when the cosine dimmed it.
+    assert!(
+        (primary - reference).abs() < 0.15 * reference,
+        "Primary's glint is {primary}, the Reference's {reference}"
     );
 }
 

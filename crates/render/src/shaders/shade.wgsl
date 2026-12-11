@@ -181,10 +181,14 @@ fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec
     // lighting: Emissive Voxels
     var light = lit + emission(hit.material) * f32(frame.light.z);
     if is_water(hit.material) {
-        // The mirror's sky and sun disc: the disc shows only where the surface's own sun weight says
-        // that the sun reaches it. The body keeps the still normal's light.
+        // The mirror's sky and sun disc: the disc shows where the sun reaches the surface, which is
+        // `sun` less the still normal's cosine to it (that dims the body, not the disc: the Reference
+        // traces the mirror and sees the whole disc wherever the sun is not hidden). The body keeps
+        // the still normal's light.
+        // lighting: Sun and shadows
+        let facing = max(dot(shading_normal(hit), normalize(frame.sun.xyz)), 0.02);
         // lighting: Water
-        let mirror = water_sky(water.reflected, clamp(sun * 8.0, 0.0, 1.0));
+        let mirror = water_sky(water.reflected, clamp(sun / facing, 0.0, 1.0));
         // lighting: Water
         light = mix(light, mirror, water.fresnel);
     }

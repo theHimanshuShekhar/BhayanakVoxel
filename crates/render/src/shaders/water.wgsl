@@ -27,8 +27,8 @@ const FOAM_WHITE = vec3<f32>(0.95, 0.97, 0.98);
 struct WaterSurface {
     // The animated normal (the face's where the surface is not an up face).
     normal: vec3<f32>,
-    // The mirrored direction of the view about it, kept above the surface (a ray that leaves the face
-    // along it must still be kept to the face's side: pathtrace.wgsl).
+    // The mirrored direction of the view about it, kept above the surface and on the face's side, so
+    // that it is the direction a ray can leave the face along (`leave`) in either view.
     reflected: vec3<f32>,
     // The share of the light that the surface mirrors, less the foam's (the foam is a diffuse white).
     fresnel: f32,
@@ -62,8 +62,9 @@ fn water_metres_over_sea(hit: Hit) -> f32 {
 // The shore foam at the water Voxel of `hit`, 0 to 1: how near a solid Voxel that is not water is, in
 // the four directions of the surface's plane, at the surface's own level or just under it. The nearest
 // one counts, by `FOAM_REACH`, and the foam's edge is broken by the noise, which drifts with the water
-// time. Nothing beyond FOAM_END_M, and a fade over the last FOAM_FADE_M.
-fn water_foam(hit: Hit, up: vec3<f32>, tile_point: vec2<f32>, time: f32) -> f32 {
+// time. Nothing beyond FOAM_END_M, and a fade over the last FOAM_FADE_M. `offset` is the hit's place
+// inside its Voxel and `size` the waves' (0 to 1: they widen the foam and swing its swash).
+fn water_foam(hit: Hit, up: vec3<f32>, offset: vec3<f32>, size: f32, time: f32) -> f32 {
     let dist_m = hit.t / WATER_VOXELS_PER_M;
     if dist_m >= FOAM_END_M {
         return 0.0;
@@ -95,10 +96,20 @@ fn water_foam(hit: Hit, up: vec3<f32>, tile_point: vec2<f32>, time: f32) -> f32 
     if nearest > FOAM_REACH {
         return 0.0;
     }
-    // 1 at the edge, down to 0 at the reach, broken up by the noise and pulsing with it.
+    // 1 at the edge, down to 0 at the reach, broken up by the noise, which drifts, and widened and
+    // narrowed by the swash, which swings with the waves' `size`. Across a switch of the frame's axis the
+    // pattern is the mix of the two frames'.
     let edge = 1.0 - f32(nearest - 1) / f32(FOAM_REACH);
-    let noise = water_foam_noise(tile_point, time);
-    let line = smoothstep(0.25, 0.6, edge * (0.55 + 0.9 * noise));
+    let frames = water_frames(up);
+    let p = water_tile_point(hit.voxel, offset, frames.a);
+    var noise = water_foam_noise(p, time);
+    var scale = water_foam_scale(size, p, time);
+    if frames.weight < 1.0 {
+        let q = water_tile_point(hit.voxel, offset, frames.a2);
+        noise = mix(water_foam_noise(q, time), noise, frames.weight);
+        scale = mix(water_foam_scale(size, q, time), scale, frames.weight);
+    }
+    let line = smoothstep(0.25, 0.6, edge * scale * (0.55 + 0.9 * noise));
     return line * (1.0 - smoothstep(FOAM_END_M - FOAM_FADE_M, FOAM_END_M, dist_m));
 }
 
@@ -123,16 +134,22 @@ fn water_surface(ray: Ray, hit: Hit) -> WaterSurface {
         surface.normal = water_normal_at(
             hit.voxel, offset, up, word, time, wind, frame.water_tier.x, hit.t / WATER_VOXELS_PER_M,
         );
-        let a = water_axis(up);
-        surface.foam = water_foam(hit, up, water_tile_point(hit.voxel, offset, a), time);
+        // The wave size is that of the wind on the surface's plane, so it is the same on every arc.
+        let size = water_wave_size(length(wind - up * dot(wind, up)), water_calm(word));
+        surface.foam = water_foam(hit, up, offset, size, time);
     }
     let ior = materials[hit.material * RECORD_VEC4S + 3u].y;
     var reflected = reflect(ray.dir, surface.normal);
     // The tilted normal can send the mirror below the surface: keep it to the surface's side (the
-    // Planet's up, not the face's: a riser of the sea's staircase is a side face).
+    // Planet's up, not the face's: a riser of the sea's staircase is a side face), and then to the
+    // face's side too, which a ray that leaves the face must be on (`leave`): the one fold both views take.
     let below = dot(reflected, up);
     if below < 0.0 {
         reflected -= 2.0 * below * up;
+    }
+    let into = dot(reflected, hit.normal);
+    if into < 0.0 {
+        reflected -= 2.0 * into * hit.normal;
     }
     surface.reflected = reflected;
     surface.fresnel = water_fresnel(ray.dir, surface.normal, ior) * (1.0 - surface.foam);
@@ -157,12 +174,18 @@ fn water_sun_disc(dir: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), radiance, inside);
 }
 
-// What a mirror that finds no surface sees along `dir`: the sky as the camera sees it, and the sun's
-// disc, which next-event estimation cannot sample in a mirror's lobe, so the mirror carries it.
-// `sun_seen` is how much of the disc shows (0 to 1: Primary, which casts no ray along the mirror,
-// takes the sun's weight at the surface for it; the Reference, which traced the ray, passes 1).
+// What a mirror that finds no surface sees along `dir`: the sky as the water's own surface sees it
+// (the table that a bounce ray escaping from the ground reads, `escaped_sky`: the camera's `sky` is the
+// sky from the camera's height and up, which are not the mirror's), the stars, and the sun's disc,
+// which next-event estimation cannot sample in a mirror's lobe, so the mirror carries it. The key
+// light's disc is the sun's by day and the moon's by night, so the moon's own disc is not added: it
+// would be counted twice. `sun_seen` is how much of the disc shows (0 to 1: Primary, which casts no
+// ray along the mirror, takes the sun's visibility at the surface for it; the Reference, which
+// traced the ray, passes 1).
 fn water_sky(dir: vec3<f32>, sun_seen: f32) -> vec3<f32> {
     // lighting: Sky and atmosphere
-    let sky_light = sky(dir);
-    return sky_light + water_sun_disc(dir) * sun_seen;
+    let sky_light = escaped_sky(dir);
+    // lighting: Moon and stars
+    let stars = water_night_stars(dir, sky_light);
+    return sky_light + stars + water_sun_disc(dir) * sun_seen;
 }

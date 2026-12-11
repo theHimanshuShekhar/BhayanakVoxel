@@ -414,7 +414,7 @@ mod tests {
     }
 
     /// What reads a source of light, and the feature it is: an identifier of the shaders.
-    const READS: [(&str, &str); 19] = [
+    const READS: [(&str, &str); 20] = [
         ("frame.sun", "sun and shadows"),
         // The sun's light at the hit, which `shadows` wrote: the lit image's read of it.
         ("textureLoad(sun_weights", "sun and shadows"),
@@ -444,6 +444,8 @@ mod tests {
         // The moon's disc and halo and the stars, which the camera ray sees where it finds no
         // hit (#203). The moon's *light* is the key light, read as `frame.sun`.
         ("night_marks(", "moon and stars"),
+        // The stars alone, as a water mirror shows them (the moon's disc is the key light's).
+        ("water_night_stars(", "moon and stars"),
         // The water's look (#368): the first hit's surface (the animated normal, Fresnel and foam) and
         // the sky a mirror sees with the sun's disc, one function each for both views.
         ("water_surface(", "water"),
@@ -948,6 +950,27 @@ mod tests {
         for (name, joined) in [("SHADE", SHADE), ("PATHTRACE", PATHTRACE)] {
             assert!(joined.contains(waves) && joined.contains(water), "{name}");
         }
+    }
+
+    #[test]
+    fn the_water_mirror_sees_the_surfaces_sky_with_the_moon_counted_once() {
+        // `water_sky` reads the sky as the water's own surface sees it (`escaped_sky`: the camera's
+        // `sky` is the sky from the camera's height and up, and has the moon's disc, which the mirror
+        // also gets from the key light's disc), the stars alone from the night's marks, and the one disc.
+        let water = include_str!("shaders/water.wgsl");
+        let from = water.find("fn water_sky(").expect("water_sky");
+        let body = &water[from..];
+        let body = &body[..body.find("\n}\n").expect("its end")];
+        assert!(body.contains("escaped_sky("), "{body}");
+        assert!(body.contains("water_night_stars("), "{body}");
+        assert!(body.contains("water_sun_disc("), "{body}");
+        for not in [" sky(", "night_marks(", "moon_light("] {
+            assert!(!body.contains(not), "the mirror reads `{not}`: {body}");
+        }
+        // The Reference's mirror takes the direction the one function gave it, with no fold of its own.
+        let pathtrace = include_str!("shaders/pathtrace.wgsl");
+        assert!(pathtrace.contains("leave(ray, hit, water.reflected)"));
+        assert!(!pathtrace.contains("var away"));
     }
 
     #[test]

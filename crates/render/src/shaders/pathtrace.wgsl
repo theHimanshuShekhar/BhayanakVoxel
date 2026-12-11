@@ -263,14 +263,8 @@ fn radiance(
                 // The mirror goes on past the sun-and-sky-only view's first surface too.
                 max_depth = max(max_depth, 2u);
                 group = sample_group(pixel_seed, sample, depth + 1u, WHITE_NOISE);
-                // The mirror must leave the face on its own side, as a bounce does (a staircase's riser
-                // faces sideways, and the surface's mirror can point into it).
-                var away = water.reflected;
-                let into = dot(away, hit.normal);
-                if into < 0.0 {
-                    away -= 2.0 * into * hit.normal;
-                }
-                ray = leave(ray, hit, away);
+                // `water.reflected` is already on the face's side, as a bounce is (water.wgsl).
+                ray = leave(ray, hit, water.reflected);
                 continue;
             }
         }

@@ -2620,6 +2620,12 @@ impl Tracer {
         self.water_pin = Some(tier);
     }
 
+    /// Pins the water's tier, or lets the machine choose it again with `None` (the debug key and
+    /// `BHAYANAK_WATER_TIER`).
+    pub fn pin_water_tier(&mut self, tier: Option<WaterTier>) {
+        self.water_pin = tier;
+    }
+
     pub fn water_tier(&self) -> WaterTier {
         self.water_pin.unwrap_or_else(|| {
             WaterTier::for_machine(&machine::profile(), self.adapter_ray_queries)

@@ -285,7 +285,7 @@ fn draw(
 ) -> Result<(Image, Image), Box<dyn Error>> {
     let resolution = Resolution::scaled(settings.size, render::upscale::DEFAULT_SCALE);
     let mut gpu = Offscreen::with_resolution(resolution, &view.scene)?;
-    gpu.use_legacy_light();
+    view.light(&mut gpu);
     gpu.set_flat_ambient(lighting.flat);
     gpu.set_denoise(lighting.denoise);
     gpu.set_shadow_weight(lighting.shadow_weight);
@@ -315,7 +315,7 @@ fn converged_image(
     );
     let resolution = Resolution::scaled(settings.size, render::upscale::DEFAULT_SCALE);
     let mut gpu = Offscreen::with_resolution(resolution, &view.scene)?;
-    gpu.use_legacy_light();
+    view.light(&mut gpu);
     gpu.set_flat_ambient(false);
     gpu.set_denoise(denoise);
     gpu.set_shadow_weight(weight);

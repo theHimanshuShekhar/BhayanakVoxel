@@ -739,9 +739,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         gpu.set_weather(options.weather);
         gpu.set_water_time(options.water_time);
         gpu.set_water_wind(options.water_wind);
-        if let Some(tier) = options.water_tier {
-            gpu.set_water_tier(tier);
-        }
+        gpu.pin_water_tier(options.water_tier);
         if options.untinted {
             gpu.set_look(Look::HERO_B_UNTINTED);
         }
