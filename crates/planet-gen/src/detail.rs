@@ -350,6 +350,22 @@ impl Detail {
         total * scale(elevation, rough) + ridge * share * ridge_scale(rough)
     }
 
+    /// Bounds `(lowest, highest)` on [`Detail::height`] at one point where the map's fields are
+    /// `fields` (any size of Voxel, and no river's channel: see [`rivers::Near`]): the octaves'
+    /// extremes and the ridged layer's, scaled as the height scales them, so that where the
+    /// ground is calm they are a few metres, and not the whole [`REACH`] that holds at any point.
+    pub fn height_bounds_at(fields: Fields) -> (f64, f64) {
+        let (mut below, mut above) = (0.0, 0.0);
+        for o in OCTAVES {
+            let (down, up) = extent(o);
+            below += amplitude(o) * down;
+            above += amplitude(o) * up;
+        }
+        let kept = scale(fields.elevation, fields.rough);
+        let ridge = ridged::REACH * ridged_share(fields.elevation) * ridge_scale(fields.rough);
+        (below * kept - SLACK, above * kept + ridge + SLACK)
+    }
+
     /// Bounds `(lowest, highest)` on [`Detail::height`] at every point in the box that has
     /// `corners` among its corners (the hull of them), for a brick sampled `size` Voxels apart,
     /// where the map's fields are within `fields`.
@@ -960,6 +976,47 @@ mod tests {
             let len = crate::distance(d);
             d.map(|c| c / len * f64::from(SEA))
         })
+    }
+
+    /// The detail at a point is within [`Detail::height_bounds_at`] of the fields there, at every
+    /// size of Voxel and every height and roughness: the Plants' placement leaves out the ground
+    /// that the bounds say it is not at, so that a Plant is never left out that stands on it.
+    #[test]
+    fn the_height_is_within_the_bounds_that_the_fields_give_at_a_point() {
+        let detail = Detail::new(9, SEA);
+        let map = map();
+        let (mut checked, mut calm, mut whole) = (0, f64::INFINITY, 0.0f64);
+        for at in points() {
+            let radius = crate::distance(at);
+            for elevation in [-500.0, 0.0, 800.0, 3_000.0, 10_000.0, 30_000.0] {
+                for rough in [0.0, 0.3, 1.0] {
+                    let fields = Fields {
+                        elevation,
+                        rough,
+                        drainage: 0.0,
+                    };
+                    let (low, high) = Detail::height_bounds_at(fields);
+                    assert!(low <= 0.0 && high >= 0.0, "{low} {high}");
+                    if elevation == 800.0 && rough == 0.3 {
+                        calm = calm.min(high - low);
+                    }
+                    whole = whole.max(high - low);
+                    for size in [1.0, 2.0, 8.0, 128.0] {
+                        let h =
+                            detail.height(&map, at, radius, fields, size, &mut Cache::default());
+                        assert!(
+                            low <= h && h <= high,
+                            "{at:?} {fields:?} size {size}: {h} not in [{low}, {high}]"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 20_000, "{checked}");
+        // Where the ground is calm the bounds are a fraction of what holds anywhere.
+        assert!(calm < 0.4 * (REACH + REACH_DOWN), "{calm}");
+        assert!(whole <= REACH + REACH_DOWN, "{whole}");
     }
 
     #[test]

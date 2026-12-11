@@ -53,13 +53,14 @@
 //! The floats are `+ - * /`, `sqrt` and comparisons only (ADR 0003).
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use brick_store::{Material, VOXELS_PER_METRE};
 
 use super::crystals::{dot, minus, plus, unit};
 use super::*;
 use crate::caves::Dice;
+use crate::detail::Detail;
 use crate::rivers::Near;
 
 /// Metres to Voxels.
@@ -269,18 +270,40 @@ enum Shape {
 }
 
 impl Shape {
-    /// A sphere (centre, radius) that holds the shape at level 0.
-    fn sphere(&self) -> ([f64; 3], f64) {
+    /// A sphere (centre, radius) that holds the shape at level 0, `up` being the way up of the
+    /// tree's frame (the axis of a cone).
+    fn sphere(&self, up: [f64; 3]) -> ([f64; 3], f64) {
         match *self {
             Shape::Limb { a, ab, ra, rb, .. } => {
                 (plus(a, ab, 0.5), 0.5 * distance(ab) + ra.max(rb))
             }
             Shape::Blob { c, r } => (c, r[0].max(r[1]).max(r[2])),
+            // The least sphere on the axis that holds the apex and the base's rim: through both
+            // where the cone is taller than wide, and the base's own where it is not.
             Shape::Cone {
                 base,
                 height,
                 radius,
-            } => (base, (height * height + radius * radius).sqrt()),
+            } => {
+                if height > radius {
+                    let z = (height * height - radius * radius) / (2.0 * height);
+                    (plus(base, up, z), height - z)
+                } else {
+                    (base, radius)
+                }
+            }
+        }
+    }
+}
+
+impl Prim {
+    fn new(shape: Shape, up: [f64; 3], material: Material, leaf: bool, width: f64) -> Prim {
+        Prim {
+            shape,
+            sphere: shape.sphere(up),
+            material,
+            leaf,
+            width,
         }
     }
 }
@@ -288,6 +311,8 @@ impl Shape {
 #[derive(Clone, Copy, Debug)]
 struct Prim {
     shape: Shape,
+    /// A sphere that holds the shape at level 0: its centre and radius (see [`Shape::sphere`]).
+    sphere: ([f64; 3], f64),
     material: Material,
     leaf: bool,
     /// How wide the part is, in Voxels, which says at which levels it is there (1/8 of a Voxel).
@@ -399,48 +424,54 @@ impl<'a> Builder<'a> {
         let (pa, pb) = (self.at(a), self.at(b));
         self.track(a, ra, ra);
         self.track(b, rb, rb);
-        self.wood.push(Prim {
-            shape: Shape::Limb {
+        let up = self.frame[2];
+        self.wood.push(Prim::new(
+            Shape::Limb {
                 a: pa,
                 ab: minus(pb, pa),
                 ra: ra * M,
                 rb: rb * M,
                 rooted,
             },
+            up,
             material,
-            leaf: false,
-            width: (ra + rb) * M,
-        });
+            false,
+            (ra + rb) * M,
+        ));
     }
 
     /// A clump of leaves: an ellipsoid with the radii `r` (x, y, z) at `c`.
     fn blob(&mut self, c: [f64; 3], r: [f64; 3], material: Material) {
         self.track(c, r[0].max(r[1]), r[2]);
-        self.leaf.push(Prim {
-            shape: Shape::Blob {
+        let up = self.frame[2];
+        self.leaf.push(Prim::new(
+            Shape::Blob {
                 c: self.at(c),
                 r: r.map(|r| r * M),
             },
+            up,
             material,
-            leaf: true,
-            width: 2.0 * M * r[0].min(r[1]).min(r[2]),
-        });
+            true,
+            2.0 * M * r[0].min(r[1]).min(r[2]),
+        ));
     }
 
     /// A cone of leaves, apex up, from its base at `base`.
     fn cone(&mut self, base: [f64; 3], height: f64, radius: f64, material: Material) {
         self.track(base, radius, 0.0);
         self.track([base[0], base[1], base[2] + height], 0.0, 0.0);
-        self.leaf.push(Prim {
-            shape: Shape::Cone {
+        let up = self.frame[2];
+        self.leaf.push(Prim::new(
+            Shape::Cone {
                 base: self.at(base),
                 height: height * M,
                 radius: radius * M,
             },
+            up,
             material,
-            leaf: true,
-            width: 2.0 * M * radius,
-        });
+            true,
+            2.0 * M * radius,
+        ));
     }
 
     /// A random direction along the ground, in the frame's x and y.
@@ -868,7 +899,11 @@ impl Tree {
         live.clear();
         let slack = 3.0 * size;
         for (k, prim) in self.prims.iter().enumerate() {
-            let (c, r) = prim.shape.sphere();
+            // A part thinner than 1/8 of a Voxel is not there (see `parts_of`).
+            if size > 1.0 && prim.width * 8.0 < size {
+                continue;
+            }
+            let (c, r) = prim.sphere;
             let near = distance(std::array::from_fn(|a| c[a].clamp(low[a], high[a]) - c[a]));
             if near <= r + slack {
                 live.push(k);
@@ -923,23 +958,187 @@ impl Square for f64 {
 
 // ---- The sites ----------------------------------------------------------------------------
 
-/// How many cubes of sites with Plants a thread keeps, direct-mapped by the cube.
-const KEPT: usize = 4096;
+/// Cubes of sites along an axis of a block: the cache knows a block's cubes empty in one word,
+/// and has one ground range for the block, so that a brick's tall reach through the air and the
+/// rock (which have no Plants) is a hundred lookups and not thousands.
+const BLOCK: i32 = 4;
 
-/// How many cubes of sites without Plants a thread remembers, direct-mapped by the cube: most of
-/// the cubes a brick asks about are air or rock, and a Plant's reach is tall, so a brick asks
-/// about a hundred of them; a cube costs 32 bytes here and so 2 MiB a thread.
-const KEPT_EMPTY: usize = 1 << 16;
+/// What the cache of sites may hold in all, in bytes: a 128th of the machine's memory (see
+/// [`SiteBudget::of`]), from the floor (32 MiB: a low-end machine's 5 GiB gives 40 MiB) to the
+/// ceiling (512 MiB, which a machine with 64 GiB to use reaches). The cache is one for all the
+/// threads, since a cube of sites is what every brick near it reads, and not one for each.
+pub const SITE_MEMORY: (u64, u64) = (32 * machine::MIB, 512 * machine::MIB);
+
+/// What a cube of sites with Plants holds at most, in bytes, which [`SiteBudget`] counts the
+/// cubes it may keep by: the most that a cube of the test Planet's countries holds is under
+/// 6 KiB (a test holds it to this).
+pub const CUBE_BYTES: u64 = 8 * 1024;
+
+/// How many cubes and blocks of sites the cache keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SiteBudget {
+    /// Cubes with Plants, each [`CUBE_BYTES`].
+    pub cubes: usize,
+    /// Blocks of [`BLOCK`] cubed cubes, each a word of what is known of them.
+    pub blocks: usize,
+}
+
+impl SiteBudget {
+    /// The budget of a machine with `profile`: a 128th of its memory, held between
+    /// [`SITE_MEMORY`]'s floor and ceiling, seven eighths of it for the cubes' Plants and an eighth
+    /// for the blocks.
+    pub fn of(profile: &machine::Profile) -> SiteBudget {
+        let total = (profile.memory / 128).clamp(SITE_MEMORY.0, SITE_MEMORY.1);
+        SiteBudget {
+            cubes: (total * 7 / 8 / CUBE_BYTES) as usize,
+            blocks: (total / 8 / std::mem::size_of::<Option<Block>>() as u64) as usize,
+        }
+    }
+}
+
+/// What is known of the [`BLOCK`] cubed cubes of sites that start at `at` (in blocks): bit
+/// `x + 4 y + 16 z` of `known` is set for a cube whose sites have been made, and of `empty` if it
+/// has none.
+#[derive(Clone, Copy)]
+struct Block {
+    planet: u64,
+    at: [i32; 3],
+    known: u64,
+    empty: u64,
+}
 
 type Slot = Option<(u64, [i32; 3], Arc<Vec<Tree>>)>;
-type EmptySlot = Option<(u64, [i32; 3])>;
+
+/// How many parts the cache is cut into, each behind its own lock.
+const SHARDS: usize = 64;
+
+/// The cubes of sites with Plants, and what is known of the blocks, that every thread reads and
+/// makes: only a saving of work, since a cube is the same however it is got. Direct-mapped by
+/// the hash of the Planet and the cube, and the key is compared whole.
+struct Sites {
+    cubes: Vec<Mutex<Vec<Slot>>>,
+    blocks: Vec<Mutex<Vec<Option<Block>>>>,
+}
+
+impl Sites {
+    fn new(budget: SiteBudget) -> Sites {
+        let part = |n: usize| (n / SHARDS).max(4);
+        Sites {
+            cubes: (0..SHARDS)
+                .map(|_| Mutex::new(vec![None; part(budget.cubes)]))
+                .collect(),
+            blocks: (0..SHARDS)
+                .map(|_| Mutex::new(vec![None; part(budget.blocks)]))
+                .collect(),
+        }
+    }
+
+    /// The cache of this process, sized from the machine's profile when it is first used.
+    fn get() -> &'static Sites {
+        static SITES: OnceLock<Sites> = OnceLock::new();
+        SITES.get_or_init(|| Sites::new(SiteBudget::of(&machine::profile())))
+    }
+
+    /// The cube's Plants, if the cache has them.
+    fn cube(&self, id: u64, cube: [i32; 3]) -> Option<Arc<Vec<Tree>>> {
+        let (shard, at) = slot_of(
+            crate::hash(id, cube),
+            self.cubes.len(),
+            self.cubes[0].lock_len(),
+        );
+        locked(&self.cubes[shard])[at]
+            .as_ref()
+            .filter(|(planet, held, _)| *planet == id && *held == cube)
+            .map(|(.., made)| made.clone())
+    }
+
+    fn keep_cube(&self, id: u64, cube: [i32; 3], made: Arc<Vec<Tree>>) {
+        let (shard, at) = slot_of(
+            crate::hash(id, cube),
+            self.cubes.len(),
+            self.cubes[0].lock_len(),
+        );
+        locked(&self.cubes[shard])[at] = Some((id, cube, made));
+    }
+
+    fn block(&self, id: u64, at: [i32; 3]) -> Option<Block> {
+        let (shard, slot) = slot_of(
+            block_hash(id, at),
+            self.blocks.len(),
+            self.blocks[0].lock_len(),
+        );
+        locked(&self.blocks[shard])[slot].filter(|b| b.planet == id && b.at == at)
+    }
+
+    fn keep_block(&self, block: Block) {
+        let (shard, slot) = slot_of(
+            block_hash(block.planet, block.at),
+            self.blocks.len(),
+            self.blocks[0].lock_len(),
+        );
+        locked(&self.blocks[shard])[slot] = Some(block);
+    }
+}
+
+fn block_hash(id: u64, at: [i32; 3]) -> u64 {
+    crate::hash(id ^ BLOCK_SALT, at)
+}
+
+/// A lock's table length, for the shards all have the same.
+trait TableLen {
+    fn lock_len(&self) -> usize;
+}
+
+impl<T> TableLen for Mutex<Vec<T>> {
+    fn lock_len(&self) -> usize {
+        locked(self).len()
+    }
+}
+
+/// The lock of a shard, whether or not a thread that held it panicked: what it holds is only
+/// ever whole entries.
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The shard and the slot in it of `hash`.
+fn slot_of(hash: u64, shards: usize, slots: usize) -> (usize, usize) {
+    (
+        (hash % shards as u64) as usize,
+        (hash / shards as u64 % slots as u64) as usize,
+    )
+}
+
+const BLOCK_SALT: u64 = 0x7a1c_d4e9_3b52_f608;
 
 thread_local! {
-    /// The cubes of sites with Plants this thread made last. It only saves work: a cube is the
-    /// same however it is got.
-    static CUBES: RefCell<Vec<Slot>> = const { RefCell::new(Vec::new()) };
-    /// The cubes of sites that this thread found to have none, by Planet and cube.
-    static EMPTY: RefCell<Vec<EmptySlot>> = const { RefCell::new(Vec::new()) };
+    /// What the ground's detail and the rivers that this thread worked out last, shared by the
+    /// candidates it makes in a row: a cache only saves work, as [`detail::Cache`] says.
+    static SCRATCH: RefCell<detail::Cache> = RefCell::new(detail::Cache::default());
+}
+
+/// The block, along an axis, that holds the cube `c`.
+fn block_of(c: i32) -> i32 {
+    c.div_euclid(BLOCK)
+}
+
+/// The bit of a cube in its block's words.
+fn bit_of(cube: [i32; 3]) -> u32 {
+    let at = cube.map(|c| c.rem_euclid(BLOCK) as u32);
+    at[0] + 4 * at[1] + 16 * at[2]
+}
+
+/// The least and greatest distance from the centre of the points of the box from `low` to `high`.
+fn radii_of_box(low: [f64; 3], high: [f64; 3]) -> (f64, f64) {
+    let nearest: [f64; 3] = std::array::from_fn(|a| 0.0f64.clamp(low[a], high[a]));
+    let farthest: [f64; 3] = std::array::from_fn(|a| low[a].abs().max(high[a].abs()));
+    (distance(nearest), distance(farthest))
+}
+
+/// What is known of a block while a box is read, and whether it is to be kept again.
+struct State {
+    block: Block,
+    dirty: bool,
 }
 
 /// The index along an axis of the cube of sites that holds the coordinate `c`.
@@ -1001,18 +1200,38 @@ impl Planet {
     /// The ground at the direction `up` and what grows there: its height with the detail and the
     /// rivers' channels, the column's Biome, the map's slope, and whether the ground is snow.
     /// `None` where it is under water or bare rock that steep ground shows.
+    #[cfg(test)]
     fn plant_spot(&self, up: [f64; 3]) -> Option<Spot> {
         let (fields, blend) = self.map.fields_and_blend_at(up);
-        let mut cache = detail::Cache::default();
-        let relief = self.relief_at(up, 1.0, fields, 1.0, &mut cache);
+        self.plant_spot_with(up, fields, &blend, None, &mut detail::Cache::default())
+    }
+
+    /// [`Planet::plant_spot`] with the map's fields and blend at `up` already read, and, if `cube`
+    /// is the corner of a cube of sites, `None` before the rest is worked out if the ground there
+    /// is not in that cube (the anchor of a Plant is in its own cube).
+    fn plant_spot_with(
+        &self,
+        up: [f64; 3],
+        fields: crate::world_map::Fields,
+        blend: &crate::world_map::Blend,
+        cube: Option<[f64; 3]>,
+        cache: &mut detail::Cache,
+    ) -> Option<Spot> {
+        let relief = self.relief_at(up, 1.0, fields, 1.0, cache);
         let height = fields.elevation + relief.offset;
         if height < LAND_MIN || relief.water > height {
             return None;
         }
         let radius = self.shape.sea + height;
         let anchor = up.map(|u| u * radius);
+        if let Some(low) = cube {
+            let cell = f64::from(SITE_CELL);
+            if (0..3).any(|a| anchor[a] < low[a] || anchor[a] >= low[a] + cell) {
+                return None;
+            }
+        }
         let mut column = Column::new(
-            &blend,
+            blend,
             &self.mixer,
             anchor,
             radius,
@@ -1020,7 +1239,7 @@ impl Planet {
             height,
             relief.bank,
             None,
-            &mut cache,
+            cache,
         );
         let biome = column.biome();
         let top = column.material(0.5);
@@ -1041,69 +1260,116 @@ impl Planet {
     }
 
     /// The cubes of sites from the one with `low` to the one with `high`: each as the Plants that
-    /// are anchored in it, those cubes that have any.
+    /// are anchored in it, those cubes that have any, in the order of the cubes (x fastest, then y,
+    /// then z).
     fn trees_in_box(&self, low: [f64; 3], high: [f64; 3]) -> Vec<Arc<Vec<Tree>>> {
+        self.trees_in_box_from(Sites::get(), low, high)
+    }
+
+    /// [`Planet::trees_in_box`] through the cache `sites`.
+    fn trees_in_box_from(
+        &self,
+        sites: &Sites,
+        low: [f64; 3],
+        high: [f64; 3],
+    ) -> Vec<Arc<Vec<Tree>>> {
         let (first, last) = (low.map(cube_of), high.map(cube_of));
+        let id = self.caves.id();
+        // What is known of each block the box touches, in the order of the blocks.
+        let (b0, b1) = (first.map(block_of), last.map(block_of));
+        let count = [0, 1, 2].map(|a| (b1[a] - b0[a] + 1) as usize);
+        let mut blocks = Vec::with_capacity(count[0] * count[1] * count[2]);
+        for z in b0[2]..=b1[2] {
+            for y in b0[1]..=b1[1] {
+                for x in b0[0]..=b1[0] {
+                    blocks.push(self.block_state(sites, id, [x, y, z]));
+                }
+            }
+        }
         let mut cubes = Vec::new();
         for z in first[2]..=last[2] {
             for y in first[1]..=last[1] {
                 for x in first[0]..=last[0] {
-                    if let Some(trees) = self.trees_in([x, y, z]) {
-                        cubes.push(trees);
+                    let cube = [x, y, z];
+                    let at = cube.map(block_of);
+                    let state = &mut blocks[((at[2] - b0[2]) as usize * count[1]
+                        + (at[1] - b0[1]) as usize)
+                        * count[0]
+                        + (at[0] - b0[0]) as usize];
+                    let bit = 1u64 << bit_of(cube);
+                    if state.block.empty & bit != 0 {
+                        continue;
                     }
+                    let kept = if state.block.known & bit != 0 {
+                        sites.cube(id, cube)
+                    } else {
+                        None
+                    };
+                    let trees = match kept {
+                        Some(trees) => trees,
+                        None => {
+                            let made = self.make_trees(cube);
+                            state.block.known |= bit;
+                            state.dirty = true;
+                            if made.is_empty() {
+                                state.block.empty |= bit;
+                                continue;
+                            }
+                            let made = Arc::new(made);
+                            sites.keep_cube(id, cube, made.clone());
+                            made
+                        }
+                    };
+                    cubes.push(trees);
                 }
             }
+        }
+        for state in blocks.iter().filter(|s| s.dirty) {
+            sites.keep_block(state.block);
         }
         cubes
     }
 
-    /// The Plants anchored in the cube `cube` of sites, from this thread's kept cubes or made:
-    /// `None` if there are none.
-    fn trees_in(&self, cube: [i32; 3]) -> Option<Arc<Vec<Tree>>> {
-        let id = self.caves.id();
-        let hash = crate::hash(id, cube);
-        let at = (hash % KEPT as u64) as usize;
-        let kept = CUBES.with(|kept| {
-            kept.borrow()
-                .get(at)
-                .and_then(Option::as_ref)
-                .filter(|(planet, held, _)| *planet == id && *held == cube)
-                .map(|(.., made)| made.clone())
-        });
-        if kept.is_some() {
-            return kept;
+    /// What is known of the block at `at`, from the cache or made: a block that the ground cannot
+    /// be in, by the bounds that a brick is decided by, has every cube known to be empty.
+    fn block_state(&self, sites: &Sites, id: u64, at: [i32; 3]) -> State {
+        if let Some(block) = sites.block(id, at) {
+            return State {
+                block,
+                dirty: false,
+            };
         }
-        let none = (hash >> 20) as usize % KEPT_EMPTY;
-        let known_empty = EMPTY.with(|empty| {
-            empty
-                .borrow()
-                .get(none)
-                .is_some_and(|slot| *slot == Some((id, cube)))
-        });
-        if known_empty {
-            return None;
+        let none = !self.block_may_hold(at);
+        let block = Block {
+            planet: id,
+            at,
+            known: if none { !0 } else { 0 },
+            empty: if none { !0 } else { 0 },
+        };
+        State { block, dirty: true }
+    }
+
+    /// Whether a Plant may be anchored in the block of cubes at `at` (in blocks): the ground over
+    /// it, by the bounds on the Planet's ground (the detail's, the map's and the channels'), is
+    /// within a cube's reach (the slack of a candidate's own test) of the block's radii.
+    fn block_may_hold(&self, at: [i32; 3]) -> bool {
+        let cell = f64::from(SITE_CELL);
+        let low = at.map(|b| f64::from(b * BLOCK) * cell);
+        let high = low.map(|c| c + f64::from(BLOCK) * cell);
+        let (near, far) = radii_of_box(low, high);
+        // Nothing grows at the origin (see `make_trees`), and the bounds are of directions.
+        if far < cell * 2.0 {
+            return false;
         }
-        let made = self.make_trees(cube);
-        if made.is_empty() {
-            EMPTY.with(|empty| {
-                let mut empty = empty.borrow_mut();
-                if empty.is_empty() {
-                    empty.resize(KEPT_EMPTY, None);
-                }
-                empty[none] = Some((id, cube));
-            });
-            None
-        } else {
-            let made = Arc::new(made);
-            CUBES.with(|kept| {
-                let mut kept = kept.borrow_mut();
-                if kept.is_empty() {
-                    kept.resize(KEPT, None);
-                }
-                kept[at] = Some((id, cube, made.clone()));
-            });
-            Some(made)
+        if near < self.sea_radius() / 2.0 {
+            return true;
         }
+        let corners = Self::box_points(low, high);
+        let (under, over) = self.ground_range(&corners, 1.0);
+        let slack = 2.0;
+        !(far < self.shape.sea + under - slack
+            || near > self.shape.sea + over + slack
+            || self.shape.sea + over + slack < self.shape.sea + LAND_MIN)
     }
 
     /// Makes the Plants anchored in the cube: nothing in it depends on the order it is asked in,
@@ -1114,14 +1380,23 @@ impl Planet {
         if distance(low) < f64::from(SITE_CELL) * 2.0 {
             return Vec::new();
         }
-        (0..SLOTS)
-            .filter_map(|slot| self.tree_candidate(cube, low, slot))
-            .collect()
+        SCRATCH.with(|scratch| {
+            let cache = &mut *scratch.borrow_mut();
+            (0..SLOTS)
+                .filter_map(|slot| self.tree_candidate(cube, low, slot, cache))
+                .collect()
+        })
     }
 
     /// The Plant of the candidate `slot` of the cube `cube` of sites (`low` its corner), if the
     /// candidate is one (see the module's text).
-    fn tree_candidate(&self, cube: [i32; 3], low: [f64; 3], slot: u64) -> Option<Tree> {
+    fn tree_candidate(
+        &self,
+        cube: [i32; 3],
+        low: [f64; 3],
+        slot: u64,
+        cache: &mut detail::Cache,
+    ) -> Option<Tree> {
         let mut dice = Dice {
             seed: self.map.seed() ^ SITE_SALT ^ slot.wrapping_mul(0x9e37_79b9_7f4a_7c15),
             cube,
@@ -1138,7 +1413,8 @@ impl Planet {
         if weight * (far - near) >= cell {
             return None;
         }
-        let ground = self.shape.sea + self.map.elevation_at(up);
+        let fields = self.map.fields_at(up);
+        let ground = self.shape.sea + fields.elevation;
         let slack = f64::from(DETAIL_REACH) + 2.0;
         if far < ground - slack
             || near > ground + slack
@@ -1146,7 +1422,24 @@ impl Planet {
         {
             return None;
         }
-        let (_, blend) = self.map.fields_and_blend_at(up);
+        // The ground at `up` is within the detail's bounds at the map's fields of the map's
+        // elevation, and the channels' of the rivers and lakes that reach it (the bounds that a
+        // brick is decided by): a few metres where the ground is calm, and not the whole reach of
+        // the detail. A cube that the ground cannot be in is left out here, before its height is
+        // worked out (the dearest part of a candidate).
+        let (down, above) = Detail::height_bounds_at(fields);
+        let (under, over) = match cache
+            .near(&self.map, up, 1.0)
+            .map(|near| near.bounds(&[up], (fields.elevation, fields.elevation), (down, above)))
+        {
+            Some(b) if b.reached => (b.low, b.high),
+            _ => (fields.elevation + down, fields.elevation + above),
+        };
+        let (under, over) = (self.shape.sea + under - 2.0, self.shape.sea + over + 2.0);
+        if far < under || near > over || over < self.shape.sea + LAND_MIN {
+            return None;
+        }
+        let (fields, blend) = self.map.fields_and_blend_at(up);
         let table = biomes::table();
         let most = blend
             .biomes
@@ -1157,7 +1450,7 @@ impl Planet {
         if pick >= most * 1.3 {
             return None;
         }
-        let spot = self.plant_spot(up)?;
+        let spot = self.plant_spot_with(up, fields, &blend, Some(low), cache)?;
         let anchor = spot.anchor;
         if (0..3).any(|a| anchor[a] < low[a] || anchor[a] >= low[a] + cell) {
             return None;
@@ -1743,6 +2036,148 @@ pub(super) mod tests {
         let whole = planet.plant_sites(low, high);
         assert!(whole.len() > 50);
         assert_eq!(a.len() + b.len(), whole.len());
+    }
+
+    /// The cubes with Plants of the box, made one by one with nothing kept and no block's bounds:
+    /// what the cache and the blocks must give back.
+    fn every_cube_of(planet: &Planet, low: [f64; 3], high: [f64; 3]) -> Vec<Vec<PlantSite>> {
+        let (first, last) = (low.map(cube_of), high.map(cube_of));
+        let mut found = Vec::new();
+        for z in first[2]..=last[2] {
+            for y in first[1]..=last[1] {
+                for x in first[0]..=last[0] {
+                    let made = planet.make_trees([x, y, z]);
+                    if !made.is_empty() {
+                        found.push(made.iter().map(Tree::site).collect());
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_blocks_leave_out_no_cube_that_has_a_plant() {
+        let planet = planet();
+        let mut with_trees = 0;
+        // Boxes round the ground of every country, and tall ones that are mostly air and rock:
+        // the blocks that the ground's bounds rule out are only cubes without Plants.
+        for (k, &(low, high)) in scan().boxes.iter().enumerate() {
+            let tall = if k % 3 == 0 { 4000.0 } else { 0.0 };
+            let (low, high) = (low.map(|c| c - tall), high.map(|c| c + tall));
+            let want = every_cube_of(planet, low, high);
+            let got: Vec<Vec<PlantSite>> = planet
+                .trees_in_box(low, high)
+                .iter()
+                .map(|cube| cube.iter().map(Tree::site).collect())
+                .collect();
+            assert_eq!(got, want, "box {k}");
+            // And again, from the cache.
+            let again: Vec<Vec<PlantSite>> = planet
+                .trees_in_box(low, high)
+                .iter()
+                .map(|cube| cube.iter().map(Tree::site).collect())
+                .collect();
+            assert_eq!(again, want, "box {k}, kept");
+            with_trees += want.len();
+        }
+        assert!(with_trees > 500, "{with_trees} cubes with Plants");
+    }
+
+    #[test]
+    fn a_cache_too_small_to_hold_a_box_gives_the_same_cubes() {
+        let planet = planet();
+        let tiny = Sites::new(SiteBudget {
+            cubes: SHARDS,
+            blocks: SHARDS,
+        });
+        let sites = |cubes: Vec<Arc<Vec<Tree>>>| -> Vec<Vec<PlantSite>> {
+            cubes
+                .iter()
+                .map(|c| c.iter().map(Tree::site).collect())
+                .collect()
+        };
+        let mut all = 0;
+        for &(low, high) in scan().boxes.iter().take(6) {
+            let (low, high) = (low.map(|c| c - 1500.0), high.map(|c| c + 1500.0));
+            let want = sites(planet.trees_in_box(low, high));
+            assert_eq!(sites(planet.trees_in_box_from(&tiny, low, high)), want);
+            // Twice, since the second time is read from what the first left, and what it evicted.
+            assert_eq!(sites(planet.trees_in_box_from(&tiny, low, high)), want);
+            all += want.len();
+        }
+        assert!(
+            all > 3 * SHARDS,
+            "{all} cubes with Plants, a cache of {SHARDS}"
+        );
+    }
+
+    #[test]
+    fn the_cache_of_sites_is_sized_from_the_machine_between_a_floor_and_a_ceiling() {
+        let of = |memory| {
+            SiteBudget::of(&machine::Profile {
+                memory,
+                ..machine::Profile::LOW_END
+            })
+        };
+        let bytes = |b: SiteBudget| b.cubes as u64 * CUBE_BYTES;
+        // The low-end machine: its 5 GiB gives 40 MiB, and never less than the floor.
+        let low = of(machine::Profile::LOW_END.memory);
+        assert!(bytes(low) >= SITE_MEMORY.0 * 3 / 4, "{low:?}");
+        assert!(bytes(low) <= SITE_MEMORY.0 * 2, "{low:?}");
+        assert_eq!(
+            of(1),
+            of(machine::MIB),
+            "less memory than the floor is the floor"
+        );
+        // More memory gives more, to the ceiling, and no more.
+        let mid = of(16 * machine::GIB);
+        let high = of(64 * machine::GIB);
+        let huge = of(1024 * machine::GIB);
+        assert!(
+            low.cubes < mid.cubes && mid.cubes <= high.cubes,
+            "{low:?} {mid:?} {high:?}"
+        );
+        assert_eq!(high, huge, "the ceiling");
+        assert!(bytes(huge) <= SITE_MEMORY.1, "{huge:?}");
+        // A cube of Plants holds what [`CUBE_BYTES`] says, with room: the trees of a cube of the
+        // forests' densest Biome, with their shapes.
+        let planet = planet();
+        let most = scan()
+            .boxes
+            .iter()
+            .flat_map(|&(low, high)| every_cube_of_trees(planet, low, high))
+            .map(|cube| {
+                cube.iter()
+                    .map(|t| {
+                        t.prims.capacity() * std::mem::size_of::<Prim>()
+                            + std::mem::size_of::<Tree>()
+                    })
+                    .sum::<usize>()
+            })
+            .max()
+            .unwrap();
+        eprintln!("the most that a cube with Plants holds: {most} bytes");
+        assert!(
+            most as u64 <= CUBE_BYTES,
+            "{most} bytes of a cube with Plants"
+        );
+    }
+
+    fn every_cube_of_trees(planet: &Planet, low: [f64; 3], high: [f64; 3]) -> Vec<Vec<Tree>> {
+        let (first, last) = (low.map(cube_of), high.map(cube_of));
+        let mut found = Vec::new();
+        for z in first[2]..=last[2] {
+            for y in first[1]..=last[1] {
+                for x in first[0]..=last[0] {
+                    let made = planet.make_trees([x, y, z]);
+                    if !made.is_empty() {
+                        found.push(made);
+                    }
+                }
+            }
+        }
+        found
     }
 
     fn planets_hash_of_nothing() -> u64 {
