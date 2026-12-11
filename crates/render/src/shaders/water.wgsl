@@ -27,7 +27,8 @@ const FOAM_WHITE = vec3<f32>(0.95, 0.97, 0.98);
 struct WaterSurface {
     // The animated normal (the face's where the surface is not an up face).
     normal: vec3<f32>,
-    // The mirrored direction of the view about it, kept above the face.
+    // The mirrored direction of the view about it, kept above the surface (a ray that leaves the face
+    // along it must still be kept to the face's side: pathtrace.wgsl).
     reflected: vec3<f32>,
     // The share of the light that the surface mirrors, less the foam's (the foam is a diffuse white).
     fresnel: f32,
@@ -104,14 +105,16 @@ fn water_foam(hit: Hit, up: vec3<f32>, tile_point: vec2<f32>, time: f32) -> f32 
 // The first hit on water, the one function both views take it from: the animated normal (the waves and
 // the river's flow at the water time, the wind and the tier's layers), the Fresnel term with the Material's
 // index of refraction, the mirrored direction and the foam. `ray` is the ray that found `hit`, whose
-// `position` is set. A hit on a face that does not point up (a river's bank wall, a fall's side) keeps
-// the face's normal and gets no foam.
+// `position` is set. A face that looks down keeps its normal and gets no foam.
 fn water_surface(ray: Ray, hit: Hit) -> WaterSurface {
     var surface: WaterSurface;
     surface.normal = hit.normal;
     surface.foam = 0.0;
     let up = water_surface_up(hit);
-    let tilt_ok = dot(hit.normal, up) > 0.5;
+    // The surface is the Planet's, not the Voxels': a sea on a sphere is a staircase whose risers are
+    // side faces, and a riser that kept its face's normal would be a band of another colour. Only a
+    // face that looks down (the water seen from under it) keeps the face's.
+    let tilt_ok = dot(hit.normal, up) > -0.2;
     let time = frame.water.x;
     if tilt_ok {
         let word = water_read(hit.water, water_metres_over_sea(hit));
@@ -125,10 +128,11 @@ fn water_surface(ray: Ray, hit: Hit) -> WaterSurface {
     }
     let ior = materials[hit.material * RECORD_VEC4S + 3u].y;
     var reflected = reflect(ray.dir, surface.normal);
-    // The tilted normal can send the mirror below the face: keep it to the face's side.
-    let below = dot(reflected, hit.normal);
+    // The tilted normal can send the mirror below the surface: keep it to the surface's side (the
+    // Planet's up, not the face's: a riser of the sea's staircase is a side face).
+    let below = dot(reflected, up);
     if below < 0.0 {
-        reflected -= 2.0 * below * hit.normal;
+        reflected -= 2.0 * below * up;
     }
     surface.reflected = reflected;
     surface.fresnel = water_fresnel(ray.dir, surface.normal, ior) * (1.0 - surface.foam);
