@@ -2266,6 +2266,35 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn the_coarse_bricks_of_a_forest_are_the_same_at_1_4_and_all_threads_up_to_the_last_level() {
+        let site = scan()
+            .sites
+            .iter()
+            .find(|s| s.kind == Kind::Broadleaf)
+            .unwrap();
+        let mut coords = Vec::new();
+        for level in 5..=MAX_LEVEL + 1 {
+            let centre = brick_of(on_trunk(site), level);
+            for (x, y, z) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, -1, 0)] {
+                coords.push((
+                    level,
+                    BrickCoord([centre.0[0] + x, centre.0[1] + y, centre.0[2] + z]),
+                ));
+            }
+        }
+        let hashes = |threads: usize| {
+            machine::par_pieces(coords.len(), threads, |i| {
+                let (level, coord) = coords[i];
+                planet().coarse_brick(level, coord).content_hash()
+            })
+        };
+        let alone = hashes(1);
+        for threads in [4, machine::threads(), 3 * machine::threads()] {
+            assert_eq!(hashes(threads), alone, "{threads} threads");
+        }
+    }
+
     /// The share of the ground in the box round the ground in the direction `up` that has leaves
     /// above it, seen from straight above: a grid of `n` by `n` places `step` Voxels apart, each
     /// looked at every metre of height from 3 m to the reach, at Voxels a metre wide.
