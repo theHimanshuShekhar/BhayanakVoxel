@@ -392,11 +392,13 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
     // The loader is slow enough that some of the rays are on a stand-in, and fast enough that
     // not all of them are.
     assert!(coarser > 0 && coarser < hits, "{coarser} of {hits}");
-    // The Plants that a stand-in above the last level with shapes does not have are a few of the
-    // rays, not a forest gone: a sixth of those that hit (8 % measured) (the bands are squeezed (`D0`) here, so
-    // a level 8 stand-in is 160 m away, where the real one is 13 km).
+    // The Plants that a stand-in above the last level with shapes does not have, or that a stand-in
+    // coarser than the oracle's brick (a catch-up) has dropped, are a few of the rays, not a forest
+    // gone: a twentieth of those that hit (1.1 % measured at the last level 8; 8.3 % at 7, which
+    // is why the owner's far trees go to 8). The bands are squeezed (`D0`) here, so a level 9
+    // stand-in is 330 m away, where the real one is 26 km.
     println!("walk: {missed} Plants missed of {hits} hits, {coarser} on a stand-in");
-    assert!(missed * 6 <= hits, "{missed} Plants missed of {hits} hits");
+    assert!(missed * 20 <= hits, "{missed} Plants missed of {hits} hits");
     // Left alone it finishes, and then the picture is the oracle's.
     while !loader.idle(&scene) {
         loader.pump(&mut store, &mut scene, camera.position, 200);
@@ -433,7 +435,7 @@ fn a_settled_scene_has_every_plant_that_a_finer_one_has_up_to_the_last_level_wit
     // The game's rule, scaled (`D0` here, 51.4 m there), with the scene made whole and the camera
     // still. The oracle is the same rule at four times the distance: two levels finer all round.
     // What it has that the scene does not is what a coarser brick drops, and no ray that hits a
-    // Plant in the oracle may miss it in a brick of level 7 or finer (`compare` fails on it). The
+    // Plant in the oracle may miss it in a brick of level `PLANT_MAX_LEVEL` (8) or finer (`compare` fails on it). The
     // Plants that are missed are above that, where the canopy tints the ground (ADR 0002).
     let store = oracle_store();
     let camera = camera_at(0.0);
