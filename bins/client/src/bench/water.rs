@@ -136,6 +136,8 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
         size,
         weather: render::Weather::Clear,
         water_time: WATER_TIME,
+        water_wind: None,
+        water_tier: None,
         untinted: false,
     };
     let mut cases = Vec::new();

@@ -5,7 +5,10 @@
 //!
 //! These run on lavapipe in CI. Needs a Vulkan device.
 
+mod common;
+
 use brick_store::{BrickStore, Material, VoxelCoord};
+use common::{PRIMARY, REFERENCE, check_golden};
 use materials::MaterialTable;
 use render::{Camera, Offscreen, ReferenceOptions, Resolution, Scene, Sun, WaterTier};
 
@@ -282,4 +285,42 @@ fn foam_shows_along_a_shore_within_30_m_and_not_in_open_water_or_beyond() {
     let beyond = row_max(&far);
     eprintln!("whiteness beyond 30 m: {beyond:.3}");
     assert!(beyond < 0.3, "foam beyond 30 m: {beyond}");
+}
+
+/// A lake of 120 by 120 Voxels with a bank of rock that stands above it on one side, seen from the
+/// water's level with the sun low behind the bank's far side: waves, glints, the sky in the water and
+/// the foam along the shore, at a pinned time, a pinned wind and the floor's tier.
+fn the_golden_shore() -> (Scene, Camera) {
+    let mut store = BrickStore::new();
+    slab(&mut store, WATER, -60, 60, 8);
+    for x in 20..60 {
+        for z in -60..60 {
+            for y in 0..12 {
+                store.set(VoxelCoord([x, y, z]), Some(ROCK));
+            }
+        }
+    }
+    (
+        Scene::new(&store, None),
+        Camera::looking_at([4.0, 11.0, 20.0], [14.0, 8.0, -4.0]),
+    )
+}
+
+#[test]
+fn the_waves_the_glints_and_the_foam_are_in_the_approved_golden_images() {
+    // One golden for each view, so that a change to either's water is seen: the lit image of Primary,
+    // and the Reference's mean of 16 samples (which follows the mirror, so it shows the bank in the
+    // water, which Primary's floor does not).
+    let (scene, camera) = the_golden_shore();
+    let mut gpu = Offscreen::new(192, 108, &scene).unwrap();
+    gpu.set_water_tier(WaterTier::FLOOR);
+    gpu.set_water_wind(Some([9.0, 0.0, 3.0]));
+    gpu.set_water_time(137.0);
+    gpu.set_sun(Sun::from_angles(2.6, 0.3, 0.04));
+    check_golden("water_shore_192x108.png", &gpu.render(&camera), &PRIMARY);
+    check_golden(
+        "water_shore_reference_192x108_16spp.png",
+        &gpu.render_reference(&camera, 16),
+        &REFERENCE,
+    );
 }

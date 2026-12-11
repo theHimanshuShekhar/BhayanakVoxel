@@ -161,7 +161,7 @@ mod tests {
         assert_eq!(WaterTier::CEILING.reflection, Reflection::Traced);
         // The bank has the layers the ceiling asks for, and the floor's are among them.
         assert!(WaterTier::CEILING.wave_layers as usize <= WAVE_BANK.len());
-        assert!(WaterTier::FLOOR.wave_layers <= WaterTier::CEILING.wave_layers);
+        const { assert!(WaterTier::FLOOR.wave_layers <= WaterTier::CEILING.wave_layers) };
     }
 
     #[test]

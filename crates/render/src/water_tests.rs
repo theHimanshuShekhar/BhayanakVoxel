@@ -134,14 +134,16 @@ fn run(cases: &[Case]) -> Vec<([f32; 3], f32)> {
     });
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default()); // untimed: a shader unit test with its own submit
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups((cases.len() as u32).div_ceil(64), 1, 1);
     }
     let bytes = read_buffer(&device, &queue, encoder, &output, size);
     bytemuck::cast_slice::<u8, f32>(&bytes)
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|w| ([w[0], w[1], w[2]], w[3]))
         .collect()
 }
@@ -409,7 +411,7 @@ fn the_fresnel_term_is_schlicks_for_water() {
     let (_, f) = run(&[up])[0];
     // 45 degrees onto a flat surface: r0 + (1 - r0) (1 - cos)^5 with r0 = ((1.33 - 1)/(2.33))^2.
     let r0 = ((1.33f32 - 1.0) / 2.33).powi(2);
-    let want = r0 + (1.0 - r0) * (1.0 - 0.7071f32).powi(5);
+    let want = r0 + (1.0 - r0) * (1.0 - std::f32::consts::FRAC_1_SQRT_2).powi(5);
     // The waves tilt the normal a little, so it is near.
     assert!((f - want).abs() < 0.03, "{f} against {want}");
     assert!(r0 > 0.019 && r0 < 0.021);
