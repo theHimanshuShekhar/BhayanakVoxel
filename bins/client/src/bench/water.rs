@@ -52,7 +52,7 @@ pub struct CaseReport {
     pub water_entry_bytes: usize,
     /// The water tier's D in metres, the bricks the scene draws at the place (each is a box on the
     /// hardware path), and the MiB of the scene's two buffers in use (ADR 0014, ticket 3a).
-    pub water_depth_m: u32,
+    pub water_depth_m: f64,
     pub drawn_bricks: usize,
     pub scene_used_mib: f64,
     /// The whole profiler frame's GPU time, and each pass's.
@@ -72,7 +72,7 @@ impl CaseReport {
             frames: 0,
             water_entries: 0,
             water_entry_bytes: 0,
-            water_depth_m: 0,
+            water_depth_m: 0.0,
             drawn_bricks: 0,
             scene_used_mib: 0.0,
             gpu_total: Stats::of(&[]),
@@ -186,7 +186,7 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
             frames,
             water_entries: placed.water_entries,
             water_entry_bytes: placed.water_bytes,
-            water_depth_m: crate::water_tier().depth_m,
+            water_depth_m: planet.water_reach_metres(),
             drawn_bricks: placed.drawn_bricks,
             scene_used_mib: scene_mib(placed.scene_words),
             gpu_total: Stats::of(&total),

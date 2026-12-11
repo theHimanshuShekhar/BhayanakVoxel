@@ -501,3 +501,47 @@ fn an_edit_beside_a_lakes_bed_within_reach_reads_through_the_neighbour_at_both_t
 fn an_edit_beside_a_rivers_bed_within_reach_reads_through_the_neighbour_at_both_tiers() {
     edits_beside_the_bed(Kind::River);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The sea ice: a case that ticket 3b has to settle (`docs/water.md`, open questions).
+
+/// Under a polar sea's ice the top 60 cm of the sea is ice, and a brick across its lower edge is
+/// ice over water: not clear water (`clear_water` is false), though the sea proof still says that
+/// it is solid all the way down (`solid_below`) and it is within reach of the surface. Ticket 3a
+/// treats it as it treats any mixed brick of water: it does not un-bury the bed beside it, so a
+/// bed brick that touches only such a brick is not made. Water is opaque until 3b, which has to
+/// count this brick as water within reach once the water is seen through.
+#[test]
+fn a_brick_across_the_edge_of_a_polar_seas_ice_is_solid_and_in_reach_and_not_clear_water() {
+    let d = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
+    let sea = planet().sea_radius();
+    let planet_with_reach = at_reach(2.0);
+    let (mut edge, mut clear) = (0, 0);
+    for step in 0..400 {
+        let radius = sea - 40.0 + f64::from(step) * 0.25;
+        let coord = brick_at(d, radius, 0);
+        let brick = planet().generate(0, coord);
+        let only_water_and_ice = |brick: &Brick| match brick.view() {
+            BrickView::Air => false,
+            BrickView::Solid(m) => m == WATER || m == ICE,
+            BrickView::Mixed { palette, .. } => palette.iter().all(|&m| m == WATER || m == ICE),
+        };
+        if !only_water_and_ice(&brick) {
+            continue;
+        }
+        let has_ice = !is_clear_water(&brick) && brick != Brick::AIR;
+        if has_ice && planet().solid_below(0, coord) {
+            edge += 1;
+            assert!(!planet().clear_water(0, coord), "{coord:?}");
+            assert!(
+                planet_with_reach.water_surface_in_reach(0, coord),
+                "{coord:?}"
+            );
+        } else if is_clear_water(&brick) {
+            clear += 1;
+            assert!(planet().clear_water(0, coord), "{coord:?}");
+        }
+    }
+    assert!(edge > 0, "no brick of ice and water on the sea");
+    assert!(clear > 0, "no brick of clear water under the ice");
+}

@@ -478,59 +478,131 @@ struct Ground {
     took: Duration,
 }
 
-/// The environment variable that pins the water tier (`floor` or `ceiling`), for the look-dev and
-/// the benches: the machine's own otherwise ([`render::WaterTier::for_machine`]). `none` is no reach
-/// at all, as before ticket 3a, for the benches' before-numbers.
+/// The environment variable that pins the water tier ([`WaterPin`]).
 const WATER_TIER_VARIABLE: &str = "BHAYANAK_WATER_TIER";
 
-/// The water tier for a machine whose adapter has ray queries or not (`adapter_ray_queries`), and a
-/// pin from the environment (`pinned`): the pin if it names a tier, else the machine's own.
-fn water_tier_for(
-    profile: &machine::Profile,
-    adapter_ray_queries: bool,
-    pinned: Option<&str>,
-) -> render::WaterTier {
-    match pinned {
-        Some("floor") => render::WaterTier::FLOOR,
-        Some("ceiling") => render::WaterTier::CEILING,
-        _ => render::WaterTier::for_machine(profile, adapter_ray_queries),
+/// What `BHAYANAK_WATER_TIER` says of the water tier (ADR 0014): the machine's own, one of the two
+/// tiers, or no reach at all, for the benches' before-numbers (the Planet as before ticket 3a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WaterPin {
+    Machine,
+    Floor,
+    Ceiling,
+    None,
+}
+
+impl WaterPin {
+    /// The pin that `text` names, if it names one.
+    pub(crate) fn parse(text: &str) -> Option<WaterPin> {
+        match text {
+            "machine" => Some(WaterPin::Machine),
+            "floor" => Some(WaterPin::Floor),
+            "ceiling" => Some(WaterPin::Ceiling),
+            "none" => Some(WaterPin::None),
+            _ => None,
+        }
+    }
+
+    /// The pin of this run, read once: an unset variable is the machine's, and a value that names
+    /// no pin is a warning and the machine's too (a typo must not pass for a pin).
+    pub(crate) fn of_the_run() -> WaterPin {
+        static PIN: std::sync::OnceLock<WaterPin> = std::sync::OnceLock::new();
+        *PIN.get_or_init(|| match std::env::var(WATER_TIER_VARIABLE) {
+            Err(_) => WaterPin::Machine,
+            Ok(text) => WaterPin::parse(&text).unwrap_or_else(|| {
+                eprintln!(
+                    "warning: {WATER_TIER_VARIABLE}={text:?} is not machine, floor, ceiling or none; \
+                     the machine's own tier is used"
+                );
+                WaterPin::Machine
+            }),
+        })
+    }
+
+    /// The tier this pin gives, `machine` being the machine's own, asked only if the pin leaves it
+    /// to the machine. `None` is no reach.
+    pub(crate) fn tier(
+        self,
+        machine: impl FnOnce() -> render::WaterTier,
+    ) -> Option<render::WaterTier> {
+        match self {
+            WaterPin::Machine => Some(machine()),
+            WaterPin::Floor => Some(render::WaterTier::FLOOR),
+            WaterPin::Ceiling => Some(render::WaterTier::CEILING),
+            WaterPin::None => None,
+        }
     }
 }
 
-/// Whether the adapter has ray queries, asked of the adapter once (see
-/// [`render::adapter_has_ray_queries`]): the window's adapter is the same one, and the Planet is
-/// made while the window comes up, so the tier is known when it is needed, and not guessed.
-fn adapter_ray_queries() -> bool {
-    static ADAPTER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ADAPTER.get_or_init(render::adapter_has_ray_queries)
+/// How deep the bed is drawn under water for `tier` (`None`: not at all), in metres.
+pub(crate) fn reach_metres(tier: Option<render::WaterTier>) -> f64 {
+    tier.map_or(0.0, |tier| tier.depth())
 }
 
-/// The water tier of this run (ADR 0014): what the generator makes of the bed under water, so it
-/// is read once, when the Planet is made, and holds for the run. It is the machine's, as the cloud
-/// tier is: the floor on the low-end profile and on an adapter without ray queries (the compute
-/// tracer's machines), and the ceiling elsewhere. `BHAYANAK_WATER_TIER` pins it.
-pub(crate) fn water_tier() -> render::WaterTier {
-    let pinned = std::env::var(WATER_TIER_VARIABLE).ok();
-    // The adapter is not asked when a tier is pinned or the profile has no ray queries.
-    let ask = pinned
-        .as_deref()
-        .is_none_or(|p| p != "floor" && p != "ceiling")
-        && machine::profile().ray_queries
-        && !machine::profile().is_low_end();
-    water_tier_for(
-        &machine::profile(),
-        ask && adapter_ray_queries(),
-        pinned.as_deref(),
-    )
+/// The water tier of a run that has no window to ask, the benches' and the tests': the pin, or the
+/// floor under test and the machine's by its profile (the low end is the floor, any other machine
+/// the ceiling, as if its adapter had ray queries) otherwise. It never asks the GPU, so a counted
+/// or hashed run does not depend on which one the host has; a pin makes it independent of the
+/// host's profile too, and the report says which tier it ran at.
+pub(crate) fn bench_tier() -> Option<render::WaterTier> {
+    WaterPin::of_the_run().tier(|| {
+        if cfg!(test) {
+            render::WaterTier::FLOOR
+        } else {
+            let profile = machine::profile();
+            render::WaterTier::for_machine(&profile, profile.ray_queries)
+        }
+    })
 }
 
-/// The Planet of `map`, with the bed under water drawn to the run's water tier ([`water_tier`]).
+/// The Planet of `map` for a run with no window ([`bench_tier`]).
 pub(crate) fn planet_of(map: WorldMap) -> Planet {
-    let metres = match std::env::var(WATER_TIER_VARIABLE).as_deref() {
-        Ok("none") => 0.0,
-        _ => water_tier().depth(),
-    };
-    Planet::new(map).with_water_reach(metres)
+    Planet::new(map).with_water_reach(reach_metres(bench_tier()))
+}
+
+/// Whether the window's adapter has ray queries, which the renderer finds out when it is made (on
+/// the main thread, while the Planet is being made on another).
+static ADAPTER_RAY_QUERIES: (std::sync::Mutex<Option<bool>>, std::sync::Condvar) =
+    (std::sync::Mutex::new(None), std::sync::Condvar::new());
+
+/// Tells the loading thread whether the renderer's adapter has ray queries
+/// (`Renderer::rt_unavailable` is `None`): the very adapter that the clouds' tier is chosen by
+/// (`Tracer::set_adapter_ray_queries`), so the two tiers cannot disagree.
+fn adapter_has_ray_queries(has: bool) {
+    *ADAPTER_RAY_QUERIES
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(has);
+    ADAPTER_RAY_QUERIES.1.notify_all();
+}
+
+/// How long the loading thread waits for the renderer to say, once the world map is made: the
+/// renderer is made in the first moments of the run, so this is the world map's 25 seconds with
+/// room to spare, and a window that never comes gets the floor.
+const ADAPTER_WAIT: Duration = Duration::from_secs(120);
+
+/// The water tier of the game (ADR 0014, `docs/water.md` "Scaling"): the pin, or the machine's:
+/// the floor on the low-end profile and on an adapter without ray queries, as the clouds' tier is,
+/// and the ceiling elsewhere. It waits for the renderer's adapter only when the answer depends on
+/// it, and is asked once the world map is made (which takes longer than the window), so the Planet
+/// is made once, at the tier it keeps for the run.
+fn game_tier() -> Option<render::WaterTier> {
+    WaterPin::of_the_run().tier(|| {
+        let profile = machine::profile();
+        if profile.is_low_end() || !profile.ray_queries {
+            return render::WaterTier::FLOOR;
+        }
+        let (known, changed) = &ADAPTER_RAY_QUERIES;
+        let guard = known.lock().unwrap_or_else(|e| e.into_inner());
+        let (guard, _) = changed
+            .wait_timeout_while(guard, ADAPTER_WAIT, |has| has.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        let has = guard.unwrap_or_else(|| {
+            eprintln!("water: the renderer did not say whether the adapter has ray queries; floor");
+            false
+        });
+        render::WaterTier::for_machine(&profile, has)
+    })
 }
 
 /// Generates the spawn ring on gentle land of the Planet of `map`: the full crust at level 0
@@ -544,8 +616,9 @@ fn generate_ground(
     reach: i32,
     levels: usize,
     extra: Option<std::sync::Arc<planet_gen::cost::ExtraCost>>,
+    water: Option<render::WaterTier>,
 ) -> Ground {
-    let mut planet = planet_of(map);
+    let mut planet = Planet::new(map).with_water_reach(reach_metres(water));
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }
@@ -647,6 +720,7 @@ fn load(
     map: WorldMap,
     reach: i32,
     extra: Option<std::sync::Arc<planet_gen::cost::ExtraCost>>,
+    water: Option<render::WaterTier>,
 ) -> Result<Loaded, RingsFull> {
     let started = Instant::now();
     let Ground {
@@ -656,7 +730,7 @@ fn load(
         camera,
         ground,
         took: ring_took,
-    } = generate_ground(map, reach, RING_LEVELS, extra);
+    } = generate_ground(map, reach, RING_LEVELS, extra, water);
     let bands = Bands::standard(f64::from(default_bias()));
     let room = room_for(bands);
     store.reserve(&room.held);
@@ -758,7 +832,10 @@ fn load(
 /// the window is already up.
 fn load_planet() -> Loaded {
     let (map, _) = world_map();
-    load(map, SPAWN_REACH, None).expect("the ground around the spawn fits the rings' buffers")
+    let water = game_tier();
+    eprintln!("water tier: {water:?}");
+    load(map, SPAWN_REACH, None, water)
+        .expect("the ground around the spawn fits the rings' buffers")
 }
 
 /// The full-size world map of the client's seed: read from the cache folder if it was made there
@@ -1006,6 +1083,7 @@ impl App {
             self.settings.ray_tracing.backend(),
         )?);
         if let Some(renderer) = &self.renderer {
+            adapter_has_ray_queries(renderer.rt_unavailable().is_none());
             let rt = renderer.rt();
             match &rt.fallback {
                 Some(why) => eprintln!("ray tracing: compute ({why})"),
@@ -1905,31 +1983,60 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
+    use brick_store::VoxelCoord;
+
+    use super::*;
+
     #[test]
-    fn the_water_tier_is_the_floor_on_an_adapter_without_ray_queries_and_the_low_end() {
+    fn a_pin_is_one_of_four_words_and_the_machine_is_asked_only_when_it_decides() {
+        use render::WaterTier as Tier;
+        for (text, pin) in [
+            ("machine", WaterPin::Machine),
+            ("floor", WaterPin::Floor),
+            ("ceiling", WaterPin::Ceiling),
+            ("none", WaterPin::None),
+        ] {
+            assert_eq!(WaterPin::parse(text), Some(pin), "{text}");
+        }
+        for typo in ["celing", "Floor", "", "2", "off"] {
+            assert_eq!(WaterPin::parse(typo), None, "{typo:?}");
+        }
+        let never = || -> Tier { panic!("the machine was asked") };
+        assert_eq!(WaterPin::Floor.tier(never), Some(Tier::FLOOR));
+        assert_eq!(WaterPin::Ceiling.tier(never), Some(Tier::CEILING));
+        assert_eq!(WaterPin::None.tier(never), None);
+        assert_eq!(
+            WaterPin::Machine.tier(|| Tier::CEILING),
+            Some(Tier::CEILING)
+        );
+        assert_eq!(reach_metres(None), 0.0);
+        assert_eq!(reach_metres(Some(Tier::CEILING)), 8.0);
+    }
+
+    /// The tier of the machine, with the adapter's ray queries as the renderer says: the floor on
+    /// the low end and on an adapter without them, so the water and the clouds agree.
+    #[test]
+    fn the_machines_tier_follows_the_renderers_adapter_as_the_clouds_do() {
         let big = machine::Profile {
             threads: 16,
             memory: 32 * machine::GIB,
             video_memory: None,
             ray_queries: true,
         };
-        let (floor, ceiling) = (render::WaterTier::FLOOR, render::WaterTier::CEILING);
-        // The 4090: the ceiling. A GPU without ray queries on a big machine: the floor.
-        assert_eq!(super::water_tier_for(&big, true, None), ceiling);
-        assert_eq!(super::water_tier_for(&big, false, None), floor);
-        // The low-end profile is the floor whatever the adapter has, and a pin beats the machine.
-        assert_eq!(
-            super::water_tier_for(&machine::Profile::LOW_END, true, None),
-            floor
-        );
-        assert_eq!(super::water_tier_for(&big, false, Some("ceiling")), ceiling);
-        assert_eq!(super::water_tier_for(&big, true, Some("floor")), floor);
-        assert_eq!(super::water_tier_for(&big, true, Some("none")), ceiling);
+        for (profile, adapter) in [
+            (big, true),
+            (big, false),
+            (machine::Profile::LOW_END, true),
+            (machine::Profile::LOW_END, false),
+        ] {
+            assert_eq!(
+                render::WaterTier::for_machine(&profile, adapter).depth_m
+                    == render::WaterTier::FLOOR.depth_m,
+                render::CloudTier::for_machine(&profile, adapter) == render::CloudTier::FLOOR,
+                "{profile:?} {adapter}"
+            );
+        }
     }
-
-    use brick_store::VoxelCoord;
-
-    use super::*;
 
     fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
         (0..3).map(|i| a[i] * b[i]).sum()
@@ -2053,7 +2160,7 @@ mod tests {
     #[test]
     fn the_client_generates_a_planet_it_stands_on_land_in_with_the_ground_around_it() {
         // Ring packing is the renderer's and is tested there; one level is the ground alone.
-        let loaded = generate_ground(WorldMap::for_tests(SEED), 100, 1, None);
+        let loaded = generate_ground(WorldMap::for_tests(SEED), 100, 1, None, bench_tier());
         let [x, y, z] = loaded.camera.position;
         let up = loaded.camera.horizon_up;
         let feet = |down: f64| {
@@ -2077,7 +2184,7 @@ mod tests {
 
     #[test]
     fn the_server_holds_the_ground_without_a_pyramid_so_an_edit_there_remakes_no_coarse_brick() {
-        let loaded = generate_ground(WorldMap::for_tests(SEED), 100, 3, None);
+        let loaded = generate_ground(WorldMap::for_tests(SEED), 100, 3, None, bench_tier());
         assert_eq!(loaded.store.level_count(), 3);
         assert_eq!(loaded.server_store.level_count(), 1);
         assert_eq!(
@@ -2091,7 +2198,7 @@ mod tests {
         // The full-size Planet reaches far beyond the test Planet's radius, so the sphere the
         // client clips rays to must be the full-size Planet's. With the test Planet's, every ray
         // from the spawn misses and there is only sky.
-        let loaded = generate_ground(WorldMap::for_tests(SEED), 100, 1, None);
+        let loaded = generate_ground(WorldMap::for_tests(SEED), 100, 1, None, bench_tier());
         let (cell, origin) = render::camera::split(loaded.camera.position);
         let ray = render::reference::Ray {
             cell,

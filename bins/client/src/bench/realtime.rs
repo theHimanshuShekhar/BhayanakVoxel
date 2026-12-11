@@ -1802,7 +1802,7 @@ fn build_full(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
     eprintln!("real time: loading the Planet...");
     let extra = hooks.extra();
     let began = Instant::now();
-    let loaded = crate::load(map, crate::SPAWN_REACH, extra.clone())
+    let loaded = crate::load(map, crate::SPAWN_REACH, extra.clone(), crate::bench_tier())
         .map_err(|_| "the ground around the spawn does not fit the scene's buffers")?;
     let load = began.elapsed();
     let start = Start::of(&loaded.store);

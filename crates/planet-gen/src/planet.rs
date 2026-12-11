@@ -81,7 +81,7 @@ pub const SNOW: Material = Material(14);
 pub const ICE: Material = Material(15);
 /// The one Material of the terrain that gives off light.
 pub const MOLTEN_CORE: Material = Material(16);
-pub const WATER: Material = Material(27);
+pub const WATER: Material = brick_store::WATER_MATERIAL;
 
 /// The molten core's share of the radius: a fifth (3.2 km of 16 km, 64 km of 320 km). It scales
 /// with the Planet, as the core of a bigger one would.

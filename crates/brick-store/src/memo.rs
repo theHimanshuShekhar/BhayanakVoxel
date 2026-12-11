@@ -1,7 +1,8 @@
 //! A source that remembers its own answers, for every thread (#309).
 //!
-//! [`BrickSource::solid_below`] and [`BrickSource::air_below`] are pure functions of a brick that
-//! take a microsecond or two to work out from the world map, and the same few bricks are asked
+//! [`BrickSource::solid_below`], [`BrickSource::air_below`] and the two answers of the bed within
+//! reach of water ([`BrickSource::clear_water`] and [`BrickSource::water_in_reach`], ADR 0014) are
+//! pure functions of a brick that take a microsecond or two to work out from the world map, and the same few bricks are asked
 //! about again and again: by the loader's workers when they decide which children of a brick to
 //! generate, and then by the scene thread when it decides what to draw of what they made. Each
 //! thread remembered its own answers (`store::remembered`), so the scene thread, which is the
@@ -36,7 +37,7 @@ pub fn slots_for(threads: usize) -> usize {
     (threads.saturating_mul(SLOTS_PER_THREAD)).clamp(FEWEST_SLOTS, MOST_SLOTS)
 }
 
-/// What is known of one brick: which of its two answers are known, and what they are.
+/// What is known of one brick: which of its four answers are known, and what they are.
 #[derive(Clone, Copy, Debug, Default)]
 struct Slot {
     coord: [i32; 3],
