@@ -713,12 +713,49 @@ trees are kept to 26 km at the standard bands, level 8's reach, where one is abo
 is cut by the surface lattice below or by the 4090's threads being worth it; it is one constant
 and a golden.
 
-The scene's peak, the full-size no-GPU run on the dev box (`a_full_size_run_with_no_gpu`, one run):
-**492.7 MiB** at the most ("flight at 50 m"; 492.2 at the cold start), against the gate's 512, holes
-0, at the first cut. It was not re-run on this box (a run takes more than an hour at this load); the
-cache is now a shared table of at most 40 MiB on the low-end profile instead of 2 MiB a thread times
-the threads, and the 4090's `client bench --streaming --real-time` on the default and `--profile
-low-end` decides it (the PR has `needs-stream-bench`).
+**The scene's peak is over the 512 MiB floor, and no cut of the Plants alone brings it under.** The 4090's
+`--streaming --real-time` run on 632d1e1 (default profile): `scene_used_peak_mib` **640.0** ("flight at 50 m"),
+against 502.9 on `main` (340bd74). The full-size no-GPU run on the dev box (`a_full_size_run_with_no_gpu`,
+12 threads, 11.2 GiB, one run of 61 minutes at a load of 5 to 17) gives **638.8 MiB** and **the same bricks at
+every level** as the 4090 (610 406, 564 015, 518 399, 501 176, 454 182, 434 686, 387 501, 326 324, 158 828 at levels
+0 to 8): the scene's size is deterministic and a no-GPU run measures it (the 492.7 recorded at the first cut was an earlier head, before the shared cache, the border country and the flat
+crowns; it was not bisected which of them added the rest).
+
+*Where it is.* The extra bricks over `main` at the peak (the 4090's counts): level 0 +156k, 1 +219k, 2 +169k, 3 +149k,
+4 +98k, 5 +73k, 6 +31k, 7 +12k, 8 +3k: **910k bricks**, and a Plant brick is about 40 words (160 bytes: 16 mask
+words, 1 header, 1 to 2 of palette and 16 to 64 of one index to each of the 512 Voxels), so **139 MiB**, which is
+the 137 MiB over. By level (MiB): 23.8, 33.4, 25.8, 22.7, 15.0, 11.1, 4.7, 1.8 and 0.5. **The far trees (levels 7
+and 8) are 2.3 MiB**: the memory is the crowns near the camera, the fine bricks of the air above a forest, which
+the rings take whole. Over a forest at 50 m (the render probe `print_the_scenes_size_with_and_without_plants`,
+squeezed bands) the scene is +50%; at the Meadow spawn +7.5%.
+
+*What would cut it* (a throwaway probe, not committed, of 343 bricks per level in a block of a Temperate forest's air at 3 to 20 m above the ground,
+where the crowns are, words counted in the scene's format; not the scene):
+
+| cut | words | fits under 512? |
+|---|---|---|
+| no Plants at all | 503 MiB (main) | yes, with 9 MiB to spare |
+| no Plants at levels 0 to 4 (-121 MiB) | 519 MiB | **no**: far trees and level 5 and 6 crowns only |
+| one-Material bricks keep no index words (all 0; the header says the palette has one entry: one branch in the shaders) | most Plant bricks at levels 0 to 3 are one Material and air (18 words instead of 34): L0 and L1 -45%, L2 and L3 -28%, L4 -7%, L5 -3%, L6 -2% | **no**: about -40 MiB of the Plants' 139 (640 -> 600) |
+| coarser crowns at fine levels | the bricks are the crowns' surface: halving the fine levels' Plant bricks is -70 MiB | no, and the look goes |
+| **an index only for the set Voxels** (the mask says which; rank by popcount), which includes the row above | words, with Plants: L1 -27%, L2 -26%, L3 -27%, L4 -32%, L5 -32%, L6 -22%, L7 -21%, L8 -23% (at the crowns' heights of 3, 6, 10, 15 and 20 m); the bricks of the ground without Plants -17 to -24% too | **about 480 to 500 MiB** (a scene-wide -22 to -25%, estimated from the blocks and not measured on the scene: a narrow margin) |
+| raise `scene_mib` | | 640 MiB passes at 704 with 9% to spare |
+
+**`main`'s 503 MiB leaves 9 MiB for every Plant**, so the floor cannot be kept with Plants by a cut of the Plants
+alone: removing every Plant brick at levels 0 to 4 leaves 519 MiB. The way that keeps the trees and the look is a
+smaller format for the bricks of the whole scene (the sparse index: a change to `Scene`, the brick view and the
+tracer's shaders, which has to be timed on the 4090), or a higher limit; both are the owner's call, and the first
+is its own ticket.
+
+*The settle* (the run's `settle_s`, 120.0 s against `main`'s 37.2 s on the 4090). It was **slow, not stalled**:
+"stop after a flight" reached the camera after 105 s (`main`: 0.8 s, then a reband of 13 s and a fill of 22.5 s;
+settled), and was at 15 s of its fill at the cap with the loader's queue at **1.11 million bricks** (`main`:
+355k), and the cold start's queue (977k, `main`: 483k) did drain: the fill took 648 s on the 4090 against 142 s.
+The loader makes 910k more bricks at the peak, each of the fine Plant bricks several times dearer than its air
+(the table above, `gen_cost`), so its backlog after a flight is three times `main`'s and takes four times as long.
+The no-GPU run on the dev box has the same shape (cold fill 1 646 s at that load, the stop's walk to the cap).
+It is a perf figure that the owner's policy of 2026-12-10 records and does not gate; the lever is the cost of a
+Plant brick (the lattice on the surface, below) and the air bricks above a forest (follow-up 1).
 
 For the owner, **not cheap**:
 
