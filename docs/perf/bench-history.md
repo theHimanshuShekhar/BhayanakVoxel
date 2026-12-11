@@ -471,6 +471,36 @@ Pointer: the table, the reading and the open follow-up are in `docs/perf/resourc
 - The same with `set BHAYANAK_SPEED_DEPTH=3`, `4` and `6`, `--out low-end-d3`, `low-end-d4` and `low-end-d6` (the sweep that re-fits the floor; `speed_ramp_depth` in each report says which ran): per depth the same four fields, plus `camera_soft_miss_lag_side` and `camera_soft_miss_loader_side` of `flight at 2 m`.
 - `client.exe bench --streaming --real-time --out default`: the default profile must be unchanged (`speed_ramp_depth` 3.0, 0 camera misses, and `frame_time`, `frame_cpu` p99 and `settle_s` within main's run-to-run spread).
 
+### 2026-12-10, owner: visuals first, with guardrails
+
+Pointer: the policy is in `docs/agents/benchmarking.md`, "What blocks a merge until the showcase". Until the visual showcase the look comes before perf, and only the hard floors block a merge: holes, stalls or out-of-memory, determinism (ADR 0003), a graceful low end (`--profile low-end`), and the scene peak under 512 MiB on the 4090's default real-time run. Frame time, soft misses, settle time and the other perf numbers are recorded, not gating. This sets aside #13's "a pass over its budget blocks the merge" (2026-10-28, above) until the showcase. The 4090's real-time run is once per group of 3 to 4 merged tickets, plus a labelled PR's own memory or hard-floor check, and one optimisation pass after the showcase replaces the pass per group of 2026-11-28. The demo order: "Water and plants first".
+
+### 2026-12-11, #372 (#336, clouds 1b): the hard floors on `1fb38ff`
+
+The 4090's `client bench --clouds` on head `1fb38ff`, default and `--profile low-end`: the hard floors passed. The PR's last head is `d622a1e` (the merge with main), merged as `59d60a4`; that merge touched only water shaders that had already been benched, so it was not run again.
+
+- Default (the shadow map 512² in 2 cascades, 16 MiB): `broken-cumulus` clouds pass 0.49 ms (march 0.24, shadow fill 0.06, sky composite 0.19), frame p99 1.9 ms, no bad counters, exit 0.
+- Low-end (256² in 1 cascade, 2 MiB, the compute tracer): every case's frame p99 within its limit (1.6 to 2.4 ms), 0 bad counters. The clouds pass is over the 0.25 ms low-end limit in `overcast` (0.70 ms), `inside` (0.30), `gap` (0.39) and `towers` (0.55): recorded for the optimisation pass, not gating.
+- Follow-up: the `hw_process_diagnosis` timing test is flaky and needs a margin.
+
+### 2026-12-11, #373 (#366, water 1): the side table's memory
+
+The 4090's group run on head `89c528c`, merged as `06243ea` on the hard floors.
+
+- Default real-time streaming: holes 0; **scene peak 502.4 of 512 MiB** (main 502); settle 37.6 s; camera soft misses 42 (main 44); frame p99 11.6 ms.
+- Low-end real-time streaming: holes 0; scene 253 MiB; frame p99 7.0 ms; **settle 55.9 s** (main after #353: 56.2 s; for the optimisation pass); camera soft misses 235, recorded.
+- `--water`: all four places found on the full-size Planet. Entries and frame p99: river 1 304 and 2.96 ms, lake shore 104 272 and 3.50 ms, sea shore 1 304 and 5.14 ms, fall 240 635 and 5.60 ms.
+- **Every pass read 0 GPU samples on the 4090**, which has timestamp queries, so the per-pass "before" numbers are missing. The fix is in water ticket 2 (#368), before it takes its numbers.
+
+### 2026-12-11, #377 (#367, water 3a): an early read on `c9bf8ab`, before merge
+
+Pre-merge: the PR is open, and these are its head's numbers, not main's.
+
+- Default: scene peak 502.9 MiB, holes 0, the ceiling's depth D 8 m.
+- Low-end: scene 253.4 MiB, holes 0, settle 55.9 s.
+- Default frame-thread CPU p99 8.17 ms against the 8.0 limit: recorded, not gating.
+- `--water`: the scene at the river 155 MiB and at the lake shore 226 MiB.
+
 ### Gate and budget timeline, compiled 2026-11-28
 
 From the entries above, the commits of `bins/client/bench-budgets.toml` and `streaming-counts.golden`, and the issues. Dates are of the commit or the decision.
