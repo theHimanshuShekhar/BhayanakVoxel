@@ -5842,3 +5842,102 @@ fn nothing_seen_from_the_spawn_is_sky_at_any_frame_while_the_rest_of_the_guard_i
         assert!(store.holds(level, coord), "level {level} {coord:?}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The bed within reach (#367, ADR 0014): what is made and drawn beside water at each tier.
+
+/// The test Planet with the bed drawn `metres` under its water (2 m at the floor, 8 m at the
+/// ceiling), and a point on the ground over a lake of its map.
+fn lake_planet(metres: f64) -> (Planet, [f64; 3]) {
+    let planet = planet().clone().with_water_reach(metres);
+    let map = planet.map();
+    let (face, i, j) = (0..6)
+        .flat_map(|f| (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j))))
+        .find(|&(f, i, j)| {
+            let t = map.texel(f, i, j);
+            t.lake != planet_gen::world_map::NO_LAKE && t.elevation >= 0
+        })
+        .expect("the test map has a lake");
+    let d = map.texel_direction(face, i, j);
+    let radius = planet.sea_radius() + planet.ground_height(d);
+    let ground = d.map(|c| c * radius);
+    (planet, ground)
+}
+
+/// What the scene draws, as a number: for each level the regions that hold a drawn brick, by
+/// their coordinate, with the mask of which (the slot a region took is the order it arrived in, so
+/// it is not in it).
+fn drawn_hash(scene: &Scene) -> u64 {
+    let mut regions = Vec::new();
+    for (level, l) in scene.levels.iter().enumerate() {
+        for slot in l.table_base..=l.table_base + l.table_mask {
+            let entry = &scene.table[slot as usize * 4..][..4];
+            if entry[3] != 0 {
+                let record = &scene.regions[(entry[3] as usize - 1) * REGION_WORDS..][..16];
+                regions.push((level, [entry[0], entry[1], entry[2]], record.to_vec()));
+            }
+        }
+    }
+    regions.sort();
+    // FNV-1a.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |word: u32| {
+        for byte in word.to_le_bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for (level, key, record) in regions {
+        mix(level as u32);
+        key.into_iter().chain(record).for_each(&mut mix);
+    }
+    hash
+}
+
+/// What a world beside a lake draws, and holds, once the loader has made the resident set complete
+/// (as `run` runs it): the drawn hash, the bricks drawn at each level and the bricks the store
+/// holds at level 0.
+fn beside_the_lake(metres: f64, run: Run) -> (u64, Vec<usize>, usize) {
+    let (planet, ground) = lake_planet(metres);
+    let mut store = planet.crust_around(ground, RING, LEVELS - 1);
+    hold_guard(&mut store, &planet, GUARD_FIRST);
+    let camera = crate::spawn_camera(ground);
+    let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
+    let (mut world, _server) = streamed(store, scene, camera.position, run);
+    fill(&mut world, camera.position);
+    let drawn = (0..LEVELS).map(|level| world.level_bricks(level)).collect();
+    let held = world.store().level(0).map_or(0, |l| l.len());
+    (drawn_hash(world.scene()), drawn, held)
+}
+
+/// What is drawn beside a lake is a function of the tier alone: the same stepped, twice, and the
+/// bed within the reach of the ceiling is more than the floor's.
+#[test]
+fn beside_a_lake_the_drawn_set_is_the_same_every_time_at_each_tier_and_the_ceiling_draws_more() {
+    let floor = beside_the_lake(2.0, Run::Stepped);
+    assert_eq!(beside_the_lake(2.0, Run::Stepped), floor, "the floor");
+    let ceiling = beside_the_lake(8.0, Run::Stepped);
+    assert_eq!(beside_the_lake(8.0, Run::Stepped), ceiling, "the ceiling");
+    let none = beside_the_lake(0.0, Run::Stepped);
+    let total = |(_, drawn, _): &(u64, Vec<usize>, usize)| drawn.iter().sum::<usize>();
+    assert!(total(&none) <= total(&floor), "{none:?} {floor:?}");
+    assert!(total(&floor) <= total(&ceiling), "{floor:?} {ceiling:?}");
+    assert!(total(&ceiling) > total(&none), "{none:?} {ceiling:?}");
+    assert_ne!(floor.0, ceiling.0);
+}
+
+/// The loader's workers, 1, 4 and all of the machine's, make what the stepped loader makes, and
+/// the selection draws the same set from it, at each tier: the drawn set does not depend on how
+/// many threads made the bricks or in what order they arrived.
+#[test]
+fn beside_a_lake_the_drawn_set_is_the_same_at_1_4_and_all_threads_at_each_tier() {
+    for metres in [2.0, 8.0] {
+        let stepped = beside_the_lake(metres, Run::Stepped);
+        for workers in [1, 4, machine::threads()] {
+            assert_eq!(
+                beside_the_lake(metres, Run::Threads(workers)),
+                stepped,
+                "{metres} m, {workers} workers"
+            );
+        }
+    }
+}

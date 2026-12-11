@@ -483,16 +483,45 @@ struct Ground {
 /// at all, as before ticket 3a, for the benches' before-numbers.
 const WATER_TIER_VARIABLE: &str = "BHAYANAK_WATER_TIER";
 
+/// The water tier for a machine whose adapter has ray queries or not (`adapter_ray_queries`), and a
+/// pin from the environment (`pinned`): the pin if it names a tier, else the machine's own.
+fn water_tier_for(
+    profile: &machine::Profile,
+    adapter_ray_queries: bool,
+    pinned: Option<&str>,
+) -> render::WaterTier {
+    match pinned {
+        Some("floor") => render::WaterTier::FLOOR,
+        Some("ceiling") => render::WaterTier::CEILING,
+        _ => render::WaterTier::for_machine(profile, adapter_ray_queries),
+    }
+}
+
+/// Whether the adapter has ray queries, asked of the adapter once (see
+/// [`render::adapter_has_ray_queries`]): the window's adapter is the same one, and the Planet is
+/// made while the window comes up, so the tier is known when it is needed, and not guessed.
+fn adapter_ray_queries() -> bool {
+    static ADAPTER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ADAPTER.get_or_init(render::adapter_has_ray_queries)
+}
+
 /// The water tier of this run (ADR 0014): what the generator makes of the bed under water, so it
 /// is read once, when the Planet is made, and holds for the run. It is the machine's, as the cloud
-/// tier is: the floor on the low-end profile and the ceiling elsewhere, whichever the adapter's ray
-/// queries are (the adapter is not known when the Planet is made). `BHAYANAK_WATER_TIER` pins it.
+/// tier is: the floor on the low-end profile and on an adapter without ray queries (the compute
+/// tracer's machines), and the ceiling elsewhere. `BHAYANAK_WATER_TIER` pins it.
 pub(crate) fn water_tier() -> render::WaterTier {
-    match std::env::var(WATER_TIER_VARIABLE).as_deref() {
-        Ok("floor") => render::WaterTier::FLOOR,
-        Ok("ceiling") => render::WaterTier::CEILING,
-        _ => render::WaterTier::for_machine(&machine::profile(), true),
-    }
+    let pinned = std::env::var(WATER_TIER_VARIABLE).ok();
+    // The adapter is not asked when a tier is pinned or the profile has no ray queries.
+    let ask = pinned
+        .as_deref()
+        .is_none_or(|p| p != "floor" && p != "ceiling")
+        && machine::profile().ray_queries
+        && !machine::profile().is_low_end();
+    water_tier_for(
+        &machine::profile(),
+        ask && adapter_ray_queries(),
+        pinned.as_deref(),
+    )
 }
 
 /// The Planet of `map`, with the bed under water drawn to the run's water tier ([`water_tier`]).
@@ -1876,6 +1905,28 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_water_tier_is_the_floor_on_an_adapter_without_ray_queries_and_the_low_end() {
+        let big = machine::Profile {
+            threads: 16,
+            memory: 32 * machine::GIB,
+            video_memory: None,
+            ray_queries: true,
+        };
+        let (floor, ceiling) = (render::WaterTier::FLOOR, render::WaterTier::CEILING);
+        // The 4090: the ceiling. A GPU without ray queries on a big machine: the floor.
+        assert_eq!(super::water_tier_for(&big, true, None), ceiling);
+        assert_eq!(super::water_tier_for(&big, false, None), floor);
+        // The low-end profile is the floor whatever the adapter has, and a pin beats the machine.
+        assert_eq!(
+            super::water_tier_for(&machine::Profile::LOW_END, true, None),
+            floor
+        );
+        assert_eq!(super::water_tier_for(&big, false, Some("ceiling")), ceiling);
+        assert_eq!(super::water_tier_for(&big, true, Some("floor")), floor);
+        assert_eq!(super::water_tier_for(&big, true, Some("none")), ceiling);
+    }
+
     use brick_store::VoxelCoord;
 
     use super::*;

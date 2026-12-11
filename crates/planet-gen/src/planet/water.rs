@@ -150,8 +150,8 @@ impl Planet {
 
     /// Whether some part of the brick at `coord` of mip `level` is within the reach (the tier's D,
     /// [`Planet::with_water_reach`]) under the surface of the water over it: the sea's (sea
-    /// level), a lake's (its level) or a river's (the highest its water is over the brick, as the
-    /// bounds on the ground have it). Geometry alone, with nothing said of what is in the brick:
+    /// level), a lake's (its level) or a river's (the lowest and the highest its water is over the brick, as
+    /// the bounds on the ground have them: a fall has two pools). Geometry alone, with nothing said of what is in the brick:
     /// the readers combine it with [`Planet::clear_water`] or with the brick. A pure function of
     /// the seed, the map, the brick and the reach, in the operations ADR 0003 lists, so the same
     /// at any thread count. Always `false` for a Planet with no reach.
@@ -181,8 +181,14 @@ impl Planet {
         };
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
-        let surface = sea + river.bounds(&corners, (0.0, 0.0), (0.0, 0.0)).water;
-        surface.is_finite() && near <= surface && far + reach >= surface
+        let found = river.bounds(&corners, (0.0, 0.0), (0.0, 0.0));
+        // The water over the brick is between its lowest surface and its highest (a brick over a
+        // fall has an upper pool and a lower one). Some part of the brick is within the reach of
+        // one of them when its bottom is no higher than the highest surface and its top is no more
+        // than the reach under the lowest: measured from the highest alone, the bed under the lower
+        // pool would read as out of reach.
+        let (highest, lowest) = (sea + found.water, sea + found.water_low);
+        highest.is_finite() && lowest.is_finite() && near <= highest && far + reach >= lowest
     }
 
     /// How rough a lake of `level` (Voxels above sea level) is at the texel under `centre`, from

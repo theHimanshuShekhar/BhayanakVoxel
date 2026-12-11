@@ -10,13 +10,36 @@ use brick_store::VOXELS_PER_METRE as VPM;
 /// hash: the same ones every run. Each is over a place within a few bricks of a river or a lake,
 /// at the ground, above it or under it.
 pub(super) fn bricks_near_water(level: usize, count: usize, salt: i32) -> Vec<BrickCoord> {
+    bricks_near_water_of(None, level, count, salt)
+}
+
+/// Which water of the map a brick is near.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Water {
+    Lake,
+    River,
+}
+
+/// [`bricks_near_water`] for the lakes alone or the rivers alone (`None`: both).
+pub(super) fn bricks_near_water_of(
+    kind: Option<Water>,
+    level: usize,
+    count: usize,
+    salt: i32,
+) -> Vec<BrickCoord> {
     let map = planet().map();
     let mut texels = Vec::new();
     for f in 0..6 {
         for j in 0..map.size() {
             for i in 0..map.size() {
                 let t = map.texel(f, i, j);
-                if t.lake != NO_LAKE || (t.drainage >= 112 && t.receiver != NO_RECEIVER) {
+                let lake = t.lake != NO_LAKE;
+                let river = t.drainage >= 112 && t.receiver != NO_RECEIVER;
+                if match kind {
+                    None => lake || river,
+                    Some(Water::Lake) => lake,
+                    Some(Water::River) => river && !lake,
+                } {
                     texels.push((f, i, j));
                 }
             }

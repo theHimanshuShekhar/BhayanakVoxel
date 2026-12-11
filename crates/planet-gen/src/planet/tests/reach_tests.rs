@@ -1,7 +1,7 @@
 //! The bed within reach (ADR 0014, ticket 3a): what "clear water" and "water within reach" say of
 //! a brick, over the sea, the lakes and the rivers of the test Planet, at every level.
 
-use super::river_tests::bricks_near_water;
+use super::river_tests::{Water as Kind, bricks_near_water, bricks_near_water_of};
 use super::*;
 use brick_store::{BrickView, VOXELS_PER_METRE as VPM};
 
@@ -278,14 +278,19 @@ fn over_a_shelf_the_bed_within_reach_is_made_and_no_water_brick_is_made_that_was
 
 /// The first brick of lake or river water that is all water, in a streaming store whose Planet has
 /// reach `metres`, with the children of its parent made as the loader makes them.
-fn streamed_water(metres: f64) -> (BrickStore, Vec<BrickCoord>) {
+fn streamed_water(kind: Kind, metres: f64) -> (BrickStore, Vec<BrickCoord>) {
     let source = PlanetSource::new(planet().clone().with_water_reach(metres));
     let mut store = BrickStore::new();
     store.set_source(source.clone());
     store.build_lod(2);
     store.stream_from(1);
     let mut water = Vec::new();
-    for coord in bricks_near_water(0, 600, 40) {
+    // Rivers are shallow beside lakes: fewer of the bricks near them are all water.
+    let sampled = match kind {
+        Kind::Lake => 600,
+        Kind::River => 6000,
+    };
+    for coord in bricks_near_water_of(Some(kind), 0, sampled, 40) {
         let brick = planet().generate(0, coord);
         if is_clear_water(&brick) {
             let (near, _) = {
@@ -297,19 +302,15 @@ fn streamed_water(metres: f64) -> (BrickStore, Vec<BrickCoord>) {
             }
         }
     }
-    assert!(
-        water.len() > 8,
-        "{} bricks of lake and river water",
-        water.len()
-    );
+    assert!(water.len() > 4, "{} bricks of {kind:?} water", water.len());
     // A few bricks of lake or river water at the edge of the water are proven air by
     // `air_below` (its ground bound does not take in the water that is sub-Voxel above it), so
     // the loader never makes them: they read as air today, whatever the reach. Not this ticket's.
     let planet = planet();
     water.retain(|&coord| !planet.air_below(0, coord));
     assert!(
-        water.len() > 8,
-        "{} bricks of lake and river water not proven air",
+        water.len() > 4,
+        "{} bricks of {kind:?} water not proven air",
         water.len()
     );
     for &coord in &water {
@@ -325,10 +326,11 @@ fn streamed_water(metres: f64) -> (BrickStore, Vec<BrickCoord>) {
     (store, water)
 }
 
-#[test]
-fn lake_and_river_water_under_the_surface_reads_as_water_to_a_streaming_store_at_both_tiers() {
+/// Water of `kind` under the surface reads as water to a streaming store, at no reach and at both
+/// tiers.
+fn reads_as_water(kind: Kind) {
     for metres in [0.0, 2.0, 8.0] {
-        let (store, water) = streamed_water(metres);
+        let (store, water) = streamed_water(kind, metres);
         for &coord in &water {
             assert_eq!(
                 *store.brick_at(0, coord),
@@ -348,10 +350,154 @@ fn lake_and_river_water_under_the_surface_reads_as_water_to_a_streaming_store_at
                 next[face / 2] += if face % 2 == 0 { -1 } else { 1 };
                 let next = BrickCoord(next);
                 let truth = planet().generate(0, next);
-                if is_clear_water(&truth) && store.holds(1, next.parent()) {
+                if is_clear_water(&truth)
+                    && store.children_resident(1, next.parent())
+                    && !planet().air_below(0, next)
+                {
                     assert_eq!(*store.brick_at(0, next), truth, "{metres} m {next:?}");
                 }
             }
         }
     }
+}
+
+#[test]
+fn a_lakes_water_under_the_surface_reads_as_water_to_a_streaming_store_at_both_tiers() {
+    reads_as_water(Kind::Lake);
+}
+
+#[test]
+fn a_rivers_water_under_the_surface_reads_as_water_to_a_streaming_store_at_both_tiers() {
+    reads_as_water(Kind::River);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Falls and junctions: the reach is of the lowest water over the brick, not the highest.
+
+/// A coarse brick is within reach of the water if any brick under it is: a brick over a fall has
+/// the upper pool's surface and the lower pool's, and its bed under the lower one is within reach
+/// of that one, however far under the upper one it is.
+#[test]
+fn a_brick_over_a_fall_is_within_reach_of_the_lower_pool_when_a_brick_under_it_is() {
+    let (mut checked, mut falls) = (0, 0);
+    for metres in [2.0, 8.0] {
+        let planet = at_reach(metres);
+        for level in 2..7usize {
+            for coord in bricks_near_water(level, 400, 900 + level as i32) {
+                let parent_in = planet.water_surface_in_reach(level, coord);
+                let child_in = coord
+                    .children()
+                    .into_iter()
+                    .any(|c| planet.water_surface_in_reach(level - 1, c));
+                checked += usize::from(child_in);
+                falls += usize::from(child_in && !parent_in);
+                assert!(
+                    parent_in || !child_in,
+                    "{metres} m level {level} {coord:?}: a brick under it is within reach, it is not"
+                );
+            }
+        }
+    }
+    assert!(
+        checked > 100,
+        "{checked} coarse bricks with water in reach under them"
+    );
+    assert_eq!(falls, 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Edits beside water that is within reach.
+
+/// The Voxel of the brick `next`, beside the brick `from` across the face `face`, on the plane
+/// that the two share (`next` side), and the Voxel of `from` on the same plane.
+fn across(from: BrickCoord, next: BrickCoord, face: usize) -> (VoxelCoord, VoxelCoord) {
+    let axis = face / 2;
+    let layer = |brick: BrickCoord, local: i32| {
+        VoxelCoord(std::array::from_fn(|a| {
+            brick.0[a] * 8 + if a == axis { local } else { 3 }
+        }))
+    };
+    // `next` is on the low side for the even faces: its nearest layer is its last.
+    let (theirs, ours) = if face.is_multiple_of(2) {
+        (7, 0)
+    } else {
+        (0, 7)
+    };
+    (layer(next, theirs), layer(from, ours))
+}
+
+/// An Edit beside water within reach: the bed beside a lake's or a river's water is dug, and rock
+/// is put in the water's brick. The neighbour reads across the face as it was made: the water
+/// Voxel stays water and the dug Voxel is air, a brick with rock in it is no longer clear water
+/// (for the reader of the reach query) and its neighbour is then buried by nothing.
+fn edits_beside_the_bed(kind: Kind) {
+    let (mut dug, mut filled) = (0, 0);
+    for metres in [2.0, 8.0] {
+        let (mut store, water) = streamed_water(kind, metres);
+        for &coord in &water {
+            for face in 0..6 {
+                let mut next = coord.0;
+                next[face / 2] += if face % 2 == 0 { -1 } else { 1 };
+                let next = BrickCoord(next);
+                // A held bed brick: made (the reach un-buries it), not water, not air.
+                let Some(bed) = store.level(0).and_then(|l| l.brick(next)).cloned() else {
+                    continue;
+                };
+                if bed.is_air() || is_clear_water(&bed) {
+                    continue;
+                }
+                let (bed_voxel, water_voxel) = across(coord, next, face);
+                if bed.get(bed_voxel.local()).is_none() {
+                    continue;
+                }
+                // Dig the bed Voxel beside the water.
+                store.set(bed_voxel, None);
+                assert_eq!(store.voxel_at(0, bed_voxel), None, "{metres} m {next:?}");
+                assert_eq!(
+                    store.voxel_at(0, water_voxel),
+                    Some(WATER),
+                    "{metres} m {coord:?} across face {face}: the water beside the dug Voxel"
+                );
+                assert!(
+                    !store.is_full_known(0, next),
+                    "{metres} m {next:?} with a hole"
+                );
+                // The water brick reads as clear water within reach, until rock is put in it.
+                assert!(store.is_clear_water(0, coord), "{metres} m {coord:?}");
+                let in_reach = at_reach(metres).water_surface_in_reach(0, coord);
+                assert_eq!(
+                    store.is_clear_water_in_reach(0, coord),
+                    in_reach,
+                    "{metres} m {coord:?}"
+                );
+                store.set(water_voxel, Some(Material(7)));
+                assert!(
+                    !store.is_clear_water(0, coord),
+                    "{metres} m {coord:?} with rock"
+                );
+                assert!(!store.is_clear_water_in_reach(0, coord));
+                assert_eq!(store.voxel_at(0, water_voxel), Some(Material(7)));
+                dug += 1;
+                filled += 1;
+                break;
+            }
+            if dug >= 4 * (metres as usize / 2) {
+                break;
+            }
+        }
+    }
+    assert!(
+        dug > 0 && filled > 0,
+        "{dug} edits beside a held bed brick of {kind:?}"
+    );
+}
+
+#[test]
+fn an_edit_beside_a_lakes_bed_within_reach_reads_through_the_neighbour_at_both_tiers() {
+    edits_beside_the_bed(Kind::Lake);
+}
+
+#[test]
+fn an_edit_beside_a_rivers_bed_within_reach_reads_through_the_neighbour_at_both_tiers() {
+    edits_beside_the_bed(Kind::River);
 }

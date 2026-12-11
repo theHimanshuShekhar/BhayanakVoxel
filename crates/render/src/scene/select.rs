@@ -370,7 +370,9 @@ fn faces(coord: BrickCoord) -> impl Iterator<Item = BrickCoord> {
 ///
 /// **Clear water within reach of its surface does not bury a brick beside it that is not clear water
 /// itself** (ADR 0014, ticket 3a): the bed under the water is drawn to the tier's reach. Water still
-/// buries water, so a water brick under the surface is not drawn.
+/// buries water, so a water brick under the surface is not drawn. Only a brick that has Voxels is
+/// unburied: one that the loader left out (it could prove the brick buried, and not the water
+/// beside it clear) is read as a stand-in, and the stand-in is never drawn.
 ///
 /// An Edit that opens a brick is one that changes class, which [`Selection::refresh`] sees: it
 /// looks again at the bricks changed and those beside them.
@@ -397,10 +399,14 @@ fn classify(
     // that is not clear water itself is not buried by a neighbour that is. Water still buries water.
     // Asked only of a brick that is full all round, which is most of the ground and the sea, so
     // the question of what a neighbour is waits until the rest says "buried".
+    // The loader makes such a bed brick only where the source cannot prove it buried, which is
+    // where the water beside it is not proved clear either; a brick that it left out, and that
+    // the store reads as a stand-in (`read`), has no Voxels to draw, so it stays buried.
     let buried = brick.is_full()
         && faces(coord).all(full_at)
         && (!faces(coord).any(|n| store.is_clear_water_in_reach(level, n))
-            || store.is_clear_water(level, coord));
+            || store.is_clear_water(level, coord)
+            || (!held && store.reads_full_from_source(level, coord)));
     if buried {
         let sealed =
             store.solid_below(level, coord) && faces(coord).all(|n| store.solid_below(level, n));
@@ -4512,6 +4518,9 @@ mod tests {
     struct Pond {
         depth: i32,
         reach: i32,
+        /// The source cannot prove the surface brick's water clear (as at a shore or under sea ice,
+        /// where `Planet::clear_water` says "not known"), though the brick is all water.
+        shy: bool,
     }
 
     impl Pond {
@@ -4552,7 +4561,7 @@ mod tests {
         }
         fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
             let (low, high) = Self::span(level, coord);
-            low >= -self.depth && high <= 0
+            low >= -self.depth && high <= 0 && !(self.shy && high == 0)
         }
         fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
             let (low, high) = Self::span(level, coord);
@@ -4625,7 +4634,11 @@ mod tests {
         ] {
             let reach = (tier.depth() * 20.0) as i32;
             for (depth, drawn) in [(32, shallow), (96, medium), (320, deep)] {
-                let column = the_pond_column(Pond { depth, reach });
+                let column = the_pond_column(Pond {
+                    depth,
+                    reach,
+                    shy: false,
+                });
                 let rows = depth / 8;
                 let (bed, water_under) = the_bed_and_the_water_drawn(&column, rows);
                 assert_eq!(
@@ -4654,11 +4667,150 @@ mod tests {
         }
     }
 
+    /// The loader buries a bed brick whose water neighbour it cannot prove clear, and does not make
+    /// it; the selection reads the water neighbour's Voxels, which are water. It must not draw the
+    /// brick it has no Voxels of (the stand-in it reads for a brick that is not held).
+    #[test]
+    fn a_bed_brick_the_loader_did_not_make_is_not_drawn_for_a_water_neighbour_it_could_not_prove() {
+        for reach in [40, 160] {
+            let column = the_pond_column(Pond {
+                depth: 8,
+                reach,
+                shy: true,
+            });
+            // The surface brick is made and drawn, and the bed under it is not made.
+            assert!(column.iter().any(|&(y, held, d)| y == -1 && held && d));
+            let bed = column.iter().find(|&&(y, ..)| y == -2).unwrap();
+            assert!(!bed.1, "the loader made the bed: {column:?}");
+            for &(y, held, drawn) in &column {
+                assert!(!drawn || held, "row {y} is drawn and not made: {column:?}");
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The real Planet: a lake's and a river's water is held, and what the selection draws of the
+    // bed beside it is what the loader made.
+
+    /// Which water the camera stands over.
+    #[derive(Clone, Copy, Debug)]
+    enum Water {
+        Lake,
+        River,
+    }
+
+    /// A streaming store of the test Planet (reach `metres`) round a lake or a river, with the
+    /// bricks of level 4 held over a box about the camera, and the camera 2 m over the water or the
+    /// bed. The loader's part is `brick_store::children_from`, as in `the_pond_column`.
+    fn real_water(water: Water, metres: f64) -> (BrickStore, Selection) {
+        use planet_gen::planet::{Planet, PlanetSource};
+        use planet_gen::world_map::{NO_LAKE, NO_RECEIVER, WorldMap};
+        let planet = Planet::new(WorldMap::for_tests(0xB4A7_A9AC)).with_water_reach(metres);
+        let map = planet.map();
+        let texel = (0..6)
+            .flat_map(|f| {
+                (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
+            })
+            .find(|&(f, i, j)| {
+                let t = map.texel(f, i, j);
+                match water {
+                    Water::Lake => t.lake != NO_LAKE && t.elevation >= 0,
+                    Water::River => t.drainage >= 112 && t.receiver != NO_RECEIVER,
+                }
+            })
+            .expect("the test map has the water");
+        let d = map.texel_direction(texel.0, texel.1, texel.2);
+        let radius = planet.sea_radius() + planet.ground_height(d) + 40.0;
+        let camera = d.map(|c| c * radius);
+        let mut store = BrickStore::new();
+        store.set_source(PlanetSource::new(planet));
+        let source = store.source().expect("a source");
+        store.build_lod(4);
+        store.stream_from(4);
+        let centre = camera.map(|c| (c / 128.0).floor() as i32);
+        for x in -5..=5 {
+            for y in -5..=5 {
+                for z in -5..=5 {
+                    let coord = BrickCoord([centre[0] + x, centre[1] + y, centre[2] + z]);
+                    if !source.air_below(4, coord) {
+                        let brick = source.brick(4, coord);
+                        if !brick.is_air() {
+                            store.hold(4, coord, brick, source.solid_below(4, coord));
+                        }
+                    }
+                }
+            }
+        }
+        let mut selection = select(&store, camera, 200.0);
+        loop {
+            let wanted = selection.take_wanted();
+            if wanted.is_empty() {
+                break;
+            }
+            for &(level, coord) in &wanted {
+                let bricks = brick_store::children_from(&*source, level, coord, |c| {
+                    store.holds(level - 1, c)
+                });
+                store.hold_children(level, coord, bricks);
+            }
+            selection.arrived(&store, wanted);
+        }
+        (store, selection)
+    }
+
+    /// The bricks drawn round `water` at each reach of `reaches` (metres), and every one of them
+    /// has Voxels: the store holds it, or it reads as generated, and is not the stand-in of a brick
+    /// that the loader left out.
+    fn drawn_round(water: Water, reaches: &[f64]) -> Vec<usize> {
+        reaches
+            .iter()
+            .map(|&metres| {
+                let (store, selection) = real_water(water, metres);
+                let mut drawn = 0;
+                for (level, coord) in selection.bricks() {
+                    drawn += 1;
+                    assert!(
+                        store.holds(level, coord) || !store.reads_full_from_source(level, coord),
+                        "{water:?} {metres} m: level {level} {coord:?} is drawn and is a stand-in"
+                    );
+                }
+                drawn
+            })
+            .collect()
+    }
+
+    /// A river's water is held, and at the ceiling the bed beside it is drawn, every brick of it
+    /// with Voxels, and more of it than with no reach.
+    #[test]
+    fn beside_the_held_water_of_a_river_the_bed_is_drawn_and_only_bricks_with_voxels_at_the_ceiling()
+     {
+        let drawn = drawn_round(Water::River, &[0.0, 8.0]);
+        eprintln!("River: bricks drawn with no reach, the ceiling: {drawn:?}");
+        assert!(drawn[0] > 100 && drawn[1] > drawn[0], "{drawn:?}");
+    }
+
+    /// The same for a lake and a river at the floor and the ceiling, and a lake with no reach.
+    #[test]
+    #[ignore = "makes the ground round a lake and a river on the test Planet five more times: 4 minutes in a debug build; `cargo test --release -p render -- --ignored beside_the_held_water`"]
+    fn beside_the_held_water_of_a_lake_and_a_river_only_bricks_with_voxels_are_drawn_at_both_tiers()
+    {
+        for water in [Water::Lake, Water::River] {
+            let drawn = drawn_round(water, &[0.0, 2.0, 8.0]);
+            eprintln!("{water:?}: bricks drawn with no reach, the floor, the ceiling: {drawn:?}");
+            assert!(drawn[0] > 100, "{water:?}: {drawn:?}");
+            assert!(
+                drawn[0] <= drawn[1] && drawn[1] <= drawn[2],
+                "{water:?}: {drawn:?}"
+            );
+        }
+    }
+
     #[test]
     fn with_no_reach_the_bed_under_water_is_buried_as_it_was() {
         let column = the_pond_column(Pond {
             depth: 32,
             reach: 0,
+            shy: false,
         });
         let (bed, _) = the_bed_and_the_water_drawn(&column, 4);
         assert!(!bed);

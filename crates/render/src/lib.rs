@@ -438,6 +438,28 @@ fn make_device<T>(
     Err(format!("no GPU device could be made ({})", all.join("; ")).into())
 }
 
+/// Whether the machine's adapter has hardware ray queries (what `Renderer` would make a device
+/// with, [`RtDevice::unavailable`] being `None`), found without making a device or a window: for
+/// choices that are made before the renderer exists, as the water tier's (`WaterTier::for_machine`).
+/// `false` when there is no adapter, and for a run held to no ray queries (`--profile low-end`,
+/// `BHAYANAK_RAY_QUERIES=0`).
+pub fn adapter_has_ray_queries() -> bool {
+    if !machine::profile().ray_queries {
+        return false;
+    }
+    let Ok(adapter) = pollster::block_on(shared_instance().request_adapter(
+        &wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        },
+    )) else {
+        return false;
+    };
+    choose_backend(RtBackend::Hardware, adapter.features(), &adapter.limits())
+        .fallback
+        .is_none()
+}
+
 /// [`request_gpu`] for a backend: with a hardware one, a device with ray queries if the adapter has
 /// them (and if that fails, one with fewer demands, see [`make_device`]), and the choice made (see
 /// [`choose_backend`]). With `hide_ray_queries` the adapter is taken to have none, for testing the

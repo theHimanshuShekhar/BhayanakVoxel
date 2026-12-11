@@ -577,6 +577,7 @@ impl Planet {
                 low: low + below,
                 high: high + above,
                 water: f64::NEG_INFINITY,
+                water_low: f64::INFINITY,
             },
         }
     }
@@ -996,6 +997,7 @@ impl Planet {
             low,
             high,
             water,
+            ..
         } = self.ground_range_water(&corners, samples.size, near);
         let layers = (low >= 0.0 || high < 0.0)
             .then(|| *layers.get_or_init(|| self.layers_over(&corners, samples.size)))
