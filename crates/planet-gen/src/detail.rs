@@ -53,6 +53,9 @@ const fn octave(cell: i32, ridged: bool) -> Octave {
     Octave { cell, ridged }
 }
 
+/// How many of the first octaves [`Detail::height_bounds_near`] works out as they are.
+const COARSE: usize = 4;
+
 const OCTAVES: [Octave; 7] = [
     octave(2048, true),
     octave(1024, true),
@@ -364,6 +367,40 @@ impl Detail {
         let kept = scale(fields.elevation, fields.rough);
         let ridge = ridged::REACH * ridged_share(fields.elevation) * ridge_scale(fields.rough);
         (below * kept - SLACK, above * kept + ridge + SLACK)
+    }
+
+    /// Bounds `(lowest, highest)` on [`Detail::height`] at `point`, `radius` from the centre, where
+    /// the map's fields are `fields`, for a brick sampled one Voxel apart (the finest, with every
+    /// octave): the first [`COARSE`] octaves as they are there, which the cells of neighbouring
+    /// points share (the cache has them), and the rest, the fine ones, as their extremes, with the
+    /// ridged layer as its extremes. A few metres where [`Detail::height_bounds_at`]'s are tens,
+    /// for the price of a few octaves, which is what a candidate site of a Plant is first judged
+    /// by before its height is worked out (#205).
+    pub fn height_bounds_near(
+        &self,
+        point: [f64; 3],
+        radius: f64,
+        fields: Fields,
+        cache: &mut Cache,
+    ) -> (f64, f64) {
+        let at = self.lattice(point, radius);
+        let (mut total, mut below, mut above) = (0.0, 0.0, 0.0);
+        for (k, (o, cached)) in OCTAVES.into_iter().zip(&mut cache.corners).enumerate() {
+            if k < COARSE {
+                let n = lattice_gradient(salt(self.seed, k), at, o.cell, cached) * UNIT;
+                total += amplitude(o) * shape(o, n);
+            } else {
+                let (down, up) = extent(o);
+                below += amplitude(o) * down;
+                above += amplitude(o) * up;
+            }
+        }
+        let kept = scale(fields.elevation, fields.rough);
+        let ridge = ridged::REACH * ridged_share(fields.elevation) * ridge_scale(fields.rough);
+        (
+            (total + below) * kept - SLACK,
+            (total + above) * kept + ridge + SLACK,
+        )
     }
 
     /// Bounds `(lowest, highest)` on [`Detail::height`] at every point in the box that has

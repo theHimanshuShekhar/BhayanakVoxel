@@ -86,10 +86,22 @@ pub const LEAF_MATERIALS: [Material; 5] = [
     DRY_LEAVES,
 ];
 
-/// The coarsest mip level that has Plants' shapes: 6.4 m Voxels. A conifer's crown is at least
-/// 4 m wide, which is 1/8 of a Voxel of level 9, and the over-budget order of #205 raises the
-/// cutoff by lowering this: above it the canopy is a tint.
-pub const MAX_LEVEL: usize = 7;
+/// The coarsest mip level that has Plants' shapes: 12.8 m Voxels. The owner's decision of
+/// 2026-12-11 is to keep far trees: a forest reads as trees on a distant hill and a single tree
+/// does not vanish at a level's border, so the shapes go to the last level where a tree is about
+/// a Voxel across (a tree of 12 to 20 m is one to one and a half Voxels across at level 8 and
+/// under a Voxel at level 9, and a part of it shows down to 1/8 of a Voxel, 1.6 m). Level 9 has
+/// them for 6 times the cost a brick and a catch-up that is 85% longer; both are in
+/// `docs/perf/resource-audit.md`, "The Plants (#205)". Above this the canopy is a tint
+/// ([`Planet::canopy_tint`]).
+pub const MAX_LEVEL: usize = 8;
+
+/// The middle one of three radii: a blob is as wide as that, so that a flat crown (the savanna's
+/// umbrella, 19 m across and 2 m thick) shows at the coarse levels as the disk that it is and does
+/// not go from the levels where it is thinner than 1/8 of a Voxel (a tree must not vanish).
+fn middle(r: [f64; 3]) -> f64 {
+    r[0].min(r[1]).max(r[0].max(r[1]).min(r[2]))
+}
 
 /// Voxels along a cube of the lattice of sites: 6.4 m.
 pub const SITE_CELL: i32 = voxels(6.4);
@@ -449,7 +461,7 @@ impl<'a> Builder<'a> {
             up,
             material,
             true,
-            2.0 * M * r[0].min(r[1]).min(r[2]),
+            2.0 * M * middle(r),
         ));
     }
 
@@ -1451,15 +1463,17 @@ impl Planet {
         // brick is decided by): a few metres where the ground is calm, and not the whole reach of
         // the detail. A cube that the ground cannot be in is left out here, before its height is
         // worked out (the dearest part of a candidate).
-        let (down, above) = Detail::height_bounds_at(fields);
-        let (under, over) = match cache
-            .near(&self.map, up, 1.0)
-            .map(|near| near.bounds(&[up], (fields.elevation, fields.elevation), (down, above)))
-        {
-            Some(b) if b.reached => (b.low, b.high),
-            _ => (fields.elevation + down, fields.elevation + above),
+        let window = |(down, above): (f64, f64), cache: &mut detail::Cache| {
+            let (under, over) = match cache
+                .near(&self.map, up, 1.0)
+                .map(|near| near.bounds(&[up], (fields.elevation, fields.elevation), (down, above)))
+            {
+                Some(b) if b.reached => (b.low, b.high),
+                _ => (fields.elevation + down, fields.elevation + above),
+            };
+            (self.shape.sea + under - 2.0, self.shape.sea + over + 2.0)
         };
-        let (under, over) = (self.shape.sea + under - 2.0, self.shape.sea + over + 2.0);
+        let (under, over) = window(Detail::height_bounds_at(fields), cache);
         if far < under || near > over || over < self.shape.sea + LAND_MIN {
             return None;
         }
@@ -1472,6 +1486,15 @@ impl Planet {
             .fold(0.0, f64::max);
         // The least pick of any of the Biomes' chances is under the most any of them has.
         if pick >= most * 1.3 {
+            return None;
+        }
+        // Closer still: the coarse octaves of the detail as they are at `up`, and only the fine
+        // ones as their bounds, a few metres, before the whole height is worked out.
+        let (under, over) = window(
+            self.detail.height_bounds_near(up, 1.0, fields, cache),
+            cache,
+        );
+        if far < under || near > over || over < self.shape.sea + LAND_MIN {
             return None;
         }
         let spot = self.plant_spot_with(up, fields, &blend, Some(low), cache)?;
@@ -1759,7 +1782,7 @@ impl Planet {
         let kind = canopy_of(row)?;
         // Only the Biome's own ground: snow, water, bedrock and banks stay what they are. And only
         // where the canopy's own kind grows (`Kind::max_slope`), as the levels with shapes do: a
-        // slope that is bare at level 7 is not green at level 8.
+        // slope that is bare at level 8 is not green at level 9.
         if surface != row.surface || blend.slope > kind.max_slope() {
             return None;
         }
@@ -2515,7 +2538,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_forests_coarse_ground_takes_the_canopy_above_the_last_level_with_shapes_and_not_below() {
+    fn a_forests_coarse_ground_takes_the_canopy_above_the_last_level_with_shapes() {
         let planet = planet();
         for (name, canopy) in [
             ("Temperate forest", LEAVES),
@@ -2523,15 +2546,23 @@ pub(super) mod tests {
             ("Boreal valley", CONIFER_NEEDLES),
         ] {
             let mut tinted = 0;
-            for up in texels_of(name, 6) {
+            // (The Voxels of level 10 are 51 m wide: a few more places, for the slope and the
+            // snow that leave some of them as they were.)
+            for up in texels_of(name, 24) {
                 let radius = planet.sea_radius() + planet.ground_height(up);
                 let point = up.map(|u| u * radius);
                 let size = f64::from(1u32 << (MAX_LEVEL + 1));
-                let top = planet.top_within(point, size, &mut detail::Cache::default());
+                let mut cache = detail::Cache::default();
+                let top = planet.top_within(point, size, &mut cache);
                 tinted += usize::from(top == Some(canopy));
-                // Not at the levels that have the shapes.
-                let below = planet.top_within(point, size / 2.0, &mut detail::Cache::default());
-                assert_ne!(below, Some(canopy), "{name} at level {MAX_LEVEL}");
+                // Not at the levels that have the shapes (a Plant's own leaves are the same
+                // Material there): the tint is of the levels above.
+                assert!(
+                    planet
+                        .canopy_tint(point, radius, size / 2.0, GRASSY_SOIL, &mut cache)
+                        .is_none(),
+                    "{name}: the tint at level {MAX_LEVEL}"
+                );
             }
             assert!(tinted > 0, "{name} has no canopy");
         }
