@@ -613,6 +613,24 @@ impl Offscreen {
         self.tracer.set_water_time(seconds);
     }
 
+    /// Pins what the water does (`docs/water.md`, "Scaling"): the wave layers and the reflection.
+    /// The default is the machine's; goldens and tests pin one.
+    pub fn set_water_tier(&mut self, tier: crate::WaterTier) {
+        self.tracer.set_water_tier(tier);
+    }
+
+    /// Pins the water's tier, or gives it back to the machine with `None` (what a flag that may be
+    /// absent hands over).
+    pub fn pin_water_tier(&mut self, tier: Option<crate::WaterTier>) {
+        self.tracer.pin_water_tier(tier);
+    }
+
+    /// Sets the wind the water's waves are weighted by (metres a second in the Planet's frame), or
+    /// `None` for the Weather's. For look-dev.
+    pub fn set_water_wind(&mut self, wind: Option<[f32; 3]>) {
+        self.tracer.set_water_wind(wind);
+    }
+
     /// The frame that the day's sky is in, in place of each camera's own: for a view whose sun is
     /// put relative to where it looks (the look-dev sheet's), not to the Planet's zero-yaw heading.
     pub fn set_sky_frame(&mut self, frame: Option<LocalFrame>) {
@@ -1134,7 +1152,7 @@ impl Offscreen {
                 bytes,
             )
         };
-        let words = read(self.target.gbuffer(), 8);
+        let words = read(self.target.gbuffer(), 16);
         let mut gbuffer = GBuffer {
             width,
             height,
@@ -1142,8 +1160,8 @@ impl Offscreen {
             normal: Vec::new(),
             albedo: Vec::new(),
         };
-        for texel in words.as_chunks::<8>().0 {
-            let [d0, d1, d2, d3, r, g, b, face] = *texel;
+        for texel in words.as_chunks::<16>().0 {
+            let [d0, d1, d2, d3, r, g, b, face, ..] = *texel;
             gbuffer.depth.push(f32::from_le_bytes([d0, d1, d2, d3]));
             gbuffer.albedo.extend_from_slice(&[r, g, b, 255]);
             gbuffer.normal.push(match face {

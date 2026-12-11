@@ -519,6 +519,16 @@ impl WaterPin {
         })
     }
 
+    /// The tier that the renderer is pinned to for this pin: the floor's or the ceiling's, and `None`
+    /// (the machine's own, which the renderer finds from its adapter) for the others.
+    pub(crate) fn pinned(self) -> Option<render::WaterTier> {
+        match self {
+            WaterPin::Floor => Some(render::WaterTier::FLOOR),
+            WaterPin::Ceiling => Some(render::WaterTier::CEILING),
+            WaterPin::Machine | WaterPin::None => None,
+        }
+    }
+
     /// The tier this pin gives, `machine` being the machine's own, asked only if the pin leaves it
     /// to the machine. `None` is no reach.
     pub(crate) fn tier(
@@ -909,6 +919,8 @@ struct App {
     cpu: CpuBreakdown,
     /// What the Weather's debug keys have set: the clouds' stand-in until the seeded Weather.
     weather: weather::Controls,
+    /// What the water's debug keys have set: its wind and tier, from `BHAYANAK_WATER_TIER` at first.
+    water: weather::WaterControls,
     camera: Camera,
     fly: Fly,
     /// Walking as the character (the default), or flying the camera through everything as a
@@ -1044,6 +1056,7 @@ impl App {
             cpu: CpuBreakdown::default(),
             // Until the Planet arrives there is only sky to look at, wherever from.
             weather: weather::Controls::default(),
+            water: weather::WaterControls::starting_at(WaterPin::of_the_run()),
             camera: spawn_camera([0.0, 0.0, f64::from(WORLD_RADIUS)]),
             fly: Fly::default(),
             walking: true,
@@ -1761,6 +1774,14 @@ impl App {
                     }
                     eprintln!("{}", self.weather.describe());
                 }
+                // The water's debug controls (#368).
+                Action::CycleWaterWind | Action::CycleWaterTier if !repeat => {
+                    match action {
+                        Action::CycleWaterWind => self.water.next_wind(),
+                        _ => self.water.next_tier(),
+                    }
+                    eprintln!("{}", self.water.describe());
+                }
                 // The editor's actions; the ones that size and pick may repeat.
                 action if !repeat || editor::repeats(action) => {
                     self.editor.input(Input::Action(action), self.grabbed);
@@ -1888,6 +1909,9 @@ impl ApplicationHandler for App {
                 self.weather.step(dt);
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_weather(self.weather.weather());
+                    // The water's wind and tier: the debug keys', or `BHAYANAK_WATER_TIER`'s pin.
+                    renderer.set_water_wind(self.water.wind());
+                    renderer.pin_water_tier(self.water.tier());
                 }
                 let span = self.cpu.start();
                 self.hold_still();

@@ -157,9 +157,11 @@ impl Rig {
                 let (t, face) = surfaces(x, y);
                 bytes.extend_from_slice(&t.to_bits().to_le_bytes());
                 bytes.extend_from_slice(&(face << 24).to_le_bytes());
+                bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+                bytes.extend_from_slice(&0u32.to_le_bytes());
             }
         }
-        self.upload(&self.gbuffer, &bytes, 8);
+        self.upload(&self.gbuffer, &bytes, 16);
     }
 
     /// A flat wall `distance` in front of the camera with its face to it, across the whole frame.

@@ -49,6 +49,8 @@ pub mod timing;
 pub mod tracer;
 pub mod upscale;
 pub mod water;
+#[cfg(test)]
+mod water_tests;
 mod window;
 
 use std::error::Error;
@@ -75,7 +77,7 @@ pub use tracer::{
     SkyEstimator, WATER_PERIOD,
 };
 pub use upscale::Resolution;
-pub use water::WaterTier;
+pub use water::{Reflection, WaterTier};
 pub use window::{Mode, Renderer};
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error>>;

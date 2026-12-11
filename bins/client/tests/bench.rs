@@ -90,17 +90,28 @@ fn check_convergence(convergence: &Value, out: &Path) {
         convergence["height"].as_u64().unwrap(),
     );
     let views = convergence["views"].as_array().expect("views");
-    // The views are drawn under the legacy sun (about 54 degrees up, 0.04 wide),
-    // and the report names that one.
+    // The golden, the pit and the room are drawn under the legacy sun (about 54 degrees up, 0.04
+    // wide), and the report names that one. The water views (#368) are drawn under their own low sun,
+    // 0.3 radians up, which the report names as it is.
     for view in views {
-        assert!(number(&view["sun_elevation"]) > 0.9, "{view}");
+        if string(&view["name"]).starts_with("water_") {
+            assert!(
+                (number(&view["sun_elevation"]) - 0.3).abs() < 1e-6,
+                "{view}"
+            );
+        } else {
+            assert!(number(&view["sun_elevation"]) > 0.9, "{view}");
+        }
         assert!(
             (number(&view["sun_angular_radius"]) - 0.04).abs() < 1e-6,
             "{view}"
         );
     }
     let names: Vec<&str> = views.iter().map(|v| string(&v["name"])).collect();
-    assert_eq!(names, ["golden", "pit", "room"]);
+    assert_eq!(
+        names,
+        ["golden", "pit", "room", "water_shore", "water_open"]
+    );
     for view in views {
         let name = string(&view["name"]);
         check_stats(&view["reference"]);
@@ -237,7 +248,7 @@ fn check_convergence(convergence: &Value, out: &Path) {
     }
     // The curve as CSV, one row for each checkpoint of each view.
     let csv = std::fs::read_to_string(out.join(string(&convergence["csv"]))).unwrap();
-    assert_eq!(csv.lines().count(), 1 + 3 * 3, "{csv}");
+    assert_eq!(csv.lines().count(), 1 + 5 * 3, "{csv}");
     assert!(csv.starts_with("view,samples,gpu_s,flip_mean,"), "{csv}");
 
     // The dig and the gates (#54): in a short run the dig is drawn and its frames are there, and no

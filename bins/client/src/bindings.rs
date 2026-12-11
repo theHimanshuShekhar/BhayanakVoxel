@@ -106,6 +106,11 @@ actions! {
     WeatherTimeForward = "weather_time_forward",
     /// Hold the Weather's time, or let it run.
     PauseWeather = "pause_weather",
+    // The water's debug controls (#368): the wind its waves read, and its tier.
+    /// Step the water's wind: the Weather's own, then the presets the Weather's wind keys use.
+    CycleWaterWind = "cycle_water_wind",
+    /// Step the water's tier: the machine's own, the floor, the ceiling.
+    CycleWaterTier = "cycle_water_tier",
     // The editor.
     /// Capture the mouse; captured, make the Edit (hold, for a Dig).
     UseTool = "use_tool",
@@ -688,6 +693,8 @@ mod tests {
             (WeatherTimeBack, vec![key(Semicolon)]),
             (WeatherTimeForward, vec![key(Quote)]),
             (PauseWeather, vec![key(KeyL)]),
+            (CycleWaterWind, vec![key(KeyU)]),
+            (CycleWaterTier, vec![key(KeyI)]),
             (UseTool, vec![Input::Mouse(MouseButton::Left)]),
             (Palette, vec![key(Tab)]),
             (BrushSmaller, vec![key(BracketLeft)]),
@@ -950,11 +957,11 @@ mod tests {
         assert_eq!(Bindings::load(None), (Bindings::built_in(), None));
         assert_eq!(Bindings::load(Some(&path)), (Bindings::built_in(), None));
         // A file that rebinds.
-        fs::write(&path, "[bindings]\nforward = [\"KeyI\"]\n").unwrap();
+        fs::write(&path, "[bindings]\nforward = [\"KeyZ\"]\n").unwrap();
         let (bindings, warning) = Bindings::load(Some(&path));
         assert_eq!(warning, None);
         assert_eq!(
-            bindings.action_for(key(KeyCode::KeyI)),
+            bindings.action_for(key(KeyCode::KeyZ)),
             Some(Action::Forward)
         );
         // A conflicting one, and a malformed one: the defaults, and the file and the cause.

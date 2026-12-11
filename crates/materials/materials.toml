@@ -531,9 +531,11 @@ walk_through = false
 id = 27
 name = "water"
 category = "natural"
-colour = [0.1, 0.3, 0.5]
+# The water's body: the deep teal tint (#368, docs/water.md "The colour"). Turquoise shallows and the
+# depth tint are ticket 3b's. The hue varies by a hair, not by a turn: the water is one colour.
+colour = [0.03, 0.26, 0.31]
 noise_scale = 4.0
-hue_jitter = 2.0
+hue_jitter = 0.08
 value_jitter = 0.04
 roughness = 0.02
 metalness = 0.0
