@@ -12,6 +12,7 @@ mod mapbuild;
 mod priority;
 mod scene_worker;
 mod settings;
+mod showcase;
 #[cfg(test)]
 mod streaming_tests;
 mod tool;

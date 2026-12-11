@@ -416,7 +416,12 @@ impl Planet {
     /// value, so Planets of different radii can be made in one process. The caves its seed grows
     /// under it are made as they are asked for.
     pub fn new(map: WorldMap) -> Planet {
-        let map = Arc::new(map);
+        Planet::from_shared_map(Arc::new(map))
+    }
+
+    /// [`Planet::new`] for a map that is already shared: a second Planet on the same map (a reader
+    /// that looks the ground up while another is moved into a loader) costs no copy of it.
+    pub fn from_shared_map(map: Arc<WorldMap>) -> Planet {
         Planet {
             shape: Shape::new(map.radius(), map.relief()),
             detail: Detail::new(map.seed(), map.radius()),

@@ -1,0 +1,423 @@
+//! The flight of the showcase: the camera's path through the keyframes of a script, as a pure
+//! function of the time in seconds (`Flight::pose_at`), with no clock, no random numbers and no
+//! state, so that every machine draws the same frames from the same script (ADR 0003).
+//!
+//! **What is a spline of what.** A camera at the Planet's scale cannot be a spline of its x, y, z:
+//! a hop from orbit to the ground would cut through the Planet. So the position is a direction and a
+//! height, each a spline of its own:
+//! - the direction (a unit vector, a spline of its three numbers and put back on the sphere), and
+//! - the height above sea level, as `asinh(metres / HEIGHT_SCALE)`, which is roughly the logarithm of
+//!   the height: a descent from orbit is a steady fall in scale, not a long drift and a plunge at the
+//!   end, and it is smooth through the sea level and below it.
+//!
+//! The orientation is the direction the camera looks along, a spline of the three numbers of a unit
+//! vector (put back on the sphere), with the horizon level to the Planet's up where the camera is. The
+//! time of day and the cloud cover are splines of numbers. Each keyframe has a time, and the speed is
+//! continuous through it ([`super::spline::Track`]).
+//!
+//! **Ground clearance.** A smooth curve through keys 40 km apart would go through a range between them.
+//! With a `ground` (the map's height at a direction, in metres), the height is held a `clearance` over
+//! it by a smooth maximum, so the camera rides over the relief and no key has to say so.
+
+use render::Camera;
+
+use super::spline::Track;
+use crate::bench::path::level_camera;
+
+pub type V3 = [f64; 3];
+
+/// Metres at which the height's scale turns from linear to logarithmic.
+const HEIGHT_SCALE: f64 = 10.0;
+
+/// How far from a vertical look (radians) the camera keeps its forward, so that the heading of a
+/// camera that looks straight down is not the arbitrary one of nothing: 2 degrees.
+const MIN_TILT: f64 = 0.035;
+
+/// A keyframe, with its place resolved to Voxels from the Planet's centre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResolvedKey {
+    /// Seconds from the start of the flight.
+    pub at: f64,
+    pub position: V3,
+    /// The direction the camera looks along (need not be a unit vector).
+    pub forward: V3,
+    /// The time of day, in days: 0.5 is noon. Not wrapped: 0.9 then 1.1 goes through midnight.
+    pub time_of_day: f64,
+    /// The cloud cover, 0 to 1, if this key says one.
+    pub cover: Option<f64>,
+}
+
+/// What a flight is built with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    /// Sea level's distance from the Planet's centre, in Voxels.
+    pub sea_voxels: f64,
+    /// Voxels in a metre.
+    pub voxels_per_metre: f64,
+    /// Start and end at rest.
+    pub ease: bool,
+    /// Metres the camera keeps over the ground (`pose_at`'s `ground`), 0 for none.
+    pub clearance_m: f64,
+}
+
+/// Where the camera is and what the sky is, at an instant of the flight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub position: V3,
+    /// A unit vector.
+    pub forward: V3,
+    /// In `[0, 1)`.
+    pub time_of_day: f64,
+    /// `None`: the script gives no clouds.
+    pub cover: Option<f32>,
+}
+
+impl Pose {
+    /// The camera: the horizon level to the Planet's up where it is.
+    pub fn camera(&self) -> Camera {
+        let target: V3 = std::array::from_fn(|a| self.position[a] + self.forward[a] * 1_000.0);
+        level_camera(self.position, target)
+    }
+}
+
+/// The camera's path.
+#[derive(Clone, Debug)]
+pub struct Flight {
+    settings: Settings,
+    duration: f64,
+    direction: Track<3>,
+    height: Track<1>,
+    forward: Track<3>,
+    time_of_day: Track<1>,
+    cover: Option<Track<1>>,
+}
+
+fn norm(v: V3) -> f64 {
+    v.iter().map(|c| c * c).sum::<f64>().sqrt()
+}
+
+fn unit(v: V3) -> V3 {
+    let n = norm(v);
+    if n == 0.0 { [0.0, 1.0, 0.0] } else { v.map(|c| c / n) }
+}
+
+/// `max(a, b)`, rounded over a width of `k`.
+fn smooth_max(a: f64, b: f64, k: f64) -> f64 {
+    0.5 * (a + b + ((a - b).powi(2) + k * k).sqrt())
+}
+
+impl Flight {
+    /// The flight through `keys`, whose times increase.
+    pub fn new(keys: &[ResolvedKey], settings: Settings) -> Result<Flight, String> {
+        if keys.is_empty() {
+            return Err("a flight needs a keyframe".into());
+        }
+        for pair in keys.windows(2) {
+            if pair[1].at <= pair[0].at {
+                return Err(format!(
+                    "keyframe times must increase: {} s then {} s",
+                    pair[0].at, pair[1].at
+                ));
+            }
+        }
+        let times: Vec<f64> = keys.iter().map(|k| k.at).collect();
+        let heights = keys.iter().map(|k| {
+            let metres = (norm(k.position) - settings.sea_voxels) / settings.voxels_per_metre;
+            [(metres / HEIGHT_SCALE).asinh()]
+        });
+        fn track<const N: usize>(times: &[f64], values: Vec<[f64; N]>, ease: bool) -> Track<N> {
+            Track::new(times.to_vec(), values, ease)
+        }
+        let ease = settings.ease;
+        // Covers that a key does not give are the last that one did (none before the first).
+        let cover = keys.iter().any(|k| k.cover.is_some()).then(|| {
+            let mut last = keys.iter().find_map(|k| k.cover).unwrap_or(0.0);
+            let values = keys
+                .iter()
+                .map(|k| {
+                    last = k.cover.unwrap_or(last);
+                    [last]
+                })
+                .collect();
+            track(&times, values, ease)
+        });
+        Ok(Flight {
+            settings,
+            duration: keys[keys.len() - 1].at - keys[0].at,
+            direction: track(&times, keys.iter().map(|k| unit(k.position)).collect(), ease),
+            height: track(&times, heights.collect(), ease),
+            forward: track(&times, keys.iter().map(|k| unit(k.forward)).collect(), ease),
+            time_of_day: track(&times, keys.iter().map(|k| [k.time_of_day]).collect(), ease),
+            cover,
+        })
+    }
+
+    /// Seconds from the first keyframe to the last.
+    pub fn duration(&self) -> f64 {
+        self.duration
+    }
+
+    /// The frames of a render at `fps` a second: one at every 1/fps from 0, the last at or before
+    /// the end.
+    pub fn frames(&self, fps: u32) -> u32 {
+        (self.duration * f64::from(fps) + 1e-9).floor() as u32 + 1
+    }
+
+    /// The time of frame `n` at `fps` a second (an integer ratio, so no drift builds up).
+    pub fn frame_time(&self, n: u32, fps: u32) -> f64 {
+        f64::from(n) / f64::from(fps)
+    }
+
+    /// The pose at `t` seconds (before the start and after the end, the first and the last). `ground`
+    /// is the height of the ground above sea level, in metres, at a unit direction: with it the
+    /// camera keeps [`Settings::clearance_m`] over the relief.
+    pub fn pose_at(&self, t: f64, ground: Option<&dyn Fn(V3) -> f64>) -> Pose {
+        let t = t.clamp(0.0, self.duration);
+        let direction = unit(self.direction.at(t));
+        let mut metres = HEIGHT_SCALE * self.height.at(t)[0].sinh();
+        if let (Some(ground), true) = (ground, self.settings.clearance_m > 0.0) {
+            let floor = ground(direction) + self.settings.clearance_m;
+            metres = smooth_max(metres, floor, self.settings.clearance_m * 0.5);
+        }
+        let radius = self.settings.sea_voxels + metres * self.settings.voxels_per_metre;
+        let position = direction.map(|c| c * radius);
+        Pose {
+            position,
+            forward: keep_off_vertical(unit(self.forward.at(t)), unit(position)),
+            time_of_day: self.time_of_day.at(t)[0].rem_euclid(1.0),
+            cover: self.cover.as_ref().map(|c| c.at(t)[0].clamp(0.0, 1.0) as f32),
+        }
+    }
+}
+
+/// `forward`, tilted off the vertical `up` if it is within [`MIN_TILT`] of it, towards the way the
+/// Planet's own tangent frame heads (`planet::tangents`): a function of the place, so the camera
+/// that looks straight down from orbit has one heading and the same on every run.
+fn keep_off_vertical(forward: V3, up: V3) -> V3 {
+    let along: f64 = (0..3).map(|a| forward[a] * up[a]).sum();
+    let flat: V3 = std::array::from_fn(|a| forward[a] - up[a] * along);
+    if norm(flat) > MIN_TILT.sin() {
+        return forward;
+    }
+    let (ahead, _) = planet_gen::planet::tangents(up);
+    let heading = if norm(flat) > 1e-9 { unit(flat) } else { ahead };
+    let sign = along.signum();
+    unit(std::array::from_fn(|a| {
+        up[a] * sign * MIN_TILT.cos() + heading[a] * MIN_TILT.sin()
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEA: f64 = 6_400_000.0;
+    const VPM: f64 = 20.0;
+
+    fn settings(ease: bool, clearance_m: f64) -> Settings {
+        Settings {
+            sea_voxels: SEA,
+            voxels_per_metre: VPM,
+            ease,
+            clearance_m,
+        }
+    }
+
+    /// A key `metres` over sea level at `lon` degrees along the equator (the +x axis towards +z),
+    /// looking `forward`.
+    fn key(at: f64, lon: f64, metres: f64, forward: V3) -> ResolvedKey {
+        let (s, c) = lon.to_radians().sin_cos();
+        let radius = SEA + metres * VPM;
+        ResolvedKey {
+            at,
+            position: [c * radius, 0.0, s * radius],
+            forward,
+            time_of_day: 0.5,
+            cover: None,
+        }
+    }
+
+    fn flight(ease: bool) -> Flight {
+        Flight::new(
+            &[
+                key(0.0, 0.0, 15_000_000.0, [-1.0, 0.0, 0.0]),
+                key(4.0, 20.0, 30_000.0, [0.0, 0.0, 1.0]),
+                key(10.0, 20.5, 400.0, [0.0, 0.2, 1.0]),
+            ],
+            settings(ease, 0.0),
+        )
+        .unwrap()
+    }
+
+    fn height_m(p: &Pose) -> f64 {
+        (norm(p.position) - SEA) / VPM
+    }
+
+    #[test]
+    fn the_same_flight_gives_the_same_poses_every_time() {
+        let (a, b) = (flight(true), flight(true));
+        for n in 0..=600 {
+            let t = a.frame_time(n, 60);
+            assert_eq!(a.pose_at(t, None), b.pose_at(t, None), "frame {n}");
+        }
+    }
+
+    #[test]
+    fn the_flight_is_exactly_its_keys_at_their_times() {
+        let f = flight(true);
+        for (t, metres) in [(0.0, 15_000_000.0), (4.0, 30_000.0), (10.0, 400.0)] {
+            let h = height_m(&f.pose_at(t, None));
+            assert!((h - metres).abs() / metres < 1e-9, "{t}: {h}");
+        }
+        assert_eq!(f.duration(), 10.0);
+    }
+
+    #[test]
+    fn frames_are_at_a_fixed_rate_with_the_last_at_or_before_the_end() {
+        let f = flight(true);
+        assert_eq!(f.frames(60), 601);
+        assert_eq!(f.frames(30), 301);
+        assert_eq!(f.frame_time(600, 60), 10.0);
+        // A length that is not a whole number of frames ends on the last whole one.
+        let g = Flight::new(
+            &[key(0.0, 0.0, 10.0, [0.0, 0.0, 1.0]), key(1.01, 1.0, 10.0, [0.0, 0.0, 1.0])],
+            settings(true, 0.0),
+        )
+        .unwrap();
+        assert_eq!(g.frames(60), 61);
+    }
+
+    #[test]
+    fn a_descent_from_orbit_never_goes_under_the_ground_it_started_over() {
+        // Camera positions stay on or above the sea: the curve is in direction and height, so a
+        // hop of 20 degrees of arc does not cut a chord through the Planet.
+        let f = flight(true);
+        for n in 0..=600 {
+            let p = f.pose_at(f.frame_time(n, 60), None);
+            assert!(height_m(&p) > 300.0, "frame {n}: {}", height_m(&p));
+        }
+    }
+
+    #[test]
+    fn the_height_falls_in_steady_steps_of_scale_not_all_at_the_end() {
+        let f = flight(true);
+        // Halfway in time between the orbit key and the 30 km key, the height is near the geometric
+        // mean of the two (a log scale), not near the arithmetic one.
+        let mid = height_m(&f.pose_at(2.0, None));
+        let geometric = (15_000_000.0f64 * 30_000.0).sqrt();
+        assert!(mid > geometric / 4.0 && mid < geometric * 4.0, "{mid}");
+        assert!(mid < 15_000_000.0 / 4.0);
+    }
+
+    #[test]
+    fn easing_starts_and_ends_at_rest() {
+        let step = |f: &Flight, t: f64| {
+            let (a, b) = (f.pose_at(t, None).position, f.pose_at(t + 1e-4, None).position);
+            norm(std::array::from_fn(|i| b[i] - a[i])) / 1e-4
+        };
+        // At rest at the ends: the speed one frame in is a thousandth of the speed in the middle,
+        // where an unconstrained start is at speed at once.
+        let eased = flight(true);
+        let cruise = step(&eased, 2.0);
+        assert!(step(&eased, 0.0) < cruise / 1_000.0, "{}", step(&eased, 0.0));
+        assert!(step(&eased, 10.0 - 1e-4) < cruise / 1_000.0);
+        assert!(step(&flight(false), 0.0) > 100.0 * step(&eased, 0.0));
+    }
+
+    #[test]
+    fn the_camera_is_continuous_across_every_frame() {
+        let f = flight(true);
+        let mut last = f.pose_at(0.0, None);
+        for n in 1..=600 {
+            let p = f.pose_at(f.frame_time(n, 60), None);
+            let turn: f64 = (0..3).map(|a| p.forward[a] * last.forward[a]).sum();
+            assert!(turn > 0.99, "frame {n}: a turn of {} degrees", turn.acos().to_degrees());
+            last = p;
+        }
+    }
+
+    #[test]
+    fn the_forward_is_a_unit_vector_and_never_straight_down() {
+        let f = Flight::new(
+            &[
+                key(0.0, 0.0, 15_000_000.0, [-1.0, 0.0, 0.0]),
+                key(5.0, 0.0, 15_000_000.0, [-1.0, 0.0, 0.0]),
+            ],
+            settings(true, 0.0),
+        )
+        .unwrap();
+        let p = f.pose_at(1.0, None);
+        assert!((norm(p.forward) - 1.0).abs() < 1e-12);
+        let up = unit(p.position);
+        let tilt: f64 = (0..3).map(|a| p.forward[a] * up[a]).sum::<f64>().abs();
+        assert!(tilt < MIN_TILT.cos() + 1e-9, "{tilt}");
+        // The camera made of it has a heading that is the same every time.
+        assert_eq!(p.camera(), f.pose_at(1.0, None).camera());
+        assert!(p.camera().yaw.is_finite());
+    }
+
+    #[test]
+    fn the_time_of_day_goes_through_midnight_when_the_keys_do_and_stays_in_a_day() {
+        let mut a = key(0.0, 0.0, 100.0, [0.0, 0.0, 1.0]);
+        let mut b = key(10.0, 1.0, 100.0, [0.0, 0.0, 1.0]);
+        (a.time_of_day, b.time_of_day) = (0.9, 1.1);
+        let f = Flight::new(&[a, b], settings(false, 0.0)).unwrap();
+        assert!((f.pose_at(0.0, None).time_of_day - 0.9).abs() < 1e-12);
+        assert!(f.pose_at(5.0, None).time_of_day.abs() < 1e-9 || (f.pose_at(5.0, None).time_of_day - 1.0).abs() < 1e-9);
+        assert!((f.pose_at(10.0, None).time_of_day - 0.1).abs() < 1e-12);
+        for n in 0..=100 {
+            let t = f.pose_at(f64::from(n) / 10.0, None).time_of_day;
+            assert!((0.0..1.0).contains(&t), "{t}");
+        }
+    }
+
+    #[test]
+    fn cloud_cover_is_none_without_keys_and_inherits_the_last_key_that_gave_one() {
+        assert_eq!(flight(true).pose_at(3.0, None).cover, None);
+        let mut keys = [
+            key(0.0, 0.0, 100.0, [0.0, 0.0, 1.0]),
+            key(4.0, 1.0, 100.0, [0.0, 0.0, 1.0]),
+            key(8.0, 2.0, 100.0, [0.0, 0.0, 1.0]),
+        ];
+        keys[0].cover = Some(0.2);
+        keys[2].cover = Some(1.5);
+        let f = Flight::new(&keys, settings(false, 0.0)).unwrap();
+        // The middle key keeps 0.2; the last, past 1, is held to 1 when it is drawn.
+        assert!((f64::from(f.pose_at(4.0, None).cover.unwrap()) - 0.2).abs() < 1e-6);
+        assert_eq!(f.pose_at(8.0, None).cover, Some(1.0));
+        assert!((f64::from(f.pose_at(0.0, None).cover.unwrap()) - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_ridge_between_two_low_keys_is_flown_over() {
+        // Two keys 30 m up and a mountain of 3 km between them.
+        let keys = [
+            key(0.0, 0.0, 30.0, [0.0, 0.0, 1.0]),
+            key(10.0, 0.4, 30.0, [0.0, 0.0, 1.0]),
+        ];
+        let ridge = |d: V3| {
+            let lon = d[2].atan2(d[0]).to_degrees();
+            3_000.0 * (-((lon - 0.2) / 0.05).powi(2)).exp()
+        };
+        let free = Flight::new(&keys, settings(false, 0.0)).unwrap();
+        let held = Flight::new(&keys, settings(false, 40.0)).unwrap();
+        let ground: &dyn Fn(V3) -> f64 = &ridge;
+        let (mut worst_free, mut worst_held) = (f64::MAX, f64::MAX);
+        for n in 0..=600 {
+            let t = f64::from(n) / 60.0;
+            let (a, b) = (free.pose_at(t, Some(ground)), held.pose_at(t, Some(ground)));
+            let g = ridge(unit(a.position));
+            worst_free = worst_free.min(height_m(&a) - g);
+            worst_held = worst_held.min(height_m(&b) - ridge(unit(b.position)));
+        }
+        assert!(worst_free < -2_000.0, "{worst_free}");
+        assert!(worst_held > 0.0, "the camera went into the ridge: {worst_held}");
+    }
+
+    #[test]
+    fn the_times_of_the_keys_must_increase() {
+        let k = key(1.0, 0.0, 10.0, [0.0, 0.0, 1.0]);
+        assert!(Flight::new(&[k, k], settings(true, 0.0)).is_err());
+        assert!(Flight::new(&[], settings(true, 0.0)).is_err());
+    }
+}

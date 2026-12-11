@@ -22,7 +22,7 @@ mod ground;
 #[cfg(test)]
 mod landscape;
 pub(crate) mod lookdev;
-mod path;
+pub(crate) mod path;
 mod process;
 mod realtime;
 mod report;

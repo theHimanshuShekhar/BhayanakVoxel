@@ -117,7 +117,7 @@ fn blend_roll(a: f64, b: f64, t: f64) -> f64 {
 }
 
 /// A camera at `position` looking at `target`, its horizon level with the Planet there.
-fn level_camera(position: [f64; 3], target: [f64; 3]) -> Camera {
+pub(crate) fn level_camera(position: [f64; 3], target: [f64; 3]) -> Camera {
     let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
     let unit = |a: [f64; 3]| {
         let length = dot(a, a).sqrt();
