@@ -836,7 +836,7 @@ camera, and `holes_after_catch_up` the holes the look after it found, which must
   - `scene_used_peak_mib`: the scene's buffers **in use** (`Scene::used_bytes`), at the most of
     what the scene thread said: it works the figure out every 250 ms (`TABLES_EVERY`), so this is
     the most of those, not of every frame. **The memory gate is on this**, against the full-size
-    test's `SCENE_MIB_MOST` (512 MiB). It is **not VRAM**.
+    test's `SCENE_MIB_MOST` (704 MiB since 2026-12-11; 512 before the trees of #205). It is **not VRAM**.
   - `scene_reserved_mib`: what the GPU reserves for the scene, used or not
     (`Scene::reserved_bytes`: the table, the regions, the brick references and the bricks, 4 bytes a
     word). The buffers are allocated whole and change only when one grows (#145), so this is the

@@ -935,8 +935,9 @@ const HELD_FILL_SECS: f64 = 300.0;
 /// 3.44 million on the 16 km Planet that this was first set for. The prefetch simulator's shell
 /// at rest is 391 MB (`prefetch-sim`'s `shell_size`). The bands bound the scene whatever the
 /// store holds, and the margins are not drawn, so this is a ceiling on the client, with little
-/// room over what was measured.
-const SCENE_MIB_MOST: f64 = 512.0;
+/// room over what was measured. Raised from 512 to the gate's 704 on 2026-12-11 for the trees of
+/// #205.
+const SCENE_MIB_MOST: f64 = 704.0;
 
 impl Held {
     fn assert(&self, what: &str, work: &SceneWork, updates: &Updates) {

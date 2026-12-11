@@ -739,9 +739,9 @@ where the crowns are, words counted in the scene's format; not the scene):
 | one-Material bricks keep no index words (all 0; the header says the palette has one entry: one branch in the shaders) | most Plant bricks at levels 0 to 3 are one Material and air (18 words instead of 34): L0 and L1 -45%, L2 and L3 -28%, L4 -7%, L5 -3%, L6 -2% | **no**: about -40 MiB of the Plants' 139 (640 -> 600) |
 | coarser crowns at fine levels | the bricks are the crowns' surface: halving the fine levels' Plant bricks is -70 MiB | no, and the look goes |
 | **an index only for the set Voxels** (the mask says which; rank by popcount), which includes the row above | words, with Plants: L1 -27%, L2 -26%, L3 -27%, L4 -32%, L5 -32%, L6 -22%, L7 -21%, L8 -23% (at the crowns' heights of 3, 6, 10, 15 and 20 m); the bricks of the ground without Plants -17 to -24% too | **about 480 to 500 MiB** (a scene-wide -22 to -25%, estimated from the blocks and not measured on the scene: a narrow margin) |
-| raise `scene_mib` | | 640 MiB passes at 704 with 9% to spare |
+| raise `scene_mib` | | **done (owner, 2026-12-11): 704 MiB**; 640 passes with 9% to spare |
 
-**`main`'s 503 MiB leaves 9 MiB for every Plant**, so the floor cannot be kept with Plants by a cut of the Plants
+**Decided (owner, 2026-12-11): the scene under 704 MiB (raised from 512 for the trees of #205; #380 aims to win it back with the sparse index; it is not in this PR).** **`main`'s 503 MiB left 9 MiB for every Plant**, so the floor cannot be kept with Plants by a cut of the Plants
 alone: removing every Plant brick at levels 0 to 4 leaves 519 MiB. The way that keeps the trees and the look is a
 smaller format for the bricks of the whole scene (the sparse index: a change to `Scene`, the brick view and the
 tracer's shaders, which has to be timed on the 4090), or a higher limit; both are the owner's call, and the first
@@ -754,8 +754,10 @@ settled), and was at 15 s of its fill at the cap with the loader's queue at **1.
 The loader makes 910k more bricks at the peak, each of the fine Plant bricks several times dearer than its air
 (the table above, `gen_cost`), so its backlog after a flight is three times `main`'s and takes four times as long.
 The no-GPU run on the dev box has the same shape (cold fill 1 646 s at that load, the stop's walk to the cap).
-It is a perf figure that the owner's policy of 2026-12-10 records and does not gate; the lever is the cost of a
-Plant brick (the lattice on the surface, below) and the air bricks above a forest (follow-up 1).
+It is a perf figure that the owner's policy of 2026-12-10 records and does not gate. **Recorded: the settle 105 s
+walk and 120 s cap (against 37.2 s), the cold fill 648 s (against 142 s).** The expected fix is #380 (less memory to
+move and pack: the sparse index) with the cost of a Plant brick (the lattice on the surface, below) and the air bricks
+above a forest (follow-up 1).
 
 For the owner, **not cheap**:
 

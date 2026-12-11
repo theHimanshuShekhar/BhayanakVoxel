@@ -620,12 +620,10 @@ fn print_the_scenes_size_with_and_without_plants() {
                 "{label} at {metres} m over {name}: used {} KiB",
                 scene.used_bytes() / 1024
             );
-            for l in 0..10 {
+            for (l, (refs, data)) in words.iter().enumerate().take(10) {
                 println!(
-                    "  level {l}: {} bricks, {} refs, {} words",
-                    scene.level_bricks(l),
-                    words[l].0,
-                    words[l].1
+                    "  level {l}: {} bricks, {refs} refs, {data} words",
+                    scene.level_bricks(l)
                 );
             }
         }
