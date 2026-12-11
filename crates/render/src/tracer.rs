@@ -12,7 +12,6 @@ use crate::atmosphere::{AtmosphereTables, AtmosphereView};
 use crate::batch::max_samples;
 use crate::camera::{Camera, CameraUniform};
 use crate::clouds::{CloudTier, CloudView, Clouds, Counters, Weather, WeatherOverride};
-use crate::water::WaterTier;
 use crate::daylight::{MOON_DISC, Night};
 use crate::debug_view::DebugView;
 use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
@@ -26,6 +25,7 @@ use crate::scene::{MAX_LEVELS, Part, REGION_WORDS, Scene, SceneUpdate, UploadCos
 use crate::still::{Cuts, Plan, Still};
 use crate::sun::{Sun, SunUniform};
 use crate::upscale::{History, Resolution, UpscalePass};
+use crate::water::WaterTier;
 use crate::{Result, shaders};
 
 /// Format of the traced image that the upscaler and the copy to the window read: display-encoded

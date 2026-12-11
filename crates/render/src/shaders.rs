@@ -917,6 +917,40 @@ mod tests {
     }
 
     #[test]
+    fn primary_and_the_reference_take_their_water_from_the_one_function() {
+        // The animated normal, the Fresnel term, the foam and the mirror's sky are defined once, in
+        // the water modules both views are joined with, and each view calls `water_surface` and
+        // `water_sky` and has no water look of its own (ADR 0005's "Water" row).
+        let water = include_str!("shaders/water.wgsl");
+        let waves = include_str!("shaders/water_waves.wgsl");
+        for definition in ["fn water_surface(", "fn water_sky(", "fn water_foam("] {
+            assert_eq!(water.matches(definition).count(), 1, "{definition}");
+        }
+        for definition in ["fn water_normal_at(", "fn water_fresnel("] {
+            assert_eq!(waves.matches(definition).count(), 1, "{definition}");
+        }
+        for (name, source) in [
+            ("shade.wgsl", include_str!("shaders/shade.wgsl")),
+            ("pathtrace.wgsl", include_str!("shaders/pathtrace.wgsl")),
+        ] {
+            assert!(source.contains("water_surface("), "{name} does not call it");
+            assert!(source.contains("water_sky("), "{name} has its own mirror");
+            for own in [
+                "fn water_",
+                "water_normal_at(",
+                "water_fresnel(",
+                "water_foam(",
+            ] {
+                assert!(!source.contains(own), "{name} has its own water: {own}");
+            }
+        }
+        // Both kernels are joined with both modules.
+        for (name, joined) in [("SHADE", SHADE), ("PATHTRACE", PATHTRACE)] {
+            assert!(joined.contains(waves) && joined.contains(water), "{name}");
+        }
+    }
+
+    #[test]
     fn primary_and_the_reference_take_their_colours_from_the_one_function() {
         // Neither view has a colour function of its own: both call `surface_albedo`, which is
         // defined once, in the code they share, and which is the only caller of `varied_albedo`.

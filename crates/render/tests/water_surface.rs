@@ -1,0 +1,285 @@
+//! The water's surface in the Reference view (#368, ADR 0005's "Water" row): a mirror under the sun
+//! is counted once, the first-hit rule, and the shore foam. Each has an answer that is worked out
+//! from the Material table and the sun's light alone, so none needs a FLIP or an image to compare
+//! with.
+//!
+//! These run on lavapipe in CI. Needs a Vulkan device.
+
+use brick_store::{BrickStore, Material, VoxelCoord};
+use materials::MaterialTable;
+use render::{Camera, Offscreen, ReferenceOptions, Resolution, Scene, Sun, WaterTier};
+
+const ROCK: Material = Material(1);
+const WATER: Material = Material(27);
+/// A Material that is the water's twin in every number but its id, so that nothing treats it as water.
+const POND: Material = Material(200);
+
+/// The built-in table plus `POND`, a copy of the water.
+fn table() -> MaterialTable {
+    let built_in = MaterialTable::built_in();
+    let water = built_in.by_name("water").expect("the water Material");
+    let mut source = String::new();
+    for d in built_in.defs() {
+        source.push_str(&format!(
+            "[[material]]\nid = {}\nname = \"{}\"\ncategory = \"natural\"\ncolour = {:?}\nnoise_scale = 1.0\n\
+             hue_jitter = 0.0\nvalue_jitter = 0.0\nroughness = {}\nmetalness = 0.0\n\
+             emissive = [0.0, 0.0, 0.0]\nemissive_intensity = 0.0\ntransparency = {}\nior = {}\n\
+             hardness = 1.0\ndensity = 1000.0\nfluid = \"none\"\n",
+            d.id, d.name, d.colour, d.roughness, d.transparency, d.ior
+        ));
+    }
+    source.push_str(&format!(
+        "[[material]]\nid = {}\nname = \"pond\"\ncategory = \"natural\"\ncolour = {:?}\nnoise_scale = 1.0\n\
+         hue_jitter = 0.0\nvalue_jitter = 0.0\nroughness = {}\nmetalness = 0.0\n\
+         emissive = [0.0, 0.0, 0.0]\nemissive_intensity = 0.0\ntransparency = {}\nior = {}\n\
+         hardness = 1.0\ndensity = 1000.0\nfluid = \"none\"\n",
+        POND.0, water.colour, water.roughness, water.transparency, water.ior
+    ));
+    MaterialTable::parse(&source).unwrap()
+}
+
+fn offscreen(scene: &Scene, size: u32) -> Offscreen {
+    let mut offscreen =
+        Offscreen::with_materials(Resolution::native(size, size), scene, &table()).unwrap();
+    offscreen.use_legacy_light();
+    offscreen.set_reference_options(ReferenceOptions {
+        flat_colours: true,
+        ..Default::default()
+    });
+    // Nothing is left to the machine: the floor's tier and a calm sea, so that the surface is the
+    // flat one whose answer is worked out.
+    offscreen.set_water_tier(WaterTier::FLOOR);
+    offscreen.set_water_wind(Some([0.0; 3]));
+    offscreen.set_water_time(0.0);
+    offscreen
+}
+
+/// A slab of `material` over `x` and `z` from `low` to `high`, `y` from 0 to `height`.
+fn slab(store: &mut BrickStore, material: Material, low: i32, high: i32, height: i32) {
+    for x in low..high {
+        for z in low..high {
+            for y in 0..height {
+                store.set(VoxelCoord([x, y, z]), Some(material));
+            }
+        }
+    }
+}
+
+/// The mean of one channel of the accumulation.
+fn channel_mean(accumulation: &[f32], channel: usize) -> f64 {
+    let pixels = accumulation.as_chunks::<3>().0;
+    pixels.iter().map(|p| f64::from(p[channel])).sum::<f64>() / pixels.len() as f64
+}
+
+/// A camera `distance` Voxels from `at`, looking at it along `towards` (a unit vector), with a field of
+/// view of `fov` radians: the whole image sees only a little round `at`.
+fn camera_along(at: [f64; 3], towards: [f64; 3], distance: f64, fov: f64) -> Camera {
+    let from = [0, 1, 2].map(|a| at[a] - towards[a] * distance);
+    let mut camera = Camera::looking_at(from, at);
+    camera.fov_y = fov;
+    camera
+}
+
+/// Schlick's term, as `water_fresnel` has it, for a ray whose cosine to the normal is `facing`.
+fn schlick(facing: f64, ior: f64) -> f64 {
+    let f0 = ((ior - 1.0) / (ior + 1.0)).powi(2);
+    f0 + (1.0 - f0) * (1.0 - facing).powi(5)
+}
+
+#[test]
+fn a_mirror_under_the_sun_is_counted_once_in_the_reference() {
+    // Flat still water and a wall of rock side by side, a sun whose mirror image is in the water's
+    // view. The sun's light that the image holds is F times the disc's radiance (the mirror's) plus
+    // (1 - F) times the body's diffuse share of the sun: and no more. The rock gives the sun's
+    // light as the estimator has it (albedo times cos, exact: ADR 0005), so the answer is found
+    // from the images alone: the difference between the sun above the horizon and below it.
+    let mut store = BrickStore::new();
+    slab(&mut store, WATER, 0, 16, 8);
+    // The rock is the same slab, 32 Voxels over, and flat: its top is a floor of albedo `a`.
+    for x in 32..48 {
+        for z in 0..16 {
+            for y in 0..8 {
+                store.set(VoxelCoord([x, y, z]), Some(ROCK));
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let (azimuth, elevation, radius) = (0.5f32, 0.35f32, 0.2f32);
+    let sun = Sun::from_angles(azimuth, elevation, radius);
+    let below = Sun::from_angles(azimuth, -0.3, radius);
+    let up_of_the_sun = f64::from(elevation.sin());
+    // The sun's direction, which the camera sees the mirror image of: the view is the sun's with
+    // its height flipped.
+    let to_sun = [
+        f64::from(azimuth.sin() * elevation.cos()),
+        up_of_the_sun,
+        f64::from(azimuth.cos() * elevation.cos()),
+    ];
+    let view = [to_sun[0], -to_sun[1], to_sun[2]];
+    let on_water = camera_along([8.0, 8.0, 8.0], view, 20.0, 0.02);
+    let on_rock = camera_along([40.0, 8.0, 8.0], view, 20.0, 0.02);
+
+    let mut image = offscreen(&scene, 16);
+    let mut mean = |sun: Sun, camera: &Camera| {
+        image.set_sun(sun);
+        image.reset_accumulation();
+        for _ in 0..64 {
+            image.reference_sample(camera);
+        }
+        channel_mean(&image.read_accumulation(), 1)
+    };
+    let water_with = mean(sun, &on_water);
+    let water_without = mean(below, &on_water);
+    let rock_with = mean(sun, &on_rock);
+    let rock_without = mean(below, &on_rock);
+
+    // The rock's difference is albedo * (the sun's light on a surface facing it) * cos, so what the
+    // sun's light is (as the haze lets it through) is that over the albedo and the cosine.
+    let table = table();
+    let albedo_rock = f64::from(table.by_name("rock").unwrap().colour[1]);
+    let albedo_water = f64::from(table.by_name("water").unwrap().colour[1]);
+    let ior = f64::from(table.by_name("water").unwrap().ior);
+    let light = (rock_with - rock_without) / (albedo_rock * up_of_the_sun);
+    assert!(
+        light > 0.0,
+        "the rock has no sun: {rock_with} {rock_without}"
+    );
+
+    let facing = up_of_the_sun;
+    let fresnel = schlick(facing, ior);
+    // The disc's radiance: the sun's light over twice (1 - cos radius), which is its solid angle over 2 pi.
+    let disc = light / (2.0 * (1.0 - f64::from(radius).cos()));
+    let expected = fresnel * disc + (1.0 - fresnel) * albedo_water * light * up_of_the_sun;
+    let measured = water_with - water_without;
+    eprintln!(
+        "F {fresnel:.4}, the sun's light {light:.4}, disc {disc:.3}: the water gains {measured:.4}, \
+         expected {expected:.4}; counted twice would be {:.4}",
+        2.0 * fresnel * disc + (1.0 - fresnel) * albedo_water * light * up_of_the_sun
+    );
+    // The coin that chooses the mirror is the only noise, and it is the same in both images (same
+    // seed, same F), so the difference is what the mirror caught, less 4 % of itself at most.
+    assert!(
+        (measured - expected).abs() < 0.06 * expected,
+        "the water gains {measured}, expected {expected}"
+    );
+    // Counting the disc by both the mirror and a sample of the sun's lobe would gain twice the mirror's share.
+    assert!(
+        (measured - 2.0 * fresnel * disc).abs() > 0.5 * fresnel * disc,
+        "the mirror's sun is counted twice: {measured}"
+    );
+}
+
+#[test]
+fn a_later_hit_on_water_is_diffuse_and_the_first_is_not() {
+    // A box of rock, open to the sky, whose floor is water in one image and its twin, a Material of
+    // the same numbers that is not water, in the other. The camera looks across it at the far wall, with a
+    // field of view too narrow to see the floor: water is only ever a later hit, a bounce's, so
+    // that the two images are the same to the last bit. Looking down at the floor, water is the
+    // first hit, and it is not the same: the mirror and the foam are there.
+    let build = |floor: Material| {
+        let mut store = BrickStore::new();
+        for x in -2..14 {
+            for y in -2..14 {
+                for z in -2..14 {
+                    let inside = (0..12).contains(&x) && (0..12).contains(&z) && y >= 0;
+                    if !inside && y < 12 {
+                        store.set(VoxelCoord([x, y, z]), Some(ROCK));
+                    }
+                }
+            }
+        }
+        for x in 0..12 {
+            for z in 0..12 {
+                store.set(VoxelCoord([x, 0, z]), Some(floor));
+            }
+        }
+        Scene::new(&store, None)
+    };
+    let image = |floor: Material, camera: &Camera| {
+        let mut offscreen = offscreen(&build(floor), 16);
+        offscreen.set_sun(Sun::from_angles(0.5, 0.9, 0.12));
+        for _ in 0..16 {
+            offscreen.reference_sample(camera);
+        }
+        offscreen.read_accumulation()
+    };
+    let mut across = Camera::looking_at([6.0, 6.0, 1.0], [6.0, 6.0, 10.0]);
+    across.fov_y = 0.2;
+    let (a, b) = (image(WATER, &across), image(POND, &across));
+    assert_eq!(a, b, "a later hit on water is not the surface of a pond");
+
+    let mut down = Camera::looking_at([6.0, 6.0, 1.0], [6.0, 0.5, 6.0]);
+    down.fov_y = 0.2;
+    let (a, b) = (image(WATER, &down), image(POND, &down));
+    let apart = a
+        .iter()
+        .zip(&b)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        apart > 1e-3,
+        "the first hit on water is shaded as a pond's: {apart}"
+    );
+}
+
+/// How white the foam makes a pixel: the red over the green, which is 0.1 for the water's teal and
+/// above 0.9 for the foam's white.
+fn whiteness(accumulation: &[f32], pixel: usize) -> f64 {
+    let p = &accumulation.as_chunks::<3>().0[pixel];
+    f64::from(p[0]) / f64::from(p[1].max(1e-6))
+}
+
+#[test]
+fn foam_shows_along_a_shore_within_30_m_and_not_in_open_water_or_beyond() {
+    // A sea of water over 80 by 80 Voxels with a bank of rock that stands above it on one side: the
+    // water's surface Voxels beside the rock are the shore. From a metre above, the shore is
+    // white, and the open water is the teal; from 35 m up (700 Voxels), the same shore has no
+    // foam in it.
+    let mut store = BrickStore::new();
+    slab(&mut store, WATER, -40, 40, 8);
+    for x in 24..40 {
+        for z in -40..40 {
+            for y in 0..12 {
+                store.set(VoxelCoord([x, y, z]), Some(ROCK));
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let size = 64;
+    let mut image = offscreen(&scene, size);
+    // Straight down; the shore (x = 24) is the middle of a view round (24, 8, 20), and a view round
+    // (-10, 8, 20) is all open water.
+    let look = |at: [f64; 3], height: f64, fov: f64| {
+        let mut camera = Camera::looking_at([at[0], at[1] + height, at[2] + 0.001], at);
+        camera.fov_y = fov;
+        camera
+    };
+    let mut render = |camera: &Camera| {
+        image.reset_accumulation();
+        for _ in 0..16 {
+            image.reference_sample(camera);
+        }
+        image.read_accumulation()
+    };
+    let size = size as usize;
+    let near_shore = render(&look([24.0, 8.0, 20.0], 12.0, 70f64.to_radians()));
+    let open = render(&look([-10.0, 8.0, 20.0], 12.0, 70f64.to_radians()));
+    // The left half of the row of the image through its middle, which is over the water (the bank is
+    // on the right of the shore, and its rock is nearly white as the red over the green goes): the
+    // most white of it is the foam's.
+    let row_max = |image: &[f32]| {
+        (0..size / 2 - 1)
+            .map(|x| whiteness(image, size / 2 * size + x))
+            .fold(0.0f64, f64::max)
+    };
+    let (shore, water) = (row_max(&near_shore), row_max(&open));
+    eprintln!("whiteness: shore {shore:.3}, open water {water:.3}");
+    assert!(shore > 0.5, "no foam along the shore: {shore}");
+    assert!(water < 0.3, "foam in open water: {water}");
+
+    // Beyond 30 m: the same shore, from 700 Voxels (35 m) up, through a narrow view of it.
+    let far = render(&look([24.0, 8.0, 20.0], 700.0, 0.04));
+    let beyond = row_max(&far);
+    eprintln!("whiteness beyond 30 m: {beyond:.3}");
+    assert!(beyond < 0.3, "foam beyond 30 m: {beyond}");
+}

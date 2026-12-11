@@ -247,7 +247,17 @@ fn a_change_of_wind_changes_no_layers_phase_so_the_normal_is_continuous_across_i
     // A step of 0.1 m/s and 3 degrees moves a layer's weight by a few thousandths of its slope.
     assert!(worst < 0.01, "the normal moved {worst} in a step of wind");
     // And the wind does something: a gale is rougher than the breeze.
-    let rough = |speed: f32| roughness(&points.iter().map(|c| Case { wind: [speed, 0.0, 0.0], ..*c }).collect::<Vec<_>>());
+    let rough = |speed: f32| {
+        roughness(
+            &points
+                .iter()
+                .map(|c| Case {
+                    wind: [speed, 0.0, 0.0],
+                    ..*c
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
     assert!(rough(18.0) > 1.5 * rough(6.0));
 }
 
@@ -264,11 +274,7 @@ fn the_wrap_at_the_period_shows_no_seam() {
         let cases: Vec<Case> = points.iter().map(|c| Case { time, ..*c }).collect();
         normals(&cases)
     };
-    let (before, zero, after) = (
-        at(WATER_PERIOD as f32 - frame),
-        at(0.0),
-        at(frame),
-    );
+    let (before, zero, after) = (at(WATER_PERIOD as f32 - frame), at(0.0), at(frame));
     let mut moved = 0.0f32;
     for i in 0..points.len() {
         let (b, a) = (distance(before[i], zero[i]), distance(after[i], zero[i]));
@@ -287,7 +293,10 @@ fn the_wrap_at_the_period_shows_no_seam() {
     let late: Vec<Case> = points.iter().map(|c| Case { time: 1234.5, ..*c }).collect();
     let later: Vec<Case> = points
         .iter()
-        .map(|c| Case { time: 1234.5 + WATER_PERIOD as f32, ..*c })
+        .map(|c| Case {
+            time: 1234.5 + WATER_PERIOD as f32,
+            ..*c
+        })
         .collect();
     for (a, b) in normals(&late).iter().zip(normals(&later)) {
         assert!(distance(*a, b) < 3e-3, "{a:?} {b:?}");
@@ -339,7 +348,11 @@ fn river_detail_moves_along_its_entrys_flow() {
             .map(|i| {
                 let whole = (dz + base.offset[2]).floor();
                 Case {
-                    voxel: [base.voxel[0] + 5 * (i % 8), 0, base.voxel[2] + 7 * (i / 8) + whole as i32],
+                    voxel: [
+                        base.voxel[0] + 5 * (i % 8),
+                        0,
+                        base.voxel[2] + 7 * (i / 8) + whole as i32,
+                    ],
                     offset: [0.3, 0.0, dz + base.offset[2] - whole],
                     time,
                     ..base
@@ -374,7 +387,11 @@ fn the_floors_layers_are_fewer_than_the_ceilings_and_the_nearer_the_more_detail(
         roughness(
             &grid()
                 .into_iter()
-                .map(|c| Case { layers, dist_m, ..c })
+                .map(|c| Case {
+                    layers,
+                    dist_m,
+                    ..c
+                })
                 .collect::<Vec<_>>(),
         )
     };
