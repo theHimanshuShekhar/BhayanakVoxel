@@ -1565,6 +1565,13 @@ impl Planet {
         ((at(1.0) - at(-1.0)) / M).clamp(-1.0, 1.0)
     }
 
+    /// Whether a Plant may reach the box from `low` to `high`: the box widened by [`UP_REACH`], the
+    /// most that a Plant is high, is over a country that has Plants (`plant_country`).
+    fn plants_may_reach(&self, low: [f64; 3], high: [f64; 3]) -> bool {
+        let (wide_low, wide_high) = (low.map(|c| c - UP_REACH), high.map(|c| c + UP_REACH));
+        self.plant_country(&Self::box_points(wide_low, wide_high))
+    }
+
     /// The Plants whose bound can reach a Voxel of the brick of mip `level` in the box from `low`
     /// to `high` (the Voxels sampled), in the order of the cubes of sites and of each cube's list.
     pub(super) fn trees_reaching(
@@ -1619,8 +1626,7 @@ impl Planet {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
-        let (wide_low, wide_high) = (low.map(|c| c - UP_REACH), high.map(|c| c + UP_REACH));
-        if !self.plant_country(&Self::box_points(wide_low, wide_high)) {
+        if !self.plants_may_reach(low, high) {
             return 0.0;
         }
         let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
@@ -1645,8 +1651,7 @@ impl Planet {
         if near >= f64::from(self.shape.max) || far < f64::from(self.shape.interior) {
             return;
         }
-        let (wide_low, wide_high) = (low.map(|c| c - UP_REACH), high.map(|c| c + UP_REACH));
-        if !self.plant_country(&Self::box_points(wide_low, wide_high)) {
+        if !self.plants_may_reach(low, high) {
             return;
         }
         let size = samples.size;
@@ -1696,8 +1701,7 @@ impl Planet {
         if !self.plants || !(1.0..=f64::from(1u32 << MAX_LEVEL)).contains(&size) {
             return None;
         }
-        let (low, high) = (point.map(|c| c - UP_REACH), point.map(|c| c + UP_REACH));
-        if !self.plant_country(&Self::box_points(low, high)) {
+        if !self.plants_may_reach(point, point) {
             return None;
         }
         let (box_low, box_high) = Self::tree_box(point, point, size);
