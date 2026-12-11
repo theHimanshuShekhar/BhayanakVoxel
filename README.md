@@ -18,6 +18,10 @@ and no rules. After the slice it grows into moving Pieces, survival with Tools, 
 Planets, Debris and Fluids. What is planned, Milestone by Milestone, is in
 [`docs/spec.md`](docs/spec.md).
 
+The experience it aims for is PlanetSmith's (Incandescent Games): a seamless camera from the whole
+Planet in space down to the ground, with infinite draw distance. The look stays our own, hazy, soft
+and pastel ([`INSPIRATION.md`](INSPIRATION.md)).
+
 ## What works today
 
 The game is in early development. M0 (the skeleton) is done and M1a, "Walk the Planet", is in
