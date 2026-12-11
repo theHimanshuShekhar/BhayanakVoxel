@@ -121,17 +121,31 @@ fn night_veil(dir: vec3<f32>) -> f32 {
     return mix(1.0, smoothstep(0.0, 0.22, mu), horizon_fill());
 }
 
+// The stars' share of the night's marks, before the veil: a star is lost in the sky's own light,
+// gone where that is as bright as the twilight glow.
+fn star_marks(dir: vec3<f32>, sky_light: vec3<f32>) -> vec3<f32> {
+    let own = dot(sky_light, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return star_light(dir) * (frame.night.x * exp(-own / 0.045));
+}
+
 fn night_marks(dir: vec3<f32>, sky_light: vec3<f32>) -> vec3<f32> {
     if frame.moon_disc.w == 0.0 && frame.night.x <= 0.0 {
         return vec3<f32>(0.0);
     }
     var marks = moon_light(dir);
     if frame.night.x > 0.0 {
-        // A star is lost in the sky's own light: gone where that is as bright as the twilight glow.
-        let own = dot(sky_light, vec3<f32>(0.2126, 0.7152, 0.0722));
-        marks += star_light(dir) * (frame.night.x * exp(-own / 0.045));
+        marks += star_marks(dir, sky_light);
     }
     return marks * night_veil(dir);
+}
+
+// The stars alone, as a mirror shows them (the moon's disc is the key light's, which the mirror
+// carries: water.wgsl).
+fn water_night_stars(dir: vec3<f32>, sky_light: vec3<f32>) -> vec3<f32> {
+    if frame.night.x <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    return star_marks(dir, sky_light) * night_veil(dir);
 }
 
 // What the camera sees where its ray hits nothing.

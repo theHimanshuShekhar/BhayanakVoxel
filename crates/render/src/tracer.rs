@@ -11,7 +11,7 @@ use crate::accumulation::Accumulator;
 use crate::atmosphere::{AtmosphereTables, AtmosphereView};
 use crate::batch::max_samples;
 use crate::camera::{Camera, CameraUniform};
-use crate::clouds::{CloudTier, CloudView, Clouds, Counters, Weather};
+use crate::clouds::{CloudTier, CloudView, Clouds, Counters, Weather, WeatherOverride};
 use crate::daylight::{MOON_DISC, Night};
 use crate::debug_view::DebugView;
 use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
@@ -25,6 +25,7 @@ use crate::scene::{MAX_LEVELS, Part, REGION_WORDS, Scene, SceneUpdate, UploadCos
 use crate::still::{Cuts, Plan, Still};
 use crate::sun::{Sun, SunUniform};
 use crate::upscale::{History, Resolution, UpscalePass};
+use crate::water::WaterTier;
 use crate::{Result, shaders};
 
 /// Format of the traced image that the upscaler and the copy to the window read: display-encoded
@@ -33,12 +34,14 @@ use crate::{Result, shaders};
 /// images, and the display transform (`post.wgsl`) turns those into this.
 pub const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// Format of the G-buffer: two words a pixel, written in one store (see `primary.wgsl`). The
+/// Format of the G-buffer: four words a pixel, written in one store (see `primary.wgsl`). The
 /// first is the distance to the hit, as the bits of an f32 (-1 for no hit). The second has the
 /// albedo of the hit's surface in its first three bytes, encoded like the image, and the face
 /// that was hit in the last (0 for no hit, else 1 + 2 * axis + 1 if it points along the positive
-/// direction). The normals are along the axes, so a byte holds them exactly.
-pub const GBUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+/// direction). The normals are along the axes, so a byte holds them exactly. The third is the
+/// water entry of the brick the hit is in (`Hit.water`: `NO_WATER` for none, which is also what a
+/// miss has), which the lit image reads to shade water (#368); the fourth is unused.
+pub const GBUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
 /// Format of what primary visibility writes beside the G-buffer: the absolute Voxel that was hit
 /// (three i32s as bits) and its Material, four words a pixel, zeros where nothing was hit.
@@ -344,6 +347,13 @@ struct FrameUniform {
     star_rows: [[f32; 4]; 3],
     /// The water time in seconds (see [`Tracer::set_water_time`]), then three unused.
     water: [f32; 4],
+    /// The wind's velocity in metres a second in the Planet's frame (the water's waves are weighted
+    /// by it, `docs/water.md` "The wind"), then the sea's radius in Voxels (the ground level, 0 when
+    /// no Planet says), which tells the sea from still water.
+    water_wind: [f32; 4],
+    /// The water tier's number of wave layers, its reflection mode (0 the sky's tables, 1 traced),
+    /// then two unused.
+    water_tier: [u32; 4],
 }
 
 /// The period of the water's animation, in seconds, that the water time is wrapped to (docs/water.md,
@@ -709,6 +719,12 @@ pub struct Tracer {
     key_is_moon: bool,
     /// The water time in seconds, in the frame uniform (see [`Tracer::set_water_time`]).
     water_time: f32,
+    /// A tier that a caller pinned ([`Tracer::set_water_tier`]: goldens and tests); none draws at
+    /// the machine's ([`Tracer::water_tier`]).
+    water_pin: Option<WaterTier>,
+    /// A wind the look-dev set, in metres a second ([`Tracer::set_water_wind`]); none reads the
+    /// Weather's.
+    water_wind: Option<[f32; 3]>,
     /// Whether the view has neither GI nor emitters (see [`Tracer::set_sun_and_sky_only`]).
     sun_and_sky_only: bool,
     /// The shadow rays a pixel casts (see [`Tracer::set_shadow_rays`]).
@@ -1667,6 +1683,8 @@ impl Tracer {
             night: Night::NONE,
             key_is_moon: false,
             water_time: 0.0,
+            water_pin: None,
+            water_wind: None,
             sun_and_sky_only: false,
             shadow_rays: DEFAULT_SHADOW_RAYS,
             shadow_weight: ShadowWeight::default(),
@@ -2596,6 +2614,40 @@ impl Tracer {
         self.water_time
     }
 
+    /// Sets what the water does (`docs/water.md`, "Scaling"). The default is the machine's
+    /// ([`WaterTier::for_machine`]); goldens and tests pin [`WaterTier::FLOOR`] or the ceiling.
+    pub fn set_water_tier(&mut self, tier: WaterTier) {
+        self.water_pin = Some(tier);
+    }
+
+    /// Pins the water's tier, or lets the machine choose it again with `None` (the debug key and
+    /// `BHAYANAK_WATER_TIER`).
+    pub fn pin_water_tier(&mut self, tier: Option<WaterTier>) {
+        self.water_pin = tier;
+    }
+
+    pub fn water_tier(&self) -> WaterTier {
+        self.water_pin.unwrap_or_else(|| {
+            WaterTier::for_machine(&machine::profile(), self.adapter_ray_queries)
+        })
+    }
+
+    /// Sets the wind the water's waves are weighted by, in metres a second in the Planet's frame
+    /// (the look-dev's wind control); `None` reads the Weather's wind. The wind only weights the
+    /// bank's layers, so changing it moves no layer's phase.
+    pub fn set_water_wind(&mut self, wind: Option<[f32; 3]>) {
+        self.water_wind = wind;
+    }
+
+    /// The wind the water reads: the look-dev's, else the Weather override's, else the breeze that
+    /// a clear sky has (`docs/water.md`, "The wind").
+    pub fn wind(&self) -> [f32; 3] {
+        self.water_wind.unwrap_or(match self.weather {
+            Weather::Override(w) => w.wind,
+            Weather::Clear => WeatherOverride::BREEZE,
+        })
+    }
+
     /// The key light of a frame of `camera` under `sun` and the night's moon: the stronger of the
     /// two lights as a surface on the ground of `camera`'s up gets them (the air takes the light of
     /// a body that is low, and all of it below the horizon), faded where they are alike (see
@@ -2921,6 +2973,14 @@ impl Tracer {
             ],
             star_rows: self.night.star_rows.map(|[x, y, z]| [x, y, z, 0.0]),
             water: [self.water_time, 0.0, 0.0, 0.0],
+            water_wind: {
+                let [x, y, z] = self.wind();
+                [x, y, z, self.ground_level as f32]
+            },
+            water_tier: {
+                let tier = self.water_tier();
+                [tier.wave_layers, tier.reflection as u32, 0, 0]
+            },
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
     }

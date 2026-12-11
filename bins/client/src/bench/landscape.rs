@@ -191,6 +191,13 @@ fn render(planet: &Planet) -> Vec<(&'static str, Image)> {
         // horizon's one colour, and its low sun leaves the ground nothing to show its relief with.
         let mut gpu = Offscreen::new(WIDTH, HEIGHT, &current).unwrap();
         gpu.use_legacy_light();
+        // The water in the view is drawn at a pinned time, wind and tier (docs/water.md): the golden is
+        // the same on every machine and does not move with the clock.
+        // The water's up is the Planet's, which the sea's radius says.
+        gpu.set_ground_level(planet.sea_radius());
+        gpu.set_water_tier(render::WaterTier::FLOOR);
+        gpu.set_water_wind(Some([6.0, 0.0, 2.0]));
+        gpu.set_water_time(0.0);
         // Primary's own sun before #202 was a flat 0.75 (use_legacy_light's is the Reference's 1.6).
         gpu.set_look(render::Look {
             sun: [0.75; 3],

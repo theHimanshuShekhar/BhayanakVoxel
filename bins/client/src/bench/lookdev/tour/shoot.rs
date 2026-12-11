@@ -107,6 +107,8 @@ pub struct Settings {
     pub size: (u32, u32),
     pub weather: render::Weather,
     pub water_time: f64,
+    pub water_wind: Option<[f32; 3]>,
+    pub water_tier: Option<render::WaterTier>,
     pub untinted: bool,
 }
 
@@ -116,6 +118,8 @@ impl Settings {
             size: options.size,
             weather: options.weather,
             water_time: options.water_time,
+            water_wind: options.water_wind,
+            water_tier: options.water_tier,
             untinted: options.untinted,
         }
     }
@@ -177,6 +181,8 @@ pub fn place(
     // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
     gpu.set_weather(settings.weather);
     gpu.set_water_time(settings.water_time);
+    gpu.set_water_wind(settings.water_wind);
+    gpu.pin_water_tier(settings.water_tier);
     gpu.set_look(look(found, settings.untinted));
     gpu.set_stages(stages(found));
     let key = Keyframe { position, target };

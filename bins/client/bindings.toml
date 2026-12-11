@@ -59,6 +59,11 @@ weather_time_back = ["Semicolon"]
 weather_time_forward = ["Quote"]
 pause_weather = ["KeyL"]
 
+# The water's debug controls (#368): the wind its waves read (the Weather's own, then the presets
+# the Weather's wind key steps through), and its tier (the machine's own, the floor, the ceiling).
+cycle_water_wind = ["KeyU"]
+cycle_water_tier = ["KeyI"]
+
 # The editor.
 # Captures the mouse; with it captured, makes the Edit (or holds a Dig).
 use_tool = ["MouseLeft"]

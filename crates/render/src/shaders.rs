@@ -7,6 +7,12 @@
 #[cfg(test)]
 const TRACE: &str = include_str!("shaders/trace.wgsl");
 
+/// The water's animated normal, as a pure function with no binding (#368): the waves, the river's
+/// flow-mapped ripple, the Fresnel term. A test runs it alone; `water.wgsl` calls it, and both views
+/// are joined with the two.
+#[cfg(test)]
+pub const WATER_WAVES: &str = include_str!("shaders/water_waves.wgsl");
+
 /// Primary visibility: the compute kernel that casts one ray per pixel and writes the G-buffer.
 pub const PRIMARY: &str = concat!(
     include_str!("shaders/trace.wgsl"),
@@ -37,6 +43,10 @@ pub const SHADE: &str = concat!(
     "\n",
     include_str!("shaders/cloud_shadow.wgsl"),
     "\n",
+    include_str!("shaders/water_waves.wgsl"),
+    "\n",
+    include_str!("shaders/water.wgsl"),
+    "\n",
     include_str!("shaders/shade.wgsl"),
     "\n",
     include_str!("shaders/gi.wgsl")
@@ -59,6 +69,10 @@ pub const PATHTRACE: &str = concat!(
     include_str!("shaders/sky.wgsl"),
     "\n",
     include_str!("shaders/emitters.wgsl"),
+    "\n",
+    include_str!("shaders/water_waves.wgsl"),
+    "\n",
+    include_str!("shaders/water.wgsl"),
     "\n",
     include_str!("shaders/pathtrace.wgsl")
 );
@@ -400,7 +414,7 @@ mod tests {
     }
 
     /// What reads a source of light, and the feature it is: an identifier of the shaders.
-    const READS: [(&str, &str); 17] = [
+    const READS: [(&str, &str); 20] = [
         ("frame.sun", "sun and shadows"),
         // The sun's light at the hit, which `shadows` wrote: the lit image's read of it.
         ("textureLoad(sun_weights", "sun and shadows"),
@@ -430,6 +444,12 @@ mod tests {
         // The moon's disc and halo and the stars, which the camera ray sees where it finds no
         // hit (#203). The moon's *light* is the key light, read as `frame.sun`.
         ("night_marks(", "moon and stars"),
+        // The stars alone, as a water mirror shows them (the moon's disc is the key light's).
+        ("water_night_stars(", "moon and stars"),
+        // The water's look (#368): the first hit's surface (the animated normal, Fresnel and foam) and
+        // the sky a mirror sees with the sun's disc, one function each for both views.
+        ("water_surface(", "water"),
+        ("water_sky(", "water"),
         ("emission(", "emissive voxels"),
         ("surface_albedo(", "per-voxel colour variation"),
         ("varied_albedo(", "per-voxel colour variation"),
@@ -520,7 +540,7 @@ mod tests {
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is
     /// listed here.
-    const FILES: [&str; 21] = [
+    const FILES: [&str; 23] = [
         "trace.wgsl",
         // The hardware backend's boxes, made on the GPU (#236): lights nothing, joined to trace.wgsl by `boxes`.
         "hw_boxes.wgsl",
@@ -554,6 +574,10 @@ mod tests {
         // The cloud shadow map's reads (#336): joined to the lit image's kernels as `SHADE` is, the
         // "Clouds" row's.
         "cloud_shadow.wgsl",
+        // The water's look (#368): the pure normal and the hit's surface, joined to both views, whose
+        // light is the "Water" row's.
+        "water_waves.wgsl",
+        "water.wgsl",
     ];
 
     /// Whether `line` (trimmed, code) contains `needle` as a call or member, not in `fn needle(`.
@@ -576,7 +600,7 @@ mod tests {
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("primary.wgsl", include_str!("shaders/primary.wgsl")),
     ];
-    const SHADE_FILES: [(&str, &str); 10] = [
+    const SHADE_FILES: [(&str, &str); 12] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
@@ -591,6 +615,8 @@ mod tests {
             "cloud_shadow.wgsl",
             include_str!("shaders/cloud_shadow.wgsl"),
         ),
+        ("water_waves.wgsl", include_str!("shaders/water_waves.wgsl")),
+        ("water.wgsl", include_str!("shaders/water.wgsl")),
         ("shade.wgsl", include_str!("shaders/shade.wgsl")),
         ("gi.wgsl", include_str!("shaders/gi.wgsl")),
     ];
@@ -604,7 +630,7 @@ mod tests {
         ("sky.wgsl", include_str!("shaders/sky.wgsl")),
         ("clouds.wgsl", include_str!("shaders/clouds.wgsl")),
     ];
-    const PATHTRACE_FILES: [(&str, &str); 7] = [
+    const PATHTRACE_FILES: [(&str, &str); 9] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
@@ -614,6 +640,8 @@ mod tests {
         ),
         ("sky.wgsl", include_str!("shaders/sky.wgsl")),
         ("emitters.wgsl", include_str!("shaders/emitters.wgsl")),
+        ("water_waves.wgsl", include_str!("shaders/water_waves.wgsl")),
+        ("water.wgsl", include_str!("shaders/water.wgsl")),
         ("pathtrace.wgsl", include_str!("shaders/pathtrace.wgsl")),
     ];
 
@@ -888,6 +916,61 @@ mod tests {
             "fn shade() {\n    // lighting: Ambient term\n    let a = 0.25;\n    let b = 1.0;\n    let c = 2.0;\n    let d = 3.0;\n}",
             "source:6: light is found",
         );
+    }
+
+    #[test]
+    fn primary_and_the_reference_take_their_water_from_the_one_function() {
+        // The animated normal, the Fresnel term, the foam and the mirror's sky are defined once, in
+        // the water modules both views are joined with, and each view calls `water_surface` and
+        // `water_sky` and has no water look of its own (ADR 0005's "Water" row).
+        let water = include_str!("shaders/water.wgsl");
+        let waves = include_str!("shaders/water_waves.wgsl");
+        for definition in ["fn water_surface(", "fn water_sky(", "fn water_foam("] {
+            assert_eq!(water.matches(definition).count(), 1, "{definition}");
+        }
+        for definition in ["fn water_normal_at(", "fn water_fresnel("] {
+            assert_eq!(waves.matches(definition).count(), 1, "{definition}");
+        }
+        for (name, source) in [
+            ("shade.wgsl", include_str!("shaders/shade.wgsl")),
+            ("pathtrace.wgsl", include_str!("shaders/pathtrace.wgsl")),
+        ] {
+            assert!(source.contains("water_surface("), "{name} does not call it");
+            assert!(source.contains("water_sky("), "{name} has its own mirror");
+            for own in [
+                "fn water_",
+                "water_normal_at(",
+                "water_fresnel(",
+                "water_foam(",
+            ] {
+                assert!(!source.contains(own), "{name} has its own water: {own}");
+            }
+        }
+        // Both kernels are joined with both modules.
+        for (name, joined) in [("SHADE", SHADE), ("PATHTRACE", PATHTRACE)] {
+            assert!(joined.contains(waves) && joined.contains(water), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_water_mirror_sees_the_surfaces_sky_with_the_moon_counted_once() {
+        // `water_sky` reads the sky as the water's own surface sees it (`escaped_sky`: the camera's
+        // `sky` is the sky from the camera's height and up, and has the moon's disc, which the mirror
+        // also gets from the key light's disc), the stars alone from the night's marks, and the one disc.
+        let water = include_str!("shaders/water.wgsl");
+        let from = water.find("fn water_sky(").expect("water_sky");
+        let body = &water[from..];
+        let body = &body[..body.find("\n}\n").expect("its end")];
+        assert!(body.contains("escaped_sky("), "{body}");
+        assert!(body.contains("water_night_stars("), "{body}");
+        assert!(body.contains("water_sun_disc("), "{body}");
+        for not in [" sky(", "night_marks(", "moon_light("] {
+            assert!(!body.contains(not), "the mirror reads `{not}`: {body}");
+        }
+        // The Reference's mirror takes the direction the one function gave it, with no fold of its own.
+        let pathtrace = include_str!("shaders/pathtrace.wgsl");
+        assert!(pathtrace.contains("leave(ray, hit, water.reflected)"));
+        assert!(!pathtrace.contains("var away"));
     }
 
     #[test]

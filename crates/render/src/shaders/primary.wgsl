@@ -7,10 +7,12 @@
 //   gbuffer, y: bytes 0 to 2 are the colour of the hit's surface before it is lit, encoded like the
 //      image (black for a miss); byte 3 is the face that was hit: 0 for a miss, else
 //      1 + 2 * axis + (1 if the normal points along the positive direction);
+//   gbuffer, z: the water entry of the brick the hit is in (`Hit.water`, NO_WATER for none and for a
+//      miss), for the lit image's water (#368); w is unused;
 //   surface: the hit's absolute Voxel (three i32s, as bits), then its Material; zeros for a miss.
 // A debug view is drawn here, in the one kernel that has the hit: the view's colours, already
 // encoded, which the passes after it copy as they are.
-@group(1) @binding(5) var gbuffer: texture_storage_2d<rg32uint, write>;
+@group(1) @binding(5) var gbuffer: texture_storage_2d<rgba32uint, write>;
 @group(1) @binding(6) var surface: texture_storage_2d<rgba32uint, write>;
 
 // The face code of the hit's normal, which is a unit vector along an axis.
@@ -46,7 +48,7 @@ fn primary(@builtin(global_invocation_id) id: vec3<u32>) {
         colour = surface_albedo(hit, false);
     }
     let packed = pack4x8unorm(vec4<f32>(encode(colour), f32(face_code(hit)) / 255.0));
-    textureStore(gbuffer, id.xy, vec4<u32>(bitcast<u32>(select(-1.0, hit.t, hit.hit)), packed, 0u, 0u));
+    textureStore(gbuffer, id.xy, vec4<u32>(bitcast<u32>(select(-1.0, hit.t, hit.hit)), packed, select(NO_WATER, hit.water, hit.hit), 0u));
     var voxel = vec4<u32>(0u);
     if hit.hit {
         voxel = vec4<u32>(bitcast<vec3<u32>>(hit.voxel), hit.material);

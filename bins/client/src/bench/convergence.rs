@@ -347,15 +347,25 @@ pub fn run(settings: &Settings, out: &Path) -> Result<ConvergenceReport, Box<dyn
         if settings.flip { "on" } else { "off" }
     );
     let mut views = Vec::new();
-    for view in [views::golden(), views::pit(), views::room()] {
+    for view in [
+        views::golden(),
+        views::pit(),
+        views::room(),
+        views::water_shore(),
+        views::water_open(),
+    ] {
         views.push(run_view(view, settings, out)?);
     }
     let shadows = shadows::run(&settings.shadows, out)?;
     eprintln!("convergence: the dig...");
     let edit = gi::dig(&settings.gi, out)?;
     let gi = {
+        // The water views are measured, not gated (#368): the Reference follows the mirror to the
+        // bank, which Primary's floor tier does not, until ticket 3b; their numbers are in the
+        // report for the 4090's run to read.
         let scored: Vec<_> = views
             .iter()
+            .filter(|v| !views::WATER_VIEWS.contains(&v.name))
             .map(|v| {
                 // The 0.05 line counts in a view where it is four times the floor.
                 let counts = v
@@ -453,9 +463,8 @@ fn run_view(view: View, settings: &Settings, out: &Path) -> Result<ViewReport, B
     // move every one of them with no change in the estimator. The art direction's cost is in the
     // flight's passes; its look is the goldens'. This sets the old sun, too: the one these views
     // were made with is not drawn, and the report names the sun that is.
-    gpu.use_legacy_light();
-    let mut view = view;
-    view.description = views::under_the_legacy_sun(view.description);
+    view.light(&mut gpu);
+    let view = view.described();
     gpu.set_keep_history(true);
     let info = gpu.gpu_info().clone();
     let folder = out.join(FOLDER).join(name);
@@ -840,6 +849,10 @@ pub fn print_summary(report: &ConvergenceReport) {
     shadows::print_summary(&report.shadows);
     let scored: Vec<_> = report.views.iter().map(|v| (v.name, &v.gi)).collect();
     gi::print_summary(&scored, &report.gi);
+    eprintln!(
+        "  ({} are measured, not gated: Primary's mirror reads the sky only until 3b, #368)",
+        views::WATER_VIEWS.join(" and ")
+    );
     // The room's Reference gate is on the line's GPU time; the wall-clock result is shown beside it.
     for v in report.views.iter().filter(|v| v.name == "room") {
         eprintln!("{}", room_clocks(v));
@@ -1271,7 +1284,7 @@ mod tests {
         eprintln!("the phase took {:.1?}", began.elapsed());
         print_summary(&report);
         assert_eq!(report.flip.as_ref().map(|f| f.ppd), Some(67.02));
-        assert_eq!(report.views.len(), 3);
+        assert_eq!(report.views.len(), 5);
         for view in &report.views {
             // The curve falls: more samples are closer to the truth, by every score.
             let flips: Vec<f64> = view.curve.iter().map(|p| p.flip_mean.unwrap()).collect();
@@ -1281,11 +1294,17 @@ mod tests {
                 view.name
             );
             let mses: Vec<f64> = view.curve.iter().map(|p| p.mse_linear).collect();
-            assert!(
-                mses.windows(2).all(|w| w[1] < w[0]),
-                "{} {mses:?}",
-                view.name
-            );
+            // The sun's disc in a mirror is a firefly (37 times the sky's light, on a coin): at 64
+            // samples against a truth of 64 the squared error can step back up. It still falls overall.
+            if views::WATER_VIEWS.contains(&view.name) {
+                assert!(mses.last() < mses.first(), "{} {mses:?}", view.name);
+            } else {
+                assert!(
+                    mses.windows(2).all(|w| w[1] < w[0]),
+                    "{} {mses:?}",
+                    view.name
+                );
+            }
             // The floor is under what the first sample scores.
             assert!(view.floor.flip_mean.unwrap() < flips[0]);
             assert!(view.floor.flip_p99.unwrap() >= view.floor.flip_mean.unwrap());

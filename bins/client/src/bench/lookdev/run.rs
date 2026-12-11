@@ -97,8 +97,10 @@ a smoke test on any device: client lookdev --out DIR --short (with --tour: the t
 docs/clouds.md) are drawn under a Weather override: cumulus, deck, tower or sea (clear, the default, is no\n  \
 clouds). With it: --cover F (0 to 1, the regime's own if not given), --wind X,Z (metres a second in the\n  \
 Planet's frame, a light breeze if not given) and --weather-time S (seconds, held: default 0)\n  \
---water-time S (#366): the water's time in seconds, held for every image (default 0; nothing draws it until the\n  \
-water's look arrives, docs/water.md)";
+--water-time S (#366): the water's time in seconds, held for every image (default 0)\n  \
+--water-wind X,Z (#368): the wind the water's waves are weighted by, metres a second in the Planet's frame (the\n  \
+Weather's, a light breeze under a clear sky, if not given); --water-tier floor|ceiling: the tier the water is\n  \
+drawn at (the machine's if not given)";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +206,10 @@ pub struct Options {
     pub weather: render::Weather,
     /// The water's time in seconds, held for every image (`--water-time`, #366).
     pub water_time: f64,
+    /// The wind the water's waves are weighted by (`--water-wind`, #368): the Weather's if none.
+    pub water_wind: Option<[f32; 3]>,
+    /// The tier the water is drawn at (`--water-tier`, #368): the machine's if none.
+    pub water_tier: Option<render::WaterTier>,
 }
 
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -224,6 +230,8 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         short: false,
         weather: render::Weather::Clear,
         water_time: 0.0,
+        water_wind: None,
+        water_tier: None,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
     let (mut have_date, mut have_latitude) = (false, false);
@@ -321,6 +329,30 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                     .ok()
                     .filter(|t| t.is_finite() && *t >= 0.0)
                     .ok_or(format!("--water-time is seconds, not below 0\n{USAGE}"))?;
+            }
+            "--water-wind" => {
+                let v = value("X,Z")?;
+                let bad = || format!("--water-wind is X,Z in metres a second\n{USAGE}");
+                let (x, z) = v.split_once(',').ok_or_else(bad)?;
+                let (x, z) = (
+                    x.parse::<f32>().map_err(|_| bad())?,
+                    z.parse::<f32>().map_err(|_| bad())?,
+                );
+                if !(x.is_finite() && z.is_finite()) {
+                    return Err(bad());
+                }
+                options.water_wind = Some([x, 0.0, z]);
+            }
+            "--water-tier" => {
+                options.water_tier = Some(match value("floor|ceiling")?.as_str() {
+                    "floor" => render::WaterTier::FLOOR,
+                    "ceiling" => render::WaterTier::CEILING,
+                    other => {
+                        return Err(format!(
+                            "--water-tier is floor or ceiling, not {other}\n{USAGE}"
+                        ));
+                    }
+                });
             }
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -706,6 +738,8 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         // The Primary images are drawn under the Weather the flags say (#335); clear by default.
         gpu.set_weather(options.weather);
         gpu.set_water_time(options.water_time);
+        gpu.set_water_wind(options.water_wind);
+        gpu.pin_water_tier(options.water_tier);
         if options.untinted {
             gpu.set_look(Look::HERO_B_UNTINTED);
         }
@@ -1509,6 +1543,35 @@ mod tests {
         assert_eq!(o.water_time, 12.5);
         for bad in ["-1", "x", "inf"] {
             assert!(parse(args(&["--out", "d", "--water-time", bad])).is_err());
+        }
+    }
+
+    #[test]
+    fn the_water_wind_and_tier_flags_pin_what_the_machine_would_choose() {
+        let o = parse(args(&["--out", "d"])).unwrap();
+        assert_eq!((o.water_wind, o.water_tier), (None, None));
+        let o = parse(args(&[
+            "--out",
+            "d",
+            "--water-wind",
+            "6,-2.5",
+            "--water-tier",
+            "floor",
+        ]))
+        .unwrap();
+        assert_eq!(o.water_wind, Some([6.0, 0.0, -2.5]));
+        assert_eq!(o.water_tier, Some(render::WaterTier::FLOOR));
+        let o = parse(args(&["--out", "d", "--water-tier", "ceiling"])).unwrap();
+        assert_eq!(o.water_tier, Some(render::WaterTier::CEILING));
+        for bad in [
+            ["--water-wind", "3"],
+            ["--water-wind", "a,b"],
+            ["--water-wind", "inf,1"],
+            ["--water-tier", "middle"],
+        ] {
+            let mut a = vec!["--out", "d"];
+            a.extend_from_slice(&bad);
+            assert!(parse(args(&a)).is_err(), "{bad:?}");
         }
     }
 

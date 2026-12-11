@@ -25,6 +25,44 @@ pub struct View {
     pub camera: Camera,
     pub sun: Sun,
     pub description: Description,
+    /// What the water is pinned to, for the views that have water in them ([`water_shore`],
+    /// [`water_open`]): those are drawn under their own sun, not the legacy one, and are measured
+    /// and not gated.
+    pub water: Option<WaterLook>,
+}
+
+/// What a water view pins, so that its two views and every run draw the same water (ADR 0003):
+/// the tier, the wind and the time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterLook {
+    pub tier: render::WaterTier,
+    pub wind: [f32; 3],
+    pub time: f64,
+}
+
+/// The names of the views with water in them: scored, but not in the gates (#368).
+pub const WATER_VIEWS: [&str; 2] = ["water_shore", "water_open"];
+
+impl View {
+    /// Sets `gpu` up for this view: the legacy light of the phase's numbers, and for a water view
+    /// its own sun and its pinned water.
+    pub fn light(&self, gpu: &mut render::Offscreen) {
+        gpu.use_legacy_light();
+        if let Some(water) = self.water {
+            gpu.set_sun(self.sun);
+            gpu.set_water_tier(water.tier);
+            gpu.set_water_wind(Some(water.wind));
+            gpu.set_water_time(water.time);
+        }
+    }
+
+    /// The description the report names: under the legacy sun, unless the view's own is drawn.
+    pub fn described(mut self) -> View {
+        if self.water.is_none() {
+            self.description = under_the_legacy_sun(self.description);
+        }
+        self
+    }
 }
 
 /// What a view is made of, as the report and a truth's sidecar record it: enough to make the
@@ -108,6 +146,7 @@ pub fn golden() -> View {
             sun_angles,
             None,
         ),
+        water: None,
     }
 }
 
@@ -231,7 +270,80 @@ pub fn pit() -> View {
             sun_angles,
             Some(pit),
         ),
+        water: None,
     }
+}
+
+/// A lake of 120 by 120 Voxels (6 m) with a bank of rock that stands above it on one side, the
+/// scene of the water views (the water golden's, `crates/render/tests/water_surface.rs`).
+fn lake_store() -> BrickStore {
+    let (water, rock) = (material("water"), material("rock"));
+    let mut store = BrickStore::new();
+    for x in -60..60 {
+        for z in -60..60 {
+            for y in 0..8 {
+                store.set(VoxelCoord([x, y, z]), Some(water));
+            }
+            if x >= 20 {
+                for y in 8..12 {
+                    store.set(VoxelCoord([x, y, z]), Some(rock));
+                }
+            }
+        }
+    }
+    store
+}
+
+/// The water, pinned at the ceiling's tier, a breeze and a time that shows the waves.
+fn water_look() -> WaterLook {
+    WaterLook {
+        tier: render::WaterTier::CEILING,
+        wind: [9.0, 0.0, 3.0],
+        time: 137.0,
+    }
+}
+
+fn water_view(
+    name: &'static str,
+    what: &'static str,
+    (from, to): ([f64; 3], [f64; 3]),
+    sun_angles: (f32, f32, f32),
+) -> View {
+    let camera = Camera::looking_at(from, to);
+    View {
+        name,
+        scene_name: "a lake with a bank of rock, 120 by 120 Voxels (flat test scene)",
+        scene: Scene::new(&lake_store(), None),
+        camera,
+        sun: Sun::from_angles(sun_angles.0, sun_angles.1, sun_angles.2),
+        description: description(what, (from, to), &camera, sun_angles, None),
+        water: Some(water_look()),
+    }
+}
+
+/// The water with the bank in the mirror (#368): the sun low over the bank's far side, the waves,
+/// the glint, and the foam along the shore. The Reference's mirror follows the bank into the
+/// water; Primary's reads the sky only (3b's traced ray is what closes that), so this view's gap
+/// has both the waves' and the bank's.
+pub fn water_shore() -> View {
+    water_view(
+        "water_shore",
+        "a lake seen from its level with the sun low over a bank of rock: waves, glint, the bank          in the mirror and foam along the shore",
+        ([4.0, 11.0, 20.0], [14.0, 8.0, -4.0]),
+        (2.6, 0.3, 0.04),
+    )
+}
+
+/// The same lake looking away from the bank, with the sun in front: nothing but sky in the
+/// mirror, so that its gap is the waves' and the glint's alone, and the difference from
+/// [`water_shore`]'s is what 3b's missing ray costs.
+pub fn water_open() -> View {
+    water_view(
+        "water_open",
+        "the lake looking away from its bank, the sun low in front: waves and glint, only sky in          the mirror",
+        ([4.0, 11.0, 20.0], [-40.0, 8.0, 0.0]),
+        (-1.99, 0.3, 0.04),
+    )
 }
 
 /// The rock of the room's walls and the block of light in it.
@@ -296,6 +408,7 @@ pub fn room() -> View {
             sun_angles,
             None,
         ),
+        water: None,
     }
 }
 
@@ -381,6 +494,26 @@ mod tests {
             assert!((said.sun_elevation - Sun::legacy().angles().1).abs() < 1e-6);
             assert!(said.sun_elevation > 0.9, "about 54 degrees up");
         }
+    }
+
+    #[test]
+    fn the_water_views_are_a_lake_under_their_own_sun_with_a_pinned_water() {
+        let (shore, open) = (water_shore(), water_open());
+        assert_eq!([shore.name, open.name], WATER_VIEWS);
+        for view in [&shore, &open] {
+            assert_eq!(view.water, Some(water_look()));
+            // Their sun is drawn, so the description keeps it; the others are named for the legacy one.
+            let said = view.description.clone();
+            assert_eq!(said.sun_elevation, 0.3);
+        }
+        // The shore's camera sees the bank in its mirror and the open one's does not look at it.
+        let towards = |v: &View| v.description.camera_to[0] - v.description.camera_from[0];
+        assert!(towards(&shore) > 0.0 && towards(&open) < 0.0);
+        let rock = material("rock");
+        let store = lake_store();
+        assert_eq!(store.get(VoxelCoord([30, 10, 0])), Some(rock));
+        assert_eq!(store.get(VoxelCoord([0, 7, 0])), Some(material("water")));
+        assert!(store.get(VoxelCoord([0, 8, 0])).is_none());
     }
 
     #[test]
