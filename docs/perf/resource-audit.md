@@ -759,6 +759,83 @@ walk and 120 s cap (against 37.2 s), the cold fill 648 s (against 142 s).** The 
 move and pack: the sparse index) with the cost of a Plant brick (the lattice on the surface, below) and the air bricks
 above a forest (follow-up 1).
 
+### The loader on the low-end profile (4 threads, 5 GiB): what the Plants cost it, and the cut
+
+The 4090's `--profile low-end --streaming --real-time` run on 8be43bf took 3 202 s and 3 286 s a pass
+against `main`'s 367 to 423 s, and the third pass did not finish its cold start in 5 400 s; the Windows
+`real-thread-tests` job failed the catch-up (20.0 s at the cap, twice) in the same way. On this box the
+no-GPU full-size run (`a_full_size_run_with_no_gpu`, `BHAYANAK_PROFILE=low-end`, pinned to 4 logical
+processors) shows the same: cold fill 1 375 s against `main`'s 242 s, 9.74 M bricks generated against
+4.26 M, the loader generating for 2 724 s against 474 s, and the stop after a flight not settled at
+the 120 s cap (`main`: 54.7 s).
+
+What it was (per-level timers on the source's `brick`/`air_below` and on the site cache):
+
+* **The cache of sites thrashed.** A brick at level 6 to 8 reads the Plants of every cube of sites in a
+  box of hundreds of cubes across (a level 8 brick: about 10^5 cubes), and the cache (a 128th of the
+  memory: 40 MiB, 4 480 cubes and 131 000 blocks on the low-end profile) was swept by one such brick
+  after another: 60% of the cube lookups missed (231 M cubes made against 160 M served at 15.5 M calls)
+  and each miss makes the cube's candidates again. A 512 MiB cache did not cure it (the same sweep
+  made 66 M cubes), so it is the wide boxes and not the size.
+* **`air_below` read the Plants first**, for every child of every job, at every level, where the crystals
+  and the ground decide most bricks without them (level 8: 638 µs a call against 4.5 without Plants).
+* **The brick of a coarse level costs a Plant walk that the ground does not**: level 7 570 µs and level 8
+  2 ms a brick (`main`: about 100 µs) at 420 000 bricks each: with the 4 threads, over 1 000 s.
+
+What was done (the Voxels of every brick are the same, the goldens and hashes did not move):
+
+1. `air_below` asks the ground with the crystals' reach first, and the Plants (the dear question) only
+   for the bricks in the 42 m band over the highest ground that the crystals leave air
+   (`air_below_is_the_same_whichever_of_the_reach_and_the_ground_is_asked_first` holds it to the
+   old order's answer over a sweep of levels 0 to 9).
+2. A wide box finds the blocks that the ground can be in a part of the box at a time (the bounds on the
+   ground over the whole of a part, halved down to 8 blocks), instead of asking and keeping each block of it, and
+   `tree_reach` of a wide box stops at the first Plant that reaches it
+   (`a_wide_box_has_the_same_cubes_whether_or_not_its_blocks_are_found_a_part_at_a_time`).
+3. `plant_trees` goes shape first (each shape over the Voxels of its own sphere, not each Voxel over the
+   shapes): 1.3 to 2 times on the bricks with crowns, the same Voxels (`the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants`).
+4. **The levels with Plants' shapes are the machine's** (`Planet::plant_levels_for`, the owner's
+   decision of 2026-12-12: a small machine may have fewer or nearer trees, so long as nothing stalls and
+   the frame time degrades gracefully): the floor is **levels 0 to 2** (the low-end reference, 4 threads,
+   and below), three more levels for each four threads over 4, the ceiling **all 8** from 12 threads
+   (a test holds both ends). The client sets it where it makes its Planet (`planet_of`,
+   `generate_ground`); a Planet that a test makes has all 8, so the tests do not depend on the machine.
+   Above the machine's last level a coarse ground Voxel takes the canopy's tint, as it does above level 8 on
+   every machine: only the far trees change, and the levels up to the machine's are the same Voxels on
+   every machine (a test holds it). A coarse brick is how far ground is drawn and is remade from its
+   children when an Edit changes them, so a machine with fewer levels draws fewer far trees and no more.
+   The loader's order is unchanged (the ground and the near bricks first, by distance in each class).
+   The floor was measured at 4 (below) and at 2.
+
+No-GPU full-size run, `--profile low-end`, this box, 4 logical processors:
+
+| | `main` | 8be43bf | floor 4 | **floor 2 (shipped)** |
+| --- | --- | --- | --- | --- |
+| cold fill | 242 s (372 s in a second run) | 1 375 s | 431 s | **265 s** |
+| bricks generated in the cold fill | 4.26 M | 9.74 M | 7.86 M | 4.97 M |
+| loader generating (cold fill) | 474 s | 2 724 s | 840 s | 514 s |
+| the whole test | 513 s | about 3 000 s | 941 s | **532 s** |
+| stop after a flight: bricks generated | 1.0 M | | 3.1 M | 1.6 M |
+| stop after a flight: settle | 54.7 s, settled | 120 s cap, reband 119.9 s | 120 s cap (walk 0.1, reband 22, fill 98) | **68.7 s, settled** (walk 0.05, reband 13.8, fill 54.8) |
+| still after a flight: catch-up | 0.03 s | 120 s cap | 34.7 s | **1.1 s** |
+| scene peak | 252.8 MiB | 314.8 MiB | 277.6 MiB | 253.7 MiB |
+
+Floor 2 is back to `main`'s figures within the noise of the box (the cold fill 265 s against 242 to 372 s, the
+test 532 s against 513 s, settled in 69 s against 55 s). The GPU side of the low-end frame time (the
+4090's p99 of 56 ms against 7.7 ms for `main`) is not measured here (no GPU run): it should follow the
+bricks with Plants, which are 2 of the 9 levels now; the 4090 run says.
+
+**Recorded for the optimisation pass (owner, 2026-12-12: "we can focus on optimization later"), not fixed here:** the
+4090's low-end frame time p99 (56.1 ms against 7.7 ms, camera soft-miss frames 533 against 193, on 8be43bf: re-measure on the
+head with the levels cut), the stop-after-a-flight settle (69 s against 55 s on 4 threads) and the soft misses; the loader's
+Plant cost itself (the sweeps of the wide boxes through a cache they flood, the Plants' own bricks at levels 0 to 2, 2.0 M against
+0.27 M at level 0 in the cold fill, the air bricks of the 42 m band that have to be made to be found air).
+
+The test planet's catch-up that failed on Windows (the real-thread set, debug, 4 logical processors, this box,
+the test planet keeps all 8 levels): `main` 8.1, 2.2 and 1.9 s; before this change 14.8 and 20.0 s (and
+the 20.0 s at the cap on the Windows runner, twice); now 10.5, 10.5 and 10.1 s (the set of 17 real-thread
+tests run together), and 0.96 to 1.13 s run alone (`main` 1.09 to 1.11 s). The cap is 20 s.
+
 For the owner, **not cheap**:
 
 1. **The air bricks above a forest** (the ring's 1.76 times the bricks, and the 4090's scene has them
@@ -768,10 +845,12 @@ For the owner, **not cheap**:
    decided-air path. Not measured; the ring's loader work is the most of it.
 2. **Levels 5 to 8 have the dearest Plant bricks** (130 to 850 µs a brick against 30 µs for the
    ring's; 1.3 ms at the p99 of level 7 and 5.9 ms at level 8 in a forest, 9.4 ms the worst). They
-   are few (a ring of a few hundred of each level), so they are noise in the loader's time, but a
-   level 8 brick in a forest is the worst brick of the loader (it holds 100 m of ground and about
-   190 trees). Lowering `MAX_LEVEL` to 7 saves them and was the first cut (8% of a walk's Plant rays
-   missed, and every single tree gone at level 8's border).
+   are few in a ring, but **not noise in the full-size loader**: it makes about 420 000 bricks of each
+   of the levels 5 to 8 (the cold fill), and on the low-end profile (4 threads) they were most of the
+   Plants' cost (measured in the section below, "The loader on the low-end profile"). Lowering
+   `MAX_LEVEL` to 7 saves them and was the first cut (8% of a walk's Plant rays missed, and every
+   single tree gone at level 8's border); the machine-sized levels below keep all of them on a
+   machine of 12 threads or more.
 3. **Level 9 for far trees** (7.6 to 8 ms a brick in a forest, 91 ms at the worst, 1.7 ms in a jungle,
    +5 s on the catch-up test): **the height of the ground at a candidate is the cost**
    (1.4 µs, and 72% of the candidates that get one are for a ground outside the cube). The cure that

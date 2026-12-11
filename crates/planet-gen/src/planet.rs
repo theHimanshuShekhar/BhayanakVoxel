@@ -73,6 +73,12 @@ pub use trees::{
     SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, UP_REACH as PLANT_UP_REACH, WOOD,
 };
 
+/// The last level with the Plants' shapes on the smallest machine (see
+/// [`Planet::plant_levels_for`]): levels 0 to 2, Voxels up to 4 times the finest. Measured on the
+/// low-end profile: 4 is 431 s for the cold fill and does not settle after a flight, 2 is 265 s and
+/// settles (`docs/perf/resource-audit.md`).
+pub const PLANT_LEVELS_FLOOR: usize = 2;
+
 pub const GRASSY_SOIL: Material = Material(3);
 pub const CLAY: Material = Material(4);
 pub const GRAVEL: Material = Material(5);
@@ -390,6 +396,10 @@ pub struct Planet {
     /// Whether Plants (#205) grow: always, but in the tests of the terrain, which they would
     /// hide (see `tests::terrain_planet`).
     plants: bool,
+    /// The coarsest mip level whose bricks have the Plants' shapes: [`PLANT_MAX_LEVEL`] (8), or
+    /// fewer on a machine that is too small for the coarse Plants (see
+    /// [`Planet::plant_levels_for`]); above it a coarse ground Voxel takes the canopy's tint.
+    plant_levels: usize,
     /// How far under the surface of its water the bed is drawn, in Voxels (the tier's D, ADR 0014);
     /// 0 for a Planet that has no reach, which is every Planet but the game's and the tests that pin
     /// one (see [`Planet::water_surface_in_reach`]).
@@ -438,6 +448,7 @@ impl Planet {
     fn of(map: Arc<WorldMap>) -> Planet {
         Planet {
             plants: true,
+            plant_levels: PLANT_MAX_LEVEL,
             shape: Shape::new(map.radius(), map.relief()),
             detail: Detail::new(map.seed(), map.radius()),
             mixer: Mixer::new(map.seed(), map.radius()),
@@ -446,6 +457,27 @@ impl Planet {
             water_reach: 0.0,
             map,
         }
+    }
+
+    /// The levels with the Plants' shapes that a machine with `profile` makes, from the floor
+    /// ([`PLANT_LEVELS_FLOOR`], the low-end reference: 4 threads) to the ceiling
+    /// ([`PLANT_MAX_LEVEL`], 12 threads and over): three levels for each four threads over
+    /// the floor's. A coarse brick's Plants cost far more than a fine one's (one at the level 8 reads
+    /// the Plants of 10^5 cubes of sites and costs 2 ms where a brick of the ground costs 0.09), and
+    /// are the loader's biggest cost on the floor machine, so a small machine has fewer levels:
+    /// the ground above them takes the canopy's tint, which is only a coarser look at a distance.
+    pub fn plant_levels_for(profile: &machine::Profile) -> usize {
+        (PLANT_LEVELS_FLOOR + profile.threads.saturating_sub(4) * 3 / 4)
+            .clamp(PLANT_LEVELS_FLOOR, PLANT_MAX_LEVEL)
+    }
+
+    /// This Planet with the Plants' shapes at the levels up to `levels` (at most
+    /// [`PLANT_MAX_LEVEL`]): the client sizes it from its machine ([`Planet::plant_levels_for`]);
+    /// the default is all of them, whatever the machine, so that the Planet that a test reads is
+    /// the same on every machine.
+    pub fn with_plant_levels(mut self, levels: usize) -> Planet {
+        self.plant_levels = levels.min(PLANT_MAX_LEVEL);
+        self
     }
 
     /// This Planet without Plants: its terrain and crystals only, for the tests that read the
@@ -1594,21 +1626,38 @@ impl Planet {
             return false;
         }
         // A crystal cluster (#204) stands up to its reach above the ground, in the air of a brick
-        // of its levels, and grows on ground that is up to its reach to the side.
-        let reach = self
-            .crystal_reach(level, low, high)
-            .max(self.tree_reach(level, low, high));
-        let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
-            std::array::from_fn(|a| {
-                if i >> a & 1 == 0 {
-                    low[a] - reach
-                } else {
-                    high[a] + reach
-                }
-            })
-        });
-        let (_, highest) = self.ground_range(&corners, 1.0);
-        near >= self.shape.sea + highest + reach + SLACK
+        // of its levels, and grows on ground that is up to its reach to the side. A Plant (#205)
+        // stands up to `PLANT_UP_REACH`.
+        // The test is harder the further a reach is, so the box is decided without asking where the
+        // Plants are (the dear part, with the Plants of every cube the box can be reached from)
+        // when the crystals alone leave it not above the ground, or when the longest reach of a
+        // Plant still leaves it above: only the bricks in the band of air that a Plant can
+        // reach need to know whether one does.
+        let above = |reach: f64| {
+            let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+                std::array::from_fn(|a| {
+                    if i >> a & 1 == 0 {
+                        low[a] - reach
+                    } else {
+                        high[a] + reach
+                    }
+                })
+            });
+            let (_, highest) = self.ground_range(&corners, 1.0);
+            near >= self.shape.sea + highest + reach + SLACK
+        };
+        let crystals = self.crystal_reach(level, low, high);
+        if !above(crystals) {
+            return false;
+        }
+        if !self.plants_can_reach_level(level) {
+            return true;
+        }
+        let longest = crystals.max(PLANT_UP_REACH);
+        if above(longest) {
+            return true;
+        }
+        self.tree_reach(level, low, high) == 0.0
     }
 
     /// A brick of the Guard, if `coord` of `level` is one: as [`Planet::coarse_brick`] makes it,
@@ -3393,6 +3442,73 @@ mod tests {
             }
         }
         assert!(proven > 100, "{proven}");
+    }
+
+    /// [`Planet::air_below`] as it was worked out with the reach of the crystals and of the Plants
+    /// first, then the ground: the one answer that the faster order must give.
+    fn air_below_by_the_reach_first(planet: &Planet, level: usize, coord: BrickCoord) -> bool {
+        let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+        let low = coord.0.map(|c| f64::from(c) * width);
+        let high = low.map(|l| l + width);
+        let (near, _) = radii_of_box(low, high);
+        if near >= f64::from(planet.shape.max) {
+            return true;
+        }
+        if near < planet.shape.sea {
+            return false;
+        }
+        let reach = planet
+            .crystal_reach(level, low, high)
+            .max(planet.tree_reach_of_every_tree(level, low, high));
+        let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+            std::array::from_fn(|a| {
+                if i >> a & 1 == 0 {
+                    low[a] - reach
+                } else {
+                    high[a] + reach
+                }
+            })
+        });
+        let (_, highest) = planet.ground_range(&corners, 1.0);
+        near >= planet.shape.sea + highest + reach + SLACK
+    }
+
+    #[test]
+    fn air_below_is_the_same_whichever_of_the_reach_and_the_ground_is_asked_first() {
+        let (mut proven, mut not, mut in_band) = (0, 0, 0);
+        for direction in lines() {
+            let surface = planet().ground_height(direction).max(0.0);
+            for level in 0..=9 {
+                let size = f64::from(BRICK_SIZE << level);
+                let mut height = surface - 2.0 * size;
+                let top = surface + (60.0 + 3.0 * size).min(4000.0);
+                while height < top {
+                    let coord = ancestor(
+                        along(direction, planet().sea_radius() + height).brick(),
+                        level,
+                    );
+                    let now = planet().air_below(level, coord);
+                    assert_eq!(
+                        now,
+                        air_below_by_the_reach_first(planet(), level, coord),
+                        "level {level} {coord:?}"
+                    );
+                    if now {
+                        proven += 1;
+                    } else {
+                        not += 1;
+                    }
+                    if height > surface && height < surface + 60.0 {
+                        in_band += 1;
+                    }
+                    height += (size / 2.0).max(4.0);
+                }
+            }
+        }
+        assert!(
+            proven > 100 && not > 100 && in_band > 100,
+            "{proven} {not} {in_band}"
+        );
     }
 
     #[test]

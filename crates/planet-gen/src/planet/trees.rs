@@ -874,6 +874,26 @@ impl Tree {
         self.parts_of(0..self.prims.len(), p, size)
     }
 
+    /// Whether `prim` has the point `p`, a Voxel `size` wide: inside it, and not in a hole of the
+    /// broken shell of the leaves.
+    fn prim_has(&self, prim: &Prim, p: [f64; 3], size: f64) -> bool {
+        if size > 1.0 && prim.width * 8.0 < size {
+            return false;
+        }
+        let Some(depth) = self.depth(prim, p, size) else {
+            return false;
+        };
+        if prim.leaf && size <= BREAKS_UP_TO && depth < self.shell {
+            // A Voxel in the shell is there with the chance `depth` over the shell's depth.
+            let cell = p.map(|c| (c / size).floor() as i32);
+            let h = crate::hash(self.seed, cell) >> 11;
+            if (h as f64 * (1.0 / 9_007_199_254_740_992.0)) * self.shell >= depth {
+                return false;
+            }
+        }
+        true
+    }
+
     /// What the shapes numbered `which` (in order) say of the point `p`, a Voxel `size` wide.
     fn parts_of(
         &self,
@@ -881,24 +901,10 @@ impl Tree {
         p: [f64; 3],
         size: f64,
     ) -> Option<(Material, bool)> {
-        for prim in which.map(|k| &self.prims[k]) {
-            if size > 1.0 && prim.width * 8.0 < size {
-                continue;
-            }
-            let Some(depth) = self.depth(prim, p, size) else {
-                continue;
-            };
-            if prim.leaf && size <= BREAKS_UP_TO && depth < self.shell {
-                // A Voxel in the shell is there with the chance `depth` over the shell's depth.
-                let cell = p.map(|c| (c / size).floor() as i32);
-                let h = crate::hash(self.seed, cell) >> 11;
-                if (h as f64 * (1.0 / 9_007_199_254_740_992.0)) * self.shell >= depth {
-                    continue;
-                }
-            }
-            return Some((prim.material, prim.leaf));
-        }
-        None
+        which
+            .map(|k| &self.prims[k])
+            .find(|prim| self.prim_has(prim, p, size))
+            .map(|prim| (prim.material, prim.leaf))
     }
 
     /// The numbers of the shapes that can be at a point of the box from `low` to `high`, or a
@@ -947,31 +953,28 @@ impl Tree {
         Some(material)
     }
 
-    /// [`Tree::material_with`] among the shapes numbered `live` (see [`Tree::shapes_in`]).
-    fn material_among(
+    /// The Material of a Voxel of the tree at `p` that the shapes `live` give as `(material,
+    /// leaf)`: snow on a leaf of a tree on snow with open sky over it.
+    fn with_snow(
         &self,
         live: &[usize],
         p: [f64; 3],
         size: f64,
+        (material, leaf): (Material, bool),
         covered: &dyn Fn([f64; 3]) -> bool,
-    ) -> Option<Material> {
-        let d = minus(p, self.anchor);
-        let reach = self.bound + 1.5 * size;
-        if dot(d, d) > reach * reach {
-            return None;
-        }
-        let (material, leaf) = self.parts_of(live.iter().copied(), p, size)?;
+    ) -> Material {
         if leaf && self.snowy {
+            let reach = self.bound + 1.5 * size;
             let above = plus(p, self.frame[2], size.max(1.0));
             let d = minus(above, self.anchor);
             if (dot(d, d) > reach * reach
                 || self.parts_of(live.iter().copied(), above, size).is_none())
                 && !covered(above)
             {
-                return Some(SNOW);
+                return SNOW;
             }
         }
-        Some(material)
+        material
     }
 }
 
@@ -1000,6 +1003,11 @@ impl Square for f64 {
 /// and has one ground range for the block, so that a brick's tall reach through the air and the
 /// rock (which have no Plants) is a hundred lookups and not thousands.
 const BLOCK: i32 = 4;
+/// A box of more blocks than this has the blocks that the ground cannot be in found a part at a
+/// time (see [`Planet::trees_in_box_pruned`]).
+const PRUNE_FROM: usize = 64;
+/// A part of the box of this many blocks or fewer is not cut further.
+const PRUNE_LEAF: i32 = 8;
 
 /// What the cache of sites may hold in all, in bytes: a 128th of the machine's memory (see
 /// [`SiteBudget::of`]), from the floor (32 MiB: a low-end machine's 5 GiB gives 40 MiB) to the
@@ -1299,54 +1307,83 @@ impl Planet {
         low: [f64; 3],
         high: [f64; 3],
     ) -> Vec<Arc<Vec<Tree>>> {
+        self.trees_in_box_pruned(sites, low, high, true)
+    }
+
+    /// [`Planet::trees_in_box_from`], with `prune` for whether the blocks that the ground cannot
+    /// be in are found a part of the box at a time (the same cubes, in the same order, either way:
+    /// a test holds it to that).
+    fn trees_in_box_pruned(
+        &self,
+        sites: &Sites,
+        low: [f64; 3],
+        high: [f64; 3],
+        prune: bool,
+    ) -> Vec<Arc<Vec<Tree>>> {
         let (first, last) = (low.map(cube_of), high.map(cube_of));
         let id = self.caves.id();
-        // What is known of each block the box touches, in the order of the blocks.
+        // What is known of each block of the box that the ground can be in, in the order of the
+        // blocks (x fastest, then y, then z). The blocks that the ground cannot be in are found a
+        // part of the box at a time where the box is more than a few blocks: a wide box (a brick
+        // of a coarse level is hundreds of cubes across) is mostly sky and rock, and asking each
+        // block of it the same (and keeping what is asked) is the dear part, and floods the cache.
         let (b0, b1) = (first.map(block_of), last.map(block_of));
-        let count = [0, 1, 2].map(|a| (b1[a] - b0[a] + 1) as usize);
-        let mut blocks = Vec::with_capacity(count[0] * count[1] * count[2]);
-        for z in b0[2]..=b1[2] {
-            for y in b0[1]..=b1[1] {
-                for x in b0[0]..=b1[0] {
-                    blocks.push(self.block_state(sites, id, [x, y, z]));
+        let total = [0, 1, 2].map(|a| (b1[a] - b0[a] + 1) as usize);
+        let mut at = Vec::new();
+        if prune && total[0] * total[1] * total[2] > PRUNE_FROM {
+            self.mark_blocks(b0, b1, &mut at);
+        } else {
+            for z in b0[2]..=b1[2] {
+                for y in b0[1]..=b1[1] {
+                    for x in b0[0]..=b1[0] {
+                        at.push([x, y, z]);
+                    }
                 }
             }
         }
+        at.sort_unstable_by_key(|b| (b[2], b[1], b[0]));
+        let mut blocks: Vec<State> = at.iter().map(|&b| self.block_state(sites, id, b)).collect();
         let mut cubes = Vec::new();
         for z in first[2]..=last[2] {
             for y in first[1]..=last[1] {
-                for x in first[0]..=last[0] {
-                    let cube = [x, y, z];
-                    let at = cube.map(block_of);
-                    let state = &mut blocks[((at[2] - b0[2]) as usize * count[1]
-                        + (at[1] - b0[1]) as usize)
-                        * count[0]
-                        + (at[0] - b0[0]) as usize];
-                    let bit = 1u64 << bit_of(cube);
-                    if state.block.empty & bit != 0 {
-                        continue;
+                // The blocks of this row of cubes, along x.
+                let row = (block_of(z), block_of(y));
+                let from = blocks.partition_point(|s| (s.block.at[2], s.block.at[1]) < row);
+                for state in blocks[from..].iter_mut() {
+                    let at = state.block.at;
+                    if (at[2], at[1]) != row {
+                        break;
                     }
-                    let kept = if state.block.known & bit != 0 {
-                        sites.cube(id, cube)
-                    } else {
-                        None
-                    };
-                    let trees = match kept {
-                        Some(trees) => trees,
-                        None => {
-                            let made = self.make_trees(cube);
-                            state.block.known |= bit;
-                            state.dirty = true;
-                            if made.is_empty() {
-                                state.block.empty |= bit;
-                                continue;
-                            }
-                            let made = Arc::new(made);
-                            sites.keep_cube(id, cube, made.clone());
-                            made
+                    let xs = first[0].max(at[0] * BLOCK);
+                    let xe = last[0].min(at[0] * BLOCK + BLOCK - 1);
+                    for x in xs..=xe {
+                        let cube = [x, y, z];
+                        let bit = 1u64 << bit_of(cube);
+                        if state.block.empty & bit != 0 {
+                            continue;
                         }
-                    };
-                    cubes.push(trees);
+                        let kept = if state.block.known & bit != 0 {
+                            sites.cube(id, cube)
+                        } else {
+                            None
+                        };
+                        let trees = match kept {
+                            Some(trees) => trees,
+                            None => {
+                                let made = self.make_trees(cube);
+                                state.block.known |= bit;
+                                state.dirty = true;
+                                if made.is_empty() {
+                                    state.block.empty |= bit;
+                                    continue;
+                                }
+                                let made = Arc::new(made);
+                                sites.keep_cube(id, cube, made.clone());
+                                made
+                            }
+                        };
+                        cubes.push(trees);
+                    }
                 }
             }
         }
@@ -1354,6 +1391,126 @@ impl Planet {
             sites.keep_block(state.block);
         }
         cubes
+    }
+
+    /// Whether any Plant in the box of cubes from `low` to `high` is one that `reaches`: found a
+    /// block at a time, and stops at the first that does, so that a box with a Plant that reaches
+    /// it (most boxes in a forest) is not read to the end. The answer is that of asking
+    /// [`Planet::trees_in_box`] for them all.
+    fn any_tree_in_box(
+        &self,
+        low: [f64; 3],
+        high: [f64; 3],
+        reaches: impl Fn(&Tree) -> bool,
+    ) -> bool {
+        let sites = Sites::get();
+        let (first, last) = (low.map(cube_of), high.map(cube_of));
+        let id = self.caves.id();
+        let (b0, b1) = (first.map(block_of), last.map(block_of));
+        let mut at = Vec::new();
+        self.mark_blocks(b0, b1, &mut at);
+        for b in at {
+            let mut state = self.block_state(sites, id, b);
+            let mut found = false;
+            'cubes: for i in 0..64u32 {
+                let cube = [
+                    b[0] * BLOCK + (i % 4) as i32,
+                    b[1] * BLOCK + (i / 4 % 4) as i32,
+                    b[2] * BLOCK + (i / 16) as i32,
+                ];
+                if (0..3).any(|a| cube[a] < first[a] || cube[a] > last[a]) {
+                    continue;
+                }
+                if let Some(trees) = self.cube_in(sites, id, &mut state, cube)
+                    && trees.iter().any(&reaches)
+                {
+                    found = true;
+                    break 'cubes;
+                }
+            }
+            if state.dirty {
+                sites.keep_block(state.block);
+            }
+            if found {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The Plants of the cube from the cache, or made and kept (and `state`, the cube's block, says
+    /// what is known of it now); `None` if it has none.
+    fn cube_in(
+        &self,
+        sites: &Sites,
+        id: u64,
+        state: &mut State,
+        cube: [i32; 3],
+    ) -> Option<Arc<Vec<Tree>>> {
+        let bit = 1u64 << bit_of(cube);
+        if state.block.empty & bit != 0 {
+            return None;
+        }
+        if state.block.known & bit != 0
+            && let Some(trees) = sites.cube(id, cube)
+        {
+            return Some(trees);
+        }
+        let made = self.make_trees(cube);
+        state.block.known |= bit;
+        state.dirty = true;
+        if made.is_empty() {
+            state.block.empty |= bit;
+            return None;
+        }
+        let made = Arc::new(made);
+        sites.keep_cube(id, cube, made.clone());
+        Some(made)
+    }
+
+    /// Adds to `found` the blocks from `b0` to `b1` that the ground can be in, found a part of the
+    /// box at a time: a part that the ground cannot be in, by the bounds on the ground over the
+    /// whole of it, has none, and a part of a few blocks is left to each block's own test
+    /// ([`Planet::block_may_hold`], which these bounds only spare asking).
+    fn mark_blocks(&self, b0: [i32; 3], b1: [i32; 3], found: &mut Vec<[i32; 3]>) {
+        let cell = f64::from(SITE_CELL);
+        let low = b0.map(|b| f64::from(b * BLOCK) * cell);
+        let high = b1.map(|b| f64::from((b + 1) * BLOCK) * cell);
+        let (near, far) = radii_of_box(low, high);
+        let size = [0, 1, 2].map(|a| b1[a] - b0[a] + 1);
+        let blocks = size[0] * size[1] * size[2];
+        // Nothing grows at the origin (see `make_trees`).
+        if far < cell * 2.0 {
+            return;
+        }
+        if blocks > 1 && near >= self.sea_radius() / 2.0 {
+            let (under, over) = self.ground_range(&Self::box_points(low, high), 1.0);
+            let slack = 2.0;
+            if far < self.shape.sea + under - slack
+                || near > self.shape.sea + over + slack
+                || self.shape.sea + over + slack < self.shape.sea + LAND_MIN
+            {
+                return;
+            }
+        }
+        if blocks <= PRUNE_LEAF {
+            for z in b0[2]..=b1[2] {
+                for y in b0[1]..=b1[1] {
+                    for x in b0[0]..=b1[0] {
+                        found.push([x, y, z]);
+                    }
+                }
+            }
+            return;
+        }
+        // Halve the longest side.
+        let axis = (0..3).max_by_key(|&a| size[a]).unwrap_or(0);
+        let mid = b0[axis] + size[axis] / 2;
+        let (mut first_hi, mut second_lo) = (b1, b0);
+        first_hi[axis] = mid - 1;
+        second_lo[axis] = mid;
+        self.mark_blocks(b0, first_hi, found);
+        self.mark_blocks(second_lo, b1, found);
     }
 
     /// What is known of the block at `at`, from the cache or made: a block that the ground cannot
@@ -1578,6 +1735,11 @@ impl Planet {
         ((at(1.0) - at(-1.0)) / M).clamp(-1.0, 1.0)
     }
 
+    /// Whether the bricks of mip `level` have Plants (shapes) at all on this Planet.
+    pub(super) fn plants_can_reach_level(&self, level: usize) -> bool {
+        self.plants && level <= self.plant_levels
+    }
+
     /// Whether a Plant may reach the box from `low` to `high`: the box widened by [`UP_REACH`], the
     /// most that a Plant is high, is over a country that has Plants (`plant_country`).
     fn plants_may_reach(&self, low: [f64; 3], high: [f64; 3]) -> bool {
@@ -1635,7 +1797,41 @@ impl Planet {
     /// may be and still be a Plant's: the most that a Plant with a Voxel there is high, and 0 if
     /// none can be. A brick of a level with shapes, in a country with Plants, within reach of one.
     pub(super) fn tree_reach(&self, level: usize, low: [f64; 3], high: [f64; 3]) -> f64 {
-        if !self.plants || level > MAX_LEVEL {
+        if !self.plants || level > self.plant_levels {
+            return 0.0;
+        }
+        let size = f64::from(1u32 << level);
+        if !self.plants_may_reach(low, high) {
+            return 0.0;
+        }
+        let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
+        let (lo, hi) = Self::tree_box(low, high, size);
+        let blocks: usize = (0..3)
+            .map(|a| (block_of(cube_of(hi[a])) - block_of(cube_of(lo[a])) + 1) as usize)
+            .product();
+        // A wide box is read a block at a time up to the first Plant that reaches it; a narrow
+        // one is a few blocks, and is read whole.
+        let reached = if blocks > PRUNE_FROM {
+            self.any_tree_in_box(lo, hi, |t| t.reaches(near_low, near_high, size))
+        } else {
+            self.trees_in_box(lo, hi)
+                .iter()
+                .flat_map(|cube| cube.iter())
+                .any(|t| t.reaches(near_low, near_high, size))
+        };
+        if reached { UP_REACH } else { 0.0 }
+    }
+
+    /// [`Planet::tree_reach`], worked out from every Plant that can reach the box (the test's
+    /// answer for it).
+    #[cfg(test)]
+    pub(super) fn tree_reach_of_every_tree(
+        &self,
+        level: usize,
+        low: [f64; 3],
+        high: [f64; 3],
+    ) -> f64 {
+        if !self.plants || level > self.plant_levels {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
@@ -1655,7 +1851,7 @@ impl Planet {
     /// has: the middle of a Voxel of the brick is in one. Does nothing above [`MAX_LEVEL`], or
     /// where no Plant is within reach: only air Voxels change.
     pub(super) fn plant_trees(&self, level: usize, coord: BrickCoord, brick: &mut Brick) {
-        if !self.plants || level > MAX_LEVEL {
+        if !self.plants || level > self.plant_levels {
             return;
         }
         let samples = Samples::new(level, coord);
@@ -1676,34 +1872,59 @@ impl Planet {
             .filter(|t| t.reaches(reach_low, reach_high, size))
             .collect();
         let mut live = Vec::new();
+        let mut claimed = [None; 512];
         for &tree in &near {
             tree.shapes_in(low, high, size, &mut live);
             if live.is_empty() {
                 continue;
             }
             // The Voxels that the tree's bound can touch.
-            let range = |a: usize| {
-                let reach = tree.bound + 1.5 * size;
-                let first = ((tree.anchor[a] - reach - samples.first[a]) / size).ceil();
-                let last = ((tree.anchor[a] + reach - samples.first[a]) / size).floor();
-                (first.max(0.0) as usize, last.clamp(-1.0, 7.0) as i32)
+            let reach = tree.bound + 1.5 * size;
+            let range = |c: f64, margin: f64, a: usize| {
+                let first = ((c - margin - samples.first[a]) / size).ceil();
+                let last = ((c + margin - samples.first[a]) / size).floor();
+                (first.max(0.0) as i32, last.clamp(-1.0, 7.0) as i32)
             };
-            let (rx, ry, rz) = (range(0), range(1), range(2));
-            for z in rz.0 as i32..=rz.1 {
-                for y in ry.0 as i32..=ry.1 {
-                    for x in rx.0 as i32..=rx.1 {
-                        let local = [x as u8, y as u8, z as u8];
-                        if brick.get(local).is_some() {
-                            continue;
-                        }
-                        let covered = |above| covered_by_other(&near, tree, above, size);
-                        if let Some(material) =
-                            tree.material_among(&live, samples.at(local), size, &covered)
-                        {
-                            brick.set(local, Some(material));
+            let bound = [0, 1, 2].map(|a| range(tree.anchor[a], reach, a));
+            // The shapes in order, each over the Voxels in its own sphere (a part is at most a
+            // Voxel and a half further out than the sphere that holds it at level 0, see
+            // `Shape::sphere`): a Voxel is the first shape's that has it, as it is when each Voxel
+            // asks the shapes in turn, and most Voxels are in none of a crown's hundreds of shapes.
+            claimed.fill(None);
+            for &k in &live {
+                let prim = &tree.prims[k];
+                let (c, r) = prim.sphere;
+                let margin = r + 2.0 * size;
+                let [sx, sy, sz] = [0, 1, 2].map(|a| {
+                    let own = range(c[a], margin, a);
+                    (own.0.max(bound[a].0), own.1.min(bound[a].1))
+                });
+                for z in sz.0..=sz.1 {
+                    for y in sy.0..=sy.1 {
+                        for x in sx.0..=sx.1 {
+                            let at = (x + 8 * y + 64 * z) as usize;
+                            let local = [x as u8, y as u8, z as u8];
+                            if claimed[at].is_some() || brick.get(local).is_some() {
+                                continue;
+                            }
+                            let p = samples.at(local);
+                            let d = minus(p, tree.anchor);
+                            if dot(d, d) > reach * reach {
+                                continue;
+                            }
+                            if tree.prim_has(prim, p, size) {
+                                claimed[at] = Some((prim.material, prim.leaf));
+                            }
                         }
                     }
                 }
+            }
+            for (at, claim) in claimed.iter().enumerate() {
+                let Some(claim) = *claim else { continue };
+                let local = [(at & 7) as u8, (at >> 3 & 7) as u8, (at >> 6) as u8];
+                let covered = |above| covered_by_other(&near, tree, above, size);
+                let material = tree.with_snow(&live, samples.at(local), size, claim, &covered);
+                brick.set(local, Some(material));
             }
         }
     }
@@ -1711,7 +1932,7 @@ impl Planet {
     /// The Material of the Plant that `point` is in, a Voxel `size` Voxels wide (see
     /// [`Planet::terrain_sized`] for the terrain): `None` if it is in none. Level 0 is `size` 1.
     pub fn plant_at(&self, point: [f64; 3], size: f64) -> Option<Material> {
-        if !self.plants || !(1.0..=f64::from(1u32 << MAX_LEVEL)).contains(&size) {
+        if !self.plants || !(1.0..=f64::from(1u32 << self.plant_levels)).contains(&size) {
             return None;
         }
         if !self.plants_may_reach(point, point) {
@@ -1752,7 +1973,7 @@ impl Planet {
         surface: Material,
         cache: &mut detail::Cache,
     ) -> Option<Material> {
-        if !self.plants || size <= f64::from(1u32 << MAX_LEVEL) {
+        if !self.plants || size <= f64::from(1u32 << self.plant_levels) {
             return None;
         }
         let (_, blend) = self.map.fields_and_blend_at(point);
@@ -2041,6 +2262,86 @@ pub(super) mod tests {
         );
     }
 
+    /// A part is within a sphere that holds it at level 0, and a margin of two Voxels of any
+    /// level: what `plant_trees` goes through a shape's Voxels by.
+    #[test]
+    fn a_shape_has_no_point_further_than_two_voxels_from_its_sphere() {
+        let mut had = 0;
+        for tree in trees().iter().step_by(4) {
+            for level in 0..=MAX_LEVEL {
+                let size = f64::from(1u32 << level);
+                for prim in tree.prims.iter().step_by(3) {
+                    let (c, r) = prim.sphere;
+                    // A box of points round the sphere, at the step of the level and a part of it.
+                    let reach = r + 4.0 * size;
+                    let step = (size * 0.7).max(reach / 24.0);
+                    let n = (2.0 * reach / step) as i32;
+                    for k in 0..=n * n * n {
+                        let at = [k % (n + 1), k / (n + 1) % (n + 1), k / ((n + 1) * (n + 1))];
+                        let p: [f64; 3] =
+                            std::array::from_fn(|a| c[a] - reach + f64::from(at[a]) * step);
+                        if tree.depth(prim, p, size).is_some() {
+                            had += 1;
+                            let away = distance(minus(p, c));
+                            assert!(
+                                away <= r + 2.0 * size,
+                                "{:?} level {level}: {away} from the centre, radius {r}",
+                                tree.kind
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(had > 1000, "{had}");
+    }
+
+    /// `plant_trees` goes through the shapes' Voxels; a Voxel is still what it is when it asks every
+    /// Plant in turn (`plant_at`, which has no list of shapes and no ranges).
+    #[test]
+    fn the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants() {
+        let planet = planet();
+        let bare = planet.clone().without_plants();
+        let (mut plant, mut checked) = (0, 0);
+        for site in scan().sites.iter().step_by(37) {
+            for level in 0..=MAX_LEVEL {
+                // The brick on the trunk, and the ones round the crown above it.
+                for lift in [1.0, 0.4 * site.height, 0.8 * site.height] {
+                    let point = plus(site.anchor, site.up, lift);
+                    let coord = brick_of(point, level);
+                    let with = if level == 0 {
+                        planet.brick(coord)
+                    } else {
+                        planet.coarse_brick(level, coord)
+                    };
+                    let without = if level == 0 {
+                        bare.brick(coord)
+                    } else {
+                        bare.coarse_brick(level, coord)
+                    };
+                    let samples = Samples::new(level, coord);
+                    let size = samples.size;
+                    for z in 0..8u8 {
+                        for y in 0..8u8 {
+                            for x in 0..8u8 {
+                                let local = [x, y, z];
+                                if without.get(local).is_some() {
+                                    assert_eq!(with.get(local), without.get(local));
+                                    continue;
+                                }
+                                checked += 1;
+                                let want = planet.plant_at(samples.at(local), size);
+                                assert_eq!(with.get(local), want, "{coord:?} {local:?} {level}");
+                                plant += usize::from(want.is_some());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(plant > 2000 && checked > plant, "{plant} of {checked}");
+    }
+
     #[test]
     fn a_voxel_is_what_its_brick_says_in_the_bricks_with_plants() {
         let planet = planet();
@@ -2130,6 +2431,54 @@ pub(super) mod tests {
             with_trees += want.len();
         }
         assert!(with_trees > 500, "{with_trees} cubes with Plants");
+    }
+
+    #[test]
+    fn a_wide_box_has_the_same_cubes_whether_or_not_its_blocks_are_found_a_part_at_a_time() {
+        let planet = planet();
+        let sites = |cubes: Vec<Arc<Vec<Tree>>>| -> Vec<Vec<PlantSite>> {
+            cubes
+                .iter()
+                .map(|c| c.iter().map(Tree::site).collect())
+                .collect()
+        };
+        let (mut wide, mut cubes) = (0, 0);
+        for (k, &(low, high)) in scan().boxes.iter().enumerate() {
+            for grown in [100.0, 600.0, 1500.0, 5000.0] {
+                let (low, high) = (low.map(|c| c - grown), high.map(|c| c + grown));
+                // A cache of each, so that neither reads what the other has made.
+                let (a, b) = (
+                    Sites::new(SiteBudget::of(&machine::profile())),
+                    Sites::new(SiteBudget::of(&machine::profile())),
+                );
+                let got = sites(planet.trees_in_box_pruned(&a, low, high, true));
+                let want = sites(planet.trees_in_box_pruned(&b, low, high, false));
+                // The same Plants of the same cubes (the anchors to a part in 10^9: the detail's
+                // cache that a thread keeps can move a figure in its last digits).
+                assert_eq!(got.len(), want.len(), "box {k} grown by {grown}");
+                for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                    assert_eq!(g.len(), w.len(), "box {k} grown by {grown}, cube {i}");
+                    for (g, w) in g.iter().zip(w) {
+                        assert_eq!(g.kind, w.kind, "box {k} grown by {grown}, cube {i}");
+                        assert!(
+                            (0..3).all(|a| (g.anchor[a] - w.anchor[a]).abs() < 1e-6),
+                            "box {k} grown by {grown}, cube {i}: {:?} {:?}",
+                            g.anchor,
+                            w.anchor
+                        );
+                    }
+                }
+                // And again, from the cache the part-at-a-time search left.
+                assert_eq!(
+                    sites(planet.trees_in_box_pruned(&a, low, high, true)),
+                    got,
+                    "box {k} grown by {grown}, kept"
+                );
+                wide += 1;
+                cubes += want.len();
+            }
+        }
+        assert!(wide > 20 && cubes > 500, "{wide} boxes, {cubes} cubes");
     }
 
     #[test]
@@ -2305,6 +2654,91 @@ pub(super) mod tests {
         for threads in [4, machine::threads(), 3 * machine::threads()] {
             assert_eq!(hashes(threads), alone, "{threads} threads");
         }
+    }
+
+    #[test]
+    fn the_levels_with_plants_are_sized_from_the_machine_between_a_floor_and_a_ceiling() {
+        let with = |threads: usize| {
+            Planet::plant_levels_for(&machine::Profile {
+                threads,
+                ..machine::Profile::LOW_END
+            })
+        };
+        // The floor is the low-end reference (4 threads), and a machine smaller than it.
+        assert_eq!(
+            Planet::plant_levels_for(&machine::Profile::LOW_END),
+            PLANT_LEVELS_FLOOR
+        );
+        assert_eq!(with(1), PLANT_LEVELS_FLOOR);
+        // The ceiling is every level, from 12 threads.
+        assert_eq!(with(12), MAX_LEVEL);
+        assert_eq!(with(256), MAX_LEVEL);
+        // And in between three levels for each four threads more, never fewer for a bigger machine.
+        let levels: Vec<usize> = (1..=16).map(with).collect();
+        assert!(levels.windows(2).all(|w| w[0] <= w[1]), "{levels:?}");
+        assert!(
+            levels
+                .iter()
+                .all(|l| (PLANT_LEVELS_FLOOR..=MAX_LEVEL).contains(l))
+        );
+        assert_eq!(with(8), PLANT_LEVELS_FLOOR + 3);
+    }
+
+    #[test]
+    fn a_planet_with_fewer_levels_of_plants_is_the_same_below_them_and_has_the_tint_above() {
+        let few = planet().clone().with_plant_levels(PLANT_LEVELS_FLOOR);
+        let site = scan()
+            .sites
+            .iter()
+            .find(|s| s.kind == Kind::Broadleaf)
+            .unwrap();
+        let (mut below, mut above, mut differs) = (0, 0, 0);
+        for level in 0..=MAX_LEVEL + 1 {
+            let centre = brick_of(on_trunk(site), level);
+            for (x, y, z) in [
+                (0, 0, 0),
+                (1, 0, 0),
+                (0, 1, 0),
+                (0, 0, 1),
+                (-1, -1, 0),
+                (0, 0, -1),
+            ] {
+                let coord = BrickCoord([centre.0[0] + x, centre.0[1] + y, centre.0[2] + z]);
+                let (all, some) = if level == 0 {
+                    (planet().brick(coord), few.brick(coord))
+                } else {
+                    (
+                        planet().coarse_brick(level, coord),
+                        few.coarse_brick(level, coord),
+                    )
+                };
+                if level <= PLANT_LEVELS_FLOOR {
+                    assert_eq!(all.content_hash(), some.content_hash(), "level {level}");
+                    below += 1;
+                } else {
+                    above += 1;
+                    differs += usize::from(all.content_hash() != some.content_hash());
+                }
+                // What the Planet proves of the air does not claim a brick with a Plant in it.
+                if few.air_below(level, coord) {
+                    assert!(
+                        level > PLANT_LEVELS_FLOOR || some.is_air(),
+                        "level {level} {coord:?}"
+                    );
+                }
+            }
+        }
+        assert!(below >= 15 && above >= 30, "{below} below, {above} above");
+        // The Plants at the levels above are gone (it is only the tint that is left of them).
+        assert!(differs >= 6, "{differs} bricks above the last level differ");
+        // The most that a Plant can reach is that of the levels that have them.
+        let top = brick_of(on_trunk(site), MAX_LEVEL);
+        let (low, high) = (
+            top.0.map(|c| f64::from(c * (8 << MAX_LEVEL))),
+            top.0.map(|c| f64::from((c + 1) * (8 << MAX_LEVEL))),
+        );
+        assert!(planet().tree_reach(MAX_LEVEL, low, high) > 0.0);
+        assert_eq!(few.tree_reach(MAX_LEVEL, low, high), 0.0);
     }
 
     /// Borders of the map between a texel whose Biome has Plants and one that has none, on land:
