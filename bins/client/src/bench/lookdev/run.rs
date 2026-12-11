@@ -633,7 +633,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         )
     } else {
         eprintln!("making the 320 km world map (about 25 s)...");
-        let planet = Planet::new(crate::world_map().0);
+        let planet = crate::planet_of(crate::world_map().0);
         let first = crate::loader::GUARD_FIRST;
         (planet, first, (0..SHOTS.len()).collect())
     };

@@ -231,6 +231,10 @@ pub(crate) struct Bounds {
     pub high: f64,
     /// The highest the water can be there (negative infinity if there is none).
     pub water: f64,
+    /// The lowest the water can be there (positive infinity if there is none): a brick over a fall
+    /// has the upper pool's surface and the lower one's, and the bed under the lower one is within
+    /// the reach of that one (`Planet::water_surface_in_reach`).
+    pub water_low: f64,
 }
 
 /// What the rivers and lakes do at a point.
@@ -499,6 +503,7 @@ impl Near {
             .fold(0.0, f64::max);
         let size_m = self.size / VPM;
         let mut water = f64::NEG_INFINITY;
+        let mut water_low = f64::INFINITY;
         let (mut reached, mut lip) = (false, f64::NEG_INFINITY);
         // What each channel that can reach the hull does: the least and the most fade it has, and
         // the lowest and the highest its floor is. The lowest floor of a channel's core, and the
@@ -581,6 +586,7 @@ impl Near {
             lip = lip.max(floor_hi.min(w_hi + 0.15 - 0.5 * (s_lo - hw_e).max(0.0)));
             if in_channel {
                 water = water.max(w_hi * VPM);
+                water_low = water_low.min(w_lo.min(w_hi) * VPM);
             }
         }
         for &(c, level) in &self.lakes {
@@ -592,6 +598,7 @@ impl Near {
             }
             if d_lo < edge_m {
                 water = water.max(level);
+                water_low = water_low.min(level);
             }
         }
         let (elev_lo, elev_hi) = (elevation.0 / VPM, elevation.1 / VPM);
@@ -602,6 +609,7 @@ impl Near {
                 low: (elev_lo + detail_lo) * VPM,
                 high: (elev_hi + detail_hi) * VPM,
                 water,
+                water_low,
             };
         }
         // The detail left after the damping is the detail times between 1 less the most fade and
@@ -625,6 +633,7 @@ impl Near {
             low: (base_lo + pull).min(core_floor) * VPM,
             high: carved.max(lip).min(cap) * VPM,
             water,
+            water_low,
         }
     }
 

@@ -15,7 +15,6 @@
 use std::error::Error;
 use std::time::Instant;
 
-use planet_gen::planet::Planet;
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 use serde::Serialize;
 
@@ -51,6 +50,11 @@ pub struct CaseReport {
     /// the rings asked for).
     pub water_entries: usize,
     pub water_entry_bytes: usize,
+    /// The water tier's D in metres, the bricks the scene draws at the place (each is a box on the
+    /// hardware path), and the MiB of the scene's two buffers in use (ADR 0014, ticket 3a).
+    pub water_depth_m: f64,
+    pub drawn_bricks: usize,
+    pub scene_used_mib: f64,
     /// The whole profiler frame's GPU time, and each pass's.
     pub gpu_total: Stats,
     pub passes: Vec<PassReport>,
@@ -68,6 +72,9 @@ impl CaseReport {
             frames: 0,
             water_entries: 0,
             water_entry_bytes: 0,
+            water_depth_m: 0.0,
+            drawn_bricks: 0,
+            scene_used_mib: 0.0,
             gpu_total: Stats::of(&[]),
             passes: Vec::new(),
             frame_ms: Stats::of(&[]),
@@ -94,6 +101,11 @@ fn p99(times: &[f64]) -> Option<f64> {
     Some(sorted[(sorted.len() * 99).div_ceil(100) - 1])
 }
 
+/// The MiB that `(refs, data)` words of the scene's two buffers are.
+fn scene_mib((refs, data): (usize, usize)) -> f64 {
+    ((refs + data) * 4) as f64 / (1 << 20) as f64
+}
+
 fn fmt(ms: Option<f64>) -> String {
     ms.map_or_else(|| "n/a".to_string(), |v| format!("{v:.2}"))
 }
@@ -108,11 +120,11 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
     let profile = machine::profile();
     let (planet, guard_first) = if short {
         let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
-        (Planet::new(map), crate::loader::GUARD_FIRST + 2)
+        (crate::planet_of(map), crate::loader::GUARD_FIRST + 2)
     } else {
         eprintln!("water: making the 320 km world map (about 25 s)...");
         let (map, _) = crate::world_map();
-        (Planet::new(map), crate::loader::GUARD_FIRST)
+        (crate::planet_of(map), crate::loader::GUARD_FIRST)
     };
     let world = World::new(&planet, machine::bulk_threads());
     let places = water_cases(&world);
@@ -159,11 +171,13 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
             .collect();
         let frame_p99 = p99(&wall);
         eprintln!(
-            "  {name:<11} gpu {} ms, frame p99 {} ms, {} water entries ({} B), place built in {built:.0} s",
+            "  {name:<11} gpu {} ms, frame p99 {} ms, {} water entries ({} B), {} bricks drawn, scene {:.1} MiB, place built in {built:.0} s",
             fmt(Stats::of(&total).mean_ms),
             fmt(frame_p99),
             placed.water_entries,
             placed.water_bytes,
+            placed.drawn_bricks,
+            scene_mib(placed.scene_words),
         );
         cases.push(CaseReport {
             name: name.to_string(),
@@ -172,6 +186,9 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
             frames,
             water_entries: placed.water_entries,
             water_entry_bytes: placed.water_bytes,
+            water_depth_m: planet.water_reach_metres(),
+            drawn_bricks: placed.drawn_bricks,
+            scene_used_mib: scene_mib(placed.scene_words),
             gpu_total: Stats::of(&total),
             passes,
             frame_ms: Stats::of(&wall),
@@ -188,6 +205,9 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
 
 #[cfg(test)]
 mod tests {
+    use planet_gen::planet::Planet;
+
+    use super::super::lookdev::tour::build;
     use super::*;
 
     #[test]
@@ -226,5 +246,55 @@ mod tests {
                 assert_eq!(case.frame_ms.samples, SHORT_FRAMES as usize);
             }
         }
+    }
+
+    /// What the scene draws at each place on the test Planet, for no reach, the floor's and the
+    /// ceiling's: the bed within D of the water is drawn (ADR 0014, ticket 3a), so a place that
+    /// has water draws more with the reach, and never fewer, and the ceiling's draws at least the
+    /// floor's. The same twice. No GPU is touched. Prints the counts (the PR's numbers).
+    #[test]
+    #[ignore = "builds the scene at four places three times: about 8 minutes in a debug build; `cargo test --release -p client --bin client -- --ignored --nocapture the_bed_within_reach`"]
+    fn the_bed_within_reach_adds_drawn_bricks_at_the_places_with_water_and_the_ceiling_adds_more() {
+        let counts = |metres: f64| -> Vec<(&'static str, Option<(usize, usize)>)> {
+            let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
+            let planet = Planet::new(map).with_water_reach(metres);
+            let world = World::new(&planet, machine::bulk_threads());
+            water_cases(&world)
+                .into_iter()
+                .map(|(name, found)| {
+                    let drawn = found.ok().map(|found| {
+                        let (_, scene) = build(
+                            &planet,
+                            &world,
+                            &found,
+                            crate::loader::GUARD_FIRST + 2,
+                            (64, 36),
+                        )
+                        .unwrap();
+                        let bricks = (0..render::lod::LEVELS)
+                            .map(|l| scene.level_bricks(l))
+                            .sum();
+                        (bricks, scene.used_words().map_or(0, |(r, d)| r + d))
+                    });
+                    (name, drawn)
+                })
+                .collect()
+        };
+        let (none, floor, ceiling) = (counts(0.0), counts(2.0), counts(8.0));
+        assert_eq!(counts(2.0), floor, "the same twice");
+        eprintln!(
+            "drawn bricks and words, no reach: {none:?}\nfloor: {floor:?}\nceiling: {ceiling:?}"
+        );
+        let mut more = 0;
+        for ((a, b), c) in none.iter().zip(&floor).zip(&ceiling) {
+            if let (Some(a), Some(b), Some(c)) = (a.1, b.1, c.1) {
+                assert!(a.0 <= b.0 && b.0 <= c.0, "{}: {a:?} {b:?} {c:?}", a.0);
+                more += usize::from(c.0 > a.0);
+            }
+        }
+        assert!(
+            more > 0,
+            "no place draws more bricks with the reach: {none:?} {ceiling:?}"
+        );
     }
 }

@@ -1,7 +1,8 @@
 //! A source that remembers its own answers, for every thread (#309).
 //!
-//! [`BrickSource::solid_below`] and [`BrickSource::air_below`] are pure functions of a brick that
-//! take a microsecond or two to work out from the world map, and the same few bricks are asked
+//! [`BrickSource::solid_below`], [`BrickSource::air_below`] and the two answers of the bed within
+//! reach of water ([`BrickSource::clear_water`] and [`BrickSource::water_in_reach`], ADR 0014) are
+//! pure functions of a brick that take a microsecond or two to work out from the world map, and the same few bricks are asked
 //! about again and again: by the loader's workers when they decide which children of a brick to
 //! generate, and then by the scene thread when it decides what to draw of what they made. Each
 //! thread remembered its own answers (`store::remembered`), so the scene thread, which is the
@@ -36,17 +37,18 @@ pub fn slots_for(threads: usize) -> usize {
     (threads.saturating_mul(SLOTS_PER_THREAD)).clamp(FEWEST_SLOTS, MOST_SLOTS)
 }
 
-/// What is known of one brick: which of its two answers are known, and what they are.
+/// What is known of one brick: which of its four answers are known, and what they are.
 #[derive(Clone, Copy, Debug, Default)]
 struct Slot {
     coord: [i32; 3],
     level: u8,
     /// Bit 0: `solid_below` is known; bit 1: it is true; bit 2: `air_below` is known; bit 3: true;
-    /// bit 7: the slot is in use.
-    bits: u8,
+    /// bit 4: `clear_water` is known; bit 5: true; bit 6: `water_in_reach` is known; bit 7: true;
+    /// bit 15: the slot is in use.
+    bits: u16,
 }
 
-const USED: u8 = 1 << 7;
+const USED: u16 = 1 << 15;
 
 /// A source with the answers of `inner` remembered in a table shared by every thread.
 #[derive(Debug)]
@@ -94,11 +96,11 @@ impl<S: BrickSource> Memoized<S> {
         )
     }
 
-    /// The answer in the table for `which` (0 for `solid_below`, 2 for `air_below`, the bit of
-    /// "known"), if it is there; else `ask`, remembered.
+    /// The answer in the table for `which` (0 for `solid_below`, 2 for `air_below`, 4 for
+    /// `clear_water`, 6 for `water_in_reach`: the bit of "known"), if it is there; else `ask`, remembered.
     fn answer(
         &self,
-        which: u8,
+        which: u16,
         level: usize,
         coord: BrickCoord,
         ask: impl FnOnce() -> bool,
@@ -167,6 +169,14 @@ impl<S: BrickSource> BrickSource for Memoized<S> {
         self.answer(2, level, coord, || self.inner.air_below(level, coord))
     }
 
+    fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+        self.answer(4, level, coord, || self.inner.clear_water(level, coord))
+    }
+
+    fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+        self.answer(6, level, coord, || self.inner.water_in_reach(level, coord))
+    }
+
     fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
         self.inner.water(level, coord, brick)
     }
@@ -191,6 +201,8 @@ mod tests {
     struct Counting {
         solid_asks: AtomicUsize,
         air_asks: AtomicUsize,
+        clear_asks: AtomicUsize,
+        reach_asks: AtomicUsize,
     }
 
     fn truth(level: usize, coord: BrickCoord) -> (bool, bool) {
@@ -210,6 +222,14 @@ mod tests {
             self.air_asks.fetch_add(1, Ordering::Relaxed);
             truth(level, coord).1
         }
+        fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+            self.clear_asks.fetch_add(1, Ordering::Relaxed);
+            (coord.0.iter().sum::<i32>() + level as i32) % 7 == 0
+        }
+        fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+            self.reach_asks.fetch_add(1, Ordering::Relaxed);
+            (coord.0.iter().sum::<i32>() + level as i32) % 4 == 0
+        }
     }
 
     #[test]
@@ -227,6 +247,24 @@ mod tests {
             assert_eq!(asks.load(Ordering::Relaxed), 60, "round {round}");
             assert_eq!(memo.inner().air_asks.load(Ordering::Relaxed), 60);
         }
+    }
+
+    #[test]
+    fn the_water_answers_are_remembered_beside_the_others_and_never_mixed_up() {
+        let memo = Memoized::with_slots(Counting::default(), 1 << 20);
+        for _ in 0..3 {
+            for x in 0..30 {
+                let coord = BrickCoord([x, 2 * x, -x]);
+                let n = coord.0.iter().sum::<i32>() + 1;
+                assert_eq!(memo.clear_water(1, coord), n % 7 == 0);
+                assert_eq!(memo.water_in_reach(1, coord), n % 4 == 0);
+                assert_eq!(memo.solid_below(1, coord), truth(1, coord).0);
+                assert_eq!(memo.air_below(1, coord), truth(1, coord).1);
+            }
+        }
+        assert_eq!(memo.inner().clear_asks.load(Ordering::Relaxed), 30);
+        assert_eq!(memo.inner().reach_asks.load(Ordering::Relaxed), 30);
+        assert_eq!(memo.inner().solid_asks.load(Ordering::Relaxed), 30);
     }
 
     #[test]
