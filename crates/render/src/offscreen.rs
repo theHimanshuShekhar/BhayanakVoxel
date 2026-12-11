@@ -1146,7 +1146,7 @@ impl Offscreen {
                 bytes,
             )
         };
-        let words = read(self.target.gbuffer(), 8);
+        let words = read(self.target.gbuffer(), 16);
         let mut gbuffer = GBuffer {
             width,
             height,
@@ -1154,8 +1154,8 @@ impl Offscreen {
             normal: Vec::new(),
             albedo: Vec::new(),
         };
-        for texel in words.as_chunks::<8>().0 {
-            let [d0, d1, d2, d3, r, g, b, face] = *texel;
+        for texel in words.as_chunks::<16>().0 {
+            let [d0, d1, d2, d3, r, g, b, face, ..] = *texel;
             gbuffer.depth.push(f32::from_le_bytes([d0, d1, d2, d3]));
             gbuffer.albedo.extend_from_slice(&[r, g, b, 255]);
             gbuffer.normal.push(match face {

@@ -34,12 +34,14 @@ use crate::{Result, shaders};
 /// images, and the display transform (`post.wgsl`) turns those into this.
 pub const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// Format of the G-buffer: two words a pixel, written in one store (see `primary.wgsl`). The
+/// Format of the G-buffer: four words a pixel, written in one store (see `primary.wgsl`). The
 /// first is the distance to the hit, as the bits of an f32 (-1 for no hit). The second has the
 /// albedo of the hit's surface in its first three bytes, encoded like the image, and the face
 /// that was hit in the last (0 for no hit, else 1 + 2 * axis + 1 if it points along the positive
-/// direction). The normals are along the axes, so a byte holds them exactly.
-pub const GBUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+/// direction). The normals are along the axes, so a byte holds them exactly. The third is the
+/// water entry of the brick the hit is in (`Hit.water`: `NO_WATER` for none, which is also what a
+/// miss has), which the lit image reads to shade water (#368); the fourth is unused.
+pub const GBUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
 /// Format of what primary visibility writes beside the G-buffer: the absolute Voxel that was hit
 /// (three i32s as bits) and its Material, four words a pixel, zeros where nothing was hit.

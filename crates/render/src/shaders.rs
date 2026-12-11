@@ -8,7 +8,8 @@
 const TRACE: &str = include_str!("shaders/trace.wgsl");
 
 /// The water's animated normal, as a pure function with no binding (#368): the waves, the river's
-/// flow-mapped ripple, the Fresnel term. A test runs it alone; `water.wgsl` calls it.
+/// flow-mapped ripple, the Fresnel term. A test runs it alone; `water.wgsl` calls it, and both views
+/// are joined with the two.
 #[cfg(test)]
 pub const WATER_WAVES: &str = include_str!("shaders/water_waves.wgsl");
 
@@ -42,6 +43,10 @@ pub const SHADE: &str = concat!(
     "\n",
     include_str!("shaders/cloud_shadow.wgsl"),
     "\n",
+    include_str!("shaders/water_waves.wgsl"),
+    "\n",
+    include_str!("shaders/water.wgsl"),
+    "\n",
     include_str!("shaders/shade.wgsl"),
     "\n",
     include_str!("shaders/gi.wgsl")
@@ -64,6 +69,10 @@ pub const PATHTRACE: &str = concat!(
     include_str!("shaders/sky.wgsl"),
     "\n",
     include_str!("shaders/emitters.wgsl"),
+    "\n",
+    include_str!("shaders/water_waves.wgsl"),
+    "\n",
+    include_str!("shaders/water.wgsl"),
     "\n",
     include_str!("shaders/pathtrace.wgsl")
 );
@@ -405,7 +414,7 @@ mod tests {
     }
 
     /// What reads a source of light, and the feature it is: an identifier of the shaders.
-    const READS: [(&str, &str); 17] = [
+    const READS: [(&str, &str); 19] = [
         ("frame.sun", "sun and shadows"),
         // The sun's light at the hit, which `shadows` wrote: the lit image's read of it.
         ("textureLoad(sun_weights", "sun and shadows"),
@@ -435,6 +444,10 @@ mod tests {
         // The moon's disc and halo and the stars, which the camera ray sees where it finds no
         // hit (#203). The moon's *light* is the key light, read as `frame.sun`.
         ("night_marks(", "moon and stars"),
+        // The water's look (#368): the first hit's surface (the animated normal, Fresnel and foam) and
+        // the sky a mirror sees with the sun's disc, one function each for both views.
+        ("water_surface(", "water"),
+        ("water_sky(", "water"),
         ("emission(", "emissive voxels"),
         ("surface_albedo(", "per-voxel colour variation"),
         ("varied_albedo(", "per-voxel colour variation"),
@@ -525,7 +538,7 @@ mod tests {
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is
     /// listed here.
-    const FILES: [&str; 21] = [
+    const FILES: [&str; 23] = [
         "trace.wgsl",
         // The hardware backend's boxes, made on the GPU (#236): lights nothing, joined to trace.wgsl by `boxes`.
         "hw_boxes.wgsl",
@@ -559,6 +572,10 @@ mod tests {
         // The cloud shadow map's reads (#336): joined to the lit image's kernels as `SHADE` is, the
         // "Clouds" row's.
         "cloud_shadow.wgsl",
+        // The water's look (#368): the pure normal and the hit's surface, joined to both views, whose
+        // light is the "Water" row's.
+        "water_waves.wgsl",
+        "water.wgsl",
     ];
 
     /// Whether `line` (trimmed, code) contains `needle` as a call or member, not in `fn needle(`.
@@ -581,7 +598,7 @@ mod tests {
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("primary.wgsl", include_str!("shaders/primary.wgsl")),
     ];
-    const SHADE_FILES: [(&str, &str); 10] = [
+    const SHADE_FILES: [(&str, &str); 12] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
@@ -596,6 +613,8 @@ mod tests {
             "cloud_shadow.wgsl",
             include_str!("shaders/cloud_shadow.wgsl"),
         ),
+        ("water_waves.wgsl", include_str!("shaders/water_waves.wgsl")),
+        ("water.wgsl", include_str!("shaders/water.wgsl")),
         ("shade.wgsl", include_str!("shaders/shade.wgsl")),
         ("gi.wgsl", include_str!("shaders/gi.wgsl")),
     ];
@@ -609,7 +628,7 @@ mod tests {
         ("sky.wgsl", include_str!("shaders/sky.wgsl")),
         ("clouds.wgsl", include_str!("shaders/clouds.wgsl")),
     ];
-    const PATHTRACE_FILES: [(&str, &str); 7] = [
+    const PATHTRACE_FILES: [(&str, &str); 9] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
@@ -619,6 +638,8 @@ mod tests {
         ),
         ("sky.wgsl", include_str!("shaders/sky.wgsl")),
         ("emitters.wgsl", include_str!("shaders/emitters.wgsl")),
+        ("water_waves.wgsl", include_str!("shaders/water_waves.wgsl")),
+        ("water.wgsl", include_str!("shaders/water.wgsl")),
         ("pathtrace.wgsl", include_str!("shaders/pathtrace.wgsl")),
     ];
 

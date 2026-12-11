@@ -72,6 +72,12 @@ struct Frame {
     // accumulates a Still view, 0 when nothing sets it; then three unused. Primary and the Reference
     // read the same number, so they shade the same water.
     water: vec4<f32>,
+    // The wind in the Planet's frame (m/s) that the water's waves are weighted by (docs/water.md, "The
+    // wind"), then the sea's radius in Voxels (0 when no Planet says: then no water is the sea).
+    water_wind: vec4<f32>,
+    // The water tier (`WaterTier`): the number of wave layers, then the reflection mode (0: the sky
+    // tables, 1: traced; the traced ray is ticket 3b's), then two unused.
+    water_tier: vec4<u32>,
 }
 
 @group(1) @binding(0) var<uniform> camera: Camera;

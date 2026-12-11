@@ -131,6 +131,9 @@ const MAX_DEPTH = 256u;
 const ROULETTE_FROM = 2u;
 // The roulette's coins are hashed random numbers of their own, from here: no other dimension is.
 const ROULETTE_COIN_DIM = 0x10000000u;
+// The water's coin at the camera's first hit, whether the path mirrors or takes the body: a single
+// number of its own stream, like the roulette's.
+const WATER_COIN_DIM = 0x20000000u;
 // The sun's light on a surface facing it head on, as a multiple of albedo (its irradiance
 // divided by pi), is `frame.sun_radiance` (look.rs): a Lambertian surface at angle theta to the
 // sun reflects albedo * cos(theta) times it.
@@ -187,6 +190,13 @@ fn radiance(
     var bounce_face = vec3<f32>(0.0, 0.0, 1.0);
     // The Voxel that the bounce ray left, whose cell's list of emitters the ray found one of.
     var bounce_voxel = vec3<i32>(0);
+    // Whether the ray that is going now is a water mirror's: it found no sky sample to be weighed
+    // against (the sun's and the sky's next-event samples of the water leave the mirror lobe out), so
+    // what it finds counts in full, the sky with the sun's disc. The distance and the direction of the
+    // mirror's first hit, for its haze: negative if it found none.
+    var mirrored = false;
+    var mirror_t = -1.0;
+    var mirror_dir = vec3<f32>(0.0, 0.0, 1.0);
     var max_depth = MAX_DEPTH;
     if FAULT == FAULT_FOUR_BOUNCE_CUT {
         max_depth = FAULT_CUT_SURFACES;
@@ -203,7 +213,10 @@ fn radiance(
         // lighting: Bounce light
         let hit = trace(ray);
         if !hit.hit {
-            if depth == 0u {
+            if mirrored {
+                // lighting: Water
+                light += throughput * water_sky(ray.dir, 1.0);
+            } else if depth == 0u {
                 // lighting: Sky and atmosphere
                 light += throughput * sky(ray.dir);
             } else {
@@ -214,6 +227,9 @@ fn radiance(
         }
         if depth == 0u {
             first_t = hit.t;
+        } else if mirrored {
+            mirror_t = hit.t;
+            mirror_dir = ray.dir;
         } else if BOUNCE_HAZE && atmosphere_on() {
             let across = ray.dir - atmo.up.xyz * dot(ray.dir, atmo.up.xyz);
             let along = select(across, vec3<f32>(1.0, 0.0, 0.0), dot(across, across) < 1e-10);
@@ -231,14 +247,33 @@ fn radiance(
             normal = shading_normal(hit);
         }
         // lighting: Per-Voxel colour variation
-        let colour = surface_albedo(hit, FLAT_COLOURS);
+        var colour = surface_albedo(hit, FLAT_COLOURS);
+        // The first hit on water (the first-hit rule: a later one is an ordinary diffuse surface): with
+        // the probability of the Fresnel term the path takes the mirror, off the animated normal, and
+        // follows it with the weight 1; otherwise it takes the body (diffuse, the foam's white over
+        // it) with the weight 1 too, so the estimate is F times the mirror's light plus (1 - F) times
+        // the body's, which is Primary's model's with nothing left out. The sun's and the sky's
+        // next-event samples below belong to the body alone, so the mirrored sun is counted once.
+        if depth == 0u && is_water(hit.material) {
+            // lighting: Water
+            let water = water_surface(first, hit);
+            colour = water_body(colour, water);
+            if hashed_f32(pixel_seed, sample, WATER_COIN_DIM) < water.fresnel {
+                mirrored = true;
+                // The mirror goes on past the sun-and-sky-only view's first surface too.
+                max_depth = max(max_depth, 2u);
+                group = sample_group(pixel_seed, sample, depth + 1u, WHITE_NOISE);
+                ray = leave(ray, hit, water.reflected);
+                continue;
+            }
+        }
         // lighting: Emissive Voxels
         let emitted = emission(hit.material) * f32(frame.light.z);
         // The light that a bounce ray finds on an emitter counts in full, unless the emitter's own
         // sample could have found it from the surface the ray left (it is in that cell's list):
         // then the two are weighed against each other. The camera's own ray (depth 0) sees it.
         var emitted_weight = 1.0;
-        if depth > 0u && any(emitted > vec3<f32>(0.0)) && EMITTER_MODE != 1u && FAULT != FAULT_EMITTER_DOUBLE_COUNT {
+        if depth > 0u && !mirrored && any(emitted > vec3<f32>(0.0)) && EMITTER_MODE != 1u && FAULT != FAULT_EMITTER_DOUBLE_COUNT {
             let listed = emitter_hit_pdf(ray, hit, bounce_voxel);
             if listed > 0.0 {
                 let bounce = bounce_pdf(bounce_normal, bounce_face, ray.dir);
@@ -319,6 +354,7 @@ fn radiance(
         bounce_normal = normal;
         bounce_face = hit.normal;
         bounce_voxel = hit.voxel;
+        mirrored = false;
         var bounce_dir = cosine_hemisphere(normal, group.xy);
         // A smooth normal tilts the hemisphere, so a direction can point below the face: mirror it
         // about the face, which keeps it cosine-weighted about the face's side.
@@ -327,6 +363,11 @@ fn radiance(
             bounce_dir -= 2.0 * below * hit.normal;
         }
         ray = leave(ray, hit, bounce_dir);
+    }
+    // The air along the mirror, which the light of the mirror's hit crossed, then the camera's.
+    if mirror_t >= 0.0 {
+        // lighting: Sky and atmosphere
+        light = hazed(light, mirror_t, uv, mirror_dir);
     }
     if first_t >= 0.0 {
         // lighting: Sky and atmosphere

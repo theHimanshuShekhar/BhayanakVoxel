@@ -59,7 +59,15 @@ fn load_hit(pixel: vec2<u32>) -> Hit {
     hit.normal = face_normal(g.y >> 24u);
     hit.voxel = bitcast<vec3<i32>>(s.xyz);
     hit.material = s.w;
+    hit.water = select(NO_WATER, g.z, hit.hit);
     return hit;
+}
+
+// The hit with its position, which the G-buffer does not hold: from the distance, as `trace()` does.
+fn with_position(ray: Ray, hit: Hit) -> Hit {
+    var found = hit;
+    found.position = ray.origin + ray.dir * hit.t;
+    return found;
 }
 
 @compute @workgroup_size(8, 8)
@@ -155,8 +163,10 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
 // The light leaving the hit, towards the camera; `colour` is its surface_albedo, `sun` the weight of
 // the sun's light there (`shadows`) and `gi` the incident light from everything else (`gi_trace`,
 // gi.wgsl); `uv` is the pixel's place in the image, 0 to 1, which the air between it and the camera
-// is looked up by (sky.wgsl).
-fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+// is looked up by (sky.wgsl). `water` is the water's surface (water.wgsl) where the hit is on water:
+// the body, `colour` with its foam, takes (1 - fresnel) of the light, and what the mirror sees of the
+// sky takes the rest (ADR 0005's "Water" row). A hit that is not on water passes a mirror of nothing.
+fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec2<f32>, water: WaterSurface) -> vec3<f32> {
     if !hit.hit {
         // lighting: Sky and atmosphere
         return sky(ray.dir);
@@ -169,7 +179,15 @@ fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec
     // lighting: Sun and shadows
     let lit = colour * (bounce + frame.sun_radiance.xyz * sun);
     // lighting: Emissive Voxels
-    let light = lit + emission(hit.material) * f32(frame.light.z);
+    var light = lit + emission(hit.material) * f32(frame.light.z);
+    if is_water(hit.material) {
+        // The mirror's sky and sun disc: the disc shows only where the surface's own sun weight says
+        // that the sun reaches it. The body keeps the still normal's light.
+        // lighting: Water
+        let mirror = water_sky(water.reflected, clamp(sun * 8.0, 0.0, 1.0));
+        // lighting: Water
+        light = mix(light, mirror, water.fresnel);
+    }
     // lighting: Sky and atmosphere
     return hazed(light, hit.t, uv, ray.dir);
 }
@@ -202,9 +220,17 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     var colour = vec3<f32>(0.0);
     var sun = 0.0;
     var gi = vec3<f32>(0.0);
+    var water: WaterSurface;
     if hit.hit {
         // lighting: Per-Voxel colour variation
         colour = surface_albedo(hit, false);
+        if is_water(hit.material) {
+            // The animated normal, the Fresnel term and the foam (water.wgsl), at the camera's first hit;
+            // the body's own light is the still normal's, from the denoised signals below.
+            // lighting: Water
+            water = water_surface(ray, with_position(ray, hit));
+            colour = water_body(colour, water);
+        }
         // lighting: Sun and shadows
         sun = denoised_sun(id.xy);
         // lighting: Bounce light
@@ -216,5 +242,5 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         sun *= cloud_shadow_at(cloud_shadow_place(ray, hit)).x;
     }
     let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
-    textureStore(output, id.xy, vec4<f32>(shade(ray, hit, colour, sun, gi, uv), 1.0));
+    textureStore(output, id.xy, vec4<f32>(shade(ray, hit, colour, sun, gi, uv, water), 1.0));
 }
