@@ -665,3 +665,20 @@ What it costs, and what is not cheap. The 4090's `passes[shade]` and `primary` n
   - The convergence phase has two water views more (`water_shore`, `water_open`): about 40 % more wall-clock on the 4090's run of the phase (two views against five; at 96 x 54 on lavapipe each took about as long as the golden view).
   - A moving glint under the TAAU's history smears (water pixels with a lighter history, ticket 3b).
   - Far foam beyond 30 m, from the world map (the owner's follow-up).
+
+## See-through and the traced mirror (#369, water ticket 3b)
+
+What it costs, and what is not cheap. The 4090's `passes[water]` (the new timed pass) at the floor and the ceiling, with `passes[shade]` and `primary`, are the benchmark job's (`needs-benchmark`, and `needs-stream-bench` for the beds that are unburied); nothing here was measured on a GPU that is not lavapipe.
+
+- **CPU:** none new. D is one more word of the frame uniform, written with the rest; the tier is read once. No thread's work changed.
+- **GPU, `water` pass, per water pixel** (a pixel that is not water returns after one G-buffer read; the dispatch is one thread a pixel over the traced resolution, 8 x 8 groups, so the machine's whole GPU is used): the straight-on ray, a Voxel walk of at most **76 steps at the floor (D = 2 m, 40 Voxels) and 292 at the ceiling (8 m, 160 Voxels)**, one `material_at` (a brick-cache read, one palette read in a mixed brick) a step, and it ends at the first Voxel that is not water, so shallow water is a handful of steps and only the deep sea pays the cap. At the ceiling, one mirror ray (`trace_within` to `GI_REACH`, the bounce's reach), one `cache_incident` read and, where the cell is not there yet or is old (one reader in 16), one `gi_fill` (a sun ray, an emitter sample and a bounce): the cost of one `gi_trace` pixel, for the water's pixels only. The floor casts no ray.
+- **GPU, `shade_pass`:** two `textureLoad`s at a water pixel, and the straight-on ray is no longer there (it was not before either); the lit image's pass is not dearer.
+- **GPU, in the Reference:** one straight-on walk of the same length at the first hit of every sample on water (the walk is deterministic, so it could be cached per pixel across samples: not done).
+- **Memory:** two `Rgba16Float` render targets at the traced resolution (the albedo and the mirror): 16 bytes a pixel, **14.1 MiB at 1280 x 720 and 31.6 MiB at 1920 x 1080**; render targets, not part of the scene's MiB. The per-brick scene did not grow, and 3b adds no brick: the limit of the scene (704 MiB) is not touched.
+- **Beds seen through water:** the beds within D that 3a un-buries were already drawn. The `needs-stream-bench` label is for them: with the water see-through they are now seen, so a hole or a stall there is a visual defect.
+- **Follow-ups (not cheap), with what is known:**
+  - **The mirror's target is allocated at the floor too** (8 bytes a pixel: 7.0 MiB at 720p, 15.8 MiB at 1080p), where nothing writes it. Allocating it lazily at the ceiling only is a small change, held back because the tier can change at run time (the `I` key).
+  - **A mirror's hit is one sample.** The cache's light at the hit is a mean of many samples, but an unfed cell is one `gi_fill`; the noise is the upscaler's to average. A denoised mirror is not built.
+  - **The Reference's straight-on walk is repeated per sample** at a water pixel: up to 292 steps a sample at the ceiling. Cached per pixel it would be once; not measured on the 4090.
+  - **Ice edges and coarse mixed bricks** (see `docs/water.md`, "As built in ticket 3b"): a band of deep colour 8 Voxels wide where the bed is buried; loader, selection and memo would change.
+  - **Clouds are not marched along the mirror ray** (the sky table has them, soft, from #336).

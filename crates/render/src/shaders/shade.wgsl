@@ -27,6 +27,15 @@
 // w. They carry the light of the rows "Bounce light" and "Sun and shadows", as `gi_light` and
 // `sun_weights` do, and are read through `denoised_gi` and `denoised_sun`.
 @group(1) @binding(23) var denoised_light: texture_2d<f32>;
+// The water's two images (`water_pass`, #369), at the pixels that are water: the albedo of the water
+// seen straight on (the bed through it or the body's tint: rgb, no foam) and the light of the traced
+// mirror's hit (rgb, hazed along the mirror's segment; w is 1 where the mirror ray found a surface,
+// 0 where it found the sky or the tier traces none). `shade_pass` reads them; they carry the "Water"
+// row's light.
+@group(1) @binding(24) var water_albedo: texture_2d<f32>;
+@group(1) @binding(25) var water_mirror: texture_2d<f32>;
+@group(1) @binding(26) var water_albedo_out: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(27) var water_mirror_out: texture_storage_2d<rgba16float, write>;
 
 // The incident light at `pixel`, from the denoiser's result.
 fn denoised_gi(pixel: vec2<u32>) -> vec3<f32> {
@@ -165,8 +174,10 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
 // gi.wgsl); `uv` is the pixel's place in the image, 0 to 1, which the air between it and the camera
 // is looked up by (sky.wgsl). `water` is the water's surface (water.wgsl) where the hit is on water:
 // the body, `colour` with its foam, takes (1 - fresnel) of the light, and what the mirror sees of the
-// sky takes the rest (ADR 0005's "Water" row). A hit that is not on water passes a mirror of nothing.
-fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec2<f32>, water: WaterSurface) -> vec3<f32> {
+// sky takes the rest (ADR 0005's "Water" row). `traced` is the mirror ray's hit, lit (`water_pass`), where
+// the tier traces one and it found a surface: the mirror is that, and not the sky, and the sun's disc is
+// not in it (a surface hides it). A hit that is not on water passes a mirror of nothing.
+fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec2<f32>, water: WaterSurface, traced: vec4<f32>) -> vec3<f32> {
     if !hit.hit {
         // lighting: Sky and atmosphere
         return sky(ray.dir);
@@ -188,7 +199,11 @@ fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec
         // lighting: Sun and shadows
         let facing = max(dot(shading_normal(hit), normalize(frame.sun.xyz)), 0.02);
         // lighting: Water
-        let mirror = water_sky(water.reflected, clamp(sun / facing, 0.0, 1.0));
+        var mirror = traced.xyz;
+        if traced.w < 0.5 {
+            // lighting: Water
+            mirror = water_sky(water.reflected, clamp(sun / facing, 0.0, 1.0));
+        }
         // lighting: Water
         light = mix(light, mirror, water.fresnel);
     }
@@ -225,15 +240,21 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     var sun = 0.0;
     var gi = vec3<f32>(0.0);
     var water: WaterSurface;
+    var traced = vec4<f32>(0.0);
     if hit.hit {
-        // lighting: Per-Voxel colour variation
-        colour = surface_albedo(hit, false);
         if is_water(hit.material) {
             // The animated normal, the Fresnel term and the foam (water.wgsl), at the camera's first hit;
-            // the body's own light is the still normal's, from the denoised signals below.
+            // the body's own light is the still normal's, from the denoised signals below. Its albedo is
+            // what `water_pass` saw through it, and the mirror's hit is its too.
             // lighting: Water
             water = water_surface(ray, with_position(ray, hit));
-            colour = water_body(colour, water);
+            // lighting: Water
+            colour = water_body(textureLoad(water_albedo, id.xy, 0).xyz, water);
+            // lighting: Water
+            traced = textureLoad(water_mirror, id.xy, 0);
+        } else {
+            // lighting: Per-Voxel colour variation
+            colour = surface_albedo(hit, false);
         }
         // lighting: Sun and shadows
         sun = denoised_sun(id.xy);
@@ -246,5 +267,83 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         sun *= cloud_shadow_at(cloud_shadow_place(ray, hit)).x;
     }
     let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
-    textureStore(output, id.xy, vec4<f32>(shade(ray, hit, colour, sun, gi, uv, water), 1.0));
+    textureStore(output, id.xy, vec4<f32>(shade(ray, hit, colour, sun, gi, uv, water, traced), 1.0));
+}
+
+// How the water's pixels are seen (#369, ADR 0005's "Water" row), in a pass of its own, `water`, so
+// that its cost has a line: for every pixel whose first hit is water, the albedo of the water seen
+// straight on (water.wgsl: the bed within D through it, or the deep colour) and, on a tier that traces
+// the reflection, the light of the one mirror ray's hit. A pixel of anything else does nothing.
+//
+// The mirror's hit is lit as the bounce's landings are: its emitted light, and its colour times the
+// radiance cache's incident light there (`cache_incident`: the sun's and the bounces', counted once, in
+// the cell), worked out for the pixel (`gi_fill`) and added to the cache where the cell has none, or
+// has not been fed for a while; then the air along the mirror's segment (`hazed`), as the Reference
+// hazes the mirror's first hit with its `mirror_t`. A mirror that finds no surface (the sky) is
+// `shade_pass`'s: it knows the sun's weight at the pixel, which weighs the disc.
+const WATER_SEED = 0x7761746du;
+
+@compute @workgroup_size(8, 8)
+fn water_pass(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(gbuffer);
+    if id.x >= size.x || id.y >= size.y {
+        return;
+    }
+    var hit = load_hit(id.xy);
+    if !hit.hit || !is_water(hit.material) || frame.params.z != 0u {
+        return;
+    }
+    let ray = camera_ray(id.xy, size, frame.jitter.xy);
+    hit = with_position(ray, hit);
+    // lighting: Per-Voxel colour variation
+    let deep = surface_albedo(hit, false);
+    // lighting: Water
+    let see_through = water_see_through(ray, hit, deep, false);
+    textureStore(water_albedo_out, id.xy, vec4<f32>(see_through, 1.0));
+    var traced = vec4<f32>(0.0);
+    if frame.water_tier.y == 1u {
+        // lighting: Water
+        let surface = water_surface(ray, hit);
+        // A mirror of nothing (the foam takes all of it) is not traced.
+        if surface.fresnel > 0.001 {
+            traced = traced_mirror(ray, hit, surface, (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size), pixel_hash(id.xy, WATER_SEED));
+        }
+    }
+    textureStore(water_mirror_out, id.xy, traced);
+}
+
+// The mirror ray's hit, lit and hazed, with 1 in w; or 0 in w where the ray found the sky.
+fn traced_mirror(ray: Ray, hit: Hit, surface: WaterSurface, uv: vec2<f32>, pixel_seed: u32) -> vec4<f32> {
+    let mirror = leave(ray, hit, surface.reflected);
+    // lighting: Water
+    let landed = trace_within(mirror, GI_REACH);
+    if !landed.hit {
+        return vec4<f32>(0.0);
+    }
+    // The cell's light is the sun's and the bounces' on the landing's surface, from every pixel and
+    // mirror that fed it; a cell that is not there (or is old) is worked out here and added.
+    // lighting: Bounce light
+    let cell = cache_incident(landed.voxel, landed.normal, gi_distance(mirror, landed));
+    var incident = cell.light;
+    let n = frame.gi.x;
+    let every = select(GI_REFRESH_ONE_IN, GI_REFRESH_ONE_IN_AFTER_EDIT, cell.boosted);
+    let chosen = pixel_hash(vec2<u32>(pixel_seed, n), WATER_SEED) % every == 0u;
+    if frame.light.y != 1u || !cell.known || (cell.age > REFRESH_AGE && chosen) {
+        let fresh = gi_fill(mirror, landed, pixel_seed);
+        if frame.light.y == 1u {
+            cache_add(cell, fresh);
+        }
+        if !cell.known || frame.light.y != 1u {
+            incident = fresh;
+        }
+    }
+    // The emitted light in full: nothing else of the path counts it (the Reference's mirrored path does).
+    // lighting: Emissive Voxels
+    var light = emission(landed.material) * f32(frame.light.z);
+    // lighting: Per-Voxel colour variation
+    light += surface_albedo(landed, false) * incident;
+    // Finite and what a half float holds, as the denoiser's samples are.
+    light = select(vec3<f32>(0.0), min(light, vec3<f32>(60000.0)), light == light);
+    // lighting: Sky and atmosphere
+    return vec4<f32>(hazed(light, landed.t, uv, mirror.dir), 1.0);
 }

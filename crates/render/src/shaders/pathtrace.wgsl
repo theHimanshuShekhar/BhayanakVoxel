@@ -257,7 +257,10 @@ fn radiance(
         if depth == 0u && is_water(hit.material) {
             // lighting: Water
             let water = water_surface(first, hit);
-            colour = water_body(colour, water);
+            // The body's albedo is what the straight-on ray sees through it (water.wgsl), as Primary's
+            // `water_pass` has it.
+            // lighting: Water
+            colour = water_body(water_see_through(first, hit, colour, FLAT_COLOURS), water);
             if hashed_f32(pixel_seed, sample, WATER_COIN_DIM) < water.fresnel {
                 mirrored = true;
                 // The mirror goes on past the sun-and-sky-only view's first surface too.

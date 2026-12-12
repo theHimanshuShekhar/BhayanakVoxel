@@ -439,7 +439,7 @@ fn a_frame_runs_the_primary_pass_then_the_upscale_pass_and_times_both() {
     assert_eq!(
         names,
         [
-            "primary", "shadows", "gi", "denoise", "shade", "tone", "upscale"
+            "primary", "shadows", "gi", "water", "denoise", "shade", "tone", "upscale"
         ]
     );
     if gpu.timers_supported() {

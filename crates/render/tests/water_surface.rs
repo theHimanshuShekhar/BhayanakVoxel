@@ -16,6 +16,8 @@ const ROCK: Material = Material(1);
 const WATER: Material = Material(27);
 /// A Material that is the water's twin in every number but its id, so that nothing treats it as water.
 const POND: Material = Material(200);
+/// The molten core: a Material that lights (emissive), so that a bank of it is seen in a mirror by its own light.
+const LAMP: Material = Material(16);
 
 /// The built-in table plus `POND`, a copy of the water.
 fn table() -> MaterialTable {
@@ -376,5 +378,182 @@ fn the_waves_the_glints_and_the_foam_are_in_the_approved_golden_images() {
         "water_shore_reference_192x108_16spp.png",
         &gpu.render_reference(&camera, 16),
         &REFERENCE,
+    );
+}
+
+/// A pond of `depth` Voxels of water over a bed of rock that is 6 Voxels thick: 64 Voxels square.
+fn pond(depth: i32) -> Scene {
+    let mut store = BrickStore::new();
+    for x in 0..64 {
+        for z in 0..64 {
+            for y in -6..0 {
+                store.set(VoxelCoord([x, y, z]), Some(ROCK));
+            }
+            for y in 0..depth {
+                store.set(VoxelCoord([x, y, z]), Some(WATER));
+            }
+        }
+    }
+    Scene::new(&store, None)
+}
+
+/// The mean red of the Reference's view straight down at the pond of `depth` Voxels, at `tier`, and the
+/// whole accumulation.
+fn pond_seen_from_above(depth: i32, tier: WaterTier) -> (f64, Vec<f32>) {
+    let scene = pond(depth);
+    let mut image = offscreen(&scene, 16);
+    image.set_water_tier(tier);
+    image.set_sun(Sun::from_angles(0.5, 0.9, 0.1));
+    let camera = camera_along(
+        [32.0, f64::from(depth), 32.0],
+        [0.04, -1.0, 0.03],
+        20.0,
+        0.02,
+    );
+    for _ in 0..16 {
+        image.reference_sample(&camera);
+    }
+    let accumulation = image.read_accumulation();
+    (channel_mean(&accumulation, 0), accumulation)
+}
+
+#[test]
+fn the_bed_shows_through_shallow_water_and_nothing_under_the_tiers_depth_is_read() {
+    // The floor's D is 2 m, 40 Voxels. Water 4 Voxels (0.2 m) deep shows the rock bed's red through it
+    // (the water's own teal has almost none); 30 Voxels shows less of it; and a pond as deep as D, or
+    // deeper, is the deep colour to the last bit, whatever is under it: nothing past D is read.
+    let floor = WaterTier::FLOOR;
+    let (shallow, _) = pond_seen_from_above(4, floor);
+    let (middle, _) = pond_seen_from_above(30, floor);
+    let (at_depth, at_depth_image) = pond_seen_from_above(40, floor);
+    let (deeper, deeper_image) = pond_seen_from_above(80, floor);
+    eprintln!("red: 0.2 m {shallow:.4}, 1.5 m {middle:.4}, 2 m {at_depth:.4}, 4 m {deeper:.4}");
+    assert!(
+        shallow > 1.5 * deeper,
+        "the bed does not show: {shallow} vs {deeper}"
+    );
+    assert!(
+        shallow > middle && middle > deeper + 0.002,
+        "the bed does not fade with the depth: {shallow} {middle} {deeper}"
+    );
+    assert_eq!(
+        at_depth_image, deeper_image,
+        "a pond of D shows what is under it: the straight-on ray read past D"
+    );
+
+    // The tier's D reaches the renderer: 3 m (60 Voxels) of water is deep at the floor and clear to
+    // the bed at the ceiling's 8 m, where it shows the rock.
+    let (at_floor, _) = pond_seen_from_above(60, floor);
+    let (at_ceiling, _) = pond_seen_from_above(60, WaterTier::CEILING);
+    eprintln!("3 m: floor {at_floor:.4}, ceiling {at_ceiling:.4}");
+    assert!((at_floor - deeper).abs() < 1e-6, "{at_floor} {deeper}");
+    assert!(at_ceiling > at_floor + 0.002, "{at_ceiling} {at_floor}");
+}
+
+#[test]
+fn primary_sees_through_the_water_as_the_reference_does() {
+    // The straight-on ray is one function; Primary's `water_pass` and the Reference's first hit both
+    // call it, so the shallows are the same colour in both (to the estimators' noise).
+    for depth in [4, 24] {
+        let scene = pond(depth);
+        let mut image = offscreen(&scene, 16);
+        image.set_water_tier(WaterTier::FLOOR);
+        image.set_sun(Sun::from_angles(0.5, 0.9, 0.1));
+        let camera = camera_along(
+            [32.0, f64::from(depth), 32.0],
+            [0.04, -1.0, 0.03],
+            20.0,
+            0.02,
+        );
+        image.reset_accumulation();
+        for _ in 0..64 {
+            image.reference_sample(&camera);
+        }
+        let reference = channel_mean(&image.read_accumulation(), 0);
+        image.set_stages(Stages::NONE);
+        for _ in 0..8 {
+            image.render(&camera);
+        }
+        let ((_, _, light), _) = image.read_hdr_and_bloom();
+        let primary = light.iter().map(|p| f64::from(p[0])).sum::<f64>() / light.len() as f64;
+        eprintln!("{depth} Voxels: Primary {primary:.4}, the Reference {reference:.4}");
+        assert!(
+            (primary - reference).abs() < 0.12 * reference,
+            "Primary sees {primary} through {depth} Voxels, the Reference {reference}"
+        );
+    }
+}
+
+/// A lake, with a tall bank of a lamp's Material on one side if `bank`, and a camera on the water's level looking along
+/// it so that the bank is only seen in the water's mirror.
+fn mirrored_bank(bank: bool) -> (Scene, Camera) {
+    let mut store = BrickStore::new();
+    slab(&mut store, WATER, -60, 60, 8);
+    if bank {
+        for x in 20..24 {
+            for z in -60..60 {
+                for y in 0..60 {
+                    store.set(VoxelCoord([x, y, z]), Some(LAMP));
+                }
+            }
+        }
+    }
+    // 1.5 Voxels over the water, looking 8 degrees down: a grazing view, whose mirror is strong.
+    let mut camera = Camera::looking_at([0.0, 9.5, 0.0], [10.0, 8.0, 0.0]);
+    camera.fov_y = 0.06;
+    (Scene::new(&store, None), camera)
+}
+
+#[test]
+fn the_traced_mirror_shows_the_bank_in_primary_as_in_the_reference_and_the_floor_shows_the_sky() {
+    // What the bank adds to the water's picture (the mean over the image with it, less without): the
+    // Reference's mirror follows the ray and shows it; Primary's traced mirror must change as much, and
+    // its floor tier, which has no ray, nothing. The bank is a lamp and the sun is down, so the light the
+    // mirror shows is the bank's own, with no estimator of the sun's or the sky's light to differ in. (The two views' means differ by a share of the whole
+    // picture in so small a scene; the difference the bank makes is what is compared.)
+    // The sun is below the horizon: the bank's own light is what the mirror shows.
+    let sun = Sun::from_angles(-1.2, -0.3, 0.1);
+    let measure = |bank: bool| -> (f64, f64, f64) {
+        let (scene, camera) = mirrored_bank(bank);
+        let mut image = offscreen(&scene, 32);
+        image.set_sun(sun);
+        image.reset_accumulation();
+        for _ in 0..64 {
+            image.reference_sample(&camera);
+        }
+        let reference = channel_mean(&image.read_accumulation(), 1);
+        image.set_stages(Stages::NONE);
+        let mut primary = |tier: WaterTier| -> f64 {
+            image.set_water_tier(tier);
+            // The radiance cache warms up over a few frames.
+            for _ in 0..40 {
+                image.render(&camera);
+            }
+            let ((_, _, light), _) = image.read_hdr_and_bloom();
+            light.iter().map(|p| f64::from(p[1])).sum::<f64>() / light.len() as f64
+        };
+        (
+            reference,
+            primary(WaterTier::CEILING),
+            primary(WaterTier::FLOOR),
+        )
+    };
+    let (with, without) = (measure(true), measure(false));
+    let (reference, ceiling, floor) = (with.0 - without.0, with.1 - without.1, with.2 - without.2);
+    eprintln!(
+        "what the bank changes in the water's mirror (mean green): the Reference {reference:.4}, Primary \
+         at the ceiling {ceiling:.4}, at the floor {floor:.4}"
+    );
+    assert!(
+        reference.abs() > 0.1,
+        "the bank is not in the Reference's mirror: {reference}"
+    );
+    assert!(
+        (ceiling - reference).abs() < 0.25 * reference.abs(),
+        "Primary's traced mirror changes the picture by {ceiling} with the bank, the Reference's by {reference}"
+    );
+    assert!(
+        floor.abs() < 0.1 * reference.abs(),
+        "the floor's sky mirror shows the bank: {floor}"
     );
 }

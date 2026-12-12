@@ -4,8 +4,10 @@
 // the Reference's `radiance` call `water_surface` for the first hit of a camera path and nothing else:
 // a later hit on water is an ordinary diffuse surface in both (the first-hit rule, ADR 0005's ledger).
 //
-// What it does not do is ticket 3b's: the straight-on ray, the depth tint and the traced mirror ray.
-// The body is the Material's deep teal; the mirror reads the sky.
+// And the water's colour (#369): the straight-on ray under the surface finds the bed, and the water's
+// albedo is the bed's where the water is clear and the body's tint where it is not
+// (`water_see_through`, with the pure blend in water_waves.wgsl). Primary's `water_pass` and the
+// Reference's `radiance` both call it, for the first hit of a camera path.
 //
 // Every read of a source of light needs a whole-line `// lighting:` comment (shaders.rs): the sun
 // (`frame.sun`) is "Sun and shadows", the sky "Sky and atmosphere", the rest here "Water".
@@ -188,4 +190,88 @@ fn water_sky(dir: vec3<f32>, sun_seen: f32) -> vec3<f32> {
     // lighting: Moon and stars
     let stars = water_night_stars(dir, sky_light);
     return sky_light + stars + water_sun_disc(dir) * sun_seen;
+}
+
+// What the straight-on ray under a water hit found.
+struct WaterBed {
+    // Whether a bed was found within D, the tier's see-through depth.
+    found: bool,
+    // The distance in water before it, in metres (D where there is none).
+    d: f32,
+    // The bed's albedo.
+    albedo: vec3<f32>,
+}
+
+// The tier's see-through depth D in metres (the frame carries it as the bits of an f32).
+fn water_depth_m() -> f32 {
+    return bitcast<f32>(frame.water_tier.z);
+}
+
+// The straight-on ray of the water hit `hit` (whose `position` is set), the one function both views
+// take it from: the view ray, continued in the same direction with no refraction, through the Voxels of
+// level 0 until the first one that is not water, which is the bed, or D metres of it, which is none.
+// The Voxels of water that are buried under the surface are not in the scene's bricks (an all-water
+// brick under the surface is not listed): nothing found where it should be water is water, so that a
+// ray goes through them, and a ray that never finds a solid within D is the deep sea's. The walk is
+// the Voxel traversal of Amanatides and Woo, at most a Voxel a step in each of three axes, so
+// `1.8 D` steps with D in Voxels at the most, and nothing past D is read, whatever the sea's depth.
+// `flat` is the flat-colours view's (the Reference's option).
+fn water_straight_on(ray: Ray, hit: Hit, up: vec3<f32>, flat: bool) -> WaterBed {
+    var bed: WaterBed;
+    let depth_m = water_depth_m();
+    let limit = depth_m * WATER_VOXELS_PER_M;
+    bed.found = false;
+    bed.d = depth_m;
+    bed.albedo = vec3<f32>(0.0);
+    // A ray that goes up (the water seen from under it) and a tier with no depth see no bed.
+    if limit <= 0.0 || dot(ray.dir, up) >= 0.0 {
+        return bed;
+    }
+    let dir = ray.dir;
+    let inside = clamp(hit.position - vec3<f32>(hit.voxel - ray.cell), vec3<f32>(0.0), vec3<f32>(1.0));
+    let forward = dir >= vec3<f32>(0.0);
+    let step = select(vec3<i32>(-1), vec3<i32>(1), forward);
+    let delta = vec3<f32>(1.0) / max(abs(dir), vec3<f32>(1e-9));
+    var next = select(inside, vec3<f32>(1.0) - inside, forward) * delta;
+    var voxel = hit.voxel;
+    var cache = new_brick_cache();
+    let steps = u32(limit * 1.8) + 4u;
+    for (var k = 0u; k < steps; k++) {
+        // The axis whose face the ray crosses first, and how far along the ray that is.
+        var axis = 0u;
+        if next.y < next.x {
+            axis = 1u;
+        }
+        if next.z < next[axis] {
+            axis = 2u;
+        }
+        let t = next[axis];
+        if t >= limit {
+            break;
+        }
+        voxel[axis] += step[axis];
+        next[axis] += delta[axis];
+        let material = material_at(voxel, &cache);
+        if material != NO_MATERIAL && material != WATER_MATERIAL {
+            var found: Hit;
+            found.voxel = voxel;
+            found.material = material;
+            bed.found = true;
+            bed.d = t / WATER_VOXELS_PER_M;
+            // lighting: Per-Voxel colour variation
+            bed.albedo = surface_albedo(found, flat);
+            return bed;
+        }
+    }
+    return bed;
+}
+
+// The albedo of the water at `hit` as the camera sees it: the bed seen through it, or the deep colour
+// (`deep`, the Material's, which is the albedo of the water hit itself) where the straight-on ray
+// finds none within D, blended by how clear the water is over the distance it went (docs/water.md,
+// "See-through and colour"). The body's tint is the shallows' turquoise going to `deep` at D.
+fn water_see_through(ray: Ray, hit: Hit, deep: vec3<f32>, flat: bool) -> vec3<f32> {
+    let bed = water_straight_on(ray, hit, water_surface_up(hit), flat);
+    let base = materials[hit.material * RECORD_VEC4S + 3u].x;
+    return water_see_through_blend(bed.albedo, deep, base, bed.d, water_depth_m());
 }
