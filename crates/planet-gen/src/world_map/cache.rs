@@ -427,6 +427,9 @@ pub fn store(dir: &Path, map: &WorldMap) -> io::Result<()> {
 /// [`store`] on `threads` threads: the file is the same whatever they are. Once it is written,
 /// the folder is tidied ([`tidy`]).
 pub fn store_on(threads: usize, dir: &Path, map: &WorldMap) -> io::Result<()> {
+    // The file's name carries the process's preset (`drama::key`), so a map of another preset
+    // (`WorldMap::with_drama`) would be filed under the wrong key.
+    debug_assert_eq!(map.drama(), drama::current());
     fs::create_dir_all(dir)?;
     let path = path_in(dir, map.seed);
     let temporary = path.with_extension(format!("tmp{}", std::process::id()));

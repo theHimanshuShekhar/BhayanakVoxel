@@ -773,7 +773,7 @@ fn relief_report(map: &WorldMap) {
     }
     println!(
         "relief {}: land over 30 degrees {:.2}%, over 45 degrees {:.2}%, summit {:.0} m, land mean {:.0} m",
-        world_map::drama::current().name(),
+        map.drama().name(),
         100.0 * over30 / land,
         100.0 * over45 / land,
         metres(summit),

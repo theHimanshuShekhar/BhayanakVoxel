@@ -203,6 +203,11 @@ pub(crate) struct Near {
     /// Voxel size, so that a point can be asked whether it is one of them.
     boxes: Vec<(usize, i32, i32, i32, i32)>,
     size: f64,
+    /// The middle of the points this was made for (a unit vector) and the farthest of them from it
+    /// (a chord): the edges and lakes held are those within [`REACH`] of any point within `around`
+    /// of `centre`, and no other point is known to have all of its own.
+    centre: [f64; 3],
+    around: f64,
     texel_chord: f64,
     /// The sea's radius in Voxels, which turns a distance on the unit sphere into one in Voxels
     /// whatever the radius of the point, so that a direction can be asked as well as a point.
@@ -478,6 +483,8 @@ impl Near {
             lakes,
             boxes,
             size,
+            centre,
+            around,
             texel_chord,
             planet,
         })
@@ -649,7 +656,40 @@ impl Near {
         }
     }
 
-    /// Whether this was made for the texel that `direction` is over, at Voxels `size` apart.
+    /// The rivers and lakes that can reach any point over the texel that `point` is over, for
+    /// Voxels `size` apart: [`Near::build`] for the texel's four corners, so that what it holds
+    /// does not depend on which of the texel's points was asked first, and every point of the
+    /// texel is [covered](Near::covers). A texel with no river or lake within [`WET_REACH`] of it
+    /// has none, from one lookup.
+    pub fn for_texel(map: &WorldMap, point: [f64; 3], size: f64) -> Option<Near> {
+        let n = map.size() as i32;
+        let (f, x, y) = map.position_of(point);
+        let (i, j) = ((x as i32).clamp(0, n - 1), (y as i32).clamp(0, n - 1));
+        let inside = |k: i32| (WET_REACH..n - WET_REACH).contains(&k);
+        if inside(i) && inside(j) && !map.wet_near(f, i as u32, j as u32) {
+            return None;
+        }
+        // The corners of texel `(i, j)`: texel centres are at the whole numbers of `node_of`.
+        let (lo_i, hi_i, lo_j, hi_j) = (
+            f64::from(i) - 0.5,
+            f64::from(i) + 0.5,
+            f64::from(j) - 0.5,
+            f64::from(j) + 0.5,
+        );
+        let corners = [
+            map.node_of(f, lo_i, lo_j),
+            map.node_of(f, hi_i, lo_j),
+            map.node_of(f, lo_i, hi_j),
+            map.node_of(f, hi_i, hi_j),
+        ];
+        Near::scan(map, &corners, size, false)
+    }
+
+    /// Whether this holds every channel and lake that can reach the point that `direction` is
+    /// over, at Voxels `size` apart: the point is within the hull's `around` of its middle, so the
+    /// channels within [`REACH`] of it are within `REACH` plus `around` of the middle, which are
+    /// the ones the build kept. The distance gets a part in a million for the rounding of the
+    /// build's own, and a channel at that edge of its reach has no weight.
     pub fn covers(&self, map: &WorldMap, direction: [f64; 3], size: f64) -> bool {
         if size != self.size {
             return false;
@@ -658,7 +698,7 @@ impl Near {
         let (i, j) = (x as i32, y as i32);
         self.boxes.iter().any(|&(face, i0, i1, j0, j1)| {
             face == f && (i0..=i1).contains(&i) && (j0..=j1).contains(&j)
-        })
+        }) && chord(norm(direction), self.centre) <= self.around * (1.0 + 1e-6)
     }
 
     /// What the rivers and lakes do at `point`, `radius` from the centre, where the map's

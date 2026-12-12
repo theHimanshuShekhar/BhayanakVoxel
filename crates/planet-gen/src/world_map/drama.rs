@@ -143,9 +143,11 @@ pub const RIDGED_REACH: f64 = {
     sum * 2.0
 };
 
-/// A number for the map cache's key: every number of every preset's [`Look`] and the one in use.
-/// The probe of the key is a map of 16 texels, which the talus reaches, but the ridged layer and
-/// the rock do not reach a texel, so the numbers are in the key and not only what they make.
+/// A number for the map cache's key: the preset in use and every number of its [`Look`], with the
+/// young ground's and the ridged octaves' (the other presets' are not in it: a map made with
+/// another preset has its own key, see `WorldMap::with_drama`). The probe of the key is a map of 16
+/// texels, which the talus reaches, but the ridged layer and the rock do not reach a texel, so the
+/// numbers are in the key and not only what they make.
 pub fn key() -> u64 {
     key_of(current())
 }

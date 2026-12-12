@@ -203,34 +203,39 @@ struct Walk {
     steps: usize,
     walls: usize,
     deep: usize,
+    /// Profiles with a wall of water over the 4 m of a ledge that a fall excuses (at most
+    /// [`FALL_WALL`] of height): [`FALL_PROFILES`] at most, so that they cannot grow unnoticed.
+    excused: usize,
     worst: (f64, String),
 }
+
+/// The highest wall of water that a fall excuses, in metres.
+const FALL_WALL: f64 = 13.0;
+/// The most profiles whose walls a fall excuses above the ledge (6 of 7 377 with the strongest
+/// preset, #383).
+const FALL_PROFILES: usize = 8;
 
 fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool, name: &str) {
     // Where channels meet at a fall (the texels' own elevations are what they are) the higher
     // one's water ends over the skirt that the lower one's bed cuts through the ground: a drop
     // of the two levels, as high as the walls beside them are steep (#383: 12.1 m on 6 of 7 377
-    // profiles with the strongest preset, 3.6 m at most on the map of the talus of 0.2). Elsewhere
-    // a ledge is 4 m at most.
+    // profiles with the strongest preset, 3.6 m at most on the map of the talus of 0.2). Those
+    // are excused up to `FALL_WALL`, in at most `FALL_PROFILES` profiles; elsewhere a ledge is 4 m
+    // at most.
     let ledge = |fall: bool| match (lakes, fall) {
         (true, _) => 0.5,
-        (false, true) => 15.0,
+        (false, true) => FALL_WALL,
         (false, false) => 4.0,
     };
+    let mut excused = false;
     let metres = f64::from(planet().map().radius()) / VPM;
     let step = 0.25 / metres;
     let mut cache = detail::Cache::default();
     let mut last: Option<(f64, f64)> = None;
     walk.profiles += 1;
     for m in -reach * 4..=reach * 4 {
-        // A cache that is not a brick's holds the channels within reach of the point it was made
-        // at, for the whole texel the point is over: a walk of hundreds of metres would meet a
-        // channel that it does not hold, a cliff of the test's making (a brick's own cache is
-        // made for the whole brick, and `ground_height` makes one for each point). So the walk
-        // makes a new one every 20 m (#383: its steeper valleys put a channel in the walk's way).
-        if m % 80 == 0 {
-            cache = detail::Cache::default();
-        }
+        // One cache for the whole walk: what a cache that is not a brick's holds is made for the
+        // texel's corners and is made again when the walk leaves the points it covers.
         let q: [f64; 3] = std::array::from_fn(|a| from[a] + side[a] * f64::from(m) * step);
         let d = q.map(|c| c / distance(q));
         let (g, w) = ground_and_water(d, 1.0, &mut cache);
@@ -251,6 +256,9 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
             // by a ledge of a few metres at most.
             for (a, b, ground) in [(lw, w, g), (w, lw, lg)] {
                 let wall = (a - ground.max(0.0)) / VPM;
+                if a > 0.0 && b == f64::NEG_INFINITY && wall > 4.0 && fall && wall <= FALL_WALL {
+                    excused = true;
+                }
                 if a > 0.0 && b == f64::NEG_INFINITY && wall > ledge(fall) {
                     walk.walls += 1;
                     if wall > walk.worst.0 {
@@ -267,6 +275,9 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
             walk.deep += 1;
         }
         last = Some((g, w));
+    }
+    if excused {
+        walk.excused += 1;
     }
 }
 
@@ -291,6 +302,7 @@ fn the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river() {
         steps: 0,
         walls: 0,
         deep: 0,
+        excused: 0,
         worst: (0.0, String::new()),
     };
     // The places the review found cliffs at, among every seventh river texel.
@@ -313,11 +325,17 @@ fn the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river() {
         }
     }
     eprintln!(
-        "{} profiles: {} steps, {} walls, {} deep, worst {:?}",
-        w.profiles, w.steps, w.walls, w.deep, w.worst
+        "{} profiles: {} steps, {} walls, {} deep, {} excused falls, worst {:?}",
+        w.profiles, w.steps, w.walls, w.deep, w.excused, w.worst
     );
     assert!(w.profiles > 100, "{} profiles", w.profiles);
     assert_eq!((w.steps, w.walls, w.deep), (0, 0, 0), "worst {:?}", w.worst);
+    assert!(
+        w.excused <= FALL_PROFILES,
+        "{} of {} profiles have a fall's wall over 4 m (at most {FALL_PROFILES})",
+        w.excused,
+        w.profiles
+    );
 }
 
 /// Profiles across the lakes' shores, from the middle of a lake texel out past its reach: no
@@ -340,6 +358,7 @@ fn the_water_of_a_lake_ends_against_a_bank_and_not_a_wall() {
         steps: 0,
         walls: 0,
         deep: 0,
+        excused: 0,
         worst: (0.0, String::new()),
     };
     for (f, i, j) in texels.into_iter().step_by(3) {

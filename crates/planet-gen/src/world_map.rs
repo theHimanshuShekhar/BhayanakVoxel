@@ -670,8 +670,8 @@ impl WorldMap {
     }
 
     /// [`WorldMap::with_threads`] with another preset of the relief's drama (#383) than the
-    /// process's (`BHAYANAK_RELIEF`): for the tests that hold every preset to its bounds, and the
-    /// example that measures them. The map carries it ([`WorldMap::drama`]) and everything made from
+    /// process's (`BHAYANAK_RELIEF`): for the tests that hold every preset to its bounds (the
+    /// `world_map` example reads the process's, and says it). The map carries it ([`WorldMap::drama`]) and everything made from
     /// it reads it there.
     pub fn with_drama(
         seed: u64,
@@ -1855,10 +1855,12 @@ fn roughness(slope: f64, biome: f64, family: Family, drainage: u8) -> u8 {
 /// 2.5 km at 2048. A wall is the ground's rise at exactly this many texels from the channel, on
 /// both sides, along one of four axes (the two of the grid and its two diagonals), the greatest of
 /// the four lesser rises: not the greatest rise within the reach. The thermal pass before the
-/// classification keeps the slope under 0.2, which is 49 m a texel along an axis, so a wall of
-/// [`CANYON_WALLS`] along an axis is at least 3 texels away and the diagonals' are farther, a
-/// wider cut than the first reach of 4 (#291 review: only the diagonals could ever qualify, and
-/// the canyon family was 0.04% of the land).
+/// classification keeps the slope under 0.2 on the old ground, which is 49 m a texel along an
+/// axis, so a wall of [`CANYON_WALLS`] along an axis is at least 3 texels away there and the
+/// diagonals' are farther, a wider cut than the first reach of 4 (#291 review: only the diagonals
+/// could ever qualify, and the canyon family was 0.04% of the land). The young ground's talus is
+/// the preset's (#383: up to 1.0, 245 m a texel at 2048, in `drama::Look::talus_milli`), so a
+/// wall can be nearer than that in a range, which the reach of 10 still sees.
 pub const WALL_REACH: usize = 10;
 /// The drainage (16 x log2 of the texels) at which a texel is in a channel that a valley or a canyon
 /// can be: 96 is 64 texels and 112 is 128.

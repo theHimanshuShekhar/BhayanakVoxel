@@ -210,12 +210,13 @@ impl Cache {
     }
 
     /// The rivers and lakes that can reach `point`, for Voxels `size` apart: the brick's, or those
-    /// made for the texels the point is over.
+    /// made for the texel the point is over ([`Near::for_texel`]), kept while the points asked are
+    /// ones that it [covers](Near::covers).
     pub fn near(&mut self, map: &WorldMap, point: [f64; 3], size: f64) -> Option<&Near> {
         if !self.for_brick {
             let covered = matches!(&self.near, Some(Some(n)) if n.covers(map, point, size));
             if !covered {
-                self.near = Some(Near::build(map, &[point], size).map(Rc::new));
+                self.near = Some(Near::for_texel(map, point, size).map(Rc::new));
             }
         }
         self.near.as_ref().and_then(|n| n.as_deref())
