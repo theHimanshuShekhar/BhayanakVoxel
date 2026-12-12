@@ -87,6 +87,10 @@ Reference view at sun elevations of -12, -4, 0, 8, 25 and 60 degrees, untinted a
 (on lavapipe: client lookdev --out DIR --atmosphere --size 480x270 --spp 16)\n  \
 --shot: only the shots whose name has NAME in it (e.g. --shot canyon --shot forest), for a quick look\n  \
 --untinted: the other sheets (and the stills) with the physical atmosphere and no hero tint\n  \
+--at LAT,LON[,HEIGHT] | --at-brick X,Y,Z[,HEIGHT] [--look BEARING[,PITCH]] [--sun DEGREES] [--from ground|sea] | --shots FILE.toml (#364):\n  \
+instead of all of the above, the Primary image (settled) and the Reference at those places (HEIGHT in metres over the\n  \
+ground, 2 by default; a brick is the place under it, of the client's Planet). --at and --at-brick repeat.\n  \
+The three sites (a Biome border, the steepest face, the highest summit) are in lookdev-sites.toml: client lookdev --out DIR --shots lookdev-sites.toml. See docs/showcase.md\n  \
 --tour (#288): instead of all of the above, the tour of shots that every terrain step is judged by: each shot\n  \
 searches the world map for its feature (orbit, a range, a valley floor, a canyon rim, a crystal cave...) and\n  \
 frames it; a shot whose feature is not there is reported and the tour goes on. Writes tour.png (a sheet), a PNG of\n  \
@@ -210,6 +214,8 @@ pub struct Options {
     pub water_wind: Option<[f32; 3]>,
     /// The tier the water is drawn at (`--water-tier`, #368): the machine's if none.
     pub water_tier: Option<render::WaterTier>,
+    /// Shots at given coordinates (#364): `--at`, `--at-brick`, `--shots`: drawn in place of the rest.
+    pub at: super::at::Request,
 }
 
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -232,6 +238,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         water_time: 0.0,
         water_wind: None,
         water_tier: None,
+        at: super::at::Request::default(),
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
     let (mut have_date, mut have_latitude) = (false, false);
@@ -240,6 +247,9 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = |what: &str| args.next().ok_or(format!("{arg} needs {what}\n{USAGE}"));
+        if options.at.flag(&arg, &mut |what| value(what))? {
+            continue;
+        }
         match arg.as_str() {
             "--out" => {
                 options.out = value("a directory")?.into();
@@ -373,6 +383,11 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--tour is a sheet of its own: not with --atmosphere, --day, --gi or --compare\n{USAGE}"
         ));
     }
+    if options.tour && options.at.is_asked() {
+        return Err(format!(
+            "--at, --at-brick and --shots draw shots of their own: not with --tour\n{USAGE}"
+        ));
+    }
     match regime {
         Some(regime) => {
             let mut w = render::WeatherOverride::new(regime);
@@ -410,7 +425,9 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
 /// Runs `client lookdev` with the arguments after `lookdev`.
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     match parse(args) {
-        Ok(options) => match if options.tour {
+        Ok(options) => match if options.at.is_asked() {
+            super::at::run(&options)
+        } else if options.tour {
             super::tour::run(&options)
         } else {
             run(&options)
@@ -1645,6 +1662,16 @@ mod tests {
             assert!(e.contains("--tour is a sheet of its own"), "{other}: {e}");
         }
         assert!(parse(args(&["--out", "d", "--tour", "--compare", "old"])).is_err());
+        for at in [
+            &["--at", "1,2"][..],
+            &["--at-brick", "1,2,3"],
+            &["--shots", "f.toml"],
+        ] {
+            let mut all = vec!["--out", "d", "--tour"];
+            all.extend(at);
+            let e = parse(args(&all)).unwrap_err();
+            assert!(e.contains("not with --tour"), "{at:?}: {e}");
+        }
     }
 
     #[test]

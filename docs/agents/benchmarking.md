@@ -146,6 +146,10 @@ The client and the bench size their threads and memory from the machine (`crates
 
 A terrain or generator PR that moves the Spawn or the land around it reads the scene thread's counts on the dev box (they are what the 4090 has to within the machine's speed; the frame times are not): `cargo test --release -p client --bin client -- --ignored --nocapture a_full_size_run_with_no_gpu` (the full-size 320 km Planet, `NoGpu`; `BENCH_RUNS` sets the runs, `PEAK_M`, `TRENCH_M` and `GEN_EXTRA_US` the tall relief and the extra cost). It takes about 15 minutes a run. Report, base against head on the same box and at its load (`uptime`): the camera soft misses of the flight at 2 m, the loader's queue mean and the bricks generated and arrived. The box's load moves them by a factor of ten, so run the two back to back.
 
+## Showcase capture
+
+`client flythrough PATH.toml` (a scripted camera, in the window or as offline PNG frames) and `client lookdev --at LAT,LON` / `--shots FILE` (look-dev shots by coordinates) are #364's tooling for the showcase video and for a look at any place. Nothing in them gates or is measured. How to record, the script's format and the commands for the 4090 are in `docs/showcase.md`.
+
 ## The look-dev tour
 
 `client lookdev --tour --out DIR` (#288) is the yardstick of the terrain build (`docs/terrain.md`, "The look-dev tour"). It is not a `client bench` mode: nothing in it gates, and nothing but its own time is measured. Every ticket that changes generation posts its sheet from the 4090.

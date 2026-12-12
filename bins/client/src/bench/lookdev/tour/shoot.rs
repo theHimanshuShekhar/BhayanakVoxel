@@ -95,10 +95,10 @@ pub fn lines(reports: &[Report]) -> Vec<String> {
 }
 
 /// A shot, drawn.
-struct Drawn {
-    primary: Image,
-    reference: Image,
-    seconds: f64,
+pub struct Drawn {
+    pub primary: Image,
+    pub reference: Image,
+    pub seconds: f64,
 }
 
 /// What a place is built with.
@@ -204,7 +204,7 @@ pub fn place(
 
 /// Builds the place of `found` and draws it twice: the Primary image, settled over the frames that
 /// the window shows a view that has stopped over, and the Reference.
-fn draw(
+pub fn draw(
     planet: &Planet,
     world: &World,
     found: &Found,

@@ -40,6 +40,8 @@ use super::run::Options;
 mod forests;
 mod sheet;
 mod shoot;
+#[cfg(test)]
+pub mod sites;
 mod world;
 
 /// The tour's own sun at noon, and at dusk (the sun 1 degree up), in degrees.
@@ -1139,10 +1141,11 @@ fn cave_view(planet: &Planet, d: V3) -> Option<(f64, CaveView)> {
 
 // The run ------------------------------------------------------------------------------------
 
+pub use sheet::{Row, Tone, contact_sheet};
 #[cfg(test)]
 pub use shoot::build;
 /// The place of a shot, built and ready to draw: see [`shoot::place`].
-pub use shoot::{Settings, place};
+pub use shoot::{Settings, draw, place};
 
 /// Runs `client lookdev --tour`.
 pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
