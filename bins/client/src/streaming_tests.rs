@@ -35,9 +35,12 @@ const D0: f64 = 64.0;
 /// #167 raised the real one from 9 to 13, and the tests' sizes and budgets are made for it).
 const GUARD_FIRST: usize = crate::loader::GUARD_FIRST - 2;
 
+/// The test Planet, without Plants (#205): these tests count and compare what the scene holds and
+/// draws, and their sizes and budgets are those of the ground alone (the Plants' bricks are
+/// those of the stepped bench's counts, `bench::stream`, which has them).
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
-    PLANET.get_or_init(|| Planet::new(WorldMap::for_tests(SEED)))
+    PLANET.get_or_init(|| Planet::new(WorldMap::for_tests(SEED)).without_plants())
 }
 
 fn ground() -> [f64; 3] {
@@ -932,8 +935,9 @@ const HELD_FILL_SECS: f64 = 300.0;
 /// 3.44 million on the 16 km Planet that this was first set for. The prefetch simulator's shell
 /// at rest is 391 MB (`prefetch-sim`'s `shell_size`). The bands bound the scene whatever the
 /// store holds, and the margins are not drawn, so this is a ceiling on the client, with little
-/// room over what was measured.
-const SCENE_MIB_MOST: f64 = 512.0;
+/// room over what was measured. Raised from 512 to the gate's 704 on 2026-12-11 for the trees of
+/// #205.
+const SCENE_MIB_MOST: f64 = 704.0;
 
 impl Held {
     fn assert(&self, what: &str, work: &SceneWork, updates: &Updates) {

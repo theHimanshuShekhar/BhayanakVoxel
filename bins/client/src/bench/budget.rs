@@ -285,7 +285,7 @@ mod tests {
                 frame_time_p99_ms: 16.7,
                 frame_cpu_p99_ms: 8.0,
                 holes: 0,
-                scene_mib: 512.0,
+                scene_mib: 704.0,
                 camera_soft_miss_frames: 0,
                 scene_lag_d0_max: 8.0,
                 spawn_ring_s: 4.5,

@@ -45,10 +45,13 @@ fn test_planet() -> BrickStore {
     store
 }
 
-/// A Planet with a world map as the game has it, but a coarse one, which is quick to make.
+/// A Planet with a world map as the game has it, but a coarse one, which is quick to make, and
+/// without Plants (#205): these tests are about the ground keeping up with a character that runs
+/// along it for a kilometre, and a trunk in the way would stop it (the Plants' collision has its
+/// own tests: `walk_through`, `Footing`).
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
-    PLANET.get_or_init(|| Planet::new(WorldMap::for_tests(SEED)))
+    PLANET.get_or_init(|| Planet::new(WorldMap::for_tests(SEED)).without_plants())
 }
 
 fn real_planet() -> BrickStore {

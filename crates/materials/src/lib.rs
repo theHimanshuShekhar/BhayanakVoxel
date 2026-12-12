@@ -70,6 +70,10 @@ pub struct MaterialDef {
     /// In kg/m³: the mass of Debris made of it.
     pub density: f32,
     pub fluid: FluidKind,
+    /// Whether a character walks through a Voxel of it (#205): leaves, grass and flowers. It is
+    /// drawn, diggable and casts shadows like any Material; only collision reads this, on the
+    /// client and on the server.
+    pub walk_through: bool,
 }
 
 /// The shape of the data file.
@@ -241,6 +245,21 @@ impl MaterialTable {
         self.defs.iter().find(|d| d.name == name)
     }
 
+    /// Whether a character walks through a Voxel of `material`: its [`MaterialDef::walk_through`],
+    /// from a table of the built-in Materials made once, so that collision asks it per Voxel.
+    /// A Material the table does not define is solid.
+    pub fn walk_through(material: Material) -> bool {
+        static WORDS: OnceLock<Vec<u64>> = OnceLock::new();
+        let words = WORDS.get_or_init(|| {
+            let mut words = vec![0u64; 1 << 10];
+            for def in Self::built_in().defs().iter().filter(|d| d.walk_through) {
+                words[usize::from(def.id) >> 6] |= 1 << (def.id & 63);
+            }
+            words
+        });
+        words[usize::from(material.0) >> 6] >> (material.0 & 63) & 1 == 1
+    }
+
     /// Every Material, ascending by id.
     pub fn defs(&self) -> &[MaterialDef] {
         &self.defs
@@ -303,6 +322,7 @@ ior = 1.0
 hardness = 6.0
 density = 2700.0
 fluid = "none"
+walk_through = false
 {extra}
 "#
         )
@@ -329,7 +349,7 @@ fluid = "none"
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 66] = [
+    const IDS: [(u16, &str); 70] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -396,7 +416,59 @@ fluid = "none"
         (64, "podzol"),
         (65, "packed ice"),
         (66, "reef"),
+        (67, "conifer needles"),
+        (68, "jungle leaves"),
+        (69, "savanna leaves"),
+        (70, "dry leaves"),
     ];
+
+    #[test]
+    fn leaves_and_flowers_are_walk_through_and_the_ground_and_wood_are_not() {
+        let table = MaterialTable::built_in();
+        let walk = |name: &str| table.by_name(name).unwrap().walk_through;
+        for name in [
+            "leaves",
+            "conifer needles",
+            "jungle leaves",
+            "savanna leaves",
+            "dry leaves",
+            "flowers",
+        ] {
+            assert!(walk(name), "{name}");
+        }
+        // Wood, logs and cactus stay solid, and so does every Material that a Biome's ground is.
+        for name in [
+            "bark",
+            "wood",
+            "cactus",
+            "rock",
+            "soil",
+            "grassy soil",
+            "dry grass",
+            "moss",
+            "snow",
+            "water",
+            "crystal blue",
+            "planks",
+        ] {
+            assert!(!walk(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_fast_lookup_agrees_with_the_table_for_every_id() {
+        let table = MaterialTable::built_in();
+        for id in 0..=u16::MAX {
+            let want = table.get(Material(id)).is_some_and(|d| d.walk_through);
+            assert_eq!(MaterialTable::walk_through(Material(id)), want, "id {id}");
+        }
+    }
+
+    #[test]
+    fn a_material_without_walk_through_is_a_malformed_error() {
+        let text = entry(1, "rock", "").replace("walk_through = false\n", "");
+        assert!(load_error(&text).contains("walk_through"));
+    }
 
     #[test]
     fn the_shipped_table_loads() {

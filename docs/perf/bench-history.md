@@ -477,6 +477,10 @@ Pointer: the policy is in `docs/agents/benchmarking.md`, "What blocks a merge un
 
 The owner's answers of 2026-12-11: Primary's FLIP at most 0.05 against the Reference stays a hard floor (it protects the look); the spec's Milestone rule "a benchmark within budget" and M1a's acceptance budgets are recorded, not gating, until the showcase; whether perf gates again after the showcase is decided then; and the 4090 run at the end of a wave (2026-11-28) is dropped.
 
+### 2026-12-11, #376 (#205): the scene limit raised from 512 to 704 MiB, and the settle the trees cost
+
+The owner's decision of 2026-12-11: `scene_mib` is 704 (was 512) for the trees of #205, and #380 (the sparse index) aims to win the memory back; it is not in #376. The 4090's default `--streaming --real-time` run on `632d1e1`: `scene_used_peak_mib` 640.0 (`main`, `340bd74`: 502.9), over the old 512 and under 704. The dev box's no-GPU full-size run reproduces it (638.8 MiB, the same bricks at every level). 910k more bricks than `main` at levels 0 to 6, about 40 words each; the figures are in `docs/perf/resource-audit.md`, "The Plants (#205)". Recorded perf, not gating: `settle_s` 120.0 against `main`'s 37.2 ("stop after a flight": 105 s to reach the camera against 0.8 s, the loader's queue 1.11 million bricks against 355k) and the cold fill 648 s against 142 s; camera soft-miss frames 757, frame p99 10.6 ms, holes 0. The expected fix for the settle is #380 and the cost of a Plant brick.
+
 ### 2026-12-11, #372 (#336, clouds 1b): the hard floors on `1fb38ff`
 
 The 4090's `client bench --clouds` on head `1fb38ff`, default and `--profile low-end`: the hard floors passed. The PR's last head is `d622a1e` (the merge with main), merged as `59d60a4`; that merge touched only water shaders that had already been benched, so it was not run again.

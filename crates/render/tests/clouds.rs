@@ -623,7 +623,7 @@ fn the_shadow_map_is_filled_over_frames_and_read_when_a_generation_is_whole() {
 }
 
 /// The floor's map is 256² of one cascade; the ceiling's is cascaded and finer; what each holds in
-/// GPU memory is what the plan says and well inside the scene's budget (512 MiB).
+/// GPU memory is what the plan says and well inside the scene's budget (704 MiB).
 #[test]
 fn the_floor_map_is_256_squared_and_the_ceiling_is_cascaded_and_each_is_the_memory_it_says() {
     let mut bytes = Vec::new();

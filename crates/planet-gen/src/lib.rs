@@ -45,7 +45,10 @@ pub use caves::Tube;
 /// and the warm shelf's reef (#294). 15 has the detail's octaves as gradient noise, as rough as
 /// the value noise they replaced, and the ridged layer along the ranges (#295): the ground's detail
 /// changed everywhere, and the ranges' with the layer.
-pub const GENERATOR_VERSION: u32 = 15;
+/// 16 grows the Plants (#205): trees, cacti, fallen logs and stumps in the air of the bricks of the
+/// levels up to 7, a forest's tint on the coarse ground above, and the Biomes' `plants` in
+/// `biomes.toml`.
+pub const GENERATOR_VERSION: u32 = 16;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

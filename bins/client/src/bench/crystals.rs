@@ -282,11 +282,13 @@ const MIN_CRYSTAL_PIXELS: usize = 145;
 
 #[test]
 fn a_cluster_on_a_sunlit_slope_and_a_crystal_cave_match_the_approved_images() {
+    // Without Plants (#205): the images are of the crystals, on bare ground.
     let planet = Planet::new(WorldMap::with_radius(
         crate::SEED,
         TEST_MAP_SIZE,
         TEST_RADIUS,
-    ));
+    ))
+    .without_plants();
     let sites = sites(&planet);
     let images = render(
         &planet,
@@ -475,11 +477,13 @@ fn stamp_cluster(
 #[test]
 #[ignore = "renders images for a decision; writes PNGs"]
 fn crystal_hue_sheet() {
+    // Without Plants (#205): the images are of the crystals, on bare ground.
     let planet = Planet::new(WorldMap::with_radius(
         crate::SEED,
         TEST_MAP_SIZE,
         TEST_RADIUS,
-    ));
+    ))
+    .without_plants();
     let sites = sites(&planet);
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/crystal-hues");
     std::fs::create_dir_all(&out).unwrap();

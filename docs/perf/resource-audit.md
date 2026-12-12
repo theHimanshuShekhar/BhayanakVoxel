@@ -588,6 +588,281 @@ For the owner. None is filed (the ticket said to list them).
 
     **For the optimisation pass (dropped from #295 by the owner's decision of 2026-12-10: the look first, the µs recorded and not gating):** the coast set is +70% a brick (4.0 -> 6.9 µs; the share decided fell from 93.4% to 91.1%) and was not profiled: profile it as the ring was (a SIGPROF sampler, `ground_range_water` and `evaluate_with` by call). `noise::scale_interval` could use `Iv::mul_nonneg`; `MIN_CELL` and `has` are copied in `ridged.rs` and could be shared with `detail.rs`; `blend_cell_d` is a pass-through; the stale shares in this item's text above (92.1%, 87.2%, 43.1%) are those of the first version and row 14 and `docs/terrain.md` have the current ones. Spec gaps of #295 for the A-3 tour: the ridged octave is folded and its corner vectors follow the slope (`ridged.rs`), but the **sample point is not slope-warped** as #289's ridges are; and the acceptance's **per-layer cost shares** (plain octaves, ridged layer, bounds) **against #267's prototype figures** (+38.3 / +11.0 µs) are not measured.
 
+## The Plants (#205): what they cost, and what is not cheap
+
+Measured on the dev box (12 threads, a load of 12 to 45 from other work, so read the ratios and not
+the figures), one thread, medians of 3 runs, µs a brick. The sets are `gen_cost`'s, back to back
+with `main` (31c2b0d, the same bench file); the bricks of each set are in brackets.
+
+| set | main | the first cut of the PR (46ff9f2) | head |
+|---|---|---|---|
+| spawn ring | 4.38 (1 166 330) | 7.20 (2 051 885) | **4.63** (2 051 885) |
+| range | 5.90 (1 513 752) | 5.89 | 5.88 (1 513 752) |
+| coast | 8.08 (1 252 372) | 8.37 | 8.39 (1 252 372) |
+| river | 17.10 (1 462 015) | 19.95 (2 347 508) | 13.36 (2 347 508) |
+| border | 9.21 (1 235 978) | 12.72 (1 235 978) | 7.26 (2 121 511) |
+| forest (new, #205) | 5.24 (1 382 029) | 21.85 (2 267 524) | **13.05** (2 267 524) |
+| steep | 33.08 (25 014) | 39.52 | 35.38 (25 014) |
+
+The range and the coast have no Plants and are the noise of the box. **The ring has 1.76 times the
+bricks** of `main` (a Plant is up to 42 m tall, `UP_REACH`, so a brick of air within 42 m above the
+ground of a country with Plants can no longer be decided to be air, `air_below` and `region_top`):
+its time on one thread is 2 051 885 x 4.63 µs = **9.5 s**, against 5.1 s on `main` (14.8 s at the
+first cut, which the review found; the earlier text of this section said "+2.8 µs a brick", which
+was the mean of the ring's mostly-air bricks and hid the bricks that have Plants). The border set
+has 1.7 times the bricks since the dry Biomes' riparian bands (below) carry Plants too. The forest
+set is the one that is all Plants: 13.05 µs a brick against 5.24, 29.6 s against 7.2 s for the set.
+#247's 30 µs a brick is for the ring and for the other sets, which hold.
+
+**At the merged head (f0c1aa5 and after, with #377's beds, `MAX_LEVEL` 8)** `gen_cost` was run once
+at a load of 50 to 67 from other work, 3 runs, median µs a brick: spawn ring 4.99, range 7.11, coast 9.75,
+river 13.75, border 8.17, forest 13.90, steep 54.8. The range, the coast and the steep ground have no
+Plants and are 10 to 50% over their quiet figures above (steep 35), so these are the load's, and
+the ring and the forest are within it of the head figures above (4.63 and 13.05): **the level 0
+brick's cost did not move with the far trees** (the levels 8 and 9 are not in `gen_cost`; they are in
+the table below). A quiet re-run is for the 4090's.
+
+### The cost by level (`plant_level_cost`)
+
+`cargo run --release -p planet-gen --example plant_level_cost -- --levels 0..9`: a block of 343
+bricks of one level round the ground of a forest (air, ground and rock, as a ring of the level has),
+made on one thread with the Plants and without them (`Planet::without_plants`), in µs a brick.
+The first cut is the PR's head before the review (46ff9f2), measured with the same probe at the
+same load.
+
+| Biome, level | without: mean | with, first cut: mean | with, now: mean | p99 | worst | now / without |
+|---|---|---|---|---|---|---|
+| Temperate forest 5 | 97 | 316 | **229** | 675 | 772 | 2.4 |
+| Temperate forest 6 | 74 | 505 | **250** | 995 | 1 371 | 3.4 |
+| Temperate forest 7 | 59 | 2 079 (p99 14 600, worst 24 600) | **296** | 1 319 | 2 013 | 5.0 |
+| Temperate forest 8 | 43 | not made (a tint) | **845** | 5 935 | 9 389 | 19.6 |
+| Jungle 5 | 63 | | **128** | 378 | 414 | 2.0 |
+| Jungle 6 | 49 | | **147** | 718 | 835 | 3.0 |
+| Jungle 7 | 36 | 789 | **128** | 613 | 739 | 3.5 |
+| Jungle 8 | 30 | not made | **266** | 1 188 | 1 769 | 8.8 |
+
+(Level 9 and up are the tint, which costs what the bare brick does: 45 and 31 µs at levels 9 and 10.)
+`MAX_LEVEL` is 8 now (the section below). At level 7 the Plants cost 35 times the brick before, and
+5 times now. The goldens did not move (the pruning is lossless: the Plants' hashes, the plant
+bricks' and the landscape's are the same bit for bit, apart from the savanna's flat crowns, `middle`,
+which the coarse levels keep), and the hash at 1, 4 and all threads is the same (the coarse
+bricks of a forest up to level 9 are tested at 1, 4, all and three times all threads).
+
+**What the cost was.** A level 7 brick is 51 m wide and a tree reaches 42 m up and 12.5 m to the
+side, so it read the cubes of sites of a box 100 m by 100 m by 145 m: about 5 500 cubes of 6.4 m,
+each a hash, a lookup in the thread's table and, on a miss, the candidates' ground (`ground_height`
+of the detail). Almost all of those cubes are **air above the ground
+or rock under it**, which hold no Plant. The cache of the first cut made the empty ones cheap to
+look up, but a cube was still a lookup, and a table of 65 536 per thread did not hold the ring
+of cubes of a level 7 brick, so the cubes were made again (a bigger table, tried, only took the
+level 7 brick from 1 900 to 540 µs). The cure is not to ask about them:
+
+- a **block** of 4 x 4 x 4 cubes keeps a word that says which of its cubes are known and which are
+  empty, and **a block that the ground cannot be in** (the bounds that a brick is decided by: the
+  detail's, the map's and the channels', `ground_range`) has all 64 cubes known to be empty without
+  a hash. A level 7 brick asks for about 90 blocks and nearly all of them are air or rock;
+- a candidate's **ground is bounded by the fields** (`Detail::height_bounds_at`) before its height
+  is worked out: a candidate whose anchor cannot be in its own cube is dropped without the noise;
+- the cube order (z, y, x) is kept, because the first tree of the list claims a Voxel.
+
+**The cache is sized from the machine** (AGENTS.md: a fixed budget is a defect). The first cut's tables were
+per thread and fixed: 4 096 cubes with Plants and 65 536 without, about 20 MiB a thread (the review's
+reading, up to 800 MiB at the 4090's thread count). Now there is **one table for all the threads** (a 64-shard `Mutex`
+table, so a cube is made once and read by every thread: the threads of the ring share it), a 128th
+of the machine's memory (`machine::profile().memory`), from the floor of 32 MiB to the ceiling of
+512 MiB (`SITE_MEMORY`): 40 MiB on the low-end reference (5 GiB), about 150 MiB on the 4090 (18.7 GiB
+free), 512 MiB from 64 GiB. Tested at both ends (`SiteBudget::of`). No result depends on its size.
+
+### Far trees: levels 8 and 9 (`MAX_LEVEL`)
+
+**The owner's decision of 2026-12-11 is to keep far trees**: a forest reads as trees on a distant hill
+and a single tree does not vanish at the border of two levels (`docs/terrain.md`). The first cut
+stopped the shapes at level 7. Measured with `MAX_LEVEL` set to each, the same probe on a quiet box,
+and the walk of `crates/render/tests/streaming.rs` (480 frames, the squeezed bands, `D0` 64 Voxels),
+which counts the rays that hit a Plant in the oracle and miss it in the scene because a stand-in
+above the last level with shapes has none (or one coarser than the oracle's brick, in a catch-up):
+
+| `MAX_LEVEL` | Plants missed on the walk (of about 1 685 hits) | Temperate forest level 8: mean (p99, worst) | level 9 | Jungle level 8 / 9 | the catch-up test (Linux, release, quiet) |
+|---|---|---|---|---|---|
+| 7 | 140 (8.3%) | 45 (245, 556) | 46 | 30 / 28 | 7.8 s (`main` 7.2 to 8.4) |
+| **8** (now) | 18 (1.1%) | **845 (5 935, 9 389)** | 45 | 266 / 27 | 8.2 s |
+| 9 | 10 (0.6%) | 845 | **7 600 to 8 000 (50 000, 91 000)** | 266 / 1 730 (8 300, 14 800) | 13.2 s |
+
+(Level 8's brick is 102 m wide, level 9's 205 m.) The cost a brick follows the ground it holds: a
+level 9 brick has 4 times the ground of level 8 and 6 to 9 times the cost, the trees' candidates
+being 2 a 6.4 m cube over 3 600 cubes. **Where a level 9 brick's time goes** (a profile with the
+cycle counter, 1.9 million candidates for the 343 bricks): 2 candidates of 3 are dropped by the chord
+and the fields' bounds in 0.1 to 0.3 µs, the rest need the height of the ground at the candidate (the
+seven octaves of the detail, 1.4 µs) and 72% of those are for a ground that is not in the cube after
+all (the cube is 6.4 m and the ground's bounds are tens of metres in rough country): that is, the
+height is the cost (86% of `plant_spot_with`), and a tree's own shape is 2.4 µs. Done, and
+lossless (the goldens): **the coarse octaves of the detail as they are at the candidate and the
+fine ones as bounds** (`Detail::height_bounds_near`, four octaves cached for the cell the neighbouring
+candidates share) judge the candidate before its height, which is 5 to 15% of a level 9 brick (the
+runs are noisy). Tried and not kept: a per-cube radial prune from the block's ground range (no
+gain), a lattice on the surface instead of cubes (a new placement, which the goldens and
+all the Plants would follow; too much for this ticket).
+
+**The owner's two limits meet here.** "Keep far trees" asks for 9 ("at least 9, or shapes in
+every level where a tree covers about a pixel"), and "the catch-up test and the 4090's 512 MiB must still
+pass" is a floor. Level 9 costs the catch-up test 13.2 s against 8.2 s at 8 (and 7.2 to 8.4 on
+`main`): the test is 104 to 115 s on a Windows runner on `main` (cap 120 s, `docs/agents/ci.md`:
+not to be raised), so level 9 would not pass it there and level 8 may only just. A tree of 12 to 20 m is 1 to 1.5
+Voxels at level 8 (a pixel at its bands) and 0.5 to 0.8 at level 9. **Recommendation: 8 now** (the
+trees are kept to 26 km at the standard bands, level 8's reach, where one is about a pixel), and level 9 when the loader's cost of a Plant brick
+is cut by the surface lattice below or by the 4090's threads being worth it; it is one constant
+and a golden.
+
+**The scene's peak is over the 512 MiB floor, and no cut of the Plants alone brings it under.** The 4090's
+`--streaming --real-time` run on 632d1e1 (default profile): `scene_used_peak_mib` **640.0** ("flight at 50 m"),
+against 502.9 on `main` (340bd74). The full-size no-GPU run on the dev box (`a_full_size_run_with_no_gpu`,
+12 threads, 11.2 GiB, one run of 61 minutes at a load of 5 to 17) gives **638.8 MiB** and **the same bricks at
+every level** as the 4090 (610 406, 564 015, 518 399, 501 176, 454 182, 434 686, 387 501, 326 324, 158 828 at levels
+0 to 8): the scene's size is deterministic and a no-GPU run measures it (the 492.7 recorded at the first cut was an earlier head, before the shared cache, the border country and the flat
+crowns; it was not bisected which of them added the rest).
+
+*Where it is.* The extra bricks over `main` at the peak (the 4090's counts): level 0 +156k, 1 +219k, 2 +169k, 3 +149k,
+4 +98k, 5 +73k, 6 +31k, 7 +12k, 8 +3k: **910k bricks**, and a Plant brick is about 40 words (160 bytes: 16 mask
+words, 1 header, 1 to 2 of palette and 16 to 64 of one index to each of the 512 Voxels), so **139 MiB**, which is
+the 137 MiB over. By level (MiB): 23.8, 33.4, 25.8, 22.7, 15.0, 11.1, 4.7, 1.8 and 0.5. **The far trees (levels 7
+and 8) are 2.3 MiB**: the memory is the crowns near the camera, the fine bricks of the air above a forest, which
+the rings take whole. Over a forest at 50 m (the render probe `print_the_scenes_size_with_and_without_plants`,
+squeezed bands) the scene is +50%; at the Meadow spawn +7.5%.
+
+*What would cut it* (a throwaway probe, not committed, of 343 bricks per level in a block of a Temperate forest's air at 3 to 20 m above the ground,
+where the crowns are, words counted in the scene's format; not the scene):
+
+| cut | words | fits under 512? |
+|---|---|---|
+| no Plants at all | 503 MiB (main) | yes, with 9 MiB to spare |
+| no Plants at levels 0 to 4 (-121 MiB) | 519 MiB | **no**: far trees and level 5 and 6 crowns only |
+| one-Material bricks keep no index words (all 0; the header says the palette has one entry: one branch in the shaders) | most Plant bricks at levels 0 to 3 are one Material and air (18 words instead of 34): L0 and L1 -45%, L2 and L3 -28%, L4 -7%, L5 -3%, L6 -2% | **no**: about -40 MiB of the Plants' 139 (640 -> 600) |
+| coarser crowns at fine levels | the bricks are the crowns' surface: halving the fine levels' Plant bricks is -70 MiB | no, and the look goes |
+| **an index only for the set Voxels** (the mask says which; rank by popcount), which includes the row above | words, with Plants: L1 -27%, L2 -26%, L3 -27%, L4 -32%, L5 -32%, L6 -22%, L7 -21%, L8 -23% (at the crowns' heights of 3, 6, 10, 15 and 20 m); the bricks of the ground without Plants -17 to -24% too | **about 480 to 500 MiB** (a scene-wide -22 to -25%, estimated from the blocks and not measured on the scene: a narrow margin) |
+| raise `scene_mib` | | **done (owner, 2026-12-11): 704 MiB**; 640 passes with 9% to spare |
+
+**Decided (owner, 2026-12-11): the scene under 704 MiB (raised from 512 for the trees of #205; #380 aims to win it back with the sparse index; it is not in this PR).** **`main`'s 503 MiB left 9 MiB for every Plant**, so the floor cannot be kept with Plants by a cut of the Plants
+alone: removing every Plant brick at levels 0 to 4 leaves 519 MiB. The way that keeps the trees and the look is a
+smaller format for the bricks of the whole scene (the sparse index: a change to `Scene`, the brick view and the
+tracer's shaders, which has to be timed on the 4090), or a higher limit; both are the owner's call, and the first
+is its own ticket.
+
+*The settle* (the run's `settle_s`, 120.0 s against `main`'s 37.2 s on the 4090). It was **slow, not stalled**:
+"stop after a flight" reached the camera after 105 s (`main`: 0.8 s, then a reband of 13 s and a fill of 22.5 s;
+settled), and was at 15 s of its fill at the cap with the loader's queue at **1.11 million bricks** (`main`:
+355k), and the cold start's queue (977k, `main`: 483k) did drain: the fill took 648 s on the 4090 against 142 s.
+The loader makes 910k more bricks at the peak, each of the fine Plant bricks several times dearer than its air
+(the table above, `gen_cost`), so its backlog after a flight is three times `main`'s and takes four times as long.
+The no-GPU run on the dev box has the same shape (cold fill 1 646 s at that load, the stop's walk to the cap).
+It is a perf figure that the owner's policy of 2026-12-10 records and does not gate. **Recorded: the settle 105 s
+walk and 120 s cap (against 37.2 s), the cold fill 648 s (against 142 s).** The expected fix is #380 (less memory to
+move and pack: the sparse index) with the cost of a Plant brick (the lattice on the surface, below) and the air bricks
+above a forest (follow-up 1).
+
+### The loader on the low-end profile (4 threads, 5 GiB): what the Plants cost it, and the cut
+
+The 4090's `--profile low-end --streaming --real-time` run on 8be43bf took 3 202 s and 3 286 s a pass
+against `main`'s 367 to 423 s, and the third pass did not finish its cold start in 5 400 s; the Windows
+`real-thread-tests` job failed the catch-up (20.0 s at the cap, twice) in the same way. On this box the
+no-GPU full-size run (`a_full_size_run_with_no_gpu`, `BHAYANAK_PROFILE=low-end`, pinned to 4 logical
+processors) shows the same: cold fill 1 375 s against `main`'s 242 s, 9.74 M bricks generated against
+4.26 M, the loader generating for 2 724 s against 474 s, and the stop after a flight not settled at
+the 120 s cap (`main`: 54.7 s).
+
+What it was (per-level timers on the source's `brick`/`air_below` and on the site cache):
+
+* **The cache of sites thrashed.** A brick at level 6 to 8 reads the Plants of every cube of sites in a
+  box of hundreds of cubes across (a level 8 brick: about 10^5 cubes), and the cache (a 128th of the
+  memory: 40 MiB, 4 480 cubes and 131 000 blocks on the low-end profile) was swept by one such brick
+  after another: 60% of the cube lookups missed (231 M cubes made against 160 M served at 15.5 M calls)
+  and each miss makes the cube's candidates again. A 512 MiB cache did not cure it (the same sweep
+  made 66 M cubes), so it is the wide boxes and not the size.
+* **`air_below` read the Plants first**, for every child of every job, at every level, where the crystals
+  and the ground decide most bricks without them (level 8: 638 µs a call against 4.5 without Plants).
+* **The brick of a coarse level costs a Plant walk that the ground does not**: level 7 570 µs and level 8
+  2 ms a brick (`main`: about 100 µs) at 420 000 bricks each: with the 4 threads, over 1 000 s.
+
+What was done (the Voxels of every brick are the same, the goldens and hashes did not move):
+
+1. `air_below` asks the ground with the crystals' reach first, and the Plants (the dear question) only
+   for the bricks in the 42 m band over the highest ground that the crystals leave air
+   (`air_below_is_the_same_whichever_of_the_reach_and_the_ground_is_asked_first` holds it to the
+   old order's answer over a sweep of levels 0 to 9).
+2. A wide box finds the blocks that the ground can be in a part of the box at a time (the bounds on the
+   ground over the whole of a part, halved down to 8 blocks), instead of asking and keeping each block of it, and
+   `tree_reach` of a wide box stops at the first Plant that reaches it
+   (`a_wide_box_has_the_same_cubes_whether_or_not_its_blocks_are_found_a_part_at_a_time`).
+3. `plant_trees` goes shape first (each shape over the Voxels of its own sphere, not each Voxel over the
+   shapes): 1.3 to 2 times on the bricks with crowns, the same Voxels (`the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants`).
+4. **The levels with Plants' shapes are the machine's** (`Planet::plant_levels_for`, the owner's
+   decision of 2026-12-12: a small machine may have fewer or nearer trees, so long as nothing stalls and
+   the frame time degrades gracefully): the floor is **levels 0 to 2** (the low-end reference, 4 threads,
+   and below), three more levels for each four threads over 4, the ceiling **all 8** from 12 threads
+   (a test holds both ends). The client sets it where it makes its Planet (`planet_of`,
+   `generate_ground`); a Planet that a test makes has all 8, so the tests do not depend on the machine.
+   Above the machine's last level a coarse ground Voxel takes the canopy's tint, as it does above level 8 on
+   every machine: only the far trees change, and the levels up to the machine's are the same Voxels on
+   every machine (a test holds it). A coarse brick is how far ground is drawn and is remade from its
+   children when an Edit changes them, so a machine with fewer levels draws fewer far trees and no more.
+   The loader's order is unchanged (the ground and the near bricks first, by distance in each class).
+   The floor was measured at 4 (below) and at 2.
+
+No-GPU full-size run, `--profile low-end`, this box, 4 logical processors:
+
+| | `main` | 8be43bf | floor 4 | **floor 2 (shipped)** |
+| --- | --- | --- | --- | --- |
+| cold fill | 242 s (372 s in a second run) | 1 375 s | 431 s | **265 s** |
+| bricks generated in the cold fill | 4.26 M | 9.74 M | 7.86 M | 4.97 M |
+| loader generating (cold fill) | 474 s | 2 724 s | 840 s | 514 s |
+| the whole test | 513 s | about 3 000 s | 941 s | **532 s** |
+| stop after a flight: bricks generated | 1.0 M | | 3.1 M | 1.6 M |
+| stop after a flight: settle | 54.7 s, settled | 120 s cap, reband 119.9 s | 120 s cap (walk 0.1, reband 22, fill 98) | **68.7 s, settled** (walk 0.05, reband 13.8, fill 54.8) |
+| still after a flight: catch-up | 0.03 s | 120 s cap | 34.7 s | **1.1 s** |
+| scene peak | 252.8 MiB | 314.8 MiB | 277.6 MiB | 253.7 MiB |
+
+Floor 2 is back to `main`'s figures within the noise of the box (the cold fill 265 s against 242 to 372 s, the
+test 532 s against 513 s, settled in 69 s against 55 s). The GPU side of the low-end frame time (the
+4090's p99 of 56 ms against 7.7 ms for `main`) is not measured here (no GPU run): it should follow the
+bricks with Plants, which are 2 of the 9 levels now; the 4090 run says.
+
+**Recorded for the optimisation pass (owner, 2026-12-12: "we can focus on optimization later"), not fixed here:** the
+4090's low-end frame time p99 (56.1 ms against 7.7 ms, camera soft-miss frames 533 against 193, on 8be43bf: re-measure on the
+head with the levels cut), the stop-after-a-flight settle (69 s against 55 s on 4 threads) and the soft misses; the loader's
+Plant cost itself (the sweeps of the wide boxes through a cache they flood, the Plants' own bricks at levels 0 to 2, 2.0 M against
+0.27 M at level 0 in the cold fill, the air bricks of the 42 m band that have to be made to be found air).
+
+The test planet's catch-up that failed on Windows (the real-thread set, debug, 4 logical processors, this box,
+the test planet keeps all 8 levels): `main` 8.1, 2.2 and 1.9 s; before this change 14.8 and 20.0 s (and
+the 20.0 s at the cap on the Windows runner, twice); now 10.5, 10.5 and 10.1 s (the set of 17 real-thread
+tests run together), and 0.96 to 1.13 s run alone (`main` 1.09 to 1.11 s). The cap is 20 s.
+
+For the owner, **not cheap**:
+
+1. **The air bricks above a forest** (the ring's 1.76 times the bricks, and the 4090's scene has them
+   too). `UP_REACH` is the tallest tree of any kind, 42 m; a Biome whose tallest Plant is 15 m (the
+   Meadow's lone trees) could carry its own, which `air_below` and `region_top` would take
+   (`Biome::tallest`, a table's data). It would take the bricks 15 to 42 m above a Meadow back to the
+   decided-air path. Not measured; the ring's loader work is the most of it.
+2. **Levels 5 to 8 have the dearest Plant bricks** (130 to 850 µs a brick against 30 µs for the
+   ring's; 1.3 ms at the p99 of level 7 and 5.9 ms at level 8 in a forest, 9.4 ms the worst). They
+   are few in a ring, but **not noise in the full-size loader**: it makes about 420 000 bricks of each
+   of the levels 5 to 8 (the cold fill), and on the low-end profile (4 threads) they were most of the
+   Plants' cost (measured in the section below, "The loader on the low-end profile"). Lowering
+   `MAX_LEVEL` to 7 saves them and was the first cut (8% of a walk's Plant rays missed, and every
+   single tree gone at level 8's border); the machine-sized levels below keep all of them on a
+   machine of 12 threads or more.
+3. **Level 9 for far trees** (7.6 to 8 ms a brick in a forest, 91 ms at the worst, 1.7 ms in a jungle,
+   +5 s on the catch-up test): **the height of the ground at a candidate is the cost**
+   (1.4 µs, and 72% of the candidates that get one are for a ground outside the cube). The cure that
+   is left is **a lattice of sites on the surface** (a cell of the ground's own coordinates, so a
+   candidate's anchor is its cell's and no height is wasted): a new placement, so every Plant moves
+   and all the goldens are remade; about 3 times cheaper at level 9 by the counts, and it would
+   take level 9 into the budget. Not done here.
+4. **Wind sway** (#152) and the leaf Materials' look at dusk are the other tickets'.
+5. **The Plant tour's look**: the forest tint covers only the dense Biomes (a row whose trees
+   cover over half the ground), so the Savanna, the copses, the riparian bands, the cacti and the
+   Alpine, Rocky and Snowy rows lose their trees above level 8 with no tint.
+
 ## What the 4090 run has to report
 
 For the `needs-stream-bench` run, on **the default profile and on `--profile low-end`** (the same

@@ -3045,7 +3045,8 @@ impl<'a> Session<'a> {
                 // (`World::caught_up`): so the path ends with nothing left to absorb, which would
                 // spill into the next path. At the bottom the flip is *not* waited for: the scene a
                 // cap that is off builds when it is waited for is the wide one (544 to 557 MiB at
-                // 30 m under the sea, 567 at the top, over the 512 MiB gate; see `measurements.md`),
+                // 30 m under the sea, 567 at the top, over the 512 MiB gate then (704 since 2026-12-11); see
+                // `measurements.md`),
                 // and what the path is for is the flip's update.
                 let held = |camera: Camera, next: Leg, absorbed: bool| {
                     let at_camera = world.lag(camera.position) < crate::world::CAUGHT_UP_LAG;
@@ -4006,7 +4007,7 @@ mod tests {
         frame_time_p99_ms: 16.7,
         frame_cpu_p99_ms: 8.0,
         holes: 0,
-        scene_mib: 512.0,
+        scene_mib: 704.0,
         camera_soft_miss_frames: 0,
         scene_lag_d0_max: 8.0,
         spawn_ring_s: 2.0,
@@ -4363,7 +4364,7 @@ mod tests {
 
     #[test]
     fn the_memory_gate_fires_alone_for_the_scene_over_its_budget_or_the_store_over_its_limit() {
-        let scene = run_with(|r| r.memory.scene_used_peak_mib = 512.5);
+        let scene = run_with(|r| r.memory.scene_used_peak_mib = 704.5);
         assert_eq!(over(std::slice::from_ref(&scene)), ["memory"]);
         let store = run_with(|r| r.memory.store_peak_bricks = r.memory.store_limit_bricks + 1);
         assert_eq!(over(std::slice::from_ref(&store)), ["memory"]);

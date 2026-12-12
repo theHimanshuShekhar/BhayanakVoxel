@@ -53,6 +53,9 @@ const fn octave(cell: i32, ridged: bool) -> Octave {
     Octave { cell, ridged }
 }
 
+/// How many of the first octaves [`Detail::height_bounds_near`] works out as they are.
+const COARSE: usize = 4;
+
 const OCTAVES: [Octave; 7] = [
     octave(2048, true),
     octave(1024, true),
@@ -218,6 +221,17 @@ impl Cache {
         self.near.as_ref().and_then(|n| n.as_deref())
     }
 
+    /// Forgets the rivers and lakes of the last point, so that what is asked next is worked out
+    /// from its own point and not from where this cache was last: the set that [`Near::build`]
+    /// keeps depends on the point it was built for (a channel at the edge of its reach has a
+    /// weight in the last digits of a height), so a result that must not depend on what this
+    /// cache did before (a cube of Plants) starts from here.
+    pub fn forget_near(&mut self) {
+        if !self.for_brick {
+            self.near = None;
+        }
+    }
+
     /// The rivers and lakes this cache has, without making any: those of the brick it is for.
     pub fn current_near(&self) -> Option<&Near> {
         self.near.as_ref().and_then(|n| n.as_deref())
@@ -348,6 +362,56 @@ impl Detail {
             }
         };
         total * scale(elevation, rough) + ridge * share * ridge_scale(rough)
+    }
+
+    /// Bounds `(lowest, highest)` on [`Detail::height`] at one point where the map's fields are
+    /// `fields` (any size of Voxel, and no river's channel: see [`rivers::Near`]): the octaves'
+    /// extremes and the ridged layer's, scaled as the height scales them, so that where the
+    /// ground is calm they are a few metres, and not the whole [`REACH`] that holds at any point.
+    pub fn height_bounds_at(fields: Fields) -> (f64, f64) {
+        let (mut below, mut above) = (0.0, 0.0);
+        for o in OCTAVES {
+            let (down, up) = extent(o);
+            below += amplitude(o) * down;
+            above += amplitude(o) * up;
+        }
+        let kept = scale(fields.elevation, fields.rough);
+        let ridge = ridged::REACH * ridged_share(fields.elevation) * ridge_scale(fields.rough);
+        (below * kept - SLACK, above * kept + ridge + SLACK)
+    }
+
+    /// Bounds `(lowest, highest)` on [`Detail::height`] at `point`, `radius` from the centre, where
+    /// the map's fields are `fields`, for a brick sampled one Voxel apart (the finest, with every
+    /// octave): the first [`COARSE`] octaves as they are there, which the cells of neighbouring
+    /// points share (the cache has them), and the rest, the fine ones, as their extremes, with the
+    /// ridged layer as its extremes. A few metres where [`Detail::height_bounds_at`]'s are tens,
+    /// for the price of a few octaves, which is what a candidate site of a Plant is first judged
+    /// by before its height is worked out (#205).
+    pub fn height_bounds_near(
+        &self,
+        point: [f64; 3],
+        radius: f64,
+        fields: Fields,
+        cache: &mut Cache,
+    ) -> (f64, f64) {
+        let at = self.lattice(point, radius);
+        let (mut total, mut below, mut above) = (0.0, 0.0, 0.0);
+        for (k, (o, cached)) in OCTAVES.into_iter().zip(&mut cache.corners).enumerate() {
+            if k < COARSE {
+                let n = lattice_gradient(salt(self.seed, k), at, o.cell, cached) * UNIT;
+                total += amplitude(o) * shape(o, n);
+            } else {
+                let (down, up) = extent(o);
+                below += amplitude(o) * down;
+                above += amplitude(o) * up;
+            }
+        }
+        let kept = scale(fields.elevation, fields.rough);
+        let ridge = ridged::REACH * ridged_share(fields.elevation) * ridge_scale(fields.rough);
+        (
+            (total + below) * kept - SLACK,
+            (total + above) * kept + ridge + SLACK,
+        )
     }
 
     /// Bounds `(lowest, highest)` on [`Detail::height`] at every point in the box that has
@@ -960,6 +1024,92 @@ mod tests {
             let len = crate::distance(d);
             d.map(|c| c / len * f64::from(SEA))
         })
+    }
+
+    /// The detail at a point is within [`Detail::height_bounds_at`] of the fields there, at every
+    /// size of Voxel and every height and roughness: the Plants' placement leaves out the ground
+    /// that the bounds say it is not at, so that a Plant is never left out that stands on it.
+    #[test]
+    fn the_height_is_within_the_bounds_that_the_fields_give_at_a_point() {
+        let detail = Detail::new(9, SEA);
+        let map = map();
+        let (mut checked, mut calm, mut whole) = (0, f64::INFINITY, 0.0f64);
+        for at in points() {
+            let radius = crate::distance(at);
+            for elevation in [-500.0, 0.0, 800.0, 3_000.0, 10_000.0, 30_000.0] {
+                for rough in [0.0, 0.3, 1.0] {
+                    let fields = Fields {
+                        elevation,
+                        rough,
+                        drainage: 0.0,
+                    };
+                    let (low, high) = Detail::height_bounds_at(fields);
+                    assert!(low <= 0.0 && high >= 0.0, "{low} {high}");
+                    if elevation == 800.0 && rough == 0.3 {
+                        calm = calm.min(high - low);
+                    }
+                    whole = whole.max(high - low);
+                    for size in [1.0, 2.0, 8.0, 128.0] {
+                        let h =
+                            detail.height(&map, at, radius, fields, size, &mut Cache::default());
+                        assert!(
+                            low <= h && h <= high,
+                            "{at:?} {fields:?} size {size}: {h} not in [{low}, {high}]"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 20_000, "{checked}");
+        // Where the ground is calm the bounds are a fraction of what holds anywhere.
+        assert!(calm < 0.4 * (REACH + REACH_DOWN), "{calm}");
+        assert!(whole <= REACH + REACH_DOWN, "{whole}");
+    }
+
+    /// The bounds that a Plant's candidate site is first judged by (the coarse octaves as they
+    /// are, the fine ones as bounds) hold the height at the finest size, are inside the bounds of
+    /// the fields alone, and are narrower than them where the ground is calm: the candidates they
+    /// leave out are ones that the whole height would have left out (#205).
+    #[test]
+    fn the_height_is_within_the_bounds_that_the_coarse_octaves_give_at_a_point() {
+        let detail = Detail::new(9, SEA);
+        let map = map();
+        let (mut checked, mut width_near, mut width_at) = (0, 0.0, 0.0);
+        for at in points() {
+            let radius = crate::distance(at);
+            for elevation in [-500.0, 0.0, 800.0, 3_000.0, 10_000.0, 30_000.0] {
+                for rough in [0.0, 0.3, 1.0] {
+                    let fields = Fields {
+                        elevation,
+                        rough,
+                        drainage: 0.0,
+                    };
+                    let mut cache = Cache::default();
+                    let (low, high) = detail.height_bounds_near(at, radius, fields, &mut cache);
+                    let (low_at, high_at) = Detail::height_bounds_at(fields);
+                    let h = detail.height(&map, at, radius, fields, 1.0, &mut Cache::default());
+                    assert!(
+                        low <= h && h <= high,
+                        "{at:?} {fields:?}: {h} not in [{low}, {high}]"
+                    );
+                    assert!(
+                        low_at - 1e-6 <= low && high <= high_at + 1e-6,
+                        "{at:?} {fields:?}: [{low}, {high}] not in [{low_at}, {high_at}]"
+                    );
+                    if elevation == 800.0 && rough == 0.3 {
+                        width_near += high - low;
+                        width_at += high_at - low_at;
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 1000, "{checked}");
+        assert!(
+            width_near < 0.7 * width_at,
+            "narrower where calm: {width_near} against {width_at}"
+        );
     }
 
     #[test]
