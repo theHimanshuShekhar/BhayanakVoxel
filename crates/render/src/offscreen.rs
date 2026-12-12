@@ -701,8 +701,65 @@ impl Offscreen {
         self.tracer.set_cloud_tier(tier);
     }
 
+    /// Lifts the pin of [`Offscreen::set_cloud_tier`]: the clouds are the controller's again.
+    pub fn unpin_cloud_tier(&mut self) {
+        self.tracer.unpin_cloud_tier();
+    }
+
+    /// Pins the clouds to the machine's ceiling tier ([`crate::CloudTier::for_machine`]) if no tier
+    /// is pinned: for tools whose pictures are kept (look-dev, the showcase's capture), which the
+    /// controller's adaptation to this run's timings must not change. A tier that was pinned stays.
+    pub fn pin_cloud_tier_to_machine(&mut self) {
+        if !self.tracer.cloud_is_pinned() {
+            let tier = self.tracer.cloud_tier();
+            self.tracer.set_cloud_tier(tier);
+        }
+    }
+
+    /// The tier the clouds draw at: the pinned one, or the controller's ([`crate::cloud_control`]).
     pub fn cloud_tier(&self) -> crate::clouds::CloudTier {
         self.tracer.cloud_tier()
+    }
+
+    /// Sets the player's cap on the clouds' quality (Auto has none).
+    pub fn set_cloud_quality(&mut self, quality: crate::cloud_control::CloudQuality) {
+        self.tracer.set_cloud_quality(quality);
+    }
+
+    pub fn cloud_quality(&self) -> crate::cloud_control::CloudQuality {
+        self.tracer.cloud_quality()
+    }
+
+    /// Sets the rate the machine is aimed at, in frames a second: the clouds' budget is 8% of it.
+    pub fn set_cloud_target_hz(&mut self, hz: f64) {
+        self.tracer.set_cloud_target_hz(hz);
+    }
+
+    /// Has the clouds' ladder be that of `profile` (`None`: the machine's), for tests and tools.
+    pub fn set_cloud_profile(&mut self, profile: Option<machine::Profile>) {
+        self.tracer.set_cloud_profile(profile);
+    }
+
+    /// Tells the controller `load_ms` as the time of the cloud passes and `frame_s` as each frame's
+    /// time in place of the measured ones (a synthetic load, for tests); a pinned tier ignores them.
+    pub fn set_cloud_synthetic(&mut self, load_ms: Option<f64>, frame_s: Option<f64>) {
+        self.tracer.set_cloud_synthetic(load_ms, frame_s);
+    }
+
+    /// Where the controller is on its ladder.
+    pub fn cloud_status(&self) -> crate::cloud_control::Status {
+        self.tracer.cloud_status()
+    }
+
+    /// The density cache of the last frame: its plan, slabs and memory (#337).
+    pub fn cloud_cache_stats(&self) -> Option<crate::clouds::CacheStats> {
+        self.tracer.cloud_cache_stats()
+    }
+
+    /// The generation of the density cache that the marches read: each level's cells as the
+    /// extinction a metre, coarse level first, then layers, rows and columns (for tests).
+    pub fn read_cloud_cache(&self) -> Option<Vec<f32>> {
+        self.tracer.read_cloud_cache(&self.device, &self.queue)
     }
 
     /// Turns the cloud pass's counters on (atomics in the march: not for a timed frame).

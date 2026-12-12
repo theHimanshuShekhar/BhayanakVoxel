@@ -544,9 +544,10 @@ For the owner. None is filed (the ticket said to list them).
     `crates/render/tests/clouds.rs`); `passes[clouds]` is held at 0.25 ms at the floor and 2.0 ms at the
     ceiling (`[clouds]` in `bench-budgets.toml`, the pass including its copy over the lit image). It is a
     proxy: a machine with ray queries and a weak GPU gets the ceiling, and the 4 GB of video memory is not read
-    (item 2). **Follow-up:** the adaptive controller of slice 1c (#337) steps the tier by the pass's measured
-    time, with a cap, which replaces the proxy; the resolution, octaves, density cache and shadow map scale up
-    from the floor there. The pass's memory is 1.4 MB at 256 x 144 at the floor (the noise texture 1 MiB, and
+    (item 2). **Follow-up, done in #337 (item 17):** the adaptive controller steps the tier by the pass's
+    measured time, with a cap, and the resolution, octaves, density cache, extras and shadow map scale up
+    from the floor there; `for_machine` is now the ceiling it steps down from, and the proxy only fixes
+    the cache's levels and the shadow map's cascades. The pass's memory is 1.4 MB at 256 x 144 at the floor (the noise texture 1 MiB, and
     the history and the marched image at a sixteenth of the pixels; at the ceiling the images are four times
     that), so at 1280 x 720 about 4 MB (about 10 MB at the ceiling): not measured on a machine. It is freed
     when the Weather goes back to clear. **Not fixed:** the serial CPU part is nothing (one uniform write); the
@@ -581,6 +582,41 @@ For the owner. None is filed (the ticket said to list them).
     bounce ray escapes to the sky table (`gi_gather` at the pixel's place, `gi_fill` at a landing's), and
     on nothing else, so an emitter's or the sun's bounce is not dimmed, and the cache holds light that was
     dimmed once at its source; a place with the Planet between it and the key light has (1, 0).
+
+17. **The clouds' quality follows the machine and the measured time, with a floor and a ceiling (#337, slice 1c):**
+    `CloudTier::for_machine` gives the most the machine carries (the floor alone on the low-end profile and on
+    an adapter with no ray queries; the cache's three levels and the shadow map's two or three cascades
+    above it, by `cloud_cache::MachineClass` and `ShadowPlan::for_machine`: under 12 threads or 24 GiB free, or above), and the controller
+    (`cloud_control.rs`, no GPU, tested) steps below that by the measured time of `passes[clouds]` (the march,
+    the shadow fill, the sky composite and the cache fill) against 8% of the frame at the display's refresh rate
+    (the client reads it from the window's monitor; 60 Hz if it does not say): **no fixed millisecond budget
+    and no fixed cap**. Every budget has its floor and its ceiling and is tested at both (`cloud_control::tests`,
+    `cloud_cache::tests`, `tests/clouds.rs`): the ladder is 1 rung on the floor, 12 on a middling machine and
+    13 on a big one; the controller reaches the floor under a heavy synthetic load and the ceiling under a light
+    one, holds under a long load, and does not pump inside a second. **GPU memory:** the density cache is
+    64 x 64 x 32 half-float cells a level (1 MiB), two generations of up to three levels: 0 at the floor and 6 MiB on every
+    machine above it, against the scene's 704 MiB; the shadow map's 2, 16 and
+    24 MiB are as in item 16. **CPU:** the controller is one trimmed mean a second and a comparison, on the frame
+    thread, nothing parallel to be; the cache's plan is a few arithmetic operations a frame. **The cache's fill is
+    never at once** (a generation over 8 frames, following the measured `cloud_cache` pass at 0.1 ms a frame, 4 to
+    64): the density function at 3 x 131 072 cells is about 0.4 M evaluations, which the 4090 does in far under
+    a tenth of a millisecond (the shadow map's fill of 1M texels of 8 to 48 steps was 0.44 ms in the spike), and
+    a 1650 in a few tenths, so it is spread to stay under the share on both. **Not measured here:** the GPU times
+    (the cache's gain per case, half against quarter, the ceiling's `passes[clouds]` at full resolution with
+    three octaves and the extras, and where the controller settles), which the 4090's run records
+    (`clouds.cases[].scaling`). **Follow-ups for the owner:** (a) **the fine cache level (8 m cells, 512 m
+    across) only serves a camera inside a cloud**, so on the ground it is fill and memory for nothing; the
+    controller drops it with the cache's levels, but the bench's `no_cache` run is of all the levels at once, so
+    a run per level would say whether it earns its fill. (b) **The shadow map's fill reads the cache only in its
+    nearest 4 km** (the 8 km coarse level), and its far cascades are the function: a coarser level of 512 m
+    cells over the 48 km cascade would serve it. (c) **A cache generation is not blended with the one before**
+    (as the shadow map's): a cloud's light jumps by the wind's travel in 8 frames (a metre in a breeze, under
+    a cell of the finest level) and a camera that moves fast sees the cache's edge, where the light march
+    falls back to the function, as a change of detail. (d) **A change of the cache's levels throws the live
+    generation away** (the next is 8 frames away, so the pass costs the cache-less price for them): the
+    controller throws a quarter second of the measure away after a change, which does not cover all eight
+    frames at 30 frames a second. (e) **A device with no timestamps** holds the Medium rung (it cannot measure
+    to come down), which is a guess; the drivers' timestamps are on every adapter the game runs on today.
 
 15. **The detail's bounds are looser than the value noise's exact corners, and the roughness makes the coast's thicker (#295):** the share of bricks that the bounds decide went from 92.6% to 92.1% on the spawn ring, 93.4% to 87.2% on the coast and 51.8% to 43.1% on steep ground (the rest are worked out Voxel by Voxel, 55 to 76 µs); the sets' own bricks are the crust that the bounds leave, so they are more (ring +12%, range +49%). What was done (all proved bounds, ADR 0012): the ridged layer has its own interval bound (`blend_cell_range`); the octaves' bounds are joined across octaves through the gradient's interval and the shape's slope (`noise::lattice_linear`: the sum of seven octaves' own widths is the loose part, and with the octave bounds set to zero the ring would be 6.9% undecided and steep ground 12.5%, so most of the looseness is there). A gradient bound alone moved the share 0.1 to 0.4 points and only joined across octaves did it pay (ring 9.9% to 8.5% undecided, steep 60% to 51.6%, before main's #294 changed the counter). **Pieces, which the owner asked for (boxes over 32 points cut into 8 an axis), are off:** a piece is 25 µs, a coarse brick 30 to 60, and the pieces made every brick of levels 4 to 9 5 to 20 times dearer than on `main` (the test Planet, one thread: 140 to 580 µs a brick against 33 to 20), which the gen_cost sets (level 0 only) do not see, and the real-time tests of the client could not finish their cold start in 600 s on CI; a level 0 brick is never cut. Pieces of 4 points gave nearly exact shares (ring 7.4%, steep about 40% undecided) at 34 to 68 µs a brick for the bounds themselves. **Profile of the ring** (a SIGPROF sampler on one thread, frame pointers, 955 000 brick-runs): before the round of work `main` 3.65 µs a brick, the head 6.4: `ground_range_water` 1.85 of the head's 4.38 after the first fixes, `evaluate_with` 1.93 against `main`'s 1.67, with 222 calls of `fields_and_blend_at` for each worked-out brick against `main`'s 86. The cause was the looseness of the ground bounds (a worked-out brick is Voxel by Voxel, about 140 ns a Voxel in the band the bounds leave), in two places: **`lattice_box`** rounded each corner to the lattice and then added a whole point each way and another for the sphere's curve (a brick's box of 9 to 13 points for a 5-point brick), now the room is added to the real projections before one rounding (5 to 8 points); and the octaves' ranges (the gradient's interval and the blend's, two passes of interval arithmetic each) are two to ten times the variation of a box that is 0.008 of a cell, so a box of at most 16 points in one cell of 256 points or more is its **expansion at the centre** (`lattice_expansion`, a value, an exact gradient and the Hessian's worst case as the remainder: the ring 4.36 µs against 5.39 with none; from 128 it is 4.55 and the joint is 4.07 times what the box holds, which failed the tightness test's 3.5), and a plain octave of a smaller cell takes its linear form once (4.36 -> 4.06). A box of a ring's or a region's width has the ranges as before: with the expansion there the region grew by 2 094 bricks of deep rock and air (looser, since the remainder grows with the square of the box). After the box and the expansion (before the linear form and the small-box limit were added) a worked-out brick made about 107 evaluations (7.0 million for 65.6 thousand worked-out bricks of 955 thousand) against `main`'s 86 and the 222 before; the profile was not made again after those two. **Measured at the head against `ddb6d64`** (the row above): ring +0.4 to +0.5 µs a brick (+10 to +14%), range +0.0 to +0.1, coast +2.9 to +3.3 (the roughness), river -0.5 to -0.9, border -0.2 to -0.5 and steep ground -1.3 to +0.4 µs; the kilometre walk's tick p99 10.4 to 10.8 ms against 11.4 for `main` on the same box (four processors, debug; the limit is 16.7). **Left, with what each costs:** the ridged layer's strength is 0 under a slope of 0.08, so its bound could skip the layer where the box is under it; a Hessian bound per octave from the measured maximum (14, not 122) if the owner accepts a declared bound with a test and not a proof (the expansion's remainder, the largest term of what is left, would fall by 3 to 8 times); the brick's `ground_range_water` is made twice (once for the decision and once in `evaluate_with`, about 0.1 µs); the roughness back at 1.0 (4.3 µs of the coast's excess, an earlier measure). The sets' bricks are more (ring +12%, range +49%): the total cost of the ring is +25% and the range's +48%, so a set costs more than its µs a brick says. **Follow-up (#294's):** the ridged faces are steep where the map is gentle, so they keep their soil: #361's steep-ground limit, not fixed here.
 

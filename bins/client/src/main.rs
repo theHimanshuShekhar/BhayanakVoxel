@@ -980,6 +980,8 @@ struct App {
     title: String,
     grabbed: bool,
     last_frame: Instant,
+    /// The rung of the clouds' ladder that was last logged.
+    cloud_rung: Option<usize>,
     /// Set when startup fails inside the event loop, which cannot return errors itself.
     error: Option<Box<dyn Error>>,
 }
@@ -1039,6 +1041,14 @@ fn upload(
         cpu.add(Row::Rebuilds, 1.0);
     }
     result
+}
+
+/// The display's refresh rate in frames a second, which is the rate the machine is aimed at (the
+/// clouds' budget is a share of that frame, `render::cloud_control`); none where the window's monitor
+/// does not say.
+fn refresh_rate(window: &Window) -> Option<f64> {
+    let millihertz = window.current_monitor()?.refresh_rate_millihertz()?;
+    (millihertz > 0).then(|| f64::from(millihertz) / 1000.0)
 }
 
 impl App {
@@ -1110,6 +1120,7 @@ impl App {
             title: String::new(),
             grabbed: false,
             last_frame: Instant::now(),
+            cloud_rung: None,
             error: None,
         }
     }
@@ -1150,6 +1161,12 @@ impl App {
         if let Some(renderer) = &mut self.renderer {
             // The atmosphere measures the camera's height from the Planet's sea level.
             renderer.set_ground_level(f64::from(WORLD_RADIUS));
+            // The clouds take about 8% of a frame at the display's rate, under the player's cap.
+            renderer.set_cloud_quality(self.settings.cloud_quality.quality());
+            if let Some(hz) = refresh_rate(&window) {
+                renderer.set_cloud_target_hz(hz);
+                eprintln!("clouds: aimed at {hz:.0} frames a second");
+            }
         }
         let ctx = egui::Context::default();
         let state = egui_winit::State::new(
@@ -1472,6 +1489,49 @@ impl App {
         };
         let update = world.set_bands(Bands::standard(f64::from(bias)))?;
         self.show(update)
+    }
+
+    /// Steps the clouds' quality cap (Auto, Low, Medium, High) and keeps it for the next launch.
+    fn cycle_cloud_quality(&mut self) {
+        let next = self.settings.cloud_quality.quality().next();
+        self.settings.cloud_quality = settings::CloudSetting::of(next);
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_cloud_quality(next);
+            let status = renderer.cloud_status();
+            eprintln!(
+                "clouds: quality {} (rung {} of {}, a budget of {:.2} ms)",
+                next.name(),
+                status.rung,
+                status.rungs - 1,
+                status.budget_ms
+            );
+        }
+        if let Some(path) = &self.settings_path
+            && let Err(e) = self.settings.save(path)
+        {
+            eprintln!("warning: cannot save {}: {e}", path.display());
+        }
+    }
+
+    /// Says on the log when the clouds' controller has moved to another rung of its ladder.
+    fn log_cloud_quality(&mut self) {
+        let Some(renderer) = &self.renderer else {
+            return;
+        };
+        let status = renderer.cloud_status();
+        if self.cloud_rung != Some(status.rung) {
+            if self.cloud_rung.is_some() {
+                eprintln!(
+                    "clouds: rung {} of {} ({:.2} ms measured of a budget of {:.2}), {:?}",
+                    status.rung,
+                    status.rungs - 1,
+                    status.measured_ms.unwrap_or(0.0),
+                    status.budget_ms,
+                    renderer.cloud_tier()
+                );
+            }
+            self.cloud_rung = Some(status.rung);
+        }
     }
 
     /// Changes how rays find the Planet to `requested` (the overlay's setting, #50) for the Planet
@@ -1857,6 +1917,8 @@ impl App {
                     }
                     eprintln!("{}", self.weather.describe());
                 }
+                // The clouds' quality cap (#337).
+                Action::CycleCloudQuality if !repeat => self.cycle_cloud_quality(),
                 // The water's debug controls (#368).
                 Action::CycleWaterWind | Action::CycleWaterTier if !repeat => {
                     match action {
@@ -2011,6 +2073,7 @@ impl ApplicationHandler for App {
                     renderer.set_water_wind(self.water.wind());
                     renderer.pin_water_tier(self.water.tier());
                 }
+                self.log_cloud_quality();
                 let span = self.cpu.start();
                 self.hold_still();
                 let recentred = self.recentre();

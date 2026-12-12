@@ -11,6 +11,7 @@ use crate::accumulation::Accumulator;
 use crate::atmosphere::{AtmosphereTables, AtmosphereView};
 use crate::batch::max_samples;
 use crate::camera::{Camera, CameraUniform};
+use crate::cloud_control::{self, CloudControl, CloudQuality};
 use crate::clouds::{CloudTier, CloudView, Clouds, Counters, Weather, WeatherOverride};
 use crate::daylight::{MOON_DISC, Night};
 use crate::debug_view::DebugView;
@@ -659,6 +660,38 @@ fn luminance(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
+/// What the player and a test say of the clouds' quality (#337).
+#[derive(Clone, Copy, Debug)]
+struct CloudSettings {
+    quality: CloudQuality,
+    target_hz: f64,
+    /// A profile for the ladder in place of the machine's (tests and tools).
+    profile: Option<machine::Profile>,
+    /// A synthetic time of the cloud passes and of a frame (tests of the controller).
+    load_ms: Option<f64>,
+    frame_s: Option<f64>,
+}
+
+impl Default for CloudSettings {
+    fn default() -> Self {
+        Self {
+            quality: CloudQuality::Auto,
+            target_hz: cloud_control::DEFAULT_TARGET_HZ,
+            profile: None,
+            load_ms: None,
+            frame_s: None,
+        }
+    }
+}
+
+/// The clouds' controller, made the first time the tier is asked, and the clock of its frames.
+#[derive(Default)]
+struct CloudState {
+    settings: CloudSettings,
+    control: Option<CloudControl>,
+    last_frame: Option<std::time::Instant>,
+}
+
 pub struct Tracer {
     scene: SceneBuffers,
     scene_layout: wgpu::BindGroupLayout,
@@ -754,6 +787,10 @@ pub struct Tracer {
     /// A tier that a caller pinned ([`Tracer::set_cloud_tier`]: goldens and tests); none draws at
     /// the machine's ([`Tracer::cloud_tier`]).
     cloud_pin: Option<CloudTier>,
+    /// The adaptive quality of the clouds (#337): the player's cap, the machine's target rate, and
+    /// the controller that steps the tier by the measured time of the passes. An unpinned tier is
+    /// the controller's ([`Tracer::cloud_tier`]).
+    cloud_state: std::sync::Mutex<CloudState>,
     /// Whether the adapter has ray queries, which the machine's tier reads (the profile only says
     /// they are allowed): set by whoever made the device ([`Tracer::set_adapter_ray_queries`]).
     adapter_ray_queries: bool,
@@ -1347,6 +1384,12 @@ impl Tracer {
         // The tier is not copied: it is the machine's again, read from the adapter's answer that
         // the new tracer is told, unless a caller pinned one.
         next.cloud_pin = self.cloud_pin;
+        // The player's cap and the machine's rate are kept; the controller starts again from the
+        // top of the new tracer's ladder.
+        next.cloud_state = std::sync::Mutex::new(CloudState {
+            settings: self.cloud_state.lock().unwrap().settings,
+            ..CloudState::default()
+        });
         next.adapter_ray_queries = self.adapter_ray_queries;
         next.cloud_counters = self.cloud_counters;
         next.look = self.look;
@@ -1740,6 +1783,7 @@ impl Tracer {
             ground_level: 0.0,
             weather: Weather::Clear,
             cloud_pin: None,
+            cloud_state: std::sync::Mutex::new(CloudState::default()),
             adapter_ray_queries: false,
             cloud_counters: false,
             cloud_view: None,
@@ -3147,10 +3191,113 @@ impl Tracer {
         self.cloud_pin = Some(tier);
     }
 
+    /// Whether a tier is pinned ([`Tracer::set_cloud_tier`]).
+    pub fn cloud_is_pinned(&self) -> bool {
+        self.cloud_pin.is_some()
+    }
+
+    /// Lifts the pin of [`Tracer::set_cloud_tier`]: the clouds are the controller's again.
+    pub fn unpin_cloud_tier(&mut self) {
+        self.cloud_pin = None;
+    }
+
+    /// The tier the clouds draw at: the pinned one, or else the controller's, which starts at the
+    /// machine's ceiling ([`CloudTier::for_machine`]) under the player's cap and steps by the
+    /// measured time of the cloud passes ([`crate::cloud_control`]).
     pub fn cloud_tier(&self) -> CloudTier {
         self.cloud_pin.unwrap_or_else(|| {
-            CloudTier::for_machine(&machine::profile(), self.adapter_ray_queries)
+            let mut state = self.cloud_state.lock().unwrap();
+            self.cloud_control_of(&mut state).tier()
         })
+    }
+
+    /// The controller of `state`, made from the machine's ladder the first time.
+    fn cloud_control_of<'a>(&self, state: &'a mut CloudState) -> &'a mut CloudControl {
+        let settings = state.settings;
+        state.control.get_or_insert_with(|| {
+            // A profile that was set stands for the whole machine, its adapter's ray queries too.
+            let (profile, queries) = match settings.profile {
+                Some(profile) => (profile, profile.ray_queries),
+                None => (machine::profile(), self.adapter_ray_queries),
+            };
+            CloudControl::new(
+                cloud_control::ladder_for_machine(&profile, queries),
+                settings.quality,
+                settings.target_hz,
+            )
+        })
+    }
+
+    /// Sets the player's cap on the clouds' quality (Auto, the default, has none). A pinned tier
+    /// ignores it.
+    pub fn set_cloud_quality(&mut self, quality: CloudQuality) {
+        let state = self.cloud_state.get_mut().unwrap();
+        state.settings.quality = quality;
+        if let Some(control) = state.control.as_mut() {
+            control.set_quality(quality);
+        }
+    }
+
+    pub fn cloud_quality(&self) -> CloudQuality {
+        self.cloud_state.lock().unwrap().settings.quality
+    }
+
+    /// Sets the rate the machine is aimed at, in frames a second (its display's refresh rate): the
+    /// clouds' budget is a share of that frame's time ([`cloud_control::budget_ms`]).
+    pub fn set_cloud_target_hz(&mut self, hz: f64) {
+        let state = self.cloud_state.get_mut().unwrap();
+        state.settings.target_hz = hz;
+        if let Some(control) = state.control.as_mut() {
+            control.set_target_hz(hz);
+        }
+    }
+
+    /// Has the clouds' ladder be that of `profile` in place of the machine's (and of its adapter: the
+    /// profile's `ray_queries` stands for the adapter's), for tests and tools (the low-end reference
+    /// on a big machine without `--profile`): the controller starts again.
+    pub fn set_cloud_profile(&mut self, profile: Option<machine::Profile>) {
+        let state = self.cloud_state.get_mut().unwrap();
+        state.settings.profile = profile;
+        state.control = None;
+    }
+
+    /// Has the controller be told `ms` as the time of the cloud passes in place of the profiler's,
+    /// and `frame_s` as each frame's time in place of the clock's: a synthetic load, for tests of
+    /// the controller. A pinned tier never reads either.
+    pub fn set_cloud_synthetic(&mut self, load_ms: Option<f64>, frame_s: Option<f64>) {
+        let state = self.cloud_state.get_mut().unwrap();
+        state.settings.load_ms = load_ms;
+        state.settings.frame_s = frame_s;
+    }
+
+    /// Where the controller is: its rung of the ladder, the budget and the last window's measure.
+    pub fn cloud_status(&self) -> cloud_control::Status {
+        let mut state = self.cloud_state.lock().unwrap();
+        self.cloud_control_of(&mut state).controller().status()
+    }
+
+    /// The controller's step for a frame that draws clouds: takes in the time of the passes of the
+    /// frames before (the profiler's, with the clock's frame time) and returns the tier to draw. A
+    /// device that does not time its passes has nothing to measure and holds the Medium rung.
+    fn step_cloud_control(&self, profiler: &Profiler) -> CloudTier {
+        let mut state = self.cloud_state.lock().unwrap();
+        let now = std::time::Instant::now();
+        let dt = state.settings.frame_s.unwrap_or_else(|| {
+            state
+                .last_frame
+                .map_or(0.0, |at| now.duration_since(at).as_secs_f64())
+        });
+        state.last_frame = Some(now);
+        let load = state.settings.load_ms;
+        let measure = load.or_else(|| cloud_control::measure(profiler.timings()));
+        let timed = load.is_some() || profiler.supported();
+        let control = self.cloud_control_of(&mut state);
+        if !timed {
+            control.unmeasured();
+        } else if let Some(ms) = measure {
+            control.observe(ms, dt);
+        }
+        control.tier()
     }
 
     /// Tells the tracer whether the **adapter** has ray queries (what [`crate::RtDevice::unavailable`]
@@ -3158,6 +3305,10 @@ impl Tracer {
     /// (a GTX 1650, an RX 570) is at the floor whatever its threads, and one that has them but runs
     /// the compute backend by the player's setting is not. Not what the device was made with.
     pub fn set_adapter_ray_queries(&mut self, has: bool) {
+        if self.adapter_ray_queries != has {
+            // The machine's ladder follows the adapter.
+            self.cloud_state.get_mut().unwrap().control = None;
+        }
         self.adapter_ray_queries = has;
     }
 
@@ -3189,6 +3340,18 @@ impl Tracer {
         guard
             .as_deref()
             .and_then(|c| c.read_shadow_map(device, queue))
+    }
+
+    /// The density cache of the last frame: its plan, slabs and memory (#337).
+    pub fn cloud_cache_stats(&self) -> Option<crate::clouds::CacheStats> {
+        let guard = self.clouds.lock().unwrap();
+        guard.as_deref().and_then(Clouds::cache_stats)
+    }
+
+    /// The density cache's generation that the marches read, for tests.
+    pub fn read_cloud_cache(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<f32>> {
+        let guard = self.clouds.lock().unwrap();
+        guard.as_deref().and_then(|c| c.read_cache(device, queue))
     }
 
     /// The cloud shadow map of the last frame: its plan, rows and memory.
@@ -3243,6 +3406,18 @@ impl Tracer {
         {
             clouds.note_fill_ms(ms);
         }
+        if let Some(ms) = profiler
+            .timings()
+            .pass("cloud_cache")
+            .filter(|pass| pass.active)
+            .and_then(|pass| pass.times.last())
+        {
+            clouds.note_cache_ms(ms);
+        }
+        let tier = match self.cloud_pin {
+            Some(pin) => pin,
+            None => self.step_cloud_control(profiler),
+        };
         clouds.prepare(
             device,
             queue,
@@ -3250,7 +3425,7 @@ impl Tracer {
             encoder,
             view,
             weather,
-            &self.cloud_tier(),
+            &tier,
             self.cloud_counters,
             self.cloud_pin.is_none(),
             &self.atmosphere,
@@ -3278,7 +3453,14 @@ impl Tracer {
         encoder: &mut wgpu::CommandEncoder,
     ) {
         if let Some(clouds) = self.clouds.lock().unwrap().as_mut() {
-            clouds.restore_sky(device, queue, profiler, encoder, &self.atmosphere);
+            clouds.restore_sky(
+                device,
+                queue,
+                profiler,
+                encoder,
+                &self.atmosphere,
+                &self.frame_buffer,
+            );
         }
     }
 

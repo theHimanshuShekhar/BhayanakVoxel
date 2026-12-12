@@ -2051,8 +2051,9 @@ player's frame is (the upscaled Primary with the denoiser), for 24 settle frames
 time held at 0. The scene is out of view (the cases are over the real Planet's sea level and the bench's
 scene is the test Planet at the origin), so every ray is a sky ray: the most the pass does.
 
-- `profile`, `low_end`, `tier` (`block`, `octaves`, `density_cache`, `shadow_map`, `near_steps`,
-  `light_steps`: what the pass ran at; the floor is `block` 4, 1 octave, no cache, no shadow map).
+- `profile`, `low_end`, `tier` (`block`, `octaves`, `cache_levels`, `ground_bounce`, `step_transmittance`,
+  `shadow`, `near_steps`, `light_steps`: the tier the gated run is pinned at, the machine's ceiling since
+  #337; the floor is `block` 4, 1 octave, no cache, no extras, a 256² map of one cascade).
 - `mean_limit_ms` (the budgets' `[clouds] mean_ms`, 2.0, or `low_end_mean_ms`, 0.25, on the low-end
   profile) and `frame_p99_limit_ms` (`frame_p99_ms`, 16.7): **the gates**.
 - `cases[]`: `name`, `regime`, `cover`, `height_m`, `pitch_deg`, `frames`;
@@ -2065,6 +2066,14 @@ scene is the test Planet at the origin), so every ray is a sky ray: the most the
   `steps_per_ray_worst`, `history_valid`, `history_clamped`, **`history_depth_rejected`** (pixels of the
   cloud history that the front-depth check threw away), `history_new`, `cloud_pixels` (pixels with any
   cloud in them), `rays_starting_inside` and `bad` (non-finite radiances dropped: 0).
+- `cases[].cache_fill` (#337): the `cloud_cache` pass, the density cache's slabs a frame fills; one of the
+  four passes `clouds_pass` is the sum of (`clouds`, `cloud_shadow`, `cloud_sky`, `cloud_cache`).
+- `cases[].scaling` (#337), null where the machine's ladder is the floor alone (`--profile low-end`):
+  `no_cache`, `quarter` and `half` (each `tier`, `clouds_pass` and `frame_p99_ms`: the ceiling with no cache,
+  and at quarter and half resolution), `cache_gain` (`(no_cache - ceiling) / no_cache` of the pass's mean),
+  `half_over_quarter`, and `auto`, the case under the controller from the top of the ladder: `rung` of
+  `rungs - 1`, `budget_ms` (8% of a 60 Hz frame in the bench), `settled_after_s`, the `tier` it settled at,
+  `clouds_pass` and `frame_p99_ms` there with its status.
 - `bytes` (GPU memory the clouds hold) and `gates.over` (a string for each case and limit that is over,
   or has no time to check: empty is a pass).
 

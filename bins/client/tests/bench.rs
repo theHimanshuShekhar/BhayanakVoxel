@@ -335,7 +335,7 @@ fn check_convergence(convergence: &Value, out: &Path) {
 }
 
 fn check_schema(report: &Value, out: &Path) {
-    assert_eq!(report["schema_version"], 43);
+    assert_eq!(report["schema_version"], 44);
     // The default is the game's own choice (#50, Part 2): hardware ray queries where the adapter
     // has them, and compute, with the reason, where it has not.
     assert_eq!(report["rt"]["requested"], "auto");
@@ -652,7 +652,16 @@ fn the_cloud_cases_report_the_pass_the_frame_and_what_the_march_did() {
     assert_eq!(number(&clouds["frame_p99_limit_ms"]), 16.7);
     let limit = number(&clouds["mean_limit_ms"]);
     assert!(limit == 2.0 || limit == 0.25, "{limit}");
-    assert_eq!(clouds["tier"]["octaves"], 1);
+    // The tier is the machine's ceiling (#337): the floor on the low end, with up to three octaves,
+    // all of the cache's levels and the extras above it.
+    let octaves = clouds["tier"]["octaves"].as_u64().unwrap();
+    assert!((1..=3).contains(&octaves), "{octaves}");
+    let cache_levels = clouds["tier"]["cache_levels"].as_u64().unwrap();
+    assert!(cache_levels <= 3, "{cache_levels}");
+    assert!(clouds["tier"]["ground_bounce"].is_boolean());
+    assert!(clouds["tier"]["step_transmittance"].is_boolean());
+    let floor = clouds["tier"]["block"] == 4;
+    assert_eq!(floor, cache_levels == 0 && octaves == 1);
     // The tier's shadow map (#336): the floor's 256² of one cascade, or the machine's cascades.
     let shadow = &clouds["tier"]["shadow"];
     assert!(shadow.is_object(), "{shadow}");
@@ -686,6 +695,7 @@ fn the_cloud_cases_report_the_pass_the_frame_and_what_the_march_did() {
         // The clouds' passes it is the sum of: the shadow map's fill is `shadow fill ms`.
         check_stats(&case["clouds_march"]);
         check_stats(&case["shadow_fill"]);
+        check_stats(&case["cache_fill"]);
         check_stats(&case["sky_composite"]);
         check_stats(&case["frame_ms"]);
         number_or_null(&case["frame_p99_ms"]);
@@ -696,6 +706,23 @@ fn the_cloud_cases_report_the_pass_the_frame_and_what_the_march_did() {
         assert_eq!(counters["bad"], 0, "{case}");
         number_or_null(&counters["steps_per_ray_mean"]);
         assert!(counters["history_depth_rejected"].is_u64());
+        // The scaling's measures (#337): where the machine has a ladder (not the floor), the cache
+        // off, quarter and half resolution and the controller's own run; null on the floor.
+        let scaling = &case["scaling"];
+        if floor {
+            assert!(scaling.is_null(), "{case}");
+        } else {
+            for variant in ["no_cache", "quarter", "half"] {
+                check_stats(&scaling[variant]["clouds_pass"]);
+                number_or_null(&scaling[variant]["frame_p99_ms"]);
+            }
+            number_or_null(&scaling["cache_gain"]);
+            number_or_null(&scaling["half_over_quarter"]);
+            let auto = &scaling["auto"];
+            assert!(auto["rung"].as_u64().unwrap() < auto["rungs"].as_u64().unwrap());
+            assert!(number(&auto["budget_ms"]) > 0.0);
+            check_stats(&auto["clouds_pass"]);
+        }
     }
     assert!(clouds["bytes"].as_u64().unwrap() > 0);
     assert!(clouds["gates"]["over"].is_array());
