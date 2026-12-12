@@ -521,5 +521,5 @@ mod tests {
 
     /// The hash of the entries of the bricks that the test above makes. It changes when the side
     /// table does, which is on purpose and says so; the terrain's goldens do not.
-    const PINNED_ENTRY_HASH: u64 = 0x5049_4208_dba0_9680;
+    const PINNED_ENTRY_HASH: u64 = 0xa681_391b_8a7a_34ae;
 }

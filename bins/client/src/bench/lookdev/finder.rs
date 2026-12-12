@@ -16,6 +16,7 @@ use planet_gen::planet::{Planet, SPAWN_BIOMES, tangents};
 use planet_gen::world_map::{Fields, Regions, Texel};
 
 use super::{CavePalette, Hue, Key, Place, SHOTS, Shot, Stamp};
+use crate::bench::path::{CameraPath, Keyframe};
 
 /// The Biomes of temperate country (#293): what "temperate" meant of the four-kind map's land.
 pub(super) fn is_temperate(texel: &Texel) -> bool {
@@ -421,7 +422,7 @@ fn canyon(planet: &Planet, spots: &[Spot]) -> Found {
     candidates.sort_by(|a, b| {
         (b.fields.drainage + b.fields.rough).total_cmp(&(a.fields.drainage + a.fields.rough))
     });
-    let (mut best, mut best_at) = (f64::MIN, ground_zero());
+    let mut scored: Vec<(f64, [f64; 3])> = Vec::new();
     for s in candidates.iter().take(3000) {
         // The floor is somewhere on a lattice 24 m apart over 240 m.
         let (ahead, aside) = tangents(unit(s.ground(planet)));
@@ -436,37 +437,65 @@ fn canyon(planet: &Planet, spots: &[Spot]) -> Found {
                     ),
                 );
                 let (score, _) = enclosure(planet, p);
-                if score > best {
-                    (best, best_at) = (score, p);
-                }
+                scored.push((score, p));
             }
         }
     }
-    eprintln!("canyon: walls {best:.1} m above the floor at {CANYON_M} m");
-    let (_, axis) = enclosure(planet, best_at);
-    // Down the canyon, the way it falls.
-    let way = if rise(planet, best_at, axis, 60.0) < 0.0 {
-        axis
-    } else {
-        axis.map(|c| -c)
+    // The best score first, the earlier of equals first: a fixed order.
+    let mut order: Vec<usize> = (0..scored.len()).collect();
+    order.sort_by(|&a, &b| scored[b].0.total_cmp(&scored[a].0).then(a.cmp(&b)));
+    // The deepest valley whose straight path down it stays in the open (#383: on the steeper
+    // ground the path between the two ends can cross a spur of the wall).
+    let make = |at: [f64; 3]| {
+        let (_, axis) = enclosure(planet, at);
+        // Down the canyon, the way it falls.
+        let way = if rise(planet, at, axis, 60.0) < 0.0 {
+            axis
+        } else {
+            axis.map(|c| -c)
+        };
+        let start = eye(planet, plus(at, way, -20.0 * VPM), 2.0);
+        let finish = eye(planet, along(planet, at, way, 25.0), 2.0);
+        vec![
+            key(start, gaze(start, way, 80.0, 4.0), 0.0),
+            key(finish, gaze(finish, way, 80.0, 4.0), 0.10),
+        ]
     };
-    let start = eye(planet, plus(best_at, way, -20.0 * VPM), 2.0);
-    let finish = eye(planet, along(planet, best_at, way, 25.0), 2.0);
+    let clear = |keys: &[Key]| {
+        let path = CameraPath::new(
+            keys.iter()
+                .map(|k| Keyframe {
+                    position: k.position,
+                    target: k.target,
+                })
+                .collect(),
+        )
+        .radial();
+        (0..120).all(|frame| {
+            let eye = path.camera_at(frame, 120).position;
+            let down = unit(eye).map(|u| u * VPM);
+            [eye, std::array::from_fn(|a| eye[a] - down[a])]
+                .iter()
+                .all(|&p| planet.voxel(brick_store::VoxelCoord(voxel(p))).is_none())
+        })
+    };
+    let chosen = order
+        .iter()
+        .take(400)
+        .map(|&k| scored[k])
+        .find(|&(_, at)| clear(&make(at)))
+        .unwrap_or(scored[order[0]]);
+    let (best, best_at) = chosen;
+    eprintln!("canyon: walls {best:.1} m above the floor at {CANYON_M} m");
+    let keys = make(best_at);
     Found {
         name: "canyon with haze",
         subject: "a gully with walls of slope and strata: aerial perspective down a long view, the sky seen as a strip, haze in the valley",
-        keys: vec![
-            key(start, gaze(start, way, 80.0, 4.0), 0.0),
-            key(finish, gaze(finish, way, 80.0, 4.0), 0.10),
-        ],
+        keys,
         frames: 120,
         places: Vec::new(),
         cave: None,
     }
-}
-
-fn ground_zero() -> [f64; 3] {
-    [0.0; 3]
 }
 
 /// How tall the face is that falls away from `at` along `way`: the drop, in metres, of the run of
