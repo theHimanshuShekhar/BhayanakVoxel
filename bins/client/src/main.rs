@@ -912,6 +912,8 @@ struct Gui {
 
 struct App {
     window: Option<Arc<Window>>,
+    /// The display's refresh rate that the clouds' budget is aimed at, as the window's monitor last said.
+    cloud_hz: Option<f64>,
     renderer: Option<Renderer>,
     /// What is kept between launches (how rays find the Planet), and the file it is in, if this
     /// machine has a place for one. The overlay changes it, and it is saved at once.
@@ -1052,6 +1054,23 @@ fn refresh_rate(window: &Window) -> Option<f64> {
 }
 
 impl App {
+    /// Aims the clouds' budget at the refresh rate of the monitor the window is on now: read when the
+    /// window opens and again when it moves (it may be on another monitor, at another rate) or its
+    /// scale factor changes (the same event on most systems). The budget stays tied to the display's rate.
+    fn aim_clouds_at_display(&mut self, window: &Window) {
+        let Some(hz) = refresh_rate(window) else {
+            return;
+        };
+        if self.cloud_hz == Some(hz) {
+            return;
+        }
+        self.cloud_hz = Some(hz);
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_cloud_target_hz(hz);
+            eprintln!("clouds: aimed at {hz:.0} frames a second");
+        }
+    }
+
     fn new(flight_run: Option<showcase::WindowRun>) -> Self {
         let (sender, receiver) = mpsc::channel();
         let script = flight_run.as_ref().map(|run| run.script.clone());
@@ -1087,6 +1106,7 @@ impl App {
             growth: GrowthWatch::default(),
             cpu: CpuBreakdown::default(),
             // Until the Planet arrives there is only sky to look at, wherever from.
+            cloud_hz: None,
             weather: weather::Controls::default(),
             water: weather::WaterControls::starting_at(WaterPin::of_the_run()),
             camera: spawn_camera([0.0, 0.0, f64::from(WORLD_RADIUS)]),
@@ -1163,11 +1183,8 @@ impl App {
             renderer.set_ground_level(f64::from(WORLD_RADIUS));
             // The clouds take about 8% of a frame at the display's rate, under the player's cap.
             renderer.set_cloud_quality(self.settings.cloud_quality.quality());
-            if let Some(hz) = refresh_rate(&window) {
-                renderer.set_cloud_target_hz(hz);
-                eprintln!("clouds: aimed at {hz:.0} frames a second");
-            }
         }
+        self.aim_clouds_at_display(&window);
         let ctx = egui::Context::default();
         let state = egui_winit::State::new(
             ctx.clone(),
@@ -1955,6 +1972,12 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size.width, size.height);
+                }
+            }
+            // The window may have gone to a monitor with another refresh rate.
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(window) = self.window.clone() {
+                    self.aim_clouds_at_display(&window);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {

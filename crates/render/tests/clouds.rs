@@ -440,7 +440,12 @@ fn the_compute_setting_on_an_adapter_with_ray_queries_keeps_the_machines_tier() 
         assert_eq!(gpu.cloud_tier(), CloudTier::FLOOR);
         return;
     }
-    assert_eq!(gpu.cloud_tier(), CloudTier::for_machine(&profile, true));
+    // The machine's ceiling is its tier with ray queries; the controller climbs to it from Medium.
+    let mut gpu = gpu;
+    assert_eq!(gpu.cloud_ceiling(), CloudTier::for_machine(&profile, true));
+    let ladder = cloud_control::ladder_for_machine(&profile, true);
+    assert_eq!(*ladder.last().unwrap(), gpu.cloud_ceiling());
+    assert_eq!(gpu.cloud_tier(), ladder[CloudQuality::Medium.top(&ladder)]);
 }
 
 // ---- Goldens: the four regimes at the floor tier, in the Weather override.
@@ -1092,12 +1097,13 @@ fn a_pinned_tier_draws_the_same_frame_whatever_the_load_and_the_cap() {
         gpu.set_cloud_quality(quality);
         gpu.set_weather(override_of(Regime::Cumulus));
         gpu.set_cloud_synthetic(load, Some(0.25));
+        let rung = gpu.cloud_status().rung;
         let image = frames(&mut gpu, &sky_view(), FRAMES);
         // The pin is the floor, and the controller was never asked.
         assert_eq!(gpu.cloud_tier(), CloudTier::FLOOR);
-        let status = gpu.cloud_status();
         assert_eq!(
-            status.rung, status.top,
+            gpu.cloud_status().rung,
+            rung,
             "a pinned tier does not feed the controller"
         );
         image
