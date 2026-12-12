@@ -82,6 +82,7 @@ _Avoid_: Deposit, node, lode
 
 **Plant**:
 One generated growth of Voxels that a Biome places: a tree, shrub, grass tuft, flower, fern, vine or fallen log, each grown differently from the seed. Its Voxels are ordinary Voxels, so digging cuts it like anything else, and the Planet does not remember which Voxels belong to which Plant. Part of the generated terrain, not an Edit.
+Ground cover and undergrowth (grass tufts, flowers, ferns, bushes, shrubs and mushrooms, #273) are grown in clumps: a clump of tufts or stems is one Plant, of one kind of a Biome's `cover` list, and what stands on open ground leaves the grassy Materials as they are.
 _Avoid_: Species, foliage, flora, vegetation (the informal name for Plants together)
 
 **Plant kind**:

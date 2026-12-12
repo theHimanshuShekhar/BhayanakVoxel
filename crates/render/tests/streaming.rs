@@ -35,7 +35,12 @@ struct World {
 fn world() -> &'static World {
     static WORLD: OnceLock<World> = OnceLock::new();
     WORLD.get_or_init(|| {
-        let planet = Planet::new(WorldMap::for_tests(SEED));
+        // Without the ground cover (#273): a bush is made of wood and leaves as a tree is, and has no
+        // shapes above level 2, which the rule below that reads a Plant that a coarse brick is too
+        // coarse for (a tenth of the rays at most) would count as lost trees. The cover has its own
+        // tests (`planet-gen`: its bricks against its clumps, its reach against its Voxels, the
+        // holes of `air_below`).
+        let planet = Planet::new(WorldMap::for_tests(SEED)).with_cover_density(0.0);
         let ground = planet.spawn(100);
         let bare = Planet::new(WorldMap::for_tests(SEED)).without_plants();
         World {
@@ -609,7 +614,13 @@ fn print_the_scenes_size_with_and_without_plants() {
     }
     let up = found[found.len() / 2];
     let ground = up.map(|u| u * (w.planet.sea_radius() + w.planet.ground_height(up)));
-    for (label, planet) in [("with", &w.planet), ("without", &w.bare)] {
+    // The world's Planet has no ground cover (see `world`): the full one is made here.
+    let covered = w.planet.clone().with_cover_density(1.0);
+    for (label, planet) in [
+        ("with cover", &covered),
+        ("with", &w.planet),
+        ("without", &w.bare),
+    ] {
         let store = planet.crust_around(ground, RING, PYRAMID);
         for metres in [4.0, 50.0] {
             let position: [f64; 3] =

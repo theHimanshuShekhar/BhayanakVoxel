@@ -56,13 +56,13 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 16);
+    assert_eq!(GENERATOR_VERSION, 17);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
 /// every property and every Voxel depth, so an edit to `biomes.toml` shows here before it shows
 /// in a brick. It is part of the cache key too.
-const BIOME_TABLE_HASH: u64 = 0xcaa228ffa5c11569;
+const BIOME_TABLE_HASH: u64 = 0xafcf35f3d0b6fcda;
 
 #[test]
 fn golden_biome_table_hash() {
@@ -109,7 +109,7 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     // Cold steppe (it was a Meadow before the choice of #293's review), from the sky down: air, the ground, the strata and the boundaries between
     // them, and deep rock.
     ([314847, 603539, -420448], Air, 0x6ab05ef9aa8b9b25),
-    ([314837, 603520, -420435], Mixed, 0xb14eb680b09fc684),
+    ([314837, 603520, -420435], Mixed, 0xc36c1cca05465c87),
     ([314836, 603519, -420434], Solid, 0xb3c594f58463b525),
     ([314834, 603516, -420432], Solid, 0x4a6835539d1e5b25),
     ([314830, 603508, -420426], Solid, 0x4a6835539d1e5b25),
@@ -238,7 +238,7 @@ const REGION_REACH: i32 = 80;
 const REGION_GROUND: [f64; 3] = [2518688.0, 4828152.0, -3363472.0];
 
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0xf18afcf13eadfa18;
+const REGION_HASH: u64 = 0x00fe4f58c1f8a1a8;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -800,4 +800,207 @@ fn print_plant_goldens() {
         }
     }
     println!("PLANTS_GOLDEN {hashes:?}");
+}
+
+/// Boxes of Voxels from the centre, (low, high), whose ground cover (#273) [`COVER_GOLDEN`] hashes
+/// bit for bit, clump by clump: the six of [`PLANT_BOXES`] (a temperate forest, a boreal forest,
+/// the snowy plains, a jungle, a savanna and the desert) and, found by `print_cover_goldens`, a
+/// meadow and a lush valley.
+const COVER_BOXES: [([f64; 3], [f64; 3]); 8] = [
+    PLANT_BOXES[0],
+    PLANT_BOXES[1],
+    PLANT_BOXES[2],
+    PLANT_BOXES[3],
+    PLANT_BOXES[4],
+    PLANT_BOXES[5],
+    MEADOW_BOX,
+    LUSH_BOX,
+];
+
+const MEADOW_BOX: ([f64; 3], [f64; 3]) = (
+    [-4_054_440.0, -3_845_399.0, 3_124_432.0],
+    [-4_051_880.0, -3_842_839.0, 3_126_992.0],
+);
+const LUSH_BOX: ([f64; 3], [f64; 3]) = (
+    [-4_534_338.0, -3_242_539.0, -3_159_167.0],
+    [-4_531_778.0, -3_239_979.0, -3_156_607.0],
+);
+
+/// The hash of the clumps in each of the boxes above, and how many there are: the rules that place
+/// them (the lattice, the Biome's cover, the slope and the ground's own surface), the dice that
+/// grow them and the floats under all of it, before they are in any brick.
+const COVER_GOLDEN: [(usize, u64); 8] = [
+    (2330, 0x2d3d5041a42bfd1e),
+    (1819, 0x42a931a1004dbebe),
+    (0, 0xcbf29ce484222325),
+    (2565, 0x43324acbb19ea3ca),
+    (1892, 0x430d3134476beb46),
+    (105, 0xd21af2c83c993455),
+    (2091, 0x27b5106777f3fd0b),
+    (2104, 0xa5a0265dc07f3fa8),
+];
+
+#[test]
+fn golden_cover_hash() {
+    let actual: Vec<(usize, u64)> = COVER_BOXES
+        .iter()
+        .map(|(low, high)| {
+            (
+                planet().cover_sites(*low, *high).len(),
+                planet().cover_hash(*low, *high),
+            )
+        })
+        .collect();
+    let hex: Vec<String> = actual
+        .iter()
+        .map(|(n, h)| format!("({n}, {h:#018x})"))
+        .collect();
+    assert_eq!(actual, COVER_GOLDEN, "actual {hex:?}");
+}
+
+/// The Materials that only ground cover is made of: the tufts, ferns, flowers, mushrooms and caps
+/// (ids 71 to 79, and the pink flowers, 23).
+fn is_cover(material: Option<brick_store::Material>) -> bool {
+    material.is_some_and(|m| matches!(m.0, 23 | 71..=79))
+}
+
+/// Bricks over a clump of each of the boxes above, at levels 0 to 2 (the cover's levels):
+/// (mip level, brick, how many of its Voxels are the cover's Materials, hash).
+#[rustfmt::skip]
+const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
+    (0, [563484, 569551, 8994], 8, 0x4a2b1b2a210a7519),
+    (1, [281742, 284775, 4497], 5, 0xe538c484ef479d82),
+    (2, [140871, 142387, 2248], 9, 0xfc8208d775d1f69d),
+    (0, [454304, 652346, 93228], 6, 0x8edf259ce2a6141f),
+    (1, [227152, 326173, 46614], 1, 0xca6541dc47af964c),
+    (2, [113576, 163086, 23307], 2, 0xb1daad8e76c95e1b),
+    (0, [511756, -50983, -617484], 37, 0xf552768b2e7e5dd3),
+    (1, [255878, -25492, -308742], 14, 0xc36605763bb15a15),
+    (2, [127939, -12746, -154371], 22, 0x6e1312b337a0388d),
+    (0, [191444, 100760, -772462], 0, 0xc0eb2b17c930fd55),
+    (1, [95722, 50380, -386231], 0, 0xdd45c650a7ec9503),
+    (2, [47861, 25190, -193116], 0, 0x8f7d2272d21e0727),
+    (0, [-675689, 158049, 398479], 36, 0xbec9267a564788f1),
+    (1, [-337845, 79024, 199239], 12, 0xa3e3f8cfbbd9c0a0),
+    (2, [-168923, 39512, 99619], 3, 0xd7a551069113c59d),
+    (0, [-506581, -480585, 390713], 20, 0x11d09fb8dc52bf21),
+    (1, [-253291, -240293, 195356], 3, 0x798f83765b97d158),
+    (2, [-126646, -120147, 97678], 1, 0xc48db4915a0cc2dd),
+    (0, [-566729, -405022, -394745], 11, 0xc551d000eadbc881),
+    (1, [-283365, -202511, -197373], 3, 0x201ccf77aa558a92),
+    (2, [-141683, -101256, -98687], 0, 0x2931b43b9e507f33),
+];
+
+#[test]
+fn golden_cover_brick_hashes() {
+    let mut report = String::new();
+    let mut failed = false;
+    for (level, coord, want_count, want_hash) in COVER_BRICKS {
+        let coord = BrickCoord(*coord);
+        let brick = match level {
+            0 => planet().brick(coord),
+            n => planet().coarse_brick(*n, coord),
+        };
+        let count = (0..512usize)
+            .filter(|&i| is_cover(brick.get([(i % 8) as u8, (i / 8 % 8) as u8, (i / 64) as u8])))
+            .count();
+        let hash = brick.content_hash();
+        failed |= count != *want_count || hash != *want_hash;
+        report += &format!(
+            "({level}, {:?}) {count} cover Voxels, actual {hash:#018x} want {want_hash:#018x}\n",
+            coord.0
+        );
+    }
+    assert!(
+        !COVER_BRICKS.is_empty() && !failed,
+        "golden mismatch:\n{report}"
+    );
+}
+
+#[test]
+#[ignore = "prints the data of the cover goldens"]
+fn print_cover_goldens() {
+    let planet = planet();
+    let map = planet.map();
+    // The boxes of a meadow and of a lush valley: the first land texel of each that has clumps,
+    // from a fifth of the way through the map's texels.
+    let mut boxes = Vec::from(COVER_BOXES);
+    for (k, name) in ["Meadow", "Lush valley"].into_iter().enumerate() {
+        let id = planet_gen::biomes::table().find(name).unwrap();
+        let mut found = Vec::new();
+        for face in 0..6 {
+            for j in 0..map.size() {
+                for i in 0..map.size() {
+                    let t = map.texel(face, i, j);
+                    if t.biome == id && t.elevation > 8 {
+                        found.push(map.texel_direction(face, i, j));
+                    }
+                }
+            }
+        }
+        for &up in found.iter().skip(found.len() / 5).step_by(7) {
+            let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
+            let (low, high) = (
+                at.map(|c| c.floor() - 1280.0),
+                at.map(|c| c.floor() + 1280.0),
+            );
+            if planet.cover_sites(low, high).len() > 400 {
+                println!("{name} box ({low:?}, {high:?})");
+                boxes[6 + k] = (low, high);
+                break;
+            }
+        }
+    }
+    let mut hashes = Vec::new();
+    for (low, high) in &boxes {
+        let sites = planet.cover_sites(*low, *high);
+        hashes.push(format!(
+            "({}, {:#018x})",
+            sites.len(),
+            planet.cover_hash(*low, *high)
+        ));
+        let Some(clump) = sites.get(sites.len() / 2) else {
+            continue;
+        };
+        // The brick of level 0 round the middle clump with the most Voxels of cover.
+        let p: [f64; 3] = std::array::from_fn(|a| clump.anchor[a] + clump.up[a] * 0.3 * 20.0);
+        let base = brick_store::VoxelCoord(p.map(|c| c.round() as i32)).brick();
+        let count_of = |brick: &brick_store::Brick| {
+            (0..512usize)
+                .filter(|&i| {
+                    is_cover(brick.get([(i % 8) as u8, (i / 8 % 8) as u8, (i / 64) as u8]))
+                })
+                .count()
+        };
+        let mut best = (0, base);
+        for (x, y, z) in (0..18).map(|k| (k % 3 - 1, k / 3 % 3 - 1, k / 9)) {
+            let c = BrickCoord([base.0[0] + x, base.0[1] + y, base.0[2] + z - 1]);
+            let n = count_of(&planet.brick(c));
+            if n > best.0 {
+                best = (n, c);
+            }
+        }
+        for level in 0..=2usize {
+            let mut coord = best.1;
+            for _ in 0..level {
+                coord = coord.parent();
+            }
+            let brick = if level == 0 {
+                planet.brick(coord)
+            } else {
+                planet.coarse_brick(level, coord)
+            };
+            let count = (0..512usize)
+                .filter(|&i| {
+                    is_cover(brick.get([(i % 8) as u8, (i / 8 % 8) as u8, (i / 64) as u8]))
+                })
+                .count();
+            println!(
+                "    ({level}, {:?}, {count}, {:#018x}),",
+                coord.0,
+                brick.content_hash()
+            );
+        }
+    }
+    println!("COVER_GOLDEN {hashes:?}");
 }

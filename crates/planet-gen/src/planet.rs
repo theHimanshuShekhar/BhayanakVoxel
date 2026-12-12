@@ -67,10 +67,13 @@ use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
 pub use surface::{REEF, SNOWLINE, STEEP_FROM, STEEP_FULL};
 pub use trees::{
-    BAND as RIPARIAN_BAND, BARK, CACTUS, CONIFER_NEEDLES, DOWN_REACH as PLANT_DOWN_REACH,
-    DRY_LEAVES, JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS,
-    LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, PlantSite, SAVANNA_LEAVES,
-    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, UP_REACH as PLANT_UP_REACH, WOOD,
+    BAND as RIPARIAN_BAND, BARK, BLUE_FLOWERS, BROWN_CAP, CACTUS, CONIFER_NEEDLES, COVER_DENSITY,
+    COVER_DOWN_REACH, COVER_KINDS, COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH,
+    COVER_UP_REACH, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TUFT,
+    JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
+    MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES,
+    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, UP_REACH as PLANT_UP_REACH,
+    WHITE_FLOWERS, WOOD, YELLOW_FLOWERS,
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
@@ -400,6 +403,10 @@ pub struct Planet {
     /// fewer on a machine that is too small for the coarse Plants (see
     /// [`Planet::plant_levels_for`]); above it a coarse ground Voxel takes the canopy's tint.
     plant_levels: usize,
+    /// The share of the ground cover's candidates (#273) that this Planet keeps, from 0 to 1: 1 for a
+    /// Planet that a test makes, and a machine's (see [`Planet::cover_density_for`]) for the
+    /// game's. The clumps a thin Planet keeps are a subset of the full Planet's, bit for bit.
+    cover_density: f64,
     /// How far under the surface of its water the bed is drawn, in Voxels (the tier's D, ADR 0014);
     /// 0 for a Planet that has no reach, which is every Planet but the game's and the tests that pin
     /// one (see [`Planet::water_surface_in_reach`]).
@@ -450,6 +457,7 @@ impl Planet {
         Planet {
             plants: true,
             plant_levels: PLANT_MAX_LEVEL,
+            cover_density: 1.0,
             shape: Shape::new(map.radius(), map.relief()),
             detail: Detail::new(map.seed(), map.radius()),
             mixer: Mixer::new(map.seed(), map.radius()),
@@ -478,6 +486,24 @@ impl Planet {
     /// the same on every machine.
     pub fn with_plant_levels(mut self, levels: usize) -> Planet {
         self.plant_levels = levels.min(PLANT_MAX_LEVEL);
+        self
+    }
+
+    /// The share of the ground cover's candidates that a machine with `profile` keeps (#273),
+    /// from [`COVER_DENSITY`]'s floor on the low-end reference (4 threads and under) to its ceiling
+    /// from 12 threads, in between by the threads over 4 (a clump is dear to find: the cache of its
+    /// sites is the machine's, and a small machine thins the ground cover and keeps the trees).
+    pub fn cover_density_for(profile: &machine::Profile) -> f64 {
+        let (floor, ceiling) = COVER_DENSITY;
+        let steps = (profile.threads.saturating_sub(4)).min(8) as f64;
+        floor + (ceiling - floor) * steps / 8.0
+    }
+
+    /// This Planet with `share` (0 to 1) of the ground cover's candidates: the client sizes it from
+    /// its machine ([`Planet::cover_density_for`]); the default is all of them, whatever the
+    /// machine, so that the Planet that a test reads is the same on every machine.
+    pub fn with_cover_density(mut self, share: f64) -> Planet {
+        self.cover_density = share.clamp(0.0, 1.0);
         self
     }
 
@@ -824,6 +850,9 @@ impl Planet {
         }
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_trees(level, coord, &mut brick);
+        }
+        if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+            self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
         }
         brick
     }
@@ -1455,6 +1484,7 @@ impl Planet {
         top + self
             .crystal_reach(0, low, high_corner)
             .max(self.tree_reach(0, low, high_corner))
+            .max(self.plant_reach(trees::Layer::Undergrowth, 0, low, high_corner))
     }
 
     /// The region round `spawn`: the cylinder of bricks that [`Planet::region_bricks`] makes and
@@ -1651,14 +1681,29 @@ impl Planet {
         if !above(crystals) {
             return false;
         }
-        if !self.plants_can_reach_level(level) {
+        let trees = self.plants_can_reach_level(level);
+        let cover = self.plants && level <= COVER_MAX_LEVEL;
+        if !trees && !cover {
             return true;
         }
-        let longest = crystals.max(PLANT_UP_REACH);
-        if above(longest) {
-            return true;
+        if trees {
+            let longest = crystals.max(PLANT_UP_REACH);
+            if above(longest) {
+                return true;
+            }
+            if self.tree_reach(level, low, high) != 0.0 {
+                return false;
+            }
         }
-        self.tree_reach(level, low, high) == 0.0
+        // The ground cover (#273) stands a few metres above the ground at most: only the bricks in
+        // that band of air ask where its clumps are.
+        if cover {
+            if above(crystals.max(COVER_UP_REACH)) {
+                return true;
+            }
+            return self.plant_reach(trees::Layer::Undergrowth, level, low, high) == 0.0;
+        }
+        true
     }
 
     /// A brick of the Guard, if `coord` of `level` is one: as [`Planet::coarse_brick`] makes it,
@@ -2956,8 +3001,13 @@ mod tests {
     /// where the ground slopes or is under the Voxel's top (a coarse Voxel's neighbour is far
     /// off). Without the surface rule it was 9% to 48% from level 4 to level 12, and 13% at
     /// level 15, where the Voxel's middle is in the deep rock.
+    ///
+    /// Levels 1 and 2 have the ground cover (#273): a tuft or a stem is a part of a Voxel at level 0
+    /// and at least half a Voxel in radius at 1 and 2, as the rule for every Plant has it, so the
+    /// Voxel is solid where the pyramid's mean of the finer Voxels is air: 0.81% and 0.95% measured,
+    /// against 0.6% before it.
     const EXPOSED_TOLERANCE: [f64; 15] = [
-        0.0065, 0.0065, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141,
+        0.0095, 0.0115, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141,
         0.155, 0.191, 0.277,
     ];
 

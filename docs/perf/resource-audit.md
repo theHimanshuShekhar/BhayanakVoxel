@@ -863,6 +863,58 @@ For the owner, **not cheap**:
    cover over half the ground), so the Savanna, the copses, the riparian bands, the cacti and the
    Alpine, Rocky and Snowy rows lose their trees above level 8 with no tint.
 
+## Ground cover (#273): what it costs, and what is not cheap
+
+Grass tufts, flowers, ferns, bushes, shrubs and mushrooms as clumps, a second layer of the Plants' machinery (`planet/trees/cover.rs`; `docs/terrain.md`, "Ground cover and undergrowth"). Generator 17. The owner's policy of 2026-12-10 applies: the hard floors gate (holes, stalls or out-of-memory, determinism, a graceful low end, the scene under 704 MiB, FLIP), and the perf below is recorded.
+
+### The scene's memory (the hard floor)
+
+The 4090's default run has the scene at **646 MiB** with the trees (the recorded 640.0 on `632d1e1` and 638.8 for the no-GPU run; 704 is the limit). The cover has no trunk to hold up a crown: it is a layer of air a few metres over the ground, and a tuft (16 to 40 cm) is inside the brick that the ground is in, so **most of what it adds is words in bricks that were already there** (a palette with more Materials and more index bits) and a few bricks of the air over them. So it is kept out of every brick that cannot show it:
+
+- **Levels 0 to 2 only** (`COVER_MAX_LEVEL`, 20 cm Voxels). Above them a tuft is under a Voxel (the same 1/8 rule as every Plant) and a clump is a Voxel of dark green that the ground's own Material already is; a coarse brick keeps no air for it. There are no cover bricks at levels 3 and up, and `air_below` returns at once for a brick above the cover's 2.8 m reach (`COVER_UP_REACH`), whatever the trees' reach is.
+- **The low end thins it** (owner's decision for the trees, which applies here): `Planet::cover_density_for(profile)`, a share of the candidates between **0.35 on the 4-thread floor and 1.0 from 12 threads**, steps of an eighth of the 8 threads between; the clumps that a thin machine keeps are a subset of the full one's, bit for bit.
+
+*Estimate, not a 4090 figure.* The render probe `print_the_scenes_size_with_and_without_plants` (squeezed bands, `BIOME=Meadow` or `Temperate forest`, the world's Planet with the trees and a copy with the cover; `cargo test -p render --test streaming print_the_scenes -- --ignored --nocapture`) at 4 m over the ground:
+
+| | words, trees only | words, with cover | change | bricks added |
+|---|---|---|---|---|
+| Meadow, level 0 | 46 818 | 49 334 | +5.4% | +62 of 1 377 |
+| Meadow, level 1 | 48 399 | 52 240 | +7.9% | +39 of 1 565 |
+| Meadow, level 2 | 44 319 | 48 601 | +9.7% | +15 of 1 621 |
+| Meadow, level 3 and up | | | none | none |
+| Meadow, the scene | 4 750 KiB | 4 792 KiB | **+0.9%** | |
+| Temperate forest, the scene | 7 656 KiB | 7 706 KiB | +0.7% | |
+
+and at 50 m over the ground (the flight) the scene has no level 0 to 2 brick over the Meadow, so it is the same. Put on the 4090's peak (the bricks of levels 0 to 2 are 1.69 million of 3.9 million, about 86 + 93 + 79 MiB of the 646): **+5.0, +6.8 and +7.7 MiB at levels 0, 1 and 2 if the whole peak scene were Meadow ground, so at most +20 MiB, 666 MiB**, with +6 MiB (0.9%) the probe's own figure and the more likely one, since a ring over a range, a coast or the sea has no cover. Either is under 704. The 4090's run decides it (`needs-stream-bench`).
+
+### Generator cost (`gen_cost`, one thread, the median of 3 runs, µs a brick)
+
+One thread of the dev box (12 threads, shared with the owner), `--runs 3`, generator 17 built twice from the same tree: `--cover-density 0` (the Planet as it was, the baseline) and the default (all of the cover). The ring is `Planet::crust_coords`, air included, so most of its bricks are sky and rock that the cover never asks about; the cache of cover cubes is the process's, so runs 2 and 3 of a set read it warm (the first run of the meadow, cold, was 6.41 µs).
+
+| set | bricks | baseline (no cover) | with cover | change |
+|---|---|---|---|---|
+| spawn ring (Meadow, gated figure) | 2 051 885 | 5.34 | 5.09 | -0.25 (noise) |
+| range | 1 513 752 | 5.55 | 5.40 | -0.15 (noise) |
+| coast | 1 252 372 | 7.86 | 7.62 | -0.24 (noise) |
+| river | 2 347 508 | 16.21 (13.6 to 20.3) | 13.45 | noise (the baseline's runs spread by 6 µs: the machine was in use) |
+| border | 2 121 511 | 8.49 (7.6 to 24.5) | 7.48 | noise |
+| forest | 2 267 524 | 10.67 | 10.63 | -0.04 |
+| meadow (new set) | 2 189 505 | 6.37 | 6.39 | +0.02 |
+| steep | 25 014 | 32.22 | 32.03 | -0.19 |
+
+So the cover's share of a ring brick is **under the machine's noise (about 0.2 µs, 4%)**: about 1 to 2% of a ring's bricks are in the air within 2.8 m of the ground, and a tuft is read from the cube cache. This is the generator only (`Planet::brick`); the loader's `air_below` for the bricks of the band of air over the ground, and the loader's wall time on the low-end profile, are not in it and are the 4090 run's.
+
+
+The cost is in the **bricks of the ground and of the air within 2.8 m of it, at levels 0 to 2** (the ring is level 0); a brick of the air above that is not asked where the clumps are (`air_below`, as for the crystals), and a brick of level 3 and up never is. A cube of cover candidates is made once and read from the cache for every brick near it: 2.0 µs a cube of sites, 8 candidates, 15 µs a clump, measured in a Meadow and a forest (`explore_cost`, thrown away), 86 µs for the cube that has the ground in it, which is a 6.4 m cube of about 800 bricks of level 0 (0.1 µs a brick), and the cover's cache holds 2 150 cubes in the 48 MiB that the low-end reference gives it (a 300 m square of ground).
+
+### Not cheap, and what is known (for the owner)
+
+- **The clump's shapes are 130 bytes each (`Prim`).** A cube of cover is up to 15.7 KB (`COVER_CUBE_BYTES` is 20 KiB), 8 clumps of 10 to 17 parts; a flower is 2 parts and a leaf cone, a bush 10. A smaller `Prim` (the shape in `f32` is not allowed: the floats must be the generator's) or a clump that is one part with a count would hold several times the cubes in the same memory. Not done: the cache is not what costs on the machines measured.
+- **The tilt of the ground under a clump is 3 `ground_height`s** (a fresh `detail::Cache` each, as `log_rise`'s are, so the clump does not depend on the thread's last rivers). Its cost was not measured apart; a tilt cached per cube would make it once for the clumps of a cube.
+- **The cover has no tint at the coarse levels.** A Meadow of grass at level 3 and up is the ground's grassy Material, as it was; a tint of the ground's Material over the cover's density (as the canopy's) would show the tufts' green from a hundred metres. Not built: it would change every coarse brick of the land, and the ticket's "open ground stays the grassy Materials".
+- **The low-end profile run** (`--profile low-end --streaming --real-time`, the cold fill and the stop after a flight) and the 4090's default run are the owner's; the figures above are the single-thread cost.
+- **The landscape goldens** (`bins/client/golden/landscape_*.png`) and the look-dev tour's shots of a meadow, a forest floor and a savanna at eye height and from 50 m need the GPU; they are not remade in this PR (see its description).
+
 ## What the 4090 run has to report
 
 For the `needs-stream-bench` run, on **the default profile and on `--profile low-end`** (the same
@@ -895,6 +947,7 @@ Windows artifact: `client.exe --profile low-end bench --streaming --real-time`):
   priority, starting at 32 768 entries, to `bulk_threads()` at the lowered priority of the client's
   workers, starting at 4 096. It should be faster on the 4090 (more threads) and is not measured
   there: the run compares it with `main`'s, and a rise is this change's.
+- **The ground cover (#273):** `scene_used_peak_mib` against the estimate in "Ground cover" (646 MiB with the trees; about 652 expected and 666 at the most, the limit 704), the bricks by level 0 to 2 against the trees-only run, and on `--profile low-end` (density 0.35) the cold fill and the stop after a flight against the figures above.
 
 ## Rules this file keeps
 

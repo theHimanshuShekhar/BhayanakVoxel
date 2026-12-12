@@ -1373,3 +1373,174 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+
+[[material]]
+id = 71
+name = "grass tuft"
+category = "natural"
+colour = [0.13, 0.34, 0.07]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.25
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 72
+name = "dry grass tuft"
+category = "natural"
+colour = [0.58, 0.5, 0.22]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.25
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 60.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 73
+name = "fern"
+category = "natural"
+colour = [0.06, 0.27, 0.09]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 90.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 74
+name = "yellow flowers"
+category = "natural"
+colour = [0.9, 0.72, 0.1]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.15
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 100.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 75
+name = "white flowers"
+category = "natural"
+colour = [0.88, 0.88, 0.82]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.1
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 100.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 76
+name = "blue flowers"
+category = "natural"
+colour = [0.28, 0.34, 0.82]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.15
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 100.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 77
+name = "mushroom stem"
+category = "natural"
+colour = [0.8, 0.76, 0.66]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.1
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 150.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 78
+name = "red cap"
+category = "natural"
+colour = [0.68, 0.08, 0.06]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.15
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 150.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 79
+name = "brown cap"
+category = "natural"
+colour = [0.4, 0.25, 0.13]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+ior = 1.0
+hardness = 0.5
+density = 150.0
+fluid = "none"
+walk_through = true
