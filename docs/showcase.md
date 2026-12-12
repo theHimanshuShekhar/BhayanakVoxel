@@ -4,7 +4,7 @@ How to film the Planet (#364): a scripted fly-through that records itself, and l
 
 - `client flythrough PATH.toml`: the camera flies a path written in a file, in the window in real time (for a screen recording) or offline, as numbered PNG frames at a fixed rate and size, each one settled.
 - `client lookdev --at LAT,LON[,HEIGHT] ...` or `--shots FILE.toml`: the look-dev tour's images (Primary settled, and the Reference) at any place.
-- `showcase.toml` (repo root): the starter path. `lookdev-sites.toml`: #294's three golden sites.
+- `showcase.toml` (repo root): the starter path. `lookdev-sites.toml`: a Biome border, the steepest face and the highest summit of the client's Planet.
 
 ## Record a showcase video
 
@@ -22,7 +22,7 @@ Then, with ffmpeg:
 ffmpeg -framerate 60 -i flythrough-out/frame_%06d.png -c:v libx264 -crf 14 -preset slow -pix_fmt yuv420p showcase.mp4
 ```
 
-(The starter path is 90 s: 5 400 frames. `--from S --to S` draws only the seconds from S to S, `--stride N` every Nth frame (for a look at the whole path in a minute), `--size WxH` and `--fps N` take the place of the script's.)
+(The starter path is 95 s: 5 700 frames. `--from S --to S` draws only the seconds from S to S, `--stride N` every Nth frame (for a look at the whole path in a minute), `--size WxH` and `--fps N` take the place of the script's.)
 
 **Offline is the way to film.** Each frame waits for the streaming to catch up to the camera (`--stall-cap` seconds at most, default 600, so a stall is logged and not hung on; the run stops after `--max-unsettled` frames in a row that did not catch up, default 8, and the warm pass waits `--warm-cap` seconds at most at a point, default 30), then draws over `settle` still frames (32, the look-dev's) so the Primary image is the settled one and not a half-accumulated one. "Caught up" is the real-time bench's rule: the scene is at the camera, no brick waits for the ones under it, and the soft misses, counted now for this camera, are none.
 
@@ -62,14 +62,14 @@ duration = 8                                      # seconds from the key before 
 A **place** (`at`, or a `look` that is a place) is one of:
 
 - `{ lat, lon, height }`: degrees, degrees and metres over the ground (`from = "sea"`: over sea level).
-- `{ voxel = [x, y, z] }` or `{ brick = [x, y, z] }`: from the Planet's centre, as the generator's golden bricks give theirs (a brick is its centre, `×8 + 4` Voxels). Here the *direction* counts, with `height` metres over the ground there.
+- `{ voxel = [x, y, z] }` or `{ brick = [x, y, z] }`: from the Planet's centre, in the coordinates of the Planet the client draws (a brick is its centre, `×8 + 4` Voxels). The generator's golden bricks (`crates/planet-gen/tests/golden.rs`) are **not** places here: that test makes its Planet from its own seed (`0x5EED_B41A_2024`; the client's is `0xB4A7_A9AC`), and a golden brick's place is sea or a plain on the client's Planet. Here the *direction* counts, with `height` metres over the ground there.
 - `{ tour = "greatest range, noon" }`: where the look-dev tour's search of that name put its camera (as a `look`: what it aimed at). It follows the terrain whatever the generator makes. A name matches exactly, or by its only substring. A `height` of its own may be added. A shot the tour cannot find stops the run with its name and why (the tour's `MISSING`).
 
 A **look** is a place, or `{ bearing, pitch }`: degrees clockwise from north and degrees up from the horizon. The bearing is the look-dev tour's, so a bearing means one thing in `flythrough` and in `lookdev --look`; that frame's east (bearing 90) is toward *decreasing* longitude (longitude is `atan2(z, x)`, east is the pole crossed with the position). Looking at a place, which does not depend on it, is the way to look at a named direction.
 
 **How the camera moves.** Not as a spline through x, y, z (that would cut through the Planet on the hop from orbit to the ground). The position is a spline of the direction from the centre (renormalised) and of the height's logarithm (`asinh(height / 10 m)`), so a descent takes the same time for each factor of two; the way it looks is a spline of unit vectors with the horizon levelled to the local up. The direction, the look, the time and the cover are cubic Hermite with Catmull-Rom tangents over the real times of the keys; the height is a **monotone** cubic (it never goes lower between two keys than the lower of them, and is level at a key that it turns round, so a descent to a key 2 m over the ground does not swing under it on the way to the next); with `ease` the first and last key are at rest. Between keys the camera is kept `clearance` metres over the ground (a smooth maximum). Within a second of a key the clearance fades to the key's own height over the ground, at most `clearance`, so a key is drawn exactly where the script put it and the camera comes to a key 2 m over the ground by the ground's own height. Two keys whose looks are more than 150° apart are refused (the look is a spline of unit vectors, and two nearly opposite ones pass through nothing): put a key between them. A look within 2° of straight down (the orbit) is tilted off it so that the heading is defined. The time of day is not wrapped between keys: `0.9` to `1.1` runs through midnight to dawn.
 
-The starter `showcase.toml` is, in order: orbit, down to the continent, along the greatest range, the valley floor, a river to its mouth, the cliff coast, the lake, all as tour places.
+The starter `showcase.toml` is, in order: orbit, down to the continent, along the greatest range, the valley floor, a tilt up to the sky there (the peaks and the river mouth look nearly opposite ways, so the look turns up and over in two keys), a river to its mouth, the cliff coast, the lake, all as tour places. A test builds its `Flight` on the test Planet at every run (the keys that Planet has), and an ignored one on the real Planet checks the camera is over the ground at every frame of 60 a second: `cargo test --release -p client --bin client -- --ignored the_starter_path`.
 
 ## Look-dev shots by coordinates
 
@@ -80,12 +80,12 @@ client.exe lookdev --out sites-out --shots lookdev-sites.toml
 ```
 
 - `--at LAT,LON[,HEIGHT]`: degrees, degrees, metres over the ground (default 2 m); `--from sea` makes it over sea level.
-- `--at-brick X,Y,Z[,HEIGHT]`: the place under a brick coordinate (the generator's goldens).
+- `--at-brick X,Y,Z[,HEIGHT]`: the place under a brick coordinate of the client's Planet.
 - `--look BEARING[,PITCH]`: default north, level under 300 m, 25° down above.
 - `--sun DEGREES`: the sun's elevation (default 60, the tour's noon).
 - `--shots FILE`: a list of `[[shot]]` with `name`, `at` and `look` as above, and optionally `sun` and `haze`. `--at` and `--shots` may be mixed; each place is a shot. The usual `--size`, `--spp` and `--out` of `lookdev` apply (1280×720, 64 spp on the 4090).
 
-It writes, as the tour does, `NN-name/primary-settled.png` and `reference.png` for each shot and `shots.png`, the contact sheet. `lookdev-sites.toml` is #294's three golden sites, a Biome border (brick `[571715, -553954, -92504]`), a steep face (`[481729, -624666, 163397]`) and a summit (`[-280187, -526143, -554754]`), each at eye height and from 500 m.
+It writes, as the tour does, `NN-name/primary-settled.png` and `reference.png` for each shot and `shots.png`, the contact sheet. `lookdev-sites.toml` is three sites of the kinds that #294's goldens name, **found on the client's own map** (`record_the_showcase_sites`, an ignored test of `bench/lookdev/tour/sites.rs`; `the_recorded_sites_are_land_of_the_kind_they_name` holds them to it): a Biome border with another Biome within 150 m, the steepest face of the land (a slope over 30° on the Planet's own ground, 40 m run) and the highest summit (no point within 500 m higher), each at eye height and from 500 m. (The golden bricks themselves are of the golden test's seed and were open sea here; the file once held them.)
 
 ## What is not done
 

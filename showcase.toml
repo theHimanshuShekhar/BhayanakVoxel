@@ -43,6 +43,15 @@ look = { tour = "valley floor" }
 time = 0.55
 duration = 16
 
+# Tilt up from the valley floor to the sky: the peaks and the river mouth look nearly opposite ways, and the
+# look is a spline of directions that cannot turn more than 150 degrees between two keys (docs/showcase.md),
+# so it turns up and over in two.
+[[key]]
+at = { tour = "valley floor" }
+look = { bearing = 0, pitch = 75 }
+time = 0.57
+duration = 5
+
 # A river to its mouth: 120 m up, 1.2 km out to sea, looking at the water.
 [[key]]
 at = { tour = "river mouth" }

@@ -1213,9 +1213,8 @@ impl App {
                 self.spawn = Some(loaded.ground);
                 if let (Some(flight), Some(run)) = (loaded.flight, &self.flight_run) {
                     let (flight, render) = flight?;
-                    let map = loaded.map.clone();
-                    let ground =
-                        move |d: [f64; 3]| (map.elevation_at(d) / VOXELS_PER_METRE).max(0.0);
+                    let planet = Planet::from_shared_map(loaded.map.clone());
+                    let ground = move |d: [f64; 3]| showcase::places::ground_over_sea(&planet, d);
                     self.flying = Some(showcase::window::Playback::new(
                         flight,
                         render,

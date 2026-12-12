@@ -40,6 +40,8 @@ use super::run::Options;
 mod forests;
 mod sheet;
 mod shoot;
+#[cfg(test)]
+pub mod sites;
 mod world;
 
 /// The tour's own sun at noon, and at dusk (the sun 1 degree up), in degrees.

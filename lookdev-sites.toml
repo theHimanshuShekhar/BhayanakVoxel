@@ -1,38 +1,44 @@
-# The three golden sites of #294 (docs/terrain.md; `crates/planet-gen/tests/golden.rs`): a Biome border,
-# the steepest face of the map, and a summit above the snowline, each at eye height and from 500 m.
+# Three sites of the kinds #294's goldens name (docs/terrain.md; `crates/planet-gen/tests/golden.rs`) on
+# the client's own Planet (seed 0xB4A7A9AC): a Biome border, the steepest face of the land and the highest
+# summit, each at eye height and from 500 m. The golden bricks themselves are of the golden test's own
+# seed and are sea or plains here. Recorded by `record_the_showcase_sites` (an ignored test of
+# `bench/lookdev/tour/sites.rs`), held by `the_recorded_sites_are_land_of_the_kind_they_name`.
 #
 #   client lookdev --out DIR --shots lookdev-sites.toml        (the 4090: 1280x720, 64 spp)
 #   client lookdev --out DIR --shots lookdev-sites.toml --size 480x270 --spp 16    (a quick look)
-#
-# A `brick` here is the golden's brick coordinate: the shot is of the place under it, `height` metres over
-# the ground there.
 
+# biome 2 meets biome 1 (node 181), 493 m over the sea
 [[shot]]
 name = "biome border, eye height"
-at = { brick = [571715, -553954, -92504], height = 2 }
+at = { lat = -43.19561, lon = -18.64131, height = 2 }
 look = { bearing = 0, pitch = 0 }
 
+# biome 2 meets biome 1 (node 181), 493 m over the sea
 [[shot]]
 name = "biome border, 500 m"
-at = { brick = [571715, -553954, -92504], height = 500 }
+at = { lat = -43.19561, lon = -18.64131, height = 500 }
 look = { bearing = 0, pitch = -25 }
 
+# the steepest face of the 64 steepest nodes, a slope of 69 degrees at 2674 m over the sea
 [[shot]]
 name = "steep face, eye height"
-at = { brick = [481729, -624666, 163397], height = 2 }
+at = { lat = 37.37997, lon = 53.14018, height = 2 }
 look = { bearing = 0, pitch = 0 }
 
+# the steepest face of the 64 steepest nodes, a slope of 69 degrees at 2674 m over the sea
 [[shot]]
 name = "steep face, 500 m"
-at = { brick = [481729, -624666, 163397], height = 500 }
+at = { lat = 37.37997, lon = 53.14018, height = 500 }
 look = { bearing = 0, pitch = -25 }
 
+# the highest of the map, 7985 m over the sea
 [[shot]]
 name = "summit, eye height"
-at = { brick = [-280187, -526143, -554754], height = 2 }
+at = { lat = 44.04424, lon = 42.40186, height = 2 }
 look = { bearing = 0, pitch = 0 }
 
+# the highest of the map, 7985 m over the sea
 [[shot]]
 name = "summit, 500 m"
-at = { brick = [-280187, -526143, -554754], height = 500 }
+at = { lat = 44.04424, lon = 42.40186, height = 500 }
 look = { bearing = 0, pitch = -25 }

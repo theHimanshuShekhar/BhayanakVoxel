@@ -351,7 +351,7 @@ mod tests {
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../showcase.toml"))
                 .unwrap();
         let script = Script::parse(&text).unwrap();
-        assert_eq!(script.key.len(), 7);
+        assert_eq!(script.key.len(), 8);
         assert_eq!(script.tour_names().len(), 7);
         assert!(script.render().is_ok());
     }

@@ -11,6 +11,14 @@ use super::script::{Above, Places};
 /// there does not see the difference.
 const GROUND_DETAIL_BELOW: f64 = 200.0;
 
+/// The Planet's own ground over the sea at a unit direction, in metres, with the detail that the map
+/// leaves out (a camera 2 m over the ground is under it if the map's height is used), and not under the
+/// sea: what the camera keeps its clearance over.
+pub fn ground_over_sea(planet: &planet_gen::planet::Planet, d: V3) -> f64 {
+    let at: V3 = d.map(|c| c * f64::from(planet.radius()));
+    (planet.ground_height(at) / brick_store::VOXELS_PER_METRE).max(0.0)
+}
+
 /// A Planet's places, and the tour's shots found on it if any key asked for them.
 pub struct PlanetPlaces<'a> {
     pub world: &'a World<'a>,
@@ -36,10 +44,10 @@ impl<'a> PlanetPlaces<'a> {
         Self { world, reports }
     }
 
-    /// The map's height above sea level at a unit direction, in metres: what the camera keeps its
-    /// clearance over.
+    /// The ground's height above sea level at a unit direction, in metres (see [`ground_over_sea`]):
+    /// what the camera keeps its clearance over.
     pub fn ground(&self) -> impl Fn(V3) -> f64 + '_ {
-        |d| self.world.height(d).max(0.0)
+        |d| ground_over_sea(self.world.planet, d)
     }
 
     /// How many metres `position` (Voxels from the centre) is over the Planet's own ground, with its
@@ -90,5 +98,91 @@ impl Places for PlanetPlaces<'_> {
             .map_err(|why| format!("the tour's {:?} is not on this Planet: {why}", report.name))?;
         let spot = if target { found.target } else { found.camera };
         Ok(spot.resolve(self.world))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use planet_gen::planet::Planet;
+    use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
+
+    use super::super::flight::Flight;
+    use super::super::script::Script;
+    use super::*;
+
+    /// The starter path (`showcase.toml`) on `planet`: every place found, a flight built from them (the
+    /// looks turn less than the flight allows between keys), and the camera over the Planet's own
+    /// ground at every frame of `fps`, sampled the way the offline mode draws them. Returns the flight's
+    /// length in seconds and the lowest the camera was over the ground, in metres.
+    ///
+    /// With `only_found`, the keys at places that this Planet has not got (the test Planet has no cliff
+    /// 400 m high) are left out, and what is left is flown.
+    fn fly_the_starter(
+        planet: &Planet,
+        fps: u32,
+        only_found: bool,
+    ) -> Result<(f64, f64, usize), String> {
+        let text =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../showcase.toml"))
+                .map_err(|e| e.to_string())?;
+        let mut script = Script::parse(&text)?;
+        let world = World::new(planet, machine::bulk_threads());
+        let places = PlanetPlaces::new(&world, true);
+        if only_found {
+            let there = |spot: &super::super::script::Spot| {
+                spot.tour.as_deref().is_none_or(|name| {
+                    places.tour(name, false).is_ok() && places.tour(name, true).is_ok()
+                })
+            };
+            script.key.retain(|k| there(&k.at) && there(&k.look));
+            script.key[0].duration = None;
+        }
+        let keys = script.resolve(&places)?;
+        let flight = Flight::new(&keys, script.settings(&places))?;
+        let ground = places.ground();
+        let mut lowest = f64::MAX;
+        for n in 0..flight.frames(fps) {
+            let pose = flight.pose_at(flight.frame_time(n, fps), Some(&ground));
+            lowest = lowest.min(places.over_ground(pose.position));
+        }
+        Ok((flight.duration(), lowest, keys.len()))
+    }
+
+    /// The path that ships can never again be one that its own flight refuses (it was, at #385's first
+    /// run on the 4090: two keys looked 169 degrees apart), on the test Planet, where the tour finds
+    /// what it can. A place that the test Planet has not got is the tour's MISSING and stops the
+    /// test with its name, so this holds the starter to the tour's shots that every Planet has.
+    #[test]
+    fn the_starter_path_is_a_flight_that_stays_over_the_ground_on_the_test_planet() {
+        let planet = Planet::new(WorldMap::with_radius(
+            crate::SEED,
+            TEST_MAP_SIZE,
+            TEST_RADIUS,
+        ));
+        let (seconds, lowest, keys) =
+            fly_the_starter(&planet, 10, true).expect("the starter is a flight");
+        eprintln!(
+            "the starter on the test Planet: {keys} keys, {seconds:.0} s, lowest {lowest:.1} m over the ground"
+        );
+        assert!(
+            keys >= 4,
+            "only {keys} of the starter's keys are on the test Planet"
+        );
+        assert!(lowest >= 0.0, "the camera is {lowest} m under the ground");
+    }
+
+    /// The same on the real Planet, at the 60 frames a second of the starter, which is the 4090's run
+    /// in miniature.
+    #[test]
+    #[ignore = "makes the 320 km world map (25 s cold, from the cache after) and runs the tour's searches"]
+    fn the_starter_path_is_a_flight_that_stays_over_the_ground_on_the_real_planet() {
+        let planet = Planet::new(crate::world_map().0);
+        let (seconds, lowest, keys) =
+            fly_the_starter(&planet, 60, false).expect("the starter is a flight");
+        assert_eq!(keys, 8, "every key of the starter is on the real Planet");
+        eprintln!(
+            "the starter on the real Planet: {seconds:.0} s, lowest {lowest:.1} m over the ground"
+        );
+        assert!(lowest >= 0.0, "the camera is {lowest} m under the ground");
     }
 }

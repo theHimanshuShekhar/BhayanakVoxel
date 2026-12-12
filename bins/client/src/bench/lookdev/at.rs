@@ -5,9 +5,10 @@
 //!
 //! - `--at LAT,LON[,HEIGHT]`: degrees, degrees and metres over the ground (default 2 m, eye height); `--from
 //!   sea` makes the height over sea level.
-//! - `--at-brick X,Y,Z[,HEIGHT]`: the place under a brick coordinate, which is how the generator's
-//!   goldens give theirs (#294's three sites are in `lookdev-sites.toml`): the brick's direction from the
-//!   Planet's centre, at a height over the ground there. The brick itself is in the strata.
+//! - `--at-brick X,Y,Z[,HEIGHT]`: the place under a brick coordinate of the client's Planet: the brick's
+//!   direction from the Planet's centre, at a height over the ground there. (The generator's golden bricks
+//!   are of the golden test's own seed, not this Planet's.) The three sites of `lookdev-sites.toml` are
+//!   found on the client's map by `tour/sites.rs`.
 //! - `--look BEARING[,PITCH]`: degrees clockwise from north and degrees up (default: north, level at eye
 //!   height, 25 degrees down from 300 m up).
 //! - `--sun DEGREES`: the sun's elevation (default 60, the tour's noon).
@@ -186,8 +187,7 @@ fn haze_for(metres: f64) -> f32 {
 /// A shot found: where the camera is and what it looks at, in the tour's terms.
 pub fn found(shot: &Shot, places: &dyn Places) -> Result<Found, String> {
     let mut at = shot.at.clone();
-    // A brick or a voxel is the place under it, at a height over the ground (the generator's goldens
-    // are in the strata).
+    // A brick or a voxel is the place under it, at a height over the ground.
     let point = at
         .voxel
         .or_else(|| at.brick.map(|b| b.map(|c| f64::from(c * BRICK_SIZE) + 4.0)));
@@ -440,6 +440,67 @@ mod tests {
         let mut r = Request::default();
         assert!(r.flag("--at", &mut |_| Ok("1".to_string())).is_err());
         assert!(!r.flag("--out", &mut |_| Ok("x".to_string())).unwrap());
+    }
+
+    /// The three sites of `lookdev-sites.toml` are land of the kind they name, on the real map and
+    /// read as the generator reads it: the summit is a local top of the map and high, the steep face a
+    /// slope of over 30 degrees on the Planet's own ground, and the Biome border has another Biome
+    /// within 150 m. (#294's golden bricks are of the golden test's seed, not the client's, and were
+    /// sea here: the file once held them.)
+    #[test]
+    #[ignore = "makes the 320 km world map (25 s cold, from the cache after)"]
+    fn the_recorded_sites_are_land_of_the_kind_they_name() {
+        use crate::bench::lookdev::tour::sites::{SLOPE_BASE_M, ground_m, slope_degrees};
+        let planet = Planet::new(crate::world_map().0);
+        let world = World::new(&planet, machine::bulk_threads());
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../lookdev-sites.toml"
+        ))
+        .unwrap();
+        let list: List = toml::from_str(&text).unwrap();
+        assert_eq!(list.shot.len(), 6);
+        let peak_m = f64::from(world.map.relief().peak) / brick_store::VOXELS_PER_METRE;
+        let mut kinds = Vec::new();
+        for shot in &list.shot {
+            let name = shot.name.clone().unwrap();
+            let (lat, lon) = (
+                shot.at.lat.expect("a latitude").to_radians(),
+                shot.at.lon.expect("a longitude").to_radians(),
+            );
+            let d = [lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin()];
+            let height = ground_m(&world, d);
+            assert!(height > 20.0, "{name}: {height} m over the sea: not land");
+            let ring =
+                |km: f64| (0..12).map(move |n| (f64::from(n) * std::f64::consts::TAU / 12.0, km));
+            if name.starts_with("summit") {
+                let top = world.height(d);
+                assert!(
+                    top > 0.5 * peak_m,
+                    "{name}: {top} m is not high (the peak is {peak_m} m)"
+                );
+                for (bearing, km) in ring(0.25).chain(ring(0.5)) {
+                    let around = world.height(world.walk(d, bearing, km));
+                    assert!(
+                        around <= top + 1.0,
+                        "{name}: {around} m at {km} km is above the summit's {top} m"
+                    );
+                }
+            } else if name.starts_with("steep face") {
+                let slope = slope_degrees(&world, d, SLOPE_BASE_M, &|p| ground_m(&world, p));
+                assert!(slope > 30.0, "{name}: a slope of only {slope} degrees");
+            } else if name.starts_with("biome border") {
+                let here = world.map.sample(d).biome;
+                let other = ring(0.15).any(|(bearing, km)| {
+                    world.map.sample(world.walk(d, bearing, km)).biome != here
+                });
+                assert!(other, "{name}: one Biome for 150 m all round");
+            } else {
+                panic!("{name}: of no known kind");
+            }
+            kinds.push(name);
+        }
+        assert_eq!(kinds.len(), 6);
     }
 
     /// A shot that names a place the tour does not have is reported as missing, with its place in the

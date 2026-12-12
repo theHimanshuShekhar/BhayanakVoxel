@@ -89,8 +89,8 @@ Reference view at sun elevations of -12, -4, 0, 8, 25 and 60 degrees, untinted a
 --untinted: the other sheets (and the stills) with the physical atmosphere and no hero tint\n  \
 --at LAT,LON[,HEIGHT] | --at-brick X,Y,Z[,HEIGHT] [--look BEARING[,PITCH]] [--sun DEGREES] [--from ground|sea] | --shots FILE.toml (#364):\n  \
 instead of all of the above, the Primary image (settled) and the Reference at those places (HEIGHT in metres over the\n  \
-ground, 2 by default; a brick is the place under it, as the generator's golden bricks are given). --at and --at-brick repeat.\n  \
-The three sites of #294 are in lookdev-sites.toml: client lookdev --out DIR --shots lookdev-sites.toml. See docs/showcase.md\n  \
+ground, 2 by default; a brick is the place under it, of the client's Planet). --at and --at-brick repeat.\n  \
+The three sites (a Biome border, the steepest face, the highest summit) are in lookdev-sites.toml: client lookdev --out DIR --shots lookdev-sites.toml. See docs/showcase.md\n  \
 --tour (#288): instead of all of the above, the tour of shots that every terrain step is judged by: each shot\n  \
 searches the world map for its feature (orbit, a range, a valley floor, a canyon rim, a crystal cave...) and\n  \
 frames it; a shot whose feature is not there is reported and the tour goes on. Writes tour.png (a sheet), a PNG of\n  \
