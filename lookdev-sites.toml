@@ -1,0 +1,38 @@
+# The three golden sites of #294 (docs/terrain.md; `crates/planet-gen/tests/golden.rs`): a Biome border,
+# the steepest face of the map, and a summit above the snowline, each at eye height and from 500 m.
+#
+#   client lookdev --out DIR --shots lookdev-sites.toml        (the 4090: 1280x720, 64 spp)
+#   client lookdev --out DIR --shots lookdev-sites.toml --size 480x270 --spp 16    (a quick look)
+#
+# A `brick` here is the golden's brick coordinate: the shot is of the place under it, `height` metres over
+# the ground there.
+
+[[shot]]
+name = "biome border, eye height"
+at = { brick = [571715, -553954, -92504], height = 2 }
+look = { bearing = 0, pitch = 0 }
+
+[[shot]]
+name = "biome border, 500 m"
+at = { brick = [571715, -553954, -92504], height = 500 }
+look = { bearing = 0, pitch = -25 }
+
+[[shot]]
+name = "steep face, eye height"
+at = { brick = [481729, -624666, 163397], height = 2 }
+look = { bearing = 0, pitch = 0 }
+
+[[shot]]
+name = "steep face, 500 m"
+at = { brick = [481729, -624666, 163397], height = 500 }
+look = { bearing = 0, pitch = -25 }
+
+[[shot]]
+name = "summit, eye height"
+at = { brick = [-280187, -526143, -554754], height = 2 }
+look = { bearing = 0, pitch = 0 }
+
+[[shot]]
+name = "summit, 500 m"
+at = { brick = [-280187, -526143, -554754], height = 500 }
+look = { bearing = 0, pitch = -25 }

@@ -1763,20 +1763,20 @@ pub fn exit_code(report: &RealTimeReport, no_fail: bool) -> u8 {
 
 /// A world right after the spawn: the Guard held and the rest waiting for the loader, with real
 /// workers and a real scene thread, and what is known of it.
-struct Built {
-    world: World,
+pub(crate) struct Built {
+    pub(crate) world: World,
     /// The server's end of the world's link: held so that it stays connected, and never read.
     _server: ServerEnd,
-    setup: Setup,
+    pub(crate) setup: Setup,
     /// The generator's artificial cost of a brick, if the run has one (`--gen-extra-us`, #242): the
     /// run reads what it charged from it at the end.
     extra: Option<Arc<ExtraCost>>,
 }
 
 /// What a run needs to know of the world it is on.
-struct Setup {
-    spawn: Camera,
-    d0: f64,
+pub(crate) struct Setup {
+    pub(crate) spawn: Camera,
+    pub(crate) d0: f64,
     start: Start,
     /// What the store may hold before eviction starts.
     store_limit: usize,
@@ -1791,11 +1791,11 @@ struct Setup {
     guard: Duration,
     guard_cells: (usize, usize),
     /// The world map of the run, with its relief, for the report of its ground.
-    map: Arc<WorldMap>,
+    pub(crate) map: Arc<WorldMap>,
 }
 
 /// The Planet of the client, at full size: made as `main.rs` makes it.
-fn build_full(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
+pub(crate) fn build_full(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
     eprintln!("real time: making the world map (read from the cache if it is there)...");
     let (map, world_map) = crate::world_map();
     let map = hooks.relief(map);
@@ -1845,7 +1845,7 @@ fn build_full(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
 }
 
 /// The test Planet, with threads: what `--short` runs, as a smoke test of the mode.
-fn build_test(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
+pub(crate) fn build_test(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
     let began = Instant::now();
     let extra = hooks.extra();
     let TestPlanet {

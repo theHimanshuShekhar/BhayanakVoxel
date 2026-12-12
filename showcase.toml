@@ -1,0 +1,68 @@
+# The starter showcase path (#364): `client flythrough showcase.toml` (docs/showcase.md).
+#
+# Its places are the look-dev tour's found places (`tour = "..."`, docs/terrain.md "The look-dev
+# tour"), so the path follows the terrain whatever the generator makes: orbit, down to the continent,
+# along the greatest range, the valley floor, a river to its mouth, the cliff coast and the lake.
+# A shot the tour cannot find on the Planet stops the run with its name and why.
+#
+# Add stops as the demo's features land (forests, falls, volcanoes: the tour's own searches for them
+# are `volcano`, `sky island` and so on): a key is a place, a way to look, and what the sky does there.
+
+[flight]
+fps = 60
+size = [1920, 1080]
+weather = "cumulus"   # the clouds that `cover` is of
+clearance = 30        # metres of ground the camera keeps between keys (not at them)
+
+# Orbit: the Planet whole from 2.3 radii, the biggest continent facing the camera.
+[[key]]
+at = { tour = "orbit" }
+look = { tour = "orbit" }
+time = 0.45
+cover = 0.35
+
+# Down to the continent: 30 km up, looking north across it.
+[[key]]
+at = { tour = "30 km over the continent" }
+look = { tour = "30 km over the continent" }
+time = 0.5
+cover = 0.35
+duration = 14
+
+# Along the greatest range, 5 km up, aimed at its highest peak.
+[[key]]
+at = { tour = "greatest range, noon" }
+look = { tour = "greatest range, noon" }
+cover = 0.4
+duration = 14
+
+# The valley floor, at eye height, looking up at the peaks.
+[[key]]
+at = { tour = "valley floor" }
+look = { tour = "valley floor" }
+time = 0.55
+duration = 16
+
+# A river to its mouth: 120 m up, 1.2 km out to sea, looking at the water.
+[[key]]
+at = { tour = "river mouth" }
+look = { tour = "river mouth" }
+time = 0.6
+cover = 0.3
+duration = 16
+
+# The cliff coast, 80 m up, 1.2 km offshore.
+[[key]]
+at = { tour = "cliff coast" }
+look = { tour = "cliff coast" }
+time = 0.66
+cover = 0.45
+duration = 14
+
+# The lake, 500 m over its shore, looking across it, in the evening light.
+[[key]]
+at = { tour = "lake" }
+look = { tour = "lake" }
+time = 0.72
+cover = 0.4
+duration = 16

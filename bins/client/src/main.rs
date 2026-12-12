@@ -466,6 +466,9 @@ struct Loaded {
     sea: f64,
     /// The world map the Planet was made from: the bench reports the ground of its paths from it.
     map: std::sync::Arc<WorldMap>,
+    /// The flight of `client flythrough`, with its places found on this Planet, or why it cannot be flown
+    /// (#364). None in the game.
+    flight: Option<Result<(showcase::flight::Flight, showcase::script::Render), String>>,
 }
 
 /// The Planet's spawn ring as the client and the in-process server each hold it, before the
@@ -835,18 +838,29 @@ fn load(
         guard_cells,
         sea: planet.sea_radius(),
         map: planet.shared_map(),
+        flight: None,
     })
 }
 
 /// Generates the Planet and packs it for the GPU. The world map takes about 25 seconds on eight
 /// cores in a release build (several times that in debug), so this runs on its own threads while
 /// the window is already up.
+#[cfg(test)]
 fn load_planet() -> Loaded {
+    load_planet_for(None)
+}
+
+/// [`load_planet`], with a flythrough script's places to find on it (#364).
+fn load_planet_for(script: Option<std::path::PathBuf>) -> Loaded {
     let (map, _) = world_map();
     let water = game_tier();
     eprintln!("water tier: {water:?}");
-    load(map, SPAWN_REACH, None, water)
-        .expect("the ground around the spawn fits the rings' buffers")
+    let mut loaded = load(map, SPAWN_REACH, None, water)
+        .expect("the ground around the spawn fits the rings' buffers");
+    // The flight's places are found here, on the loading thread, once the map is made: the tour's
+    // searches take a few seconds and the window is not waiting on them.
+    loaded.flight = script.map(|path| showcase::window::flight_of(&path, loaded.map.clone()));
+    loaded
 }
 
 /// The full-size world map of the client's seed: read from the cache folder if it was made there
@@ -917,6 +931,12 @@ struct App {
     water: weather::WaterControls,
     camera: Camera,
     fly: Fly,
+    /// `client flythrough`: the script to fly (None in the game), and the flight once the Planet is
+    /// there to find its places on (#364).
+    flight_run: Option<showcase::WindowRun>,
+    flying: Option<showcase::window::Playback>,
+    /// The flythrough has played to its end: the window closes.
+    finished: bool,
     /// Walking as the character (the default), or flying the camera through everything as a
     /// debug aid (noclip, `N`).
     walking: bool,
@@ -1015,11 +1035,12 @@ fn upload(
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(flight_run: Option<showcase::WindowRun>) -> Self {
         let (sender, receiver) = mpsc::channel();
+        let script = flight_run.as_ref().map(|run| run.script.clone());
         std::thread::spawn(move || {
             // The window may be gone before the Planet is ready; that is fine.
-            let _ = sender.send(load_planet());
+            let _ = sender.send(load_planet_for(script));
         });
         let settings_path = settings::path();
         let settings = settings_path
@@ -1053,6 +1074,9 @@ impl App {
             water: weather::WaterControls::starting_at(WaterPin::of_the_run()),
             camera: spawn_camera([0.0, 0.0, f64::from(WORLD_RADIUS)]),
             fly: Fly::default(),
+            flight_run,
+            flying: None,
+            finished: false,
             walking: true,
             clock: FixedTimestep::new(Duration::from_secs(1) / TICK_RATE_HZ, MAX_TICKS_PER_FRAME),
             spawn: None,
@@ -1180,6 +1204,20 @@ impl App {
                     self.day.clock_mut().set_time_of_day(fit.start_time());
                 }
                 self.spawn = Some(loaded.ground);
+                if let (Some(flight), Some(run)) = (loaded.flight, &self.flight_run) {
+                    let (flight, render) = flight?;
+                    let map = loaded.map.clone();
+                    let ground =
+                        move |d: [f64; 3]| (map.elevation_at(d) / VOXELS_PER_METRE).max(0.0);
+                    self.flying = Some(showcase::window::Playback::new(
+                        flight,
+                        render,
+                        fit,
+                        run.warm,
+                        run.hide_ui,
+                        Box::new(ground),
+                    ));
+                }
                 self.world = Some(world);
                 self.filling_since = Some(Instant::now());
                 self.clock =
@@ -1347,7 +1385,11 @@ impl App {
         let Some(world) = &mut self.world else {
             return Ok(());
         };
-        let update = world.recentre(self.camera.position)?;
+        // A flight tells the loader where the camera is going, which it knows and need not measure.
+        let update = match &self.flying {
+            Some(flying) => world.recentre_moving(self.camera.position, flying.velocity())?,
+            None => world.recentre(self.camera.position)?,
+        };
         self.show(update)
     }
 
@@ -1375,6 +1417,45 @@ impl App {
             self.filling_since = None;
         }
         Ok(())
+    }
+
+    /// One frame of the flythrough (#364): the camera, the sky, the Weather and the water at the
+    /// script's time; and what the streaming did at that camera, for the flight to wait for or to say.
+    fn fly_the_script(&mut self, dt: f64) {
+        let (Some(flying), Some(world)) = (&mut self.flying, &self.world) else {
+            return;
+        };
+        let pose = flying.pose();
+        self.camera = pose.camera();
+        let position = self.camera.position;
+        let loader = world.loader().unwrap_or_default();
+        let streaming = showcase::window::Streaming {
+            caught_up: world.caught_up(position)
+                && world.waiting() + world.rebanding() == 0
+                && loader.pending == 0,
+            lag_metres: world.lag(position) / VOXELS_PER_METRE,
+            queued: loader.pending,
+        };
+        let t = flying.time();
+        let render = flying.render();
+        let weather = pose.cover.map_or(render::Weather::Clear, |cover| {
+            render::Weather::Override(
+                render::WeatherOverride::new(render.regime)
+                    .with_cover(cover)
+                    .at_time(t),
+            )
+        });
+        if let Some(renderer) = &mut self.renderer {
+            let latitude = latitude_degrees(position);
+            let drive = flying.sky(&pose, latitude);
+            renderer.set_day_sky(drive.sky, drive.jumped);
+            renderer.set_water_time(t);
+            renderer.set_weather(weather);
+        }
+        if flying.advance(dt, streaming) {
+            eprintln!("flythrough: finished");
+            self.finished = true;
+        }
     }
 
     /// Selects the bricks again for a LOD bias of `bias`, and copies the result to the GPU.
@@ -1680,11 +1761,13 @@ impl App {
         used_by_overlay: bool,
     ) {
         if action == Action::ToggleOverlay {
-            if pressed
-                && !repeat
-                && let Some(gui) = &mut self.gui
-            {
-                gui.visible = !gui.visible;
+            if pressed && !repeat {
+                if let Some(flying) = &mut self.flying {
+                    // A flythrough's UI is all of it or none (the hotbar too).
+                    flying.hide_ui = !flying.hide_ui;
+                } else if let Some(gui) = &mut self.gui {
+                    gui.visible = !gui.visible;
+                }
             }
         } else if pressed
             && !repeat
@@ -1866,7 +1949,9 @@ impl ApplicationHandler for App {
                     .as_secs_f64()
                     .min(MAX_FRAME_TIME);
                 self.last_frame = now;
-                if self.walking {
+                if self.flying.is_some() {
+                    self.fly_the_script(dt);
+                } else if self.walking {
                     if let Err(err) = self.walk(dt) {
                         self.error = Some(err);
                         event_loop.exit();
@@ -1884,25 +1969,38 @@ impl ApplicationHandler for App {
                     }
                 }
                 let span = self.cpu.start();
-                if let Err(err) = self.dig_step(dt) {
+                if self.flying.is_none()
+                    && let Err(err) = self.dig_step(dt)
+                {
                     self.error = Some(err);
                     event_loop.exit();
                 }
                 self.cpu.finish(Row::Dig, span, 0.0);
                 let span = self.cpu.start();
-                self.aim();
+                if self.flying.is_none() {
+                    self.aim();
+                }
                 self.cpu.finish(Row::Aim, span, 0.0);
                 // Before the scene is brought up to date, so that what the overlay changes (the
                 // sun, the bias, the mode) is seen by the frame that follows it, not the next.
                 // What it says of loading is as of the frame before.
                 let span = self.cpu.start();
-                let overlay = self.run_overlay();
+                // A flythrough with the UI hidden draws none of it.
+                let overlay = if self.flying.as_ref().is_some_and(|f| f.hide_ui) {
+                    None
+                } else {
+                    self.run_overlay()
+                };
                 self.cpu.finish(Row::Egui, span, 0.0);
                 let scene_started = Instant::now();
-                self.step_day(dt);
-                self.weather.step(dt);
+                if self.flying.is_none() {
+                    self.step_day(dt);
+                    self.weather.step(dt);
+                }
                 if let Some(renderer) = &mut self.renderer {
-                    renderer.set_weather(self.weather.weather());
+                    if self.flying.is_none() {
+                        renderer.set_weather(self.weather.weather());
+                    }
                     // The water's wind and tier: the debug keys', or `BHAYANAK_WATER_TIER`'s pin.
                     renderer.set_water_wind(self.water.wind());
                     renderer.pin_water_tier(self.water.tier());
@@ -1953,6 +2051,9 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.finished {
+            event_loop.exit();
+        }
         if let Err(err) = self.poll_loading().and_then(|()| self.poll_server()) {
             self.error = Some(err);
             event_loop.exit();
@@ -1993,15 +2094,24 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         default_bias()
     );
     let mut args = args.into_iter();
+    let mut flight_run = None;
     match args.next().as_deref() {
         Some("bench") => return Ok(bench::main(args)),
         Some("lookdev") => return Ok(bench::lookdev::main(args)),
         Some("map-build") => return Ok(mapbuild::main(args)),
+        Some("flythrough") => match showcase::parse(args) {
+            Ok(showcase::Command::Offline(run)) => return Ok(showcase::main_offline(&run)),
+            Ok(showcase::Command::Window(run)) => flight_run = Some(run),
+            Err(message) => {
+                eprintln!("{message}");
+                return Ok(ExitCode::FAILURE);
+            }
+        },
         _ => {}
     }
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
+    let mut app = App::new(flight_run);
     event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(ExitCode::SUCCESS), Err)
 }

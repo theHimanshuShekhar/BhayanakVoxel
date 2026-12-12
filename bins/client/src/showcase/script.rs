@@ -8,6 +8,8 @@
 //! weather = "cumulus"         # cumulus, deck, tower or sea: the clouds that `cover` is of
 //! clearance = 30              # metres the camera keeps over the ground (default 30; 0 for none)
 //! ease = true                 # start and end at rest (default true)
+//! settle = 32                 # frames of a still camera each offline frame is drawn over
+//! scale = 1.0                 # the share of the frame traced; 0.5 is the game's, the upscaler does the rest
 //!
 //! [[key]]
 //! at = { lat = 12.5, lon = -40.0, height = 2.0 }   # metres over the ground (from = "sea": over sea level)
@@ -62,6 +64,9 @@ pub struct FlightDef {
     pub date: Option<u32>,
     /// Frames of a still camera that an offline frame is drawn over (default 32, the look-dev's).
     pub settle: Option<u32>,
+    /// The share of the frame traced (0.25 to 1, default 1): below 1 the upscaler fills in the rest, as
+    /// the game does at 0.5.
+    pub scale: Option<f32>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -109,6 +114,9 @@ pub struct Render {
     pub regime: render::Regime,
     pub date: Option<u32>,
     pub settle: u32,
+    /// The share of the frame's width and height that is traced, the rest by the upscaler (1: all,
+    /// the default for a video; 0.5 is the game's).
+    pub scale: f32,
 }
 
 impl Script {
@@ -148,9 +156,8 @@ impl Script {
         let f = &self.flight;
         let regime = match &f.weather {
             None => render::Regime::Cumulus,
-            Some(name) => render::Regime::from_name(name).ok_or_else(|| {
-                format!("weather is cumulus, deck, tower or sea, not {name:?}")
-            })?,
+            Some(name) => render::Regime::from_name(name)
+                .ok_or_else(|| format!("weather is cumulus, deck, tower or sea, not {name:?}"))?,
         };
         let size = f.size.unwrap_or([1920, 1080]);
         let fps = f.fps.unwrap_or(60);
@@ -163,8 +170,13 @@ impl Script {
                 render::daylight::YEAR_DAYS - 1
             ));
         }
+        let scale = f.scale.unwrap_or(1.0);
+        if !(0.25..=1.0).contains(&scale) {
+            return Err(format!("scale is 0.25 to 1, not {scale}"));
+        }
         Ok(Render {
             fps,
+            scale,
             size: (size[0], size[1]),
             regime,
             date: f.date,
@@ -236,11 +248,16 @@ pub fn place(spot: &Spot, places: &dyn Places, target: bool) -> Result<V3, Strin
         return Err("a place is one of lat and lon, voxel, brick, or tour".into());
     }
     if spot.height.is_some() && (spot.voxel.is_some() || spot.brick.is_some()) {
-        return Err("a height goes with lat and lon, or with a tour place; voxel and brick are points".into());
+        return Err(
+            "a height goes with lat and lon, or with a tour place; voxel and brick are points"
+                .into(),
+        );
     }
     let finite = |v: [f64; 3]| v.iter().all(|c| c.is_finite());
     if let Some(v) = spot.voxel {
-        return finite(v).then_some(v).ok_or_else(|| "voxel is finite numbers".to_string());
+        return finite(v)
+            .then_some(v)
+            .ok_or_else(|| "voxel is finite numbers".to_string());
     }
     if let Some(b) = spot.brick {
         // The middle of the brick.
@@ -259,7 +276,9 @@ pub fn place(spot: &Spot, places: &dyn Places, target: bool) -> Result<V3, Strin
         return Err("lat and lon go together".into());
     };
     if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
-        return Err(format!("lat is -90 to 90 and lon is -180 to 180, not {lat}, {lon}"));
+        return Err(format!(
+            "lat is -90 to 90 and lon is -180 to 180, not {lat}, {lon}"
+        ));
     }
     let height = spot.height.unwrap_or(2.0);
     Ok(places.lat_lon(lat, lon, height, above))
@@ -284,15 +303,20 @@ fn frame(d: V3) -> (V3, V3) {
             a[0] * b[1] - a[1] * b[0],
         ]
     };
-    let reference = if d[1].abs() > 0.99 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let reference = if d[1].abs() > 0.99 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let east = unit(cross(reference, d));
     (east, cross(d, east))
 }
 
 /// The direction to look from `from`: at a place, or along a bearing and a pitch.
-fn look(spot: &Spot, from: V3, places: &dyn Places) -> Result<V3, String> {
+pub fn look(spot: &Spot, from: V3, places: &dyn Places) -> Result<V3, String> {
     if spot.bearing.is_some() || spot.pitch.is_some() {
-        if spot.lat.is_some() || spot.voxel.is_some() || spot.brick.is_some() || spot.tour.is_some() {
+        if spot.lat.is_some() || spot.voxel.is_some() || spot.brick.is_some() || spot.tour.is_some()
+        {
             return Err("look is a place or a bearing and a pitch, not both".into());
         }
         let (bearing, pitch) = (
@@ -316,6 +340,18 @@ fn look(spot: &Spot, from: V3, places: &dyn Places) -> Result<V3, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The starter path that ships is a valid script, and every key has a duration or is the first.
+    #[test]
+    fn the_starter_showcase_parses() {
+        let text =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../showcase.toml"))
+                .unwrap();
+        let script = Script::parse(&text).unwrap();
+        assert_eq!(script.key.len(), 7);
+        assert_eq!(script.tour_names().len(), 7);
+        assert!(script.render().is_ok());
+    }
 
     /// A smooth sphere of 6.4 million Voxels, with no ground, and two shots of a tour.
     struct Sphere;
@@ -373,7 +409,10 @@ mod tests {
         let s = Script::parse(SCRIPT).unwrap();
         assert_eq!(s.key.len(), 3);
         let r = s.render().unwrap();
-        assert_eq!((r.fps, r.size, r.regime), (30, (640, 360), render::Regime::Deck));
+        assert_eq!(
+            (r.fps, r.size, r.regime),
+            (30, (640, 360), render::Regime::Deck)
+        );
         assert_eq!(r.settle, 32);
         assert_eq!(s.tour_names(), ["range"]);
         assert_eq!(s.settings(&Sphere).clearance_m, 0.0);
@@ -382,19 +421,32 @@ mod tests {
 
     #[test]
     fn the_defaults_are_a_1080p_60_cumulus_with_clearance_and_easing() {
-        let s = Script::parse("[[key]]\nat = { lat = 1, lon = 2 }\nlook = { bearing = 0 }\n").unwrap();
+        let s =
+            Script::parse("[[key]]\nat = { lat = 1, lon = 2 }\nlook = { bearing = 0 }\n").unwrap();
         let r = s.render().unwrap();
-        assert_eq!((r.fps, r.size, r.regime), (60, (1920, 1080), render::Regime::Cumulus));
+        assert_eq!(
+            (r.fps, r.size, r.regime),
+            (60, (1920, 1080), render::Regime::Cumulus)
+        );
         assert_eq!(s.settings(&Sphere).clearance_m, 30.0);
     }
 
     #[test]
     fn keys_resolve_to_times_places_and_directions() {
         let keys = Script::parse(SCRIPT).unwrap().resolve(&Sphere).unwrap();
-        assert_eq!(keys.iter().map(|k| k.at).collect::<Vec<_>>(), [0.0, 6.0, 10.5]);
+        assert_eq!(
+            keys.iter().map(|k| k.at).collect::<Vec<_>>(),
+            [0.0, 6.0, 10.5]
+        );
         // The first looks at the centre from 5 000 km up: straight down.
         let up = unit(keys[0].position);
-        assert!(keys[0].forward.iter().zip(up).all(|(f, u)| (f + u).abs() < 1e-9));
+        assert!(
+            keys[0]
+                .forward
+                .iter()
+                .zip(up)
+                .all(|(f, u)| (f + u).abs() < 1e-9)
+        );
         // The second is the tour's direction at 800 m, aimed at the tour's aim.
         let (lat, lon) = lat_lon(unit(keys[1].position));
         assert!((lat - 10.0).abs() < 1e-9 && (lon - 20.0).abs() < 1e-9);
@@ -433,14 +485,30 @@ mod tests {
         assert!(err("").contains("no [[key]]") || err("").contains("missing"));
         assert!(err(&format!("[[key]]\n{at}[[key]]\n{at}")).contains("key 2 needs a duration"));
         assert!(err(&format!("[[key]]\n{at}duration = 3\n")).contains("key 1"));
-        assert!(err(&format!("[[key]]\n{at}[[key]]\n{at}duration = 1\ncover = 2\n")).contains("cover is 0 to 1"));
-        assert!(err("[[key]]\nat = { lat = 95, lon = 0 }\nlook = { bearing = 0 }\n").contains("key 1"));
-        assert!(err("[[key]]\nat = { tour = \"volcano\" }\nlook = { bearing = 0 }\n").contains("no shot \"volcano\""));
+        assert!(
+            err(&format!(
+                "[[key]]\n{at}[[key]]\n{at}duration = 1\ncover = 2\n"
+            ))
+            .contains("cover is 0 to 1")
+        );
+        assert!(
+            err("[[key]]\nat = { lat = 95, lon = 0 }\nlook = { bearing = 0 }\n").contains("key 1")
+        );
+        assert!(
+            err("[[key]]\nat = { tour = \"volcano\" }\nlook = { bearing = 0 }\n")
+                .contains("no shot \"volcano\"")
+        );
         assert!(err("[[key]]\nat = { lat = 0 }\nlook = { bearing = 0 }\n").contains("lat and lon"));
-        assert!(err("[[key]]\nat = { lat = 0, lon = 0, voxel = [1, 2, 3] }\nlook = { bearing = 0 }\n").contains("one of"));
+        assert!(
+            err("[[key]]\nat = { lat = 0, lon = 0, voxel = [1, 2, 3] }\nlook = { bearing = 0 }\n")
+                .contains("one of")
+        );
         assert!(err("[flight]\nweather = \"fog\"\n[[key]]\nat = { lat = 0, lon = 0 }\nlook = { bearing = 0 }\n").contains("cumulus"));
         assert!(err("[flight]\nsurprise = 1\n[[key]]\nat = { lat = 0, lon = 0 }\nlook = { bearing = 0 }\n").contains("surprise"));
         // Where the camera looks is not where it is.
-        assert!(err("[[key]]\nat = { voxel = [1, 2, 3] }\nlook = { voxel = [1, 2, 3] }\n").contains("where the camera is"));
+        assert!(
+            err("[[key]]\nat = { voxel = [1, 2, 3] }\nlook = { voxel = [1, 2, 3] }\n")
+                .contains("where the camera is")
+        );
     }
 }

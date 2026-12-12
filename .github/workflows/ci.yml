@@ -176,6 +176,8 @@ jobs:
           gpu+=' | test(~bench::edits::tests::the_largest_brush_is_dug_and_placed_in_turn_at_no_more_than_the_metric_rate)'
           gpu+=' | test(~bench::lookdev::run::tests::a_short_run_writes_a_folder_for_each_shot_and_a_sheet_that_names_every_image)'
           gpu+=' | test(~bench::lookdev::tour::shoot::tests::a_short_tour_writes_the_sheet_the_report_and_an_image_for_each_shot_it_draws)'
+          gpu+=' | test(~bench::lookdev::at::tests::a_short_run_draws_the_places_asked_for_and_names_the_one_it_cannot)'
+          gpu+=' | test(~showcase::offline::tests::a_short_flythrough_writes_numbered_frames_and_a_log)'
           gpu+=' | test(~bench::tests::the_flights_updates_are_logged_by_where_in_the_run_they_were_made)'
           gpu+=' | test(~bench::water::tests::a_short_run_reports_the_four_cases_found_or_missing)'
           slow='test(~streaming_tests::flying_away_and_back_keeps_the_store_within_its_budget) | test(~streaming_tests::flying_with_margins_evicts_the_trail)'

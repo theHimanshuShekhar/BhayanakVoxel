@@ -129,7 +129,11 @@ mod tests {
 
     #[test]
     fn a_straight_line_of_keys_is_a_straight_line_without_easing() {
-        let t = Track::new(vec![0.0, 1.0, 3.0], vec![[0.0, 1.0], [1.0, 2.0], [3.0, 4.0]], false);
+        let t = Track::new(
+            vec![0.0, 1.0, 3.0],
+            vec![[0.0, 1.0], [1.0, 2.0], [3.0, 4.0]],
+            false,
+        );
         for time in [0.25, 0.5, 1.0, 1.5, 2.9] {
             let p = t.at(time);
             assert!((p[0] - time).abs() < 1e-12 && (p[1] - (time + 1.0)).abs() < 1e-12);

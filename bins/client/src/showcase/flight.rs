@@ -17,7 +17,8 @@
 //!
 //! **Ground clearance.** A smooth curve through keys 40 km apart would go through a range between them.
 //! With a `ground` (the map's height at a direction, in metres), the height is held a `clearance` over
-//! it by a smooth maximum, so the camera rides over the relief and no key has to say so.
+//! it by a smooth maximum, so the camera rides over the relief and no key has to say so. The clearance
+//! fades out within a second of each key, so that a key is where the script put it.
 
 use render::Camera;
 
@@ -28,6 +29,10 @@ pub type V3 = [f64; 3];
 
 /// Metres at which the height's scale turns from linear to logarithmic.
 const HEIGHT_SCALE: f64 = 10.0;
+
+/// Seconds either side of a keyframe over which the ground clearance fades out: a key is where the
+/// author put the camera (2 m over the ground, say), and it is drawn exactly there.
+const CLEARANCE_FADE_S: f64 = 1.0;
 
 /// How far from a vertical look (radians) the camera keeps its forward, so that the heading of a
 /// camera that looks straight down is not the arbitrary one of nothing: 2 degrees.
@@ -84,6 +89,7 @@ impl Pose {
 #[derive(Clone, Debug)]
 pub struct Flight {
     settings: Settings,
+    key_times: Vec<f64>,
     duration: f64,
     direction: Track<3>,
     height: Track<1>,
@@ -98,7 +104,11 @@ fn norm(v: V3) -> f64 {
 
 fn unit(v: V3) -> V3 {
     let n = norm(v);
-    if n == 0.0 { [0.0, 1.0, 0.0] } else { v.map(|c| c / n) }
+    if n == 0.0 {
+        [0.0, 1.0, 0.0]
+    } else {
+        v.map(|c| c / n)
+    }
 }
 
 /// `max(a, b)`, rounded over a width of `k`.
@@ -143,8 +153,13 @@ impl Flight {
         });
         Ok(Flight {
             settings,
+            key_times: times.clone(),
             duration: keys[keys.len() - 1].at - keys[0].at,
-            direction: track(&times, keys.iter().map(|k| unit(k.position)).collect(), ease),
+            direction: track(
+                &times,
+                keys.iter().map(|k| unit(k.position)).collect(),
+                ease,
+            ),
             height: track(&times, heights.collect(), ease),
             forward: track(&times, keys.iter().map(|k| unit(k.forward)).collect(), ease),
             time_of_day: track(&times, keys.iter().map(|k| [k.time_of_day]).collect(), ease),
@@ -177,7 +192,16 @@ impl Flight {
         let mut metres = HEIGHT_SCALE * self.height.at(t)[0].sinh();
         if let (Some(ground), true) = (ground, self.settings.clearance_m > 0.0) {
             let floor = ground(direction) + self.settings.clearance_m;
-            metres = smooth_max(metres, floor, self.settings.clearance_m * 0.5);
+            let held = smooth_max(metres, floor, self.settings.clearance_m * 0.5);
+            // Fades out at the keys.
+            let near = self
+                .key_times
+                .iter()
+                .map(|k| (k - t).abs())
+                .fold(f64::MAX, f64::min);
+            let w = (near / CLEARANCE_FADE_S).clamp(0.0, 1.0);
+            let w = w * w * (3.0 - 2.0 * w);
+            metres += (held - metres) * w;
         }
         let radius = self.settings.sea_voxels + metres * self.settings.voxels_per_metre;
         let position = direction.map(|c| c * radius);
@@ -185,7 +209,10 @@ impl Flight {
             position,
             forward: keep_off_vertical(unit(self.forward.at(t)), unit(position)),
             time_of_day: self.time_of_day.at(t)[0].rem_euclid(1.0),
-            cover: self.cover.as_ref().map(|c| c.at(t)[0].clamp(0.0, 1.0) as f32),
+            cover: self
+                .cover
+                .as_ref()
+                .map(|c| c.at(t)[0].clamp(0.0, 1.0) as f32),
         }
     }
 }
@@ -280,7 +307,10 @@ mod tests {
         assert_eq!(f.frame_time(600, 60), 10.0);
         // A length that is not a whole number of frames ends on the last whole one.
         let g = Flight::new(
-            &[key(0.0, 0.0, 10.0, [0.0, 0.0, 1.0]), key(1.01, 1.0, 10.0, [0.0, 0.0, 1.0])],
+            &[
+                key(0.0, 0.0, 10.0, [0.0, 0.0, 1.0]),
+                key(1.01, 1.0, 10.0, [0.0, 0.0, 1.0]),
+            ],
             settings(true, 0.0),
         )
         .unwrap();
@@ -312,14 +342,21 @@ mod tests {
     #[test]
     fn easing_starts_and_ends_at_rest() {
         let step = |f: &Flight, t: f64| {
-            let (a, b) = (f.pose_at(t, None).position, f.pose_at(t + 1e-4, None).position);
+            let (a, b) = (
+                f.pose_at(t, None).position,
+                f.pose_at(t + 1e-4, None).position,
+            );
             norm(std::array::from_fn(|i| b[i] - a[i])) / 1e-4
         };
         // At rest at the ends: the speed one frame in is a thousandth of the speed in the middle,
         // where an unconstrained start is at speed at once.
         let eased = flight(true);
         let cruise = step(&eased, 2.0);
-        assert!(step(&eased, 0.0) < cruise / 1_000.0, "{}", step(&eased, 0.0));
+        assert!(
+            step(&eased, 0.0) < cruise / 1_000.0,
+            "{}",
+            step(&eased, 0.0)
+        );
         assert!(step(&eased, 10.0 - 1e-4) < cruise / 1_000.0);
         assert!(step(&flight(false), 0.0) > 100.0 * step(&eased, 0.0));
     }
@@ -331,7 +368,11 @@ mod tests {
         for n in 1..=600 {
             let p = f.pose_at(f.frame_time(n, 60), None);
             let turn: f64 = (0..3).map(|a| p.forward[a] * last.forward[a]).sum();
-            assert!(turn > 0.99, "frame {n}: a turn of {} degrees", turn.acos().to_degrees());
+            assert!(
+                turn > 0.99,
+                "frame {n}: a turn of {} degrees",
+                turn.acos().to_degrees()
+            );
             last = p;
         }
     }
@@ -363,7 +404,10 @@ mod tests {
         (a.time_of_day, b.time_of_day) = (0.9, 1.1);
         let f = Flight::new(&[a, b], settings(false, 0.0)).unwrap();
         assert!((f.pose_at(0.0, None).time_of_day - 0.9).abs() < 1e-12);
-        assert!(f.pose_at(5.0, None).time_of_day.abs() < 1e-9 || (f.pose_at(5.0, None).time_of_day - 1.0).abs() < 1e-9);
+        assert!(
+            f.pose_at(5.0, None).time_of_day.abs() < 1e-9
+                || (f.pose_at(5.0, None).time_of_day - 1.0).abs() < 1e-9
+        );
         assert!((f.pose_at(10.0, None).time_of_day - 0.1).abs() < 1e-12);
         for n in 0..=100 {
             let t = f.pose_at(f64::from(n) / 10.0, None).time_of_day;
@@ -411,7 +455,26 @@ mod tests {
             worst_held = worst_held.min(height_m(&b) - ridge(unit(b.position)));
         }
         assert!(worst_free < -2_000.0, "{worst_free}");
-        assert!(worst_held > 0.0, "the camera went into the ridge: {worst_held}");
+        assert!(
+            worst_held > 0.0,
+            "the camera went into the ridge: {worst_held}"
+        );
+    }
+
+    #[test]
+    fn a_key_is_where_the_script_put_it_even_under_the_clearance() {
+        // A key 2 m up on ground at 0 with 30 m of clearance is drawn at 2 m, and 3 s later is held up.
+        let keys = [
+            key(0.0, 0.0, 2.0, [0.0, 0.0, 1.0]),
+            key(10.0, 0.4, 2.0, [0.0, 0.0, 1.0]),
+        ];
+        let f = Flight::new(&keys, settings(false, 30.0)).unwrap();
+        let flat: &dyn Fn(V3) -> f64 = &|_| 0.0;
+        for t in [0.0, 10.0] {
+            let h = height_m(&f.pose_at(t, Some(flat)));
+            assert!((h - 2.0).abs() < 1e-6, "{t}: {h}");
+        }
+        assert!(height_m(&f.pose_at(5.0, Some(flat))) > 25.0);
     }
 
     #[test]
