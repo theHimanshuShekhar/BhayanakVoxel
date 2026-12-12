@@ -1565,6 +1565,8 @@ impl Planet {
         }
         SCRATCH.with(|scratch| {
             let cache = &mut *scratch.borrow_mut();
+            // The Plants of a cube are the same whatever this thread made before it.
+            cache.forget_near();
             (0..SLOTS)
                 .filter_map(|slot| self.tree_candidate(cube, low, slot, cache))
                 .collect()
@@ -2453,21 +2455,7 @@ pub(super) mod tests {
                 );
                 let got = sites(planet.trees_in_box_pruned(&a, low, high, true));
                 let want = sites(planet.trees_in_box_pruned(&b, low, high, false));
-                // The same Plants of the same cubes (the anchors to a part in 10^9: the detail's
-                // cache that a thread keeps can move a figure in its last digits).
-                assert_eq!(got.len(), want.len(), "box {k} grown by {grown}");
-                for (i, (g, w)) in got.iter().zip(&want).enumerate() {
-                    assert_eq!(g.len(), w.len(), "box {k} grown by {grown}, cube {i}");
-                    for (g, w) in g.iter().zip(w) {
-                        assert_eq!(g.kind, w.kind, "box {k} grown by {grown}, cube {i}");
-                        assert!(
-                            (0..3).all(|a| (g.anchor[a] - w.anchor[a]).abs() < 1e-6),
-                            "box {k} grown by {grown}, cube {i}: {:?} {:?}",
-                            g.anchor,
-                            w.anchor
-                        );
-                    }
-                }
+                assert_eq!(got, want, "box {k} grown by {grown}");
                 // And again, from the cache the part-at-a-time search left.
                 assert_eq!(
                     sites(planet.trees_in_box_pruned(&a, low, high, true)),
@@ -2479,6 +2467,39 @@ pub(super) mod tests {
             }
         }
         assert!(wide > 20 && cubes > 500, "{wide} boxes, {cubes} cubes");
+    }
+
+    #[test]
+    fn the_plants_of_a_cube_are_the_same_to_the_last_digit_in_whatever_order_cubes_are_made() {
+        let planet = planet();
+        let (low, high) = scan().boxes[5];
+        let (low, high) = (low.map(|c| c - 600.0), high.map(|c| c + 600.0));
+        let (first, last) = (low.map(cube_of), high.map(cube_of));
+        let mut cubes = Vec::new();
+        for z in first[2]..=last[2] {
+            for y in first[1]..=last[1] {
+                for x in first[0]..=last[0] {
+                    cubes.push([x, y, z]);
+                }
+            }
+        }
+        SCRATCH.with(|s| *s.borrow_mut() = detail::Cache::default());
+        let fwd: Vec<Vec<[f64; 3]>> = cubes
+            .iter()
+            .map(|&c| planet.make_trees(c).iter().map(|t| t.anchor).collect())
+            .collect();
+        SCRATCH.with(|s| *s.borrow_mut() = detail::Cache::default());
+        let back: Vec<Vec<[f64; 3]>> = cubes
+            .iter()
+            .rev()
+            .map(|&c| planet.make_trees(c).iter().map(|t| t.anchor).collect())
+            .collect();
+        let diff = (0..cubes.len())
+            .filter(|&i| fwd[i] != back[cubes.len() - 1 - i])
+            .count();
+        let with_trees = fwd.iter().filter(|f| !f.is_empty()).count();
+        assert!(with_trees > 100, "{with_trees} cubes with Plants");
+        assert_eq!(diff, 0, "{diff} of {} cubes differ", cubes.len());
     }
 
     #[test]

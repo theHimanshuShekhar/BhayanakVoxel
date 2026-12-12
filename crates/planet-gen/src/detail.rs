@@ -221,6 +221,17 @@ impl Cache {
         self.near.as_ref().and_then(|n| n.as_deref())
     }
 
+    /// Forgets the rivers and lakes of the last point, so that what is asked next is worked out
+    /// from its own point and not from where this cache was last: the set that [`Near::build`]
+    /// keeps depends on the point it was built for (a channel at the edge of its reach has a
+    /// weight in the last digits of a height), so a result that must not depend on what this
+    /// cache did before (a cube of Plants) starts from here.
+    pub fn forget_near(&mut self) {
+        if !self.for_brick {
+            self.near = None;
+        }
+    }
+
     /// The rivers and lakes this cache has, without making any: those of the brick it is for.
     pub fn current_near(&self) -> Option<&Near> {
         self.near.as_ref().and_then(|n| n.as_deref())
