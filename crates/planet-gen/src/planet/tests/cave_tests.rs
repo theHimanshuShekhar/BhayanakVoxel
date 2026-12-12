@@ -543,11 +543,14 @@ fn a_coarse_brick_with_caves_at_levels_5_and_6_is_its_eight_finer_bricks_downsam
 fn a_coarse_voxel_is_a_cave_only_where_a_tube_holds_most_of_it() {
     // At level 8 and up (12.8 m Voxels and wider) no tube is wide enough: the caves are not in
     // the coarse bricks, and so are never in the Guard.
+    // On the ground without its Plants: they are in the bricks of level 8 and 9 (#205), and are
+    // not tubes.
+    let bare = planet().clone().without_plants();
     for level in [8, 9, 11, 13] {
         for coord in coarse_bricks_with_caves(level, 61, 40) {
             assert_eq!(
-                planet().coarse_brick(level, coord),
-                planet().evaluate_without_tubes(&Samples::new(level, coord)),
+                bare.coarse_brick(level, coord),
+                bare.evaluate_without_tubes(&Samples::new(level, coord)),
                 "level {level} {coord:?}"
             );
         }
