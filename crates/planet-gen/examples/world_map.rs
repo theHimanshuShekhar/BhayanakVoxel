@@ -665,7 +665,7 @@ fn report(map: &WorldMap) {
             continue;
         }
         println!(
-            "  {family:?} {:.1}% of the land",
+            "  {family:?} {:.2}% of the land",
             100.0 * share(&|t| t.family == family) / land
         );
     }
