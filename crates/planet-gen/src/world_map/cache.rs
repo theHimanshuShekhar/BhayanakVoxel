@@ -248,7 +248,7 @@ fn encode(texel: &Texel) -> [u8; TEXEL_BYTES] {
         texel.biome.0,
         texel.temperature,
         texel.moisture,
-        texel.regions.0,
+        texel.extra.bits(),
         texel.rough,
         texel.drainage,
         texel.family.number(),
@@ -265,7 +265,7 @@ fn decode(bytes: &[u8]) -> Option<Texel> {
     if !crate::biomes::table().contains(biome) {
         return None;
     }
-    if bytes[7] >= 16 {
+    if bytes[7] > Extra::CRYSTALS.bits() {
         return None;
     }
     let family = Family::from_number(bytes[10])?;
@@ -278,7 +278,7 @@ fn decode(bytes: &[u8]) -> Option<Texel> {
         biome,
         temperature: bytes[5],
         moisture: bytes[6],
-        regions: Regions(bytes[7]),
+        extra: Extra::from_bits(bytes[7]),
         family,
         variant: bytes[11],
         rough: bytes[8],
@@ -357,7 +357,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         biome: BiomeId(0),
         temperature: 0,
         moisture: 0,
-        regions: Regions::default(),
+        extra: Extra::default(),
         family: Family::Plains,
         variant: 0,
         rough: 0,

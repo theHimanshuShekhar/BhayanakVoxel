@@ -36,8 +36,9 @@ pub const TEMPERATURE_MAX: f64 = 50.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BiomeId(pub u8);
 
-/// What a row allows or grows: a kind and a density scale (a Formation's, until group B builds them
-/// (#297), is not read; a Plant's is a share of the ground's candidate places, #205).
+/// What a row allows or grows: a kind and a density scale (a Formation's is how much of the kind the
+/// row allows, from 0 to 1, which `formation::Ground` gives the kind with the family, steepness
+/// and dryness of the ground, #297; a Plant's is a share of the ground's candidate places, #205).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Allowance {
@@ -294,6 +295,25 @@ impl BiomeTable {
                 return Err(bad(
                     "reef_depth is 0, or for an ocean row up to 12000".into()
                 ));
+            }
+            // The Formations (#297): known kinds, each listed once, with a density scale of 0 to 1.
+            for (at, formation) in def.formations.iter().enumerate() {
+                if !crate::formation::ALLOWANCE_KINDS.contains(&formation.kind.as_str()) {
+                    return Err(bad(format!(
+                        "\"{}\" is not a Formation kind ({})",
+                        formation.kind,
+                        crate::formation::ALLOWANCE_KINDS.join(", ")
+                    )));
+                }
+                if def.formations[..at]
+                    .iter()
+                    .any(|f| f.kind == formation.kind)
+                {
+                    return Err(bad(format!("\"{}\" is listed twice", formation.kind)));
+                }
+                if !within(formation.density, 0.0, 1.0) {
+                    return Err(bad("a Formation's density is from 0 to 1".into()));
+                }
             }
             // The Plants (#205): known kinds, each with a share of 0 to 1, together at most 1.
             for plant in &def.plants {
@@ -719,6 +739,30 @@ mod tests {
             assert!(built_in_text().contains(from), "{from}");
             let edited = built_in_text().replacen(from, to, 1);
             assert_ne!(parse(&edited).unwrap().content_hash(), base, "{from}");
+        }
+    }
+
+    #[test]
+    fn a_row_lists_the_formation_kinds_it_allows_with_a_density_and_nothing_else() {
+        let text = built_in_text();
+        let with =
+            |list: &str| text.replacen("formations = []", &format!("formations = {list}"), 1);
+        // A known kind with a density scale loads, and is the row's allowance.
+        let table = parse(&with("[{ kind = \"crystals\", density = 0.5 }]")).unwrap();
+        let row = table.get(table.find("Glacial peaks").unwrap());
+        assert_eq!(row.formations.len(), 1);
+        assert_eq!(row.formations[0].kind, crate::formation::CRYSTALS);
+        assert_eq!(row.formations[0].density, 0.5);
+        // It is part of the hash, so that an edit of it is a new generator version.
+        assert_ne!(table.content_hash(), parse(&text).unwrap().content_hash());
+        // An unknown kind, one listed twice and a density out of range do not.
+        for bad in [
+            "[{ kind = \"unicorns\", density = 0.5 }]",
+            "[{ kind = \"tubes\", density = 0.5 }, { kind = \"tubes\", density = 0.2 }]",
+            "[{ kind = \"tubes\", density = 1.5 }]",
+            "[{ kind = \"tubes\", density = -0.1 }]",
+        ] {
+            assert!(parse(&with(bad)).is_err(), "{bad}");
         }
     }
 

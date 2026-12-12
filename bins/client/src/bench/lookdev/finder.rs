@@ -12,8 +12,9 @@
 use brick_store::VOXELS_PER_METRE as VPM;
 use planet_gen::Tube;
 use planet_gen::biomes::{self, temperature_celsius};
+use planet_gen::formation::crystal_allowance;
 use planet_gen::planet::{Planet, SPAWN_BIOMES, tangents};
-use planet_gen::world_map::{Fields, Regions, Texel};
+use planet_gen::world_map::{Fields, Texel};
 
 use super::{CavePalette, Hue, Key, Place, SHOTS, Shot, Stamp};
 
@@ -909,7 +910,7 @@ fn crystal_caves(planet: &Planet, spots: &[Spot]) -> [Found; 2] {
     let regions: Vec<&Spot> = spots
         .iter()
         .filter(|s| {
-            s.texel.regions.contains(Regions::CRYSTAL_CAVES)
+            crystal_allowance(&s.texel) > 0.0
                 && s.metres() > 40.0
                 // Under the 2 km that the shots keep to (`the_shots_are_on_the_320_km_planet`):
                 // the ground of generator 9 has crystal country on mountains of 3 km and more.

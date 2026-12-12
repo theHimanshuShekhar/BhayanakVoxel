@@ -36,8 +36,9 @@
 //! ([`Planet::clusters_near`]). A cube is worked out once per thread and kept, as the caves'
 //! cubes are. Ground clusters are in sunlit places, one candidate a cube, and cave clusters are
 //! along the tubes of the caves, a few candidates every [`CAVE_SPACING`] of a tube. Both are only
-//! in the world map's [`Regions::CRYSTAL_CAVES`] (the crystal country, where M1b puts them), and
-//! only where [`Planet::room_at`] says there is room. A cave has a dominant hue: from its system's
+//! where the world map allows crystals (`formation::crystal_allowance`: the Biome rows' allowance
+//! for them, and until #300 and #304 add the crystal rows a stand-in, the crystal country that
+//! the map's noise marks, where M1b put them), and only where [`Planet::room_at`] says there is room. A cave has a dominant hue: from its system's
 //! id, with an accent hue in a minority of its clusters.
 //!
 //! **A cluster only fills air.** The ground, the water and the caves are what the terrain says,
@@ -56,7 +57,6 @@ use brick_store::Material;
 
 use super::*;
 use crate::caves::{Dice, ROUGHNESS};
-use crate::world_map::Regions;
 
 /// The size of `metres`, in Voxels, as a float.
 const fn v(metres: f64) -> f64 {
@@ -625,7 +625,7 @@ impl Planet {
     fn crystal_country(&self, points: &[[f64; 3]]) -> bool {
         points
             .iter()
-            .any(|&p| self.map.sample(p).regions.contains(Regions::CRYSTAL_CAVES))
+            .any(|&p| formation::crystal_allowance(&self.map.sample(p)) > 0.0)
     }
 
     /// The box from `low` to `high` and its eight corners, for [`Planet::crystal_country`].
@@ -670,8 +670,8 @@ impl Planet {
             return ground;
         }
         let half = (size - 1.0) / 2.0;
-        let tubes = self.caves.near(point, point, 1.0);
-        if !tubes.is_empty() && self.carved(point, half, &tubes, &mut None) {
+        let carvers = self.formations.carvers_near(&self.map, point, point, 1.0);
+        if !carvers.is_empty() && self.carved(point, half, &carvers, &mut None) {
             return None;
         }
         ground
@@ -786,7 +786,7 @@ impl Planet {
         let point: [f64; 3] = std::array::from_fn(|a| low[a] + dice.next() * cell);
         let radius = distance(point);
         let up = point.map(|c| c / radius);
-        if !self.map.sample(up).regions.contains(Regions::CRYSTAL_CAVES) {
+        if formation::crystal_allowance(&self.map.sample(up)) <= 0.0 {
             return None;
         }
         // The ground's anchor is where the line from the centre through the candidate meets it:
@@ -1105,7 +1105,7 @@ pub(super) mod tests {
                 for j in 0..map.size() {
                     for i in 0..map.size() {
                         let t = map.texel(face, i, j);
-                        if t.elevation < 8 || !t.regions.contains(Regions::CRYSTAL_CAVES) {
+                        if t.elevation < 8 || !t.extra.contains(crate::world_map::Extra::CRYSTALS) {
                             continue;
                         }
                         let d = map.texel_direction(face, i, j);
@@ -1446,7 +1446,7 @@ pub(super) mod tests {
         for face in 0..6 {
             for i in (0..map.size()).step_by(3) {
                 let t = map.texel(face, i, i);
-                if t.elevation >= 8 && t.regions.contains(Regions::CRYSTAL_CAVES) {
+                if t.elevation >= 8 && t.extra.contains(crate::world_map::Extra::CRYSTALS) {
                     unlit +=
                         usize::from(!planet.sunlit_at(map.texel_direction(face, i, i)).is_lit());
                 }
@@ -1655,8 +1655,8 @@ pub(super) mod tests {
         for site in scan.all() {
             assert!(
                 map.sample(site.anchor)
-                    .regions
-                    .contains(Regions::CRYSTAL_CAVES),
+                    .extra
+                    .contains(crate::world_map::Extra::CRYSTALS),
                 "{site:?}"
             );
         }
@@ -1666,7 +1666,7 @@ pub(super) mod tests {
             for j in (0..map.size()).step_by(4) {
                 for i in (0..map.size()).step_by(4) {
                     let t = map.texel(face, i, j);
-                    if t.elevation < 8 || t.regions.contains(Regions::CRYSTAL_CAVES) {
+                    if t.elevation < 8 || t.extra.contains(crate::world_map::Extra::CRYSTALS) {
                         continue;
                     }
                     let up = unit(map.texel_direction(face, i, j)).unwrap();
@@ -1679,7 +1679,11 @@ pub(super) mod tests {
                     let (low, high) = (at.map(|c| c - half), at.map(|c| c + half));
                     if Planet::box_points(low.map(|c| c - REACH), high.map(|c| c + REACH))
                         .iter()
-                        .any(|&p| map.sample(p).regions.contains(Regions::CRYSTAL_CAVES))
+                        .any(|&p| {
+                            map.sample(p)
+                                .extra
+                                .contains(crate::world_map::Extra::CRYSTALS)
+                        })
                     {
                         continue;
                     }
@@ -1795,8 +1799,8 @@ pub(super) mod tests {
                 for i in 0..map.size() {
                     if !map
                         .texel(face, i, j)
-                        .regions
-                        .contains(Regions::CRYSTAL_CAVES)
+                        .extra
+                        .contains(crate::world_map::Extra::CRYSTALS)
                     {
                         continue;
                     }
@@ -1845,8 +1849,8 @@ pub(super) mod tests {
                     planet
                         .map()
                         .sample(plus(site.anchor, direction, d))
-                        .regions
-                        .contains(Regions::CRYSTAL_CAVES)
+                        .extra
+                        .contains(crate::world_map::Extra::CRYSTALS)
                 };
                 // Out from the anchor, by a thousand Voxels at a time, to the first place that is
                 // not the country, and from there back to the edge to a hundredth of a Voxel.
@@ -1875,8 +1879,8 @@ pub(super) mod tests {
                         planet
                             .map()
                             .sample(*p)
-                            .regions
-                            .contains(Regions::CRYSTAL_CAVES)
+                            .extra
+                            .contains(crate::world_map::Extra::CRYSTALS)
                     })
                 };
                 let (low, high) = brick_at(10.0);

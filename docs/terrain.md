@@ -62,7 +62,7 @@ The world map is built once per seed and `GENERATOR_VERSION`, on all threads, an
     - **The family** comes from the same shape values that made the land (Terralith's rule). The families are range, plateau, canyon, valley, plains, coast, volcanic and ocean.
     - **The variant field** is a low-frequency noise, Terralith's "weirdness".
     - **The Biome** of each texel's centre is the nearest Climate point within its family, with the rare Biomes at the variant field's extremes. It is stored for the readers of the world map: the Spawn, the tour, the Landmarks and the Cave Biomes.
-11. **Formation allowances** (#244, #246, #249, group B). The allowances of each Formation kind come from the family, steepness, crest and dryness, and from the Biome's allowances. Regions are retired (#249).
+11. **Formation allowances** (#244, #246, #249, group B). The allowances of each Formation kind come from the family, steepness, crest and dryness, and from the Biome's allowances. Regions are retired (#249). **Done in #297:** the Biome row's `formations` give each kind's density scale, a kind reads it with the ground (`formation::Ground`), and the texel stores only what no row gives yet (`Texel::extra`: the crystal country, a stand-in until #300 and #304). Landmarks and the kinds themselves come with their own tickets.
 12. **Landmarks** (#256, group B). About 30–60 one-off Landmarks are placed from the seed and kept as a short list on the world map.
 13. **The Spawn** (#262). The Spawn search runs within the build's time (see "Spawn").
 
@@ -103,7 +103,7 @@ A brick is still a function of the seed, the world map and its coordinate alone 
 | Landform family, variant | 2 B | stage 10 |
 | Biome id at the centre | 1 B | stage 10 |
 | rough, as today | 1 B | stages 7, 10 |
-| `regions` until group B, then the allowances the Biome does not give | 1 B | stage 11 |
+| `extra`: the allowances the Biome does not give (done in #297: only the crystal country, a stand-in, was ever read; `Regions` and its three other bits are gone) | 1 B | stage 11 |
 
 The table is a plan. The tickets may move a field if a measurement says so, and say so on the PR.
 
@@ -521,7 +521,7 @@ From 5 km and on the ground, #246's shots read as smooth swells, because the val
 
 ### Caves (#259, group B)
 
-Caves become a carving Formation kind, with depth measured from the Relief (#244). Today's tubes (`caves.rs`) keep their look.
+Caves become a carving Formation kind, with depth measured from the Relief (#244). Today's tubes (`caves.rs`) keep their look. **Done in #297:** `Caves` is the kind (`formation::Kind`, a carving one with the band from the Relief down to `MAX_DEPTH`), a `Tube` is its shape (`formation::Shape`), and the Planet reaches them through the same interface as any other Formation. The cubes, the walks and the cave hash are what they were (`golden_caves_hash` did not move); the thread's kept cubes (`KEPT`'s fixed 48) are the Formations' cache, sized from `machine::profile()` (see "Built in #297" below).
 
 | Kind | Shape | Depth below the Relief | How common |
 |---|---|---|---|
@@ -581,7 +581,21 @@ Caves become a carving Formation kind, with depth measured from the Relief (#244
   - Each is a scaled-up kind, placed only where its Biome allows that kind.
   - They are at least about 50 km apart, on land the tour can reach. A seed with too little fitting land gets fewer.
   - The list is kept on the world map, so the look-dev tour and the Spawn can find them.
-- **Regions are retired** (#249). The world map's `regions` field becomes per-Biome allowances. Crystal clusters, today in `Regions::CRYSTAL_CAVES`, follow the Biome and Cave Biome allowances.
+- **Regions are retired** (#249). The world map's `regions` field becomes per-Biome allowances. Crystal clusters, today in `Regions::CRYSTAL_CAVES`, follow the Biome and Cave Biome allowances. **Done in #297** (see below).
+
+#### Built in #297: the Formation interface, caves as a carving kind, allowances in place of Regions
+
+`crates/planet-gen/src/formation.rs` is the interface; its module text is the spec of the build, and `formation/testing.rs` has the test kind that proves it.
+
+- **A `Kind`** has a name (what a Biome row's `formations` calls it: `ALLOWANCE_KINDS`), an `Effect` (`Add` or `Carve`), a declared reach (`reach_above`, `reach_aside` for an added kind; `band` and `inradius` for a carving one), a hashed lattice of sites (`Lattice`: cubes of a fixed edge, a shape reaching at most `overhang` outside its cube), an allowance it reads from the world map (`Kind::allowance` of a `Ground`: the row's density scale, the family, the steepness and the dryness; the crest comes with the first kind that reads it), and `near`, which gives the shapes that may cover a box.
+- **A `Shape`** is a distance-like field: `value` is above zero inside, `slope` is its greatest slope. **A brick's bound is the value at its centre plus or minus the slope times its half-diagonal** (`Shape::bound_over`); `reaches` is that bound above zero, and a shape may know a tighter one (a tube's segment against the box). `covers` is the Voxel: an added shape is sampled at the Voxel's middle, a carved one must hold a ball of `CARVE_BALL` (0.6) of the Voxel's `half` round it (what the caves always did; `Effect::shrink`).
+- **The rule** is `Planet::terrain` and `Planet::carved`: solid = (under the Relief or inside an added shape) and not inside a carved one. **Carving wins.** An added shape above the Relief takes its Biome's strata by depth below its own top (`Shape::depth`). A carved shape carves within its kind's band of depths from the Relief (the tubes: from the Relief down to 300 m).
+- **The sea rule:** carving never goes below sea level under water. Where the Relief is under the sea, a Voxel below the sea's surface is not carved (`height >= SEA_LEVEL || radius >= sea`), and a kind whose band is all under the Relief skips such a brick without asking for shapes. The Voxels of an added shape that stands in the sea (a sea stack) take its Material, and carving may cut it above the water.
+- **The reach in the shortcuts:** `Planet::max_radius` (and the horizon cap and the sky shortcuts with it) widens by the greatest reach of an added kind that the map allows anywhere (`Formations::largest_reach`, found once when the Planet's kinds are set); a brick widens its own bound only where the kind is allowed within its reach (`allowed_near`: the texels that the box grown by the reach is over; across a face's edge it is not known and the kind is taken to be allowed, which is a wider bound and so safe). `air_below` and `region_top` take that reach as they take the crystals' and the Plants'. The sky and the water shortcuts of `terrain` are skipped for a brick with an added shape near it, `solid_below` is not claimed where a carving shape may be (`Formations::may_carve_box`, which for the tubes is `Caves::touches`, with the bricks too wide to ask for taken to touch), and a carved Voxel is a Voxel of a brick that is not decided by the shortcuts. **No kind adds in the game's Planet yet, so none of these numbers move:** the code path is held by the test kind (an added ball and a carved ball on a lattice: `planet/tests/formation_tests.rs`), against sampling, and a mutation of either shortcut fails it.
+- **The Spawn** is not set down where an added Formation is allowed overhead (`Planet::clear_of_formations`: no kind allowed within its reach of the ring), as it is not set down by a cave.
+- **The cache of cubes.** The cubes of sites (the tubes' cubes, and any kind's) are kept per thread, in one cache for all kinds (`formation::cached`), sized from the machine: a 512th of its memory, shared among its threads, in cubes of 16 KiB, from a floor of 48 cubes (what the caves always kept) to a ceiling of 256 (`formation::cache_cells`: the low-end reference's 4 threads and 5 GiB give 160, 2.5 MiB a thread; a PC of 64 GiB and 16 threads reaches the ceiling). A cube is the same however it is got, so the size changes cost and nothing else; both ends are tested.
+- **Allowances.** A texel stores `Texel::extra` (one byte) for what no Biome row gives. Crystal clusters (`planet/crystals.rs`, the bench, the look-dev finder and the tour) read `formation::crystal_allowance`: the row's density for "crystals" if it lists it, else **the stand-in: today's crystal country, from the same noise** (`Extra::CRYSTALS`), until #300 and #304 add the crystal and Cave Biome rows. So no crystal brick moved. The tubes read their allowance at each system's anchor (`1` unless a row lists "tubes").
+- **Goldens that moved:** only the world map's (`golden_world_map_hash` and the `HASHES` table of `world_map.rs`, because the texel's byte lost the three regions that nothing read) and `GENERATOR_VERSION` (17). `golden_caves_hash`, every brick, crystal, plant and coarse hash, the Biome table's hash and the Spawn did not move; the look-dev finder picks the places it recorded (the crystal caves are still found).
 
 ### Ores and Veins (#281, #285, group B)
 
@@ -744,14 +758,14 @@ The tour is the yardstick every terrain step is judged by on the 4090, against t
 | `crates/planet-gen/src/lib.rs` | `GENERATOR_VERSION` 7; trilinear `value_noise` only | Bumped by every generating ticket; a `noise` module beside `value_noise` (the caves and crystals keep theirs) |
 | `world_map.rs` constants | `PEAK` 2 km, `TRENCH` 1 km, `i16` elevation in 10 cm units, `ELEVATION_UNITS_PER_METRE` as both storage unit and lattice | `PEAK` 8 km, `TRENCH` 4 km, 25 cm storage units, a separate lattice constant; `Relief::DEFAULT` is the tall relief and `with_relief` stays for the bench |
 | `world_map.rs` build (`generate_on`) | `raw_elevation` (jittered continent balls and 7 octaves), `normalise`, thermal `erode`, D4 `drainage`, `biome`, `regions`, `roughness` | The stages of "World-map stages": plates, shape fields, splines, stamps, ocean profiles, normalise, stream-power erosion, lakes and MFD, Climate, family, Biome, allowances, Landmarks, Spawn; `BuildTimes` gains a field a stage |
-| `Texel`, `Fields`, `FieldRange`, `ElevationCell` | elevation, erosion, `Biome` (4 kinds), `Regions`, rough, drainage | The fields of the texel table; `Biome` becomes an id into the Biome table; `Regions` is retired in group B |
+| `Texel`, `Fields`, `FieldRange`, `ElevationCell` | elevation, erosion, `Biome` (4 kinds), `Regions`, rough, drainage | The fields of the texel table; `Biome` becomes an id into the Biome table; `Regions` is retired (#297: `Texel::extra`) |
 | `world_map/cache.rs` | `BVXWMAP1`, 8 bytes a texel | A new magic and encoding for the new texel; the Landmark list and Spawn in the file |
 | `detail.rs` | 7 value-noise octaves (3 ridged), `REACH` ±23 m, `VALLEY` cut, exact-corner `bounds` | Gradient-noise octaves with the centre-plus-gradient bound, the #267 layer, no `VALLEY` (the channels replace it), a new `REACH` |
 | `planet.rs` strata | `strata()` by 4 `Biome`s, `SEABED`, `ICE_THICKNESS` on snowy seas | The Biome table's surface, subsoil, bands and bedrock, blended at borders, with the shared rules |
 | `planet.rs` `terrain()` shortcuts | `single_texel` + `one_layer`; `ground_range` from the map and detail | The same shortcuts, made aware of blended borders, river channels and the Formations' reach |
 | `planet.rs` Spawn | `spawn`, `spawn_where`, `SPAWN_TRIES`, `SPAWN_ELEVATIONS`, `GENTLE` | A `planet/spawn.rs` with #262's rules, a facing, and the fallback report |
-| `caves.rs` | Random-walk tubes, `MAX_DEPTH` 300 m, levels 0–7 | A carving Formation kind; new kinds beside it; 600 m |
-| `planet/crystals.rs` | `Regions::CRYSTAL_CAVES` | The Biome and Cave Biome allowances |
+| `caves.rs` | Random-walk tubes, `MAX_DEPTH` 300 m, levels 0–7 | A carving Formation kind (done in #297); new kinds beside it; 600 m |
+| `planet/crystals.rs` | `Regions::CRYSTAL_CAVES` | The Biome and Cave Biome allowances (#297: `formation::crystal_allowance`, with the crystal country as a stand-in until #300 and #304) |
 | `tests/golden.rs` | Hashes of version 7 | Remade with every bump |
 | `examples/ring_throughput.rs`, `map_build.rs`, `world_map.rs` | Timings and debug images | The generator bench (µs per brick on one thread on the spawn-ring set) and the new debug images |
 | `bins/client/bench-budgets.toml`, `bench/budget.rs`, `bench/realtime.rs` | time to control and spawn ring 2 s; no low-end limit | 5 s and 4.5 s; a low-end time-to-control limit of 15 s |

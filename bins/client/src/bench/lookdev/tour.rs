@@ -30,8 +30,9 @@ use std::path::PathBuf;
 
 use brick_store::{VOXELS_PER_METRE, VoxelCoord};
 use planet_gen::biomes::temperature_celsius;
+use planet_gen::formation::crystal_allowance;
 use planet_gen::planet::{CrystalSite, Place, Planet, tangents};
-use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, Regions};
+use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, Family, NO_LAKE};
 
 pub use self::world::World;
 use self::world::{Survey, V3, add, dot, frame, lat_lon, mul, norm};
@@ -1010,9 +1011,7 @@ fn crystal_cave(t: &Tour) -> Result<Found, String> {
         (0..size as u32)
             .filter(|&i| {
                 let texel = map.texel(face, i, j);
-                texel.regions.contains(Regions::CRYSTAL_CAVES)
-                    && texel.elevation >= 16
-                    && !is_snowy(&texel)
+                crystal_allowance(&texel) > 0.0 && texel.elevation >= 16 && !is_snowy(&texel)
             })
             .map(|i| (face, i, j))
             .collect::<Vec<_>>()

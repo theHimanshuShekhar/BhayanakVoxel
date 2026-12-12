@@ -10,7 +10,8 @@
 //! It is a function of the world map and the paths' geometry alone: the same on every machine and
 //! every run, whatever the loader did.
 
-use planet_gen::world_map::{Regions, WorldMap};
+use planet_gen::formation::crystal_allowance;
+use planet_gen::world_map::WorldMap;
 use serde::Serialize;
 
 /// The ground under one path: the share of it that is crystal country and how rough it is.
@@ -21,7 +22,7 @@ pub struct PathGround {
     /// Spawn is its one point).
     pub samples: usize,
     /// The share of the points whose texel of the world map is crystal country
-    /// ([`Regions::CRYSTAL_CAVES`]), in `[0, 1]`.
+    /// (`formation::crystal_allowance`, above zero), in `[0, 1]`.
     pub crystal_country_share: f64,
     /// The mean of the map's roughness at the points, in `[0, 1]` (the field the detail is shaped
     /// by: `Texel::rough` over 255, interpolated between texels).
@@ -65,7 +66,7 @@ impl GroundReport {
                 face,
                 texel: [i, j],
                 elevation_m: map.elevation_at(up) / brick_store::VOXELS_PER_METRE,
-                crystal_country: texel.regions.contains(Regions::CRYSTAL_CAVES),
+                crystal_country: crystal_allowance(&texel) > 0.0,
                 rough: map.fields_at(up).rough,
             },
             flights: flights
@@ -106,7 +107,7 @@ fn path_ground(map: &WorldMap, name: &'static str, points: &[[f64; 3]]) -> PathG
     let (mut crystal, mut rough) = (0usize, 0.0);
     for &point in points {
         let up = unit(point);
-        crystal += usize::from(map.sample(up).regions.contains(Regions::CRYSTAL_CAVES));
+        crystal += usize::from(crystal_allowance(&map.sample(up)) > 0.0);
         rough += map.fields_at(up).rough;
     }
     let n = points.len().max(1) as f64;
@@ -149,9 +150,7 @@ mod tests {
         let find = |country: bool| {
             (0..size)
                 .flat_map(|j| (0..size).map(move |i| (0usize, i, j)))
-                .find(|&(f, i, j)| {
-                    map.texel(f, i, j).regions.contains(Regions::CRYSTAL_CAVES) == country
-                })
+                .find(|&(f, i, j)| (crystal_allowance(&map.texel(f, i, j)) > 0.0) == country)
         };
         let (country, plain) = (find(true), find(false));
         let Some(plain) = plain else {
