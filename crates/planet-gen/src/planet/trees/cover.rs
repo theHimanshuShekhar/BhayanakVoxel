@@ -421,17 +421,20 @@ mod tests {
         };
         let per_ha = |name: &str| found.get(name).map_or(0, |f| f.0) as f64 / hectares(name);
         // Open and wooded land has about a clump in every 7 to 11 m squared, by what the row lists.
+        // (The valleys have fewer since the relief drama, #383: the steep walls are bare rock, which has
+        // no cover; the Boreal valley 364 a hectare and the Lush valley 441 measured, 600 and 550 before.)
         for (name, least, most) in [
             ("Meadow", 900.0, 1900.0),
             ("Temperate forest", 600.0, 1300.0),
             ("Savanna", 800.0, 1800.0),
             ("Jungle", 850.0, 1900.0),
-            ("Boreal valley", 600.0, 1300.0),
-            ("Lush valley", 550.0, 1300.0),
+            ("Boreal valley", 300.0, 1300.0),
+            ("Lush valley", 300.0, 1300.0),
             ("Wetlands", 350.0, 900.0),
             ("Desert dunes", 20.0, 200.0),
         ] {
             let d = per_ha(name);
+            eprintln!("{name}: {d:.0} clumps a hectare");
             assert!(least <= d && d <= most, "{name}: {d} a hectare");
         }
         assert_eq!(per_ha("Snowy plains"), 0.0, "snow has no cover");

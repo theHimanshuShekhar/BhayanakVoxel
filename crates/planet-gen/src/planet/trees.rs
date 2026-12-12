@@ -3304,10 +3304,15 @@ pub(super) mod tests {
     /// The cover of up to `texels` places of the land of the Biome `name` that have any Plants at
     /// all (a texel on a beach or a bare slope has none), those by water (within [`BAND`] of a
     /// river or a lake, over a 36 m square) if `wet`, else those that are not (a 72 m square).
+    /// Only ground under the slope where the Biome's bedrock begins to show (#383: the strong
+    /// preset's ranges are steep, and the rock's patches take the Plants' places there): the
+    /// shares are the Biomes' own, for the ground that they grow on.
     fn covers(name: &str, texels: usize, wet: bool) -> Vec<f64> {
+        let rock_from = planet().map().drama().look().rock.0;
         let places: Vec<[f64; 3]> = texels_of(name, 200)
             .into_iter()
             .filter(|&up| planet().by_water(up) == wet)
+            .filter(|&up| planet().map().fields_and_blend_at(up).1.slope < rock_from)
             .collect();
         let step = (places.len() / (texels + 2)).max(1);
         places
@@ -3616,7 +3621,10 @@ pub(super) mod tests {
     fn no_ancestor_of_a_brick_with_a_trees_voxel_is_called_air_at_any_level_with_any_plant_levels()
     {
         for levels in [PLANT_LEVELS_FLOOR, MAX_LEVEL] {
-            let trees = planet().clone().with_plant_levels(levels).with_cover_density(0.0);
+            let trees = planet()
+                .clone()
+                .with_plant_levels(levels)
+                .with_cover_density(0.0);
             let bare = trees.clone().without_plants();
             let (mut with_plants, mut ancestors) = (0, 0);
             for site in scan().sites.iter().step_by(61) {
@@ -3646,7 +3654,10 @@ pub(super) mod tests {
                     }
                 }
             }
-            assert!(with_plants >= 20, "plant levels {levels}: {with_plants} bricks with a Plant");
+            assert!(
+                with_plants >= 20,
+                "plant levels {levels}: {with_plants} bricks with a Plant"
+            );
             assert_eq!(ancestors, with_plants * 13);
         }
     }

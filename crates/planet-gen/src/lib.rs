@@ -48,8 +48,11 @@ pub use caves::Tube;
 /// 16 grows the Plants (#205): trees, cacti, fallen logs and stumps in the air of the bricks of the
 /// levels up to 7, a forest's tint on the coarse ground above, and the Biomes' `plants` in
 /// `biomes.toml`.
-/// 17 grows the ground cover and undergrowth (#273): clumps of grass tufts, flowers, ferns, bushes,
-/// shrubs and mushrooms in the air of the bricks of levels 0 to 2, from the Biomes' `cover` in
+/// 17 has the relief drama (#383): the thermal talus follows the land, the ridged layer is stronger,
+/// steep ground is bare rock and rivers beside steep walls get a wide skirt; the map, the ground and
+/// the water changed with it.
+/// The same 17 grows the ground cover and undergrowth (#273, which lands after it): clumps of grass
+/// tufts, flowers, ferns, bushes, shrubs and mushrooms in the air of the bricks of levels 0 to 2, from the Biomes' `cover` in
 /// `biomes.toml`, and nine Materials for them.
 pub const GENERATOR_VERSION: u32 = 17;
 

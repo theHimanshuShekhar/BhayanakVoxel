@@ -1,12 +1,15 @@
 //! The ridged layer of the detail (#295, chosen in #267): crests and creases along the range, so
 //! that mountains read crisp from 5 km and from the ground.
 //!
-//! **What it is.** Three octaves (cells of 102 m, 26 m and 6.4 m) of the gradient noise of #289
+//! **What it is.** Up to five octaves (cells of 410 m, 102 m, 26 m, 6.4 m and 1.6 m: a preset of
+//! the relief's drama, #383, gives each its share, and leaves out what it gives 0, see
+//! [`crate::world_map::drama`]) of the gradient noise of #289
 //! whose corner vectors are not the table's but the map's: at each lattice corner of an octave's
 //! cell, the direction of the ground's slope there (uphill, along the ground, turned by up to
 //! 40 degrees by a hash of the corner, so that the crests are not terraces) times a strength from
-//! how steep the ground is and how high (none on the plains and below 250 m, all of it on the
-//! steep ground above 1.5 km) times a hashed factor of 0.4 to 1 and a sign. The noise of a cell
+//! how steep the ground is and how high (a preset's: with today's, none on the plains and below
+//! 250 m, all of it on the steep ground above 1.5 km; the stronger presets have all of it from a
+//! lower slope and height) times a hashed factor of 0.4 to 1 and a sign. The noise of a cell
 //! blends `v_c · d_c` like Perlin's, so it varies mostly along the slope, and its zero surfaces
 //! (and the creases where it is folded) run along the contours: the range's own axis. The
 //! blend is continuous across cells, as every corner has one vector. The direction at a corner is
@@ -18,6 +21,10 @@
 //! it is zero, raised by one and halved to lie in `[0, 1]`, so that where the strength is 0 the
 //! layer is 0 and meets the plain. Each octave's height is its amplitude (a share of its cell)
 //! times that. The octaves' sum is within `[0, REACH]`.
+//!
+//! **Reach.** The octaves' amplitudes' sum is within [`REACH`], which is the strongest preset's, so
+//! that the Planet's radii and the shortcuts' reach are the same whatever the preset; a preset's own
+//! [`whole`] is its sum.
 //!
 //! **Bounds (ADR 0012).** The noise is within `UNIT_VALUE_BOUND · m` and its gradient within
 //! `GRADIENT_BOUND · m / cell` and its Hessian within the bounds of `noise` ("Corner vectors that
@@ -38,54 +45,40 @@ use crate::noise::{
     GRADIENT_BOUND, UNIT_VALUE_BOUND, blend_cell, blend_cell_d, blend_cell_range,
     centre_plus_gradient, fold, taylor_margin,
 };
+use crate::world_map::drama::{self, Look, RIDGED_CELLS};
 use crate::world_map::{VOXELS_PER_POINT, WorldMap};
 use crate::{corner_value, distance};
 
-/// An octave: its cell in lattice points (a power of two) and its amplitude in Voxels.
+/// An octave: its cell in lattice points (a power of two) and its amplitude in Voxels (0: the
+/// preset leaves it out).
 #[derive(Clone, Copy)]
 pub(super) struct Octave {
     cell: i32,
     amp: f64,
 }
 
-/// An octave's amplitude as a share of its cell: the crest to the crease.
-const SHARE: f64 = 0.10;
-
-const fn octave(cell: i32) -> Octave {
-    Octave {
-        cell,
-        amp: SHARE * cell as f64 * VOXELS_PER_POINT,
-    }
+/// The octaves of the preset `look`: each amplitude is its share of its cell.
+fn octaves(look: &Look) -> [Octave; RIDGED_CELLS.len()] {
+    std::array::from_fn(|k| Octave {
+        cell: RIDGED_CELLS[k],
+        amp: look.ridged_share[k] * f64::from(RIDGED_CELLS[k]) * VOXELS_PER_POINT,
+    })
 }
 
-pub(super) const OCTAVES: [Octave; 3] = [octave(1024), octave(256), octave(64)];
-
-/// The most the layer raises the ground, in Voxels: the amplitudes' sum.
-pub(super) const REACH: f64 = {
-    let mut sum = 0.0;
-    let mut k = 0;
-    while k < OCTAVES.len() {
-        sum += OCTAVES[k].amp;
-        k += 1;
-    }
-    sum
-};
+/// The most the layer raises the ground of any preset, in Voxels: the strongest's amplitudes'
+/// sum ([`drama::RIDGED_REACH`]).
+pub(super) const REACH: f64 = drama::RIDGED_REACH;
 
 /// The fold's scale: the noise (within 0.87 of the strength) times this is within `[-1.3, 1.3]`,
 /// where the fold stays within `[-1, 1]` (it is `-1` at 0 and at `±4/3`).
 const SHARP: f64 = 1.5;
 
-/// The slope (rise over run) below which a corner has no strength and from which it has all of it.
-const SLOPE: (f64, f64) = (0.08, 0.40);
-/// The height in metres below which a corner has no strength and from which it has all of it.
-const HEIGHT_M: (f64, f64) = (250.0, 1500.0);
-
 /// The fewest samples an octave's cell must be for a brick sampled `size` Voxels apart to have
 /// it (`detail`'s rule).
 const MIN_CELL: f64 = 4.0;
 
-pub(super) fn has(o: Octave, size: f64) -> bool {
-    f64::from(o.cell) * VOXELS_PER_POINT >= MIN_CELL * size
+fn has(o: Octave, size: f64) -> bool {
+    o.amp > 0.0 && f64::from(o.cell) * VOXELS_PER_POINT >= MIN_CELL * size
 }
 
 fn smooth(from: f64, to: f64, x: f64) -> f64 {
@@ -110,6 +103,7 @@ pub(super) struct Cell {
 
 /// The vector of the corner at the lattice point `corner`: see the module documentation.
 fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap) -> [f64; 3] {
+    let look = map.drama().look();
     let direction = corner.map(f64::from);
     let length = distance(direction);
     if length < 1.0 {
@@ -117,8 +111,12 @@ fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap) -> [f64; 3] {
     }
     let grain = map.grain_at(direction);
     let steepness = distance(grain.slope);
-    let strength = smooth(SLOPE.0, SLOPE.1, steepness)
-        * smooth(HEIGHT_M.0, HEIGHT_M.1, grain.elevation / VOXELS_PER_METRE);
+    let strength = smooth(look.ridged_slope.0, look.ridged_slope.1, steepness)
+        * smooth(
+            look.ridged_height_m.0,
+            look.ridged_height_m.1,
+            grain.elevation / VOXELS_PER_METRE,
+        );
     if strength == 0.0 {
         return [0.0; 3];
     }
@@ -135,7 +133,7 @@ fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap) -> [f64; 3] {
 }
 
 fn make_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap) -> Cell {
-    let cell = OCTAVES[k].cell;
+    let cell = RIDGED_CELLS[k];
     let v: [[f64; 3]; 8] = std::array::from_fn(|i| {
         let corner = std::array::from_fn(|a| (idx[a] + ((i >> a) & 1) as i32).wrapping_mul(cell));
         corner_vector(seed ^ (k as u64 + 1), corner, map)
@@ -150,7 +148,7 @@ fn make_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap) -> Cell {
 /// and the cell.
 const KEPT: usize = 64;
 
-type Kept = [Vec<Option<(u64, u64, [i32; 3], Cell)>>; OCTAVES.len()];
+type Kept = [Vec<Option<(u64, u64, [i32; 3], Cell)>>; RIDGED_CELLS.len()];
 
 thread_local! {
     static CELLS: RefCell<Kept> = RefCell::new(std::array::from_fn(|_| vec![None; KEPT]));
@@ -180,7 +178,7 @@ fn kept_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap) -> Cell {
 
 /// A brick's own last cell of each octave, so that its Voxels do not look in the table.
 #[derive(Default)]
-pub(super) struct Cache([Option<([i32; 3], Cell)>; OCTAVES.len()]);
+pub(super) struct Cache([Option<([i32; 3], Cell)>; RIDGED_CELLS.len()]);
 
 /// The ridged layer of one Planet.
 #[derive(Clone, Copy, Debug)]
@@ -199,7 +197,7 @@ impl Ridged {
     /// sampled `size` Voxels apart.
     pub fn height(&self, at: [i32; 3], size: f64, map: &WorldMap, cache: &mut Cache) -> f64 {
         let mut total = 0.0;
-        for (k, o) in OCTAVES.into_iter().enumerate() {
+        for (k, o) in octaves(map.drama().look()).into_iter().enumerate() {
             if !has(o, size) {
                 continue;
             }
@@ -227,7 +225,7 @@ impl Ridged {
     /// `low` to `high`, for a brick sampled `size` Voxels apart.
     pub fn bounds(&self, low: [i32; 3], high: [i32; 3], size: f64, map: &WorldMap) -> (f64, f64) {
         let (mut lo, mut hi) = (0.0, 0.0);
-        for (k, o) in OCTAVES.into_iter().enumerate() {
+        for (k, o) in octaves(map.drama().look()).into_iter().enumerate() {
             if !has(o, size) {
                 continue;
             }
@@ -242,7 +240,7 @@ impl Ridged {
     /// two cells along an axis is cut there into up to eight, each in one cell, and the bounds
     /// joined (the points are lattice points, so each is in one of the pieces).
     fn octave_bounds(&self, k: usize, low: [i32; 3], high: [i32; 3], map: &WorldMap) -> (f64, f64) {
-        let o = OCTAVES[k];
+        let o = octaves(map.drama().look())[k];
         let shift = o.cell.trailing_zeros();
         let (first, last) = (low.map(|p| p >> shift), high.map(|p| p >> shift));
         if (0..3).any(|a| last[a] - first[a] > 1) {
@@ -274,7 +272,7 @@ impl Ridged {
     /// cell's blend ([`blend_cell_range`]) and the second-order bound from the noise and its
     /// gradient at the centre, each the tighter where it is, and the value bound of the cell.
     fn piece_bounds(&self, k: usize, low: [i32; 3], high: [i32; 3], map: &WorldMap) -> (f64, f64) {
-        let o = OCTAVES[k];
+        let o = octaves(map.drama().look())[k];
         let shift = o.cell.trailing_zeros();
         let idx = low.map(|p| p >> shift);
         let cell = kept_cell(self.seed, k, idx, map);
@@ -326,9 +324,10 @@ fn shape_range(lo: f64, hi: f64) -> (f64, f64) {
     )
 }
 
-/// The most the layer raises the ground over the whole Planet, for a brick sampled `size` apart.
-pub(super) fn whole(size: f64) -> f64 {
-    OCTAVES
+/// The most the layer of the preset `look` raises the ground over the whole Planet, for a brick
+/// sampled `size` apart.
+pub(super) fn whole(size: f64, look: &Look) -> f64 {
+    octaves(look)
         .into_iter()
         .filter(|&o| has(o, size))
         .map(|o| o.amp)
@@ -338,13 +337,23 @@ pub(super) fn whole(size: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world_map::TEST_RADIUS;
+    use crate::world_map::drama::Strength;
+    use crate::world_map::{TEST_MAP_SIZE, TEST_RADIUS};
+    use std::sync::OnceLock;
 
     /// Lattice points of the test Planet's sea level from the centre.
     const SEA_POINTS: f64 = TEST_RADIUS as f64 / VOXELS_PER_POINT;
 
-    fn map() -> WorldMap {
-        WorldMap::for_tests(4)
+    /// The test Planet's map of each preset of the relief's drama (#383), built once.
+    fn maps() -> &'static [(Strength, WorldMap); 3] {
+        static MAPS: OnceLock<[(Strength, WorldMap); 3]> = OnceLock::new();
+        MAPS.get_or_init(|| {
+            Strength::ALL.map(|s| {
+                let map =
+                    WorldMap::with_drama(4, TEST_MAP_SIZE, TEST_RADIUS, machine::threads(), s).0;
+                (s, map)
+            })
+        })
     }
 
     /// Lattice points across the test Planet: hashed directions, some in the mountains.
@@ -362,20 +371,29 @@ mod tests {
     }
 
     /// The layer's bounds over hashed boxes of every width hold at every lattice point sampled
-    /// in them, in every octave, and the layer is somewhere there (the test is not empty).
+    /// in them, in every octave, at every level (a brick of level `l` is sampled `2^l` Voxels
+    /// apart), for every preset of the relief's drama (#383), and the layer is somewhere there (the
+    /// test is not empty).
     #[test]
-    fn the_bounds_over_a_box_hold_at_every_lattice_point_and_the_layer_is_there() {
-        let map = map();
+    fn the_bounds_over_a_box_hold_at_every_lattice_point_at_every_level_and_the_layer_is_there() {
+        for (strength, map) in maps() {
+            bounds_hold(*strength, map);
+        }
+    }
+
+    fn bounds_hold(strength: Strength, map: &WorldMap) {
         let ridged = Ridged::new(11);
+        let look = strength.look();
         let (mut mountains, mut checked, mut decided) = (0, 0, 0);
         for (n, low) in points(1_500).enumerate() {
             let width = [3, 7, 31, 90, 300, 1_000, 3_000][n % 7];
             let high = low.map(|l| l + width);
-            let size = if n % 5 == 0 { 8.0 } else { 1.0 };
-            let (lo, hi) = ridged.bounds(low, high, size, &map);
+            // Levels 0 to 10 and the coarsest, every one of them several times.
+            let size = f64::from(1u32 << [0, 1, 2, 3, 4, 5, 6, 8, 10][n % 9]);
+            let (lo, hi) = ridged.bounds(low, high, size, map);
             assert!(
-                0.0 <= lo && lo <= hi && hi <= whole(size) + 1e-6,
-                "{lo} {hi}"
+                0.0 <= lo && lo <= hi && hi <= whole(size, look) + 1e-6,
+                "{strength:?} {lo} {hi}"
             );
             decided += i32::from(hi - lo < 1e-9);
             mountains += i32::from(hi > 0.0);
@@ -384,61 +402,104 @@ mod tests {
             for x in (low[0]..=high[0]).step_by(stride) {
                 for y in (low[1]..=high[1]).step_by(stride) {
                     for z in (low[2]..=high[2]).step_by(stride) {
-                        let h = ridged.height([x, y, z], size, &map, &mut cache);
+                        let h = ridged.height([x, y, z], size, map, &mut cache);
                         assert!(
                             lo - 1e-6 <= h && h <= hi + 1e-6,
-                            "{low:?} {width} {size}: {lo} {h} {hi}"
+                            "{strength:?} {low:?} {width} {size}: {lo} {h} {hi}"
                         );
                         checked += 1;
                     }
                 }
             }
         }
-        assert!(mountains > 100 && checked > 50_000, "{mountains} {checked}");
-        assert!(decided > 100, "{decided} boxes decided of 1 500");
+        assert!(
+            mountains > 100 && checked > 50_000,
+            "{strength:?} {mountains} {checked}"
+        );
+        assert!(
+            decided > 100,
+            "{strength:?} {decided} boxes decided of 1 500"
+        );
+    }
+
+    /// The declared reach is the strongest preset's sum, each preset's own is under it, and a
+    /// brick of level 0 has every octave.
+    #[test]
+    fn the_reach_is_the_strongest_presets_and_every_preset_is_under_it() {
+        assert!((whole(1.0, Strength::Strong.look()) - REACH).abs() < 1e-9);
+        for s in Strength::ALL {
+            assert!(whole(1.0, s.look()) <= REACH + 1e-9, "{s:?}");
+            // A coarser brick has fewer octaves, never more.
+            let mut last = f64::INFINITY;
+            for level in 0..14 {
+                let w = whole(f64::from(1u32 << level), s.look());
+                assert!(w <= last, "{s:?} {level}");
+                last = w;
+            }
+        }
+        // A Voxel is under a lattice point of the finest cell, so level 0 has the finest octave.
+        assert!(has(octaves(Strength::Medium.look())[4], 1.0));
+        assert!(
+            !has(octaves(Strength::Mild.look())[4], 1.0),
+            "mild leaves it out"
+        );
+        assert!(
+            !has(octaves(Strength::Mild.look())[0], 1.0),
+            "and the widest"
+        );
     }
 
     /// Where the map is a plain the layer is nothing, and it is continuous across the faces of
     /// an octave's cells, which share their corners' vectors.
     #[test]
     fn the_layer_is_continuous_and_there_is_none_on_the_plain() {
-        let map = map();
+        for (strength, map) in maps() {
+            continuous_with_no_plain(*strength, map);
+        }
+    }
+
+    fn continuous_with_no_plain(strength: Strength, map: &WorldMap) {
         let ridged = Ridged::new(11);
         let mut cache = Cache::default();
         let (mut worst, mut seen, mut flat) = (0.0f64, 0, 0);
         for at in points(600) {
-            let h0 = ridged.height(at, 1.0, &map, &mut cache);
+            let h0 = ridged.height(at, 1.0, map, &mut cache);
             seen += i32::from(h0 > 0.0);
             flat += i32::from(h0 == 0.0);
             for a in 0..3 {
                 let mut next = at;
                 next[a] += 1;
-                let h1 = ridged.height(next, 1.0, &map, &mut cache);
+                let h1 = ridged.height(next, 1.0, map, &mut cache);
                 worst = worst.max((h1 - h0).abs());
             }
         }
-        // One lattice point (10 cm) across the finest octave's cell of 6.4 m moves a crest of 12.8
-        // Voxels by a gradient of at most the noise's bound over its cell.
-        let finest = OCTAVES[2];
-        let limit = (SHARP * GRADIENT_BOUND / f64::from(finest.cell) * finest.amp)
-            + (SHARP * GRADIENT_BOUND / f64::from(OCTAVES[1].cell) * OCTAVES[1].amp)
-            + (SHARP * GRADIENT_BOUND / f64::from(OCTAVES[0].cell) * OCTAVES[0].amp);
-        assert!(worst <= limit, "{worst} {limit}");
-        assert!(seen > 20 && flat > 20, "{seen} {flat}");
+        // One lattice point (10 cm) moves each octave's crest by a gradient of at most the noise's
+        // bound over its cell: the sum over the preset's octaves.
+        let limit: f64 = octaves(strength.look())
+            .into_iter()
+            .map(|o| SHARP * GRADIENT_BOUND / f64::from(o.cell) * o.amp)
+            .sum();
+        assert!(worst <= limit, "{strength:?} {worst} {limit}");
+        assert!(seen > 20 && flat > 20, "{strength:?} {seen} {flat}");
     }
 
     /// The layer is the same whatever the brick's cache holds and whatever thread asks.
     #[test]
     fn the_height_does_not_depend_on_the_cache_or_the_thread() {
-        let map = map();
+        for (_, map) in maps() {
+            the_same_whatever_the_cache_and_the_thread(map);
+        }
+    }
+
+    fn the_same_whatever_the_cache_and_the_thread(map: &WorldMap) {
         let ridged = Ridged::new(11);
         let ats: Vec<[i32; 3]> = points(300).collect();
         let fresh: Vec<f64> = ats
             .iter()
-            .map(|&at| ridged.height(at, 1.0, &map, &mut Cache::default()))
+            .map(|&at| ridged.height(at, 1.0, map, &mut Cache::default()))
             .collect();
         let mut shared = Cache::default();
-        let (map, ridged_ref) = (&map, &ridged);
+        let ridged_ref = &ridged;
         let threads: Vec<Vec<f64>> = std::thread::scope(|scope| {
             (0..4)
                 .map(|t| {

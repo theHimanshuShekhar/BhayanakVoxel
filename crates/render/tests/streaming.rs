@@ -267,7 +267,8 @@ fn compare(scene: &Scene, oracle: &Scene, camera: &Camera, label: &str, fresh: b
         // Ground cover (#273) has shapes to `COVER_MAX_LEVEL` only: a Voxel of the oracle's that is
         // a clump's (`Planet::cover_at`, at the Voxel's own level) is counted apart from the trees',
         // since a brick above that level has none of it, and that is thin tufts, not trees lost.
-        let cover = is_plant(want.material) && oracle_level.is_some_and(|o| is_cover(want.voxel, o));
+        let cover =
+            is_plant(want.material) && oracle_level.is_some_and(|o| is_cover(want.voxel, o));
         counts.plant_hits += usize::from(is_plant(want.material) && !cover);
         counts.cover_hits += usize::from(cover);
         let got = trace(scene, &ray);

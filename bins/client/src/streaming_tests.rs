@@ -519,11 +519,11 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1357, 1512, 1587, 1566, 1572, 1532, 1540, 1570, 1552, 1554, 1670, 1567, 1522, 1546, 417, 0,
+        1357, 1512, 1587, 1566, 1572, 1532, 1540, 1570, 1552, 1554, 1670, 1568, 1521, 1545, 417, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1881, 1547, 1492, 1538, 1545, 1575, 1607, 1576, 1549, 1554, 1670, 1567, 1522, 1546, 417, 0,
+        1881, 1547, 1492, 1538, 1545, 1575, 1607, 1576, 1549, 1554, 1670, 1568, 1521, 1545, 417, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -5934,12 +5934,12 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 /// stepped streaming golden, `docs/agents/benchmarking.md`).
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
-        (Place::Lake, 2) => 17710178622742455553,
-        (Place::Lake, 8) => 1269297618623649652,
-        (Place::River, 2) => 9199627088827545400,
-        (Place::River, 8) => 11420163138084140637,
-        (Place::Sea, 2) => 12808137238797386656,
-        (Place::Sea, 8) => 15669195562995145773,
+        (Place::Lake, 2) => 7075153703874230130,
+        (Place::Lake, 8) => 4783677602981163989,
+        (Place::River, 2) => 13342142780175503732,
+        (Place::River, 8) => 17309035076208726189,
+        (Place::Sea, 2) => 379501700557840531,
+        (Place::Sea, 8) => 1509142930769432675,
         _ => unreachable!("{place:?} {metres}"),
     }
 }
