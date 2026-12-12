@@ -290,7 +290,11 @@ fn water_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     var hit = load_hit(id.xy);
-    if !hit.hit || !is_water(hit.material) || frame.params.z != 0u {
+    // The debug views that primary visibility drew are not lit (`shade_pass` returns for them too).
+    if frame.params.z != 0u && frame.params.z != VIEW_HISTORY_LENGTH && frame.params.z != VIEW_CACHE_CELLS {
+        return;
+    }
+    if !hit.hit || !is_water(hit.material) {
         return;
     }
     let ray = camera_ray(id.xy, size, frame.jitter.xy);
@@ -320,21 +324,28 @@ fn traced_mirror(ray: Ray, hit: Hit, surface: WaterSurface, uv: vec2<f32>, pixel
     if !landed.hit {
         return vec4<f32>(0.0);
     }
-    // The cell's light is the sun's and the bounces' on the landing's surface, from every pixel and
-    // mirror that fed it; a cell that is not there (or is old) is worked out here and added.
-    // lighting: Bounce light
-    let cell = cache_incident(landed.voxel, landed.normal, gi_distance(mirror, landed));
-    var incident = cell.light;
-    let n = frame.gi.x;
-    let every = select(GI_REFRESH_ONE_IN, GI_REFRESH_ONE_IN_AFTER_EDIT, cell.boosted);
-    let chosen = pixel_hash(vec2<u32>(pixel_seed, n), WATER_SEED) % every == 0u;
-    if frame.light.y != 1u || !cell.known || (cell.age > REFRESH_AGE && chosen) {
-        let fresh = gi_fill(mirror, landed, pixel_seed);
-        if frame.light.y == 1u {
+    // The light incident on the landing, as the view has it: the sun's light alone for the sun-and-sky-only
+    // view (as the Reference's mirror hit has it, with no path past it), the flat ambient's constant for
+    // Primary's "before" baseline, and with GI the cell's light, which is the sun's and the bounces' on the
+    // landing's surface from every pixel and mirror that fed it; a cell that is not there (or is old) is
+    // worked out here and added.
+    var incident = vec3<f32>(0.0);
+    if frame.light.y == 0u {
+        incident = gi_sun(mirror, landed, sample_group(pixel_seed, frame.gi.x, GI_GROUP_FILL, false).zw);
+    } else if frame.light.y == 2u {
+        incident = vec3<f32>(0.25) + gi_sun(mirror, landed, sample_group(pixel_seed, frame.gi.x, GI_GROUP_FILL, false).zw);
+    } else {
+        // lighting: Bounce light
+        let cell = cache_incident(landed.voxel, landed.normal, gi_distance(mirror, landed));
+        incident = cell.light;
+        let every = select(GI_REFRESH_ONE_IN, GI_REFRESH_ONE_IN_AFTER_EDIT, cell.boosted);
+        let chosen = pixel_hash(vec2<u32>(pixel_seed, frame.gi.x), WATER_SEED) % every == 0u;
+        if !cell.known || (cell.age > REFRESH_AGE && chosen) {
+            let fresh = gi_fill(mirror, landed, pixel_seed);
             cache_add(cell, fresh);
-        }
-        if !cell.known || frame.light.y != 1u {
-            incident = fresh;
+            if !cell.known {
+                incident = fresh;
+            }
         }
     }
     // The emitted light in full: nothing else of the path counts it (the Reference's mirrored path does).

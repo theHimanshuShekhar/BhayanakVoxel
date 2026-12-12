@@ -266,6 +266,11 @@ fn water_foam_noise(p: vec2<f32>, time: f32) -> f32 {
     return 0.5 + 0.125 * sum;
 }
 
+// How far under the surface the water's colour sees, in metres: the board's falloff of 3.5 m for variant D (the
+// board's Voxels are 0.25 m and its falloff is in metres, so it is ours as it is), kept to the tier's D, which
+// is the less at the floor (2 m). It is a cap on the walk as well.
+const WATER_FALLOFF_M = 3.5;
+
 // The water's see-through colour (#369, docs/water.md "See-through and colour"), pure: how clear the
 // water is over `d` metres of it along a straight-on ray when the tier's depth is `depth` metres (D).
 // `base` is the Material's transparency, at the surface (d = 0); it falls smoothly to nothing at D with
@@ -276,9 +281,10 @@ fn water_transparency(base: f32, d: f32, depth: f32) -> f32 {
     return base * (1.0 - smoothstep(0.0, 1.0, x));
 }
 
-// The colour of the body of water that is `d` metres deep: the turquoise of the shallows, going to the
-// Material's deep teal (`deep`) at D (and staying there).
-const WATER_SHALLOW_TINT = vec3<f32>(0.09, 0.45, 0.46);
+// The colour of the body of water that is `d` metres deep: the shallows' turquoise (the water look board's
+// variant D, #2ea7ae, in linear light), going to the Material's deep teal (`deep`, #062f45) at the depth
+// (and staying there).
+const WATER_SHALLOW_TINT = vec3<f32>(0.0273, 0.3864, 0.4233);
 fn water_tint(deep: vec3<f32>, d: f32, depth: f32) -> vec3<f32> {
     let x = clamp(d / max(depth, 1e-4), 0.0, 1.0);
     return mix(WATER_SHALLOW_TINT, deep, smoothstep(0.0, 1.0, x));
