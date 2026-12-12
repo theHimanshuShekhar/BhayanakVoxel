@@ -1327,6 +1327,124 @@ fn the_cache_serves_the_light_march_and_the_picture_is_the_functions_to_a_few_pe
     );
 }
 
+fn changed(weather: Weather, change: impl Fn(WeatherOverride) -> WeatherOverride) -> Weather {
+    match weather {
+        Weather::Override(o) => Weather::Override(change(o)),
+        other => other,
+    }
+}
+
+/// The density cache's cells and the shadow map's finest cascade's optical depths, after `n` frames
+/// of `weather` (the view from inside the layer).
+fn caches_after(gpu: &mut Offscreen, weather: Weather, n: usize) -> (Vec<f32>, Vec<f32>) {
+    gpu.set_weather(weather);
+    frames(gpu, &inside_view(), n);
+    let cache = gpu.read_cloud_cache().expect("a live cache");
+    let shadow = gpu.read_cloud_shadow_map().expect("a live shadow map")[0]
+        .iter()
+        .map(|t| t[2])
+        .collect();
+    (cache, shadow)
+}
+
+#[test]
+fn a_scrub_of_time_a_cycled_wind_or_a_nudged_cover_does_not_read_the_old_clouds_from_the_caches() {
+    // The density cache and the shadow map are filled over frames and read for as long as a
+    // generation takes: a Weather that changes under them must not be drawn with the old clouds in
+    // them. The frame after a change reads no cache (the density function is read), and the caches
+    // that are whole again some frames later are the new Weather's, cell for cell, as a run that
+    // began with it has.
+    let n = cache_frames(3) + 2 * 8 + 4;
+    // (At time 0 the drift is nothing whatever the wind: a minute in.)
+    let base = changed(override_of(Regime::Cumulus), |o| o.at_time(60.0));
+    let changes: [(&str, Weather); 3] = [
+        ("a scrub", changed(base, |o| o.at_time(600.0))),
+        (
+            "the next wind",
+            changed(base, |o| o.with_wind([25.0, 0.0, 12.0])),
+        ),
+        ("a nudged cover", changed(base, |o| o.with_cover(0.7))),
+    ];
+    let fresh = |weather| {
+        let mut gpu = gpu(32, 18);
+        gpu.set_cloud_tier(cached(3));
+        caches_after(&mut gpu, weather, n)
+    };
+    let (old_cache, old_shadow) = fresh(base);
+    for (name, then) in changes {
+        let mut gpu = gpu(32, 18);
+        gpu.set_cloud_tier(cached(3));
+        caches_after(&mut gpu, base, n);
+        gpu.set_weather(then);
+        gpu.render(&inside_view());
+        let live = gpu.cloud_cache_stats().expect("a cache").live;
+        assert!(
+            !live,
+            "{name}: the frame after the change reads the old cache"
+        );
+        assert!(
+            gpu.read_cloud_shadow_map().is_none(),
+            "{name}: the frame after the change reads the old shadow map"
+        );
+        let (cache, shadow) = caches_after(&mut gpu, then, n);
+        let (want_cache, want_shadow) = fresh(then);
+        let off = |a: &[f32], b: &[f32]| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max)
+        };
+        eprintln!(
+            "{name}: the cache differs from a fresh run's by {}, the old sky's by {}",
+            off(&cache, &want_cache),
+            off(&cache, &old_cache)
+        );
+        assert!(off(&cache, &want_cache) <= 1e-6, "{name}: the cache");
+        assert!(off(&shadow, &want_shadow) <= 1e-3, "{name}: the shadow map");
+        assert!(
+            off(&cache, &old_cache) > 1e-3 && off(&shadow, &old_shadow) > 1e-3,
+            "{name}: the change is no change"
+        );
+    }
+}
+
+#[test]
+fn a_cache_that_is_read_in_a_gale_is_still_the_functions_picture() {
+    // 10 m of drift a frame, so a generation read 8 to 16 frames after it was filled is 80 to 160 m
+    // behind: several cells of the coarse levels, were the lookup not moved by the drift
+    // (`drift_since`, unit-tested in `clouds.rs`). The cache moves the picture by well under a level
+    // either way (the 8-bit picture shows a cache only to a thousandth of a level on this small
+    // view), so this holds that the shifted lookup reads the right cells and no wrong ones.
+    let n = cache_frames(3) + 2 * 8 + 4;
+    let view = view_at(1500.0, 3.0);
+    let run = |tier: CloudTier| {
+        let mut gpu = gpu(WIDTH, HEIGHT);
+        gpu.set_cloud_tier(tier);
+        let mut image = None;
+        for i in 0..n {
+            gpu.set_weather(Weather::Override(
+                WeatherOverride::new(Regime::Deck)
+                    .with_cover(0.9)
+                    .with_wind([25.0, 0.0, 12.0])
+                    .at_time(i as f64 * 0.4),
+            ));
+            image = Some(gpu.render(&view));
+        }
+        image.expect("frames")
+    };
+    let served = run(cached(3));
+    let plain = run(CloudTier::FLOOR);
+    let mean: f64 = served
+        .rgba
+        .iter()
+        .zip(&plain.rgba)
+        .map(|(a, b)| f64::from(a.abs_diff(*b)))
+        .sum::<f64>()
+        / served.rgba.len() as f64;
+    eprintln!("a gale: the cache moves the picture by {mean:.4} levels");
+    assert!(mean < 0.2, "the cache lags the drift: {mean} levels");
+}
+
 /// The optical depths of the shadow map's finest cascade under `tier`, with the cache live well before
 /// the generation that is read was begun (so that the fill read it where it holds a place).
 fn shadow_depths(tier: CloudTier) -> Vec<f32> {
@@ -1396,16 +1514,6 @@ fn octaves_the_extras_and_the_resolution_each_change_the_picture_and_stay_finite
             },
         ),
         (
-            "per-step transmittance",
-            CloudTier {
-                extras: Extras {
-                    step_transmittance: true,
-                    ..Extras::NONE
-                },
-                ..CloudTier::FLOOR
-            },
-        ),
-        (
             "half resolution",
             CloudTier {
                 block: 2,
@@ -1435,6 +1543,60 @@ fn octaves_the_extras_and_the_resolution_each_change_the_picture_and_stay_finite
             WIDTH * HEIGHT
         );
     }
+}
+
+/// A look whose air is thick all the way up (Mie haze over 3 km, not the physical air's 35 m layer
+/// at the ground): the only air in which the cloud's samples are at different transmittances.
+fn murky_look() -> render::look::Look {
+    let mut air = render::atmosphere::Atmosphere::PHYSICAL;
+    air.mie_scattering = [3.0e-4; 3];
+    air.mie_absorption = [3.0e-5; 3];
+    air.mie_height = 3000.0;
+    render::look::Look {
+        atmosphere: Some(air),
+        ..render::look::Look::HERO_B_UNTINTED
+    }
+}
+
+#[test]
+fn the_per_step_transmittance_changes_the_picture_where_the_air_is_thick() {
+    // Under the hero look the air is a haze 35 m deep at the ground and thin Rayleigh above it, so
+    // every sample of a cloud kilometres away is at the same transmittance as the cloud's front: the
+    // extra changes the radiance by 1e-5 and the 8-bit picture not at all (measured: not one byte of
+    // the floor's). In air that is thick up to the clouds it does.
+    let draw = |step_transmittance: bool| {
+        let mut gpu = gpu(WIDTH, HEIGHT);
+        gpu.set_look(murky_look());
+        gpu.set_cloud_tier(CloudTier {
+            extras: Extras {
+                step_transmittance,
+                ..Extras::NONE
+            },
+            ..CloudTier::FLOOR
+        });
+        gpu.set_weather(override_of(Regime::Cumulus));
+        gpu.set_cloud_counters(true);
+        let image = frames(&mut gpu, &inside_view(), 16);
+        (gpu.read_cloud_counters().expect("counters"), image)
+    };
+    let (floor_counters, floor) = draw(false);
+    let (counters, image) = draw(true);
+    assert_eq!(counters.raw[Counters::BAD], 0, "not finite");
+    assert!(counters.raw[Counters::CLOUD_PIXELS] > 0);
+    assert_eq!(
+        counters.raw[Counters::CLOUD_PIXELS],
+        floor_counters.raw[Counters::CLOUD_PIXELS],
+        "the extra moves the clouds, not the light"
+    );
+    assert_ne!(
+        image.rgba, floor.rgba,
+        "per-step transmittance draws the floor's picture"
+    );
+    eprintln!(
+        "per-step transmittance: {} of {} pixels differ from the floor's by more than two levels",
+        differing(&image, &floor),
+        WIDTH * HEIGHT
+    );
 }
 
 #[test]

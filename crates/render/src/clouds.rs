@@ -365,6 +365,8 @@ pub(crate) struct CloudUniform {
     cb_floor: [f32; 4],
     /// The slabs this frame fills: the first, how many, and the levels of the generation.
     cb_fill: [u32; 4],
+    /// Where the clouds of the generation that is read have drifted to since it was filled, in metres.
+    cl_shift: [f32; 4],
 }
 
 /// What the lit image's kernels read of the shadow map (`cloud_shadow.wgsl`'s `CloudShadowU`).
@@ -408,6 +410,39 @@ impl ShadowUniform {
 }
 
 const NOISE_SIZE: u32 = 64;
+
+/// A step of the Weather's time between two frames that is more than this is a jump (a scrub, a
+/// loaded save), not a frame: the caches and the history hold the clouds of another time and are
+/// dropped. A frame's own step is far under it, and a hitch of this length is cheap to refill.
+pub const TIME_JUMP_S: f64 = 0.5;
+
+/// How far the clouds have drifted (metres, as a uniform's vec4) at `now` since a cache generation
+/// whose first and last slabs were filled at `times`: the wind's velocity by the time since the mean
+/// of the two.
+pub fn drift_since(wind: [f32; 3], now: f64, times: (f64, f64)) -> [f32; 4] {
+    let age = (now - 0.5 * (times.0 + times.1)) as f32;
+    [wind[0] * age, wind[1] * age, wind[2] * age, 0.0]
+}
+
+/// What the caches and the history hold clouds of: the density function depends on the regime, the
+/// cover and the wind (the drift is `wind * time`), and a change of any is another sky. The time is
+/// not in it: it moves every frame, and a jump of it is [`TIME_JUMP_S`]'s.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WeatherKey {
+    regime: Regime,
+    cover: u32,
+    wind: [u32; 3],
+}
+
+impl WeatherKey {
+    pub fn of(weather: &WeatherOverride) -> Self {
+        Self {
+            regime: weather.regime,
+            cover: weather.cover.to_bits(),
+            wind: weather.wind.map(f32::to_bits),
+        }
+    }
+}
 /// Extinction per metre where the density is 1.
 const EXTINCTION: f32 = 0.02;
 /// Words of the counters buffer.
@@ -663,7 +698,13 @@ pub struct Clouds {
     which: usize,
     frame: u32,
     prev: Option<Basis>,
-    last: Option<Regime>,
+    /// What the clouds in the caches and the history are of (see [`WeatherKey`]), and the Weather's
+    /// time of the frame before.
+    last: Option<WeatherKey>,
+    last_time: Option<f64>,
+    /// The Weather's time of each cache generation's first and last slab, by slot: the clouds it
+    /// holds are the density function at about the mean of the two.
+    cache_times: [(f64, f64); 2],
     /// The shadow map (#336): the schedule of its fill, its two generations' textures, what the lit
     /// image reads of it, and what the fill has cost.
     schedule: FillSchedule,
@@ -1078,6 +1119,8 @@ impl Clouds {
             frame: 0,
             prev: None,
             last: None,
+            last_time: None,
+            cache_times: [(0.0, 0.0); 2],
         }
     }
 
@@ -1095,6 +1138,7 @@ impl Clouds {
         self.groups = None;
         self.prev = None;
         self.last = None;
+        self.last_time = None;
         self.which = 0;
         self.schedule.reset();
         self.maps = None;
@@ -1214,12 +1258,18 @@ impl Clouds {
             });
             self.prev = None;
         }
-        // A regime that changes is another sky: the history of the old one is not carried into it,
-        // nor the shadows and the density cache of its clouds. (A size of the march that changes
+        // A regime, a cover or a wind that changes, or a jump of the Weather's time, is another sky:
+        // the history of the old one is not carried into it, nor the shadows and the density cache of
+        // its clouds (they are read for the frames a generation takes, and would show the old sky
+        // until then). (A size of the march that changes
         // makes the images again, which starts the history over; the octaves, the extras and the
         // cache's levels are the same clouds lit differently, and the history goes on.)
-        let key = weather.regime;
-        if self.last != Some(key) {
+        let key = WeatherKey::of(weather);
+        let jumped = self
+            .last_time
+            .is_some_and(|t| (weather.time_s - t).abs() > TIME_JUMP_S);
+        self.last_time = Some(weather.time_s);
+        if self.last != Some(key) || jumped {
             self.last = Some(key);
             self.prev = None;
             self.schedule.reset();
@@ -1307,8 +1357,21 @@ impl Clouds {
             None => self.cache_maps = None,
             Some(_) => {}
         }
+        if let Some(s) = cache_step.as_ref().filter(|s| !s.slabs.is_empty()) {
+            let times = &mut self.cache_times[s.build_slot];
+            if s.slabs.start == 0 {
+                times.0 = weather.time_s;
+            }
+            times.1 = weather.time_s;
+        }
         let cache_live = cache_step.as_ref().and_then(|s| s.live);
         self.cache_live = cache_live.map(|(_, slot)| slot);
+        // The clouds drift past a generation filled earlier: the density at `p` now is what the
+        // generation holds at `p` moved by the drift since (`ext_at` reads the field at `p + wind *
+        // time`), at the mean time of its fill. The shift is zero in a still sky and on the floor.
+        let cache_shift = cache_live.map_or([0.0; 4], |(_, slot)| {
+            drift_since(weather.wind, weather.time_s, self.cache_times[slot])
+        });
         let (cb, cb_slabs) = match (&cache_step, &cache_plan) {
             (Some(s), Some(_)) => (s.building, s.slabs.clone()),
             _ => (cloud_cache::Geometry::new(1, camera_m, radius_m, 0.0), 0..0),
@@ -1379,6 +1442,7 @@ impl Clouds {
             cb_north,
             cb_floor,
             cb_fill: [cb_slabs.start, cb_slabs.end - cb_slabs.start, cb.levels, 0],
+            cl_shift: cache_shift,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.prev = Some(now);
@@ -2170,6 +2234,30 @@ mod tests {
         }
         assert_eq!(Regime::from_name("fog"), None);
         assert_eq!(Regime::Sea.next(), Regime::Cumulus);
+    }
+
+    #[test]
+    fn a_generation_read_later_is_shifted_by_the_drift_since_the_mean_of_its_fill() {
+        // Filled over 6 to 8 s at 25 m/s east and 12 north, read at 10 s: 3 s since the mean.
+        let shift = drift_since([25.0, 0.0, 12.0], 10.0, (6.0, 8.0));
+        assert_eq!(shift, [75.0, 0.0, 36.0, 0.0]);
+        // No wind, no shift; the same moment, no shift; the time going back shifts the other way.
+        assert_eq!(drift_since([0.0; 3], 99.0, (1.0, 2.0)), [0.0; 4]);
+        assert_eq!(drift_since([7.0, 0.0, 3.5], 5.0, (4.0, 6.0)), [0.0; 4]);
+        assert_eq!(drift_since([10.0, 0.0, 0.0], 0.0, (4.0, 6.0))[0], -50.0);
+    }
+
+    #[test]
+    fn a_change_of_regime_cover_or_wind_is_another_sky_and_the_time_is_not_in_the_key() {
+        let base = WeatherOverride::new(Regime::Cumulus).with_cover(0.8);
+        let key = WeatherKey::of(&base);
+        assert_eq!(key, WeatherKey::of(&base.at_time(1234.5)));
+        assert_ne!(key, WeatherKey::of(&base.with_cover(0.7)));
+        assert_ne!(key, WeatherKey::of(&base.with_wind([25.0, 0.0, 12.0])));
+        assert_ne!(
+            key,
+            WeatherKey::of(&WeatherOverride::new(Regime::Deck).with_cover(0.8))
+        );
     }
 
     #[test]

@@ -80,6 +80,9 @@ struct CloudU {
     cb_floor: vec4<f32>,
     // The slabs this frame fills: the first, how many, and the levels of the generation.
     cb_fill: vec4<u32>,
+    // How far the clouds of the generation that is read have drifted since it was filled (metres): its
+    // cells are read at the place moved by it.
+    cl_shift: vec4<f32>,
 }
 
 // The camera, the frame and `output` (the composite's image) are common.wgsl's.
@@ -356,11 +359,14 @@ const CACHE_CELL = array<f32, 3>(128.0, 32.0, 8.0);
 // The extinction the cache holds at `p`, blended from the eight cells about it, from the finest level
 // that holds the place with a cell to spare; -1 where there is none (no generation is live, or the place
 // is outside every level).
-fn cache_ext(p: vec3<f32>) -> f32 {
+fn cache_ext(at: vec3<f32>) -> f32 {
     let levels = cu.cache.x;
     if levels == 0u {
         return -1.0;
     }
+    // The clouds have drifted since the generation was filled: what is at `at` now was at `at + shift`
+    // then (the density function reads the field at the place plus the wind's drift).
+    let p = at + cu.cl_shift.xyz;
     let r = length(p);
     let dir = p / r;
     let c = dot(dir, cu.cl_up.xyz);
