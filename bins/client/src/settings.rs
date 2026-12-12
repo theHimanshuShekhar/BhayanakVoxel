@@ -1,8 +1,12 @@
 //! The player's settings (#50): what is kept between launches.
 //!
-//! The only one so far is **how rays find the Planet**: hardware ray queries, which are the default
-//! wherever the adapter has them (the owner, 2026-11-21), or the compute walk, for a GPU that ray
-//! queries do not suit. The overlay changes it at run time and the window saves it at once.
+//! **How rays find the Planet**: hardware ray queries, which are the default wherever the adapter has
+//! them (the owner, 2026-11-21), or the compute walk, for a GPU that ray queries do not suit. The
+//! overlay changes it at run time and the window saves it at once.
+//!
+//! **The clouds' quality** (#337): Auto, the default, lets the clouds use what the machine can spare
+//! (about 8% of the frame, adaptive); Low, Medium and High cap it. The `O` key steps it and the
+//! window saves it at once.
 //!
 //! It is one small TOML file, `settings.toml`, in the platform's per-user config directory:
 //! `%LOCALAPPDATA%\BhayanakVoxel\` on Windows (not the roaming `%APPDATA%`: the setting depends on
@@ -17,7 +21,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use render::RtBackend;
+use render::{CloudQuality, RtBackend};
 use serde::Deserialize;
 
 /// The file's name, in the config directory.
@@ -64,11 +68,46 @@ impl RayTracing {
     }
 }
 
+/// The cap on the clouds' quality, as the player's setting says (`render::CloudQuality`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudSetting {
+    /// No cap: the clouds adapt to the machine. The default.
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+}
+
+impl CloudSetting {
+    /// The cap to give the renderer.
+    pub fn quality(self) -> CloudQuality {
+        match self {
+            Self::Auto => CloudQuality::Auto,
+            Self::Low => CloudQuality::Low,
+            Self::Medium => CloudQuality::Medium,
+            Self::High => CloudQuality::High,
+        }
+    }
+
+    /// The setting for a cap.
+    pub fn of(quality: CloudQuality) -> Self {
+        match quality {
+            CloudQuality::Auto => Self::Auto,
+            CloudQuality::Low => Self::Low,
+            CloudQuality::Medium => Self::Medium,
+            CloudQuality::High => Self::High,
+        }
+    }
+}
+
 /// What is kept between launches.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
     pub ray_tracing: RayTracing,
+    pub cloud_quality: CloudSetting,
 }
 
 impl Settings {
@@ -83,8 +122,12 @@ impl Settings {
             "# BhayanakVoxel's settings; the game rewrites this file when one changes.\n\
              # ray_tracing: \"hardware\" (ray queries where the GPU has them, the default) or\n\
              # \"compute\" (the compute-shader walk, for a GPU that ray queries do not suit).\n\
-             ray_tracing = \"{}\"\n",
-            self.ray_tracing.name()
+             ray_tracing = \"{}\"\n\
+             # cloud_quality: \"auto\" (the clouds adapt to the machine, the default) or a cap on it:\n\
+             # \"low\", \"medium\" or \"high\".\n\
+             cloud_quality = \"{}\"\n",
+            self.ray_tracing.name(),
+            self.cloud_quality.quality().name(),
         )
     }
 
@@ -200,6 +243,7 @@ mod tests {
         let path = scratch.0.join("config").join(FILE_NAME);
         let compute = Settings {
             ray_tracing: RayTracing::Compute,
+            cloud_quality: CloudSetting::High,
         };
         compute.save(&path).unwrap();
         // The next launch reads it, and the backend it asks the renderer for is compute.
@@ -238,6 +282,47 @@ mod tests {
         assert_eq!(Settings::parse("").unwrap(), Settings::default());
         let parsed = Settings::parse("ray_tracing = \"compute\"\nfuture = 3\n").unwrap();
         assert_eq!(parsed.ray_tracing, RayTracing::Compute);
+    }
+
+    #[test]
+    fn the_clouds_are_on_auto_unless_the_player_caps_them_and_the_cap_persists() {
+        assert_eq!(Settings::default().cloud_quality, CloudSetting::Auto);
+        assert_eq!(
+            Settings::default().cloud_quality.quality(),
+            CloudQuality::Auto
+        );
+        assert_eq!(
+            Settings::parse("").unwrap().cloud_quality,
+            CloudSetting::Auto,
+            "a key left out"
+        );
+        for (text, quality) in [
+            ("auto", CloudQuality::Auto),
+            ("low", CloudQuality::Low),
+            ("medium", CloudQuality::Medium),
+            ("high", CloudQuality::High),
+        ] {
+            let parsed = Settings::parse(&format!("cloud_quality = \"{text}\"\n")).unwrap();
+            assert_eq!(parsed.cloud_quality.quality(), quality);
+            assert_eq!(CloudSetting::of(quality), parsed.cloud_quality);
+            // The file's own text says it and reads back as it was.
+            let again = Settings::parse(&parsed.to_text()).unwrap();
+            assert_eq!(again, parsed, "{text}");
+            assert!(
+                parsed
+                    .to_text()
+                    .contains(&format!("cloud_quality = \"{text}\""))
+            );
+        }
+        assert!(Settings::parse("cloud_quality = \"ultra\"\n").is_err());
+        let scratch = Scratch::new("clouds");
+        let path = scratch.0.join(FILE_NAME);
+        let capped = Settings {
+            cloud_quality: CloudSetting::Medium,
+            ..Settings::default()
+        };
+        capped.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).0.cloud_quality, CloudSetting::Medium);
     }
 
     #[test]

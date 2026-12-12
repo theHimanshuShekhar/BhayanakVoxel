@@ -106,6 +106,8 @@ actions! {
     WeatherTimeForward = "weather_time_forward",
     /// Hold the Weather's time, or let it run.
     PauseWeather = "pause_weather",
+    /// Step the clouds' quality cap (#337): Auto, Low, Medium, High. The window keeps it.
+    CycleCloudQuality = "cycle_cloud_quality",
     // The water's debug controls (#368): the wind its waves read, and its tier.
     /// Step the water's wind: the Weather's own, then the presets the Weather's wind keys use.
     CycleWaterWind = "cycle_water_wind",
@@ -693,6 +695,7 @@ mod tests {
             (WeatherTimeBack, vec![key(Semicolon)]),
             (WeatherTimeForward, vec![key(Quote)]),
             (PauseWeather, vec![key(KeyL)]),
+            (CycleCloudQuality, vec![key(KeyO)]),
             (CycleWaterWind, vec![key(KeyU)]),
             (CycleWaterTier, vec![key(KeyI)]),
             (UseTool, vec![Input::Mouse(MouseButton::Left)]),

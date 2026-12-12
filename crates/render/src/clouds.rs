@@ -30,6 +30,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::atmosphere::AtmosphereTables;
 use crate::camera::Camera;
+use crate::cloud_cache::{self, CachePlan, MachineClass};
 use crate::cloud_shadow::{FillSchedule, Geometry, MAX_CASCADES, ShadowPlan};
 use crate::profiler::Profiler;
 use crate::shaders;
@@ -149,18 +150,53 @@ impl Weather {
     }
 }
 
-/// How much the cloud pass does: the knobs that the controller of slice 1c will turn
-/// (`docs/clouds.md`, "Scaling"). This slice has the floor, and the steps of the march scaled
-/// from the machine.
+/// The two extras of the ceiling (`docs/clouds.md`, "Scaling"), the first things the controller
+/// gives up: light that only a big machine has time for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Extras {
+    /// The light the ground sends up into a cloud's base: the key light on the ground below it and
+    /// the sky's, by the base's height over the ground.
+    pub ground_bounce: bool,
+    /// The air's transmittance between the camera and each sample of the march, in place of once
+    /// at the cloud's front.
+    pub step_transmittance: bool,
+}
+
+impl Extras {
+    pub const NONE: Extras = Extras {
+        ground_bounce: false,
+        step_transmittance: false,
+    };
+    pub const ALL: Extras = Extras {
+        ground_bounce: true,
+        step_transmittance: true,
+    };
+
+    /// Whether either extra is on.
+    pub fn any(&self) -> bool {
+        self.ground_bounce || self.step_transmittance
+    }
+
+    /// The uniform's bits for them (the shader's `EXTRA_*`).
+    fn bits(&self) -> u32 {
+        u32::from(self.ground_bounce) | (u32::from(self.step_transmittance) << 1)
+    }
+}
+
+/// How much the cloud pass does: the knobs that the controller of slice 1c turns
+/// ([`crate::cloud_control`]; `docs/clouds.md`, "Scaling"). Goldens and tests pin one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CloudTier {
     /// The march is of one pixel of each `block` x `block` of the internal image: 4 is quarter
-    /// resolution (a sixteenth of the pixels), 2 half.
+    /// resolution (a sixteenth of the pixels), 2 half and 1 the full internal resolution.
     pub block: u32,
-    /// Octaves of the light's multiple scattering and of the density's erosion.
+    /// Octaves of the light's multiple scattering and of the density's erosion, 1 to 3.
     pub octaves: u32,
-    /// Whether the light's density marches read a cache (slice 1c) and not the function. Off.
-    pub density_cache: bool,
+    /// Levels of the density cache that the light marches read (slice 1c): none reads the density
+    /// function, up to [`crate::cloud_cache::MAX_LEVELS`] (the coarse ones first).
+    pub cache_levels: u32,
+    /// The ground bounce and the per-step atmospheric transmittance.
+    pub extras: Extras,
     /// The Beer shadow map (slice 1b): its size, cascades and the frames a generation takes; none
     /// draws no cloud shadows.
     pub shadow: Option<ShadowPlan>,
@@ -171,50 +207,88 @@ pub struct CloudTier {
 }
 
 impl CloudTier {
-    /// The floor (`docs/clouds.md`, "Scaling"): quarter resolution, one octave, no density cache, the
-    /// 256² shadow map of one cascade, and the lightest march (the spike's low-end settings).
-    /// Goldens and tests pin it.
+    /// The floor (`docs/clouds.md`, "Scaling"): quarter resolution, one octave, no density cache, no
+    /// extras, the 256² shadow map of one cascade, and the lightest march (the spike's low-end
+    /// settings). Goldens and tests pin it.
     pub const FLOOR: CloudTier = CloudTier {
         block: 4,
         octaves: 1,
-        density_cache: false,
+        cache_levels: 0,
+        extras: Extras::NONE,
         shadow: Some(ShadowPlan::FLOOR),
         near_steps: 40,
         light_steps: 4,
     };
 
-    /// The most that this slice does: half resolution (a quarter of the pixels, which the spike
-    /// measured at 0.26 to 0.48 ms on the 4090), the steps of the spike's default profile and the
-    /// shadow map's three cascades of 512². Octaves and the cache stay at the floor until slice 1c.
+    /// The ceiling: the full internal resolution, three octaves, all the cache's levels, the
+    /// extras and the shadow map's three cascades of 512². The controller steps from here down
+    /// ([`crate::cloud_control::ladder`]).
     pub const CEILING: CloudTier = CloudTier {
-        block: 2,
+        block: 1,
+        octaves: 3,
+        cache_levels: crate::cloud_cache::MAX_LEVELS as u32,
+        extras: Extras::ALL,
+        shadow: Some(ShadowPlan::CEILING),
         near_steps: 64,
         light_steps: 6,
-        shadow: Some(ShadowPlan::CEILING),
-        ..Self::FLOOR
     };
 
     /// The block the march is of: the Bayer tables are of 2 x 2 and 4 x 4 blocks, so a tier of 3 is
-    /// a 4 and one of 1 is a 2.
+    /// a 4, one of 0 or 1 is the full resolution and every pixel is marched.
     pub fn march_block(&self) -> u32 {
-        if self.block <= 2 { 2 } else { 4 }
+        match self.block {
+            0 | 1 => 1,
+            2 => 2,
+            _ => 4,
+        }
     }
 
-    /// The tier for a machine: the floor on the low end, and the ceiling elsewhere. The low end is
-    /// the low-end profile (`profile`, `machine::profile()`'s: 4 threads, or a run held to it), or an
-    /// adapter that has no ray queries (`adapter_ray_queries` false: a GTX 1650 or RX 570, the compute
-    /// tracer's class of GPU). It is the **adapter's** answer, which [`crate::RtDevice::unavailable`]
-    /// holds, and not the profile's `ray_queries`, which only says whether ray queries are allowed.
-    /// A player who picks the compute backend on a capable GPU keeps the ceiling: the setting is not
-    /// the GPU. The controller that steps between them by the measured time of the pass is slice
-    /// 1c's; this reads what is known today (there is no video memory's figure yet). The shadow map
-    /// is the machine's own ([`ShadowPlan::for_machine`]): two cascades, or three on a big one.
+    /// The tier for a machine as it draws a view of `internal` pixels: [`CloudTier::for_machine`]'s
+    /// with the march's images held to the machine's budget for them
+    /// ([`march_image_budget`]): at a resolution the full-resolution set does not fit (2560 x 1440 and
+    /// over on the unknown, a card of 4 GB or less at 1440p), the ceiling is half resolution, with its
+    /// octaves and extras, and then quarter. The floor is always the floor.
+    pub fn for_machine_at(
+        profile: &machine::Profile,
+        adapter_ray_queries: bool,
+        internal: (u32, u32),
+    ) -> CloudTier {
+        Self::for_machine(profile, adapter_ray_queries).fitted(profile, internal)
+    }
+
+    /// This tier with its march's resolution coarsened until its images fit the machine's budget for
+    /// them at `internal` pixels (see [`march_image_budget`]); no coarser than the floor's quarter.
+    pub fn fitted(mut self, profile: &machine::Profile, internal: (u32, u32)) -> CloudTier {
+        let budget = march_image_budget(profile);
+        while self.march_block() < 4 && march_image_bytes(self.march_block(), internal) > budget {
+            self.block = if self.march_block() < 2 { 2 } else { 4 };
+            // A coarser march has more of each pixel's time: the steps of the lower rungs
+            // ([`crate::cloud_control::steps_for`]).
+            (self.near_steps, self.light_steps) = crate::cloud_control::steps_for(self.block);
+        }
+        self
+    }
+
+    /// The tier for a machine: the **most** that it carries, which the controller steps down from
+    /// and the player's cap holds under. The floor on the low end (the low-end profile,
+    /// `profile`, `machine::profile()`'s: 4 threads, or a run held to it) and on an adapter that
+    /// has no ray queries (`adapter_ray_queries` false: a GTX 1650 or RX 570, the compute tracer's
+    /// class of GPU), whatever the controller finds: the floor is what a small machine is sized to
+    /// run. It is the **adapter's** answer, which [`crate::RtDevice::unavailable`] holds, and not
+    /// the profile's `ray_queries`, which only says whether ray queries are allowed. A player who
+    /// picks the compute backend on a capable GPU keeps the ceiling: the setting is not the GPU.
+    /// Above the floor, the shadow map's cascades ([`ShadowPlan::for_machine`]) and the density
+    /// cache's levels ([`crate::cloud_cache::MachineClass`]) are the machine's own, two or three on
+    /// a big one; the resolution, the octaves and the extras are the controller's, by the measured
+    /// time of the pass. (There is no video memory's figure yet to size from.)
     pub fn for_machine(profile: &machine::Profile, adapter_ray_queries: bool) -> CloudTier {
-        if profile.is_low_end() || !profile.ray_queries || !adapter_ray_queries {
+        let class = MachineClass::of(profile, adapter_ray_queries);
+        if class == MachineClass::Floor {
             Self::FLOOR
         } else {
             CloudTier {
                 shadow: Some(ShadowPlan::for_machine(profile, adapter_ray_queries)),
+                cache_levels: class.cache_levels(),
                 ..Self::CEILING
             }
         }
@@ -238,6 +312,33 @@ pub struct CloudView {
     /// The Planet's sea level radius in metres.
     pub planet_radius_m: f64,
     pub internal: (u32, u32),
+}
+
+/// Bytes of the march's images for a march of one pixel of each `block` x `block` of an internal
+/// image of `internal` pixels: the march (an Rgba16F and an Rg32F plane), the history's two of each,
+/// at the march's size, and the composite's Rgba16F at the full one. At the full resolution that is
+/// 56 bytes a pixel: 206 MiB at 2560 x 1440 and 464 MiB at 4K; at half 20 and at quarter 11.
+pub fn march_image_bytes(block: u32, internal: (u32, u32)) -> u64 {
+    let block = match block {
+        0 | 1 => 1,
+        2 => 2,
+        _ => 4,
+    };
+    let full = u64::from(internal.0) * u64::from(internal.1);
+    let low = u64::from(internal.0.div_ceil(block)) * u64::from(internal.1.div_ceil(block));
+    low * (8 + 8) * 2 + low * 8 * 2 + full * 8
+}
+
+/// What the machine gives the march's images, in bytes: a thirty-second of its video memory where the
+/// profile has it (`--video-memory-mib`, the environment, the low end's 4 GiB), between a floor of
+/// 64 MiB and a ceiling of 1 GiB; where it does not (no adapter's figure is read yet) 256 MiB, the
+/// share of 8 GiB. So the low end's 4 GiB gives 128 MiB (full resolution to 1080p), 8 GiB or unknown
+/// 256 MiB (to 2560 x 1440), 16 GiB 512 MiB (4K) and a 24 GiB card 768 MiB.
+pub fn march_image_budget(profile: &machine::Profile) -> u64 {
+    profile
+        .video_memory
+        .map_or(256 * machine::MIB, |v| v / 32)
+        .clamp(64 * machine::MIB, machine::GIB)
 }
 
 /// Counters the pass keeps when asked: indexes into the counters buffer (the shader's `C_*`).
@@ -265,6 +366,10 @@ impl Counters {
     /// Valid history fetches that are not of a low-resolution texel's centre (to 0.02 of a texel):
     /// none for a still camera, whose fetch is of the block's centre and so does not blur.
     pub const HIST_OFFCENTRE: usize = 12;
+    /// Light-march samples that the density cache served, and ones it did not (outside every level,
+    /// or no cache): slice 1c.
+    pub const CACHE_HITS: usize = 13;
+    pub const CACHE_MISSES: usize = 14;
 
     /// The mean steps of a ray that met a layer.
     pub fn steps_per_ray(&self) -> Option<f64> {
@@ -298,6 +403,23 @@ pub(crate) struct CloudUniform {
     sm_up: [f32; 4],
     sm_casc: [[f32; 4]; MAX_CASCADES],
     sm_fill: [u32; 4],
+    /// The density cache (slice 1c): the levels of the generation that is read, the cells on a side
+    /// and deep, and the flags (the extras: see `EXTRA_*` in the shader).
+    cache: [u32; 4],
+    /// The generation that is read: its up, east and north, and its levels' floors.
+    cl_up: [f32; 4],
+    cl_east: [f32; 4],
+    cl_north: [f32; 4],
+    cl_floor: [f32; 4],
+    /// The generation being filled, the same.
+    cb_up: [f32; 4],
+    cb_east: [f32; 4],
+    cb_north: [f32; 4],
+    cb_floor: [f32; 4],
+    /// The slabs this frame fills: the first, how many, and the levels of the generation.
+    cb_fill: [u32; 4],
+    /// Where the clouds of the generation that is read have drifted to since it was filled, in metres.
+    cl_shift: [f32; 4],
 }
 
 /// What the lit image's kernels read of the shadow map (`cloud_shadow.wgsl`'s `CloudShadowU`).
@@ -341,6 +463,39 @@ impl ShadowUniform {
 }
 
 const NOISE_SIZE: u32 = 64;
+
+/// A step of the Weather's time between two frames that is more than this is a jump (a scrub, a
+/// loaded save), not a frame: the caches and the history hold the clouds of another time and are
+/// dropped. A frame's own step is far under it, and a hitch of this length is cheap to refill.
+pub const TIME_JUMP_S: f64 = 0.5;
+
+/// How far the clouds have drifted (metres, as a uniform's vec4) at `now` since a cache generation
+/// whose first and last slabs were filled at `times`: the wind's velocity by the time since the mean
+/// of the two.
+pub fn drift_since(wind: [f32; 3], now: f64, times: (f64, f64)) -> [f32; 4] {
+    let age = (now - 0.5 * (times.0 + times.1)) as f32;
+    [wind[0] * age, wind[1] * age, wind[2] * age, 0.0]
+}
+
+/// What the caches and the history hold clouds of: the density function depends on the regime, the
+/// cover and the wind (the drift is `wind * time`), and a change of any is another sky. The time is
+/// not in it: it moves every frame, and a jump of it is [`TIME_JUMP_S`]'s.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WeatherKey {
+    regime: Regime,
+    cover: u32,
+    wind: [u32; 3],
+}
+
+impl WeatherKey {
+    pub fn of(weather: &WeatherOverride) -> Self {
+        Self {
+            regime: weather.regime,
+            cover: weather.cover.to_bits(),
+            wind: weather.wind.map(f32::to_bits),
+        }
+    }
+}
 /// Extinction per metre where the density is 1.
 const EXTINCTION: f32 = 0.02;
 /// Words of the counters buffer.
@@ -383,6 +538,15 @@ fn layers(regime: Regime, cover: f32) -> ([LayerRow; 2], u32) {
             1,
         ),
     }
+}
+
+/// The lowest base and the highest top of the layers, in metres over sea level.
+fn layer_heights(lay: &[LayerRow; 2], count: u32) -> (f32, f32) {
+    lay[..count as usize]
+        .iter()
+        .fold((f32::MAX, 0.0f32), |(lo, hi), (row, _)| {
+            (lo.min(row[0]), hi.max(row[1]))
+        })
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -532,6 +696,7 @@ impl Kernel {
 
 /// The images that depend on the sizes: the march's, the history's two and the composite's.
 struct Targets {
+    block: u32,
     low: (u32, u32),
     full: (u32, u32),
     cur: Plane,
@@ -559,7 +724,6 @@ struct GroupKey {
 /// two images swap, so the resolve and the composite have one group for each of the two slots.
 struct Groups {
     key: GroupKey,
-    march: wgpu::BindGroup,
     /// Indexed by the history image that is read (the other is written).
     resolve: [wgpu::BindGroup; 2],
     /// Indexed by the history image that the resolve wrote.
@@ -588,7 +752,13 @@ pub struct Clouds {
     which: usize,
     frame: u32,
     prev: Option<Basis>,
-    last: Option<(Regime, u32, u32)>,
+    /// What the clouds in the caches and the history are of (see [`WeatherKey`]), and the Weather's
+    /// time of the frame before.
+    last: Option<WeatherKey>,
+    last_time: Option<f64>,
+    /// The Weather's time of each cache generation's first and last slab, by slot: the clouds it
+    /// holds are the density function at about the mean of the two.
+    cache_times: [(f64, f64); 2],
     /// The shadow map (#336): the schedule of its fill, its two generations' textures, what the lit
     /// image reads of it, and what the fill has cost.
     schedule: FillSchedule,
@@ -606,6 +776,71 @@ pub struct Clouds {
     sky_clouded: bool,
     /// A hard edge for the fill to draw in place of the clouds (tests: [`Clouds::set_test_edge`]).
     test_edge: Option<(f32, f32)>,
+    /// The density cache (#337): the kernel that fills a generation, the schedule of the fill, the
+    /// two generations' textures, a texel to bind where there is none, and what the fill has cost.
+    cache_kernel: Kernel,
+    cache_schedule: cloud_cache::FillSchedule,
+    cache_maps: Option<CacheMaps>,
+    no_cache: wgpu::TextureView,
+    /// The slot of the generation that this frame's marches read, if one is filled.
+    cache_live: Option<usize>,
+    cache_fill_ms: Option<f64>,
+    cache_fill_frames: Option<u32>,
+    last_cache: Option<CacheStats>,
+    /// The march's bind group, made each frame: it holds the cache generation that is read.
+    march_group: Option<wgpu::BindGroup>,
+}
+
+/// What the density cache is, as the last frame had it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CacheStats {
+    pub plan: CachePlan,
+    /// Slabs of the grid that the frame filled, and of the whole of a generation.
+    pub slabs: u32,
+    pub total_slabs: u32,
+    /// GPU bytes of both generations.
+    pub bytes: u64,
+    /// Whether a generation was filled and read.
+    pub live: bool,
+}
+
+/// The two generations of the density cache: a 3D texture each, the levels one above another
+/// (coarse first), a layer a cell deep.
+struct CacheMaps {
+    levels: u32,
+    textures: [wgpu::Texture; 2],
+    views: [wgpu::TextureView; 2],
+}
+
+impl CacheMaps {
+    fn new(device: &wgpu::Device, plan: &CachePlan) -> Self {
+        let textures = [0, 1].map(|i| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(&format!("cloud density cache {i}")),
+                size: wgpu::Extent3d {
+                    width: cloud_cache::SIZE_XY,
+                    height: cloud_cache::SIZE_XY,
+                    depth_or_array_layers: plan.depth(),
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba16Float,
+                // COPY_SRC is for the tests' read-back of the grid.
+                usage: wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        });
+        let views =
+            [0, 1].map(|i| textures[i].create_view(&wgpu::TextureViewDescriptor::default()));
+        Self {
+            levels: plan.levels,
+            textures,
+            views,
+        }
+    }
 }
 
 /// What the shadow map is, as the last frame had it.
@@ -758,6 +993,7 @@ impl Clouds {
                 sampler_entry,
                 counters_entry,
                 tex2f(31),
+                tex3(34),
             ]),
         );
         // The shadow map's fill reads no image: the density and the layers. The sky pass marches
@@ -772,6 +1008,7 @@ impl Clouds {
                 tex3(21),
                 sampler_entry,
                 counters_entry,
+                tex3(34),
                 store(
                     33,
                     wgpu::TextureFormat::Rgba32Float,
@@ -784,12 +1021,16 @@ impl Clouds {
             &module,
             "sky_clouds_pass",
             &[
+                // The frame: `hazed` (which the march names for its per-step transmittance, an
+                // extra the sky pass never turns on) reads whether there is an atmosphere.
+                uni(2),
                 uni(24),
                 tex3(21),
                 sampler_entry,
                 counters_entry,
                 tex2f(31),
                 store2(32, rgba16),
+                tex3(34),
             ]
             .into_iter()
             .chain(
@@ -799,6 +1040,39 @@ impl Clouds {
             )
             .collect::<Vec<_>>(),
         );
+        // The density cache's fill (#337): the density function at the cells of the generation being
+        // built. It reads the noise and the uniform, and writes the grid.
+        let cache_kernel = Kernel::new(
+            device,
+            &module,
+            "cache_fill",
+            &[
+                uni(24),
+                tex3(21),
+                sampler_entry,
+                store(
+                    35,
+                    wgpu::TextureFormat::Rgba16Float,
+                    wgpu::TextureViewDimension::D3,
+                ),
+            ],
+        );
+        let no_cache = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("no cloud density cache"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let resolve_kernel = Kernel::new(
             device,
             &module,
@@ -883,6 +1157,15 @@ impl Clouds {
             last_fill: None,
             sky_clouded: false,
             test_edge: None,
+            cache_kernel,
+            cache_schedule: cloud_cache::FillSchedule::new(),
+            cache_maps: None,
+            no_cache,
+            cache_live: None,
+            cache_fill_ms: None,
+            cache_fill_frames: None,
+            last_cache: None,
+            march_group: None,
             noise: None,
             sized: None,
             groups: None,
@@ -890,6 +1173,8 @@ impl Clouds {
             frame: 0,
             prev: None,
             last: None,
+            last_time: None,
+            cache_times: [(0.0, 0.0); 2],
         }
     }
 
@@ -907,6 +1192,7 @@ impl Clouds {
         self.groups = None;
         self.prev = None;
         self.last = None;
+        self.last_time = None;
         self.which = 0;
         self.schedule.reset();
         self.maps = None;
@@ -914,6 +1200,13 @@ impl Clouds {
         self.fill_ms = None;
         self.fill_frames = None;
         self.last_fill = None;
+        self.cache_schedule.reset();
+        self.cache_maps = None;
+        self.cache_live = None;
+        self.cache_fill_ms = None;
+        self.cache_fill_frames = None;
+        self.last_cache = None;
+        self.march_group = None;
     }
 
     /// The tileable noise, made now in a submission of its own, once: it is the pass's, and not the
@@ -1001,13 +1294,14 @@ impl Clouds {
         if self
             .sized
             .as_ref()
-            .is_none_or(|z| z.low != low || z.full != full)
+            .is_none_or(|z| z.block != block || z.low != low || z.full != full)
         {
             let plane = |label: &str, size, format| Plane::new(device, label, size, format);
             let rgba16 = wgpu::TextureFormat::Rgba16Float;
             let rg32 = wgpu::TextureFormat::Rg32Float;
             let id = self.sized.as_ref().map_or(0, |z| z.id + 1);
             self.sized = Some(Targets {
+                block,
                 low,
                 full,
                 cur: plane("cloud march", low, rgba16),
@@ -1019,14 +1313,24 @@ impl Clouds {
             });
             self.prev = None;
         }
-        // A regime or a size of the march that changes is another sky: the history of the old one
-        // is not carried into it, nor the shadows of its clouds.
-        let key = (weather.regime, block, tier.octaves);
-        if self.last != Some(key) {
+        // A regime, a cover or a wind that changes, or a jump of the Weather's time, is another sky:
+        // the history of the old one is not carried into it, nor the shadows and the density cache of
+        // its clouds (they are read for the frames a generation takes, and would show the old sky
+        // until then). (A size of the march that changes
+        // makes the images again, which starts the history over; the octaves, the extras and the
+        // cache's levels are the same clouds lit differently, and the history goes on.)
+        let key = WeatherKey::of(weather);
+        let jumped = self
+            .last_time
+            .is_some_and(|t| (weather.time_s - t).abs() > TIME_JUMP_S);
+        self.last_time = Some(weather.time_s);
+        if self.last != Some(key) || jumped {
             self.last = Some(key);
             self.prev = None;
             self.schedule.reset();
             self.live = None;
+            self.cache_schedule.reset();
+            self.cache_live = None;
         }
         let (lay, count_layers) = layers(weather.regime, weather.cover);
         let had_prev = self.prev.is_some();
@@ -1085,6 +1389,60 @@ impl Clouds {
         }
         let edge_flag = u32::from(self.test_edge.is_some()) << 16;
 
+        // The density cache: the plan (the tier's levels, with the frames a generation takes
+        // following the measured fill), the slabs of this frame and the generation that is read.
+        let radius_m = view.planet_radius_m;
+        let cache_plan =
+            CachePlan::of(tier.cache_levels).map(|plan| self.cache_adapted(plan, adapt));
+        let heights = layer_heights(&lay, count_layers);
+        let cache_step =
+            cache_plan.map(|plan| self.cache_schedule.step(plan, camera_m, radius_m, heights));
+        if cache_step.is_none() {
+            self.cache_schedule.reset();
+        }
+        match &cache_plan {
+            Some(plan)
+                if self
+                    .cache_maps
+                    .as_ref()
+                    .is_none_or(|m| m.levels != plan.levels) =>
+            {
+                self.cache_maps = Some(CacheMaps::new(device, plan));
+            }
+            None => self.cache_maps = None,
+            Some(_) => {}
+        }
+        if let Some(s) = cache_step.as_ref().filter(|s| !s.slabs.is_empty()) {
+            let times = &mut self.cache_times[s.build_slot];
+            if s.slabs.start == 0 {
+                times.0 = weather.time_s;
+            }
+            times.1 = weather.time_s;
+        }
+        let cache_live = cache_step.as_ref().and_then(|s| s.live);
+        self.cache_live = cache_live.map(|(_, slot)| slot);
+        // The clouds drift past a generation filled earlier: the density at `p` now is what the
+        // generation holds at `p` moved by the drift since (`ext_at` reads the field at `p + wind *
+        // time`), at the mean time of its fill. The shift is zero in a still sky and on the floor.
+        let cache_shift = cache_live.map_or([0.0; 4], |(_, slot)| {
+            drift_since(weather.wind, weather.time_s, self.cache_times[slot])
+        });
+        let (cb, cb_slabs) = match (&cache_step, &cache_plan) {
+            (Some(s), Some(_)) => (s.building, s.slabs.clone()),
+            _ => (cloud_cache::Geometry::new(1, camera_m, radius_m, 0.0), 0..0),
+        };
+        let cl = cache_live.map(|(g, _)| g);
+        let pack = |g: &cloud_cache::Geometry| {
+            (
+                f4(g.up, 0.0),
+                f4(g.east, 0.0),
+                f4(g.north, 0.0),
+                f4(g.floors, 0.0),
+            )
+        };
+        let (cl_up, cl_east, cl_north, cl_floor) = cl.as_ref().map_or_else(Default::default, pack);
+        let (cb_up, cb_east, cb_north, cb_floor) = pack(&cb);
+
         let uniform = CloudUniform {
             cam: [now.cam[0], now.cam[1], now.cam[2], weather.time_s as f32],
             key_dir: f4(view.key_dir, view.planet_radius_m as f32),
@@ -1124,6 +1482,22 @@ impl Clouds {
                 building.size,
                 building.cascades | edge_flag,
             ],
+            cache: [
+                cl.map_or(0, |g| g.levels),
+                cloud_cache::SIZE_XY,
+                cloud_cache::SIZE_Z,
+                tier.extras.bits(),
+            ],
+            cl_up,
+            cl_east,
+            cl_north,
+            cl_floor,
+            cb_up,
+            cb_east,
+            cb_north,
+            cb_floor,
+            cb_fill: [cb_slabs.start, cb_slabs.end - cb_slabs.start, cb.levels, 0],
+            cl_shift: cache_shift,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.prev = Some(now);
@@ -1140,15 +1514,7 @@ impl Clouds {
             targets: z.id,
         };
         if self.groups.as_ref().is_none_or(|g| g.key != key) {
-            self.groups = Some(self.make_groups(
-                device,
-                key,
-                atmosphere,
-                camera_buffer,
-                frame_buffer,
-                gbuffer,
-                lit_hdr,
-            ));
+            self.groups = Some(self.make_groups(device, key, camera_buffer, gbuffer, lit_hdr));
         }
         let noise = self.noise.as_ref().expect("made above");
         let sampler = wgpu::BindGroupEntry {
@@ -1156,6 +1522,51 @@ impl Clouds {
             resource: wgpu::BindingResource::Sampler(&self.sampler),
         };
         let (clear, _) = atmosphere.sky_tables();
+        // The generation of the density cache that the marches read, or a texel to bind: the
+        // function is read where there is none.
+        let cache_view = match (&self.cache_maps, self.cache_live) {
+            (Some(maps), Some(slot)) => &maps.views[slot],
+            _ => &self.no_cache,
+        };
+        self.march_group = Some(self.make_march_group(
+            device,
+            atmosphere,
+            camera_buffer,
+            frame_buffer,
+            gbuffer,
+            cache_view,
+        ));
+
+        // The slabs of the density cache's next generation.
+        if let (Some(step), Some(maps)) = (&cache_step, &self.cache_maps)
+            && !step.slabs.is_empty()
+        {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud cache fill"),
+                layout: &self.cache_kernel.layout,
+                entries: &[
+                    buffer_entry(24, &self.uniform),
+                    view_entry(21, noise),
+                    sampler.clone(),
+                    view_entry(35, &maps.views[step.build_slot]),
+                ],
+            });
+            let mut pass = profiler.compute_pass(encoder, "cloud_cache");
+            pass.set_pipeline(&self.cache_kernel.pipeline);
+            pass.set_bind_group(1, &group, &[]);
+            pass.dispatch_workgroups(
+                cloud_cache::SIZE_XY.div_ceil(8),
+                cloud_cache::SIZE_XY.div_ceil(8),
+                step.slabs.end - step.slabs.start,
+            );
+        }
+        self.last_cache = cache_plan.map(|plan| CacheStats {
+            plan,
+            slabs: cb_slabs.end - cb_slabs.start,
+            total_slabs: plan.total_slabs(),
+            bytes: plan.bytes(),
+            live: cache_live.is_some(),
+        });
 
         // The rows of the map's next generation.
         if let (Some(step), Some(maps)) = (&step, &self.maps)
@@ -1169,6 +1580,7 @@ impl Clouds {
                     view_entry(21, noise),
                     sampler.clone(),
                     buffer_entry(26, &self.counters),
+                    view_entry(34, cache_view),
                     view_entry(33, &maps.views[step.build_slot]),
                 ],
             });
@@ -1182,7 +1594,16 @@ impl Clouds {
             );
         }
         // The clouds over black in the sky table.
-        self.sky_pass(device, profiler, encoder, atmosphere, noise, clear);
+        self.sky_pass(
+            device,
+            profiler,
+            encoder,
+            atmosphere,
+            noise,
+            clear,
+            cache_view,
+            frame_buffer,
+        );
         self.sky_clouded = true;
 
         if let Some(plan) = plan {
@@ -1223,6 +1644,96 @@ impl Clouds {
         }
     }
 
+    /// The cache's plan with the frames a generation takes following the measured time of its fill,
+    /// as [`Clouds::adapted`] does the shadow map's.
+    fn cache_adapted(&mut self, plan: CachePlan, adapt: bool) -> CachePlan {
+        if !adapt {
+            self.cache_fill_frames = Some(plan.fill_frames);
+            return plan;
+        }
+        let want = self
+            .cache_fill_ms
+            .map_or(plan.fill_frames, |ms| plan.with_measured(ms).fill_frames);
+        let held = self.cache_fill_frames.unwrap_or(plan.fill_frames);
+        let frames = if held.abs_diff(want) >= 2 || self.cache_fill_frames.is_none() {
+            want
+        } else {
+            held
+        };
+        self.cache_fill_frames = Some(frames);
+        CachePlan {
+            fill_frames: frames,
+            ..plan
+        }
+    }
+
+    /// Takes in the time that the last frame's cache fill took on the GPU, in milliseconds, for the
+    /// slabs that frame filled, which this scales to a whole generation.
+    pub fn note_cache_ms(&mut self, ms: f64) {
+        let Some(last) = &self.last_cache else { return };
+        if last.slabs == 0 || !ms.is_finite() || ms < 0.0 {
+            return;
+        }
+        let full = ms * f64::from(last.total_slabs) / f64::from(last.slabs);
+        self.cache_fill_ms = Some(
+            self.cache_fill_ms
+                .map_or(full, |mean| mean * 0.8 + full * 0.2),
+        );
+    }
+
+    /// The density cache of the last frame: its plan, slabs and memory (none if the tier has none).
+    pub fn cache_stats(&self) -> Option<CacheStats> {
+        self.last_cache
+    }
+
+    /// The generation of the density cache that the marches read, for tests: each level's cells as
+    /// the extinction a metre (the first of the four halves), levels coarse first, then layers,
+    /// rows and columns. `None` while there is none.
+    pub fn read_cache(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<f32>> {
+        let slot = self.cache_live?;
+        let maps = self.cache_maps.as_ref()?;
+        let (w, depth) = (cloud_cache::SIZE_XY, maps.levels * cloud_cache::SIZE_Z);
+        let row = (w * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let staging =
+            crate::staging_buffer(device, u64::from(row) * u64::from(w) * u64::from(depth));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_buffer(
+            maps.textures[slot].as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(w),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: w,
+                depth_or_array_layers: depth,
+            },
+        );
+        let bytes = crate::finish_and_read(
+            device,
+            queue,
+            encoder,
+            &staging,
+            u64::from(row) * u64::from(w) * u64::from(depth),
+        );
+        let half = |b: &[u8]| crate::offscreen::half_to_f32(u16::from_le_bytes([b[0], b[1]]));
+        Some(
+            bytes
+                .chunks(row as usize)
+                .flat_map(|r| {
+                    r[..(w * 8) as usize]
+                        .chunks(8)
+                        .map(half)
+                        .collect::<Vec<f32>>()
+                })
+                .collect(),
+        )
+    }
+
     /// Takes in the time that the last frame's fill took on the GPU, in milliseconds: it is for the
     /// rows that frame filled, which this scales to the whole generation. The tracer reads it from
     /// the profiler before it encodes a frame.
@@ -1246,9 +1757,12 @@ impl Clouds {
         atmosphere: &AtmosphereTables,
         noise: &wgpu::TextureView,
         clear: &wgpu::TextureView,
+        cache: &wgpu::TextureView,
+        frame_buffer: &wgpu::Buffer,
     ) {
         let (_, live_table) = atmosphere.sky_tables();
         let entries: Vec<wgpu::BindGroupEntry<'_>> = [
+            buffer_entry(2, frame_buffer),
             buffer_entry(24, &self.uniform),
             view_entry(21, noise),
             wgpu::BindGroupEntry {
@@ -1258,6 +1772,7 @@ impl Clouds {
             buffer_entry(26, &self.counters),
             view_entry(31, clear),
             view_entry(32, live_table),
+            view_entry(34, cache),
         ]
         .into_iter()
         .chain(atmosphere.entries().into_iter().filter(|e| e.binding != 15))
@@ -1288,6 +1803,7 @@ impl Clouds {
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
         atmosphere: &AtmosphereTables,
+        frame_buffer: &wgpu::Buffer,
     ) {
         if !self.sky_clouded {
             return;
@@ -1299,7 +1815,16 @@ impl Clouds {
         // The pass reads no noise, but its layout has one: a texel to bind.
         let noise = self.blank_noise(device);
         let (clear, _) = atmosphere.sky_tables();
-        self.sky_pass(device, profiler, encoder, atmosphere, &noise, clear);
+        self.sky_pass(
+            device,
+            profiler,
+            encoder,
+            atmosphere,
+            &noise,
+            clear,
+            &self.no_cache,
+            frame_buffer,
+        );
     }
 
     /// A 1-texel stand-in for the noise, for the pass that does not read it.
@@ -1420,13 +1945,16 @@ impl Clouds {
         let Some(groups) = self.groups.as_ref() else {
             return;
         };
+        let Some(march) = self.march_group.as_ref() else {
+            return;
+        };
         let (low, full) = (z.low, z.full);
         // The history: read the one the last frame wrote, write the other.
         let (hist_in, hist_out) = (self.which, 1 - self.which);
         {
             let mut pass = profiler.compute_pass(encoder, "clouds");
             pass.set_pipeline(&self.march_kernel.pipeline);
-            pass.set_bind_group(1, &groups.march, &[]);
+            pass.set_bind_group(1, march, &[]);
             pass.dispatch_workgroups(low.0.div_ceil(8), low.1.div_ceil(8), 1);
             pass.set_pipeline(&self.resolve_kernel.pipeline);
             pass.set_bind_group(1, &groups.resolve[hist_in], &[]);
@@ -1444,25 +1972,20 @@ impl Clouds {
         self.frame = self.frame.wrapping_add(1);
     }
 
-    /// The bind groups for the images of `sized` and the tracer's resources in `key`.
-    #[allow(clippy::too_many_arguments)]
-    fn make_groups(
+    /// The march's bind group, made every frame: it holds the generation of the density cache that
+    /// is read (`cache`, or a texel where there is none).
+    fn make_march_group(
         &self,
         device: &wgpu::Device,
-        key: GroupKey,
         atmosphere: &AtmosphereTables,
         camera_buffer: &wgpu::Buffer,
         frame_buffer: &wgpu::Buffer,
         gbuffer: &Plane,
-        lit_hdr: &Plane,
-    ) -> Groups {
+        cache: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
         let z = self.sized.as_ref().expect("sized");
         let noise = self.noise.as_ref().expect("the noise is made first");
-        let sampler = wgpu::BindGroupEntry {
-            binding: 22,
-            resource: wgpu::BindingResource::Sampler(&self.sampler),
-        };
-        let march = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("clouds march"),
             layout: &self.march_kernel.layout,
             entries: &[
@@ -1473,14 +1996,31 @@ impl Clouds {
                 plane_entry(6, &z.cur),
                 plane_entry(7, &z.cur_aux),
                 view_entry(21, noise),
-                sampler,
+                wgpu::BindGroupEntry {
+                    binding: 22,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
                 buffer_entry(26, &self.counters),
                 view_entry(31, atmosphere.sky_tables().0),
+                view_entry(34, cache),
             ]
             .into_iter()
             .chain(atmosphere.entries())
             .collect::<Vec<_>>(),
-        });
+        })
+    }
+
+    /// The bind groups for the images of `sized` and the tracer's resources in `key`.
+    #[allow(clippy::too_many_arguments)]
+    fn make_groups(
+        &self,
+        device: &wgpu::Device,
+        key: GroupKey,
+        camera_buffer: &wgpu::Buffer,
+        gbuffer: &Plane,
+        lit_hdr: &Plane,
+    ) -> Groups {
+        let z = self.sized.as_ref().expect("sized");
         let resolve = [0, 1].map(|hist_in| {
             let hist_out = 1 - hist_in;
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1524,7 +2064,6 @@ impl Clouds {
         });
         Groups {
             key,
-            march,
             resolve,
             composite,
             copy,
@@ -1557,19 +2096,24 @@ impl Clouds {
         })
     }
 
-    /// Bytes of GPU memory the clouds hold: the noise, the images and the shadow map.
+    /// Bytes of GPU memory the clouds hold: the noise, the images, the shadow map and the density
+    /// cache.
     pub fn bytes(&self) -> u64 {
         let noise = if self.noise.is_some() {
             u64::from(NOISE_SIZE).pow(3) * 4
         } else {
             0
         };
-        let sized = self.sized.as_ref().map_or(0, |z| {
-            let low = u64::from(z.low.0) * u64::from(z.low.1);
-            let full = u64::from(z.full.0) * u64::from(z.full.1);
-            low * (8 + 8) * 2 + low * 8 * 2 + full * 8
-        });
-        noise + sized + self.shadow_bytes()
+        let sized = self
+            .sized
+            .as_ref()
+            .map_or(0, |z| march_image_bytes(z.block, z.full));
+        let cache = self
+            .cache_maps
+            .as_ref()
+            .and_then(|m| CachePlan::of(m.levels))
+            .map_or(0, |plan| plan.bytes());
+        noise + sized + self.shadow_bytes() + cache
     }
 }
 
@@ -1582,7 +2126,8 @@ mod tests {
         let floor = CloudTier::FLOOR;
         assert_eq!(floor.block, 4);
         assert_eq!(floor.octaves, 1);
-        assert!(!floor.density_cache);
+        assert_eq!(floor.cache_levels, 0);
+        assert!(!floor.extras.any());
         assert_eq!(floor.shadow, Some(ShadowPlan::FLOOR));
     }
 
@@ -1614,14 +2159,19 @@ mod tests {
             ),
             CloudTier::FLOOR
         );
-        // A big one with ray queries runs the ceiling, which does more of the same march at a
-        // higher resolution, with cascaded shadow maps and none of the other knobs (slice 1c's).
+        // A big one with ray queries has the whole ceiling: the full resolution, three octaves, all
+        // the cache's levels, the extras and the cascaded shadow maps. The controller steps down from
+        // it by the measured time ([`crate::cloud_control`]).
         let ceiling = CloudTier::for_machine(&big, true);
         assert_eq!(ceiling, CloudTier::CEILING);
         assert!(ceiling.near_steps > CloudTier::FLOOR.near_steps);
         assert!(ceiling.light_steps > CloudTier::FLOOR.light_steps);
         assert!(ceiling.light_steps <= 8);
-        assert_eq!((ceiling.octaves, ceiling.density_cache), (1, false));
+        assert_eq!(
+            (ceiling.block, ceiling.octaves, ceiling.cache_levels),
+            (1, 3, cloud_cache::MAX_LEVELS as u32)
+        );
+        assert_eq!(ceiling.extras, Extras::ALL);
         // The shadow map is the floor's 256² of one cascade on the low end and cascaded above it,
         // and the machine in between has what it can carry.
         let map = |tier: CloudTier| tier.shadow.expect("every tier has a shadow map");
@@ -1636,6 +2186,16 @@ mod tests {
         assert!(mid_map.cascades > ShadowPlan::FLOOR.cascades);
         assert!(mid_map.cascades < ShadowPlan::CEILING.cascades);
         assert!(mid_map.size >= ShadowPlan::FLOOR.size && mid_map.size <= ShadowPlan::CEILING.size);
+        // The cache has no levels at the floor and all of them on the machine between (it has fewer
+        // cascades).
+        let mid_tier = CloudTier::for_machine(&mid, true);
+        assert_eq!(mid_tier.cache_levels, ceiling.cache_levels);
+        assert_eq!(CloudTier::FLOOR.cache_levels, 0);
+        // Octaves and the cache's levels stay inside what the shader has.
+        for tier in [CloudTier::FLOOR, mid_tier, ceiling] {
+            assert!((1..=3).contains(&tier.octaves));
+            assert!(tier.cache_levels as usize <= cloud_cache::MAX_LEVELS);
+        }
     }
 
     #[test]
@@ -1653,13 +2213,13 @@ mod tests {
     }
 
     #[test]
-    fn the_floor_is_quarter_resolution_and_the_ceiling_half() {
+    fn the_floor_is_quarter_resolution_and_the_ceiling_the_full_internal_resolution() {
         assert_eq!(CloudTier::FLOOR.block, 4);
-        assert_eq!(CloudTier::CEILING.block, 2);
-        // The floor's block is the smallest resolution the Bayer tables have and the ceiling's the
-        // next: no other block (3, say) is drawn.
+        assert_eq!(CloudTier::CEILING.block, 1);
+        // The march is of a block of 1, 2 or 4 (the Bayer tables are of 2 x 2 and 4 x 4): no other
+        // block (3, say) is drawn.
         for tier in [CloudTier::FLOOR, CloudTier::CEILING] {
-            assert!(matches!(tier.block, 2 | 4));
+            assert!(matches!(tier.march_block(), 1 | 2 | 4));
         }
         let with = |block| CloudTier {
             block,
@@ -1667,8 +2227,36 @@ mod tests {
         };
         assert_eq!(
             [0, 1, 2, 3, 4, 8].map(|b| with(b).march_block()),
-            [2, 2, 2, 4, 4, 4]
+            [1, 1, 2, 4, 4, 4]
         );
+    }
+
+    #[test]
+    fn the_extras_are_two_bits_of_the_uniform() {
+        assert_eq!(Extras::NONE.bits(), 0);
+        assert_eq!(Extras::ALL.bits(), 3);
+        let bounce = Extras {
+            ground_bounce: true,
+            ..Extras::NONE
+        };
+        assert_eq!(bounce.bits(), 1);
+        assert!(bounce.any() && !Extras::NONE.any());
+        // The shader's flags are these bits.
+        let shader = include_str!("shaders/clouds.wgsl");
+        assert!(shader.contains("const EXTRA_BOUNCE = 1u;"));
+        assert!(shader.contains("const EXTRA_AIR = 2u;"));
+    }
+
+    #[test]
+    fn the_shaders_cache_levels_are_the_plans() {
+        // The levels' cells in the shader are the plan's, coarse first.
+        let shader = include_str!("shaders/clouds.wgsl");
+        let cells = cloud_cache::CELL_M.map(|c| format!("{c:.1}")).join(", ");
+        assert!(
+            shader.contains(&format!("const CACHE_CELL = array<f32, 3>({cells});")),
+            "CACHE_CELL is {cells}"
+        );
+        assert_eq!(cloud_cache::MAX_LEVELS, 3);
     }
 
     #[test]
@@ -1700,6 +2288,134 @@ mod tests {
         }
         assert_eq!(Regime::from_name("fog"), None);
         assert_eq!(Regime::Sea.next(), Regime::Cumulus);
+    }
+
+    #[test]
+    fn a_generation_read_later_is_shifted_by_the_drift_since_the_mean_of_its_fill() {
+        // Filled over 6 to 8 s at 25 m/s east and 12 north, read at 10 s: 3 s since the mean.
+        let shift = drift_since([25.0, 0.0, 12.0], 10.0, (6.0, 8.0));
+        assert_eq!(shift, [75.0, 0.0, 36.0, 0.0]);
+        // No wind, no shift; the same moment, no shift; the time going back shifts the other way.
+        assert_eq!(drift_since([0.0; 3], 99.0, (1.0, 2.0)), [0.0; 4]);
+        assert_eq!(drift_since([7.0, 0.0, 3.5], 5.0, (4.0, 6.0)), [0.0; 4]);
+        assert_eq!(drift_since([10.0, 0.0, 0.0], 0.0, (4.0, 6.0))[0], -50.0);
+    }
+
+    #[test]
+    fn a_change_of_regime_cover_or_wind_is_another_sky_and_the_time_is_not_in_the_key() {
+        let base = WeatherOverride::new(Regime::Cumulus).with_cover(0.8);
+        let key = WeatherKey::of(&base);
+        assert_eq!(key, WeatherKey::of(&base.at_time(1234.5)));
+        assert_ne!(key, WeatherKey::of(&base.with_cover(0.7)));
+        assert_ne!(key, WeatherKey::of(&base.with_wind([25.0, 0.0, 12.0])));
+        assert_ne!(
+            key,
+            WeatherKey::of(&WeatherOverride::new(Regime::Deck).with_cover(0.8))
+        );
+    }
+
+    #[test]
+    fn the_marchs_images_cost_by_resolution_and_the_full_set_is_56_bytes_a_pixel() {
+        let (qhd, uhd) = ((2560, 1440), (3840, 2160));
+        assert_eq!(march_image_bytes(1, qhd), 56 * 2560 * 1440);
+        assert_eq!(march_image_bytes(1, qhd) / machine::MIB, 196); // 206 MB
+        assert_eq!(march_image_bytes(1, uhd) / machine::MIB, 442); // 464 MB
+        // Half is 20 bytes a pixel and quarter 11.
+        assert_eq!(march_image_bytes(2, qhd), 20 * 2560 * 1440);
+        assert_eq!(march_image_bytes(4, qhd), 11 * 2560 * 1440);
+        // A block of 0 is the full resolution, 3 a 4.
+        assert_eq!(march_image_bytes(0, qhd), march_image_bytes(1, qhd));
+        assert_eq!(march_image_bytes(3, qhd), march_image_bytes(4, qhd));
+    }
+
+    #[test]
+    fn the_budget_for_the_images_has_a_floor_and_a_ceiling_from_the_video_memory() {
+        let with = |video_memory| machine::Profile {
+            video_memory,
+            ..machine::Profile::LOW_END
+        };
+        // A thirty-second of the video memory, held between 64 MiB and 1 GiB; unknown is 8 GiB's.
+        assert_eq!(
+            march_image_budget(&with(Some(4 * machine::GIB))),
+            128 * machine::MIB
+        );
+        assert_eq!(
+            march_image_budget(&with(Some(24 * machine::GIB))),
+            768 * machine::MIB
+        );
+        assert_eq!(march_image_budget(&with(None)), 256 * machine::MIB);
+        assert_eq!(
+            march_image_budget(&with(Some(512 * machine::MIB))),
+            64 * machine::MIB
+        );
+        assert_eq!(march_image_budget(&with(Some(0))), 64 * machine::MIB);
+        assert_eq!(
+            march_image_budget(&with(Some(256 * machine::GIB))),
+            machine::GIB
+        );
+    }
+
+    #[test]
+    fn a_card_that_cannot_hold_the_full_resolution_is_given_a_ceiling_it_can() {
+        let card = |gib: u64| machine::Profile {
+            threads: 12,
+            memory: 16 * machine::GIB,
+            video_memory: Some(gib * machine::GIB),
+            ray_queries: true,
+        };
+        let (fhd, qhd, uhd) = ((1920, 1080), (2560, 1440), (3840, 2160));
+        // The ceiling: a big card holds the full resolution at every size here.
+        for size in [fhd, qhd, uhd] {
+            assert_eq!(
+                CloudTier::for_machine_at(&card(24), true, size).block,
+                1,
+                "24 GiB at {size:?}"
+            );
+        }
+        // The floor of the budget: a 4 GiB card with ray queries (an RTX 3050 4 GB) runs the full
+        // resolution at 1080p (111 MiB of 128), half at 1440p (70) and quarter at 4K, never the 56
+        // bytes a pixel of 2560 x 1440 (196 MiB), and allocates what it draws.
+        assert_eq!(CloudTier::for_machine_at(&card(4), true, fhd).block, 1);
+        let at_qhd = CloudTier::for_machine_at(&card(4), true, qhd);
+        assert_eq!(at_qhd.block, 2);
+        // 4K: half is 158 MiB, over the 128: the quarter's 87.
+        assert_eq!(CloudTier::for_machine_at(&card(4), true, uhd).block, 4);
+        // The half keeps its octaves, extras, cache and shadows: only the march's resolution moves.
+        assert_eq!(
+            CloudTier {
+                block: 1,
+                near_steps: CloudTier::CEILING.near_steps,
+                light_steps: CloudTier::CEILING.light_steps,
+                ..at_qhd
+            },
+            CloudTier::for_machine(&card(4), true)
+        );
+        assert!(march_image_bytes(at_qhd.block, qhd) <= march_image_budget(&card(4)));
+        // Whatever the card: it fits its budget, or is the floor's quarter.
+        for gib in [0, 1, 2, 4, 6, 8, 12, 16, 24, 48] {
+            for size in [(640, 360), fhd, qhd, uhd, (7680, 4320)] {
+                let tier = CloudTier::for_machine_at(&card(gib), true, size);
+                assert!(
+                    march_image_bytes(tier.block, size) <= march_image_budget(&card(gib))
+                        || tier.block == 4,
+                    "{gib} GiB at {size:?}: block {}",
+                    tier.block
+                );
+            }
+        }
+        // The low end has no ray queries: the floor's quarter at any size (11 bytes a pixel).
+        let low = machine::Profile::LOW_END;
+        assert_eq!(
+            CloudTier::for_machine_at(&low, false, uhd),
+            CloudTier::FLOOR
+        );
+        // Where the video memory is not known: 1440p is as far as the full resolution goes.
+        let unknown = machine::Profile {
+            video_memory: None,
+            ..card(0)
+        };
+        assert_eq!(CloudTier::for_machine_at(&unknown, true, qhd).block, 1);
+        assert_eq!(CloudTier::for_machine_at(&unknown, true, uhd).block, 2);
     }
 
     #[test]

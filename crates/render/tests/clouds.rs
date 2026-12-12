@@ -361,13 +361,17 @@ fn a_still_camera_does_not_reject_the_history_at_a_clouds_edge() {
     }
 }
 
-/// The ceiling marks a quarter of the pixels (half resolution), the floor a sixteenth, and both are
-/// finite.
+/// The floor marches a sixteenth of the pixels (quarter resolution), half resolution a quarter and
+/// the ceiling every one (the full internal resolution), and all are finite.
 #[test]
-fn the_ceiling_marches_four_times_the_pixels_of_the_floor() {
+fn the_ceiling_marches_every_pixel_and_the_floor_a_sixteenth() {
     let camera = sky_view();
     let mut pixels = Vec::new();
-    for tier in [CloudTier::FLOOR, CloudTier::CEILING] {
+    let half = CloudTier {
+        block: 2,
+        ..CloudTier::FLOOR
+    };
+    for tier in [CloudTier::FLOOR, half, CloudTier::CEILING] {
         let mut gpu = gpu(WIDTH, HEIGHT);
         gpu.set_cloud_tier(tier);
         gpu.set_weather(override_of(Regime::Cumulus));
@@ -381,7 +385,11 @@ fn the_ceiling_marches_four_times_the_pixels_of_the_floor() {
     }
     assert_eq!(
         pixels,
-        [(WIDTH / 4) * (HEIGHT / 4), (WIDTH / 2) * (HEIGHT / 2)]
+        [
+            (WIDTH / 4) * (HEIGHT / 4),
+            (WIDTH / 2) * (HEIGHT / 2),
+            WIDTH * HEIGHT
+        ]
     );
 }
 
@@ -432,7 +440,12 @@ fn the_compute_setting_on_an_adapter_with_ray_queries_keeps_the_machines_tier() 
         assert_eq!(gpu.cloud_tier(), CloudTier::FLOOR);
         return;
     }
-    assert_eq!(gpu.cloud_tier(), CloudTier::for_machine(&profile, true));
+    // The machine's ceiling is its tier with ray queries; the controller climbs to it from Medium.
+    let mut gpu = gpu;
+    assert_eq!(gpu.cloud_ceiling(), CloudTier::for_machine(&profile, true));
+    let ladder = cloud_control::ladder_for_machine(&profile, true);
+    assert_eq!(*ladder.last().unwrap(), gpu.cloud_ceiling());
+    assert_eq!(gpu.cloud_tier(), ladder[CloudQuality::Medium.top(&ladder)]);
 }
 
 // ---- Goldens: the four regimes at the floor tier, in the Weather override.
@@ -1027,4 +1040,667 @@ fn the_shadow_map_that_the_march_fills_matches_its_golden() {
         "the map has both cloud and gap: {covered}"
     );
     check_golden("clouds_shadow_map_256x256.png", &image, &PRIMARY);
+}
+
+// ---- Scaling: the density cache, the octaves, the extras and the controller (#337, slice 1c).
+
+use render::cloud_cache::{self, CachePlan};
+use render::cloud_control::{self, CloudQuality};
+use render::clouds::{Counters, Extras};
+
+/// A big machine for the controller's tests: its ladder has all thirteen rungs.
+fn big_machine() -> machine::Profile {
+    machine::Profile {
+        threads: 16,
+        memory: 32 * machine::GIB,
+        video_memory: None,
+        ray_queries: true,
+    }
+}
+
+/// `n` frames of the sky from the same place, each told to the controller as a quarter of a second
+/// long and as costing `load_ms`: a synthetic load, so that a minute of the controller's time is a
+/// few dozen frames of a small picture.
+fn under_load(gpu: &mut Offscreen, n: usize, load_ms: f64) {
+    gpu.set_cloud_synthetic(Some(load_ms), Some(0.25));
+    for _ in 0..n {
+        gpu.render(&sky_view());
+    }
+}
+
+/// A device whose tier nobody pinned: the controller's.
+fn unpinned_gpu(width: u32, height: u32) -> Offscreen {
+    let mut gpu = Offscreen::with_backend(
+        Resolution::native(width, height),
+        &side_floor(),
+        RtBackend::Compute,
+    )
+    .unwrap();
+    gpu.set_ground_level(GROUND_LEVEL);
+    gpu.set_local_sun(0.0, 40f32.to_radians(), DEFAULT_ANGULAR_RADIUS);
+    gpu
+}
+
+/// A big machine (whatever this one is), drawing at the controller's tier.
+fn adaptive_gpu(width: u32, height: u32) -> Offscreen {
+    let mut gpu = unpinned_gpu(width, height);
+    gpu.set_cloud_profile(Some(big_machine()));
+    gpu.set_weather(override_of(Regime::Cumulus));
+    gpu
+}
+
+#[test]
+fn a_pinned_tier_draws_the_same_frame_whatever_the_load_and_the_cap() {
+    let render = |load: Option<f64>, quality: CloudQuality| {
+        let mut gpu = gpu(WIDTH / 2, HEIGHT / 2);
+        gpu.set_cloud_profile(Some(big_machine()));
+        gpu.set_cloud_quality(quality);
+        gpu.set_weather(override_of(Regime::Cumulus));
+        gpu.set_cloud_synthetic(load, Some(0.25));
+        let rung = gpu.cloud_status().rung;
+        let image = frames(&mut gpu, &sky_view(), FRAMES);
+        // The pin is the floor, and the controller was never asked.
+        assert_eq!(gpu.cloud_tier(), CloudTier::FLOOR);
+        assert_eq!(
+            gpu.cloud_status().rung,
+            rung,
+            "a pinned tier does not feed the controller"
+        );
+        image
+    };
+    let calm = render(None, CloudQuality::Auto);
+    // A load that sends an unpinned machine to the floor, and a cap under the pin: the bytes are the same.
+    assert_eq!(render(Some(1.0e6), CloudQuality::Auto).rgba, calm.rgba);
+    assert_eq!(render(Some(0.0), CloudQuality::Low).rgba, calm.rgba);
+}
+
+#[test]
+fn a_heavy_synthetic_load_takes_the_unpinned_clouds_to_the_floor_and_they_still_draw() {
+    let mut gpu = adaptive_gpu(64, 36);
+    gpu.set_cloud_counters(true);
+    // Not pinned: the controller's tier, which starts at the Medium rung of a big machine's ladder
+    // (half resolution, one octave) and not at its ceiling.
+    let ladder = cloud_control::ladder_for_machine(&big_machine(), true);
+    let medium = CloudQuality::Medium.top(&ladder);
+    assert_eq!(gpu.cloud_tier(), ladder[medium]);
+    let status = gpu.cloud_status();
+    assert_eq!((status.rung, status.top), (medium, ladder.len() - 1));
+    assert!(status.top >= 10, "{}", status.top);
+    under_load(&mut gpu, 3 * 4 + 8, 100.0);
+    let status = gpu.cloud_status();
+    eprintln!("after a heavy load: {status:?}");
+    assert_eq!(status.rung, 0, "the floor");
+    assert_eq!(gpu.cloud_tier(), CloudTier::FLOOR);
+    // And it draws, with nothing not finite, with the memory of the floor.
+    gpu.render(&sky_view());
+    let c = gpu.read_cloud_counters().expect("counters");
+    assert_eq!(c.raw[Counters::BAD], 0);
+    assert!(c.raw[Counters::PIXELS] > 0);
+    assert!(gpu.cloud_bytes() < 8 << 20, "{}", gpu.cloud_bytes());
+    // A load that goes on and on holds it there.
+    under_load(&mut gpu, 60, 100.0);
+    assert_eq!(gpu.cloud_status().rung, 0);
+}
+
+#[test]
+fn the_pin_to_the_machine_is_its_ceiling_whatever_the_controller_has_done_under_load() {
+    // Look-dev and the showcase's capture pin the machine's tier after frames may have been drawn
+    // unpinned: the pin is the ceiling the machine's profile gives, and not the rung the controller had
+    // come down to under a load.
+    let ceiling = CloudTier::for_machine_at(&big_machine(), true, (64, 36));
+    assert_eq!(ceiling, CloudTier::for_machine(&big_machine(), true));
+    let pinned_after = |load: Option<f64>| {
+        let mut gpu = adaptive_gpu(64, 36);
+        if let Some(load) = load {
+            under_load(&mut gpu, 3 * 4 + 8, load);
+            assert_eq!(gpu.cloud_status().rung, 0, "the load took it to the floor");
+        }
+        gpu.pin_cloud_tier_to_machine();
+        gpu.cloud_tier()
+    };
+    assert_eq!(pinned_after(None), ceiling);
+    assert_eq!(pinned_after(Some(100.0)), ceiling);
+    // A tier that was pinned stays.
+    let mut gpu = adaptive_gpu(64, 36);
+    gpu.set_cloud_tier(CloudTier::FLOOR);
+    gpu.pin_cloud_tier_to_machine();
+    assert_eq!(gpu.cloud_tier(), CloudTier::FLOOR);
+}
+
+#[test]
+fn a_view_the_full_resolution_does_not_fit_has_a_ceiling_that_does_and_the_images_are_counted() {
+    // A card with 2 GiB gives the march's images 64 MiB (the floor of the budget), 4 GiB gives 128:
+    // at 1920 x 1080 the full resolution is 111 MiB, which the second holds and the first does not.
+    let card = |gib| machine::Profile {
+        video_memory: Some(gib * machine::GIB),
+        ..big_machine()
+    };
+    let ceiling_at = |gib, w, h| {
+        let mut gpu = unpinned_gpu(w, h);
+        gpu.set_cloud_profile(Some(card(gib)));
+        gpu.cloud_ceiling()
+    };
+    assert_eq!(ceiling_at(4, 1920, 1080).block, 1);
+    let half = ceiling_at(2, 1920, 1080);
+    assert_eq!(half.block, 2);
+    assert_eq!(
+        CloudTier { block: 1, ..half }.octaves,
+        CloudTier::CEILING.octaves,
+        "only the resolution is given up"
+    );
+    // The images are 56 bytes a pixel at the full resolution, and the pass holds at least them.
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    gpu.set_cloud_profile(Some(card(4)));
+    gpu.set_weather(override_of(Regime::Cumulus));
+    gpu.set_cloud_tier(CloudTier {
+        block: 1,
+        ..CloudTier::FLOOR
+    });
+    gpu.render(&sky_view());
+    let images = render::clouds::march_image_bytes(1, (WIDTH, HEIGHT));
+    assert_eq!(images, 56 * u64::from(WIDTH) * u64::from(HEIGHT));
+    assert!(
+        gpu.cloud_bytes() >= images,
+        "{} < {images}",
+        gpu.cloud_bytes()
+    );
+}
+
+#[test]
+fn a_light_load_takes_the_clouds_back_up_to_the_machines_ceiling() {
+    let mut gpu = adaptive_gpu(64, 36);
+    under_load(&mut gpu, 3 * 4 + 8, 100.0);
+    assert_eq!(gpu.cloud_status().rung, 0);
+    // The load goes: it climbs, and in the end is at the ceiling of the machine whose ladder it is.
+    under_load(&mut gpu, 160, 0.01);
+    let status = gpu.cloud_status();
+    eprintln!("after a light load: {status:?}");
+    assert_eq!(status.rung, status.top);
+    assert_eq!(
+        gpu.cloud_tier(),
+        CloudTier::for_machine(&big_machine(), true)
+    );
+    // The player's cap holds it under that: Medium is half resolution with one octave.
+    gpu.set_cloud_quality(CloudQuality::Medium);
+    assert_eq!(gpu.cloud_quality(), CloudQuality::Medium);
+    let tier = gpu.cloud_tier();
+    assert_eq!((tier.block, tier.octaves), (2, 1));
+    under_load(&mut gpu, 60, 0.01);
+    assert_eq!(
+        gpu.cloud_tier(),
+        tier,
+        "the light load does not take it past the cap"
+    );
+}
+
+#[test]
+fn the_low_end_ladder_is_the_floor_alone_and_never_fails_under_any_load() {
+    let mut gpu = unpinned_gpu(WIDTH / 2, HEIGHT / 2);
+    gpu.set_cloud_profile(Some(machine::Profile::LOW_END));
+    gpu.set_weather(override_of(Regime::Tower));
+    gpu.set_cloud_counters(true);
+    assert_eq!(gpu.cloud_status().rungs, 1);
+    for load in [1.0e6, 0.0, 100.0] {
+        under_load(&mut gpu, 20, load);
+        assert_eq!(gpu.cloud_tier(), CloudTier::FLOOR, "load {load}");
+        let c = gpu.read_cloud_counters().expect("counters");
+        assert_eq!(c.raw[Counters::BAD], 0);
+    }
+    // The floor's memory: no cache, a 256² shadow map (2 MiB), the noise and the images.
+    assert!(gpu.cloud_cache_stats().is_none());
+    assert!(gpu.cloud_bytes() < 8 << 20, "{}", gpu.cloud_bytes());
+}
+
+/// A tier of the floor with `levels` of the density cache.
+fn cached(levels: u32) -> CloudTier {
+    CloudTier {
+        cache_levels: levels,
+        ..CloudTier::FLOOR
+    }
+}
+
+/// The frames a generation of the cache takes, and one more for it to be read.
+fn cache_frames(levels: u32) -> usize {
+    let plan = CachePlan::of(levels).unwrap();
+    plan.total_slabs().div_ceil(plan.slabs_per_frame()) as usize + 3
+}
+
+#[test]
+fn the_cache_is_filled_over_frames_and_read_when_a_generation_is_whole_and_holds_the_memory_it_says()
+ {
+    for levels in 1..=3u32 {
+        let plan = CachePlan::of(levels).unwrap();
+        let mut gpu = gpu(32, 18);
+        gpu.set_cloud_tier(cached(levels));
+        gpu.set_weather(override_of(Regime::Cumulus));
+        let mut first_live = None;
+        let mut filled = 0;
+        for frame in 0..cache_frames(levels) {
+            gpu.render(&sky_view());
+            let stats = gpu.cloud_cache_stats().expect("stats");
+            assert_eq!(stats.plan, plan);
+            assert!(
+                stats.slabs > 0 && stats.slabs < stats.total_slabs,
+                "{levels} levels, frame {frame}: {} of {} slabs: not spread over frames",
+                stats.slabs,
+                stats.total_slabs
+            );
+            if !stats.live && first_live.is_none() {
+                filled += stats.slabs;
+                assert!(
+                    filled <= stats.total_slabs,
+                    "a generation fills each slab once"
+                );
+            }
+            if stats.live && first_live.is_none() {
+                first_live = Some(frame);
+            }
+        }
+        assert_eq!(
+            first_live,
+            Some(plan.total_slabs().div_ceil(plan.slabs_per_frame()) as usize),
+            "{levels} levels: read from the frame after the last slab"
+        );
+        let stats = gpu.cloud_cache_stats().unwrap();
+        assert_eq!(stats.bytes, plan.bytes());
+        assert!(gpu.cloud_bytes() >= plan.bytes() && gpu.cloud_bytes() < 64 << 20);
+        // The grid holds what it says: finite extinctions, some cloud and some gap, none past the
+        // layer's own.
+        let cells = gpu.read_cloud_cache().expect("a generation is live");
+        assert_eq!(
+            cells.len(),
+            (cloud_cache::SIZE_XY * cloud_cache::SIZE_XY * cloud_cache::SIZE_Z * levels) as usize
+        );
+        assert!(
+            cells
+                .iter()
+                .all(|v| v.is_finite() && (0.0..0.05).contains(v))
+        );
+        assert!(
+            cells.iter().any(|&v| v > 1e-3),
+            "{levels} levels: no cloud in the cache"
+        );
+        assert!(cells.contains(&0.0), "{levels} levels: no gap in the cache");
+    }
+}
+
+#[test]
+fn the_floor_has_no_cache_and_a_camera_far_from_the_clouds_fills_none() {
+    let mut gpu = gpu(32, 18);
+    gpu.set_weather(override_of(Regime::Cumulus));
+    frames(&mut gpu, &sky_view(), 4);
+    assert!(gpu.cloud_cache_stats().is_none(), "the floor has no cache");
+    // A camera 400 km up is out of reach of every level: the schedule fills nothing, reads nothing.
+    gpu.set_cloud_tier(cached(3));
+    let high = view_at(400_000.0, -72.0);
+    frames(&mut gpu, &high, cache_frames(3));
+    let stats = gpu.cloud_cache_stats().expect("a cache plan");
+    assert_eq!((stats.slabs, stats.live), (0, false));
+    assert!(gpu.read_cloud_cache().is_none());
+}
+
+/// The counters of `n` frames of `camera` at `tier`, and the last frame.
+fn counted_from(camera: &Camera, tier: CloudTier, n: usize) -> (render::clouds::Counters, Image) {
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    gpu.set_cloud_tier(tier);
+    gpu.set_weather(override_of(Regime::Cumulus));
+    gpu.set_cloud_counters(true);
+    let image = frames(&mut gpu, camera, n);
+    (gpu.read_cloud_counters().expect("counters"), image)
+}
+
+/// From the ground, looking at the sky.
+fn counted(tier: CloudTier, n: usize) -> (render::clouds::Counters, Image) {
+    counted_from(&sky_view(), tier, n)
+}
+
+/// From inside the cumulus layer (a kilometre up, level), where the cloud is all about the camera:
+/// the case the cache is for (the spike's gain was most, 30 to 41%, there).
+fn inside_view() -> Camera {
+    view_at(1000.0, 4.0)
+}
+
+#[test]
+fn the_cache_serves_the_light_march_and_the_picture_is_the_functions_to_a_few_percent() {
+    let n = cache_frames(3) + 8;
+    let (plain, without) = counted_from(&inside_view(), CloudTier::FLOOR, n);
+    let (served, with) = counted_from(&inside_view(), cached(3), n);
+    let (hits, misses) = (
+        served.raw[Counters::CACHE_HITS],
+        served.raw[Counters::CACHE_MISSES],
+    );
+    eprintln!(
+        "cache hits {hits}, misses {misses}; plain {:?}; {} of {} pixels differ by more than two levels",
+        &plain.raw[Counters::CACHE_HITS..=Counters::CACHE_MISSES],
+        differing(&with, &without),
+        WIDTH * HEIGHT
+    );
+    // The floor has no cache: every sample is a miss. With the cache most are served.
+    assert_eq!(plain.raw[Counters::CACHE_HITS], 0);
+    assert!(plain.raw[Counters::CACHE_MISSES] > 0);
+    assert!(hits > 0, "the cache served no sample");
+    assert!(hits > misses / 4, "{hits} hits against {misses} misses");
+    assert_eq!(served.raw[Counters::BAD], 0);
+    // The cache is the function, blended: the pictures are close. (The mean of the difference, in
+    // levels of 255, over the whole image.)
+    let mean: f64 = with
+        .rgba
+        .iter()
+        .zip(&without.rgba)
+        .map(|(a, b)| f64::from(a.abs_diff(*b)))
+        .sum::<f64>()
+        / with.rgba.len() as f64;
+    eprintln!("mean difference {mean:.3} levels");
+    assert!(
+        mean < 3.0,
+        "the cache moves the picture by {mean} levels on average"
+    );
+}
+
+fn changed(weather: Weather, change: impl Fn(WeatherOverride) -> WeatherOverride) -> Weather {
+    match weather {
+        Weather::Override(o) => Weather::Override(change(o)),
+        other => other,
+    }
+}
+
+/// The density cache's cells and the shadow map's finest cascade's optical depths, after `n` frames
+/// of `weather` (the view from inside the layer).
+fn caches_after(gpu: &mut Offscreen, weather: Weather, n: usize) -> (Vec<f32>, Vec<f32>) {
+    gpu.set_weather(weather);
+    frames(gpu, &inside_view(), n);
+    let cache = gpu.read_cloud_cache().expect("a live cache");
+    let shadow = gpu.read_cloud_shadow_map().expect("a live shadow map")[0]
+        .iter()
+        .map(|t| t[2])
+        .collect();
+    (cache, shadow)
+}
+
+#[test]
+fn a_scrub_of_time_a_cycled_wind_or_a_nudged_cover_does_not_read_the_old_clouds_from_the_caches() {
+    // The density cache and the shadow map are filled over frames and read for as long as a
+    // generation takes: a Weather that changes under them must not be drawn with the old clouds in
+    // them. The frame after a change reads no cache (the density function is read), and the caches
+    // that are whole again some frames later are the new Weather's, cell for cell, as a run that
+    // began with it has.
+    let n = cache_frames(3) + 2 * 8 + 4;
+    // (At time 0 the drift is nothing whatever the wind: a minute in.)
+    let base = changed(override_of(Regime::Cumulus), |o| o.at_time(60.0));
+    let changes: [(&str, Weather); 3] = [
+        ("a scrub", changed(base, |o| o.at_time(600.0))),
+        (
+            "the next wind",
+            changed(base, |o| o.with_wind([25.0, 0.0, 12.0])),
+        ),
+        ("a nudged cover", changed(base, |o| o.with_cover(0.7))),
+    ];
+    let fresh = |weather| {
+        let mut gpu = gpu(32, 18);
+        gpu.set_cloud_tier(cached(3));
+        caches_after(&mut gpu, weather, n)
+    };
+    let (old_cache, old_shadow) = fresh(base);
+    for (name, then) in changes {
+        let mut gpu = gpu(32, 18);
+        gpu.set_cloud_tier(cached(3));
+        caches_after(&mut gpu, base, n);
+        gpu.set_weather(then);
+        gpu.render(&inside_view());
+        let live = gpu.cloud_cache_stats().expect("a cache").live;
+        assert!(
+            !live,
+            "{name}: the frame after the change reads the old cache"
+        );
+        assert!(
+            gpu.read_cloud_shadow_map().is_none(),
+            "{name}: the frame after the change reads the old shadow map"
+        );
+        let (cache, shadow) = caches_after(&mut gpu, then, n);
+        let (want_cache, want_shadow) = fresh(then);
+        let off = |a: &[f32], b: &[f32]| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max)
+        };
+        eprintln!(
+            "{name}: the cache differs from a fresh run's by {}, the old sky's by {}",
+            off(&cache, &want_cache),
+            off(&cache, &old_cache)
+        );
+        assert!(off(&cache, &want_cache) <= 1e-6, "{name}: the cache");
+        assert!(off(&shadow, &want_shadow) <= 1e-3, "{name}: the shadow map");
+        assert!(
+            off(&cache, &old_cache) > 1e-3 && off(&shadow, &old_shadow) > 1e-3,
+            "{name}: the change is no change"
+        );
+    }
+}
+
+#[test]
+fn a_cache_that_is_read_in_a_gale_is_still_the_functions_picture() {
+    // 10 m of drift a frame, so a generation read 8 to 16 frames after it was filled is 80 to 160 m
+    // behind: several cells of the coarse levels, were the lookup not moved by the drift
+    // (`drift_since`, unit-tested in `clouds.rs`). The cache moves the picture by well under a level
+    // either way (the 8-bit picture shows a cache only to a thousandth of a level on this small
+    // view), so this holds that the shifted lookup reads the right cells and no wrong ones.
+    let n = cache_frames(3) + 2 * 8 + 4;
+    let view = view_at(1500.0, 3.0);
+    let run = |tier: CloudTier| {
+        let mut gpu = gpu(WIDTH, HEIGHT);
+        gpu.set_cloud_tier(tier);
+        let mut image = None;
+        for i in 0..n {
+            gpu.set_weather(Weather::Override(
+                WeatherOverride::new(Regime::Deck)
+                    .with_cover(0.9)
+                    .with_wind([25.0, 0.0, 12.0])
+                    .at_time(i as f64 * 0.4),
+            ));
+            image = Some(gpu.render(&view));
+        }
+        image.expect("frames")
+    };
+    let served = run(cached(3));
+    let plain = run(CloudTier::FLOOR);
+    let mean: f64 = served
+        .rgba
+        .iter()
+        .zip(&plain.rgba)
+        .map(|(a, b)| f64::from(a.abs_diff(*b)))
+        .sum::<f64>()
+        / served.rgba.len() as f64;
+    eprintln!("a gale: the cache moves the picture by {mean:.4} levels");
+    assert!(mean < 0.2, "the cache lags the drift: {mean} levels");
+}
+
+/// The optical depths of the shadow map's finest cascade under `tier`, with the cache live well before
+/// the generation that is read was begun (so that the fill read it where it holds a place).
+fn shadow_depths(tier: CloudTier) -> Vec<f32> {
+    let mut gpu = gpu(32, 18);
+    gpu.set_cloud_tier(tier);
+    gpu.set_weather(override_of(Regime::Cumulus));
+    frames(&mut gpu, &inside_view(), cache_frames(3) + 2 * 8 + 4);
+    gpu.read_cloud_shadow_map().expect("live")[0]
+        .iter()
+        .map(|t| t[2])
+        .collect()
+}
+
+#[test]
+fn the_cache_holds_the_density_function_so_the_shadow_map_it_fills_is_the_functions() {
+    let plain = shadow_depths(CloudTier::FLOOR);
+    let served = shadow_depths(cached(3));
+    let total: f64 = plain.iter().map(|&v| f64::from(v)).sum();
+    let moved: f64 = plain
+        .iter()
+        .zip(&served)
+        .map(|(a, b)| f64::from((a - b).abs()))
+        .sum();
+    let differing = plain.iter().zip(&served).filter(|(a, b)| a != b).count();
+    eprintln!(
+        "shadow map: total optical depth {total:.1}, moved by {moved:.2} ({:.2}%), {differing} of {} texels differ",
+        100.0 * moved / total,
+        plain.len()
+    );
+    assert!(total > 100.0, "no cloud in the map: {total}");
+    assert!(differing > 0, "the fill did not read the cache");
+    assert!(
+        moved < 0.05 * total,
+        "the cache moves the optical depths by {:.1}% of their sum",
+        100.0 * moved / total
+    );
+}
+
+#[test]
+fn octaves_the_extras_and_the_resolution_each_change_the_picture_and_stay_finite() {
+    let n = 16;
+    let (floor_counters, floor) = counted(CloudTier::FLOOR, n);
+    assert_eq!(floor_counters.raw[Counters::BAD], 0);
+    let variants = [
+        (
+            "two octaves",
+            CloudTier {
+                octaves: 2,
+                ..CloudTier::FLOOR
+            },
+        ),
+        (
+            "three octaves",
+            CloudTier {
+                octaves: 3,
+                ..CloudTier::FLOOR
+            },
+        ),
+        (
+            "ground bounce",
+            CloudTier {
+                extras: Extras {
+                    ground_bounce: true,
+                    ..Extras::NONE
+                },
+                ..CloudTier::FLOOR
+            },
+        ),
+        (
+            "half resolution",
+            CloudTier {
+                block: 2,
+                ..CloudTier::FLOOR
+            },
+        ),
+        (
+            "full resolution",
+            CloudTier {
+                block: 1,
+                ..CloudTier::FLOOR
+            },
+        ),
+    ];
+    for (name, tier) in variants {
+        let (c, image) = counted(tier, n);
+        assert_eq!(
+            c.raw[Counters::BAD],
+            0,
+            "{name} marched a radiance that was not finite"
+        );
+        assert!(c.raw[Counters::CLOUD_PIXELS] > 0, "{name}");
+        assert_ne!(image.rgba, floor.rgba, "{name} draws the floor's picture");
+        eprintln!(
+            "{name}: {} of {} pixels differ from the floor's",
+            differing(&image, &floor),
+            WIDTH * HEIGHT
+        );
+    }
+}
+
+/// A look whose air is thick all the way up (Mie haze over 3 km, not the physical air's 35 m layer
+/// at the ground): the only air in which the cloud's samples are at different transmittances.
+fn murky_look() -> render::look::Look {
+    let mut air = render::atmosphere::Atmosphere::PHYSICAL;
+    air.mie_scattering = [3.0e-4; 3];
+    air.mie_absorption = [3.0e-5; 3];
+    air.mie_height = 3000.0;
+    render::look::Look {
+        atmosphere: Some(air),
+        ..render::look::Look::HERO_B_UNTINTED
+    }
+}
+
+#[test]
+fn the_per_step_transmittance_changes_the_picture_where_the_air_is_thick() {
+    // Under the hero look the air is a haze 35 m deep at the ground and thin Rayleigh above it, so
+    // every sample of a cloud kilometres away is at the same transmittance as the cloud's front: the
+    // extra changes the radiance by 1e-5 and the 8-bit picture not at all (measured: not one byte of
+    // the floor's). In air that is thick up to the clouds it does.
+    let draw = |step_transmittance: bool| {
+        let mut gpu = gpu(WIDTH, HEIGHT);
+        gpu.set_look(murky_look());
+        gpu.set_cloud_tier(CloudTier {
+            extras: Extras {
+                step_transmittance,
+                ..Extras::NONE
+            },
+            ..CloudTier::FLOOR
+        });
+        gpu.set_weather(override_of(Regime::Cumulus));
+        gpu.set_cloud_counters(true);
+        let image = frames(&mut gpu, &inside_view(), 16);
+        (gpu.read_cloud_counters().expect("counters"), image)
+    };
+    let (floor_counters, floor) = draw(false);
+    let (counters, image) = draw(true);
+    assert_eq!(counters.raw[Counters::BAD], 0, "not finite");
+    assert!(counters.raw[Counters::CLOUD_PIXELS] > 0);
+    assert_eq!(
+        counters.raw[Counters::CLOUD_PIXELS],
+        floor_counters.raw[Counters::CLOUD_PIXELS],
+        "the extra moves the clouds, not the light"
+    );
+    assert_ne!(
+        image.rgba, floor.rgba,
+        "per-step transmittance draws the floor's picture"
+    );
+    eprintln!(
+        "per-step transmittance: {} of {} pixels differ from the floor's by more than two levels",
+        differing(&image, &floor),
+        WIDTH * HEIGHT
+    );
+}
+
+#[test]
+fn the_third_octave_costs_more_steps_of_detail_not_more_rays() {
+    // The octaves are the light's and the density's detail, not the march's: the same rays.
+    let (one, _) = counted(CloudTier::FLOOR, 16);
+    let (three, _) = counted(
+        CloudTier {
+            octaves: 3,
+            ..CloudTier::FLOOR
+        },
+        16,
+    );
+    assert_eq!(one.raw[Counters::PIXELS], three.raw[Counters::PIXELS]);
+}
+
+#[test]
+fn a_pinned_tier_with_every_feature_is_deterministic() {
+    let n = cache_frames(3) + 6;
+    let (_, a) = counted(CloudTier::CEILING, n);
+    let (_, b) = counted(CloudTier::CEILING, n);
+    assert_eq!(
+        a.rgba, b.rgba,
+        "a pinned ceiling draws the same frames every time"
+    );
+}
+
+#[test]
+fn the_budget_the_controller_holds_is_eight_percent_of_the_frame_at_the_target_rate() {
+    let mut gpu = gpu(16, 9);
+    gpu.set_weather(override_of(Regime::Cumulus));
+    gpu.render(&sky_view());
+    let at_60 = gpu.cloud_status().budget_ms;
+    assert!((at_60 - 1.333).abs() < 0.01, "{at_60}");
+    gpu.set_cloud_target_hz(144.0);
+    assert!((gpu.cloud_status().budget_ms - cloud_control::budget_ms(144.0)).abs() < 1e-9);
 }
