@@ -595,7 +595,7 @@ mod tests {
     fn a_brick_with_cover_is_never_called_air_and_a_brick_above_the_reach_is() {
         let full = planet();
         let bare = full.clone().with_cover_density(0.0);
-        let (mut with_cover, mut empty) = (0, 0);
+        let (mut with_cover, mut empty, mut ancestors) = (0, 0, 0);
         for (_, site) in scan().sites.iter().step_by(11) {
             for level in 0..=COVER_MAX_LEVEL {
                 for coord in bricks_round(site, level) {
@@ -611,6 +611,18 @@ mod tests {
                             full.plant_reach(Layer::Undergrowth, level, low, high) > 0.0,
                             "{coord:?} {level}"
                         );
+                        // Nor is any brick above it, at any level up the pyramid: the loader
+                        // skips a whole subtree on that answer, and the cover has no shapes above
+                        // `COVER_MAX_LEVEL`, where the bricks under a brick have it.
+                        let mut above = coord;
+                        for up in level + 1..=12 {
+                            above = above.parent();
+                            assert!(
+                                !full.air_below(up, above),
+                                "a hole: level {up} {above:?} over {coord:?} of level {level}"
+                            );
+                            ancestors += 1;
+                        }
                     } else {
                         empty += 1;
                     }
@@ -621,6 +633,7 @@ mod tests {
             with_cover > 300 && empty > 100,
             "{with_cover} with, {empty} without"
         );
+        assert!(ancestors > 3000, "{ancestors} ancestors at levels 1 to 12");
         // A brick high over the ground reaches no clump, and is air at once, at every level; the
         // trees' reach is the longer.
         for (_, site) in scan().sites.iter().step_by(37) {

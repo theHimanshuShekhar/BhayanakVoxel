@@ -1681,27 +1681,26 @@ impl Planet {
         if !above(crystals) {
             return false;
         }
-        let trees = self.plants_can_reach_level(level);
-        let cover = self.plants && level <= COVER_MAX_LEVEL;
-        if !trees && !cover {
+        if !self.plants {
             return true;
         }
-        if trees {
-            let longest = crystals.max(PLANT_UP_REACH);
-            if above(longest) {
-                return true;
-            }
-            if self.tree_reach(level, low, high) != 0.0 {
+        // Each layer of Plants asks at its own levels: above the last level with its shapes the
+        // layer has no Voxels in the brick itself, but the bricks under it do (the loader skips a
+        // whole subtree on this answer), so the box is asked at the layer's last level, not
+        // answered `true` for it. (A box above the layer's own reach is air at once, whatever its
+        // level.)
+        let longest = crystals.max(PLANT_UP_REACH);
+        if !above(longest) {
+            let at = level.min(self.plant_levels);
+            if self.tree_reach(at, low, high) != 0.0 {
                 return false;
             }
         }
         // The ground cover (#273) stands a few metres above the ground at most: only the bricks in
         // that band of air ask where its clumps are.
-        if cover {
-            if above(crystals.max(COVER_UP_REACH)) {
-                return true;
-            }
-            return self.plant_reach(trees::Layer::Undergrowth, level, low, high) == 0.0;
+        if !above(crystals.max(COVER_UP_REACH)) {
+            let at = level.min(COVER_MAX_LEVEL);
+            return self.plant_reach(trees::Layer::Undergrowth, at, low, high) == 0.0;
         }
         true
     }
@@ -3002,12 +3001,14 @@ mod tests {
     /// off). Without the surface rule it was 9% to 48% from level 4 to level 12, and 13% at
     /// level 15, where the Voxel's middle is in the deep rock.
     ///
-    /// Levels 1 and 2 have the ground cover (#273): a tuft or a stem is a part of a Voxel at level 0
-    /// and at least half a Voxel in radius at 1 and 2, as the rule for every Plant has it, so the
-    /// Voxel is solid where the pyramid's mean of the finer Voxels is air: 0.81% and 0.95% measured,
-    /// against 0.6% before it.
+    /// The Voxels whose made or real Material is a ground cover's, a leaf or wood are not counted
+    /// (#273): a tuft or a stem is a part of a Voxel at level 0 and at least half a Voxel in radius
+    /// at levels 1 and 2, as the rule for every Plant has it, so the Voxel is solid where the
+    /// pyramid's mean of the finer Voxels is air, and that is a Plant's shape (which the tests of
+    /// `trees` and `cover` hold to its clumps) and not the ground's Material. The tolerances are
+    /// those the ground had before the cover, `main`'s (0.62% and 0.64% measured at levels 1 and 2 against 0.65%).
     const EXPOSED_TOLERANCE: [f64; 15] = [
-        0.0095, 0.0115, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141,
+        0.0065, 0.0065, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141,
         0.155, 0.191, 0.277,
     ];
 
@@ -3036,7 +3037,13 @@ mod tests {
                         beside[face / 2] += f64::from(step) * size;
                         planet().material_sized(beside, size).is_none()
                     });
-                    if exposed {
+                    // A Plant's own Voxels (see above) are not the ground's Material.
+                    let plant = |m: Option<Material>| {
+                        m.is_some_and(|m| {
+                            COVER_MATERIALS.contains(&m) || LEAF_MATERIALS.contains(&m) || m == WOOD
+                        })
+                    };
+                    if exposed && !plant(made.get(local)) && !plant(real.get(local)) {
                         total += 1;
                         differ += usize::from(real.get(local) != made.get(local));
                         solidity += usize::from(real.get(local).is_none());

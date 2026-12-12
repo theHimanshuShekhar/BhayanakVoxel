@@ -2103,11 +2103,6 @@ impl Planet {
         ((at(1.0) - at(-1.0)) / M).clamp(-1.0, 1.0)
     }
 
-    /// Whether the bricks of mip `level` have Plants (shapes) at all on this Planet.
-    pub(super) fn plants_can_reach_level(&self, level: usize) -> bool {
-        self.plants && level <= self.plant_levels
-    }
-
     /// Whether a Plant may reach the box from `low` to `high`: the box widened by [`UP_REACH`], the
     /// most that a Plant is high, is over a country that has Plants (`plant_country`).
     #[cfg(test)]
@@ -2355,6 +2350,15 @@ impl Planet {
     pub fn plant_at(&self, point: [f64; 3], size: f64) -> Option<Material> {
         self.plant_in(Layer::Trees, point, size)
             .or_else(|| self.plant_in(Layer::Undergrowth, point, size))
+    }
+
+    /// Whether the Voxel `size` wide sampled at `point` is ground cover's (#273): a clump has it
+    /// and no tree does (the cover is made after the trees, in the air they leave). `false` above
+    /// [`COVER_MAX_LEVEL`], which has no cover: the test of a stand-in that is too coarse to have a
+    /// bush reads it.
+    pub fn cover_at(&self, point: [f64; 3], size: f64) -> bool {
+        self.plant_in(Layer::Trees, point, size).is_none()
+            && self.plant_in(Layer::Undergrowth, point, size).is_some()
     }
 
     /// [`Planet::plant_at`] for the Plants of one `layer` (the ground cover is under the trees: air
@@ -3598,6 +3602,52 @@ pub(super) mod tests {
             let low = coord.0.map(|c| f64::from(c) * f64::from(BRICK_SIZE));
             let high = low.map(|l| l + f64::from(BRICK_SIZE));
             assert_eq!(planet.tree_reach(0, low, high), 0.0, "{site:?}");
+        }
+    }
+
+    /// The contract of [`Planet::air_below`] (`BrickSource`): every Voxel of level 0 under a brick
+    /// that it calls air is air, and the loader skips the whole subtree on that answer, so a brick
+    /// that has a Plant's Voxel under it, at any level up the pyramid, is never called air. Above
+    /// the last level with shapes a brick has no Plant of its own, but the bricks under it do: on
+    /// the smallest machine (`PLANT_LEVELS_FLOOR`, 2) the crowns near the camera were never
+    /// generated because a level 3 ancestor was called air (181 of 295 sampled Voxels, 2 to 20 m
+    /// up).
+    #[test]
+    fn no_ancestor_of_a_brick_with_a_trees_voxel_is_called_air_at_any_level_with_any_plant_levels()
+    {
+        for levels in [PLANT_LEVELS_FLOOR, MAX_LEVEL] {
+            let trees = planet().clone().with_plant_levels(levels).with_cover_density(0.0);
+            let bare = trees.clone().without_plants();
+            let (mut with_plants, mut ancestors) = (0, 0);
+            for site in scan().sites.iter().step_by(61) {
+                for height in [0.05, 0.3, 0.6, 0.9] {
+                    let point = plus(site.anchor, site.up, site.height * height);
+                    let centre = brick_of(point, 0);
+                    for (x, y, z) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, -1, 0)] {
+                        let coord = BrickCoord([centre.0[0] + x, centre.0[1] + y, centre.0[2] + z]);
+                        let (with, without) = (trees.brick(coord), bare.brick(coord));
+                        let has_plant = (0..512usize).any(|i| {
+                            let local = [(i & 7) as u8, (i >> 3 & 7) as u8, (i >> 6) as u8];
+                            without.get(local).is_none() && with.get(local).is_some()
+                        });
+                        if !has_plant {
+                            continue;
+                        }
+                        with_plants += 1;
+                        let mut above = coord;
+                        for level in 0..=12 {
+                            ancestors += 1;
+                            assert!(
+                                !trees.air_below(level, above),
+                                "plant levels {levels}: level {level} {above:?} over {coord:?} is called air ({site:?})"
+                            );
+                            above = above.parent();
+                        }
+                    }
+                }
+            }
+            assert!(with_plants >= 20, "plant levels {levels}: {with_plants} bricks with a Plant");
+            assert_eq!(ancestors, with_plants * 13);
         }
     }
 
