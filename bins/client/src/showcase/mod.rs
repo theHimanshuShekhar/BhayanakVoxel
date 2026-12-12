@@ -27,10 +27,12 @@ Offline, numbered PNG frames at a fixed rate and size, each settled (no window, 
   --warm        a pass along the path first that wakes the streaming and logs where it is slow\n  \
   --from S --to S   only the seconds of the flight from S to S; --stride N   every Nth frame\n  \
   --size WxH --fps N   in place of the script's [flight] size and fps\n  \
-  --stall-cap S    the longest to wait for the streaming to catch up to a frame (default 600)\n  \
-  --hole-every N   frames between looks for holes (default 60)\n  \
+  --stall-cap S    the longest to wait for the streaming to catch up to a frame, and to the start (default 600)\n  \
+  --warm-cap S     the longest the warm pass waits at a point (default 30)\n  \
+  --max-unsettled N   stop after N frames (or warm points) in a row that the streaming did not catch up to (default 8)\n  \
+  --hole-every N   frames between looks for holes (default 1: every frame; more is a sample, and the log says so)\n  \
   --short          a smoke test: the test Planet, 64x36, three frames\n  \
-The exit status is 2 if an offline frame was drawn before the streaming caught up, or with a hole.\n  \
+The exit status is 2 if an offline frame was drawn before the streaming caught up, with a hole, or with the camera in the ground.\n  \
 See docs/showcase.md.";
 
 /// What `client flythrough` was asked to do.
@@ -53,7 +55,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     let (mut offline_mode, mut out, mut warm, mut hide_ui, mut short) =
         (false, None, false, false, false);
     let (mut from, mut to, mut stride, mut size, mut fps) = (None, None, 1u32, None, None);
-    let (mut stall_cap, mut hole_every) = (600.0f64, 60u32);
+    let (mut stall_cap, mut warm_cap, mut hole_every) = (600.0f64, offline::WARM_CAP_S, 1u32);
+    let mut max_unsettled = offline::MAX_UNSETTLED;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = |what: &str| args.next().ok_or(format!("{arg} needs {what}\n{USAGE}"));
@@ -113,6 +116,20 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     .filter(|&s: &f64| s > 0.0)
                     .ok_or_else(|| bad("seconds above 0"))?
             }
+            "--warm-cap" => {
+                warm_cap = value("seconds")?
+                    .parse()
+                    .ok()
+                    .filter(|&s: &f64| s > 0.0)
+                    .ok_or_else(|| bad("seconds above 0"))?
+            }
+            "--max-unsettled" => {
+                max_unsettled = value("a count")?
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| bad("a count above 0"))?
+            }
             "--hole-every" => {
                 hole_every = value("a count")?
                     .parse()
@@ -142,6 +159,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             stride,
             warm,
             stall_cap: Duration::from_secs_f64(stall_cap),
+            warm_cap: Duration::from_secs_f64(warm_cap),
+            max_unsettled,
             hole_every,
             short,
             size,
@@ -205,8 +224,12 @@ mod tests {
             (run.from, run.to, run.stride, run.size),
             (Some(2.0), Some(5.0), 6, Some((640, 360)))
         );
-        assert_eq!(run.hole_every, 60);
+        // Every frame is looked at for holes unless a sample is asked for, and a stuck warm pass
+        // gives up at 30 s a point where a frame waits up to 600 s.
+        assert_eq!(run.hole_every, 1);
         assert_eq!(run.stall_cap, Duration::from_secs(600));
+        assert_eq!(run.warm_cap, Duration::from_secs(30));
+        assert_eq!(run.max_unsettled, 8);
     }
 
     #[test]
@@ -216,6 +239,8 @@ mod tests {
             &["a.toml", "b.toml"],
             &["a.toml", "--offline"],
             &["a.toml", "--stride", "0", "--out", "d"],
+            &["a.toml", "--max-unsettled", "0", "--out", "d"],
+            &["a.toml", "--warm-cap", "0", "--out", "d"],
             &["a.toml", "--size", "0x10", "--out", "d"],
             &["a.toml", "--fps", "x", "--out", "d"],
             &["a.toml", "--from", "2"],

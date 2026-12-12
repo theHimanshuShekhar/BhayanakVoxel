@@ -1846,6 +1846,17 @@ pub(crate) fn build_full(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
 
 /// The test Planet, with threads: what `--short` runs, as a smoke test of the mode.
 pub(crate) fn build_test(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
+    build_test_as(hooks, false)
+}
+
+/// [`build_test`] with the loader and the scene thread stepped (no threads, no sleeps, a clock that
+/// only the caller moves: see [`World::with_stepped_loader`]), for a test that gates.
+#[cfg(test)]
+pub(crate) fn build_test_stepped(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
+    build_test_as(hooks, true)
+}
+
+fn build_test_as(hooks: &GenHooks, stepped: bool) -> Result<Built, Box<dyn Error>> {
     let began = Instant::now();
     let extra = hooks.extra();
     let TestPlanet {
@@ -1868,10 +1879,19 @@ pub(crate) fn build_test(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
     let source = store
         .source()
         .ok_or("the test Planet's store has a source")?;
-    let cores = machine::threads();
-    let loader = Loader::new(source, spawn.position, bands, workers_for(cores));
     let (client, server) = loopback();
-    let world = World::new(scene, Predictor::new(store), client).with_loader(loader);
+    let world = World::new(scene, Predictor::new(store), client);
+    let world = if stepped {
+        world.with_stepped_loader(Loader::stepped(source, spawn.position, bands))
+    } else {
+        let loader = Loader::new(
+            source,
+            spawn.position,
+            bands,
+            workers_for(machine::threads()),
+        );
+        world.with_loader(loader)
+    };
     Ok(Built {
         world,
         _server: server,

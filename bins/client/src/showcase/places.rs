@@ -41,6 +41,15 @@ impl<'a> PlanetPlaces<'a> {
     pub fn ground(&self) -> impl Fn(V3) -> f64 + '_ {
         |d| self.world.height(d).max(0.0)
     }
+
+    /// How many metres `position` (Voxels from the centre) is over the Planet's own ground, with its
+    /// detail, or over the sea where the ground is under it (the tour's `eye`): negative for a camera
+    /// that is in the ground.
+    pub fn over_ground(&self, position: V3) -> f64 {
+        let norm = |v: V3| v.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let eye = self.world.eye(position.map(|c| c / norm(position)), 0.0);
+        (norm(position) - norm(eye)) / brick_store::VOXELS_PER_METRE
+    }
 }
 
 impl Places for PlanetPlaces<'_> {

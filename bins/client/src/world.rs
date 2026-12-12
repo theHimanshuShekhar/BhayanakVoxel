@@ -589,7 +589,6 @@ impl World {
     }
 
     /// Whether the world's scene thread is stepped (see [`World::with_stepped_loader`]).
-    #[cfg(test)]
     pub fn is_stepped(&self) -> bool {
         self.clock.is_stepped()
     }
@@ -694,6 +693,22 @@ impl World {
         }
     }
 
+    /// Has the scene thread count the holes it finds in [`crate::scene_worker::Done::holes_found`] (at a look it is asked
+    /// for, [`World::look_now`], and every few seconds): the scene thread counts none until it is
+    /// told to, so that a world that asks for none pays for none.
+    pub fn count_holes(&self) {
+        if let Some(worker) = &self.worker {
+            worker.count_holes(true);
+        }
+    }
+
+    /// The store, shared with the scene thread, for a test to take a brick from (a hole is a split
+    /// brick whose children are gone).
+    #[cfg(test)]
+    pub fn shared_store(&self) -> std::sync::Arc<std::sync::RwLock<brick_store::BrickStore>> {
+        self.predictor.shared_store()
+    }
+
     /// Has the scene thread look at every split brick for a hole every few seconds, and the time of
     /// the parts of its rounds be added up (see [`World::scene_thread_time`]): what the real-time
     /// bench asks for (#162).
@@ -718,6 +733,14 @@ impl World {
         self.worker
             .as_ref()
             .map_or_else(Longest::default, SceneWorker::take_longest)
+    }
+
+    /// Has the bands' depth for the camera's speed be a function of the speed it is told at each
+    /// look and of nothing before it (see [`SceneWorker::speed_settles`]): for an offline render.
+    pub fn speed_settles(&self) {
+        if let Some(worker) = &self.worker {
+            worker.speed_settles(true);
+        }
     }
 
     /// Tells the scene thread the most words that a buffer of the scene may have, which is what

@@ -17,8 +17,11 @@
 //!
 //! **Ground clearance.** A smooth curve through keys 40 km apart would go through a range between them.
 //! With a `ground` (the map's height at a direction, in metres), the height is held a `clearance` over
-//! it by a smooth maximum, so the camera rides over the relief and no key has to say so. The clearance
-//! fades out within a second of each key, so that a key is where the script put it.
+//! it by a smooth maximum, so the camera rides over the relief and no key has to say so. Within a
+//! second of a key the clearance fades to the key's own (a key 2 m over the ground keeps the camera
+//! 2 m over it, and no more, as it comes to the key), so that a key is where the script put it. The
+//! height is a monotone cubic ([`Track::monotone`]): it never swings under a low key on the way from
+//! a high one to the next, which a Catmull-Rom curve does and which was a camera under the ground.
 
 use render::Camera;
 
@@ -30,9 +33,14 @@ pub type V3 = [f64; 3];
 /// Metres at which the height's scale turns from linear to logarithmic.
 const HEIGHT_SCALE: f64 = 10.0;
 
-/// Seconds either side of a keyframe over which the ground clearance fades out: a key is where the
-/// author put the camera (2 m over the ground, say), and it is drawn exactly there.
+/// Seconds either side of a keyframe over which the ground clearance fades to the key's own: a key is
+/// where the author put the camera (2 m over the ground, say), and it is drawn exactly there.
 const CLEARANCE_FADE_S: f64 = 1.0;
+
+/// The widest turn of the look between two keys, in degrees. A look is a spline of unit vectors: two
+/// that are nearly opposite pass through nothing (the curve goes through the Planet's other side, or
+/// snaps), so a script says the turn in two keys.
+const MOST_TURN_DEGREES: f64 = 150.0;
 
 /// How far from a vertical look (radians) the camera keeps its forward, so that the heading of a
 /// camera that looks straight down is not the arbitrary one of nothing: 2 degrees.
@@ -90,6 +98,9 @@ impl Pose {
 pub struct Flight {
     settings: Settings,
     key_times: Vec<f64>,
+    /// Each key's direction from the centre and its height over sea level in metres, for the
+    /// height it keeps over the ground at the key.
+    key_places: Vec<(V3, f64)>,
     duration: f64,
     direction: Track<3>,
     height: Track<1>,
@@ -130,6 +141,20 @@ impl Flight {
                 ));
             }
         }
+        for (n, pair) in keys.windows(2).enumerate() {
+            let cos: f64 = (0..3)
+                .map(|a| unit(pair[0].forward)[a] * unit(pair[1].forward)[a])
+                .sum();
+            let turn = cos.clamp(-1.0, 1.0).acos().to_degrees();
+            if turn > MOST_TURN_DEGREES {
+                return Err(format!(
+                    "keys {} and {} look {turn:.0} degrees apart (the most is {MOST_TURN_DEGREES:.0}): \
+                     the look cannot turn that far between two keys without snapping; add a key between them",
+                    n + 1,
+                    n + 2
+                ));
+            }
+        }
         let times: Vec<f64> = keys.iter().map(|k| k.at).collect();
         let heights = keys.iter().map(|k| {
             let metres = (norm(k.position) - settings.sea_voxels) / settings.voxels_per_metre;
@@ -138,6 +163,13 @@ impl Flight {
         fn track<const N: usize>(times: &[f64], values: Vec<[f64; N]>, ease: bool) -> Track<N> {
             Track::new(times.to_vec(), values, ease)
         }
+        let key_places = keys
+            .iter()
+            .map(|k| {
+                let metres = (norm(k.position) - settings.sea_voxels) / settings.voxels_per_metre;
+                (unit(k.position), metres)
+            })
+            .collect();
         let ease = settings.ease;
         // Covers that a key does not give are the last that one did (none before the first).
         let cover = keys.iter().any(|k| k.cover.is_some()).then(|| {
@@ -154,13 +186,14 @@ impl Flight {
         Ok(Flight {
             settings,
             key_times: times.clone(),
+            key_places,
             duration: keys[keys.len() - 1].at - keys[0].at,
             direction: track(
                 &times,
                 keys.iter().map(|k| unit(k.position)).collect(),
                 ease,
             ),
-            height: track(&times, heights.collect(), ease),
+            height: Track::monotone(times.clone(), heights.collect(), ease),
             forward: track(&times, keys.iter().map(|k| unit(k.forward)).collect(), ease),
             time_of_day: track(&times, keys.iter().map(|k| [k.time_of_day]).collect(), ease),
             cover,
@@ -191,17 +224,7 @@ impl Flight {
         let direction = unit(self.direction.at(t));
         let mut metres = HEIGHT_SCALE * self.height.at(t)[0].sinh();
         if let (Some(ground), true) = (ground, self.settings.clearance_m > 0.0) {
-            let floor = ground(direction) + self.settings.clearance_m;
-            let held = smooth_max(metres, floor, self.settings.clearance_m * 0.5);
-            // Fades out at the keys.
-            let near = self
-                .key_times
-                .iter()
-                .map(|k| (k - t).abs())
-                .fold(f64::MAX, f64::min);
-            let w = (near / CLEARANCE_FADE_S).clamp(0.0, 1.0);
-            let w = w * w * (3.0 - 2.0 * w);
-            metres += (held - metres) * w;
+            metres = self.held_over(ground, direction, metres, t);
         }
         let radius = self.settings.sea_voxels + metres * self.settings.voxels_per_metre;
         let position = direction.map(|c| c * radius);
@@ -214,6 +237,43 @@ impl Flight {
                 .as_ref()
                 .map(|c| c.at(t)[0].clamp(0.0, 1.0) as f32),
         }
+    }
+}
+
+impl Flight {
+    /// `metres` (over sea level, at `t`, in `direction`) held over the ground. In the hop between two
+    /// keys the clearance is [`Settings::clearance_m`], and it fades, over [`CLEARANCE_FADE_S`] of each
+    /// key, to the key's own height over the ground there (at most the clearance): the camera comes to
+    /// a key 2 m over the ground by the ground's own height and not through it, and a key is exactly
+    /// where the script put it.
+    fn held_over(&self, ground: &dyn Fn(V3) -> f64, direction: V3, metres: f64, t: f64) -> f64 {
+        let clearance = self.settings.clearance_m;
+        let hops = self.key_times.len();
+        let next = self.key_times.partition_point(|&k| k <= t).min(hops - 1);
+        let from = next.saturating_sub(1);
+        let fade = |near: f64| {
+            let w = (near / CLEARANCE_FADE_S).clamp(0.0, 1.0);
+            w * w * (3.0 - 2.0 * w)
+        };
+        // How far each key of the hop has let the clearance go back to the full one, and what the
+        // clearance is as that key leaves it.
+        let of_key = |i: usize| {
+            let near = (self.key_times[i] - t).abs();
+            let (d, height) = self.key_places[i];
+            let own = (height - ground(d)).min(clearance);
+            let w = fade(near);
+            (w, own + (clearance - own) * w)
+        };
+        let ((wa, ca), (wb, cb)) = (of_key(from), of_key(next));
+        // Between the two, by how far each has let go: all the key's own at the key, the full
+        // clearance where both have.
+        let clear = if wa + wb > 0.0 {
+            (ca * wb + cb * wa) / (wa + wb)
+        } else {
+            ca
+        };
+        let floor = ground(direction) + clear;
+        smooth_max(metres, floor, clearance * 0.5 * wa.min(wb))
     }
 }
 
@@ -475,6 +535,48 @@ mod tests {
             assert!((h - 2.0).abs() < 1e-6, "{t}: {h}");
         }
         assert!(height_m(&f.pose_at(5.0, Some(flat))) > 25.0);
+    }
+
+    #[test]
+    fn a_low_key_between_a_high_key_and_a_lower_hop_is_flown_to_over_the_ground_and_never_under_it()
+    {
+        // The valley floor of the starter path: from the range (3 km up) down to a key 2 m over the
+        // ground, then on to 120 m over the ground at the river's mouth. The ground is hills.
+        let ground = |d: V3| 300.0 + 250.0 * (d[2].atan2(d[0]).to_degrees() * 40.0).sin();
+        let over = |lon: f64, metres: f64| {
+            let d = [lon.to_radians().cos(), 0.0, lon.to_radians().sin()];
+            key(0.0, lon, ground(d) + metres, [0.0, 0.0, 1.0])
+        };
+        let (mut a, mut b, mut c) = (over(0.0, 2_700.0), over(0.3, 2.0), over(0.6, 120.0));
+        (a.at, b.at, c.at) = (0.0, 6.0, 12.0);
+        let ground: &dyn Fn(V3) -> f64 = &ground;
+        for ease in [true, false] {
+            let f = Flight::new(&[a, b, c], settings(ease, 30.0)).unwrap();
+            for n in 0..=720 {
+                let t = f.frame_time(n, 60);
+                let p = f.pose_at(t, Some(ground));
+                let over = height_m(&p) - ground(unit(p.position));
+                assert!(over > 0.0, "ease {ease}, t {t}: {over} m over the ground");
+            }
+            // The key is where the script put it: 2 m over the ground, and 120 m at the end.
+            for (t, want) in [(6.0, 2.0), (12.0, 120.0)] {
+                let p = f.pose_at(t, Some(ground));
+                let over = height_m(&p) - ground(unit(p.position));
+                assert!((over - want).abs() < 1e-6, "{t}: {over}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_keys_that_look_nearly_opposite_ways_are_refused_naming_them() {
+        let mut a = key(0.0, 0.0, 100.0, [1.0, 0.0, 0.0]);
+        let mut b = key(5.0, 0.1, 100.0, [-1.0, 0.1, 0.0]);
+        let e = Flight::new(&[a, b], settings(true, 0.0)).unwrap_err();
+        assert!(e.contains("keys 1 and 2") && e.contains("apart"), "{e}");
+        // A turn of 120 degrees is allowed.
+        b.forward = [-0.5, 0.0, 0.866];
+        a.forward = [1.0, 0.0, 0.0];
+        assert!(Flight::new(&[a, b], settings(true, 0.0)).is_ok());
     }
 
     #[test]

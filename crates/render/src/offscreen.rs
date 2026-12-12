@@ -1037,20 +1037,44 @@ impl Offscreen {
     /// it every frame with the camera of that frame: a still camera converges. A new size or a
     /// debug view that is not the lit image or the history length starts the sequence over.
     pub fn render_upscaled(&mut self, camera: &Camera) -> Image {
+        self.render_upscaled_adapting(camera, None)
+    }
+
+    /// [`Offscreen::render_upscaled`] for the first frame of a view that is to be the same
+    /// whatever was drawn before it: the exposure goes **at once** to what this frame's image
+    /// settles at, instead of a step of the way from the last frame's (which a path of frames, drawn
+    /// one after the other, would carry from each to the next). The frames after it adapt as usual.
+    pub fn render_upscaled_first(&mut self, camera: &Camera) -> Image {
+        self.render_upscaled_adapting(camera, Some(1.0))
+    }
+
+    fn render_upscaled_adapting(&mut self, camera: &Camera, rate: Option<f32>) -> Image {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.profiler.begin_frame();
         let sun = self.lit_sun(camera);
-        self.tracer.encode_upscaled(
-            &self.device,
-            &self.queue,
-            &mut self.profiler,
-            &mut encoder,
-            camera,
-            &sun,
-            &self.target,
-        );
+        match rate {
+            None => self.tracer.encode_upscaled(
+                &self.device,
+                &self.queue,
+                &mut self.profiler,
+                &mut encoder,
+                camera,
+                &sun,
+                &self.target,
+            ),
+            Some(rate) => self.tracer.encode_upscaled_at_rate(
+                &self.device,
+                &self.queue,
+                &mut self.profiler,
+                &mut encoder,
+                camera,
+                &sun,
+                &self.target,
+                rate,
+            ),
+        }
         let size = self.target.resolution().output;
         let texture = self.target.image().texture.clone();
         self.read_image(encoder, &texture, size)

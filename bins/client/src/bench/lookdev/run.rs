@@ -383,6 +383,11 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--tour is a sheet of its own: not with --atmosphere, --day, --gi or --compare\n{USAGE}"
         ));
     }
+    if options.tour && options.at.is_asked() {
+        return Err(format!(
+            "--at, --at-brick and --shots draw shots of their own: not with --tour\n{USAGE}"
+        ));
+    }
     match regime {
         Some(regime) => {
             let mut w = render::WeatherOverride::new(regime);
@@ -1657,6 +1662,16 @@ mod tests {
             assert!(e.contains("--tour is a sheet of its own"), "{other}: {e}");
         }
         assert!(parse(args(&["--out", "d", "--tour", "--compare", "old"])).is_err());
+        for at in [
+            &["--at", "1,2"][..],
+            &["--at-brick", "1,2,3"],
+            &["--shots", "f.toml"],
+        ] {
+            let mut all = vec!["--out", "d", "--tour"];
+            all.extend(at);
+            let e = parse(args(&all)).unwrap_err();
+            assert!(e.contains("not with --tour"), "{at:?}: {e}");
+        }
     }
 
     #[test]

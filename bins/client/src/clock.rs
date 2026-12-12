@@ -57,7 +57,6 @@ impl Clock {
     }
 
     /// Whether this is a stepped clock.
-    #[cfg(test)]
     pub fn is_stepped(&self) -> bool {
         self.stepped.is_some()
     }

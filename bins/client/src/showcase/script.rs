@@ -294,7 +294,10 @@ pub fn lat_lon(d: V3) -> (f64, f64) {
     (d[1].asin().to_degrees(), d[2].atan2(d[0]).to_degrees())
 }
 
-/// East and north at a unit direction.
+/// East and north at a unit direction. **East is the tour's** (the look-dev tour's headings are clockwise
+/// from north in this frame, and a shot's `bearing` here means what its `--look` does there): longitude
+/// is `atan2(z, x)` and east is `pole x position`, which is toward *decreasing* longitude. A bearing of
+/// 90 at longitude 0 looks along -z. It is kept so that a bearing means one thing in both tools.
 fn frame(d: V3) -> (V3, V3) {
     let cross = |a: V3, b: V3| {
         [
@@ -463,14 +466,28 @@ mod tests {
 
     #[test]
     fn a_bearing_and_a_pitch_are_a_heading_over_the_ground_east_is_90() {
-        let keys = Script::parse(SCRIPT).unwrap().resolve(&Sphere).unwrap();
-        let k = keys[2];
-        let up = unit(k.position);
-        let (east, _) = frame(up);
-        let along_east: f64 = (0..3).map(|a| k.forward[a] * east[a]).sum();
-        let along_up: f64 = (0..3).map(|a| k.forward[a] * up[a]).sum();
-        assert!((along_east - (-10f64).to_radians().cos()).abs() < 1e-9);
-        assert!((along_up - (-10f64).to_radians().sin()).abs() < 1e-9);
+        // At latitude 0, longitude 0 the camera is on the +x axis and the pole is +y, so up is +x
+        // and north is +y, written here and not taken from `frame`. East is the tour's, which is
+        // toward decreasing longitude (longitude is `atan2(z, x)`): -z there.
+        let forward = |bearing: f64, pitch: f64| {
+            let text = format!(
+                "[[key]]\nat = {{ lat = 0, lon = 0, height = 100 }}\nlook = {{ bearing = {bearing}, pitch = {pitch} }}\n"
+            );
+            Script::parse(&text).unwrap().resolve(&Sphere).unwrap()[0].forward
+        };
+        let near = |got: V3, want: V3| {
+            assert!(
+                (0..3).all(|a| (got[a] - want[a]).abs() < 1e-9),
+                "{got:?} {want:?}"
+            );
+        };
+        near(forward(0.0, 0.0), [0.0, 1.0, 0.0]);
+        near(forward(90.0, 0.0), [0.0, 0.0, -1.0]);
+        near(forward(180.0, 0.0), [0.0, -1.0, 0.0]);
+        near(forward(270.0, 0.0), [0.0, 0.0, 1.0]);
+        let (down, level) = ((-10f64).to_radians().sin(), (-10f64).to_radians().cos());
+        near(forward(90.0, -10.0), [down, 0.0, -level]);
+        near(forward(0.0, 90.0), [1.0, 0.0, 0.0]);
     }
 
     fn err(text: &str) -> String {

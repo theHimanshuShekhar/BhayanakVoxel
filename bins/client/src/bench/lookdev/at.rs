@@ -19,6 +19,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use brick_store::BRICK_SIZE;
 use planet_gen::planet::Planet;
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 use serde::Deserialize;
@@ -189,7 +190,7 @@ pub fn found(shot: &Shot, places: &dyn Places) -> Result<Found, String> {
     // are in the strata).
     let point = at
         .voxel
-        .or_else(|| at.brick.map(|b| b.map(|c| f64::from(c) * 8.0 + 4.0)));
+        .or_else(|| at.brick.map(|b| b.map(|c| f64::from(c * BRICK_SIZE) + 4.0)));
     if let Some(p) = point {
         let (lat, lon) = script::lat_lon(unit(p));
         at = Spot {
@@ -248,6 +249,11 @@ fn slug(name: &str) -> String {
 /// Draws the shots, writes `NN-name/primary-settled.png` and `reference.png` for each and a sheet
 /// `shots.png`, and returns the sheet's path.
 pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
+    draw_shots(options).map(|(sheet, _)| sheet)
+}
+
+/// [`run`], and the shots it could not find, each as a line: its place in the list, its name and why.
+pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn Error>> {
     let began = Instant::now();
     let shots = options.at.all()?;
     std::fs::create_dir_all(&options.out)?;
@@ -267,6 +273,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         .any(|s| s.at.tour.is_some() || s.look.tour.is_some());
     let places = PlanetPlaces::new(&world, needs_tour);
     let mut rows = Vec::new();
+    let mut missing = Vec::new();
     for (n, shot) in shots.iter().enumerate() {
         let name = shot.name.clone().unwrap_or_else(|| format!("shot {n}"));
         let mut label = vec![(Tone::Heading, name.clone())];
@@ -284,6 +291,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             }
             Err(why) => {
                 eprintln!("[{n}] {name}: MISSING: {why}");
+                missing.push(format!("[{n}] {name}: {why}"));
                 label.push((Tone::Missing, format!("MISSING: {why}")));
                 None
             }
@@ -298,7 +306,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     let path = options.out.join("shots.png");
     write_png(&path, &contact_sheet(&title, &rows, 560, 640))?;
     eprintln!("wrote {}", path.display());
-    Ok(path)
+    Ok((path, missing))
 }
 
 #[cfg(test)]
@@ -455,9 +463,25 @@ mod tests {
             "90,-20",
         ]
         .map(String::from);
+        // A third shot that names a place the tour does not have.
+        let list = out.join("list.toml");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(
+            &list,
+            "[[shot]]\nname = \"nowhere\"\nat = { tour = \"no such shot\" }\n",
+        )
+        .unwrap();
+        let mut args = Vec::from(args);
+        args.extend(["--shots".to_string(), list.to_str().unwrap().to_string()]);
         let options = parse(args).unwrap();
-        let sheet = run(&options).unwrap();
+        let (sheet, missing) = draw_shots(&options).unwrap();
         assert_eq!(sheet, out.join("shots.png"));
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(
+            missing[0].starts_with("[2] nowhere:") && missing[0].contains("no such shot"),
+            "{missing:?}"
+        );
+        // The two it can draw have a folder each; the one it cannot has none, and the sheet has it.
         let folders = std::fs::read_dir(&out)
             .unwrap()
             .filter(|e| e.as_ref().unwrap().path().is_dir())

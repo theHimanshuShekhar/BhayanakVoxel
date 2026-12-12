@@ -5,15 +5,28 @@
 //! ([`crate::bench::realtime::build_full`]), and the camera is told where it is every frame as the
 //! game does (with its velocity, which is what the loader looks ahead along). What differs from the
 //! window is the clock: before a frame is drawn, the run **waits for the streaming to catch up** to
-//! the camera (the scene's lag, the bricks that wait for the ones under them, and the loader's
-//! queue), up to [`Run::stall_cap`], and says so in the log if it did not. Then the frame is drawn
-//! from a fresh history over [`Render::settle`] frames of a still camera, as the look-dev tour
-//! settles its Primary image, so a frame depends on the path, the seed and nothing else (not on
-//! how fast the machine is, nor on the frame before it).
+//! the camera (the real-time bench's rule: the scene has reached the camera, no brick waits for the
+//! ones under it, and a count of the soft misses made now, for this camera, is 0), up to
+//! [`Run::stall_cap`], and says so in the log if it did not. Then the frame is drawn from a fresh
+//! history over [`Render::settle`] frames of a still camera, as the look-dev tour settles its Primary
+//! image.
 //!
-//! **Holes.** The scene thread's look at every split brick for a hole is a pass over the scene (0.3 s
-//! at full size), so it runs every [`Run::hole_every`] frames and at the last. A hole, or a frame drawn
-//! before the streaming settled, makes the run's exit status 2 and is listed in `flythrough.txt`.
+//! **What a frame depends on.** The camera, the sky and the Weather of a frame are a pure function of
+//! its time on the path. What is drawn is the scene the streaming had made when the frame was settled:
+//! the bands' depth for the camera's speed is the speed's own at each frame, with no memory of the
+//! frames before ([`World::speed_settles`]) and the exposure of a frame is its own
+//! ([`Offscreen::render_upscaled_first`]), so `--from`, `--stride` and `--warm` change a frame by no more
+//! than the radiance cache's own history, which the renderer does not clear (a few values of 255).
+//! What the run cannot promise is the last of it: the order in which bricks arrive, and so which of two
+//! bricks of an equal claim to the budget is kept, is the machine's, so two runs on a machine are as
+//! equal as the scene they settled to, which is what the frame-for-frame test of the short flight checks.
+//!
+//! **Holes.** At every frame (`--hole-every 1`, the default) the scene thread looks at every split
+//! brick for a hole (a pass over the scene: 0.3 s at full size, so 5 400 frames add about 27 minutes),
+//! and the holes it found since the frame before are the frame's. `--hole-every N` looks at every Nth
+//! frame and at the last: the log says that holes were sampled. A hole, a camera in the ground, or a
+//! frame drawn before the streaming settled makes the run's exit status 2 and is listed in
+//! `flythrough.txt`.
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -44,15 +57,28 @@ pub struct Run {
     pub stride: u32,
     /// A pass along the path first that wakes the streaming and says where it is slow.
     pub warm: bool,
-    /// The longest the run waits for the streaming to catch up to a frame's camera.
+    /// The longest the run waits for the streaming to catch up to a frame's camera (and to the
+    /// start of the flight).
     pub stall_cap: Duration,
-    /// Frames between looks for holes.
+    /// The longest the warm pass waits at a point.
+    pub warm_cap: Duration,
+    /// Frames in a row that are drawn before the streaming caught up, after which the run (or the
+    /// warm pass) stops: a streaming that is stuck would otherwise spend the cap on every frame.
+    pub max_unsettled: u32,
+    /// Frames between looks for holes: 1 is every frame (the default), more is a sample.
     pub hole_every: u32,
     /// A smoke test: the test Planet, a tiny frame, three frames.
     pub short: bool,
     pub size: Option<(u32, u32)>,
     pub fps: Option<u32>,
 }
+
+/// The default of [`Run::warm_cap`], in seconds: a point of the warm pass that takes longer is a slow
+/// point of the path and is said so; the run goes on.
+pub const WARM_CAP_S: f64 = 30.0;
+
+/// The default of [`Run::max_unsettled`].
+pub const MAX_UNSETTLED: u32 = 8;
 
 /// The frames to draw: every `stride`th of the `total` frames from `from` seconds to `to` seconds at
 /// `fps`. A short run draws three, evenly over the span.
@@ -103,7 +129,11 @@ struct Streamed {
     lag_voxels: f64,
     pending: usize,
     waiting: usize,
+    soft_misses: usize,
 }
+
+/// A stepped world's frame, on its clock: what each look at the camera moves it on by.
+const STEP: Duration = Duration::from_micros(16_667);
 
 /// Tells the world where the camera is and gives what it made to the GPU.
 fn follow(
@@ -118,7 +148,10 @@ fn follow(
     Ok(())
 }
 
-/// Follows the camera until the streaming has caught up to it, or `cap` has passed.
+/// Follows the camera until the streaming has caught up to it, or `cap` has passed. The rule is the
+/// real-time bench's (`realtime.rs`, the catch-up after a flight): the scene is at the camera, no brick
+/// waits for the ones under it, and the soft misses, **counted now** for this camera and not as of
+/// the scene thread's last publish, are none.
 fn stream_to(
     world: &mut World,
     gpu: &mut Offscreen,
@@ -129,20 +162,34 @@ fn stream_to(
     let began = Instant::now();
     loop {
         follow(world, gpu, position, velocity)?;
-        let loader = world.loader().unwrap_or_default();
-        let (waiting, pending) = (world.waiting() + world.rebanding(), loader.pending);
-        let settled = world.caught_up(position) && waiting == 0 && pending == 0;
+        let waiting = |world: &World| world.waiting() + world.rebanding();
+        let mut settled = false;
+        if world.caught_up(position) && waiting(world) == 0 {
+            // The counts the world has are of the last publish, which may be of a camera before
+            // this one: look again, for this one, before they are trusted.
+            if let Some(update) = world.look_now(false)? {
+                gpu.update_scene(world.scene(), &update)?;
+            }
+            settled =
+                world.caught_up(position) && waiting(world) == 0 && world.stats().soft_misses == 0;
+        }
         let streamed = Streamed {
             took: began.elapsed(),
             settled,
             lag_voxels: world.lag(position),
-            pending,
-            waiting,
+            pending: world.loader().unwrap_or_default().pending,
+            waiting: waiting(world),
+            soft_misses: world.stats().soft_misses,
         };
         if settled || began.elapsed() >= cap {
             return Ok(streamed);
         }
-        std::thread::sleep(Duration::from_millis(2));
+        if world.is_stepped() {
+            // No sleeping: the world's clock is the test's, and a look at the camera is a step.
+            world.advance(STEP);
+        } else {
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 }
 
@@ -172,7 +219,9 @@ fn weather(render: &Render, cover: Option<f32>, t: f64) -> Weather {
 struct Log {
     lines: Vec<String>,
     unsettled: Vec<u32>,
-    holes: Vec<(u32, usize)>,
+    holes: Vec<(u32, u64)>,
+    /// Frames whose camera was in the ground, with how many metres.
+    underground: Vec<(u32, f64)>,
 }
 
 impl Log {
@@ -182,9 +231,35 @@ impl Log {
     }
 }
 
+/// Where in a frame a test may reach into the world (see [`fly`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stage {
+    /// Before the run waits for the streaming to catch up to the frame's camera.
+    BeforeStreaming,
+    /// After it has, before the look for holes.
+    BeforeLook,
+}
+
 /// Runs the flight, writes the frames and `flythrough.txt`, and returns the exit status: 0, or 2 if a
-/// frame was drawn before the streaming had caught up to it or with a hole in it.
+/// frame was drawn before the streaming had caught up to it, with a hole in it, or with the camera in
+/// the ground.
 pub fn run(run: &Run) -> Result<u8, Box<dyn Error>> {
+    let hooks = GenHooks::default();
+    let built = if run.short {
+        build_test(&hooks)?
+    } else {
+        build_full(&hooks)?
+    };
+    fly(run, built, &mut |_, _, _| {})
+}
+
+/// [`run`] on a world that is made: `reach` is called at the stages of each frame drawn, with the
+/// frame's number and the world, which is for a test to take a brick from, or hold the loading.
+fn fly(
+    run: &Run,
+    built: Built,
+    reach: &mut dyn FnMut(Stage, u32, &mut World),
+) -> Result<u8, Box<dyn Error>> {
     let began = Instant::now();
     let text = std::fs::read_to_string(&run.script)
         .map_err(|e| format!("{}: {e}", run.script.display()))?;
@@ -198,15 +273,15 @@ pub fn run(run: &Run) -> Result<u8, Box<dyn Error>> {
     render.fps = run.fps.unwrap_or(render.fps);
     std::fs::create_dir_all(&run.out)?;
 
-    let hooks = GenHooks::default();
-    let built = if run.short {
-        build_test(&hooks)?
-    } else {
-        build_full(&hooks)?
-    };
     let Built {
         mut world, setup, ..
     } = built;
+    // The counts that the stopping rule and the log read are off until the world is told to make
+    // them: the soft misses and the holes (as the real-time bench turns them on), and a frame's
+    // depth for the speed it is at, whatever the frames before it were.
+    world.count_soft_misses();
+    world.count_holes();
+    world.speed_settles();
     let planet = Planet::from_shared_map(setup.map.clone());
     let tour_world = TourWorld::new(&planet, machine::bulk_threads());
     let places = PlanetPlaces::new(&tour_world, !script.tour_names().is_empty());
@@ -247,6 +322,14 @@ pub fn run(run: &Run) -> Result<u8, Box<dyn Error>> {
         render.fps,
         render.settle
     ));
+    log.say(if run.hole_every <= 1 {
+        "holes: looked for at every frame".to_string()
+    } else {
+        format!(
+            "holes: SAMPLED, looked for at every {}th frame and the last (--hole-every); a frame between can have one the log does not say",
+            run.hole_every
+        )
+    });
     if frames.is_empty() {
         return Err("no frame is in the span asked for".into());
     }
@@ -259,7 +342,7 @@ pub fn run(run: &Run) -> Result<u8, Box<dyn Error>> {
         &mut gpu,
         start.position,
         [0.0; 3],
-        Duration::from_secs(1_800),
+        run.stall_cap,
     )?;
     log.say(format!(
         "at the start of the flight: streaming {} after {:.1} s",
@@ -277,11 +360,16 @@ pub fn run(run: &Run) -> Result<u8, Box<dyn Error>> {
 
     let mut slowest = Duration::ZERO;
     let mut drawn = 0u32;
+    let mut in_a_row = 0u32;
+    let mut stopped = false;
+    // The holes the scene thread has found so far: a frame's are those found since the last look.
+    let mut seen_holes = world.stats().work.holes_found;
     let total = frames.len();
     for (n, &frame) in frames.iter().enumerate() {
         let t = flight.frame_time(frame, render.fps);
         let pose = flight.pose_at(t, Some(ground));
         let camera = pose.camera();
+        reach(Stage::BeforeStreaming, frame, &mut world);
         let streamed = stream_to(
             &mut world,
             &mut gpu,
@@ -290,29 +378,44 @@ pub fn run(run: &Run) -> Result<u8, Box<dyn Error>> {
             run.stall_cap,
         )?;
         slowest = slowest.max(streamed.took);
-        if !streamed.settled {
+        if streamed.settled {
+            in_a_row = 0;
+        } else {
+            in_a_row += 1;
             log.unsettled.push(frame);
             log.say(format!(
-                "frame {frame} (t {t:.2} s): STREAMING DID NOT CATCH UP in {:.0} s: the camera is {:.1} m ahead of the scene, {} bricks wait for others, {} are queued",
+                "frame {frame} (t {t:.2} s): STREAMING DID NOT CATCH UP in {:.0} s: the camera is {:.1} m ahead of the scene, {} bricks wait for others, {} are queued, {} soft misses",
                 streamed.took.as_secs_f64(),
                 streamed.lag_voxels / brick_store::VOXELS_PER_METRE,
                 streamed.waiting,
-                streamed.pending
+                streamed.pending,
+                streamed.soft_misses
             ));
         }
-        // A look for holes: once a second of the video and at the end.
+        reach(Stage::BeforeLook, frame, &mut world);
+        // A look for holes, at every `hole_every`th frame and at the last.
         let last = n + 1 == total;
         if last || frame % run.hole_every.max(1) == 0 {
             if let Some(update) = world.look_now(true)? {
                 gpu.update_scene(world.scene(), &update)?;
             }
-            let holes = world.stats().holes;
-            if holes > 0 {
+            let found = world.stats().work.holes_found;
+            if found > seen_holes {
+                let holes = found - seen_holes;
                 log.holes.push((frame, holes));
                 log.say(format!(
                     "frame {frame} (t {t:.2} s): {holes} HOLES in the scene"
                 ));
             }
+            seen_holes = found;
+        }
+        let over = places.over_ground(camera.position);
+        if over < 0.0 {
+            log.underground.push((frame, -over));
+            log.say(format!(
+                "frame {frame} (t {t:.2} s): THE CAMERA IS {:.1} m UNDER THE GROUND",
+                -over
+            ));
         }
         let image = draw(&mut gpu, &camera, &pose, &render, &fit, date, t);
         write_png(&run.out.join(frame_name(frame)), &image)?;
@@ -325,27 +428,43 @@ pub fn run(run: &Run) -> Result<u8, Box<dyn Error>> {
                 began.elapsed().as_secs_f64()
             );
         }
+        if in_a_row >= run.max_unsettled.max(1) {
+            log.say(format!(
+                "STOPPED at frame {frame}: {in_a_row} frames in a row were drawn before the streaming caught up (--stall-cap {:.0} s each); the {} frames after it are not drawn",
+                run.stall_cap.as_secs_f64(),
+                total - n - 1
+            ));
+            stopped = true;
+            break;
+        }
     }
 
     log.say(format!(
-        "{drawn} frames in {:.0} s; the longest wait for the streaming was {:.1} s; {} frames drawn before it caught up, {} with holes",
+        "{drawn} frames in {:.0} s; the longest wait for the streaming was {:.1} s; {} frames drawn before it caught up, {} with holes, {} with the camera in the ground",
         began.elapsed().as_secs_f64(),
         slowest.as_secs_f64(),
         log.unsettled.len(),
-        log.holes.len()
+        log.holes.len(),
+        log.underground.len()
     ));
     let mut report = log.lines.join("\n");
     let _ = write!(
         report,
-        "\nunsettled frames: {:?}\nframes with holes: {:?}\n",
-        log.unsettled, log.holes
+        "\nunsettled frames: {:?}\nframes with holes (and how many): {:?}\nframes with the camera in the ground (and how many m): {:?}\n",
+        log.unsettled, log.holes, log.underground
     );
     std::fs::write(run.out.join("flythrough.txt"), report)?;
-    Ok(if log.unsettled.is_empty() && log.holes.is_empty() {
-        0
-    } else {
-        2
-    })
+    Ok(
+        if log.unsettled.is_empty()
+            && log.holes.is_empty()
+            && log.underground.is_empty()
+            && !stopped
+        {
+            0
+        } else {
+            2
+        },
+    )
 }
 
 /// One frame, settled: the sky, the Weather and the water at the pose's time, a fresh history, and
@@ -370,16 +489,19 @@ fn draw(
     gpu.set_water_time(t);
     gpu.reset_accumulation();
     gpu.settle_hardware();
-    let mut image = gpu.render_upscaled(camera);
+    // The exposure of the first frame is its own, not a step from the frame drawn before it.
+    let mut image = gpu.render_upscaled_first(camera);
     for _ in 1..render.settle {
         image = gpu.render_upscaled(camera);
     }
     image
 }
 
-/// The pre-pass: the camera at every half second of the path, waiting for the streaming each time,
-/// with a line for each stretch that took long. Nothing is drawn; it wakes the generator and the
-/// loader's caches, and says where the real-time run will lag.
+/// The pre-pass: the camera at every half second of the path and at its end, waiting for the
+/// streaming each time (at most [`Run::warm_cap`]), with a line for each stretch that took long.
+/// Nothing is drawn; it wakes the generator and the loader's caches, and says where the real-time run
+/// will lag. It stops after [`Run::max_unsettled`] points in a row that the streaming did not catch
+/// up to.
 fn warm(
     flight: &Flight,
     ground: &dyn Fn(V3) -> f64,
@@ -388,20 +510,21 @@ fn warm(
     run: &Run,
     log: &mut Log,
 ) -> Result<(), Box<dyn Error>> {
-    const STEP: f64 = 0.5;
+    const POINT_STEP: f64 = 0.5;
     let began = Instant::now();
-    let steps = (flight.duration() / STEP).ceil() as u32;
-    let mut slow = 0;
+    let steps = (flight.duration() / POINT_STEP).ceil() as u32;
+    let (mut slow, mut in_a_row, mut visited) = (0, 0, 0);
     for s in 0..=steps {
-        let t = (f64::from(s) * STEP).min(flight.duration());
+        let t = (f64::from(s) * POINT_STEP).min(flight.duration());
         let camera = flight.pose_at(t, Some(ground)).camera();
         let streamed = stream_to(
             world,
             gpu,
             camera.position,
             velocity(flight, t, ground),
-            run.stall_cap,
+            run.warm_cap,
         )?;
+        visited += 1;
         if streamed.took > Duration::from_secs(2) || !streamed.settled {
             slow += 1;
             log.say(format!(
@@ -414,9 +537,17 @@ fn warm(
                 }
             ));
         }
+        in_a_row = if streamed.settled { 0 } else { in_a_row + 1 };
+        if in_a_row >= run.max_unsettled.max(1) {
+            log.say(format!(
+                "warm pass STOPPED at t {t:.1} s: {in_a_row} points in a row did not catch up (--warm-cap {:.0} s each)",
+                run.warm_cap.as_secs_f64()
+            ));
+            break;
+        }
     }
     log.say(format!(
-        "warm pass: {} points in {:.0} s, {slow} slow",
+        "warm pass: {visited} points of {} in {:.0} s, {slow} slow",
         steps + 1,
         began.elapsed().as_secs_f64()
     ));
@@ -426,6 +557,7 @@ fn warm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bench::realtime::build_test_stepped;
 
     #[test]
     fn frames_are_every_one_of_the_flight_unless_a_span_or_stride_is_asked_for() {
@@ -458,50 +590,249 @@ mod tests {
         assert_eq!(frame_name(3600), "frame_003600.png");
     }
 
-    /// A short flight on the test Planet, small. It needs a GPU (lavapipe in CI): `windows-tests`
-    /// skips it by name. The real Planet's flight is the 4090's.
-    #[test]
-    fn a_short_flythrough_writes_numbered_frames_and_a_log() {
-        let out = std::env::temp_dir().join(format!("flythrough-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).unwrap();
-        let script = out.join("path.toml");
+    /// A flight of a second at 10 frames a second on the test Planet (11 frames), at 64x36 over two
+    /// frames each: the script and the run that flies it into `dir`.
+    fn short_flight(dir: &std::path::Path, name: &str) -> Run {
+        std::fs::create_dir_all(dir).unwrap();
+        let script = dir.join("path.toml");
         std::fs::write(
             &script,
-            "[flight]\nfps = 10\n[[key]]\nat = { lat = 0, lon = 0, height = 3000, from = \"sea\" }\nlook = { bearing = 90, pitch = -20 }\ntime = 0.3\n\
-             [[key]]\nat = { lat = 0.01, lon = 0.02, height = 1500, from = \"sea\" }\nlook = { bearing = 90, pitch = -20 }\ntime = 0.6\ncover = 0.5\nduration = 1\n",
+            "[flight]\nfps = 10\nsize = [64, 36]\nsettle = 2\n\
+             [[key]]\nat = { lat = 0, lon = 0, height = 40 }\nlook = { bearing = 90, pitch = -20 }\ntime = 0.3\n\
+             [[key]]\nat = { lat = 0.005, lon = 0.01, height = 25 }\nlook = { bearing = 90, pitch = -20 }\ntime = 0.6\ncover = 0.5\nduration = 1\n",
         )
         .unwrap();
-        let frames = out.join("frames");
-        let status = run(&Run {
+        Run {
             script,
-            out: frames.clone(),
+            out: dir.join(name),
             from: None,
             to: None,
             stride: 1,
-            warm: true,
-            stall_cap: Duration::from_secs(120),
-            hole_every: 5,
-            short: true,
+            warm: false,
+            stall_cap: Duration::from_secs(60),
+            warm_cap: Duration::from_secs(30),
+            max_unsettled: MAX_UNSETTLED,
+            hole_every: 1,
+            short: false,
             size: None,
             fps: None,
-        })
-        .unwrap();
-        assert!(status == 0 || status == 2);
+        }
+    }
+
+    fn dir_for(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("flythrough-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn fly_stepped(
+        run: &Run,
+        reach: &mut dyn FnMut(Stage, u32, &mut World),
+    ) -> Result<u8, Box<dyn Error>> {
+        fly(run, build_test_stepped(&GenHooks::default())?, reach)
+    }
+
+    fn log_of(run: &Run) -> String {
+        std::fs::read_to_string(run.out.join("flythrough.txt")).unwrap()
+    }
+
+    /// A short flight on the test Planet with the loader and the scene thread stepped (no threads,
+    /// no sleeps): every frame is drawn settled, with no hole and the camera over the ground, so the
+    /// status is 0. It needs a GPU (lavapipe in CI): `windows-tests` skips it by name.
+    #[test]
+    fn a_short_flythrough_writes_numbered_frames_and_a_log_and_a_clean_run_is_status_0() {
+        let dir = dir_for("clean");
+        let mut run = short_flight(&dir, "frames");
+        run.warm = true;
+        run.short = true;
+        let status = fly_stepped(&run, &mut |_, _, _| {}).unwrap();
         // 11 frames at 10 fps over a second; the smoke test draws the first, the middle and the last.
         for n in [0, 5, 10] {
-            let path = frames.join(frame_name(n));
+            let path = run.out.join(frame_name(n));
             let image =
                 png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()))
                     .read_info()
                     .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             assert_eq!((image.info().width, image.info().height), (64, 36));
         }
-        let log = std::fs::read_to_string(frames.join("flythrough.txt")).unwrap();
+        let log = log_of(&run);
         assert!(
-            log.contains("3 frames of 11") && log.contains("warm pass"),
+            log.contains("3 frames of 11")
+                && log.contains("warm pass")
+                && log.contains("holes: looked for at every frame")
+                && log.contains("0 frames drawn before it caught up, 0 with holes, 0 with the camera in the ground"),
             "{log}"
         );
-        let _ = std::fs::remove_dir_all(&out);
+        assert_eq!(status, 0, "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A split brick whose children are gone from the store is a hole: the scene thread's look finds
+    /// it, the frame it was found at is in the log, and the status is 2.
+    #[test]
+    fn a_hole_in_a_frame_is_found_named_in_the_log_and_makes_the_status_2() {
+        let dir = dir_for("hole");
+        let run = short_flight(&dir, "frames");
+        let mut taken = false;
+        let status = fly_stepped(&run, &mut |stage, frame, world| {
+            if stage == Stage::BeforeLook && frame == 5 {
+                let shared = world.shared_store();
+                let mut store = shared.write().unwrap();
+                // A brick that is drawn is under a brick that is split: take the children of that
+                // one, so that the drawn brick is gone from the store. (What is under the drawn
+                // brick, held for the margin, goes first: the store takes a unit's children from the
+                // bottom up.)
+                'levels: for level in 1..store.level_count() - 1 {
+                    for coord in store.level(level).unwrap().sorted_coords() {
+                        let voxel = coord.0.map(|v| v << (level + 3));
+                        if world.scene().level_at(voxel) != Some(level) {
+                            continue;
+                        }
+                        let _ = store.evict_children(level, coord, |_, _| false);
+                        if store
+                            .evict_children(level + 1, coord.parent(), |_, _| false)
+                            .is_some()
+                        {
+                            taken = true;
+                            break 'levels;
+                        }
+                    }
+                }
+            }
+        })
+        .unwrap();
+        assert!(taken, "the test found no brick to take the children of");
+        let log = log_of(&run);
+        assert_eq!(status, 2, "{log}");
+        assert!(
+            log.contains("frame 5 (t 0.50 s):") && log.contains("HOLES in the scene"),
+            "{log}"
+        );
+        assert!(
+            log.contains("frames with holes (and how many): [(5,"),
+            "{log}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Streaming held (the scene is not moved to the camera) cannot catch up: the frame is drawn
+    /// anyway, named as drawn before it, and the status is 2.
+    #[test]
+    fn a_frame_drawn_before_the_streaming_caught_up_is_named_and_makes_the_status_2() {
+        let dir = dir_for("unsettled");
+        let mut run = short_flight(&dir, "frames");
+        run.stall_cap = Duration::from_secs(3);
+        let status = fly_stepped(&run, &mut |stage, frame, world| {
+            if stage == Stage::BeforeStreaming && frame == 5 {
+                world.pause_loading(true);
+            }
+        })
+        .unwrap();
+        let log = log_of(&run);
+        assert_eq!(status, 2, "{log}");
+        assert!(
+            log.contains("frame 5 (t 0.50 s): STREAMING DID NOT CATCH UP"),
+            "{log}"
+        );
+        assert!(
+            !log.contains("frame 4 (t 0.40 s): STREAMING DID NOT"),
+            "{log}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A streaming that is stuck stops the run after `max_unsettled` frames in a row, not after every
+    /// frame of the flight has used its cap.
+    #[test]
+    fn a_run_whose_streaming_is_stuck_stops_after_so_many_frames_in_a_row() {
+        let dir = dir_for("stuck");
+        let mut run = short_flight(&dir, "frames");
+        run.stall_cap = Duration::from_secs(3);
+        run.max_unsettled = 2;
+        let status = fly_stepped(&run, &mut |stage, frame, world| {
+            if stage == Stage::BeforeStreaming && frame == 3 {
+                world.pause_loading(true);
+            }
+        })
+        .unwrap();
+        let log = log_of(&run);
+        assert_eq!(status, 2, "{log}");
+        assert!(
+            log.contains("STOPPED at frame 4: 2 frames in a row"),
+            "{log}"
+        );
+        assert!(run.out.join(frame_name(4)).exists() && !run.out.join(frame_name(5)).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The most that a frame may differ, in values of 0 to 255, when it is drawn after other frames and
+    /// when it is drawn first. What is left of the history is the radiance cache (the GI's cache of
+    /// light, the world's and not the image's, which no call of the renderer clears), a few values.
+    const MOST_HISTORY_LSB: u8 = 6;
+
+    /// A frame is a function of its place on the path, as near as the renderer's own history lets it
+    /// be: the frames of the whole flight and the frames of a part of it (`--from`), a sample of it
+    /// (`--stride`) and of one with a warm pass first are within [`MOST_HISTORY_LSB`] of each other
+    /// (the bands' depth for the speed and the exposure have no memory of the frames before; the
+    /// radiance cache has), and the same flight twice is the same files, byte for byte.
+    #[test]
+    fn a_frame_is_the_same_whole_from_the_middle_with_a_stride_and_after_a_warm_pass() {
+        let dir = dir_for("same");
+        let whole = short_flight(&dir, "whole");
+        assert_eq!(fly_stepped(&whole, &mut |_, _, _| {}).unwrap(), 0);
+        let read = |run: &Run, n: u32| std::fs::read(run.out.join(frame_name(n))).unwrap();
+        let again = short_flight(&dir, "again");
+        assert_eq!(fly_stepped(&again, &mut |_, _, _| {}).unwrap(), 0);
+        for n in 0..=10 {
+            assert!(
+                read(&again, n) == read(&whole, n),
+                "TWICE: frame {n} differs"
+            );
+        }
+        let mut part = short_flight(&dir, "part");
+        part.from = Some(0.5);
+        assert_eq!(fly_stepped(&part, &mut |_, _, _| {}).unwrap(), 0);
+        let mut strided = short_flight(&dir, "stride");
+        strided.stride = 3;
+        assert_eq!(fly_stepped(&strided, &mut |_, _, _| {}).unwrap(), 0);
+        let mut warmed = short_flight(&dir, "warm");
+        warmed.warm = true;
+        warmed.from = Some(0.7);
+        assert_eq!(fly_stepped(&warmed, &mut |_, _, _| {}).unwrap(), 0);
+        let mut differ = Vec::new();
+        for (run, frames) in [
+            (&part, vec![5, 6, 7, 8, 9, 10]),
+            (&strided, vec![0, 3, 6, 9]),
+            (&warmed, vec![7, 8, 9, 10]),
+        ] {
+            for n in frames {
+                let (a, b) = (read(run, n), read(&whole, n));
+                let decode = |bytes: &[u8]| {
+                    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+                        .read_info()
+                        .unwrap();
+                    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+                    reader.next_frame(&mut pixels).unwrap();
+                    pixels
+                };
+                let (pa, pb) = (decode(&a), decode(&b));
+                let differing = pa.iter().zip(&pb).filter(|(x, y)| x != y).count();
+                let worst = pa
+                    .iter()
+                    .zip(&pb)
+                    .map(|(x, y)| u8::abs_diff(*x, *y))
+                    .max()
+                    .unwrap_or(0);
+                if worst > MOST_HISTORY_LSB {
+                    differ.push(format!(
+                        "frame {n} of {}: {differing} of {} values differ, by {worst} at most",
+                        run.out.file_name().unwrap().to_string_lossy(),
+                        pa.len()
+                    ));
+                }
+            }
+        }
+        assert!(differ.is_empty(), "not the whole flight's: {differ:#?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

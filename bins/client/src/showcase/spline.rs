@@ -22,6 +22,19 @@ impl<const N: usize> Track<N> {
     /// # Panics
     /// If there are fewer than one value, the lengths differ, or the times do not increase.
     pub fn new(times: Vec<f64>, values: Vec<[f64; N]>, ease: bool) -> Self {
+        Self::with_tangents(times, values, ease, false)
+    }
+
+    /// [`Track::new`] with tangents that keep each number between the two keys of a hop (a
+    /// monotone cubic: Fritsch and Butland's, the weighted harmonic mean of the two hops' slopes, and
+    /// zero where the number turns round at a key). A Catmull-Rom curve through a low key between two
+    /// high ones swings under it; this one never goes lower than the lower of the two keys of a hop,
+    /// which is what a camera that keeps over the ground needs of its height.
+    pub fn monotone(times: Vec<f64>, values: Vec<[f64; N]>, ease: bool) -> Self {
+        Self::with_tangents(times, values, ease, true)
+    }
+
+    fn with_tangents(times: Vec<f64>, values: Vec<[f64; N]>, ease: bool, monotone: bool) -> Self {
         assert!(!values.is_empty(), "a track needs a key");
         assert_eq!(times.len(), values.len(), "a time for each value");
         assert!(
@@ -40,6 +53,18 @@ impl<const N: usize> Track<N> {
                     slope(0, 1)
                 } else if i == n - 1 {
                     slope(n - 2, n - 1)
+                } else if monotone {
+                    let (before, after) = (slope(i - 1, i), slope(i, i + 1));
+                    let (h0, h1) = (times[i] - times[i - 1], times[i + 1] - times[i]);
+                    std::array::from_fn(|k| {
+                        let (d0, d1) = (before[k], after[k]);
+                        if d0 * d1 <= 0.0 {
+                            0.0
+                        } else {
+                            let (w0, w1) = (2.0 * h1 + h0, h1 + 2.0 * h0);
+                            (w0 + w1) / (w0 / d0 + w1 / d1)
+                        }
+                    })
                 } else {
                     slope(i - 1, i + 1)
                 }
@@ -137,6 +162,32 @@ mod tests {
         for time in [0.25, 0.5, 1.0, 1.5, 2.9] {
             let p = t.at(time);
             assert!((p[0] - time).abs() < 1e-12 && (p[1] - (time + 1.0)).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_monotone_track_never_leaves_the_two_keys_of_a_hop_and_turns_flat_at_a_low_key() {
+        // A high key, a low one, a much higher one: the Catmull-Rom curve comes to the low key from
+        // under it (its slope there is the chord of the two keys round it, which is up).
+        let (times, values) = (vec![0.0, 1.0, 2.0], vec![[10.0], [0.0], [1000.0]]);
+        let smooth = Track::new(times.clone(), values.clone(), false);
+        assert!(
+            (0..=200).any(|n| smooth.at(f64::from(n) * 0.01)[0] < -1.0),
+            "the control: the Catmull-Rom curve is under the low key"
+        );
+        let held = Track::monotone(times, values, false);
+        for n in 0..=200 {
+            let t = f64::from(n) * 0.01;
+            let v = held.at(t)[0];
+            let (lo, hi) = if t < 1.0 { (0.0, 10.0) } else { (0.0, 1000.0) };
+            assert!(v >= lo - 1e-12 && v <= hi + 1e-12, "{t}: {v}");
+        }
+        let rate = (held.at(1.0 + 1e-6)[0] - held.at(1.0)[0]) / 1e-6;
+        assert!(rate.abs() < 1e-2, "flat at the low key: {rate}");
+        // And the speed is continuous through a key that is not a turn.
+        let line = Track::monotone(vec![0.0, 1.0, 3.0], vec![[0.0], [1.0], [3.0]], false);
+        for time in [0.25, 1.0, 2.0] {
+            assert!((line.at(time)[0] - time).abs() < 1e-12, "{time}");
         }
     }
 

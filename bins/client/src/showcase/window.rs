@@ -218,8 +218,9 @@ impl Playback {
                             }
                         );
                     }
-                    let next = t + WARM_STEP_S;
-                    if next > duration {
+                    // The last point is the end of the flight itself, not the last half second before it.
+                    let next = (t + WARM_STEP_S).min(duration);
+                    if t >= duration {
                         eprintln!(
                             "flythrough: the warm pass is done, {} slow points",
                             self.slow_points
@@ -242,6 +243,8 @@ impl Playback {
                 let next = t + dt;
                 self.note_streaming(next, streaming);
                 if next >= duration {
+                    // The last second of the flight is not whole: its lag is said all the same.
+                    self.say_second();
                     eprintln!(
                         "flythrough: done; the streaming was behind the camera in {} of {:.0} s",
                         self.behind_seconds, duration
@@ -263,16 +266,22 @@ impl Playback {
         }
         let second = t.floor() as u32;
         if second != self.second {
-            if self.worst.lag_metres > BEHIND_METRES {
-                self.behind_seconds += 1;
-                eprintln!(
-                    "flythrough: t {:.0} s: the streaming was behind the camera by up to {:.0} m, {} bricks queued (the video may show holes here)",
-                    self.second, self.worst.lag_metres, self.worst.queued
-                );
-            }
+            self.say_second();
             self.second = second;
-            self.worst = Streaming::default();
         }
+    }
+
+    /// Says, if the streaming was behind the camera in the second that is running (or ran to the end
+    /// of the flight), where; and starts the next second's worst afresh.
+    fn say_second(&mut self) {
+        if self.worst.lag_metres > BEHIND_METRES {
+            self.behind_seconds += 1;
+            eprintln!(
+                "flythrough: t {:.0} s: the streaming was behind the camera by up to {:.0} m, {} bricks queued (the video may show holes here)",
+                self.second, self.worst.lag_metres, self.worst.queued
+            );
+        }
+        self.worst = Streaming::default();
     }
 
     #[cfg(test)]
@@ -288,6 +297,10 @@ mod tests {
     use crate::showcase::flight::{ResolvedKey, Settings};
 
     fn playback(warm: bool) -> Playback {
+        playback_of(warm, 3.0)
+    }
+
+    fn playback_of(warm: bool, seconds: f64) -> Playback {
         let key = |at: f64, lon: f64| {
             let (s, c) = f64::to_radians(lon).sin_cos();
             ResolvedKey {
@@ -299,7 +312,7 @@ mod tests {
             }
         };
         let flight = Flight::new(
-            &[key(0.0, 0.0), key(3.0, 0.1)],
+            &[key(0.0, 0.0), key(seconds, 0.1)],
             Settings {
                 sea_voxels: 6_400_000.0,
                 voxels_per_metre: 20.0,
@@ -415,6 +428,30 @@ mod tests {
             2,
             "the seconds 0 and 1 had a frame behind"
         );
+    }
+
+    #[test]
+    fn the_warm_pass_visits_the_end_of_the_flight_and_the_last_part_second_is_said() {
+        // 3.2 s: the points are at 0, 0.5, ... 3.0 and then at 3.2, where the flight ends.
+        let mut p = playback_of(true, 3.2);
+        p.advance(0.016, CAUGHT);
+        let mut times = Vec::new();
+        while !p.is_playing() {
+            if p.is_warming() && times.last() != Some(&p.time()) {
+                times.push(p.time());
+            }
+            p.advance(0.1, CAUGHT);
+            assert!(times.len() < 100);
+        }
+        assert_eq!(times.len(), 8, "{times:?}");
+        assert_eq!(times.last(), Some(&3.2));
+        // Behind only in the last 0.4 s of a flight of 3.5 s: the second that is not whole counts.
+        let mut p = playback_of(false, 3.5);
+        p.advance(0.0, CAUGHT);
+        for n in 0..36 {
+            p.advance(0.1, if n >= 31 { BEHIND } else { CAUGHT });
+        }
+        assert_eq!(p.behind_seconds(), 1);
     }
 
     #[test]
