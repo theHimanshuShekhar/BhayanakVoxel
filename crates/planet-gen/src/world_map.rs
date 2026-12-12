@@ -355,8 +355,8 @@ pub struct ElevationCell {
     a: [[f64; 3]; 4],
     /// The Biome and temperature byte of the same four texels (#294).
     biomes: [(BiomeId, u8); 4],
-    /// A texel's nominal width in Voxels (the slope's run).
-    chord: f64,
+    /// The slope of the same four texels ([`WorldMap::texel_steepness`]).
+    steepness: [f64; 4],
 }
 
 /// What the ground of a point of the map is made of (#294): the Biomes of the four texels whose
@@ -373,8 +373,10 @@ pub struct Blend {
     pub weights: [f64; 4],
     /// The temperature at the point, in degrees Celsius: the four texels' interpolated.
     pub temperature: f64,
-    /// The slope of the map's elevation at the point: the gradient of the bilinear elevation over
-    /// a texel's nominal width (rise over run, as the build's `slope` makes the texels' own).
+    /// The slope of the map's elevation at the point: the four texels' central-difference slope
+    /// ([`WorldMap::texel_steepness`]) blended bilinearly, so it is continuous across the texels'
+    /// borders (the gradient of the bilinear elevation jumps at them: a rule that reads it, the
+    /// bare rock of #383, drew the texel grid as squares).
     pub slope: f64,
 }
 
@@ -457,7 +459,8 @@ impl CellBox {
 }
 
 /// A texel as the ground blend reads it: its fields, Biome and temperature byte.
-type Corner = ([f64; 3], BiomeId, u8);
+/// and the slope of the ground there.
+type Corner = ([f64; 3], BiomeId, u8, f64);
 
 /// What the bilinear weight of a texel falls short by before it counts in the mix of Biomes: a
 /// texel weighs `max(0, w - BLEND_FLOOR)` (then the four are scaled to sum to 1). The Biomes
@@ -486,7 +489,7 @@ fn kept_weights(fx: f64, fy: f64) -> [f64; 4] {
 }
 
 impl Blend {
-    fn new(corners: [Corner; 4], fx: f64, fy: f64, chord: f64) -> Blend {
+    fn new(corners: [Corner; 4], fx: f64, fy: f64) -> Blend {
         let bilinear = bilinear_weights(fx, fy);
         let byte: f64 = bilinear
             .iter()
@@ -495,18 +498,14 @@ impl Blend {
             .sum();
         let kept = kept_weights(fx, fy);
         let total: f64 = kept.iter().sum();
-        let [e00, e10, e01, e11] = corners.map(|c| c.0[0]);
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-        let (dx, dy) = (
-            lerp(e10 - e00, e11 - e01, fy),
-            lerp(e01 - e00, e11 - e10, fx),
-        );
+        let [s00, s10, s01, s11] = corners.map(|c| c.3);
         Blend {
             biomes: corners.map(|c| c.1),
             weights: kept.map(|w| w / total),
             temperature: biomes::TEMPERATURE_MIN
                 + byte * (biomes::TEMPERATURE_MAX - biomes::TEMPERATURE_MIN) / 255.0,
-            slope: (dx * dx + dy * dy).sqrt() / chord,
+            slope: lerp(lerp(s00, s10, fx), lerp(s01, s11, fx), fy),
         }
     }
 }
@@ -533,14 +532,21 @@ impl ElevationCell {
         let [a00, a10, a01, a11] = self.a;
         let [elevation, rough, drainage] =
             std::array::from_fn(|k| lerp(lerp(a00[k], a10[k], fx), lerp(a01[k], a11[k], fx), fy));
-        let corners = std::array::from_fn(|k| (self.a[k], self.biomes[k].0, self.biomes[k].1));
+        let corners = std::array::from_fn(|k| {
+            (
+                self.a[k],
+                self.biomes[k].0,
+                self.biomes[k].1,
+                self.steepness[k],
+            )
+        });
         Some((
             Fields {
                 elevation,
                 rough,
                 drainage,
             },
-            Blend::new(corners, fx, fy, self.chord),
+            Blend::new(corners, fx, fy),
         ))
     }
 }
@@ -1109,7 +1115,18 @@ impl WorldMap {
             self.fields_beyond(face, i, j),
             texel.biome,
             texel.temperature,
+            self.texel_steepness(face, i, j),
         )
+    }
+
+    /// The slope at the centre of texel `(i, j)` of `face` (either may be one beyond its edge): the
+    /// central differences of the elevation along the face's axes over a texel's nominal width,
+    /// rise over run. The corners of a [`Blend`] carry it, so the slope that rules read is
+    /// continuous across a texel's border (#383).
+    fn texel_steepness(&self, face: usize, i: i32, j: i32) -> f64 {
+        let at = |di: i32, dj: i32| self.fields_beyond(face, i + di, j + dj)[0];
+        let (dx, dy) = ((at(1, 0) - at(-1, 0)) * 0.5, (at(0, 1) - at(0, -1)) * 0.5);
+        (dx * dx + dy * dy).sqrt() / self.chord()
     }
 
     /// What the ground of the ray from the Planet's centre along `direction` is made of, and the
@@ -1131,7 +1148,7 @@ impl WorldMap {
                 rough,
                 drainage,
             },
-            Blend::new(corners, fx, fy, self.chord()),
+            Blend::new(corners, fx, fy),
         )
     }
 
@@ -1167,7 +1184,6 @@ impl WorldMap {
             steepest: 0.0,
             cell: None,
         };
-        let chord = self.chord();
         let corner = |i, j| self.corner_beyond(face, i, j);
         for j in j0..=j1 {
             for i in i0..=i1 {
@@ -1199,10 +1215,8 @@ impl WorldMap {
                     }
                     set.coldest = set.coldest.min(biomes::temperature_celsius(c.2));
                 }
-                // A bilinear cell's gradient is at most the greater difference along each axis.
-                let dx = (c10.0[0] - c00.0[0]).abs().max((c11.0[0] - c01.0[0]).abs());
-                let dy = (c01.0[0] - c00.0[0]).abs().max((c11.0[0] - c10.0[0]).abs());
-                set.steepest = set.steepest.max((dx * dx + dy * dy).sqrt() / chord);
+                // The blended slope is at most the greatest of the four corners'.
+                set.steepest = set.steepest.max(c00.3.max(c10.3).max(c01.3).max(c11.3));
             }
         }
         // In one cell and small in it, the weights of its Biomes are bounded by those at the
@@ -1395,10 +1409,11 @@ impl WorldMap {
                 j: j0,
                 a: [a00, a10, a01, a11],
                 biomes: [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| {
-                    let (_, biome, temperature) = self.corner_beyond(face, i0 + di, j0 + dj);
+                    let (_, biome, temperature, _) = self.corner_beyond(face, i0 + di, j0 + dj);
                     (biome, temperature)
                 }),
-                chord: self.chord(),
+                steepness: [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .map(|(di, dj)| self.texel_steepness(face, i0 + di, j0 + dj)),
             }
         })
     }
@@ -2251,6 +2266,73 @@ mod tests {
         assert_eq!(maps[1].drama(), Strength::Medium);
         // The map every other test makes is the process's (`strong` unless it is set).
         assert_eq!(map().drama(), drama::current());
+    }
+
+    /// The slope that the ground's rules read (the bare rock of #383 is cut by it) does not step
+    /// across a texel's border: on the steepest ground, the two sides of a line through texel
+    /// centres, a thousandth of a texel (a few Voxels at the real map's texel, and under one
+    /// at 245 m) apart, differ by what the slope changes in that distance and no more. It was the
+    /// gradient of the bilinear elevation, which steps there by what the land rises more in the
+    /// next texel than in this one (up to 0.5 on the strong ground), and the rock showed the grid
+    /// as squares of a texel. The test also reads that old measure at the same places, so that it
+    /// is known to see the step it is about.
+    #[test]
+    fn the_slope_the_rock_reads_does_not_step_across_a_texel_border() {
+        let map = map();
+        let size = map.size();
+        let mut steep: Vec<(f64, usize, u32, u32)> = all_texels(map)
+            .filter(|t| !t.3.is_ocean() && t.1 > 2 && t.2 > 2 && t.1 + 3 < size && t.2 + 3 < size)
+            .map(|(f, i, j, _)| {
+                let d = map.texel_direction(f, i, j);
+                (map.fields_and_blend_at(d).1.slope, f, i, j)
+            })
+            .collect();
+        steep.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then((a.1, a.2, a.3).cmp(&(b.1, b.2, b.3)))
+        });
+        assert!(
+            steep[0].0 > 0.5,
+            "the steepest texel has a slope of {}",
+            steep[0].0
+        );
+        let eps = 0.001;
+        let chord = f64::from(map.radius()) * std::f64::consts::FRAC_PI_2 / f64::from(size);
+        let (mut worst, mut old_worst) = (0.0_f64, 0.0_f64);
+        for &(_, f, i, j) in steep.iter().take(300) {
+            let (fi, fj) = (f64::from(i), f64::from(j));
+            for (a, b) in [
+                ((fi - eps, fj + 0.5), (fi + eps, fj + 0.5)),
+                ((fi + 0.5, fj - eps), (fi + 0.5, fj + eps)),
+                ((fi - eps, fj), (fi + eps, fj)),
+                ((fi, fj - eps), (fi, fj + eps)),
+            ] {
+                let slope =
+                    |(x, y): (f64, f64)| map.fields_and_blend_at(map.node_of(f, x, y)).1.slope;
+                worst = worst.max((slope(a) - slope(b)).abs());
+                // The old measure: the gradient of the bilinear elevation in the cell.
+                let gradient = |(x, y): (f64, f64)| {
+                    let (x, y) = (x.max(0.0), y.max(0.0));
+                    let (ci, cj) = (x.floor() as i32, y.floor() as i32);
+                    let (fx, fy) = (x - f64::from(ci), y - f64::from(cj));
+                    let e = |di: i32, dj: i32| map.fields_beyond(f, ci + di, cj + dj)[0];
+                    let (dx, dy) = (
+                        (e(1, 0) - e(0, 0)) * (1.0 - fy) + (e(1, 1) - e(0, 1)) * fy,
+                        (e(0, 1) - e(0, 0)) * (1.0 - fx) + (e(1, 1) - e(1, 0)) * fx,
+                    );
+                    (dx * dx + dy * dy).sqrt() / chord
+                };
+                old_worst = old_worst.max((gradient(a) - gradient(b)).abs());
+            }
+        }
+        assert!(
+            old_worst > 0.05,
+            "the old measure steps by {old_worst} at the places: they do not test the step"
+        );
+        assert!(
+            worst < 0.005,
+            "the slope steps by {worst} across a texel's border"
+        );
     }
 
     #[test]
