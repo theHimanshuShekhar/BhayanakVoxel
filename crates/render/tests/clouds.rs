@@ -1112,14 +1112,14 @@ fn a_pinned_tier_draws_the_same_frame_whatever_the_load_and_the_cap() {
 fn a_heavy_synthetic_load_takes_the_unpinned_clouds_to_the_floor_and_they_still_draw() {
     let mut gpu = adaptive_gpu(64, 36);
     gpu.set_cloud_counters(true);
-    // Not pinned: the controller's tier, from the top of a big machine's ladder.
-    assert_eq!(
-        gpu.cloud_tier(),
-        CloudTier::for_machine(&big_machine(), true)
-    );
-    let top = gpu.cloud_status().rung;
-    assert_eq!(top, gpu.cloud_status().top);
-    assert!(top >= 10, "{top}");
+    // Not pinned: the controller's tier, which starts at the Medium rung of a big machine's ladder
+    // (half resolution, one octave) and not at its ceiling.
+    let ladder = cloud_control::ladder_for_machine(&big_machine(), true);
+    let medium = CloudQuality::Medium.top(&ladder);
+    assert_eq!(gpu.cloud_tier(), ladder[medium]);
+    let status = gpu.cloud_status();
+    assert_eq!((status.rung, status.top), (medium, ladder.len() - 1));
+    assert!(status.top >= 10, "{}", status.top);
     under_load(&mut gpu, 3 * 4 + 8, 100.0);
     let status = gpu.cloud_status();
     eprintln!("after a heavy load: {status:?}");
@@ -1134,6 +1134,70 @@ fn a_heavy_synthetic_load_takes_the_unpinned_clouds_to_the_floor_and_they_still_
     // A load that goes on and on holds it there.
     under_load(&mut gpu, 60, 100.0);
     assert_eq!(gpu.cloud_status().rung, 0);
+}
+
+#[test]
+fn the_pin_to_the_machine_is_its_ceiling_whatever_the_controller_has_done_under_load() {
+    // Look-dev and the showcase's capture pin the machine's tier after frames may have been drawn
+    // unpinned: the pin is the ceiling the machine's profile gives, and not the rung the controller had
+    // come down to under a load.
+    let ceiling = CloudTier::for_machine_at(&big_machine(), true, (64, 36));
+    assert_eq!(ceiling, CloudTier::for_machine(&big_machine(), true));
+    let pinned_after = |load: Option<f64>| {
+        let mut gpu = adaptive_gpu(64, 36);
+        if let Some(load) = load {
+            under_load(&mut gpu, 3 * 4 + 8, load);
+            assert_eq!(gpu.cloud_status().rung, 0, "the load took it to the floor");
+        }
+        gpu.pin_cloud_tier_to_machine();
+        gpu.cloud_tier()
+    };
+    assert_eq!(pinned_after(None), ceiling);
+    assert_eq!(pinned_after(Some(100.0)), ceiling);
+    // A tier that was pinned stays.
+    let mut gpu = adaptive_gpu(64, 36);
+    gpu.set_cloud_tier(CloudTier::FLOOR);
+    gpu.pin_cloud_tier_to_machine();
+    assert_eq!(gpu.cloud_tier(), CloudTier::FLOOR);
+}
+
+#[test]
+fn a_view_the_full_resolution_does_not_fit_has_a_ceiling_that_does_and_the_images_are_counted() {
+    // A card with 2 GiB gives the march's images 64 MiB (the floor of the budget), 4 GiB gives 128:
+    // at 1920 x 1080 the full resolution is 111 MiB, which the second holds and the first does not.
+    let card = |gib| machine::Profile {
+        video_memory: Some(gib * machine::GIB),
+        ..big_machine()
+    };
+    let ceiling_at = |gib, w, h| {
+        let mut gpu = unpinned_gpu(w, h);
+        gpu.set_cloud_profile(Some(card(gib)));
+        gpu.cloud_ceiling()
+    };
+    assert_eq!(ceiling_at(4, 1920, 1080).block, 1);
+    let half = ceiling_at(2, 1920, 1080);
+    assert_eq!(half.block, 2);
+    assert_eq!(
+        CloudTier { block: 1, ..half }.octaves,
+        CloudTier::CEILING.octaves,
+        "only the resolution is given up"
+    );
+    // The images are 56 bytes a pixel at the full resolution, and the pass holds at least them.
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    gpu.set_cloud_profile(Some(card(4)));
+    gpu.set_weather(override_of(Regime::Cumulus));
+    gpu.set_cloud_tier(CloudTier {
+        block: 1,
+        ..CloudTier::FLOOR
+    });
+    gpu.render(&sky_view());
+    let images = render::clouds::march_image_bytes(1, (WIDTH, HEIGHT));
+    assert_eq!(images, 56 * u64::from(WIDTH) * u64::from(HEIGHT));
+    assert!(
+        gpu.cloud_bytes() >= images,
+        "{} < {images}",
+        gpu.cloud_bytes()
+    );
 }
 
 #[test]

@@ -706,12 +706,23 @@ impl Offscreen {
         self.tracer.unpin_cloud_tier();
     }
 
-    /// Pins the clouds to the machine's ceiling tier ([`crate::CloudTier::for_machine`]) if no tier
-    /// is pinned: for tools whose pictures are kept (look-dev, the showcase's capture), which the
+    /// The machine's ceiling tier for this view ([`crate::CloudTier::for_machine_at`]): the most the
+    /// controller would climb to, whatever it has done so far (the player's cap and the load do not
+    /// move it).
+    pub fn cloud_ceiling(&mut self) -> crate::clouds::CloudTier {
+        self.tracer
+            .set_cloud_internal(self.target.resolution().internal);
+        self.tracer.cloud_ceiling()
+    }
+
+    /// Pins the clouds to the machine's ceiling tier ([`Offscreen::cloud_ceiling`]) if no tier is
+    /// pinned: for tools whose pictures are kept (look-dev, the showcase's capture), which the
     /// controller's adaptation to this run's timings must not change. A tier that was pinned stays.
+    /// The ceiling is the machine's own and not where the controller is: frames drawn unpinned under a
+    /// heavy load do not lower the pin.
     pub fn pin_cloud_tier_to_machine(&mut self) {
         if !self.tracer.cloud_is_pinned() {
-            let tier = self.tracer.cloud_tier();
+            let tier = self.cloud_ceiling();
             self.tracer.set_cloud_tier(tier);
         }
     }

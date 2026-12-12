@@ -243,6 +243,32 @@ impl CloudTier {
         }
     }
 
+    /// The tier for a machine as it draws a view of `internal` pixels: [`CloudTier::for_machine`]'s
+    /// with the march's images held to the machine's budget for them
+    /// ([`march_image_budget`]): at a resolution the full-resolution set does not fit (2560 x 1440 and
+    /// over on the unknown, a card of 4 GB or less at 1440p), the ceiling is half resolution, with its
+    /// octaves and extras, and then quarter. The floor is always the floor.
+    pub fn for_machine_at(
+        profile: &machine::Profile,
+        adapter_ray_queries: bool,
+        internal: (u32, u32),
+    ) -> CloudTier {
+        Self::for_machine(profile, adapter_ray_queries).fitted(profile, internal)
+    }
+
+    /// This tier with its march's resolution coarsened until its images fit the machine's budget for
+    /// them at `internal` pixels (see [`march_image_budget`]); no coarser than the floor's quarter.
+    pub fn fitted(mut self, profile: &machine::Profile, internal: (u32, u32)) -> CloudTier {
+        let budget = march_image_budget(profile);
+        while self.march_block() < 4 && march_image_bytes(self.march_block(), internal) > budget {
+            self.block = if self.march_block() < 2 { 2 } else { 4 };
+            // A coarser march has more of each pixel's time: the steps of the lower rungs
+            // ([`crate::cloud_control::steps_for`]).
+            (self.near_steps, self.light_steps) = crate::cloud_control::steps_for(self.block);
+        }
+        self
+    }
+
     /// The tier for a machine: the **most** that it carries, which the controller steps down from
     /// and the player's cap holds under. The floor on the low end (the low-end profile,
     /// `profile`, `machine::profile()`'s: 4 threads, or a run held to it) and on an adapter that
@@ -286,6 +312,33 @@ pub struct CloudView {
     /// The Planet's sea level radius in metres.
     pub planet_radius_m: f64,
     pub internal: (u32, u32),
+}
+
+/// Bytes of the march's images for a march of one pixel of each `block` x `block` of an internal
+/// image of `internal` pixels: the march (an Rgba16F and an Rg32F plane), the history's two of each,
+/// at the march's size, and the composite's Rgba16F at the full one. At the full resolution that is
+/// 56 bytes a pixel: 206 MiB at 2560 x 1440 and 464 MiB at 4K; at half 20 and at quarter 11.
+pub fn march_image_bytes(block: u32, internal: (u32, u32)) -> u64 {
+    let block = match block {
+        0 | 1 => 1,
+        2 => 2,
+        _ => 4,
+    };
+    let full = u64::from(internal.0) * u64::from(internal.1);
+    let low = u64::from(internal.0.div_ceil(block)) * u64::from(internal.1.div_ceil(block));
+    low * (8 + 8) * 2 + low * 8 * 2 + full * 8
+}
+
+/// What the machine gives the march's images, in bytes: a thirty-second of its video memory where the
+/// profile has it (`--video-memory-mib`, the environment, the low end's 4 GiB), between a floor of
+/// 64 MiB and a ceiling of 1 GiB; where it does not (no adapter's figure is read yet) 256 MiB, the
+/// share of 8 GiB. So the low end's 4 GiB gives 128 MiB (full resolution to 1080p), 8 GiB or unknown
+/// 256 MiB (to 2560 x 1440), 16 GiB 512 MiB (4K) and a 24 GiB card 768 MiB.
+pub fn march_image_budget(profile: &machine::Profile) -> u64 {
+    profile
+        .video_memory
+        .map_or(256 * machine::MIB, |v| v / 32)
+        .clamp(64 * machine::MIB, machine::GIB)
 }
 
 /// Counters the pass keeps when asked: indexes into the counters buffer (the shader's `C_*`).
@@ -643,6 +696,7 @@ impl Kernel {
 
 /// The images that depend on the sizes: the march's, the history's two and the composite's.
 struct Targets {
+    block: u32,
     low: (u32, u32),
     full: (u32, u32),
     cur: Plane,
@@ -1240,13 +1294,14 @@ impl Clouds {
         if self
             .sized
             .as_ref()
-            .is_none_or(|z| z.low != low || z.full != full)
+            .is_none_or(|z| z.block != block || z.low != low || z.full != full)
         {
             let plane = |label: &str, size, format| Plane::new(device, label, size, format);
             let rgba16 = wgpu::TextureFormat::Rgba16Float;
             let rg32 = wgpu::TextureFormat::Rg32Float;
             let id = self.sized.as_ref().map_or(0, |z| z.id + 1);
             self.sized = Some(Targets {
+                block,
                 low,
                 full,
                 cur: plane("cloud march", low, rgba16),
@@ -2049,11 +2104,10 @@ impl Clouds {
         } else {
             0
         };
-        let sized = self.sized.as_ref().map_or(0, |z| {
-            let low = u64::from(z.low.0) * u64::from(z.low.1);
-            let full = u64::from(z.full.0) * u64::from(z.full.1);
-            low * (8 + 8) * 2 + low * 8 * 2 + full * 8
-        });
+        let sized = self
+            .sized
+            .as_ref()
+            .map_or(0, |z| march_image_bytes(z.block, z.full));
         let cache = self
             .cache_maps
             .as_ref()
@@ -2258,6 +2312,110 @@ mod tests {
             key,
             WeatherKey::of(&WeatherOverride::new(Regime::Deck).with_cover(0.8))
         );
+    }
+
+    #[test]
+    fn the_marchs_images_cost_by_resolution_and_the_full_set_is_56_bytes_a_pixel() {
+        let (qhd, uhd) = ((2560, 1440), (3840, 2160));
+        assert_eq!(march_image_bytes(1, qhd), 56 * 2560 * 1440);
+        assert_eq!(march_image_bytes(1, qhd) / machine::MIB, 196); // 206 MB
+        assert_eq!(march_image_bytes(1, uhd) / machine::MIB, 442); // 464 MB
+        // Half is 20 bytes a pixel and quarter 11.
+        assert_eq!(march_image_bytes(2, qhd), 20 * 2560 * 1440);
+        assert_eq!(march_image_bytes(4, qhd), 11 * 2560 * 1440);
+        // A block of 0 is the full resolution, 3 a 4.
+        assert_eq!(march_image_bytes(0, qhd), march_image_bytes(1, qhd));
+        assert_eq!(march_image_bytes(3, qhd), march_image_bytes(4, qhd));
+    }
+
+    #[test]
+    fn the_budget_for_the_images_has_a_floor_and_a_ceiling_from_the_video_memory() {
+        let with = |video_memory| machine::Profile {
+            video_memory,
+            ..machine::Profile::LOW_END
+        };
+        // A thirty-second of the video memory, held between 64 MiB and 1 GiB; unknown is 8 GiB's.
+        assert_eq!(
+            march_image_budget(&with(Some(4 * machine::GIB))),
+            128 * machine::MIB
+        );
+        assert_eq!(
+            march_image_budget(&with(Some(24 * machine::GIB))),
+            768 * machine::MIB
+        );
+        assert_eq!(march_image_budget(&with(None)), 256 * machine::MIB);
+        assert_eq!(
+            march_image_budget(&with(Some(512 * machine::MIB))),
+            64 * machine::MIB
+        );
+        assert_eq!(march_image_budget(&with(Some(0))), 64 * machine::MIB);
+        assert_eq!(
+            march_image_budget(&with(Some(256 * machine::GIB))),
+            machine::GIB
+        );
+    }
+
+    #[test]
+    fn a_card_that_cannot_hold_the_full_resolution_is_given_a_ceiling_it_can() {
+        let card = |gib: u64| machine::Profile {
+            threads: 12,
+            memory: 16 * machine::GIB,
+            video_memory: Some(gib * machine::GIB),
+            ray_queries: true,
+        };
+        let (fhd, qhd, uhd) = ((1920, 1080), (2560, 1440), (3840, 2160));
+        // The ceiling: a big card holds the full resolution at every size here.
+        for size in [fhd, qhd, uhd] {
+            assert_eq!(
+                CloudTier::for_machine_at(&card(24), true, size).block,
+                1,
+                "24 GiB at {size:?}"
+            );
+        }
+        // The floor of the budget: a 4 GiB card with ray queries (an RTX 3050 4 GB) runs the full
+        // resolution at 1080p (111 MiB of 128), half at 1440p (70) and quarter at 4K, never the 56
+        // bytes a pixel of 2560 x 1440 (196 MiB), and allocates what it draws.
+        assert_eq!(CloudTier::for_machine_at(&card(4), true, fhd).block, 1);
+        let at_qhd = CloudTier::for_machine_at(&card(4), true, qhd);
+        assert_eq!(at_qhd.block, 2);
+        // 4K: half is 158 MiB, over the 128: the quarter's 87.
+        assert_eq!(CloudTier::for_machine_at(&card(4), true, uhd).block, 4);
+        // The half keeps its octaves, extras, cache and shadows: only the march's resolution moves.
+        assert_eq!(
+            CloudTier {
+                block: 1,
+                near_steps: CloudTier::CEILING.near_steps,
+                light_steps: CloudTier::CEILING.light_steps,
+                ..at_qhd
+            },
+            CloudTier::for_machine(&card(4), true)
+        );
+        assert!(march_image_bytes(at_qhd.block, qhd) <= march_image_budget(&card(4)));
+        // Whatever the card: it fits its budget, or is the floor's quarter.
+        for gib in [0, 1, 2, 4, 6, 8, 12, 16, 24, 48] {
+            for size in [(640, 360), fhd, qhd, uhd, (7680, 4320)] {
+                let tier = CloudTier::for_machine_at(&card(gib), true, size);
+                assert!(
+                    march_image_bytes(tier.block, size) <= march_image_budget(&card(gib))
+                        || tier.block == 4,
+                    "{gib} GiB at {size:?}: block {}",
+                    tier.block
+                );
+            }
+        }
+        // The low end has no ray queries: the floor's quarter at any size (11 bytes a pixel).
+        let low = machine::Profile::LOW_END;
+        assert_eq!(
+            CloudTier::for_machine_at(&low, false, uhd),
+            CloudTier::FLOOR
+        );
+        // Where the video memory is not known: 1440p is as far as the full resolution goes.
+        let unknown = machine::Profile {
+            video_memory: None,
+            ..card(0)
+        };
+        assert_eq!(CloudTier::for_machine_at(&unknown, true, qhd).block, 1);
+        assert_eq!(CloudTier::for_machine_at(&unknown, true, uhd).block, 2);
     }
 
     #[test]

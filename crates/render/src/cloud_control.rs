@@ -67,8 +67,9 @@ pub const UP_WINDOWS: u32 = 2;
 /// The most rungs one decision moves down, and up.
 pub const MAX_DOWN: usize = 4;
 pub const MAX_UP: usize = 3;
-/// How much more the next rung is expected to cost, and the share of the budget a climb of several
-/// rungs is expected to fit in.
+/// How much more the next rung is expected to cost within a resolution, and the share of the budget
+/// a climb is expected to fit in. A rung that changes the resolution costs by its pixels (the ratio
+/// of the blocks squared: 4 times for each of quarter to half and half to full), see [`growth`].
 pub const RUNG_GROWTH: f64 = 1.3;
 pub const UP_FIT: f64 = 0.85;
 /// The share of a window's samples, the worst ones, that its mean leaves out.
@@ -159,7 +160,7 @@ impl CloudQuality {
 }
 
 /// The march's steps for a resolution: a ray of a quarter-resolution pixel marches further.
-fn steps_for(block: u32) -> (u32, u32) {
+pub(crate) fn steps_for(block: u32) -> (u32, u32) {
     if block >= 4 { (40, 4) } else { (64, 6) }
 }
 
@@ -214,6 +215,26 @@ pub fn ladder_for_machine(profile: &machine::Profile, adapter_ray_queries: bool)
 /// Whether a machine of this class has any ladder to climb: the floor's is a single rung.
 pub fn has_ladder(profile: &machine::Profile, adapter_ray_queries: bool) -> bool {
     MachineClass::of(profile, adapter_ray_queries) != MachineClass::Floor
+}
+
+/// How much more `to` is expected to cost than `from`, a rung above it: [`RUNG_GROWTH`] for the
+/// octaves, the extras and the cache, and for a change of the resolution the pixels it marches (the
+/// resolution rungs cost 2 to 4 times, not 1.3).
+pub fn growth(from: &CloudTier, to: &CloudTier) -> f64 {
+    if from.march_block() == to.march_block() {
+        RUNG_GROWTH
+    } else {
+        let ratio = f64::from(from.march_block()) / f64::from(to.march_block());
+        (ratio * ratio).max(RUNG_GROWTH)
+    }
+}
+
+/// The rung a controller starts at under a cap of `top`: the Medium rung's (half resolution, one
+/// octave, the machine's cache and shadows), or `top` if that is lower. It climbs from there when the
+/// measured time says there is room, and does not start at the ceiling, where a slow machine would
+/// draw its first seconds over the budget (and allocate the full resolution's images for them).
+pub fn start_rung(ladder: &[CloudTier], top: usize) -> usize {
+    CloudQuality::Medium.top(ladder).min(top)
 }
 
 /// The mean of `samples` without the worst [`TRIM`] of them.
@@ -273,10 +294,11 @@ impl Controller {
         assert!(!ladder.is_empty(), "a ladder has at least the floor");
         let top = top.min(ladder.len() - 1);
         let rungs = ladder.len();
+        let rung = start_rung(&ladder, top);
         Self {
             ladder,
             top,
-            rung: top,
+            rung,
             budget_ms: budget_ms(hz),
             clock: 0.0,
             settle_left: 0.0,
@@ -396,12 +418,21 @@ impl Controller {
         if over < UP_BELOW && from < self.top {
             self.up_streak += 1;
             if self.up_streak >= UP_WINDOWS {
-                // How far the room goes, if each rung costs RUNG_GROWTH of the one below.
-                let mut k = 1;
-                while k < MAX_UP
-                    && from + k < self.top
-                    && measured * RUNG_GROWTH.powi(k as i32 + 1) <= UP_FIT * self.budget_ms
-                {
+                // How far the room goes: each rung is expected to cost its `growth` of the one below
+                // (a resolution rung by its pixels), and a climb of several rungs stops short of
+                // the first change of resolution, which is one step of its own.
+                let mut k = 0;
+                let mut cost = measured;
+                while k < MAX_UP && from + k < self.top {
+                    let (here, next) = (&self.ladder[from + k], &self.ladder[from + k + 1]);
+                    if k > 0 && next.march_block() != self.ladder[from].march_block() {
+                        break;
+                    }
+                    let expected = cost * growth(here, next);
+                    if expected > UP_FIT * self.budget_ms {
+                        break;
+                    }
+                    cost = expected;
                     k += 1;
                 }
                 // Stopping short of a rung that is being held out of.
@@ -713,9 +744,20 @@ mod tests {
             .collect()
     }
 
-    /// A cost that grows 1.3 times a rung, `at_floor` milliseconds at the floor.
-    fn growing(at_floor: f64) -> impl Fn(usize) -> f64 {
-        move |rung| at_floor * RUNG_GROWTH.powi(rung as i32)
+    /// A cost that is 1.3 times a rung within a resolution and 4 times at each change of it (the
+    /// pixels), `at_floor` milliseconds at the floor.
+    fn modelled(ladder: &[CloudTier], at_floor: f64) -> impl Fn(usize) -> f64 + use<> {
+        let mut costs = vec![at_floor];
+        for pair in ladder.windows(2) {
+            // Written out, not `growth`: the controller's guess is what is tried against it.
+            let step = if pair[0].march_block() == pair[1].march_block() {
+                1.3
+            } else {
+                4.0
+            };
+            costs.push(costs.last().unwrap() * step);
+        }
+        move |rung| costs[rung]
     }
 
     fn controller() -> Controller {
@@ -725,9 +767,19 @@ mod tests {
     }
 
     #[test]
-    fn it_starts_at_the_cap_and_a_load_in_the_band_changes_nothing() {
+    fn it_starts_at_the_medium_rung_and_a_load_in_the_band_changes_nothing() {
         let mut c = controller();
-        assert_eq!(c.rung(), c.status().top);
+        let medium = CloudQuality::Medium.top(c.ladder());
+        assert!(
+            medium < c.status().top,
+            "the machine has rungs above Medium"
+        );
+        assert_eq!(c.rung(), medium, "not at the ceiling");
+        // Under a cap below Medium it starts at the cap.
+        let mut low = Controller::new(big_ladder(), 2, 60.0);
+        assert_eq!(low.rung(), 2);
+        low.set_top(0);
+        assert_eq!(low.rung(), 0);
         let start = c.rung();
         // 0.7 to 1.0 of the budget: not over, not enough room to climb.
         let budget = c.status().budget_ms;
@@ -778,9 +830,10 @@ mod tests {
 
     #[test]
     fn it_settles_where_the_cost_meets_the_budget_and_stays() {
-        // 0.1 ms at the floor, 30% more a rung: the rung that fits 1.33 ms is where the cost passes it.
+        // 0.1 ms at the floor, 30% more a rung and four times at a change of resolution: the rung that
+        // fits 1.33 ms is where the cost passes it.
         let mut c = controller();
-        let cost = growing(0.1);
+        let cost = modelled(c.ladder(), 0.1);
         let budget = c.status().budget_ms;
         let fits = (0..c.ladder().len())
             .rev()
@@ -879,34 +932,44 @@ mod tests {
 
     #[test]
     fn a_rung_that_did_not_fit_is_not_tried_again_at_once_and_less_often_each_time() {
-        // The rung below the top fits (0.5 of the budget) and the top does not (1.5): the climb is
-        // tried, fails, and is held off for longer each time.
+        // The rungs up to 10 fit (0.6 of the budget, the full resolution's 4 times the half's) and the
+        // two above do not (1.5): the climb is tried, fails, and is held off for longer each time.
         let mut c = controller();
         let budget = c.status().budget_ms;
-        let top = c.status().top;
-        let cost = move |r: usize| if r >= top { budget * 1.5 } else { budget * 0.5 };
+        let wall = 11;
+        assert!(c.status().top >= wall);
+        let cost = move |r: usize| match r {
+            0..=7 => budget * 0.15,
+            8..=10 => budget * 0.6,
+            _ => budget * 1.5,
+        };
         let rungs = run(&mut c, 300.0, cost);
+        let arrived = rungs
+            .iter()
+            .position(|&r| r == wall - 1)
+            .expect("it climbs");
+        let rungs = &rungs[arrived..];
         let tries = rungs
             .windows(2)
-            .filter(|w| w[0] < w[1] && w[1] == top)
+            .filter(|w| w[0] < w[1] && w[1] >= wall)
             .count();
         assert!(
             tries <= 6,
             "{tries} tries at the rung that does not fit in 5 minutes"
         );
         // It spends nearly all the time below it, and never goes under that.
-        let at_top = rungs.iter().filter(|&&r| r == top).count();
+        let at_wall = rungs.iter().filter(|&&r| r >= wall).count();
         assert!(
-            at_top * 10 < rungs.len(),
-            "{at_top} frames of {} at the top",
+            at_wall * 10 < rungs.len(),
+            "{at_wall} frames of {} at the wall",
             rungs.len()
         );
-        assert!(rungs.iter().all(|&r| r + 2 >= top));
+        assert!(rungs.iter().all(|&r| r + 3 >= wall));
         // Between the tries is at least the first hold.
         let climbs: Vec<usize> = rungs
             .windows(2)
             .enumerate()
-            .filter(|(_, w)| w[0] < w[1] && w[1] == top)
+            .filter(|(_, w)| w[0] < w[1] && w[1] >= wall)
             .map(|(i, _)| i)
             .collect();
         for pair in climbs.windows(2) {
@@ -918,6 +981,45 @@ mod tests {
                 "the hold grows"
             );
         }
+    }
+
+    #[test]
+    fn a_resolution_rung_that_costs_four_times_is_not_climbed_into_over_the_budget() {
+        // The cost is 4 times at every change of resolution (the pixels), and the machine has room for
+        // the half resolution and not for the full: a climb that assumed 1.3 a rung would take the
+        // full resolution's rung over the budget, and again at each retry. It predicts the 4 and never
+        // goes: not one window over the budget in five minutes.
+        let mut c = controller();
+        let budget = c.status().budget_ms;
+        let medium = CloudQuality::Medium.top(c.ladder());
+        // Medium costs 0.4 of the budget, the full resolution's rung 1.6: it fits one and not the other.
+        let at_medium = modelled(c.ladder(), 1.0)(medium);
+        let slow = modelled(c.ladder(), 0.4 * budget / at_medium);
+        let mut over = 0;
+        let mut at = Vec::new();
+        for _ in 0..(300.0 / DT) as usize {
+            let ms = slow(c.rung());
+            if ms > budget * DOWN_ABOVE {
+                over += 1;
+            }
+            c.observe(ms, DT);
+            at.push(c.rung());
+        }
+        assert!(
+            (over as f64 * DT) <= WINDOW_S,
+            "{:.1} s over the budget",
+            over as f64 * DT
+        );
+        let last = *at.last().unwrap();
+        assert!(
+            slow(last) <= budget * DOWN_ABOVE,
+            "it ended over the budget at {last}"
+        );
+        // And the same machine, with room for it, does climb into the full resolution and on.
+        let mut c = controller();
+        let roomy = modelled(c.ladder(), 0.004);
+        run(&mut c, 120.0, &roomy);
+        assert!(c.rung() > medium, "no room used: rung {}", c.rung());
     }
 
     #[test]
@@ -982,9 +1084,9 @@ mod tests {
     fn a_device_that_is_not_timed_is_held_at_the_medium_cap_at_most() {
         let rungs = big_ladder();
         let mut control = CloudControl::new(rungs.clone(), CloudQuality::Auto, 60.0);
-        assert_eq!(control.tier(), CloudTier::CEILING);
-        control.unmeasured();
         let medium = CloudQuality::Medium.top(&rungs);
+        assert_eq!(control.tier(), rungs[medium], "it starts at Medium");
+        control.unmeasured();
         assert_eq!(control.controller().rung(), medium);
         // Nothing it is told moves it, and a higher cap is held to the same.
         for _ in 0..600 {
@@ -1002,8 +1104,11 @@ mod tests {
         for q in CloudQuality::ALL {
             let control = CloudControl::new(rungs.clone(), q, 60.0);
             assert_eq!(control.quality(), q);
-            assert_eq!(control.controller().rung(), q.top(&rungs));
-            assert_eq!(control.tier(), rungs[q.top(&rungs)]);
+            assert_eq!(
+                control.controller().rung(),
+                start_rung(&rungs, q.top(&rungs))
+            );
+            assert_eq!(control.tier(), rungs[start_rung(&rungs, q.top(&rungs))]);
         }
     }
 }

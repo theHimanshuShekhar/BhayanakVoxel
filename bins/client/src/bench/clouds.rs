@@ -553,7 +553,7 @@ pub fn run(
     };
     // The machine's ceiling, where the controller starts: the gated numbers are of it, pinned.
     gpu.unpin_cloud_tier();
-    let ceiling = gpu.cloud_tier();
+    let ceiling = gpu.cloud_ceiling();
     let has_ladder = gpu.cloud_status().rungs > 1;
     eprintln!(
         "clouds: {} cases, {frames} frames each (limit {mean_limit} ms of pass, {} ms frame p99, {}; \

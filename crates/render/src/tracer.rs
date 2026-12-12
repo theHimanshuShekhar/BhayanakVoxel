@@ -690,6 +690,9 @@ struct CloudState {
     settings: CloudSettings,
     control: Option<CloudControl>,
     last_frame: Option<std::time::Instant>,
+    /// The internal resolution of the view the clouds are drawn over: the march's images are held to
+    /// the machine's budget for them at it ([`crate::clouds::march_image_budget`]).
+    internal: Option<(u32, u32)>,
 }
 
 pub struct Tracer {
@@ -3211,21 +3214,57 @@ impl Tracer {
         })
     }
 
+    /// The machine the clouds are sized for: the profile that was set or the machine's, and whether its
+    /// adapter has ray queries (a profile that was set stands for the whole machine).
+    fn cloud_machine(&self, settings: &CloudSettings) -> (machine::Profile, bool) {
+        match settings.profile {
+            Some(profile) => (profile, profile.ray_queries),
+            None => (machine::profile(), self.adapter_ray_queries),
+        }
+    }
+
+    /// Says what size the view the clouds are drawn over is: the march's images are held to the
+    /// machine's budget for them at it ([`crate::clouds::march_image_budget`]), which may make the ceiling
+    /// half resolution. A ceiling that changes starts the controller again on the new ladder, and only then.
+    pub fn set_cloud_internal(&mut self, internal: (u32, u32)) {
+        if self.cloud_state.get_mut().unwrap().internal == Some(internal) {
+            return;
+        }
+        let before = self.cloud_ceiling();
+        self.cloud_state.get_mut().unwrap().internal = Some(internal);
+        if self.cloud_ceiling() != before {
+            self.cloud_state.get_mut().unwrap().control = None;
+        }
+    }
+
+    /// The machine's ceiling tier for the view the clouds are drawn over (see
+    /// [`CloudTier::for_machine_at`]): the one the controller's ladder ends at and a bench pins. The
+    /// whole of it before there is a view.
+    pub fn cloud_ceiling(&self) -> CloudTier {
+        let state = self.cloud_state.lock().unwrap();
+        self.cloud_ceiling_of(&state)
+    }
+
+    fn cloud_ceiling_of(&self, state: &CloudState) -> CloudTier {
+        let (profile, queries) = self.cloud_machine(&state.settings);
+        match state.internal {
+            Some(internal) => CloudTier::for_machine_at(&profile, queries, internal),
+            None => CloudTier::for_machine(&profile, queries),
+        }
+    }
+
     /// The controller of `state`, made from the machine's ladder the first time.
     fn cloud_control_of<'a>(&self, state: &'a mut CloudState) -> &'a mut CloudControl {
-        let settings = state.settings;
-        state.control.get_or_insert_with(|| {
-            // A profile that was set stands for the whole machine, its adapter's ray queries too.
-            let (profile, queries) = match settings.profile {
-                Some(profile) => (profile, profile.ray_queries),
-                None => (machine::profile(), self.adapter_ray_queries),
-            };
-            CloudControl::new(
-                cloud_control::ladder_for_machine(&profile, queries),
+        if state.control.is_none() {
+            let ceiling = self.cloud_ceiling_of(state);
+            let settings = state.settings;
+            state.control = Some(CloudControl::new(
+                cloud_control::ladder(ceiling),
                 settings.quality,
                 settings.target_hz,
-            )
-        })
+            ));
+        }
+        state.control.as_mut().expect("made above")
     }
 
     /// Sets the player's cap on the clouds' quality (Auto, the default, has none). A pinned tier
@@ -3368,6 +3407,7 @@ impl Tracer {
 
     /// Notes the view of a frame for the cloud pass: it draws only under a Weather, over a Planet.
     fn note_clouds(&mut self, camera: &Camera, key: &KeyLight, internal: (u32, u32)) {
+        self.set_cloud_internal(internal);
         let on = !self.weather.is_clear() && self.ground_level > 0.0;
         self.cloud_view = on.then(|| CloudView {
             camera: *camera,
