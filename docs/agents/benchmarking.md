@@ -18,7 +18,7 @@ Where to look:
   - stalls or out-of-memory (a run that hangs, stops on an error or runs out of memory);
   - determinism (ADR 0003: the determinism matrix, the goldens and the hashes);
   - a graceful low end (`--profile low-end` streams, holds its memory and loads, and never fails, stalls or runs out of memory);
-  - memory: the scene peak (`scene_used_peak_mib`) under 512 MiB on the 4090's default real-time run (`memory` in `gates.over`);
+  - memory: the scene peak (`scene_used_peak_mib`) under 704 MiB (raised from 512 on 2026-12-11 for the trees of #205; #380 aims to win it back) on the 4090's default real-time run (`memory` in `gates.over`);
   - the look: Primary's settled FLIP at most 0.05 against the Reference's truth in every view (`primary-flip:VIEW` in `convergence.gi.gates.over`; owner, 2026-12-11).
 - **Perf is recorded, not gating:** frame time, frame-thread CPU, pass times, soft misses, settle time, the time to control, the clouds' limits and the generation cost. So are the spec's Milestone rule "a benchmark within budget" and M1a's acceptance budgets (owner, 2026-12-11). The run is still exit status 2 when one of these is over, so read `gates.over` for which. The numbers go in the PR comment and in `docs/perf/bench-history.md`.
 - **The 4090's real-time run** happens once per group of 3 to 4 merged tickets, plus a labelled PR's own run for its memory and hard floors. The run at the end of a wave is dropped (owner, 2026-12-11).

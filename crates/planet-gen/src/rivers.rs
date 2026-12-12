@@ -790,6 +790,29 @@ impl Near {
         }
     }
 
+    /// Whether the water of a river or a lake is within `band` metres of the point in the
+    /// direction of `point`: the riparian Plants' band (#205). It holds for the rivers and lakes
+    /// this has, which reach `REACH` metres from where they were built for, so `band` is at most
+    /// that.
+    pub fn within(&self, point: [f64; 3], band: f64) -> bool {
+        let dir = norm(point);
+        let metres = self.planet / VPM;
+        let reach = band / metres;
+        let river = self.edges.iter().any(|e| {
+            if chord(dir, e.centre) > e.radius + reach {
+                return false;
+            }
+            let (s, t) = e.nearest(dir, self.planet);
+            let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
+            s - hw <= band
+        });
+        river
+            || self
+                .lakes
+                .iter()
+                .any(|&(c, _)| (chord(dir, c) - LAKE_REACH * self.texel_chord) * metres <= band)
+    }
+
     /// Whether a river crosses the Voxel `size` wide whose middle is at `point`, `radius` from
     /// the centre and `height` Voxels above sea level: the tint (#266) that a coarse Voxel takes.
     /// It holds while the river is at least [`CUTOFF`] of the Voxel wide, and its centreline is

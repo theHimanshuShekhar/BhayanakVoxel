@@ -61,6 +61,7 @@ use brick_store::{
     BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, BrickView, Material, VOXELS_PER_METRE,
     VoxelCoord,
 };
+use materials::MaterialTable;
 use net::Leash;
 use planet_gen::planet::WATER;
 
@@ -479,7 +480,9 @@ impl Ground {
 /// client or server holds besides) and else the ground's. Nothing else is read, so no query ever
 /// generates a brick: a Voxel that neither holds is [`Cell::Unloaded`], which is solid. Water
 /// ([`planet_gen::planet::WATER`], static until the Fluid Milestone) is [`Cell::Water`], which a
-/// character swims in.
+/// character swims in. A Voxel of a walk-through Material (leaves and flowers: `materials.toml`,
+/// `walk_through`, #205) is [`Cell::Air`] to a character: it is drawn and dug like any other, and
+/// does not stop one.
 pub struct Footing<'a> {
     store: &'a BrickStore,
     ground: &'a Ground,
@@ -498,6 +501,7 @@ impl Occupancy for Footing<'_> {
             None => Cell::Unloaded,
             Some(brick) => match brick.get(voxel.local()) {
                 Some(WATER) => Cell::Water,
+                Some(m) if MaterialTable::walk_through(m) => Cell::Air,
                 Some(_) => Cell::Solid,
                 None => Cell::Air,
             },
@@ -510,20 +514,27 @@ impl Occupancy for Footing<'_> {
             Some(brick) => match brick.view() {
                 BrickView::Air => Content::Air,
                 BrickView::Solid(WATER) => Content::Water,
+                BrickView::Solid(m) if MaterialTable::walk_through(m) => Content::Air,
                 BrickView::Solid(_) => Content::Solid,
                 BrickView::Mixed {
                     occupancy,
                     palette,
                     bits,
                     indices,
-                } if palette.contains(&WATER) => wet(occupancy, palette, bits, indices),
+                } if palette
+                    .iter()
+                    .any(|&m| m == WATER || MaterialTable::walk_through(m)) =>
+                {
+                    wet(occupancy, palette, bits, indices)
+                }
                 BrickView::Mixed { occupancy, .. } => Content::Mixed(occupancy),
             },
         }
     }
 }
 
-/// The solid Voxels and the water ones of a mixed brick that has water in it.
+/// The solid Voxels and the water ones of a mixed brick that has water or walk-through Voxels in
+/// it: the walk-through ones are in neither mask, as air is.
 fn wet(occupancy: &[u64; 8], palette: &[Material], bits: u32, indices: &[u8]) -> Content<'static> {
     let (mut solid, mut water) = (*occupancy, [0u64; 8]);
     let read = |i: usize| -> usize {
@@ -536,9 +547,16 @@ fn wet(occupancy: &[u64; 8], palette: &[Material], bits: u32, indices: &[u8]) ->
         }
     };
     for i in 0..BRICK_SIZE.pow(3) as usize {
-        if occupancy[i / 64] >> (i % 64) & 1 == 1 && palette.get(read(i)) == Some(&WATER) {
-            solid[i / 64] &= !(1 << (i % 64));
-            water[i / 64] |= 1 << (i % 64);
+        if occupancy[i / 64] >> (i % 64) & 1 == 0 {
+            continue;
+        }
+        match palette.get(read(i)) {
+            Some(&WATER) => {
+                solid[i / 64] &= !(1 << (i % 64));
+                water[i / 64] |= 1 << (i % 64);
+            }
+            Some(&m) if MaterialTable::walk_through(m) => solid[i / 64] &= !(1 << (i % 64)),
+            _ => {}
         }
     }
     Content::Wet { solid, water }

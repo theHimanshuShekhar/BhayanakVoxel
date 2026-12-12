@@ -804,7 +804,7 @@ impl Reach {
     /// standing at the sea's sphere under it: seen from the sphere's surface raised by the vertical
     /// margin, straight over the camera, and not from the camera raised by the margin, which is
     /// under it. A pit or a cave under the sea looks out of a mouth that is at about sea level,
-    /// and a camera that stands on the beach is what the 512 MiB scene gate is met with (466 MiB at
+    /// and a camera that stands on the beach is what the scene gate (512 MiB when this was measured) is met with (466 MiB at
     /// 2 m); with no cap at all the scene is the whole Planet to its far side, 774 MiB at full
     /// size. What the cap leaves out is not a hole or the sky: it stays whole at the coarse level
     /// that holds it, as it does beyond the horizon of a camera over the sea. The cap reaches
