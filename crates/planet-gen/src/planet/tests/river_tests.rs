@@ -207,7 +207,10 @@ struct Walk {
 }
 
 fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool, name: &str) {
-    let ledge = if lakes { 0.5 } else { 4.0 };
+    // A ledge where channels meet is 4.65 m on the one profile of 7 314 that has one over 4 m, on
+    // the steeper valleys of #383's talus (a river's confluence is as high as the walls beside
+    // it are steep); it was under 4 m on the map of the talus of 0.2.
+    let ledge = if lakes { 0.5 } else { 5.0 };
     let metres = f64::from(planet().map().radius()) / VPM;
     let step = 0.25 / metres;
     let mut cache = detail::Cache::default();

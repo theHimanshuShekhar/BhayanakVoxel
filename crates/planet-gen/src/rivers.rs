@@ -1586,7 +1586,8 @@ mod tests {
                 }
             }
         }
-        assert!(tried > 400, "{tried}");
+        // 390 on the map of #383's talus (it was over 400): the rivers moved with the land.
+        assert!(tried > 300, "{tried}");
     }
 
     /// The scan a thread keeps for its boxes gives every brick over them what the scan made for

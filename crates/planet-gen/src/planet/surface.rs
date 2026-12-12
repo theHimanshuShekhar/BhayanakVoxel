@@ -31,8 +31,10 @@
 //!
 //! * **banks:** by a river or a lake, the top 50 cm is the Biome's bank Material;
 //! * **steep ground** shows the Biome's bedrock in place of its surface and subsoil: where the
-//!   map's slope is over [`STEEP_FROM`], in patches of a share that rises with the slope, and
-//!   everywhere from [`STEEP_FULL`];
+//!   map's slope is over the preset's `rock.0`, in patches of a share that rises with the slope, and
+//!   everywhere from its `rock.1` ([`Look::rock`](crate::world_map::drama::Look::rock), #383:
+//!   0.32 and 0.65 of the default `medium`; the bands of the strata show below it, so a cliff reads
+//!   as banded rock);
 //! * **above the snowline** (colder than 0 °C, the edge ragged by the noise, and [`SNOWLINE`]
 //!   above the sea) the top [`SNOW_DEPTH`] is snow, whatever the Biome;
 //! * **a reef** grows on the sea floor of a Biome that has a `reef_depth`, where the sea is
@@ -60,12 +62,6 @@ pub(super) type Strata = [(i32, Material)];
 /// The Material of a reef (`materials.toml`, #294).
 pub const REEF: Material = Material(66);
 
-/// The map's slope (rise over run, a texel's width) from which ground shows its bedrock in
-/// patches, and from which it is wholly bedrock: 0.28 is the steepest tenth of the land of the
-/// client's Planet, 0.55 the steepest 2.5%.
-pub const STEEP_FROM: f64 = 0.28;
-pub const STEEP_FULL: f64 = 0.55;
-
 /// The snowline's height above the sea, in Voxels.
 pub const SNOWLINE: f64 = SNOWLINE_METRES * VOXELS_PER_METRE;
 
@@ -75,6 +71,17 @@ const SNOW_EDGE: f64 = 3.0;
 
 /// The share of the sea floor in which a reef grows, where its Biome has one.
 const REEF_SHARE: f64 = 0.6;
+
+/// The share of the ground that shows its bedrock where the map's slope is `slope` (#383): 0 up
+/// to the preset's `rock.0`, 1 from its `rock.1`, and between them the share of the patches that
+/// is bedrock, rising in a line. Rock shows from a lower slope the stronger the preset.
+pub(super) fn rock_share(slope: f64, rock: (f64, f64)) -> f64 {
+    if slope <= rock.0 {
+        0.0
+    } else {
+        ((slope - rock.0) / (rock.1 - rock.0)).min(1.0)
+    }
+}
 
 /// The strata of a Biome's ground (#293): the row's surface, subsoil, bands and bedrock.
 #[cfg(test)]
@@ -123,7 +130,13 @@ impl<'a> Cover<'a> {
     /// The cover of a brick over the ground that `set` says: `banks` if a river or a lake can
     /// reach it, `highest` the highest the ground gets over it (in Voxels above the sea) and
     /// `lowest` the lowest.
-    pub fn new(set: &'a GroundSet, banks: bool, lowest: f64, highest: f64) -> Cover<'a> {
+    pub fn new(
+        set: &'a GroundSet,
+        banks: bool,
+        lowest: f64,
+        highest: f64,
+        steep_from: f64,
+    ) -> Cover<'a> {
         let table = crate::biomes::table();
         let mut top: f64 = if banks { rivers::BANK_DEPTH } else { 0.0 };
         if highest >= SNOWLINE && set.coldest < SNOW_EDGE {
@@ -131,7 +144,7 @@ impl<'a> Cover<'a> {
         }
         for &id in set.biomes() {
             let row = table.get(id);
-            if set.steepest > STEEP_FROM {
+            if set.steepest > steep_from {
                 top = top.max(subsoil_end(row));
             }
             // A reef grows on the sea floor shallower than the row's depth.
@@ -176,14 +189,24 @@ pub(super) struct Mixer {
     seed: u64,
     /// Radius of sea level in lattice points.
     sea: f64,
+    /// The map's slope from which the ground shows its bedrock in patches, and from which it is
+    /// wholly bedrock: the preset's ([`Look::rock`](crate::world_map::drama::Look::rock)).
+    rock: (f64, f64),
 }
 
 impl Mixer {
-    pub fn new(seed: u64, radius: i32) -> Mixer {
+    pub fn new(seed: u64, radius: i32, rock: (f64, f64)) -> Mixer {
         Mixer {
             seed: seed ^ 0x6d69_7869_6e67_0294,
             sea: f64::from(radius) / VOXELS_PER_POINT,
+            rock,
         }
+    }
+
+    /// The slope from which the ground shows its bedrock in patches (the first) and from which it
+    /// is wholly bedrock (the second).
+    pub fn rock(&self) -> (f64, f64) {
+        self.rock
     }
 
     /// A smooth noise of the place under `point` (`radius` from the centre), in `[0, 1]` and
@@ -408,11 +431,9 @@ impl<'a> Column<'a> {
             return row.bank;
         }
         let slope = self.blend.slope;
-        if slope > STEEP_FROM && depth < subsoil_end(row) {
-            let share = ((slope - STEEP_FROM) / (STEEP_FULL - STEEP_FROM)).min(1.0);
-            if share >= 1.0 || self.patches() < share {
-                return row.bedrock;
-            }
+        let share = rock_share(slope, self.mixer.rock());
+        if share > 0.0 && depth < subsoil_end(row) && (share >= 1.0 || self.patches() < share) {
+            return row.bedrock;
         }
         if depth < f64::from(SNOW_DEPTH)
             && self.height >= SNOWLINE
@@ -430,5 +451,36 @@ impl<'a> Column<'a> {
             return REEF;
         }
         at_depth(&row.strata, depth)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world_map::Strength;
+
+    #[test]
+    fn rock_shows_from_a_slope_that_falls_with_the_preset_and_is_whole_above_it() {
+        for s in Strength::ALL {
+            let (from, full) = s.look().rock;
+            assert_eq!(rock_share(0.0, (from, full)), 0.0);
+            assert_eq!(rock_share(from, (from, full)), 0.0);
+            assert_eq!(rock_share(full, (from, full)), 1.0);
+            assert_eq!(rock_share(full * 3.0, (from, full)), 1.0);
+            let mid = rock_share((from + full) / 2.0, (from, full));
+            assert!((mid - 0.5).abs() < 1e-12, "{mid}");
+            let mut last = 0.0;
+            for k in 0..=100 {
+                let share = rock_share(f64::from(k) * 0.01, (from, full));
+                assert!(share >= last);
+                last = share;
+            }
+        }
+        // The same slope shows more rock the stronger the preset, from the old 0.28 and 0.55.
+        let at = |s: Strength| rock_share(0.5, s.look().rock);
+        assert!(
+            at(Strength::Mild) < at(Strength::Medium)
+                && at(Strength::Medium) < at(Strength::Strong)
+        );
     }
 }

@@ -135,7 +135,7 @@ pub fn path_in(dir: &Path, seed: u64) -> PathBuf {
 /// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 16] = [
+    let numbers: [u64; 17] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
         landform::OCEAN_SHARE.to_bits(),
@@ -154,6 +154,8 @@ pub fn params_hash() -> u64 {
         climate::key(),
         crate::biomes::table().content_hash(),
         crate::biomes::choice_key(),
+        // #383: the preset of the relief's drama and every number of it.
+        drama::key(),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }
@@ -409,6 +411,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         radius,
         relief: Relief::DEFAULT,
         stretch: (1.0, 1.0),
+        drama: drama::current(),
         river,
         wet,
         texels,

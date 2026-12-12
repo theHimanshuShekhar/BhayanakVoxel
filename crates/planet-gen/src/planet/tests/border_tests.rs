@@ -5,7 +5,7 @@
 //! number of threads.
 
 use super::*;
-use surface::{SNOWLINE, STEEP_FROM, STEEP_FULL};
+use surface::SNOWLINE;
 
 /// A border of the test Planet's map: two texels side by side (along `i`) of different Biomes,
 /// on low land that is not steep and with no river or lake near, and the direction half way
@@ -237,6 +237,7 @@ fn a_coarse_voxel_at_a_border_takes_the_surface_of_one_of_the_biomes_there() {
 /// Directions of the steepest ground of the test map and of its summits above the snowline.
 fn steep_and_snowy() -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
     let map = planet().map();
+    let (steep_from, steep_full) = map.drama().look().rock;
     let (mut steep, mut snowy) = (Vec::new(), Vec::new());
     for face in 0..6 {
         for j in (0..map.size()).step_by(2) {
@@ -247,12 +248,12 @@ fn steep_and_snowy() -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
                 }
                 let d = map.texel_direction(face, i, j);
                 let (fields, blend) = map.fields_and_blend_at(d);
-                if blend.slope > STEEP_FULL {
+                if blend.slope > steep_full {
                     steep.push(d);
                 }
                 if fields.elevation >= SNOWLINE + 200.0
                     && blend.temperature < -3.0
-                    && blend.slope < STEEP_FROM
+                    && blend.slope < steep_from
                 {
                     snowy.push(d);
                 }

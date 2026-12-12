@@ -736,6 +736,51 @@ fn steep_at_edges(map: &WorldMap, plates: &[(u8, bool)]) {
     );
 }
 
+/// The slope (rise over run) of 30 degrees.
+const TAN_30: f64 = 0.577_350_269_189_625_8;
+
+/// What #383 reports before and after: the land's share (by area) whose steepest step to one of
+/// its four neighbours is over 30 and over 45 degrees, the summit, and the land's mean height
+/// (by area), on one line to copy into the PR.
+fn relief_report(map: &WorldMap) {
+    let size = map.size();
+    let units = f64::from(map.radius()) * f64::from(ELEVATION_UNITS_PER_METRE) / VOXELS_PER_METRE;
+    let run = units * std::f64::consts::FRAC_PI_2 / f64::from(size);
+    let (mut land, mut over30, mut over45, mut height, mut summit) = (0.0, 0.0, 0.0, 0.0, 0i16);
+    for face in 0..6 {
+        for j in 0..size {
+            for i in 0..size {
+                let t = map.texel(face, i, j);
+                if t.is_ocean() {
+                    continue;
+                }
+                let w = map.texel_area(i, j);
+                let rise = (0..4)
+                    .map(|side| {
+                        let (f, a, b) = map.neighbour(face, i, j, side);
+                        (i32::from(t.elevation) - i32::from(map.texel(f, a, b).elevation)).abs()
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let slope = f64::from(rise) / run;
+                land += w;
+                height += w * metres(t.elevation);
+                over30 += if slope > TAN_30 { w } else { 0.0 };
+                over45 += if slope > 1.0 { w } else { 0.0 };
+                summit = summit.max(t.elevation);
+            }
+        }
+    }
+    println!(
+        "relief {}: land over 30 degrees {:.2}%, over 45 degrees {:.2}%, summit {:.0} m, land mean {:.0} m",
+        world_map::drama::current().name(),
+        100.0 * over30 / land,
+        100.0 * over45 / land,
+        metres(summit),
+        height / land
+    );
+}
+
 /// What the PR reports of the erosion and the routing (#291): how far the land was cut and raised,
 /// the lakes, and the river heads and texels at a few thresholds of the drainage.
 fn erosion_report(map: &WorldMap) {
@@ -1040,6 +1085,7 @@ fn main() {
         );
     }
     println!("hash {:#018x}", map.content_hash());
+    relief_report(&map);
     report(&map);
     erosion_report(&map);
     biome_report(&map);

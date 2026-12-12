@@ -64,7 +64,7 @@ use crate::world_map::{
 };
 use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
-pub use surface::{REEF, SNOWLINE, STEEP_FROM, STEEP_FULL};
+pub use surface::{REEF, SNOWLINE};
 
 pub const GRASSY_SOIL: Material = Material(3);
 pub const CLAY: Material = Material(4);
@@ -420,7 +420,7 @@ impl Planet {
         Planet {
             shape: Shape::new(map.radius(), map.relief()),
             detail: Detail::new(map.seed(), map.radius()),
-            mixer: Mixer::new(map.seed(), map.radius()),
+            mixer: Mixer::new(map.seed(), map.radius(), map.drama().look().rock),
             caves: Arc::new(Caves::new(map.clone())),
             extra_cost: None,
             water_reach: 0.0,
@@ -836,7 +836,7 @@ impl Planet {
                 if let Some(layers) =
                     layers.get_or_init(|| self.layers_over(&corners, samples.size))
                 {
-                    let cover = Cover::new(layers, river.is_some(), low, high);
+                    let cover = Cover::new(layers, river.is_some(), low, high, self.mixer.rock().0);
                     if let Some(material) = surface::one_layer_in(cover, shallowest, deepest) {
                         return Brick::solid(material);
                     }
@@ -1003,7 +1003,7 @@ impl Planet {
             .then(|| *layers.get_or_init(|| self.layers_over(&corners, samples.size)))
             .flatten()
             .map(|set| {
-                let top = Cover::new(&set, reached, low, high).top;
+                let top = Cover::new(&set, reached, low, high, self.mixer.rock().0).top;
                 (set, top)
             });
         GroundBounds {

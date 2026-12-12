@@ -430,12 +430,18 @@ impl Detail {
         fields: FieldRange,
     ) -> ((f64, f64), (f64, f64)) {
         let Some((low, high)) = self.lattice_box(corners) else {
-            return (self.whole(size), (0.0, ridged::whole(size)));
+            return (
+                self.whole(size),
+                (0.0, ridged::whole(size, map.drama().look())),
+            );
         };
         // No point of the sphere in the box (a box's bounds are those of its cap, so this is not
         // for a box of the Planet's, but no bound is wrong to give).
         if !self.near_sea(low, high) {
-            return (self.whole(size), (0.0, ridged::whole(size)));
+            return (
+                self.whole(size),
+                (0.0, ridged::whole(size, map.drama().look())),
+            );
         }
         let (lo, hi) = self.octaves_bounds(low, high, size);
         // None of the layer is under the height where it starts: nothing to read of the map.
@@ -791,7 +797,8 @@ mod tests {
     #[test]
     fn the_reaches_are_the_amplitudes_times_how_far_each_octave_goes_and_the_channels() {
         let ridged = ridged::REACH / VOXELS_PER_METRE;
-        assert!((ridged - 13.44).abs() < 0.01, "{ridged}");
+        // The strongest preset's amplitudes (#383; it was 13.44 m of three octaves).
+        assert!((ridged - 72.1).abs() < 0.01, "{ridged}");
         // The ridged octaves (17.92 m of amplitude) go down by it and up by 2 LIFT - 1 times it,
         // the plain ones (2.4 m) by LIFT times it either way, and the channels 3 m.
         let (plain, folded) = (2.4, 17.92);
@@ -1137,10 +1144,12 @@ mod tests {
         assert!(high - low < 30.0 * VOXELS_PER_METRE, "{low} {high}");
         let wide = [[0.0, 0.0, 1.0], [f64::from(SEA) * 2.0, 0.0, 1.0]];
         let (low, high) = detail.bounds(&map, &wide, 1.0, still(50_000.0, 1.0, 1.0));
-        // The octaves' sums, down, and up with the ridged layer's all.
+        // The octaves' sums, down, and up with the ridged layer's all: the map's preset's (the
+        // declared reach is the strongest's).
+        let whole = ridged::whole(1.0, map.drama().look());
         let (down, up) = (REACH_DOWN - CHANNEL, REACH - CHANNEL - ridged::REACH);
         assert!(
-            (high - up - ridged::REACH).abs() < 1e-3 && (low + down).abs() < 1e-3,
+            (high - up - whole).abs() < 1e-3 && (low + down).abs() < 1e-3,
             "{low} {high} {REACH}"
         );
     }
