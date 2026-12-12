@@ -665,7 +665,7 @@ fn report(map: &WorldMap) {
             continue;
         }
         println!(
-            "  {family:?} {:.1}% of the land",
+            "  {family:?} {:.2}% of the land",
             100.0 * share(&|t| t.family == family) / land
         );
     }
@@ -733,6 +733,51 @@ fn steep_at_edges(map: &WorldMap, plates: &[(u8, bool)]) {
         100.0 * near_land / land,
         100.0 * near_steep / steep.max(1e-9),
         100.0 * steep / land
+    );
+}
+
+/// The slope (rise over run) of 30 degrees.
+const TAN_30: f64 = 0.577_350_269_189_625_8;
+
+/// What #383 reports before and after: the land's share (by area) whose steepest step to one of
+/// its four neighbours is over 30 and over 45 degrees, the summit, and the land's mean height
+/// (by area), on one line to copy into the PR.
+fn relief_report(map: &WorldMap) {
+    let size = map.size();
+    let units = f64::from(map.radius()) * f64::from(ELEVATION_UNITS_PER_METRE) / VOXELS_PER_METRE;
+    let run = units * std::f64::consts::FRAC_PI_2 / f64::from(size);
+    let (mut land, mut over30, mut over45, mut height, mut summit) = (0.0, 0.0, 0.0, 0.0, 0i16);
+    for face in 0..6 {
+        for j in 0..size {
+            for i in 0..size {
+                let t = map.texel(face, i, j);
+                if t.is_ocean() {
+                    continue;
+                }
+                let w = map.texel_area(i, j);
+                let rise = (0..4)
+                    .map(|side| {
+                        let (f, a, b) = map.neighbour(face, i, j, side);
+                        (i32::from(t.elevation) - i32::from(map.texel(f, a, b).elevation)).abs()
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let slope = f64::from(rise) / run;
+                land += w;
+                height += w * metres(t.elevation);
+                over30 += if slope > TAN_30 { w } else { 0.0 };
+                over45 += if slope > 1.0 { w } else { 0.0 };
+                summit = summit.max(t.elevation);
+            }
+        }
+    }
+    println!(
+        "relief {}: land over 30 degrees {:.2}%, over 45 degrees {:.2}%, summit {:.0} m, land mean {:.0} m",
+        map.drama().name(),
+        100.0 * over30 / land,
+        100.0 * over45 / land,
+        metres(summit),
+        height / land
     );
 }
 
@@ -1040,6 +1085,7 @@ fn main() {
         );
     }
     println!("hash {:#018x}", map.content_hash());
+    relief_report(&map);
     report(&map);
     erosion_report(&map);
     biome_report(&map);
