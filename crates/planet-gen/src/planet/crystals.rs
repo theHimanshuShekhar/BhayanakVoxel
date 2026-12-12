@@ -1327,12 +1327,13 @@ pub(super) mod tests {
         for site in &scan.ground {
             let up = unit(site.anchor).unwrap();
             assert!(planet.sunlit_at(up).is_lit(), "{site:?}");
-            // The eroded ground (#291) has slopes of up to 0.75 (37 degrees) in the thermal
-            // erosion's limit: the normal is near the vertical, and not the vertical itself on
-            // the steeper ground. The least is 0.841 on this map; the bound is its deviation from
-            // 1 and a quarter (0.159 * 1.25 = 0.2).
+            // The eroded ground (#291) has slopes of up to 0.7 (35 degrees) in the thermal
+            // erosion's limit (1.0 at the default preset of #383, `strong`, on the young
+            // ground): the normal is near the vertical, and not the vertical itself on the steeper
+            // ground. The least is 0.579 on this map (0.782 under `medium`, 0.841 under the talus
+            // of 0.2); the bound is its deviation from 1 and a quarter (0.421 * 1.25 = 0.53).
             let cos = dot(up, site.normal);
-            assert!(cos >= 0.80, "{cos}");
+            assert!(cos >= 0.47, "{cos}");
             // The principal prism is along it: a point up the normal is in the cluster, and one
             // as far to the side is not (the cluster is thin, a prism across is 3 to 6 Voxels).
             assert!(
@@ -1776,12 +1777,13 @@ pub(super) mod tests {
         // there without the gate: there are lit places enough to hold candidates. On the map read
         // at a fifth of the height (a 1.5 km peak, on a seed that has some: the landform model's
         // crystal country (#290) is high ground, and only so squashed, on a few seeds, does any
-        // of it lie lit within 2 m of the sea; with the gradient-noise detail of #295 seed + 139
-        // has 9 such texels, and of 500 seeds only it and + 127, + 249, + 345 and + 453 have 5
-        // or more).
+        // of it lie lit within 2 m of the sea; with the relief drama of #383 (the default preset,
+        // `strong`) seed + 292 has 7 such texels, and of 400 seeds only it and + 20, + 31, + 229
+        // and + 345 have 5 or more; the seeds moved with the map, and with the gradient-noise
+        // detail of #295 it was + 139).
         let squashed = Planet::new(
             WorldMap::with_radius(
-                planet().map().seed() + 139,
+                planet().map().seed() + 292,
                 planet().map().size(),
                 planet().map().radius(),
             )

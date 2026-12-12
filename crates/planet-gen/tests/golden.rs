@@ -56,7 +56,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 16);
+    assert_eq!(GENERATOR_VERSION, 17);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -88,7 +88,7 @@ fn golden_brick_hashes() {
 /// map's algorithm is the same at every size.
 const WORLD_MAP_SIZE: u32 = 128;
 
-const WORLD_MAP_HASH: u64 = 0x9097566568b5fc7d;
+const WORLD_MAP_HASH: u64 = 0xa2cc04dbf3c8da70;
 
 #[test]
 fn golden_world_map_hash() {
@@ -129,8 +129,8 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([-84700, -796774, 56687], Mixed, 0x3aa54da908c28d10),
     ([-84698, -796753, 56686], Solid, 0x4a6835539d1e5b25),
     ([-84692, -796705, 56682], Solid, 0x4d3463ca4f10d325),
-    ([-457755, -343342, -565529], Mixed, 0x911639a97386e4e1),
-    ([-457752, -343340, -565526], Solid, 0xb3c594f58463b525),
+    ([-457755, -343342, -565529], Solid, 0x40312cd046acb525),
+    ([-457752, -343340, -565526], Solid, 0x40312cd046acb525),
     ([-457746, -343336, -565518], Solid, 0x40312cd046acb525),
     // The ocean: the sea's surface with the air over it and the water under it, and the sea
     // floor of the deep sea with the water over it and the rock under it, and a shallow coast.
@@ -164,10 +164,10 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([160328, 221068, -751960], Mixed, 0x0e7a0ffdd629aebd),
     ([160327, 221066, -751955], Solid, 0x0dc0fd820e036725),
     ([160321, 221058, -751927], Solid, 0xe0e4f56507851525),
-    ([-321782, 566962, -467277], Mixed, 0x85c22ea7f5d69660),
-    ([-321774, 566948, -467265], Mixed, 0x876b169d424eef03),
-    ([-321771, 566942, -467260], Solid, 0x40312cd046acb525),
-    ([-321760, 566924, -467245], Solid, 0x40312cd046acb525),
+    ([-321782, 566962, -467277], Solid, 0xd97e511494bfdb25),
+    ([-321774, 566948, -467265], Solid, 0xd97e511494bfdb25),
+    ([-321771, 566942, -467260], Solid, 0xd97e511494bfdb25),
+    ([-321760, 566924, -467245], Solid, 0xd97e511494bfdb25),
     // Chambers, which are wide enough to be seen from further away: bricks wholly cave.
     ([155699, 215826, -754151], Air, 0x6ab05ef9aa8b9b25),
     ([155660, 215837, -754156], Air, 0x6ab05ef9aa8b9b25),
@@ -189,12 +189,21 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([571713, -553953, -92504], Solid, 0xb3c594f58463b525),
     ([571710, -553949, -92504], Solid, 0x6fa64afc62031525),
     ([571688, -553929, -92500], Solid, 0xe0e4f56507851525),
-    ([481731, -624668, 163398], Mixed, 0x6c0f9c39e21d227a),
-    ([481729, -624666, 163397], Solid, 0x4a6835539d1e5b25),
-    ([481728, -624666, 163397], Solid, 0x4a6835539d1e5b25),
-    ([481727, -624664, 163397], Solid, 0x4a6835539d1e5b25),
-    ([481724, -624660, 163396], Solid, 0x4a6835539d1e5b25),
-    ([481706, -624637, 163390], Solid, 0x40312cd046acb525),
+    ([481731, -624668, 163398], Solid, 0xd97e511494bfdb25),
+    ([481729, -624666, 163397], Solid, 0xd97e511494bfdb25),
+    ([481728, -624666, 163397], Solid, 0xd97e511494bfdb25),
+    ([481727, -624664, 163397], Solid, 0xd97e511494bfdb25),
+    ([481724, -624660, 163396], Solid, 0xd97e511494bfdb25),
+    ([481706, -624637, 163390], Solid, 0xd97e511494bfdb25),
+    // The relief drama of #383 (the default preset, `strong`): the steepest ground of this map (a
+    // slope of 1.23, 51 degrees; it was 0.64 on the talus of 0.2) from its top to the strata, and
+    // the high range beside it (a slope of 0.79), whose bedrock shows through its soil.
+    ([470381, -641213, 158855], Mixed, 0x33098ec49f44c85f),
+    ([470381, -641212, 158854], Solid, 0x40312cd046acb525),
+    ([470380, -641212, 158854], Solid, 0x40312cd046acb525),
+    ([470379, -641210, 158854], Solid, 0x40312cd046acb525),
+    ([481638, -640222, 158609], Mixed, 0x0ddf078d8a4e692e),
+    ([481637, -640222, 158609], Mixed, 0xd2b17313353cf4fa),
     ([-280188, -526144, -554756], Mixed, 0xb1ce874a5faa63e2),
     ([-280187, -526143, -554754], Solid, 0xceeb28d52e1fe325),
     ([-280187, -526142, -554753], Solid, 0xceeb28d52e1fe325),
@@ -219,7 +228,7 @@ const CAVES_BOXES: [([f64; 3], [f64; 3]); 2] = [
 /// The hash of the tubes of the caves that the walk makes in each of the boxes above: the tubes
 /// themselves, so that a change to the walk, or to the floats under it, shows here before it
 /// shows in the bricks.
-const CAVES_GOLDEN: [u64; 2] = [0x12021705c5745cd5, 0x8446f2302d7dc616];
+const CAVES_GOLDEN: [u64; 2] = [0x12021705c5745cd5, 0xf19a1552298d5a4c];
 
 #[test]
 fn golden_caves_hash() {
@@ -302,13 +311,13 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (9, [314836, 603519, -420434], Mixed, 0xb995037671991797),
     (12, [314836, 603519, -420434], Mixed, 0x9dc9d7728c1be901),
     (15, [314836, 603519, -420434], Mixed, 0x02504e9cc0ad99b1),
-    (20, [314836, 603519, -420434], Mixed, 0x91277b02a87f5051),
+    (20, [314836, 603519, -420434], Mixed, 0x2dfd2ef6f151e178),
     (24, [314836, 603519, -420434], Air, 0x6ab05ef9aa8b9b25),
     // The other Biomes, the sky above the land, the ocean, a coast and a polar sea.
     (3, [-84701, -796789, 56688], Mixed, 0x033ae8fc604897ce),
     (7, [-84701, -796789, 56688], Mixed, 0x55d405b463b9f168),
-    (3, [-457755, -343342, -565529], Mixed, 0x329be14a8d26ea1f),
-    (7, [-457755, -343342, -565529], Mixed, 0x6ce203e457518d07),
+    (3, [-457755, -343342, -565529], Solid, 0x40312cd046acb525),
+    (7, [-457755, -343342, -565529], Mixed, 0xfc36d1b0953d7632),
     (4, [-611036, 102746, 506424], Mixed, 0xc93819135e1c5d30),
     (3, [314837, 603520, -420435], Mixed, 0x71ab22e420313f09),
     (5, [-704585, 367558, -91987], Mixed, 0xda5976fd34cc888d),
@@ -322,8 +331,8 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (2, [160328, 221068, -751960], Mixed, 0xaa222d2f825c907d),
     (3, [160328, 221068, -751960], Mixed, 0xb66fa6bd3e33dbf5),
     (4, [160328, 221068, -751960], Mixed, 0xf169053216933f31),
-    (3, [-321774, 566948, -467265], Mixed, 0x656a0eb811168132),
-    (4, [-321774, 566948, -467265], Mixed, 0xecdd1a13502d736d),
+    (3, [-321774, 566948, -467265], Solid, 0xd97e511494bfdb25),
+    (4, [-321774, 566948, -467265], Solid, 0xd97e511494bfdb25),
     (8, [160328, 221068, -751960], Mixed, 0x24a73d6c91ed7e37),
     // The core's edge. The molten core is 64 km, 1 280 000 Voxels, from the centre, which is
     // brick 92 376 along each axis of a diagonal (`under` is a brick of level 0). The level 2
@@ -391,9 +400,9 @@ const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [
 /// place them (sunlit slope, cave wall, room), the dice that shape them and the floats under all
 /// of it, before they are in any brick.
 const CRYSTALS_GOLDEN: [(usize, u64); 4] = [
-    (12, 0x7b57c927a8ae3334),
-    (11, 0xe201749e9906a1b9),
-    (169, 0x6b82db978e2da0a4),
+    (10, 0xc276b6ead06bcf4f),
+    (16, 0x9bc5b0043c2ee346),
+    (202, 0xd05d545ec7b3fcac),
     (128, 0x71e1685fec211244),
 ];
 
@@ -421,14 +430,14 @@ fn golden_crystal_clusters_hash() {
 #[rustfmt::skip]
 const CRYSTAL_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     // Ground clusters.
-    (0, [716840, -281979, 217976], 194, 0xc6daef1d9a675c22),
-    (1, [358420, -140990, 108988], 46, 0x4aeab01dfeed4b69),
-    (2, [179210, -70495, 54494], 12, 0x8b263e7d7bcaa771),
-    (3, [89605, -35248, 27247], 1, 0xf8a5495620ab2bcd),
-    (0, [-539577, 457560, -375901], 246, 0x4da4525a7624174d),
-    (1, [-269789, 228780, -187951], 103, 0xb86f14f9110dd4db),
-    (2, [-134895, 114390, -93976], 12, 0x9819e3950df16157),
-    (3, [-67448, 57195, -46988], 1, 0x2a4865a9606f207d),
+    (0, [716985, -282086, 217945], 115, 0xc1dff8d66ae8dea8),
+    (1, [358492, -141043, 108972], 51, 0x54ba345f33a90d45),
+    (2, [179246, -70522, 54486], 6, 0x0c37c6989d8ab90f),
+    (3, [89623, -35261, 27243], 0, 0xa57e31bfc83838a4),
+    (0, [-539547, 457596, -375943], 221, 0xf92328dd442d8e67),
+    (1, [-269774, 228798, -187972], 25, 0xbf45b72a1c2d1933),
+    (2, [-134887, 114399, -93986], 9, 0xbded5bb91f244f4f),
+    (3, [-67444, 57199, -46993], 1, 0xf5487ca35db57a45),
     // Cave clusters.
     (0, [801837, -30144, 4368], 333, 0xfa964af5d7600c64),
     (1, [400918, -15072, 2184], 46, 0xf8d510c6ad0b9c49),
@@ -672,10 +681,10 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// floats under all of it, before they are in any brick.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
     (686, 0x950235266fece156),
-    (505, 0x666abc6a0b850976),
-    (124, 0x55c05ee3eac25702),
+    (505, 0x7e8bc5cae5673c7b),
+    (133, 0x533e6473ccac3eda),
     (156, 0x24f046beebe58474),
-    (464, 0x0724dfce1ff33166),
+    (30, 0xf0855e246b70d8b9),
     (538, 0x85135ba8787399e2),
 ];
 
@@ -716,18 +725,18 @@ const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (2, [113601, 163086, 23310], 512, 0x624e1f8c68f79102),
     (4, [28400, 40771, 5827], 205, 0xc11b409e9d8f5895),
     (7, [3550, 5096, 728], 46, 0x05957ab7e69f098d),
-    (0, [-102547, 561096, 566697], 512, 0x2634a0aa02baa725),
-    (2, [-25637, 140274, 141674], 512, 0x0b71c12846cc1eda),
-    (4, [-6410, 35068, 35418], 130, 0x9453dcc8d3f89bbc),
-    (7, [-802, 4383, 4427], 16, 0xfa142fd4db5851f3),
+    (0, [-102704, 560893, 566865], 512, 0xb728970a1277d1c2),
+    (2, [-25676, 140223, 141716], 512, 0x846a45a4410c958c),
+    (4, [-6419, 35055, 35429], 27, 0x142656bb350ce6b5),
+    (7, [-803, 4381, 4428], 21, 0x7f0679037b3b38c0),
     (0, [511766, -51070, -617554], 0, 0x6ab05ef9aa8b9b25),
     (2, [127941, -12768, -154389], 18, 0x93624ed402f763a9),
     (4, [31985, -3192, -38598], 307, 0x712a614a7d576f71),
     (7, [3998, -399, -4825], 110, 0x3961307b55ea4437),
-    (0, [191377, 100740, -772523], 512, 0x363f5865e19eb525),
-    (2, [47844, 25185, -193131], 465, 0x50a39ec13cbc0170),
-    (4, [11961, 6296, -48283], 377, 0xdf7b823857cd4935),
-    (7, [1495, 787, -6036], 88, 0x332100fb1b7f4e6f),
+    (0, [191522, 100973, -772633], 512, 0xe6dca3326c5b1525),
+    (2, [47880, 25243, -193159], 512, 0x02d2a6fa1b22543d),
+    (4, [11970, 6310, -48290], 467, 0x29d058d2684f162e),
+    (7, [1496, 788, -6037], 100, 0xbe8f1970df275405),
     (0, [-675772, 158185, 398370], 512, 0x363f5865e19eb525),
     (2, [-168943, 39546, 99592], 512, 0x363f5865e19eb525),
     (4, [-42236, 9886, 24898], 484, 0x4c484ee34b512fca),

@@ -65,7 +65,7 @@ use crate::world_map::{
 };
 use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
-pub use surface::{REEF, SNOWLINE, STEEP_FROM, STEEP_FULL};
+pub use surface::{REEF, SNOWLINE};
 pub use trees::{
     BAND as RIPARIAN_BAND, BARK, CACTUS, CONIFER_NEEDLES, DOWN_REACH as PLANT_DOWN_REACH,
     DRY_LEAVES, JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS,
@@ -452,7 +452,7 @@ impl Planet {
             plant_levels: PLANT_MAX_LEVEL,
             shape: Shape::new(map.radius(), map.relief()),
             detail: Detail::new(map.seed(), map.radius()),
-            mixer: Mixer::new(map.seed(), map.radius()),
+            mixer: Mixer::new(map.seed(), map.radius(), map.drama().look().rock),
             caves: Arc::new(Caves::new(map.clone())),
             extra_cost: None,
             water_reach: 0.0,
@@ -901,7 +901,7 @@ impl Planet {
                 if let Some(layers) =
                     layers.get_or_init(|| self.layers_over(&corners, samples.size))
                 {
-                    let cover = Cover::new(layers, river.is_some(), low, high);
+                    let cover = Cover::new(layers, river.is_some(), low, high, self.mixer.rock().0);
                     if let Some(material) = surface::one_layer_in(cover, shallowest, deepest) {
                         return Brick::solid(material);
                     }
@@ -1068,7 +1068,7 @@ impl Planet {
             .then(|| *layers.get_or_init(|| self.layers_over(&corners, samples.size)))
             .flatten()
             .map(|set| {
-                let top = Cover::new(&set, reached, low, high).top;
+                let top = Cover::new(&set, reached, low, high, self.mixer.rock().0).top;
                 (set, top)
             });
         GroundBounds {
@@ -2949,7 +2949,9 @@ mod tests {
     /// and are not what this is about. It is one step from the finer level, as `ORBIT_TOLERANCE`
     /// is, and a Voxel that is air in the pyramid and solid in the Planet counts against it.
     ///
-    /// The fraction grows with the level, from under 0.7% at levels 1 to 3 to 11% at
+    /// The fraction grows with the level, from under 0.7% at levels 1 to 3 (1.2% and 0.7% at levels 1
+    /// and 2 on the steeper ground of the default preset of #383, whose limits are those and a
+    /// quarter more) to 11% at
     /// level 15 (its limit is 28%), because a Voxel then is wider than the ground's relief and
     /// the strata, and the two choices differ in what they look at: the Voxel's top for one, and
     /// for the other the Voxels of the finer level that have air beside them, which are lower
@@ -2957,8 +2959,8 @@ mod tests {
     /// off). Without the surface rule it was 9% to 48% from level 4 to level 12, and 13% at
     /// level 15, where the Voxel's middle is in the deep rock.
     const EXPOSED_TOLERANCE: [f64; 15] = [
-        0.0065, 0.0065, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141,
-        0.155, 0.191, 0.277,
+        0.013, 0.008, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141, 0.155,
+        0.191, 0.277,
     ];
 
     #[test]

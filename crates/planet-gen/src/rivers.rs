@@ -112,6 +112,17 @@ fn drop(hw: f64) -> f64 {
     0.6 * depth(hw) + 0.3
 }
 
+/// How far from the centreline the channel's own floor (the bed, and the bank that rises from the
+/// water at the wall's slope) takes the ground over the Relief: the ground falls from the Relief
+/// to the floor between the half-width and this. It is 0.5 half-widths and 2 m beyond the
+/// half-width where the Relief is within 15 m of the bed, and 4 m wider for each metre it is above
+/// that (`cut`: the Relief over the bed): the steeper valleys of #383 have walls of 50 m and more,
+/// and a skirt of a few metres made them cliffs of a slope of 16, so a tall wall takes a wide skirt,
+/// to a slope of 8 at the steepest. [`Near::bounds`] reads it with the greatest `cut` over the hull.
+fn core_end(hw_e: f64, cut: f64) -> f64 {
+    hw_e * 1.5 + 2.0 + (cut - 15.0).max(0.0) / 4.0
+}
+
 fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -192,6 +203,11 @@ pub(crate) struct Near {
     /// Voxel size, so that a point can be asked whether it is one of them.
     boxes: Vec<(usize, i32, i32, i32, i32)>,
     size: f64,
+    /// The middle of the points this was made for (a unit vector) and the farthest of them from it
+    /// (a chord): the edges and lakes held are those within [`REACH`] of any point within `around`
+    /// of `centre`, and no other point is known to have all of its own.
+    centre: [f64; 3],
+    around: f64,
     texel_chord: f64,
     /// The sea's radius in Voxels, which turns a distance on the unit sphere into one in Voxels
     /// whatever the radius of the point, so that a direction can be asked as well as a point.
@@ -467,6 +483,8 @@ impl Near {
             lakes,
             boxes,
             size,
+            centre,
+            around,
             texel_chord,
             planet,
         })
@@ -508,6 +526,7 @@ impl Near {
         // What each channel that can reach the hull does: the least and the most fade it has, and
         // the lowest and the highest its floor is. The lowest floor of a channel's core, and the
         // highest the floor of one channel that holds the whole hull in its core.
+        let elev_hi_m = elevation.1 / VPM;
         let mut reaching: Vec<(f64, f64, f64, f64)> = Vec::new();
         let (mut mask_lo, mut mask_hi) = (0.0_f64, 0.0_f64);
         let (mut core_floor, mut cap) = (f64::INFINITY, f64::INFINITY);
@@ -574,7 +593,7 @@ impl Near {
             mask_lo = mask_lo.max(fade_lo);
             mask_hi = mask_hi.max(fade_hi);
             reaching.push((fade_lo, fade_hi, floor_lo, floor_hi));
-            if s_lo < hw_e * 1.5 + 2.0 {
+            if s_lo < core_end(hw_e, elev_hi_m - (w_lo.min(w_hi) - depth(hw_max))) {
                 core_floor = core_floor.min(floor_lo);
             }
             // Wholly in the core of this channel, at full strength: whatever the banks and
@@ -637,7 +656,40 @@ impl Near {
         }
     }
 
-    /// Whether this was made for the texel that `direction` is over, at Voxels `size` apart.
+    /// The rivers and lakes that can reach any point over the texel that `point` is over, for
+    /// Voxels `size` apart: [`Near::build`] for the texel's four corners, so that what it holds
+    /// does not depend on which of the texel's points was asked first, and every point of the
+    /// texel is [covered](Near::covers). A texel with no river or lake within [`WET_REACH`] of it
+    /// has none, from one lookup.
+    pub fn for_texel(map: &WorldMap, point: [f64; 3], size: f64) -> Option<Near> {
+        let n = map.size() as i32;
+        let (f, x, y) = map.position_of(point);
+        let (i, j) = ((x as i32).clamp(0, n - 1), (y as i32).clamp(0, n - 1));
+        let inside = |k: i32| (WET_REACH..n - WET_REACH).contains(&k);
+        if inside(i) && inside(j) && !map.wet_near(f, i as u32, j as u32) {
+            return None;
+        }
+        // The corners of texel `(i, j)`: texel centres are at the whole numbers of `node_of`.
+        let (lo_i, hi_i, lo_j, hi_j) = (
+            f64::from(i) - 0.5,
+            f64::from(i) + 0.5,
+            f64::from(j) - 0.5,
+            f64::from(j) + 0.5,
+        );
+        let corners = [
+            map.node_of(f, lo_i, lo_j),
+            map.node_of(f, hi_i, lo_j),
+            map.node_of(f, lo_i, hi_j),
+            map.node_of(f, hi_i, hi_j),
+        ];
+        Near::scan(map, &corners, size, false)
+    }
+
+    /// Whether this holds every channel and lake that can reach the point that `direction` is
+    /// over, at Voxels `size` apart: the point is within the hull's `around` of its middle, so the
+    /// channels within [`REACH`] of it are within `REACH` plus `around` of the middle, which are
+    /// the ones the build kept. The distance gets a part in a million for the rounding of the
+    /// build's own, and a channel at that edge of its reach has no weight.
     pub fn covers(&self, map: &WorldMap, direction: [f64; 3], size: f64) -> bool {
         if size != self.size {
             return false;
@@ -646,7 +698,7 @@ impl Near {
         let (i, j) = (x as i32, y as i32);
         self.boxes.iter().any(|&(face, i0, i1, j0, j1)| {
             face == f && (i0..=i1).contains(&i) && (j0..=j1).contains(&j)
-        })
+        }) && chord(norm(direction), self.centre) <= self.around * (1.0 + 1e-6)
     }
 
     /// What the rivers and lakes do at `point`, `radius` from the centre, where the map's
@@ -713,7 +765,7 @@ impl Near {
                 fade,
                 floor,
                 levee: floor.min(high - 0.5 * (s - hw_e).max(0.0)),
-                core: fade * (1.0 - smoothstep(hw_e, hw_e * 1.5 + 2.0, s)),
+                core: fade * (1.0 - smoothstep(hw_e, core_end(hw_e, cut), s)),
             };
             if count < stack.len() {
                 stack[count] = reach;
@@ -1609,7 +1661,8 @@ mod tests {
                 }
             }
         }
-        assert!(tried > 400, "{tried}");
+        // 390 on the map of #383's talus (it was over 400): the rivers moved with the land.
+        assert!(tried > 300, "{tried}");
     }
 
     /// The scan a thread keeps for its boxes gives every brick over them what the scan made for
