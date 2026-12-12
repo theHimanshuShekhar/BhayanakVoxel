@@ -847,6 +847,9 @@ struct Shared {
     /// A test turned the speed scale off (see [`SceneWorker::without_speed_scale`]).
     #[cfg(test)]
     no_speed_scale: AtomicBool,
+    /// Whether the speed scale takes the depth of the speed it is told at each look, as for a camera
+    /// that was put (see [`SceneWorker::speed_settles`]).
+    speed_settles: AtomicBool,
     /// The most words a buffer of the scene may have (see [`SceneWorker::set_buffer_limit`]).
     buffer_limit: AtomicUsize,
     /// [`BACKED_UP_SLICE`], in microseconds, or what the bench was told (see
@@ -990,6 +993,7 @@ impl SceneWorker {
             forget_largest: AtomicBool::new(false),
             #[cfg(test)]
             no_speed_scale: AtomicBool::new(false),
+            speed_settles: AtomicBool::new(false),
             buffer_limit: AtomicUsize::new(usize::MAX),
             backed_up_slice_us: AtomicU64::new(BACKED_UP_SLICE.as_micros() as u64),
             release_rebuild_over: AtomicUsize::new(RELEASE_REBUILD_OVER),
@@ -1121,6 +1125,15 @@ impl SceneWorker {
     #[cfg(test)]
     pub fn forget_largest(&self) {
         self.shared.forget_largest.store(true, Ordering::Release);
+    }
+
+    /// Has the speed scale take, at each look, the depth that the speed it is told asks for, with no
+    /// hold before a step is given back and no memory of the speeds before (as for a camera that was
+    /// put: [`SpeedScale::settle_to`]). For an offline render, where a frame is a function of its
+    /// place on the path and not of the frames drawn before it, so that a part of the path, or every
+    /// tenth frame of it, draws the frames the whole path does.
+    pub fn speed_settles(&self, on: bool) {
+        self.shared.speed_settles.store(on, Ordering::Release);
     }
 
     /// Turns the speed scale of the bands (ADR 0009: the camera's speed makes `d0` coarser from
@@ -2308,7 +2321,7 @@ impl Engine {
             return Ok(false);
         }
         let jumping = self.jumping(camera);
-        let changed = if jumping {
+        let changed = if jumping || self.shared.speed_settles.load(Ordering::Acquire) {
             // A camera that was put somewhere is no flight: the depth is its speed's, at once. A
             // release that was pending is over, so that it does not come after the scene is made
             // again there and list the whole of it to look at.

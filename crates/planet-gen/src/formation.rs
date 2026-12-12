@@ -329,24 +329,40 @@ pub fn cache_cells(profile: &machine::Profile) -> usize {
     ((per_thread / CELL_BYTES) as usize).clamp(CACHE_CELLS.0, CACHE_CELLS.1)
 }
 
-/// The cubes of one type that a thread keeps: where to put the next, and each as (the Planet's id,
-/// the kind's number, the cube, what was made).
-struct Kept<T> {
+/// What a thread keeps, one ring for every kind and every type of cube: the next place to put one,
+/// and each as (the Planet's id, the kind's number, the cube, what was made, with its type). One
+/// ring, so the budget of [`cache_cells`] is what a thread keeps in all, not for each type.
+struct Kept {
     next: usize,
-    entries: Vec<(u64, u8, [i32; 3], Arc<T>)>,
+    entries: Vec<Cube>,
 }
 
-impl<T> Kept<T> {
-    fn find(&self, planet: u64, kind: u8, cell: [i32; 3]) -> Option<Arc<T>> {
-        self.entries
-            .iter()
-            .find(|e| e.0 == planet && e.1 == kind && e.2 == cell)
-            .map(|e| e.3.clone())
+/// One kept cube. See [`Kept`].
+type Cube = (u64, u8, [i32; 3], TypeId, Arc<dyn Any + Send + Sync>);
+
+impl Kept {
+    fn find<T: Send + Sync + 'static>(
+        &self,
+        planet: u64,
+        kind: u8,
+        cell: [i32; 3],
+    ) -> Option<Arc<T>> {
+        let id = TypeId::of::<T>();
+        let found = (self.entries.iter())
+            .find(|e| e.0 == planet && e.1 == kind && e.2 == cell && e.3 == id)?;
+        found.4.clone().downcast::<T>().ok()
     }
 
-    /// Keeps `made`, the oldest entry replaced first once there are `capacity`.
-    fn keep(&mut self, capacity: usize, planet: u64, kind: u8, cell: [i32; 3], made: Arc<T>) {
-        let entry = (planet, kind, cell, made);
+    /// Keeps `made`, the oldest entry replaced first once there are `capacity` in all.
+    fn keep<T: Send + Sync + 'static>(
+        &mut self,
+        capacity: usize,
+        planet: u64,
+        kind: u8,
+        cell: [i32; 3],
+        made: Arc<T>,
+    ) {
+        let entry = (planet, kind, cell, TypeId::of::<T>(), made as Arc<_>);
         if self.entries.len() < capacity {
             self.entries.push(entry);
         } else {
@@ -357,61 +373,45 @@ impl<T> Kept<T> {
     }
 }
 
-type KeptByType = Vec<(TypeId, Box<dyn Any>)>;
-
 thread_local! {
-    /// The cubes this thread made or asked for last, by what they hold. It only saves work: a cube
-    /// is the same however it is got.
-    static KEPT: RefCell<KeptByType> = const { RefCell::new(Vec::new()) };
+    /// The cubes this thread made or asked for last, of every kind. It only saves work: a cube is
+    /// the same however it is got.
+    static KEPT: RefCell<Kept> = const { RefCell::new(Kept { next: 0, entries: Vec::new() }) };
 }
 
-/// The most cubes a thread keeps: [`cache_cells`] of this machine's profile, read once.
+/// The most cubes a thread keeps, in all: [`cache_cells`] of this machine's profile, read once.
 fn capacity() -> usize {
     static CAPACITY: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CAPACITY.get_or_init(|| cache_cells(&machine::profile()))
 }
 
-fn with_kept<T: 'static, R>(f: impl FnOnce(&mut Kept<T>) -> R) -> R {
-    KEPT.with(|all| {
-        let mut all = all.borrow_mut();
-        let id = TypeId::of::<T>();
-        let at = all.iter().position(|(t, _)| *t == id).unwrap_or_else(|| {
-            let empty: Kept<T> = Kept {
-                next: 0,
-                entries: Vec::new(),
-            };
-            all.push((id, Box::new(empty)));
-            all.len() - 1
-        });
-        f(all[at]
-            .1
-            .downcast_mut::<Kept<T>>()
-            .expect("an entry is of the type that its id says"))
-    })
-}
-
 /// The cube `cell` of the kind numbered `kind` of the Planet `planet`, from this thread's kept
-/// cubes, or made by `make` and kept (the oldest thrown out once there are [`cache_cells`]). The
-/// cube is the same either way: `make` must be a function of the seed and the cube alone.
+/// cubes, or made by `make` and kept (the oldest thrown out once the thread keeps [`cache_cells`]
+/// cubes in all, of every kind and type). The cube is the same either way: `make` must be a
+/// function of the seed and the cube alone.
 pub fn cached<T: Send + Sync + 'static>(
     planet: u64,
     kind: u8,
     cell: [i32; 3],
     make: impl FnOnce() -> T,
 ) -> Arc<T> {
-    if let Some(kept) = with_kept::<T, _>(|kept| kept.find(planet, kind, cell)) {
+    if let Some(kept) = KEPT.with(|k| k.borrow().find::<T>(planet, kind, cell)) {
         return kept;
     }
+    // `make` may itself ask for a cube: the borrow is not held across it.
     let made = Arc::new(make());
     let capacity = capacity();
-    with_kept::<T, _>(|kept| kept.keep(capacity, planet, kind, cell, made.clone()));
+    KEPT.with(|k| {
+        k.borrow_mut()
+            .keep(capacity, planet, kind, cell, made.clone())
+    });
     made
 }
 
-/// How many cubes of `T` this thread keeps now: for the tests.
+/// How many cubes this thread keeps now, of every type: for the tests.
 #[cfg(test)]
-pub(crate) fn kept_now<T: 'static>() -> usize {
-    with_kept::<T, _>(|kept| kept.entries.len())
+pub(crate) fn kept_now() -> usize {
+    KEPT.with(|k| k.borrow().entries.len())
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -672,6 +672,11 @@ pub fn allowed_near(kind: &dyn Kind, map: &WorldMap, directions: &[[f64; 3]], gr
     let margin = (grow / edge).ceil() + 1.0;
     let (i0, i1) = ((x.0 - margin).floor() as i32, (x.1 + margin).floor() as i32);
     let (j0, j1) = ((y.0 - margin).floor() as i32, (y.1 + margin).floor() as i32);
+    // A box wider than the limit is not read texel by texel: the scan is of its width squared, and
+    // the answer that holds for any map is "allowed".
+    if i1 - i0 >= MAX_BOX_TEXELS || j1 - j0 >= MAX_BOX_TEXELS {
+        return true;
+    }
     if i0 < 0 || j0 < 0 || i1 >= size || j1 >= size {
         return true;
     }
@@ -689,9 +694,16 @@ pub fn allowed_near(kind: &dyn Kind, map: &WorldMap, directions: &[[f64; 3]], gr
     })
 }
 
+/// The widest box, in texels, that [`allowed_near`] reads the map over (grown by `grow`): at most
+/// this many texels across each way, so at most 4 096 reads of the map a call, however wide the
+/// box. A wider box takes the kind to be allowed in it, which is a bound still, so a Formation of a
+/// long reach (#302) widens a region's box and costs no more reads. On the game's map (2 048
+/// texels a face, a texel about 3 100 Voxels) the limit is a box of about 200 000 Voxels, 10 km.
+pub const MAX_BOX_TEXELS: i32 = 64;
+
 /// The least a texel is across, as a share of the radius over the map's size in texels: a texel is
 /// about `pi / 2 * 2 / 3` of that at the narrowest (`WorldMap::texel_area`).
-const TEXEL_EDGE: f64 = 1.0;
+pub(crate) const TEXEL_EDGE: f64 = 1.0;
 
 #[cfg(test)]
 pub(crate) mod testing;

@@ -1870,6 +1870,23 @@ impl Tracer {
         self.encode_upscaled_adapting(device, queue, profiler, encoder, camera, sun, target, rate);
     }
 
+    /// [`Tracer::encode_upscaled`] with the exposure moving `rate` of the way to its settled value
+    /// (1: at once).
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_upscaled_at_rate(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        camera: &Camera,
+        sun: &Sun,
+        target: &Target,
+        rate: f32,
+    ) {
+        self.encode_upscaled_adapting(device, queue, profiler, encoder, camera, sun, target, rate);
+    }
+
     /// [`Tracer::encode_upscaled`], with the exposure moving `rate` of the way to its settled value.
     #[allow(clippy::too_many_arguments)]
     fn encode_upscaled_adapting(

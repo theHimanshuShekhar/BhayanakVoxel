@@ -117,6 +117,7 @@ const _: () = assert!(ROUGH_CELL.count_ones() == 1);
 const SALT: u64 = 0xca5e_5bad_d00d_1e55;
 const ROUGH_SALT: u64 = 0x2545_f491_4f6c_dd1d;
 const SYSTEM_SALT: u64 = 0x5157_e11a_ce00_0001;
+const DENSITY_SALT: u64 = 0xde45_17c0_ffee_0003;
 
 /// A piece of tunnel: a segment from `a` to `b`, in Voxels from the Planet's centre, with the
 /// radius `ra` at one end and `rb` at the other, linearly between.
@@ -264,9 +265,23 @@ pub struct Caves {
 }
 
 /// How much of the tubes a place allows: its Biome row's density, if it lists the kind (none does
-/// yet), else all of it, as the caves were before allowances (#297).
+/// yet), else all of it, as the caves were before allowances (#297). It is a density: the share of
+/// the tries at a system that [`system_is_allowed`] lets grow, not a switch.
 fn allowance(ground: &Ground<'_>) -> f64 {
     ground.density.unwrap_or(1.0)
+}
+
+/// Whether the try `attempt` in `cube` grows a system where the ground allows `density` of them:
+/// a draw in `[0, 1)` from its own hash of the seed, the cube and the try (so that the walk's
+/// stream of numbers is as it was) is under `density`. 1 allows every try and 0 none, so a place
+/// with no row for the kind is as the caves were before allowances; between, the share of tries
+/// that grow one is the density.
+pub(crate) fn system_is_allowed(seed: u64, cube: [i32; 3], attempt: u64, density: f64) -> bool {
+    let draw = hash(
+        seed ^ SALT ^ DENSITY_SALT ^ attempt.wrapping_mul(0xd6e8_feb8_6659_fd93),
+        cube,
+    ) >> 11;
+    (draw as f64) * (1.0 / 9_007_199_254_740_992.0) < density
 }
 
 impl Kind for Caves {
@@ -464,8 +479,10 @@ fn grow(
     if elevation < f64::from(SEA_LEVEL) || !ANCHOR_DEPTH.contains(&depth) {
         return;
     }
-    // The kind's allowance at the anchor, from the world map: none, no system.
-    if allowance(&Ground::new(map, TUBES, up)) <= 0.0 {
+    // The kind's allowance at the anchor, from the world map, is the density of systems there: the
+    // share of the tries that grow one (all of them at 1, none at 0), not a switch.
+    let density = allowance(&Ground::new(map, TUBES, up));
+    if !system_is_allowed(seed, cube, attempt, density) {
         return;
     }
     let (ahead, aside) = tangents(up);
@@ -723,6 +740,41 @@ fn segments_distance2((p1, q1): ([f64; 3], [f64; 3]), (p2, q2): ([f64; 3], [f64;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_density_is_the_share_of_tries_that_grow_a_system_and_not_a_switch() {
+        let seed = 0xB4A7_A9AC;
+        let tries = 4000;
+        let cubes: Vec<[i32; 3]> = (0..tries).map(|i| [i % 20 - 10, i / 20 - 100, 3]).collect();
+        let share = |density: f64| {
+            let allowed = (cubes.iter())
+                .zip(0u64..)
+                .filter(|(cube, attempt)| system_is_allowed(seed, **cube, attempt % 3, density))
+                .count();
+            allowed as f64 / tries as f64
+        };
+        assert_eq!(share(0.0), 0.0, "none at 0");
+        assert_eq!(share(1.0), 1.0, "every try at 1");
+        for density in [0.1, 0.25, 0.5, 0.9] {
+            let got = share(density);
+            assert!(
+                (got - density).abs() < 0.03,
+                "a density of {density} grows systems in {got} of the tries"
+            );
+        }
+        // A thinner place keeps a subset of a denser place's systems, and the draw is a function
+        // of the seed, the cube and the try alone.
+        for (i, &cube) in cubes.iter().enumerate() {
+            let attempt = i as u64 % 3;
+            assert_eq!(
+                system_is_allowed(seed, cube, attempt, 0.4),
+                system_is_allowed(seed, cube, attempt, 0.4)
+            );
+            if system_is_allowed(seed, cube, attempt, 0.4) {
+                assert!(system_is_allowed(seed, cube, attempt, 0.6));
+            }
+        }
+    }
 
     fn dice(seed: u64) -> Dice {
         Dice {

@@ -47,6 +47,7 @@ use machine::{par_chunks, par_fill};
 
 pub mod cache;
 pub mod climate;
+pub mod drama;
 mod erosion;
 mod grid;
 mod landform;
@@ -54,6 +55,7 @@ mod plates;
 pub mod routing;
 
 pub use crate::biomes::BiomeId;
+pub use drama::Strength;
 pub use erosion::{Change, ErosionMode, StreamParts};
 pub use routing::{NO_LAKE, NO_RECEIVER};
 
@@ -359,8 +361,8 @@ pub struct ElevationCell {
     a: [[f64; 3]; 4],
     /// The Biome and temperature byte of the same four texels (#294).
     biomes: [(BiomeId, u8); 4],
-    /// A texel's nominal width in Voxels (the slope's run).
-    chord: f64,
+    /// The slope of the same four texels ([`WorldMap::texel_steepness`]).
+    steepness: [f64; 4],
 }
 
 /// What the ground of a point of the map is made of (#294): the Biomes of the four texels whose
@@ -377,8 +379,10 @@ pub struct Blend {
     pub weights: [f64; 4],
     /// The temperature at the point, in degrees Celsius: the four texels' interpolated.
     pub temperature: f64,
-    /// The slope of the map's elevation at the point: the gradient of the bilinear elevation over
-    /// a texel's nominal width (rise over run, as the build's `slope` makes the texels' own).
+    /// The slope of the map's elevation at the point: the four texels' central-difference slope
+    /// ([`WorldMap::texel_steepness`]) blended bilinearly, so it is continuous across the texels'
+    /// borders (the gradient of the bilinear elevation jumps at them: a rule that reads it, the
+    /// bare rock of #383, drew the texel grid as squares).
     pub slope: f64,
 }
 
@@ -461,7 +465,8 @@ impl CellBox {
 }
 
 /// A texel as the ground blend reads it: its fields, Biome and temperature byte.
-type Corner = ([f64; 3], BiomeId, u8);
+/// and the slope of the ground there.
+type Corner = ([f64; 3], BiomeId, u8, f64);
 
 /// What the bilinear weight of a texel falls short by before it counts in the mix of Biomes: a
 /// texel weighs `max(0, w - BLEND_FLOOR)` (then the four are scaled to sum to 1). The Biomes
@@ -490,7 +495,7 @@ fn kept_weights(fx: f64, fy: f64) -> [f64; 4] {
 }
 
 impl Blend {
-    fn new(corners: [Corner; 4], fx: f64, fy: f64, chord: f64) -> Blend {
+    fn new(corners: [Corner; 4], fx: f64, fy: f64) -> Blend {
         let bilinear = bilinear_weights(fx, fy);
         let byte: f64 = bilinear
             .iter()
@@ -499,18 +504,14 @@ impl Blend {
             .sum();
         let kept = kept_weights(fx, fy);
         let total: f64 = kept.iter().sum();
-        let [e00, e10, e01, e11] = corners.map(|c| c.0[0]);
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-        let (dx, dy) = (
-            lerp(e10 - e00, e11 - e01, fy),
-            lerp(e01 - e00, e11 - e10, fx),
-        );
+        let [s00, s10, s01, s11] = corners.map(|c| c.3);
         Blend {
             biomes: corners.map(|c| c.1),
             weights: kept.map(|w| w / total),
             temperature: biomes::TEMPERATURE_MIN
                 + byte * (biomes::TEMPERATURE_MAX - biomes::TEMPERATURE_MIN) / 255.0,
-            slope: (dx * dx + dy * dy).sqrt() / chord,
+            slope: lerp(lerp(s00, s10, fx), lerp(s01, s11, fx), fy),
         }
     }
 }
@@ -537,14 +538,21 @@ impl ElevationCell {
         let [a00, a10, a01, a11] = self.a;
         let [elevation, rough, drainage] =
             std::array::from_fn(|k| lerp(lerp(a00[k], a10[k], fx), lerp(a01[k], a11[k], fx), fy));
-        let corners = std::array::from_fn(|k| (self.a[k], self.biomes[k].0, self.biomes[k].1));
+        let corners = std::array::from_fn(|k| {
+            (
+                self.a[k],
+                self.biomes[k].0,
+                self.biomes[k].1,
+                self.steepness[k],
+            )
+        });
         Some((
             Fields {
                 elevation,
                 rough,
                 drainage,
             },
-            Blend::new(corners, fx, fy, self.chord),
+            Blend::new(corners, fx, fy),
         ))
     }
 }
@@ -603,6 +611,10 @@ pub struct WorldMap {
     /// and trench over [`PEAK`] and [`TRENCH`]): both exactly 1.0 for the default relief, so that
     /// reading is bit for bit what it was.
     stretch: (f64, f64),
+    /// The preset of the relief's drama this map was built with (#383): its talus is in the
+    /// texels, and the ridged layer and the bare rock read the rest from here. Not stored: the
+    /// cache's key holds the process's (`drama::key`), so a loaded map is the process's.
+    drama: Strength,
     /// Face by face, each row by row (`i` fastest).
     texels: Vec<Texel>,
     /// The texels with a river or a lake within [`WET_REACH`] texels: derived from the texels
@@ -659,7 +671,28 @@ impl WorldMap {
         radius: i32,
         threads: usize,
     ) -> (WorldMap, BuildTimes) {
-        Self::generate_on(seed, size, radius, threads, ErosionMode::DEFAULT)
+        Self::generate_on(
+            seed,
+            size,
+            radius,
+            threads,
+            ErosionMode::DEFAULT,
+            drama::current(),
+        )
+    }
+
+    /// [`WorldMap::with_threads`] with another preset of the relief's drama (#383) than the
+    /// process's (`BHAYANAK_RELIEF`): for the tests that hold every preset to its bounds (the
+    /// `world_map` example reads the process's, and says it). The map carries it ([`WorldMap::drama`]) and everything made from
+    /// it reads it there.
+    pub fn with_drama(
+        seed: u64,
+        size: u32,
+        radius: i32,
+        threads: usize,
+        strength: Strength,
+    ) -> (WorldMap, BuildTimes) {
+        Self::generate_on(seed, size, radius, threads, ErosionMode::DEFAULT, strength)
     }
 
     /// [`WorldMap::with_threads`] with another way to run the stream-power erosion (#291): for
@@ -671,7 +704,7 @@ impl WorldMap {
         threads: usize,
         mode: ErosionMode,
     ) -> (WorldMap, BuildTimes) {
-        Self::generate_on(seed, size, radius, threads, mode)
+        Self::generate_on(seed, size, radius, threads, mode, drama::current())
     }
 
     fn generate_on(
@@ -680,6 +713,7 @@ impl WorldMap {
         radius: i32,
         threads: usize,
         mode: ErosionMode,
+        strength: Strength,
     ) -> (WorldMap, BuildTimes) {
         assert!(size > 0, "a world map needs at least one texel");
         assert!(
@@ -712,9 +746,11 @@ impl WorldMap {
         let weights = area_weights(size, threads);
         let (mut eroded, stream_parts) =
             erosion::run(&base, &uplift, size, &weights, threads, mode);
-        drop(uplift);
         let stream_took = lap();
-        erode(&mut eroded, size, units, threads);
+        let young = youth(&eroded, &uplift, threads);
+        erode(&mut eroded, size, units, threads, &young, strength.look());
+        drop(uplift);
+        drop(young);
         let erode_took = lap();
         let blank = Texel {
             elevation: 0,
@@ -810,6 +846,7 @@ impl WorldMap {
             radius,
             relief: Relief::DEFAULT,
             stretch: (1.0, 1.0),
+            drama: strength,
             river,
             wet,
             texels,
@@ -844,6 +881,11 @@ impl WorldMap {
             f64::from(relief.trench) / f64::from(TRENCH),
         );
         self
+    }
+
+    /// The preset of the relief's drama this map was built with (#383).
+    pub fn drama(&self) -> Strength {
+        self.drama
     }
 
     /// How far above and below sea level the ground of this map goes.
@@ -1079,7 +1121,18 @@ impl WorldMap {
             self.fields_beyond(face, i, j),
             texel.biome,
             texel.temperature,
+            self.texel_steepness(face, i, j),
         )
+    }
+
+    /// The slope at the centre of texel `(i, j)` of `face` (either may be one beyond its edge): the
+    /// central differences of the elevation along the face's axes over a texel's nominal width,
+    /// rise over run. The corners of a [`Blend`] carry it, so the slope that rules read is
+    /// continuous across a texel's border (#383).
+    fn texel_steepness(&self, face: usize, i: i32, j: i32) -> f64 {
+        let at = |di: i32, dj: i32| self.fields_beyond(face, i + di, j + dj)[0];
+        let (dx, dy) = ((at(1, 0) - at(-1, 0)) * 0.5, (at(0, 1) - at(0, -1)) * 0.5);
+        (dx * dx + dy * dy).sqrt() / self.chord()
     }
 
     /// What the ground of the ray from the Planet's centre along `direction` is made of, and the
@@ -1101,7 +1154,7 @@ impl WorldMap {
                 rough,
                 drainage,
             },
-            Blend::new(corners, fx, fy, self.chord()),
+            Blend::new(corners, fx, fy),
         )
     }
 
@@ -1137,7 +1190,6 @@ impl WorldMap {
             steepest: 0.0,
             cell: None,
         };
-        let chord = self.chord();
         let corner = |i, j| self.corner_beyond(face, i, j);
         for j in j0..=j1 {
             for i in i0..=i1 {
@@ -1169,10 +1221,8 @@ impl WorldMap {
                     }
                     set.coldest = set.coldest.min(biomes::temperature_celsius(c.2));
                 }
-                // A bilinear cell's gradient is at most the greater difference along each axis.
-                let dx = (c10.0[0] - c00.0[0]).abs().max((c11.0[0] - c01.0[0]).abs());
-                let dy = (c01.0[0] - c00.0[0]).abs().max((c11.0[0] - c10.0[0]).abs());
-                set.steepest = set.steepest.max((dx * dx + dy * dy).sqrt() / chord);
+                // The blended slope is at most the greatest of the four corners'.
+                set.steepest = set.steepest.max(c00.3.max(c10.3).max(c01.3).max(c11.3));
             }
         }
         // In one cell and small in it, the weights of its Biomes are bounded by those at the
@@ -1365,10 +1415,11 @@ impl WorldMap {
                 j: j0,
                 a: [a00, a10, a01, a11],
                 biomes: [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| {
-                    let (_, biome, temperature) = self.corner_beyond(face, i0 + di, j0 + dj);
+                    let (_, biome, temperature, _) = self.corner_beyond(face, i0 + di, j0 + dj);
                     (biome, temperature)
                 }),
-                chord: self.chord(),
+                steepness: [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .map(|(di, dj)| self.texel_steepness(face, i0 + di, j0 + dj)),
             }
         })
     }
@@ -1688,12 +1739,30 @@ fn area_weights(size: u32, threads: usize) -> Vec<u32> {
     weights
 }
 
+/// How young the ground of each texel is (`drama::young`, 0 to 255), from its height after the
+/// stream power erosion and the plates' uplift there (#383): high ground is young, most of all in a
+/// collision belt, and the thermal pass lets it stand steeper.
+fn youth(eroded: &[i16], uplift: &[u8], threads: usize) -> Vec<u8> {
+    let per_metre = ELEVATION_UNITS_PER_METRE;
+    let mut young = vec![0u8; eroded.len()];
+    par_fill(&mut young, PIECE, threads, |index| {
+        drama::young(uplift[index], i32::from(eroded[index]) / per_metre)
+    });
+    young
+}
+
 /// Thermal erosion: each texel sheds an eighth of its height over the talus to each lower
 /// neighbour, and gains the same from each higher one, so material only moves. Every step reads
 /// the last step's heights and writes new ones, so the order of texels does not matter. The
 /// number of steps and the talus scale with the texel size, so the slope limit is the same at
 /// every size, but a coarse map is not a small copy of a fine one: material spreads about
 /// `sqrt(size / 16)` texels, and the amounts moved differ.
+///
+/// **The talus follows the land** (#383): a texel has the talus of its youth (`young`, from
+/// `drama::young`): today's 0.2 on the plains and the lowland, and the preset's (`look`: 0.45, 0.7
+/// or 1.0) on the high ground, most of all in a collision belt. Two
+/// neighbours trade at the greater of their two talus, the same from either side, so that what one
+/// sheds the other gains and material still only moves, and a range's face stands down to its foot.
 ///
 /// A step is `size / 16` of them over the whole map, 128 at the real size, so it is most of the
 /// build: the texels away from a face's edge, which are nearly all, read their neighbours by
@@ -1702,12 +1771,22 @@ fn area_weights(size: u32, threads: usize) -> Vec<u32> {
 ///
 /// It is the slope limit after the stream power erosion of #291 (`world_map/erosion.rs`), which
 /// carves the valleys: this pass only keeps what that left from standing steeper than the talus.
-fn erode(heights: &mut Vec<i16>, size: u32, radius_units: i32, threads: usize) {
-    // A slope of 0.2 (11 degrees) across one texel, which is a quarter of the circumference of
-    // sea level (pi / 2 of the radius, in the heights' own units) divided by `size`, wide.
+fn erode(
+    heights: &mut Vec<i16>,
+    size: u32,
+    radius_units: i32,
+    threads: usize,
+    young: &[u8],
+    look: &drama::Look,
+) {
+    // A slope of 1 across one texel, which is a quarter of the circumference of sea level (pi / 2
+    // of the radius, in the heights' own units) divided by `size`, wide. The talus of each youth
+    // is its slope in thousandths of that: 0.2 (11 degrees) is today's.
     let quarter = i64::from(radius_units) * 1_570_796 / 1_000_000;
-    let talus = (quarter / i64::from(size)) as i32 / 5;
-    let moved = |from: i32, to: i32| (from - to - talus).max(0) / 8;
+    let run = quarter / i64::from(size);
+    let talus_of: [i32; 256] =
+        std::array::from_fn(|y| (run * look.talus_milli_of(y as u8) / 1000) as i32);
+    let moved = |from: i32, to: i32, talus: i32| (from - to - talus).max(0) / 8;
     let width = size as usize;
     let mut next = vec![0i16; heights.len()];
     for _ in 0..size / 16 {
@@ -1719,24 +1798,23 @@ fn erode(heights: &mut Vec<i16>, size: u32, radius_units: i32, threads: usize) {
             for (k, slot) in chunk.iter_mut().enumerate() {
                 let index = from + k;
                 let here = i32::from(last[index]);
+                let talus_here = talus_of[usize::from(young[index])];
                 let around = if i > 0 && j > 0 && i + 1 < size && j + 1 < size {
-                    [
-                        last[index - 1],
-                        last[index + 1],
-                        last[index - width],
-                        last[index + width],
-                    ]
+                    [index - 1, index + 1, index - width, index + width]
                 } else {
                     [0, 1, 2, 3].map(|side| {
                         let (f, i, j) = step(size, face, i, j, side);
-                        last[join(size, f, i, j)]
+                        join(size, f, i, j)
                     })
                 };
                 let (mut shed, mut gained) = (0, 0);
                 for n in around {
-                    let n = i32::from(n);
-                    shed += moved(here, n);
-                    gained += moved(n, here);
+                    let (height, talus) = (
+                        i32::from(last[n]),
+                        talus_here.max(talus_of[usize::from(young[n])]),
+                    );
+                    shed += moved(here, height, talus);
+                    gained += moved(height, here, talus);
                 }
                 *slot = (here - shed + gained) as i16;
                 i += 1;
@@ -1795,10 +1873,12 @@ fn roughness(slope: f64, biome: f64, family: Family, drainage: u8) -> u8 {
 /// 2.5 km at 2048. A wall is the ground's rise at exactly this many texels from the channel, on
 /// both sides, along one of four axes (the two of the grid and its two diagonals), the greatest of
 /// the four lesser rises: not the greatest rise within the reach. The thermal pass before the
-/// classification keeps the slope under 0.2, which is 49 m a texel along an axis, so a wall of
-/// [`CANYON_WALLS`] along an axis is at least 3 texels away and the diagonals' are farther, a
-/// wider cut than the first reach of 4 (#291 review: only the diagonals could ever qualify, and
-/// the canyon family was 0.04% of the land).
+/// classification keeps the slope under 0.2 on the old ground, which is 49 m a texel along an
+/// axis, so a wall of [`CANYON_WALLS`] along an axis is at least 3 texels away there and the
+/// diagonals' are farther, a wider cut than the first reach of 4 (#291 review: only the diagonals
+/// could ever qualify, and the canyon family was 0.04% of the land). The young ground's talus is
+/// the preset's (#383: up to 1.0, 245 m a texel at 2048, in `drama::Look::talus_milli`), so a
+/// wall can be nearer than that in a range, which the reach of 10 still sees.
 pub const WALL_REACH: usize = 10;
 /// The drainage (16 x log2 of the texels) at which a texel is in a channel that a valley or a canyon
 /// can be: 96 is 64 texels and 112 is 128.
@@ -1999,12 +2079,12 @@ mod tests {
     /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
     /// multiple of a piece's rows, so that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0x124b_1b8a_80e8_9452),
-        (SEED, 128, TEST_RADIUS, 0x2109_d85a_dfea_98f6),
-        (SEED, 256, TEST_RADIUS, 0x8ffa_312f_1a68_2869),
-        (7, 100, TEST_RADIUS, 0x4dc7_f0ba_c138_2ed6),
-        (SEED, 100, WORLD_RADIUS, 0xf2fe_9022_73a6_2884),
-        (7, 64, WORLD_RADIUS / 2, 0x9f2e_4adb_f675_1aaa),
+        (SEED, 64, TEST_RADIUS, 0x97f6_9b47_9114_c27d),
+        (SEED, 128, TEST_RADIUS, 0x3732_2c76_488c_e835),
+        (SEED, 256, TEST_RADIUS, 0xfa51_a459_2f50_9a77),
+        (7, 100, TEST_RADIUS, 0x0c36_1aa0_162b_83bc),
+        (SEED, 100, WORLD_RADIUS, 0x6fc3_55d0_73d7_7a50),
+        (7, 64, WORLD_RADIUS / 2, 0xdf37_ee02_9d26_3b0b),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are
@@ -2088,6 +2168,172 @@ mod tests {
         );
         eprintln!(
             "{starts} starts, {downstream} texels downstream of one that do not start, {shortfall} edges to a texel that drains less"
+        );
+    }
+
+    /// The thermal pass's talus follows the land (#383): a cliff in ground that is young stands
+    /// where the same cliff in ground that is not is cut down, the heights' sum is the same
+    /// (material only moves), and the pass is the same at 1, 4 and all threads.
+    #[test]
+    fn the_talus_follows_the_land_and_material_only_moves() {
+        let size = 64u32;
+        let units = unit_radius(TEST_RADIUS);
+        let run = (i64::from(units) * 1_570_796 / 1_000_000 / i64::from(size)) as i32;
+        // A cliff of 6 runs along the middle of every face (a slope of 6), over a plain.
+        let cliff: Vec<i16> = (0..6 * (size as usize).pow(2))
+            .map(|k| {
+                let (_, i, _) = split(size, k);
+                if i >= size / 2 { (6 * run) as i16 } else { 0 }
+            })
+            .collect();
+        let look = Strength::Strong.look();
+        let sum = |h: &[i16]| h.iter().map(|&x| i64::from(x)).sum::<i64>();
+        let steepest = |h: &[i16]| {
+            (0..h.len())
+                .map(|k| {
+                    let (f, i, j) = split(size, k);
+                    let (g, a, b) = step(size, f, i, j, 1);
+                    (i32::from(h[k]) - i32::from(h[join(size, g, a, b)])).abs()
+                })
+                .max()
+                .unwrap()
+        };
+        let run_on = |young: u8, threads: usize| {
+            let mut h = cliff.clone();
+            let ages = vec![young; h.len()];
+            erode(&mut h, size, units, threads, &ages, look);
+            h
+        };
+        let (plain, young) = (run_on(0, 4), run_on(255, 4));
+        assert_eq!(sum(&plain), sum(&cliff));
+        assert_eq!(sum(&young), sum(&cliff));
+        // The plain's cliff is cut down further than the young ground's, which keeps more of it.
+        assert!(
+            steepest(&plain) < steepest(&young),
+            "{} {}",
+            steepest(&plain),
+            steepest(&young)
+        );
+        assert!(steepest(&young) <= 6 * run);
+        // Where the two meet, material moves at the greater talus, from either side: the sum holds.
+        let mixed: Vec<u8> = (0..cliff.len())
+            .map(|k| if split(size, k).2 < size / 2 { 0 } else { 255 })
+            .collect();
+        let mut h = cliff.clone();
+        erode(&mut h, size, units, 4, &mixed, look);
+        assert_eq!(sum(&h), sum(&cliff));
+        for threads in [1, machine::threads()] {
+            let mut again = cliff.clone();
+            erode(&mut again, size, units, threads, &mixed, look);
+            assert_eq!(again, h, "{threads} threads");
+        }
+    }
+
+    /// The presets are three maps of the one land, with the
+    /// young ground steeper the stronger the preset, and each is its own map in the cache's key.
+    #[test]
+    fn the_presets_steepen_the_land_and_stay_the_same_map_otherwise() {
+        let maps = Strength::ALL.map(|s| WorldMap::with_drama(SEED, 128, TEST_RADIUS, 4, s).0);
+        let slope_share = |m: &WorldMap, over: f64| {
+            let units =
+                f64::from(m.radius()) * f64::from(ELEVATION_UNITS_PER_METRE) / VOXELS_PER_METRE;
+            let run = units * std::f64::consts::FRAC_PI_2 / f64::from(m.size());
+            let (mut land, mut steep) = (0usize, 0usize);
+            for (f, i, j, t) in all_texels(m) {
+                if t.is_ocean() {
+                    continue;
+                }
+                let rise = (0..4)
+                    .map(|side| {
+                        let (g, a, b) = m.neighbour(f, i, j, side);
+                        (i32::from(t.elevation) - i32::from(m.texel(g, a, b).elevation)).abs()
+                    })
+                    .max()
+                    .unwrap();
+                land += 1;
+                steep += usize::from(f64::from(rise) / run > over);
+            }
+            steep as f64 / land as f64
+        };
+        let shares = maps.each_ref().map(|m| slope_share(m, 0.7));
+        assert!(
+            shares[0] < shares[1] && shares[1] < shares[2],
+            "steeper with each preset: {shares:?}"
+        );
+        // The sea is the same to within the coast, which the pass moves a few texels.
+        let ocean = |m: &WorldMap| all_texels(m).filter(|t| t.3.is_ocean()).count() as i64;
+        assert!((ocean(&maps[0]) - ocean(&maps[2])).abs() < 200);
+        let hashes = maps.each_ref().map(WorldMap::content_hash);
+        assert!(hashes[0] != hashes[1] && hashes[1] != hashes[2]);
+        assert_eq!(maps[1].drama(), Strength::Medium);
+        // The map every other test makes is the process's (`strong` unless it is set).
+        assert_eq!(map().drama(), drama::current());
+    }
+
+    /// The slope that the ground's rules read (the bare rock of #383 is cut by it) does not step
+    /// across a texel's border: on the steepest ground, the two sides of a line through texel
+    /// centres, a thousandth of a texel (a few Voxels at the real map's texel, and under one
+    /// at 245 m) apart, differ by what the slope changes in that distance and no more. It was the
+    /// gradient of the bilinear elevation, which steps there by what the land rises more in the
+    /// next texel than in this one (up to 0.5 on the strong ground), and the rock showed the grid
+    /// as squares of a texel. The test also reads that old measure at the same places, so that it
+    /// is known to see the step it is about.
+    #[test]
+    fn the_slope_the_rock_reads_does_not_step_across_a_texel_border() {
+        let map = map();
+        let size = map.size();
+        let mut steep: Vec<(f64, usize, u32, u32)> = all_texels(map)
+            .filter(|t| !t.3.is_ocean() && t.1 > 2 && t.2 > 2 && t.1 + 3 < size && t.2 + 3 < size)
+            .map(|(f, i, j, _)| {
+                let d = map.texel_direction(f, i, j);
+                (map.fields_and_blend_at(d).1.slope, f, i, j)
+            })
+            .collect();
+        steep.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then((a.1, a.2, a.3).cmp(&(b.1, b.2, b.3)))
+        });
+        assert!(
+            steep[0].0 > 0.5,
+            "the steepest texel has a slope of {}",
+            steep[0].0
+        );
+        let eps = 0.001;
+        let chord = f64::from(map.radius()) * std::f64::consts::FRAC_PI_2 / f64::from(size);
+        let (mut worst, mut old_worst) = (0.0_f64, 0.0_f64);
+        for &(_, f, i, j) in steep.iter().take(300) {
+            let (fi, fj) = (f64::from(i), f64::from(j));
+            for (a, b) in [
+                ((fi - eps, fj + 0.5), (fi + eps, fj + 0.5)),
+                ((fi + 0.5, fj - eps), (fi + 0.5, fj + eps)),
+                ((fi - eps, fj), (fi + eps, fj)),
+                ((fi, fj - eps), (fi, fj + eps)),
+            ] {
+                let slope =
+                    |(x, y): (f64, f64)| map.fields_and_blend_at(map.node_of(f, x, y)).1.slope;
+                worst = worst.max((slope(a) - slope(b)).abs());
+                // The old measure: the gradient of the bilinear elevation in the cell.
+                let gradient = |(x, y): (f64, f64)| {
+                    let (x, y) = (x.max(0.0), y.max(0.0));
+                    let (ci, cj) = (x.floor() as i32, y.floor() as i32);
+                    let (fx, fy) = (x - f64::from(ci), y - f64::from(cj));
+                    let e = |di: i32, dj: i32| map.fields_beyond(f, ci + di, cj + dj)[0];
+                    let (dx, dy) = (
+                        (e(1, 0) - e(0, 0)) * (1.0 - fy) + (e(1, 1) - e(0, 1)) * fy,
+                        (e(0, 1) - e(0, 0)) * (1.0 - fx) + (e(1, 1) - e(1, 0)) * fx,
+                    );
+                    (dx * dx + dy * dy).sqrt() / chord
+                };
+                old_worst = old_worst.max((gradient(a) - gradient(b)).abs());
+            }
+        }
+        assert!(
+            old_worst > 0.05,
+            "the old measure steps by {old_worst} at the places: they do not test the step"
+        );
+        assert!(
+            worst < 0.005,
+            "the slope steps by {worst} across a texel's border"
         );
     }
 

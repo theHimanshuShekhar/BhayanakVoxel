@@ -49,11 +49,14 @@ pub use caves::Tube;
 /// 16 grows the Plants (#205): trees, cacti, fallen logs and stumps in the air of the bricks of the
 /// levels up to 7, a forest's tint on the coarse ground above, and the Biomes' `plants` in
 /// `biomes.toml`.
-/// 17 makes the Formations one interface (#297): the caves are a carving kind, the texel keeps the
+/// 17 has the relief drama (#383): the thermal talus follows the land, the ridged layer is stronger,
+/// steep ground is bare rock and rivers beside steep walls get a wide skirt; the map, the ground and
+/// the water changed with it.
+/// 18 makes the Formations one interface (#297): the caves are a carving kind, the texel keeps the
 /// allowances that the Biome table does not give in place of the four `Regions` (the crystal
 /// country is the same noise, so no brick changes; the world map's hash and its cache do), and
 /// the Biome rows' `formations` are checked against the known kinds.
-pub const GENERATOR_VERSION: u32 = 17;
+pub const GENERATOR_VERSION: u32 = 18;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

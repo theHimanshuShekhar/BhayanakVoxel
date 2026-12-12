@@ -23,6 +23,7 @@
 
 use super::path::{CameraPath, Keyframe};
 
+mod at;
 #[cfg(test)]
 mod finder;
 mod run;

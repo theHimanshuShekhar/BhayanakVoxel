@@ -248,7 +248,7 @@ fn a_thread_keeps_no_more_cubes_than_the_cache_holds_and_a_cube_is_the_same_eith
         assert_eq!(*ask(cell), Marker(cell));
     }
     assert_eq!(made.get(), cells.len());
-    assert_eq!(kept_now::<Marker>(), capacity);
+    assert_eq!(kept_now(), capacity);
     // The last ones are kept: asked again, they are not made again.
     for &cell in &cells[cells.len() - capacity..] {
         let before = made.get();
@@ -258,7 +258,7 @@ fn a_thread_keeps_no_more_cubes_than_the_cache_holds_and_a_cube_is_the_same_eith
     // A cube thrown out is made again, the same.
     assert_eq!(*ask(cells[0]), Marker(cells[0]));
     assert_eq!(made.get(), cells.len() + 1);
-    assert_eq!(kept_now::<Marker>(), capacity);
+    assert_eq!(kept_now(), capacity);
     // Another Planet's, or another kind's, cube of the same place is another cube.
     let other = cached(8, 0, cells[0], || Marker([9; 3]));
     let kind = cached(8, 1, cells[0], || Marker([8; 3]));
@@ -292,4 +292,50 @@ fn a_biome_rows_density_is_what_the_kind_reads_and_crystals_stand_in_the_crystal
         }
     }
     assert!(country > 100 && elsewhere > 100, "{country} {elsewhere}");
+}
+
+/// A second type of cube, as a kind that keeps something other than the tubes' would.
+#[derive(Debug, PartialEq)]
+struct Other([i32; 3]);
+
+#[test]
+fn the_budget_is_one_for_every_type_of_cube_and_not_one_for_each() {
+    let capacity = capacity();
+    // Twice the budget of each type, asked in turn: a budget for each type would keep `2 *
+    // capacity`; one for the thread keeps `capacity`.
+    for x in 0..2 * capacity as i32 {
+        let cell = [x, 5, 5];
+        assert_eq!(*cached(21, 0, cell, || Marker(cell)), Marker(cell));
+        assert_eq!(*cached(21, 1, cell, || Other(cell)), Other(cell));
+        assert!(kept_now() <= capacity, "{} kept at {x}", kept_now());
+    }
+    assert_eq!(kept_now(), capacity);
+    // The same place of two types is two cubes, each the one that was made for its type.
+    let cell = [-9, 9, 9];
+    let marker = cached(22, 0, cell, || Marker(cell));
+    let other = cached(22, 0, cell, || Other(cell));
+    assert_eq!((&*marker, &*other), (&Marker(cell), &Other(cell)));
+    assert_eq!(*cached(22, 0, cell, || Marker([0; 3])), Marker(cell));
+    assert_eq!(*cached(22, 0, cell, || Other([0; 3])), Other(cell));
+}
+
+#[test]
+fn the_one_budget_holds_at_the_floor_and_at_the_ceiling() {
+    // The ring's size is `capacity()` of the machine's profile; its two ends are what
+    // `cache_cells` gives a machine with next to no memory and one with the most.
+    let floor = cache_cells(&profile(0, 1));
+    let ceiling = cache_cells(&profile(1024 * machine::GIB, 1));
+    assert_eq!((floor, ceiling), CACHE_CELLS);
+    for budget in [floor, ceiling] {
+        let mut kept = Kept {
+            next: 0,
+            entries: Vec::new(),
+        };
+        for x in 0..3 * budget as i32 {
+            kept.keep(budget, 1, 0, [x, 0, 0], Arc::new(Marker([x, 0, 0])));
+            kept.keep(budget, 1, 1, [x, 0, 0], Arc::new(Other([x, 0, 0])));
+            assert!(kept.entries.len() <= budget);
+        }
+        assert_eq!(kept.entries.len(), budget);
+    }
 }

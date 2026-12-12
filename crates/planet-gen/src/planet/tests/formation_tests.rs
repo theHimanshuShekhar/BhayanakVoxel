@@ -9,7 +9,9 @@
 use super::*;
 use crate::caves::Dice;
 use crate::formation::testing::{Ball, Balls};
-use crate::formation::{Context, Effect, Ground, Kind, Shape, allowed_near};
+use crate::formation::{
+    Context, Effect, Ground, Kind, MAX_BOX_TEXELS, Shape, TEXEL_EDGE, allowed_near,
+};
 
 /// The greatest radius of a ball, in Voxels: 15 m.
 const RADIUS: f64 = 300.0;
@@ -61,7 +63,7 @@ fn with(kinds: &[&Arc<Balls>]) -> Planet {
         .iter()
         .map(|&kind| -> Arc<dyn Kind> { kind.clone() })
         .collect();
-    Planet::of(planet().shared_map())
+    Planet::from_shared_map(planet().shared_map())
         .without_plants()
         .with_formations(kinds)
 }
@@ -623,4 +625,90 @@ fn the_bricks_with_formations_in_are_the_same_at_1_4_and_all_threads() {
     assert_eq!(one, bricks_hash(&planet, machine::threads().max(16)));
     // And not what the base Planet has there.
     assert_ne!(one, bricks_hash(base(), 4));
+}
+
+/// The corners of the box of edge `size` centred on the sea level over the direction `up`.
+fn box_over(planet: &Planet, up: [f64; 3], size: f64) -> Vec<[f64; 3]> {
+    let low = up.map(|c| c * planet.sea_radius() - size / 2.0);
+    let high = low.map(|c| c + size);
+    (0..8)
+        .map(|i| std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] }))
+        .collect()
+}
+
+#[test]
+fn a_box_wider_than_the_limit_is_taken_to_be_allowed_and_a_narrower_one_is_read() {
+    // A kind that no texel allows: a box that is read says no, and one that is too wide to be read
+    // says yes, a bound still. The limit is `MAX_BOX_TEXELS` texels across.
+    let never = adder(nowhere);
+    let planet = planet();
+    let map = planet.map();
+    let texel = TEXEL_EDGE * f64::from(map.radius()) / f64::from(map.size());
+    // Over the middle of a face, which a box this wide stays within.
+    let up = map.texel_direction(0, map.size() / 2, map.size() / 2);
+    let limit = f64::from(MAX_BOX_TEXELS) * texel;
+    let read = |size: f64| allowed_near(never.as_ref(), map, &box_over(planet, up, size), 0.0);
+    assert!(!read(0.25 * limit), "a quarter of the limit is read");
+    assert!(!read(0.5 * limit), "half of it is read");
+    assert!(read(2.0 * limit), "twice the limit is not");
+    assert!(read(4.0 * limit), "four times is not");
+    // The limit is on the box grown by `grow` too.
+    let grown = |grow: f64| {
+        allowed_near(
+            never.as_ref(),
+            map,
+            &box_over(planet, up, 0.25 * limit),
+            grow,
+        )
+    };
+    assert!(!grown(0.0));
+    assert!(grown(2.0 * limit));
+    // And a wide box is never less than the narrow one it holds: where the kind is allowed, the
+    // answer is yes at every width.
+    let patch = adder(anywhere);
+    for size in [0.25 * limit, limit, 4.0 * limit] {
+        assert!(allowed_near(
+            patch.as_ref(),
+            map,
+            &box_over(planet, up, size),
+            0.0
+        ));
+    }
+}
+
+#[test]
+fn a_regions_top_takes_the_reach_of_an_added_kind_where_it_is_allowed_and_holds_its_shapes() {
+    let across = f64::from(SPAWN_REACH + BRICK_SIZE) + REACH;
+    let patch = adder(anywhere);
+    let planet = with(&[&patch]);
+    let reach = patch.reach_above().max(patch.reach_aside());
+    assert!(reach > 0.0);
+    let never = with(&[&adder(nowhere)]);
+    let (land, shallow) = scenes();
+    let mut checked = 0;
+    for (ball, _) in land.iter().chain(shallow).take(10) {
+        let up = ball.centre.map(|c| c / distance(ball.centre));
+        let map = planet.map();
+        let high = map.elevation_at(up).max(0.0);
+        let spawn = up.map(|c| c * (planet.sea_radius() + high));
+        let plain = planet.sea_radius() + high + f64::from(BRICK_SIZE);
+        let base_top = base().region_top(high, spawn, across);
+        let top = planet.region_top(high, spawn, across);
+        // The base Planet's top is the brick above the highest ground and what its clusters and
+        // trees add; a kind that is allowed adds its reach to the box only if that is more.
+        assert!(base_top >= plain, "{base_top} {plain}");
+        assert_eq!(top, base_top.max(plain + reach), "{ball:?}");
+        // A kind that is allowed nowhere takes nothing.
+        assert_eq!(never.region_top(high, spawn, across), base_top);
+        // The top is above the ball that stands on the ground of the region.
+        assert!(top >= distance(ball.centre) + ball.radius, "{ball:?}");
+        checked += 1;
+    }
+    assert!(checked >= 6, "{checked} regions");
+    // The region round the spawn is as tall as its top says, so that the balls' bricks are in it:
+    // a brick over the top of the highest ball is not made.
+    let spawn = planet.spawn(SPAWN_REACH);
+    let region = planet.region(spawn, SPAWN_REACH);
+    let (high, _) = (planet.heights_near(spawn, SPAWN_REACH).1, ());
+    assert_eq!(region.top, planet.region_top(high, spawn, across));
 }

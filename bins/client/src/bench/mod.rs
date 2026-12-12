@@ -22,9 +22,9 @@ mod ground;
 #[cfg(test)]
 mod landscape;
 pub(crate) mod lookdev;
-mod path;
+pub(crate) mod path;
 mod process;
-mod realtime;
+pub(crate) mod realtime;
 mod report;
 mod rt;
 mod stats;
@@ -1234,7 +1234,7 @@ fn cave_stills(
     )
 }
 
-fn write_png(path: &Path, image: &Image) -> Result<(), Box<dyn Error>> {
+pub(crate) fn write_png(path: &Path, image: &Image) -> Result<(), Box<dyn Error>> {
     let file = BufWriter::new(
         File::create(path).map_err(|e| format!("cannot write {}: {e}", path.display()))?,
     );
