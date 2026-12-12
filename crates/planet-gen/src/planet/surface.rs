@@ -33,7 +33,7 @@
 //! * **steep ground** shows the Biome's bedrock in place of its surface and subsoil: where the
 //!   map's slope is over the preset's `rock.0`, in patches of a share that rises with the slope, and
 //!   everywhere from its `rock.1` ([`Look::rock`](crate::world_map::drama::Look::rock), #383:
-//!   0.32 and 0.65 of the default `medium`; the bands of the strata show below it, so a cliff reads
+//!   0.26 and 0.55 of the default `strong`; the bands of the strata show below it, so a cliff reads
 //!   as banded rock);
 //! * **above the snowline** (colder than 0 °C, the edge ragged by the noise, and [`SNOWLINE`]
 //!   above the sea) the top [`SNOW_DEPTH`] is snow, whatever the Biome;

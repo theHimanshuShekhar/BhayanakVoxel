@@ -88,7 +88,7 @@ fn golden_brick_hashes() {
 /// map's algorithm is the same at every size.
 const WORLD_MAP_SIZE: u32 = 128;
 
-const WORLD_MAP_HASH: u64 = 0x6358869b8f7bbec4;
+const WORLD_MAP_HASH: u64 = 0xa2cc04dbf3c8da70;
 
 #[test]
 fn golden_world_map_hash() {
@@ -195,15 +195,15 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([481727, -624664, 163397], Solid, 0xd97e511494bfdb25),
     ([481724, -624660, 163396], Solid, 0xd97e511494bfdb25),
     ([481706, -624637, 163390], Solid, 0xd97e511494bfdb25),
-    // The relief drama of #383 (the default preset, `medium`): the steepest ground of this map (a
-    // slope of 1.08 on a frozen coast, 47 degrees; it was 0.64 on the talus of 0.2) from its top to
-    // the strata, and a high rocky range, whose bedrock shows through its soil on the steep ground.
-    ([-146667, -707799, 345849], Mixed, 0x7a649a0dfb546a44),
-    ([-146666, -707799, 345849], Mixed, 0x0aeec7cfa5548fe0),
-    ([-146666, -707798, 345849], Mixed, 0xb269b9491e1d9638),
-    ([-146666, -707795, 345847], Mixed, 0x215b6c31867b8be1),
-    ([538801, -489178, 336586], Mixed, 0xf289fe60d3c528dd),
-    ([538801, -489177, 336586], Mixed, 0xa3e45ac7ec8d6837),
+    // The relief drama of #383 (the default preset, `strong`): the steepest ground of this map (a
+    // slope of 1.23, 51 degrees; it was 0.64 on the talus of 0.2) from its top to the strata, and
+    // the high range beside it (a slope of 0.79), whose bedrock shows through its soil.
+    ([470381, -641213, 158855], Mixed, 0x33098ec49f44c85f),
+    ([470381, -641212, 158854], Solid, 0x40312cd046acb525),
+    ([470380, -641212, 158854], Solid, 0x40312cd046acb525),
+    ([470379, -641210, 158854], Solid, 0x40312cd046acb525),
+    ([481638, -640222, 158609], Mixed, 0x0ddf078d8a4e692e),
+    ([481637, -640222, 158609], Mixed, 0xd2b17313353cf4fa),
     ([-280188, -526144, -554756], Mixed, 0xb1ce874a5faa63e2),
     ([-280187, -526143, -554754], Solid, 0xceeb28d52e1fe325),
     ([-280187, -526142, -554753], Solid, 0xceeb28d52e1fe325),
@@ -316,8 +316,8 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // The other Biomes, the sky above the land, the ocean, a coast and a polar sea.
     (3, [-84701, -796789, 56688], Air, 0x6ab05ef9aa8b9b25),
     (7, [-84701, -796789, 56688], Mixed, 0xe2bf8379658d6c3c),
-    (3, [-457755, -343342, -565529], Mixed, 0xad4c7e9bb4162257),
-    (7, [-457755, -343342, -565529], Mixed, 0x802c04cec468205a),
+    (3, [-457755, -343342, -565529], Solid, 0x40312cd046acb525),
+    (7, [-457755, -343342, -565529], Mixed, 0xcfb7bd64d5904ccb),
     (4, [-611036, 102746, 506424], Mixed, 0xc93819135e1c5d30),
     (3, [314837, 603520, -420435], Mixed, 0x71ab22e420313f09),
     (5, [-704585, 367558, -91987], Mixed, 0xda5976fd34cc888d),
@@ -400,9 +400,9 @@ const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [
 /// place them (sunlit slope, cave wall, room), the dice that shape them and the floats under all
 /// of it, before they are in any brick.
 const CRYSTALS_GOLDEN: [(usize, u64); 4] = [
-    (13, 0xa5ad3a4f9d8b1edc),
-    (11, 0x7db230ca7de43cda),
-    (228, 0x4f5153a419a5cb38),
+    (10, 0xc276b6ead06bcf4f),
+    (16, 0x9bc5b0043c2ee346),
+    (202, 0xd05d545ec7b3fcac),
     (128, 0x71e1685fec211244),
 ];
 
@@ -430,14 +430,14 @@ fn golden_crystal_clusters_hash() {
 #[rustfmt::skip]
 const CRYSTAL_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     // Ground clusters.
-    (0, [716905, -282050, 218117], 129, 0xc5f2bd61e43ee1db),
-    (1, [358452, -141025, 109058], 107, 0xe83d948f68b72b04),
-    (2, [179226, -70513, 54529], 17, 0x8aa3b091fff3fef0),
-    (3, [89613, -35257, 27264], 2, 0x3f0316376086ba9e),
-    (0, [-539580, 457563, -375904], 201, 0xa0f4afe5c6b9311b),
-    (1, [-269790, 228781, -187952], 113, 0xa6b5879cd1d567d1),
-    (2, [-134895, 114390, -93976], 14, 0x306436b22cd704b7),
-    (3, [-67448, 57195, -46988], 2, 0x4798b97e0d6f5318),
+    (0, [716985, -282086, 217945], 115, 0xc1dff8d66ae8dea8),
+    (1, [358492, -141043, 108972], 51, 0x54ba345f33a90d45),
+    (2, [179246, -70522, 54486], 6, 0x0c37c6989d8ab90f),
+    (3, [89623, -35261, 27243], 0, 0xa57e31bfc83838a4),
+    (0, [-539547, 457596, -375943], 221, 0xf92328dd442d8e67),
+    (1, [-269774, 228798, -187972], 25, 0xbf45b72a1c2d1933),
+    (2, [-134887, 114399, -93986], 9, 0xbded5bb91f244f4f),
+    (3, [-67444, 57199, -46993], 1, 0xf5487ca35db57a45),
     // Cave clusters.
     (0, [801837, -30144, 4368], 333, 0xfa964af5d7600c64),
     (1, [400918, -15072, 2184], 46, 0xf8d510c6ad0b9c49),

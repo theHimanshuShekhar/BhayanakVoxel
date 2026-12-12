@@ -2060,12 +2060,12 @@ mod tests {
     /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
     /// multiple of a piece's rows, so that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0xb96d_6ed9_845d_6f2c),
-        (SEED, 128, TEST_RADIUS, 0xaa15_0c5c_2210_1bb5),
-        (SEED, 256, TEST_RADIUS, 0x39ef_60f2_befd_d478),
-        (7, 100, TEST_RADIUS, 0x7fc8_5809_7966_c6ff),
-        (SEED, 100, WORLD_RADIUS, 0x3de5_73b2_f7ce_ecc8),
-        (7, 64, WORLD_RADIUS / 2, 0xf581_f937_836c_b18f),
+        (SEED, 64, TEST_RADIUS, 0x4be6_e17c_d681_1711),
+        (SEED, 128, TEST_RADIUS, 0x5ed4_6bfd_2b67_043f),
+        (SEED, 256, TEST_RADIUS, 0xce5e_f5ec_7b1f_5fb5),
+        (7, 100, TEST_RADIUS, 0x3230_ddb2_bf3d_ceb2),
+        (SEED, 100, WORLD_RADIUS, 0x5d3b_1630_7d8a_9b64),
+        (7, 64, WORLD_RADIUS / 2, 0xfe15_e0bd_9f43_524d),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are
@@ -2247,7 +2247,7 @@ mod tests {
         let hashes = maps.each_ref().map(WorldMap::content_hash);
         assert!(hashes[0] != hashes[1] && hashes[1] != hashes[2]);
         assert_eq!(maps[1].drama(), Strength::Medium);
-        // The map every other test makes is the process's (`medium` unless it is set).
+        // The map every other test makes is the process's (`strong` unless it is set).
         assert_eq!(map().drama(), drama::current());
     }
 

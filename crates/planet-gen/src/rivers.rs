@@ -112,6 +112,17 @@ fn drop(hw: f64) -> f64 {
     0.6 * depth(hw) + 0.3
 }
 
+/// How far from the centreline the channel's own floor (the bed, and the bank that rises from the
+/// water at the wall's slope) takes the ground over the Relief: the ground falls from the Relief
+/// to the floor between the half-width and this. It is 0.5 half-widths and 2 m beyond the
+/// half-width where the Relief is within 15 m of the bed, and 4 m wider for each metre it is above
+/// that (`cut`: the Relief over the bed): the steeper valleys of #383 have walls of 50 m and more,
+/// and a skirt of a few metres made them cliffs of a slope of 16, so a tall wall takes a wide skirt,
+/// to a slope of 8 at the steepest. [`Near::bounds`] reads it with the greatest `cut` over the hull.
+fn core_end(hw_e: f64, cut: f64) -> f64 {
+    hw_e * 1.5 + 2.0 + (cut - 15.0).max(0.0) / 4.0
+}
+
 fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -508,6 +519,7 @@ impl Near {
         // What each channel that can reach the hull does: the least and the most fade it has, and
         // the lowest and the highest its floor is. The lowest floor of a channel's core, and the
         // highest the floor of one channel that holds the whole hull in its core.
+        let elev_hi_m = elevation.1 / VPM;
         let mut reaching: Vec<(f64, f64, f64, f64)> = Vec::new();
         let (mut mask_lo, mut mask_hi) = (0.0_f64, 0.0_f64);
         let (mut core_floor, mut cap) = (f64::INFINITY, f64::INFINITY);
@@ -574,7 +586,7 @@ impl Near {
             mask_lo = mask_lo.max(fade_lo);
             mask_hi = mask_hi.max(fade_hi);
             reaching.push((fade_lo, fade_hi, floor_lo, floor_hi));
-            if s_lo < hw_e * 1.5 + 2.0 {
+            if s_lo < core_end(hw_e, elev_hi_m - (w_lo.min(w_hi) - depth(hw_max))) {
                 core_floor = core_floor.min(floor_lo);
             }
             // Wholly in the core of this channel, at full strength: whatever the banks and
@@ -713,7 +725,7 @@ impl Near {
                 fade,
                 floor,
                 levee: floor.min(high - 0.5 * (s - hw_e).max(0.0)),
-                core: fade * (1.0 - smoothstep(hw_e, hw_e * 1.5 + 2.0, s)),
+                core: fade * (1.0 - smoothstep(hw_e, core_end(hw_e, cut), s)),
             };
             if count < stack.len() {
                 stack[count] = reach;

@@ -12,7 +12,7 @@
 //! 3. **Bare rock** shows from a lower slope of the map: [`Look::rock`].
 //!
 //! **The knob.** [`current`] reads `BHAYANAK_RELIEF=mild|medium|strong` once, and nothing else
-//! reads the environment. The default is `medium`. A [`Strength`] is a value that a map carries
+//! reads the environment. The default is `strong` (the owner's pick from the look board, #383). A [`Strength`] is a value that a map carries
 //! (`WorldMap::drama`), so a test can build a map of each and everything downstream reads the
 //! map's, not the process's. The preset is in the map cache's key ([`key`]).
 //!
@@ -51,8 +51,8 @@ pub struct Look {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Strength {
     Mild,
-    #[default]
     Medium,
+    #[default]
     Strong,
 }
 
@@ -110,8 +110,8 @@ impl Strength {
     }
 }
 
-/// The preset the process runs: `BHAYANAK_RELIEF`, read once; `medium` if it is not set. A value
-/// that is not a preset is said on stderr (once) and `medium` is kept, so that a typo is not a
+/// The preset the process runs: `BHAYANAK_RELIEF`, read once; `strong` if it is not set. A value
+/// that is not a preset is said on stderr (once) and `strong` is kept, so that a typo is not a
 /// silent look.
 pub fn current() -> Strength {
     static CURRENT: OnceLock<Strength> = OnceLock::new();
@@ -122,7 +122,7 @@ fn from_env(value: Option<&str>) -> Strength {
     match value {
         None => Strength::default(),
         Some(v) => Strength::parse(v).unwrap_or_else(|| {
-            eprintln!("{ENV}={v:?} is not mild, medium or strong: using medium");
+            eprintln!("{ENV}={v:?} is not mild, medium or strong: using strong");
             Strength::default()
         }),
     }
@@ -221,16 +221,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_is_a_preset_in_any_case_and_the_default_is_medium() {
+    fn a_name_is_a_preset_in_any_case_and_the_default_is_strong() {
         for s in Strength::ALL {
             assert_eq!(Strength::parse(s.name()), Some(s));
             assert_eq!(Strength::parse(&s.name().to_uppercase()), Some(s));
         }
         assert_eq!(Strength::parse(" Strong "), Some(Strength::Strong));
         assert_eq!(Strength::parse("extreme"), None);
-        assert_eq!(from_env(None), Strength::Medium);
+        assert_eq!(from_env(None), Strength::Strong);
         assert_eq!(from_env(Some("strong")), Strength::Strong);
-        assert_eq!(from_env(Some("nonsense")), Strength::Medium);
+        assert_eq!(from_env(Some("nonsense")), Strength::Strong);
     }
 
     #[test]

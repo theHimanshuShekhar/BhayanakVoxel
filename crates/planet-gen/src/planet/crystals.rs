@@ -1328,12 +1328,12 @@ pub(super) mod tests {
             let up = unit(site.anchor).unwrap();
             assert!(planet.sunlit_at(up).is_lit(), "{site:?}");
             // The eroded ground (#291) has slopes of up to 0.7 (35 degrees) in the thermal
-            // erosion's limit (1.0 at the strongest preset of #383, on the young ground): the
-            // normal is near the vertical, and not the vertical itself on the steeper ground. The
-            // least is 0.782 on this map (it was 0.841 under the talus of 0.2); the bound is its
-            // deviation from 1 and a quarter (0.218 * 1.25 = 0.27).
+            // erosion's limit (1.0 at the default preset of #383, `strong`, on the young
+            // ground): the normal is near the vertical, and not the vertical itself on the steeper
+            // ground. The least is 0.579 on this map (0.782 under `medium`, 0.841 under the talus
+            // of 0.2); the bound is its deviation from 1 and a quarter (0.421 * 1.25 = 0.53).
             let cos = dot(up, site.normal);
-            assert!(cos >= 0.72, "{cos}");
+            assert!(cos >= 0.47, "{cos}");
             // The principal prism is along it: a point up the normal is in the cluster, and one
             // as far to the side is not (the cluster is thin, a prism across is 3 to 6 Voxels).
             assert!(
@@ -1778,7 +1778,7 @@ pub(super) mod tests {
         // at a fifth of the height (a 1.5 km peak, on a seed that has some: the landform model's
         // crystal country (#290) is high ground, and only so squashed, on a few seeds, does any
         // of it lie lit within 2 m of the sea; with the relief drama of #383 (the default preset,
-        // `medium`) seed + 292 has 7 such texels, and of 400 seeds only it and + 20, + 31, + 229
+        // `strong`) seed + 292 has 7 such texels, and of 400 seeds only it and + 20, + 31, + 229
         // and + 345 have 5 or more; the seeds moved with the map, and with the gradient-noise
         // detail of #295 it was + 139).
         let squashed = Planet::new(

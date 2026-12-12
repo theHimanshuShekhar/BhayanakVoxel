@@ -2850,7 +2850,9 @@ mod tests {
     /// and are not what this is about. It is one step from the finer level, as `ORBIT_TOLERANCE`
     /// is, and a Voxel that is air in the pyramid and solid in the Planet counts against it.
     ///
-    /// The fraction grows with the level, from under 0.7% at levels 1 to 3 to 11% at
+    /// The fraction grows with the level, from under 0.7% at levels 1 to 3 (1.2% and 0.7% at levels 1
+    /// and 2 on the steeper ground of the default preset of #383, whose limits are those and a
+    /// quarter more) to 11% at
     /// level 15 (its limit is 28%), because a Voxel then is wider than the ground's relief and
     /// the strata, and the two choices differ in what they look at: the Voxel's top for one, and
     /// for the other the Voxels of the finer level that have air beside them, which are lower
@@ -2858,8 +2860,8 @@ mod tests {
     /// off). Without the surface rule it was 9% to 48% from level 4 to level 12, and 13% at
     /// level 15, where the Voxel's middle is in the deep rock.
     const EXPOSED_TOLERANCE: [f64; 15] = [
-        0.0065, 0.0065, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141,
-        0.155, 0.191, 0.277,
+        0.013, 0.008, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141, 0.155,
+        0.191, 0.277,
     ];
 
     #[test]
