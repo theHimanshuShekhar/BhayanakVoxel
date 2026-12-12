@@ -60,7 +60,3 @@ priority::tests::
 
 # The drawn set beside a lake at each tier is the same with 1, 4 and all the loader's workers (#367).
 streaming_tests::beside_a_lake_the_drawn_set_is_the_same_at_1_4_and_all_loader_workers_at_each_tier
-
-# A look-dev run of shots by coordinates on the test Planet: real loader threads and wall-clock waits in the
-# draw, and it was killed after 1671 s on a gating Linux shard (#364).
-bench::lookdev::at::tests::a_short_run_draws_the_places_asked_for_and_names_the_one_it_cannot

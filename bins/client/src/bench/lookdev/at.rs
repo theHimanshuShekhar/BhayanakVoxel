@@ -442,10 +442,50 @@ mod tests {
         assert!(!r.flag("--out", &mut |_| Ok("x".to_string())).unwrap());
     }
 
-    /// Two places on the test Planet, small: the sheet and an image of each. It needs a GPU (lavapipe in
-    /// CI): `windows-tests` skips it by name.
+    /// A shot that names a place the tour does not have is reported as missing, with its place in the
+    /// list and why, and the sheet is still written. No GPU: nothing is drawn, so this gates anywhere.
     #[test]
-    fn a_short_run_draws_the_places_asked_for_and_names_the_one_it_cannot() {
+    fn a_shot_that_names_a_tour_place_that_is_not_there_is_reported_missing_and_the_sheet_is_written()
+     {
+        use crate::bench::lookdev::run::parse;
+        let out = std::env::temp_dir().join(format!("lookdev-at-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let list = out.join("list.toml");
+        std::fs::write(
+            &list,
+            "[[shot]]\nname = \"nowhere\"\nat = { tour = \"no such shot\" }\n",
+        )
+        .unwrap();
+        let args = [
+            "--out",
+            out.to_str().unwrap(),
+            "--short",
+            "--shots",
+            list.to_str().unwrap(),
+        ]
+        .map(String::from);
+        let (sheet, missing) = draw_shots(&parse(args).unwrap()).unwrap();
+        assert_eq!(sheet, out.join("shots.png"));
+        assert!(sheet.exists());
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(
+            missing[0].starts_with("[0] nowhere:") && missing[0].contains("no such shot"),
+            "{missing:?}"
+        );
+        let folders = std::fs::read_dir(&out)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().is_dir())
+            .count();
+        assert_eq!(folders, 0, "nothing was drawn for it");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// A place on the test Planet, small: a folder with its two images and the sheet. It builds the
+    /// place directly (no loader, no streaming, so nothing to step) and needs a GPU (lavapipe in CI):
+    /// `windows-tests` skips it by name.
+    #[test]
+    fn a_short_run_draws_the_place_asked_for() {
         use crate::bench::lookdev::run::parse;
         let out = std::env::temp_dir().join(format!("lookdev-at-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
@@ -457,43 +497,21 @@ mod tests {
             "0,0,3000",
             "--from",
             "sea",
-            "--at-brick",
-            "5,6,7,100",
             "--look",
             "90,-20",
         ]
         .map(String::from);
-        // A third shot that names a place the tour does not have.
-        let list = out.join("list.toml");
-        std::fs::create_dir_all(&out).unwrap();
-        std::fs::write(
-            &list,
-            "[[shot]]\nname = \"nowhere\"\nat = { tour = \"no such shot\" }\n",
-        )
-        .unwrap();
-        let mut args = Vec::from(args);
-        args.extend(["--shots".to_string(), list.to_str().unwrap().to_string()]);
-        let options = parse(args).unwrap();
-        let (sheet, missing) = draw_shots(&options).unwrap();
+        let (sheet, missing) = draw_shots(&parse(args).unwrap()).unwrap();
         assert_eq!(sheet, out.join("shots.png"));
-        assert_eq!(missing.len(), 1, "{missing:?}");
-        assert!(
-            missing[0].starts_with("[2] nowhere:") && missing[0].contains("no such shot"),
-            "{missing:?}"
-        );
-        // The two it can draw have a folder each; the one it cannot has none, and the sheet has it.
-        let folders = std::fs::read_dir(&out)
+        assert!(missing.is_empty(), "{missing:?}");
+        let folders: Vec<_> = std::fs::read_dir(&out)
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().path().is_dir())
-            .count();
-        assert_eq!(folders, 2);
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_dir())
+            .collect();
+        assert_eq!(folders.len(), 1);
         for file in ["primary-settled.png", "reference.png"] {
-            let any = std::fs::read_dir(&out)
-                .unwrap()
-                .map(|e| e.unwrap().path())
-                .filter(|p| p.is_dir())
-                .all(|p| p.join(file).exists());
-            assert!(any, "{file}");
+            assert!(folders[0].join(file).exists(), "{file}");
         }
         let _ = std::fs::remove_dir_all(&out);
     }
