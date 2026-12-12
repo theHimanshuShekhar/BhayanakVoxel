@@ -247,6 +247,7 @@ mod tests {
                 "normals",
                 "shadows",
                 "shade_pass",
+                "water_pass",
                 "gi_samples",
                 "gi_trace"
             ]
@@ -414,7 +415,7 @@ mod tests {
     }
 
     /// What reads a source of light, and the feature it is: an identifier of the shaders.
-    const READS: [(&str, &str); 20] = [
+    const READS: [(&str, &str); 21] = [
         ("frame.sun", "sun and shadows"),
         // The sun's light at the hit, which `shadows` wrote: the lit image's read of it.
         ("textureLoad(sun_weights", "sun and shadows"),
@@ -449,6 +450,7 @@ mod tests {
         // The water's look (#368): the first hit's surface (the animated normal, Fresnel and foam) and
         // the sky a mirror sees with the sun's disc, one function each for both views.
         ("water_surface(", "water"),
+        ("water_see_through(", "water"),
         ("water_sky(", "water"),
         ("emission(", "emissive voxels"),
         ("surface_albedo(", "per-voxel colour variation"),
@@ -457,7 +459,7 @@ mod tests {
 
     /// The bindings the shaders have, none of which is a source of light that has no row. A new
     /// one fails the check until it is added here with a decision.
-    const BINDINGS: [&str; 51] = [
+    const BINDINGS: [&str; 55] = [
         "scene",
         "table",
         "regions",
@@ -505,6 +507,12 @@ mod tests {
         // "Bounce light" and "Sun and shadows", read through `denoised_gi(` and `denoised_sun(`.
         "samples_out",
         "denoised_light",
+        // The water's two images (#369): the albedo seen through the water and the traced mirror's
+        // light, written by `water_pass` and read by `shade_pass`; the "Water" row's.
+        "water_albedo",
+        "water_mirror",
+        "water_albedo_out",
+        "water_mirror_out",
         // The Primary's cloud pass (#335): its uniform (the key light's direction and radiance are
         // read from it by `cloud_light`'s caller, marked there), the lit image it composites over,
         // its history and the noise that erodes the density. They carry the "Clouds" row's light,
@@ -925,10 +933,21 @@ mod tests {
         // `water_sky` and has no water look of its own (ADR 0005's "Water" row).
         let water = include_str!("shaders/water.wgsl");
         let waves = include_str!("shaders/water_waves.wgsl");
-        for definition in ["fn water_surface(", "fn water_sky(", "fn water_foam("] {
+        for definition in [
+            "fn water_surface(",
+            "fn water_sky(",
+            "fn water_foam(",
+            "fn water_see_through(",
+            "fn water_straight_on(",
+        ] {
             assert_eq!(water.matches(definition).count(), 1, "{definition}");
         }
-        for definition in ["fn water_normal_at(", "fn water_fresnel("] {
+        for definition in [
+            "fn water_normal_at(",
+            "fn water_fresnel(",
+            "fn water_see_through_blend(",
+            "fn water_transparency(",
+        ] {
             assert_eq!(waves.matches(definition).count(), 1, "{definition}");
         }
         for (name, source) in [
@@ -937,8 +956,20 @@ mod tests {
         ] {
             assert!(source.contains("water_surface("), "{name} does not call it");
             assert!(source.contains("water_sky("), "{name} has its own mirror");
+            // The water's colour is the straight-on ray's, from the one function, in both: Primary's
+            // `water_pass` and the Reference's first hit.
+            let colour = if name == "shade.wgsl" {
+                "water_see_through("
+            } else {
+                "water_see_through(first, hit"
+            };
+            assert!(source.contains(colour), "{name} has its own water colour");
+            let source = source.replace("fn water_pass(", "");
             for own in [
                 "fn water_",
+                "water_straight_on(",
+                "water_transparency(",
+                "water_tint(",
                 "water_normal_at(",
                 "water_fresnel(",
                 "water_foam(",

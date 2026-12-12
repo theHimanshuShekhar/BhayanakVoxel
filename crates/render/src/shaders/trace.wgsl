@@ -516,13 +516,25 @@ struct BrickCache {
     // `bricks` that its occupancy bits start at.
     entry: u32,
     held: bool,
+    // The level whose bricks the cache looks up (0, the Voxels; `cache_at_level` sets another, for a
+    // walk of the water's bed at a coarse hit's own level).
+    level: u32,
 }
 
 fn new_brick_cache() -> BrickCache {
     var cache: BrickCache;
     cache.brick = vec3<i32>(0x7fffffff);
     cache.held = false;
+    cache.level = 0u;
     return cache;
+}
+
+// Looks up the bricks of `level` from now on: the coordinates asked about are the level's own (a Voxel
+// of level L is 2^L Voxels of level 0 wide).
+fn cache_at_level(cache: ptr<function, BrickCache>, level: u32) {
+    (*cache).level = level;
+    (*cache).brick = vec3<i32>(0x7fffffff);
+    (*cache).held = false;
 }
 
 fn look_up_brick(cache: ptr<function, BrickCache>, brick: vec3<i32>) {
@@ -530,7 +542,7 @@ fn look_up_brick(cache: ptr<function, BrickCache>, brick: vec3<i32>) {
     (*cache).held = false;
     // Regions are 8 x 8 x 8 bricks.
     let rc = brick >> vec3<u32>(3u);
-    let region = find_region(0u, rc);
+    let region = find_region((*cache).level, rc);
     if region < 0 {
         return;
     }
@@ -572,11 +584,14 @@ fn solid_at(voxel: vec3<i32>, cache: ptr<function, BrickCache>) -> bool {
     return ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u;
 }
 
-// What `material_at` returns for air (and for a brick that the scene does not list).
+// What `material_at` returns for a brick that the scene does not list (all water under the surface,
+// or rock buried, or nothing there), and for air inside a brick that it does list.
 const NO_MATERIAL = 0xffffffffu;
+const AIR_MATERIAL = 0xfffffffeu;
 
-// The Material of the Voxel of level 0 at `voxel`, or NO_MATERIAL if it is air or in a brick that is not
-// listed (see `solid_at`, whose lookup it shares). One palette read more than `solid_at`: the shore
+// The Material of the Voxel at `voxel` (of the level the cache looks at, 0 unless `cache_at_level`), NO_MATERIAL
+// if it is in a brick that is not listed, AIR_MATERIAL if it is air in one that is (see `solid_at`, whose
+// lookup it shares). One palette read more than `solid_at`: the shore
 // foam's neighbour test (water.wgsl) needs to tell water from rock.
 fn material_at(voxel: vec3<i32>, cache: ptr<function, BrickCache>) -> u32 {
     let brick = voxel >> vec3<u32>(3u);
@@ -593,7 +608,7 @@ fn material_at(voxel: vec3<i32>, cache: ptr<function, BrickCache>) -> u32 {
     let local = vec3<u32>(voxel - brick * 8);
     let bit = local.x | (local.y << 3u) | (local.z << 6u);
     if ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) == 0u {
-        return NO_MATERIAL;
+        return AIR_MATERIAL;
     }
     return mixed_material(entry, bit);
 }

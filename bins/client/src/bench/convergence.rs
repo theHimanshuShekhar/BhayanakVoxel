@@ -360,12 +360,11 @@ pub fn run(settings: &Settings, out: &Path) -> Result<ConvergenceReport, Box<dyn
     eprintln!("convergence: the dig...");
     let edit = gi::dig(&settings.gi, out)?;
     let gi = {
-        // The water views are measured, not gated (#368): the Reference follows the mirror to the
-        // bank, which Primary's floor tier does not, until ticket 3b; their numbers are in the
-        // report for the 4090's run to read.
+        // Every view is gated, the water views too (#369, the owner's gate for 3b): Primary's
+        // traced mirror and its see-through bed close the gap to the Reference that the floor
+        // tier's sky-only mirror left (#368), so `water_shore` and `water_open` are at most 0.05.
         let scored: Vec<_> = views
             .iter()
-            .filter(|v| !views::WATER_VIEWS.contains(&v.name))
             .map(|v| {
                 // The 0.05 line counts in a view where it is four times the floor.
                 let counts = v
@@ -849,10 +848,6 @@ pub fn print_summary(report: &ConvergenceReport) {
     shadows::print_summary(&report.shadows);
     let scored: Vec<_> = report.views.iter().map(|v| (v.name, &v.gi)).collect();
     gi::print_summary(&scored, &report.gi);
-    eprintln!(
-        "  ({} are measured, not gated: Primary's mirror reads the sky only until 3b, #368)",
-        views::WATER_VIEWS.join(" and ")
-    );
     // The room's Reference gate is on the line's GPU time; the wall-clock result is shown beside it.
     for v in report.views.iter().filter(|v| v.name == "room") {
         eprintln!("{}", room_clocks(v));

@@ -4,8 +4,10 @@
 // the Reference's `radiance` call `water_surface` for the first hit of a camera path and nothing else:
 // a later hit on water is an ordinary diffuse surface in both (the first-hit rule, ADR 0005's ledger).
 //
-// What it does not do is ticket 3b's: the straight-on ray, the depth tint and the traced mirror ray.
-// The body is the Material's deep teal; the mirror reads the sky.
+// And the water's colour (#369): the straight-on ray under the surface finds the bed, and the water's
+// albedo is the bed's where the water is clear and the body's tint where it is not
+// (`water_see_through`, with the pure blend in water_waves.wgsl). Primary's `water_pass` and the
+// Reference's `radiance` both call it, for the first hit of a camera path.
 //
 // Every read of a source of light needs a whole-line `// lighting:` comment (shaders.rs): the sun
 // (`frame.sun`) is "Sun and shadows", the sky "Sky and atmosphere", the rest here "Water".
@@ -22,6 +24,13 @@ const FOAM_END_M = 30.0;
 const FOAM_FADE_M = 6.0;
 // A crisp white that sits with the hazy pastel sky.
 const FOAM_WHITE = vec3<f32>(0.95, 0.97, 0.98);
+// The owner's look, variant D of the water look board (2026-12-12, "deeper, cooler teal, less glint"):
+// how much of a shore's foam shows (the board's foam 0.5: the foam's white is at most half of the
+// surface's colour) and how bright the sun's glint is in the mirror (the board's glint 0.35, a scale on
+// the sun's disc as a mirror shows it). The colours are the Material's and `WATER_SHALLOW_TINT`
+// (water_waves.wgsl), the depth falloff `WATER_FALLOFF_M`.
+const WATER_FOAM_STRENGTH = 0.5;
+const WATER_GLINT = 0.35;
 
 // What the first hit on water is shaded with.
 struct WaterSurface {
@@ -34,10 +43,18 @@ struct WaterSurface {
     fresnel: f32,
     // How much of the surface is foam, 0 to 1.
     foam: f32,
+    // Whether the face is a riser of the sea's staircase (a side face, more than 60 degrees from the
+    // surface's up): its mirror is the sky's alone, in both views (see `water_surface`).
+    riser: bool,
 }
 
 fn is_water(material: u32) -> bool {
     return material == WATER_MATERIAL;
+}
+
+// Whether what `material_at` found is a solid that is not water: no brick listed, air and water are not.
+fn is_bed_material(material: u32) -> bool {
+    return material != NO_MATERIAL && material != AIR_MATERIAL && material != WATER_MATERIAL;
 }
 
 // The Planet's up at the hit's Voxel: away from the centre, which is the origin. Where there is no
@@ -84,10 +101,10 @@ fn water_foam(hit: Hit, up: vec3<f32>, offset: vec3<f32>, size: f32, time: f32) 
             step[select(c, b, side < 2u)] = select(k, -k, (side & 1u) == 0u);
             let beside = hit.voxel + step;
             var found = material_at(beside, &cache);
-            if found == NO_MATERIAL || found == WATER_MATERIAL {
+            if !is_bed_material(found) {
                 found = material_at(beside + down, &cache);
             }
-            if found != NO_MATERIAL && found != WATER_MATERIAL {
+            if is_bed_material(found) {
                 nearest = k;
                 break;
             }
@@ -110,7 +127,7 @@ fn water_foam(hit: Hit, up: vec3<f32>, offset: vec3<f32>, size: f32, time: f32) 
         scale = mix(water_foam_scale(size, q, time), scale, frames.weight);
     }
     let line = smoothstep(0.25, 0.6, edge * scale * (0.55 + 0.9 * noise));
-    return line * (1.0 - smoothstep(FOAM_END_M - FOAM_FADE_M, FOAM_END_M, dist_m));
+    return WATER_FOAM_STRENGTH * line * (1.0 - smoothstep(FOAM_END_M - FOAM_FADE_M, FOAM_END_M, dist_m));
 }
 
 // The first hit on water, the one function both views take it from: the animated normal (the waves and
@@ -121,6 +138,7 @@ fn water_surface(ray: Ray, hit: Hit) -> WaterSurface {
     var surface: WaterSurface;
     surface.normal = hit.normal;
     surface.foam = 0.0;
+    surface.riser = false;
     let up = water_surface_up(hit);
     // The surface is the Planet's, not the Voxels': a sea on a sphere is a staircase whose risers are
     // side faces, and a riser that kept its face's normal would be a band of another colour. Only a
@@ -147,8 +165,13 @@ fn water_surface(ray: Ray, hit: Hit) -> WaterSurface {
     if below < 0.0 {
         reflected -= 2.0 * below * up;
     }
+    // A riser's face looks at the camera and its mirror goes away from it: folded to the face's side the
+    // mirror would be turned back at the camera, and a staircase's treads and risers would show two skies,
+    // in stripes (the far sea, whose Voxels are many metres wide). The surface is the plane, so a riser's
+    // mirror stays on it, and it is the sky's alone (`riser`): no ray leaves a riser in either view.
+    surface.riser = tilt_ok && dot(hit.normal, up) < 0.5;
     let into = dot(reflected, hit.normal);
-    if into < 0.0 {
+    if into < 0.0 && !surface.riser {
         reflected -= 2.0 * into * hit.normal;
     }
     surface.reflected = reflected;
@@ -171,13 +194,14 @@ fn water_sun_disc(dir: vec3<f32>) -> vec3<f32> {
     let inside = dot(dir, normalize(frame.sun.xyz)) >= frame.sun.w;
     // lighting: Sun and shadows
     let radiance = frame.sun_radiance.xyz / (2.0 * max(1.0 - frame.sun.w, 1e-6));
-    return select(vec3<f32>(0.0), radiance, inside);
+    return select(vec3<f32>(0.0), radiance * WATER_GLINT, inside);
 }
 
 // What a mirror that finds no surface sees along `dir`: the sky as the water's own surface sees it
 // (the table that a bounce ray escaping from the ground reads, `escaped_sky`: the camera's `sky` is the
 // sky from the camera's height and up, which are not the mirror's), the stars, and the sun's disc,
-// which next-event estimation cannot sample in a mirror's lobe, so the mirror carries it. The key
+// which next-event estimation cannot sample in a mirror's lobe, so the mirror carries it (scaled by
+// `WATER_GLINT`, the look's: the sun's glint is restrained). The key
 // light's disc is the sun's by day and the moon's by night, so the moon's own disc is not added: it
 // would be counted twice. `sun_seen` is how much of the disc shows (0 to 1: Primary, which casts no
 // ray along the mirror, takes the sun's visibility at the surface for it; the Reference, which
@@ -188,4 +212,121 @@ fn water_sky(dir: vec3<f32>, sun_seen: f32) -> vec3<f32> {
     // lighting: Moon and stars
     let stars = water_night_stars(dir, sky_light);
     return sky_light + stars + water_sun_disc(dir) * sun_seen;
+}
+
+// What the straight-on ray under a water hit found.
+struct WaterBed {
+    // Whether a bed was found within the see-through depth.
+    found: bool,
+    // The distance in water before it, in metres (the depth where there is none).
+    d: f32,
+    // The bed's albedo.
+    albedo: vec3<f32>,
+}
+
+// The tier's see-through depth D in metres (the frame carries it as the bits of an f32): how far the
+// bed under the water is made and drawn.
+fn water_depth_m() -> f32 {
+    return bitcast<f32>(frame.water_tier.z);
+}
+
+// How far under the surface the colour sees: the falloff of the owner's look (`WATER_FALLOFF_M`), and no
+// more than the tier's D, past which no bed is drawn. T is 0 from here on, so the straight-on ray reads
+// no further either.
+fn water_see_through_m() -> f32 {
+    return min(water_depth_m(), WATER_FALLOFF_M);
+}
+
+// The level of the Voxels the hit is in: the finest level whose bricks hold the hit's Voxel (a coarse
+// hit is a Voxel 2^L wide; a level's region is 64 of its Voxels across), or `scene.level_count` for none.
+fn water_hit_level(hit: Hit) -> u32 {
+    for (var level = 0u; level < scene.level_count; level++) {
+        if find_region(level, hit.voxel >> vec3<u32>(level + 6u)) >= 0 {
+            return level;
+        }
+    }
+    return scene.level_count;
+}
+
+// The straight-on ray of the water hit `hit` (whose `position` is set), the one function both views
+// take it from: the view ray, continued in the same direction with no refraction, through the Voxels of
+// the hit's own level (a Voxel at a coarse level is 2^L wide, so the walk is 2^L times shorter in steps and
+// distant shallows keep their bed) until the first one that is not water, which is the bed, or the
+// see-through depth, which is none. The Voxels of water that are buried under the surface are not in the
+// scene's bricks (an all-water brick under the surface is not listed): nothing found where it should be
+// water is water, so a ray goes through them. Air ends it: the ray has left the water (a Voxel that is air in
+// a listed brick). A ray that finds neither within the depth is the deep sea's. The walk is the Voxel
+// traversal of Amanatides and Woo, `1.8` steps a Voxel of depth at most (the diagonal's 1.74), and nothing
+// past the depth is read, whatever the sea's depth. A hit in a region no level lists has no bed. `flat`
+// is the flat-colours view's (the Reference's option).
+fn water_straight_on(ray: Ray, hit: Hit, up: vec3<f32>, flat: bool) -> WaterBed {
+    var bed: WaterBed;
+    let depth_m = clamp(water_see_through_m(), 0.0, 64.0);
+    bed.found = false;
+    bed.d = depth_m;
+    bed.albedo = vec3<f32>(0.0);
+    // A ray that goes up (the water seen from under it) and a tier with no depth see no bed.
+    if depth_m <= 0.0 || dot(ray.dir, up) >= 0.0 {
+        return bed;
+    }
+    let level = water_hit_level(hit);
+    if level >= scene.level_count {
+        return bed;
+    }
+    // Everything below is in the Voxels of `level`: `size` of level 0 across.
+    let size = f32(1u << level);
+    let limit = depth_m * WATER_VOXELS_PER_M / size;
+    let dir = ray.dir;
+    let first = hit.voxel >> vec3<u32>(level);
+    let inside0 = clamp(hit.position - vec3<f32>(hit.voxel - ray.cell), vec3<f32>(0.0), vec3<f32>(1.0));
+    let inside = (vec3<f32>(hit.voxel - (first << vec3<u32>(level))) + inside0) / size;
+    let forward = dir >= vec3<f32>(0.0);
+    let step = select(vec3<i32>(-1), vec3<i32>(1), forward);
+    let delta = vec3<f32>(1.0) / max(abs(dir), vec3<f32>(1e-9));
+    var next = select(inside, vec3<f32>(1.0) - inside, forward) * delta;
+    var voxel = first;
+    var cache = new_brick_cache();
+    cache_at_level(&cache, level);
+    let steps = u32(limit * 1.8) + 4u;
+    for (var k = 0u; k < steps; k++) {
+        // The axis whose face the ray crosses first, and how far along the ray that is.
+        var axis = 0u;
+        if next.y < next.x {
+            axis = 1u;
+        }
+        if next.z < next[axis] {
+            axis = 2u;
+        }
+        let t = next[axis];
+        if t >= limit {
+            break;
+        }
+        voxel[axis] += step[axis];
+        next[axis] += delta[axis];
+        let material = material_at(voxel, &cache);
+        if material == AIR_MATERIAL {
+            break;
+        }
+        if is_bed_material(material) {
+            var found: Hit;
+            found.voxel = voxel << vec3<u32>(level);
+            found.material = material;
+            bed.found = true;
+            bed.d = t * size / WATER_VOXELS_PER_M;
+            // lighting: Per-Voxel colour variation
+            bed.albedo = surface_albedo(found, flat);
+            return bed;
+        }
+    }
+    return bed;
+}
+
+// The albedo of the water at `hit` as the camera sees it: the bed seen through it, or the deep colour
+// (`deep`, the Material's, which is the albedo of the water hit itself) where the straight-on ray
+// finds none within the depth, blended by how clear the water is over the distance it went (docs/water.md,
+// "See-through and colour"). The body's tint is the shallows' turquoise going to `deep` at the depth.
+fn water_see_through(ray: Ray, hit: Hit, deep: vec3<f32>, flat: bool) -> vec3<f32> {
+    let bed = water_straight_on(ray, hit, water_surface_up(hit), flat);
+    let base = materials[hit.material * RECORD_VEC4S + 3u].x;
+    return water_see_through_blend(bed.albedo, deep, base, bed.d, water_see_through_m());
 }

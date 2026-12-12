@@ -40,7 +40,8 @@ pub struct WaterLook {
     pub time: f64,
 }
 
-/// The names of the views with water in them: scored, but not in the gates (#368).
+/// The names of the views with water in them: scored and gated like the rest (#369: Primary's traced mirror and see-through bed answer the Reference's).
+#[cfg(test)]
 pub const WATER_VIEWS: [&str; 2] = ["water_shore", "water_open"];
 
 impl View {
@@ -323,8 +324,8 @@ fn water_view(
 
 /// The water with the bank in the mirror (#368): the sun low over the bank's far side, the waves,
 /// the glint, and the foam along the shore. The Reference's mirror follows the bank into the
-/// water; Primary's reads the sky only (3b's traced ray is what closes that), so this view's gap
-/// has both the waves' and the bank's.
+/// water; Primary's does as well at the ceiling tier (3b's traced ray, #369), so this view's gap
+/// has the waves', the bank's and the bed's, and it is the one the owner's 0.05 gate for 3b is on.
 pub fn water_shore() -> View {
     water_view(
         "water_shore",
@@ -336,7 +337,7 @@ pub fn water_shore() -> View {
 
 /// The same lake looking away from the bank, with the sun in front: nothing but sky in the
 /// mirror, so that its gap is the waves' and the glint's alone, and the difference from
-/// [`water_shore`]'s is what 3b's missing ray costs.
+/// [`water_shore`]'s is what the bank and the bed add.
 pub fn water_open() -> View {
     water_view(
         "water_open",

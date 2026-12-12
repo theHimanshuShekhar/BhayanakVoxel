@@ -531,9 +531,10 @@ walk_through = false
 id = 27
 name = "water"
 category = "natural"
-# The water's body: the deep teal tint (#368, docs/water.md "The colour"). Turquoise shallows and the
-# depth tint are ticket 3b's. The hue varies by a hair, not by a turn: the water is one colour.
-colour = [0.03, 0.26, 0.31]
+# The water's deep colour: #062f45, the owner's pick from the water look board (2026-12-12, variant D,
+# "deeper, cooler teal"), in linear light; the shallows' #2ea7ae is `WATER_SHALLOW_TINT` in water_waves.wgsl
+# (#369, docs/water.md "The colour"). The hue varies by a hair, not by a turn: the water is one colour.
+colour = [0.0018, 0.0284, 0.0595]
 noise_scale = 4.0
 hue_jitter = 0.08
 value_jitter = 0.04
@@ -541,7 +542,7 @@ roughness = 0.02
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
-transparency = 0.9
+transparency = 0.6
 ior = 1.33
 hardness = 0.0
 density = 1000.0

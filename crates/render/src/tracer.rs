@@ -89,6 +89,11 @@ pub const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float
 /// frame's samples as they are when it is off): a texture of [`SAMPLES_FORMAT`], the incident light
 /// in xyz and the sun's weight in w (`denoised_light` in `shade.wgsl`).
 const DENOISED_BINDING: u32 = 23;
+/// The water's two images (`water_pass`, #369): read by the lit image's pass, written by the water's.
+const WATER_ALBEDO_BINDING: u32 = 24;
+const WATER_MIRROR_BINDING: u32 = 25;
+const WATER_ALBEDO_OUT_BINDING: u32 = 26;
+const WATER_MIRROR_OUT_BINDING: u32 = 27;
 
 /// How `shadows` weighs the light of each of a pixel's shadow rays (ADR 0005, "Sun and shadows").
 /// The two agree in expectation where the surface faces the sun squarely, and differ by the change of
@@ -352,7 +357,7 @@ struct FrameUniform {
     /// no Planet says), which tells the sea from still water.
     water_wind: [f32; 4],
     /// The water tier's number of wave layers, its reflection mode (0 the sky's tables, 1 traced),
-    /// then two unused.
+    /// its see-through depth D in metres (the bits of an f32), then one unused.
     water_tier: [u32; 4],
 }
 
@@ -471,6 +476,10 @@ pub struct Target {
     /// The light from the bounce, the sky and the emitters at each hit (`gi_trace`), read by the lit
     /// image's pass.
     gi_light: Plane,
+    /// The water's albedo seen through it and the traced mirror's light (`water_pass`, #369), read by
+    /// the lit image's pass at the pixels that are water.
+    water_albedo: Plane,
+    water_mirror: Plane,
     /// The denoiser's samples, history and results (`denoise.rs`).
     denoise: denoise::Buffers,
     reference_size: (u32, u32),
@@ -513,6 +522,8 @@ impl Target {
             normals: Plane::new(device, "smooth normals", internal, NORMALS_FORMAT),
             sun_weights: Plane::new(device, "sun weights", internal, SUN_FORMAT),
             gi_light: Plane::new(device, "gi light", internal, GI_FORMAT),
+            water_albedo: Plane::new(device, "water albedo", internal, GI_FORMAT),
+            water_mirror: Plane::new(device, "water mirror", internal, GI_FORMAT),
             denoise: denoise::Buffers::new(device, internal),
             reference_size,
             reference_hdr: Plane::new(
@@ -703,6 +714,8 @@ pub struct Tracer {
     denoise_written: Option<usize>,
     shade_layout: wgpu::BindGroupLayout,
     shade: wgpu::ComputePipeline,
+    water_layout: wgpu::BindGroupLayout,
+    water: wgpu::ComputePipeline,
     /// The display transform and the exposure it keeps from frame to frame.
     post: Post,
     /// Counts the sun's changes that were asked for ([`Tracer::sun_changed`]), and the count the
@@ -1514,6 +1527,29 @@ impl Tracer {
                 texture(8, loaded),
                 layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
                 texture(DENOISED_BINDING, loaded),
+                texture(WATER_ALBEDO_BINDING, loaded),
+                texture(WATER_MIRROR_BINDING, loaded),
+            ]
+            .into_iter()
+            .chain(AtmosphereTables::layout_entries())
+            .chain(crate::clouds::shadow_layout_entries())
+            .collect::<Vec<_>>(),
+        });
+        // The water's pass (#369): the camera's rays through the G-buffer, the radiance cache and the
+        // emitters (the mirror's landing is lit as a bounce's is), the air and the clouds' shadows, and
+        // the two images it writes.
+        let water_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("water"),
+            entries: &[
+                layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(2, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(4, buffer_binding(STORAGE_READ)),
+                texture(5, uint),
+                texture(6, uint),
+                layout_entry(EMITTERS_BINDING, buffer_binding(STORAGE_READ)),
+                layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
+                layout_entry(WATER_ALBEDO_OUT_BINDING, storage_texture(GI_FORMAT)),
+                layout_entry(WATER_MIRROR_OUT_BINDING, storage_texture(GI_FORMAT)),
             ]
             .into_iter()
             .chain(AtmosphereTables::layout_entries())
@@ -1638,6 +1674,16 @@ impl Tracer {
             hw_layout.as_ref(),
             &[],
         );
+        let water = compute_pipeline(
+            device,
+            "water",
+            shaders::SHADE,
+            "water_pass",
+            &water_layout,
+            &scene_layout,
+            hw_layout.as_ref(),
+            &[],
+        );
         let emissive = emissive_materials(table);
         let emitter_index = EmitterIndex::scan(scene, &emissive);
         let emitters = emitter_index.emitters();
@@ -1677,6 +1723,8 @@ impl Tracer {
             denoise_written: None,
             shade_layout,
             shade,
+            water_layout,
+            water,
             post: Post::new(device),
             sun_epoch: 0,
             history_sun_epoch: 0,
@@ -2979,7 +3027,12 @@ impl Tracer {
             },
             water_tier: {
                 let tier = self.water_tier();
-                [tier.wave_layers, tier.reflection as u32, 0, 0]
+                [
+                    tier.wave_layers,
+                    tier.reflection as u32,
+                    (tier.depth_m as f32).to_bits(),
+                    0,
+                ]
             },
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -3028,6 +3081,7 @@ impl Tracer {
             }
             self.dispatch_shadows(device, profiler, encoder, target);
             self.dispatch_gi(device, profiler, encoder, target, clouds);
+            self.dispatch_water(device, profiler, encoder, target, clouds);
             let written = self.dispatch_denoise(device, queue, profiler, encoder, target, denoise);
             self.dispatch_shade(device, profiler, encoder, target, written, clouds);
             // The clouds go over the lit image, after `shade` and before `post`.
@@ -3352,6 +3406,50 @@ impl Tracer {
         pass.dispatch_workgroups(GI_CACHE_SLOTS.div_ceil(64) as u32, 1, 1);
     }
 
+    /// The water's pass (`water_pass` in `shade.wgsl`, #369), timed as `water`: the albedo of every
+    /// water pixel seen straight on, and on a tier that traces the reflection one mirror ray's lit hit.
+    /// After `gi`, which folds the frame's samples into the radiance cache the mirror's hit is lit
+    /// from; the lit image's pass reads what it writes.
+    fn dispatch_water(
+        &self,
+        device: &wgpu::Device,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        clouds: bool,
+    ) {
+        let view = plane_entry;
+        let guard = self.clouds.lock().unwrap();
+        let (shadow_uniform, shadow_map) = self.cloud_shadow_bindings(guard.as_deref(), clouds);
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("water"),
+            layout: &self.water_layout,
+            entries: &[
+                buffer_entry(0, &self.camera_buffer),
+                buffer_entry(2, &self.frame_buffer),
+                buffer_entry(4, &self.materials),
+                view(5, &target.gbuffer),
+                view(6, &target.surface),
+                buffer_entry(EMITTERS_BINDING, &self.emitter_buffer),
+                buffer_entry(GI_CACHE_BINDING, &self.gi_cache),
+                view(WATER_ALBEDO_OUT_BINDING, &target.water_albedo),
+                view(WATER_MIRROR_OUT_BINDING, &target.water_mirror),
+                buffer_entry(28, shadow_uniform),
+                view_entry(29, shadow_map),
+            ]
+            .into_iter()
+            .chain(self.atmosphere.entries())
+            .collect::<Vec<_>>(),
+        });
+        let (width, height) = target.resolution.internal;
+        let mut pass = profiler.compute_pass(encoder, "water");
+        pass.set_pipeline(&self.water);
+        pass.set_bind_group(0, &self.scene.group, &[]);
+        self.bind_hw(&mut pass);
+        pass.set_bind_group(1, &group, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+    }
+
     /// The denoiser (`denoise.rs`, #55), in one timed pass called `denoise`: the frame's samples of
     /// the sun's weight and the incident light at every pixel (`gi_samples`), then, with a `frame`
     /// to carry on from (not for a frame with no history to keep, as `encode_primary`'s) and unless
@@ -3445,6 +3543,8 @@ impl Tracer {
                     DENOISED_BINDING,
                     target.denoise.result(self.denoise, written),
                 ),
+                view(WATER_ALBEDO_BINDING, &target.water_albedo),
+                view(WATER_MIRROR_BINDING, &target.water_mirror),
                 buffer_entry(28, shadow_uniform),
                 view_entry(29, shadow_map),
             ]
