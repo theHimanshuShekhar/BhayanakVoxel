@@ -43,6 +43,9 @@ struct WaterSurface {
     fresnel: f32,
     // How much of the surface is foam, 0 to 1.
     foam: f32,
+    // Whether the face is a riser of the sea's staircase (a side face, more than 60 degrees from the
+    // surface's up): its mirror is the sky's alone, in both views (see `water_surface`).
+    riser: bool,
 }
 
 fn is_water(material: u32) -> bool {
@@ -135,6 +138,7 @@ fn water_surface(ray: Ray, hit: Hit) -> WaterSurface {
     var surface: WaterSurface;
     surface.normal = hit.normal;
     surface.foam = 0.0;
+    surface.riser = false;
     let up = water_surface_up(hit);
     // The surface is the Planet's, not the Voxels': a sea on a sphere is a staircase whose risers are
     // side faces, and a riser that kept its face's normal would be a band of another colour. Only a
@@ -161,8 +165,13 @@ fn water_surface(ray: Ray, hit: Hit) -> WaterSurface {
     if below < 0.0 {
         reflected -= 2.0 * below * up;
     }
+    // A riser's face looks at the camera and its mirror goes away from it: folded to the face's side the
+    // mirror would be turned back at the camera, and a staircase's treads and risers would show two skies,
+    // in stripes (the far sea, whose Voxels are many metres wide). The surface is the plane, so a riser's
+    // mirror stays on it, and it is the sky's alone (`riser`): no ray leaves a riser in either view.
+    surface.riser = tilt_ok && dot(hit.normal, up) < 0.5;
     let into = dot(reflected, hit.normal);
-    if into < 0.0 {
+    if into < 0.0 && !surface.riser {
         reflected -= 2.0 * into * hit.normal;
     }
     surface.reflected = reflected;

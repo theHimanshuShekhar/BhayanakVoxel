@@ -257,6 +257,34 @@ fn mse(a: &Image, b: &Image) -> f64 {
     sum as f64 / f64::from(3 * a.width * a.height)
 }
 
+/// The most that the far sea's rows may alternate, in levels of luminance (0 to 255): a smooth sea has
+/// less than one, and the staircase of the sea's coarse Voxels, whose treads and risers mirrored two
+/// skies, had about twenty-six (#369).
+const SEA_STRIPES_MAX: f64 = 3.0;
+
+/// How much the sea alternates from one row to the next in the 20 km view, where it fills the corner
+/// at the lower left: the mean of the absolute second difference of the luminance down the columns
+/// 100 to 119 from row 262 to 287 (a smooth gradient's is near 0, stripes of two rows' period are
+/// twice their height).
+fn sea_stripes(image: &Image) -> f64 {
+    let luma = |x: u32, y: u32| {
+        let i = ((y * image.width + x) * 4) as usize;
+        (3.0 * f64::from(image.rgba[i])
+            + 6.0 * f64::from(image.rgba[i + 1])
+            + f64::from(image.rgba[i + 2]))
+            / 10.0
+    };
+    let mut sum = 0.0;
+    let mut count = 0.0;
+    for x in 100..120 {
+        for y in 262..286 {
+            sum += (luma(x, y) - 2.0 * luma(x, y + 1) + luma(x, y + 2)).abs();
+            count += 1.0;
+        }
+    }
+    sum / count
+}
+
 #[test]
 fn the_landscape_from_the_ground_500_m_and_20_km_matches_the_approved_images() {
     let planet = Planet::new(WorldMap::with_radius(
@@ -287,6 +315,13 @@ fn the_landscape_from_the_ground_500_m_and_20_km_matches_the_approved_images() {
         // that the ground's steps show, and its Materials), at 16 levels a channel.
         let tones = tones(&image.rgba[image.rgba.len() / 2..]);
         assert!(tones >= 5, "{name}: {tones} tones in the ground");
+        if *name == "20km" {
+            let stripe = sea_stripes(image);
+            assert!(
+                stripe < SEA_STRIPES_MAX,
+                "the far sea has stripes: {stripe:.1} levels of row-to-row alternation (limit {SEA_STRIPES_MAX})"
+            );
+        }
         let error = mse(image, &read_png(&path));
         if error > MAX_MSE {
             std::fs::create_dir_all(&out).unwrap();

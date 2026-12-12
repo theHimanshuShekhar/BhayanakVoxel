@@ -263,10 +263,16 @@ fn radiance(
             colour = water_body(water_see_through(first, hit, colour, FLAT_COLOURS), water);
             if hashed_f32(pixel_seed, sample, WATER_COIN_DIM) < water.fresnel {
                 mirrored = true;
+                // A riser of the sea's staircase mirrors the sky alone, as Primary's does (water.wgsl).
+                if water.riser {
+                    // lighting: Water
+                    light += throughput * water_sky(water.reflected, 1.0);
+                    break;
+                }
                 // The mirror goes on past the sun-and-sky-only view's first surface too.
                 max_depth = max(max_depth, 2u);
                 group = sample_group(pixel_seed, sample, depth + 1u, WHITE_NOISE);
-                // `water.reflected` is already on the face's side, as a bounce is (water.wgsl).
+                // `water.reflected` is already on the face's side (a tread's), as a bounce is (water.wgsl).
                 ray = leave(ray, hit, water.reflected);
                 continue;
             }
