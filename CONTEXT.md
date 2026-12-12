@@ -68,6 +68,10 @@ _Avoid_: Heightfield, ground (the Ground is what is generated around a character
 A 3D shape the generator adds to the Relief or carves from it, only where a Biome or a Landmark asks for one: a leaning cliff, a spire, an arch, a sky island. A place is solid when it is under the Relief or inside an added Formation, and not inside a carved one; carving wins. Caves are carved Formations. Part of the generated terrain, not an Edit.
 _Avoid_: Overhang (one kind), stamp, 3D layer
 
+**Allowance**:
+How much of a Formation kind the world map lets a place have, from none to all: the density that the place's Biome row gives the kind, read with the Landform family, the steepness and the dryness of the ground. A brick widens its bounds by a kind's reach only where the kind is allowed.
+_Avoid_: Region (retired), zone, spawn rate
+
 **Landmark**:
 One of the few giant one-off Formations placed across the Planet from the seed, such as a 500 m arch or a sky archipelago, each where its Biome allows its kind. The everyday spires and arches are just Formations.
 _Avoid_: POI, wonder, structure (structures are buildings and villages)

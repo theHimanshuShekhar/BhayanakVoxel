@@ -7,9 +7,16 @@
 //! alone, a cube of the world at a time and as it is asked for (ADR 0008: at 320 km the Planet has
 //! millions of cubes of ground, which are too many to make or hold, and a cube is a pure function
 //! of the seed and the cube, so it costs a few microseconds whenever it is made again): [`Caves`]
-//! hands out the tubes of a cube, and keeps the last few that a thread asked for. A Voxel is then
-//! a cave if it is inside a tube, which a brick finds out by asking for the few tubes near it:
-//! most bricks have none near, and cost a lookup.
+//! hands out the tubes of a cube, and keeps the last that a thread asked for (a cache sized from
+//! the machine: `formation::cache_cells`, from 48 cubes, which is what it always kept, to 256). A
+//! Voxel is then a cave if it is inside a tube, which a brick finds out by asking for the few
+//! tubes near it: most bricks have none near, and cost a lookup.
+//!
+//! **The tubes are a carving Formation kind** (#297, `formation.rs`, ADR 0012): [`Caves`] is the
+//! kind, a [`Tube`] its shape, and the Planet reaches them through the same interface as any other
+//! Formation. The cubes, the walks and the tubes' own numbers are what they were, and
+//! `golden_caves_hash` holds them to it. Depth is measured from the Relief: a tube carves where the
+//! ground is above it and less than [`MAX_DEPTH`] below.
 //!
 //! The limits of a cave hold by construction, not by luck:
 //! - **Depth.** Only a Voxel less than [`MAX_DEPTH`] (300 m) below the ground is carved, and only
@@ -29,10 +36,10 @@
 //! rest of the generator does (ADR 0003): no `sin` or `cos`, which differ between platforms.
 //! Directions come from random vectors that are normalised, not from random angles.
 
-use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::formation::{self, CARVE_BALL, Context, Effect, Ground, Kind, Lattice, Shape, TUBES};
 use crate::planet::tangents;
 use crate::world_map::{SEA_LEVEL, WorldMap, voxels};
 use crate::{Corners, distance, hash, value_noise};
@@ -45,8 +52,12 @@ const fn v(metres: f64) -> f64 {
 /// Voxels along the edge of the cubes that the world is cut into: 1.024 km.
 pub const CELL: i32 = voxels(1_024.0);
 
-/// How many cubes a thread keeps: a walk and its bricks stay within a few.
-const KEPT: usize = 48;
+/// The lattice of the cubes: a system stays inside the cube it belongs to (see [`SPAN`]), so a
+/// shape reaches nothing outside it.
+const LATTICE: Lattice = Lattice {
+    edge: CELL,
+    overhang: 0.0,
+};
 
 /// How far below the ground caves go, in Voxels: 300 m.
 pub const MAX_DEPTH: f64 = v(300.0);
@@ -82,8 +93,9 @@ const TURN: f64 = 0.8;
 /// The most a tunnel climbs or sinks, as the sine of its angle to the ground: 20 degrees.
 const PITCH: f64 = 0.35;
 /// How much of half a coarse Voxel's width must be inside a tube for the Voxel to be carved: see
-/// [`Caves::carves`]. At least 0.57, so that no tube carves a Voxel of level 8 (12.8 m) or up.
-const BALL: f64 = 0.6;
+/// [`Shape::covers`] of [`Tube`]. At least 0.57, so that no tube carves a Voxel of level 8
+/// (12.8 m) or up.
+const BALL: f64 = CARVE_BALL;
 /// Whether a tube can carve a coarse Voxel whose `half` is as [`Caves::carves`] says: not one of
 /// level 8 or up, which is 12.8 m across, wider than any tube.
 pub(crate) const fn carves_voxels_of(half: f64) -> bool {
@@ -179,28 +191,126 @@ impl Tube {
     }
 }
 
+/// A tube is a Formation shape (a carving one: see the module documentation). Its value is its
+/// radius at the nearest point of its axis, plus the roughness' greatest reach, less the distance
+/// to the axis: the wall's own roughness (`covers`) is a noise that stays within [`ROUGHNESS`] of the
+/// radius, so this is an upper bound on how far inside the wall a point is. The slope is that of
+/// the distance, 1, and of the radius along the axis (a tube's radius runs from one end's to the
+/// other's); `reaches` is a tighter test than that bound, the tube's own.
+impl Shape for Tube {
+    fn value(&self, point: [f64; 3]) -> f64 {
+        let (off2, radius) = self.nearest(point);
+        radius + ROUGHNESS - off2.sqrt()
+    }
+
+    fn slope(&self) -> f64 {
+        let length = distance(std::array::from_fn(|k| self.b[k] - self.a[k]));
+        if length > 0.0 {
+            1.0 + (self.rb - self.ra).abs() / length
+        } else {
+            1.0
+        }
+    }
+
+    /// Whether the Voxel sampled at `point` is carved by this tube: whether it is inside it, with a
+    /// ball of `shrink` (a share of the Voxel's `half`, [`Effect::shrink`]) around it inside too.
+    /// The walls are roughened.
+    ///
+    /// A Voxel of level 0 is a point, `half` 0. A coarse Voxel is sampled at its middle, and
+    /// `half` is half its width less half a Voxel of level 0. The pyramid makes it air if half of
+    /// it is. Against a flat wall that is so if the middle is in the cave, and for a tube
+    /// through the middle it is so when the tube is 0.8 of the Voxel across, that is the middle
+    /// 0.8 of `half` inside. The Voxel is carved when a ball of [`BALL`] of `half` around the
+    /// middle is inside the tube, between the two: measured against the pyramid, that agrees
+    /// better than either (see the tests).
+    fn covers(&self, seed: u64, point: [f64; 3], shrink: f64, cache: &mut Option<Corners>) -> bool {
+        let (off2, radius) = self.nearest(point);
+        // Even the roughest wall does not reach so far.
+        let farthest = radius + ROUGHNESS - shrink;
+        if farthest <= 0.0 || off2 >= farthest * farthest {
+            return false;
+        }
+        let rough = value_noise(
+            seed ^ ROUGH_SALT,
+            point.map(|c| c.floor() as i32),
+            ROUGH_CELL,
+            cache,
+        );
+        let reach = radius + ROUGHNESS * rough - shrink;
+        reach > 0.0 && off2 < reach * reach
+    }
+
+    fn reaches(&self, low: [f64; 3], high: [f64; 3], margin: f64) -> bool {
+        Tube::reaches(self, low, high, margin)
+    }
+
+    fn tube(&self) -> Option<&Tube> {
+        Some(self)
+    }
+}
+
 /// One cube's tubes, in a box that holds all of them, grown by their radii.
 struct Cube {
-    tubes: Vec<Tube>,
+    tubes: Vec<Arc<Tube>>,
     low: [f64; 3],
     high: [f64; 3],
 }
 
-/// The caves of one Planet. See the module documentation.
+/// The caves of one Planet: the carving Formation kind of the tubes. See the module documentation.
 pub struct Caves {
     /// Tells this Planet's cubes from another's in a thread's cache.
     id: u64,
     map: Arc<WorldMap>,
 }
 
-/// A thread's kept cubes: where to put the next, and each as (the Planet's id, the cube, its tubes).
-type Kept = (usize, Vec<(u64, [i32; 3], Arc<Cube>)>);
+/// How much of the tubes a place allows: its Biome row's density, if it lists the kind (none does
+/// yet), else all of it, as the caves were before allowances (#297).
+fn allowance(ground: &Ground<'_>) -> f64 {
+    ground.density.unwrap_or(1.0)
+}
 
-thread_local! {
-    /// The cubes this thread asked for last, as (the Planet's id, the cube, its tubes), the oldest
-    /// replaced first. It only saves work: a cube is the same however it is got.
-    static KEPT_CUBES: RefCell<Kept> =
-        const { RefCell::new((0, Vec::new())) };
+impl Kind for Caves {
+    fn name(&self) -> &'static str {
+        TUBES
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::Carve
+    }
+
+    /// From the ground down to [`MAX_DEPTH`] below it.
+    fn band(&self) -> (f64, f64) {
+        (0.0, MAX_DEPTH)
+    }
+
+    fn inradius(&self) -> f64 {
+        MAX_TUBE_RADIUS
+    }
+
+    fn allowance(&self, ground: &Ground<'_>) -> f64 {
+        allowance(ground)
+    }
+
+    fn near(
+        &self,
+        _at: Context<'_>,
+        low: [f64; 3],
+        high: [f64; 3],
+        margin: f64,
+        visit: &mut dyn FnMut(&Arc<dyn Shape>) -> bool,
+    ) -> bool {
+        self.any_near(low, high, margin, |tube| {
+            let shape: Arc<dyn Shape> = tube.clone();
+            visit(&shape)
+        })
+    }
+
+    /// Whether a tube may carve a Voxel in the box; a box wider than four cubes is not asked (the
+    /// cubes are made as they are asked for), and is taken to have one.
+    fn touches(&self, _at: Context<'_>, low: [f64; 3], high: [f64; 3], margin: f64) -> bool {
+        let width = (0..3).map(|k| high[k] - low[k]).fold(0.0, f64::max);
+        width > 4.0 * f64::from(CELL) || self.any_near(low, high, margin, |_| true)
+    }
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -354,6 +464,10 @@ fn grow(
     if elevation < f64::from(SEA_LEVEL) || !ANCHOR_DEPTH.contains(&depth) {
         return;
     }
+    // The kind's allowance at the anchor, from the world map: none, no system.
+    if allowance(&Ground::new(map, TUBES, up)) <= 0.0 {
+        return;
+    }
     let (ahead, aside) = tangents(up);
     let frame = Frame {
         centre,
@@ -413,28 +527,7 @@ impl Caves {
     /// The cube `index` (in cubes of [`CELL`] Voxels): every tube of the systems grown in it, or
     /// none if it is too far from the ground for any anchor to be under land in it.
     fn cube(&self, index: [i32; 3]) -> Arc<Cube> {
-        let kept = KEPT_CUBES.with(|kept| {
-            let kept = kept.borrow();
-            kept.1
-                .iter()
-                .find(|(id, cube, _)| *id == self.id && *cube == index)
-                .map(|(.., made)| made.clone())
-        });
-        if let Some(cube) = kept {
-            return cube;
-        }
-        let made = Arc::new(self.make_cube(index));
-        KEPT_CUBES.with(|kept| {
-            let mut kept = kept.borrow_mut();
-            let (next, entries) = &mut *kept;
-            if entries.len() < KEPT {
-                entries.push((self.id, index, made.clone()));
-            } else {
-                entries[*next] = (self.id, index, made.clone());
-                *next = (*next + 1) % KEPT;
-            }
-        });
-        made
+        formation::cached(self.id, 0, index, || self.make_cube(index))
     }
 
     fn make_cube(&self, cube: [i32; 3]) -> Cube {
@@ -468,6 +561,7 @@ impl Caves {
                 high[k] = high[k].max(tube.a[k].max(tube.b[k]) + grow);
             }
         }
+        let tubes = tubes.into_iter().map(Arc::new).collect();
         Cube { tubes, low, high }
     }
 
@@ -476,7 +570,7 @@ impl Caves {
     pub fn tubes_in(&self, low: [f64; 3], high: [f64; 3]) -> Vec<Tube> {
         let mut tubes = Vec::new();
         self.each_cube(low, high, 0.0, |cube| {
-            tubes.extend_from_slice(&cube.tubes);
+            tubes.extend(cube.tubes.iter().map(|t| **t));
             false
         });
         tubes
@@ -491,18 +585,9 @@ impl Caves {
         margin: f64,
         mut visit: impl FnMut(&Cube) -> bool,
     ) -> bool {
-        let first = low.map(|c| cube_index(c - margin));
-        let last = high.map(|c| cube_index(c + margin));
-        for z in first[2]..=last[2] {
-            for y in first[1]..=last[1] {
-                for x in first[0]..=last[0] {
-                    if visit(&self.cube([x, y, z])) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        LATTICE
+            .cells(low, high, margin)
+            .any(|cell| visit(&self.cube(cell)))
     }
 
     /// Calls `visit` for every tube that may carve a Voxel in the box from `low` to `high`, or
@@ -512,7 +597,7 @@ impl Caves {
         low: [f64; 3],
         high: [f64; 3],
         margin: f64,
-        mut visit: impl FnMut(&Tube) -> bool,
+        mut visit: impl FnMut(&Arc<Tube>) -> bool,
     ) -> bool {
         // A tube is inside its cube, and so is the Voxels it carves.
         self.each_cube(low, high, margin, |cube| {
@@ -523,7 +608,7 @@ impl Caves {
             }
             cube.tubes
                 .iter()
-                .any(|t| t.reaches(low, high, margin) && visit(t))
+                .any(|t| Tube::reaches(t, low, high, margin) && visit(t))
         })
     }
 
@@ -532,15 +617,10 @@ impl Caves {
     pub fn near(&self, low: [f64; 3], high: [f64; 3], margin: f64) -> Vec<Tube> {
         let mut found = Vec::new();
         self.any_near(low, high, margin, |tube| {
-            found.push(*tube);
+            found.push(**tube);
             false
         });
         found
-    }
-
-    /// Whether a tube may carve a Voxel in the box from `low` to `high`: false means none does.
-    pub fn touches(&self, low: [f64; 3], high: [f64; 3], margin: f64) -> bool {
-        self.any_near(low, high, margin, |_| true)
     }
 
     /// Whether no tube comes within `clear` of the axis from `bottom` to `top`: so no Voxel
@@ -554,49 +634,11 @@ impl Caves {
         })
     }
 
-    /// Whether the Voxel sampled at `point` is carved by one of `tubes` (from [`Caves::near`]):
-    /// whether it is inside a tube, with a ball around it inside too. The walls are roughened.
-    ///
-    /// A Voxel of level 0 is a point, `half` 0. A coarse Voxel is sampled at its middle, and
-    /// `half` is half its width less half a Voxel of level 0. The pyramid makes it air if half of
-    /// it is. Against a flat wall that is so if the middle is in the cave, and for a tube
-    /// through the middle it is so when the tube is 0.8 of the Voxel across, that is the middle
-    /// 0.8 of `half` inside. The Voxel is carved when a ball of [`BALL`] of `half` around the
-    /// middle is inside the tube, between the two: measured against the pyramid, that agrees
-    /// better than either (see the tests).
-    pub(crate) fn carves(
-        &self,
-        tubes: &[Tube],
-        point: [f64; 3],
-        half: f64,
-        cache: &mut Option<Corners>,
-    ) -> bool {
-        let mut rough = None;
-        tubes.iter().any(|tube| {
-            let (off2, radius) = tube.nearest(point);
-            // Even the roughest wall does not reach so far.
-            let farthest = radius + ROUGHNESS - half * BALL;
-            if farthest <= 0.0 || off2 >= farthest * farthest {
-                return false;
-            }
-            let rough = *rough.get_or_insert_with(|| {
-                value_noise(
-                    self.seed() ^ ROUGH_SALT,
-                    point.map(|c| c.floor() as i32),
-                    ROUGH_CELL,
-                    cache,
-                )
-            });
-            let reach = radius + ROUGHNESS * rough - half * BALL;
-            reach > 0.0 && off2 < reach * reach
-        })
-    }
-
     /// The caves' density at `point`, from `tubes` (see [`Caves::near`]): how far inside the
     /// nearest wall of a tube it is, in Voxels, roughness and all, so that it is above zero in a
     /// cave and below it in the rock, and its gradient points into the cave, away from the wall.
-    /// It is [`Caves::carves`] for a Voxel of level 0 as a number: that is whether this is above
-    /// zero. Without the tubes, `f64::NEG_INFINITY`. It does not know the ground: a tube is air
+    /// It is [`Shape::covers`] of a [`Tube`] for a Voxel of level 0 as a number: that is whether
+    /// this is above zero. Without the tubes, `f64::NEG_INFINITY`. It does not know the ground: a tube is air
     /// only where the ground is above it (see `Planet::carved`).
     pub(crate) fn density(
         &self,
@@ -641,11 +683,6 @@ impl Caves {
     }
 }
 
-/// The index along an axis of the cube that holds the coordinate `c`.
-fn cube_index(c: f64) -> i32 {
-    (c / f64::from(CELL)).floor() as i32
-}
-
 /// The square of the least distance between the segments `(p1, q1)` and `(p2, q2)`.
 fn segments_distance2((p1, q1): ([f64; 3], [f64; 3]), (p2, q2): ([f64; 3], [f64; 3])) -> f64 {
     let sub = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| a[k] - b[k]) };
@@ -686,7 +723,6 @@ fn segments_distance2((p1, q1): ([f64; 3], [f64; 3]), (p2, q2): ([f64; 3], [f64;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world_map::TEST_RADIUS;
 
     fn dice(seed: u64) -> Dice {
         Dice {
@@ -780,8 +816,10 @@ mod tests {
 
     #[test]
     fn the_walls_are_rough_but_never_further_than_the_roughness_from_the_radius() {
-        let planet_seed = 5;
-        let caves = Caves::new(Arc::new(WorldMap::with_radius(planet_seed, 4, TEST_RADIUS)));
+        let seed = 5;
+        let carves = |tube: &Tube, point: [f64; 3], half: f64| {
+            tube.covers(seed, point, Effect::Carve.shrink(half), &mut None)
+        };
         let tube = Tube {
             a: [0.0; 3],
             b: [400.0, 0.0, 0.0],
@@ -793,7 +831,7 @@ mod tests {
         for x in 0..200 {
             for dy in 0..80 {
                 let point = [f64::from(x) * 2.0, f64::from(dy), 3.0];
-                let carved = caves.carves(&[tube], point, 0.0, &mut None);
+                let carved = carves(&tube, point, 0.0);
                 // Within 40 - 8 of the axis it is air, and beyond 40 + 8 it is not.
                 let off = (f64::from(dy) * f64::from(dy) + 9.0).sqrt();
                 assert!(off >= 32.0 || carved, "{point:?}");
@@ -806,7 +844,7 @@ mod tests {
         assert!(inside > 100 && outside > 100, "{inside} {outside}");
         // A coarse Voxel is carved only if a ball around its middle fits in the tube: one that
         // is more than the tube's radius across is not, whatever the roughness.
-        assert!(!caves.carves(&[tube], [100.0, 0.0, 0.0], 80.0, &mut None));
-        assert!(caves.carves(&[tube], [100.0, 0.0, 0.0], 20.0, &mut None));
+        assert!(!carves(&tube, [100.0, 0.0, 0.0], 80.0));
+        assert!(carves(&tube, [100.0, 0.0, 0.0], 20.0));
     }
 }

@@ -5,7 +5,7 @@
 //! `cargo run --release -p planet-gen --example world_map -- [SIZE] [OUT_DIR] [SEED]`
 //!
 //! SIZE is the texels along a face (default 2048, the real Planet); OUT_DIR defaults to
-//! `world-map`. Each layer (elevation, the Landform family, the plates, erosion, biomes, regions)
+//! `world-map`. Each layer (elevation, the Landform family, the plates, erosion, biomes, allowances)
 //! is drawn as the unfolded cube, with +y (north) on top, in the cross of faces below, at no more
 //! than 512 pixels a face. Neighbouring faces meet without a seam, which is how to see that the
 //! map has none.
@@ -21,10 +21,11 @@ use std::time::Instant;
 
 use brick_store::VOXELS_PER_METRE;
 use planet_gen::biomes::{self, temperature_celsius};
+use planet_gen::formation::crystal_allowance;
 use planet_gen::world_map::{self, ErosionMode};
 use planet_gen::world_map::{
-    ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, NO_RECEIVER, PEAK, Regions, SEA_LEVEL, TRENCH,
-    Texel, WORLD_RADIUS, WorldMap,
+    ELEVATION_UNITS_PER_METRE, Family, NO_LAKE, NO_RECEIVER, PEAK, SEA_LEVEL, TRENCH, Texel,
+    WORLD_RADIUS, WorldMap,
 };
 
 const FACE_PIXELS: u32 = 512;
@@ -227,21 +228,17 @@ fn moisture_colour(texel: Texel) -> Rgb {
     )
 }
 
-/// Each region adds its own colour to a dark land or ocean.
-fn region_colour(texel: Texel) -> Rgb {
-    let colours: [(Regions, Rgb); 4] = [
-        (Regions::CRYSTAL_CAVES, [255, 0, 255]),
-        (Regions::FLOATING_ISLANDS, [0, 220, 255]),
-        (Regions::ARCHES_AND_SPIRES, [255, 160, 0]),
-        (Regions::BIOLUMINESCENT_FLORA, [0, 255, 80]),
-    ];
+/// Each Formation allowance adds its own colour to a dark land or ocean (#297): the crystals' (the
+/// Biome rows' allowance, else the crystal country that the texel stores).
+fn allowance_colour(texel: Texel) -> Rgb {
+    let colours: [(f64, Rgb); 1] = [(crystal_allowance(&texel), [255, 0, 255])];
     let mut rgb: Rgb = if texel.is_ocean() {
         [10, 10, 30]
     } else {
         [45, 45, 45]
     };
-    for (region, colour) in colours {
-        if texel.regions.contains(region) {
+    for (allowance, colour) in colours {
+        if allowance > 0.0 {
             rgb = std::array::from_fn(|k| rgb[k].saturating_add(colour[k] / 2));
         }
     }
@@ -1120,7 +1117,7 @@ fn main() {
         ("biomes", biome_colour),
         ("temperature", temperature_colour),
         ("moisture", moisture_colour),
-        ("regions", region_colour),
+        ("allowances", allowance_colour),
     ] {
         let path = Path::new(&out).join(format!("{name}.png"));
         dump(&map, &path, colour);
