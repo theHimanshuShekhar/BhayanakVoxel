@@ -109,6 +109,26 @@ fn fresnel(@builtin(global_invocation_id) id: vec3<u32>) {
     out[id.x * 4u] = bitcast<u32>(water_fresnel(view, up, 1.33));
 }
 
+// The see-through blend of a bed that is red (1, 0, 0) over the deep teal (0.03, 0.26, 0.31): the
+// case's `offset.x` is the distance d in metres, `offset.y` the depth D, `offset.z` the Material's
+// transparency; out.xyz is the albedo and out.w the transparency T(d).
+@compute @workgroup_size(64)
+fn see_through(@builtin(global_invocation_id) id: vec3<u32>) {
+    let count = arrayLength(&inp) / 16u;
+    if id.x >= count {
+        return;
+    }
+    let w = id.x * 16u;
+    let d = bitcast<f32>(inp[w + 3u]);
+    let depth = bitcast<f32>(inp[w + 4u]);
+    let base = bitcast<f32>(inp[w + 5u]);
+    let albedo = water_see_through_blend(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.03, 0.26, 0.31), base, d, depth);
+    out[id.x * 4u] = bitcast<u32>(albedo.x);
+    out[id.x * 4u + 1u] = bitcast<u32>(albedo.y);
+    out[id.x * 4u + 2u] = bitcast<u32>(albedo.z);
+    out[id.x * 4u + 3u] = bitcast<u32>(water_transparency(base, d, depth));
+}
+
 // What the foam's reach is multiplied by: out.x, for the case's wind speed, entry and time.
 @compute @workgroup_size(64)
 fn foam(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -636,4 +656,66 @@ fn the_shaders_water_numbers_are_the_rust_ones() {
     // The tile is a whole number of Voxels of that many to the metre.
     let tile_voxels = 1024.0;
     assert!((WAVE_TILE_M * brick_store::VOXELS_PER_METRE - tile_voxels).abs() < 1e-6);
+}
+
+/// The see-through blend (`water_see_through_blend`) of a red bed over the deep teal, at `d` metres of
+/// water with the tier's `depth` and the Material's transparency 0.9: the albedo and T(d).
+fn see_through(d: f32, depth: f32) -> ([f32; 3], f32) {
+    let case = Case {
+        offset: [d, depth, 0.9],
+        ..Case::at(0, 0)
+    };
+    run_entry(&[case], "see_through")[0]
+}
+
+#[test]
+fn the_water_is_as_clear_as_its_material_at_the_surface_and_opaque_from_the_depth_on() {
+    for depth in [2.0, 8.0] {
+        let (albedo, t) = see_through(0.0, depth);
+        assert!((t - 0.9).abs() < 1e-5, "T(0) = {t}");
+        // 0.9 of the bed's red and a tenth of a turquoise shallows, which is not the deep teal.
+        assert!((albedo[0] - (0.9 + 0.1 * 0.08)).abs() < 0.03, "{albedo:?}");
+        for d in [depth, depth * 1.5, depth * 40.0] {
+            let (albedo, t) = see_through(d, depth);
+            assert_eq!(t, 0.0, "T({d}) with D {depth}");
+            // The deep teal, whatever the bed: from D on nothing of it shows.
+            for (got, want) in albedo.iter().zip([0.03, 0.26, 0.31]) {
+                assert!((got - want).abs() < 1e-5, "{albedo:?} at {d} m of {depth}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_see_through_falls_off_smoothly_with_no_slope_at_the_depth_and_no_step_anywhere() {
+    for depth in [2.0f32, 8.0] {
+        let steps = 400;
+        let mut last = see_through(0.0, depth);
+        let mut biggest = 0.0f32;
+        for i in 1..=steps {
+            let now = see_through(depth * 1.1 * i as f32 / steps as f32, depth);
+            // The transparency only falls, and the colour changes by a little at a time.
+            assert!(now.1 <= last.1 + 1e-6, "T rose at step {i}");
+            for c in 0..3 {
+                biggest = biggest.max((now.0[c] - last.0[c]).abs());
+            }
+            last = now;
+        }
+        assert!(
+            biggest < 0.03,
+            "the albedo stepped by {biggest} (D {depth})"
+        );
+        // Zero slope at D: a hundredth of D short of it is a few ten-thousandths of the base.
+        let (_, near) = see_through(depth * 0.99, depth);
+        assert!(near < 1e-3, "T just short of D is {near}");
+    }
+}
+
+#[test]
+fn a_deeper_tier_sees_further_through_the_same_water() {
+    let (shallow_tier, deep_tier) = (see_through(1.5, 2.0), see_through(1.5, 8.0));
+    assert!(
+        deep_tier.1 > shallow_tier.1 + 0.3,
+        "{shallow_tier:?} {deep_tier:?}"
+    );
 }

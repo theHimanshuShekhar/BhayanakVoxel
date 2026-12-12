@@ -567,7 +567,9 @@ pub(crate) fn bench_tier() -> Option<render::WaterTier> {
 
 /// The Planet of `map` for a run with no window ([`bench_tier`]).
 pub(crate) fn planet_of(map: WorldMap) -> Planet {
-    Planet::new(map).with_water_reach(reach_metres(bench_tier()))
+    Planet::new(map)
+        .with_water_reach(reach_metres(bench_tier()))
+        .with_plant_levels(Planet::plant_levels_for(&machine::profile()))
 }
 
 /// Whether the window's adapter has ray queries, which the renderer finds out when it is made (on
@@ -628,7 +630,12 @@ fn generate_ground(
     extra: Option<std::sync::Arc<planet_gen::cost::ExtraCost>>,
     water: Option<render::WaterTier>,
 ) -> Ground {
-    let mut planet = Planet::new(map).with_water_reach(reach_metres(water));
+    // The levels with the Plants' shapes are the machine's (a coarse Plant is dear, and the ground
+    // above them takes the canopy's tint): the Voxels of the levels below are the same on every
+    // machine.
+    let mut planet = Planet::new(map)
+        .with_water_reach(reach_metres(water))
+        .with_plant_levels(Planet::plant_levels_for(&machine::profile()));
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }

@@ -75,8 +75,9 @@ struct Frame {
     // The wind in the Planet's frame (m/s) that the water's waves are weighted by (docs/water.md, "The
     // wind"), then the sea's radius in Voxels (0 when no Planet says: then no water is the sea).
     water_wind: vec4<f32>,
-    // The water tier (`WaterTier`): the number of wave layers, then the reflection mode (0: the sky
-    // tables, 1: traced; the traced ray is ticket 3b's), then two unused.
+    // The water tier (`WaterTier`): the number of wave layers, the reflection mode (0: the sky
+    // tables, 1: one traced mirror ray, `water_pass`), then the see-through depth D in metres as the
+    // bits of an f32, and one unused.
     water_tier: vec4<u32>,
 }
 

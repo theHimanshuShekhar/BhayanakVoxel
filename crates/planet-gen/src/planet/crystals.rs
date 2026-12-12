@@ -263,19 +263,19 @@ pub struct CrystalSite {
     pub length: f64,
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(super) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn plus(a: [f64; 3], b: [f64; 3], by: f64) -> [f64; 3] {
+pub(super) fn plus(a: [f64; 3], b: [f64; 3], by: f64) -> [f64; 3] {
     std::array::from_fn(|k| a[k] + b[k] * by)
 }
 
-fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(super) fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|k| a[k] - b[k])
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(super) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -284,7 +284,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// `a` as a unit vector, or `None` if it has no direction.
-fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+pub(super) fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let length = distance(a);
     (length > 1e-9).then(|| a.map(|c| c / length))
 }
@@ -629,7 +629,7 @@ impl Planet {
     }
 
     /// The box from `low` to `high` and its eight corners, for [`Planet::crystal_country`].
-    fn box_points(low: [f64; 3], high: [f64; 3]) -> [[f64; 3]; 9] {
+    pub(super) fn box_points(low: [f64; 3], high: [f64; 3]) -> [[f64; 3]; 9] {
         let mut points = [[0.0; 3]; 9];
         for (i, point) in points.iter_mut().take(8).enumerate() {
             *point = std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] });

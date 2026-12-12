@@ -44,7 +44,16 @@
 #                  be reef, in patches (`planet::surface`, #294); 0 for a row with none, which is
 #                  every row but the warm shelf's.
 #   formations     the Formations the row allows, `{ kind, density }`; empty until group B (#297).
-#   plants         the Plants it grows, `{ kind, density }`; empty until #205.
+#   plants         the Plants it grows, `{ kind, density }` (#205): the kind is "conifer",
+#                  "broadleaf", "jungle", "savanna", "cactus", "log" (a fallen log or a stump),
+#                  "copse" (broadleaf trees in the patches of a low-frequency noise, and a few
+#                  lone ones outside them) or "riparian" (broadleaf trees only within 40 m of a
+#                  river or a lake). The densities of a row are shares of 0..1 of the ground's
+#                  candidate places, laid end to end, so a row's sum is at most 1; what share of
+#                  the ground the crowns cover is measured by `planet::trees` tests (about 80% for
+#                  the Temperate forest and the Jungle, 60% for the Boreal valley, 5 to 10% for the
+#                  Savanna away from water, and about 80% in the band of a dry row's "riparian"
+#                  trees, which is 0.65 as in the forests). Empty for a row with no Plants.
 #
 # Materials are named as in `materials.toml`.
 
@@ -88,7 +97,10 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "conifer", density = 0.2 },
+    { kind = "log", density = 0.02 },
+]
 
 [[biome]]
 name = "Rocky mountains"
@@ -108,7 +120,9 @@ roughness = 0.9
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "conifer", density = 0.12 },
+]
 
 [[biome]]
 name = "Jungle mountains"
@@ -128,7 +142,10 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "jungle", density = 0.1 },
+    { kind = "log", density = 0.02 },
+]
 
 [[biome]]
 name = "Arid peaks"
@@ -148,7 +165,9 @@ roughness = 0.75
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "riparian", density = 0.65 },
+]
 
 # ---- Valley -----------------------------------------------------------------------------------
 
@@ -170,7 +189,11 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "broadleaf", density = 0.45 },
+    { kind = "conifer", density = 0.05 },
+    { kind = "log", density = 0.04 },
+]
 
 [[biome]]
 name = "Boreal valley"
@@ -190,7 +213,10 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "conifer", density = 0.5 },
+    { kind = "log", density = 0.05 },
+]
 
 [[biome]]
 name = "Wetlands"
@@ -210,7 +236,11 @@ roughness = 0.7
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "broadleaf", density = 0.15 },
+    { kind = "riparian", density = 0.15 },
+    { kind = "log", density = 0.03 },
+]
 
 [[biome]]
 name = "Tundra valley"
@@ -230,7 +260,9 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "conifer", density = 0.04 },
+]
 
 [[biome]]
 name = "Sandstone valley"
@@ -250,7 +282,10 @@ roughness = 0.65
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "riparian", density = 0.65 },
+    { kind = "cactus", density = 0.015 },
+]
 
 # ---- Plains -----------------------------------------------------------------------------------
 
@@ -272,7 +307,10 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "copse", density = 0.35 },
+    { kind = "log", density = 0.01 },
+]
 
 [[biome]]
 name = "Temperate forest"
@@ -292,7 +330,11 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "broadleaf", density = 0.5 },
+    { kind = "conifer", density = 0.15 },
+    { kind = "log", density = 0.05 },
+]
 
 [[biome]]
 name = "Jungle"
@@ -312,7 +354,10 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "jungle", density = 0.12 },
+    { kind = "log", density = 0.03 },
+]
 
 [[biome]]
 name = "Savanna"
@@ -332,7 +377,10 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "savanna", density = 0.01 },
+    { kind = "riparian", density = 0.65 },
+]
 
 [[biome]]
 name = "Desert dunes"
@@ -352,7 +400,10 @@ roughness = 0.65
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "riparian", density = 0.65 },
+    { kind = "cactus", density = 0.012 },
+]
 
 [[biome]]
 name = "Cold steppe"
@@ -372,7 +423,10 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "riparian", density = 0.65 },
+    { kind = "conifer", density = 0.01 },
+]
 
 [[biome]]
 name = "Snowy plains"
@@ -392,7 +446,9 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "conifer", density = 0.12 },
+]
 
 # ---- Coast ------------------------------------------------------------------------------------
 
@@ -434,7 +490,9 @@ roughness = 0.9
 sea_ice = false
 reef_depth = 0.0
 formations = []
-plants = []
+plants = [
+    { kind = "conifer", density = 0.08 },
+]
 
 [[biome]]
 name = "Frozen coast"

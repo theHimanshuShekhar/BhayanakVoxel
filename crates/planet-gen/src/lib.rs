@@ -45,7 +45,13 @@ pub use caves::Tube;
 /// and the warm shelf's reef (#294). 15 has the detail's octaves as gradient noise, as rough as
 /// the value noise they replaced, and the ridged layer along the ranges (#295): the ground's detail
 /// changed everywhere, and the ranges' with the layer.
-pub const GENERATOR_VERSION: u32 = 16;
+/// 16 grows the Plants (#205): trees, cacti, fallen logs and stumps in the air of the bricks of the
+/// levels up to 7, a forest's tint on the coarse ground above, and the Biomes' `plants` in
+/// `biomes.toml`.
+/// 17 has the relief drama (#383): the thermal talus follows the land, the ridged layer is stronger,
+/// steep ground is bare rock and rivers beside steep walls get a wide skirt; the map, the ground and
+/// the water changed with it.
+pub const GENERATOR_VERSION: u32 = 17;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

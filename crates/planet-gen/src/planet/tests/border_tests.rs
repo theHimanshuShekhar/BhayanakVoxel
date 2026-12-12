@@ -4,6 +4,7 @@
 //! over a border must give what working out each Voxel does; and the same bricks come out on any
 //! number of threads.
 
+use super::terrain_planet as planet;
 use super::*;
 use surface::SNOWLINE;
 

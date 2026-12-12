@@ -25,7 +25,7 @@ fn length(a: V3) -> f64 {
 }
 
 #[test]
-fn the_tour_is_the_issues_shots_in_order_with_the_range_at_dusk_and_the_lake() {
+fn the_tour_is_the_issues_shots_in_order_with_the_range_at_dusk_the_lake_and_the_plants() {
     let expected = [
         "orbit",
         "30 km over the continent",
@@ -41,6 +41,10 @@ fn the_tour_is_the_issues_shots_in_order_with_the_range_at_dusk_and_the_lake() {
         "underground river",
         "crystal cave",
         "lake",
+        "forest floor",
+        "snowy conifers",
+        "jungle canopy",
+        "forest edge",
     ];
     assert_eq!(names().collect::<Vec<_>>(), expected);
     let reports = tour_on(2);
@@ -226,6 +230,14 @@ fn a_found_shot_has_a_camera_that_is_not_in_the_ground_and_looks_at_something() 
                 r.name
             );
         }
+        // A camera at eye height among the Plants is in none of them (a crown is Voxels of the
+        // Planet, and a camera inside one sees black: the snowy conifers' frame was).
+        if ["forest floor", "snowy conifers"].contains(&r.name) {
+            let inside = world
+                .planet
+                .voxel(brick_store::VoxelCoord(camera.map(|c| c.floor() as i32)));
+            assert!(inside.is_none(), "{}: the camera is in {inside:?}", r.name);
+        }
         assert!(!found.note.is_empty(), "{}", r.name);
     }
 }
@@ -271,7 +283,7 @@ fn what_counts_as_a_range_or_a_canyon_follows_the_maps_relief() {
 #[test]
 fn the_report_names_each_shot_as_found_or_missing() {
     let lines = shoot::lines(&tour_on(2));
-    assert_eq!(lines.len(), 14);
+    assert_eq!(lines.len(), 18);
     assert!(lines[0].starts_with("found orbit: "));
     assert!(lines.iter().any(|l| l.starts_with("MISSING volcano: ")));
     assert!(
@@ -279,7 +291,7 @@ fn the_report_names_each_shot_as_found_or_missing() {
             .iter()
             .filter(|l| l.starts_with("found ") || l.starts_with("MISSING "))
             .count()
-            == 14
+            == 18
     );
 }
 
@@ -301,5 +313,5 @@ fn the_tour_on_the_full_planet_says_what_it_finds() {
     for line in shoot::lines(&reports) {
         eprintln!("{line}");
     }
-    assert_eq!(reports.len(), 14);
+    assert_eq!(reports.len(), 18);
 }
