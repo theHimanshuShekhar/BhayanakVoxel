@@ -178,6 +178,8 @@ pub fn place(
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
     gpu.set_ground_level(planet.sea_radius());
+    // Kept pictures are of the machine's ceiling, not of what the controller made of this run's timings (#337).
+    gpu.pin_cloud_tier_to_machine();
     // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
     gpu.set_weather(settings.weather);
     gpu.set_water_time(settings.water_time);

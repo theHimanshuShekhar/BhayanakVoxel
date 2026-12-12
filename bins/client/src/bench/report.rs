@@ -278,7 +278,15 @@ use super::water::WaterReport;
 /// the one gated) is now their sum; and `tier.shadow_map` (a bool) is replaced by `tier.shadow`, null
 /// or the map's `size`, `cascades`, `fill_frames`, `rows_per_frame`, `total_rows`, `bytes` and
 /// `finest_texel_m`. Nothing else is changed.
-pub const SCHEMA_VERSION: u32 = 43;
+///
+/// 44 (#337) adds the clouds' scaling to the `clouds` report: `tier` is the machine's ceiling, the tier
+/// the gated run is pinned at, and has `cache_levels` (the density cache's levels; `density_cache`, a
+/// bool, is gone), `ground_bounce` and `step_transmittance`; each case has `cache_fill` (the
+/// `cloud_cache` pass, one of the passes `clouds_pass` is the sum of) and `scaling`, null on the floor
+/// and otherwise `no_cache`, `quarter` and `half` (each a `tier`, `clouds_pass` and `frame_p99_ms`),
+/// `cache_gain`, `half_over_quarter` and `auto` (the controller's run: `rung`, `rungs`, `budget_ms`,
+/// `settled_after_s`, `tier`, `clouds_pass`, `frame_p99_ms` and its status). Nothing else is changed.
+pub const SCHEMA_VERSION: u32 = 44;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -821,7 +829,7 @@ mod tests {
                 "water"
             ]
         );
-        assert_eq!(json["schema_version"], 43);
+        assert_eq!(json["schema_version"], 44);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);

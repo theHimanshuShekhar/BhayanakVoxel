@@ -11,8 +11,12 @@
 //                   front depth (never through the upscaler's history, never off)
 //   composite_pass  L = L_cloud + T_cloud * L_surface at the internal size
 //
-// The floor tier (docs/clouds.md "Scaling"): quarter resolution, one octave, no density cache, no
-// shadow map. The cache and the shadow map are slices 1c and 1b.
+// The tiers (docs/clouds.md "Scaling"; clouds.rs `CloudTier`, the controller of cloud_control.rs):
+// the floor is quarter resolution, one octave, no density cache and no extras; the ceiling the full
+// internal resolution, three octaves, the density cache's levels and the extras (the ground bounce and
+// the per-step transmittance of the air). The cache (#337) is `cache_fill`: the density function on a
+// camera-following grid in clipmap levels, which the light marches and the shadow map's fill read in
+// place of the function wherever a level holds the place.
 //
 // The cloud's light is `cloud_light` (single scattering plus the octaves of Wrenninge's sum): one
 // function, so that the Reference view's estimator (slice 4) calls the same one. Every use of it
@@ -60,6 +64,25 @@ struct CloudU {
     // low 16 bits), the test pattern's flag (bit 16, see `shadow_fill`) and the flag that the sky
     // pass writes the clear table as it is (bit 17: the sky has no clouds in it).
     sm_fill: vec4<u32>,
+    // The density cache (#337): the levels of the generation that is read, the cells on a side, the
+    // cells deep, and the flags (EXTRA_BOUNCE, EXTRA_AIR).
+    cache: vec4<u32>,
+    // The generation that is read: the unit vector up through the grid's middle, the two across it
+    // (the horizontal axes), and each level's floor in metres over sea level.
+    cl_up: vec4<f32>,
+    cl_east: vec4<f32>,
+    cl_north: vec4<f32>,
+    cl_floor: vec4<f32>,
+    // The generation being filled, the same.
+    cb_up: vec4<f32>,
+    cb_east: vec4<f32>,
+    cb_north: vec4<f32>,
+    cb_floor: vec4<f32>,
+    // The slabs this frame fills: the first, how many, and the levels of the generation.
+    cb_fill: vec4<u32>,
+    // How far the clouds of the generation that is read have drifted since it was filled (metres): its
+    // cells are read at the place moved by it.
+    cl_shift: vec4<f32>,
 }
 
 // The camera, the frame and `output` (the composite's image) are common.wgsl's.
@@ -88,6 +111,10 @@ struct CloudU {
 // The Beer shadow map being filled: one layer a cascade, a texel of (front, mean extinction,
 // maximum optical depth, 1 where there is a cloud).
 @group(1) @binding(33) var shadow_w: texture_storage_2d_array<rgba32float, write>;
+// The density cache: the generation that is read (the levels one above another, coarse first, a layer
+// a cell deep; the extinction a metre in the first channel), and the one being filled.
+@group(1) @binding(34) var cloud_cache: texture_3d<f32>;
+@group(1) @binding(35) var cache_w: texture_storage_3d<rgba16float, write>;
 
 const PI = 3.14159265358979;
 const NO_DEPTH = 1.0e9;
@@ -109,6 +136,13 @@ const C_BAD = 11u;
 // Valid history fetches whose position is not a low-resolution texel's centre by more than 0.02
 // texel: none for a still camera (the fetch is of the block's centre, so it does not blur).
 const C_HIST_OFFCENTRE = 12u;
+// Light-march samples of the march pass that the density cache served, and ones that it did not.
+const C_CACHE_HIT = 13u;
+const C_CACHE_MISS = 14u;
+
+// The flags of `cu.cache.w`: the extras of the ceiling.
+const EXTRA_BOUNCE = 1u;
+const EXTRA_AIR = 2u;
 
 fn counters_on() -> bool {
     return (cu.cfg.z & 1u) != 0u;
@@ -296,6 +330,11 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool) -> f3
         if cu.cfg.x >= 2u && d > 0.0 {
             d = clamp(d - wisps.a * 0.12 * (1.0 - d), 0.0, 1.0);
         }
+        if cu.cfg.x >= 3u && d > 0.0 {
+            // The third octave: finer still (a quarter of the second's size).
+            let fine = nz(pk / (cell * 0.0075) + vec3<f32>(0.41, 0.17, 0.83));
+            d = clamp(d - fine.b * 0.06 * (1.0 - d), 0.0, 1.0);
+        }
     }
     return d * l.scale;
 }
@@ -308,6 +347,69 @@ fn ext_at(p: vec3<f32>, detail: bool) -> f32 {
         e += layer_ext(p, r, dir, layer_of(i), detail);
     }
     return e;
+}
+
+// ------------------------------------------------------------------------------------------
+// The density cache (#337): `ext_at(p, false)` on a grid about the camera, in clipmap levels, coarse
+// first (the cell of each, in metres). A level is `cu.cache.y` cells on a side and `cu.cache.z` deep,
+// about the direction `cl_up`: a place's horizontal coordinates are the gnomonic ones in metres at
+// sea level and its vertical one is its height over sea level, from the level's floor.
+const CACHE_CELL = array<f32, 3>(128.0, 32.0, 8.0);
+
+// The extinction the cache holds at `p`, blended from the eight cells about it, from the finest level
+// that holds the place with a cell to spare; -1 where there is none (no generation is live, or the place
+// is outside every level).
+fn cache_ext(at: vec3<f32>) -> f32 {
+    let levels = cu.cache.x;
+    if levels == 0u {
+        return -1.0;
+    }
+    // The clouds have drifted since the generation was filled: what is at `at` now was at `at + shift`
+    // then (the density function reads the field at the place plus the wind's drift).
+    let p = at + cu.cl_shift.xyz;
+    let r = length(p);
+    let dir = p / r;
+    let c = dot(dir, cu.cl_up.xyz);
+    if c < 0.5 {
+        return -1.0;
+    }
+    let radius = cu.key_dir.w;
+    let xy = vec2<f32>(dot(dir, cu.cl_east.xyz), dot(dir, cu.cl_north.xyz)) / c * radius;
+    let h = r - radius;
+    let across = f32(cu.cache.y);
+    let deep = f32(cu.cache.z);
+    for (var i = 0u; i < levels; i++) {
+        let k = levels - 1u - i;
+        let cell = CACHE_CELL[k];
+        let uv = xy / (across * cell) + 0.5;
+        let w = (h - cu.cl_floor[k]) / (deep * cell);
+        if all(uv > vec2<f32>(1.0 / across)) && all(uv < vec2<f32>(1.0 - 1.0 / across)) && w > 1.0 / deep && w < 1.0 - 1.0 / deep {
+            let layer = (f32(k) + w) / f32(levels);
+            return max(textureSampleLevel(cloud_cache, nsamp, vec3<f32>(uv, layer), 0.0).x, 0.0);
+        }
+    }
+    return -1.0;
+}
+
+// Whether this invocation counts the samples that the cache serves: `march_pass` does, on a frame that
+// counts. The shadow fill and the sky pass sample far more places, mostly far from the camera, and would
+// bury the march's own rate.
+var<private> count_cache_samples = false;
+
+// The extinction for the light's march and the shadow map's fill (no detail): the cache's where a level
+// holds the place, and the density function's elsewhere (and on the floor, which has no cache).
+fn ext_lit(p: vec3<f32>) -> f32 {
+    let cached = cache_ext(p);
+    if cached >= 0.0 {
+        if count_cache_samples {
+            atomicAdd(&counters[C_CACHE_HIT], 1u);
+        }
+        return cached;
+    }
+    if count_cache_samples {
+        atomicAdd(&counters[C_CACHE_MISS], 1u);
+    }
+    return ext_at(p, false);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -376,8 +478,8 @@ fn sun_scatter(od: f32, cos_t: f32, octaves: u32) -> f32 {
 
 const LIGHT_STEPS = array<f32, 8>(25.0, 50.0, 100.0, 200.0, 350.0, 600.0, 900.0, 1400.0);
 
-// The optical depth from `p` towards the key light, from the density function (the floor has no
-// density cache).
+// The optical depth from `p` towards the key light, from the density cache where it holds the place and
+// from the density function elsewhere (the floor has no cache).
 fn light_od(p: vec3<f32>) -> f32 {
     var od = 0.0;
     var t = 0.0;
@@ -385,7 +487,7 @@ fn light_od(p: vec3<f32>) -> f32 {
     for (var i = 0u; i < n; i++) {
         let dt = LIGHT_STEPS[i];
         t += dt;
-        od += ext_at(p + cu.key_dir.xyz * (t - dt * 0.5), false) * dt;
+        od += ext_lit(p + cu.key_dir.xyz * (t - dt * 0.5)) * dt;
     }
     return od;
 }
@@ -406,10 +508,24 @@ fn sky_table(mu: f32) -> vec3<f32> {
 // light: the key's single scattering with the octaves, and the sky's ambient, darker at the base
 // (#319) and brighter on the tops. The one function of the cloud's light, which the Reference view
 // calls too (slice 4).
-fn cloud_light(od_l: f32, cos_t: f32, hf: f32, visible: f32, amb_top: vec3<f32>, amb_hor: vec3<f32>) -> vec3<f32> {
+fn cloud_light(od_l: f32, cos_t: f32, hf: f32, visible: f32, amb_top: vec3<f32>, amb_hor: vec3<f32>, ground: vec3<f32>) -> vec3<f32> {
     let direct = cu.key_rad.xyz * PI * sun_scatter(od_l, cos_t, cu.cfg.x) * visible;
     let ambient = mix(amb_hor * 1.1, amb_top * 1.9, hf) * mix(0.55, 1.0, hf);
-    return direct + ambient;
+    return direct + ambient + ground;
+}
+
+// The light that the ground sends up into a cloud's base (an extra of the ceiling): the ground's albedo
+// times the key light on it and the horizon sky's, weakening with the height over the ground and towards
+// the layer's top. Black where the tier has no ground bounce.
+const GROUND_ALBEDO = 0.22;
+fn ground_bounce(p: vec3<f32>, hf: f32, amb_hor: vec3<f32>) -> vec3<f32> {
+    if (cu.cache.w & EXTRA_BOUNCE) == 0u {
+        return vec3<f32>(0.0);
+    }
+    let on_ground = max(dot(normalize(p), cu.key_dir.xyz), 0.0);
+    let alt = length(p) - cu.key_dir.w;
+    let reach = exp(-max(alt, 0.0) / 1500.0) * (1.0 - hf);
+    return GROUND_ALBEDO * (cu.key_rad.xyz * on_ground + amb_hor) * 0.5 * reach;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -423,7 +539,9 @@ struct Marched {
     entered: bool,
 }
 
-fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32) -> Marched {
+// `uv` is the pixel's place in the image, for the air's per-step transmittance (the extra EXTRA_AIR),
+// which `air` says to apply: the sky pass marches in no pixel's frame and has none.
+fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>, air: bool) -> Marched {
     var out: Marched;
     out.l = vec3<f32>(0.0);
     out.t = 1.0;
@@ -506,7 +624,15 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32) -> Marched {
                 let od_l = light_od(p);
                 let hf = clamp((length(p) - radius - ls.base) / (ls.top - ls.base), 0.0, 1.0);
                 // lighting: Clouds
-                let s_light = cloud_light(od_l, cos_t, hf, key_visible(p), amb_top, amb_hor);
+                var s_light = cloud_light(od_l, cos_t, hf, key_visible(p), amb_top, amb_hor, ground_bounce(p, hf, amb_hor));
+                if air {
+                    // The air between the camera and this sample takes its share of the cloud's light.
+                    // lighting: Sky and atmosphere
+                    let through = hazed(vec3<f32>(1.0), t * AIR_VOXELS_PER_METRE, uv, rd);
+                    // lighting: Sky and atmosphere
+                    let none = hazed(vec3<f32>(0.0), t * AIR_VOXELS_PER_METRE, uv, rd);
+                    s_light *= max(through - none, vec3<f32>(0.0));
+                }
                 let a = 1.0 - exp(-d * dt);
                 let w = out.t * a;
                 out.l += s_light * w;
@@ -530,7 +656,8 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32) -> Marched {
 
 // The march seen from the camera: the air between it and the cloud's front is applied.
 fn march(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>) -> Marched {
-    var out = march_core(ro, rd, t_max, jit);
+    let per_step = (cu.cache.w & EXTRA_AIR) != 0u;
+    var out = march_core(ro, rd, t_max, jit, uv, per_step);
     if out.front >= 0.0 {
         // The air between the camera and the cloud's front, applied once, with the `hazed` the
         // lit image's surfaces are hazed with: the cloud's light goes through it, and the air's own
@@ -538,12 +665,17 @@ fn march(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>) -> M
         // rest of the ray's air is in what the cloud lets through, the surface's haze or the sky.
         // `hazed` of black is that air's light alone.
         let front_voxels = out.front * AIR_VOXELS_PER_METRE;
+        // With the air's transmittance taken sample by sample, only its own light is left to add.
         // lighting: Sky and atmosphere
-        let through = hazed(out.l, front_voxels, uv, rd);
-        // lighting: Sky and atmosphere
-        let air = hazed(vec3<f32>(0.0), front_voxels, uv, rd);
-        // The air's own light cannot be more than the light that went through it, up to rounding.
-        out.l = max(through - air * out.t, vec3<f32>(0.0));
+        let air_light = hazed(vec3<f32>(0.0), front_voxels, uv, rd);
+        if per_step {
+            out.l = out.l + air_light * (1.0 - out.t);
+        } else {
+            // lighting: Sky and atmosphere
+            let through = hazed(out.l, front_voxels, uv, rd);
+            // The air's own light cannot be more than the light that went through it, up to rounding.
+            out.l = max(through - air_light * out.t, vec3<f32>(0.0));
+        }
     }
     return out;
 }
@@ -569,6 +701,10 @@ const BAYER = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u,
 const BAYER2 = array<u32, 4>(0u, 3u, 1u, 2u);
 
 fn block_offset(frame: u32, block: u32) -> vec2<u32> {
+    if block == 1u {
+        // The full resolution: every pixel is marched, with the jitter of its own ray.
+        return vec2<u32>(0u);
+    }
     let n = block * block;
     let k = frame % n;
     if block == 2u {
@@ -592,6 +728,7 @@ fn march_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let block = cu.run.y;
+    count_cache_samples = counters_on();
     let off = block_offset(cu.run.x, block);
     let px = min(id.xy * block + off, full - vec2<u32>(1u));
     let size = vec2<f32>(full);
@@ -843,7 +980,7 @@ fn shadow_fill(@builtin(global_invocation_id) id: vec3<u32>) {
         let dt = len / f32(n);
         for (var k = 0u; k < n; k++) {
             let t = t_out - (f32(k) + 0.5) * dt;
-            let e = ext_at(o + l * t, false);
+            let e = ext_lit(o + l * t);
             od += e * dt;
             if e > 1.0e-4 {
                 if front < -1.0e8 {
@@ -887,10 +1024,37 @@ fn sky_clouds_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let flat_b = cos(dphi) * towards - sin(dphi) * across;
     let da = normalize(cos_el * flat_a + sin_el * up);
     let db = normalize(cos_el * flat_b + sin_el * up);
-    let ma = march_core(cu.cam.xyz, da, 1.0e9, 0.5);
-    let mb = march_core(cu.cam.xyz, db, 1.0e9, 0.5);
+    let ma = march_core(cu.cam.xyz, da, 1.0e9, 0.5, vec2<f32>(0.5), false);
+    let mb = march_core(cu.cam.xyz, db, 1.0e9, 0.5, vec2<f32>(0.5), false);
     let l = 0.5 * (ma.l + mb.l);
     let t = 0.5 * (ma.t + mb.t);
     // lighting: Clouds
     textureStore(ground_sky_w, id.xy, vec4<f32>(l + t * clear.xyz, clear.w));
+}
+
+// ------------------------------------------------------------------------------------------
+// The density cache's fill (#337): the density function at the cells of the generation being built.
+// A frame fills the slabs of `cu.cb_fill` (a slab is one layer of one level: slab `s` is the level
+// `s / depth`, coarse first, and its layer `s % depth`), which is read from the frame after the last.
+
+@compute @workgroup_size(8, 8, 1)
+fn cache_fill(@builtin(global_invocation_id) id: vec3<u32>) {
+    let across = cu.cache.y;
+    if id.x >= across || id.y >= across || id.z >= cu.cb_fill.y {
+        return;
+    }
+    let deep = cu.cache.z;
+    let slab = cu.cb_fill.x + id.z;
+    let level = slab / deep;
+    let layer = slab % deep;
+    if level >= cu.cb_fill.z {
+        return;
+    }
+    let cell = CACHE_CELL[level];
+    let xy = (vec2<f32>(f32(id.x), f32(id.y)) + 0.5 - f32(across) * 0.5) * cell;
+    let h = cu.cb_floor[level] + (f32(layer) + 0.5) * cell;
+    let radius = cu.key_dir.w;
+    let dir = normalize(cu.cb_up.xyz + cu.cb_east.xyz * (xy.x / radius) + cu.cb_north.xyz * (xy.y / radius));
+    let e = ext_at(dir * (radius + h), false);
+    textureStore(cache_w, vec3<u32>(id.x, id.y, level * deep + layer), vec4<f32>(e, 0.0, 0.0, 0.0));
 }

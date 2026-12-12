@@ -197,7 +197,8 @@ mod tests {
                 "composite_pass",
                 "copy_pass",
                 "shadow_fill",
-                "sky_clouds_pass"
+                "sky_clouds_pass",
+                "cache_fill"
             ]
         );
     }
@@ -459,7 +460,7 @@ mod tests {
 
     /// The bindings the shaders have, none of which is a source of light that has no row. A new
     /// one fails the check until it is added here with a decision.
-    const BINDINGS: [&str; 55] = [
+    const BINDINGS: [&str; 57] = [
         "scene",
         "table",
         "regions",
@@ -544,6 +545,11 @@ mod tests {
         "cloud_shadow_u",
         "cloud_shadow_map",
         "ground_sky_clear_out",
+        // The density cache (#337): the generation that the light marches and the shadow fill read as the
+        // extinction a metre (a stand-in for the density function, which has no light of its own), and the
+        // one being filled.
+        "cloud_cache",
+        "cache_w",
     ];
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is

@@ -569,6 +569,31 @@ impl Renderer {
         self.tracer.weather()
     }
 
+    /// Sets the player's cap on the clouds' quality (#337): Auto, the default, has none, and the
+    /// controller steps the quality by the measured time of the cloud passes under it.
+    pub fn set_cloud_quality(&mut self, quality: crate::cloud_control::CloudQuality) {
+        self.tracer.set_cloud_quality(quality);
+    }
+
+    pub fn cloud_quality(&self) -> crate::cloud_control::CloudQuality {
+        self.tracer.cloud_quality()
+    }
+
+    /// Sets the rate the machine is aimed at, in frames a second (the display's refresh rate): the
+    /// clouds' budget is 8% of that frame's time.
+    pub fn set_cloud_target_hz(&mut self, hz: f64) {
+        self.tracer.set_cloud_target_hz(hz);
+    }
+
+    /// The tier the clouds draw at, and where the controller is on its ladder.
+    pub fn cloud_tier(&self) -> crate::clouds::CloudTier {
+        self.tracer.cloud_tier()
+    }
+
+    pub fn cloud_status(&self) -> crate::cloud_control::Status {
+        self.tracer.cloud_status()
+    }
+
     /// Switches the stages of the art direction (see [`Stages`]).
     pub fn set_stages(&mut self, stages: Stages) {
         self.tracer.set_stages(stages);

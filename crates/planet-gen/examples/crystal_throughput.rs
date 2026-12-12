@@ -16,8 +16,9 @@
 use std::time::{Duration, Instant};
 
 use brick_store::{BRICK_SIZE, Brick, BrickCoord};
+use planet_gen::formation::crystal_allowance;
 use planet_gen::planet::Planet;
-use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, Regions, WorldMap};
+use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, WorldMap};
 
 #[derive(Default)]
 struct Tally {
@@ -46,7 +47,7 @@ fn main() {
             for i in 0..map.size() {
                 let t = map.texel(face, i, j);
                 if i32::from(t.elevation) >= 2 * ELEVATION_UNITS_PER_METRE
-                    && t.regions.contains(Regions::CRYSTAL_CAVES)
+                    && crystal_allowance(&t) > 0.0
                 {
                     let d = map.texel_direction(face, i, j);
                     if planet.sunlit_at(d).is_lit() {

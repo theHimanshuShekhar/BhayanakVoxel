@@ -27,4 +27,4 @@ We chose it because nearly all of a 320 km Planet's surface is one height per pl
 
 - Thickened thin Formations have more volume at coarse levels than their fine ones, so a far spire looks slightly wider than it is.
 - The highest point a Formation reaches (about 2 km above the Relief for a sky island, up to 3 km for a Landmark) raises the sky shortcuts' and the horizon cap's highest ground where Formations are allowed.
-- Today's Caves code moves behind the Formation interface. The generator version and the goldens change when the terrain build lands; there are no saves yet, so no migration is needed.
+- Today's Caves code moves behind the Formation interface (done in #297: `formation.rs`, `docs/terrain.md`, "Built in #297"). The generator version and the goldens change when the terrain build lands; there are no saves yet, so no migration is needed.

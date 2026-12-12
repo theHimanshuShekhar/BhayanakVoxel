@@ -58,6 +58,8 @@ cycle_wind = ["KeyM"]
 weather_time_back = ["Semicolon"]
 weather_time_forward = ["Quote"]
 pause_weather = ["KeyL"]
+# The clouds' quality cap (#337): Auto (the clouds adapt to the machine), Low, Medium, High.
+cycle_cloud_quality = ["KeyO"]
 
 # The water's debug controls (#368): the wind its waves read (the Weather's own, then the presets
 # the Weather's wind key steps through), and its tier (the machine's own, the floor, the ceiling).

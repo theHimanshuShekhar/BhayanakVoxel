@@ -752,6 +752,9 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             strip: Vec::new(),
         };
         gpu.set_ground_level(ground_level);
+        // The clouds draw at the machine's ceiling, as a kept picture must: the controller adapts to
+        // this run's timings, and a contact sheet does not follow them (#337).
+        gpu.pin_cloud_tier_to_machine();
         // The Primary images are drawn under the Weather the flags say (#335); clear by default.
         gpu.set_weather(options.weather);
         gpu.set_water_time(options.water_time);
