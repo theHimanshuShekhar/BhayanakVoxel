@@ -43,7 +43,13 @@
 #   reef_depth     an ocean row's reef: in metres, how shallow the sea floor is for the surface to
 #                  be reef, in patches (`planet::surface`, #294); 0 for a row with none, which is
 #                  every row but the warm shelf's.
-#   formations     the Formations the row allows, `{ kind, density }`; empty until group B (#297).
+#   formations     the Formations the row allows, `{ kind, density }` (#297): the kind is one of
+#                  `formation::ALLOWANCE_KINDS` ("tubes", "crystals", and the kinds that group B's
+#                  tickets add), listed once, and the density is the row's scale of the kind's
+#                  allowance, 0 to 1, which the kind reads with the family, the steepness and the
+#                  dryness of the ground. A row that does not list a kind gives it the kind's own
+#                  default (the tubes: all of it; the crystals, until the crystal and cave rows of
+#                  #300 and #304: the world map's crystal country). Empty for every row until then.
 #   plants         the Plants it grows, `{ kind, density }` (#205): the kind is "conifer",
 #                  "broadleaf", "jungle", "savanna", "cactus", "log" (a fallen log or a stump),
 #                  "copse" (broadleaf trees in the patches of a low-frequency noise, and a few

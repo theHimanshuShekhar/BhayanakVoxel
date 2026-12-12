@@ -11,8 +11,9 @@
 use std::path::{Path, PathBuf};
 
 use brick_store::VOXELS_PER_METRE;
+use planet_gen::formation::crystal_allowance;
 use planet_gen::planet::{CrystalSite, Place, Planet, tangents};
-use planet_gen::world_map::{Regions, TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
+use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 use render::lod::Bands;
 use render::{Image, Offscreen};
 
@@ -55,7 +56,7 @@ fn sites(planet: &Planet) -> Vec<CrystalSite> {
         for j in 0..map.size() {
             for i in 0..map.size() {
                 let t = map.texel(face, i, j);
-                if t.elevation < 8 || !t.regions.contains(Regions::CRYSTAL_CAVES) {
+                if t.elevation < 8 || crystal_allowance(&t) <= 0.0 {
                     continue;
                 }
                 let d = map.texel_direction(face, i, j);

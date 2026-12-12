@@ -184,26 +184,31 @@ const FACES: [[[i8; 3]; 3]; 6] = [
     [[0, 0, -1], [-1, 0, 0], [0, 1, 0]],
 ];
 
-/// Which fantasy features a texel may host. M1b decides what, if anything, grows in each.
+/// The Formation allowances that the Biome table does not give (#297, `docs/terrain.md`, "Scale and
+/// storage"): the one byte a texel keeps of them. A kind's allowance is read from its Biome row
+/// (`formation::Ground`); what is here is only what no row gives yet. Today that is the crystal
+/// country, a stand-in until #300 and #304 add the crystal and cave rows (see
+/// `formation::crystal_allowance`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Regions(u8);
+pub struct Extra(u8);
 
-impl Regions {
-    pub const CRYSTAL_CAVES: Regions = Regions(1);
-    pub const FLOATING_ISLANDS: Regions = Regions(2);
-    pub const ARCHES_AND_SPIRES: Regions = Regions(4);
-    pub const BIOLUMINESCENT_FLORA: Regions = Regions(8);
+impl Extra {
+    /// The texel is crystal country: where crystal clusters grow, from the same noise that made it
+    /// `Regions::CRYSTAL_CAVES`.
+    pub const CRYSTALS: Extra = Extra(1);
 
-    /// Every region, in the order of the constants above.
-    pub const ALL: [Regions; 4] = [
-        Self::CRYSTAL_CAVES,
-        Self::FLOATING_ISLANDS,
-        Self::ARCHES_AND_SPIRES,
-        Self::BIOLUMINESCENT_FLORA,
-    ];
+    /// The stored byte.
+    pub fn bits(self) -> u8 {
+        self.0
+    }
 
-    /// Whether every region in `other` is set.
-    pub fn contains(self, other: Regions) -> bool {
+    /// This set from a stored byte: only the bits that mean something are kept.
+    pub fn from_bits(bits: u8) -> Extra {
+        Extra(bits & Self::CRYSTALS.0)
+    }
+
+    /// Whether every allowance in `other` is set.
+    pub fn contains(self, other: Extra) -> bool {
         self.0 & other.0 == other.0
     }
 }
@@ -269,7 +274,8 @@ pub struct Texel {
     /// The moisture, a byte from 0 (dry) to 1 (wet) ([`crate::biomes::moisture_byte`]): the rain
     /// that the winds bring (`climate`). Every ocean texel has 0.5.
     pub moisture: u8,
-    pub regions: Regions,
+    /// The Formation allowances that the Biome does not give (#297).
+    pub extra: Extra,
     /// The Landform family of the texel (#290): the shape fields' choice for land, and
     /// [`Family::Ocean`] below the sea.
     pub family: Family,
@@ -579,7 +585,7 @@ pub struct BuildTimes {
     pub drainage: Duration,
     /// The wind pass of the Climate: the moisture grid (#293).
     pub climate: Duration,
-    /// Climate, Biome, regions and roughness of every texel.
+    /// Climate, Biome, allowances and roughness of every texel.
     pub texels: Duration,
     /// The whole build.
     pub total: Duration,
@@ -752,7 +758,7 @@ impl WorldMap {
             biome: BiomeId(0),
             temperature: 0,
             moisture: 0,
-            regions: Regions::default(),
+            extra: Extra::default(),
             family: Family::Plains,
             variant: 0,
             rough: 0,
@@ -803,7 +809,7 @@ impl WorldMap {
                 biome,
                 temperature,
                 moisture,
-                regions: regions(seed, noise, direction),
+                extra: extra(seed, noise, direction),
                 family,
                 variant: variant[index],
                 rough: roughness(
@@ -918,7 +924,7 @@ impl WorldMap {
     }
 
     /// The texel containing the ray from the Planet's centre along `direction`. Use it for the
-    /// categorical layers (biome, regions); [`WorldMap::elevation_at`] is smooth.
+    /// categorical layers (biome, allowances); [`WorldMap::elevation_at`] is smooth.
     pub fn sample(&self, direction: [f64; 3]) -> Texel {
         let (face, i, j) = self.locate(direction);
         self.texel(face, i, j)
@@ -1490,7 +1496,7 @@ impl WorldMap {
                 texel.biome.0,
                 texel.temperature,
                 texel.moisture,
-                texel.regions.0,
+                texel.extra.bits(),
                 texel.rough,
                 texel.drainage,
                 texel.family as u8,
@@ -1708,16 +1714,13 @@ fn fractal(seed: u64, noise: i32, direction: [f64; 3], first: u32, octaves: u32)
 
 const WARMTH: u64 = 0x5be0_cd19_137e_2179;
 const ARIDITY: u64 = 0xcbbb_9d5d_c105_9ed8;
-const REGION: [u64; 4] = [
-    0x9159_015a_3070_dd17,
-    0x152f_ecd8_f70e_5939,
-    0x6733_2667_ffc0_0b31,
-    0x8eb4_4a87_6858_1511,
-];
+/// The salt of the crystal country's noise (the first of the four regions' it was, so the country
+/// is where it always was).
+const CRYSTAL_COUNTRY: u64 = 0x9159_015a_3070_dd17;
 
-/// Where the climate's and the regions' noise cells start, as the power of two of lattice points
-/// (10 cm) of the widest: the sizes of what the map shows, fixed in kilometres whatever the radius.
-/// The Climate's noise: 13 km patches. The fantasy regions: 6.5 km patches.
+/// Where the climate's and the crystal country's noise cells start, as the power of two of lattice
+/// points (10 cm) of the widest: the sizes of what the map shows, fixed in kilometres whatever the
+/// radius. The Climate's noise: 13 km patches. The crystal country: 6.5 km patches.
 /// (The land's shape is the landform model's, `landform.rs`, in km: #290.)
 const CLIMATE_CELL: u32 = 17;
 const PATCH_CELL: u32 = 16;
@@ -1931,15 +1934,14 @@ fn reclassify(heights: &[i16], size: u32, index: usize, model: Family, drainage:
     }
 }
 
-/// The fantasy regions at a texel: each a rare patch of its own noise.
-fn regions(seed: u64, noise: i32, direction: [f64; 3]) -> Regions {
-    Regions(
-        REGION
-            .iter()
-            .enumerate()
-            .filter(|&(_, &tag)| fractal(seed ^ tag, noise, direction, PATCH_CELL, 3) > 0.35)
-            .fold(0, |bits, (k, _)| bits | 1 << k),
-    )
+/// The allowances at a texel that its Biome does not give: the crystal country, a rare patch of its
+/// own noise (a stand-in until the Biome rows give it, #297).
+fn extra(seed: u64, noise: i32, direction: [f64; 3]) -> Extra {
+    if fractal(seed ^ CRYSTAL_COUNTRY, noise, direction, PATCH_CELL, 3) > 0.35 {
+        Extra::CRYSTALS
+    } else {
+        Extra::default()
+    }
 }
 
 #[cfg(test)]
@@ -2077,12 +2079,12 @@ mod tests {
     /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
     /// multiple of a piece's rows, so that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0x4be6_e17c_d681_1711),
-        (SEED, 128, TEST_RADIUS, 0x5ed4_6bfd_2b67_043f),
-        (SEED, 256, TEST_RADIUS, 0xce5e_f5ec_7b1f_5fb5),
-        (7, 100, TEST_RADIUS, 0x3230_ddb2_bf3d_ceb2),
-        (SEED, 100, WORLD_RADIUS, 0x5d3b_1630_7d8a_9b64),
-        (7, 64, WORLD_RADIUS / 2, 0xfe15_e0bd_9f43_524d),
+        (SEED, 64, TEST_RADIUS, 0x97f6_9b47_9114_c27d),
+        (SEED, 128, TEST_RADIUS, 0x3732_2c76_488c_e835),
+        (SEED, 256, TEST_RADIUS, 0xfa51_a459_2f50_9a77),
+        (7, 100, TEST_RADIUS, 0x0c36_1aa0_162b_83bc),
+        (SEED, 100, WORLD_RADIUS, 0x6fc3_55d0_73d7_7a50),
+        (7, 64, WORLD_RADIUS / 2, 0xdf37_ee02_9d26_3b0b),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are
@@ -2835,18 +2837,13 @@ mod tests {
     }
 
     #[test]
-    fn each_fantasy_region_is_rare_but_present() {
+    fn the_crystal_country_is_rare_but_present() {
         let map = map();
         let total = 6 * (SIZE * SIZE) as usize;
-        for region in Regions::ALL {
-            let count = all_texels(map)
-                .filter(|(.., t)| t.regions.contains(region))
-                .count();
-            assert!(
-                (total / 200..total / 5).contains(&count),
-                "{region:?}: {count}"
-            );
-        }
+        let count = all_texels(map)
+            .filter(|(.., t)| t.extra.contains(Extra::CRYSTALS))
+            .count();
+        assert!((total / 200..total / 5).contains(&count), "{count}");
     }
 
     #[test]

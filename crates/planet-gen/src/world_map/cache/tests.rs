@@ -308,8 +308,8 @@ fn the_key_follows_the_build_and_not_only_the_version() {
         ("temperature", changed(|t| t.temperature ^= 1)),
         ("moisture", changed(|t| t.moisture ^= 1)),
         (
-            "regions",
-            changed(|t| t.regions = Regions((t.regions.0 + 1) % 16)),
+            "extra",
+            changed(|t| t.extra = Extra::from_bits(t.extra.bits() ^ 1)),
         ),
         ("roughness", changed(|t| t.rough ^= 1)),
         ("drainage", changed(|t| t.drainage ^= 1)),
