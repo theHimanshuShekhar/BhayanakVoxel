@@ -125,6 +125,15 @@ fn the_clear_sky_is_the_frame_there_was_before_the_clouds() {
     assert_eq!(after.rgba, before.rgba, "clear sky is unchanged");
 }
 
+/// The most steps (samples of the density, the edge refinement's four included) that a ray can take: two
+/// segments (the layers a ray crosses), each of at most `min(256, 4 n)` strides of the march, where `n`
+/// is the tier's steps on a segment, each a sample and, at a cloud's entry (at most every other stride), four
+/// more.
+fn steps_bound(tier: CloudTier) -> u32 {
+    let strides = (4 * tier.near_steps.max(6)).min(256);
+    2 * (strides + 4 * (strides / 2 + 1))
+}
+
 #[test]
 fn every_regime_draws_and_the_pass_yields_finite_light() {
     let mut gpu = gpu(WIDTH, HEIGHT);
@@ -159,8 +168,7 @@ fn every_regime_draws_and_the_pass_yields_finite_light() {
         assert!(counters.raw[render::clouds::Counters::CLOUD_PIXELS] > 0);
         // The steps of a ray are bounded by the tier.
         assert!(
-            counters.raw[render::clouds::Counters::STEPS_MAX]
-                <= 2 * (CloudTier::FLOOR.near_steps + 8),
+            counters.raw[render::clouds::Counters::STEPS_MAX] <= steps_bound(CloudTier::FLOOR),
             "{regime:?}: {} steps in a ray",
             counters.raw[render::clouds::Counters::STEPS_MAX]
         );
@@ -1013,7 +1021,9 @@ fn clouds_on_the_far_side_of_the_planet_do_not_dim_a_place_in_the_night() {
 #[test]
 fn the_shadow_map_that_the_march_fills_matches_its_golden() {
     let mut gpu = gpu(64, 36);
-    gpu.set_weather(override_of(Regime::Cumulus));
+    gpu.set_weather(Weather::Override(
+        WeatherOverride::new(Regime::Cumulus).with_cover(0.45),
+    ));
     frames(&mut gpu, &sky_view(), SETTLED + 2);
     let map = gpu.read_cloud_shadow_map().expect("a generation is live");
     let size = ShadowPlan::FLOOR.size as usize;
@@ -1764,4 +1774,75 @@ fn cover_is_the_share_of_the_ground_the_clouds_stand_over() {
         );
     }
     assert!(measured.windows(2).all(|w| w[0].1 < w[1].1), "{measured:?}");
+}
+
+#[test]
+fn the_share_of_towers_and_decks_rises_with_their_cover_and_is_measured() {
+    // The towers (a 6.5 km layer, seen from above it) and the deck (seen between it and its cirrus).
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    for (regime, height_m) in [(Regime::Tower, 8000.0), (Regime::Deck, 3000.0)] {
+        let measured: Vec<(f32, f64)> = [0.0f32, 0.3, 0.6, 0.9]
+            .iter()
+            .map(|&c| (c, sky_cover(&mut gpu, regime, c, height_m)))
+            .collect();
+        for (cover, share) in &measured {
+            eprintln!("{regime:?} cover {cover}: {share:.3} of the ground clouded");
+        }
+        // The deck regime's other layer, a cirrus sheet of a fixed cover (0.55), is probably in the view: the floor of
+        // 0.26 that its share has at a cover of 0. The towers' shares are over their covers (the anvil's flare is
+        // wider than the stem under it): only the cumulus meets the definition (docs/clouds.md).
+        if regime == Regime::Tower {
+            assert_eq!(measured[0].1, 0.0, "a cover of 0 is a clear sky");
+        }
+        assert!(
+            measured.windows(2).all(|w| w[0].1 < w[1].1),
+            "{regime:?}: {measured:?}"
+        );
+    }
+}
+
+#[test]
+fn a_ray_along_the_horizon_takes_no_more_steps_than_the_bound() {
+    // The worst ray of a cumulus sky is one along the horizon, through tens of kilometres of the layer.
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    gpu.set_cloud_counters(true);
+    gpu.set_weather(override_of(Regime::Cumulus));
+    let camera = view_at(0.0, 0.5);
+    frames(&mut gpu, &camera, FRAMES);
+    let c = gpu.read_cloud_counters().expect("counters");
+    let worst = c.raw[Counters::STEPS_MAX];
+    eprintln!(
+        "cumulus-horizon: {worst} steps in the worst ray, {:?} a ray on the mean",
+        c.steps_per_ray()
+    );
+    assert!(
+        worst > 0 && worst <= steps_bound(CloudTier::FLOOR),
+        "{worst}"
+    );
+}
+
+#[test]
+fn a_reset_makes_the_next_frame_of_its_own_time_whole_generations_and_all() {
+    let camera = sky_view();
+    let mut gpu = gpu(64, 36);
+    gpu.set_weather(override_of(Regime::Cumulus));
+    // Without a reset the first generation of the shadow map is filled over frames, and none is read yet.
+    gpu.render(&camera);
+    assert!(gpu.read_cloud_shadow_map().is_none(), "filled over frames");
+    frames(&mut gpu, &camera, SETTLED + 2);
+    let settled = gpu.read_cloud_shadow_map().expect("a generation is live");
+    // Frames elsewhere (the generations are of that place), then a reset: the next frame has the whole
+    // map of its own place, the one that an undisturbed run had.
+    let mut away = view_at(0.0, 14.0);
+    away.position[1] += 20_000.0 * 20.0;
+    frames(&mut gpu, &away, SETTLED + 2);
+    gpu.reset_accumulation();
+    gpu.render(&camera);
+    let after = gpu
+        .read_cloud_shadow_map()
+        .expect("the reset frame filled a whole generation and read it");
+    assert_eq!(
+        after, settled,
+        "the map of the frame after a reset is the settled one"
+    );
 }

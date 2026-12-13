@@ -164,6 +164,16 @@ pub(crate) fn steps_for(block: u32) -> (u32, u32) {
     if block >= 4 { (40, 4) } else { (64, 6) }
 }
 
+/// How far along a ray a lit sample's optical depth towards the light is reused by the samples after it, in
+/// metres (0: none): the quarter-resolution march of the floor lights a run of close samples of a puff's
+/// surface (the fine strides there) once, and the tiers above light every one.
+pub(crate) fn light_reuse_for(block: u32) -> f32 {
+    if block >= 4 { LIGHT_REUSE_M } else { 0.0 }
+}
+
+/// The floor's reach of a lit sample (see [`light_reuse_for`]).
+pub(crate) const LIGHT_REUSE_M: f32 = 120.0;
+
 /// The tier one step of the order of degrading below `tier`, or none at the floor.
 pub fn degrade(tier: CloudTier) -> Option<CloudTier> {
     let mut t = tier;

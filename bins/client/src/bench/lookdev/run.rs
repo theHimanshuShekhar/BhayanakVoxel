@@ -92,7 +92,7 @@ instead of all of the above, the Primary image (settled) and the Reference at th
 ground, 2 by default; a brick is the place under it, of the client's Planet). --at and --at-brick repeat.\n  \
 The three sites (a Biome border, the steepest face, the highest summit) are in lookdev-sites.toml: client lookdev --out DIR --shots lookdev-sites.toml. See docs/showcase.md\n  \
 --clouds (#338): instead of all of the above, the clouds' look pictures: the Primary view of the bench's cloud cases and a few\n  \
-more, from the ground and at altitude, at the machine's ceiling at the hero light and at noon, one PNG each and an index.html;\n  \
+more, from the ground and at altitude, at the machine's ceiling at the hero light, at noon and at night (the moon), one PNG each and an index.html;\n  \
 with --compare BEFORE_DIR (the folder of an earlier run) each is shown beside its before. Over the real Planet at the Spawn (the\n  \
 320 km world map is made first, about 25 s), so there is land under the sky.\n  \
 (--look BEARING, default 270: west; --size, default 1280x720; --shot NAME: only the views with NAME in theirs; --untinted;\n  \

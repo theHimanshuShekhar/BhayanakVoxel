@@ -6,12 +6,16 @@
 //! **Before and after.** The owner judges the look by eye and there is no automatic gate (#328), so
 //! the pictures come in pairs: run it on the code as it was, and again on the change with
 //! `--compare BEFORE_DIR`, and `index.html` shows each view's before beside its after. The kept
-//! pictures are of a pinned tier and a held Weather, so a run on the same machine draws the same
-//! bytes. It is not a bench mode: nothing here is timed.
+//! pictures are of a held Weather, so a run on the same machine draws the same bytes, and every picture
+//! starts the cloud pass over ([`render::Offscreen::reset_accumulation`]: the frame counter, the history, the
+//! shadow map and the density cache, which the first frame fills whole), so the clouds of a view are of
+//! its own time and place and not of the views drawn before it. What is left of one view in the next is
+//! the renderer's world-space radiance cache (a view drawn alone differs from the same view in a whole run by
+//! up to 15 levels of 255 by day and 50 at night, with the sky clear as well). It is not a bench mode: nothing here is timed.
 //!
 //! **The ground is the real Planet's** (the world map is made, about 25 s, and the level 0 ring is
 //! built round the Spawn), so a cloud has a land to shade and a horizon to stand on. Each view is a
-//! bench case's regime, cover, height and pitch at the Spawn, looking north: the height is over the
+//! bench case's regime, cover, height and pitch at the Spawn, looking west by default (`--look` says another bearing): the height is over the
 //! ground from the ground and over sea level at altitude (the layers' altitudes are over sea level).
 //! The sun is the tour's, 70 degrees to the left of where the camera looks: 8 degrees up (the hero
 //! light, the look that is kept), 60 degrees up (noon) and the world clock's night (the day sheet's, with the moon); the haze is the tour's for the height.
@@ -166,7 +170,10 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let (lat, lon) = script::lat_lon(unit(planet.spawn(crate::SPAWN_REACH)));
     // `--shot NAME`: only the views with NAME in theirs.
     let fit = SkyFit::at_spawn(lat);
-    let views: Vec<View> = views()
+    let all = views();
+    // The place is the first view's of all of them, so a `--shot` subset has the ground that a whole run has.
+    let anchor = all[0];
+    let views: Vec<View> = all
         .into_iter()
         .filter(|v| {
             options.only.is_empty() || options.only.iter().any(|o| v.name.contains(o.as_str()))
@@ -175,7 +182,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     if views.is_empty() {
         return Err(format!("no view has {:?} in its name", options.only).into());
     }
-    // The place is built once, at the Spawn on the ground (the first view): the others are cameras
+    // The place is built once, at the Spawn on the ground (the anchor): the others are cameras
     // over it, in the same scene, so the level 0 ring and the bands are the same in every picture.
     let found_of = |view: &View, elevation: f64| {
         at::found(
@@ -190,7 +197,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         )
         .map_err(|e| format!("{}: {e}", view.name))
     };
-    let first = found_of(&views[0], HERO_ELEVATION)?;
+    let first = found_of(&anchor, HERO_ELEVATION)?;
     let settings = Settings {
         size: options.size,
         weather: Weather::Clear,
@@ -287,10 +294,11 @@ fn write_sheet(
          img{display:block;width:560px;height:auto}</style>",
     );
     let (w, h) = options.size;
+    let bearing = options.at.bearing().unwrap_or(BEARING);
     let _ = write!(
         html,
         "<h1>The clouds' look (#338)</h1><p class=d>The Primary view at {w}&times;{h} at the machine's \
-         ceiling over the real Planet at the Spawn, looking north, the game's look, the Weather's time held at 0, \
+         ceiling over the real Planet at the Spawn, looking {bearing:.0}&deg; (clockwise from north), the game's look, the Weather's time held at 0, \
          the sun 8&deg; up (the hero light), 60&deg; up (noon) and the world clock's night with the moon (the day sheet's), 70&deg; left of where the camera looks. {} Took {seconds:.0} s.</p>",
         if before.is_some() {
             "Each row is a view: the picture before, then after."
@@ -363,7 +371,10 @@ fn relative(out: &Path, dir: &Path, file: &str) -> String {
         }
         _ => format!(
             "file:///{}/{file}",
-            dir.to_string_lossy().replace('\\', "/")
+            dir.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches("//?/")
+                .trim_matches('/')
         ),
     }
 }
