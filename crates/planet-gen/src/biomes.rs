@@ -36,8 +36,9 @@ pub const TEMPERATURE_MAX: f64 = 50.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BiomeId(pub u8);
 
-/// What a row allows or grows: a kind and a density scale (a Formation's, until group B builds them
-/// (#297), is not read; a Plant's is a share of the ground's candidate places, #205).
+/// What a row allows or grows: a kind and a density scale (a Formation's is how much of the kind the
+/// row allows, from 0 to 1, which `formation::Ground` gives the kind with the family, steepness
+/// and dryness of the ground, #297; a Plant's is a share of the ground's candidate places, #205).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Allowance {
@@ -76,6 +77,7 @@ struct RowDef {
     reef_depth: f64,
     formations: Vec<Allowance>,
     plants: Vec<Allowance>,
+    cover: Vec<Allowance>,
 }
 
 /// The shape of the data file.
@@ -118,6 +120,9 @@ pub struct Biome {
     pub reef_depth: i32,
     pub formations: Vec<Allowance>,
     pub plants: Vec<Allowance>,
+    /// The ground cover and undergrowth it grows (#273): clumps of grass, flowers, ferns, bushes and
+    /// mushrooms, a share of the ground's cover candidates each, together at most 1.
+    pub cover: Vec<Allowance>,
 }
 
 /// Why the table could not be loaded.
@@ -295,6 +300,25 @@ impl BiomeTable {
                     "reef_depth is 0, or for an ocean row up to 12000".into()
                 ));
             }
+            // The Formations (#297): known kinds, each listed once, with a density scale of 0 to 1.
+            for (at, formation) in def.formations.iter().enumerate() {
+                if !crate::formation::ALLOWANCE_KINDS.contains(&formation.kind.as_str()) {
+                    return Err(bad(format!(
+                        "\"{}\" is not a Formation kind ({})",
+                        formation.kind,
+                        crate::formation::ALLOWANCE_KINDS.join(", ")
+                    )));
+                }
+                if def.formations[..at]
+                    .iter()
+                    .any(|f| f.kind == formation.kind)
+                {
+                    return Err(bad(format!("\"{}\" is listed twice", formation.kind)));
+                }
+                if !within(formation.density, 0.0, 1.0) {
+                    return Err(bad("a Formation's density is from 0 to 1".into()));
+                }
+            }
             // The Plants (#205): known kinds, each with a share of 0 to 1, together at most 1.
             for plant in &def.plants {
                 if !crate::planet::PLANT_KINDS.contains(&plant.kind.as_str()) {
@@ -310,6 +334,22 @@ impl BiomeTable {
             }
             if def.plants.iter().map(|p| p.density).sum::<f64>() > 1.0 {
                 return Err(bad("the Plants' densities add up to at most 1".into()));
+            }
+            // The ground cover (#273): known kinds, shares of 0 to 1, together at most 1.
+            for plant in &def.cover {
+                if !crate::planet::COVER_KINDS.contains(&plant.kind.as_str()) {
+                    return Err(bad(format!(
+                        "\"{}\" is not a ground cover kind ({})",
+                        plant.kind,
+                        crate::planet::COVER_KINDS.join(", ")
+                    )));
+                }
+                if !within(plant.density, 0.0, 1.0) {
+                    return Err(bad("a cover's density is from 0 to 1".into()));
+                }
+            }
+            if def.cover.iter().map(|p| p.density).sum::<f64>() > 1.0 {
+                return Err(bad("the cover's densities add up to at most 1".into()));
             }
             let mut strata = vec![
                 (voxels(def.surface_depth), material(&def.surface)?),
@@ -350,6 +390,7 @@ impl BiomeTable {
                 reef_depth: voxels(def.reef_depth),
                 formations: def.formations.clone(),
                 plants: def.plants.clone(),
+                cover: def.cover.clone(),
             });
         }
         let mut by_family: [Vec<u8>; 7] = Default::default();
@@ -492,7 +533,7 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&def.roughness.to_bits().to_le_bytes());
         push(&[u8::from(row.sea_ice)]);
         push(&def.reef_depth.to_bits().to_le_bytes());
-        for list in [&row.formations, &row.plants] {
+        for list in [&row.formations, &row.plants, &row.cover] {
             push(&(list.len() as u64).to_le_bytes());
             for a in list {
                 push(&(a.kind.len() as u64).to_le_bytes());
@@ -719,6 +760,30 @@ mod tests {
             assert!(built_in_text().contains(from), "{from}");
             let edited = built_in_text().replacen(from, to, 1);
             assert_ne!(parse(&edited).unwrap().content_hash(), base, "{from}");
+        }
+    }
+
+    #[test]
+    fn a_row_lists_the_formation_kinds_it_allows_with_a_density_and_nothing_else() {
+        let text = built_in_text();
+        let with =
+            |list: &str| text.replacen("formations = []", &format!("formations = {list}"), 1);
+        // A known kind with a density scale loads, and is the row's allowance.
+        let table = parse(&with("[{ kind = \"crystals\", density = 0.5 }]")).unwrap();
+        let row = table.get(table.find("Glacial peaks").unwrap());
+        assert_eq!(row.formations.len(), 1);
+        assert_eq!(row.formations[0].kind, crate::formation::CRYSTALS);
+        assert_eq!(row.formations[0].density, 0.5);
+        // It is part of the hash, so that an edit of it is a new generator version.
+        assert_ne!(table.content_hash(), parse(&text).unwrap().content_hash());
+        // An unknown kind, one listed twice and a density out of range do not.
+        for bad in [
+            "[{ kind = \"unicorns\", density = 0.5 }]",
+            "[{ kind = \"tubes\", density = 0.5 }, { kind = \"tubes\", density = 0.2 }]",
+            "[{ kind = \"tubes\", density = 1.5 }]",
+            "[{ kind = \"tubes\", density = -0.1 }]",
+        ] {
+            assert!(parse(&with(bad)).is_err(), "{bad}");
         }
     }
 

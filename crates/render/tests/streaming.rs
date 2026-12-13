@@ -6,7 +6,10 @@
 use std::sync::OnceLock;
 
 use brick_store::{BrickCoord, BrickStore, VOXELS_PER_METRE, VoxelCoord, children_from};
-use planet_gen::planet::{BARK, CACTUS, LEAF_MATERIALS, PLANT_MAX_LEVEL, Planet, WOOD, tangents};
+use planet_gen::planet::{
+    BARK, CACTUS, COVER_MATERIALS, COVER_MAX_LEVEL, LEAF_MATERIALS, PLANT_MAX_LEVEL, Planet, WOOD,
+    tangents,
+};
 use planet_gen::world_map::WorldMap;
 use render::lod::{Bands, brick_distance};
 use render::reference::{Ray, trace};
@@ -260,7 +263,14 @@ fn compare(scene: &Scene, oracle: &Scene, camera: &Camera, label: &str, fresh: b
             continue;
         };
         counts.hits += 1;
-        counts.plant_hits += usize::from(is_plant(want.material));
+        let oracle_level = oracle.level_at(want.voxel);
+        // Ground cover (#273) has shapes to `COVER_MAX_LEVEL` only: a Voxel of the oracle's that is
+        // a clump's (`Planet::cover_at`, at the Voxel's own level) is counted apart from the trees',
+        // since a brick above that level has none of it, and that is thin tufts, not trees lost.
+        let cover =
+            is_plant(want.material) && oracle_level.is_some_and(|o| is_cover(want.voxel, o));
+        counts.plant_hits += usize::from(is_plant(want.material) && !cover);
+        counts.cover_hits += usize::from(cover);
         let got = trace(scene, &ray);
         // A Plant that the scene's brick is too coarse to have: the ray hits what is behind it, or
         // nothing, and the brick at the Plant's Voxel is above the last level with shapes.
@@ -270,18 +280,24 @@ fn compare(scene: &Scene, oracle: &Scene, camera: &Camera, label: &str, fresh: b
                 .is_none_or(|g| !is_plant(g.material) && g.t > want.t + 1.0)
         {
             let there = scene.level_at(want.voxel);
-            let oracle_level = oracle.level_at(want.voxel);
-            // Too coarse to have it: above the last level with shapes, or (a stand-in mid-walk)
-            // coarser than the brick that the oracle has there, a Voxel that a trunk is thinner than.
+            // Too coarse to have it: above the last level with shapes (of the cover, for a clump's
+            // Voxel), or (a stand-in mid-walk) coarser than the brick that the oracle has there, a
+            // Voxel that a trunk is thinner than.
             assert!(
                 there.is_some_and(|level| {
-                    level > PLANT_MAX_LEVEL || oracle_level.is_some_and(|o| level > o)
+                    level > PLANT_MAX_LEVEL
+                        || oracle_level.is_some_and(|o| level > o)
+                        || (cover && level > COVER_MAX_LEVEL)
                 }),
                 "{label}: a Plant is missed in a brick of level {there:?} (the oracle's is {oracle_level:?}, and the last with shapes is {PLANT_MAX_LEVEL}): the oracle hits material {} at {:?} and the scene {got:?} ({ray:?})",
                 want.material,
                 want.t
             );
-            counts.plants_missed += 1;
+            if cover {
+                counts.cover_missed += 1;
+            } else {
+                counts.plants_missed += 1;
+            }
             if got.is_none() {
                 continue;
             }
@@ -315,16 +331,33 @@ struct Counts {
     compared: usize,
     /// Rays that hit a Plant in the oracle, in a brick of the scene that is too coarse to have it.
     plants_missed: usize,
-    /// The rays that hit a Plant in the oracle.
+    /// The rays that hit a Plant (a tree, a cactus, a log) in the oracle.
     plant_hits: usize,
+    /// The rays that hit ground cover in the oracle (#273).
+    cover_hits: usize,
+    /// Rays that hit ground cover in the oracle, in a brick of the scene above `COVER_MAX_LEVEL`
+    /// (the only miss of it that is allowed).
+    cover_missed: usize,
 }
 
-/// Whether the Material is one of a Plant's.
+/// Whether the Material is one of a Plant's, the ground cover's included.
 fn is_plant(material: u16) -> bool {
     [BARK, WOOD, CACTUS]
         .iter()
         .chain(&LEAF_MATERIALS)
+        .chain(&COVER_MATERIALS)
         .any(|m| m.0 == material)
+}
+
+/// Whether the Voxel of level `level` that holds the Voxel of level 0 at `voxel` is a clump of
+/// ground cover's, as the Planet has it (`Planet::cover_at`, at the point that brick samples it).
+fn is_cover(voxel: [i32; 3], level: usize) -> bool {
+    let size = f64::from(1u32 << level);
+    let point = voxel.map(|c| {
+        let index = (f64::from(c) / size).floor();
+        index * size + (size - 1.0) / 2.0
+    });
+    world().planet.cover_at(point, size)
 }
 
 #[test]
@@ -386,7 +419,7 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
             hits += c.hits;
             coarser += c.coarser;
             compared += c.compared;
-            missed += c.plants_missed;
+            missed += c.plants_missed + c.cover_missed;
             checks += 1;
         }
     }
@@ -420,6 +453,7 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
         coarser,
         compared,
         plants_missed,
+        cover_missed,
         ..
     } = compare(&scene, &oracle, &camera, "done", true);
     assert!(
@@ -431,6 +465,12 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
     assert_eq!(
         plants_missed, 0,
         "a Plant is missed at the level of the bands"
+    );
+    // Nor a clump of ground cover: the loader's descent (`children_to_generate`, `air_below`)
+    // leaves no hole in it.
+    assert_eq!(
+        cover_missed, 0,
+        "ground cover is missed at the level of the bands"
     );
 }
 
@@ -455,6 +495,11 @@ fn a_settled_scene_misses_only_thin_parts_of_the_plants_that_a_finer_one_has_up_
     // measured), and never a Plant in a brick as fine as the oracle's.
     assert!(counts.plant_hits >= 20, "{counts:?}");
     assert!(counts.plants_missed * 10 <= counts.plant_hits, "{counts:?}");
+    // The cover is thin tufts, which a brick above `COVER_MAX_LEVEL` (0.8 m Voxels) has none of:
+    // `compare` allows only that miss of it (a Voxel of the oracle's that is a clump's, in a brick
+    // of the scene above that level), and counts them. The oracle's rays do hit cover.
+    assert!(counts.cover_hits >= 5, "{counts:?}");
+    assert!(counts.cover_missed <= counts.cover_hits, "{counts:?}");
     println!("{counts:?}");
 }
 

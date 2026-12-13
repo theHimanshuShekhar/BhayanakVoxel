@@ -23,6 +23,7 @@ pub mod biomes;
 mod caves;
 pub mod cost;
 mod detail;
+pub mod formation;
 pub mod noise;
 pub mod planet;
 mod rivers;
@@ -51,7 +52,14 @@ pub use caves::Tube;
 /// 17 has the relief drama (#383): the thermal talus follows the land, the ridged layer is stronger,
 /// steep ground is bare rock and rivers beside steep walls get a wide skirt; the map, the ground and
 /// the water changed with it.
-pub const GENERATOR_VERSION: u32 = 17;
+/// 18 makes the Formations one interface (#297): the caves are a carving kind, the texel keeps the
+/// allowances that the Biome table does not give in place of the four `Regions` (the crystal
+/// country is the same noise, so no brick changes; the world map's hash and its cache do), and
+/// the Biome rows' `formations` are checked against the known kinds.
+/// 19 grows the ground cover and undergrowth (#273): clumps of grass tufts, flowers, ferns, bushes,
+/// shrubs and mushrooms in the air of the bricks of levels 0 to 2, from the Biomes' `cover` in
+/// `biomes.toml`, and nine Materials for them.
+pub const GENERATOR_VERSION: u32 = 19;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
@@ -98,9 +106,10 @@ fn hash(seed: u64, point: [i32; 3]) -> u64 {
         .fold(mix(seed), |h, c| mix(h ^ u64::from(c as u32)))
 }
 
-/// The eight lattice-corner values around one lattice cell, x fastest.
+/// The eight lattice-corner values around one lattice cell, x fastest. Opaque: a noise lattice that a
+/// Formation shape ([`formation::Shape::covers`]) keeps between the Voxels of a brick.
 #[derive(Clone, Copy)]
-struct Corners {
+pub struct Corners {
     lattice: [i32; 3],
     values: [f64; 8],
 }

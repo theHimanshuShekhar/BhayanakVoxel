@@ -18,9 +18,11 @@
 //! **Caves** (see `crate::caves`) are carved out of the strata and the deep rock under land,
 //! less than 300 m below the ground: tunnels and chambers at most 8 m across, in systems that
 //! reach 1 km, some of which open to the surface. They are made on demand from the seed, cube by
-//! cube. They are the one thing that makes a Voxel air
-//! that the ground does not, so the ground's bounds on a brick (below) decide a brick only
-//! where the caves have no tube near it.
+//! cube. They are a carving **Formation** kind (`crate::formation`, ADR 0012: a place is solid when
+//! it is under the Relief or inside an added Formation, and not inside a carved one), and the one
+//! thing that makes a Voxel air that the ground does not, so the ground's bounds on a brick
+//! (below) decide a brick only where the Formations have no shape near it: today no kind adds,
+//! and the tubes carve.
 //!
 //! The lowest the ground gets is [`TRENCH`] and the detail below sea level, so everything within
 //! [`Planet::interior_radius`] of the centre is core or deep rock whatever the world map says. That is
@@ -58,6 +60,7 @@ use crate::biomes::{self, BiomeId};
 use crate::caves::{self, Caves, Tube};
 use crate::cost::ExtraCost;
 use crate::detail::{self, Detail};
+use crate::formation::{self, Carver, Effect, Formations, Kind};
 use crate::rivers::{self, Near};
 use crate::world_map::{
     Blend, ElevationCell, Fields, GroundSet, Relief, SEA_LEVEL, Texel, WORLD_RADIUS, WorldMap,
@@ -67,10 +70,13 @@ use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
 pub use surface::{REEF, SNOWLINE};
 pub use trees::{
-    BAND as RIPARIAN_BAND, BARK, CACTUS, CONIFER_NEEDLES, DOWN_REACH as PLANT_DOWN_REACH,
-    DRY_LEAVES, JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS,
-    LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, PlantSite, SAVANNA_LEAVES,
-    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, UP_REACH as PLANT_UP_REACH, WOOD,
+    BAND as RIPARIAN_BAND, BARK, BLUE_FLOWERS, BROWN_CAP, CACTUS, CONIFER_NEEDLES, COVER_DENSITY,
+    COVER_DOWN_REACH, COVER_KINDS, COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH,
+    COVER_UP_REACH, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TUFT,
+    JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
+    MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES,
+    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, UP_REACH as PLANT_UP_REACH,
+    WHITE_FLOWERS, WOOD, YELLOW_FLOWERS,
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
@@ -330,6 +336,9 @@ struct GroundBounds {
     /// The Biomes that can weigh over the brick and how deep the rules for the top of the ground
     /// can reach, if the ground is all land or all sea floor and in a few texels.
     layers: Option<(GroundSet, f64)>,
+    /// The added Formation shapes that can cover the brick's Voxels, none for nearly every brick
+    /// (see [`Planet::adds_near`]).
+    adds: Vec<Arc<dyn formation::Shape>>,
 }
 
 impl GroundBounds {
@@ -351,7 +360,8 @@ impl GroundBounds {
         }
         let shallow = sea + self.low - radius - SLACK;
         let deep = sea + self.high - radius + SLACK;
-        if deep <= 0.0 && radius >= sea + self.water.max(0.0) {
+        if deep <= 0.0 && radius >= sea + self.water.max(0.0) && !planet.added_at(&self.adds, point)
+        {
             return None;
         }
         if let Some((set, top)) = &self.layers
@@ -377,7 +387,7 @@ impl GroundBounds {
             .as_ref()
             .and_then(|(set, _)| <[BiomeId; 1]>::try_from(set.biomes()).ok())
             .map(|[id]| id);
-        planet.ground_below(point, radius, fields, &blend, only, size, cache)
+        planet.ground_below(point, radius, fields, &blend, only, size, &self.adds, cache)
     }
 }
 
@@ -386,7 +396,12 @@ impl GroundBounds {
 #[derive(Clone)]
 pub struct Planet {
     map: Arc<WorldMap>,
+    /// The tubes of the caves, the first of the Formations' kinds. Read as tubes by what grows
+    /// along them (crystal clusters, the Spawn), as a Formation kind by everything else.
     caves: Arc<Caves>,
+    /// What adds to the Relief or carves from it: the caves, and the kinds that
+    /// [`Planet::with_formations`] adds (#297).
+    formations: Arc<Formations>,
     shape: Shape,
     detail: Detail,
     /// The noises that mix the Biomes where they meet (#294).
@@ -400,6 +415,10 @@ pub struct Planet {
     /// fewer on a machine that is too small for the coarse Plants (see
     /// [`Planet::plant_levels_for`]); above it a coarse ground Voxel takes the canopy's tint.
     plant_levels: usize,
+    /// The share of the ground cover's candidates (#273) that this Planet keeps, from 0 to 1: 1 for a
+    /// Planet that a test makes, and a machine's (see [`Planet::cover_density_for`]) for the
+    /// game's. The clumps a thin Planet keeps are a subset of the full Planet's, bit for bit.
+    cover_density: f64,
     /// How far under the surface of its water the bed is drawn, in Voxels (the tier's D, ADR 0014);
     /// 0 for a Planet that has no reach, which is every Planet but the game's and the tests that pin
     /// one (see [`Planet::water_surface_in_reach`]).
@@ -447,17 +466,36 @@ impl Planet {
     /// [`Planet::new`] for a map that is already shared: a second Planet on the same map (a reader
     /// that looks the ground up while another is moved into a loader) costs no copy of it.
     pub fn from_shared_map(map: Arc<WorldMap>) -> Planet {
+        let caves = Arc::new(Caves::new(map.clone()));
+        let tubes: Arc<dyn Kind> = caves.clone();
         Planet {
             plants: true,
             plant_levels: PLANT_MAX_LEVEL,
+            cover_density: 1.0,
             shape: Shape::new(map.radius(), map.relief()),
             detail: Detail::new(map.seed(), map.radius()),
             mixer: Mixer::new(map.seed(), map.radius(), map.drama().look().rock),
-            caves: Arc::new(Caves::new(map.clone())),
+            formations: Arc::new(Formations::new(&map, vec![tubes])),
+            caves,
             extra_cost: None,
             water_reach: 0.0,
             map,
         }
+    }
+
+    /// This Planet with the Formation `kinds` besides the caves' tubes (#297, `formation.rs`): the
+    /// highest ground widens by the greatest reach of an added kind that the world map allows
+    /// anywhere ([`Planet::max_radius`]), and a brick widens its own bound by a kind's reach only
+    /// where the kind is allowed. No kind adds to the Relief in the game's Planet yet; this is how
+    /// the tests put one in, and how the kinds of group B will be.
+    pub fn with_formations(mut self, kinds: Vec<Arc<dyn Kind>>) -> Planet {
+        let tubes: Arc<dyn Kind> = self.caves.clone();
+        let all = std::iter::once(tubes).chain(kinds).collect();
+        let formations = Formations::new(&self.map, all);
+        self.shape = Shape::new(self.map.radius(), self.map.relief());
+        self.shape.max += formations.largest_reach().ceil() as i32;
+        self.formations = Arc::new(formations);
+        self
     }
 
     /// The levels with the Plants' shapes that a machine with `profile` makes, from the floor
@@ -478,6 +516,24 @@ impl Planet {
     /// the same on every machine.
     pub fn with_plant_levels(mut self, levels: usize) -> Planet {
         self.plant_levels = levels.min(PLANT_MAX_LEVEL);
+        self
+    }
+
+    /// The share of the ground cover's candidates that a machine with `profile` keeps (#273),
+    /// from [`COVER_DENSITY`]'s floor on the low-end reference (4 threads and under) to its ceiling
+    /// from 12 threads, in between by the threads over 4 (a clump is dear to find: the cache of its
+    /// sites is the machine's, and a small machine thins the ground cover and keeps the trees).
+    pub fn cover_density_for(profile: &machine::Profile) -> f64 {
+        let (floor, ceiling) = COVER_DENSITY;
+        let steps = (profile.threads.saturating_sub(4)).min(8) as f64;
+        floor + (ceiling - floor) * steps / 8.0
+    }
+
+    /// This Planet with `share` (0 to 1) of the ground cover's candidates: the client sizes it from
+    /// its machine ([`Planet::cover_density_for`]); the default is all of them, whatever the
+    /// machine, so that the Planet that a test reads is the same on every machine.
+    pub fn with_cover_density(mut self, share: f64) -> Planet {
+        self.cover_density = share.clamp(0.0, 1.0);
         self
     }
 
@@ -548,7 +604,9 @@ impl Planet {
         self.shape.interior
     }
 
-    /// Every Voxel of the Planet is within this many Voxels of its centre.
+    /// Every Voxel of the Planet is within this many Voxels of its centre: the highest ground, the
+    /// crystals and the Plants that stand on it, and the greatest reach of an added Formation kind
+    /// that the world map allows anywhere (#297; none in the game's Planet yet).
     pub fn max_radius(&self) -> i32 {
         self.shape.max
     }
@@ -662,50 +720,78 @@ impl Planet {
             .or_else(|| self.plant_at(point, size))
     }
 
-    /// Whether the Voxel sampled at `point`, a solid one of the ground, is a cave: inside one of
-    /// `tubes` (see [`Caves::carves`], where `half` is explained) and under land, less than
-    /// [`caves::MAX_DEPTH`] below the ground. Under the sea, and above the ground, a tube is not
-    /// carved.
+    /// Whether the Voxel sampled at `point`, a solid one (of the ground or of an added Formation),
+    /// is carved: inside one of `carvers` (see [`formation::Shape::covers`], where `half` is
+    /// explained) within the depths its kind carves between ([`Kind::band`]: the caves' tubes are
+    /// under the ground, less than [`caves::MAX_DEPTH`] below it). **The sea rule** (ADR 0012):
+    /// carving never goes below sea level under water, so where the Relief is under the sea a
+    /// Voxel below the sea's surface is not carved, and the Voxels of an added Formation that
+    /// stands in the sea are, above it.
     fn carved(
         &self,
         point: [f64; 3],
         half: f64,
-        tubes: &[Tube],
+        carvers: &[Carver],
         cache: &mut Option<Corners>,
     ) -> bool {
-        if !self.caves.carves(tubes, point, half, cache) {
-            return false;
-        }
-        let radius = distance(point);
-        let size = 2.0 * half + 1.0;
-        let fields = self.map.fields_at(point);
-        let height = fields.elevation
-            + self
-                .relief_at(point, radius, fields, size, &mut detail::Cache::default())
-                .offset;
-        let depth = self.shape.sea + height - radius;
-        height >= f64::from(SEA_LEVEL) && depth > 0.0 && depth < caves::MAX_DEPTH
+        let seed = self.map.seed();
+        let shrink = Effect::Carve.shrink(half);
+        // Where the Voxel is against the Relief, worked out for the first carver that holds it.
+        let mut ground = None;
+        carvers.iter().any(|carver| {
+            if !carver.shape.covers(seed, point, shrink, cache) {
+                return false;
+            }
+            let (height, depth, radius) = *ground.get_or_insert_with(|| {
+                let radius = distance(point);
+                let size = 2.0 * half + 1.0;
+                let fields = self.map.fields_at(point);
+                let height = fields.elevation
+                    + self
+                        .relief_at(point, radius, fields, size, &mut detail::Cache::default())
+                        .offset;
+                (height, self.shape.sea + height - radius, radius)
+            });
+            let (above, below) = carver.band;
+            (height >= f64::from(SEA_LEVEL) || radius >= self.shape.sea)
+                && depth > -above
+                && depth < below
+        })
     }
 
-    /// The tubes that may carve a Voxel of the brick sampled at `samples`, given bounds on the
-    /// ground there (see [`Planet::generate`]): none for the many bricks that are above the cave
-    /// band, under the sea, or have no tube near.
-    fn tubes_near(&self, samples: &Samples, shallowest: f64, highest: f64) -> Vec<Tube> {
-        if !self.may_have_caves(samples, shallowest, highest) {
+    /// The shapes that may carve a Voxel of the brick sampled at `samples`, given bounds on the
+    /// ground there (see [`Planet::generate`]): none for the many bricks that are above the
+    /// carving bands, under the sea, or have none near.
+    fn carvers_near(&self, samples: &Samples, shallowest: f64, highest: f64) -> Vec<Carver> {
+        let half = (samples.size - 1.0) / 2.0;
+        if !self
+            .formations
+            .may_carve(half, shallowest, highest, f64::from(SEA_LEVEL))
+        {
             return Vec::new();
         }
         let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
-        self.caves.near(low, high, 1.0)
+        self.formations.carvers_near(&self.map, low, high, 1.0)
     }
 
-    /// Whether a Voxel of the brick sampled at `samples`, which is at least `shallowest` Voxels
-    /// below the ground and where the ground is at most `highest` above sea level, may be a
-    /// cave: not if it is too far under the ground or the ground is the sea floor, nor if the
-    /// Voxels are so wide that no tube carves one (see [`Caves::carves`]).
-    fn may_have_caves(&self, samples: &Samples, shallowest: f64, highest: f64) -> bool {
-        shallowest < caves::MAX_DEPTH
-            && highest >= f64::from(SEA_LEVEL)
-            && caves::carves_voxels_of((samples.size - 1.0) / 2.0)
+    /// The added shapes that may cover a Voxel of the brick sampled at `samples`, or one beside
+    /// it: none for the many bricks where no added kind is allowed in reach.
+    fn adds_near(&self, samples: &Samples) -> Vec<Arc<dyn formation::Shape>> {
+        if !self.formations.adds() {
+            return Vec::new();
+        }
+        let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
+        self.formations.adds_near(&self.map, low, high, 1.0)
+    }
+
+    /// How far above the map's elevation an added shape can reach into the box from `low` to
+    /// `high`: the greatest reach of the kinds that the map allows near it, 0 if none.
+    fn formation_reach(&self, low: [f64; 3], high: [f64; 3]) -> f64 {
+        if self.formations.adds() {
+            self.formations.reach_over(&self.map, low, high)
+        } else {
+            0.0
+        }
     }
 
     /// The Material of the ground at `point`, in Voxels from the centre, which is the Planet's
@@ -717,11 +803,37 @@ impl Planet {
             return Some(material);
         }
         let (fields, blend) = self.map.fields_and_blend_at(point);
-        self.ground_below(point, radius, fields, &blend, None, size, cache)
+        // An added Formation is a lookup of the one point, which only a Planet with kinds that
+        // add pays for (and where the map allows them: `Formations::adds_near`).
+        let adds = if self.formations.adds() {
+            self.formations.adds_near(&self.map, point, point, 1.0)
+        } else {
+            Vec::new()
+        };
+        self.ground_below(point, radius, fields, &blend, None, size, &adds, cache)
+    }
+
+    /// Whether the Voxel sampled at `point` is inside one of the added shapes `adds`, which are
+    /// from [`Planet::adds_near`] for a box that holds it.
+    fn added_at(&self, adds: &[Arc<dyn formation::Shape>], point: [f64; 3]) -> bool {
+        self.added_depth(adds, point).is_some()
+    }
+
+    /// How far below its own top the Voxel sampled at `point` is, in the first of the added shapes
+    /// `adds` that holds it, if one does: what a Formation's Material is picked by (ADR 0012: an
+    /// added Formation takes its Biome's strata by depth below its own top).
+    fn added_depth(&self, adds: &[Arc<dyn formation::Shape>], point: [f64; 3]) -> Option<f64> {
+        let seed = self.map.seed();
+        let shrink = Effect::Add.shrink(0.0);
+        (adds.iter())
+            .find(|shape| shape.covers(seed, point, shrink, &mut None))
+            .map(|shape| shape.depth(point).max(0.0))
     }
 
     /// [`Planet::ground_at`] outside the interior, where the map's fields are `fields` and its
-    /// Biomes `blend`: the Material of the Biome that the point's column takes (`surface`).
+    /// Biomes `blend`: the Material of the Biome that the point's column takes (`surface`), and
+    /// that of the added Formation `adds` that the point is in, by its depth below the
+    /// Formation's top, if it is in one above the Relief.
     #[allow(clippy::too_many_arguments)]
     fn ground_below(
         &self,
@@ -731,13 +843,20 @@ impl Planet {
         blend: &Blend,
         only: Option<BiomeId>,
         size: f64,
+        adds: &[Arc<dyn formation::Shape>],
         cache: &mut detail::Cache,
     ) -> Option<Material> {
         let sea = self.shape.sea;
         let relief = self.relief_at(point, radius, fields, size, cache);
         let height = fields.elevation + relief.offset;
         let depth = sea + height - radius;
-        if depth <= 0.0 && radius >= sea {
+        // Above the Relief, solid only inside an added Formation.
+        let added = if depth <= 0.0 {
+            self.added_depth(adds, point)
+        } else {
+            None
+        };
+        if depth <= 0.0 && radius >= sea && added.is_none() {
             // Above the ground and the sea: air, or the water that a river or lake holds above
             // the ground, up to its surface.
             return (radius <= sea + relief.water).then_some(WATER);
@@ -753,6 +872,9 @@ impl Planet {
             only,
             cache,
         );
+        if let Some(below_top) = added {
+            return Some(column.material(below_top));
+        }
         if depth <= 0.0 {
             // Below sea level: water, and ice on a polar sea.
             let frozen =
@@ -825,6 +947,9 @@ impl Planet {
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_trees(level, coord, &mut brick);
         }
+        if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+            self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
+        }
         brick
     }
 
@@ -866,31 +991,35 @@ impl Planet {
         // The brick's Voxels are between these many Voxels below the ground.
         let shallowest = sea + low - far - SLACK;
         let deepest = sea + high - near + SLACK;
-        // The caves are what the bounds on the ground know nothing of: where a tube is near, the
-        // brick is not what they say, so the shortcuts below are not for it.
-        let tubes = if deepest > 0.0 {
-            self.tubes_near(&samples, shallowest, high)
+        // The Formations are what the bounds on the ground know nothing of. Where a carving shape
+        // is near (the caves' tubes, which are under the ground), or an added one, the brick is not
+        // what they say, so the shortcuts below are not for it.
+        let carvers = if deepest > -self.formations.carve_above() {
+            self.carvers_near(&samples, shallowest, high)
         } else {
             Vec::new()
         };
+        let adds = self.adds_near(&samples);
         if deepest <= 0.0 {
             // All above the ground: sky, or sea if it is below sea level, or the water of a river
-            // or lake that is near.
-            if (low >= 0.0 || near >= sea) && near > sea + river_water + SLACK {
-                return Brick::AIR;
+            // or lake that is near; unless an added Formation is.
+            if adds.is_empty() {
+                if (low >= 0.0 || near >= sea) && near > sea + river_water + SLACK {
+                    return Brick::AIR;
+                }
+                // All water, unless it reaches the ice on a polar sea.
+                if far < sea
+                    && (far < sea - ICE_THICKNESS
+                        || self.map.ground_over(&corners).is_some_and(|set| {
+                            set.biomes()
+                                .iter()
+                                .all(|&id| !biomes::table().get(id).sea_ice)
+                        }))
+                {
+                    return Brick::solid(WATER);
+                }
             }
-            // All water, unless it reaches the ice on a polar sea.
-            if far < sea
-                && (far < sea - ICE_THICKNESS
-                    || self.map.ground_over(&corners).is_some_and(|set| {
-                        set.biomes()
-                            .iter()
-                            .all(|&id| !biomes::table().get(id).sea_ice)
-                    }))
-            {
-                return Brick::solid(WATER);
-            }
-        } else if tubes.is_empty() && sealed() {
+        } else if carvers.is_empty() && sealed() {
             if shallowest >= f64::from(STRATA_DEPTH) {
                 return Brick::solid(DEEP_ROCK);
             }
@@ -908,7 +1037,7 @@ impl Planet {
                 }
             }
         }
-        self.evaluate_with(&samples, &tubes, river, &layers)
+        self.evaluate_with(&samples, &carvers, adds, river, &layers)
     }
 
     /// Whether no Voxel of the brick sampled at `samples` can have air beside it, on one of its
@@ -948,8 +1077,9 @@ impl Planet {
             }
             inner = f64::from(outer);
         }
-        // No tube is in the interior: it is deeper than any cave goes, and no river.
-        Some(self.evaluate_with(samples, &[], None, &OnceCell::new()))
+        // No carving shape is in the interior: it is deeper than any cave goes, and no river, and
+        // no added Formation reaches down into it.
+        Some(self.evaluate_with(samples, &[], Vec::new(), None, &OnceCell::new()))
     }
 
     /// The brick sampled at `samples`, every Voxel worked out.
@@ -968,32 +1098,45 @@ impl Planet {
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
         let (low, high) = self.ground_range(&corners, samples.size);
         let shallowest = self.shape.sea + low - samples.radii().1 - SLACK;
-        let tubes = self.tubes_near(samples, shallowest, high);
+        let carvers = self.carvers_near(samples, shallowest, high);
         let river =
             Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
-        self.evaluate_with(samples, &tubes, river, &OnceCell::new())
+        self.evaluate_with(
+            samples,
+            &carvers,
+            self.adds_near(samples),
+            river,
+            &OnceCell::new(),
+        )
     }
 
-    /// [`Planet::evaluate`] with no tube, for the tests of the caves.
+    /// [`Planet::evaluate`] with no carving shape, for the tests of the caves.
     #[cfg(test)]
     fn evaluate_without_tubes(&self, samples: &Samples) -> Brick {
         let river =
             Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
-        self.evaluate_with(samples, &[], river, &OnceCell::new())
+        self.evaluate_with(
+            samples,
+            &[],
+            self.adds_near(samples),
+            river,
+            &OnceCell::new(),
+        )
     }
 
-    /// [`Planet::evaluate`], with the `tubes` that may carve its Voxels and the rivers and lakes
-    /// `river` that can reach them and the Voxels beside them, and the Biomes over the brick
-    /// `layers` if they are known.
+    /// [`Planet::evaluate`], with the `carvers` that may carve its Voxels, the added shapes `adds`
+    /// that may be in them, the rivers and lakes `river` that can reach them and the Voxels
+    /// beside them, and the Biomes over the brick `layers` if they are known.
     fn evaluate_with(
         &self,
         samples: &Samples,
-        tubes: &[Tube],
+        carvers: &[Carver],
+        adds: Vec<Arc<dyn formation::Shape>>,
         river: Option<Rc<Near>>,
         layers: &OnceCell<Option<GroundSet>>,
     ) -> Brick {
         EVALUATED.with(|made| made.set(made.get() + 1));
-        let bounds = self.ground_bounds(samples, river.as_deref(), layers);
+        let bounds = self.ground_bounds(samples, river.as_deref(), layers, adds);
         let mut voxels = [None; 512];
         let mut cache = detail::Cache::for_brick(samples.size).with_near(river);
         for z in 0..8 {
@@ -1022,8 +1165,8 @@ impl Planet {
         {
             self.expose(samples, floor, &mut brick, &mut cache);
         }
-        if !tubes.is_empty() {
-            self.carve(samples, tubes, &mut brick);
+        if !carvers.is_empty() {
+            self.carve(samples, carvers, &mut brick);
         }
         brick
     }
@@ -1054,6 +1197,7 @@ impl Planet {
         samples: &Samples,
         near: Option<&Near>,
         layers: &OnceCell<Option<GroundSet>>,
+        adds: Vec<Arc<dyn formation::Shape>>,
     ) -> GroundBounds {
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
@@ -1077,11 +1221,12 @@ impl Planet {
             water,
             cell: self.map.elevation_cell(&corners),
             layers,
+            adds,
         }
     }
 
-    /// Makes air of the Voxels of `brick`, sampled at `samples`, that the `tubes` carve.
-    fn carve(&self, samples: &Samples, tubes: &[Tube], brick: &mut Brick) {
+    /// Makes air of the Voxels of `brick`, sampled at `samples`, that the `carvers` carve.
+    fn carve(&self, samples: &Samples, carvers: &[Carver], brick: &mut Brick) {
         let half = (samples.size - 1.0) / 2.0;
         let mut cache = None;
         for z in 0..8 {
@@ -1089,7 +1234,7 @@ impl Planet {
                 for x in 0..8 {
                     let local = [x, y, z];
                     if brick.get(local).is_some()
-                        && self.carved(samples.at(local), half, tubes, &mut cache)
+                        && self.carved(samples.at(local), half, carvers, &mut cache)
                     {
                         brick.set(local, None);
                     }
@@ -1272,7 +1417,9 @@ impl Planet {
     /// the ring around it, and the ring has none of the caves that would be deeper than the
     /// strata. Where no land is clear, the land that varies least is chosen, caves or not.
     pub fn spawn(&self, reach: i32) -> [f64; 3] {
-        self.spawn_where(reach, |point| self.clear_of_caves(*point, reach))
+        self.spawn_where(reach, |point| {
+            self.clear_of_caves(*point, reach) && self.clear_of_formations(*point, reach)
+        })
     }
 
     /// [`Planet::spawn`], with `clear` to say which points are clear of the caves.
@@ -1428,6 +1575,21 @@ impl Planet {
         )
     }
 
+    /// Whether no Formation that adds to the Relief is allowed overhead of the ring of `reach`
+    /// Voxels round `ground`, a point on the ground: no kind that the world map allows at the ring,
+    /// or within a kind's reach of it (the Spawn's "no Formation allowed overhead" test, #297).
+    /// The Spawn is not set down under a sky island, nor a spire that a coarse view of it would
+    /// hide. True for the game's Planet while no kind adds.
+    fn clear_of_formations(&self, ground: [f64; 3], reach: i32) -> bool {
+        if !self.formations.adds() {
+            return true;
+        }
+        let mut places = Self::ring_corners(ground, reach).to_vec();
+        places.push(ground);
+        self.formations
+            .none_allowed_over(&self.map, &places, f64::from(reach))
+    }
+
     /// A store of the ground within `reach` Voxels of the line from the centre through `spawn`
     /// (see [`Planet::spawn`]): every brick that is not air, from the bottom of the strata
     /// there to above the highest ground or the sea. Where it holds no brick it reads as the
@@ -1455,6 +1617,8 @@ impl Planet {
         top + self
             .crystal_reach(0, low, high_corner)
             .max(self.tree_reach(0, low, high_corner))
+            .max(self.plant_reach(trees::Layer::Undergrowth, 0, low, high_corner))
+            .max(self.formation_reach(low, high_corner))
     }
 
     /// The region round `spawn`: the cylinder of bricks that [`Planet::region_bricks`] makes and
@@ -1593,16 +1757,18 @@ impl Planet {
         if shallowest <= 0.0 {
             return false;
         }
-        // The Voxels are at `low` to `high` less one, so the box holds them all. A tube near
-        // the box is a cave that may be in it, however wide the Voxels, since this is about
-        // Voxels of level 0.
-        if !caves || shallowest >= caves::MAX_DEPTH || highest < f64::from(SEA_LEVEL) {
-            return true;
-        }
-        // The caves are made as they are asked for, cube by cube: a brick wider than a few cubes
-        // that is within the caves' depth of the ground (a coarse one's corner, over a slab of
-        // ground) is not asked, and is not known to be solid.
-        width <= 4.0 * f64::from(caves::CELL) && !self.caves.touches(low, high, 1.0)
+        // The Voxels are at `low` to `high` less one, so the box holds them all. A carving shape
+        // near the box (a tube of the caves) may be in it, however wide the Voxels, since this is
+        // about Voxels of level 0. An added Formation takes nothing from what is solid. The
+        // shapes are made as they are asked for, cube by cube: a kind that cannot be asked for a
+        // brick this wide says it may touch it (`Kind::touches`), and it is not known to be solid.
+        !caves
+            || !self.formations.may_carve_box(
+                &self.map,
+                (low, high),
+                1.0,
+                (shallowest, highest, f64::from(SEA_LEVEL)),
+            )
     }
 
     /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is air, for
@@ -1647,18 +1813,36 @@ impl Planet {
             let (_, highest) = self.ground_range(&corners, 1.0);
             near >= self.shape.sea + highest + reach + SLACK
         };
-        let crystals = self.crystal_reach(level, low, high);
+        // An added Formation (#297) stands up to the reach of the kinds that the map allows near
+        // the box, as a cluster does: no Formation is allowed in the game's Planet yet.
+        let crystals = self
+            .crystal_reach(level, low, high)
+            .max(self.formation_reach(low, high));
         if !above(crystals) {
             return false;
         }
-        if !self.plants_can_reach_level(level) {
+        if !self.plants {
             return true;
         }
+        // Each layer of Plants asks at its own levels: above the last level with its shapes the
+        // layer has no Voxels in the brick itself, but the bricks under it do (the loader skips a
+        // whole subtree on this answer), so the box is asked at the layer's last level, not
+        // answered `true` for it. (A box above the layer's own reach is air at once, whatever its
+        // level.)
         let longest = crystals.max(PLANT_UP_REACH);
-        if above(longest) {
-            return true;
+        if !above(longest) {
+            let at = level.min(self.plant_levels);
+            if self.tree_reach(at, low, high) != 0.0 {
+                return false;
+            }
         }
-        self.tree_reach(level, low, high) == 0.0
+        // The ground cover (#273) stands a few metres above the ground at most: only the bricks in
+        // that band of air ask where its clumps are.
+        if !above(crystals.max(COVER_UP_REACH)) {
+            let at = level.min(COVER_MAX_LEVEL);
+            return self.plant_reach(trees::Layer::Undergrowth, at, low, high) == 0.0;
+        }
+        true
     }
 
     /// A brick of the Guard, if `coord` of `level` is one: as [`Planet::coarse_brick`] makes it,
@@ -2502,8 +2686,8 @@ mod tests {
                             spawn[a] + step * across
                         });
                         map.sample(p)
-                            .regions
-                            .contains(crate::world_map::Regions::CRYSTAL_CAVES)
+                            .extra
+                            .contains(crate::world_map::Extra::CRYSTALS)
                     });
                     if !near {
                         clear += 1;
@@ -2958,6 +3142,13 @@ mod tests {
     /// where the ground slopes or is under the Voxel's top (a coarse Voxel's neighbour is far
     /// off). Without the surface rule it was 9% to 48% from level 4 to level 12, and 13% at
     /// level 15, where the Voxel's middle is in the deep rock.
+    ///
+    /// The Voxels whose made or real Material is a ground cover's, a leaf or wood are not counted
+    /// (#273): a tuft or a stem is a part of a Voxel at level 0 and at least half a Voxel in radius
+    /// at levels 1 and 2, as the rule for every Plant has it, so the Voxel is solid where the
+    /// pyramid's mean of the finer Voxels is air, and that is a Plant's shape (which the tests of
+    /// `trees` and `cover` hold to its clumps) and not the ground's Material. The tolerances are
+    /// those the ground had before the cover, `main`'s (0.62% and 0.64% measured at levels 1 and 2 against 0.65%).
     const EXPOSED_TOLERANCE: [f64; 15] = [
         0.013, 0.008, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141, 0.155,
         0.191, 0.277,
@@ -2988,7 +3179,13 @@ mod tests {
                         beside[face / 2] += f64::from(step) * size;
                         planet().material_sized(beside, size).is_none()
                     });
-                    if exposed {
+                    // A Plant's own Voxels (see above) are not the ground's Material.
+                    let plant = |m: Option<Material>| {
+                        m.is_some_and(|m| {
+                            COVER_MATERIALS.contains(&m) || LEAF_MATERIALS.contains(&m) || m == WOOD
+                        })
+                    };
+                    if exposed && !plant(made.get(local)) && !plant(real.get(local)) {
                         total += 1;
                         differ += usize::from(real.get(local) != made.get(local));
                         solidity += usize::from(real.get(local).is_none());
@@ -3817,6 +4014,7 @@ mod tests {
 
     mod border_tests;
     mod cave_tests;
+    mod formation_tests;
     mod reach_tests;
     mod relief_tests;
     mod river_tests;
