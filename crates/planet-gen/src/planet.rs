@@ -357,7 +357,9 @@ impl GroundBounds {
         }
         let shallow = sea + self.low - radius - SLACK;
         let deep = sea + self.high - radius + SLACK;
-        if deep <= 0.0 && radius >= sea + self.water.max(0.0) && !planet.added_at(&self.adds, point)
+        if deep <= 0.0
+            && radius >= sea + self.water.max(0.0)
+            && !planet.added_at(&self.adds, point, size)
         {
             return None;
         }
@@ -467,7 +469,12 @@ impl Planet {
             shape: Shape::new(map.radius(), map.relief()),
             detail: Detail::new(map.seed(), map.radius()),
             mixer: Mixer::new(map.seed(), map.radius(), map.drama().look().rock),
-            formations: Arc::new(Formations::new(&map, vec![tubes])),
+            formations: Arc::new(Formations::new(
+                &map,
+                std::iter::once(tubes)
+                    .chain(formation::standing_kinds())
+                    .collect(),
+            )),
             caves,
             extra_cost: None,
             water_reach: 0.0,
@@ -550,6 +557,12 @@ impl Planet {
 
     pub fn map(&self) -> &WorldMap {
         &self.map
+    }
+
+    /// The Formations of the Planet: where each kind is allowed, and the shapes near a box (the
+    /// generator bench's per-kind cost, #302).
+    pub fn formations(&self) -> &Formations {
+        &self.formations
     }
 
     /// The world map, shared: for a reader that outlives the Planet's move into a loader (the
@@ -745,7 +758,8 @@ impl Planet {
             return Vec::new();
         }
         let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
-        self.formations.carvers_near(&self.map, low, high, 1.0)
+        self.formations
+            .carvers_near(&self.map, low, high, samples.size.max(1.0))
     }
 
     /// The added shapes that may cover a Voxel of the brick sampled at `samples`, or one beside
@@ -755,7 +769,10 @@ impl Planet {
             return Vec::new();
         }
         let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
-        self.formations.adds_near(&self.map, low, high, 1.0)
+        // A margin of the Voxel's size holds the thickening of the thin kinds at a coarse level
+        // (`Shape::covers_sized`).
+        self.formations
+            .adds_near(&self.map, low, high, samples.size.max(1.0))
     }
 
     /// How far above the map's elevation an added shape can reach into the box from `low` to
@@ -780,7 +797,8 @@ impl Planet {
         // An added Formation is a lookup of the one point, which only a Planet with kinds that
         // add pays for (and where the map allows them: `Formations::adds_near`).
         let adds = if self.formations.adds() {
-            self.formations.adds_near(&self.map, point, point, 1.0)
+            self.formations
+                .adds_near(&self.map, point, point, size.max(1.0))
         } else {
             Vec::new()
         };
@@ -789,18 +807,22 @@ impl Planet {
 
     /// Whether the Voxel sampled at `point` is inside one of the added shapes `adds`, which are
     /// from [`Planet::adds_near`] for a box that holds it.
-    fn added_at(&self, adds: &[Arc<dyn formation::Shape>], point: [f64; 3]) -> bool {
-        self.added_depth(adds, point).is_some()
+    fn added_at(&self, adds: &[Arc<dyn formation::Shape>], point: [f64; 3], size: f64) -> bool {
+        self.added_depth(adds, point, size).is_some()
     }
 
     /// How far below its own top the Voxel sampled at `point` is, in the first of the added shapes
     /// `adds` that holds it, if one does: what a Formation's Material is picked by (ADR 0012: an
     /// added Formation takes its Biome's strata by depth below its own top).
-    fn added_depth(&self, adds: &[Arc<dyn formation::Shape>], point: [f64; 3]) -> Option<f64> {
+    fn added_depth(
+        &self,
+        adds: &[Arc<dyn formation::Shape>],
+        point: [f64; 3],
+        size: f64,
+    ) -> Option<f64> {
         let seed = self.map.seed();
-        let shrink = Effect::Add.shrink(0.0);
         (adds.iter())
-            .find(|shape| shape.covers(seed, point, shrink, &mut None))
+            .find(|shape| shape.covers_sized(seed, point, size, &mut None))
             .map(|shape| shape.depth(point).max(0.0))
     }
 
@@ -826,7 +848,7 @@ impl Planet {
         let depth = sea + height - radius;
         // Above the Relief, solid only inside an added Formation.
         let added = if depth <= 0.0 {
-            self.added_depth(adds, point)
+            self.added_depth(adds, point, size)
         } else {
             None
         };
@@ -2543,6 +2565,7 @@ mod tests {
                     spawn_biomes.contains(&texel.biome)
                         && SPAWN_ELEVATIONS.contains(&texel.elevation)
                         && planet.clear_of_caves(*point, SPAWN_REACH)
+                        && planet.clear_of_formations(*point, SPAWN_REACH)
                         && !planet.water_in_reach(*point, SPAWN_REACH)
                         && {
                             let (low, high) = planet.heights_near(*point, SPAWN_REACH);
@@ -2616,7 +2639,8 @@ mod tests {
     #[test]
     fn a_region_is_as_tall_as_its_clusters_only_in_and_near_crystal_country() {
         use crate::planet::crystals::tests::scan;
-        let planet = terrain_planet();
+        // Without the standing Formations, which stand up round the region too (#302).
+        let planet = &terrain_planet().clone().with_formations(Vec::new());
         let across = f64::from(SPAWN_REACH + BRICK_SIZE) + REACH;
         let plain = planet.shape.sea + 30.0 + f64::from(BRICK_SIZE);
         // Round a cluster of the country: a brick above the ground and what a cluster stands up.
@@ -3602,6 +3626,7 @@ mod tests {
         }
         let reach = planet
             .crystal_reach(level, low, high)
+            .max(planet.formation_reach(low, high))
             .max(planet.tree_reach_of_every_tree(level, low, high));
         let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
             std::array::from_fn(|a| {
@@ -3961,6 +3986,7 @@ mod tests {
     mod reach_tests;
     mod relief_tests;
     mod river_tests;
+    mod standing_tests;
 
     /// The bounds on the ground over a brick (what the shortcuts of `generate` rest on) hold at
     /// every Voxel of it, and are not far from what the Voxels have: the detail's bounds are the

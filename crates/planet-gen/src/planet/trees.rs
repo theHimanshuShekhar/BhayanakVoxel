@@ -3162,7 +3162,8 @@ pub(super) mod tests {
 
     #[test]
     fn a_region_is_as_tall_as_its_trees_in_and_near_a_forest_and_no_taller_elsewhere() {
-        let planet = planet();
+        // Without the standing Formations, which stand up round the region too (#302).
+        let planet = &planet().clone().with_formations(Vec::new());
         let across = f64::from(100 + BRICK_SIZE) + UP_REACH;
         let plain = planet.sea_radius() + 30.0 + f64::from(BRICK_SIZE);
         let tree = scan()

@@ -68,8 +68,15 @@ fn with(kinds: &[&Arc<Balls>]) -> Planet {
         .with_formations(kinds)
 }
 
+/// The Planet without any added kind (the standing kinds of #302 are in `terrain_planet`), which
+/// the interface's tests compare the test kinds' with.
 fn base() -> &'static Planet {
-    terrain_planet()
+    static BASE: OnceLock<Planet> = OnceLock::new();
+    BASE.get_or_init(|| {
+        Planet::from_shared_map(planet().shared_map())
+            .without_plants()
+            .with_formations(Vec::new())
+    })
 }
 
 fn sea_level() -> f64 {

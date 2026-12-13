@@ -56,7 +56,7 @@ pub use caves::Tube;
 /// allowances that the Biome table does not give in place of the four `Regions` (the crystal
 /// country is the same noise, so no brick changes; the world map's hash and its cache do), and
 /// the Biome rows' `formations` are checked against the known kinds.
-pub const GENERATOR_VERSION: u32 = 18;
+pub const GENERATOR_VERSION: u32 = 19;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

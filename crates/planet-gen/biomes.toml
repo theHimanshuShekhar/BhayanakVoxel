@@ -82,7 +82,10 @@ bank = "gravel"
 roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
-formations = []
+formations = [
+    { kind = "spires", density = 1.0 },
+    { kind = "leaning cliffs", density = 1.0 },
+]
 plants = []
 
 [[biome]]
@@ -495,7 +498,11 @@ bank = "gravel"
 roughness = 0.9
 sea_ice = false
 reef_depth = 0.0
-formations = []
+formations = [
+    { kind = "leaning cliffs", density = 1.0 },
+    { kind = "arches", density = 1.0 },
+    { kind = "sea stacks", density = 1.0 },
+]
 plants = [
     { kind = "conifer", density = 0.08 },
 ]

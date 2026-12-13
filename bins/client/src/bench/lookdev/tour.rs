@@ -664,7 +664,9 @@ fn canyon_rim(t: &Tour) -> Result<Found, String> {
 /// A cliff coast: land of the coast or range family that ends in the sea within 250 m, the highest
 /// at its edge. Along each of
 /// eight bearings from a node, in steps of 250 m up to 3 km, the first step that is under the sea
-/// is the sea and the one before it the cliff's top. From 1.2 km offshore, 80 m up.
+/// is the sea and the one before it the cliff's top. From 1.2 km offshore, 80 m up. A cliff whose
+/// coast row lists the sea stacks or the arches and whose sea is shallow (a stack stands in 2 to 30 m
+/// of water, #302) is taken before any other that is high enough, so that the shot frames one.
 fn cliff_coast(t: &Tour) -> Result<Found, String> {
     let (w, s) = (t.world, &t.survey);
     // A height above the sea, in metres, that is a cliff: a share of the relief, and not under 100 m,
@@ -677,15 +679,25 @@ fn cliff_coast(t: &Tour) -> Result<Found, String> {
             return None;
         }
         let d = s.dirs[k];
-        let mut best: Option<(f64, (V3, f64))> = None;
+        let mut best: Option<(f64, (V3, f64, f64))> = None;
         for b in World::headings(8) {
             let mut last = (d, s.height[k]);
             for step in 1..=12 {
                 let p = w.walk(d, b, f64::from(step) * 0.25);
                 let h = w.height(p);
                 if h < 0.0 {
-                    if w.height(w.walk(last.0, b, 1.2)) < 0.0 && best.is_none_or(|c| last.1 > c.0) {
-                        best = Some((last.1, (last.0, b)));
+                    // The coast's row lists a stack or an arch, and the sea off it is shallows.
+                    let stands = {
+                        let (coast, sea) = (w.map.sample(last.0), w.map.sample(p));
+                        let lists =
+                            |kind| planet_gen::formation::row_density(&coast, kind).is_some();
+                        (lists(planet_gen::formation::SEA_STACKS)
+                            || lists(planet_gen::formation::ARCHES))
+                            && (-120..0).contains(&sea.elevation)
+                    };
+                    let score = last.1 + if stands { 100_000.0 } else { 0.0 };
+                    if w.height(w.walk(last.0, b, 1.2)) < 0.0 && best.is_none_or(|c| score > c.0) {
+                        best = Some((score, (last.0, b, last.1)));
                     }
                     break;
                 }
@@ -694,7 +706,7 @@ fn cliff_coast(t: &Tour) -> Result<Found, String> {
         }
         best
     });
-    let (_, height, (top, way)) = best.ok_or("no land ends in the sea within 3 km of a node")?;
+    let (_, _, (top, way, height)) = best.ok_or("no land ends in the sea within 3 km of a node")?;
     if height < enough {
         return Err(format!(
             "the highest land that ends in the sea within 250 m is {height:.0} m above it, at {}; a cliff is {enough:.0} m",

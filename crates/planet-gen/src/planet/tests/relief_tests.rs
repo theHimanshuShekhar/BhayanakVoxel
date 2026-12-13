@@ -266,34 +266,37 @@ fn bricks_over_the_tall_ground_are_what_their_voxels_are() {
 /// spawn, from deep under the ground to over it.
 #[test]
 fn solid_below_and_air_below_are_never_wrongly_claimed_on_the_tall_planet() {
+    // Without the standing Formations: their reach (up to 250 m) leaves no brick this near the
+    // ground to be claimed as air (#302; the sky shortcut over them has its own test).
+    let tall = &tall().clone().with_formations(Vec::new());
     let (mut solid, mut air) = (0, 0);
     for place in places() {
-        let surface = tall().ground_height(place);
+        let surface = tall.ground_height(place);
         for level in 0..=3usize {
             let size = f64::from(BRICK_SIZE << level);
             let stride = 1usize << level.saturating_sub(2);
             let mut height = surface - 6.0 * size;
             while height < surface + 8.0 * size {
-                let coord = ancestor(along(place, tall().sea_radius() + height).brick(), level);
+                let coord = ancestor(along(place, tall.sea_radius() + height).brick(), level);
                 let first = coord.0.map(|c| c * (BRICK_SIZE << level));
                 let all = |holds: &dyn Fn(Option<Material>) -> bool| {
                     (0..BRICK_SIZE << level).step_by(stride).all(|z| {
                         (0..BRICK_SIZE << level).step_by(stride).all(|y| {
                             (0..BRICK_SIZE << level).step_by(stride).all(|x| {
                                 let at = VoxelCoord([first[0] + x, first[1] + y, first[2] + z]);
-                                holds(tall().voxel(at))
+                                holds(tall.voxel(at))
                             })
                         })
                     })
                 };
-                if tall().solid_below(level, coord) {
+                if tall.solid_below(level, coord) {
                     solid += 1;
                     assert!(
                         all(&|v| v.is_some()),
                         "level {level} {coord:?} is solid below, but has air"
                     );
                 }
-                if tall().air_below(level, coord) {
+                if tall.air_below(level, coord) {
                     air += 1;
                     assert!(
                         all(&|v| v.is_none()),

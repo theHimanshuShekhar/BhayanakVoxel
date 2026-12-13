@@ -40,7 +40,12 @@ const GUARD_FIRST: usize = crate::loader::GUARD_FIRST - 2;
 /// those of the stepped bench's counts, `bench::stream`, which has them).
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
-    PLANET.get_or_init(|| Planet::new(WorldMap::for_tests(SEED)).without_plants())
+    PLANET.get_or_init(|| {
+        // Without the standing Formations (#302), whose rule moves the Spawn off a cliff coast.
+        Planet::new(WorldMap::for_tests(SEED))
+            .without_plants()
+            .with_formations(Vec::new())
+    })
 }
 
 fn ground() -> [f64; 3] {

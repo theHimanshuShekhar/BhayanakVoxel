@@ -749,7 +749,8 @@ mod tests {
             |list: &str| text.replacen("formations = []", &format!("formations = {list}"), 1);
         // A known kind with a density scale loads, and is the row's allowance.
         let table = parse(&with("[{ kind = \"crystals\", density = 0.5 }]")).unwrap();
-        let row = table.get(table.find("Glacial peaks").unwrap());
+        // (The first row that lists none: Glacial peaks lists spires and leaning cliffs, #302.)
+        let row = table.get(table.find("Alpine highlands").unwrap());
         assert_eq!(row.formations.len(), 1);
         assert_eq!(row.formations[0].kind, crate::formation::CRYSTALS);
         assert_eq!(row.formations[0].density, 0.5);
