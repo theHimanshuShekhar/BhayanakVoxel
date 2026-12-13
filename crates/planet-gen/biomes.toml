@@ -60,6 +60,14 @@
 #                  the Temperate forest and the Jungle, 60% for the Boreal valley, 5 to 10% for the
 #                  Savanna away from water, and about 80% in the band of a dry row's "riparian"
 #                  trees, which is 0.65 as in the forests). Empty for a row with no Plants.
+#   cover          the ground cover and undergrowth it grows (#273), `{ kind, density }`: "grass"
+#                  (tufts), "dry_grass", "flowers" (in drifts), "fern", "bush" (leaves on solid
+#                  twigs), "shrub" (a low, dry or conifer one) or "mushroom" (in patches). Each
+#                  is a clump of a few tufts or stems; the densities are shares of 0..1 of the
+#                  ground's cover candidates, laid end to end, so a row's sum is at most 1 (what
+#                  is left of a candidate is bare ground). It only stands on the row's own
+#                  surface (not snow, a bank or bare rock) and under or between the trees, which
+#                  win. Empty for a row with none (`planet::trees::cover`).
 #
 # Materials are named as in `materials.toml`.
 
@@ -83,6 +91,7 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = []
 plants = []
 
 [[biome]]
@@ -103,6 +112,11 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "grass", density = 0.35 },
+    { kind = "flowers", density = 0.15 },
+    { kind = "shrub", density = 0.1 },
+]
 plants = [
     { kind = "conifer", density = 0.2 },
     { kind = "log", density = 0.02 },
@@ -126,6 +140,10 @@ roughness = 0.9
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "dry_grass", density = 0.12 },
+    { kind = "shrub", density = 0.1 },
+]
 plants = [
     { kind = "conifer", density = 0.12 },
 ]
@@ -148,6 +166,12 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "fern", density = 0.35 },
+    { kind = "grass", density = 0.2 },
+    { kind = "bush", density = 0.1 },
+    { kind = "mushroom", density = 0.05 },
+]
 plants = [
     { kind = "jungle", density = 0.1 },
     { kind = "log", density = 0.02 },
@@ -171,6 +195,10 @@ roughness = 0.75
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "dry_grass", density = 0.15 },
+    { kind = "shrub", density = 0.1 },
+]
 plants = [
     { kind = "riparian", density = 0.65 },
 ]
@@ -195,6 +223,12 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "grass", density = 0.45 },
+    { kind = "flowers", density = 0.3 },
+    { kind = "bush", density = 0.08 },
+    { kind = "fern", density = 0.05 },
+]
 plants = [
     { kind = "broadleaf", density = 0.45 },
     { kind = "conifer", density = 0.05 },
@@ -219,6 +253,12 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "fern", density = 0.25 },
+    { kind = "grass", density = 0.15 },
+    { kind = "shrub", density = 0.15 },
+    { kind = "mushroom", density = 0.12 },
+]
 plants = [
     { kind = "conifer", density = 0.5 },
     { kind = "log", density = 0.05 },
@@ -242,6 +282,13 @@ roughness = 0.7
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "grass", density = 0.3 },
+    { kind = "fern", density = 0.15 },
+    { kind = "mushroom", density = 0.1 },
+    { kind = "bush", density = 0.08 },
+    { kind = "flowers", density = 0.05 },
+]
 plants = [
     { kind = "broadleaf", density = 0.15 },
     { kind = "riparian", density = 0.15 },
@@ -266,6 +313,10 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "grass", density = 0.1 },
+    { kind = "shrub", density = 0.08 },
+]
 plants = [
     { kind = "conifer", density = 0.04 },
 ]
@@ -288,6 +339,10 @@ roughness = 0.65
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "dry_grass", density = 0.05 },
+    { kind = "shrub", density = 0.06 },
+]
 plants = [
     { kind = "riparian", density = 0.65 },
     { kind = "cactus", density = 0.015 },
@@ -313,6 +368,11 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "grass", density = 0.55 },
+    { kind = "flowers", density = 0.3 },
+    { kind = "bush", density = 0.04 },
+]
 plants = [
     { kind = "copse", density = 0.35 },
     { kind = "log", density = 0.01 },
@@ -336,6 +396,13 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "fern", density = 0.25 },
+    { kind = "grass", density = 0.25 },
+    { kind = "mushroom", density = 0.12 },
+    { kind = "bush", density = 0.12 },
+    { kind = "flowers", density = 0.04 },
+]
 plants = [
     { kind = "broadleaf", density = 0.5 },
     { kind = "conifer", density = 0.15 },
@@ -360,6 +427,13 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "fern", density = 0.4 },
+    { kind = "bush", density = 0.15 },
+    { kind = "grass", density = 0.15 },
+    { kind = "mushroom", density = 0.06 },
+    { kind = "flowers", density = 0.05 },
+]
 plants = [
     { kind = "jungle", density = 0.12 },
     { kind = "log", density = 0.03 },
@@ -383,6 +457,11 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "dry_grass", density = 0.55 },
+    { kind = "shrub", density = 0.12 },
+    { kind = "flowers", density = 0.03 },
+]
 plants = [
     { kind = "savanna", density = 0.01 },
     { kind = "riparian", density = 0.65 },
@@ -406,6 +485,10 @@ roughness = 0.65
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "dry_grass", density = 0.02 },
+    { kind = "shrub", density = 0.015 },
+]
 plants = [
     { kind = "riparian", density = 0.65 },
     { kind = "cactus", density = 0.012 },
@@ -429,6 +512,10 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "dry_grass", density = 0.4 },
+    { kind = "shrub", density = 0.06 },
+]
 plants = [
     { kind = "riparian", density = 0.65 },
     { kind = "conifer", density = 0.01 },
@@ -452,6 +539,7 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = []
 plants = [
     { kind = "conifer", density = 0.12 },
 ]
@@ -476,6 +564,9 @@ roughness = 0.7
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "dry_grass", density = 0.05 },
+]
 plants = []
 
 [[biome]]
@@ -496,6 +587,10 @@ roughness = 0.9
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = [
+    { kind = "grass", density = 0.15 },
+    { kind = "shrub", density = 0.08 },
+]
 plants = [
     { kind = "conifer", density = 0.08 },
 ]
@@ -518,6 +613,7 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = []
 plants = []
 
 # ---- Ocean: the shelf (shallower than 150 m) and the deep sea ---------------------------------
@@ -540,6 +636,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 40.0
 formations = []
+cover = []
 plants = []
 
 [[biome]]
@@ -560,6 +657,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = []
 plants = []
 
 [[biome]]
@@ -580,6 +678,7 @@ roughness = 0.8
 sea_ice = true
 reef_depth = 0.0
 formations = []
+cover = []
 plants = []
 
 [[biome]]
@@ -600,6 +699,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = []
 plants = []
 
 [[biome]]
@@ -620,6 +720,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+cover = []
 plants = []
 
 [[biome]]
@@ -640,4 +741,5 @@ roughness = 0.8
 sea_ice = true
 reef_depth = 0.0
 formations = []
+cover = []
 plants = []

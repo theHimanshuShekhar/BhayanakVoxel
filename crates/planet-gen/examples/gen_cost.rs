@@ -15,6 +15,8 @@
 //! * `--stride K`: generate every K-th brick of each set, for a quick look (default 1: the whole
 //!   set, which is the figure that is gated; the count printed is of the bricks made).
 //! * `--json PATH`: also write the figures to a file, for a PR to paste.
+//! * `--cover-density D`: the share of the ground cover's candidates that the Planet keeps (default 1,
+//!   all of them; 0 is the Planet as it was before #273, which is the baseline of a ticket's figure).
 //! * `--no-cache`: build the world map instead of reading it from the cache folder
 //!   (`BHAYANAK_CACHE_DIR`; `BHAYANAK_NO_MAP_CACHE=1` turns it off).
 //!
@@ -41,6 +43,10 @@
 //! 7. **a forest** (#205), at the middle of the Temperate forest's land texels (in the map's
 //!    order) that have no river or lake: the ring of trees, which only a generator with Plants has
 //!    in it, and where the Plants cost what they cost.
+//!
+//! 8. **a meadow** (#273), at the middle of the Meadow's land texels (in the map's order) that have
+//!    no river or lake: the ring of ground cover, which only a generator with it has in it. A
+//!    meadow has the densest cover (grass, flowers and bushes) and few trees.
 //!
 //! The others are fixed by the map and not gated (spec, "Decided with the owner"
 //! 8). A build ticket that makes a cost depend on where the ring is reads them all.
@@ -76,6 +82,7 @@ struct Options {
     stride: usize,
     json: Option<PathBuf>,
     cache: bool,
+    cover_density: f64,
 }
 
 fn parse() -> Options {
@@ -89,6 +96,7 @@ fn parse() -> Options {
         stride: 1,
         json: None,
         cache: true,
+        cover_density: 1.0,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -108,6 +116,11 @@ fn parse() -> Options {
             "--stride" => options.stride = value("--stride").parse().expect("--stride K"),
             "--json" => options.json = Some(value("--json").into()),
             "--no-cache" => options.cache = false,
+            "--cover-density" => {
+                options.cover_density = value("--cover-density")
+                    .parse()
+                    .expect("--cover-density SHARE");
+            }
             other => panic!("`{other}` is not an option (see the top of examples/gen_cost.rs)"),
         }
     }
@@ -328,7 +341,7 @@ fn between(planet: &Planet, face: usize, i: u32, j: u32) -> [f64; 3] {
 /// The texel of the highest elevation (the first in the map's order), and the land texel in the
 /// middle of the coastal ones in the map's order, both of whole-map scans on one thread (a few
 /// tens of ms at 2048).
-fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 5] {
+fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 6] {
     let size = map.size();
     let mut highest = (0, 0, 0);
     let mut high = i16::MIN;
@@ -336,7 +349,9 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 5] {
     let mut rivers = Vec::new();
     let mut borders = Vec::new();
     let mut forests = Vec::new();
+    let mut meadows = Vec::new();
     let forest = planet_gen::biomes::table().find("Temperate forest");
+    let meadow = planet_gen::biomes::table().find("Meadow");
     for face in 0..6 {
         for j in 0..size {
             for i in 0..size {
@@ -355,6 +370,13 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 5] {
                     && texel.lake == NO_LAKE
                 {
                     forests.push((face, i, j));
+                }
+                if Some(texel.biome) == meadow
+                    && texel.elevation >= SEA_LEVEL
+                    && texel.drainage < 100
+                    && texel.lake == NO_LAKE
+                {
+                    meadows.push((face, i, j));
                 }
                 if i + 1 < size && texel.elevation >= SEA_LEVEL && texel.drainage < 100 {
                     let next = map.texel(face, i + 1, j);
@@ -384,7 +406,8 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 5] {
     let river = rivers.get(rivers.len() / 2).copied().unwrap_or(highest);
     let border = borders.get(borders.len() / 2).copied().unwrap_or(highest);
     let forest = forests.get(forests.len() / 2).copied().unwrap_or(highest);
-    [highest, coast, river, border, forest]
+    let meadow = meadows.get(meadows.len() / 2).copied().unwrap_or(highest);
+    [highest, coast, river, border, forest, meadow]
 }
 
 /// The steep set (#295): the balls of bricks round the ground of the steepest sites, and the first
@@ -487,8 +510,8 @@ fn main() {
             "stretched"
         }
     );
-    let [highest, coast, river, border, forest] = fixed_places(&map);
-    let planet = Planet::new(map);
+    let [highest, coast, river, border, forest, meadow] = fixed_places(&map);
+    let planet = Planet::new(map).with_cover_density(options.cover_density);
     let spawn = planet.spawn(options.reach);
     {
         // Where the Spawn is, so that a change of its rule shows in the figures (#293).
@@ -529,6 +552,10 @@ fn main() {
         {
             let at = ground_of(&planet, forest.0, forest.1, forest.2);
             ("forest", at, ring(at))
+        },
+        {
+            let at = ground_of(&planet, meadow.0, meadow.1, meadow.2);
+            ("meadow", at, ring(at))
         },
         ("steep", steep_at, steep_bricks),
     ];
