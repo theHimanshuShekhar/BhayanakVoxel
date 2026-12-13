@@ -561,14 +561,32 @@ fn a_coarse_voxel_is_a_cave_only_where_a_tube_holds_most_of_it() {
 fn the_spawn_is_clear_of_the_caves_and_so_is_the_ring_around_it() {
     let spawn = planet().spawn(SPAWN_REACH);
     assert!(planet().clear_of_caves(spawn, SPAWN_REACH));
-    // The bricks of the ring are the ground's own, on the ground without its Plants (the Spawn may
-    // be in a forest: a tree is no cave, #302).
-    let bare = planet().clone().without_plants();
-    let ring = bare.region_around(spawn, SPAWN_REACH);
-    for coord in ring.sorted_coords() {
-        let held = ring.brick(coord).unwrap().content_hash();
-        let ground = bare.evaluate_without_tubes(&Samples::new(0, coord));
-        assert_eq!(held, ground.content_hash(), "{coord:?}");
+    // The bricks of the ring are the ground's own: where the ground is solid they have its Voxels.
+    // (The ground cover, #273, stands in the air over it: a Plant only fills air.)
+    for coord in region().sorted_coords() {
+        let held = region().brick(coord).unwrap();
+        let ground = ground_brick(coord);
+        for local in locals().filter(|&l| ground.get(l).is_some()) {
+            assert_eq!(held.get(local), ground.get(local), "{coord:?} {local:?}");
+        }
+        // What the ring has more than the ground is a Plant's (or the snow on its leaves).
+        for local in locals().filter(|&l| ground.get(l).is_none()) {
+            if let Some(m) = held.get(local) {
+                assert!(
+                    [BARK, WOOD, CACTUS, SNOW]
+                        .iter()
+                        .chain(&LEAF_MATERIALS)
+                        .chain(&COVER_MATERIALS)
+                        .any(|p| *p == m),
+                    "{coord:?} {local:?}: material {m:?} is not a Plant's"
+                );
+            }
+        }
+        if ground.is_air() {
+            continue;
+        }
+        let bare = planet().clone().without_plants().brick(coord);
+        assert_eq!(bare.content_hash(), ground.content_hash(), "{coord:?}");
     }
     // So are those down to the bottom of the caves, under the middle and the edge of the ring.
     let radius = distance(spawn);

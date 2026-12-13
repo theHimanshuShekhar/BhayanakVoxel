@@ -52,6 +52,12 @@
 //! either (a leaf under another tree's crown stays a leaf), so the rule reads the other trees
 //! that reach the Voxel ([`covered_by_other`]).
 //!
+//! **Ground cover and undergrowth (#273)** is a second layer of the same machinery (`Layer`): clumps of
+//! grass tufts, dry grass, flowers, ferns, bushes, shrubs and mushrooms (`cover.rs`, which has the
+//! growers and the text of the layer), from each Biome's `cover` list, on a lattice of the same
+//! cubes with more candidates ([`COVER_SLOTS`]) and its own cache of sites. A clump is a `Tree` of
+//! small parts of its own, and fills only the air that no tree has.
+//!
 //! The floats are `+ - * /`, `sqrt` and comparisons only (ADR 0003).
 
 use std::cell::RefCell;
@@ -64,6 +70,8 @@ use super::*;
 use crate::caves::Dice;
 use crate::detail::Detail;
 use crate::rivers::Near;
+
+mod cover;
 
 /// Metres to Voxels.
 const M: f64 = VOXELS_PER_METRE;
@@ -78,6 +86,32 @@ pub const CONIFER_NEEDLES: Material = Material(67);
 pub const JUNGLE_LEAVES: Material = Material(68);
 pub const SAVANNA_LEAVES: Material = Material(69);
 pub const DRY_LEAVES: Material = Material(70);
+/// The Materials of the ground cover (#273): ids 71 to 79 of `materials.toml`, and the flowers (23).
+pub const GRASS_TUFT: Material = Material(71);
+pub const DRY_GRASS_TUFT: Material = Material(72);
+pub const FERN: Material = Material(73);
+pub const PINK_FLOWERS: Material = Material(23);
+pub const YELLOW_FLOWERS: Material = Material(74);
+pub const WHITE_FLOWERS: Material = Material(75);
+pub const BLUE_FLOWERS: Material = Material(76);
+pub const MUSHROOM_STEM: Material = Material(77);
+pub const RED_CAP: Material = Material(78);
+pub const BROWN_CAP: Material = Material(79);
+
+/// Every Material that only ground cover is made of: what a Voxel of the cover can be besides the
+/// leaves and twigs of the bushes (the tests read the cover through it).
+pub const COVER_MATERIALS: [Material; 10] = [
+    GRASS_TUFT,
+    DRY_GRASS_TUFT,
+    FERN,
+    PINK_FLOWERS,
+    YELLOW_FLOWERS,
+    WHITE_FLOWERS,
+    BLUE_FLOWERS,
+    MUSHROOM_STEM,
+    RED_CAP,
+    BROWN_CAP,
+];
 
 /// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
 pub const LEAF_MATERIALS: [Material; 5] = [
@@ -118,6 +152,27 @@ pub const SIDE_REACH: f64 = 12.5 * M;
 /// up to a metre across.
 pub const DOWN_REACH: f64 = 1.5 * M;
 
+/// How far above its anchor a Voxel of a clump of ground cover can be: a bush's top and the rise of
+/// the ground under the clump's far side (at most half a metre, see `cover::Builder::spread`),
+/// 2.8 m.
+pub const COVER_UP_REACH: f64 = 2.8 * M;
+/// How far to the side of the way up through a clump's anchor: its scatter and the width of the
+/// biggest part, 3 m.
+pub const COVER_SIDE_REACH: f64 = 3.0 * M;
+/// How far below it: the embedding of a tuft's base and the fall of the ground under the clump,
+/// 90 cm.
+pub const COVER_DOWN_REACH: f64 = 0.9 * M;
+/// The coarsest mip level with ground cover's shapes: level 2, 20 cm Voxels (a tuft is a few
+/// Voxels there). Above it the ground is what it is: the cover is the near ground's detail, and a
+/// coarse brick over it would only be a brick of air kept for a hand's height of grass.
+pub const COVER_MAX_LEVEL: usize = 2;
+/// Candidates in each cube for the ground cover: about one to every 5 m squared of ground.
+pub const COVER_SLOTS: u64 = 8;
+/// The share of the ground cover's candidates that a machine keeps, from the floor (the low-end
+/// reference, 4 threads and under) to the ceiling (12 threads and over): see
+/// [`Planet::cover_density_for`].
+pub const COVER_DENSITY: (f64, f64) = (0.35, 1.0);
+
 /// The least height of ground that has a Plant above the sea, in Voxels: 2 m.
 const LAND_MIN: f64 = 2.0 * M;
 /// How far from a river's or a lake's water the band of riparian trees reaches: 40 m.
@@ -140,6 +195,18 @@ pub const KIND_NAMES: [&str; 8] = [
     "riparian",
 ];
 
+/// The names that a Biome's `cover` uses: "flowers" and "mushroom" are in drifts and patches of a
+/// noise, with a few outside them.
+pub const COVER_KINDS: [&str; 7] = [
+    "grass",
+    "dry_grass",
+    "flowers",
+    "fern",
+    "bush",
+    "shrub",
+    "mushroom",
+];
+
 /// A Plant kind: what grows (see the module's text).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -150,6 +217,16 @@ pub enum Kind {
     Cactus,
     /// A fallen log or a stump.
     Log,
+    // Ground cover (#273): a clump of each.
+    Grass,
+    DryGrass,
+    Flowers,
+    Fern,
+    /// A bush: leaves on solid twigs, as high as a person's chest.
+    Bush,
+    /// A shrub: a low bush, dry-leaved or needled.
+    Shrub,
+    Mushroom,
 }
 
 /// Where a kind of a Biome's list is placed.
@@ -160,6 +237,10 @@ enum Mode {
     Copse,
     /// Within [`BAND`] of water.
     Riparian,
+    /// In the drifts of a noise of the place (flowers) or its patches (mushrooms), and a few
+    /// outside them.
+    Drift,
+    Patch,
 }
 
 impl Kind {
@@ -178,6 +259,33 @@ impl Kind {
         })
     }
 
+    /// The kind and where of a name in a Biome's `cover`, if it is one of [`COVER_KINDS`].
+    fn parse_cover(name: &str) -> Option<(Kind, Mode)> {
+        Some(match name {
+            "grass" => (Kind::Grass, Mode::Anywhere),
+            "dry_grass" => (Kind::DryGrass, Mode::Anywhere),
+            "flowers" => (Kind::Flowers, Mode::Drift),
+            "fern" => (Kind::Fern, Mode::Anywhere),
+            "bush" => (Kind::Bush, Mode::Anywhere),
+            "shrub" => (Kind::Shrub, Mode::Anywhere),
+            "mushroom" => (Kind::Mushroom, Mode::Patch),
+            _ => return None,
+        })
+    }
+
+    /// The layer of the kind: a tree, a cactus or a log, or ground cover.
+    fn layer(self) -> Layer {
+        match self {
+            Kind::Conifer
+            | Kind::Broadleaf
+            | Kind::Jungle
+            | Kind::Savanna
+            | Kind::Cactus
+            | Kind::Log => Layer::Trees,
+            _ => Layer::Undergrowth,
+        }
+    }
+
     /// How many candidates a unit of the Biome's density is: a tree's crown covers some of the
     /// ground and trees overlap, so the chance of a candidate is the cover wanted times this, and
     /// tests measure that the cover is what the row says (`tests::the_canopy_is_...`).
@@ -188,7 +296,7 @@ impl Kind {
             Kind::Jungle => 1.0,
             Kind::Savanna => 1.0,
             Kind::Cactus => 1.0,
-            Kind::Log => 1.0,
+            _ => 1.0,
         }
     }
 
@@ -199,7 +307,7 @@ impl Kind {
             Kind::Broadleaf => 60.0,
             Kind::Jungle => 220.0,
             Kind::Savanna => 120.0,
-            Kind::Cactus | Kind::Log => 0.0,
+            _ => 0.0,
         }
     }
 
@@ -212,6 +320,9 @@ impl Kind {
             Kind::Savanna => 0.3,
             Kind::Cactus => 0.25,
             Kind::Log => 0.4,
+            Kind::Grass | Kind::DryGrass | Kind::Shrub => 0.6,
+            Kind::Flowers | Kind::Mushroom => 0.45,
+            Kind::Fern | Kind::Bush => 0.5,
         }
     }
 
@@ -222,16 +333,88 @@ impl Kind {
             Kind::Broadleaf => Some(LEAVES),
             Kind::Jungle => Some(JUNGLE_LEAVES),
             Kind::Savanna => Some(SAVANNA_LEAVES),
-            Kind::Cactus | Kind::Log => None,
+            Kind::Grass => Some(GRASS_TUFT),
+            Kind::DryGrass => Some(DRY_GRASS_TUFT),
+            Kind::Fern => Some(FERN),
+            Kind::Bush => Some(LEAVES),
+            Kind::Shrub => Some(CONIFER_NEEDLES),
+            Kind::Cactus | Kind::Log | Kind::Flowers | Kind::Mushroom => None,
         }
     }
 }
 
-/// What a Biome's row grows, as [`Kind::parse`] reads it.
+/// A layer of the Plants: each has its own lattice of candidates, reach and cache of sites. The
+/// trees are the first; the ground cover (#273) the second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Layer {
+    /// Trees, cacti, logs and stumps.
+    Trees,
+    /// Ground cover and undergrowth: clumps of grass, flowers, ferns, bushes and mushrooms.
+    Undergrowth,
+}
+
+/// How far a layer's Plants reach from their anchors, in Voxels.
+#[derive(Clone, Copy, Debug)]
+struct Reach {
+    up: f64,
+    side: f64,
+    down: f64,
+}
+
+impl Layer {
+    /// The candidates in each cube of sites.
+    fn slots(self) -> u64 {
+        match self {
+            Layer::Trees => SLOTS,
+            Layer::Undergrowth => COVER_SLOTS,
+        }
+    }
+
+    fn reach(self) -> Reach {
+        match self {
+            Layer::Trees => Reach {
+                up: UP_REACH,
+                side: SIDE_REACH,
+                down: DOWN_REACH,
+            },
+            Layer::Undergrowth => Reach {
+                up: COVER_UP_REACH,
+                side: COVER_SIDE_REACH,
+                down: COVER_DOWN_REACH,
+            },
+        }
+    }
+
+    /// What tells the layer's streams of randomness from the other's (none for the trees, whose
+    /// streams are what they were).
+    fn salt(self) -> u64 {
+        match self {
+            Layer::Trees => 0,
+            Layer::Undergrowth => UNDERGROWTH_SALT,
+        }
+    }
+}
+
+/// What a Biome's row grows in the `layer`, as [`Kind::parse`] and [`Kind::parse_cover`] read it.
+fn layer_entries(
+    layer: Layer,
+    row: &crate::biomes::Biome,
+) -> impl Iterator<Item = (Kind, Mode, f64)> + '_ {
+    let parse: fn(&str) -> Option<(Kind, Mode)> = match layer {
+        Layer::Trees => Kind::parse,
+        Layer::Undergrowth => Kind::parse_cover,
+    };
+    let list = match layer {
+        Layer::Trees => &row.plants,
+        Layer::Undergrowth => &row.cover,
+    };
+    list.iter()
+        .filter_map(move |a| parse(&a.kind).map(|(k, m)| (k, m, a.density)))
+}
+
+/// What a Biome's row grows as trees, as [`Kind::parse`] reads it.
 fn entries(row: &crate::biomes::Biome) -> impl Iterator<Item = (Kind, Mode, f64)> + '_ {
-    row.plants
-        .iter()
-        .filter_map(|a| Kind::parse(&a.kind).map(|(k, m)| (k, m, a.density)))
+    layer_entries(Layer::Trees, row)
 }
 
 /// The kind of tree whose leaves a Biome's canopy gives a coarse ground Voxel, if its trees cover
@@ -383,6 +566,9 @@ struct Builder<'a> {
     leaf: Vec<Prim>,
     dice: &'a mut Dice,
     extents: Extents,
+    /// How much the ground rises along the frame's ahead and across, a metre a metre (the clump
+    /// of ground cover follows it; zero for a tree).
+    tilt: [f64; 2],
 }
 
 fn length(l: [f64; 3]) -> f64 {
@@ -398,6 +584,7 @@ impl<'a> Builder<'a> {
             leaf: Vec::new(),
             dice,
             extents: Extents::default(),
+            tilt: [0.0; 2],
         }
     }
 
@@ -718,6 +905,15 @@ impl Builder<'_> {
     }
 }
 
+/// What a Plant's grower is given besides its kind: a fallen log's half length, heading and rise, or
+/// the tilt of the ground under a clump of cover.
+#[derive(Clone, Copy, Debug)]
+enum Extra {
+    Nothing,
+    Log(f64, [f64; 2], f64),
+    Tilt([f64; 2]),
+}
+
 impl Tree {
     fn new(
         anchor: [f64; 3],
@@ -726,13 +922,16 @@ impl Tree {
         snowy: bool,
         leaf: Option<Material>,
         dice: &mut Dice,
-        log: Option<(f64, [f64; 2], f64)>,
+        extra: Extra,
     ) -> Tree {
         let (ahead, aside) = tangents(up);
         let frame = [ahead, aside, up];
         let seed = dice.seed ^ crate::hash(dice.seed, dice.cube);
         let shell = dice.between(SHELL);
         let mut b = Builder::new(anchor, frame, dice);
+        if let Extra::Tilt(tilt) = extra {
+            b.tilt = tilt;
+        }
         let leaf = leaf.unwrap_or(LEAVES);
         match kind {
             Kind::Broadleaf => b.broadleaf(leaf),
@@ -740,8 +939,8 @@ impl Tree {
             Kind::Jungle => b.jungle(leaf),
             Kind::Savanna => b.savanna(leaf),
             Kind::Cactus => b.cactus(),
-            Kind::Log => match log {
-                Some((half, heading, rise)) => {
+            Kind::Log => match extra {
+                Extra::Log(half, heading, rise) => {
                     let r = b.dice.between((0.2, 0.45));
                     let l = [heading[0] * half, heading[1] * half];
                     b.log(
@@ -750,8 +949,15 @@ impl Tree {
                         r,
                     );
                 }
-                None => b.stump(),
+                _ => b.stump(),
             },
+            Kind::Grass => b.grass(leaf, 1.0),
+            Kind::DryGrass => b.grass(leaf, 1.5),
+            Kind::Flowers => b.flowers(leaf),
+            Kind::Fern => b.fern(leaf),
+            Kind::Bush => b.bush(leaf, false),
+            Kind::Shrub => b.bush(leaf, true),
+            Kind::Mushroom => b.mushrooms(leaf),
         }
         let Builder {
             mut wood,
@@ -759,9 +965,10 @@ impl Tree {
             extents,
             ..
         } = b;
-        debug_assert!(extents.side <= SIDE_REACH, "{kind:?} {}", extents.side);
-        debug_assert!(extents.high <= UP_REACH, "{kind:?} {}", extents.high);
-        debug_assert!(extents.low >= -DOWN_REACH, "{kind:?} {}", extents.low);
+        let reach = kind.layer().reach();
+        debug_assert!(extents.side <= reach.side, "{kind:?} {}", extents.side);
+        debug_assert!(extents.high <= reach.up, "{kind:?} {}", extents.high);
+        debug_assert!(extents.low >= -reach.down, "{kind:?} {}", extents.low);
         wood.extend(leaves);
         Tree {
             anchor,
@@ -1020,6 +1227,15 @@ pub const SITE_MEMORY: (u64, u64) = (32 * machine::MIB, 512 * machine::MIB);
 /// 6 KiB (a test holds it to this).
 pub const CUBE_BYTES: u64 = 8 * 1024;
 
+/// What the cache of the ground cover's sites may hold in all: a 128th of the machine's memory from
+/// 48 MiB to 512 MiB, its own cache beside the trees' (the cover is read by the bricks near the
+/// ground only, and a cube of it has 8 candidates).
+pub const COVER_SITE_MEMORY: (u64, u64) = (48 * machine::MIB, 512 * machine::MIB);
+
+/// What a cube of the cover's sites holds at most, in bytes (a test holds the test Planet's cubes
+/// to it).
+pub const COVER_CUBE_BYTES: u64 = 20 * 1024;
+
 /// How many cubes and blocks of sites the cache keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SiteBudget {
@@ -1030,6 +1246,22 @@ pub struct SiteBudget {
 }
 
 impl SiteBudget {
+    /// The budget of the cache of a layer on a machine with `profile`: the trees', or the ground
+    /// cover's own (a clump is small and a cube has more of them, [`COVER_SITE_MEMORY`] and
+    /// [`COVER_CUBE_BYTES`]).
+    pub(super) fn of_layer(layer: Layer, profile: &machine::Profile) -> SiteBudget {
+        match layer {
+            Layer::Trees => SiteBudget::of(profile),
+            Layer::Undergrowth => {
+                let total = (profile.memory / 128).clamp(COVER_SITE_MEMORY.0, COVER_SITE_MEMORY.1);
+                SiteBudget {
+                    cubes: (total * 7 / 8 / COVER_CUBE_BYTES) as usize,
+                    blocks: (total / 8 / std::mem::size_of::<Option<Block>>() as u64) as usize,
+                }
+            }
+        }
+    }
+
     /// The budget of a machine with `profile`: a 128th of its memory, held between
     /// [`SITE_MEMORY`]'s floor and ceiling, seven eighths of it for the cubes' Plants and an eighth
     /// for the blocks.
@@ -1087,10 +1319,16 @@ impl Sites {
         }
     }
 
-    /// The cache of this process, sized from the machine's profile when it is first used.
-    fn get() -> &'static Sites {
-        static SITES: OnceLock<Sites> = OnceLock::new();
-        SITES.get_or_init(|| Sites::new(SiteBudget::of(&machine::profile())))
+    /// The cache of a layer in this process, sized from the machine's profile when it is first
+    /// used.
+    fn of(layer: Layer) -> &'static Sites {
+        static TREES: OnceLock<Sites> = OnceLock::new();
+        static COVER: OnceLock<Sites> = OnceLock::new();
+        let cell = match layer {
+            Layer::Trees => &TREES,
+            Layer::Undergrowth => &COVER,
+        };
+        cell.get_or_init(|| Sites::new(SiteBudget::of_layer(layer, &machine::profile())))
     }
 
     /// The cube's Plants, if the cache has them.
@@ -1204,11 +1442,29 @@ struct Spot {
     biome: BiomeId,
     snowy: bool,
     moisture: f64,
+    /// Whether the ground is the Biome's own surface (not a bank, snow or steep bare rock).
+    own: bool,
 }
 
 /// Salts that tell the Plants' streams of randomness from the other generators'.
 const SITE_SALT: u64 = 0x2d71_c3a4_90b5_e861;
 const COPSE_SALT: u64 = 0x58e3_0f1d_a2c6_47b9;
+/// What the ground cover's streams of randomness and noises are salted with.
+const UNDERGROWTH_SALT: u64 = 0x6b9d_12e7_c05a_43f1;
+const DRIFT_SALT: u64 = 0x31c7_a9e2_5d08_b64f;
+const PATCH_SALT: u64 = 0x74a2_e1b8_09cd_35f6;
+/// How wide a drift of flowers is, in Voxels: 25.6 m, and a patch of mushrooms 12.8 m.
+const DRIFT_CELL: i32 = 512;
+const PATCH_CELL: i32 = 256;
+/// Drifts and patches are where their noise is above this, and the share of a flower's or a
+/// mushroom's chance that a place outside them has.
+const DRIFT_FROM: f64 = 0.3;
+const PATCH_FROM: f64 = 0.45;
+const STRAY: f64 = 0.08;
+/// Ground that the map says is under this slope has no tilt probed under a clump of cover (a
+/// rise over a run), and the distance at which the probes are taken, in metres.
+const FLAT: f64 = 0.05;
+const PROBE: f64 = 1.5;
 /// How wide a copse noise's patches are, in Voxels: a power of two, 102 m.
 const COPSE_CELL: i32 = 2048;
 /// A copse's patches are where the noise is above this; elsewhere only lone trees.
@@ -1217,17 +1473,19 @@ const COPSE_FROM: f64 = 0.18;
 const LONE: f64 = 0.04;
 
 impl Planet {
-    /// Whether the Biomes that can weigh at any point in the hull of `points` grow Plants that
-    /// stand (those with a tree kind, a cactus or logs): where a brick may have one. A tree's
-    /// Biome is one of the four texels' of the blend, which weighs over [`BLEND_FLOOR`](crate::world_map::BLEND_FLOOR) up to a
-    /// texel and a half from its centre, not the nearest texel's only ([`WorldMap::ground_over`](crate::world_map::WorldMap::ground_over),
-    /// which reads the texels' weights). A box over more than three cells, or over two faces, may.
-    pub(super) fn plant_country(&self, points: &[[f64; 3]]) -> bool {
+    /// Whether the Biomes that can weigh at any point in the hull of `points` grow Plants of a
+    /// `layer` that stand (for the trees: those with a tree kind, a cactus or logs): where a brick
+    /// may have one (the ground cover's: those with a `cover` list). A Plant's Biome is one of the
+    /// four texels' of the blend, which weighs over [`BLEND_FLOOR`](crate::world_map::BLEND_FLOOR) up
+    /// to a texel and a half from its centre, not the nearest texel's only
+    /// ([`WorldMap::ground_over`](crate::world_map::WorldMap::ground_over), which reads the texels'
+    /// weights). A box over more than three cells, or over two faces, may.
+    fn country(&self, layer: Layer, points: &[[f64; 3]]) -> bool {
         let table = biomes::table();
         self.map.ground_over(points).is_none_or(|set| {
             set.biomes()
                 .iter()
-                .any(|&b| entries(table.get(b)).next().is_some())
+                .any(|&b| layer_entries(layer, table.get(b)).next().is_some())
         })
     }
 
@@ -1290,17 +1548,39 @@ impl Planet {
             biome,
             snowy: top == SNOW,
             moisture,
+            own: top == row.surface,
         })
+    }
+
+    /// What keys the cubes of a `layer` in its cache: the Planet, and for the ground cover the
+    /// share of its candidates that this Planet keeps (a thin Planet's clumps are not a full one's
+    /// cubes, and the cache is the process's).
+    fn sites_id(&self, layer: Layer) -> u64 {
+        let id = self.caves.id();
+        let bits = self.cover_density.to_bits();
+        match layer {
+            Layer::Trees => id,
+            Layer::Undergrowth => {
+                crate::hash(id ^ UNDERGROWTH_SALT, [bits as i32, (bits >> 32) as i32, 0])
+            }
+        }
     }
 
     /// The cubes of sites from the one with `low` to the one with `high`: each as the Plants that
     /// are anchored in it, those cubes that have any, in the order of the cubes (x fastest, then y,
     /// then z).
+    #[cfg(test)]
     fn trees_in_box(&self, low: [f64; 3], high: [f64; 3]) -> Vec<Arc<Vec<Tree>>> {
-        self.trees_in_box_from(Sites::get(), low, high)
+        self.plants_in_box(Layer::Trees, low, high)
+    }
+
+    /// [`Planet::trees_in_box`] for the Plants of a `layer`, through that layer's cache.
+    fn plants_in_box(&self, layer: Layer, low: [f64; 3], high: [f64; 3]) -> Vec<Arc<Vec<Tree>>> {
+        self.plants_in_box_pruned(layer, Sites::of(layer), low, high, true)
     }
 
     /// [`Planet::trees_in_box`] through the cache `sites`.
+    #[cfg(test)]
     fn trees_in_box_from(
         &self,
         sites: &Sites,
@@ -1313,6 +1593,7 @@ impl Planet {
     /// [`Planet::trees_in_box_from`], with `prune` for whether the blocks that the ground cannot
     /// be in are found a part of the box at a time (the same cubes, in the same order, either way:
     /// a test holds it to that).
+    #[cfg(test)]
     fn trees_in_box_pruned(
         &self,
         sites: &Sites,
@@ -1320,8 +1601,20 @@ impl Planet {
         high: [f64; 3],
         prune: bool,
     ) -> Vec<Arc<Vec<Tree>>> {
+        self.plants_in_box_pruned(Layer::Trees, sites, low, high, prune)
+    }
+
+    /// [`Planet::trees_in_box_pruned`] for the Plants of a `layer`.
+    fn plants_in_box_pruned(
+        &self,
+        layer: Layer,
+        sites: &Sites,
+        low: [f64; 3],
+        high: [f64; 3],
+        prune: bool,
+    ) -> Vec<Arc<Vec<Tree>>> {
         let (first, last) = (low.map(cube_of), high.map(cube_of));
-        let id = self.caves.id();
+        let id = self.sites_id(layer);
         // What is known of each block of the box that the ground can be in, in the order of the
         // blocks (x fastest, then y, then z). The blocks that the ground cannot be in are found a
         // part of the box at a time where the box is more than a few blocks: a wide box (a brick
@@ -1370,7 +1663,7 @@ impl Planet {
                         let trees = match kept {
                             Some(trees) => trees,
                             None => {
-                                let made = self.make_trees(cube);
+                                let made = self.make_plants(layer, cube);
                                 state.block.known |= bit;
                                 state.dirty = true;
                                 if made.is_empty() {
@@ -1397,15 +1690,16 @@ impl Planet {
     /// block at a time, and stops at the first that does, so that a box with a Plant that reaches
     /// it (most boxes in a forest) is not read to the end. The answer is that of asking
     /// [`Planet::trees_in_box`] for them all.
-    fn any_tree_in_box(
+    fn any_plant_in_box(
         &self,
+        layer: Layer,
         low: [f64; 3],
         high: [f64; 3],
         reaches: impl Fn(&Tree) -> bool,
     ) -> bool {
-        let sites = Sites::get();
+        let sites = Sites::of(layer);
         let (first, last) = (low.map(cube_of), high.map(cube_of));
-        let id = self.caves.id();
+        let id = self.sites_id(layer);
         let (b0, b1) = (first.map(block_of), last.map(block_of));
         let mut at = Vec::new();
         self.mark_blocks(b0, b1, &mut at);
@@ -1421,7 +1715,7 @@ impl Planet {
                 if (0..3).any(|a| cube[a] < first[a] || cube[a] > last[a]) {
                     continue;
                 }
-                if let Some(trees) = self.cube_in(sites, id, &mut state, cube)
+                if let Some(trees) = self.cube_in(layer, sites, id, &mut state, cube)
                     && trees.iter().any(&reaches)
                 {
                     found = true;
@@ -1442,6 +1736,7 @@ impl Planet {
     /// what is known of it now); `None` if it has none.
     fn cube_in(
         &self,
+        layer: Layer,
         sites: &Sites,
         id: u64,
         state: &mut State,
@@ -1456,7 +1751,7 @@ impl Planet {
         {
             return Some(trees);
         }
-        let made = self.make_trees(cube);
+        let made = self.make_plants(layer, cube);
         state.block.known |= bit;
         state.dirty = true;
         if made.is_empty() {
@@ -1557,7 +1852,13 @@ impl Planet {
 
     /// Makes the Plants anchored in the cube: nothing in it depends on the order it is asked in,
     /// or on the mip level of the brick that asks.
+    #[cfg(test)]
     fn make_trees(&self, cube: [i32; 3]) -> Vec<Tree> {
+        self.make_plants(Layer::Trees, cube)
+    }
+
+    /// [`Planet::make_trees`] for the Plants of a `layer`.
+    fn make_plants(&self, layer: Layer, cube: [i32; 3]) -> Vec<Tree> {
         let low = cube.map(|c| f64::from(c) * f64::from(SITE_CELL));
         // The origin has no direction, and nothing grows there.
         if distance(low) < f64::from(SITE_CELL) * 2.0 {
@@ -1567,23 +1868,28 @@ impl Planet {
             let cache = &mut *scratch.borrow_mut();
             // The Plants of a cube are the same whatever this thread made before it.
             cache.forget_near();
-            (0..SLOTS)
-                .filter_map(|slot| self.tree_candidate(cube, low, slot, cache))
+            (0..layer.slots())
+                .filter_map(|slot| self.plant_candidate(layer, cube, low, slot, cache))
                 .collect()
         })
     }
 
-    /// The Plant of the candidate `slot` of the cube `cube` of sites (`low` its corner), if the
-    /// candidate is one (see the module's text).
-    fn tree_candidate(
+    /// The Plant of the candidate `slot` of the cube `cube` of sites of the `layer` (`low` its
+    /// corner), if the candidate is one (see the module's text; the ground cover's has the rank
+    /// that a machine's density thins by, and stands only on the Biome's own ground).
+    fn plant_candidate(
         &self,
+        layer: Layer,
         cube: [i32; 3],
         low: [f64; 3],
         slot: u64,
         cache: &mut detail::Cache,
     ) -> Option<Tree> {
         let mut dice = Dice {
-            seed: self.map.seed() ^ SITE_SALT ^ slot.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+            seed: self.map.seed()
+                ^ SITE_SALT
+                ^ layer.salt()
+                ^ slot.wrapping_mul(0x9e37_79b9_7f4a_7c15),
             cube,
             drawn: 0,
         };
@@ -1591,11 +1897,17 @@ impl Planet {
         let pick = dice.next();
         let point: [f64; 3] = std::array::from_fn(|a| low[a] + dice.next() * cell);
         let weight = dice.next();
+        // The ground cover's candidate has a rank, always drawn at the same place, so that the
+        // candidates that a thin machine keeps are a subset of what a full one has, bit for bit.
+        let rank = (layer == Layer::Undergrowth).then(|| dice.next());
         let radius = distance(point);
         let up = point.map(|c| c / radius);
         let (near, far) = chord(up, low)?;
         // The density is the same whichever way the cube lies against up: a long chord keeps less.
         if weight * (far - near) >= cell {
+            return None;
+        }
+        if rank.is_some_and(|rank| rank >= self.cover_density) {
             return None;
         }
         let fields = self.map.fields_at(up);
@@ -1631,7 +1943,11 @@ impl Planet {
         let most = blend
             .biomes
             .iter()
-            .map(|&id| entries(table.get(id)).map(|(_, _, d)| d).sum::<f64>())
+            .map(|&id| {
+                layer_entries(layer, table.get(id))
+                    .map(|(_, _, d)| d)
+                    .sum::<f64>()
+            })
             .fold(0.0, f64::max);
         // The least pick of any of the Biomes' chances is under the most any of them has.
         if pick >= most * 1.3 {
@@ -1651,13 +1967,19 @@ impl Planet {
         if (0..3).any(|a| anchor[a] < low[a] || anchor[a] >= low[a] + cell) {
             return None;
         }
+        // Cover stands on the Biome's own ground, not on snow, a bank or steep bare rock.
+        if layer == Layer::Undergrowth && (!spot.own || spot.snowy) {
+            return None;
+        }
         let row = table.get(spot.biome);
         let mut total = 0.0;
-        for (kind, mode, density) in entries(row) {
+        for (kind, mode, density) in layer_entries(layer, row) {
             let chance = density
                 * kind.pack()
                 * match mode {
                     Mode::Copse => self.copse_share(anchor),
+                    Mode::Drift => self.drift_share(anchor, DRIFT_SALT, DRIFT_CELL, DRIFT_FROM),
+                    Mode::Patch => self.drift_share(anchor, PATCH_SALT, PATCH_CELL, PATCH_FROM),
                     _ => 1.0,
                 };
             total += chance;
@@ -1691,6 +2013,15 @@ impl Planet {
         }
     }
 
+    /// The share of a flower's or a mushroom's chance at `anchor`: all of it in a drift (or patch) of
+    /// the noise of `salt`, `cell` Voxels wide, where the noise is over `from`, and [`STRAY`] of it
+    /// outside.
+    fn drift_share(&self, anchor: [f64; 3], salt: u64, cell: i32, from: f64) -> f64 {
+        let at = anchor.map(|c| c.round() as i32);
+        let n = crate::value_noise(self.map.seed() ^ salt, at, cell, &mut None);
+        if n > from { 1.0 } else { STRAY }
+    }
+
     /// Whether the direction `up` is within [`BAND`] metres of the water of a river or a lake.
     fn by_water(&self, up: [f64; 3]) -> bool {
         Near::build(&self.map, &[up], 1.0).is_some_and(|near| near.within(up, BAND))
@@ -1701,12 +2032,25 @@ impl Planet {
         // Leaves are yellower in a dry Climate: a draw against how dry the place is.
         let dry = ((0.65 - spot.moisture) / 0.35).clamp(0.0, 1.0);
         let yellow = dice.next() < dry;
+        let flower = if kind.layer() == Layer::Undergrowth {
+            dice.next()
+        } else {
+            0.0
+        };
         let leaf = kind.leaf().map(|m| {
-            if kind == Kind::Broadleaf && yellow {
+            if matches!(kind, Kind::Broadleaf | Kind::Bush) && yellow {
                 DRY_LEAVES
+            } else if kind == Kind::Shrub && yellow {
+                SAVANNA_LEAVES
             } else {
                 m
             }
+        });
+        // The colour of a clump of flowers and the caps of a clump of mushrooms are one draw.
+        let leaf = leaf.or(match kind {
+            Kind::Flowers => Some(cover::flower_of(flower)),
+            Kind::Mushroom => Some(cover::cap_of(flower)),
+            _ => None,
         });
         let log = (kind == Kind::Log && dice.next() < 0.7).then(|| {
             let half = dice.between((1.5, 4.0));
@@ -1715,7 +2059,29 @@ impl Planet {
             let heading = [x / n, y / n];
             (half, heading, self.log_rise(spot, heading, half))
         });
-        Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, log)
+        let extra = match log {
+            Some((half, heading, rise)) => Extra::Log(half, heading, rise),
+            None if kind.layer() == Layer::Undergrowth => Extra::Tilt(self.ground_tilt(spot)),
+            None => Extra::Nothing,
+        };
+        Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, extra)
+    }
+
+    /// How much the ground rises along the frame's ahead and across at the clump of cover at `spot`,
+    /// a metre a metre, from the ground a metre and a half away (none on ground that the map says is
+    /// nearly flat, and no more than 0.4 either way: a steeper clump has a smaller scatter, see
+    /// `cover::Builder::spread`).
+    fn ground_tilt(&self, spot: &Spot) -> [f64; 2] {
+        if spot.slope < FLAT {
+            return [0.0; 2];
+        }
+        let (ahead, aside) = tangents(spot.up);
+        let here = self.ground_height(spot.anchor);
+        let probe = |way: [f64; 3]| {
+            let rise = self.ground_height(plus(spot.anchor, way, PROBE * M)) - here;
+            (rise / (PROBE * M)).clamp(-0.4, 0.4)
+        };
+        [probe(ahead), probe(aside)]
     }
 
     /// How far, in metres, the ground is higher at the far end of a log than at its near end: the
@@ -1737,40 +2103,65 @@ impl Planet {
         ((at(1.0) - at(-1.0)) / M).clamp(-1.0, 1.0)
     }
 
-    /// Whether the bricks of mip `level` have Plants (shapes) at all on this Planet.
-    pub(super) fn plants_can_reach_level(&self, level: usize) -> bool {
-        self.plants && level <= self.plant_levels
-    }
-
     /// Whether a Plant may reach the box from `low` to `high`: the box widened by [`UP_REACH`], the
     /// most that a Plant is high, is over a country that has Plants (`plant_country`).
+    #[cfg(test)]
     fn plants_may_reach(&self, low: [f64; 3], high: [f64; 3]) -> bool {
-        let (wide_low, wide_high) = (low.map(|c| c - UP_REACH), high.map(|c| c + UP_REACH));
-        self.plant_country(&Self::box_points(wide_low, wide_high))
+        self.layer_may_reach(Layer::Trees, low, high)
+    }
+
+    /// [`Planet::plants_may_reach`] for the Plants of a `layer`: the box widened by the layer's
+    /// own reach, over a country that has any.
+    fn layer_may_reach(&self, layer: Layer, low: [f64; 3], high: [f64; 3]) -> bool {
+        let up = layer.reach().up;
+        let (wide_low, wide_high) = (low.map(|c| c - up), high.map(|c| c + up));
+        self.country(layer, &Self::box_points(wide_low, wide_high))
+    }
+
+    /// The last level with the shapes of a `layer`'s Plants on this Planet.
+    fn layer_levels(&self, layer: Layer) -> usize {
+        match layer {
+            Layer::Trees => self.plant_levels,
+            Layer::Undergrowth => COVER_MAX_LEVEL,
+        }
     }
 
     /// The Plants whose bound can reach a Voxel of the brick of mip `level` in the box from `low`
     /// to `high` (the Voxels sampled), in the order of the cubes of sites and of each cube's list.
+    #[cfg(test)]
     pub(super) fn trees_reaching(
         &self,
         level: usize,
         low: [f64; 3],
         high: [f64; 3],
     ) -> Vec<Arc<Vec<Tree>>> {
+        self.plants_reaching(Layer::Trees, level, low, high)
+    }
+
+    /// [`Planet::trees_reaching`] for the Plants of a `layer`.
+    fn plants_reaching(
+        &self,
+        layer: Layer,
+        level: usize,
+        low: [f64; 3],
+        high: [f64; 3],
+    ) -> Vec<Arc<Vec<Tree>>> {
         let size = f64::from(1u32 << level);
-        let (lo, hi) = Self::tree_box(low, high, size);
-        self.trees_in_box(lo, hi)
+        let (lo, hi) = Self::plant_box(layer, low, high, size);
+        self.plants_in_box(layer, lo, hi)
     }
 
     /// The box of cubes that can hold the anchor of a Plant with a Voxel in the box from `low` to
     /// `high` at a level of Voxels `size` wide: the Plant is up to [`UP_REACH`] above its anchor
     /// along the way up and [`SIDE_REACH`] to its side, so the box is the one swept by the
     /// cylinder along up, at each corner (and more for how much up turns across the box).
-    fn tree_box(low: [f64; 3], high: [f64; 3], size: f64) -> ([f64; 3], [f64; 3]) {
+    /// [`Planet::plant_box`] for the Plants of a `layer`, by the layer's reach.
+    fn plant_box(layer: Layer, low: [f64; 3], high: [f64; 3], size: f64) -> ([f64; 3], [f64; 3]) {
+        let reach = layer.reach();
         let (up_reach, side_reach, down_reach) = (
-            UP_REACH + 1.5 * size,
-            SIDE_REACH + 1.5 * size,
-            DOWN_REACH + 1.5 * size,
+            reach.up + 1.5 * size,
+            reach.side + 1.5 * size,
+            reach.down + 1.5 * size,
         );
         let centre: [f64; 3] = std::array::from_fn(|a| (low[a] + high[a]) / 2.0);
         let half = distance(std::array::from_fn(|a| (high[a] - low[a]) / 2.0));
@@ -1799,29 +2190,40 @@ impl Planet {
     /// may be and still be a Plant's: the most that a Plant with a Voxel there is high, and 0 if
     /// none can be. A brick of a level with shapes, in a country with Plants, within reach of one.
     pub(super) fn tree_reach(&self, level: usize, low: [f64; 3], high: [f64; 3]) -> f64 {
-        if !self.plants || level > self.plant_levels {
+        self.plant_reach(Layer::Trees, level, low, high)
+    }
+
+    /// [`Planet::tree_reach`] for the Plants of a `layer`: the layer's own up reach.
+    pub(super) fn plant_reach(
+        &self,
+        layer: Layer,
+        level: usize,
+        low: [f64; 3],
+        high: [f64; 3],
+    ) -> f64 {
+        if !self.plants || level > self.layer_levels(layer) {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
-        if !self.plants_may_reach(low, high) {
+        if !self.layer_may_reach(layer, low, high) {
             return 0.0;
         }
         let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
-        let (lo, hi) = Self::tree_box(low, high, size);
+        let (lo, hi) = Self::plant_box(layer, low, high, size);
         let blocks: usize = (0..3)
             .map(|a| (block_of(cube_of(hi[a])) - block_of(cube_of(lo[a])) + 1) as usize)
             .product();
         // A wide box is read a block at a time up to the first Plant that reaches it; a narrow
         // one is a few blocks, and is read whole.
         let reached = if blocks > PRUNE_FROM {
-            self.any_tree_in_box(lo, hi, |t| t.reaches(near_low, near_high, size))
+            self.any_plant_in_box(layer, lo, hi, |t| t.reaches(near_low, near_high, size))
         } else {
-            self.trees_in_box(lo, hi)
+            self.plants_in_box(layer, lo, hi)
                 .iter()
                 .flat_map(|cube| cube.iter())
                 .any(|t| t.reaches(near_low, near_high, size))
         };
-        if reached { UP_REACH } else { 0.0 }
+        if reached { layer.reach().up } else { 0.0 }
     }
 
     /// [`Planet::tree_reach`], worked out from every Plant that can reach the box (the test's
@@ -1853,7 +2255,19 @@ impl Planet {
     /// has: the middle of a Voxel of the brick is in one. Does nothing above [`MAX_LEVEL`], or
     /// where no Plant is within reach: only air Voxels change.
     pub(super) fn plant_trees(&self, level: usize, coord: BrickCoord, brick: &mut Brick) {
-        if !self.plants || level > self.plant_levels {
+        self.plant_layer(Layer::Trees, level, coord, brick);
+    }
+
+    /// [`Planet::plant_trees`] for the Plants of a `layer`: the ground cover is made after the
+    /// trees, in the air that they leave.
+    pub(super) fn plant_layer(
+        &self,
+        layer: Layer,
+        level: usize,
+        coord: BrickCoord,
+        brick: &mut Brick,
+    ) {
+        if !self.plants || level > self.layer_levels(layer) {
             return;
         }
         let samples = Samples::new(level, coord);
@@ -1862,12 +2276,12 @@ impl Planet {
         if near >= f64::from(self.shape.max) || far < f64::from(self.shape.interior) {
             return;
         }
-        if !self.plants_may_reach(low, high) {
+        if !self.layer_may_reach(layer, low, high) {
             return;
         }
         let size = samples.size;
         let (reach_low, reach_high) = (low.map(|c| c - size), high.map(|c| c + size));
-        let cubes = self.trees_reaching(level, low, high);
+        let cubes = self.plants_reaching(layer, level, low, high);
         let near: Vec<&Tree> = cubes
             .iter()
             .flat_map(|cube| cube.iter())
@@ -1934,14 +2348,30 @@ impl Planet {
     /// The Material of the Plant that `point` is in, a Voxel `size` Voxels wide (see
     /// [`Planet::terrain_sized`] for the terrain): `None` if it is in none. Level 0 is `size` 1.
     pub fn plant_at(&self, point: [f64; 3], size: f64) -> Option<Material> {
-        if !self.plants || !(1.0..=f64::from(1u32 << self.plant_levels)).contains(&size) {
+        self.plant_in(Layer::Trees, point, size)
+            .or_else(|| self.plant_in(Layer::Undergrowth, point, size))
+    }
+
+    /// Whether the Voxel `size` wide sampled at `point` is ground cover's (#273): a clump has it
+    /// and no tree does (the cover is made after the trees, in the air they leave). `false` above
+    /// [`COVER_MAX_LEVEL`], which has no cover: the test of a stand-in that is too coarse to have a
+    /// bush reads it.
+    pub fn cover_at(&self, point: [f64; 3], size: f64) -> bool {
+        self.plant_in(Layer::Trees, point, size).is_none()
+            && self.plant_in(Layer::Undergrowth, point, size).is_some()
+    }
+
+    /// [`Planet::plant_at`] for the Plants of one `layer` (the ground cover is under the trees: air
+    /// that no tree has).
+    pub(super) fn plant_in(&self, layer: Layer, point: [f64; 3], size: f64) -> Option<Material> {
+        if !self.plants || !(1.0..=f64::from(1u32 << self.layer_levels(layer))).contains(&size) {
             return None;
         }
-        if !self.plants_may_reach(point, point) {
+        if !self.layer_may_reach(layer, point, point) {
             return None;
         }
-        let (box_low, box_high) = Self::tree_box(point, point, size);
-        let cubes = self.trees_in_box(box_low, box_high);
+        let (box_low, box_high) = Self::plant_box(layer, point, point, size);
+        let cubes = self.plants_in_box(layer, box_low, box_high);
         let trees: Vec<&Tree> = cubes.iter().flat_map(|cube| cube.iter()).collect();
         trees.iter().find_map(|t| {
             t.material_with(point, size, &|above| {
@@ -1954,7 +2384,17 @@ impl Planet {
     /// sites (x fastest, then y, then z) and of the cube's list: for the tools that look for
     /// one and the tests.
     pub fn plant_sites(&self, low: [f64; 3], high: [f64; 3]) -> Vec<PlantSite> {
-        self.trees_in_box(low, high)
+        self.layer_sites(Layer::Trees, low, high)
+    }
+
+    /// The clumps of ground cover whose anchor is in the box, as [`Planet::plant_sites`] has the
+    /// trees: for the tools and the tests.
+    pub fn cover_sites(&self, low: [f64; 3], high: [f64; 3]) -> Vec<PlantSite> {
+        self.layer_sites(Layer::Undergrowth, low, high)
+    }
+
+    fn layer_sites(&self, layer: Layer, low: [f64; 3], high: [f64; 3]) -> Vec<PlantSite> {
+        self.plants_in_box(layer, low, high)
             .iter()
             .flat_map(|cube| cube.iter())
             .filter(|t| (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a]))
@@ -2006,11 +2446,21 @@ impl Planet {
     /// (their anchors, kinds and every shape), in the order of [`Planet::plant_sites`]: what the
     /// golden test holds the placement and the growers to, on every platform.
     pub fn plants_hash(&self, low: [f64; 3], high: [f64; 3]) -> u64 {
+        self.layer_hash(Layer::Trees, low, high)
+    }
+
+    /// [`Planet::plants_hash`] of the clumps of ground cover: what the golden test holds the cover's
+    /// placement, growers and Materials to.
+    pub fn cover_hash(&self, low: [f64; 3], high: [f64; 3]) -> u64 {
+        self.layer_hash(Layer::Undergrowth, low, high)
+    }
+
+    fn layer_hash(&self, layer: Layer, low: [f64; 3], high: [f64; 3]) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         let mut feed =
             |byte: u8| hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
         for tree in self
-            .trees_in_box(low, high)
+            .plants_in_box(layer, low, high)
             .iter()
             .flat_map(|cube| cube.iter())
             .filter(|t| (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a]))
@@ -3160,9 +3610,63 @@ pub(super) mod tests {
         }
     }
 
+    /// The contract of [`Planet::air_below`] (`BrickSource`): every Voxel of level 0 under a brick
+    /// that it calls air is air, and the loader skips the whole subtree on that answer, so a brick
+    /// that has a Plant's Voxel under it, at any level up the pyramid, is never called air. Above
+    /// the last level with shapes a brick has no Plant of its own, but the bricks under it do: on
+    /// the smallest machine (`PLANT_LEVELS_FLOOR`, 2) the crowns near the camera were never
+    /// generated because a level 3 ancestor was called air (181 of 295 sampled Voxels, 2 to 20 m
+    /// up).
+    #[test]
+    fn no_ancestor_of_a_brick_with_a_trees_voxel_is_called_air_at_any_level_with_any_plant_levels()
+    {
+        for levels in [PLANT_LEVELS_FLOOR, MAX_LEVEL] {
+            let trees = planet()
+                .clone()
+                .with_plant_levels(levels)
+                .with_cover_density(0.0);
+            let bare = trees.clone().without_plants();
+            let (mut with_plants, mut ancestors) = (0, 0);
+            for site in scan().sites.iter().step_by(61) {
+                for height in [0.05, 0.3, 0.6, 0.9] {
+                    let point = plus(site.anchor, site.up, site.height * height);
+                    let centre = brick_of(point, 0);
+                    for (x, y, z) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, -1, 0)] {
+                        let coord = BrickCoord([centre.0[0] + x, centre.0[1] + y, centre.0[2] + z]);
+                        let (with, without) = (trees.brick(coord), bare.brick(coord));
+                        let has_plant = (0..512usize).any(|i| {
+                            let local = [(i & 7) as u8, (i >> 3 & 7) as u8, (i >> 6) as u8];
+                            without.get(local).is_none() && with.get(local).is_some()
+                        });
+                        if !has_plant {
+                            continue;
+                        }
+                        with_plants += 1;
+                        let mut above = coord;
+                        for level in 0..=12 {
+                            ancestors += 1;
+                            assert!(
+                                !trees.air_below(level, above),
+                                "plant levels {levels}: level {level} {above:?} over {coord:?} is called air ({site:?})"
+                            );
+                            above = above.parent();
+                        }
+                    }
+                }
+            }
+            assert!(
+                with_plants >= 20,
+                "plant levels {levels}: {with_plants} bricks with a Plant"
+            );
+            assert_eq!(ancestors, with_plants * 13);
+        }
+    }
+
     #[test]
     fn a_region_is_as_tall_as_its_trees_in_and_near_a_forest_and_no_taller_elsewhere() {
         // Without the standing Formations, which stand up round the region too (#302).
+        // (A country with ground cover only, a beach of dry grass, is a few metres taller: the
+        // cover's reach, `a_region_is_as_tall_as_its_cover_where_there_is_no_tree`.)
         let planet = &planet().clone().with_formations(Vec::new());
         let across = f64::from(100 + BRICK_SIZE) + UP_REACH;
         let plain = planet.sea_radius() + 30.0 + f64::from(BRICK_SIZE);
@@ -3187,7 +3691,9 @@ pub(super) mod tests {
                         let p: [f64; 3] = std::array::from_fn(|a| {
                             spawn[a] + ((n / 5usize.pow(a as u32) % 5) as f64 - 2.0) * across
                         });
-                        entries(table.get(map.sample(p).biome)).next().is_some()
+                        let row = table.get(map.sample(p).biome);
+                        entries(row).next().is_some()
+                            || layer_entries(Layer::Undergrowth, row).next().is_some()
                     });
                     if !near {
                         clear += 1;

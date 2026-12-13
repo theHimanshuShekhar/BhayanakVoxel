@@ -77,6 +77,7 @@ struct RowDef {
     reef_depth: f64,
     formations: Vec<Allowance>,
     plants: Vec<Allowance>,
+    cover: Vec<Allowance>,
 }
 
 /// The shape of the data file.
@@ -119,6 +120,9 @@ pub struct Biome {
     pub reef_depth: i32,
     pub formations: Vec<Allowance>,
     pub plants: Vec<Allowance>,
+    /// The ground cover and undergrowth it grows (#273): clumps of grass, flowers, ferns, bushes and
+    /// mushrooms, a share of the ground's cover candidates each, together at most 1.
+    pub cover: Vec<Allowance>,
 }
 
 /// Why the table could not be loaded.
@@ -331,6 +335,22 @@ impl BiomeTable {
             if def.plants.iter().map(|p| p.density).sum::<f64>() > 1.0 {
                 return Err(bad("the Plants' densities add up to at most 1".into()));
             }
+            // The ground cover (#273): known kinds, shares of 0 to 1, together at most 1.
+            for plant in &def.cover {
+                if !crate::planet::COVER_KINDS.contains(&plant.kind.as_str()) {
+                    return Err(bad(format!(
+                        "\"{}\" is not a ground cover kind ({})",
+                        plant.kind,
+                        crate::planet::COVER_KINDS.join(", ")
+                    )));
+                }
+                if !within(plant.density, 0.0, 1.0) {
+                    return Err(bad("a cover's density is from 0 to 1".into()));
+                }
+            }
+            if def.cover.iter().map(|p| p.density).sum::<f64>() > 1.0 {
+                return Err(bad("the cover's densities add up to at most 1".into()));
+            }
             let mut strata = vec![
                 (voxels(def.surface_depth), material(&def.surface)?),
                 (voxels(def.subsoil_depth), material(&def.subsoil)?),
@@ -370,6 +390,7 @@ impl BiomeTable {
                 reef_depth: voxels(def.reef_depth),
                 formations: def.formations.clone(),
                 plants: def.plants.clone(),
+                cover: def.cover.clone(),
             });
         }
         let mut by_family: [Vec<u8>; 7] = Default::default();
@@ -512,7 +533,7 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&def.roughness.to_bits().to_le_bytes());
         push(&[u8::from(row.sea_ice)]);
         push(&def.reef_depth.to_bits().to_le_bytes());
-        for list in [&row.formations, &row.plants] {
+        for list in [&row.formations, &row.plants, &row.cover] {
             push(&(list.len() as u64).to_le_bytes());
             for a in list {
                 push(&(a.kind.len() as u64).to_le_bytes());

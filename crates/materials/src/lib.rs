@@ -349,7 +349,7 @@ walk_through = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 70] = [
+    const IDS: [(u16, &str); 79] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -420,6 +420,15 @@ walk_through = false
         (68, "jungle leaves"),
         (69, "savanna leaves"),
         (70, "dry leaves"),
+        (71, "grass tuft"),
+        (72, "dry grass tuft"),
+        (73, "fern"),
+        (74, "yellow flowers"),
+        (75, "white flowers"),
+        (76, "blue flowers"),
+        (77, "mushroom stem"),
+        (78, "red cap"),
+        (79, "brown cap"),
     ];
 
     #[test]
@@ -433,6 +442,15 @@ walk_through = false
             "savanna leaves",
             "dry leaves",
             "flowers",
+            "grass tuft",
+            "dry grass tuft",
+            "fern",
+            "yellow flowers",
+            "white flowers",
+            "blue flowers",
+            "mushroom stem",
+            "red cap",
+            "brown cap",
         ] {
             assert!(walk(name), "{name}");
         }
@@ -494,8 +512,9 @@ walk_through = false
                 .count()
         };
         // 32 of the decided mix, the eight crystal hues of #204 and the Materials that the terrain's
-        // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it").
-        assert!((28..=48).contains(&count(Category::Natural)));
+        // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it"), the leaves of
+        // the trees (#205) and the nine of the ground cover (#273).
+        assert!((28..=60).contains(&count(Category::Natural)));
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }
