@@ -536,10 +536,10 @@ fn overcast() -> Weather {
     Weather::Override(WeatherOverride::new(Regime::Sea).with_cover(1.0))
 }
 
-/// Broken cumulus at the goldens' heavy cover, at time 0, where the camera's place is in a gap: the
-/// sky is full of clouds and none is over the ground here.
+/// Broken cumulus at a cover of 0.4, at time 0, where the camera's place is in a gap: there are clouds
+/// about and none is over the ground here.
 fn gap() -> Weather {
-    override_of(Regime::Cumulus)
+    Weather::Override(WeatherOverride::new(Regime::Cumulus).with_cover(0.4))
 }
 
 /// The ground's light under `weather` at `tier`, after the shadow map has been filled, and the
@@ -681,13 +681,13 @@ fn the_floor_map_is_256_squared_and_the_ceiling_is_cascaded_and_each_is_the_memo
 #[test]
 fn shadows_sweep_the_ground_as_the_clouds_move() {
     let mut series = Vec::new();
-    // A strong wind (40 m/s: the clouds cross a kilometre in 25 s), full cover of broken cumulus, a
+    // A strong wind (40 m/s: the clouds cross a kilometre in 25 s), a cover of 0.6 of broken cumulus, a
     // minute a step: the camera's place is in a gap or under a cloud by turns.
     for step in 0..12 {
         let t = f64::from(step) * 60.0;
         let weather = Weather::Override(
             WeatherOverride::new(Regime::Cumulus)
-                .with_cover(1.0)
+                .with_cover(0.6)
                 .with_wind([40.0, 0.0, 20.0])
                 .at_time(t),
         );
@@ -1703,4 +1703,65 @@ fn the_budget_the_controller_holds_is_eight_percent_of_the_frame_at_the_target_r
     assert!((at_60 - 1.333).abs() < 0.01, "{at_60}");
     gpu.set_cloud_target_hz(144.0);
     assert!((gpu.cloud_status().budget_ms - cloud_control::budget_ms(144.0)).abs() < 1e-9);
+}
+
+// ---- The look (#338, slice 1d).
+
+/// A camera `height_m` over sea level above the direction `dir` (a unit vector from the Planet's centre),
+/// looking nearly straight down (at the layers, the footprint of the view being a few kilometres).
+fn looking_down_from(dir: [f64; 3], height_m: f64) -> Camera {
+    let mut camera = Camera::looking_at([0.5, 40.0, 0.5], [100.0, 40.0, 0.5]);
+    let r = GROUND_LEVEL + height_m * 20.0;
+    camera.position = dir.map(|c| c * r);
+    camera.carry_up(dir);
+    camera.pitch = -80f64.to_radians();
+    camera.fov_y = 70f64.to_radians();
+    camera
+}
+
+/// The share of the ground, seen from above, that a layer's clouds stand over, over places spread over the
+/// Planet (a view of a few kilometres sees one cloud's worth of a field whose clouds are that size; the
+/// cover is a statistic of many).
+fn sky_cover(gpu: &mut Offscreen, regime: Regime, cover: f32, height_m: f64) -> f64 {
+    gpu.set_weather(Weather::Override(
+        WeatherOverride::new(regime).with_cover(cover),
+    ));
+    gpu.set_cloud_counters(true);
+    let (mut covered, mut seen) = (0u64, 0u64);
+    // A spiral of places over a belt of the Planet, tens of kilometres apart.
+    for k in 0..192u32 {
+        let a = f64::from(k) * 2.399963;
+        let lat = (f64::from(k) / 191.0 - 0.5) * 1.2;
+        let dir = [lat.cos() * a.cos(), lat.sin(), lat.cos() * a.sin()];
+        let camera = looking_down_from(dir, height_m);
+        gpu.render(&camera);
+        gpu.render(&camera);
+        let c = gpu.read_cloud_counters().expect("counters");
+        covered += u64::from(c.raw[Counters::CLOUD_PIXELS]);
+        seen += u64::from(c.raw[Counters::PIXELS]);
+    }
+    covered as f64 / seen as f64
+}
+
+#[test]
+fn cover_is_the_share_of_the_ground_the_clouds_stand_over() {
+    // The cover says how much of the sky is cloud: a cumulus field of cover 0.2 is mostly open sky, one of 0.7
+    // is mostly cloud (before 1d the field was so stretched that a cover of 0.42 clouded a tenth of a layer).
+    // Seen from 4 km, above the cumulus layer, looking down.
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    let measured: Vec<(f32, f64)> = [0.0f32, 0.2, 0.42, 0.7]
+        .iter()
+        .map(|&c| (c, sky_cover(&mut gpu, Regime::Cumulus, c, 4000.0)))
+        .collect();
+    for (cover, share) in &measured {
+        eprintln!("cumulus cover {cover}: {:.3} of the ground clouded", share);
+    }
+    assert_eq!(measured[0].1, 0.0, "a cover of 0 is a clear sky");
+    for (cover, share) in &measured {
+        assert!(
+            (share - f64::from(*cover)).abs() < 0.12,
+            "a cover of {cover} clouds {share:.3} of the ground"
+        );
+    }
+    assert!(measured.windows(2).all(|w| w[0].1 < w[1].1), "{measured:?}");
 }

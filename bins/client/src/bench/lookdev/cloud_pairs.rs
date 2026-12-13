@@ -14,7 +14,7 @@
 //! bench case's regime, cover, height and pitch at the Spawn, looking north: the height is over the
 //! ground from the ground and over sea level at altitude (the layers' altitudes are over sea level).
 //! The sun is the tour's, 70 degrees to the left of where the camera looks: 8 degrees up (the hero
-//! light, the look that is kept) and 60 degrees up (noon); the haze is the tour's for the height.
+//! light, the look that is kept), 60 degrees up (noon) and the world clock's night (the day sheet's, with the moon); the haze is the tour's for the height.
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -23,10 +23,11 @@ use std::time::Instant;
 
 use planet_gen::planet::Planet;
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
-use render::{Regime, Weather};
+use render::daylight::{PINNED_DATE, SkyFit};
+use render::{DaySky, Regime, Weather};
 
 use super::at::{self, Shot};
-use super::run::{Options, sun_at};
+use super::run::{Options, sky_frame, sun_at};
 use super::tour::{self, Settings, World};
 use crate::bench::clouds::{CASES, Case, weather_of};
 use crate::bench::path::{CameraPath, Keyframe};
@@ -34,11 +35,30 @@ use crate::bench::write_png;
 use crate::showcase::places::PlanetPlaces;
 use crate::showcase::script::{self, Spot};
 
-/// The direction the views look in, degrees clockwise from north.
-const BEARING: f64 = 0.0;
-/// The two lights of the pictures: the sun's elevation in degrees (the tour's own: the hero light of
-/// the art direction, and noon).
-const LIGHTS: [(&str, f64); 2] = [("hero", 8.0), ("noon", 60.0)];
+/// The direction the views look in (west: the Spawn's sky there has clouds of every size over the land), degrees clockwise from north unless `--look BEARING` says another.
+const BEARING: f64 = 270.0;
+/// A light of the pictures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Light {
+    /// The tour's sun this many degrees up (the hero light of the art direction, and noon).
+    Sun(f64),
+    /// The world clock's night at the Spawn on the pinned date (the day sheet's, 0.92 of the day): the
+    /// moon, the stars and the violet sky, with the view turned to the moon.
+    Night,
+}
+
+/// The lights of the pictures, and the name each one's files have.
+const LIGHTS: [(&str, Light); 3] = [
+    ("hero", Light::Sun(8.0)),
+    ("noon", Light::Sun(60.0)),
+    ("night", Light::Night),
+];
+
+/// The sun's elevation the hero shot's look and place are made for.
+const HERO_ELEVATION: f64 = 8.0;
+
+/// The night's time of day, as the day sheet's.
+const NIGHT_TIME: f64 = 0.92;
 /// A view whose camera is at least this high is at altitude: its height is over sea level.
 const ALTITUDE_M: f64 = 300.0;
 
@@ -101,14 +121,13 @@ pub fn views() -> Vec<View> {
     ]
 }
 
-
 fn unit(v: [f64; 3]) -> [f64; 3] {
     let n = v.iter().map(|c| c * c).sum::<f64>().sqrt();
     v.map(|c| c / n)
 }
 
 /// The shot of a view at the Spawn (`lat`, `lon`) under a sun `elevation` degrees up.
-fn shot_of(view: &View, lat: f64, lon: f64, elevation: f64) -> Shot {
+fn shot_of(view: &View, lat: f64, lon: f64, bearing: f64, elevation: f64) -> Shot {
     Shot {
         name: Some(format!("{} ({})", view.name, elevation)),
         at: Spot {
@@ -119,7 +138,7 @@ fn shot_of(view: &View, lat: f64, lon: f64, elevation: f64) -> Shot {
             ..Spot::default()
         },
         look: Spot {
-            bearing: Some(BEARING),
+            bearing: Some(bearing),
             pitch: Some(view.case.pitch_deg),
             ..Spot::default()
         },
@@ -145,14 +164,33 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let world = World::new(&planet, machine::bulk_threads());
     let places = PlanetPlaces::new(&world, false);
     let (lat, lon) = script::lat_lon(unit(planet.spawn(crate::SPAWN_REACH)));
-    let views = views();
+    // `--shot NAME`: only the views with NAME in theirs.
+    let fit = SkyFit::at_spawn(lat);
+    let views: Vec<View> = views()
+        .into_iter()
+        .filter(|v| {
+            options.only.is_empty() || options.only.iter().any(|o| v.name.contains(o.as_str()))
+        })
+        .collect();
+    if views.is_empty() {
+        return Err(format!("no view has {:?} in its name", options.only).into());
+    }
     // The place is built once, at the Spawn on the ground (the first view): the others are cameras
     // over it, in the same scene, so the level 0 ring and the bands are the same in every picture.
     let found_of = |view: &View, elevation: f64| {
-        at::found(&shot_of(view, lat, lon, elevation), &places)
-            .map_err(|e| format!("{}: {e}", view.name))
+        at::found(
+            &shot_of(
+                view,
+                lat,
+                lon,
+                options.at.bearing().unwrap_or(BEARING),
+                elevation,
+            ),
+            &places,
+        )
+        .map_err(|e| format!("{}: {e}", view.name))
     };
-    let first = found_of(&views[0], LIGHTS[0].1)?;
+    let first = found_of(&views[0], HERO_ELEVATION)?;
     let settings = Settings {
         size: options.size,
         weather: Weather::Clear,
@@ -175,16 +213,33 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     for view in views {
         gpu.set_weather(weather_of(&view.case));
         let mut files = Vec::new();
-        for (light, elevation) in LIGHTS {
+        for (light, kind) in LIGHTS {
             let t = Instant::now();
-            let found = found_of(&view, elevation)?;
+            // The night is lit by the sky of the clock and not by a sun: its look is the hero shot's.
+            let found = found_of(
+                &view,
+                match kind {
+                    Light::Sun(elevation) => elevation,
+                    Light::Night => HERO_ELEVATION,
+                },
+            )?;
             let key = Keyframe {
                 position: found.camera.resolve(&world),
                 target: found.target.resolve(&world),
             };
             let camera = CameraPath::new(vec![key, key]).radial().camera_at(0, 1);
             gpu.set_look(tour::look(&found, options.untinted));
-            gpu.set_sun(sun_at(&camera, elevation));
+            match kind {
+                Light::Sun(elevation) => {
+                    gpu.set_sky_frame(None);
+                    gpu.set_sun(sun_at(&camera, elevation));
+                }
+                Light::Night => {
+                    let sky = DaySky::on(&fit, NIGHT_TIME, PINNED_DATE, lat);
+                    gpu.set_sky_frame(Some(sky_frame(&camera, &sky, true)));
+                    gpu.set_day_sky(sky, true);
+                }
+            }
             gpu.reset_accumulation();
             // One frame with nothing carried over sets the exposure at once; then the view settles
             // as a window's does over a camera that has stopped.
@@ -195,7 +250,11 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             }
             let file = format!("{}-{light}.png", view.name);
             write_png(&options.out.join(&file), &image)?;
-            eprintln!("  {}, {light}: {:.1} s", view.name, t.elapsed().as_secs_f64());
+            eprintln!(
+                "  {}, {light}: {:.1} s",
+                view.name,
+                t.elapsed().as_secs_f64()
+            );
             files.push((light, file));
         }
         rows.push((view, files));
@@ -232,7 +291,7 @@ fn write_sheet(
         html,
         "<h1>The clouds' look (#338)</h1><p class=d>The Primary view at {w}&times;{h} at the machine's \
          ceiling over the real Planet at the Spawn, looking north, the game's look, the Weather's time held at 0, \
-         the sun 8&deg; up (the hero light) and 60&deg; up (noon), 70&deg; left of where the camera looks. {} Took {seconds:.0} s.</p>",
+         the sun 8&deg; up (the hero light), 60&deg; up (noon) and the world clock's night with the moon (the day sheet's), 70&deg; left of where the camera looks. {} Took {seconds:.0} s.</p>",
         if before.is_some() {
             "Each row is a view: the picture before, then after."
         } else {
@@ -302,7 +361,10 @@ fn relative(out: &Path, dir: &Path, file: &str) -> String {
         (Some(a), Some(b), Some(name)) if a == b => {
             format!("../{}/{file}", name.to_string_lossy())
         }
-        _ => format!("file:///{}/{file}", dir.to_string_lossy().replace('\\', "/")),
+        _ => format!(
+            "file:///{}/{file}",
+            dir.to_string_lossy().replace('\\', "/")
+        ),
     }
 }
 
@@ -330,8 +392,78 @@ mod tests {
     }
 
     #[test]
-    fn the_pictures_are_of_the_hero_light_and_of_noon() {
-        assert_eq!(LIGHTS[0], ("hero", 8.0));
-        assert_eq!(LIGHTS[1].1, 60.0);
+    fn the_pictures_are_of_the_hero_light_noon_and_night() {
+        assert_eq!(LIGHTS[0], ("hero", Light::Sun(HERO_ELEVATION)));
+        assert_eq!(LIGHTS[1].1, Light::Sun(60.0));
+        assert_eq!(LIGHTS[2].1, Light::Night);
+    }
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_clouds_flag_is_a_sheet_of_its_own_and_takes_a_bearing() {
+        let o =
+            super::super::run::parse(args(&["--out", "d", "--clouds", "--look", "90"])).unwrap();
+        assert!(o.clouds && !o.tour && !o.day);
+        assert_eq!(o.at.bearing(), Some(90.0));
+        assert!(!o.at.is_asked(), "--look alone asks for no place");
+        assert_eq!(
+            super::super::run::parse(args(&["--out", "d", "--clouds"]))
+                .unwrap()
+                .at
+                .bearing(),
+            None
+        );
+        for other in ["--tour", "--atmosphere", "--day", "--gi"] {
+            let e = super::super::run::parse(args(&["--out", "d", "--clouds", other])).unwrap_err();
+            assert!(e.contains("--clouds is a sheet of its own"), "{other}: {e}");
+        }
+        assert!(
+            super::super::run::parse(args(&["--out", "d", "--clouds", "--at", "1,2"])).is_err()
+        );
+    }
+
+    /// A short run (the test Planet, tiny images) draws each light of a view, writes a sheet that names
+    /// every picture, and with a folder to compare with shows each beside its before.
+    #[test]
+    fn a_short_run_writes_a_picture_for_each_light_and_a_sheet_that_pairs_them() {
+        let out = std::env::temp_dir().join(format!("cloud-pairs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let (before, after) = (out.join("before"), out.join("after"));
+        let run = |dir: &Path, compare: Option<&Path>| {
+            let mut a = vec![
+                "--out",
+                dir.to_str().unwrap(),
+                "--clouds",
+                "--short",
+                "--shot",
+                "broken",
+            ];
+            if let Some(c) = compare {
+                a.extend(["--compare", c.to_str().unwrap()]);
+            }
+            run(&super::super::run::parse(args(&a)).unwrap()).unwrap();
+        };
+        run(&before, None);
+        run(&after, Some(&before));
+        for (name, _) in LIGHTS {
+            for dir in [&before, &after] {
+                let bytes = std::fs::read(dir.join(format!("broken-cumulus-{name}.png"))).unwrap();
+                let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+                    .read_info()
+                    .unwrap();
+                assert_eq!((reader.info().width, reader.info().height), (64, 36));
+            }
+        }
+        let html = std::fs::read_to_string(after.join("index.html")).unwrap();
+        assert_eq!(
+            html.matches("before &mdash;").count(),
+            LIGHTS.len(),
+            "{html}"
+        );
+        assert_eq!(html.matches("after &mdash;").count(), LIGHTS.len());
+        let _ = std::fs::remove_dir_all(&out);
     }
 }

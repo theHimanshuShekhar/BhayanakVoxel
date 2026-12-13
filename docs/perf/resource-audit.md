@@ -1019,3 +1019,14 @@ What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB
 - **Not cheap, on the follow-up list (owner decides):**
   - **Tighter bounds for the trees' pre-check**: the ridged layer's `REACH` is the sum of the strongest preset's amplitudes (72.1 m); the plants' bounds could read the preset's own (the `mild` and `medium` ones are 16 m and 47 m) or, better, the amplitude at the slope and height of the box (the layer's strength is 0 below a slope of 0.03 and a height of 100 m), which would take back most of the +7% on gentle ground. Not done: it changes what a box says it holds and so needs ADR 0012's proof again.
   - **The thermal pass's extra 1.2 s** (2.2 s on the low end): not profiled, no idea yet whether it can be cut; the pass keeps 10 to 12 CPUs busy, so the cost is work and not idle threads.
+
+## Clouds, the look (#338)
+
+The look changed constants and the shape of the density; no budget or scaling changed (the ladder and the controller are 1c's). What it costs: the march's counters at the floor tier are in `docs/clouds.md`, "As built (slice 1d, #338)"; the GPU times are the 4090's run.
+
+- **Not cheap, on the follow-up list (owner decides):**
+  - **The light march's samples rise 2 to 6 times** where there is now cloud to light (cumulus 9 156 to 59 140 on the floor view): the sky was empty before. A cheaper light for a cloud's fringe, or one light march for a few samples of the same ray, is the likely saving; not profiled.
+  - **The TAAU still refilters the clouds** (`docs/clouds.md`, "Open in the build"): composite after the upscale, or give the cloud its own history.
+  - **Fine teeth on a tower's side at a grazing angle** (the stride is the segment over a whole number of samples): a stride that does not depend on the ray's length near a puff's surface, at the cost of more samples.
+  - **The night sky's brightness** is the atmosphere's and the exposure's; the board's "darker night, violet kept" needs a change there.
+  - **The pictures are of the machine's own ceiling** (cascades 2 or 3 by the free memory), so a run on another machine or at another free memory differs a little.

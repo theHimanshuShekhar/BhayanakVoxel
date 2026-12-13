@@ -267,17 +267,38 @@ fn layer_count() -> u32 {
     return cu.cfg.y;
 }
 
-// The weather field: cover at several scales, contrast-stretched (value noise sits near 0.5).
-fn weather(q: vec3<f32>, cell: f32) -> f32 {
-    let w = nz(q / (cell * 14.0)).r * 0.5 + nz(q / (cell * 4.7) + vec3<f32>(0.37, 0.11, 0.73)).r * 0.32
-        + nz(q / (cell * 1.6) + vec3<f32>(0.71, 0.53, 0.29)).r * 0.18;
-    return clamp((w - 0.5) * 2.6 + 0.5, 0.0, 1.0);
+// The weather field, ranked: three scales of value noise, summed, sit near 0.5 with a spread of about
+// 0.07, and a smoothstep of the sum is close to its cumulative distribution, so the result is spread
+// evenly over 0 to 1 and a cover `c` has clouds over the share `c` of a layer's ground (a test holds it:
+// `cover_is_the_share_of_the_ground_the_clouds_stand_over`). `scale` sets the size of the field's
+// structure: the cumulus's is small (a fair sky is many clouds a kilometre or two wide), the decks' big.
+const WEATHER_SPREAD = 3.6;
+
+fn weather(q: vec3<f32>, cell: f32, fine: bool) -> f32 {
+    // The weights of the three scales: the decks' field is mostly its big one, the puffs' mostly its small ones.
+    let k = select(vec3<f32>(0.5, 0.32, 0.18), vec3<f32>(0.3, 0.4, 0.3), fine);
+    let w = nz(q / (cell * 14.0)).r * k.x + nz(q / (cell * 4.7) + vec3<f32>(0.37, 0.11, 0.73)).r * k.y
+        + nz(q / (cell * 1.6) + vec3<f32>(0.71, 0.53, 0.29)).r * k.z;
+    return smoothstep(0.0, 1.0, clamp(0.5 + (w - 0.5) * WEATHER_SPREAD, 0.0, 1.0));
 }
 
-// The cover where the synoptic field says it is cloudy.
+// The cover where the synoptic field says it is cloudier, or clearer, than the mean (the sky varies
+// from one region to the next; a quarter more or less).
 fn cover_of(q: vec3<f32>, cell: f32, cover: f32) -> f32 {
-    let syn = clamp((nz(q / (cell * 40.0) + vec3<f32>(0.23, 0.61, 0.07)).r - 0.25) * 4.0, 0.6, 1.5);
-    return clamp(cover * syn, 0.0, 1.0);
+    let syn = clamp((nz(q / (cell * 40.0) + vec3<f32>(0.23, 0.61, 0.07)).r - 0.25) * 4.0, 0.8, 1.25);
+    // (A little over the cover: the cloud skin that is too thin to see and the puffs the lobes bite away take
+    // a tenth of what is clouded, which the test of the cover measures.)
+    return select(0.0, clamp(cover * syn * 1.12 + 0.03, 0.0, 1.0), cover > 0.0);
+}
+
+// The lobes of a puff, -0.5 to 0.5: the noise's smooth value fbm at two sizes (a lobe a kilometre across, and
+// ones a third of that), not its Worley cones: those make a side of horizontal teeth, and a puff is round.
+fn puff_bump(q: vec3<f32>, pk: vec3<f32>, cell: f32) -> f32 {
+    let big = nz(pk / (cell * 1.6)).r;
+    // The small lobes are of the place on the ground and not of the height too: a side as steep as a tower's
+    // would be ridged in horizontal rings by lobes that change with height.
+    let small = nz(q / (cell * 0.6) + vec3<f32>(0.19, 0.43, 0.67)).r;
+    return clamp((big - 0.5) * 1.8 + (small - 0.5) * 1.2, -0.5, 0.5);
 }
 
 // The extinction per metre of layer `l` at `p` (radius r, direction dir).
@@ -289,41 +310,63 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool) -> f3
     let drift = cu.wind.xyz * cu.cam.w;
     let q = dir * cu.key_dir.w + drift;
     let cell = l.cell;
-    let w = weather(q, cell);
+    // The cumulus's and the towers' fields are finer than the decks': many clouds, not one mass.
+    let fine = l.kind < 0.5 || (l.kind > 2.5 && l.kind < 3.5);
+    let w = weather(q, cell * select(1.0, select(0.55, 0.7, l.kind < 0.5), fine), fine);
     let cov = cover_of(q, cell, l.cover);
-    var g = 0.0;
-    var wh = w;
+    // How far inside a cloud this column is: 0 at its edge (where the ranked field is 1 - cover), up to
+    // 1 at its core.
+    let core = clamp((w - (1.0 - cov)) / max(cov, 0.05), 0.0, 1.0);
+    let pk = p + drift;
+    var base = 0.0;
+    var d = 0.0;
     if l.kind < 0.5 {
-        // Cumulus: a flat base and a rounded top.
-        g = smoothstep(0.0, 0.08, hf) * smoothstep(1.0, 0.55, hf);
-        wh = w - hf * 0.22;
+        // Cumulus: a flat base and a dome of a top that is highest over the core, with a steep side. The
+        // lobes (the noise's coarse Worley, with a puff's roundness: 500 m or so across, with smaller
+        // ones in them) bite the sides and lift or lower the top, so the outline is a cauliflower of
+        // round puffs, and its edge is crisp: the density is full a short way in.
+        if core <= 0.0 {
+            return 0.0;
+        }
+        let bump = puff_bump(q, pk, cell);
+        let c = clamp(core + bump * 0.3, 0.0, 1.0);
+        let top = 0.12 + 0.62 * sqrt(c * (2.0 - c)) + bump * 0.22;
+        d = smoothstep(0.0, 0.06, hf) * (1.0 - smoothstep(top - 0.08, top, hf)) * smoothstep(0.0, 0.05, c);
     } else if l.kind < 1.5 {
         // A deck: thick and even.
-        g = smoothstep(0.0, 0.2, hf) * smoothstep(1.0, 0.65, hf);
+        base = core * smoothstep(0.0, 0.2, hf) * smoothstep(1.0, 0.65, hf);
     } else if l.kind < 2.5 {
         // Cirrus: thin, high.
-        g = smoothstep(0.0, 0.3, hf) * smoothstep(1.0, 0.5, hf);
+        base = core * smoothstep(0.0, 0.3, hf) * smoothstep(1.0, 0.5, hf);
     } else if l.kind < 3.5 {
-        // Towers: tall and narrow, flaring into an anvil near the top.
-        let anvil = smoothstep(0.6, 0.8, hf) * (1.0 - smoothstep(0.9, 1.0, hf));
-        g = smoothstep(0.0, 0.04, hf) * smoothstep(1.0, 0.88, hf);
-        wh = w - hf * 0.16 + anvil * 0.3;
+        // Towers: a stem as tall as the core is deep, flaring into an anvil near the top, with the same
+        // puffs on it.
+        if core <= 0.0 {
+            return 0.0;
+        }
+        let bump = puff_bump(q, pk, cell);
+        let c = clamp(core + bump * 0.2, 0.0, 1.0);
+        let top = 0.2 + 0.8 * pow(c, 0.55) + bump * 0.16;
+        let stem = smoothstep(0.0, 0.04, hf) * (1.0 - smoothstep(top - 0.16, top, hf)) * smoothstep(0.0, 0.06, c);
+        let flare = smoothstep(0.62, 0.78, hf) * (1.0 - smoothstep(0.88, 1.0, hf)) * smoothstep(0.3, 0.7, c);
+        d = max(stem, flare * 0.9);
     } else {
         // A sea of clouds: a flat top and a thick body that fills the low ground.
-        g = smoothstep(0.0, 0.12, hf) * smoothstep(1.0, 0.8, hf);
-        wh = w + 0.18;
+        let wh = w + 0.18;
+        base = clamp(remap(wh, 1.0 - cov, 1.0, 0.0, 1.0), 0.0, 1.0) * smoothstep(0.0, 0.12, hf) * smoothstep(1.0, 0.8, hf);
     }
-    let base = clamp(remap(wh, 1.0 - cov, 1.0, 0.0, 1.0), 0.0, 1.0) * g;
-    if base <= 0.0 {
-        return 0.0;
+    if l.kind > 0.5 && l.kind < 2.5 || l.kind > 3.5 {
+        // The layers that are not puffs (a deck, cirrus, a sea) are a shape eroded by the noise.
+        if base <= 0.0 {
+            return 0.0;
+        }
+        var shape_noise = nz(pk / (cell * 0.22)).g;
+        if l.kind > 1.5 && l.kind < 2.5 {
+            // Cirrus: streaks along the wind.
+            shape_noise = nz(pk / vec3<f32>(cell * 0.9, cell * 0.12, cell * 0.9)).g;
+        }
+        d = clamp(remap(base, (1.0 - shape_noise) * 0.55, 1.0, 0.0, 1.0), 0.0, 1.0);
     }
-    let pk = p + drift;
-    var shape_noise = nz(pk / (cell * 0.22)).g;
-    if l.kind > 1.5 && l.kind < 2.5 {
-        // Cirrus: streaks along the wind.
-        shape_noise = nz(pk / vec3<f32>(cell * 0.9, cell * 0.12, cell * 0.9)).g;
-    }
-    var d = clamp(remap(base, (1.0 - shape_noise) * 0.55, 1.0, 0.0, 1.0), 0.0, 1.0);
     if detail && d > 0.0 {
         let wisps = nz(pk / (cell * 0.02) + vec3<f32>(0.0, cu.cam.w * 0.01, 0.0));
         d = clamp(d - wisps.b * 0.28 * (1.0 - d), 0.0, 1.0);
@@ -467,7 +510,10 @@ fn sun_scatter(od: f32, cos_t: f32, octaves: u32) -> f32 {
     var b = 1.0;
     var c = 1.0;
     for (var k = 0u; k < octaves; k++) {
-        let ph = mix(hg(cos_t, 0.75 * c), hg(cos_t, -0.25 * c), 0.3);
+        // The forward lobe and the back one, and a share of isotropic scattering (1 over 4 pi): a puff lit from the
+        // side is bright on its lit side and not only when the sun is behind it, so it reads as a round
+        // white body with a shaded side.
+        let ph = mix(mix(hg(cos_t, 0.75 * c), hg(cos_t, -0.25 * c), 0.3), 0.0796, ISOTROPIC);
         s += b * ph * exp(-od * a);
         a *= 0.45;
         b *= 0.62;
@@ -476,18 +522,24 @@ fn sun_scatter(od: f32, cos_t: f32, octaves: u32) -> f32 {
     return s;
 }
 
+// The share of a cloud's scattering that goes everywhere alike.
+const ISOTROPIC = 0.4;
+
 const LIGHT_STEPS = array<f32, 8>(25.0, 50.0, 100.0, 200.0, 350.0, 600.0, 900.0, 1400.0);
 
 // The optical depth from `p` towards the key light, from the density cache where it holds the place and
 // from the density function elsewhere (the floor has no cache).
-fn light_od(p: vec3<f32>) -> f32 {
+fn light_od(p: vec3<f32>, jit: f32) -> f32 {
     var od = 0.0;
     var t = 0.0;
     let n = min(cu.run.z, 8u);
     for (var i = 0u; i < n; i++) {
         let dt = LIGHT_STEPS[i];
         t += dt;
-        od += ext_lit(p + cu.key_dir.xyz * (t - dt * 0.5)) * dt;
+        // The sample is at a place in its step that the ray's jitter gives (the middle for 0.5): a crisp
+        // cloud edge met by samples at the same places for every point of the cloud's side would shade it
+        // in bands as wide as the first steps; at jittered places it is noise, which the history averages.
+        od += ext_lit(p + cu.key_dir.xyz * (t - dt * (1.0 - jit))) * dt;
     }
     return od;
 }
@@ -503,6 +555,9 @@ fn sky_table(mu: f32) -> vec3<f32> {
     return textureSampleLevel(ground_sky_clear, nsamp, vec2<f32>(0.5, clamp(mu, 0.0, 1.0)), 0.0).xyz;
 }
 
+// The tint of the shade: cool, a pastel blue.
+const CLOUD_SHADE = vec3<f32>(0.92, 0.97, 1.08);
+
 // The light a cloud sends towards the camera from a point at the height fraction `hf` of its
 // layer, the optical depth `od_l` away from the key light, seen at the cosine `cos_t` from the
 // light: the key's single scattering with the octaves, and the sky's ambient, darker at the base
@@ -510,7 +565,13 @@ fn sky_table(mu: f32) -> vec3<f32> {
 // calls too (slice 4).
 fn cloud_light(od_l: f32, cos_t: f32, hf: f32, visible: f32, amb_top: vec3<f32>, amb_hor: vec3<f32>, ground: vec3<f32>) -> vec3<f32> {
     let direct = cu.key_rad.xyz * PI * sun_scatter(od_l, cos_t, cu.cfg.x) * visible;
-    let ambient = mix(amb_hor * 1.1, amb_top * 1.9, hf) * mix(0.55, 1.0, hf);
+    // The sky's light on a cloud is the pastel of the sky and not its haze: the table's colour, half
+    // washed towards its own brightness (a hero-lit sky's is peach and mauve, and a cloud's shade
+    // goes brown with it) and cooled a little, so a shaded side reads lavender-blue and the lit side
+    // keeps the key's warmth. The bases are darker than the tops (#319, the Elements reveal's).
+    let sky = mix(amb_hor * 1.1, amb_top * 1.9, hf);
+    let grey = vec3<f32>(dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    let ambient = mix(grey, sky, 0.5) * CLOUD_SHADE * mix(0.45, 1.0, smoothstep(0.0, 0.6, hf));
     return direct + ambient + ground;
 }
 
@@ -603,25 +664,72 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>,
         // thin cloud (a ray along the horizon crosses tens of km of the layer); what the
         // iterations do not reach is cut off (the orbit's stand-in is slice 5).
         let step = min(len / f32(n), 300.0);
+        // A puff's outline is crisp and a deck's is not: only the puffs' (cumulus and towers) are looked for
+        // finely, in the empty air before them and at their surface.
+        let puffy = ls.kind < 0.5 || (ls.kind > 2.5 && ls.kind < 3.5);
         var skip = 1.0;
         var t = seg.x + jit * step;
+        // The last sample that had no cloud in it, to look for a cloud's edge from.
+        var t_empty = t;
+        var was_empty = true;
+        // Where the ray last went into a cloud.
+        var t_in = t;
         for (var i = 0u; i < 256u && t < seg.y && i < n * 4u; i++) {
-            let p = ro + rd * t;
-            let d_low = ext_at(p, false);
+            var p = ro + rd * t;
+            var d_low = ext_at(p, false);
             steps += 1u;
-            let dt = step * skip;
             if d_low <= 1e-6 {
-                skip = min(skip * 1.4, 3.0);
-                t += dt;
+                skip = select(min(skip * 1.4, 3.0), min(skip * 1.2, 1.5), puffy);
+                t_empty = t;
+                was_empty = true;
+                t += step * skip;
                 continue;
             }
+            if was_empty && t - t_empty > 4.0 {
+                // A cloud after an empty sample: its edge is somewhere between the two samples, and
+                // a crisp one (a puff's) must not be found at whatever distance the stride landed on, or
+                // every ray would see a different surface and the clouds would be banded. Four halvings
+                // put the edge to within a sixteenth of the stride.
+                var lo = t_empty;
+                var hi = t;
+                for (var b = 0u; b < 4u; b++) {
+                    let mid = 0.5 * (lo + hi);
+                    if ext_at(ro + rd * mid, false) > 1e-6 {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                steps += 4u;
+                t = hi;
+                p = ro + rd * t;
+                d_low = ext_at(p, false);
+            }
+            if was_empty {
+                t_in = t;
+            }
+            was_empty = false;
             skip = 1.0;
             var d = d_low;
             if t < detail_range {
                 d = ext_at(p, true);
             }
-            if d > 1e-6 {
-                let od_l = light_od(p);
+            // In a cloud the stride is short enough that one sample is at most 1.2 of optical depth (a thick
+            // body is crossed in a handful of samples, the ray is done by then). The cloud's surface, which
+            // is what a puff's outline is in the picture, is crossed finely: 12 m and a hundredth of the
+            // distance, for the first 120 m (and a fiftieth of the distance) after the ray went in, and
+            // wherever the cloud is dense and the ray has not gone far into it. A stride as long as the
+            // march's own step there would put the surface a different distance in for every row of the
+            // picture (the stride is a different fraction of each ray's segment) and the outline would be
+            // teeth. In a thin cloud, or deep in one, it is as long as the budget says (30 m and 4% of the
+            // distance, never over the march's own step).
+            let near = t - t_in < 120.0 + 0.02 * t;
+            let fine = puffy && (near || (d > 0.004 && out.t > 0.4));
+            let dt = clamp(1.2 / max(d, 1e-4), 4.0, min(step, select(30.0 + 0.04 * t, 12.0 + 0.01 * t, fine)));
+            let a = 1.0 - exp(-d * dt);
+            // A sample of a cloud's fringe is nothing to light: its share of the ray is under a thousandth.
+            if a > 1e-3 {
+                let od_l = light_od(p, fract(jit + f32(steps) * 0.618034));
                 let hf = clamp((length(p) - radius - ls.base) / (ls.top - ls.base), 0.0, 1.0);
                 // lighting: Clouds
                 var s_light = cloud_light(od_l, cos_t, hf, key_visible(p), amb_top, amb_hor, ground_bounce(p, hf, amb_hor));
@@ -633,7 +741,6 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>,
                     let none = hazed(vec3<f32>(0.0), t * AIR_VOXELS_PER_METRE, uv, rd);
                     s_light *= max(through - none, vec3<f32>(0.0));
                 }
-                let a = 1.0 - exp(-d * dt);
                 let w = out.t * a;
                 out.l += s_light * w;
                 wsum += w;

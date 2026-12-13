@@ -93,8 +93,10 @@ ground, 2 by default; a brick is the place under it, of the client's Planet). --
 The three sites (a Biome border, the steepest face, the highest summit) are in lookdev-sites.toml: client lookdev --out DIR --shots lookdev-sites.toml. See docs/showcase.md\n  \
 --clouds (#338): instead of all of the above, the clouds' look pictures: the Primary view of the bench's cloud cases and a few\n  \
 more, from the ground and at altitude, at the machine's ceiling at the hero light and at noon, one PNG each and an index.html;\n  \
-with --compare BEFORE_DIR (the folder of an earlier run) each is shown beside its before. No world map is made: the views are of the sky.\n  \
-(--date and --latitude as --day's; --size, default 1280x720; on lavapipe: --clouds --size 480x270)\n  \
+with --compare BEFORE_DIR (the folder of an earlier run) each is shown beside its before. Over the real Planet at the Spawn (the\n  \
+320 km world map is made first, about 25 s), so there is land under the sky.\n  \
+(--look BEARING, default 270: west; --size, default 1280x720; --shot NAME: only the views with NAME in theirs; --untinted;\n  \
+on lavapipe: --clouds --size 480x270)\n  \
 --tour (#288): instead of all of the above, the tour of shots that every terrain step is judged by: each shot\n  \
 searches the world map for its feature (orbit, a range, a valley floor, a canyon rim, a crystal cave...) and\n  \
 frames it; a shot whose feature is not there is reported and the tour goes on. Writes tour.png (a sheet), a PNG of\n  \
@@ -379,9 +381,9 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
     if !have_out {
         return Err(format!("--out is required\n{USAGE}"));
     }
-    if (have_date || have_latitude) && !(options.day || options.clouds) {
+    if (have_date || have_latitude) && !options.day {
         return Err(format!(
-            "--date and --latitude are the day sheet's and the clouds' pictures': they need --day or --clouds\n{USAGE}"
+            "--date and --latitude are the day sheet's: they need --day\n{USAGE}"
         ));
     }
     if options.tour
@@ -392,7 +394,11 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         ));
     }
     if options.clouds
-        && (options.tour || options.atmosphere || options.day || options.gi || options.at.is_asked())
+        && (options.tour
+            || options.atmosphere
+            || options.day
+            || options.gi
+            || options.at.is_asked())
     {
         return Err(format!(
             "--clouds is a sheet of its own: not with --tour, --atmosphere, --day, --gi, --at or --shots\n{USAGE}"
