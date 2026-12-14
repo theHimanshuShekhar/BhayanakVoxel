@@ -29,7 +29,7 @@ use super::stand::{self, cross, dot, minus, plus};
 use super::{ARCHES, Context, Effect, Ground, Kind, Lattice, Shape, cached};
 use crate::caves::Dice;
 use crate::planet::tangents;
-use crate::world_map::{Family, SEA_LEVEL, Texel, WorldMap};
+use crate::world_map::{Family, Texel, WorldMap};
 use crate::{Corners, distance, value_noise};
 
 const fn v(metres: f64) -> f64 {
@@ -40,7 +40,9 @@ const fn v(metres: f64) -> f64 {
 pub const CELL: i32 = v(3_200.0) as i32;
 /// How far above the ground an arch or a fin reaches: 150 m.
 pub const REACH_ABOVE: f64 = v(150.0);
-/// How far to the side of its site: the arch's half span, its thickness and its width.
+/// How far to the side of its site: the arch's half span, its thickness and its width. The most is
+/// a half span of 75 m, a thickness of up to 0.2 of it (15 m) and half a width of up to 3.5 times
+/// that thickness over 2 (26 m) taken together in the worst direction: about 109 m, under 110.
 pub const REACH_ASIDE: f64 = v(110.0);
 
 /// How far a shape is from its cube's middle, in any direction: the band's piers go down to the
@@ -76,6 +78,8 @@ const FIN_HALF_THICK: (f64, f64) = (v(4.0), v(10.0));
 const FIN_HEIGHT: (f64, f64) = (v(30.0), v(100.0));
 /// The window's ellipse: its half length as a share of the fin's, and its half height as a share of
 /// the fin's height. Its middle is at `MIDDLE` of the fin's height.
+/// The volume of the biggest fin, in Voxels cubed: its two lengths, thickness and height.
+const LARGEST_FIN: f64 = 2.0 * FIN_HALF_LENGTH.1 * 2.0 * FIN_HALF_THICK.1 * FIN_HEIGHT.1;
 const HOLE_LENGTH: (f64, f64) = (0.25, 0.4);
 const HOLE_HEIGHT: (f64, f64) = (0.2, 0.3);
 const MIDDLE: f64 = 0.45;
@@ -419,7 +423,7 @@ impl Sites {
             let at = plus(anchor.point, e, side * half_span);
             stand::ground_at(map, at.map(|c| c / distance(at))).elevation
         });
-        let spring = feet[0].max(feet[1]).max(f64::from(SEA_LEVEL));
+        let spring = feet[0].max(feet[1]).max(0.0);
         // An arch does not stand on a stilt: a foot more than 60 m under the springing is not
         // a place for it (which also keeps the pier within the lattice's overhang).
         if spring - feet[0].min(feet[1]).min(spring) > MAX_STILT {
@@ -524,9 +528,11 @@ impl Kind for Arches {
         ARCHES
     }
 
-    /// Lost at a level where it stands up 4 Voxels or fewer (see [`stand::thickened`]).
+    /// A band is lost at a level where it stands up 4 Voxels or fewer (see [`stand::thickened`]); a
+    /// fin is not thickened, it keeps the normal rule, and is asked for while a Voxel's volume is
+    /// not more than the biggest fin's ([`LARGEST_FIN`]).
     fn seen_at(&self, size: f64) -> bool {
-        4.0 * size <= self.reach_above()
+        4.0 * size <= self.reach_above() || size * size * size <= LARGEST_FIN
     }
 
     fn effect(&self) -> Effect {
@@ -623,13 +629,24 @@ impl Kind for Windows {
         "arch windows"
     }
 
-    /// Lost at a level where it stands up 4 Voxels or fewer (see [`stand::thickened`]).
+    /// The windows are cut in the fins, which are asked for while a Voxel's volume is not more than
+    /// the biggest fin's ([`LARGEST_FIN`]).
     fn seen_at(&self, size: f64) -> bool {
-        4.0 * size <= REACH_ABOVE
+        size * size * size <= LARGEST_FIN
     }
 
     fn effect(&self) -> Effect {
         Effect::Carve
+    }
+
+    /// The windows are cut in the arches' fins: asked where the arches are allowed.
+    fn allowed_as(&self) -> Option<&'static str> {
+        Some(ARCHES)
+    }
+
+    /// As the arches': a fin is at most this far to the side of its site.
+    fn reach_aside(&self) -> f64 {
+        REACH_ASIDE
     }
 
     /// From the fin's top, down to the Relief: nothing under the ground is carved.

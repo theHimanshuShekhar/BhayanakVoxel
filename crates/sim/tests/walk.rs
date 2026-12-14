@@ -53,11 +53,8 @@ fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
     // Without the standing Formations (#302): these tests are of the body on a ground that they
     // were fitted to, and the Spawn moves to clear ground with them.
-    PLANET.get_or_init(|| {
-        Planet::new(WorldMap::for_tests(SEED))
-            .without_plants()
-            .with_formations(Vec::new())
-    })
+    PLANET
+        .get_or_init(|| Planet::without_standing_kinds(WorldMap::for_tests(SEED)).without_plants())
 }
 
 fn real_planet() -> BrickStore {

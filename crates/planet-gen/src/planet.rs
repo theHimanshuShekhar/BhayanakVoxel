@@ -468,21 +468,32 @@ impl Planet {
     /// [`Planet::new`] for a map that is already shared: a second Planet on the same map (a reader
     /// that looks the ground up while another is moved into a loader) costs no copy of it.
     pub fn from_shared_map(map: Arc<WorldMap>) -> Planet {
+        Planet::made(map, formation::standing_kinds())
+    }
+
+    /// [`Planet::new`] without the standing Formations (#302), for the fixtures that are about the
+    /// loader or the body and not the ground's Formations: the Spawn is where it was before them.
+    /// The map is not scanned for where they are allowed, which `.with_formations(Vec::new())` on
+    /// [`Planet::new`] does first.
+    pub fn without_standing_kinds(map: impl Into<Arc<WorldMap>>) -> Planet {
+        Planet::made(map.into(), Vec::new())
+    }
+
+    fn made(map: Arc<WorldMap>, kinds: Vec<Arc<dyn Kind>>) -> Planet {
         let caves = Arc::new(Caves::new(map.clone()));
         let tubes: Arc<dyn Kind> = caves.clone();
+        let formations = Formations::new(&map, std::iter::once(tubes).chain(kinds).collect());
+        let mut shape = Shape::new(map.radius(), map.relief());
+        // The highest ground widens by the greatest reach of a kind that is allowed anywhere.
+        shape.max += formations.largest_reach().ceil() as i32;
         Planet {
             plants: true,
             plant_levels: PLANT_MAX_LEVEL,
             cover_density: 1.0,
-            shape: Shape::new(map.radius(), map.relief()),
+            shape,
             detail: Detail::new(map.seed(), map.radius()),
             mixer: Mixer::new(map.seed(), map.radius(), map.drama().look().rock),
-            formations: Arc::new(Formations::new(
-                &map,
-                std::iter::once(tubes)
-                    .chain(formation::standing_kinds())
-                    .collect(),
-            )),
+            formations: Arc::new(formations),
             caves,
             extra_cost: None,
             water_reach: 0.0,
@@ -785,7 +796,7 @@ impl Planet {
         }
         let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
         self.formations
-            .carvers_near(&self.map, low, high, samples.size.max(1.0))
+            .carvers_near(&self.map, low, high, 1.0, samples.size)
     }
 
     /// The added shapes that may cover a Voxel of the brick sampled at `samples`, or one beside
@@ -1016,12 +1027,15 @@ impl Planet {
         // The Formations are what the bounds on the ground know nothing of. Where a carving shape
         // is near (the caves' tubes, which are under the ground), or an added one, the brick is not
         // what they say, so the shortcuts below are not for it.
-        let carvers = if deepest > -self.formations.carve_above() {
-            self.carvers_near(&samples, shallowest, high)
-        } else {
-            Vec::new()
-        };
         let adds = self.adds_near(&samples);
+        // A brick that is wholly above the ground has nothing to be carved but an added shape (a
+        // window of an arch): the caves' tubes are under it, and the search is not made for it.
+        let carvers =
+            if deepest > -self.formations.carve_above() && (deepest > 0.0 || !adds.is_empty()) {
+                self.carvers_near(&samples, shallowest, high)
+            } else {
+                Vec::new()
+            };
         if deepest <= 0.0 {
             // All above the ground: sky, or sea if it is below sea level, or the water of a river
             // or lake that is near; unless an added Formation is.
@@ -3746,7 +3760,10 @@ mod tests {
             };
             for d in [sea, land, [1.0, 0.0, 0.0], [0.3, -0.5, 0.8]] {
                 // Over the highest peak, by more than the brick is wide.
-                let height = f64::from(PEAK) + 5_000.0 + 2.0 * f64::from(BRICK_SIZE << level);
+                let height = f64::from(PEAK)
+                    + planet().formations().largest_reach()
+                    + 5_000.0
+                    + 2.0 * f64::from(BRICK_SIZE << level);
                 assert!(planet().air_below(level, at(d, height)), "{d:?} {level}");
                 assert!(!planet().air_below(level, at(d, -200.0)), "{d:?} {level}");
             }

@@ -27,15 +27,27 @@ const RING: i32 = 160;
 /// Level 1 from 128 Voxels, level 2 from 256, and so on: a scale that fits in a test.
 const D0: f64 = 64.0;
 
+type Guard = Vec<(usize, BrickCoord, brick_store::Brick, bool)>;
+
 struct World {
     planet: Planet,
+    /// The Guard's bricks, made once.
+    guard: OnceLock<Guard>,
     /// The same Planet without Plants: what the ground is, which the holes are measured against
     /// (a Plant is thinner than a stand-in's Voxel, and is not ground).
     bare: Planet,
     ground: [f64; 3],
 }
 
+thread_local! {
+    /// The place a test has put the world at instead of the Spawn (see [`beside_a_formation`]).
+    static SITE: std::cell::Cell<Option<&'static World>> = const { std::cell::Cell::new(None) };
+}
+
 fn world() -> &'static World {
+    if let Some(site) = SITE.with(std::cell::Cell::get) {
+        return site;
+    }
     static WORLD: OnceLock<World> = OnceLock::new();
     WORLD.get_or_init(|| {
         let planet = Planet::new(WorldMap::for_tests(SEED));
@@ -43,6 +55,53 @@ fn world() -> &'static World {
         let bare = Planet::new(WorldMap::for_tests(SEED)).without_plants();
         World {
             planet,
+            guard: OnceLock::new(),
+            bare,
+            ground,
+        }
+    })
+}
+
+/// A world on the same Planet, with its ground at a standing Formation instead of at the Spawn
+/// (#302): the first place in the map's order, among the texels of the cliff coast's and the
+/// peaks' Biomes, that has a shape of a standing kind within 40 m ahead of it, so that the walk over
+/// it meets the Formation with the loader behind. The Spawn is clear of them by rule, so without
+/// this no streaming test would draw one.
+fn beside_a_formation() -> &'static World {
+    static SITE: OnceLock<World> = OnceLock::new();
+    SITE.get_or_init(|| {
+        let planet = Planet::new(WorldMap::for_tests(SEED));
+        let map = planet.map();
+        let mut found = None;
+        'scan: for face in 0..6 {
+            for j in 0..map.size() {
+                for i in 0..map.size() {
+                    let direction = map.texel_direction(face, i, j);
+                    let up =
+                        direction.map(|d| d / direction.iter().map(|c| c * c).sum::<f64>().sqrt());
+                    let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
+                    if planet.ground_height(up) < 4.0 * VOXELS_PER_METRE {
+                        continue;
+                    }
+                    let (ahead, _) = tangents(up);
+                    let middle: [f64; 3] = std::array::from_fn(|a| at[a] + ahead[a] * 400.0);
+                    let (low, high) = (middle.map(|c| c - 500.0), middle.map(|c| c + 500.0));
+                    if !planet
+                        .formations()
+                        .adds_near(map, low, high, 1.0)
+                        .is_empty()
+                    {
+                        found = Some(at);
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        let ground = found.expect("a standing Formation on the test Planet");
+        let bare = Planet::new(WorldMap::for_tests(SEED)).without_plants();
+        World {
+            planet,
+            guard: OnceLock::new(),
             bare,
             ground,
         }
@@ -69,11 +128,9 @@ fn oracle_store() -> BrickStore {
 
 /// The Planet as the client has it right after the spawn: the ring and the Guard, and nothing else.
 fn spawned_store() -> BrickStore {
-    static GUARD_BRICKS: OnceLock<Vec<(usize, BrickCoord, brick_store::Brick, bool)>> =
-        OnceLock::new();
     let w = world();
     let mut store = oracle_store();
-    for (level, coord, brick, solid) in GUARD_BRICKS.get_or_init(|| w.planet.guard(GUARD)) {
+    for (level, coord, brick, solid) in w.guard.get_or_init(|| w.planet.guard(GUARD)) {
         store.hold(*level, *coord, brick.clone(), *solid);
     }
     store.stream_from(FLOOR);
@@ -125,12 +182,17 @@ impl Loader {
 
 /// A camera 4 m over the ground, `along` Voxels ahead of the spawn.
 fn camera_at(along: f64) -> Camera {
+    camera_over(along, 4.0)
+}
+
+/// A camera `metres` over the ground, `along` Voxels ahead of the spawn.
+fn camera_over(along: f64, metres: f64) -> Camera {
     let ground = world().ground;
     let length = ground.iter().map(|c| c * c).sum::<f64>().sqrt();
     let up = ground.map(|c| c / length);
     let (ahead, _) = tangents(up);
     let position =
-        std::array::from_fn(|a| ground[a] + up[a] * 4.0 * VOXELS_PER_METRE + ahead[a] * along);
+        std::array::from_fn(|a| ground[a] + up[a] * metres * VOXELS_PER_METRE + ahead[a] * along);
     let mut camera = Camera::looking_at(position, std::array::from_fn(|a| position[a] + ahead[a]));
     camera.carry_up(position);
     camera
@@ -302,8 +364,23 @@ fn compare(scene: &Scene, oracle: &Scene, camera: &Camera, label: &str, fresh: b
                 continue;
             }
         }
+        // A standing Formation (#302) that the scene's brick is too coarse to have: a stand-in
+        // coarser than the oracle's brick (a catch-up) has the Formations that are 4 Voxels of its
+        // level across or more (thickened, or the 1.5x volume rule), and loses a smaller one, as it
+        // does a Plant's trunk; and a brick above level 10 has none (`Kind::seen_at`). Where the
+        // oracle's Voxel is a Formation's, in a coarser brick of the scene, it is counted and the
+        // caller bounds them; the levels' own rules are tested in `planet-gen` (`standing_tests`).
+        if got.is_none() && oracle_level.is_some_and(|o| is_formation(want.voxel, o)) {
+            let there = scene.level_at(want.voxel);
+            assert!(
+                there.is_some_and(|level| oracle_level.is_none_or(|o| level > o)),
+                "{label}: a Formation is missed in a brick of level {there:?} (the oracle's is {oracle_level:?}): the oracle hits {want:?} ({ray:?})",
+            );
+            counts.formations_missed += 1;
+            continue;
+        }
         let got = got.unwrap_or_else(|| {
-            panic!("{label}: a hole: the oracle hits at {want:?} and the scene is sky ({ray:?})")
+            panic!("{label}: a hole: the oracle hits at {want:?} and the scene is sky ({ray:?}); levels {:?} (scene) {oracle_level:?} (oracle), formation {}", scene.level_at(want.voxel), oracle_level.is_some_and(|o| is_formation(want.voxel, o)))
         });
         let level = scene
             .level_at(got.voxel)
@@ -338,6 +415,22 @@ struct Counts {
     /// Rays that hit ground cover in the oracle, in a brick of the scene above `COVER_MAX_LEVEL`
     /// (the only miss of it that is allowed).
     cover_missed: usize,
+    /// Rays that hit a standing Formation's Voxel in the oracle, in a brick of the scene that is
+    /// coarser than the oracle's and too coarse to have it (#302): the only miss of one allowed.
+    formations_missed: usize,
+}
+
+/// Whether the Voxel of level `level` that holds the Voxel of level 0 at `voxel` is one that an added
+/// shape of a standing kind may cover, as the Planet has it (the point that brick samples, and a
+/// margin of the Voxel's size, for the thickening of a thin one at a coarse level).
+fn is_formation(voxel: [i32; 3], level: usize) -> bool {
+    let planet = &world().planet;
+    let size = f64::from(1u32 << level);
+    let point = voxel.map(|c| (f64::from(c) / size).floor() * size + (size - 1.0) / 2.0);
+    !planet
+        .formations()
+        .adds_near(planet.map(), point, point, size)
+        .is_empty()
 }
 
 /// Whether the Material is one of a Plant's, the ground cover's included.
@@ -367,7 +460,10 @@ fn the_horizon_has_no_sky_gaps_right_after_spawn() {
     // and a snowline, which moved the test Planet's Spawn: no ray ended in a stand-in at 20 to 35 m): from the Spawn itself, on this Planet's ground (with its detail), the ground
     // within the ring hides all that is beyond it, so no ray ends in a stand-in and the test would
     // have nothing to compare.
-    let camera = camera_at(800.0);
+    // At 30 m up (4 m before #302: the Spawn is clear of the standing Formations, which moved it
+    // into a hollow of the 40 km Planet whose rim hides all that is beyond it from 4 m, 8 m and
+    // up to 20 m: 2 rays reached 100 m at 4 m, 27 reach it at 30 m).
+    let camera = camera_over(800.0, 30.0);
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let oracle_store = oracle_store();
     let oracle = Scene::rings(&oracle_store, camera.position, bands(), bound()).unwrap();
@@ -390,6 +486,20 @@ fn the_horizon_has_no_sky_gaps_right_after_spawn() {
 
 #[test]
 fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_hole() {
+    walk_without_a_hole();
+}
+
+/// The same walk, from a place with a standing Formation ahead of it (#302): the Formations' reach
+/// in `air_below` and `region_top`, the thickened far shapes and the coarse bricks of the cliffs
+/// are in the scene and the oracle both, and the stepped bench's hole check that CI gates on is
+/// on the test Planet without them.
+#[test]
+fn walking_toward_a_standing_formation_while_the_loader_keeps_up_leaves_no_hole() {
+    SITE.with(|s| s.set(Some(beside_a_formation())));
+    walk_without_a_hole();
+}
+
+fn walk_without_a_hole() {
     let mut store = spawned_store();
     let oracle_store = oracle_store();
     let mut camera = camera_at(0.0);
@@ -400,6 +510,7 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
     // 5 m/s at 60 frames a second; 8 seconds, past the ring and its 8 m.
     let step = 5.0 * VOXELS_PER_METRE / 60.0;
     let (mut hits, mut coarser, mut compared, mut missed, mut checks) = (0, 0, 0, 0, 0);
+    let mut formations = 0;
     for frame in 0..480 {
         // Along the ground, 4 m over it, as a walker is: a camera that goes straight on is in
         // the hill ahead of it before the walk is over.
@@ -420,11 +531,13 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
             coarser += c.coarser;
             compared += c.compared;
             missed += c.plants_missed + c.cover_missed;
+            formations += c.formations_missed;
             checks += 1;
         }
     }
     assert!(checks == 12 && hits > 1000, "{checks} checks, {hits} hits");
-    assert!(compared > 400, "{compared} rays compared with the Planet");
+    // (More than 200: the Spawn's hollow of #302 gives 260; the Spawn before it, over 400.)
+    assert!(compared > 200, "{compared} rays compared with the Planet");
     // The loader is slow enough that some of the rays are on a stand-in, and fast enough that
     // not all of them are.
     assert!(coarser > 0 && coarser < hits, "{coarser} of {hits}");
@@ -435,6 +548,12 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
     // stand-in is 330 m away, where the real one is 26 km.
     println!("walk: {missed} Plants missed of {hits} hits, {coarser} on a stand-in");
     assert!(missed * 20 <= hits, "{missed} Plants missed of {hits} hits");
+    // The Formations that a stand-in above the last level that has them does not have (#302).
+    println!("walk: {formations} Formation rays missed of {hits} hits");
+    assert!(
+        formations * 20 <= hits,
+        "{formations} Formation rays missed of {hits} hits"
+    );
     // Left alone it finishes, and then the picture is the oracle's.
     while !loader.idle(&scene) {
         loader.pump(&mut store, &mut scene, camera.position, 200);
@@ -454,6 +573,7 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
         compared,
         plants_missed,
         cover_missed,
+        formations_missed,
         ..
     } = compare(&scene, &oracle, &camera, "done", true);
     assert!(
@@ -471,6 +591,12 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
     assert_eq!(
         cover_missed, 0,
         "ground cover is missed at the level of the bands"
+    );
+    // Nor a Formation, where the scene is at the level of the bands: the oracle's bricks are the
+    // same ones, so what the scene does not have there, the oracle does not.
+    assert_eq!(
+        formations_missed, 0,
+        "a Formation is missed at the level of the bands"
     );
 }
 

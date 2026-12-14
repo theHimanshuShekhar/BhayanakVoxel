@@ -666,7 +666,8 @@ fn canyon_rim(t: &Tour) -> Result<Found, String> {
 /// eight bearings from a node, in steps of 250 m up to 3 km, the first step that is under the sea
 /// is the sea and the one before it the cliff's top. From 1.2 km offshore, 80 m up. A cliff whose
 /// coast row lists the sea stacks or the arches and whose sea is shallow (a stack stands in 2 to 30 m
-/// of water, #302) is taken before any other that is high enough, so that the shot frames one.
+/// of water, #302) is taken before any other that is high enough (a low one with them is not), so
+/// that the shot frames one.
 fn cliff_coast(t: &Tour) -> Result<Found, String> {
     let (w, s) = (t.world, &t.survey);
     // A height above the sea, in metres, that is a cliff: a share of the relief, and not under 100 m,
@@ -695,7 +696,14 @@ fn cliff_coast(t: &Tour) -> Result<Found, String> {
                             || lists(planet_gen::formation::ARCHES))
                             && (-120..0).contains(&sea.elevation)
                     };
-                    let score = last.1 + if stands { 100_000.0 } else { 0.0 };
+                    // Only a cliff that is high enough is taken before the others for it: a low coast with a
+                    // stack would win and then be refused for its height.
+                    let score = last.1
+                        + if stands && last.1 >= enough {
+                            100_000.0
+                        } else {
+                            0.0
+                        };
                     if w.height(w.walk(last.0, b, 1.2)) < 0.0 && best.is_none_or(|c| score > c.0) {
                         best = Some((score, (last.0, b, last.1)));
                     }

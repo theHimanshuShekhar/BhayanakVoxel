@@ -329,6 +329,14 @@ pub trait Kind: Send + Sync {
     /// there, not here.
     fn allowance(&self, ground: &Ground<'_>) -> f64;
 
+    /// For a carving kind that cuts the shapes of an added kind (the windows of the arches), the name
+    /// of that kind: the carving kind is asked only where that kind is allowed (its bits,
+    /// [`Allowed`]), and `solid_below` is not held back by it elsewhere. `None` for the tubes, which
+    /// ask their own cubes.
+    fn allowed_as(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Whether the kind can be allowed at `texel`: a cheap test, false meaning that
     /// [`Kind::allowance`] is zero there, which spares the map's scan the call. The default is yes.
     fn may_allow(&self, _texel: &Texel) -> bool {
@@ -489,10 +497,11 @@ struct Entry {
 /// bits and not of the map, whatever the kind's allowance costs to work out (the leaning cliffs read
 /// the steepness of nine texels, the sea stacks the Biomes beside them). A texel that
 /// [`Kind::may_allow`] says no to is not asked.
+#[derive(Clone)]
 pub struct Allowed {
     size: u32,
     /// Row `face * size + j`, `words` words of bits, texel `i` at bit `i`.
-    bits: Vec<u64>,
+    bits: Arc<Vec<u64>>,
     words: usize,
     any: bool,
 }
@@ -516,7 +525,7 @@ impl Allowed {
         let any = rows.iter().any(|r| r.iter().any(|&w| w != 0));
         Allowed {
             size,
-            bits: rows.concat(),
+            bits: Arc::new(rows.concat()),
             words,
             any,
         }
@@ -526,10 +535,15 @@ impl Allowed {
     fn none(map: &WorldMap) -> Allowed {
         Allowed {
             size: map.size(),
-            bits: Vec::new(),
+            bits: Arc::new(Vec::new()),
             words: 0,
             any: false,
         }
+    }
+
+    /// Whether the bits were made (the kind is asked where they are set), not `none`.
+    fn made(&self) -> bool {
+        !self.bits.is_empty()
     }
 
     /// Whether any texel of the map allows the kind.
@@ -566,14 +580,41 @@ impl Allowed {
         self.bits[row + i as usize / 64] >> (i % 64) & 1 != 0
     }
 
+    /// Whether any texel `i0` to `i1` (both ends included) of row `j` of `face` is allowed, a word
+    /// at a time: a box a kind's reach wide is a few texels across at every brick.
+    fn any_in_row(&self, face: usize, j: i32, (i0, i1): (i32, i32)) -> bool {
+        let row = (face * self.size as usize + j as usize) * self.words;
+        let (i0, i1) = (i0 as usize, i1 as usize);
+        (i0 / 64..=i1 / 64).any(|w| {
+            let first = if w == i0 / 64 { i0 % 64 } else { 0 };
+            let last = if w == i1 / 64 { i1 % 64 } else { 63 };
+            let mask = (u64::MAX >> (63 - (last - first))) << first;
+            self.bits[row + w] & mask != 0
+        })
+    }
+
+    /// [`Allowed::near`] for the corners of the box from `low` to `high`, whose texels on the map
+    /// are found once for the kinds that ask about it one after the other.
+    fn near_box(&self, map: &WorldMap, low: [f64; 3], high: [f64; 3], grow: f64) -> bool {
+        if !self.any {
+            return false;
+        }
+        match texels_of(map, hull_of_box(map, low, high), grow) {
+            Near::Unknown(allowed) => allowed,
+            Near::Box(face, is, (j0, j1)) => (j0..=j1).any(|j| self.any_in_row(face, j, is)),
+        }
+    }
+
     /// Whether the kind is allowed at any texel that a place within `grow` Voxels of the hull of
     /// `directions` can be over: [`allowed_near`] over the bits.
     pub fn near(&self, map: &WorldMap, directions: &[[f64; 3]], grow: f64) -> bool {
+        // A kind that no texel allows is allowed nowhere near: no need to find the texels.
+        if !self.any {
+            return false;
+        }
         match texels_near(map, directions, grow) {
-            Near::Unknown(allowed) => allowed && self.any,
-            Near::Box(face, (i0, i1), (j0, j1)) => {
-                (j0..=j1).any(|j| (i0..=i1).any(|i| self.get(face, i as u32, j as u32)))
-            }
+            Near::Unknown(allowed) => allowed,
+            Near::Box(face, is, (j0, j1)) => (j0..=j1).any(|j| self.any_in_row(face, j, is)),
         }
     }
 }
@@ -609,7 +650,7 @@ impl Formations {
     /// The Formations of a Planet of `map` with `kinds`, the first of which is the caves' tubes. For
     /// each added kind the map is read once, to see whether any texel allows it.
     pub fn new(map: &WorldMap, kinds: Vec<Arc<dyn Kind>>) -> Formations {
-        let entries: Vec<Entry> = kinds
+        let mut entries: Vec<Entry> = kinds
             .into_iter()
             .map(|kind| Entry {
                 allowed: if kind.effect() == Effect::Carve {
@@ -620,6 +661,14 @@ impl Formations {
                 kind,
             })
             .collect();
+        // A carving kind that cuts an added kind's shapes is allowed where that kind is.
+        for at in 0..entries.len() {
+            if let Some(name) = entries[at].kind.allowed_as()
+                && let Some(of) = entries.iter().find(|e| e.kind.name() == name)
+            {
+                entries[at].allowed = of.allowed.clone();
+            }
+        }
         let largest_reach = (entries.iter())
             .filter(|e| e.kind.effect() == Effect::Add && e.allowed.anywhere())
             .map(|e| e.kind.reach_above())
@@ -691,7 +740,7 @@ impl Formations {
                 || !kind.seen_at(margin)
                 || !entry
                     .allowed
-                    .near(map, &box_corners(low, high), kind.reach_aside() + margin)
+                    .near_box(map, low, high, kind.reach_aside() + margin)
             {
                 continue;
             }
@@ -704,18 +753,28 @@ impl Formations {
     }
 
     /// The carving shapes that may cover a Voxel sampled in the box from `low` to `high` or
-    /// within `margin` of it, kind by kind, each with its kind's band.
+    /// within `margin` of it, kind by kind, each with its kind's band, of the kinds that are seen
+    /// at a level whose Voxels are `size` apart ([`Kind::seen_at`]).
     pub fn carvers_near(
         &self,
         map: &WorldMap,
         low: [f64; 3],
         high: [f64; 3],
         margin: f64,
+        size: f64,
     ) -> Vec<Carver> {
         let mut found = Vec::new();
         for (at, entry) in self.entries.iter().enumerate() {
             let kind = entry.kind.as_ref();
-            if kind.effect() != Effect::Carve || !kind.seen_at(margin) {
+            if kind.effect() != Effect::Carve || !kind.seen_at(size) {
+                continue;
+            }
+            // Where the kind it cuts is not allowed within reach of the box it has no shape here.
+            if entry.allowed.made()
+                && !entry
+                    .allowed
+                    .near_box(map, low, high, kind.reach_aside() + margin)
+            {
                 continue;
             }
             let band = kind.band();
@@ -762,6 +821,9 @@ impl Formations {
             kind.effect() == Effect::Carve
                 && shallowest < below
                 && (highest >= sea_level || above > 0.0)
+                && (!e.allowed.made()
+                    || e.allowed
+                        .near_box(map, low, high, kind.reach_aside() + margin))
                 && kind.touches(self.context(map, at), low, high, margin)
         })
     }
@@ -771,10 +833,9 @@ impl Formations {
     /// a kind's reach above the map's elevation and its reach to the side, so that the box grown by
     /// it holds both the ground that a shape stands on, which it overhangs, and its top.
     pub fn reach_over(&self, map: &WorldMap, low: [f64; 3], high: [f64; 3]) -> f64 {
-        let corners = box_corners(low, high);
         (self.entries.iter())
             .filter(|e| e.kind.effect() == Effect::Add)
-            .filter(|e| e.allowed.near(map, &corners, e.kind.reach_aside()))
+            .filter(|e| e.allowed.near_box(map, low, high, e.kind.reach_aside()))
             .map(|e| e.kind.reach_above().max(e.kind.reach_aside()))
             .fold(0.0, f64::max)
     }
@@ -812,7 +873,19 @@ enum Near {
 /// not known and the kind is taken to be allowed: a wider bound is a bound still. No directions
 /// are over no texel.
 fn texels_near(map: &WorldMap, directions: &[[f64; 3]], grow: f64) -> Near {
-    let size = map.size() as i32;
+    texels_of(map, hull_of(map, directions), grow)
+}
+
+/// Where the hull of some directions is on the map: the face and its range of positions in texels
+/// on each axis, or that it is on more than one face, or that there are none.
+#[derive(Clone, Copy, PartialEq)]
+enum Hull {
+    Empty,
+    Across,
+    On(usize, (f64, f64), (f64, f64)),
+}
+
+fn hull_of(map: &WorldMap, directions: &[[f64; 3]]) -> Hull {
     let mut face = None;
     let (mut x, mut y) = (
         (f64::INFINITY, f64::NEG_INFINITY),
@@ -821,13 +894,48 @@ fn texels_near(map: &WorldMap, directions: &[[f64; 3]], grow: f64) -> Near {
     for &d in directions {
         let (f, px, py) = map.position_of(d);
         if *face.get_or_insert(f) != f {
-            return Near::Unknown(true);
+            return Hull::Across;
         }
         x = (x.0.min(px), x.1.max(px));
         y = (y.0.min(py), y.1.max(py));
     }
-    let Some(face) = face else {
-        return Near::Unknown(false);
+    match face {
+        Some(face) => Hull::On(face, x, y),
+        None => Hull::Empty,
+    }
+}
+
+/// [`hull_of`] the corners of the box from `low` to `high`, the last one kept on this thread: a
+/// brick asks the Formations a few times about the same box (the added kinds, the carving kinds, the
+/// reach), and each of the kinds reads the same eight positions on the map.
+fn hull_of_box(map: &WorldMap, low: [f64; 3], high: [f64; 3]) -> Hull {
+    type Key = (u32, [f64; 3], [f64; 3]);
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(Key, Hull)>> = const { std::cell::Cell::new(None) };
+    }
+    let key = (map.size(), low, high);
+    if let Some((k, hull)) = LAST.with(|c| c.get())
+        && k == key
+    {
+        return hull;
+    }
+    // A point is its own hull: one position and not eight.
+    let hull = if low == high {
+        hull_of(map, &[low])
+    } else {
+        hull_of(map, &box_corners(low, high))
+    };
+    LAST.with(|c| c.set(Some((key, hull))));
+    hull
+}
+
+/// The texels that a place within `grow` Voxels of a hull can be over ([`texels_near`]).
+fn texels_of(map: &WorldMap, hull: Hull, grow: f64) -> Near {
+    let size = map.size() as i32;
+    let (face, x, y) = match hull {
+        Hull::Across => return Near::Unknown(true),
+        Hull::Empty => return Near::Unknown(false),
+        Hull::On(face, x, y) => (face, x, y),
     };
     let edge = TEXEL_EDGE * f64::from(map.radius()) / f64::from(size);
     let margin = (grow / edge).ceil() + 1.0;
@@ -835,7 +943,9 @@ fn texels_near(map: &WorldMap, directions: &[[f64; 3]], grow: f64) -> Near {
     let (j0, j1) = ((y.0 - margin).floor() as i32, (y.1 + margin).floor() as i32);
     // A box wider than the limit is not read texel by texel: the scan is of its width squared, and
     // the answer that holds for any map is "allowed".
-    if i1 - i0 >= MAX_BOX_TEXELS || j1 - j0 >= MAX_BOX_TEXELS {
+    if i64::from(i1) - i64::from(i0) >= i64::from(MAX_BOX_TEXELS)
+        || i64::from(j1) - i64::from(j0) >= i64::from(MAX_BOX_TEXELS)
+    {
         return Near::Unknown(true);
     }
     if i0 < 0 || j0 < 0 || i1 >= size || j1 >= size {

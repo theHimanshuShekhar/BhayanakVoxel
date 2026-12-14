@@ -846,6 +846,224 @@ fn a_leaning_cliff_agrees_in_volume_between_levels() {
     }
 }
 
+/// The volume, in Voxels cubed, that `inside` says a shape has, counted on lattices of `size` Voxels in
+/// the box of `half` round `centre`.
+fn volume_of(centre: [f64; 3], half: f64, size: f64, inside: impl FnMut([f64; 3]) -> bool) -> f64 {
+    count_lattice(centre, half, size, inside) as f64 * (size * size * size)
+}
+
+/// What a lattice of `size` Voxels sees of a shape that has `truth` Voxels cubed (counted finely): it
+/// is there once it has a few Voxels' volume (one of about 1 is a toss of where the lattice falls), and
+/// within 1.5x of the truth once it has dozens of them (a count of a few is a dice throw, which the 1.5x
+/// rule of a thin shape never was about).
+fn assert_volume_agrees(level: usize, size: f64, truth: f64, seen: f64, what: &str) {
+    let voxels = truth / (size * size * size);
+    let ratio = seen / truth;
+    eprintln!("{what}, level {level}: {voxels:.0} Voxels of volume, x{ratio:.2}");
+    if voxels >= 4.0 {
+        assert!(
+            seen > 0.0,
+            "{what} is gone at level {level} ({voxels:.1} Voxels of volume)"
+        );
+    }
+    if voxels >= 40.0 {
+        assert!(
+            (1.0 / 1.5..=1.5).contains(&ratio),
+            "{what} at level {level}: volume x{ratio}"
+        );
+    }
+}
+
+#[test]
+fn the_tallest_and_the_longest_slabs_keep_their_volume_to_the_last_level_they_are_asked_for() {
+    // A leaning cliff at 4 Voxels across or more agrees with the finest level, and below that in
+    // volume within 1.5x, until it is a few Voxels of volume: `seen_at` is the volume of the
+    // biggest slab, so that the big ones do not vanish at level 10 (the review of #302).
+    let all = slabs();
+    let tall = all
+        .iter()
+        .max_by(|a, b| a.height.total_cmp(&b.height))
+        .unwrap();
+    let long = all
+        .iter()
+        .max_by(|a, b| a.half_length.total_cmp(&b.half_length))
+        .unwrap();
+    let kind = slab_kind();
+    let mut last_level = 0;
+    for (what, s) in [("tallest slab", tall), ("longest slab", long)] {
+        let middle = std::array::from_fn(|k| s.anchor[k] + s.up[k] * s.height / 2.0);
+        let half = 1.1 * (s.height.max(s.half_length) + s.lean);
+        // Truth at a size that the box is a few hundred cells across.
+        let fine = (2.0 * half / 300.0).ceil().max(8.0);
+        let truth = volume_of(middle, half, fine, |p| s.covers(seed(), p, 0.0, &mut None));
+        for level in 5..=11usize {
+            let size = f64::from(1u32 << level);
+            if !kind.seen_at(size) {
+                break;
+            }
+            last_level = last_level.max(level);
+            let seen = volume_of(middle, half, size, |p| s.covers(seed(), p, 0.0, &mut None));
+            assert_volume_agrees(
+                level,
+                size,
+                truth,
+                seen,
+                &format!("{what} {:.0} m", m(s.height)),
+            );
+        }
+    }
+    // The levels where a slab is asked for go up to the biggest one's volume: 10 and not 7.
+    assert_eq!(last_level, 10);
+}
+
+#[test]
+fn the_biggest_fins_keep_their_volume_to_the_last_level_they_are_asked_for() {
+    let (_, fins) = arch_sites();
+    let kind = arches_kind();
+    let tall = fins
+        .iter()
+        .map(|(f, _)| f)
+        .max_by(|a, b| a.height.total_cmp(&b.height))
+        .unwrap();
+    let long = fins
+        .iter()
+        .map(|(f, _)| f)
+        .max_by(|a, b| a.half_length.total_cmp(&b.half_length))
+        .unwrap();
+    let mut last_level = 0;
+    for (what, f) in [("tallest fin", tall), ("longest fin", long)] {
+        let middle = std::array::from_fn(|k| f.frame.origin[k] + f.frame.u[k] * f.height / 2.0);
+        let half = 1.1 * f.height.max(f.half_length);
+        let fine = (2.0 * half / 300.0).ceil().max(4.0);
+        let truth = volume_of(middle, half, fine, |p| f.covers(seed(), p, 0.0, &mut None));
+        for level in 4..=11usize {
+            let size = f64::from(1u32 << level);
+            if !kind.seen_at(size) {
+                break;
+            }
+            last_level = last_level.max(level);
+            let seen = volume_of(middle, half, size, |p| f.covers(seed(), p, 0.0, &mut None));
+            assert_volume_agrees(
+                level,
+                size,
+                truth,
+                seen,
+                &format!("{what} {:.0} m", m(f.height)),
+            );
+        }
+    }
+    assert_eq!(last_level, 10);
+}
+
+#[test]
+fn bricks_agree_with_sampling_at_the_coarse_levels_over_the_tall_shapes() {
+    // The tall shapes' bricks at levels 7 to 10, where the sky shortcut, `GroundBounds` and the
+    // added shapes' search are on boxes of a few hundred metres to 8 km: what the Voxels sampled
+    // one at a time say, for the tallest of each kind that has a lasting shape there.
+    let planet = standing_planet();
+    let mut tall: Vec<([f64; 3], f64)> = Vec::new();
+    let top = |anchor: [f64; 3], up: [f64; 3], height: f64| -> [f64; 3] {
+        std::array::from_fn(|k| anchor[k] + up[k] * height / 2.0)
+    };
+    let mut spires: Vec<&Spire> = land_spires().1.iter().flatten().collect();
+    spires.sort_by(|a, b| b.height.total_cmp(&a.height));
+    for s in spires.into_iter().take(3) {
+        tall.push((top(s.anchor, s.up, s.height), s.height));
+    }
+    let slab = slabs()
+        .iter()
+        .max_by(|a, b| a.height.total_cmp(&b.height))
+        .unwrap();
+    tall.push((top(slab.anchor, slab.up, slab.height), slab.height));
+    let (_, fins) = arch_sites();
+    let fin = fins
+        .iter()
+        .map(|(f, _)| f)
+        .max_by(|a, b| a.height.total_cmp(&b.height))
+        .unwrap();
+    tall.push((top(fin.frame.origin, fin.frame.u, fin.height), fin.height));
+    let mut with_shape = [0usize; 4];
+    for (n, &(centre, height)) in tall.iter().enumerate() {
+        for (k, seen) in with_shape.iter_mut().enumerate() {
+            let level = 7 + k;
+            let size = f64::from(1u32 << level);
+            for coord in bricks_near(centre, height.max(4.0 * size), level, 6, 0x70 + n as u64) {
+                let brick = planet.terrain(level, coord);
+                let samples = Samples::new(level, coord);
+                for z in 0..8u8 {
+                    for y in 0..8u8 {
+                        for x in 0..8u8 {
+                            let p = samples.at([x, y, z]);
+                            let want = planet.terrain_sized(p, samples.size);
+                            assert_eq!(
+                                brick.get([x, y, z]).is_some(),
+                                want.is_some(),
+                                "level {level} {coord:?} {x},{y},{z} (shape {n})"
+                            );
+                            if want.is_some() && base().terrain_sized(p, samples.size).is_none() {
+                                *seen += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The shapes' own Voxels were in the bricks that were compared (at level 10 a few).
+    assert!(with_shape[..3].iter().all(|&n| n > 5), "{with_shape:?}");
+}
+
+fn nowhere(_: &Ground<'_>, _: &'static str) -> f64 {
+    0.0
+}
+
+#[test]
+fn the_windows_are_asked_for_only_where_the_arches_are_allowed() {
+    // The windows are cut in the arches' fins (`Kind::allowed_as`): where the map allows no arch,
+    // the carvers' search does not have them (the review of #302: its cost on every brick).
+    let map = planet().map();
+    let windowed = |arches: fn(&Ground<'_>, &'static str) -> f64| {
+        Planet::from_shared_map(planet().shared_map())
+            .without_plants()
+            .with_formations(vec![
+                Arc::new(Arches::new().with_rule(arches)),
+                Arc::new(Windows::new().with_rule(on_land_or_shallows)),
+            ])
+    };
+    let (without, with) = (windowed(nowhere), windowed(on_land_or_shallows));
+    let (_, fins) = arch_sites();
+    let (mut asked, mut skipped) = (0, 0);
+    for (fin, _) in fins.iter().take(20) {
+        let middle: [f64; 3] =
+            std::array::from_fn(|k| fin.frame.origin[k] + fin.frame.u[k] * fin.height / 2.0);
+        let (low, high) = (middle.map(|c| c - 400.0), middle.map(|c| c + 400.0));
+        let base = base()
+            .formations()
+            .carvers_near(map, low, high, 1.0, 1.0)
+            .len();
+        // No arch allowed: the windows' bits are the arches', so they are not near.
+        assert_eq!(
+            without
+                .formations()
+                .carvers_near(map, low, high, 1.0, 1.0)
+                .len(),
+            base
+        );
+        skipped += 1;
+        // Arches allowed: the windows of the fin are in it.
+        let found = with
+            .formations()
+            .carvers_near(map, low, high, 1.0, 1.0)
+            .len();
+        assert!(found >= base, "{found} against {base}");
+        asked += usize::from(found > base);
+    }
+    assert!(
+        asked >= 5 && skipped == 20,
+        "{asked} of the fins' boxes have a window"
+    );
+}
+
 // ---- How many there are ---------------------------------------------------------------------
 
 /// The area of the test Planet, in km².
@@ -869,14 +1087,51 @@ fn density_of(name: &str, sites: usize) -> (f64, f64) {
 
 #[test]
 fn spire_groups_arches_and_slabs_are_as_dense_as_the_terrain_spec_says_where_allowed() {
-    // Spire groups: one every 1 to 2 km where the row's density is 1 (the glacial peaks'): 0.25 to
-    // 1 a km².
-    let spires = Spires::land();
+    // No Biome row of wave 1 lists spires (the catalogue has them in the wave-2 Badlands, #304;
+    // the glacial peaks are leaning cliffs only, owner 2026-12-13), so the map allows them nowhere.
+    assert!(
+        !terrain_planet()
+            .formations
+            .allowed(crate::formation::SPIRES)
+            .unwrap()
+            .anywhere()
+    );
+    // Spire groups where a row would list them at density 1, over all the land: one every 1 to 2 km:
+    // 0.25 to 1 a km².
+    let spires = Spires::land().with_rule(|ground, _| {
+        if ground.texel.elevation >= 0 && ground.texel.family != Family::Ocean {
+            1.0
+        } else {
+            0.0
+        }
+    });
     let groups = cubes_over_the_ground(|p| spires.cell_of(p))
         .into_iter()
         .filter(|&c| !spires.spires_of(at(10), c).is_empty())
         .count();
-    let (per_km2, _) = density_of(crate::formation::SPIRES, groups);
+    let map = planet().map();
+    let land: f64 = (0..6)
+        .map(|face| {
+            (0..map.size())
+                .flat_map(|j| (0..map.size()).map(move |i| (i, j)))
+                .filter(|&(i, j)| {
+                    let t = map.texel(face, i, j);
+                    t.elevation >= 0 && t.family != Family::Ocean
+                })
+                .map(|(i, j)| map.texel_area(i, j))
+                .sum::<f64>()
+        })
+        .sum::<f64>()
+        / (0..6)
+            .map(|_| {
+                (0..map.size())
+                    .flat_map(|j| (0..map.size()).map(move |i| map.texel_area(i, j)))
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+        * planet_km2();
+    let per_km2 = groups as f64 / land;
+    eprintln!("spires: {groups} groups over {land:.0} km² of land: {per_km2:.3} a km²");
     assert!((0.25..=1.0).contains(&per_km2), "{per_km2} groups a km²");
     // Arches and windows: about one site per 10 km².
     let arches = Arches::new();
@@ -939,9 +1194,9 @@ fn sea_stacks_stand_in_the_shallows_beside_a_cliff_coast_and_rise_above_the_wate
 }
 
 #[test]
-fn the_texels_that_allow_a_kind_are_the_ones_it_says_yes_to_and_the_same_at_any_thread_count() {
+fn the_texels_that_allow_a_kind_are_the_ones_it_says_yes_to() {
     // The bits are a serial scan's: the kind's allowance at every texel's middle, with the kind's
-    // cheap test first; and made a row a piece on all the threads, they are the same at any count.
+    // cheap test first. (That they are the same at any thread count is the bricks' hash below.)
     let map = planet().map();
     for kind in crate::formation::standing_kinds() {
         if kind.effect() != Effect::Add {
@@ -960,7 +1215,13 @@ fn the_texels_that_allow_a_kind_are_the_ones_it_says_yes_to_and_the_same_at_any_
             }
         }
         assert_eq!(allowed.count(), count, "{}", kind.name());
-        assert!(allowed.anywhere(), "{} is allowed somewhere", kind.name());
+        // Spires stand in no row of wave 1 (#304 has them).
+        assert_eq!(
+            allowed.anywhere(),
+            kind.name() != crate::formation::SPIRES,
+            "{} is allowed somewhere",
+            kind.name()
+        );
     }
 }
 

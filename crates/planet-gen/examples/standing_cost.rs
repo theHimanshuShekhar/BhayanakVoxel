@@ -9,8 +9,10 @@
 //! shape of it is within the ring's box, makes the ring of bricks of `--reach` Voxels round the ground
 //! there (`Planet::crust_coords`, every `--stride`th), and times `Planet::brick` over it for a Planet
 //! with only that kind and for one with none, back to back, so the difference is the kind's.
-//! The start-up figure is `Planet::with_formations` of all the kinds (the scans of the map that make
-//! `Allowed`), on all the threads (`machine::threads`; `BHAYANAK_PROFILE=low-end` pins four).
+//! The start-up figure is `Planet::from_shared_map` (the game's Planet: `Formations::new` once, with the
+//! caves' tubes and every standing kind: the scans of the map that make `Allowed`) against
+//! `Planet::without_standing_kinds` (the tubes only), on all the threads (`machine::threads`;
+//! `BHAYANAK_PROFILE=low-end` pins four): the difference is the standing kinds' scans.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -56,13 +58,17 @@ fn main() {
     // The start-up cost of the allowances, all the kinds.
     for _ in 0..3 {
         let started = Instant::now();
-        let _ = Planet::from_shared_map(map.clone()).with_formations(formation::standing_kinds());
+        let _ = Planet::without_standing_kinds(map.clone());
+        let tubes = started.elapsed();
+        let started = Instant::now();
+        let _ = Planet::from_shared_map(map.clone());
+        let all = started.elapsed();
         println!(
-            "with_formations (all the standing kinds): {:.2?}",
-            started.elapsed()
+            "Formations::new: tubes only {tubes:.2?}, with all the standing kinds {all:.2?} (the kinds' scans {:.2?})",
+            all.saturating_sub(tubes)
         );
     }
-    let bare = Planet::from_shared_map(map.clone()).with_formations(Vec::new());
+    let bare = Planet::without_standing_kinds(map.clone());
     let sets: [Set; 4] = [
         (
             "spires",
@@ -90,7 +96,8 @@ fn main() {
     ];
     println!("kind            bricks   base us   with us   extra us   per cent");
     for (label, kinds, name) in sets {
-        let planet = Planet::from_shared_map(map.clone()).with_formations(kinds);
+        // The tubes and this kind only: `Planet::with_formations` on the bare Planet (one scan).
+        let planet = Planet::without_standing_kinds(map.clone()).with_formations(kinds);
         let mut found = Vec::new();
         'scan: for face in 0..6 {
             for j in (0..size).step_by(8) {

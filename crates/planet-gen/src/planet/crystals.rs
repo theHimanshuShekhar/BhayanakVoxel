@@ -670,7 +670,9 @@ impl Planet {
             return ground;
         }
         let half = (size - 1.0) / 2.0;
-        let carvers = self.formations.carvers_near(&self.map, point, point, 1.0);
+        let carvers = self
+            .formations
+            .carvers_near(&self.map, point, point, 1.0, 1.0);
         if !carvers.is_empty() && self.carved(point, half, &carvers, &mut None) {
             return None;
         }

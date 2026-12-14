@@ -289,12 +289,11 @@ fn sea_stripes(image: &Image) -> f64 {
 fn the_landscape_from_the_ground_500_m_and_20_km_matches_the_approved_images() {
     // The ground these tests were fitted to: without the standing Formations (#302), whose rule moves
     // the test Planet's Spawn off a cliff coast. The tour and the Planet tests have them.
-    let planet = Planet::new(WorldMap::with_radius(
+    let planet = Planet::without_standing_kinds(WorldMap::with_radius(
         crate::SEED,
         TEST_MAP_SIZE,
         TEST_RADIUS,
-    ))
-    .with_formations(Vec::new());
+    ));
     let images = render(&planet);
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
     let out = std::env::temp_dir().join(format!("landscape-{}", std::process::id()));

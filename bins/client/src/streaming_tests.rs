@@ -42,9 +42,7 @@ fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
     PLANET.get_or_init(|| {
         // Without the standing Formations (#302), whose rule moves the Spawn off a cliff coast.
-        Planet::new(WorldMap::for_tests(SEED))
-            .without_plants()
-            .with_formations(Vec::new())
+        Planet::without_standing_kinds(WorldMap::for_tests(SEED)).without_plants()
     })
 }
 

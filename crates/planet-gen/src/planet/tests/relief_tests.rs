@@ -122,7 +122,8 @@ fn what_is_derived_from_the_range_follows_the_relief() {
         let relief = planet.map().relief();
         assert_eq!(
             planet.max_radius(),
-            max_radius_for(TEST_RADIUS, relief),
+            // The highest ground, and the reach of the tallest Formation that the map allows (#302).
+            max_radius_for(TEST_RADIUS, relief) + planet.formations().largest_reach().ceil() as i32,
             "the highest radius"
         );
         assert_eq!(
@@ -131,16 +132,18 @@ fn what_is_derived_from_the_range_follows_the_relief() {
             "the interior's radius"
         );
     }
-    // 6 km higher and 3 km lower than the Planet of the old relief, to the Voxel.
+    // 6 km higher and 3 km lower than the Planet of the old relief, to the Voxel (the highest
+    // ground: the Formations' reach is over it).
+    let ground = |p: &Planet| p.max_radius() - p.formations().largest_reach().ceil() as i32;
     let old = short.map().relief();
-    assert_eq!(default.max_radius() - short.max_radius(), PEAK - old.peak);
+    assert_eq!(ground(default) - ground(short), PEAK - old.peak);
     assert_eq!(
         short.interior_radius() - default.interior_radius(),
         TRENCH - old.trench
     );
     assert_eq!(default.molten_radius(), short.molten_radius());
     // The default Planet's are the constants' own.
-    assert_eq!(default.max_radius(), max_radius(TEST_RADIUS));
+    assert_eq!(ground(default), max_radius(TEST_RADIUS));
     assert_eq!(default.interior_radius(), interior_radius(TEST_RADIUS));
     // No ground is above the highest radius, or below the interior's, at the extremes of the map.
     let sea = default.sea_radius();
