@@ -526,8 +526,7 @@ fn place_edit_and_compare(
                 for dy in 0..2 {
                     for dz in 0..2 {
                         let at = VoxelCoord([base[0] + dx, base[1] + dy, base[2] + dz]);
-                        let above =
-                            VoxelCoord([base[0] + dx, base[1] + 2 + dy, base[2] + dz]);
+                        let above = VoxelCoord([base[0] + dx, base[1] + 2 + dy, base[2] + dz]);
                         store.set(at, None);
                         store.set(above, Some(material));
                         changed.insert(at.brick());
@@ -622,9 +621,12 @@ fn an_edit_near_the_camera_rebuilds_only_the_groups_it_touched_and_the_hardware_
 /// update is `none` and the rays hit the ground under the block.
 #[test]
 fn an_edit_in_place_at_a_coarse_level_makes_its_group_again() {
-    let Some((patch, update, total)) =
-        place_edit_and_compare([0.0, 1565.0, 0.0], (100, 100), Edit::Swap, Grouping::default())
-    else {
+    let Some((patch, update, total)) = place_edit_and_compare(
+        [0.0, 1565.0, 0.0],
+        (100, 100),
+        Edit::Swap,
+        Grouping::default(),
+    ) else {
         return;
     };
     assert!(

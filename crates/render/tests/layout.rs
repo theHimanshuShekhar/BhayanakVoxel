@@ -237,9 +237,7 @@ fn brick_len(bricks: &[u32], entry: usize) -> usize {
             .sum();
         (count * header_bits(header) as usize).div_ceil(32)
     };
-    17 + palette_len.div_ceil(2)
-        + index_words
-        + usize::from(header_has_water(header))
+    17 + palette_len.div_ceil(2) + index_words + usize::from(header_has_water(header))
 }
 
 /// Fails unless `copy` shows what `scene` shows: the same header, regions and table, and the same

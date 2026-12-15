@@ -1073,3 +1073,29 @@ What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB
 - **Not cheap, on the follow-up list (owner decides):**
   - **Tighter bounds for the trees' pre-check**: the ridged layer's `REACH` is the sum of the strongest preset's amplitudes (72.1 m); the plants' bounds could read the preset's own (the `mild` and `medium` ones are 16 m and 47 m) or, better, the amplitude at the slope and height of the box (the layer's strength is 0 below a slope of 0.03 and a height of 100 m), which would take back most of the +7% on gentle ground. Not done: it changes what a box says it holds and so needs ADR 0012's proof again.
   - **The thermal pass's extra 1.2 s** (2.2 s on the low end): not profiled, no idea yet whether it can be cut; the pass keeps 10 to 12 CPUs busy, so the cost is work and not idle threads.
+
+## Sparse brick index (#380)
+
+What it costs, and what is not cheap. The `Scene` mixed-brick record keeps palette indices only for set Voxels, in occupancy-mask order (a Voxel's slot is the popcount of the mask bits before it), and a brick whose palette has one entry (one Material plus air, or a one-Material brick carrying a water entry) stores no index words at all. The CPU `BrickStore`/`BrickView` and the tracer's CPU reference use the same sparse layout; the compute and hardware ray-query shaders rank the hit Voxel by popcount and skip the index read for a one-entry palette (`trace.wgsl` `mixed_material`, `water_entry`). The generator's Voxels, Materials and `GENERATOR_VERSION` are untouched: `planet-gen`'s golden hashes pass unchanged.
+
+- **Measured on the dev box** (12 threads, 16 GB, shared with other work; release; the test Planet's Temperate forest, `cargo test --release -p render --test streaming print_the_scenes -- --ignored --nocapture`, baseline `c0728e7c` against the head): scene words per level, and the scene's used size, at 4 m and 50 m above the ground, with the plants and cover and without them. The brick counts and refs are identical before and after; only the words change. Words are 32-bit.
+
+| level | with plants, 4 m: before -> after (change) | without plants, 4 m: before -> after (change) |
+|---|---|---|
+| 0 | 132 515 -> 84 402 (-36.3%) | 45 016 -> 34 559 (-23.2%) |
+| 1 | 171 085 -> 115 047 (-32.8%) | 48 280 -> 39 486 (-18.2%) |
+| 2 | 210 743 -> 136 662 (-35.2%) | 41 752 -> 33 695 (-19.3%) |
+| 3 | 200 220 -> 138 334 (-30.9%) | 45 934 -> 37 924 (-17.4%) |
+| 4 | 187 835 -> 130 955 (-30.3%) | 63 410 -> 54 854 (-13.5%) |
+| 5 | 173 915 -> 120 242 (-30.9%) | 71 162 -> 60 065 (-15.6%) |
+| 6 | 144 436 -> 104 656 (-27.5%) | 72 267 -> 59 031 (-18.3%) |
+| 7 | 130 831 -> 98 329 (-24.8%) | 90 745 -> 74 480 (-17.9%) |
+| 8 | 106 779 -> 80 017 (-25.1%) | 88 115 -> 66 535 (-24.5%) |
+| 9 | 88 610 -> 60 995 (-31.2%) | 87 983 -> 60 960 (-30.7%) |
+| scene, used | 7 968 KiB -> 5 668 KiB (-28.9%) | 4 383 KiB -> 3 428 KiB (-21.8%) |
+
+At 50 m over the same forest the scene's used size is 5 574 KiB -> 4 037 KiB (-27.6%) with the plants and 3 668 KiB -> 2 844 KiB (-22.5%) without them. This is the #376 probe's model on a test Planet view, not the client's real-time 4090 peak: the 4090's `--streaming --real-time` `scene_used_peak_mib` is the orchestrator's measurement (640.0 MiB on `632d1e1`; 646 MiB with the cover; if it drops under 512 MiB the 512 limit can be proposed to be restored). `--profile low-end` was not measured here beyond the test Planet and the lavapipe tests.
+
+- **GPU, per hit in a mixed brick:** the compute DDA and the hardware ray-query DDA both pay one rank calculation in `mixed_material` (one popcount of the lower bits of the hit's mask word plus a popcount of the mask words before it, up to 15 words), and `water_entry` sums the 16 mask words for a brick with a water entry; a one-palette brick returns after one palette read. That extra ALU work on the walk is the cost the `needs-benchmark` 4090 run measures (`primary`, `water`, `reference`, `shadows`, `gi` timings against `main`). No GPU timing was run here (no 4090).
+- **CPU:** the brick store's sparse indices shift their packed slots when a Voxel is added or removed below existing slots (at most 512 entries), and `Scene::mixed_words`/`encode_mixed` count mask bits when packing a brick. The generator is unchanged (`planet-gen` golden passes); its build loop sets Voxels in rank order, so the packed slots append without shifting. On the test Planet the probe's scene-thread work is the same brick count, with about a fifth to a third fewer words to pack and upload.
+- **Follow-ups, not cheap:** the short-term rank popcount on every mixed-brick hit is not cached across the walk (a running rank in `walk_brick` would avoid the per-hit popcount at the next brick if a profile shows it); the 4090's scene peak, low-end profile and pass timings are still to be measured; the earlier #205 table's estimates are superseded by the measured figures above.
