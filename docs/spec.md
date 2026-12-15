@@ -1,6 +1,6 @@
 # Vertical-slice spec: BhayanakVoxel
 
-This spec is where the [wayfinder map](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/1) ends. It lives in this file and changes only by PR; [#21](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/21) points here. It was reshaped by the plan review of 2026-11-10 (ADRs 0008–0010) and the game-direction review of 2026-11-11 (ADR 0011, M6–M8). Since then it has followed the owner's decisions on the tracking issue [#41](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/41) (the M1a-2 order, last brought up to date on 2026-11-28), on the terrain map [#238](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/238) (ADR 0012) and on survival (M7).
+This spec is where the [wayfinder map](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/1) ends. It lives in this file and changes only by PR; [#21](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/21) points here. It was reshaped by the plan review of 2026-11-10 (ADRs 0008–0010) and the game-direction review of 2026-11-11 (ADR 0011, M6–M8). Since then it has followed the owner's decisions on the tracking issue [#41](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/41) (the M1a-2 order, last brought up to date on 2026-11-28), on the terrain map [#238](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/238) (ADR 0012) and on survival (M7). The PlanetSmith scope session of 2026-12-15 (ADR 0015) set the Planets' size, the solar system and what follows the slice.
 
 - **Vocabulary:** [`CONTEXT.md`](../CONTEXT.md)
 - **Architecture decisions:** [`docs/adr/`](adr/)
@@ -10,11 +10,11 @@ Break this spec into build tickets with `/to-tickets`, one Milestone at a time.
 
 ## What we're building
 
-BhayanakVoxel is a hobby / tech-demo voxel game. It has one fully voxel, editable, spherical **Planet**, **320 km in radius** (ADR 0008, was 16 km), made of **5 cm Voxels** (ADR 0007, was 10 cm). Lighting is path-traced, inspired by John Lin's *Crystal Islands*. The **Zoom** runs continuously from first person out to the whole Planet as a small disc. The game targets native desktop (Windows and Linux, Vulkan). It ends up as dedicated-server multiplayer for dozens of players, with **Debris** and **Fluids**.
+BhayanakVoxel is a hobby / tech-demo voxel game. Its **Planets** are fully voxel, editable and spherical, made of **5 cm Voxels** (ADR 0007, was 10 cm). The home **Planet** is **100 km in radius** on the showcase's pinned seed (ADR 0015; it was 320 km, ADR 0008, and 16 km before that). Every Planet is generated procedurally and randomised per save, with a radius between 50 and 200 km, and a save ends up as a **Solar system** of them. Lighting is path-traced, inspired by John Lin's *Crystal Islands*. The **Zoom** runs continuously from first person out to the whole Planet as a small disc. The game targets native desktop (Windows and Linux, Vulkan). It ends up as dedicated-server multiplayer, designed for 100 or more players on one shared save and shipped for 16, with **Debris** and **Fluids**.
 
-**What the game is** (decided 2026-11-11). The Vertical slice is a shared creative sandbox: shape the Planet with Brushes and build on it with **Pieces**, with friends, with free Materials and no rules. The headline is the Planet itself: its scale, its Zoom and its look. After the slice it grows, in this order, into moving Pieces, survival with Tools, and a solar system of Planets (see *After the Vertical slice*).
+**What the game is** (decided 2026-11-11). The Vertical slice is a shared creative sandbox: shape the Planet with Brushes and build on it with **Pieces**, with friends, with free Materials and no rules. The headline is the Planet itself: its scale, its Zoom and its look. After the slice it grows, in this order, into moving Pieces, survival with Tools and creatures, and a solar system of 4 to 7 Planets reached by rocket (see *After the Vertical slice*).
 
-**The experience target** (owner, 2026-12-11). PlanetSmith by Incandescent Games, ["Infinite Draw Distance on a Planet Made of Hexagons"](https://www.youtube.com/watch?v=nq_bgU5cJmM), is the reference for how the game feels to move through. The owner: "I love the look of this game and the seemless camera from space at planet scale down to ground level", and "Almost exactly (bar visual look) what I am envisioning for our project". The target is one whole Planet seen from space, a seamless camera down to ground level, and infinite draw distance, with distant forests still reading as trees (see *Dense vegetation* in M1b-1). It is not the art reference: our look stays hazy, soft and pastel (#135, the art direction in M1b-1). Nothing of its art, hexagons or names is copied. Notes on the video are in [`INSPIRATION.md`](../INSPIRATION.md).
+**The experience target** (owner, 2026-12-11). PlanetSmith by Incandescent Games, ["Infinite Draw Distance on a Planet Made of Hexagons"](https://www.youtube.com/watch?v=nq_bgU5cJmM), is the reference for how the game feels to move through. The owner: "I love the look of this game and the seemless camera from space at planet scale down to ground level", and "Almost exactly (bar visual look) what I am envisioning for our project". The target is one whole Planet seen from space, a seamless camera down to ground level, and infinite draw distance, with distant forests still reading as trees (see *Dense vegetation* in M1b-1). It is not the art reference: our look stays hazy, soft and pastel (#135, the art direction in M1b-1). Nothing of its art, hexagons or names is copied. Notes on the video are in [`INSPIRATION.md`](../INSPIRATION.md). **Its scope is the target too** (2026-12-15): Planets seen from orbit to the ground, Climate and Biomes, building and survival, multiplayer, and rockets to the other Planets of a solar system. The art and the implementation are our own. How the project stood against that vision on 2026-12-15, and what we decided about each gap, is in [`vision-review-2026-12-15.md`](vision-review-2026-12-15.md).
 
 - **Who builds it:** AI agents write most of the code. The dev, a graphics beginner, steers, reviews, playtests and merges.
 - **Reference hardware:** M0–M4 target an **RTX 4090** at 1440p60. M5 brings the game down to RTX 3060 / RX 6700-class cards.
@@ -24,10 +24,10 @@ BhayanakVoxel is a hobby / tech-demo voxel game. It has one fully voxel, editabl
 | Area | Decision | Detail |
 |---|---|---|
 | Engine | Custom **Rust + wgpu** engine, wgpu version pinned, **Vulkan only**, WGSL shaders. A Cargo workspace with the crates `brick-store`, `machine`, `materials`, `planet-gen`, `prefetch-sim`, `sim`, `net` and `render`, plus `client` and `server` binaries (the server never links wgpu). Plain structs, no ECS. The game uses the whole machine, scaled both ways: budgets come from the machine with a floor and a ceiling, the low-end floor being 4 threads, 8 GB RAM, 4 GB VRAM and no ray queries (`--profile low-end`); see `AGENTS.md` and #264. | [ADR 0001](https://github.com/theHimanshuShekhar/bhayanakvoxel/blob/main/docs/adr/0001-custom-engine-rust-wgpu.md), [Choose engine foundation & language](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/7) |
-| Planet | 5 cm Voxels (ADR 0007, #147; was 10 cm), a **320 km radius** (ADR 0008; was ~16 km), diggable to the core, fixed 9.8 m/s² gravity toward the centre. The Zoom reaches ~20 R (6,400 km). One seeded world spawn where every character starts; no travel aid beyond walking and flying. Integer Voxel coordinates, f64 simulation positions, camera-relative f32 on the GPU. | [Choose Voxel size & Planet radius](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/8), [Research: spherical voxel Planets](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/4) |
+| Planet | 5 cm Voxels (ADR 0007, #147; was 10 cm), a radius **between 50 and 200 km drawn per save**, the home Planet **100 km** on the pinned seed (ADR 0015; was 320 km, ADR 0008, and ~16 km before that), diggable to the core, fixed 9.8 m/s² gravity toward the centre. The Zoom reaches ~20 R. One Spawn, the best spot the seed offers, where every character starts. In the slice no travel aid beyond walking and flying; Waystones come after it, on the same Planet. Integer Voxel coordinates, f64 simulation positions, camera-relative f32 on the GPU. | [Choose Voxel size & Planet radius](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/8), [Research: spherical voxel Planets](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/4) |
 | Storage and LOD | Sparse **8³ bricks**: an occupancy mask plus palette-compressed 16-bit Materials. Unedited bricks are a regenerable cache; edited bricks persist. **All-voxel LOD rings to orbit** using majority downsampling, with Edits propagated to every level. The LOD band distance shrinks with camera speed, so a fast camera draws coarser levels (ADR 0009). | [ADR 0002](adr/0002-brick-store-all-voxel-lod.md), [ADR 0009](adr/0009-speed-scaled-lod.md), [Choose voxel data structure & LOD scheme](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/9) |
 | Rendering | One `trace()` function with two backends; every lighting pass is built on it. **Hardware RT** (wgpu ray queries over brick AABBs) is the default where the adapter has them, since 2026-11-27 (#50, #236; ADR 0001's amendments); the **compute DDA** is the player's setting and the fallback. 1-bounce GI plus a world-space radiance cache. Emissives, glossy reflections, glass, volumetrics, and a Hillaire atmosphere. Tracing at half resolution per axis, followed by our own WGSL denoiser (temporal accumulation, then A-SVGF, #55) and TAAU. A reference path-tracer mode. **≈ 8.6 ms of GPU work on the 4090.** | [Choose lighting & rendering pipeline](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/10), [Research: voxel path tracing](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/5) |
-| Terrain | Earth-like with fantasy accents. ~50% ocean, peaks to 8 km and trenches to 4 km (a 12 km column, #287), 4 biomes, dense vegetation, rivers and lakes, caves to ~300 m, a molten core. A **precomputed per-seed cube-sphere world map** that is coarse (~240 m a texel: continents, climate, biomes, large drainage), with everything finer made by deterministic functions at generation, then per-brick generation at any LOD. Relief, caves and strata are in metres and continents have a fixed size in km, so a bigger Planet has more of them (ADR 0008). Deterministic on the CPU. This row is the generator as built; the terrain map [#238](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/238) is replacing it in place (a Relief plus Formations, ADR 0012), and [`docs/terrain.md`](terrain.md) is its spec, with the new numbers and the build tickets. | [Choose terrain generation for M1](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/14), [Research: bit-identical Planet generation](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/12) |
+| Terrain | Earth-like with fantasy accents. ~50% ocean, peaks to 8 km and trenches to 4 km (a 12 km column, #287), 4 biomes, dense vegetation, rivers and lakes, caves to ~300 m, a molten core. A **precomputed per-seed cube-sphere world map** that is coarse (~77 m a texel at 100 km, following the radius: continents, climate, biomes, large drainage), with everything finer made by deterministic functions at generation, then per-brick generation at any LOD. Trees, caves, strata, river widths and Formations are in metres; continent size, peak height and the Climate's bands scale gently with the radius, clamped (ADR 0015). Deterministic on the CPU. This row is the generator as built; the terrain map [#238](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/238) is replacing it in place (a Relief plus Formations, ADR 0012), and [`docs/terrain.md`](terrain.md) is its spec, with the new numbers and the build tickets. | [Choose terrain generation for M1](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/14), [Research: bit-identical Planet generation](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/12) |
 | Materials and Edits | A creative palette of 63 data-defined Materials (`crates/materials/materials.toml`; ~55 when #15 was decided) with PBR and physical properties. Sphere, cube and cylinder Brushes up to ~4 m, plus smooth/flatten. Local-tangent snapping. Hardness-timed digging. **Pieces**: 1 m ready-made Voxel models placed in one Edit, which become ordinary Voxels and line up with their neighbours (ADR 0011). | [ADR 0011](adr/0011-pieces-are-stamped-voxels.md), [Choose M1 Materials & Edit tools](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/15) |
 | Player | Walk, run, crouch, jump, swim, stamina-limited climbing, and fly up to 50 m/s. The capsule sweeps against Voxels, with the same code on client and server. Over-shoulder third person. Zoom by scroll or a cinematic key. A voxel humanoid avatar. | [Choose character controller, camera & Zoom control](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/16) |
 | Network | **Clients generate terrain; the server replicates only ~24 B Edit operations Planet-wide.** The server is authoritative at 60 Hz. The transport is **iroh if its prototype passes, otherwise renet** (decided 2026-11-11, ADR 0003 as amended); the `net` crate hides it behind the message protocol. Join and brick-hash checks. Single-player runs the real server in-process over a loopback. | [ADR 0003](https://github.com/theHimanshuShekhar/bhayanakvoxel/blob/main/docs/adr/0003-client-generated-terrain-edit-ops.md), [Choose network architecture](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/11) |
@@ -72,7 +72,7 @@ Every Milestone is **done** only when all of the following hold:
   - The world-map pass: elevation, erosion, biomes and sea level.
   - Core terrain: 4 biomes, caves and overhangs, strata and the core, oceans as static water.
   - **Coarse LOD generation to orbit.**
-  - The 320 km Planet: coarse world map, detail at generation, fixed-size continents (ADR 0008).
+  - The Planet at its size: coarse world map, detail at generation (ADR 0008), and since ADR 0015 a 100 km home Planet on the pinned seed, a seed and a radius of 50 to 200 km drawn on each launch, and radius-aware continents, peaks and Climate bands. The shrink (#397) lands before the visual showcase, after #394, #392 and #362 merge.
 - **Rendering**
   - The brick LOD rings, the 360° shell and the Guard (ADR 0004), and speed-scaled LOD (ADR 0009).
   - The hardware RT `trace()` (#50): the default where the adapter has ray queries, with the compute `trace()` as the player's setting and the fallback.
@@ -181,21 +181,22 @@ During M1b a throwaway **Debris and Fluids prototype** at 5 cm (CPU only, on the
 ### M2: Multiplayer
 
 **Scope**
+- **Designed for 100 or more players on one shared save; shipped and gated at 16** (2026-12-15). Nothing in the server's design may block 100 or more. Interest management, shared region ground in place of each player's own Ground, and the snapshot size are set by the design spike (#398) before this Milestone is broken into tickets.
 - **Two ways to host**, on the same server code: a player opens their world to friends from the client (the in-process server starts listening, and the world stops when the host quits), or a dedicated headless server keeps a world always on.
 - **The transport replaces the loopback.** Iroh, if its prototype passes: Edit operations on a reliable stream, state snapshots as datagrams, connections that pass home routers, joined by an id or ticket. Otherwise renet, joined by address and port. The prototype runs during M1b, before this Milestone is broken into tickets.
 - **Relays:** when two networks cannot connect directly, iroh's public relays carry the traffic by default. A server can name its own relay or turn relays off.
 - The join flow: version and probe hashes, then edited-brick snapshots.
 - Prediction and reconciliation, and interpolation of other players.
 - Prioritised snapshots, Edit-op broadcast, and brick-hash checks near Edits.
-- Server config (one world per process) and the ~2 GB client cache.
+- Server config (one save per process: one Solar system, its seed and every Planet's Edits, shared by every player on it) and the ~2 GB client cache.
 - **Player identity is a keypair** the client makes on first run. The public key names the player's record in the save, and nobody can join as another player.
-- **Friends-only servers**: a server has a password, and optionally an allow-list of keys that an admin fills by approving join requests. Everyone on a server is trusted; there are no claims or roles.
+- **Friends-only servers**: a server has a password, and optionally an allow-list of keys that an admin fills by approving join requests. Everyone on a server is trusted; there are no roles. Guilds and Claims come after the slice.
 - **Admins** are keys named in the server config; the host is one. They can kick, ban a key, approve a join, set or pause the world clock, save now and list backups, from an in-game prompt or the dedicated server's console. Restoring a backup is done with the server stopped.
 - **Playing together:** a player rejoins where they left, and a new player starts at the Spawn (ADR 0008). Other players have name tags nearby, a direction-and-distance marker beyond that, and a marker in the Zoom. Text chat; no voice.
 - The server owns the world clock (#138), and undo is tested with two players.
 
 **Acceptance**
-- The server holds **60 Hz with 16 players**: 14 scripted bot clients (walking, flying and digging at the rate limits, spread over the Planet) plus 2 humans. A run with 32 bots is reported and does not gate. The protocol allows 64.
+- The server holds **60 Hz with 16 players**: 14 scripted bot clients (walking, flying and digging at the rate limits, spread over the Planet) plus 2 humans. A run with 32 bots is reported and does not gate. The protocol and the server's design allow 100 or more.
 - The same holds when a player hosts from the client, with the frame-time gates of M1a still met on the host.
 - ≤ ~1 Mbit/s per client.
 - **Zero brick-hash mismatches over a 1-hour soak.**
@@ -258,7 +259,7 @@ A headless bot soak against the in-process server runs from M1a on (tick time an
 
 ## After the Vertical slice
 
-Decided 2026-11-11. These are ordered but not designed; each is grilled when it is near.
+Decided 2026-11-11, and widened to PlanetSmith's scope on 2026-12-15. These are ordered but not designed. **The design spike** ([#398](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/398)), run with Opus right after the visual showcase and beside the optimisation pass, writes their ADRs and a roadmap of build tickets before saves (#62), the wire codec (#182) and M2 lock their formats: the entity model and its renderer path for moving, animated things, the server for 100 or more players, the solar system, boats and rockets, Waystones, Guilds and Claims, creatures and dangerous nights, the goal chain, and the player features of M7 (Graves and Homes, Exposure, Ruins).
 
 - **M6: Moving Pieces.** Doors and hatches, on Debris's moving bodies.
 - **M7: Survival and Tools.** Gathering, an inventory, health. A Tool is what a character holds; it owns the Brushes its holder can dig with, and replaces free Brush choice in Survival. Creative keeps free Brushes and Materials. Decided with the owner on 2026-11-28:
@@ -286,7 +287,38 @@ Decided 2026-11-11. These are ordered but not designed; each is grilled when it 
     - **Creative's building helpers** are one ticket after saves (#62) and uploads (#163): a box or plane of Pieces, fill, hollow and outline with one Material, masked replace, mirror (the plane in the build's own frame), copy and Paste, and Blueprints. A Paste uploads its Clipboard or Blueprint once as a blob named by its hash; the Paste Edit names the blob, a position and a 90° turn, and the server applies it at the Edit rate and replicates it like a snapshot. Helpers queue Edits at the Edit rate with the Ghost showing progress; a server setting can raise it for Creative players up to the tick budget. Blueprints are kept per player on the server under a quota sized from its free disk, with a floor, and export and import as files.
     - **Structural integrity** is not specified yet: only Debris connectivity (M3).
   - **Breaking behaviour** (felling, walls coming down, placed items breaking) is decided later. It works from the Voxels alone: Materials and connectivity, with unsupported parts falling as Debris (M3). The Planet keeps forgetting Pieces and Plants (ADR 0011).
-- **M8: Solar system.** More than one Planet, and travel between them.
+  - **Creatures** (2026-12-15): wildlife and hostile creatures, and dangerous nights. They need an entity model, which does not exist yet; the design spike makes it.
+  - **An authored chain of goals** gates the rocket and the other Planets (2026-12-15). The spike writes it.
+  - **Player features** (2026-12-15, after what most Minecraft modpacks carry; terms in `CONTEXT.md`):
+    - **Recipe book**, built in. In Survival it shows unlocked recipes, and locked ones as hints naming what unlocks them. Once a Material has been in the player's Ledger, it also shows where that Material is found and which Tool and tier digs it. Creative shows everything.
+    - **Map:** the Zoom is the map, with no separate map screen and no fog of war. **Pins** are named and coloured, the player's own unless shared with their Guild, and one drops where a player dies.
+      - An always-on **compass strip** shows heading to the north pole, Pins, activated Waystones and Guild-mates; latitude, longitude and altitude sit on a toggle.
+      - A corner **minimap** is drawn from the World map and the Edits, not path traced.
+    - **Pack:** worn, crafted in tiers, small at the start. It caps the Ledger as one total of litres (not weight, not per Material) and sets the item slots.
+      - A **Container can be carried** whole with what it holds: slower, no Tool in hand.
+      - **A sort key** sorts the slots. **Deposit nearby** sends litres and Pieces to Containers within a few metres that already hold them, only those the player or their Guild may open. No networked storage.
+    - **Death** (Survival): everything in the Ledger and slots goes into a **Grave** at the nearest safe open spot, marked by the death Pin; the Pack stays on.
+      - A Grave lasts until it is emptied. Its owner and their Guild can open it at first, then anyone after a while (a server setting).
+      - The player comes back at their **Home** (a bed, or an activated Waystone chosen as Home), or at the Spawn without one.
+      - No other penalty. Creative players cannot die.
+    - **Needs:** health, a gentle hunger, and **Exposure**: cold, heat and a lack of air in harsh Biomes and on hostile Planets, kept off by clothing, suits and shelter. Exposure is a rung of the goal chain on the way to the Rocket.
+    - **HUD:** minimal and fading. Bars show while they change or run low; the compass strip and minimap stay; one key hides everything.
+      - A small, always-on **look-at label** names what the player aims at: its Material or Plant, the Tool and tier that digs it, and whose Container, Grave or Claim it is.
+    - **Ruins:** dense and of many kinds (towers, camps, cave shrines, empty villages, alien sites on other Planets), each kind tied to Biomes and Planets. They are made from Ruin kinds fitted to the ground by placement rules, as forgotten Voxels like Plants; only their loot Containers and Waystones keep a record (ADR 0011).
+      - A Ruin holds progress on the goal chain (Recipe book unlocks, rare Materials), often a Waystone, and modest loot.
+      - No NPCs: Ruins are abandoned, and creatures are the only life.
+      - A Ruin shows in the Zoom from the start, but is marked and named only once the player or their Guild has been near it.
+      - Dense Ruins are much content and generator work per brick; the spike sizes both.
+- **M8: Solar system** (2026-12-15). One sun and 4 to 7 Planets a save, each 50 to 200 km in radius, varied by the seed: temperate, desert, ice, ocean, volcanic, alien.
+  - **Moons:** a Moon is a Planet that orbits another Planet. It uses the same generator and rules, is near 50 km, and counts among the 4 to 7. The home Planet has a real Moon a player can fly to, and the night's Moon light comes from it. Other Planets may have Moons.
+  - **Motion:** every Planet spins, so day and night are its rotation, and follows a circular orbit on rails computed from the World clock. It is deterministic, so every client agrees. How the World clock's one time of day becomes the rotation, the spike decides.
+  - **Travel:** seamless rocket flight from Planet to Planet with no loading screen. It needs a coordinate frame for each Planet, the distant Planets drawn as stand-ins, and residency handed over from one Planet to the next.
+- **Also decided on 2026-12-15**, placed in the roadmap by the design spike:
+  - **Vehicles:** boats and buildable rockets. Other vehicles are not in for now.
+  - **Waystones** (like the Minecraft [Waystones](https://modrinth.com/mod/waystones) mod): stones found on a Planet or built. A player activates one for themselves by visiting it, and can mark one shared. A Waystone teleports only to another on the same Planet; rockets go between Planets. Survival pays a cost (for example a crafted item); Creative is free. No other fast travel.
+  - **Saves:** one save is one whole Solar system, its seed and every Planet's Edits, on one dedicated server, shared by every player on it.
+  - **Guilds and Claims:** a Guild is a named group of players that shares Containers, placed stations (a furnace and the like) and Waystones. A Claim is an area that a Guild or a lone player owns: inside it only members may Edit and open locked doors and Containers, and outsiders' destructive actions are blocked. The spike sets a Claim's size, cost and limits.
+  - **Performance:** visuals first until the showcase, as before, then one optimisation pass, beside the design spike.
 - **Deferred from the inspirations** (#136, #137, #138):
   - Scorch and paint marks, snow build-up, moss growth and seasons, a spline-camera photo mode, and a gamepad. *Seasons are no longer deferred: the clouds and Weather map ([#316](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/316), [`docs/clouds.md`](clouds.md)) adds a 16-day Year and a 23° tilt, with snow cover and autumn colour as shading only. Snow build-up as Voxels and moss growth stay deferred.*
   - Lumpy, rock-like Brush shapes: deferred to Edit-tool polish after M1b, with a prototype for the dev first.
@@ -300,7 +332,7 @@ Two seams are kept open for them now, and nothing else is built:
 
 ## Explicitly out of scope
 
-Of the Vertical slice; the first two items are M7 and M8's.
+Of the Vertical slice; the first two items are M7 and M8's, and Waystones, boats and rockets come after the slice.
 
 - Gameplay loop, progression, crafting, survival, inventory, health and fall damage.
 - Multiple planets, moons or space travel.
@@ -308,9 +340,9 @@ Of the Vertical slice; the first two items are M7 and M8's.
 - Web, console and mobile.
 - Commercial concerns.
 - Paint and landscape-scale area sculpting. (Line/box and copy-paste are no longer deferred: they are Creative's building helpers, after saves and uploads; see M7's *Building*, #283.)
-- Travel aids: teleport and fast travel. The Planet is crossed by walking and flying, and seen whole from orbit.
-- Ambient creatures, vehicles, fire and explosives, mechanisms (moving Pieces are M6's), and recreating real places (#138).
-- Public servers, claims and per-player rollback.
+- Travel aids other than Waystones: Waystones only, on the same Planet. There is no other teleport or fast travel.
+- Land and air vehicles (boats and rockets are in), fire and explosives, mechanisms (moving Pieces are M6's), and recreating real places (#138).
+- Public servers and per-player rollback.
 - Structural-stress collapse.
 - NRD and DLSS integration.
 

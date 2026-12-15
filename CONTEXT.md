@@ -7,11 +7,11 @@ A detailed voxel game set on a spherical planet, where players reshape a finely 
 ### World
 
 **Planet**:
-A spherical world the game takes place on; voxel all the way through and editable at every point. The Vertical slice has one.
+A spherical world the game takes place on; voxel all the way through and editable at every point. A Save has 4 to 7, each 50 to 200 km in radius, generated procedurally and randomised per save; the home Planet, where the Spawn is, is about 100 km on the showcase's pinned seed (ADR 0015). A Moon is a Planet too.
 _Avoid_: World, map, level
 
 **World map**:
-The Planet's coarse description, made once from the seed: its continents, Climate, Biomes and large rivers, one texel to about 240 m. Everything finer is made when a brick is generated.
+A Planet's coarse description, made once from the seed: its continents, Climate, Biomes and large rivers, one texel to about 77 m on a 100 km Planet (the texel follows the radius). Everything finer is made when a brick is generated.
 _Avoid_: Map (alone)
 
 **Voxel**:
@@ -27,8 +27,12 @@ The kind of matter a Voxel is made of (e.g. rock, sand, water, glass), carrying 
 _Avoid_: Block type, voxel type
 
 **Spawn**:
-The one place on a Planet where every character starts, chosen from the seed.
+The one place on the home Planet where every character starts: the best spot the seed offers.
 _Avoid_: Spawn point, start position
+
+**Home**:
+The place a player comes back to after dying, set with a bed or by choosing a Waystone they have activated. A player has one; without it, they come back at the Spawn.
+_Avoid_: Respawn point, bed spawn
 
 **Debris**:
 A group of Voxels detached from the Planet by Edits that moves as a physical rigid body.
@@ -97,6 +101,14 @@ _Avoid_: Species, tree type
 A few radiating hexagonal prisms with pointed tips, of one of eight emissive crystal Materials, that the generator grows from a sunlit slope or the wall of a Cave, along the surface's normal. Part of the generated terrain (it fills air only), not an Edit. Each Cave has a dominant hue.
 _Avoid_: Crystal (the Material of one prism), geode
 
+**Ruin**:
+An abandoned site the generator places from the seed, of many kinds: a tower, a camp, a cave shrine, a village with no one in it, an alien site on another Planet. Ruins are common, and each kind belongs to certain Biomes and Planets. Like a Plant, it is ordinary Voxels that the Planet does not remember; only its loot Containers and its Waystone keep a record. It holds progress on the chain of goals (Recipe book unlocks, rare Materials), often a Waystone, and modest loot. A player sees it in the Zoom from the start, but it is marked and named only once they or their Guild have been near it.
+_Avoid_: Structure, dungeon, point of interest, POI
+
+**Ruin kind**:
+A template that a Ruin is made from and fitted to the ground, varied by the seed, as a Plant kind is for Plants.
+_Avoid_: Structure type, schematic (a Blueprint is a player's)
+
 **Placement rule**:
 A test of a place that depends on the seed alone (the world map and the Caves' density, never the order bricks are made in), so that every brick, at any level, and the server agree on what is there: sunlit (slope, aspect, open sky), Cave wall (the density's gradient) and room (the local density). Content is placed by them.
 
@@ -115,7 +127,7 @@ One travelling front, low or storm cell that arrives, lives and leaves.
 _Avoid_: Storm, for the general case
 
 **Climate grid**:
-The Climate at a coarser step than the world map, about 2 km, made when the world map is built, with what the Weather is worked out from. A different thing from the world map's 245 m texels.
+The Climate at a coarser step than the world map, about 2 km, made when the world map is built, with what the Weather is worked out from. A different thing from the world map's texels.
 _Avoid_: World map (alone), climate map
 
 **Weather map**:
@@ -161,8 +173,20 @@ _Avoid_: Drop, loot, resources
 The litres of each Material that a player or a Container holds in Survival. Yield fills it; crafting spends from it, and so does pouring loose ground with a shovel.
 _Avoid_: Pack (the thing that sets its size), inventory (informal: a player's Ledger plus slots of Tools and crafted Pieces)
 
+**Pack**:
+The bag a player wears in Survival. It sets how many litres their Ledger can hold in all, whatever the Materials, and how many slots they have for Tools and crafted Pieces. A player starts with a small one and crafts better ones.
+_Avoid_: Backpack, bag, inventory
+
 **Container**:
-A placed chest or crate that holds a Ledger and stacks of crafted Pieces: the one kind of placed thing the Planet remembers. Digging into it breaks it and spills what it held as Materials.
+A placed chest or crate that holds a Ledger and stacks of crafted Pieces: one of the few placed things the Planet remembers, with Graves and Waystones. Digging into it breaks it and spills what it held as Materials. A player can pick it up whole, with what it holds, and set it down elsewhere, moving slower and with no Tool in hand while they carry it.
+
+**Grave**:
+What a player leaves where they die in Survival: everything their Ledger and slots held, at the nearest safe open spot, marked by a Pin. Their Pack stays on them. It lasts until it is emptied. At first only its owner and their Guild can open it; after a while, anyone can.
+_Avoid_: Corpse, death chest, tombstone
+
+**Exposure**:
+The harm a Survival player takes from cold, heat or a lack of air where they stand. It comes from the Climate, the Biome and the Planet, and clothing, suits and shelter keep it off. It matters only in harsh places: snow and peaks, deserts, and hostile Planets.
+_Avoid_: Temperature (the Climate's), environment meter, oxygen
 _Avoid_: Storage block, inventory
 
 **Clipboard**:
@@ -189,14 +213,60 @@ _Avoid_: Adventure mode
 The preview of a Brush where the next click would apply it, showing exactly the Voxels the Edit would change. In Survival a Blueprint also shows as a Ghost, marking the Voxels still missing.
 _Avoid_: Cursor, outline
 
+**Recipe book**:
+The searchable list of how each Piece and Material is made, at which station, and what a Material is used in. In Survival it shows the recipes a player has unlocked and the locked ones as hints of what unlocks them, and, once a Material has been in the player's Ledger, where it is found and which Tool digs it. In Creative it shows everything.
+_Avoid_: Crafting guide, codex, JEI
+
 **Journal**:
 The durable, ordered record of the Edits the server has accepted since the last checkpoint of the diverged bricks. Replaying it on top of that checkpoint gives the Planet as it was (ADR 0010).
 _Avoid_: Edit log, write-ahead log, history (the undo history is another thing)
 
+### The solar system
+
+**Solar system**:
+The sun and the Planets of a Save, 4 to 7 of them with their Moons, each spinning and following a circular orbit on rails set by the World clock, so every client agrees where they are.
+_Avoid_: Star system, galaxy, universe
+
+**Moon**:
+A Planet that orbits another Planet, made by the same generator and rules as any Planet and near 50 km in radius. The home Planet has one that a Rocket can reach. Seen from the ground it is the night's Moon light: a dim, cool directional light and a soft disc in the sky at night, opposite the sun. It is the one shadowed **key light** when it is stronger than the sun at the camera, and each light fades to nothing before the other takes over, so the shadows turn while there is no key light. Not physical: the hero look over physical blue (#203).
+_Avoid_: Satellite
+
+**Save**:
+One Solar system: its seed and every Planet's Edits, kept by one dedicated server and shared by every player on it.
+_Avoid_: World (the Planet is what the game takes place on), map
+
+### Travel
+
+**Waystone**:
+A stone, found on a Planet or built, that a player activates for themselves by visiting it, and can mark shared. It teleports a player to another Waystone on the same Planet that they have activated or that is shared with them; Rockets go between Planets. In Survival a teleport has a cost; in Creative it is free. The only fast travel.
+_Avoid_: Teleporter, warp, portal
+
+**Boat**:
+A vehicle that floats on water and carries players.
+_Avoid_: Ship, raft
+
+**Rocket**:
+A vehicle that players build and fly from one Planet to another, in one seamless flight with no loading screen.
+_Avoid_: Spaceship, shuttle
+
+**Pin**:
+A named place a player marks on a Planet. It is shown in the Zoom and as a direction and a distance on the player's screen. A Pin is the player's own unless they share it with their Guild. The game drops one where a player dies.
+_Avoid_: Waypoint, marker (a marker shows another player), beacon
+
+### Guilds and Claims
+
+**Guild**:
+A named group of players that shares Containers, placed stations (a furnace and the like) and Waystones, and can own Claims.
+_Avoid_: Clan, faction, team, party
+
+**Claim**:
+An area of a Planet that a Guild or a lone player owns. Inside it only members may Edit and open locked doors and Containers, and destructive actions by anyone else are blocked.
+_Avoid_: Plot, land claim, protection, zone
+
 ### Experience
 
 **Zoom**:
-The continuous camera transition from a player's first/third-person view out to an orbital view of the whole Planet and back. It moves the camera, never the character.
+The continuous camera transition from a player's first/third-person view out to an orbital view of the whole Planet and back. It moves the camera, never the character. It is the game's map: the whole Planet shows in it, visited or not, with Pins, Waystones and players marked.
 _Avoid_: Map view, space view
 
 **Primary view**:
@@ -210,9 +280,6 @@ _Avoid_: Ground truth, path-traced mode, reference mode
 **World clock**:
 The time of the Planet: a day count and a fraction of the day, how long the day is (30 minutes by default) and whether it is paused. The day count gives the date in the Year, counted from the spring equinox of the Spawn's hemisphere. There is one time of day for the whole Planet, while the sun's path is tilted by the date and the latitude of the point under the camera. It moves the sun and the Moon and sets the Weather, and in M2 the server holds it and sends it. It always runs, whatever the camera does; what is shown is held only while the Reference view is accumulating a Still view, and catches up with the clock when the view moves again.
 _Avoid_: Game time, sun position
-
-**Moon**:
-A dim, cool directional light and a soft disc in the sky at night, opposite the sun. It is the one shadowed **key light** when it is stronger than the sun at the camera, and each light fades to nothing before the other takes over, so the shadows turn while there is no key light. Not physical: the hero look over physical blue (#203).
 
 **Still**:
 The camera, the sun and the window have not changed for 2 frames and no Edit has happened. The Reference view is shown only while the view is Still, and after a flight only once the scene has caught up with the camera; any change cuts to the Primary view at once and the Reference view starts again from sample 0.

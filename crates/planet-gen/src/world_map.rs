@@ -979,6 +979,20 @@ impl WorldMap {
         }
     }
 
+    /// The greatest steepness (the length of [`WorldMap::grain_at`]'s slope) that any point of the
+    /// texel that contains `direction` can have: the steepest of the texel and its eight neighbours,
+    /// since the slope at a point is a blend of the four texel centres nearest to it, which are
+    /// among them, and a blend is no steeper than its steepest part. What an allowance of a kind
+    /// that stands on steep ground is read from, so that it is a property of the texel (#302).
+    pub(crate) fn steepest_near(&self, direction: [f64; 3]) -> f64 {
+        let (face, i, j) = self.locate(direction);
+        let (i, j) = (i as i32, j as i32);
+        (-1..=1)
+            .flat_map(|dj| (-1..=1).map(move |di| (di, dj)))
+            .map(|(di, dj)| crate::distance(self.slope_beyond(face, i + di, j + dj)))
+            .fold(0.0, f64::max)
+    }
+
     /// The slope of the ground at texel `(i, j)` of `face` as [`WorldMap::fields_beyond`] reads the
     /// texel, where either may be one beyond the face's edge: the texel across it, and at a cube
     /// corner the mean of the three around it.
