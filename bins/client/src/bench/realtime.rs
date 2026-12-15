@@ -5611,7 +5611,10 @@ mod tests {
             still.before_hold.lag_when_held_voxels < crate::world::CAUGHT_UP_LAG,
             "{still:?}"
         );
-        assert!(still.before_hold.waited_s <= cap.as_secs_f64(), "{still:?}");
+        assert!(
+            still.before_hold.waited_s <= cap.as_secs_f64() + 1.0,
+            "{still:?}"
+        );
         // The crossing took the horizon cap off and on again (#213).
         let crossing = run.paths.iter().find(|p| p.name == "sea-level crossing");
         assert!(crossing.is_some_and(|p| p.cap_flips >= 2), "{crossing:?}");

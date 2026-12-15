@@ -120,7 +120,12 @@ jobs:
           mapfile -t filters < <(tr -d '\r' < .github/real-thread-tests.txt | grep -vE '^\s*(#|$)')
           cargo test -p client --bin client -- "${filters[@]}"
       # The hardware backend's GPU-timing diagnosis (#236) is a wall-clock test, `#[ignore]`d so
-      # that it does not gate: run it alone, on Linux only (Windows has no Vulkan driver).
+      # that it does not gate: run it alone, on Linux only (Windows has no Vulkan driver), with
+      # lavapipe as the gating Linux jobs have.
+      - name: Install lavapipe for the hardware diagnosis
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - name: Run the hardware process diagnosis
         if: runner.os == 'Linux'
         shell: bash
