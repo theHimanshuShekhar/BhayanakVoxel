@@ -115,12 +115,30 @@ fn drop(hw: f64) -> f64 {
 /// How far from the centreline the channel's own floor (the bed, and the bank that rises from the
 /// water at the wall's slope) takes the ground over the Relief: the ground falls from the Relief
 /// to the floor between the half-width and this. It is 0.5 half-widths and 2 m beyond the
-/// half-width where the Relief is within 15 m of the bed, and 4 m wider for each metre it is above
-/// that (`cut`: the Relief over the bed): the steeper valleys of #383 have walls of 50 m and more,
-/// and a skirt of a few metres made them cliffs of a slope of 16, so a tall wall takes a wide skirt,
-/// to a slope of 8 at the steepest. [`Near::bounds`] reads it with the greatest `cut` over the hull.
-fn core_end(hw_e: f64, cut: f64) -> f64 {
-    hw_e * 1.5 + 2.0 + (cut - 15.0).max(0.0) / 4.0
+/// half-width, and 0.6 m wider for each metre of `rise` (how far the Relief, detail and all, is
+/// from the water or the bed): the steeper valleys of #383 have walls of 50 m and more, and a
+/// skirt of a few metres made them cliffs of a slope of 16. The wide skirt keeps the wall at a
+/// slope of about 5 at the steepest (the river cliff test holds it), and [`Near::bounds`] reads it
+/// with the greatest `rise` over the hull.
+fn core_end(hw_e: f64, rise: f64) -> f64 {
+    hw_e * 1.5 + 2.0 + rise * 0.6
+}
+
+/// The outer reach of a channel's fade: 2.5 half-widths and 30 m, and 0.4 m wider for each metre
+/// of `rise` so that the fade too stays under a slope of about 5.
+fn fade_outer(hw_e: f64, rise: f64) -> f64 {
+    (hw_e * 2.5 + 30.0 + rise * 0.4).min(REACH)
+}
+
+/// How much of a channel's cut a point `s` metres from the centreline has, for a channel whose
+/// half-width with a gorge is `hw_e` and whose `rise` is bounded above by the one given.
+fn fade_at(hw_e: f64, rise: f64, s: f64) -> f64 {
+    let outer = fade_outer(hw_e, rise);
+    if s >= outer {
+        return 0.0;
+    }
+    let inner = (hw_e * 1.4 + 3.0).min(outer - 20.0);
+    1.0 - smoothstep(inner, outer, s)
 }
 
 fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
@@ -224,6 +242,10 @@ struct Reach {
     levee: f64,
     /// How much the point is inside the channel: 1 in it, falling to 0 over a skirt of its bank.
     core: f64,
+    /// The distance to the centreline, the water's half-width at this level, and its surface.
+    s: f64,
+    half: f64,
+    water: f64,
 }
 
 impl Reach {
@@ -232,6 +254,9 @@ impl Reach {
         floor: 0.0,
         levee: 0.0,
         core: 0.0,
+        s: 0.0,
+        half: 0.0,
+        water: 0.0,
     };
 }
 
@@ -526,17 +551,11 @@ impl Near {
         // What each channel that can reach the hull does: the least and the most fade it has, and
         // the lowest and the highest its floor is. The lowest floor of a channel's core, and the
         // highest the floor of one channel that holds the whole hull in its core.
-        let elev_hi_m = elevation.1 / VPM;
+        let (elev_lo, elev_hi) = (elevation.0 / VPM, elevation.1 / VPM);
+        let (detail_lo, detail_hi) = (detail.0 / VPM, detail.1 / VPM);
         let mut reaching: Vec<(f64, f64, f64, f64)> = Vec::new();
         let (mut mask_lo, mut mask_hi) = (0.0_f64, 0.0_f64);
         let (mut core_floor, mut cap) = (f64::INFINITY, f64::INFINITY);
-        // How much of the channel's cut a point at distance `s` has, for a channel whose half-width
-        // with a gorge is `hw_e`.
-        let fade = |hw_e: f64, s: f64| {
-            let outer = (hw_e * 2.5 + 30.0).min(REACH);
-            let inner = (hw_e * 1.4 + 3.0).min(outer - 20.0);
-            1.0 - smoothstep(inner, outer, s)
-        };
         for e in &self.edges {
             if chord(centre, e.centre) > e.radius + rho + REACH / metres {
                 continue;
@@ -555,11 +574,18 @@ impl Near {
                 continue;
             }
             let hw_e = hw_max.max(0.5 * size_m).min(THICK_MAX.max(hw_max));
-            let outer = (hw_e * 2.5 + 30.0).min(REACH);
-            if s_lo >= outer {
+            let (w_hi, w_lo) = (e.level_at(t_lo) / VPM, e.level_at(t_hi) / VPM);
+            // The greatest `rise` the shape can see for this edge over the hull: the Relief
+            // (elevation and detail, in their ranges) against the bed or the water.
+            let (x_lo, x_hi) = (w_lo - depth(hw_max), w_hi.max(w_lo - depth(hw_min)));
+            let (e_lo, e_hi) = (
+                elev_lo + detail_lo.min(detail_hi).min(0.0),
+                elev_hi + detail_lo.max(detail_hi).max(0.0),
+            );
+            let rise_hi = (e_hi - x_lo).max(x_hi - e_lo).max(0.0);
+            if s_lo >= fade_outer(hw_e, rise_hi) {
                 continue;
             }
-            let (w_hi, w_lo) = (e.level_at(t_lo) / VPM, e.level_at(t_hi) / VPM);
             reached = true;
             let in_channel = s_lo < hw_e;
             // The floor beside the channel rises from the water at the wall's slope, which is
@@ -584,16 +610,16 @@ impl Near {
             // is below it, so the ground is no lower than the base by the most fade and the
             // lowest floor, and no higher than the base's top by the least fade and the highest
             // floor against the base's bottom (a channel narrower than the cutoff cuts nothing).
-            let fade_hi = fade(hw_e, s_lo);
+            let fade_hi = fade_at(hw_e, rise_hi, s_lo);
             let fade_lo = if 2.0 * hw_min >= size_m * CUTOFF {
-                fade(hw_min, s_hi)
+                fade_at(hw_min, 0.0, s_hi)
             } else {
                 0.0
             };
             mask_lo = mask_lo.max(fade_lo);
             mask_hi = mask_hi.max(fade_hi);
             reaching.push((fade_lo, fade_hi, floor_lo, floor_hi));
-            if s_lo < core_end(hw_e, elev_hi_m - (w_lo.min(w_hi) - depth(hw_max))) {
+            if s_lo < core_end(hw_e, rise_hi) {
                 core_floor = core_floor.min(floor_lo);
             }
             // Wholly in the core of this channel, at full strength: whatever the banks and
@@ -620,8 +646,6 @@ impl Near {
                 water_low = water_low.min(level);
             }
         }
-        let (elev_lo, elev_hi) = (elevation.0 / VPM, elevation.1 / VPM);
-        let (detail_lo, detail_hi) = (detail.0 / VPM, detail.1 / VPM);
         if !reached {
             return Bounds {
                 reached,
@@ -710,9 +734,10 @@ impl Near {
         let size_m = size / VPM;
         let (elev_m, detail_m) = (elevation / VPM, detail / VPM);
         let mut mask: f64 = 0.0;
-        // Where channels overlap (a junction) the water is at the lowest of their surfaces, so
-        // that it has no step at the edge of one channel's disc about the end of another.
-        let mut water = f64::INFINITY;
+        // Where channels overlap (a junction) their levels are blended by how far the point is
+        // inside each half-width, so the surface runs smoothly from one channel to the other and
+        // has no step where one channel's disc ends inside another (#334).
+        let (mut water_sum, mut water_weight, mut water_lowest) = (0.0_f64, 0.0_f64, f64::INFINITY);
         let mut bank = false;
         // What each channel does, found first and applied together, in this order: the detail is
         // damped by the most, the levees lift the ground, and then every channel's floor is cut
@@ -735,9 +760,15 @@ impl Near {
             // A gorge: the Relief here above the bed, more than the width. It is carved at least a
             // Voxel wide (a half-width of half a Voxel), more as it is deeper.
             let cut = elev_m - (w - hd);
+            let bed = w - hd;
+            let rise = (elev_m - bed)
+                .abs()
+                .max((elev_m + detail_m - bed).abs())
+                .max((elev_m - w).abs())
+                .max((elev_m + detail_m - w).abs());
             let gorge = smoothstep(0.5, 1.0, cut / (2.0 * hw));
             let hw_e = (hw + (0.5 * size_m - hw).max(0.0) * gorge).min(THICK_MAX.max(hw));
-            let outer = (hw_e * 2.5 + 30.0).min(REACH);
+            let outer = fade_outer(hw_e, rise);
             if s >= outer {
                 continue;
             }
@@ -748,7 +779,10 @@ impl Near {
             let wall = (8.0 / (2.0 * hw)).clamp(0.35, 2.5);
             let floor = if s < hw_e {
                 let q = s / hw_e;
-                water = water.min(w);
+                let presence = 1.0 - smoothstep(0.0, hw_e, s);
+                water_sum += w * presence;
+                water_weight += presence;
+                water_lowest = water_lowest.min(w);
                 w - hd * (1.0 - q * q)
             } else {
                 w + wall * (s - hw_e)
@@ -759,13 +793,17 @@ impl Near {
             // A levee holds the water where the Relief dips below it beside the channel: the bank
             // rises to 15 cm above the water and falls away from there at a slope of a half. It
             // is a ramp, so that the ground has no wall where it starts or ends, and it fades
-            // out for a river at sea level, which has nothing to hold.
-            let high = w + 0.15 - 3.0 * (1.0 - smoothstep(0.3, 1.5, w));
+            // out below half a metre at the sea, where the sea itself fills the bank and a
+            // junction wall can be half a metre high at most (#334).
+            let high = w + 0.15 - 3.0 * (1.0 - smoothstep(0.3, 0.5, w));
             let reach = Reach {
                 fade,
                 floor,
                 levee: floor.min(high - 0.5 * (s - hw_e).max(0.0)),
-                core: fade * (1.0 - smoothstep(hw_e, core_end(hw_e, cut), s)),
+                core: fade * (1.0 - smoothstep(hw_e, core_end(hw_e, rise), s)),
+                s,
+                half: hw_e,
+                water: w,
             };
             if count < stack.len() {
                 stack[count] = reach;
@@ -820,8 +858,43 @@ impl Near {
         let lifted = cut_ground + lift;
         let mut ground = lifted;
         for r in all() {
-            ground = ground.min(lifted + r.core * (r.floor - lifted).min(0.0));
+            // A channel's skirt must not lower the ground below another channel's water surface
+            // within that channel's half-width (#389), nor under a lake's rim. Outside the half
+            // the cap eases out over another half-width, so the bank holds the water at its edge
+            // rather than ending in a wall; where the two channels are at different levels the
+            // step between them is a dry ledge or a fall for #370 to dress.
+            let mut floor = r.floor;
+            if r.s >= r.half {
+                for q in all() {
+                    if std::ptr::eq(r, q) || q.water <= floor {
+                        continue;
+                    }
+                    let near = if q.s < q.half {
+                        1.0
+                    } else {
+                        1.0 - smoothstep(q.half, 2.0 * q.half, q.s)
+                    };
+                    if near <= 0.0 {
+                        continue;
+                    }
+                    let clamped = r.floor + (q.water - r.floor) * near;
+                    floor = floor.max(clamped);
+                }
+            }
+            if let Some((_, _, _, rim)) = lake
+                && rim > floor
+            {
+                let ease = (0.4 * (rim - floor)).max(0.5);
+                let near = smoothstep(r.half, r.half + ease, r.s);
+                floor = floor.max(r.floor + (rim - r.floor) * near);
+            }
+            ground = ground.min(lifted + r.core * (floor - lifted).min(0.0));
         }
+        let water = if water_weight > 0.0 {
+            water_sum / water_weight
+        } else {
+            water_lowest
+        };
         let mut surface = if water.is_finite() {
             water * VPM
         } else {
@@ -1198,15 +1271,31 @@ impl Near {
         !self.lakes.is_empty()
     }
 
-    /// For the tests: points on each edge (unit directions) with the unit direction across it, to
-    /// walk profiles from bank to bank.
+    /// For the tests: whether the point `dir` is at a junction, where two channels are near
+    /// enough for their discs about it to meet (the distance to both is within their reach).
+    #[cfg(test)]
+    pub(crate) fn at_a_junction(&self, dir: [f64; 3]) -> bool {
+        let near = self
+            .edges
+            .iter()
+            .filter(|e| {
+                let (s, t) = e.nearest(dir, self.planet);
+                let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
+                s < 3.0 * hw + 10.0
+            })
+            .count();
+        near > 1
+    }
+
+    /// For the tests: points on each edge including its two ends (the junctions), as unit
+    /// directions with the unit direction across it, to walk profiles from bank to bank.
     #[cfg(test)]
     pub(crate) fn probes(&self) -> Vec<([f64; 3], [f64; 3])> {
         let mut out = Vec::new();
         for e in &self.edges {
-            for k in [1, PARTS / 2, PARTS - 1] {
+            for k in [0, 1, PARTS / 2, PARTS - 1, PARTS] {
                 let p = e.pts[k];
-                let tangent = norm(sub(e.pts[k + 1], e.pts[k - 1]));
+                let tangent = norm(sub(e.pts[(k + 1).min(PARTS)], e.pts[k.saturating_sub(1)]));
                 out.push((p, norm(cross(p, tangent))));
             }
         }
@@ -1472,7 +1561,8 @@ mod tests {
                             let na = near_at(a, size);
                             let ga = na.as_ref().map(|n| shaped(n, a, size));
                             for q in [b, c] {
-                                let gq = near_at(q, size).map(|n| shaped(&n, q, size));
+                                let nq = near_at(q, size);
+                                let gq = nq.as_ref().map(|n| shaped(n, q, size));
                                 if let (Some((ea, sa)), Some((eq, sq))) = (&ga, &gq) {
                                     let (ha, hq) = (ea + sa.offset, eq + sq.offset);
                                     // Voxels over a quarter metre: a slope of 12 here (the dense profiles hold 8), over the banks'
@@ -1495,9 +1585,15 @@ mod tests {
                                         // The surface is stepped where two edges meet: a ledge of a
                                         // few metres on a steep river's fall (4 m, and a third of a
                                         // Voxel where the channels are thickened to one), never a wall;
-                                        // by a fall of channels at different heights, the fall.
+                                        // by a fall of channels at different heights, the fall. At a
+                                        // junction the blended surface is capped at half a metre
+                                        // (#334).
+                                        let junction =
+                                            na.as_ref().is_some_and(|n| n.at_a_junction(a))
+                                                || nq.as_ref().is_some_and(|n| n.at_a_junction(q));
+                                        let ledge = if junction { 0.5 } else { 4.0 };
                                         assert!(
-                                            (sa.water - sq.water).abs() < 4.0 * VPM + 0.3 * size,
+                                            (sa.water - sq.water).abs() < ledge * VPM + 0.3 * size,
                                             "{} {} lakes {} edges {} at {offset} {along} k {k} of {f} {i} {j}",
                                             sa.water,
                                             sq.water,
