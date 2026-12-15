@@ -291,15 +291,14 @@ fn cover_of(q: vec3<f32>, cell: f32, cover: f32) -> f32 {
     return select(0.0, clamp(cover * syn * 1.12 + 0.03, 0.0, 1.0), cover > 0.0);
 }
 
-// The lobes of a puff, -0.5 to 0.5: the noise's smooth value fbm at two big, round scales (periods of
-// 1.7 and 0.68 cells), both of the place in the cloud, so the billows rise up a tower's sides and round
-// its top rather than grooving a vertical side into ridges. The broad billow carries the weight and the
-// smaller one rounds it, for bigger, cleaner cauliflower lobes than the first 1d pass. Not the Worley
-// cones: those make a side of horizontal teeth.
-fn puff_bump(pk: vec3<f32>, cell: f32) -> f32 {
-    let big = nz(pk / (cell * 1.7)).r;
-    let small = nz(pk / (cell * 0.68) + vec3<f32>(0.19, 0.43, 0.67)).r;
-    return clamp((big - 0.5) * 2.4 + (small - 0.5) * 1.4, -0.5, 0.5);
+// The round billows of a puff, about -0.5 to 0.5: the noise's 3D Worley billows (1 at a cell's
+// centre, falling to its edge) at two sizes, the broad one carrying the body and the smaller one
+// its cauliflower. It is of the place in the cloud on all three axes, so the billows are round
+// lobes up a tower's sides and over its top rather than a 2D footprint extruded in height.
+fn puff_lobes(pk: vec3<f32>, cell: f32) -> f32 {
+    let big = nz(pk / (cell * 0.95)).g;
+    let small = nz(pk / (cell * 0.40) + vec3<f32>(0.19, 0.43, 0.67)).g;
+    return (big - 0.50) * 1.35 + (small - 0.50) * 0.95;
 }
 
 // The extinction per metre of layer `l` at `p` (radius r, direction dir).
@@ -322,18 +321,19 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool) -> f3
     var base = 0.0;
     var d = 0.0;
     if l.kind < 0.5 {
-        // Cumulus: a flat base and a dome of a top that is highest over the core, with a steep side. The
-        // lobes (`puff_bump`: broad round billows at two sizes) bite the sides and lift or lower the
-        // top, so the outline is a cauliflower of round puffs, and its edge is crisp: the density is full
-        // a short way in. The lobes push the sides and top further than the first 1d pass, for a
-        // hand-painted billow.
+        // Cumulus: a broad footprint growing from a soft flat base into round billows that close in
+        // puffy tops. The body is `core + the 3D lobes` against a threshold rising with height
+        // (`thr`): low at the base, so the cloud is broad there and narrows upward, and closing past
+        // the lobes before the layer's top so no height is cut by the layer bounds or a flat clamp.
         if core <= 0.0 {
             return 0.0;
         }
-        let bump = puff_bump(pk, cell * 0.45);
-        let c = clamp(core + bump * 0.46, 0.0, 1.0);
-        let top = 0.10 + 0.66 * sqrt(c * (2.0 - c)) + bump * 0.26;
-        d = smoothstep(0.0, 0.07, hf) * (1.0 - smoothstep(top - 0.055, top, hf)) * smoothstep(0.0, 0.05, c);
+        let lobe = puff_lobes(pk, cell);
+        let h2 = hf * hf;
+        let h3 = h2 * hf;
+        let thr = 0.03 + 1.60 * h3 + 0.72 * h2 * h2;
+        let edge = core * 1.15 + lobe - thr;
+        d = smoothstep(0.0, 0.05, edge) * smoothstep(0.0, 0.09, hf + lobe * 0.11) * smoothstep(0.0, 0.05, core);
     } else if l.kind < 1.5 {
         // A deck: thick and even.
         base = core * smoothstep(0.0, 0.2, hf) * smoothstep(1.0, 0.65, hf);
@@ -341,23 +341,21 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool) -> f3
         // Cirrus: thin, high.
         base = core * smoothstep(0.0, 0.3, hf) * smoothstep(1.0, 0.5, hf);
     } else if l.kind < 3.5 {
-        // Towers: a broad connected body growing out of a flat base, tapering gently as it rises, then
-        // widening into an anvil that is part of the top and closing in a puffy crown. `thr` is how far
-        // inside the weather field the cloud must be at this height: low at the base, rising up the
-        // stem, falling again across the anvil's outflow, then rising past the lobes to close the top.
-        // The 3D lobes (`puff_bump` at 0.45 of the layer's cell, its billows fitted to a tower rather than
-        // the wider weather cell) make round cauliflower billows up the sides and over the top, and no
-        // height is a slab of its own.
+        // Towers: the same 3D billow shape on a tall profile: a broad connected body out of a flat
+        // base, narrowing up the stem, flowing out into an anvil just below the top and closing in a
+        // puffy crown. `thr` is how far inside the weather field (plus the 3D lobes) the cloud must be
+        // at this height; all its turns are smooth and the 3D lobes break them into cauliflower, so the
+        // anvil is part of the body and no height is a detached slab or a layered sheet.
         if core <= 0.0 {
             return 0.0;
         }
-        let bump = puff_bump(pk, cell * 0.45);
-        let taper = 0.36 * smoothstep(0.04, 0.68, hf);
-        let anvil = 0.26 * smoothstep(0.60, 0.78, hf) * (1.0 - smoothstep(0.84, 0.98, hf));
-        let crown = 1.10 * smoothstep(0.80, 0.99, hf);
-        let thr = 0.03 + taper - anvil + crown;
-        let edge = core + bump * 0.42 - thr;
-        d = smoothstep(0.0, 0.08, edge) * smoothstep(0.0, 0.05, core) * smoothstep(0.0, 0.03, hf);
+        let lobe = puff_lobes(pk, cell * 0.75);
+        let body = 0.45 * smoothstep(0.0, 0.55, hf);
+        let anvil = 0.30 * smoothstep(0.52, 0.72, hf) * (1.0 - smoothstep(0.74, 0.94, hf));
+        let crown = 1.70 * smoothstep(0.78, 0.99, hf);
+        let thr = 0.04 + body - anvil + crown;
+        let edge = core * 1.35 + lobe - thr;
+        d = smoothstep(0.0, 0.06, edge) * smoothstep(0.0, 0.05, core) * smoothstep(0.0, 0.04, hf + lobe * 0.03);
     } else {
         // A sea of clouds: a flat top and a thick body that fills the low ground.
         let wh = w + 0.18;
