@@ -9,7 +9,7 @@
 //! updates, draws, rebuilds and readbacks), and the process keeps the highest figure seen over all
 //! contexts of a bench run. Under [`machine::Profile::LOW_END`] (and `--profile low-end`, or
 //! `--video-memory-mib N`) the profile's cap is 4 GiB; a peak over it is the named failure
-//! [`cap_failure`], which the bench report lists as `gpu_memory`.
+//! [`CAP_FAILURE`], which the bench report lists as `gpu_memory`.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 

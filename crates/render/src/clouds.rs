@@ -2337,10 +2337,10 @@ mod tests {
         // The march's images are a thirty-second of the low end's 4 GiB: 128 MiB.
         let images = march_image_budget(&machine::Profile::LOW_END);
         assert_eq!(images, 128 * machine::MIB);
-        // Against the cap, with the streaming scene's 704 MiB gate (`bench-budgets.toml`) and the
-        // clouds' own images: 832 MiB, about a fifth of the 4 GiB the client may allocate.
+        // The client's budget test checks this and the streaming scene's gate together; here the
+        // images alone are a thirty-second of the cap.
         assert!(images < cap);
-        assert!(704 * machine::MIB + images < cap);
+        assert_eq!(images, cap / 32);
     }
 
     #[test]

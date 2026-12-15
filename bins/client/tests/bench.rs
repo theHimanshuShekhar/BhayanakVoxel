@@ -404,8 +404,13 @@ fn check_schema(report: &Value, out: &Path) {
         gpu["memory_cap_mib"].is_null() || number(&gpu["memory_cap_mib"]) >= 1.0,
         "{gpu}"
     );
-    assert!(number(&gpu["memory_peak_mib"]) > 0.0, "{gpu}");
-    assert!(number(&gpu["memory_reserved_peak_mib"]) > 0.0, "{gpu}");
+    // The allocator reports on Vulkan; where it cannot, both peaks are null.
+    number_or_null(&gpu["memory_peak_mib"]);
+    number_or_null(&gpu["memory_reserved_peak_mib"]);
+    if !gpu["memory_peak_mib"].is_null() {
+        assert!(number(&gpu["memory_peak_mib"]) > 0.0, "{gpu}");
+        assert!(number(&gpu["memory_reserved_peak_mib"]) > 0.0, "{gpu}");
+    }
     assert!(gpu["graphics_clock_mhz"].is_null() && gpu["memory_clock_mhz"].is_null());
     assert_eq!(gpu["gates"]["over"], serde_json::json!([]));
 

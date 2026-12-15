@@ -626,11 +626,12 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     // The client's own GPU allocations over the cap (#400): a named hard failure, whatever --diag
     // said of the budgets; --no-fail reports it and exits 0.
     let gpu_code = if !report.gpu.gates.over.is_empty() {
+        let mib = |v: Option<f64>| v.map_or("n/a".to_string(), |v| format!("{v:.0} MiB"));
         eprintln!(
-            "gpu memory: over its cap ({:.0} MiB): peak {:.0} MiB (reserved peak {:.0} MiB): {}",
-            report.gpu.memory_cap_mib.unwrap_or(f64::NAN),
-            report.gpu.memory_peak_mib.unwrap_or(f64::NAN),
-            report.gpu.memory_reserved_peak_mib.unwrap_or(f64::NAN),
+            "gpu memory: over its cap ({}): peak {} ({} reserved peak): {}",
+            mib(report.gpu.memory_cap_mib),
+            mib(report.gpu.memory_peak_mib),
+            mib(report.gpu.memory_reserved_peak_mib),
             report.gpu.gates.over.join(", ")
         );
         if args.no_fail { 0 } else { 2 }

@@ -549,12 +549,16 @@ fn finish_and_read(
 }
 
 fn staging_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
         size,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
-    })
+    });
+    // A readback staging buffer is a GPU allocation too, even when it is freed at the end of the
+    // read (#400).
+    memory::sample(device);
+    buffer
 }
 
 /// Copies `size` bytes of `buffer` (which needs `COPY_SRC`) to the CPU.
