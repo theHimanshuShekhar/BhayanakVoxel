@@ -375,6 +375,8 @@ fn the_landscape_from_the_ground_500_m_and_20_km_matches_the_approved_images() {
             if *name == view {
                 let specks = isolated_bright(image, (x0, x1, y0, y1), 15.0);
                 if specks > FAR_SEA_SPECKS_MAX {
+                    std::fs::create_dir_all(&out).unwrap();
+                    write_png(&out.join(format!("{name}.png")), image).unwrap();
                     failures.push(format!(
                         "{name}: {specks} isolated bright pixels over open sea (limit {FAR_SEA_SPECKS_MAX})"
                     ));
