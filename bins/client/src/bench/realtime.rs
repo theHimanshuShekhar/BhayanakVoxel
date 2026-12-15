@@ -121,7 +121,11 @@ impl Script {
         }
     }
 
-    /// The smoke test, on the test Planet: the same paths for a second or two each.
+    /// The smoke test, on the test Planet: the same paths for a second or two each. Its
+    /// `settle_cap` is the same 120 s as the measurement's: the smoke test asserts no time bound
+    /// ([`the_real_time_run_on_the_test_planet_completes_with_every_path_and_field`]), and a
+    /// loaded CI runner once had the catch-up after the Still hold still unsettled at the old
+    /// 20 s cap (see the test's doc comment).
     pub fn short() -> Self {
         Self {
             flight: Duration::from_secs(1),
@@ -129,7 +133,7 @@ impl Script {
             turn: Duration::from_secs(1),
             flight_before_stop: Duration::from_secs(1),
             still_hold: Duration::from_secs(1),
-            settle_cap: Duration::from_secs(20),
+            settle_cap: Duration::from_secs(120),
             fill_cap: Duration::from_secs(600),
             between_cap: Duration::from_secs(300),
             stream_slice: crate::scene_worker::BACKED_UP_SLICE,
@@ -5556,6 +5560,14 @@ mod tests {
     /// that the parts of a frame's cycle are inside it: how long anything took is not for a test
     /// to hold. It is in `.github/real-thread-tests.txt`, and does
     /// not gate.
+    ///
+    /// The catch-up after the Still hold is a completion check, not a bound: its cap is the short
+    /// script's 120 s. Measured on the loaded 12-thread dev box (4 copies of this test at once,
+    /// other agents' tests and compilers running; each test took 180 s of wall time against 74 s
+    /// alone), `catch_up.seconds` was 0.02 to 3.7 s and `before_hold.waited_s` 1.6 to 4.6 s over
+    /// the runs. CI's full Windows and Ubuntu real-thread jobs had it still unsettled at the old
+    /// 20 s cap (for example job 152553024630 and run 49513966136): the margin leaves the slow
+    /// loaded runner room without letting a catch-up that never finishes pass.
     #[test]
     fn the_real_time_run_on_the_test_planet_completes_with_every_path_and_field() {
         let built = build_test(&GenHooks::default()).expect("the test Planet builds");
