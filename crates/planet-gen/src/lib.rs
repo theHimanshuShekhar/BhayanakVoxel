@@ -59,7 +59,10 @@ pub use caves::Tube;
 /// 19 grows the ground cover and undergrowth (#273): clumps of grass tufts, flowers, ferns, bushes,
 /// shrubs and mushrooms in the air of the bricks of levels 0 to 2, from the Biomes' `cover` in
 /// `biomes.toml`, and nine Materials for them.
-pub const GENERATOR_VERSION: u32 = 19;
+/// 20 gives a coarse exposed sea-surface Voxel the sea's surface Material, ice on a polar sea and
+/// water elsewhere (#392), instead of sparse ice specks where its middle landed within 60 cm of
+/// sea level; level 0 is unchanged.
+pub const GENERATOR_VERSION: u32 = 20;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
