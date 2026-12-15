@@ -72,7 +72,7 @@ Every Milestone is **done** only when all of the following hold:
   - The world-map pass: elevation, erosion, biomes and sea level.
   - Core terrain: 4 biomes, caves and overhangs, strata and the core, oceans as static water.
   - **Coarse LOD generation to orbit.**
-  - The Planet at its size: coarse world map, detail at generation (ADR 0008), and since ADR 0015 a 100 km home Planet on the pinned seed, a seed and a radius of 50 to 200 km drawn on each launch, and radius-aware continents, peaks and Climate bands. The shrink (#SHRINK) lands before the visual showcase, after #394, #392 and #362 merge.
+  - The Planet at its size: coarse world map, detail at generation (ADR 0008), and since ADR 0015 a 100 km home Planet on the pinned seed, a seed and a radius of 50 to 200 km drawn on each launch, and radius-aware continents, peaks and Climate bands. The shrink (#397) lands before the visual showcase, after #394, #392 and #362 merge.
 - **Rendering**
   - The brick LOD rings, the 360° shell and the Guard (ADR 0004), and speed-scaled LOD (ADR 0009).
   - The hardware RT `trace()` (#50): the default where the adapter has ray queries, with the compute `trace()` as the player's setting and the fallback.
@@ -181,7 +181,7 @@ During M1b a throwaway **Debris and Fluids prototype** at 5 cm (CPU only, on the
 ### M2: Multiplayer
 
 **Scope**
-- **Designed for 100 or more players on one shared save; shipped and gated at 16** (2026-12-15). Nothing in the server's design may block 100 or more. Interest management, shared region ground in place of each player's own Ground, and the snapshot size are set by the design spike (#SPIKE) before this Milestone is broken into tickets.
+- **Designed for 100 or more players on one shared save; shipped and gated at 16** (2026-12-15). Nothing in the server's design may block 100 or more. Interest management, shared region ground in place of each player's own Ground, and the snapshot size are set by the design spike (#398) before this Milestone is broken into tickets.
 - **Two ways to host**, on the same server code: a player opens their world to friends from the client (the in-process server starts listening, and the world stops when the host quits), or a dedicated headless server keeps a world always on.
 - **The transport replaces the loopback.** Iroh, if its prototype passes: Edit operations on a reliable stream, state snapshots as datagrams, connections that pass home routers, joined by an id or ticket. Otherwise renet, joined by address and port. The prototype runs during M1b, before this Milestone is broken into tickets.
 - **Relays:** when two networks cannot connect directly, iroh's public relays carry the traffic by default. A server can name its own relay or turn relays off.
@@ -259,7 +259,7 @@ A headless bot soak against the in-process server runs from M1a on (tick time an
 
 ## After the Vertical slice
 
-Decided 2026-11-11, and widened to PlanetSmith's scope on 2026-12-15. These are ordered but not designed. **The design spike** ([#SPIKE](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/SPIKE)), run with Opus right after the visual showcase and beside the optimisation pass, writes their ADRs and a roadmap of build tickets before saves (#62), the wire codec (#182) and M2 lock their formats: the entity model and its renderer path for moving, animated things, the server for 100 or more players, the solar system, boats and rockets, Waystones, Guilds and Claims, creatures and dangerous nights, and the goal chain.
+Decided 2026-11-11, and widened to PlanetSmith's scope on 2026-12-15. These are ordered but not designed. **The design spike** ([#398](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/398)), run with Opus right after the visual showcase and beside the optimisation pass, writes their ADRs and a roadmap of build tickets before saves (#62), the wire codec (#182) and M2 lock their formats: the entity model and its renderer path for moving, animated things, the server for 100 or more players, the solar system, boats and rockets, Waystones, Guilds and Claims, creatures and dangerous nights, and the goal chain.
 
 - **M6: Moving Pieces.** Doors and hatches, on Debris's moving bodies.
 - **M7: Survival and Tools.** Gathering, an inventory, health. A Tool is what a character holds; it owns the Brushes its holder can dig with, and replaces free Brush choice in Survival. Creative keeps free Brushes and Materials. Decided with the owner on 2026-11-28:
