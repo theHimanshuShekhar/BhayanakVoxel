@@ -3,6 +3,10 @@
 //! afterwards builds what the scene has, and says what the GPU
 //! took for the BLAS builds and for the TLAS. In a test binary of its own: they are made once per
 //! process.
+//!
+//! The test is a wall-clock diagnosis, so it is `#[ignore]`d and run alone by the Linux leg of the
+//! `real-thread-tests` job (see `docs/agents/ci.md`): a wall-clock limit does not belong in a
+//! gating test.
 
 use brick_store::BrickCoord;
 use planet_gen::generate_region;
@@ -22,6 +26,7 @@ fn scene() -> Scene {
 }
 
 #[test]
+#[ignore = "a wall-clock diagnosis; run alone by real-thread-tests"]
 fn waiting_for_the_gpu_the_builds_make_what_the_scene_has_and_the_gpu_times_them_where_it_can() {
     set_process_wait(true);
     let scene = scene();

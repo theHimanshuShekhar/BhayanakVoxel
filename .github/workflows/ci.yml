@@ -119,6 +119,15 @@ jobs:
           set -euo pipefail
           mapfile -t filters < <(tr -d '\r' < .github/real-thread-tests.txt | grep -vE '^\s*(#|$)')
           cargo test -p client --bin client -- "${filters[@]}"
+      # The hardware backend's GPU-timing diagnosis (#236) is a wall-clock test, `#[ignore]`d so
+      # that it does not gate: run it alone, on Linux only (Windows has no Vulkan driver).
+      - name: Run the hardware process diagnosis
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p render --test hw_process_diagnosis -- --ignored --nocapture 2>&1 | tee hardware-diagnosis.out
+          grep -q '^test result: ok\. 1 passed' hardware-diagnosis.out
       # Wall-clock limits of tests of other crates, which are `#[ignore]`d so that they do not gate (#193): the sim's tick time over the
       # kilometre walk and the server thread's 60 Hz, whose counted twins gate. It runs even when the step before it failed (that one is
       # flaky), since those are the runs it is for. A filter that matches no test passes with nothing run, so it checks that two ran.
