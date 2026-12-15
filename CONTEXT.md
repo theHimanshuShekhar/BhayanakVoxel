@@ -101,6 +101,14 @@ _Avoid_: Species, tree type
 A few radiating hexagonal prisms with pointed tips, of one of eight emissive crystal Materials, that the generator grows from a sunlit slope or the wall of a Cave, along the surface's normal. Part of the generated terrain (it fills air only), not an Edit. Each Cave has a dominant hue.
 _Avoid_: Crystal (the Material of one prism), geode
 
+**Ruin**:
+An abandoned site the generator places from the seed, of many kinds: a tower, a camp, a cave shrine, a village with no one in it, an alien site on another Planet. Ruins are common, and each kind belongs to certain Biomes and Planets. Like a Plant, it is ordinary Voxels that the Planet does not remember; only its loot Containers and its Waystone keep a record. It holds progress on the chain of goals (Recipe book unlocks, rare Materials), often a Waystone, and modest loot. A player sees it in the Zoom from the start, but it is marked and named only once they or their Guild have been near it.
+_Avoid_: Structure, dungeon, point of interest, POI
+
+**Ruin kind**:
+A template that a Ruin is made from and fitted to the ground, varied by the seed, as a Plant kind is for Plants.
+_Avoid_: Structure type, schematic (a Blueprint is a player's)
+
 **Placement rule**:
 A test of a place that depends on the seed alone (the world map and the Caves' density, never the order bricks are made in), so that every brick, at any level, and the server agree on what is there: sunlit (slope, aspect, open sky), Cave wall (the density's gradient) and room (the local density). Content is placed by them.
 
