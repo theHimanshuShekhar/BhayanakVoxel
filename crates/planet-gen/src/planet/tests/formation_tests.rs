@@ -524,16 +524,17 @@ fn a_carving_kind_stops_the_solid_claim_where_it_carves_and_nowhere_else() {
 fn the_spawn_is_not_under_an_allowed_formation() {
     let patch = adder(in_patches);
     let planet = with(&[&patch]);
-    let spawn = planet.spawn(SPAWN_REACH);
+    let spawn = planet.spawn();
     assert!(planet.clear_of_formations(spawn, SPAWN_REACH));
     assert!(planet.clear_of_caves(spawn, SPAWN_REACH));
-    // And it reads the allowances: a Planet where the kind is allowed everywhere has no such place,
-    // and the Spawn is still on land.
+    // And the search reads the allowances: where the kind is allowed everywhere no place is
+    // clear of it, the search falls through to a fallback, and the Spawn is still on land.
     let everywhere = with(&[&adder(anywhere)]);
     assert!(!everywhere.clear_of_formations(spawn, SPAWN_REACH));
-    let fallback = everywhere.spawn(SPAWN_REACH);
-    assert!(everywhere.ground_height(fallback) >= 0.0);
-    // The game's Planet allows none, so its Spawn is what it was.
+    let fallback = crate::planet::spawn::find(&everywhere, machine::threads());
+    assert!(fallback.step.number() > 0, "{}", fallback.step);
+    assert!(everywhere.ground_height(fallback.point) >= 0.0);
+    // The game's Planet allows none, so its Spawn has no Formation overhead.
     assert!(base().clear_of_formations(spawn, SPAWN_REACH));
 }
 
@@ -707,7 +708,7 @@ fn a_regions_top_takes_the_reach_of_an_added_kind_where_it_is_allowed_and_holds_
     assert!(checked >= 6, "{checked} regions");
     // The region round the spawn is as tall as its top says, so that the balls' bricks are in it:
     // a brick over the top of the highest ball is not made.
-    let spawn = planet.spawn(SPAWN_REACH);
+    let spawn = planet.spawn();
     let region = planet.region(spawn, SPAWN_REACH);
     let (high, _) = (planet.heights_near(spawn, SPAWN_REACH).1, ());
     assert_eq!(region.top, planet.region_top(high, spawn, across));

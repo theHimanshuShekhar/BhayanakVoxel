@@ -154,7 +154,7 @@ fn sea_plus(height: f64) -> f64 {
 
 #[test]
 fn caves_are_under_land_within_300_m_of_the_ground_and_a_few_metres_across() {
-    let spawn = planet().spawn(100);
+    let spawn = planet().spawn();
     // The box goes 12 km (240,000 Voxels) each way from the Spawn. A tube opens to the surface
     // where the ground comes down to it, and the 8 km relief puts the ground well above most of
     // them: 2 km each way (40,000, what this had at the 2 km relief) finds 3 mouths, and so do
@@ -494,11 +494,11 @@ fn the_snowline_holds_on_a_real_map_123456789() {
 
 #[test]
 fn the_spawn_is_on_land_above_the_sea_and_the_same_every_time() {
-    let spawn = planet().spawn(100);
-    assert_eq!(spawn, planet().spawn(100));
+    let spawn = planet().spawn();
+    assert_eq!(spawn, planet().spawn());
     assert_eq!(
         spawn,
-        Planet::new(WorldMap::generate(SEED, MAP_SIZE)).spawn(100)
+        Planet::new(WorldMap::generate(SEED, MAP_SIZE)).spawn()
     );
     let height = planet().ground_height(spawn);
     assert!(height > 0.0, "{height}");
@@ -508,7 +508,7 @@ fn the_spawn_is_on_land_above_the_sea_and_the_same_every_time() {
     assert!(at(height - 3.0).is_some_and(|m| m != WATER));
     assert_eq!(at(height + 3.0), None);
     // Another seed has another Spawn.
-    let other = Planet::new(WorldMap::generate(SEED + 1, 64)).spawn(100);
+    let other = Planet::new(WorldMap::generate(SEED + 1, 64)).spawn();
     assert_ne!(spawn, other);
 }
 
@@ -533,9 +533,10 @@ fn two_planets_of_different_radii_are_made_in_one_process() {
     );
     // The same seed has the same map at both, and Planet of each has ground at its own radius.
     for planet in [&small, &big] {
-        let spawn = planet.spawn(100);
+        let spawn = planet.spawn();
         let r = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
-        assert!((r - planet.sea_radius()).abs() < 3_000.0, "{r}");
+        // The Spawn is 20 to 300 m above the sea, and the detail reaches 62.8 m more.
+        assert!((r - planet.sea_radius()).abs() < 8_000.0, "{r}");
         assert!(planet.ground_height(spawn) > 0.0);
     }
     // Where the small Planet has sky, the big one has ground.

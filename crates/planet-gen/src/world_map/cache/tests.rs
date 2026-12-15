@@ -39,6 +39,7 @@ fn same(a: &WorldMap, b: &WorldMap) {
     assert_eq!((a.seed, a.size, a.radius), (b.seed, b.size, b.radius));
     assert_eq!(a.texels, b.texels, "texel for texel");
     assert_eq!(a.content_hash(), b.content_hash());
+    assert_eq!(a.spawn(), b.spawn(), "the Spawn comes back bit for bit");
 }
 
 #[test]

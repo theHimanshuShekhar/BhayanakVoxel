@@ -646,7 +646,8 @@ fn generate_ground(
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }
-    let ground = planet.spawn(reach);
+    let ground = planet.spawn();
+    let facing = planet.spawn_facing();
     let started = Instant::now();
     let store = planet.crust_around(ground, reach, levels - 1);
     eprintln!(
@@ -666,7 +667,7 @@ fn generate_ground(
         planet,
         store,
         server_store,
-        camera: spawn_camera(ground),
+        camera: spawn_camera(ground, facing),
         ground,
         took,
     }
@@ -994,7 +995,7 @@ struct App {
 /// The latitude, in degrees, of `planet`'s Spawn as the client finds it ([`SPAWN_REACH`]): the one
 /// place that says where the sky is fitted, for the game and for look-dev's day sheet.
 fn spawn_latitude(planet: &Planet) -> f64 {
-    latitude_degrees(planet.spawn(SPAWN_REACH))
+    latitude_degrees(planet.spawn())
 }
 
 /// The Planet's sky as fitted to its Spawn at `ground` (#339): a deterministic function of the
@@ -1005,14 +1006,13 @@ fn sky_fit(ground: Option<[f64; 3]>) -> SkyFit {
 }
 
 /// A camera [`SPAWN_HEIGHT`] above `ground`, a point on the Planet's ground, with the horizon
-/// level to the Planet's radial up, heading along the ground the way
-/// [`planet_gen::planet::tangents`] says, and pitched down to [`SPAWN_PITCH`].
-fn spawn_camera(ground: [f64; 3]) -> Camera {
+/// level to the Planet's radial up, facing the Spawn's view along the ground (`facing`), and
+/// pitched down to [`SPAWN_PITCH`].
+fn spawn_camera(ground: [f64; 3], facing: [f64; 3]) -> Camera {
     let length = ground.iter().map(|c| c * c).sum::<f64>().sqrt();
     let up = ground.map(|c| c / length);
     let position: [f64; 3] = std::array::from_fn(|a| ground[a] + up[a] * SPAWN_HEIGHT);
-    let (heading, _) = planet_gen::planet::tangents(up);
-    let ahead: [f64; 3] = std::array::from_fn(|a| position[a] + heading[a]);
+    let ahead: [f64; 3] = std::array::from_fn(|a| position[a] + facing[a]);
     let mut camera = Camera::looking_at(position, ahead);
     camera.carry_up(position);
     camera.turn(0.0, SPAWN_PITCH.to_radians() - camera.pitch);
@@ -1112,7 +1112,7 @@ impl App {
             cloud_hz: None,
             weather: weather::Controls::default(),
             water: weather::WaterControls::starting_at(WaterPin::of_the_run()),
-            camera: spawn_camera([0.0, 0.0, f64::from(WORLD_RADIUS)]),
+            camera: spawn_camera([0.0, 0.0, f64::from(WORLD_RADIUS)], [1.0, 0.0, 0.0]),
             fly: Fly::default(),
             flight_run,
             flying: None,
@@ -2329,7 +2329,9 @@ mod tests {
             [-93_000.0, 90_000.0, 94_000.0],
             [160_400.0, 0.0, 0.0],
         ] {
-            let camera = spawn_camera(ground);
+            let up = ground.map(|c| c / dot(ground, ground).sqrt());
+            let (facing, _) = planet_gen::planet::tangents(up);
+            let camera = spawn_camera(ground, facing);
             let length = dot(ground, ground).sqrt();
             let radial = ground.map(|c| c / length);
             // Four metres up.

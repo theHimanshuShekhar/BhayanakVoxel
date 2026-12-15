@@ -56,7 +56,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 19);
+    assert_eq!(GENERATOR_VERSION, 20);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -256,16 +256,33 @@ fn planet() -> &'static Planet {
 
 /// The Spawn of this seed, to the bit (`f64::to_bits`): the same on every machine.
 const SPAWN_BITS: [u64; 3] = [
-    4701510770705963423,
-    4706917003355282856,
-    4705211426572943488,
+    13928644035460742971,
+    13930082673805842955,
+    13925793696031692137,
 ];
 
 #[test]
 fn golden_spawn() {
-    let spawn = planet().spawn(100);
-    let actual = spawn.map(f64::to_bits);
+    let spawn = *planet().spawn_info();
+    assert_eq!(
+        spawn.step,
+        planet_gen::world_map::SpawnStep::Full,
+        "the golden seed's Spawn passes every rule at step 0"
+    );
+    let actual = spawn.point.map(f64::to_bits);
     assert_eq!(actual, SPAWN_BITS, "actual {actual:?}, {spawn:?}");
+    // The search is the same at 1, 4 and all threads (ADR 0003).
+    let all = machine::threads().max(8);
+    for threads in [1, 4, all] {
+        let map = WorldMap::with_threads(
+            SEED,
+            WORLD_MAP_SIZE,
+            planet_gen::world_map::WORLD_RADIUS,
+            threads,
+        )
+        .0;
+        assert_eq!(map.spawn(), &spawn, "{threads} threads");
+    }
 }
 
 #[test]

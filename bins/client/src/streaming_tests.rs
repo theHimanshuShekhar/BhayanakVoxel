@@ -45,7 +45,11 @@ fn planet() -> &'static Planet {
 
 fn ground() -> [f64; 3] {
     static GROUND: OnceLock<[f64; 3]> = OnceLock::new();
-    *GROUND.get_or_init(|| planet().spawn(100))
+    *GROUND.get_or_init(|| planet().spawn())
+}
+
+fn spawn_facing() -> [f64; 3] {
+    planet().spawn_facing()
 }
 
 fn bands() -> Bands {
@@ -78,7 +82,7 @@ enum Run {
 /// The world right after the spawn, with a loader that runs as `run` says.
 fn spawned_world(run: Run) -> (World, ServerEnd, Camera) {
     let store = spawned_store();
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let (world, server) = streamed(store, scene, camera.position, run);
     (world, server, camera)
@@ -282,7 +286,7 @@ fn a_scene_that_followed_the_camera_in_steps_that_changed_nothing_says_so_once_t
 #[test]
 fn a_brick_the_camera_has_left_has_its_children_dropped_not_generated() {
     let store = spawned_store();
-    let camera = crate::spawn_camera(ground()).position;
+    let camera = crate::spawn_camera(ground(), spawn_facing()).position;
     let mut loader = Loader::stepped(store.source().unwrap(), camera, bands());
     // A brick of level 5 is split within 64 * 32 = 2048 Voxels; this one is 100 times that away.
     let far = (5, brick_store::BrickCoord([5000, 0, 0]));
@@ -2022,7 +2026,7 @@ fn the_ghost_stays_up_while_the_aim_sweeps_and_is_for_the_aim_when_it_rests() {
 fn budgeted_world(run: Run, budget: brick_store::Budget) -> (World, ServerEnd, Camera) {
     let mut store = spawned_store();
     store.set_budget(budget);
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let (world, server) = streamed(store, scene, camera.position, run);
     (world, server, camera)
@@ -2191,7 +2195,7 @@ fn margined_world_under(
     if let Some(budget) = budget {
         store.set_budget(budget);
     }
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let mut scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     if capped {
         scene.set_horizon(&store, crate::horizon(planet())).unwrap();
@@ -5577,7 +5581,7 @@ const GUARD_MARGIN: f64 = (1u64 << GUARD_FIRST) as f64;
 fn guard_in_part(now: &[BrickCoord], later: &[BrickCoord]) -> (World, Camera) {
     let mut store = planet().crust_around(ground(), RING, GUARD_LEVELS - 1);
     crate::loader::hold_guard_cells(&mut store, planet(), GUARD_FIRST, now, later);
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let source = store.source().unwrap();
     let mut loader = Loader::stepped(source, camera.position, bands());
@@ -5708,7 +5712,7 @@ fn rays_that_see_sky(scene: &Scene, rays: &[Ray]) -> Vec<usize> {
 /// Without the visible cells held the same rays do see sky, so the test would notice.
 #[test]
 fn nothing_seen_from_the_spawn_is_sky_at_any_frame_while_the_rest_of_the_guard_is_made() {
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let (now, later) = crate::loader::plan_guard(
         planet(),
         GUARD_LEVELS,
@@ -5920,7 +5924,7 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
     let (planet, ground) = water_planet(place, metres);
     let mut store = planet.crust_around(ground, RING, LEVELS - 1);
     hold_guard(&mut store, &planet, GUARD_FIRST);
-    let camera = crate::spawn_camera(ground);
+    let camera = crate::spawn_camera(ground, spawn_facing());
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let (mut world, _server) = streamed(store, scene, camera.position, run);
     fill(&mut world, camera.position);

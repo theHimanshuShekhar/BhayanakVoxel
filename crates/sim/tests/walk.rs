@@ -429,7 +429,7 @@ fn the_server_makes_ground_once_per_input_not_once_per_tick() {
 /// The real Planet's gentle land around its spawn: where the spawn is, the way ahead along the
 /// ground, and the axis of the great circle that goes that way.
 fn spawn_and_way() -> ([f64; 3], [f64; 3]) {
-    let spawn = planet().spawn(100);
+    let spawn = planet().spawn();
     let length = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
     let up = spawn.map(|c| c / length);
     let (ahead, _) = tangents(up);

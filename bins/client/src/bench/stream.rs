@@ -780,10 +780,10 @@ pub(super) fn test_planet_with(
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }
-    let ground = planet.spawn(100);
+    let ground = planet.spawn();
     let mut store = planet.crust_around(ground, RING, LEVELS - 1);
     hold_guard(&mut store, &planet, TEST_GUARD_FIRST);
-    let spawn = crate::spawn_camera(ground);
+    let spawn = crate::spawn_camera(ground, planet.spawn_facing());
     let bands = Bands::with_d0(D0);
     let mut scene = Scene::rings(
         &store,

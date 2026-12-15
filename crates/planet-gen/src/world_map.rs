@@ -40,6 +40,7 @@
 //! must bump [`GENERATOR_VERSION`](crate::GENERATOR_VERSION), which also keys the map's cache on
 //! disk (with saves), and update the golden hash in `tests/golden.rs`.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use brick_store::VOXELS_PER_METRE;
@@ -55,12 +56,14 @@ mod plates;
 pub mod routing;
 
 pub use crate::biomes::BiomeId;
+pub use crate::planet::spawn::{Spawn, SpawnStep, View};
 pub use drama::Strength;
 pub use erosion::{Change, ErosionMode, StreamParts};
 pub use routing::{NO_LAKE, NO_RECEIVER};
 
 use super::value_noise;
 use crate::biomes;
+use crate::planet::Planet;
 
 /// Elevations in the map's texels are whole numbers of this many to the metre: 25 cm, whatever
 /// the size of a Voxel (#287; it was 10 cm). An `i16` holds 8.19 km of them, enough for the 8 km
@@ -587,6 +590,8 @@ pub struct BuildTimes {
     pub climate: Duration,
     /// Climate, Biome, allowances and roughness of every texel.
     pub texels: Duration,
+    /// The Spawn search (#262): the tries, their scoring and the line-of-sight tests.
+    pub spawn: Duration,
     /// The whole build.
     pub total: Duration,
     /// The threads it was run on at the most.
@@ -624,6 +629,9 @@ pub struct WorldMap {
     /// The texels a river runs through: every texel that drains enough to start one, and every
     /// texel downstream of one along the receivers to the sea (derived, not stored, not hashed).
     river: Vec<u64>,
+    /// The Spawn (#262): chosen from the seed and the map's texels, kept on the map and in its
+    /// cache file. Not part of [`WorldMap::content_hash`], which is of the texels.
+    spawn: Spawn,
 }
 
 /// A number no other map of this process has had.
@@ -824,20 +832,7 @@ impl WorldMap {
                 lake: routed.lake[index],
             }
         });
-        let times = BuildTimes {
-            plates: shaped.plates,
-            shape: shaped.shape,
-            normalise: shaped.normalise,
-            stream: stream_took,
-            stream_parts,
-            erode: erode_took,
-            lakes: routed.lakes,
-            drainage: routed.drainage_took,
-            climate: climate_took,
-            texels: lap(),
-            total: started.elapsed(),
-            threads,
-        };
+        let texels_took = lap();
         let (river, wet) = derived_water(size, &texels, threads);
         let map = WorldMap {
             uid: next_uid(),
@@ -850,6 +845,25 @@ impl WorldMap {
             river,
             wet,
             texels,
+            spawn: Spawn::placeholder(),
+        };
+        let spawn_started = Instant::now();
+        let map = install_spawn(map, threads);
+        let spawn_took = spawn_started.elapsed();
+        let times = BuildTimes {
+            plates: shaped.plates,
+            shape: shaped.shape,
+            normalise: shaped.normalise,
+            stream: stream_took,
+            stream_parts,
+            erode: erode_took,
+            lakes: routed.lakes,
+            drainage: routed.drainage_took,
+            climate: climate_took,
+            texels: texels_took,
+            spawn: spawn_took,
+            total: started.elapsed(),
+            threads,
         };
         (map, times)
     }
@@ -880,7 +894,9 @@ impl WorldMap {
             f64::from(relief.peak) / f64::from(PEAK),
             f64::from(relief.trench) / f64::from(TRENCH),
         );
-        self
+        // A stretched map picks its own Spawn from the stretched ground (#242, #262): the Spawn
+        // search reads heights, and the bench's relief hook changes them.
+        install_spawn(self, machine::threads())
     }
 
     /// The preset of the relief's drama this map was built with (#383).
@@ -891,6 +907,18 @@ impl WorldMap {
     /// How far above and below sea level the ground of this map goes.
     pub fn relief(&self) -> Relief {
         self.relief
+    }
+
+    /// The Spawn of this map (#262): where it is, its facing and view, its score and its fallback
+    /// step. Kept in the map's cache file.
+    pub fn spawn(&self) -> &Spawn {
+        &self.spawn
+    }
+
+    /// The directions of the active volcanoes on this map (none until #299), for the Spawn's
+    /// 30 km clearance rule.
+    pub fn active_volcanoes(&self) -> &[[f64; 3]] {
+        &[]
     }
 
     /// The seed the map was made from, which per-brick generation draws its own randomness from
@@ -1099,7 +1127,7 @@ impl WorldMap {
 
     /// A texel's nominal width in Voxels: a quarter of a great circle over a face's texels, as the
     /// build's `slope` takes it, the run of a [`Blend::slope`].
-    fn chord(&self) -> f64 {
+    pub(crate) fn chord(&self) -> f64 {
         f64::from(self.radius) * std::f64::consts::FRAC_PI_2 / f64::from(self.size)
     }
 
@@ -1512,6 +1540,23 @@ impl WorldMap {
         }
         hash
     }
+}
+
+/// Runs the Spawn search (#262) on `map` and stores the result in it. The search needs a Planet
+/// for its detail and caves; the temporary one is dropped before the map is unwrapped, so the map
+/// keeps its one owner.
+fn install_spawn(mut map: WorldMap, threads: usize) -> WorldMap {
+    map.spawn = Spawn::placeholder();
+    let shared = Arc::new(map);
+    let spawn = {
+        let planet = Planet::from_shared_map(Arc::clone(&shared));
+        crate::planet::spawn::find(&planet, threads)
+    };
+    let mut map = Arc::try_unwrap(shared)
+        .ok()
+        .expect("the temporary Planet was the map's only other owner");
+    map.spawn = spawn;
+    map
 }
 
 /// Splits a texel's index into (face, i, j).

@@ -58,7 +58,7 @@ fn places() -> Vec<[f64; 3]> {
         texel_by(|t| i32::from(t.elevation)),
         texel_by(|t| -i32::from(t.elevation)),
         at,
-        tall().spawn(SPAWN_REACH),
+        tall().spawn(),
     ]
 }
 

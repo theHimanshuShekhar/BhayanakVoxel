@@ -45,8 +45,11 @@ use machine::{par_chunks, par_pieces};
 use super::*;
 use crate::GENERATOR_VERSION;
 
-const MAGIC: [u8; 8] = *b"BVXWMAP5";
-const HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
+const MAGIC: [u8; 8] = *b"BVXWMAP6";
+/// The key part of the header: magic, version, build, seed, size, radius.
+const KEY_HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
+/// The key and the Spawn kept beside the texels.
+const HEADER: usize = KEY_HEADER + crate::planet::spawn::SPAWN_BYTES;
 const TEXEL_BYTES: usize = 16;
 /// Bytes read and decoded at a time.
 const CHUNK: usize = 8 << 20;
@@ -135,7 +138,7 @@ pub fn path_in(dir: &Path, seed: u64) -> PathBuf {
 /// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 17] = [
+    let numbers: [u64; 18] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
         landform::OCEAN_SHARE.to_bits(),
@@ -156,6 +159,8 @@ pub fn params_hash() -> u64 {
         crate::biomes::choice_key(),
         // #383: the preset of the relief's drama and every number of it.
         drama::key(),
+        // #262: the Spawn search's rules, constants and tries.
+        crate::planet::spawn::key(),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }
@@ -223,18 +228,25 @@ fn piece_hash(piece: &[u8]) -> u64 {
     hash
 }
 
-fn header(seed: u64, size: u32, radius: i32) -> [u8; HEADER] {
-    header_of(seed, size, radius, build_key(radius))
+fn key_header(seed: u64, size: u32, radius: i32) -> [u8; KEY_HEADER] {
+    key_header_of(seed, size, radius, build_key(radius))
 }
 
-fn header_of(seed: u64, size: u32, radius: i32, build: u64) -> [u8; HEADER] {
-    let mut h = [0u8; HEADER];
+fn key_header_of(seed: u64, size: u32, radius: i32, build: u64) -> [u8; KEY_HEADER] {
+    let mut h = [0u8; KEY_HEADER];
     h[..8].copy_from_slice(&MAGIC);
     h[8..12].copy_from_slice(&GENERATOR_VERSION.to_le_bytes());
     h[12..20].copy_from_slice(&build.to_le_bytes());
     h[20..28].copy_from_slice(&seed.to_le_bytes());
     h[28..32].copy_from_slice(&size.to_le_bytes());
     h[32..36].copy_from_slice(&radius.to_le_bytes());
+    h
+}
+
+fn header(seed: u64, size: u32, radius: i32, spawn: &Spawn) -> [u8; HEADER] {
+    let mut h = [0u8; HEADER];
+    h[..KEY_HEADER].copy_from_slice(&key_header(seed, size, radius));
+    h[KEY_HEADER..].copy_from_slice(&spawn.encode());
     h
 }
 
@@ -328,8 +340,8 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     if head[..8] != MAGIC {
         return Err(corrupt("not a world map file"));
     }
-    let want = header(seed, size, radius);
-    if head != want {
+    let want = key_header(seed, size, radius);
+    if head[..KEY_HEADER] != want {
         let field = |range: std::ops::Range<usize>| &head[range];
         let other = if field(8..12) != &want[8..12] {
             "another generator version"
@@ -344,6 +356,10 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         };
         return Err(Miss::OtherKey(other.to_string()));
     }
+    let spawn_bytes: &[u8; crate::planet::spawn::SPAWN_BYTES] = head[KEY_HEADER..]
+        .try_into()
+        .expect("the header holds the Spawn");
+    let spawn = Spawn::decode(spawn_bytes).ok_or_else(|| corrupt("has a Spawn that cannot be"))?;
     let count = 6 * (size as usize).pow(2);
     let expected = (count * TEXEL_BYTES) as u64;
     let length = file
@@ -415,6 +431,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         river,
         wet,
         texels,
+        spawn,
     })
 }
 
@@ -435,7 +452,7 @@ pub fn store_on(threads: usize, dir: &Path, map: &WorldMap) -> io::Result<()> {
     let temporary = path.with_extension(format!("tmp{}", std::process::id()));
     let written = (|| {
         let mut out = BufWriter::with_capacity(1 << 20, File::create(&temporary)?);
-        out.write_all(&header(map.seed, map.size, map.radius))?;
+        out.write_all(&header(map.seed, map.size, map.radius, map.spawn()))?;
         let mut pieces = Vec::new();
         let mut buffer = vec![0u8; CHUNK];
         for texels in map.texels.chunks(CHUNK / TEXEL_BYTES) {

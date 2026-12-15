@@ -215,13 +215,12 @@ mod tests {
     /// stretched map's height.
     #[test]
     fn a_stretched_relief_picks_its_own_spawn_and_the_report_says_where() {
-        let reach = 100;
         let spawn_on = |seed: u64, relief: Option<Relief>| {
             let mut map = WorldMap::with_radius(seed, TEST_MAP_SIZE, TEST_RADIUS);
             if let Some(relief) = relief {
                 map = map.with_relief(relief);
             }
-            Planet::new(map).spawn(reach)
+            Planet::new(map).spawn()
         };
         // The same map and relief give the same Spawn again.
         let stretch = Relief::of_metres(2_000.0, 1_000.0);
