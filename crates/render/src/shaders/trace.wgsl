@@ -533,19 +533,25 @@ fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
     var remaining = reach_t;
     var trans = 1.0;
     var passed = 0u;
+    var moved = 0.0;
     loop {
-        let h = trace_within(r, remaining);
-        if !h.hit {
+        let found = trace_within(r, remaining);
+        if !found.hit {
             var out: Through;
-            out.hit = h;
+            out.hit = found;
             out.transmittance = trans;
             out.crossed = passed;
             return out;
         }
-        let leaf = transmission(h.material);
+        let leaf = transmission(found.material);
         if leaf <= 0.0 || passed >= max_depth {
             // The first opaque hit: the transmittance is what got through the foliage before it
-            // (for an emitter that the hit is), while `occluded` treats any hit as blocked.
+            // (for an emitter that the hit is), while `occluded` treats any hit as blocked. Return
+            // it relative to the original ray's cell and start, so `hit_in_box` reads its place
+            // correctly after the ray has been moved past foliage.
+            var h = found;
+            h.t += moved;
+            h.position += vec3<f32>(r.cell - ray.cell);
             var blocked: Through;
             blocked.hit = h;
             blocked.transmittance = trans;
@@ -554,7 +560,7 @@ fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
         }
         trans *= leaf;
         passed += 1u;
-        let advance = hit_exit_t(r, h) + TRANSMISSION_NUDGE;
+        let advance = hit_exit_t(r, found) + TRANSMISSION_NUDGE;
         if advance >= remaining {
             var ended: Through;
             ended.hit = miss();
@@ -562,6 +568,7 @@ fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
             ended.crossed = passed;
             return ended;
         }
+        moved += advance;
         remaining -= advance;
         r = advance_ray(r, advance);
     }

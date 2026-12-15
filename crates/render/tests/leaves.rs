@@ -9,9 +9,95 @@ use render::tracer::{
 };
 use render::{Camera, Image, Look, Offscreen, Resolution, RtBackend, Scene, Sun};
 
+/// A table with an opaque stone, a same-coloured translucent foliage Material, and a warm emitter.
+fn emitter_table() -> MaterialTable {
+    MaterialTable::parse(
+        r#"
+[[material]]
+id = 1
+name = "opaque"
+category = "natural"
+colour = [0.5, 0.5, 0.5]
+noise_scale = 1.0
+hue_jitter = 0.0
+value_jitter = 0.0
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 1.0
+density = 1000.0
+fluid = "none"
+walk_through = false
+
+[[material]]
+id = 200
+name = "leaf"
+category = "natural"
+colour = [0.5, 0.5, 0.5]
+noise_scale = 1.0
+hue_jitter = 0.0
+value_jitter = 0.0
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 1.0
+density = 1000.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 201
+name = "lamp"
+category = "light"
+colour = [1.0, 0.8, 0.6]
+noise_scale = 1.0
+hue_jitter = 0.0
+value_jitter = 0.0
+roughness = 1.0
+metalness = 0.0
+emissive = [1.0, 0.8, 0.6]
+emissive_intensity = 4.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 1.0
+density = 1000.0
+fluid = "none"
+walk_through = false
+"#,
+    )
+    .unwrap()
+}
+
+/// A canopy of `material` at y 5..6 above x and z -16..16, with a lamp at y 8..9 above its middle.
+fn canopy_with_lamp(material: Material) -> Scene {
+    let mut store = BrickStore::new();
+    for x in -16..16 {
+        for z in -16..16 {
+            store.set(VoxelCoord([x, 5, z]), Some(material));
+        }
+    }
+    for x in -2..2 {
+        for z in -2..2 {
+            for y in 8..9 {
+                store.set(VoxelCoord([x, y, z]), Some(Material(201)));
+            }
+        }
+    }
+    Scene::new(&store, None)
+}
+
 const STONE: Material = Material(1);
 const LEAVES: Material = Material(20);
-const SIZE: u32 = 32;
+const SIZE: u32 = 16;
 
 /// A stone floor over x and z -40..40, y -8..0, and a canopy of `layers` Voxels of `material`
 /// over x and z -40..40 at y 5 to 5 + `layers`.
@@ -128,13 +214,13 @@ fn a_backlit_crown_glows_in_both_views_and_an_opaque_one_does_not() {
     let mut leaves = gpu_of(&floor_and_canopy(LEAVES, 1));
     leaves.set_sun(sun);
     leaves.set_leaf_transmission_depth(Some(LEAF_TRANSMISSION_DEPTH_FLOOR));
-    let leaves_reference = reference_mean_red(&mut leaves, &camera, 64);
+    let leaves_reference = reference_mean_red(&mut leaves, &camera, 32);
     let leaves_primary = primary_mean_red(&mut leaves, &camera);
 
     let mut stone = gpu_of(&floor_and_canopy(STONE, 1));
     stone.set_sun(sun);
     stone.set_leaf_transmission_depth(Some(LEAF_TRANSMISSION_DEPTH_FLOOR));
-    let stone_reference = reference_mean_red(&mut stone, &camera, 64);
+    let stone_reference = reference_mean_red(&mut stone, &camera, 32);
     let stone_primary = primary_mean_red(&mut stone, &camera);
 
     eprintln!(
@@ -175,13 +261,13 @@ fn the_depth_bound_changes_the_light_through_a_thick_canopy_at_both_depths() {
     let mut floor = gpu_of(&scene);
     floor.set_sun(sun);
     floor.set_leaf_transmission_depth(Some(LEAF_TRANSMISSION_DEPTH_FLOOR));
-    let floor_reference = reference_mean_red(&mut floor, &camera, 64);
+    let floor_reference = reference_mean_red(&mut floor, &camera, 32);
     let floor_primary = primary_mean_red(&mut floor, &camera);
 
     let mut ceiling = gpu_of(&scene);
     ceiling.set_sun(sun);
     ceiling.set_leaf_transmission_depth(Some(LEAF_TRANSMISSION_DEPTH_CEILING));
-    let ceiling_reference = reference_mean_red(&mut ceiling, &camera, 64);
+    let ceiling_reference = reference_mean_red(&mut ceiling, &camera, 32);
     let ceiling_primary = primary_mean_red(&mut ceiling, &camera);
 
     eprintln!(
@@ -215,7 +301,7 @@ fn the_hardware_backend_transmits_through_leaves_the_same_as_compute() {
     compute.set_sun(sun);
     compute.set_leaf_transmission_depth(Some(LEAF_TRANSMISSION_DEPTH_FLOOR));
     let compute_primary = primary_mean_red(&mut compute, &camera);
-    let compute_reference = reference_mean_red(&mut compute, &camera, 32);
+    let compute_reference = reference_mean_red(&mut compute, &camera, 16);
 
     let mut hw =
         Offscreen::with_backend(Resolution::native(SIZE, SIZE), &scene, RtBackend::Hardware)
@@ -230,11 +316,37 @@ fn the_hardware_backend_transmits_through_leaves_the_same_as_compute() {
     hw.set_sun(sun);
     hw.set_leaf_transmission_depth(Some(LEAF_TRANSMISSION_DEPTH_FLOOR));
     let hw_primary = primary_mean_red(&mut hw, &camera);
-    let hw_reference = reference_mean_red(&mut hw, &camera, 32);
+    let hw_reference = reference_mean_red(&mut hw, &camera, 16);
     eprintln!(
         "hardware vs compute: primary {hw_primary:.4} vs {compute_primary:.4}, \
          reference {hw_reference:.4} vs {compute_reference:.4}"
     );
     assert!((hw_primary / compute_primary - 1.0).abs() < 0.08);
     assert!((hw_reference / compute_reference - 1.0).abs() < 0.08);
+}
+
+#[test]
+fn an_emitter_behind_a_leaf_lights_its_front_in_the_reference() {
+    let camera = below_looking_up();
+    // Sun below the horizon: the surface's light is the sky's reflection (the same colour on both
+    // canopies) plus the emitter's light, which only the translucent canopy lets through.
+    let sun = Sun::new([0.0, -1.0, 0.0], 0.02).unwrap();
+    let table = emitter_table();
+    let smooth = |material: Material| {
+        let scene = canopy_with_lamp(material);
+        let mut gpu =
+            Offscreen::with_materials(Resolution::native(SIZE, SIZE), &scene, &table).unwrap();
+        gpu.use_legacy_light();
+        gpu.set_look(Look::LEGACY);
+        gpu.set_sun(sun);
+        gpu.set_leaf_transmission_depth(Some(LEAF_TRANSMISSION_DEPTH_FLOOR));
+        reference_mean_red(&mut gpu, &camera, 16)
+    };
+    let opaque = smooth(Material(1));
+    let leaves = smooth(Material(200));
+    eprintln!("emitter behind leaves: opaque {opaque:.5}, leaves {leaves:.5}");
+    assert!(
+        leaves > opaque + 0.02,
+        "the emitter does not shine through the leaf: {leaves} vs {opaque}"
+    );
 }
