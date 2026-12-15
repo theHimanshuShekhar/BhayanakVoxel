@@ -3,8 +3,9 @@
 //!
 //! The figure comes from wgpu's allocator report (`wgpu::Device::generate_allocator_report`, Vulkan
 //! only): `total_allocated_bytes` is what the buffers and textures the client made hold, and
-//! `total_reserved_bytes` is what the allocator has reserved in blocks for them. Every [`Offscreen`]
-//! and [`Renderer`] samples it at construction and after the operations that allocate (scene
+//! `total_reserved_bytes` is what the allocator has reserved in blocks for them. Every
+//! [`crate::Offscreen`] and [`crate::Renderer`] samples it at construction and after the
+//! operations that allocate (scene
 //! updates, draws, rebuilds and readbacks), and the process keeps the highest figure seen over all
 //! contexts of a bench run. Under [`machine::Profile::LOW_END`] (and `--profile low-end`, or
 //! `--video-memory-mib N`) the profile's cap is 4 GiB; a peak over it is the named failure
