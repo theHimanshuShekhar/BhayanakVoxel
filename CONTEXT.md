@@ -175,6 +175,10 @@ A placed chest or crate that holds a Ledger and stacks of crafted Pieces: one of
 **Grave**:
 What a player leaves where they die in Survival: everything their Ledger and slots held, at the nearest safe open spot, marked by a Pin. Their Pack stays on them. It lasts until it is emptied. At first only its owner and their Guild can open it; after a while, anyone can.
 _Avoid_: Corpse, death chest, tombstone
+
+**Exposure**:
+The harm a Survival player takes from cold, heat or a lack of air where they stand. It comes from the Climate, the Biome and the Planet, and clothing, suits and shelter keep it off. It matters only in harsh places: snow and peaks, deserts, and hostile Planets.
+_Avoid_: Temperature (the Climate's), environment meter, oxygen
 _Avoid_: Storage block, inventory
 
 **Clipboard**:
