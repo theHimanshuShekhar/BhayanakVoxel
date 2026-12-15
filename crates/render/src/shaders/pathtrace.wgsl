@@ -359,14 +359,16 @@ fn radiance(
                     if seen.hit.hit && hit_in_box(shadow, seen.hit, emitter_box(lamp.box)) {
                         // A path that crossed foliage is found by this sample alone (bounce rays do
                         // not pass through foliage); otherwise balance against the bounce sampling.
-                        let over = select(
-                            select(toward + lamp.pdf, lamp.pdf, EMITTER_MODE == 2u || FAULT == FAULT_EMITTER_DOUBLE_COUNT),
-                            toward / lamp.pdf,
+                        let both = toward / (toward + lamp.pdf);
+                        let samples_only = toward / lamp.pdf;
+                        let weight = select(
+                            select(both, samples_only, EMITTER_MODE == 2u || FAULT == FAULT_EMITTER_DOUBLE_COUNT),
+                            samples_only,
                             transmitted || seen.crossed > 0u,
                         );
                         // lighting: Emissive Voxels
                         // lighting: Leaf translucency
-                        light += throughput * colour * emission(lamp.material) * over * seen.transmittance;
+                        light += throughput * colour * emission(lamp.material) * weight * seen.transmittance;
                     }
                 }
             }

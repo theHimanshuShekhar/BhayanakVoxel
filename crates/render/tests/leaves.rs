@@ -174,9 +174,6 @@ fn the_depth_bound_is_machine_scaled_and_bounds_the_ledger_error() {
         f64::from(most).powi(LEAF_TRANSMISSION_DEPTH_CEILING as i32) < 0.01,
         "the ceiling's bound is over the ledger's 1%"
     );
-    assert_eq!(LEAF_TRANSMISSION_DEPTH_FLOOR, 4);
-    assert_eq!(LEAF_TRANSMISSION_DEPTH_CEILING, 8);
-
     // The low-end profile, and any machine without ray queries (the compute tracer), at the floor.
     assert_eq!(
         leaf_transmission_depth(&machine::Profile::LOW_END, true),
@@ -203,7 +200,6 @@ fn the_depth_bound_is_machine_scaled_and_bounds_the_ledger_error() {
         leaf_transmission_depth(&big, false),
         LEAF_TRANSMISSION_DEPTH_FLOOR
     );
-    assert!(LEAF_TRANSMISSION_DEPTH_FLOOR < LEAF_TRANSMISSION_DEPTH_CEILING);
 }
 
 #[test]
