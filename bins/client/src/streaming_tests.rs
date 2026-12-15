@@ -1690,6 +1690,15 @@ fn an_edit_the_frame_after_does_not_wait_for_slow_coarse_levels_and_reads_of_the
     world.worker().slow_coarse(Duration::ZERO);
 }
 
+/// The frame thread waits [`EDIT_WAIT`] for an Edit the scene thread is too busy to pack, and no
+/// more: the thread is stalled 300 ms, and each look returns well before that stall is over.
+///
+/// The loaded spread of the two looks, measured over 20 runs on the 12-thread dev box with 8 CPU
+/// spinners and 4 copies of this test at once: the first look (no wait) took 0.003 to 0.008 ms,
+/// and the second (the `EDIT_WAIT` 4 ms timeout) 4.0 to 7.5 ms. Windows' condition-variable tick
+/// is 15.6 ms, and CI's full real-thread job once overshot the old 30 ms bound (>30 ms in job
+/// 152553024630, no elapsed printed). The bound is 150 ms, half the 300 ms stall, so the timeout
+/// and its scheduling overshoot have room while waiting for the busy scene thread still fails.
 #[test]
 fn an_edit_the_scene_thread_is_too_busy_to_pack_shows_when_it_has_and_the_frame_does_not_wait() {
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
@@ -1708,7 +1717,11 @@ fn an_edit_the_scene_thread_is_too_busy_to_pack_shows_when_it_has_and_the_frame_
     for _ in 0..2 {
         let looking = Instant::now();
         world.recentre(aim.position).unwrap();
-        assert!(looking.elapsed() < Duration::from_millis(30));
+        let waited = looking.elapsed();
+        assert!(
+            waited < Duration::from_millis(150),
+            "the frame thread waited for the busy scene thread: {waited:?}"
+        );
     }
     assert!((depth(&world) - whole).abs() < 0.5, "not shown yet");
     // It shows once the thread has packed it.
