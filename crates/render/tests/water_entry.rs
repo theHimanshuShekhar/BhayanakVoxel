@@ -435,7 +435,7 @@ fn memory_of_the_side_table_at_a_river_and_a_lake_on_the_full_size_planet() {
             }
         }
         // The ring's own entries (the scene lists the Guard only until the loader splits it): the
-        // bricks of water alone among them cost a 35 word record if they are drawn, the rest a word.
+        // bricks of water alone among them cost a 19 word record if they are drawn, the rest a word.
         let (mut alone, mut mixed) = (0usize, 0usize);
         for coord in planet.crust_coords(at, ring) {
             if store.water_at(0, coord).is_some() {
@@ -447,13 +447,13 @@ fn memory_of_the_side_table_at_a_river_and_a_lake_on_the_full_size_planet() {
         }
         eprintln!(
             "{name}: the 20 m ring has {alone} entries on bricks of water alone and {mixed} on mixed \
-             ones; drawn in full that is {:.2} MiB in the scene (35 words for the first, 1 for the rest)",
-            (alone * 35 + mixed) as f64 * 4.0 / (1024.0 * 1024.0)
+             ones; drawn in full that is {:.2} MiB in the scene (19 words for the first, 1 for the rest)",
+            (alone * 19 + mixed) as f64 * 4.0 / (1024.0 * 1024.0)
         );
         let refs = scene.brick_refs.len();
-        // A promoted brick is a record of 35 words where a one-Material brick was a handle, and
+        // A promoted brick is a record of 19 words where a one-Material brick was a handle, and
         // any other brick with an entry has one word more.
-        let added_words = promoted * 35 + (with_entry - promoted);
+        let added_words = promoted * 19 + (with_entry - promoted);
         eprintln!(
             "{name}: store entries {} ({} B each in its table), scene bricks listed {refs} of {} words; \
              {with_entry} have an entry, {promoted} of them promoted from one Material; the entries add \
