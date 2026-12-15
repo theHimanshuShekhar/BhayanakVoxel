@@ -67,9 +67,15 @@ fn waiting_for_the_gpu_the_builds_make_what_the_scene_has_and_the_gpu_times_them
                     + u.phases.submit,
             "{u:?}"
         );
-        // The GPU's time of the builds is inside the update's wait for it.
+        // The GPU's time of the builds is inside the update that waits for it. The GPU can start
+        // the builds before `Queue::submit` returns (a preempted CPU sitting in the submit), so
+        // that phase is part of the update's waiting too and is counted here: with it excluded, a
+        // loaded CPU could have the builds finish before `submitted` and the wait read near zero.
+        // On the loaded 12-thread dev box (lavapipe, 8 CPU spinners plus this test) the builds took
+        // 0.67 ms against 3.2 ms of box wait, 1.04 ms of build wait and 0.14 ms of submit in this
+        // update; a preemption inside the submit can leave only `wait_boxes` and `submit`.
         assert!(
-            u.gpu_blas + u.gpu_tlas <= u.phases.wait + u.phases.wait_boxes,
+            u.gpu_blas + u.gpu_tlas <= u.phases.wait + u.phases.wait_boxes + u.phases.submit,
             "{u:?}"
         );
     }
