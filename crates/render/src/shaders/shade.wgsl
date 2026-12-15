@@ -155,20 +155,23 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
             // lighting: Sun and shadows
             let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, sun_sample(id.xy, frame.light.x * rays + k));
             let facing = dot(normal, to_sun);
-            // A water surface's body is lit as its still plane: a shadow ray that finds water
-            // again found its own staircase's step, not an occluder (water.wgsl, #386).
-            var blocked = false;
-            if is_water(hit.material) {
-                // lighting: Sun and shadows
-                let blocker = trace(leave(ray, hit, to_sun));
-                blocked = blocker.hit && !is_water(blocker.material);
-            } else {
-                blocked = occluded(leave(ray, hit, to_sun), 3.4e38);
-            }
-            // lighting: Sun and shadows
-            if (is_water(hit.material) || dot(hit.normal, to_sun) > 0.0) && (facing > 0.0 || !per_sample) && !blocked {
-                seen += 1u;
-                lit += max(facing, 0.0);
+            let face_ok = is_water(hit.material) || dot(hit.normal, to_sun) > 0.0;
+            let facing_ok = facing > 0.0 || !per_sample;
+            if face_ok && facing_ok {
+                // A water surface's body is lit as its still plane: a shadow ray that finds a step
+                // of its own staircase continues past it, as a mirror does (water.wgsl, #386).
+                var blocked = false;
+                if is_water(hit.material) {
+                    // lighting: Sun and shadows
+                    blocked = trace_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38).hit.hit;
+                } else {
+                    // lighting: Sun and shadows
+                    blocked = occluded(leave(ray, hit, to_sun), 3.4e38);
+                }
+                if !blocked {
+                    seen += 1u;
+                    lit += max(facing, 0.0);
+                }
             }
         }
         // lighting: Sun and shadows
@@ -257,7 +260,7 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
             // the body's own light is the still normal's, from the denoised signals below. Its albedo is
             // what `water_pass` saw through it, and the mirror's hit is its too.
             // lighting: Water
-            water = water_surface(ray, with_position(ray, hit));
+            water = water_surface(ray, with_position(ray, hit), water_style(hit));
             // lighting: Water
             colour = water_body(textureLoad(water_albedo, id.xy, 0).xyz, water);
             // lighting: Water
@@ -309,15 +312,16 @@ fn water_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let ray = camera_ray(id.xy, size, frame.jitter.xy);
     hit = with_position(ray, hit);
+    let style = water_style(hit);
     // lighting: Per-Voxel colour variation
     let deep = surface_albedo(hit, false);
     // lighting: Water
-    let see_through = water_see_through(ray, hit, deep, false);
+    let see_through = water_see_through(ray, hit, deep, false, style);
     textureStore(water_albedo_out, id.xy, vec4<f32>(see_through, 1.0));
     var traced = vec4<f32>(0.0);
     if frame.water_tier.y == 1u {
         // lighting: Water
-        let surface = water_surface(ray, hit);
+        let surface = water_surface(ray, hit, style);
         // A mirror of nothing (the foam takes all of it) is not traced.
         if surface.fresnel > 0.001 {
             traced = traced_mirror(ray, hit, surface, (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size), pixel_hash(id.xy, WATER_SEED));
@@ -332,16 +336,14 @@ fn traced_mirror(ray: Ray, hit: Hit, surface: WaterSurface, uv: vec2<f32>, pixel
     if surface.riser {
         return vec4<f32>(0.0);
     }
-    let mirror = leave(ray, hit, surface.reflected);
+    let start = leave(ray, hit, surface.reflected);
+    // A water mirror that finds its own staircase step traces past it, so a cliff or a fall behind
+    // the step still shows (#386).
     // lighting: Water
-    let landed = trace_within(mirror, GI_REACH);
+    let traced = trace_past_stairs(start, hit, GI_REACH);
+    var mirror = traced.ray;
+    let landed = traced.hit;
     if !landed.hit {
-        return vec4<f32>(0.0);
-    }
-    // A water mirror that finds water again found the staircase of the smooth sea's own Voxels
-    // (the mirror leaves the surface going up, so it can meet no other water surface, only a step
-    // beside it): as if it found no surface, it sees the sky (#386).
-    if is_water(landed.material) {
         return vec4<f32>(0.0);
     }
     // The light incident on the landing, as the view has it: the sun's light alone for the sun-and-sky-only
@@ -376,5 +378,5 @@ fn traced_mirror(ray: Ray, hit: Hit, surface: WaterSurface, uv: vec2<f32>, pixel
     // Finite and what a half float holds, as the denoiser's samples are.
     light = select(vec3<f32>(0.0), min(light, vec3<f32>(60000.0)), light == light);
     // lighting: Sky and atmosphere
-    return vec4<f32>(hazed(light, landed.t, uv, mirror.dir), 1.0);
+    return vec4<f32>(hazed(light, traced.skipped + landed.t, uv, mirror.dir), 1.0);
 }

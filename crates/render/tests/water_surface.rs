@@ -673,17 +673,18 @@ fn the_traced_mirror_lights_a_sunlit_bank_from_the_cache_as_the_reference_does()
     );
 }
 
-/// A near-range sea on a staircase: water fills columns that rise one Voxel every 8 Voxels in x,
-/// with the Planet's up the +y axis, seen from 14 Voxels above at a grazing angle. Both the mirror
-/// and the sun's shadow ray from a tread can meet the staircase's own steps; the smooth sea's look
-/// must not draw them as dark lines (#386).
+/// A near-range sea on a staircase: water fills columns whose top steps up one Voxel every 8
+/// Voxels in x and then down again, all within one Voxel of sea level, with the Planet's up the +y
+/// axis, seen from 3 Voxels above at a grazing angle. Both the mirror and the sun's shadow ray from
+/// a tread can meet the staircase's own steps; the smooth sea's look must not draw them as dark
+/// lines (#386).
 #[test]
 fn a_near_range_sea_staircase_has_no_dark_mirror_or_sun_stripes() {
     const R: i32 = 100_000;
     const STEP: i32 = 8;
     let mut store = BrickStore::new();
     for x in -32i32..257 {
-        let top = R + x.div_euclid(STEP);
+        let top = R + x.div_euclid(STEP).rem_euclid(2);
         for z in -64..64 {
             for y in (top - 8)..=top {
                 store.set(VoxelCoord([x, y, z]), Some(WATER));
@@ -705,10 +706,10 @@ fn a_near_range_sea_staircase_has_no_dark_mirror_or_sun_stripes() {
     gpu.set_water_time(0.0);
     gpu.set_sun(Sun::from_angles(0.5, 0.9, 0.1));
     let mut camera = Camera::looking_at(
-        [-20.0, f64::from(R) + 14.0, 0.0],
-        [60.0, f64::from(R) + 7.0, 0.0],
+        [-20.0, f64::from(R) + 4.0, 0.0],
+        [60.0, f64::from(R) + 1.0, 0.0],
     );
-    camera.fov_y = 0.06;
+    camera.fov_y = 0.04;
     let image = gpu.render(&camera);
     let luma = |x: u32, y: u32| {
         let i = ((y * w + x) * 4) as usize;

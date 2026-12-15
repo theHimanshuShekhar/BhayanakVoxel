@@ -122,7 +122,8 @@ fn see_through(@builtin(global_invocation_id) id: vec3<u32>) {
     let d = bitcast<f32>(inp[w + 3u]);
     let depth = min(bitcast<f32>(inp[w + 4u]), WATER_D_FALLOFF_M);
     let look = water_look(WATER_BODY_STILL);
-    let albedo = water_see_through_blend(vec3<f32>(1.0, 0.0, 0.0), look, d, depth);
+    let deep = look.deep * bitcast<f32>(inp[w + 5u]);
+    let albedo = water_see_through_blend(vec3<f32>(1.0, 0.0, 0.0), deep, look, d, depth);
     out[id.x * 4u] = bitcast<u32>(albedo.x);
     out[id.x * 4u + 1u] = bitcast<u32>(albedo.y);
     out[id.x * 4u + 2u] = bitcast<u32>(albedo.z);
@@ -153,6 +154,25 @@ fn look(@builtin(global_invocation_id) id: vec3<u32>) {
     out[id.x * 4u + 1u] = bitcast<u32>(v.y);
     out[id.x * 4u + 2u] = bitcast<u32>(v.z);
     out[id.x * 4u + 3u] = bitcast<u32>(v.w);
+}
+
+// The body kind of a water face (#386): `voxel.x` is its entry (`Hit.water`), `voxel.y` the word,
+// `layers` the hit's level and `dist_m` its metres over the sea; out.x is the kind.
+@compute @workgroup_size(64)
+fn kind(@builtin(global_invocation_id) id: vec3<u32>) {
+    let count = arrayLength(&inp) / 16u;
+    if id.x >= count {
+        return;
+    }
+    let w = id.x * 16u;
+    let entry = bitcast<u32>(inp[w]);
+    let word = bitcast<u32>(inp[w + 1u]);
+    let over = bitcast<f32>(inp[w + 15u]);
+    let level = inp[w + 14u];
+    out[id.x * 4u] = bitcast<u32>(f32(water_kind_of(entry, word, over, level)));
+    out[id.x * 4u + 1u] = bitcast<u32>(0.0);
+    out[id.x * 4u + 2u] = bitcast<u32>(0.0);
+    out[id.x * 4u + 3u] = bitcast<u32>(0.0);
 }
 
 // What the foam's reach is multiplied by: out.x, for the case's wind speed, entry and time.
@@ -691,16 +711,42 @@ fn the_shaders_water_numbers_are_the_rust_ones() {
         "const WATER_ENTRY_RIVER: u32 = {}u;",
         WaterEntry::RIVER
     )));
+    // The sea word and band in the pure shader are trace.wgsl's, so `water_read` and `water_kind_of`
+    // agree on a face with no entry.
+    let trace = include_str!("shaders/trace.wgsl");
+    assert!(trace.contains("const SEA_BAND_M = 1.0;"));
+    assert!(waves.contains("const WATER_SEA_BAND_M = 1.0;"));
+    assert!(trace.contains("const NO_WATER = 0xffffffffu;"));
+    assert!(waves.contains("const WATER_NO_ENTRY: u32 = 0xffffffffu;"));
+    assert!(trace.contains("const SEA_WATER = 0x00ff0000u;"));
+    assert!(waves.contains("const WATER_SEA_WORD: u32 = 0x00ff0000u;"));
 }
 
 /// The see-through blend (`water_see_through_blend`) of a red bed over the base D look, at `d`
 /// metres of water with the tier's `depth`: the albedo and T(d).
 fn see_through(d: f32, depth: f32) -> ([f32; 3], f32) {
+    see_through_scaled(d, depth, 1.0)
+}
+
+/// The see-through blend for a hit whose varied deep colour is `look.deep * scale`.
+fn see_through_scaled(d: f32, depth: f32, scale: f32) -> ([f32; 3], f32) {
     let case = Case {
-        offset: [d, depth, 0.0],
+        offset: [d, depth, scale],
         ..Case::at(0, 0)
     };
     run_entry(&[case], "see_through")[0]
+}
+
+/// The body kind of a water face whose entry is `entry` and whose word is `word`, at `over` metres
+/// over sea and `level`.
+fn kind_of(entry: u32, word: u32, over: f32, level: u32) -> u32 {
+    let case = Case {
+        voxel: [entry as i32, word as i32, 0],
+        layers: level,
+        dist_m: over,
+        ..Case::at(0, 0)
+    };
+    run_entry(&[case], "kind")[0].0[0].round() as u32
 }
 
 /// One body look's values: `which` 0 is deep and glint, 1 shallow and transparency, 2 falloff, foam,
@@ -720,6 +766,10 @@ const SEA: u32 = 1;
 const LAKE: u32 = 2;
 const RIVER: u32 = 3;
 const FALL: u32 = 4;
+/// The words of `trace.wgsl` for a face with no entry and for the sea's word.
+const NO_ENTRY: u32 = 0xffff_ffff;
+const STILL_WORD: u32 = 0;
+const SEA_WORD: u32 = 0x00ff_0000;
 
 #[test]
 fn the_water_is_as_clear_as_its_material_at_the_surface_and_opaque_from_the_depth_on() {
@@ -780,7 +830,7 @@ fn a_deeper_tier_sees_further_through_the_same_water() {
 }
 
 #[test]
-fn the_bodies_lean_from_d_toward_the_owners_secondaries_and_d_stays_the_base() {
+fn the_bodies_lean_from_d_toward_the_chosen_secondaries_and_d_stays_the_base() {
     // D is the base (still water and an Edit's water): its deep was lifted from #062f45 toward the
     // pastel look (#386), and is the Material's deep colour and transparency.
     let (d_deep, d_glint) = look_of(STILL, 0);
@@ -815,16 +865,25 @@ fn the_bodies_lean_from_d_toward_the_owners_secondaries_and_d_stays_the_base() {
             );
         }
     }
-    for (kind, name, want_deep, want_falloff, want_glint, want_transparency) in [
+    for (kind, name, want_deep, want_falloff, want_foam, want_glint, want_transparency) in [
         (
             SEA,
             "sea",
             [0.01189, 0.08135, 0.11255],
             4.33333,
+            0.53333,
             0.56667,
             0.66667,
         ),
-        (LAKE, "lake", [0.01066, 0.10581, 0.15096], 5.0, 0.68333, 0.7),
+        (
+            LAKE,
+            "lake",
+            [0.01066, 0.10581, 0.15096],
+            5.0,
+            0.5,
+            0.68333,
+            0.7,
+        ),
     ] {
         let (deep, glint) = look_of(kind, 0);
         let (shallow, transparency) = look_of(kind, 1);
@@ -841,6 +900,10 @@ fn the_bodies_lean_from_d_toward_the_owners_secondaries_and_d_stays_the_base() {
             "{name}: falloff {shape:?}"
         );
         assert!(
+            (shape[1] - want_foam).abs() < 2e-4,
+            "{name}: foam {shape:?}"
+        );
+        assert!(
             (glint - want_glint).abs() < 2e-4,
             "{name}: glint {glint} vs shape {shape:?}"
         );
@@ -848,7 +911,6 @@ fn the_bodies_lean_from_d_toward_the_owners_secondaries_and_d_stays_the_base() {
             (transparency - want_transparency).abs() < 2e-4,
             "{name}: transparency {transparency}"
         );
-        assert!((shape[1] - look_of(kind, 2).0[1]).abs() < 1e-6);
         assert!(glint < 1.0, "{name}: glint is not restrained: {glint}");
         assert!(deep.iter().zip(d_deep).any(|(a, b)| (a - b).abs() > 1e-3));
     }
@@ -856,4 +918,38 @@ fn the_bodies_lean_from_d_toward_the_owners_secondaries_and_d_stays_the_base() {
     let (river_deep, _) = look_of(RIVER, 0);
     let (lake_deep, _) = look_of(LAKE, 0);
     assert!(lake_deep[1] > river_deep[1] + 0.01);
+}
+
+#[test]
+fn the_deep_body_keeps_the_hits_varied_colour() {
+    // `water_see_through` passes the hit's varied deep colour to the blend (#386): at D the body is
+    // that colour, scaled by the hit's hue/value variation, not the look table's flat deep.
+    let (deep, _) = look_of(STILL, 0);
+    for scale in [0.5f32, 1.0, 1.25] {
+        let (albedo, t) = see_through_scaled(8.0, 8.0, scale);
+        assert_eq!(t, 0.0);
+        for (got, want) in albedo.iter().zip(deep.iter().map(|d| d * scale)) {
+            assert!((got - want).abs() < 1e-5, "{scale}: {albedo:?}");
+        }
+    }
+}
+
+#[test]
+fn a_coarse_seas_faces_read_as_sea_at_their_voxel_level() {
+    // A face with no entry within the sea band is the sea (#386). The band widens by one Voxel of the
+    // hit's level: 1.6 m at level 5 and 12.8 m at level 8, over the 1 m base.
+    assert_eq!(kind_of(NO_ENTRY, STILL_WORD, 1.2, 0), STILL);
+    assert_eq!(kind_of(NO_ENTRY, SEA_WORD, 10.0, 0), SEA);
+    assert_eq!(kind_of(NO_ENTRY, STILL_WORD, 2.0, 5), SEA);
+    assert_eq!(kind_of(NO_ENTRY, STILL_WORD, 10.0, 8), SEA);
+    assert_eq!(kind_of(NO_ENTRY, STILL_WORD, 10.0, 5), STILL);
+    // Entries keep their own body kind at any level.
+    let fall = WaterEntry::new([0.0, 1.0, 0.0], [0, 0], 255, WaterEntry::FALL).pack();
+    let river = WaterEntry::new([0.0, 1.0, 0.0], [0, 0], 255, WaterEntry::RIVER).pack();
+    let lake = WaterEntry::new([0.0, 1.0, 0.0], [0, 0], 255, 0).pack();
+    for level in [0, 5, 8] {
+        assert_eq!(kind_of(fall, fall, 10.0, level), FALL);
+        assert_eq!(kind_of(river, river, 10.0, level), RIVER);
+        assert_eq!(kind_of(lake, lake, 10.0, level), LAKE);
+    }
 }

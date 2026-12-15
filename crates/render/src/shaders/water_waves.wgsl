@@ -266,7 +266,7 @@ fn water_foam_noise(p: vec2<f32>, time: f32) -> f32 {
     return 0.5 + 0.125 * sum;
 }
 
-// The kinds of water body whose look leans from the base (variant D) toward the owner's
+// The kinds of water body whose look leans from the base (variant D) toward the chosen
 // secondaries (#386, docs/water.md "The look reference board"): still water is the base D; the
 // sea and rivers lean toward A, lakes and falls toward C. Both views call `water_look` from the
 // one shared water module, so they agree.
@@ -279,8 +279,40 @@ const WATER_BODY_FALL: u32 = 4u;
 // brick-store/src/water.rs).
 const WATER_ENTRY_FALL: u32 = 1u;
 const WATER_ENTRY_RIVER: u32 = 2u;
+// The words of `trace.wgsl`: a face with no entry (`NO_WATER`), and the sea word `water_read`
+// gives it (`SEA_WATER`), and its base band in metres.
+const WATER_NO_ENTRY: u32 = 0xffffffffu;
+const WATER_SEA_WORD: u32 = 0x00ff0000u;
+const WATER_SEA_BAND_M = 1.0;
 
-// The owner's look board (#374), in linear light: variant D (the base) and the secondaries A
+// The sea band at a hit of `level`: one metre, widened by one Voxel of that level, because a far
+// sea's coarse staircase face can stand up to a Voxel over the smooth sea (#386).
+fn water_sea_band_m(level: u32) -> f32 {
+    return WATER_SEA_BAND_M + f32(1u << min(level, 24u)) / WATER_VOXELS_PER_M;
+}
+
+// Which body's look a water face has (#386): its entry's flags say whether it is a fall, a river
+// or a lake; a face with no entry is the sea within the sea band (one metre, widened by the hit's
+// Voxel at its level) and still water otherwise. The look's lean is chosen from this.
+fn water_kind_of(entry: u32, word: u32, metres_over_sea: f32, level: u32) -> u32 {
+    if entry == WATER_NO_ENTRY {
+        return select(
+            WATER_BODY_STILL,
+            WATER_BODY_SEA,
+            word == WATER_SEA_WORD || abs(metres_over_sea) <= water_sea_band_m(level),
+        );
+    }
+    let flags = (word >> 24u) & 255u;
+    if (flags & WATER_ENTRY_FALL) != 0u {
+        return WATER_BODY_FALL;
+    }
+    if (flags & WATER_ENTRY_RIVER) != 0u {
+        return WATER_BODY_RIVER;
+    }
+    return WATER_BODY_LAKE;
+}
+
+// The chosen look board (#374), in linear light: variant D (the base) and the secondaries A
 // (rivers and sea) and C (lakes and falls). The look leans a third of the way from D toward the
 // body's secondary (#386); glints stay restrained (D 0.35). D's deep colour was lifted from
 // #062f45 to #224857 (#386): a little toward the pastel, hazy look.
@@ -352,16 +384,17 @@ fn water_transparency(base: f32, d: f32, depth: f32) -> f32 {
 }
 
 // The colour of the body of water that is `d` metres deep: the body's shallows, going to its deep
-// colour at the depth (and staying there).
-fn water_tint(look: WaterLook, d: f32, depth: f32) -> vec3<f32> {
+// colour `deep` at the depth (and staying there). `deep` is the hit Voxel's varied colour, so the
+// per-Voxel hue and value jitter stay in the body.
+fn water_tint(deep: vec3<f32>, look: WaterLook, d: f32, depth: f32) -> vec3<f32> {
     let x = clamp(d / max(depth, 1e-4), 0.0, 1.0);
-    return mix(look.shallow, look.deep, smoothstep(0.0, 1.0, x));
+    return mix(look.shallow, deep, smoothstep(0.0, 1.0, x));
 }
 
 // The albedo of the water seen straight on: the bed's `bed` where the water is clear and the body's
 // tint where it is not: `T * bed + (1 - T) * tint(d)`. `d` is the distance in water before the bed
-// (D, or more, where there is none: then T is 0 and the albedo is the deep colour).
-fn water_see_through_blend(bed: vec3<f32>, look: WaterLook, d: f32, depth: f32) -> vec3<f32> {
+// (D, or more, where there is none: then T is 0 and the albedo is the deep colour `deep`).
+fn water_see_through_blend(bed: vec3<f32>, deep: vec3<f32>, look: WaterLook, d: f32, depth: f32) -> vec3<f32> {
     let t = water_transparency(look.transparency, d, depth);
-    return t * bed + (1.0 - t) * water_tint(look, d, depth);
+    return t * bed + (1.0 - t) * water_tint(deep, look, d, depth);
 }

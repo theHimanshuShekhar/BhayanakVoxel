@@ -24,7 +24,7 @@ const FOAM_END_M = 30.0;
 const FOAM_FADE_M = 6.0;
 // A crisp white that sits with the hazy pastel sky.
 const FOAM_WHITE = vec3<f32>(0.95, 0.97, 0.98);
-// The owner's look and its per-body leans live in water_waves.wgsl (`water_look`, #386): the body's
+// The chosen look and its per-body leans live in water_waves.wgsl (`water_look`, #386): the body's
 // colours, falloff, foam, glint and transparency are one shared look both views call.
 
 // What the first hit on water is shaded with.
@@ -73,21 +73,41 @@ fn water_metres_over_sea(hit: Hit) -> f32 {
     return (length(from_centre) - frame.water_wind.w) / WATER_VOXELS_PER_M;
 }
 
+// The level of the Voxels the hit is in: the finest level whose bricks hold the hit's Voxel (a coarse
+// hit is a Voxel 2^L wide; a level's region is 64 of its Voxels across), or `scene.level_count` for none.
+fn water_hit_level(hit: Hit) -> u32 {
+    for (var level = 0u; level < scene.level_count; level++) {
+        if find_region(level, hit.voxel >> vec3<u32>(level + 6u)) >= 0 {
+            return level;
+        }
+    }
+    return scene.level_count;
+}
+
 // Which body's look the water face has (#386): its entry's flags say whether it is a fall, a river
-// or a lake; a face with no entry is the sea within the sea band (`water_read` gave SEA_WATER) and
-// still water otherwise. The look's lean is chosen from this.
+// or a lake; a face with no entry is the sea within its widened band at the hit's level, and still
+// water otherwise. The look's lean is chosen from this.
 fn water_kind(hit: Hit, word: u32) -> u32 {
-    if hit.water == NO_WATER {
-        return select(WATER_BODY_STILL, WATER_BODY_SEA, word == SEA_WATER);
-    }
-    let flags = (word >> 24u) & 255u;
-    if (flags & WATER_ENTRY_FALL) != 0u {
-        return WATER_BODY_FALL;
-    }
-    if (flags & WATER_ENTRY_RIVER) != 0u {
-        return WATER_BODY_RIVER;
-    }
-    return WATER_BODY_LAKE;
+    return water_kind_of(
+        hit.water,
+        word,
+        water_metres_over_sea(hit),
+        water_hit_level(hit),
+    );
+}
+
+// The body style of a water hit: its entry word, kind and look, read once per pixel and passed to
+// both `water_surface` and `water_see_through`.
+struct WaterStyle {
+    word: u32,
+    kind: u32,
+    look: WaterLook,
+}
+
+fn water_style(hit: Hit) -> WaterStyle {
+    let word = water_read(hit.water, water_metres_over_sea(hit));
+    let kind = water_kind(hit, word);
+    return WaterStyle(word, kind, water_look(kind));
 }
 
 // The normal the water's body is lit with at a camera path's first hit: the surface's still plane
@@ -159,14 +179,14 @@ fn water_foam(hit: Hit, up: vec3<f32>, offset: vec3<f32>, size: f32, time: f32, 
 // the river's flow at the water time, the wind and the tier's layers), the Fresnel term with the Material's
 // index of refraction, the mirrored direction and the foam. `ray` is the ray that found `hit`, whose
 // `position` is set. A face that looks down keeps its normal and gets no foam.
-fn water_surface(ray: Ray, hit: Hit) -> WaterSurface {
+fn water_surface(ray: Ray, hit: Hit, style: WaterStyle) -> WaterSurface {
     var surface: WaterSurface;
     surface.normal = hit.normal;
     surface.foam = 0.0;
     surface.riser = false;
     let up = water_surface_up(hit);
-    let word = water_read(hit.water, water_metres_over_sea(hit));
-    let look = water_look(water_kind(hit, word));
+    let word = style.word;
+    let look = style.look;
     surface.glint = look.glint;
     // The surface is the Planet's, not the Voxels': a sea on a sphere is a staircase whose risers are
     // side faces, and a riser that kept its face's normal would be a band of another colour. Only a
@@ -263,17 +283,6 @@ fn water_see_through_m(falloff_m: f32) -> f32 {
     return min(water_depth_m(), falloff_m);
 }
 
-// The level of the Voxels the hit is in: the finest level whose bricks hold the hit's Voxel (a coarse
-// hit is a Voxel 2^L wide; a level's region is 64 of its Voxels across), or `scene.level_count` for none.
-fn water_hit_level(hit: Hit) -> u32 {
-    for (var level = 0u; level < scene.level_count; level++) {
-        if find_region(level, hit.voxel >> vec3<u32>(level + 6u)) >= 0 {
-            return level;
-        }
-    }
-    return scene.level_count;
-}
-
 // The straight-on ray of the water hit `hit` (whose `position` is set), the one function both views
 // take it from: the view ray, continued in the same direction with no refraction, through the Voxels of
 // the hit's own level (a Voxel at a coarse level is 2^L wide, so the walk is 2^L times shorter in steps and
@@ -349,14 +358,102 @@ fn water_straight_on(ray: Ray, hit: Hit, up: vec3<f32>, flat: bool, falloff_m: f
 
 // The albedo of the water at `hit` as the camera sees it: the bed seen through it, or the body's
 // deep colour where the straight-on ray finds none within the depth, blended by how clear the water
-// is over the distance it went (docs/water.md, "See-through and colour"). The body's look comes from
-// `water_look` for the body kind (#386); `deep_material` is the hit Voxel's varied albedo, which
-// keeps its slight per-Voxel variation relative to the base D deep.
-fn water_see_through(ray: Ray, hit: Hit, deep_material: vec3<f32>, flat: bool) -> vec3<f32> {
+// is over the distance it went (docs/water.md, "See-through and colour"). The body's style comes from
+// the caller (once per pixel, #386); `deep_material` is the hit Voxel's varied albedo, kept relative
+// to D so the body's per-Voxel hue and value jitter stay.
+fn water_see_through(ray: Ray, hit: Hit, deep_material: vec3<f32>, flat: bool, style: WaterStyle) -> vec3<f32> {
     let up = water_surface_up(hit);
-    let word = water_read(hit.water, water_metres_over_sea(hit));
-    let look = water_look(water_kind(hit, word));
+    let look = style.look;
     let deep = look.deep * (deep_material / WATER_D_DEEP);
     let bed = water_straight_on(ray, hit, up, flat, look.falloff_m);
-    return water_see_through_blend(bed.albedo, look, bed.d, water_see_through_m(look.falloff_m));
+    return water_see_through_blend(bed.albedo, deep, look, bed.d, water_see_through_m(look.falloff_m));
+}
+
+// Whether water hit `other` is a step of the same water body's Voxel staircase as water hit
+// `origin`: the same body kind, the same level, and a height over the sea within about one Voxel of
+// that level. Anything else is a real surface (a fall into a pool, a river above a lake).
+fn water_is_staircase(origin: Hit, other: Hit) -> bool {
+    if !is_water(other.material) {
+        return false;
+    }
+    let origin_word = water_read(origin.water, water_metres_over_sea(origin));
+    let other_word = water_read(other.water, water_metres_over_sea(other));
+    let origin_level = water_hit_level(origin);
+    let other_level = water_hit_level(other);
+    if water_kind(origin, origin_word) != water_kind(other, other_word) || origin_level != other_level {
+        return false;
+    }
+    let level = min(origin_level, 24u);
+    let voxel_m = f32(1u << level) / WATER_VOXELS_PER_M;
+    return abs(water_metres_over_sea(other) - water_metres_over_sea(origin)) <= 1.5 * voxel_m;
+}
+
+// A water hit with the ray that found it and the distance already skipped past staircase steps
+// before that ray's origin, in Voxels.
+struct WaterTrace {
+    hit: Hit,
+    ray: Ray,
+    skipped: f32,
+}
+
+// The ray at `t` Voxels further along `ray`.
+fn water_ray_at(ray: Ray, t: f32) -> Ray {
+    let local = ray.origin + ray.dir * t;
+    let whole = floor(local);
+    var out: Ray;
+    out.cell = ray.cell + vec3<i32>(whole);
+    out.origin = local - whole;
+    out.dir = ray.dir;
+    return out;
+}
+
+// How far along `ray` to start just past the water Voxel that `landed` hit: its entry distance,
+// the distance across its Voxel at its level, and a hair.
+fn water_past_step(ray: Ray, landed: Hit) -> f32 {
+    let level = min(water_hit_level(landed), 24u);
+    let size = f32(1u << level);
+    let voxel = landed.voxel >> vec3<u32>(level);
+    let lo = vec3<f32>(voxel) * size;
+    let hi = lo + vec3<f32>(size);
+    let pos = vec3<f32>(ray.cell) + landed.position;
+    var exit_t = 1.0e30;
+    for (var axis = 0u; axis < 3u; axis++) {
+        let d = ray.dir[axis];
+        if abs(d) > 1e-9 {
+            let bound = select(lo[axis], hi[axis], d > 0.0);
+            exit_t = min(exit_t, (bound - pos[axis]) / d);
+        }
+    }
+    return landed.t + max(exit_t, 0.0) + 1e-3;
+}
+
+// Trace `ray`, skipping any hits that are steps of `origin`'s own staircase, so a mirror or a shadow
+// ray sees what lies behind a step, and only a stripe pixel pays the extra rays. The returned `ray`
+// is the one that found `hit` (or the last one tried) and `skipped` is the distance already travelled
+// before its origin.
+fn trace_past_stairs(ray: Ray, origin: Hit, reach: f32) -> WaterTrace {
+    var out: WaterTrace;
+    out.hit = miss();
+    out.ray = ray;
+    out.skipped = 0.0;
+    var left = reach;
+    for (var k = 0u; k < 8u; k++) {
+        // lighting: Water
+        let h = trace_within(out.ray, left);
+        if !h.hit {
+            return out;
+        }
+        if !water_is_staircase(origin, h) {
+            out.hit = h;
+            return out;
+        }
+        let advance = water_past_step(out.ray, h);
+        if advance >= left {
+            return out;
+        }
+        out.skipped += advance;
+        left -= advance;
+        out.ray = water_ray_at(out.ray, advance);
+    }
+    return out;
 }

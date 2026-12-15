@@ -1050,6 +1050,14 @@ What it costs, and what is not cheap. The 4090's `passes[water]` (the new timed 
   - **Per-body water colours** (lakes and falls toward the board's variant C, rivers toward A): the Material table has one water colour; a water kind in the side table's entry would carry them.
   - **Clouds are not marched along the mirror ray** (the sky table has them, soft, from #336).
 
+## Look polish (#386, water)
+
+What it costs, and what is not cheap. Nothing here is measured on a GPU that is not lavapipe; the 4090's `passes[water]`, `passes[shade]` and `primary` are the benchmark job's (`needs-benchmark`).
+
+- **The leans' longer see-through walk:** the straight-on ray now walks the look's falloff: **4.33 m for sea and river and 5 m for lake and fall**, against the base D's 3.5 m. At the ceiling and level 0 that is up to about **160 steps (87 Voxels) for sea/river and 184 steps (100 Voxels) for lake/fall**, against 130 steps at 3.5 m; the floor's D of 2 m caps it at 40 Voxels (76 steps) as before. Shallow water finds the bed early; deep water pays the cap. **Not measured on the 4090; record it in the water bench.**
+- **The staircase trace:** only a mirror or shadow pixel whose ray meets its own staircase step casts the extra ray (`trace_within` past the step, at most eight steps); a ray whose first hit is stone or sky pays nothing extra. The shadow pass calls the cheap facing test before casting any shadow ray, and non-water shadow rays keep the any-hit `occluded` call.
+- **The look once per pixel:** `water_style` reads `water_read`, `water_kind` and `water_look` once per water pixel and passes them to `water_surface` and `water_see_through`; no new texture or uniform.
+
 ## Relief drama (#383)
 
 What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB, a load of 4 to 10 from other work, release, the 2048² map, `BHAYANAK_NO_MAP_CACHE=1`); `main` is `bdc65f4`, the head is this PR with `main` merged (generator 17). The 4090's runs are the orchestrator's.
