@@ -46,8 +46,8 @@ use args::{Args, Diag, Parsed, USAGE};
 use budget::{Budgets, Status};
 use path::{CameraPath, Keyframe};
 use report::{
-    Altitude, Build, CaveStill, Config, KeyframeLod, Machine, Measured, ModeReport, Modes, Report,
-    SCHEMA_VERSION,
+    Altitude, Build, CaveStill, Config, GpuReport, KeyframeLod, Machine, Measured, ModeReport,
+    Modes, Report, SCHEMA_VERSION,
 };
 use rt::{AccelReport, AccelSummary, AccelUpdate, BackendTimes, Comparison, RtMode, RtReport};
 use stats::Stats;
@@ -150,6 +150,8 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
+    // The GPU memory peak is this run's contexts, not an earlier device of the process (#400).
+    render::memory::reset_peak();
     // Every hardware backend of the run is made with it (#236).
     if let Some(grouping) = args.hw_group {
         render::hw::set_process_grouping(grouping);
@@ -491,6 +493,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
             timers_supported,
             profile: realtime::ProfileReport::now(),
         },
+        gpu: GpuReport::of(choice.active.name(), args.gpu_clocks),
         config: Config {
             width: plan.width,
             height: plan.height,
@@ -620,13 +623,28 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         }
         _ => 0,
     };
+    // The client's own GPU allocations over the cap (#400): a named hard failure, whatever --diag
+    // said of the budgets; --no-fail reports it and exits 0.
+    let gpu_code = if !report.gpu.gates.over.is_empty() {
+        eprintln!(
+            "gpu memory: over its cap ({:.0} MiB): peak {:.0} MiB (reserved peak {:.0} MiB): {}",
+            report.gpu.memory_cap_mib.unwrap_or(f64::NAN),
+            report.gpu.memory_peak_mib.unwrap_or(f64::NAN),
+            report.gpu.memory_reserved_peak_mib.unwrap_or(f64::NAN),
+            report.gpu.gates.over.join(", ")
+        );
+        if args.no_fail { 0 } else { 2 }
+    } else {
+        0
+    };
     let code = code
         .max(clouds_code)
         .max(streaming_code)
         .max(real_time_code)
         .max(real_time_hw_code)
         .max(gi_code)
-        .max(day_code);
+        .max(day_code)
+        .max(gpu_code);
     // An error of the real-time mode is exit status 1, not 2 (a gate that is over): nothing says
     // whether its gates would have held.
     // The hardware half of `--rt-backend both` is the same (an adapter with no ray queries stops it
@@ -1295,6 +1313,33 @@ fn print_summary(report: &Report) {
             report.config.diag.join(",")
         );
     }
+    let g = &report.gpu;
+    let cap = g
+        .memory_cap_mib
+        .map_or("no cap".to_string(), |m| format!("{m:.0} MiB cap"));
+    let peak = g
+        .memory_peak_mib
+        .map_or("peak n/a".to_string(), |m| format!("{m:.1} MiB peak"));
+    let reserved = g
+        .memory_reserved_peak_mib
+        .map_or("reserved n/a".to_string(), |m| {
+            format!("{m:.1} MiB reserved peak")
+        });
+    let clocks = match (g.graphics_clock_mhz, g.memory_clock_mhz) {
+        (Some(graphics), Some(memory)) => {
+            format!("; clocks locked {graphics} MHz graphics, {memory} MHz memory")
+        }
+        _ => String::new(),
+    };
+    eprintln!(
+        "gpu: tracer {}; {peak} of {cap} ({reserved}){clocks}{}",
+        g.tracer,
+        if g.gates.over.is_empty() {
+            String::new()
+        } else {
+            format!("; OVER: {}", g.gates.over.join(", "))
+        }
+    );
     if let Some(d) = &report.day_cycle {
         print_day_cycle(d);
     }

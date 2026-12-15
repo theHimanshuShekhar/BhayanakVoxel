@@ -23,6 +23,11 @@ Options:
   --bias F         LOD bias: output pixels one Voxel may cover [default: 1]. Every switch
                    distance between levels of detail scales with it; 2 does a quarter of the
                    work for up to a pixel more of error
+  --gpu-clocks GRAPHICS_MHZ,MEMORY_MHZ
+                   Record the graphics and memory clocks, in MHz, that the bench script locked
+                   for this run (for the throttled low-end run, #400). The client never sets
+                   clocks; the report's `gpu.graphics_clock_mhz` and `gpu.memory_clock_mhz`
+                   carry these, null if not given
   --diag LIST      Switches for finding out where time goes, separated by commas; a report made
                    with any of them is not a measurement (and does not go with --real-time). no-follow: the Planet does not follow
                    the camera. no-upload: it does, on the CPU, but the GPU is not told.
@@ -239,6 +244,9 @@ pub struct Args {
     pub converged_frames: Option<u32>,
     pub size: Option<(u32, u32)>,
     pub bias: f64,
+    /// `--gpu-clocks`: the graphics and memory clocks, in MHz, that the bench script locked for
+    /// this run (#400). Only recorded; the client never sets clocks.
+    pub gpu_clocks: Option<(u32, u32)>,
     pub diag: Diag,
 }
 
@@ -283,6 +291,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         converged_frames: None,
         size: None,
         bias: 1.0,
+        gpu_clocks: None,
         diag: Diag::default(),
     };
     let mut runs_given = false;
@@ -347,6 +356,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             "--budgets" => parsed.budgets = Some(value("--budgets")?.into()),
             "--size" => parsed.size = Some(size(&value("--size")?)?),
             "--bias" => parsed.bias = bias(&value("--bias")?)?,
+            "--gpu-clocks" => parsed.gpu_clocks = Some(gpu_clocks(&value("--gpu-clocks")?)?),
             "--diag" => parsed.diag = diag(&value("--diag")?)?,
             _ => return Err(format!("unexpected argument `{arg}`")),
         }
@@ -421,6 +431,26 @@ fn runs(text: &str) -> Result<u32, String> {
         .ok()
         .filter(|&n| n > 0)
         .ok_or_else(|| format!("`{text}` is not a number of runs like 3"))
+}
+
+/// `--gpu-clocks`: the graphics and memory clocks, in MHz, that the bench script locked, as
+/// `GRAPHICS,MEMORY`.
+fn gpu_clocks(text: &str) -> Result<(u32, u32), String> {
+    let bad = || {
+        format!(
+            "`--gpu-clocks` takes graphics and memory MHz separated by a comma like 210,1333, not `{text}`"
+        )
+    };
+    let (graphics, memory) = text.split_once(',').ok_or_else(bad)?;
+    let mhz = |value: &str| {
+        value
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| n >= 1)
+            .ok_or_else(bad)
+    };
+    Ok((mhz(graphics)?, mhz(memory)?))
 }
 
 /// `--stream-slice-ms`: from 1 ms (under the 2 ms of an ordinary slice it would be no slice) to a
@@ -606,6 +636,7 @@ mod tests {
                 converged_frames: None,
                 size: None,
                 bias: 1.0,
+                gpu_clocks: None,
                 diag: Diag::default()
             }
         );
@@ -934,6 +965,28 @@ mod tests {
     fn the_water_cases_are_a_switch() {
         assert!(run(&["--water"]).water);
         assert!(!run(&[]).water);
+    }
+
+    #[test]
+    fn the_gpu_clocks_are_two_positive_mhz_values_and_nothing_else() {
+        assert_eq!(run(&[]).gpu_clocks, None);
+        assert_eq!(
+            run(&["--gpu-clocks", "210,1333"]).gpu_clocks,
+            Some((210, 1333))
+        );
+        for bad in [
+            &["--gpu-clocks"][..],
+            &["--gpu-clocks", "210"],
+            &["--gpu-clocks", "210,"],
+            &["--gpu-clocks", ",1333"],
+            &["--gpu-clocks", "210,1333,5000"],
+            &["--gpu-clocks", "0,1333"],
+            &["--gpu-clocks", "210,0"],
+            &["--gpu-clocks", "fast,1333"],
+            &["--gpu-clocks", "-210,1333"],
+        ] {
+            assert!(parse_all(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

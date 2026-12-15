@@ -412,10 +412,14 @@ For the owner. None is filed (the ticket said to list them).
    92.65 s (the part of `arrive` that grows with the number of rounds falls) but it changes the
    order the bricks are loaded in, which the look-dev's stills depend on, so it is not done.
 2. **Video memory is not read.** `wgpu` does not expose it. `Profile::video_memory` is only what
-   `--video-memory-mib` or the low-end profile's 4 GiB says, and **no budget reads it**: the scene's buffers and the
-   resident set are sized from the system memory and `d0²`. A read through the adapter's raw handle
-   (Vulkan's memory heaps, DXGI's `QueryVideoMemoryInfo`) is a ticket; the 4 GB low-end figure is
-   what the compute tracer's budgets should then be checked against on a GTX 1650.
+   `--video-memory-mib` or the low-end profile's 4 GiB says; **#400** now makes it a cap on the
+   client's own GPU allocations (`Profile::gpu_memory_cap`: 4 GiB under low-end, floored at 1 MiB
+   and ceiled at 24 GiB), tracked from wgpu's allocator report and named `gpu_memory` in the bench
+   report when exceeded; the cloud march's images are sized from it (`render::clouds`, 128 MiB at
+   4 GiB). The scene's buffers and the resident set are still sized from the system memory and
+   `d0²`. A read through the adapter's raw handle (Vulkan's memory heaps, DXGI's
+   `QueryVideoMemoryInfo`) is still a ticket; the 4 GB low-end figure is what the compute tracer's
+   budgets are checked against on a GTX 1650.
 3. **The frame-time budgets are fixed and were measured on the 4090 only:** `UPLOAD_BUDGET` (8 MiB
    and 2 048 writes a frame, `scene_worker.rs:113`), `hw::BUILD_BUDGET` (1 << 18 boxes of BLASes a
    frame, `hw.rs:102`) and `batch::BATCH_BUDGET_MS` (12 ms of the 16.7, `batch.rs:39`). They bound a

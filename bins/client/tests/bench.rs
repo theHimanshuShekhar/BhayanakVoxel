@@ -335,7 +335,7 @@ fn check_convergence(convergence: &Value, out: &Path) {
 }
 
 fn check_schema(report: &Value, out: &Path) {
-    assert_eq!(report["schema_version"], 44);
+    assert_eq!(report["schema_version"], 45);
     // The default is the game's own choice (#50, Part 2): hardware ray queries where the adapter
     // has them, and compute, with the reason, where it has not.
     assert_eq!(report["rt"]["requested"], "auto");
@@ -395,6 +395,19 @@ fn check_schema(report: &Value, out: &Path) {
     assert!(profile["pinned_cpus"].is_array());
     assert!(profile["starting_bias"].as_f64().is_some_and(|b| b >= 1.0));
     assert_eq!(profile["default_bias"], 1.0);
+
+    // The GPU block (#400): the tracer, memory peak and cap, and the clocks if the bench script
+    // passed them. On the default profile the video memory is not known, so there is no cap.
+    let gpu = &report["gpu"];
+    assert_eq!(string(&gpu["tracer"]), string(&report["rt"]["active"]));
+    assert!(
+        gpu["memory_cap_mib"].is_null() || number(&gpu["memory_cap_mib"]) >= 1.0,
+        "{gpu}"
+    );
+    assert!(number(&gpu["memory_peak_mib"]) > 0.0, "{gpu}");
+    assert!(number(&gpu["memory_reserved_peak_mib"]) > 0.0, "{gpu}");
+    assert!(gpu["graphics_clock_mhz"].is_null() && gpu["memory_clock_mhz"].is_null());
+    assert_eq!(gpu["gates"]["over"], serde_json::json!([]));
 
     let config = &report["config"];
     assert!(config["width"].is_u64() && config["height"].is_u64());
@@ -816,6 +829,64 @@ fn a_pass_over_budget_fails_the_run_with_status_2() {
     );
     // The report is still written.
     assert_eq!(read_report(&out.join("run"))["budgets"]["ok"], false);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn a_forced_small_memory_cap_is_the_named_gpu_memory_failure_and_the_clocks_are_recorded() {
+    let out = scratch("gpu-memory-cap");
+    // No pass budgets, so only the GPU memory cap can fail the run with status 2.
+    let budgets = out.join("empty.toml");
+    std::fs::write(&budgets, "[passes]\n").unwrap();
+    let run = bench(&[
+        "--short",
+        "--rt-backend",
+        "compute",
+        "--no-convergence",
+        "--video-memory-mib",
+        "1",
+        "--gpu-clocks",
+        "210,1333",
+        "--out",
+        out.join("run").to_str().unwrap(),
+        "--budgets",
+        budgets.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("gpu_memory"), "{stderr}");
+    let report = read_report(&out.join("run"));
+    let gpu = &report["gpu"];
+    assert_eq!(string(&gpu["tracer"]), "compute");
+    assert_eq!(number(&gpu["memory_cap_mib"]), 1.0);
+    assert!(number(&gpu["memory_peak_mib"]) > 1.0, "{gpu}");
+    assert_eq!(gpu["graphics_clock_mhz"], 210);
+    assert_eq!(gpu["memory_clock_mhz"], 1333);
+    assert_eq!(gpu["gates"]["over"], serde_json::json!(["gpu_memory"]));
+    // --no-fail reports the failure and exits 0.
+    let no_fail = bench(&[
+        "--short",
+        "--rt-backend",
+        "compute",
+        "--no-convergence",
+        "--no-fail",
+        "--video-memory-mib",
+        "1",
+        "--out",
+        out.join("no-fail").to_str().unwrap(),
+        "--budgets",
+        budgets.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        no_fail.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&no_fail.stderr)
+    );
+    assert_eq!(
+        read_report(&out.join("no-fail"))["gpu"]["gates"]["over"],
+        serde_json::json!(["gpu_memory"])
+    );
     let _ = std::fs::remove_dir_all(&out);
 }
 
