@@ -1864,16 +1864,18 @@ fn a_panic_on_the_scene_thread_is_a_panic_on_the_frame_thread_not_a_wait() {
 /// the end of each Edit's frames waits for the scene thread: the next camera gap is then measured
 /// on the scene with the previous Edit in it. Twenty loaded runs passed 20 of 20.
 ///
-/// In release the click and the ghost are timed with the frame thread's CPU time
-/// ([`thread_time`]): they are its own work, and a loaded processor preempting it must not read as
-/// a hitch. The read of the store and the look include waits and stay on the wall clock. Measured
-/// in release over 20 loaded runs on the 12-thread dev box (4 copies at once, other agents' tests
-/// running): the click's CPU time was 4.1 to 6.9 ms median and 5.6 to 8.8 ms worst, the ghost's
-/// CPU time 3.6 to 6.8 ms, the store read waited up to 34.5 ms on the wall clock and the look up
-/// to 12.3 ms; in earlier loaded release runs the click's wall time reached 23 and 49 ms and the
-/// ghost's 32 ms. The bounds are click CPU median 8 and worst 15 ms, store 40 ms, look 15 ms and
-/// ghost CPU 15 ms; all still catch the 40 ms Edit hitch the test was written for (#156). Twenty
-/// loaded runs passed 20 of 20.
+/// In release the click and the ghost are timed apart into the frame thread's CPU time and its
+/// time asleep waiting (off the CPU and off the run queue, from `/proc/thread-self/schedstat` on
+/// Linux, see [`thread_sched`] and [`elapsed_sched`]): its own work and its waits are both held,
+/// and a loaded processor preempting it reads as runqueue time, which is neither. The read of the
+/// store and the look include waits and stay on the wall clock. Measured in release over 20 loaded
+/// runs on the 12-thread dev box (4 copies of this test at once, other agents' tests running): the
+/// click's CPU time was 2.7 to 5.3 ms median and 4.6 to 10.9 ms worst, its wait 0.6 to 11.2 ms;
+/// the ghost's CPU time 4.3 to 6.6 ms, its wait 0.8 to 4.4 ms; the store read waited 1.0 to
+/// 13.5 ms on the wall clock and the look 0.9 to 6.9 ms (earlier heavier runs reached 34.5 ms
+/// and 12.3 ms). The bounds are click CPU median 8 and worst 15 ms, click wait 20 ms, store
+/// 40 ms, look 15 ms, ghost CPU and wait 15 ms; all still catch the 40 ms Edit hitch the test
+/// was written for (#156): a 200 ms sleep in the click fails the wait bound.
 #[test]
 fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_with_every_wait() {
     use crate::tool::Tool;
@@ -1899,9 +1901,9 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         ..Tool::default()
     };
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
-    let msd = |d: Duration| d.as_secs_f64() * 1e3;
     // The worst of each, over the Edits, in milliseconds.
     let (mut store, mut ghost, mut look) = (0f64, 0f64, 0f64);
+    let (mut click_wait, mut ghost_wait) = (0f64, 0f64);
     let mut shown = 0;
     let mut clicks = Vec::new();
     // The most frames after a click that the ghost took to show.
@@ -1930,9 +1932,12 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
             before.is_some_and(|t| (t - gap).abs() < 3.1),
             "the camera stands {gap} Voxels from the ground before Edit {n}: {before:?}"
         );
-        let started_cpu = thread_time();
+        let sched = thread_sched();
+        let started = Instant::now();
         world.edit(&aim, &tool(mode)).unwrap();
-        clicks.push(msd(thread_time() - started_cpu));
+        let (_, cpu, wait) = elapsed_sched(started, sched);
+        clicks.push(cpu);
+        click_wait = click_wait.max(wait);
         // The frames after: each reads the store as the character does, makes the ghost of the
         // next click, and looks at the scene, as the frame does, with the time of a frame between.
         // Six frames are timed, and then the frames go on until the ghost is there, up to a
@@ -1945,9 +1950,12 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
             let asked = Instant::now();
             drop(world.store());
             store = store.max(ms(asked));
-            let asked_cpu = thread_time();
+            let sched = thread_sched();
+            let asked = Instant::now();
             world.show_ghost(&aim, &tool(mode));
-            ghost = ghost.max(msd(thread_time() - asked_cpu));
+            let (_, cpu, wait) = elapsed_sched(asked, sched);
+            ghost = ghost.max(cpu);
+            ghost_wait = ghost_wait.max(wait);
             // The ghost that counts is the one for the current aim and up to date, not the last.
             if appeared.is_none()
                 && world
@@ -1978,9 +1986,9 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     let (median, worst) = (clicks[clicks.len() / 2], clicks[clicks.len() - 1]);
     eprintln!(
         "frame thread, 8 Edits of a cube of {radius}, in ms: click CPU median {median:.2} worst \
-         {worst:.2}; the worst read of the store {store:.2}, look at the scene (the wait for the \
-         Edit, and the paste) {look:.2}, ghost CPU made after a click {ghost:.2}, shown at the \
-         latest {latest} frames after it"
+         {worst:.2}, wait {click_wait:.2}; the worst read of the store {store:.2}, look at the \
+         scene (the wait for the Edit, and the paste) {look:.2}, ghost CPU made after a click \
+         {ghost:.2}, wait {ghost_wait:.2}, shown at the latest {latest} frames after it"
     );
     assert!(shown >= 6, "the Edits show: {shown} of 8");
     if release {
@@ -1988,8 +1996,12 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         // click), and the write. The store is not held for more than a step of the coarse levels,
         // and the looks wait for the Edit's pack for a few milliseconds at the most.
         assert!(median < 8.0 && worst < 15.0, "a hitch in the click");
+        assert!(click_wait < 20.0, "the click waited: {click_wait}");
         assert!(store < 40.0 && look < 15.0, "a wait: {store} and {look}");
-        assert!(ghost < 15.0, "the ghost: {ghost}");
+        assert!(
+            ghost < 15.0 && ghost_wait < 15.0,
+            "the ghost: {ghost} and {ghost_wait}"
+        );
     }
 }
 
@@ -3752,6 +3764,43 @@ fn thread_time() -> Duration {
     }
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed()
+}
+
+/// The thread's CPU time and its time runnable waiting for a CPU, from schedstat where Linux has
+/// it; `None` elsewhere.
+fn thread_sched() -> Option<(Duration, Duration)> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+        let mut fields = stat.split_whitespace();
+        let cpu = fields.next()?.parse().ok()?;
+        let runqueue = fields.next()?.parse().ok()?;
+        Some((Duration::from_nanos(cpu), Duration::from_nanos(runqueue)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// The wall, CPU and wait time of an operation in milliseconds. The wait is the time the thread
+/// was off the CPU and not on the run queue (asleep or blocked), on Linux; elsewhere CPU is the
+/// wall time and the wait is zero.
+fn elapsed_sched(started: Instant, before: Option<(Duration, Duration)>) -> (f64, f64, f64) {
+    let wall = started.elapsed();
+    match (before, thread_sched()) {
+        (Some((cpu0, run0)), Some((cpu1, run1))) => {
+            let cpu = cpu1.saturating_sub(cpu0);
+            let runqueue = run1.saturating_sub(run0);
+            let wait = wall.saturating_sub(cpu).saturating_sub(runqueue);
+            let ms = |d: Duration| d.as_secs_f64() * 1e3;
+            (ms(wall), ms(cpu), ms(wait))
+        }
+        _ => {
+            let wall_ms = wall.as_secs_f64() * 1e3;
+            (wall_ms, wall_ms, 0.0)
+        }
+    }
 }
 
 #[test]
