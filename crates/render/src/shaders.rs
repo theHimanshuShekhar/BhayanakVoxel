@@ -970,6 +970,17 @@ mod tests {
                 source.contains("water_lighting_normal("),
                 "{name} does not light the water's body from the shared normal"
             );
+            // A water mirror or shadow ray that finds water again is the staircase's own step
+            // (#386), in both views.
+            if name == "shade.wgsl" {
+                assert!(source.contains("if is_water(landed.material)"));
+                assert!(source.contains("blocker.hit && !is_water(blocker.material)"));
+            } else {
+                assert!(source.contains("if mirrored && is_water(hit.material)"));
+                assert!(
+                    source.contains("blocker.hit && !(water_first && is_water(blocker.material))")
+                );
+            }
             // The water's colour is the straight-on ray's, from the one function, in both: Primary's
             // `water_pass` and the Reference's first hit.
             let colour = if name == "shade.wgsl" {

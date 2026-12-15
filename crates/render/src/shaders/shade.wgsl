@@ -155,8 +155,18 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
             // lighting: Sun and shadows
             let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, sun_sample(id.xy, frame.light.x * rays + k));
             let facing = dot(normal, to_sun);
+            // A water surface's body is lit as its still plane: a shadow ray that finds water
+            // again found its own staircase's step, not an occluder (water.wgsl, #386).
+            var blocked = false;
+            if is_water(hit.material) {
+                // lighting: Sun and shadows
+                let blocker = trace(leave(ray, hit, to_sun));
+                blocked = blocker.hit && !is_water(blocker.material);
+            } else {
+                blocked = occluded(leave(ray, hit, to_sun), 3.4e38);
+            }
             // lighting: Sun and shadows
-            if (is_water(hit.material) || dot(hit.normal, to_sun) > 0.0) && (facing > 0.0 || !per_sample) && !occluded(leave(ray, hit, to_sun), 3.4e38) {
+            if (is_water(hit.material) || dot(hit.normal, to_sun) > 0.0) && (facing > 0.0 || !per_sample) && !blocked {
                 seen += 1u;
                 lit += max(facing, 0.0);
             }

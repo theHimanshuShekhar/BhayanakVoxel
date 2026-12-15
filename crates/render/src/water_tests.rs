@@ -683,7 +683,10 @@ fn the_shaders_water_numbers_are_the_rust_ones() {
     let tile_voxels = 1024.0;
     assert!((WAVE_TILE_M * brick_store::VOXELS_PER_METRE - tile_voxels).abs() < 1e-6);
     // The water entry's flag bits in the shared shader are `WaterEntry`'s.
-    assert!(waves.contains(&format!("const WATER_ENTRY_FALL: u32 = {}u;", WaterEntry::FALL)));
+    assert!(waves.contains(&format!(
+        "const WATER_ENTRY_FALL: u32 = {}u;",
+        WaterEntry::FALL
+    )));
     assert!(waves.contains(&format!(
         "const WATER_ENTRY_RIVER: u32 = {}u;",
         WaterEntry::RIVER

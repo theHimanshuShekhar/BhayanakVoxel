@@ -309,8 +309,17 @@ fn radiance(
         // lighting: Sun and shadows
         let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, group.zw);
         let facing = dot(normal, to_sun);
+        // A water surface's body is lit as its still plane: a shadow ray that finds water again
+        // found its own staircase's step, not an occluder (water.wgsl, #386).
+        let water_first = depth == 0u && is_water(hit.material);
+        var blocked = false;
+        if !NO_SHADOW_RAYS {
+            // lighting: Sun and shadows
+            let blocker = trace(leave(ray, hit, to_sun));
+            blocked = blocker.hit && !(water_first && is_water(blocker.material));
+        }
         // lighting: Sun and shadows
-        if facing > 0.0 && dot(hit.normal, to_sun) > 0.0 && (NO_SHADOW_RAYS || !trace(leave(ray, hit, to_sun)).hit) {
+        if facing > 0.0 && (water_first || dot(hit.normal, to_sun) > 0.0) && !blocked {
             // lighting: Sun and shadows
             light += throughput * colour * frame.sun_radiance.xyz * (facing / (0.5 * (1.0 + frame.sun.w)));
         }

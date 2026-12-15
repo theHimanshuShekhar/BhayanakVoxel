@@ -20,7 +20,7 @@ const WATER: Material = Material(27);
 const POND: Material = Material(200);
 /// The molten core: a Material that lights (emissive), so that a bank of it is seen in a mirror by its own light.
 const LAMP: Material = Material(16);
-/// The glint's scale (`WATER_GLINT` in `water.wgsl`, the water look board's variant D): the sun's disc in the mirror.
+/// The glint's scale (`WATER_D_GLINT` in `water_waves.wgsl`, the water look board's variant D): the sun's disc in the mirror.
 const GLINT: f64 = 0.35;
 
 /// The built-in table plus `POND`, a copy of the water.
@@ -107,7 +107,7 @@ fn schlick(facing: f64, ior: f64) -> f64 {
 fn a_mirror_under_the_sun_is_counted_once_in_the_reference() {
     assert!(
         include_str!("../src/shaders/water_waves.wgsl")
-            .contains(&format!("const WATER_D_GLINT = {GLINT};")),
+            .contains(&format!("const WATER_D_GLINT: f32 = {GLINT};")),
         "GLINT is not the shader's"
     );
     // Flat still water and a wall of rock side by side, a sun whose mirror image is in the water's
@@ -444,7 +444,7 @@ fn pond_seen_from_above(depth: i32, tier: WaterTier) -> (f64, Vec<f32>) {
 
 #[test]
 fn the_bed_shows_through_shallow_water_and_fades_out_over_the_falloff_at_the_tiers_depth() {
-    // The look's falloff is 3.5 m (`WATER_FALLOFF_M`), and the floor's D of 2 m is the less: water 4
+    // The look's falloff is 3.5 m (`WATER_D_FALLOFF_M`), and the floor's D of 2 m is the less: water 4
     // Voxels (0.2 m) deep shows the rock bed's red through it (the water's own deep colour has almost
     // none), 30 Voxels (1.5 m) shows less, and 2 m (D at the floor) none: the deep colour.
     let floor = WaterTier::FLOOR;
@@ -670,5 +670,68 @@ fn the_traced_mirror_lights_a_sunlit_bank_from_the_cache_as_the_reference_does()
     assert!(
         (ceiling - reference).abs() < 0.3 * reference.abs(),
         "Primary's traced mirror changes the picture by {ceiling}, the Reference's by {reference}"
+    );
+}
+
+/// A near-range sea on a staircase: water fills columns that rise one Voxel every 8 Voxels in x,
+/// with the Planet's up the +y axis, seen from 14 Voxels above at a grazing angle. Both the mirror
+/// and the sun's shadow ray from a tread can meet the staircase's own steps; the smooth sea's look
+/// must not draw them as dark lines (#386).
+#[test]
+fn a_near_range_sea_staircase_has_no_dark_mirror_or_sun_stripes() {
+    const R: i32 = 100_000;
+    const STEP: i32 = 8;
+    let mut store = BrickStore::new();
+    for x in -32i32..257 {
+        let top = R + x.div_euclid(STEP);
+        for z in -64..64 {
+            for y in (top - 8)..=top {
+                store.set(VoxelCoord([x, y, z]), Some(WATER));
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let (w, h) = (128u32, 72u32);
+    let mut gpu = Offscreen::with_materials(Resolution::native(w, h), &scene, &table()).unwrap();
+    gpu.use_legacy_light();
+    // The water's body normal is the still plane's, which the normals pass writes.
+    gpu.set_stages(Stages {
+        smooth_normals: true,
+        ..Stages::NONE
+    });
+    gpu.set_ground_level(f64::from(R));
+    gpu.set_water_tier(WaterTier::CEILING);
+    gpu.set_water_wind(Some([0.0, 0.0, 0.0]));
+    gpu.set_water_time(0.0);
+    gpu.set_sun(Sun::from_angles(0.5, 0.9, 0.1));
+    let mut camera = Camera::looking_at(
+        [-20.0, f64::from(R) + 14.0, 0.0],
+        [60.0, f64::from(R) + 7.0, 0.0],
+    );
+    camera.fov_y = 0.06;
+    let image = gpu.render(&camera);
+    let luma = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        (3.0 * f64::from(image.rgba[i])
+            + 6.0 * f64::from(image.rgba[i + 1])
+            + f64::from(image.rgba[i + 2]))
+            / 10.0
+    };
+    let mut worst = 0.0f64;
+    let mut worst_at = (0, 0);
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let here = luma(x, y);
+            let around = 0.25 * (luma(x - 1, y) + luma(x + 1, y) + luma(x, y - 1) + luma(x, y + 1));
+            let dip = around - here;
+            if dip > worst {
+                worst = dip;
+                worst_at = (x, y);
+            }
+        }
+    }
+    assert!(
+        worst < 1.0,
+        "a dark stair pixel at {worst_at:?} is {worst:.2} levels below its neighbours"
     );
 }
