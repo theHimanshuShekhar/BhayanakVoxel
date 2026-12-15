@@ -26,8 +26,8 @@
 //!   `Planet::carved`.
 //!
 //! The Planet holds its kinds as [`Formations`]: the tubes of the caves ([`crate::caves::Caves`])
-//! first, then any others (`Planet::with_formations`). No kind adds yet; the test kind
-//! (`formation::testing`) proves the path.
+//! first, then the standing kinds ([`standing_kinds`], #302) or any others
+//! (`Planet::with_formations`); the test kind (`formation::testing`) proves the path.
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
@@ -344,9 +344,9 @@ pub trait Kind: Send + Sync {
     }
 
     /// Whether a shape of the kind can be seen at a level whose Voxels are `size` of a Voxel apart
-    /// (a brick's [`Samples::size`], which is the margin asked too): the kinds that stand up at most
-    /// 4 of those Voxels are lost at the level (#302), so a coarse brick, whose box takes millions of
-    /// the lattice's cubes, does not ask for them. The default is yes: the tubes and the crystals.
+    /// (a brick's [`Samples::size`]): the kinds that stand up at most 4 of those Voxels are lost at
+    /// the level (#302), so a coarse brick, whose box takes millions of the lattice's cubes, does
+    /// not ask for them. The default is yes: the tubes and the crystals.
     fn seen_at(&self, _size: f64) -> bool {
         true
     }
@@ -648,7 +648,8 @@ pub struct Formations {
 
 impl Formations {
     /// The Formations of a Planet of `map` with `kinds`, the first of which is the caves' tubes. For
-    /// each added kind the map is read once, to see whether any texel allows it.
+    /// each added kind the map is read once, to see whether any texel allows it; a carving kind that
+    /// cuts an added kind's shapes (`Kind::allowed_as`) shares that kind's bits.
     pub fn new(map: &WorldMap, kinds: Vec<Arc<dyn Kind>>) -> Formations {
         let mut entries: Vec<Entry> = kinds
             .into_iter()
@@ -674,7 +675,9 @@ impl Formations {
             .map(|e| e.kind.reach_above())
             .fold(0.0, f64::max);
         let carve_above = (entries.iter())
-            .filter(|e| e.kind.effect() == Effect::Carve)
+            .filter(|e| {
+                e.kind.effect() == Effect::Carve && (!e.allowed.made() || e.allowed.anywhere())
+            })
             .map(|e| e.kind.band().0)
             .fold(0.0, f64::max);
         Formations {
@@ -707,7 +710,8 @@ impl Formations {
         self.largest_reach
     }
 
-    /// How far above the Relief a carving kind may carve, at the most (0 for the caves).
+    /// How far above the Relief a carving kind that can be allowed somewhere may carve, at the most
+    /// (0 for the caves, or a kind whose allowance is nowhere on the map).
     pub fn carve_above(&self) -> f64 {
         self.carve_above
     }
@@ -793,12 +797,14 @@ impl Formations {
     /// ground is at least `shallowest` Voxels above it (below it if negative) and where the ground
     /// is at most `highest` above sea level: not if it is too far under the ground or the Relief is
     /// under the sea and the kind does not reach up (the sea rule), nor if the Voxels are wider
-    /// than the kind's shapes can hold ([`Kind::inradius`]).
+    /// than the kind's shapes can hold ([`Kind::inradius`]), nor if its allowance is made but
+    /// nowhere on the map.
     pub fn may_carve(&self, half: f64, shallowest: f64, highest: f64, sea_level: f64) -> bool {
         self.entries.iter().any(|e| {
             let kind = e.kind.as_ref();
             let (above, below) = kind.band();
             kind.effect() == Effect::Carve
+                && (!e.allowed.made() || e.allowed.anywhere())
                 && shallowest < below
                 && (highest >= sea_level || above > 0.0)
                 && half * CARVE_BALL < kind.inradius()
@@ -819,6 +825,7 @@ impl Formations {
             let kind = e.kind.as_ref();
             let (above, below) = kind.band();
             kind.effect() == Effect::Carve
+                && (!e.allowed.made() || e.allowed.anywhere())
                 && shallowest < below
                 && (highest >= sea_level || above > 0.0)
                 && (!e.allowed.made()

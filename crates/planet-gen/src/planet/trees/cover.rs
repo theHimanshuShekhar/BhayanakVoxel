@@ -836,7 +836,7 @@ mod tests {
     #[test]
     fn a_region_is_as_tall_as_its_cover_where_there_is_no_tree() {
         // Without the standing Formations, which stand up round the region too (#302).
-        let planet = &planet().clone().with_formations(Vec::new());
+        let planet = &Planet::without_standing_kinds(planet().shared_map());
         let across = 400.0;
         let plain = planet.sea_radius() + 30.0 + f64::from(BRICK_SIZE);
         let mut found = 0;

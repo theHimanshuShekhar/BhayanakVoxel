@@ -130,6 +130,10 @@ fn main() {
                 }
             }
         }
+        if found.is_empty() {
+            println!("{label:<15}  no allowed texel with a shape on this map");
+            continue;
+        }
         let (mut base, mut with, mut count) = (Vec::new(), Vec::new(), 0usize);
         for at in &found {
             let coords: Vec<_> = planet

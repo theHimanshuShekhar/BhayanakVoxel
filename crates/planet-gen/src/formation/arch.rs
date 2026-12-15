@@ -14,7 +14,7 @@
 //!   [`Windows`]. Both come from the same site, so the hole is where the fin is. **Carving wins**
 //!   (ADR 0012): the hole cuts through the fin. It carves from the Relief up to the fin's top
 //!   ([`Kind::band`]) and is an ellipse with a greatest ball of 30 m (`inradius`), so it is not
-//!   carved in a brick of a coarse level wider than it (a Voxel of the level 10 and up).
+//!   carved in a brick of a coarse level wider than it (a Voxel of the level 11 and up).
 //! - **Where.** A site is a cube of 3.2 km (about one an arch or window per 10 km²) where the Biome
 //!   row's density for "arches" allows it, on land or in the shallows; the arch may span a river.
 //!   Half of the sites are bands and half windows.
@@ -40,9 +40,11 @@ const fn v(metres: f64) -> f64 {
 pub const CELL: i32 = v(3_200.0) as i32;
 /// How far above the ground an arch or a fin reaches: 150 m.
 pub const REACH_ABOVE: f64 = v(150.0);
-/// How far to the side of its site: the arch's half span, its thickness and its width. The most is
-/// a half span of 75 m, a thickness of up to 0.2 of it (15 m) and half a width of up to 3.5 times
-/// that thickness over 2 (26 m) taken together in the worst direction: about 109 m, under 110.
+/// How far to the side of its site: the arch's half span, its thickness and its half width, and
+/// the walls' [`ROUGH`]. The worst case is a half span of 75 m, a half thickness of 0.2 of it
+/// (15 m) and a half width of 3.5 times that (52.5 m), roughened by 1.12: along the plane
+/// `75 + 15 * 1.12 = 91.8 m`, across it `52.5 * 1.12 = 58.8 m`, and
+/// `sqrt(91.8^2 + 58.8^2) = 109.0 m`, under 110.
 pub const REACH_ASIDE: f64 = v(110.0);
 
 /// How far a shape is from its cube's middle, in any direction: the band's piers go down to the
@@ -76,10 +78,11 @@ const WINDOWS: f64 = 0.5;
 const FIN_HALF_LENGTH: (f64, f64) = (v(20.0), v(75.0));
 const FIN_HALF_THICK: (f64, f64) = (v(4.0), v(10.0));
 const FIN_HEIGHT: (f64, f64) = (v(30.0), v(100.0));
+/// The volume of the biggest fin's bounding box, in Voxels cubed: its two lengths, thickness and
+/// height.
+const LARGEST_FIN: f64 = 2.0 * FIN_HALF_LENGTH.1 * 2.0 * FIN_HALF_THICK.1 * FIN_HEIGHT.1;
 /// The window's ellipse: its half length as a share of the fin's, and its half height as a share of
 /// the fin's height. Its middle is at `MIDDLE` of the fin's height.
-/// The volume of the biggest fin, in Voxels cubed: its two lengths, thickness and height.
-const LARGEST_FIN: f64 = 2.0 * FIN_HALF_LENGTH.1 * 2.0 * FIN_HALF_THICK.1 * FIN_HEIGHT.1;
 const HOLE_LENGTH: (f64, f64) = (0.25, 0.4);
 const HOLE_HEIGHT: (f64, f64) = (0.2, 0.3);
 const MIDDLE: f64 = 0.45;

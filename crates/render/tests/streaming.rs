@@ -6,6 +6,7 @@
 use std::sync::OnceLock;
 
 use brick_store::{BrickCoord, BrickStore, VOXELS_PER_METRE, VoxelCoord, children_from};
+use planet_gen::formation::{ARCHES, LEANING_CLIFFS, SEA_STACKS};
 use planet_gen::planet::{
     BARK, CACTUS, COVER_MATERIALS, COVER_MAX_LEVEL, LEAF_MATERIALS, PLANT_MAX_LEVEL, Planet, WOOD,
     tangents,
@@ -63,10 +64,10 @@ fn world() -> &'static World {
 }
 
 /// A world on the same Planet, with its ground at a standing Formation instead of at the Spawn
-/// (#302): the first place in the map's order, among the texels of the cliff coast's and the
-/// peaks' Biomes, that has a shape of a standing kind within 40 m ahead of it, so that the walk over
-/// it meets the Formation with the loader behind. The Spawn is clear of them by rule, so without
-/// this no streaming test would draw one.
+/// (#302): the first texel in the map's order that its kind is allowed at and that has a shape of a
+/// standing kind within a kilometre ahead of it, so that the walk over it meets the Formation with
+/// the loader behind. The Spawn is clear of them by rule, so without this no streaming test would
+/// draw one.
 fn beside_a_formation() -> &'static World {
     static SITE: OnceLock<World> = OnceLock::new();
     SITE.get_or_init(|| {
@@ -77,12 +78,21 @@ fn beside_a_formation() -> &'static World {
             for j in 0..map.size() {
                 for i in 0..map.size() {
                     let direction = map.texel_direction(face, i, j);
+                    let allowed = [LEANING_CLIFFS, ARCHES, SEA_STACKS].iter().any(|name| {
+                        planet
+                            .formations()
+                            .allowed(name)
+                            .is_some_and(|bits| bits.near(map, &[direction], 0.0))
+                    });
+                    if !allowed {
+                        continue;
+                    }
                     let up =
                         direction.map(|d| d / direction.iter().map(|c| c * c).sum::<f64>().sqrt());
-                    let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
                     if planet.ground_height(up) < 4.0 * VOXELS_PER_METRE {
                         continue;
                     }
+                    let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
                     let (ahead, _) = tangents(up);
                     let middle: [f64; 3] = std::array::from_fn(|a| at[a] + ahead[a] * 400.0);
                     let (low, high) = (middle.map(|c| c - 500.0), middle.map(|c| c + 500.0));
@@ -333,6 +343,8 @@ fn compare(scene: &Scene, oracle: &Scene, camera: &Camera, label: &str, fresh: b
             is_plant(want.material) && oracle_level.is_some_and(|o| is_cover(want.voxel, o));
         counts.plant_hits += usize::from(is_plant(want.material) && !cover);
         counts.cover_hits += usize::from(cover);
+        let formation_hit = oracle_level.is_some_and(|o| is_formation(want.voxel, o));
+        counts.formation_hits += usize::from(formation_hit);
         let got = trace(scene, &ray);
         // A Plant that the scene's brick is too coarse to have: the ray hits what is behind it, or
         // nothing, and the brick at the Plant's Voxel is above the last level with shapes.
@@ -418,6 +430,8 @@ struct Counts {
     /// Rays that hit a standing Formation's Voxel in the oracle, in a brick of the scene that is
     /// coarser than the oracle's and too coarse to have it (#302): the only miss of one allowed.
     formations_missed: usize,
+    /// Rays that hit a standing Formation's Voxel in the oracle (#302).
+    formation_hits: usize,
 }
 
 /// Whether the Voxel of level `level` that holds the Voxel of level 0 at `voxel` is one that an added
@@ -486,7 +500,7 @@ fn the_horizon_has_no_sky_gaps_right_after_spawn() {
 
 #[test]
 fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_hole() {
-    walk_without_a_hole();
+    walk_without_a_hole(false);
 }
 
 /// The same walk, from a place with a standing Formation ahead of it (#302): the Formations' reach
@@ -496,10 +510,10 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
 #[test]
 fn walking_toward_a_standing_formation_while_the_loader_keeps_up_leaves_no_hole() {
     SITE.with(|s| s.set(Some(beside_a_formation())));
-    walk_without_a_hole();
+    walk_without_a_hole(true);
 }
 
-fn walk_without_a_hole() {
+fn walk_without_a_hole(expect_formations: bool) {
     let mut store = spawned_store();
     let oracle_store = oracle_store();
     let mut camera = camera_at(0.0);
@@ -510,7 +524,7 @@ fn walk_without_a_hole() {
     // 5 m/s at 60 frames a second; 8 seconds, past the ring and its 8 m.
     let step = 5.0 * VOXELS_PER_METRE / 60.0;
     let (mut hits, mut coarser, mut compared, mut missed, mut checks) = (0, 0, 0, 0, 0);
-    let mut formations = 0;
+    let (mut formations, mut formation_hits) = (0, 0);
     for frame in 0..480 {
         // Along the ground, 4 m over it, as a walker is: a camera that goes straight on is in
         // the hill ahead of it before the walk is over.
@@ -532,10 +546,17 @@ fn walk_without_a_hole() {
             compared += c.compared;
             missed += c.plants_missed + c.cover_missed;
             formations += c.formations_missed;
+            formation_hits += c.formation_hits;
             checks += 1;
         }
     }
     assert!(checks == 12 && hits > 1000, "{checks} checks, {hits} hits");
+    if expect_formations {
+        assert!(
+            formation_hits > 0,
+            "no ray hit a standing Formation in the oracle"
+        );
+    }
     // (More than 200: the Spawn's hollow of #302 gives 260; the Spawn before it, over 400.)
     assert!(compared > 200, "{compared} rays compared with the Planet");
     // The loader is slow enough that some of the rays are on a stand-in, and fast enough that
@@ -546,7 +567,9 @@ fn walk_without_a_hole() {
     // gone: a twentieth of those that hit (1.1 % measured at the last level 8; 8.3 % at 7, which
     // is why the owner's far trees go to 8). The bands are squeezed (`D0`) here, so a level 9
     // stand-in is 330 m away, where the real one is 26 km.
-    println!("walk: {missed} Plants missed of {hits} hits, {coarser} on a stand-in");
+    println!(
+        "walk: {missed} Plants missed of {hits} hits, {coarser} on a stand-in, {formation_hits} Formation hits"
+    );
     assert!(missed * 20 <= hits, "{missed} Plants missed of {hits} hits");
     // The Formations that a stand-in above the last level that has them does not have (#302).
     println!("walk: {formations} Formation rays missed of {hits} hits");

@@ -21,8 +21,8 @@
 //! cube. They are a carving **Formation** kind (`crate::formation`, ADR 0012: a place is solid when
 //! it is under the Relief or inside an added Formation, and not inside a carved one), and the one
 //! thing that makes a Voxel air that the ground does not, so the ground's bounds on a brick
-//! (below) decide a brick only where the Formations have no shape near it: today no kind adds,
-//! and the tubes carve.
+//! (below) decide a brick only where the Formations have no shape near it: the standing kinds of
+//! #302 add and carve, and the caves' tubes carve.
 //!
 //! The lowest the ground gets is [`TRENCH`] and the detail below sea level, so everything within
 //! [`Planet::interior_radius`] of the centre is core or deep rock whatever the world map says. That is
@@ -504,8 +504,8 @@ impl Planet {
     /// This Planet with the Formation `kinds` besides the caves' tubes (#297, `formation.rs`): the
     /// highest ground widens by the greatest reach of an added kind that the world map allows
     /// anywhere ([`Planet::max_radius`]), and a brick widens its own bound by a kind's reach only
-    /// where the kind is allowed. No kind adds to the Relief in the game's Planet yet; this is how
-    /// the tests put one in, and how the kinds of group B will be.
+    /// where the kind is allowed. This is how tests put other kinds in or replace the standing
+    /// ones with none (`Planet::without_standing_kinds`).
     pub fn with_formations(mut self, kinds: Vec<Arc<dyn Kind>>) -> Planet {
         let tubes: Arc<dyn Kind> = self.caves.clone();
         let all = std::iter::once(tubes).chain(kinds).collect();
@@ -630,7 +630,7 @@ impl Planet {
 
     /// Every Voxel of the Planet is within this many Voxels of its centre: the highest ground, the
     /// crystals and the Plants that stand on it, and the greatest reach of an added Formation kind
-    /// that the world map allows anywhere (#297; none in the game's Planet yet).
+    /// that the world map allows anywhere (#297, #302).
     pub fn max_radius(&self) -> i32 {
         self.shape.max
     }
@@ -1615,7 +1615,7 @@ impl Planet {
     /// Voxels round `ground`, a point on the ground: no kind that the world map allows at the ring,
     /// or within a kind's reach of it (the Spawn's "no Formation allowed overhead" test, #297).
     /// The Spawn is not set down under a sky island, nor a spire that a coarse view of it would
-    /// hide. True for the game's Planet while no kind adds.
+    /// hide. True wherever no added kind is allowed within reach of the ring.
     fn clear_of_formations(&self, ground: [f64; 3], reach: i32) -> bool {
         if !self.formations.adds() {
             return true;
@@ -1849,8 +1849,8 @@ impl Planet {
             let (_, highest) = self.ground_range(&corners, 1.0);
             near >= self.shape.sea + highest + reach + SLACK
         };
-        // An added Formation (#297) stands up to the reach of the kinds that the map allows near
-        // the box, as a cluster does: no Formation is allowed in the game's Planet yet.
+        // An added Formation (#297, #302) stands up to the reach of the kinds that the map allows
+        // near the box, as a cluster does.
         let crystals = self
             .crystal_reach(level, low, high)
             .max(self.formation_reach(low, high));
@@ -2698,7 +2698,8 @@ mod tests {
     fn a_region_is_as_tall_as_its_clusters_only_in_and_near_crystal_country() {
         use crate::planet::crystals::tests::scan;
         // Without the standing Formations, which stand up round the region too (#302).
-        let planet = &terrain_planet().clone().with_formations(Vec::new());
+        let planet =
+            &Planet::without_standing_kinds(terrain_planet().shared_map()).without_plants();
         let across = f64::from(SPAWN_REACH + BRICK_SIZE) + REACH;
         let plain = planet.shape.sea + 30.0 + f64::from(BRICK_SIZE);
         // Round a cluster of the country: a brick above the ground and what a cluster stands up.

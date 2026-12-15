@@ -45,9 +45,10 @@ pub const STEEP: f64 = 1.0;
 const HEIGHT: (f64, f64) = (v(30.0), v(200.0));
 const HALF_LENGTH: (f64, f64) = (v(20.0), v(75.0));
 const HALF_THICK: (f64, f64) = (v(5.0), v(15.0));
-/// How far it leans, at the most (30 m), and at the most as a share of its height.
-/// The volume of the biggest slab, in Voxels cubed: its two lengths, thickness and height.
+/// The volume of the biggest slab's bounding box, in Voxels cubed: its two lengths, thickness and
+/// height.
 const LARGEST_VOLUME: f64 = 2.0 * HALF_LENGTH.1 * 2.0 * HALF_THICK.1 * HEIGHT.1;
+/// How far it leans, at the most (30 m), and at the most as a share of its height.
 const LEAN: f64 = v(30.0);
 const LEAN_SHARE: f64 = 0.4;
 /// How far under the ground it goes: 100 m.

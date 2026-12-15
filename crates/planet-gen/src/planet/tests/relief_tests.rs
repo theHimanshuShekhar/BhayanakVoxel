@@ -271,7 +271,7 @@ fn bricks_over_the_tall_ground_are_what_their_voxels_are() {
 fn solid_below_and_air_below_are_never_wrongly_claimed_on_the_tall_planet() {
     // Without the standing Formations: their reach (up to 250 m) leaves no brick this near the
     // ground to be claimed as air (#302; the sky shortcut over them has its own test).
-    let tall = &tall().clone().with_formations(Vec::new());
+    let tall = &Planet::without_standing_kinds(tall().shared_map());
     let (mut solid, mut air) = (0, 0);
     for place in places() {
         let surface = tall.ground_height(place);

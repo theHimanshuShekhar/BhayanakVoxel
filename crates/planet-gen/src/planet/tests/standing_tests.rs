@@ -14,7 +14,8 @@ use crate::world_map::Family;
 use std::sync::Mutex;
 
 /// Land is allowed spires in full: the stand-in for the Biome rows that list "spires" (none in
-/// wave 1 but the glacial peaks), so that the tests have sites to prove.
+/// wave 1: the catalogue has them in the wave-2 Badlands, #304), so that the tests have sites to
+/// prove.
 fn on_land(ground: &Ground<'_>, _: &'static str) -> f64 {
     if ground.texel.elevation >= 0 && ground.texel.family != Family::Ocean {
         1.0
@@ -496,11 +497,7 @@ fn a_windows_hole_is_inside_its_fin_and_leaves_an_arch_of_rock_over_it() {
 
 fn base() -> &'static Planet {
     static BASE: OnceLock<Planet> = OnceLock::new();
-    BASE.get_or_init(|| {
-        Planet::from_shared_map(planet().shared_map())
-            .without_plants()
-            .with_formations(Vec::new())
-    })
+    BASE.get_or_init(|| Planet::without_standing_kinds(planet().shared_map()).without_plants())
 }
 
 /// A Planet with every standing kind allowed where the tests put them (and no Plants).
@@ -824,24 +821,27 @@ fn a_leaning_cliff_agrees_in_volume_between_levels() {
         .take(2)
         .collect();
     assert_eq!(slab.len(), 2);
+    let kind = slab_kind();
     for s in slab {
         let middle = std::array::from_fn(|k| s.anchor[k] + s.up[k] * s.height / 2.0);
         let half = 0.75 * s.height.max(s.half_length * 2.0);
-        let volume_at = |size: f64| {
-            count_lattice(middle, half, size, |p| s.covers(seed(), p, 0.0, &mut None)) as f64
-                * (size * size * size)
-        };
-        let truth = volume_at(8.0);
-        for level in 3..=7usize {
+        let volume_at =
+            |size: f64| volume_of(middle, half, size, |p| s.covers(seed(), p, 0.0, &mut None));
+        let fine = (2.0 * half / 300.0).ceil().max(4.0);
+        let truth = volume_at(fine);
+        for level in 3..=10usize {
             let size = f64::from(1u32 << level);
-            let ratio = volume_at(size) / truth;
-            eprintln!(
-                "slab {:.0} m, level {level}: volume x{ratio:.2}",
-                m(s.height)
-            );
-            if 2.0 * s.half_thick >= 4.0 * size {
-                assert!((1.0 / 1.5..=1.5).contains(&ratio), "level {level}: {ratio}");
+            if !kind.seen_at(size) {
+                break;
             }
+            let seen = volume_at(size);
+            assert_volume_agrees(
+                level,
+                size,
+                truth,
+                seen,
+                &format!("slab {:.0} m", m(s.height)),
+            );
         }
     }
 }
@@ -852,24 +852,19 @@ fn volume_of(centre: [f64; 3], half: f64, size: f64, inside: impl FnMut([f64; 3]
     count_lattice(centre, half, size, inside) as f64 * (size * size * size)
 }
 
-/// What a lattice of `size` Voxels sees of a shape that has `truth` Voxels cubed (counted finely): it
-/// is there once it has a few Voxels' volume (one of about 1 is a toss of where the lattice falls), and
-/// within 1.5x of the truth once it has dozens of them (a count of a few is a dice throw, which the 1.5x
-/// rule of a thin shape never was about).
+/// What a lattice of `size` Voxels sees of a shape that has `truth` Voxels cubed (counted finely):
+/// within 1.5x of the truth once it has at least 4 Voxels of volume. Volume, not a Voxel across,
+/// is the leaning cliffs' and the fins' whole rule: below 4 Voxels' volume one coarse Voxel is a
+/// toss of whether the lattice falls inside the shape, so no ratio is asserted there (the kind is
+/// still asked for until its volume is under the biggest shape's, `Kind::seen_at`).
 fn assert_volume_agrees(level: usize, size: f64, truth: f64, seen: f64, what: &str) {
     let voxels = truth / (size * size * size);
     let ratio = seen / truth;
     eprintln!("{what}, level {level}: {voxels:.0} Voxels of volume, x{ratio:.2}");
     if voxels >= 4.0 {
         assert!(
-            seen > 0.0,
-            "{what} is gone at level {level} ({voxels:.1} Voxels of volume)"
-        );
-    }
-    if voxels >= 40.0 {
-        assert!(
-            (1.0 / 1.5..=1.5).contains(&ratio),
-            "{what} at level {level}: volume x{ratio}"
+            seen > 0.0 && (1.0 / 1.5..=1.5).contains(&ratio),
+            "{what} at level {level}: volume x{ratio} ({seen:.0} of {truth:.0} Voxels)"
         );
     }
 }
@@ -987,7 +982,7 @@ fn bricks_agree_with_sampling_at_the_coarse_levels_over_the_tall_shapes() {
         for (k, seen) in with_shape.iter_mut().enumerate() {
             let level = 7 + k;
             let size = f64::from(1u32 << level);
-            for coord in bricks_near(centre, height.max(4.0 * size), level, 6, 0x70 + n as u64) {
+            for coord in bricks_near(centre, height.max(4.0 * size), level, 14, 0x70 + n as u64) {
                 let brick = planet.terrain(level, coord);
                 let samples = Samples::new(level, coord);
                 for z in 0..8u8 {
@@ -1009,8 +1004,8 @@ fn bricks_agree_with_sampling_at_the_coarse_levels_over_the_tall_shapes() {
             }
         }
     }
-    // The shapes' own Voxels were in the bricks that were compared (at level 10 a few).
-    assert!(with_shape[..3].iter().all(|&n| n > 5), "{with_shape:?}");
+    // The shapes' own Voxels were in the bricks that were compared at every level 7 to 10.
+    assert!(with_shape.iter().all(|&n| n > 0), "{with_shape:?}");
 }
 
 fn nowhere(_: &Ground<'_>, _: &'static str) -> f64 {
@@ -1031,6 +1026,15 @@ fn the_windows_are_asked_for_only_where_the_arches_are_allowed() {
             ])
     };
     let (without, with) = (windowed(nowhere), windowed(on_land_or_shallows));
+    // The windows' band is what makes a carving kind reach above the ground; where the arches
+    // are allowed nowhere, it is skipped altogether, by `carve_above` and `may_carve` too.
+    assert_eq!(without.formations().carve_above(), 0.0);
+    assert_eq!(
+        with.formations().carve_above(),
+        crate::formation::arch::REACH_ABOVE
+    );
+    assert!(!without.formations().may_carve(0.0, -100.0, -1.0, 0.0));
+    assert!(with.formations().may_carve(0.0, -100.0, -1.0, 0.0));
     let (_, fins) = arch_sites();
     let (mut asked, mut skipped) = (0, 0);
     for (fin, _) in fins.iter().take(20) {
@@ -1061,6 +1065,81 @@ fn the_windows_are_asked_for_only_where_the_arches_are_allowed() {
     assert!(
         asked >= 5 && skipped == 20,
         "{asked} of the fins' boxes have a window"
+    );
+}
+
+/// A carving kind that only counts that the carving search asks it.
+struct Probe;
+
+static PROBE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Kind for Probe {
+    fn name(&self) -> &'static str {
+        "probe carve"
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::Carve
+    }
+
+    fn band(&self) -> (f64, f64) {
+        (2_000.0, 2_000.0)
+    }
+
+    fn allowance(&self, _: &Ground<'_>) -> f64 {
+        1.0
+    }
+
+    fn near(
+        &self,
+        _: Context<'_>,
+        _: [f64; 3],
+        _: [f64; 3],
+        _: f64,
+        _: &mut dyn FnMut(&Arc<dyn Shape>) -> bool,
+    ) -> bool {
+        PROBE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        false
+    }
+}
+
+#[test]
+fn a_brick_wholly_above_the_ground_with_no_added_shape_does_not_ask_the_carvers() {
+    // The caves' search is under the ground and a window's shape is an added fin's: a brick in the
+    // air over the ground with no added shape near it has nothing a carving kind could carve, so
+    // the search is skipped for it (#302, the review's S3).
+    let planet = Planet::without_standing_kinds(planet().shared_map())
+        .without_plants()
+        .with_formations(vec![Arc::new(Probe)]);
+    let spawn = planet.spawn(100);
+    let length = distance(spawn);
+    let up = spawn.map(|c| c / length);
+    let ground = f64::from(planet.radius()) + f64::from(SEA_LEVEL) + planet.ground_height(up);
+    let at = up.map(|c| c * ground);
+    // A brick 50 to 80 m over the ground: wholly over it, within the probe's band.
+    let air = (1000..=1600)
+        .step_by(200)
+        .map(|height| {
+            VoxelCoord(std::array::from_fn(|k| {
+                (at[k] + up[k] * height as f64).floor() as i32
+            }))
+            .brick()
+        })
+        .find(|&coord| planet.air_below(0, coord))
+        .expect("a brick wholly over the spawn");
+    PROBE_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+    let _ = planet.brick(air);
+    assert_eq!(
+        PROBE_CALLS.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "the air brick asked the carving kinds"
+    );
+    let ground_brick = VoxelCoord(at.map(|c| c.floor() as i32)).brick();
+    PROBE_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+    let _ = planet.brick(ground_brick);
+    assert!(
+        PROBE_CALLS.load(std::sync::atomic::Ordering::Relaxed) > 0,
+        "the ground brick did not ask the carving kinds"
     );
 }
 
