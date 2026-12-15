@@ -412,7 +412,7 @@ With the new continents the three seeds have 3, 2 and 3 massifs over 6 km and su
   - The Landform comes first. Within its family, a place takes the Biome nearest its temperature and moisture point. There are no gaps or overlaps, and the distances give the blend weights at borders.
   - The rare Biomes (★) sit at the extremes of the variant field, in big patches covering about 10–15% of land.
   - Altitude follows from the lapse rate, so one range can run from jungle mountains at its foot to snow at its top.
-- **Blended borders** (#245). Landform settings blend smoothly across Biome borders, so the land never steps. Surface Materials mix over a few hundred metres with noise. The prototype's sawtooth Material edges at the 245 m texels (#246) are what this removes.
+- **Blended borders** (#245). Landform settings blend smoothly across Biome borders, so the land never steps. Surface Materials mix over a few hundred metres with noise. The prototype's sawtooth Material edges at the 245 m texels (#246) are what this removes. Since #362 the Biomes of a column are weighed at a place that a four-octave vector noise warp moves the point to (6.5 km cells down to 100 m, amplitudes 1.0/0.6/0.3/0.15 texels, 2.05 texels at most), so a border is an irregular line at every level and the texel grid does not show from the ground or from orbit; elevation, temperature and slope stay at the undisplaced point.
 - **The ground under a Biome** (#249).
   - A surface Material.
   - A subsoil of a set depth.
