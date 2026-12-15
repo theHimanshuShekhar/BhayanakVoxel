@@ -1167,7 +1167,28 @@ impl Planet {
         if samples.size > 1.0
             && let Some(floor) = self.air_floor(samples, cache.current_near())
         {
-            self.expose(samples, floor, &mut brick, &mut cache);
+            // A sea-surface Voxel takes the sea's ice Material only over a polar sea (#392): warm
+            // seas have only water there, so they keep main's cost and bytes. `ground_bounds`
+            // usually asks the map for the Biomes already; a brick across a coast that it left to
+            // the point path is asked here, and a brick too large for the map's `ground_over`
+            // (the very coarse levels) takes the sea branch so the point's own Biome decides.
+            let (near, far) = samples.radii();
+            let spans_sea = near < self.shape.sea && far + samples.size >= self.shape.sea;
+            let over = match layers.get() {
+                Some(set) => *set,
+                None if spans_sea => {
+                    let corners: [[f64; 3]; 8] =
+                        std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
+                    self.map.ground_over(&corners)
+                }
+                None => None,
+            };
+            let sea_ice = over.map_or(spans_sea, |set| {
+                set.biomes()
+                    .iter()
+                    .any(|&id| biomes::table().get(id).sea_ice)
+            });
+            self.expose(samples, floor, &mut brick, &mut cache, sea_ice);
         }
         if !carvers.is_empty() {
             self.carve(samples, carvers, &mut brick);
@@ -1249,7 +1270,14 @@ impl Planet {
 
     /// Gives the Voxels of `brick`, sampled at `samples`, that are exposed the Material at the
     /// ground's surface within them (see [`Planet::evaluate`]). `floor` is the [`Planet::air_floor`].
-    fn expose(&self, samples: &Samples, floor: f64, brick: &mut Brick, cache: &mut detail::Cache) {
+    fn expose(
+        &self,
+        samples: &Samples,
+        floor: f64,
+        brick: &mut Brick,
+        cache: &mut detail::Cache,
+        sea_ice: bool,
+    ) {
         let size = samples.size;
         // Solidity as sampled, which the Materials set below leave as it is.
         let solid = brick.clone();
@@ -1280,7 +1308,7 @@ impl Planet {
                             }
                         }
                     });
-                    if exposed && let Some(surface) = self.top_within(point, size, cache) {
+                    if exposed && let Some(surface) = self.top_within(point, size, cache, sea_ice) {
                         brick.set(local, Some(surface));
                     }
                 }
@@ -1293,15 +1321,15 @@ impl Planet {
     /// reaches half of that towards the sky along the way the ground faces, which is away from the
     /// centre. That is half its width only if it faces along an axis, and up to sqrt(3) times more
     /// across the corner of a cube. If it reaches into the air, the top is the surface: the
-    /// ground's, or the sea's if the ground is under it (and a coarse Voxel of the sea takes the sea
-    /// surface's Material, ice on a polar sea or water elsewhere, even where its top face sits
-    /// below the sea's surface, #392). `None` if the middle is not below the ground and not below
-    /// the sea.
+    /// ground's, or the sea's if the ground is under it (and over a polar sea a coarse Voxel takes
+    /// the sea surface's ice Material even where its top face sits below the sea's surface, #392).
+    /// `None` if the middle is not below the ground and not below the sea, or not over a polar sea.
     fn top_within(
         &self,
         point: [f64; 3],
         size: f64,
         cache: &mut detail::Cache,
+        sea_ice: bool,
     ) -> Option<Material> {
         let radius = distance(point);
         if radius == 0.0 {
@@ -1312,7 +1340,7 @@ impl Planet {
         let ground =
             sea + fields.elevation + self.relief_at(point, radius, fields, size, cache).offset;
         let below_ground = ground > radius;
-        if !below_ground && radius >= sea {
+        if !below_ground && (!sea_ice || radius >= sea) {
             return None;
         }
         let lean = (point[0].abs() + point[1].abs() + point[2].abs()) / radius;
@@ -1324,8 +1352,8 @@ impl Planet {
             self.ground_at(top, size, cache)
                 .or_else(|| self.ground_at(on_axis(ground.max(sea) - 0.5), size, cache))?
         } else {
-            // The middle is in the sea: the top of the Voxel is the sea's surface, a little below
-            // it, whether or not the Voxel's top face is above the water.
+            // The middle is in a polar sea: the top of the Voxel is the sea's surface, a little
+            // below it, whether or not the Voxel's top face is above the water.
             self.ground_at(on_axis(sea - 0.5), size, cache)?
         };
         // A coarse Voxel that a river crosses takes the water Material, and its shape does not
