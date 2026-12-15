@@ -161,8 +161,12 @@ _Avoid_: Drop, loot, resources
 The litres of each Material that a player or a Container holds in Survival. Yield fills it; crafting spends from it, and so does pouring loose ground with a shovel.
 _Avoid_: Pack (the thing that sets its size), inventory (informal: a player's Ledger plus slots of Tools and crafted Pieces)
 
+**Pack**:
+The bag a player wears in Survival. It sets how many litres their Ledger can hold in all, whatever the Materials, and how many slots they have for Tools and crafted Pieces. A player starts with a small one and crafts better ones.
+_Avoid_: Backpack, bag, inventory
+
 **Container**:
-A placed chest or crate that holds a Ledger and stacks of crafted Pieces: the one kind of placed thing the Planet remembers. Digging into it breaks it and spills what it held as Materials.
+A placed chest or crate that holds a Ledger and stacks of crafted Pieces: the one kind of placed thing the Planet remembers. Digging into it breaks it and spills what it held as Materials. A player can pick it up whole, with what it holds, and set it down elsewhere, moving slower and with no Tool in hand while they carry it.
 _Avoid_: Storage block, inventory
 
 **Clipboard**:
