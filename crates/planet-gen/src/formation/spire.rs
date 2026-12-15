@@ -218,7 +218,7 @@ fn stack_rule(ground: &Ground<'_>, name: &'static str) -> f64 {
     if t.family != Family::Ocean || !shallow_enough(f64::from(t.elevation) / 4.0) {
         return 0.0;
     }
-    let (face, i, j) = ground.map.locate(ground.direction);
+    let (face, i, j) = ground.location;
     (0..8)
         .filter_map(|slot| ground.map.neighbour8(face, i, j, slot))
         .filter_map(|(f, a, b)| super::row_density(&ground.map.texel(f, a, b), name))
@@ -367,7 +367,7 @@ impl Spires {
         if self.skip_water && stand::near_water(map, anchor.up, foot * (1.0 + STEP + ROUGH)) {
             return None;
         }
-        let texel = map.sample(anchor.up);
+        let texel = map.warped_texel(anchor.up);
         let salt = crate::hash(
             map.seed() ^ self.salt() ^ member.wrapping_mul(0x9e37_79b9_7f4a_7c15),
             cell,

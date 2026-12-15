@@ -471,10 +471,10 @@ fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
         }
     }
     assert!(bricks > 500, "{bricks} bricks");
-    // Measured: 34% (1 280 of 3 799) with the border's warp (#362), 65% before it: the warp
-    // stretches the band where it moves the places apart, and a brick over a wider band keeps
-    // more of the Biomes that the mixing noise can pick.
-    assert!(narrowed * 4 > bricks, "{narrowed} of {bricks} narrowed");
+    // Measured: 23% (906 of 3 892) with the stronger texel-scale warp and wider mixing band
+    // (#362), 65% before the warp: a brick in the wider band keeps more of the Biomes that the
+    // mixing noise can pick, so fewer are narrowed, but the shortcuts still decide most bricks.
+    assert!(narrowed * 5 > bricks, "{narrowed} of {bricks} narrowed");
     assert!(
         two > 0,
         "no brick keeps two Biomes: the test does not reach a threshold"
@@ -609,6 +609,132 @@ fn a_border_at_every_level_is_not_the_stair_of_the_texels() {
             offsets.len()
         );
     }
+}
+
+/// Where the Biome changes along the row `cell` of a border, in texels from the middle of the two
+/// texels it separates, found to a thousandth of a texel within `reach` texels: `biome` says the
+/// Biome at a direction, for the warped border or the unwarped texel grid.
+fn crossing_near(
+    cell: &BorderCell,
+    reach: f64,
+    biome: impl Fn([f64; 3]) -> BiomeId,
+) -> Option<f64> {
+    let map = planet().map();
+    let sea = planet().sea_radius();
+    let points = across(cell, reach, 0.25);
+    let at = |offset: f64| {
+        map.node_of(
+            cell.face,
+            f64::from(cell.i) + 0.5 + offset,
+            f64::from(cell.j),
+        )
+    };
+    let mut lo = points[0].0;
+    let mut last = biome(points[0].1.map(|c| c * sea));
+    let mut closest: Option<f64> = None;
+    for &(now, d) in &points[1..] {
+        let next = biome(d.map(|c| c * sea));
+        if next != last {
+            let (mut a, mut b) = (lo, now);
+            let mut at_a = last;
+            while b - a > 1e-3 {
+                let mid = (a + b) / 2.0;
+                let mid_biome = biome(at(mid).map(|c| c * sea));
+                if mid_biome == at_a {
+                    a = mid;
+                } else {
+                    b = mid;
+                    at_a = mid_biome;
+                }
+            }
+            let crossing = (a + b) / 2.0;
+            if closest.is_none_or(|c| crossing.abs() < c.abs()) {
+                closest = Some(crossing);
+            }
+        }
+        last = next;
+        lo = now;
+    }
+    closest
+}
+
+/// The RMS residual, in texels, of a straight line fitted to the warp's displacement of a border
+/// from the texel grid, along `n` consecutive rows of the border: for each row the crossing of
+/// the warped border minus the crossing of the unwarped texel grid. A border that is the grid, or
+/// the grid shifted sideways by a constant or a slow slope, has a residual near zero; the warp's
+/// 819 m and 410 m octaves, kept at level 11, make it wander within the run.
+fn straightness_residuals(n: usize) -> Vec<f64> {
+    let map = planet().map();
+    let planet = planet();
+    let mut residuals = Vec::new();
+    for cell in border_cells(20) {
+        if u64::from(cell.j) + n as u64 >= u64::from(map.size()) - 12 {
+            continue;
+        }
+        let mut offsets = Vec::with_capacity(n);
+        for k in 0..n {
+            let row = BorderCell {
+                face: cell.face,
+                i: cell.i,
+                j: cell.j + k as u32,
+            };
+            let Some(grid) = crossing_near(&row, 7.0, |d| map.sample(d).biome) else {
+                offsets.clear();
+                break;
+            };
+            let Some(warped) = crossing_near(&row, 7.0, |d| planet.biome_at(d, 2048.0)) else {
+                offsets.clear();
+                break;
+            };
+            offsets.push(warped - grid);
+        }
+        if offsets.len() != n {
+            continue;
+        }
+        let mean_k = (n - 1) as f64 / 2.0;
+        let mean_o = offsets.iter().sum::<f64>() / n as f64;
+        let (mut num, mut den) = (0.0, 0.0);
+        for (k, &o) in offsets.iter().enumerate() {
+            let dk = k as f64 - mean_k;
+            num += dk * (o - mean_o);
+            den += dk * dk;
+        }
+        let slope = num / den;
+        let intercept = mean_o - slope * mean_k;
+        let variance = offsets
+            .iter()
+            .enumerate()
+            .map(|(k, &o)| {
+                let d = o - (intercept + slope * k as f64);
+                d * d
+            })
+            .sum::<f64>()
+            / n as f64;
+        residuals.push(variance.sqrt());
+    }
+    residuals
+}
+
+#[test]
+fn a_level_11_border_bends_away_from_the_texel_grid_within_a_dozen_texels() {
+    // The far ground's Voxels at level 11 are 102 m, 0.42 of a texel. A warp that only bends
+    // slowly from texel to texel, or shifts the border sideways, leaves a straight line fitted
+    // over 12 texels with a residual near zero; the 819 m and 410 m octaves make it wander
+    // within the run, so the border is not a straight stair at that distance.
+    let n = 12;
+    let mut residuals = straightness_residuals(n);
+    assert!(residuals.len() > 8, "{} borders traced", residuals.len());
+    residuals.sort_by(f64::total_cmp);
+    let median = residuals[residuals.len() / 2];
+    println!(
+        "level 11 border warp displacement over {n} texels: median residual from a straight \
+         line {median:.3} texels, {} borders",
+        residuals.len()
+    );
+    assert!(
+        median > 0.2,
+        "the level 11 border is a straight stair: median residual {median:.3} texels"
+    );
 }
 
 #[test]

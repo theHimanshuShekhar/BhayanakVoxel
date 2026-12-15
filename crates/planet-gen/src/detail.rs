@@ -181,11 +181,12 @@ fn has(o: Octave, size: f64) -> bool {
 #[derive(Default)]
 pub(crate) struct Cache {
     corners: [GradientCache; OCTAVES.len()],
-    /// The corners of the octaves of the Biomes' mixing noise and the reef's patches
-    /// (`planet::surface`, #294).
-    pub(crate) mix: [Option<Corners>; 5],
-    /// The lattice cells of the octaves of the warp of the Biomes' borders (#362).
-    pub(crate) warp: [Option<Corners>; crate::world_map::border::SLOTS],
+    /// The corners of the octaves of the Biomes' mixing noise (4) and the reef's patches (2)
+    /// (`planet::surface`, #294, #362).
+    pub(crate) mix: [Option<Corners>; 6],
+    /// The lattice cells and, for a level-0 brick, the lattice points of the warp of the Biomes'
+    /// borders (#362).
+    pub(crate) warp: crate::world_map::WarpCache,
     /// The octaves' sum and, when it has been asked for, the ridged layer's, at a lattice point.
     sums: Vec<Option<Sum>>,
     ridged: ridged::Cache,
@@ -249,6 +250,7 @@ impl Cache {
             } else {
                 Vec::new()
             },
+            warp: crate::world_map::WarpCache::for_brick(size),
             ..Cache::default()
         }
     }

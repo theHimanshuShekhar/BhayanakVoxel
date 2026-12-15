@@ -1938,7 +1938,7 @@ impl Planet {
         if far < under || near > over || over < self.shape.sea + LAND_MIN {
             return None;
         }
-        let (fields, blend) = self.map.fields_and_blend_at(up);
+        let (fields, blend) = self.map.fields_and_blend_sized(up, 1.0, &mut cache.warp);
         let table = biomes::table();
         let most = blend
             .biomes
@@ -2557,6 +2557,20 @@ pub(super) mod tests {
         let planet = planet();
         let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
         (at.map(|c| c - half), at.map(|c| c + half))
+    }
+
+    /// Whether the whole box of `half` Voxels round the ground at `up` is in the Biome `id` as
+    /// the warped Biomes see it (#362): the corners and the middle. Tests that measure a Biome's
+    /// own Plants sample sites whose box is away from a border, rather than at a border where a
+    /// neighbour's Biome can win part of the box.
+    pub(in crate::planet) fn box_is_biome(up: [f64; 3], half: f64, id: BiomeId) -> bool {
+        let (low, high) = box_at(up, half);
+        let sample = |x: usize, y: usize, z: usize| {
+            let idx = [x, y, z];
+            [0, 1, 2].map(|a| low[a] + (high[a] - low[a]) * idx[a] as f64 / 2.0)
+        };
+        (0..3)
+            .all(|z| (0..3).all(|y| (0..3).all(|x| planet().biome_at(sample(x, y, z), 1.0) == id)))
     }
 
     /// The Biomes the tests look in: forests, the dry ones with their riparian trees and cacti,
@@ -3334,10 +3348,13 @@ pub(super) mod tests {
     /// shares are the Biomes' own, for the ground that they grow on.
     fn covers(name: &str, texels: usize, wet: bool) -> Vec<f64> {
         let rock_from = planet().map().drama().look().rock.0;
+        let id = biomes::table().find(name).expect(name);
+        let half = if wet { 6.0 * 60.0 } else { 12.0 * 60.0 };
         let places: Vec<[f64; 3]> = texels_of(name, 200)
             .into_iter()
             .filter(|&up| planet().by_water(up) == wet)
             .filter(|&up| planet().map().fields_and_blend_at(up).1.slope < rock_from)
+            .filter(|&up| box_is_biome(up, half, id))
             .collect();
         let step = (places.len() / (texels + 2)).max(1);
         places
@@ -3392,16 +3409,9 @@ pub(super) mod tests {
             let wet = covers(name, 3, true);
             assert!(!wet.is_empty(), "{name} has no band of trees");
             let share = wet.iter().sum::<f64>() / wet.len() as f64;
-            // A valley is one to three texels wide, and the border's warp (#362) puts its neighbours'
-            // Biomes in a share of its band: 0.44 measured in the Sandstone valley, 0.55 before.
-            let low = if name == "Sandstone valley" {
-                0.4
-            } else {
-                0.55
-            };
             assert!(
-                (low..=0.95).contains(&share),
-                "{name}: {share:.2} of the band is under crowns, not from {low} to 0.95"
+                (0.55..=0.95).contains(&share),
+                "{name}: {share:.2} of the band is under crowns, not from 0.55 to 0.95"
             );
         }
         for name in ["Arid peaks", "Desert dunes"] {

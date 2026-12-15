@@ -210,18 +210,23 @@ pub struct Ground<'a> {
     /// The direction from the Planet's centre of the place.
     pub direction: [f64; 3],
     pub texel: Texel,
+    /// The face and texel coordinates of `texel` after the Biomes' warp (#362).
+    pub(crate) location: (usize, u32, u32),
     /// The density the texel's Biome row gives the kind (`biomes.toml`, `formations`); `None` if it
     /// does not list it.
     pub density: Option<f64>,
 }
 
 impl<'a> Ground<'a> {
-    /// The ground in the direction `direction` for the kind called `kind`.
+    /// The ground in the direction `direction` for the kind called `kind`: the warped texel, as
+    /// the ground's Biome is chosen there (#362).
     pub fn new(map: &'a WorldMap, kind: &str, direction: [f64; 3]) -> Ground<'a> {
-        let texel = map.sample(direction);
+        let location = map.warped_locate(direction);
+        let texel = map.texel(location.0, location.1, location.2);
         Ground {
             map,
             direction,
+            location,
             density: row_density(&texel, kind),
             texel,
         }
@@ -631,6 +636,7 @@ fn texel_allows(kind: &dyn Kind, map: &WorldMap, face: usize, i: u32, j: u32) ->
         direction: map.texel_direction(face, i, j),
         density: row_density(&texel, kind.name()),
         texel,
+        location: (face, i, j),
     };
     kind.allowance(&ground) > 0.0
 }
@@ -946,7 +952,10 @@ fn texels_of(map: &WorldMap, hull: Hull, grow: f64) -> Near {
         Hull::On(face, x, y) => (face, x, y),
     };
     let edge = TEXEL_EDGE * f64::from(map.radius()) / f64::from(size);
-    let margin = (grow / edge).ceil() + 1.0;
+    // The Biomes' border warp (#362) moves what a place reads by up to `warp.most(1.0)`, so a
+    // box of texels that any point in the hull can read is grown by that many texels too.
+    let warp = map.warp().most(1.0) * f64::from(size) / TEXEL_EDGE;
+    let margin = (grow / edge).ceil() + 1.0 + warp.ceil();
     let (i0, i1) = ((x.0 - margin).floor() as i32, (x.1 + margin).floor() as i32);
     let (j0, j1) = ((y.0 - margin).floor() as i32, (y.1 + margin).floor() as i32);
     // A box wider than the limit is not read texel by texel: the scan is of its width squared, and

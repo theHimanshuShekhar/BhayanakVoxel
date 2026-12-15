@@ -1556,7 +1556,7 @@ impl Planet {
         spots()
             .map(|spot| ground(&spot))
             .filter(|(texel, point)| {
-                spawn_biomes.contains(&texel.biome)
+                spawn_biomes.contains(&self.biome_at(*point, 1.0))
                     && SPAWN_ELEVATIONS.contains(&texel.elevation)
                     && relief(*point) <= GENTLE
                     && clear(point)
@@ -1567,7 +1567,7 @@ impl Planet {
             .or_else(|| {
                 // The same with water in reach: a Planet whose temperate land is all by water.
                 spots().map(|spot| ground(&spot)).find(|(texel, point)| {
-                    spawn_biomes.contains(&texel.biome)
+                    spawn_biomes.contains(&self.biome_at(*point, 1.0))
                         && SPAWN_ELEVATIONS.contains(&texel.elevation)
                         && relief(*point) <= GENTLE
                         && clear(point)
@@ -3169,9 +3169,10 @@ mod tests {
     /// is the agreement that can be checked there. It is one step, not the whole way down: each
     /// finer brick is already a sample and not the Planet's majority.
     ///
-    /// Level 9 is 3.6% (3.4% measured, 3.2% before the Biomes' borders were warped, #362: a finer
-    /// level has more octaves of the warp than a coarser one, so a border is drawn a little
-    /// differently by each).
+    /// Level 9 is 3.6% (3.4% measured, 3.2% before the Biomes' borders were warped, #362): the
+    /// warp keeps all its octaves at levels 8 and 9 alike, but the mixing noise's 512-point
+    /// octave is kept at level 8 and not at level 9, so the two levels draw the mixed band across
+    /// a border a little differently.
     const ORBIT_TOLERANCE: [f64; 7] = [0.036, 0.034, 0.033, 0.025, 0.026, 0.024, 0.031];
 
     /// The brick at `coord` of mip `level` as the pyramid's downsampling makes it from the eight

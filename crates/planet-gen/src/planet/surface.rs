@@ -5,25 +5,26 @@
 //! **The blend.** A point's ground is of the Biomes of the four texels whose centres surround it
 //! ([`Blend`]), each weighed by the bilinear weight that the elevation has of its texel less
 //! [`BLEND_FLOOR`](crate::world_map::BLEND_FLOOR) (and then scaled to sum to 1). So the weights
-//! are continuous across the map, and a texel's centre, and the fifth of the cell about it, is
+//! are continuous across the map, and a texel's centre, and the tenth of the cell about it, is
 //! wholly its own Biome: the Biomes mix in a band across the cell and not over all of it (at most
-//! 60% of a texel, 147 m of 245, between two centres). That is what lets the bounds decide the
-//! bricks that are not in the band: a ring of bricks at a texel's centre costs what it did
-//! before the blend, and a brick in the band is worked out Voxel by Voxel (`gen_cost`'s border
-//! set). The Landform settings blend with them already: the detail's `rough` is the Biome's
-//! roughness baked into the texel and interpolated like the elevation, so the Relief has no
-//! step at a border (`the_relief_has_no_step_at_a_border`).
+//! 80% of a texel, 196 m of 245, between two centres; the floor was a fifth until #362). That is
+//! what lets the bounds decide the bricks that are not in the band: a ring of bricks at a texel's
+//! centre costs what it did before the blend, and a brick in the band is worked out Voxel by Voxel
+//! (`gen_cost`'s border set). The Landform settings blend with them already: the detail's `rough`
+//! is the Biome's roughness baked into the texel and interpolated like the elevation, so the
+//! Relief has no step at a border (`the_relief_has_no_step_at_a_border`).
 //!
 //! A point's **column** takes one of the weighed Biomes, chosen by a smooth noise of the point's
 //! place ([`Column::biome`]) against the cumulative weights: the share of a Biome among the
 //! columns of a place is its weight, and the border is patches and tongues within the band (the
-//! noise's cells are 205 m, 51 m and 13 m), where the prototype's was a straight line along the
-//! texels' edges. The noise is of the place and not of the depth, so a column keeps its Biome
+//! noise's cells are 819 m, 410 m, 51 m and 13 m), where the prototype's was a straight line along
+//! the texels' edges. The noise is of the place and not of the depth, so a column keeps its Biome
 //! from the surface to the deep rock, and the strata, their Materials and their depths, are its
 //! Biome's own: the depths do not blend across the band (`docs/terrain.md`, "Built in #294":
-//! blending them costs the border's bricks their shortcuts). A coarse Voxel samples the same noise at the point it stands for, the
-//! cells narrower than a few Voxels left out, so that a coarse border is the line where the
-//! weights are even.
+//! blending them costs the border's bricks their shortcuts). A coarse Voxel samples the same noise
+//! at the point it stands for, the cells narrower than a few Voxels left out; the two coarse
+//! octaves are kept at level 11, so a coarse border is a band of both Biomes and not only the line
+//! where the weights are even.
 //!
 //! **The ground of a column** is its Biome's layers (the surface Material, a subsoil of the
 //! row's depth, its strata bands, then the bedrock to [`STRATA_DEPTH`], deep rock below), and
@@ -176,8 +177,9 @@ pub(super) fn one_layer_in(cover: Cover, shallow: f64, deep: f64) -> Option<Mate
     found
 }
 
-/// The octaves of the mixing noise: (cell in lattice points, weight).
-const MIX: [(i32, f64); 3] = [(2048, 0.5), (512, 0.3), (128, 0.2)];
+/// The octaves of the mixing noise: (cell in lattice points, weight). The two coarse octaves
+/// are kept at the far ground's level 11, so the band across a border is there too (#362).
+const MIX: [(i32, f64); 4] = [(8192, 0.45), (4096, 0.35), (512, 0.12), (128, 0.08)];
 /// The octaves of the patches of the reef and of the steep ground.
 const PATCHES: [(i32, f64); 2] = [(256, 0.65), (64, 0.35)];
 /// How much the noise is stretched about its middle: a sum of value noises sits near its middle.
@@ -318,7 +320,7 @@ impl<'a> Column<'a> {
             self.point,
             self.radius,
             self.size,
-            &mut self.cache.mix[..3],
+            &mut self.cache.mix[..MIX.len()],
         );
         *self.mixing.insert(m)
     }
@@ -330,7 +332,7 @@ impl<'a> Column<'a> {
             self.point,
             self.radius,
             self.size,
-            &mut self.cache.mix[3..],
+            &mut self.cache.mix[MIX.len()..],
         )
     }
 

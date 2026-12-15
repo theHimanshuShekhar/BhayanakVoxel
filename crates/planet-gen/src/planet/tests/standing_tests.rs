@@ -1299,7 +1299,7 @@ fn sea_stacks_stand_in_the_shallows_beside_a_cliff_coast_and_rise_above_the_wate
             assert!((8.0 - 1e-6..=50.0 + 1e-6).contains(&top), "{top}");
             // The group's site is in a texel beside a texel whose row lists the kind.
             let site = s.site.map(|c| c / distance(s.site));
-            let (face, i, j) = map.locate(site);
+            let (face, i, j) = map.warped_locate(site);
             let beside = (0..8)
                 .filter_map(|slot| map.neighbour8(face, i, j, slot))
                 .chain([(face, i, j)])
@@ -1330,7 +1330,15 @@ fn the_texels_that_allow_a_kind_are_the_ones_it_says_yes_to() {
             for j in 0..map.size() {
                 for i in 0..map.size() {
                     let texel = map.texel(face, i, j);
-                    let ground = Ground::new(map, kind.name(), map.texel_direction(face, i, j));
+                    // The bits are of each texel's own data; `Allowed::near` widens its box by the
+                    // warp's reach so a warped place finds the texel it moved to (#362).
+                    let ground = Ground {
+                        map,
+                        direction: map.texel_direction(face, i, j),
+                        density: crate::formation::row_density(&texel, kind.name()),
+                        texel,
+                        location: (face, i, j),
+                    };
                     let want = kind.may_allow(&texel) && kind.allowance(&ground) > 0.0;
                     count += usize::from(want);
                 }

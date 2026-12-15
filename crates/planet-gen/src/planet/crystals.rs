@@ -625,7 +625,7 @@ impl Planet {
     fn crystal_country(&self, points: &[[f64; 3]]) -> bool {
         points
             .iter()
-            .any(|&p| formation::crystal_allowance(&self.map.sample(p)) > 0.0)
+            .any(|&p| formation::crystal_allowance(&self.map.warped_texel(p)) > 0.0)
     }
 
     /// The box from `low` to `high` and its eight corners, for [`Planet::crystal_country`].
@@ -788,7 +788,7 @@ impl Planet {
         let point: [f64; 3] = std::array::from_fn(|a| low[a] + dice.next() * cell);
         let radius = distance(point);
         let up = point.map(|c| c / radius);
-        if formation::crystal_allowance(&self.map.sample(up)) <= 0.0 {
+        if formation::crystal_allowance(&self.map.warped_texel(up)) <= 0.0 {
             return None;
         }
         // The ground's anchor is where the line from the centre through the candidate meets it:

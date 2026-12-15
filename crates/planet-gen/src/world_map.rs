@@ -432,8 +432,9 @@ pub struct CellBox {
 }
 
 impl CellBox {
-    /// The widest a box is for [`GroundSet::cell`], in cells.
-    pub const MAX_EXTENT: f64 = 0.01;
+    /// The widest a box is for [`GroundSet::cell`], in cells: a level-0 brick plus the warp's
+    /// range bound is about 7% of a cell (#362).
+    pub const MAX_EXTENT: f64 = 0.25;
 
     /// The Biomes that a column over the box can take if the mixing noise it picks by (see
     /// `planet::surface`) is in `[low, high]` everywhere over the box, and how many: a Biome with
@@ -443,7 +444,7 @@ impl CellBox {
     pub fn picked(&self, low: f64, high: f64) -> ([BiomeId; 4], usize) {
         // A weight is what is kept over the total kept: at least the least kept over the greatest
         // total, and at most the greatest kept over the least total (which is above 0: the
-        // bilinear weights sum to 1, so one is over a quarter, and the floor is a fifth).
+        // bilinear weights sum to 1, so one is over a quarter, and the floor is a tenth).
         let total_most: f64 = self.kept_most.iter().sum();
         let total_least: f64 = self.kept_least.iter().sum();
         let least = self.kept_least.map(|k| k / total_most);
@@ -481,12 +482,12 @@ struct FaceBox {
 
 /// What the bilinear weight of a texel falls short by before it counts in the mix of Biomes: a
 /// texel weighs `max(0, w - BLEND_FLOOR)` (then the four are scaled to sum to 1). The Biomes
-/// then mix in a band across the middle of the cell, 60% of its width at most (between two
-/// centres, from 0.2 to 0.8 of the way: 147 m of a texel's 245 m), and a Biome has no say over
+/// then mix in a band across the middle of the cell, 80% of its width at most (between two
+/// centres, from 0.1 to 0.9 of the way: 196 m of a texel's 245 m), and a Biome has no say over
 /// the rest, which is what lets a brick of ground away from a border be decided by the
 /// bounds ([`WorldMap::ground_over`]). It is below a quarter, the weight of each of four texels at
 /// the middle of a cell, so a sum of the four is never zero.
-pub const BLEND_FLOOR: f64 = 0.2;
+pub const BLEND_FLOOR: f64 = 0.1;
 
 /// The bilinear weights of the four texels of a cell at `(fx, fy)` in it, in the order of
 /// [`Blend::biomes`].
@@ -503,6 +504,23 @@ fn bilinear_weights(fx: f64, fy: f64) -> [f64; 4] {
 /// weight less [`BLEND_FLOOR`], not below 0.
 fn kept_weights(fx: f64, fy: f64) -> [f64; 4] {
     bilinear_weights(fx, fy).map(|w| (w - BLEND_FLOOR).max(0.0))
+}
+
+/// The warp's per-thread cache (#362): the last lattice cells of the border warp's octaves and,
+/// for a level-0 brick, the displacement at each lattice point its Voxels are on. It only saves
+/// work, the result is the same with any.
+#[derive(Default)]
+pub struct WarpCache {
+    inner: border::Cache,
+}
+
+impl WarpCache {
+    /// A cache for the Voxels of one brick `size` Voxels apart.
+    pub(crate) fn for_brick(size: f64) -> WarpCache {
+        WarpCache {
+            inner: border::Cache::for_brick(size),
+        }
+    }
 }
 
 impl Blend {
@@ -552,7 +570,7 @@ impl ElevationCell {
         map: &WorldMap,
         direction: [f64; 3],
         size: f64,
-        kept: Option<&mut [Option<crate::Corners>; border::SLOTS]>,
+        kept: Option<&mut WarpCache>,
     ) -> Option<(Fields, Blend)> {
         let (fields, blend) = self.fields_and_blend_unwarped(direction)?;
         Some(match kept {
@@ -1199,26 +1217,49 @@ impl WorldMap {
     /// fields there: [`WorldMap::fields_at`] and [`Blend`] with one lookup of the position. The
     /// Biomes are weighed at the warped place of full detail (a Voxel of the finest level).
     pub fn fields_and_blend_at(&self, direction: [f64; 3]) -> (Fields, Blend) {
-        self.fields_and_blend_sized(direction, 1.0, &mut [None; border::SLOTS])
+        self.fields_and_blend_sized(direction, 1.0, &mut WarpCache::default())
     }
 
     /// [`WorldMap::fields_and_blend_at`] for a Voxel `size` Voxels wide, which has the octaves of
-    /// the warp that are as wide as four of it. `kept` are the lattice cells that the warp last
-    /// read: it only saves work, the result is the same with any.
+    /// the warp that are as wide as four of it. `cache` keeps the warp's lattice cells and, per
+    /// brick, the displacement at each lattice point; it only saves work, the result is the same
+    /// with or without it.
     pub fn fields_and_blend_sized(
         &self,
         direction: [f64; 3],
         size: f64,
-        kept: &mut [Option<crate::Corners>; border::SLOTS],
+        cache: &mut WarpCache,
     ) -> (Fields, Blend) {
         let (fields, blend) = self.fields_and_blend_unwarped(direction);
-        let (biomes, weights) = self.warped_biomes(direction, size, kept);
+        let (biomes, weights) = self.warped_biomes(direction, size, cache);
         (fields, blend.with_biomes(biomes, weights))
     }
 
     /// The warp of the Biomes' borders of this map (#362, [`border`]).
-    fn warp(&self) -> border::Warp {
+    pub(crate) fn warp(&self) -> border::Warp {
         border::Warp::new(self.seed, self.radius, self.size)
+    }
+
+    /// Where `direction` is on the map after the warp of the Biomes' borders (#362): the face and
+    /// texel coordinates that the categorical layers following the Biome read.
+    pub fn warped_locate(&self, direction: [f64; 3]) -> (usize, u32, u32) {
+        let length = (direction[0] * direction[0]
+            + direction[1] * direction[1]
+            + direction[2] * direction[2])
+            .sqrt();
+        let moved = self
+            .warp()
+            .displacement(direction, 1.0, &mut border::Cache::default());
+        let place: [f64; 3] = std::array::from_fn(|a| direction[a] / length + moved[a]);
+        self.locate(place)
+    }
+
+    /// The texel that `direction` is in after the warp of the Biomes' borders (#362): the
+    /// categorical layers that follow the Biome (`crystal_allowance`, a Formation's allowance and
+    /// its strata) read this, not the unwarped [`WorldMap::sample`].
+    pub fn warped_texel(&self, direction: [f64; 3]) -> Texel {
+        let (face, i, j) = self.warped_locate(direction);
+        self.texel(face, i, j)
     }
 
     /// The Biomes of the four texels around the place that the point at `direction` (any distance
@@ -1228,13 +1269,13 @@ impl WorldMap {
         &self,
         direction: [f64; 3],
         size: f64,
-        kept: &mut [Option<crate::Corners>; border::SLOTS],
+        cache: &mut WarpCache,
     ) -> ([BiomeId; 4], [f64; 4]) {
         let length = (direction[0] * direction[0]
             + direction[1] * direction[1]
             + direction[2] * direction[2])
             .sqrt();
-        let moved = self.warp().displacement(direction, size, kept);
+        let moved = self.warp().displacement(direction, size, &mut cache.inner);
         let place: [f64; 3] = std::array::from_fn(|a| direction[a] / length + moved[a]);
         let (face, x, y) = position(self.size, place);
         let (x, y) = (x - 0.5, y - 0.5);
