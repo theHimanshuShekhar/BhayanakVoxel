@@ -525,9 +525,10 @@ struct Through {
 }
 
 // A shadow ray's walk through foliage (#402): a Voxel whose Material transmits goes on through it,
-// losing its `transmission` share per Voxel crossed, up to `max_depth` Voxels; an opaque Voxel, or
-// one foliage Voxel past the bound, stops it with zero transmittance. Both backends use this walk
-// (`trace_within` is the hardware one on ray-query adapters), so both views agree exactly.
+// losing its `transmission` share per level-0 Voxel crossed (a level-L Voxel is 2^L of them, so
+// share^(2^L)), up to `max_depth` level-0 Voxels; an opaque Voxel, or foliage that would pass the
+// bound, stops it. Both backends use this walk (`trace_within` is the hardware one on ray-query
+// adapters), so both views agree exactly.
 fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
     var r = ray;
     var remaining = reach_t;
@@ -544,7 +545,10 @@ fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
             return out;
         }
         let share = transmission(found.material);
-        if share <= 0.0 || passed >= max_depth {
+        // A level-L Voxel is 2^L level-0 Voxels across: it loses the share of each, and the depth
+        // cap counts level-0 Voxels, so far foliage does not get lighter at the coarse levels.
+        let voxels = 1u << found.level;
+        if share <= 0.0 || passed + voxels > max_depth {
             // The first opaque hit: the transmittance is what got through the foliage before it
             // (for an emitter that the hit is), while `occluded` treats any hit as blocked. Return
             // it relative to the original ray's cell and start, so `hit_in_box` reads its place
@@ -558,8 +562,8 @@ fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
             blocked.crossed = passed;
             return blocked;
         }
-        trans *= share;
-        passed += 1u;
+        trans *= pow(share, f32(voxels));
+        passed += voxels;
         let advance = hit_exit_t(r, found) + TRANSMISSION_NUDGE;
         if advance >= remaining {
             var ended: Through;

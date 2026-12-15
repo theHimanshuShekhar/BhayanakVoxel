@@ -440,6 +440,9 @@ impl Offscreen {
         // the scene alone (GI is a noisy sample that depends on the cache's history), and goldens
         // of them stay as they were. The bench and the look-dev sheet turn GI on.
         tracer.set_adapter_ray_queries(rt_device.unavailable.is_none());
+        // A golden must not depend on the machine's foliage shadow-ray depth: Offscreen starts at
+        // the floor, and a caller that wants another pins it with `set_leaf_transmission_depth`.
+        tracer.set_leaf_transmission_depth(Some(crate::tracer::LEAF_TRANSMISSION_DEPTH_FLOOR));
         tracer.set_flat_ambient(true);
         // And no denoiser (#55), for the same reason: a frame that is a function of the scene alone
         // is the frame's samples as they are. The bench and the look-dev sheet draw Primary as the
@@ -732,7 +735,9 @@ impl Offscreen {
         self.tracer.cloud_tier()
     }
 
-    /// Pins the foliage shadow-ray depth (#402), or lets the machine choose it with `None` (tests).
+    /// Pins the foliage shadow-ray depth (#402). An `Offscreen` starts pinned to the floor (the
+    /// goldens and tests do not depend on the machine); `None` lets the active backend's machine
+    /// choose it (`leaf_transmission_depth`).
     pub fn set_leaf_transmission_depth(&mut self, depth: Option<u32>) {
         self.tracer.set_leaf_transmission_depth(depth);
     }

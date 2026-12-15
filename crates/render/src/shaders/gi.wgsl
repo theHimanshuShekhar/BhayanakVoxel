@@ -116,20 +116,28 @@ fn gi_emitters(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec4<f32>) -> vec3<f32>
 }
 
 // The sun's light at `hit` as one shadow ray towards a point of its disc: as `shadows` weighs it,
-// with a foliage Material's diffuse transmission lobe and foliage pass-through (#402).
+// with a foliage Material's diffuse transmission lobe and foliage pass-through (#402). The leaf's
+// side is chosen for the sampled sun direction, as `shadows` and the Reference do.
 fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
     // lighting: Sun and shadows
     let sun_dir = normalize(frame.sun.xyz);
     // lighting: Leaf translucency
     let leaf = transmission(hit.material) > 0.0;
     // lighting: Sun and shadows
+    let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, u);
+    // The opaque path keeps its centre cosine (what the GI goldens and FLIP were measured with);
+    // a leaf uses the diffuse transmission lobe's side for this sampled direction.
     // lighting: Leaf translucency
-    let diffuse = leaf_lobe(hit.normal, hit.normal, sun_dir, leaf);
-    if diffuse <= 0.0 {
+    // lighting: Sun and shadows
+    let lobe = select(
+        max(dot(hit.normal, sun_dir), 0.0),
+        leaf_lobe(hit.normal, hit.normal, to_sun, true),
+        leaf,
+    );
+    // The opaque path also requires the sampled direction to be in front of the face, as before.
+    if lobe <= 0.0 || (!leaf && dot(hit.normal, to_sun) <= 0.0) {
         return vec3<f32>(0.0);
     }
-    // lighting: Sun and shadows
-    let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, u);
     // lighting: Leaf translucency
     let vis = occluded(leave(ray, hit, to_sun), GI_SUN_REACH, frame.gi.w);
     if vis > 0.0 {
@@ -137,7 +145,7 @@ fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
         // lighting: Clouds
         let through = cloud_shadow_at(cloud_shadow_landing(ray, hit)).x;
         // lighting: Sun and shadows
-        return frame.sun_radiance.xyz * diffuse * through * vis;
+        return frame.sun_radiance.xyz * lobe * through * vis;
     }
     return vec3<f32>(0.0);
 }

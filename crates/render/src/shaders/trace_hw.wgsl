@@ -138,34 +138,37 @@ fn trace_within(ray: Ray, reach_t: f32) -> Hit {
     return nearest;
 }
 
-// A shadow ray's transmittance through foliage within `reach_t`, up to `max_depth` Voxels, by ray
-// queries: `occluded`, for the ray-query backend (`shaders::hardware`). It makes the same choice as
-// trace.wgsl's `occluded` (#402): a foliage Voxel is crossed (losing its `transmission` share) and
-// the next ray query starts just past its exit face, while an opaque Voxel or the depth bound stops
-// it at 0. Ray queries find the nearest solid hit in each segment (`trace_within`), so the sequence
-// of Voxels crossed is the compute walk's.
+// A shadow ray's transmittance through foliage within `reach_t`, up to `max_depth` level-0 Voxels,
+// by ray queries: `occluded`, for the ray-query backend (`shaders::hardware`). It first runs an
+// any-hit query: a ray that meets no box is clear (1), and an opaque hit anywhere on it is blocked
+// (0). A ray that met a box (foliage or a T-junction that the tight-box pass-through may still
+// resolve) runs the nearest-hit walk (`trace_through`, over this module's `trace_within`), which
+// makes the same choice as the compute walk (#402): a level-L foliage Voxel loses
+// `transmission^(2^L)` and counts 2^L toward the cap, and the cap counts level-0 Voxels, so the
+// two backends agree.
 fn occluded_any_hit(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {
-    var r = ray;
-    var remaining = reach_t;
-    var trans = 1.0;
-    var passed = 0u;
+    let w = hw_walk(ray);
+    let origin = vec3<f32>(ray.cell - hw_anchor.xyz) + ray.origin;
+    var rq: ray_query;
+    rayQueryInitialize(&rq, hw_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, 0.0, reach_t, origin, w.d));
+    var candidate = false;
     loop {
-        let h = trace_within(r, remaining);
-        if !h.hit {
-            return trans;
+        if !rayQueryProceed(&rq) {
+            break;
         }
-        let share = transmission(h.material);
-        if share <= 0.0 || passed >= max_depth {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        if c.kind != RAY_QUERY_INTERSECTION_AABB {
+            continue;
+        }
+        candidate = true;
+        let h = hw_candidate(ray, w, c, reach_t);
+        if h.hit && h.t < reach_t && transmission(h.material) <= 0.0 {
             return 0.0;
         }
-        trans *= share;
-        passed += 1u;
-        let advance = hit_exit_t(r, h) + TRANSMISSION_NUDGE;
-        if advance >= remaining {
-            return trans;
-        }
-        remaining -= advance;
-        r = advance_ray(r, advance);
     }
-    return 0.0;
+    if !candidate {
+        return 1.0;
+    }
+    let through = trace_through(ray, reach_t, max_depth);
+    return select(through.transmittance, 0.0, through.hit.hit);
 }

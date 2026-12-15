@@ -189,11 +189,7 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
         let own = lit / (0.5 * (1.0 + frame.sun.w) * f32(rays));
         // lighting: Sun and shadows
         // lighting: Leaf translucency
-        let legacy = select(
-            diffuse * through / f32(rays),
-            leaf_lobe(normal, hit.normal, sun_dir, true) * through / f32(rays),
-            leaf,
-        );
+        let legacy = select(diffuse * through / f32(rays), own, leaf);
         // lighting: Sun and shadows
         weight = select(legacy, own, per_sample);
     }

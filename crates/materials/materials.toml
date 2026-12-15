@@ -21,6 +21,8 @@
 #   transmission       0 opaque .. 1 clear: the share of direct light that passes through
 #                       a Voxel of it, and the Material's diffuse transmission lobe (#402).
 #                       Only foliage uses it; it is not glass's transparency (M1b-2).
+#                       Every Material must conserve energy: max(colour)*(1+transmission)+
+#                       transmission <= 1 (reflection, back glow and shadow pass-through).
 #   ior                 index of refraction (>= 1); 1 for opaque Materials.
 #   hardness            how long it takes to dig, 0 (none) .. 10 (slowest); soil 2, rock 6.
 #   density             kg/m^3; the mass of Debris made of it.
@@ -486,7 +488,7 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
-transmission = 0.3
+transmission = 0.08
 ior = 1.0
 hardness = 0.5
 density = 100.0
@@ -1480,7 +1482,7 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
-transmission = 0.3
+transmission = 0.26
 ior = 1.0
 hardness = 0.5
 density = 60.0
@@ -1520,7 +1522,7 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
-transmission = 0.3
+transmission = 0.05
 ior = 1.0
 hardness = 0.5
 density = 100.0
@@ -1540,7 +1542,7 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
-transmission = 0.3
+transmission = 0.06
 ior = 1.0
 hardness = 0.5
 density = 100.0
@@ -1560,7 +1562,7 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
-transmission = 0.3
+transmission = 0.09
 ior = 1.0
 hardness = 0.5
 density = 100.0
@@ -1580,7 +1582,7 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
-transmission = 0.18
+transmission = 0.11
 ior = 1.0
 hardness = 0.5
 density = 150.0
@@ -1600,7 +1602,7 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
-transmission = 0.22
+transmission = 0.19
 ior = 1.0
 hardness = 0.5
 density = 150.0

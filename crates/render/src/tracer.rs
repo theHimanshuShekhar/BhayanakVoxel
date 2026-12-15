@@ -374,10 +374,11 @@ pub const LEAF_TRANSMISSION_DEPTH_MID: u32 = 6;
 pub const LEAF_TRANSMISSION_DEPTH_CEILING: u32 = 8;
 
 /// The bounded depth of the leaf-translucency shadow ray (#402) for a machine, from the clouds'
-/// [`crate::cloud_cache::MachineClass`] pattern: the low-end profile, no ray queries or the compute
-/// tracer at the floor, a mid machine between, and the biggest with ray queries at the ceiling.
-pub fn leaf_transmission_depth(profile: &machine::Profile, adapter_ray_queries: bool) -> u32 {
-    match crate::cloud_cache::MachineClass::of(profile, adapter_ray_queries) {
+/// [`crate::cloud_cache::MachineClass`] pattern: the low-end profile, the active compute backend
+/// or no ray queries at the floor, a mid machine between, and the biggest with the active
+/// ray-query backend at the ceiling.
+pub fn leaf_transmission_depth(profile: &machine::Profile, active_ray_queries: bool) -> u32 {
+    match crate::cloud_cache::MachineClass::of(profile, active_ray_queries) {
         crate::cloud_cache::MachineClass::Floor => LEAF_TRANSMISSION_DEPTH_FLOOR,
         crate::cloud_cache::MachineClass::Mid => LEAF_TRANSMISSION_DEPTH_MID,
         crate::cloud_cache::MachineClass::Big => LEAF_TRANSMISSION_DEPTH_CEILING,
@@ -3081,7 +3082,7 @@ impl Tracer {
                 u32::from(self.gi_boost > 0),
                 self.shadow_weight as u32,
                 self.leaf_transmission_depth_pin.unwrap_or_else(|| {
-                    leaf_transmission_depth(&machine::profile(), self.adapter_ray_queries)
+                    leaf_transmission_depth(&machine::profile(), self.backend().is_hardware())
                 }),
             ],
             boost_min: [

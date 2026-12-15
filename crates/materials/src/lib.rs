@@ -176,6 +176,13 @@ fn check(def: &MaterialDef) -> Result<(), LoadError> {
         ),
         (unit(def.transparency), "transparency", "from 0 to 1"),
         (unit(def.transmission), "transmission", "from 0 to 1"),
+        (
+            def.colour[0].max(def.colour[1]).max(def.colour[2]) * (1.0 + def.transmission)
+                + def.transmission
+                <= 1.0,
+            "transmission",
+            "within the energy bound: max(colour) * (1 + transmission) + transmission <= 1",
+        ),
         (at_least(def.ior, 1.0), "ior", "at least 1"),
         (between(def.hardness, 0.0, 10.0), "hardness", "from 0 to 10"),
         (at_least(def.density, 0.0), "density", "at least 0"),
@@ -539,6 +546,24 @@ walk_through = false
             .map(|d| d.transmission)
             .fold(0.0f32, f32::max);
         assert!(most <= 0.30, "{most}");
+        // Every Material conserves energy: reflection rho, back glow rho*T, shadow pass-through T.
+        for def in table.defs() {
+            let rho = def.colour[0].max(def.colour[1]).max(def.colour[2]);
+            let energy = rho * (1.0 + def.transmission) + def.transmission;
+            assert!(energy <= 1.0, "{}: energy {energy}", def.name);
+        }
+    }
+
+    #[test]
+    fn a_material_over_the_energy_bound_is_an_error() {
+        let text = entry(1, "bright", "")
+            .replace("colour = [0.5, 0.5, 0.5]", "colour = [0.9, 0.9, 0.9]")
+            .replace("transmission = 0.0", "transmission = 0.2");
+        let message = load_error(&text);
+        assert!(
+            message.contains("energy bound"),
+            "expected an energy-bound error, got: {message}"
+        );
     }
 
     #[test]

@@ -307,7 +307,13 @@ fn radiance(
         // lighting: Leaf translucency
         if lobe > 0.0 {
             // lighting: Leaf translucency
-            let vis = select(occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w), 1.0, NO_SHADOW_RAYS);
+            let own = select(
+                1.0,
+                pow(transmission(hit.material), f32(1u << hit.level)),
+                leaf && dot(to_sun, hit.normal) < 0.0,
+            );
+            // lighting: Leaf translucency
+            let vis = select(occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w), own, NO_SHADOW_RAYS);
             // lighting: Sun and shadows
             // lighting: Leaf translucency
             light += throughput * colour * frame.sun_radiance.xyz * (lobe * vis / (0.5 * (1.0 + frame.sun.w)));
@@ -337,13 +343,13 @@ fn radiance(
         // bounce's density of that direction, over the density that chose it (with the bounce's in
         // the denominator too, unless it is the only estimator): the colour and the density the
         // bounce ray that found the emitter would have had, so the weights add up to 1.
-        if frame.light.z != 0u && frame.light.y != 0u && EMITTER_MODE != 1u {
+        if frame.light.z != 0u && frame.light.y != 0u && (EMITTER_MODE != 1u || transmission(hit.material) > 0.0) {
             let at = leave(ray, hit, hit.normal);
             let lamp = sample_emitter(at, hit.voxel, emitter_uniform(pixel_seed, sample, depth));
             // lighting: Leaf translucency
             let leaf = transmission(hit.material) > 0.0;
             let above = dot(lamp.dir, hit.normal) > 0.0;
-            if lamp.pdf > 0.0 && (above || leaf) {
+            if lamp.pdf > 0.0 && ((above && EMITTER_MODE != 1u) || (!above && leaf)) {
                 var toward = bounce_pdf(normal, hit.normal, lamp.dir);
                 var transmitted = false;
                 if !above {
