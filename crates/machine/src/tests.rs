@@ -587,3 +587,133 @@ fn with_cores_says_how_many_threads_the_machine_has_inside_it_and_puts_them_back
         (own, bulk, workers)
     );
 }
+
+#[test]
+fn the_pool_helpers_give_the_same_results_at_one_four_and_all_threads() {
+    let items: Vec<u32> = (0..500).collect();
+    let all = profile().threads.max(1);
+    let run = |threads: usize| {
+        let pieces = par_pieces(97, threads, uneven);
+        let map = par_map(&items, 7, threads, |&n| uneven(n as usize % 9));
+        let joined = par_map_joined(&items, 7, threads, |&n| uneven(n as usize % 9));
+        let mut fill = vec![0u64; items.len()];
+        par_fill(&mut fill, 7, threads, |i| uneven(i % 9));
+        let mut chunks = vec![0u64; items.len()];
+        par_chunks(&mut chunks, 11, threads, |from, part| {
+            for (k, slot) in part.iter_mut().enumerate() {
+                *slot = uneven((from + k) % 9);
+            }
+        });
+        let folded: u64 = par_fold(
+            97,
+            threads,
+            || 0u64,
+            |sum, piece| {
+                *sum = sum.wrapping_add(uneven(piece));
+            },
+        )
+        .into_iter()
+        .fold(0u64, u64::wrapping_add);
+        (pieces, map, joined, fill, chunks, folded)
+    };
+    let one = run(1);
+    for threads in [4, all] {
+        assert_eq!(run(threads), one, "{threads} threads");
+    }
+}
+
+#[test]
+fn nested_par_calls_from_inside_a_pool_worker_finish_without_deadlock() {
+    for threads in [2, 4, profile().threads.max(2)] {
+        let outer: Vec<u32> = (0..64).collect();
+        let got = par_map(&outer, 1, threads, |&n| {
+            let inner: Vec<u32> = (0..8).map(|k| n * 8 + k).collect();
+            par_map(&inner, 1, threads, |&m| m.wrapping_mul(3))
+                .into_iter()
+                .sum::<u32>()
+        });
+        let want: Vec<u32> = (0..64)
+            .map(|n| (0..8).map(|k| (n * 8 + k) * 3).sum())
+            .collect();
+        assert_eq!(got, want, "{threads} threads");
+    }
+}
+
+#[test]
+fn a_panic_in_a_map_or_fold_piece_reaches_the_caller_and_the_pool_goes_on() {
+    let map = std::panic::catch_unwind(|| {
+        par_map_joined(&(0..100).collect::<Vec<_>>(), 1, 4, |&n| {
+            assert_ne!(n, 57, "piece 57");
+            n
+        })
+    });
+    assert!(map.is_err());
+    let fold = std::panic::catch_unwind(|| {
+        par_fold(
+            100,
+            4,
+            || 0u32,
+            |sum, piece| {
+                assert_ne!(piece, 57, "piece 57");
+                *sum += piece as u32;
+            },
+        )
+    });
+    assert!(fold.is_err());
+    let items: Vec<u32> = (0..64).collect();
+    let got = par_map_joined(&items, 4, 4, |&n| n * 2);
+    let want: Vec<u32> = items.iter().map(|&n| n * 2).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn no_thread_is_started_for_each_par_call_after_the_pool_is_made() {
+    let _ = par_pieces(4, 2, |n| n);
+    let started = pool::workers_started();
+    assert_eq!(started, profile().threads.saturating_sub(1));
+    let items: Vec<u32> = (0..97).collect();
+    for round in 0..100usize {
+        let _ = par_pieces(17, 4, |n| n + round);
+        let _ = par_map(&items, 5, 4, |&n| n + round as u32);
+        let _ = par_map_joined(&items, 5, 4, |&n| n + round as u32);
+        let mut filled = vec![0u32; items.len()];
+        par_fill(&mut filled, 5, 4, |i| i as u32 + round as u32);
+        let _ = par_fold(
+            17,
+            4,
+            || 0u32,
+            |sum, piece| *sum += piece as u32 + round as u32,
+        );
+    }
+    assert_eq!(pool::workers_started(), started);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pool_workers_run_below_the_frame_and_above_the_loader_priority() {
+    let caller = std::thread::current().id();
+    // SAFETY: reads the calling thread's nice value.
+    let caller_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    let seen: Vec<(bool, i32)> = par_pieces(64, 4, |piece| {
+        let mut x = piece as u64;
+        for _ in 0..200_000 {
+            x = std::hint::black_box(x.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x5dee_ce66);
+        }
+        let mine = std::thread::current().id() == caller;
+        // SAFETY: reads the calling thread's nice value.
+        let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        (mine, nice)
+    });
+    let workers: Vec<i32> = seen
+        .iter()
+        .filter(|(mine, _)| !*mine)
+        .map(|(_, nice)| *nice)
+        .collect();
+    assert!(!workers.is_empty(), "a worker took some pieces");
+    for nice in workers {
+        assert!(
+            nice > caller_nice && nice < 19,
+            "worker nice {nice}, frame {caller_nice}, loader 19"
+        );
+    }
+}

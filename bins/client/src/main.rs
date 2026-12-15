@@ -2174,8 +2174,7 @@ impl ApplicationHandler for App {
 }
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
-    // The threads that read and pack bricks for a scene made again run below the frame thread.
-    machine::set_worker_start(priority::lower_current_thread);
+    // The pool's workers run below the frame thread but not below the loader's (#359).
     // `--profile low-end`, `--threads N` and the rest of the machine's overrides (#264), before
     // anything reads the machine.
     let args = machine::take_flags(std::env::args().skip(1).collect())?;

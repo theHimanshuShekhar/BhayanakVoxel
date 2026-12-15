@@ -235,8 +235,8 @@ fn look_at_due_by(
 }
 
 /// `look` of each of `items`, in their order, shared among `threads` (one: here and now) in pieces
-/// of [`LOOK_PIECE`]. The threads run at the lowest priority the client gives them
-/// ([`set_worker_start`]).
+/// of [`LOOK_PIECE`]. The pool's workers run below the frame thread's priority and above the
+/// loader's (`machine::lower_worker_priority`).
 fn map_shared<T: Sync, R: Send>(
     items: &[T],
     threads: usize,
@@ -488,11 +488,10 @@ fn decide(store: &BrickStore, level: usize, coord: BrickCoord, p: impl FnOnce() 
 /// before into the tree.
 const PLAN_CHUNK: usize = 1 << 16;
 
-/// Sets what each thread of [`par_map`], the look at due entries and the look for holes runs before
-/// it starts: the client lowers their priority with it (`priority.rs` there). Making the scene again
-/// from nothing on every core at the frame thread's priority kept the frame thread from waking for
-/// 30 ms at a time (#168): on the 4090, 26 to 31 frames over the limit while the scene thread made
-/// the scene again. Once: a second call changes nothing.
+/// Sets what each worker of the `par_*` pool runs once when it is made: extra set-up for the
+/// threads of [`par_map`], the look at due entries and the look for holes. The pool lowers its
+/// workers itself, below the frame thread and above the loader's (#359); once: a second call
+/// changes nothing.
 pub fn set_worker_start(start: fn()) {
     machine::set_worker_start(start);
 }
@@ -1308,8 +1307,8 @@ impl Selection {
     /// when they arrive, and eviction leaves what the scene has split), so this is the check of
     /// that, and is zero.
     ///
-    /// The look is shared among threads that run at the lowest priority (see
-    /// [`set_worker_start`]): a pass over every node was 90 ms of the scene thread on the 4090,
+    /// The look is shared among the pool's workers, which run below the frame thread's priority
+    /// (see [`set_worker_start`]): a pass over every node was 90 ms of the scene thread on the 4090,
     /// with the store's read lock held, and a flight at 2 m had 17 to 30 frames of misses under the
     /// camera in the second that it came in (#168). The count is the same whatever the threads.
     pub fn holes(&self, store: &BrickStore) -> usize {
