@@ -300,8 +300,9 @@ fn golden_region_hash() {
 /// The Voxels with air beside them take the Material at the ground's surface (#79), so the
 /// bricks over the ground changed with it, from level 4; those of levels 1 to 3 with ground
 /// in them, the sea, the sky and the interior did not. A coarse polar sea surface brick takes the
-/// ice Material (#392, generator 20), so the polar sea's levels 4 and 8 and the level 20 brick
-/// over it changed; level 0 and the rest did not.
+/// ice Material (#392, generator 20), so the polar sea's levels 4 and 8 changed, and so did the
+/// Cold steppe's level 20 brick, whose box spans the polar sea's surface bricks; level 0 and the
+/// rest did not.
 #[rustfmt::skip]
 const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // Cold steppe (it was a Meadow), from 5 cm Voxels up to orbit: a brick is 1.6 km across at level 12, 13 km at
