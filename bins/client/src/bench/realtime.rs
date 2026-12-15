@@ -121,10 +121,7 @@ impl Script {
         }
     }
 
-    /// The smoke test, on the test Planet: the same paths for a second or two each. Its
-    /// `settle_cap` is the full script's 120 s: the smoke test's Still catch-up is a completion
-    /// check, not a time bound, and a loaded runner needs the margin (see the real-time test's doc
-    /// comment).
+    /// The smoke test, on the test Planet: the same paths for a second or two each.
     pub fn short() -> Self {
         Self {
             flight: Duration::from_secs(1),
@@ -132,7 +129,7 @@ impl Script {
             turn: Duration::from_secs(1),
             flight_before_stop: Duration::from_secs(1),
             still_hold: Duration::from_secs(1),
-            settle_cap: Duration::from_secs(120),
+            settle_cap: Duration::from_secs(20),
             fill_cap: Duration::from_secs(600),
             between_cap: Duration::from_secs(300),
             stream_slice: crate::scene_worker::BACKED_UP_SLICE,
@@ -5573,16 +5570,16 @@ mod tests {
     #[test]
     fn the_real_time_run_on_the_test_planet_completes_with_every_path_and_field() {
         let cap = Duration::from_secs(120);
+        let script = Script {
+            settle_cap: cap,
+            ..Script::short()
+        };
         let mut built = build_test(&GenHooks::default()).expect("the test Planet builds");
         built.world.set_catch_up_cap(cap);
         let d0 = built.setup.d0;
-        let run = one_run(
-            built,
-            &mut NoGpu,
-            &Script::short(),
-            BUDGETS.frame_time_p99_ms,
-        )
-        .unwrap_or_else(|stopped| panic!("the run stopped at {}: {}", stopped.step, stopped.error));
+        let run = one_run(built, &mut NoGpu, &script, BUDGETS.frame_time_p99_ms).unwrap_or_else(
+            |stopped| panic!("the run stopped at {}: {}", stopped.step, stopped.error),
+        );
         let names: Vec<_> = run.paths.iter().map(|p| p.name).collect();
         assert_eq!(
             names,

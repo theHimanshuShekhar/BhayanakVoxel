@@ -1700,8 +1700,9 @@ fn an_edit_the_frame_after_does_not_wait_for_slow_coarse_levels_and_reads_of_the
 /// spinners and 4 copies of this test at once: the first look (no wait) took 0.003 to 0.008 ms,
 /// and the second (the `EDIT_WAIT` 4 ms timeout) 4.0 to 7.5 ms. Windows' condition-variable tick
 /// is 15.6 ms, and CI's full real-thread job once overshot the old 30 ms bound (>30 ms in job
-/// 152553024630, no elapsed printed). The bound is 150 ms, half the 300 ms stall, so the timeout
-/// and its scheduling overshoot have room while waiting for the busy scene thread still fails.
+/// 152553024630, no elapsed printed). The bound is 60 ms: eight times the loaded spread and about
+/// twice the CI overshoot, while a fifth of the 300 ms stall, so waiting for the busy scene thread
+/// still fails.
 #[test]
 fn an_edit_the_scene_thread_is_too_busy_to_pack_shows_when_it_has_and_the_frame_does_not_wait() {
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
@@ -1722,7 +1723,7 @@ fn an_edit_the_scene_thread_is_too_busy_to_pack_shows_when_it_has_and_the_frame_
         world.recentre(aim.position).unwrap();
         let waited = looking.elapsed();
         assert!(
-            waited < Duration::from_millis(150),
+            waited < Duration::from_millis(60),
             "the frame thread waited for the busy scene thread: {waited:?}"
         );
     }
@@ -1867,18 +1868,18 @@ fn a_panic_on_the_scene_thread_is_a_panic_on_the_frame_thread_not_a_wait() {
 /// the end of each Edit's frames waits for the scene thread: the next camera gap is then measured
 /// on the scene with the previous Edit in it. Twenty loaded runs passed 20 of 20.
 ///
-/// In release the click and the ghost are timed apart into the frame thread's CPU time and its
-/// time asleep waiting (off the CPU and off the run queue, from `/proc/thread-self/schedstat` on
-/// Linux, see [`thread_sched`] and [`elapsed_sched`]): its own work and its waits are both held,
-/// and a loaded processor preempting it reads as runqueue time, which is neither. The read of the
-/// store and the look include waits and stay on the wall clock. Measured in release over 20 loaded
-/// runs on the 12-thread dev box (4 copies of this test at once, other agents' tests running): the
-/// click's CPU time was 2.7 to 5.3 ms median and 4.6 to 10.9 ms worst, its wait 0.6 to 11.2 ms;
-/// the ghost's CPU time 4.3 to 6.6 ms, its wait 0.8 to 4.4 ms; the store read waited 1.0 to
-/// 13.5 ms on the wall clock and the look 0.9 to 6.9 ms (earlier heavier runs reached 34.5 ms
-/// and 12.3 ms). The bounds are click CPU median 8 and worst 15 ms, click wait 20 ms, store
-/// 40 ms, look 15 ms, ghost CPU and wait 15 ms; all still catch the 40 ms Edit hitch the test
-/// was written for (#156): a 200 ms sleep in the click fails the wait bound.
+/// In release the click, the store read, the look and the ghost are timed apart into the frame
+/// thread's CPU time and its time asleep waiting (off the CPU and off the run queue, from
+/// `CLOCK_THREAD_CPUTIME_ID` and `/proc/thread-self/schedstat` on Linux, see [`thread_sched`] and
+/// [`elapsed_sched`]): their own work and their waits are both held, and a loaded processor
+/// preempting them reads as runqueue time, which is neither. Measured in release over 20 loaded
+/// runs on the 12-thread dev box (4 copies of this test at once, other agents' tests running):
+/// click CPU 2.9 to 5.4 ms median and 4.2 to 10.5 ms worst, wait 0.1 to 10.1 ms; store CPU 0.05
+/// to 0.10 ms, wait 0.8 to 15.0 ms; look CPU 0.04 to 0.08 ms, wait 0.9 to 4.0 ms; ghost CPU 4.0
+/// to 6.7 ms, wait 0.2 to 4.6 ms. The bounds are click CPU median 8 and worst 15 ms, click wait
+/// 20 ms, store CPU 2 ms and wait 30 ms, look CPU 2 ms and wait 15 ms, ghost CPU and wait 15 ms;
+/// all still catch the 40 ms Edit hitch the test was written for (#156): a 200 ms sleep in the
+/// click fails the wait bound.
 #[test]
 fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_with_every_wait() {
     use crate::tool::Tool;
@@ -1903,9 +1904,9 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         radius,
         ..Tool::default()
     };
-    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
     // The worst of each, over the Edits, in milliseconds.
-    let (mut store, mut ghost, mut look) = (0f64, 0f64, 0f64);
+    let (mut store_cpu, mut store_wait, mut ghost, mut look_cpu, mut look_wait) =
+        (0f64, 0f64, 0f64, 0f64, 0f64);
     let (mut click_wait, mut ghost_wait) = (0f64, 0f64);
     let mut shown = 0;
     let mut clicks = Vec::new();
@@ -1950,9 +1951,12 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
             if frame >= 6 && appeared.is_some() {
                 break;
             }
+            let sched = thread_sched();
             let asked = Instant::now();
             drop(world.store());
-            store = store.max(ms(asked));
+            let (_, cpu, wait) = elapsed_sched(asked, sched);
+            store_cpu = store_cpu.max(cpu);
+            store_wait = store_wait.max(wait);
             let sched = thread_sched();
             let asked = Instant::now();
             world.show_ghost(&aim, &tool(mode));
@@ -1967,9 +1971,12 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
             {
                 appeared = Some(frame + 1);
             }
+            let sched = thread_sched();
             let asked = Instant::now();
             world.recentre(aim.position).unwrap();
-            look = look.max(ms(asked));
+            let (_, cpu, wait) = elapsed_sched(asked, sched);
+            look_cpu = look_cpu.max(cpu);
+            look_wait = look_wait.max(wait);
             std::thread::sleep(Duration::from_millis(16));
         }
         let appeared = appeared.unwrap_or_else(|| panic!("no ghost after 64 frames (Edit {n})"));
@@ -1989,9 +1996,9 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
     let (median, worst) = (clicks[clicks.len() / 2], clicks[clicks.len() - 1]);
     eprintln!(
         "frame thread, 8 Edits of a cube of {radius}, in ms: click CPU median {median:.2} worst \
-         {worst:.2}, wait {click_wait:.2}; the worst read of the store {store:.2}, look at the \
-         scene (the wait for the Edit, and the paste) {look:.2}, ghost CPU made after a click \
-         {ghost:.2}, wait {ghost_wait:.2}, shown at the latest {latest} frames after it"
+         {worst:.2}, wait {click_wait:.2}; store CPU {store_cpu:.2} wait {store_wait:.2}, look \
+         CPU {look_cpu:.2} wait {look_wait:.2}, ghost CPU made after a click {ghost:.2}, wait \
+         {ghost_wait:.2}, shown at the latest {latest} frames after it"
     );
     assert!(shown >= 6, "the Edits show: {shown} of 8");
     if release {
@@ -2000,7 +2007,14 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         // and the looks wait for the Edit's pack for a few milliseconds at the most.
         assert!(median < 8.0 && worst < 15.0, "a hitch in the click");
         assert!(click_wait < 20.0, "the click waited: {click_wait}");
-        assert!(store < 40.0 && look < 15.0, "a wait: {store} and {look}");
+        assert!(
+            store_cpu < 2.0 && store_wait < 30.0,
+            "the store: {store_cpu} cpu, {store_wait} waited"
+        );
+        assert!(
+            look_cpu < 2.0 && look_wait < 15.0,
+            "the look: {look_cpu} cpu, {look_wait} waited"
+        );
         assert!(
             ghost < 15.0 && ghost_wait < 15.0,
             "the ghost: {ghost} and {ghost_wait}"
@@ -3756,29 +3770,47 @@ fn the_horizon_cap_is_in_force_in_the_capped_world_and_draws_fewer_bricks() {
     assert!(with < without, "{with} {without}");
 }
 
-/// The time this thread has been on a CPU, where the system says (Linux), else the wall clock:
-/// a round that is timed with it is not made longer by the machine being busy with other things.
-fn thread_time() -> Duration {
+/// The time this thread has been on a CPU, where Linux has `CLOCK_THREAD_CPUTIME_ID`, else the
+/// wall clock: a round that is timed with it is not made longer by the machine being busy.
+fn thread_cpu_time() -> Option<Duration> {
     #[cfg(target_os = "linux")]
-    if let Ok(stat) = std::fs::read_to_string("/proc/thread-self/schedstat")
-        && let Some(ns) = stat.split_whitespace().next().and_then(|n| n.parse().ok())
     {
-        return Duration::from_nanos(ns);
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `CLOCK_THREAD_CPUTIME_ID` is a valid clock and `ts` is a valid timespec.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0
+            && ts.tv_sec >= 0
+            && ts.tv_nsec >= 0
+        {
+            return Some(Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32));
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+fn thread_time() -> Duration {
+    if let Some(cpu) = thread_cpu_time() {
+        return cpu;
     }
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed()
 }
 
-/// The thread's CPU time and its time runnable waiting for a CPU, from schedstat where Linux has
-/// it; `None` elsewhere.
+/// The thread's time on the CPU (`CLOCK_THREAD_CPUTIME_ID`) and its time runnable waiting for a
+/// CPU (schedstat's second field), where Linux has them; `None` elsewhere.
 fn thread_sched() -> Option<(Duration, Duration)> {
     #[cfg(target_os = "linux")]
     {
+        let cpu = thread_cpu_time()?;
         let stat = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
-        let mut fields = stat.split_whitespace();
-        let cpu = fields.next()?.parse().ok()?;
-        let runqueue = fields.next()?.parse().ok()?;
-        Some((Duration::from_nanos(cpu), Duration::from_nanos(runqueue)))
+        let runqueue = stat.split_whitespace().nth(1)?.parse().ok()?;
+        Some((cpu, Duration::from_nanos(runqueue)))
     }
     #[cfg(not(target_os = "linux"))]
     {

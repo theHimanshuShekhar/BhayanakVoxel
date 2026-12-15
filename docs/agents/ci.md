@@ -63,11 +63,11 @@ you change the loader, the scene thread or streaming:
 cargo test -p client --bin client -- streaming_tests:: loader:: priority::
 ```
 
-The job also runs the `#[ignore]`d wall-clock diagnosis of the hardware backend's GPU time
+The job also runs the `#[ignore]`d wall-clock comparisons of the hardware backend's GPU diagnosis
 (`crates/render/tests/hw_process_diagnosis.rs`) alone in a Linux-only step (#381), installing
 lavapipe on that leg as the gating Linux jobs do: Windows runners have no Vulkan driver, and a
-wall-clock limit does not belong in a gating test. It moved out of the gating `linux-tests` job,
-which skips it because it is `#[ignore]`d.
+wall-clock limit does not belong in a gating test. Its counted checks gate in `linux-tests`; the
+gating jobs skip the ignored timing test.
 
 The job also runs two `#[ignore]`d wall-clock tests of the `sim` crate in a step of their own (the
 list below is for the client binary only; #193), and that step fails if either did not run:
