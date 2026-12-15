@@ -290,6 +290,10 @@ fn the_depth_bound_changes_the_light_through_a_thick_canopy_at_both_depths() {
         ceiling_primary > floor_primary + 1e-4,
         "Primary's ceiling depth lets no more light through: {ceiling_primary} vs {floor_primary}"
     );
+    assert!(
+        ceiling_primary < 0.05 && ceiling_primary < ceiling_reference + 0.02,
+        "Primary's ceiling depth is too bright against the Reference: {ceiling_primary} vs {ceiling_reference}"
+    );
 }
 
 #[test]

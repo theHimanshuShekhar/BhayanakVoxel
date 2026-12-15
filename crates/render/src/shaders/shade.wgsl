@@ -156,7 +156,6 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
         let reach = sqrt(max(1.0 - frame.sun.w * frame.sun.w, 0.0));
         let diffuse = max(centre, 0.0);
         let rays = max(frame.light.w, 1u);
-        var seen = 0u;
         var through = 0.0;
         var lit = 0.0;
         for (var k = 0u; (leaf || select(diffuse > 0.0, centre > -reach, per_sample)) && k < rays; k++) {
@@ -181,13 +180,8 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
                 // lighting: Leaf translucency
                 let vis = occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w);
                 if vis > 0.0 {
-                    if leaf {
-                        lit += lobe * vis;
-                        through += vis;
-                    } else {
-                        seen += 1u;
-                        lit += lobe;
-                    }
+                    lit += lobe * vis;
+                    through += vis;
                 }
             }
         }
@@ -196,7 +190,7 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
         // lighting: Sun and shadows
         // lighting: Leaf translucency
         let legacy = select(
-            diffuse * f32(seen) / f32(rays),
+            diffuse * through / f32(rays),
             leaf_lobe(normal, hit.normal, sun_dir, true) * through / f32(rays),
             leaf,
         );
