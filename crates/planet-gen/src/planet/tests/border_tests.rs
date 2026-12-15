@@ -565,8 +565,15 @@ fn a_far_border_is_not_the_stair_of_the_texels() {
     let offsets = border_offsets(2048.0);
     assert!(offsets.len() > 60, "{} borders", offsets.len());
     let mean = offsets.iter().sum::<f64>() / offsets.len() as f64;
-    let spread =
-        (offsets.iter().map(|o| (o - mean).powi(2)).sum::<f64>() / offsets.len() as f64).sqrt();
+    let spread = (offsets
+        .iter()
+        .map(|o| {
+            let d = o - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / offsets.len() as f64)
+        .sqrt();
     let on_the_middle = offsets.iter().filter(|o| o.abs() < 0.1).count();
     println!(
         "{} borders: mean {mean:.2}, spread {spread:.2} texels, {on_the_middle} within a tenth of the middle",
@@ -584,7 +591,7 @@ fn a_far_border_is_not_the_stair_of_the_texels() {
 fn a_border_at_every_level_is_not_the_stair_of_the_texels() {
     // The same, for the Voxels of a few levels between the finest and the far ground's: the
     // octaves of the warp that a level keeps are the ones as wide as four of its Voxels.
-    for level in [0u32, 3, 6, 9] {
+    for level in [0u32, 3, 6, 9, 11, 13] {
         let offsets = border_offsets(f64::from(1u32 << level));
         assert!(
             offsets.len() > 40,
@@ -677,10 +684,11 @@ fn boxes_along_borders(width: f64, every: f64, texels: f64) -> Vec<[[f64; 3]; 8]
 fn the_biomes_over_a_box_are_those_of_every_column_in_it_at_every_size() {
     // `ground_over_sized` is what the shortcuts decide a brick by: every Voxel a box can hold, at
     // the size of Voxel that the box is sampled at, has a Biome that the set holds, over the
-    // warp's range, and the set keeps at least one Biome. Boxes of the bricks of levels 0 to 6,
-    // along borders, from a few texels either side.
+    // warp's range, and the set keeps at least one Biome. Boxes of the bricks of levels 0 to 6 and
+    // of the coarse levels above the last fine octave, along borders, from a few texels either
+    // side.
     let (mut boxes, mut mixed) = (0, 0);
-    for level in 0..=6u32 {
+    for level in [0u32, 1, 2, 3, 4, 5, 6, 9, 11, 13] {
         let size = f64::from(1u32 << level);
         let width = 8.0 * size;
         for corners in boxes_along_borders(width, 2.0 * width + 40.0, 5.0) {

@@ -311,7 +311,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (9, [314836, 603519, -420434], Mixed, 0xb995037671991797),
     (12, [314836, 603519, -420434], Mixed, 0x9dc9d7728c1be901),
     (15, [314836, 603519, -420434], Mixed, 0x02504e9cc0ad99b1),
-    (20, [314836, 603519, -420434], Mixed, 0x7f00ae5848d51f11),
+    (20, [314836, 603519, -420434], Mixed, 0x2dfd2ef6f151e178),
     (24, [314836, 603519, -420434], Air, 0x6ab05ef9aa8b9b25),
     // The other Biomes, the sky above the land, the ocean, a coast and a polar sea.
     (3, [-84701, -796789, 56688], Mixed, 0x033ae8fc604897ce),

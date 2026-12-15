@@ -394,9 +394,13 @@ impl GroundBounds {
             None => None,
         }
         .unwrap_or_else(|| {
-            planet
-                .map
-                .fields_and_blend_sized(point, size, &mut cache.warp)
+            if only.is_some() {
+                planet.map.fields_and_blend_unwarped(point)
+            } else {
+                planet
+                    .map
+                    .fields_and_blend_sized(point, size, &mut cache.warp)
+            }
         });
         planet.ground_below(point, radius, fields, &blend, only, size, &self.adds, cache)
     }

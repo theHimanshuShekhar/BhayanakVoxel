@@ -471,6 +471,14 @@ impl CellBox {
 /// and the slope of the ground there.
 type Corner = ([f64; 3], BiomeId, u8, f64);
 
+/// A box of cells on one face of the map, in cells' coordinates (a texel's centre is a whole
+/// number): the face, and the box along its two axes.
+struct FaceBox {
+    face: usize,
+    x: (f64, f64),
+    y: (f64, f64),
+}
+
 /// What the bilinear weight of a texel falls short by before it counts in the mix of Biomes: a
 /// texel weighs `max(0, w - BLEND_FLOOR)` (then the four are scaled to sum to 1). The Biomes
 /// then mix in a band across the middle of the cell, 60% of its width at most (between two
@@ -1273,7 +1281,7 @@ impl WorldMap {
         // ground is that Biome's wherever the points are warped to.
         let most = warp.most(size);
         let wide = |s: f64| (unit_low.map(|v| v - s), unit_high.map(|v| v + s));
-        if let Some((face, x, y)) = self.hull_of_box(wide(most))
+        if let Some(FaceBox { face, x, y }) = self.hull_of_box(wide(most))
             && self.one_biome_in(face, x, y)
         {
             return Some(GroundSet { cell: None, ..set });
@@ -1285,7 +1293,7 @@ impl WorldMap {
         let moved = warp.range(&corners, size);
         let lowest = std::array::from_fn(|a| unit_low[a] + moved[a].0);
         let highest = std::array::from_fn(|a| unit_high[a] + moved[a].1);
-        let (face, x, y) = self.hull_of_box((lowest, highest))?;
+        let FaceBox { face, x, y } = self.hull_of_box((lowest, highest))?;
         let warped = self.set_over(face, x, y, false)?;
         Some(GroundSet {
             coldest: set.coldest,
@@ -1298,10 +1306,7 @@ impl WorldMap {
     /// the box of points `(low, high)` of the unit sphere's coordinates is over: `None` if the box's
     /// corners are not all on one face. A projection from the centre onto a face's plane takes
     /// a box to the box of its corners' images.
-    fn hull_of_box(
-        &self,
-        (low, high): ([f64; 3], [f64; 3]),
-    ) -> Option<(usize, (f64, f64), (f64, f64))> {
+    fn hull_of_box(&self, (low, high): ([f64; 3], [f64; 3])) -> Option<FaceBox> {
         let mut places = (0..8usize).map(|k| {
             let corner = std::array::from_fn(|a| if k >> a & 1 == 0 { low[a] } else { high[a] });
             position(self.size, corner)
@@ -1315,11 +1320,11 @@ impl WorldMap {
             xs = (xs.0.min(x - 0.5), xs.1.max(x - 0.5));
             ys = (ys.0.min(y - 0.5), ys.1.max(y - 0.5));
         }
-        Some((face, xs, ys))
+        Some(FaceBox { face, x: xs, y: ys })
     }
 
     /// Whether the texels that the cells over the box `x` by `y` read are all of one Biome. A box
-    /// over more than eight texels along a side is not looked at: it is said not to be.
+    /// over more than sixteen texels along a side is not looked at: it is said not to be.
     fn one_biome_in(&self, face: usize, x: (f64, f64), y: (f64, f64)) -> bool {
         let (i0, i1) = (x.0.floor() as i32, x.1.floor() as i32 + 1);
         let (j0, j1) = (y.0.floor() as i32, y.1.floor() as i32 + 1);

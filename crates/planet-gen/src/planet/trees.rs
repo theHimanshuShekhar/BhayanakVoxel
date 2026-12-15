@@ -2418,7 +2418,9 @@ impl Planet {
         if !self.plants || size <= f64::from(1u32 << self.plant_levels) {
             return None;
         }
-        let (_, blend) = self.map.fields_and_blend_at(point);
+        let (_, blend) = self
+            .map
+            .fields_and_blend_sized(point, size, &mut cache.warp);
         let mut column = Column::new(
             &blend,
             &self.mixer,

@@ -16,6 +16,12 @@ use planet_gen::planet::Planet;
 use planet_gen::world_map::cache::{self, Loaded};
 use planet_gen::world_map::{WORLD_MAP_SIZE, WORLD_RADIUS};
 
+#[allow(clippy::disallowed_methods)] // A diagnostic image, not generation.
+fn direction((lat, lon): (f64, f64)) -> [f64; 3] {
+    let (lat, lon) = (lat.to_radians(), lon.to_radians());
+    [lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin()]
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut next = |what: &str| args.next().unwrap_or_else(|| panic!("missing {what}"));
@@ -35,8 +41,7 @@ fn main() {
         machine::threads(),
     );
     let planet = Planet::new(map);
-    let (la, lo) = (lat.to_radians(), lon.to_radians());
-    let up = [la.cos() * lo.cos(), la.sin(), la.cos() * lo.sin()];
+    let up = direction((lat, lon));
     let cross = |a: [f64; 3], b: [f64; 3]| {
         [
             a[1] * b[2] - a[2] * b[1],
