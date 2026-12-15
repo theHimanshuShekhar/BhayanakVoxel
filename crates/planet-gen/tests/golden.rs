@@ -56,13 +56,13 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 20);
+    assert_eq!(GENERATOR_VERSION, 21);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
 /// every property and every Voxel depth, so an edit to `biomes.toml` shows here before it shows
 /// in a brick. It is part of the cache key too.
-const BIOME_TABLE_HASH: u64 = 0xafcf35f3d0b6fcda;
+const BIOME_TABLE_HASH: u64 = 0xfde2a74e61d852ae;
 
 #[test]
 fn golden_biome_table_hash() {

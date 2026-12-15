@@ -220,7 +220,9 @@ mod tests {
             if let Some(relief) = relief {
                 map = map.with_relief(relief);
             }
-            Planet::new(map).spawn()
+            // As the bench's test Planet is: without the standing Formations (#302), whose rule
+            // moves a Spawn, so that this is the Spawn that its camera is put on.
+            Planet::without_standing_kinds(map).spawn()
         };
         // The same map and relief give the same Spawn again.
         let stretch = Relief::of_metres(2_000.0, 1_000.0);

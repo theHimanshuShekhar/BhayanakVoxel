@@ -122,7 +122,8 @@ fn what_is_derived_from_the_range_follows_the_relief() {
         let relief = planet.map().relief();
         assert_eq!(
             planet.max_radius(),
-            max_radius_for(TEST_RADIUS, relief),
+            // The highest ground, and the reach of the tallest Formation that the map allows (#302).
+            max_radius_for(TEST_RADIUS, relief) + planet.formations().largest_reach().ceil() as i32,
             "the highest radius"
         );
         assert_eq!(
@@ -131,16 +132,18 @@ fn what_is_derived_from_the_range_follows_the_relief() {
             "the interior's radius"
         );
     }
-    // 6 km higher and 3 km lower than the Planet of the old relief, to the Voxel.
+    // 6 km higher and 3 km lower than the Planet of the old relief, to the Voxel (the highest
+    // ground: the Formations' reach is over it).
+    let ground = |p: &Planet| p.max_radius() - p.formations().largest_reach().ceil() as i32;
     let old = short.map().relief();
-    assert_eq!(default.max_radius() - short.max_radius(), PEAK - old.peak);
+    assert_eq!(ground(default) - ground(short), PEAK - old.peak);
     assert_eq!(
         short.interior_radius() - default.interior_radius(),
         TRENCH - old.trench
     );
     assert_eq!(default.molten_radius(), short.molten_radius());
     // The default Planet's are the constants' own.
-    assert_eq!(default.max_radius(), max_radius(TEST_RADIUS));
+    assert_eq!(ground(default), max_radius(TEST_RADIUS));
     assert_eq!(default.interior_radius(), interior_radius(TEST_RADIUS));
     // No ground is above the highest radius, or below the interior's, at the extremes of the map.
     let sea = default.sea_radius();
@@ -266,34 +269,37 @@ fn bricks_over_the_tall_ground_are_what_their_voxels_are() {
 /// spawn, from deep under the ground to over it.
 #[test]
 fn solid_below_and_air_below_are_never_wrongly_claimed_on_the_tall_planet() {
+    // Without the standing Formations: their reach (up to 250 m) leaves no brick this near the
+    // ground to be claimed as air (#302; the sky shortcut over them has its own test).
+    let tall = &Planet::without_standing_kinds(tall().shared_map());
     let (mut solid, mut air) = (0, 0);
     for place in places() {
-        let surface = tall().ground_height(place);
+        let surface = tall.ground_height(place);
         for level in 0..=3usize {
             let size = f64::from(BRICK_SIZE << level);
             let stride = 1usize << level.saturating_sub(2);
             let mut height = surface - 6.0 * size;
             while height < surface + 8.0 * size {
-                let coord = ancestor(along(place, tall().sea_radius() + height).brick(), level);
+                let coord = ancestor(along(place, tall.sea_radius() + height).brick(), level);
                 let first = coord.0.map(|c| c * (BRICK_SIZE << level));
                 let all = |holds: &dyn Fn(Option<Material>) -> bool| {
                     (0..BRICK_SIZE << level).step_by(stride).all(|z| {
                         (0..BRICK_SIZE << level).step_by(stride).all(|y| {
                             (0..BRICK_SIZE << level).step_by(stride).all(|x| {
                                 let at = VoxelCoord([first[0] + x, first[1] + y, first[2] + z]);
-                                holds(tall().voxel(at))
+                                holds(tall.voxel(at))
                             })
                         })
                     })
                 };
-                if tall().solid_below(level, coord) {
+                if tall.solid_below(level, coord) {
                     solid += 1;
                     assert!(
                         all(&|v| v.is_some()),
                         "level {level} {coord:?} is solid below, but has air"
                     );
                 }
-                if tall().air_below(level, coord) {
+                if tall.air_below(level, coord) {
                     air += 1;
                     assert!(
                         all(&|v| v.is_none()),

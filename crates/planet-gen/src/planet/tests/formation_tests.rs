@@ -1,10 +1,10 @@
 //! The Formation interface on the test Planet (#297, ADR 0012), with the test kind
 //! (`formation::testing`): an added sphere and a carved sphere on a lattice, each proved against
-//! sampling. No kind adds in the game's Planet yet, so these are what holds the code path: the
-//! rule (a Voxel is solid when it is under the Relief or inside an added shape, and not inside a
-//! carved one: carving wins), the sea rule, the bricks' shortcuts and the reach in them
-//! (`max_radius`, `air_below`, `solid_below`, the sky and water shortcuts of `terrain`), and
-//! that the Spawn reads the allowances.
+//! sampling. The standing kinds have their own tests (`standing_tests`); these hold the
+//! interface's code path: the rule (a Voxel is solid when it is under the Relief or inside an
+//! added shape, and not inside a carved one: carving wins), the sea rule, the bricks' shortcuts
+//! and the reach in them (`max_radius`, `air_below`, `solid_below`, the sky and water shortcuts of
+//! `terrain`), and that the Spawn reads the allowances.
 
 use super::*;
 use crate::caves::Dice;
@@ -68,8 +68,11 @@ fn with(kinds: &[&Arc<Balls>]) -> Planet {
         .with_formations(kinds)
 }
 
+/// The Planet without any added kind (the standing kinds of #302 are in `terrain_planet`), which
+/// the interface's tests compare the test kinds' with.
 fn base() -> &'static Planet {
-    terrain_planet()
+    static BASE: OnceLock<Planet> = OnceLock::new();
+    BASE.get_or_init(|| Planet::without_standing_kinds(planet().shared_map()).without_plants())
 }
 
 fn sea_level() -> f64 {
