@@ -41,6 +41,7 @@ use crate::showcase::script::{self, Spot};
 
 /// The direction the views look in (west: the Spawn's sky there has clouds of every size over the land), degrees clockwise from north unless `--look BEARING` says another.
 const BEARING: f64 = 270.0;
+
 /// A light of the pictures.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Light {
@@ -51,15 +52,19 @@ enum Light {
     Night,
 }
 
+/// The sun's elevation the hero shot's look and place are made for.
+const HERO_ELEVATION: f64 = 8.0;
+
 /// The lights of the pictures, and the name each one's files have.
 const LIGHTS: [(&str, Light); 3] = [
-    ("hero", Light::Sun(8.0)),
+    ("hero", Light::Sun(HERO_ELEVATION)),
     ("noon", Light::Sun(60.0)),
     ("night", Light::Night),
 ];
 
-/// The sun's elevation the hero shot's look and place are made for.
-const HERO_ELEVATION: f64 = 8.0;
+fn bearing_of(options: &Options) -> f64 {
+    options.at.bearing().unwrap_or(BEARING)
+}
 
 /// The night's time of day, as the day sheet's.
 const NIGHT_TIME: f64 = 0.92;
@@ -91,8 +96,9 @@ const fn extra(
     }
 }
 
-/// The views: the bench's `broken-cumulus`, `overcast`, `towers` (from the ground), `gap` and `peak`
-/// (at altitude), and the cumulus and the towers seen low over the horizon and from above their tops.
+/// The views: the bench's `broken-cumulus`, `overcast`, `towers` (from the ground), `inside`, `gap`
+/// and `peak` (at altitude), and the cumulus and the towers seen low over the horizon and from above
+/// their tops.
 pub fn views() -> Vec<View> {
     let bench = |name: &str| *CASES.iter().find(|c| c.name == name).expect("a bench case");
     let at = |name: &'static str, case: Case| View {
@@ -107,6 +113,7 @@ pub fn views() -> Vec<View> {
             extra("cumulus-horizon", Regime::Cumulus, None, 2.0, 3.0),
         ),
         at("overcast", bench("overcast")),
+        at("inside", bench("inside")),
         at("towers", bench("towers")),
         at(
             "cumulus-above",
@@ -168,6 +175,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let world = World::new(&planet, machine::bulk_threads());
     let places = PlanetPlaces::new(&world, false);
     let (lat, lon) = script::lat_lon(unit(planet.spawn(crate::SPAWN_REACH)));
+    let bearing = bearing_of(options);
     // `--shot NAME`: only the views with NAME in theirs.
     let fit = SkyFit::at_spawn(lat);
     let all = views();
@@ -185,17 +193,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     // The place is built once, at the Spawn on the ground (the anchor): the others are cameras
     // over it, in the same scene, so the level 0 ring and the bands are the same in every picture.
     let found_of = |view: &View, elevation: f64| {
-        at::found(
-            &shot_of(
-                view,
-                lat,
-                lon,
-                options.at.bearing().unwrap_or(BEARING),
-                elevation,
-            ),
-            &places,
-        )
-        .map_err(|e| format!("{}: {e}", view.name))
+        at::found(&shot_of(view, lat, lon, bearing, elevation), &places)
+            .map_err(|e| format!("{}: {e}", view.name))
     };
     let first = found_of(&anchor, HERO_ELEVATION)?;
     let settings = Settings {
@@ -209,7 +208,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let t = Instant::now();
     let mut gpu = tour::place(&planet, &world, &first, guard_first, &settings)?.gpu;
     eprintln!(
-        "clouds: the look pictures, {}x{}, on {}: the place at the Spawn ({lat:.1}, {lon:.1}) ready in {:.0} s (the tier: {:?})",
+        "clouds: the look pictures, {}x{}, on {}: the place at the Spawn ({lat:.1}, {lon:.1}), looking {bearing:.0} deg, ready in {:.0} s (the tier: {:?})",
         options.size.0,
         options.size.1,
         gpu.gpu_info().name,
@@ -294,7 +293,7 @@ fn write_sheet(
          img{display:block;width:560px;height:auto}</style>",
     );
     let (w, h) = options.size;
-    let bearing = options.at.bearing().unwrap_or(BEARING);
+    let bearing = bearing_of(options);
     let _ = write!(
         html,
         "<h1>The clouds' look (#338)</h1><p class=d>The Primary view at {w}&times;{h} at the machine's \
@@ -387,8 +386,16 @@ mod tests {
     fn the_views_are_the_benchs_cases_and_the_added_ones_and_each_is_from_where_it_says() {
         let views = views();
         let names: Vec<&str> = views.iter().map(|v| v.name).collect();
-        // Every one of the owner's four cases is there, from the ground and at altitude.
-        for case in ["broken-cumulus", "towers", "gap", "overcast"] {
+        // Every one of the owner's four cases is there, from the ground and at altitude, and inside a
+        // cloud.
+        for case in [
+            "broken-cumulus",
+            "towers",
+            "gap",
+            "overcast",
+            "inside",
+            "peak",
+        ] {
             assert!(names.contains(&case), "{case}");
         }
         assert!(views.iter().any(|v| !v.altitude) && views.iter().any(|v| v.altitude));
@@ -460,13 +467,19 @@ mod tests {
         run(&before, None);
         run(&after, Some(&before));
         for (name, _) in LIGHTS {
+            let mut drawn = Vec::new();
             for dir in [&before, &after] {
                 let bytes = std::fs::read(dir.join(format!("broken-cumulus-{name}.png"))).unwrap();
-                let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+                let reader = png::Decoder::new(std::io::Cursor::new(&bytes))
                     .read_info()
                     .unwrap();
                 assert_eq!((reader.info().width, reader.info().height), (64, 36));
+                drawn.push(bytes);
             }
+            assert_eq!(
+                drawn[0], drawn[1],
+                "{name}: the same view and light drawn again is the same picture"
+            );
         }
         let html = std::fs::read_to_string(after.join("index.html")).unwrap();
         assert_eq!(
@@ -475,6 +488,10 @@ mod tests {
             "{html}"
         );
         assert_eq!(html.matches("after &mdash;").count(), LIGHTS.len());
+        assert!(
+            html.contains("looking 270&deg;"),
+            "the bearing used is named: {html}"
+        );
         let _ = std::fs::remove_dir_all(&out);
     }
 }

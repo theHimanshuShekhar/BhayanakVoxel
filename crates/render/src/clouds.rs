@@ -752,7 +752,7 @@ pub struct Clouds {
     which: usize,
     frame: u32,
     /// The next frame fills whole generations (see [`Clouds::reset`]).
-    fresh: bool,
+    whole_generations: bool,
     prev: Option<Basis>,
     /// What the clouds in the caches and the history are of (see [`WeatherKey`]), and the Weather's
     /// time of the frame before.
@@ -1173,7 +1173,7 @@ impl Clouds {
             groups: None,
             which: 0,
             frame: 0,
-            fresh: false,
+            whole_generations: false,
             prev: None,
             last: None,
             last_time: None,
@@ -1206,7 +1206,7 @@ impl Clouds {
         self.cache_fill_ms = None;
         self.cache_fill_frames = None;
         self.last_cache = None;
-        self.fresh = true;
+        self.whole_generations = true;
     }
 
     /// Frees the GPU memory of the pass (the noise, the history and the images) and forgets the
@@ -1220,7 +1220,7 @@ impl Clouds {
         self.last = None;
         self.last_time = None;
         self.which = 0;
-        self.fresh = false;
+        self.whole_generations = false;
         self.schedule.reset();
         self.maps = None;
         self.live = None;
@@ -1359,7 +1359,7 @@ impl Clouds {
             self.cache_schedule.reset();
             self.cache_live = None;
         }
-        if std::mem::take(&mut self.fresh) {
+        if std::mem::take(&mut self.whole_generations) {
             self.schedule.reset_whole();
             self.cache_schedule.reset_whole();
         }

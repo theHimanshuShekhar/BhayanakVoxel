@@ -1824,6 +1824,7 @@ fn a_ray_along_the_horizon_takes_no_more_steps_than_the_bound() {
 #[test]
 fn a_reset_makes_the_next_frame_of_its_own_time_whole_generations_and_all() {
     let camera = sky_view();
+    let mut fresh = gpu(32, 18);
     let mut gpu = gpu(64, 36);
     gpu.set_weather(override_of(Regime::Cumulus));
     // Without a reset the first generation of the shadow map is filled over frames, and none is read yet.
@@ -1844,5 +1845,38 @@ fn a_reset_makes_the_next_frame_of_its_own_time_whole_generations_and_all() {
     assert_eq!(
         after, settled,
         "the map of the frame after a reset is the settled one"
+    );
+    // The density cache too: its whole generation is filled and read in the reset frame, and it is the
+    // one a fresh run fills, not the one of the frames before.
+    let tier = cached(3);
+    let plan = CachePlan::of(tier.cache_levels).expect("a cache plan");
+    fresh.set_cloud_tier(tier);
+    fresh.set_weather(override_of(Regime::Cumulus));
+    fresh.reset_accumulation();
+    fresh.render(&camera);
+    let want = fresh.read_cloud_cache().expect("the reset frame's cache");
+    let want_stats = fresh.cloud_cache_stats().expect("stats");
+    assert!(want_stats.live, "the reset frame reads its cache");
+    assert_eq!(want_stats.slabs, plan.total_slabs());
+    gpu.set_cloud_tier(tier);
+    frames(&mut gpu, &camera, cache_frames(3));
+    let before = gpu.read_cloud_cache().expect("a live cache");
+    let off = |a: &[f32], b: &[f32]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max)
+    };
+    assert!(off(&before, &want) <= 1e-6, "the cache differs from fresh");
+    frames(&mut gpu, &away, cache_frames(3));
+    gpu.reset_accumulation();
+    gpu.render(&camera);
+    let stats = gpu.cloud_cache_stats().expect("stats");
+    assert!(stats.live, "the reset frame reads its cache");
+    assert_eq!(stats.slabs, plan.total_slabs());
+    let after = gpu.read_cloud_cache().expect("the reset frame's cache");
+    assert!(
+        off(&after, &want) <= 1e-6,
+        "the reset frame's cache is not the fresh run's"
     );
 }
