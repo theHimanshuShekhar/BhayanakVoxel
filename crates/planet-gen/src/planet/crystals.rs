@@ -991,25 +991,23 @@ impl Planet {
             return;
         }
         // Clusters are tried in the order of the cubes and of the cube's list, which is fixed.
+        let solid = brick.solid_mask();
         let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
         for z in 0..8 {
             for y in 0..8 {
                 for x in 0..8 {
-                    let local = [x, y, z];
-                    if brick.get(local).is_some() {
+                    let at = usize::from(x) | usize::from(y) << 3 | usize::from(z) << 6;
+                    if solid[at / 64] >> (at % 64) & 1 != 0 {
                         continue;
                     }
-                    let point = samples.at(local);
+                    let point = samples.at([x, y, z]);
                     if let Some(cluster) = near.iter().find(|c| c.depth(point) >= 0.0) {
-                        let at = usize::from(x) | usize::from(y) << 3 | usize::from(z) << 6;
                         add_mask(&mut masks, at, cluster.material);
                     }
                 }
             }
         }
-        for (material, mask) in masks {
-            brick.fill(&mask, material);
-        }
+        brick.fill_masks(&masks);
     }
 
     /// Whether the brick sampled at `samples` may have a cluster: not in the sky above every

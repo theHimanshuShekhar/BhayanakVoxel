@@ -228,8 +228,7 @@ impl Mixed {
         }
         let new_len = packed_len(count + 1, self.bits);
         if new_len > self.indices.len() {
-            self.indices
-                .reserve_exact(new_len - self.indices.len());
+            self.indices.reserve_exact(new_len - self.indices.len());
             self.indices.resize(new_len, 0);
         }
         for r in (rank..count).rev() {
@@ -316,6 +315,9 @@ impl Mixed {
     fn clear_mask(&mut self, mask: &VoxelMask) {
         let old = self.occupancy;
         let occupancy = std::array::from_fn(|w| old[w] & !mask[w]);
+        if occupancy == old {
+            return;
+        }
         if self.palette.len() <= 1 {
             self.occupancy = occupancy;
             return;
@@ -324,15 +326,17 @@ impl Mixed {
         let new_count = occupancy.iter().map(|w| w.count_ones() as usize).sum();
         let mut indices = vec![0; packed_len(new_count, self.bits)];
         let (mut old_rank, mut new_rank) = (0, 0);
-        for i in 0..BRICK_VOXELS {
-            if old[i / 64] >> (i % 64) & 1 == 0 {
-                continue;
-            }
-            let value = read_packed(&old_indices, self.bits, old_rank);
-            old_rank += 1;
-            if mask[i / 64] >> (i % 64) & 1 == 0 {
-                write_packed(&mut indices, self.bits, new_rank, value);
-                new_rank += 1;
+        for w in 0..8 {
+            let mut bits = old[w];
+            while bits != 0 {
+                let b = bits.trailing_zeros() as usize;
+                let value = read_packed(&old_indices, self.bits, old_rank);
+                old_rank += 1;
+                if mask[w] >> b & 1 == 0 {
+                    write_packed(&mut indices, self.bits, new_rank, value);
+                    new_rank += 1;
+                }
+                bits &= bits - 1;
             }
         }
         self.occupancy = occupancy;
@@ -349,22 +353,44 @@ impl Mixed {
             self.occupancy = occupancy;
             return;
         }
+        // Overwriting Voxels that are already set leaves every rank unchanged: write their
+        // slots directly instead of rebuilding the sparse indices.
+        if occupancy == old {
+            for (w, &mask_word) in mask.iter().enumerate() {
+                let mut bits = mask_word & old[w];
+                while bits != 0 {
+                    let b = bits.trailing_zeros() as usize;
+                    let at = w * 64 + b;
+                    let rank = self.rank_below(at);
+                    self.write_at_rank(rank, index);
+                    bits &= bits - 1;
+                }
+            }
+            return;
+        }
         let old_indices = std::mem::take(&mut self.indices);
         let new_count = occupancy.iter().map(|w| w.count_ones() as usize).sum();
         let mut indices = vec![0; packed_len(new_count, self.bits)];
         let (mut old_rank, mut new_rank) = (0, 0);
-        for i in 0..BRICK_VOXELS {
-            let old_solid = old[i / 64] >> (i % 64) & 1 != 0;
-            let old_value = old_solid.then(|| {
-                let value = read_packed(&old_indices, self.bits, old_rank);
-                old_rank += 1;
-                value
-            });
-            let filled = mask[i / 64] >> (i % 64) & 1 != 0;
-            if old_solid || filled {
-                let value = if filled { index } else { old_value.unwrap() };
+        for w in 0..8 {
+            let mut bits = occupancy[w];
+            while bits != 0 {
+                let b = bits.trailing_zeros() as usize;
+                let bit = 1u64 << b;
+                let old_solid = old[w] & bit != 0;
+                let old_value = old_solid.then(|| {
+                    let value = read_packed(&old_indices, self.bits, old_rank);
+                    old_rank += 1;
+                    value
+                });
+                let value = if mask[w] & bit != 0 {
+                    index
+                } else {
+                    old_value.expect("a set Voxel that is not filled was set before")
+                };
                 write_packed(&mut indices, self.bits, new_rank, value);
                 new_rank += 1;
+                bits &= bits - 1;
             }
         }
         self.occupancy = occupancy;
@@ -416,6 +442,64 @@ impl Brick {
     /// A brick filled with one Material.
     pub fn solid(material: Material) -> Brick {
         Brick(Repr::Solid(material))
+    }
+
+    /// Makes a brick whose Voxels are the union of `masks`, each `material` for its mask, in one
+    /// pass (the generator's occupied Voxels are collected as a mask per Material). Materials are
+    /// kept in first-use order.
+    pub fn from_masks(masks: &[(Material, VoxelMask)]) -> Brick {
+        let mut occupancy = [0u64; 8];
+        for (_, mask) in masks {
+            for (word, bits) in occupancy.iter_mut().zip(mask) {
+                *word |= *bits;
+            }
+        }
+        if occupancy == [0; 8] {
+            return Brick::AIR;
+        }
+        let mut palette: Vec<Material> = Vec::new();
+        for &(material, _) in masks {
+            if !palette.contains(&material) {
+                palette.push(material);
+            }
+        }
+        if occupancy == [u64::MAX; 8] && palette.len() == 1 {
+            return Brick::solid(palette[0]);
+        }
+        let bits = bits_for(palette.len());
+        let count = occupancy.iter().map(|w| w.count_ones() as usize).sum();
+        let mut indices = if palette.len() <= 1 {
+            Vec::new()
+        } else {
+            vec![0; packed_len(count, bits)]
+        };
+        if palette.len() > 1 {
+            let mut rank = 0;
+            for (w, &word) in occupancy.iter().enumerate() {
+                let mut left = word;
+                while left != 0 {
+                    let b = left.trailing_zeros() as usize;
+                    let material = masks
+                        .iter()
+                        .find(|(_, mask)| mask[w] >> b & 1 != 0)
+                        .map(|&(m, _)| m)
+                        .expect("every set Voxel is in a mask");
+                    let index = palette
+                        .iter()
+                        .position(|&m| m == material)
+                        .expect("the Material is in the palette");
+                    write_packed(&mut indices, bits, rank, index);
+                    rank += 1;
+                    left &= left - 1;
+                }
+            }
+        }
+        Brick(Repr::Mixed(Box::new(Mixed {
+            occupancy,
+            palette,
+            bits,
+            indices,
+        })))
     }
 
     /// The Voxel at `local`: `None` for air.
@@ -486,6 +570,100 @@ impl Brick {
         };
         mixed.fill_mask(mask, material);
         self.0 = mixed.uniform().unwrap_or(Repr::Mixed(mixed));
+    }
+
+    /// Makes the Voxels of each `(material, mask)` solid, applying the masks in one pass (the
+    /// generator's Voxels are collected as a mask per Material). The same as calling
+    /// [`Brick::fill`] for each pair in order, with the masks disjoint.
+    pub fn fill_masks(&mut self, masks: &[(Material, VoxelMask)]) {
+        if masks.is_empty() {
+            return;
+        }
+        let mut new_occ = self.solid_mask();
+        for (_, mask) in masks {
+            for (word, bits) in new_occ.iter_mut().zip(mask) {
+                *word |= *bits;
+            }
+        }
+        if new_occ == [0; 8] {
+            self.0 = Repr::Air;
+            return;
+        }
+        let old_palette: Vec<Material> = match &self.0 {
+            Repr::Air => Vec::new(),
+            Repr::Solid(material) => vec![*material],
+            Repr::Mixed(mixed) => mixed.palette.clone(),
+        };
+        let old = match &self.0 {
+            Repr::Mixed(mixed) => Some(mixed),
+            _ => None,
+        };
+        let mut palette = old_palette;
+        for &(material, _) in masks {
+            if !palette.contains(&material) {
+                palette.push(material);
+            }
+        }
+        let bits = bits_for(palette.len());
+        let count = new_occ.iter().map(|w| w.count_ones() as usize).sum();
+        let mut indices = if palette.len() <= 1 {
+            Vec::new()
+        } else {
+            vec![0; packed_len(count, bits)]
+        };
+        if palette.len() > 1 {
+            let mask_index = |w: usize, b: usize| -> Option<usize> {
+                masks
+                    .iter()
+                    .rev()
+                    .find(|(_, mask)| mask[w] >> b & 1 != 0)
+                    .map(|&(material, _)| {
+                        palette
+                            .iter()
+                            .position(|&m| m == material)
+                            .expect("the Material is in the palette")
+                    })
+            };
+            let old_count_bits = old.map_or(1, |mixed| mixed.bits);
+            let (mut old_rank, mut new_rank) = (0, 0);
+            for w in 0..8 {
+                let mut left = new_occ[w];
+                while left != 0 {
+                    let b = left.trailing_zeros() as usize;
+                    let bit = 1u64 << b;
+                    let old_solid = old.is_some_and(|mixed| mixed.occupancy[w] & bit != 0)
+                        || matches!(self.0, Repr::Solid(_));
+                    let old_value = if old_solid {
+                        let value = if let Some(mixed) = old {
+                            if mixed.palette.len() <= 1 {
+                                0
+                            } else {
+                                read_packed(&mixed.indices, old_count_bits, old_rank)
+                            }
+                        } else {
+                            0
+                        };
+                        old_rank += 1;
+                        Some(value)
+                    } else {
+                        None
+                    };
+                    let value = mask_index(w, b).unwrap_or_else(|| {
+                        old_value.expect("a set Voxel that is not filled was set before")
+                    });
+                    write_packed(&mut indices, bits, new_rank, value);
+                    new_rank += 1;
+                    left &= left - 1;
+                }
+            }
+        }
+        let mixed = Mixed {
+            occupancy: new_occ,
+            palette,
+            bits,
+            indices,
+        };
+        self.0 = mixed.uniform().unwrap_or(Repr::Mixed(Box::new(mixed)));
     }
 
     /// The brick's stored representation.
@@ -669,6 +847,44 @@ mod tests {
                     assert_eq!(by_mask.content_hash(), by_voxel.content_hash());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn from_masks_and_fill_masks_match_setting_and_filling_each_voxel() {
+        let (a, b) = (Material(11), Material(12));
+        let mut mask_a = [0u64; 8];
+        let mut mask_b = [0u64; 8];
+        for i in 0..BRICK_VOXELS {
+            if i % 5 == 0 && i % 3 != 1 {
+                mask_a[i / 64] |= 1 << (i % 64);
+            } else if i % 7 == 2 {
+                mask_b[i / 64] |= 1 << (i % 64);
+            }
+        }
+        // from_masks is setting each mask's Voxels in mask order.
+        let mut by_voxel = Brick::AIR;
+        for i in 0..BRICK_VOXELS {
+            if mask_a[i / 64] >> (i % 64) & 1 != 0 {
+                by_voxel.set(local(i), Some(a));
+            } else if mask_b[i / 64] >> (i % 64) & 1 != 0 {
+                by_voxel.set(local(i), Some(b));
+            }
+        }
+        assert_eq!(Brick::from_masks(&[(a, mask_a), (b, mask_b)]), by_voxel);
+        // fill_masks applies them in one pass, the same as filling each in turn.
+        let mut together = patchy();
+        together.fill_masks(&[(a, mask_a), (b, mask_b)]);
+        let mut one_by_one = patchy();
+        one_by_one.fill(&mask_a, a);
+        one_by_one.fill(&mask_b, b);
+        assert_eq!(together, one_by_one);
+        for i in 0..BRICK_VOXELS {
+            assert_eq!(
+                together.get(local(i)),
+                one_by_one.get(local(i)),
+                "voxel {i}"
+            );
         }
     }
 

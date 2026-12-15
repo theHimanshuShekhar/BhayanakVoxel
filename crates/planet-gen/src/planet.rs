@@ -1202,11 +1202,13 @@ impl Planet {
             Some(material) if voxels.iter().all(|&v| v == Some(material)) => Brick::solid(material),
             None if voxels.iter().all(Option::is_none) => Brick::AIR,
             _ => {
-                let mut brick = Brick::AIR;
+                let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
                 for (i, &voxel) in voxels.iter().enumerate() {
-                    brick.set([(i & 7) as u8, (i >> 3 & 7) as u8, (i >> 6) as u8], voxel);
+                    if let Some(material) = voxel {
+                        add_mask(&mut masks, i, material);
+                    }
                 }
-                brick
+                Brick::from_masks(&masks)
             }
         };
         if samples.size > 1.0
@@ -1278,15 +1280,15 @@ impl Planet {
     fn carve(&self, samples: &Samples, carvers: &[Carver], brick: &mut Brick) {
         let half = (samples.size - 1.0) / 2.0;
         let mut cache = None;
+        let solid = brick.solid_mask();
         let mut clear = [0u64; 8];
         for z in 0..8 {
             for y in 0..8 {
                 for x in 0..8 {
-                    let local = [x, y, z];
-                    if brick.get(local).is_some()
-                        && self.carved(samples.at(local), half, carvers, &mut cache)
+                    let at = usize::from(x) | usize::from(y) << 3 | usize::from(z) << 6;
+                    if solid[at / 64] >> (at % 64) & 1 != 0
+                        && self.carved(samples.at([x, y, z]), half, carvers, &mut cache)
                     {
-                        let at = usize::from(x) | usize::from(y) << 3 | usize::from(z) << 6;
                         clear[at / 64] |= 1 << (at % 64);
                     }
                 }
@@ -1300,13 +1302,14 @@ impl Planet {
     fn expose(&self, samples: &Samples, floor: f64, brick: &mut Brick, cache: &mut detail::Cache) {
         let size = samples.size;
         // Solidity as sampled, which the Materials set below leave as it is.
-        let solid = brick.clone();
+        let solid = brick.solid_mask();
         let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
         for z in 0..8 {
             for y in 0..8 {
                 for x in 0..8 {
                     let local = [x, y, z];
-                    if solid.get(local).is_none() {
+                    let at = usize::from(x) | usize::from(y) << 3 | usize::from(z) << 6;
+                    if solid[at / 64] >> (at % 64) & 1 == 0 {
                         continue;
                     }
                     let point = samples.at(local);
@@ -1320,7 +1323,11 @@ impl Planet {
                         next[face / 2] += step;
                         match next[face / 2] {
                             // Within the brick, as sampled.
-                            0..8 => solid.get(next.map(|c| c as u8)).is_none(),
+                            0..8 => {
+                                let next = next.map(|c| c as usize);
+                                let bit = next[0] | next[1] << 3 | next[2] << 6;
+                                solid[bit / 64] >> (bit % 64) & 1 == 0
+                            }
                             // In the next brick over.
                             _ => {
                                 let mut beside = point;
@@ -1336,9 +1343,7 @@ impl Planet {
                 }
             }
         }
-        for (material, mask) in masks {
-            brick.fill(&mask, material);
-        }
+        brick.fill_masks(&masks);
     }
 
     /// The Material at the top of a Voxel whose middle at `point` is below the ground, which is

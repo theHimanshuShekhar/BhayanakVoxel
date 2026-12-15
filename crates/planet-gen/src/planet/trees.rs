@@ -2322,9 +2322,7 @@ impl Planet {
                         for x in sx.0..=sx.1 {
                             let at = (x + 8 * y + 64 * z) as usize;
                             let local = [x as u8, y as u8, z as u8];
-                            if claimed[at].is_some()
-                                || occupied[at / 64] >> (at % 64) & 1 != 0
-                            {
+                            if claimed[at].is_some() || occupied[at / 64] >> (at % 64) & 1 != 0 {
                                 continue;
                             }
                             let p = samples.at(local);
@@ -2348,9 +2346,7 @@ impl Planet {
                 occupied[at / 64] |= 1 << (at % 64);
             }
         }
-        for (material, mask) in masks {
-            brick.fill(&mask, material);
-        }
+        brick.fill_masks(&masks);
     }
 
     /// The Material of the Plant that `point` is in, a Voxel `size` Voxels wide (see
