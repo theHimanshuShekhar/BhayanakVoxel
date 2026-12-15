@@ -154,11 +154,11 @@ fn occluded_any_hit(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {
         if !h.hit {
             return trans;
         }
-        let leaf = transmission(h.material);
-        if leaf <= 0.0 || passed >= max_depth {
+        let share = transmission(h.material);
+        if share <= 0.0 || passed >= max_depth {
             return 0.0;
         }
-        trans *= leaf;
+        trans *= share;
         passed += 1u;
         let advance = hit_exit_t(r, h) + TRANSMISSION_NUDGE;
         if advance >= remaining {

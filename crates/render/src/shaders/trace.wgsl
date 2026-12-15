@@ -543,8 +543,8 @@ fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
             out.crossed = passed;
             return out;
         }
-        let leaf = transmission(found.material);
-        if leaf <= 0.0 || passed >= max_depth {
+        let share = transmission(found.material);
+        if share <= 0.0 || passed >= max_depth {
             // The first opaque hit: the transmittance is what got through the foliage before it
             // (for an emitter that the hit is), while `occluded` treats any hit as blocked. Return
             // it relative to the original ray's cell and start, so `hit_in_box` reads its place
@@ -558,7 +558,7 @@ fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
             blocked.crossed = passed;
             return blocked;
         }
-        trans *= leaf;
+        trans *= share;
         passed += 1u;
         let advance = hit_exit_t(r, found) + TRANSMISSION_NUDGE;
         if advance >= remaining {

@@ -369,6 +369,8 @@ struct FrameUniform {
 /// most the largest foliage `transmission` (0.30) to the depth: 0.81 % at the floor, 0.0066 % at
 /// the ceiling (ADR 0005's bias ledger).
 pub const LEAF_TRANSMISSION_DEPTH_FLOOR: u32 = 4;
+/// The middle machine's depth, between the floor and the ceiling.
+pub const LEAF_TRANSMISSION_DEPTH_MID: u32 = 6;
 pub const LEAF_TRANSMISSION_DEPTH_CEILING: u32 = 8;
 
 /// The bounded depth of the leaf-translucency shadow ray (#402) for a machine, from the clouds'
@@ -377,7 +379,7 @@ pub const LEAF_TRANSMISSION_DEPTH_CEILING: u32 = 8;
 pub fn leaf_transmission_depth(profile: &machine::Profile, adapter_ray_queries: bool) -> u32 {
     match crate::cloud_cache::MachineClass::of(profile, adapter_ray_queries) {
         crate::cloud_cache::MachineClass::Floor => LEAF_TRANSMISSION_DEPTH_FLOOR,
-        crate::cloud_cache::MachineClass::Mid => 6,
+        crate::cloud_cache::MachineClass::Mid => LEAF_TRANSMISSION_DEPTH_MID,
         crate::cloud_cache::MachineClass::Big => LEAF_TRANSMISSION_DEPTH_CEILING,
     }
 }

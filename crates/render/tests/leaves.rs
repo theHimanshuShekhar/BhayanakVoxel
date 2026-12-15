@@ -5,7 +5,8 @@
 use brick_store::{BrickStore, Material, VoxelCoord};
 use materials::MaterialTable;
 use render::tracer::{
-    LEAF_TRANSMISSION_DEPTH_CEILING, LEAF_TRANSMISSION_DEPTH_FLOOR, leaf_transmission_depth,
+    LEAF_TRANSMISSION_DEPTH_CEILING, LEAF_TRANSMISSION_DEPTH_FLOOR, LEAF_TRANSMISSION_DEPTH_MID,
+    leaf_transmission_depth,
 };
 use render::{Camera, Image, Look, Offscreen, Resolution, RtBackend, Scene, Sun};
 
@@ -185,7 +186,10 @@ fn the_depth_bound_is_machine_scaled_and_bounds_the_ledger_error() {
         video_memory: None,
         ray_queries: true,
     };
-    assert_eq!(leaf_transmission_depth(&mid, true), 6);
+    assert_eq!(
+        leaf_transmission_depth(&mid, true),
+        LEAF_TRANSMISSION_DEPTH_MID
+    );
     let big = machine::Profile {
         threads: 12,
         memory: 24 * machine::GIB,
