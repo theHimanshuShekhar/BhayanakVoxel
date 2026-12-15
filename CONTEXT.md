@@ -225,6 +225,10 @@ _Avoid_: Ship, raft
 A vehicle that players build and fly from one Planet to another, in one seamless flight with no loading screen.
 _Avoid_: Spaceship, shuttle
 
+**Pin**:
+A named place a player marks on a Planet. It is shown in the Zoom and as a direction and a distance on the player's screen. A Pin is the player's own unless they share it with their Guild. The game drops one where a player dies.
+_Avoid_: Waypoint, marker (a marker shows another player), beacon
+
 ### Guilds and Claims
 
 **Guild**:
@@ -238,7 +242,7 @@ _Avoid_: Plot, land claim, protection, zone
 ### Experience
 
 **Zoom**:
-The continuous camera transition from a player's first/third-person view out to an orbital view of the whole Planet and back. It moves the camera, never the character.
+The continuous camera transition from a player's first/third-person view out to an orbital view of the whole Planet and back. It moves the camera, never the character. It is the game's map: the whole Planet shows in it, visited or not, with Pins, Waystones and players marked.
 _Avoid_: Map view, space view
 
 **Primary view**:
