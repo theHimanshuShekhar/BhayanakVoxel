@@ -189,6 +189,10 @@ _Avoid_: Adventure mode
 The preview of a Brush where the next click would apply it, showing exactly the Voxels the Edit would change. In Survival a Blueprint also shows as a Ghost, marking the Voxels still missing.
 _Avoid_: Cursor, outline
 
+**Recipe book**:
+The searchable list of how each Piece and Material is made, at which station, and what a Material is used in. In Survival it shows the recipes a player has unlocked and the locked ones as hints of what unlocks them, and, once a Material has been in the player's Ledger, where it is found and which Tool digs it. In Creative it shows everything.
+_Avoid_: Crafting guide, codex, JEI
+
 **Journal**:
 The durable, ordered record of the Edits the server has accepted since the last checkpoint of the diverged bricks. Replaying it on top of that checkpoint gives the Planet as it was (ADR 0010).
 _Avoid_: Edit log, write-ahead log, history (the undo history is another thing)
