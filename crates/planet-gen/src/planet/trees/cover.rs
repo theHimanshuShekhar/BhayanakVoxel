@@ -423,12 +423,14 @@ mod tests {
         // Open and wooded land has about a clump in every 7 to 11 m squared, by what the row lists.
         // (The valleys have fewer since the relief drama, #383: the steep walls are bare rock, which has
         // no cover; the Boreal valley 364 a hectare and the Lush valley 441 measured, 600 and 550 before.)
+        // A valley is one to three texels wide, and the border's warp (#362) puts its neighbours' Biomes
+        // in a share of it: the Boreal valley 247 a hectare measured.
         for (name, least, most) in [
             ("Meadow", 900.0, 1900.0),
             ("Temperate forest", 600.0, 1300.0),
             ("Savanna", 800.0, 1800.0),
             ("Jungle", 850.0, 1900.0),
-            ("Boreal valley", 300.0, 1300.0),
+            ("Boreal valley", 200.0, 1300.0),
             ("Lush valley", 300.0, 1300.0),
             ("Wetlands", 350.0, 900.0),
             ("Desert dunes", 20.0, 200.0),

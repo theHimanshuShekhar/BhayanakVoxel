@@ -184,6 +184,8 @@ pub(crate) struct Cache {
     /// The corners of the octaves of the Biomes' mixing noise and the reef's patches
     /// (`planet::surface`, #294).
     pub(crate) mix: [Option<Corners>; 5],
+    /// The lattice cells of the octaves of the warp of the Biomes' borders (#362).
+    pub(crate) warp: [Option<Corners>; crate::world_map::border::SLOTS],
     /// The octaves' sum and, when it has been asked for, the ridged layer's, at a lattice point.
     sums: Vec<Option<Sum>>,
     ridged: ridged::Cache,

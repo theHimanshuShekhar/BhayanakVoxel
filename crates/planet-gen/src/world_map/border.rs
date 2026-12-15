@@ -1,0 +1,205 @@
+//! The warp of the Biomes' borders (#362).
+//!
+//! A Biome is a texel's, so where two Biomes meet the line between them follows the map's
+//! texels, a stair of 245 m steps. Mixing the Biomes by a noise (`planet::surface`) breaks the line
+//! up at most 147 m either side of it, and not at all for the coarse Voxels that the far ground is
+//! drawn with (their noise has no octave as wide as four of them), so from a few kilometres off
+//! the border was the texels' own line. **The Biomes are weighed at a place that the point is
+//! moved to** instead: the point's direction, displaced by a noise of four octaves, from 6.5 km
+//! cells down to 100 m, each a seventh of a texel to a texel (`OCTAVES`). The elevation, the
+//! temperature and the slope are read where the point is, so the ground does not move; only
+//! which Biome's ground it is made of does. A border is then an irregular line, wandering by about
+//! a texel at the scales of kilometres and of tens of metres, whose octaves a coarse Voxel keeps
+//! down to the ones as wide as four of its own, like the mixing noise's.
+//!
+//! The displacement is a vector of three noises (a vector whose parts are continuous is
+//! continuous on the whole sphere, which a displacement along a face's two axes is not at the
+//! cube's edges), added to the point's unit direction, so the Biome weights are continuous across
+//! the map as the bilinear ones always were.
+
+use crate::world_map::VOXELS_PER_POINT;
+use crate::{Corners, distance, value_noise};
+
+/// The octaves of the warp: (cell in lattice points, amplitude in texels). A cell of 65 536
+/// points is 6.5 km (a lattice point is 10 cm). The sum of the amplitudes, 2.05 texels, is the
+/// most the warp moves a point; its usual is under a texel.
+pub(crate) const OCTAVES: [(i32, f64); 4] =
+    [(65_536, 1.0), (16_384, 0.6), (4_096, 0.3), (1_024, 0.15)];
+
+/// How many cached lattice cells a point's displacement keeps: one for each octave of each of
+/// its three parts.
+pub(crate) const SLOTS: usize = 3 * OCTAVES.len();
+
+/// The cell of lattice points that the point `point` (any distance from the centre) is in, as the
+/// noises of a Planet whose sea level is `sea` lattice points out find it: the point brought to
+/// sea level along its radius, rounded to a lattice point.
+pub(crate) fn lattice_point(point: [f64; 3], sea: f64) -> [i32; 3] {
+    let scale = sea / distance(point);
+    point.map(|c| (c * scale).round() as i32)
+}
+
+/// The least and the greatest that a sum of octaves of value noise, `weight * noise` over the
+/// `octaves` of `(cell, weight)` (the octave `k` of the noise salted `salt(k)`), can be at any
+/// point of the box that has `corners` (the eight, of a box at most a few Voxels wide), of the
+/// octaves that a Voxel `size` wide has (those whose cell is at least four of them). The sum is
+/// the one that `value_noise` makes at the point brought to sea level along its radius and
+/// rounded to a lattice point (`sea` lattice points out): the box of those is found with a margin,
+/// cut at the lattice planes, and the noise is between the least and the greatest of its values
+/// at the corners of the pieces.
+pub(crate) fn noise_range(
+    sea: f64,
+    octaves: &[(i32, f64)],
+    salt: impl Fn(usize) -> u64,
+    corners: &[[f64; 3]; 8],
+    size: f64,
+) -> (f64, f64) {
+    // The box of lattice points: each corner's, and a margin for the points between them (the
+    // projection to sea level bends the box's edges by about its width squared over its radius)
+    // and for the rounding.
+    let diameter = corners
+        .iter()
+        .map(|c| distance(std::array::from_fn(|a| c[a] - corners[0][a])))
+        .fold(0.0, f64::max);
+    let nearest = (corners
+        .iter()
+        .map(|c| distance(*c))
+        .fold(f64::INFINITY, f64::min)
+        - diameter)
+        .max(1.0);
+    let reach = 2.0 + 2.0 * diameter * diameter / nearest / VOXELS_PER_POINT;
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for c in corners {
+        let scale = sea / distance(*c);
+        for a in 0..3 {
+            let at = c[a] * scale;
+            low[a] = low[a].min(at);
+            high[a] = high[a].max(at);
+        }
+    }
+    let low = low.map(|v| (v - reach).floor() as i32);
+    let high = high.map(|v| (v + reach).ceil() as i32);
+    let (mut least, mut most) = (0.0, 0.0);
+    for (k, &(cell, weight)) in octaves.iter().enumerate() {
+        if f64::from(cell) * VOXELS_PER_POINT < 4.0 * size {
+            continue;
+        }
+        // The noise is, in each lattice cell, a blend of the cell's corner values by fades that
+        // rise with the point, so over a box in one cell it is least and greatest at the box's
+        // corners; and it is continuous across the cells' faces. So cut the box at the lattice
+        // planes and take the noise at every corner of the pieces. The box of a brick is a few
+        // Voxels wide and the cells are at least 256: at most two planes cut it. A wider box (not
+        // asked for) is bounded by the whole range.
+        let along = |d: usize| {
+            let mut cuts = [low[d]; 4];
+            let mut n = 1;
+            let mut plane = (low[d] >> cell.trailing_zeros() << cell.trailing_zeros()) + cell;
+            while plane < high[d] && n < 3 {
+                cuts[n] = plane;
+                n += 1;
+                plane += cell;
+            }
+            cuts[n] = high[d];
+            (plane >= high[d]).then_some((cuts, n + 1))
+        };
+        let (Some(xs), Some(ys), Some(zs)) = (along(0), along(1), along(2)) else {
+            // Not asked for: the whole range of every octave from here on.
+            let rest: f64 = octaves[k..]
+                .iter()
+                .filter(|&&(cell, _)| f64::from(cell) * VOXELS_PER_POINT >= 4.0 * size)
+                .map(|&(_, weight)| weight)
+                .sum();
+            return (least - rest, most + rest);
+        };
+        let salt = salt(k);
+        let (mut a, mut b) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut kept = None;
+        for &x in &xs.0[..xs.1] {
+            for &y in &ys.0[..ys.1] {
+                for &z in &zs.0[..zs.1] {
+                    let v = value_noise(salt, [x, y, z], cell, &mut kept);
+                    a = a.min(v);
+                    b = b.max(v);
+                }
+            }
+        }
+        least += weight * a;
+        most += weight * b;
+    }
+    (least, most)
+}
+
+/// The displacement of the Biomes' lookup (see the module documentation), for the Planet of one
+/// world map.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Warp {
+    seed: u64,
+    /// The radius of sea level in lattice points.
+    sea: f64,
+    /// The angle of a texel at the middle of a face, in radians: what an amplitude in texels is.
+    texel: f64,
+}
+
+impl Warp {
+    /// The warp of the map of `seed` and `size` texels a face, of a Planet of `radius` Voxels.
+    pub fn new(seed: u64, radius: i32, size: u32) -> Warp {
+        Warp {
+            seed: seed ^ 0x0b0d_e362_5eed_0001,
+            sea: f64::from(radius) / VOXELS_PER_POINT,
+            texel: std::f64::consts::FRAC_PI_2 / f64::from(size),
+        }
+    }
+
+    /// The salt of octave `k` of part `part` of the displacement.
+    fn salt(&self, part: usize, k: usize) -> u64 {
+        self.seed
+            ^ (part as u64 + 1).wrapping_mul(0xd6e8_feb8_6659_fd93)
+            ^ (k as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+
+    /// Whether the octave with `cell` lattice points is kept for Voxels `size` wide.
+    fn has(cell: i32, size: f64) -> bool {
+        f64::from(cell) * VOXELS_PER_POINT >= 4.0 * size
+    }
+
+    /// The most that any part of the displacement can be, in radians, for Voxels `size` wide.
+    pub fn most(&self, size: f64) -> f64 {
+        let texels: f64 = OCTAVES
+            .iter()
+            .filter(|&&(cell, _)| Warp::has(cell, size))
+            .map(|&(_, amplitude)| amplitude)
+            .sum();
+        texels * self.texel
+    }
+
+    /// How far to move the point `point` (a Voxel `size` wide, any distance from the centre) in the
+    /// unit sphere's own units: the vector to add to its direction. `kept` are the lattice cells of
+    /// the last point asked (it only saves work).
+    pub fn displacement(
+        &self,
+        point: [f64; 3],
+        size: f64,
+        kept: &mut [Option<Corners>; SLOTS],
+    ) -> [f64; 3] {
+        let at = lattice_point(point, self.sea);
+        std::array::from_fn(|part| {
+            let mut total = 0.0;
+            for (k, &(cell, amplitude)) in OCTAVES.iter().enumerate() {
+                if Warp::has(cell, size) {
+                    let slot = &mut kept[part * OCTAVES.len() + k];
+                    total += amplitude * value_noise(self.salt(part, k), at, cell, slot);
+                }
+            }
+            total * self.texel
+        })
+    }
+
+    /// The least and the greatest of each part of [`Warp::displacement`] at any point of the box
+    /// that has `corners`, for Voxels `size` wide.
+    pub fn range(&self, corners: &[[f64; 3]; 8], size: f64) -> [(f64, f64); 3] {
+        std::array::from_fn(|part| {
+            let (least, most) =
+                noise_range(self.sea, &OCTAVES, |k| self.salt(part, k), corners, size);
+            (least * self.texel, most * self.texel)
+        })
+    }
+}

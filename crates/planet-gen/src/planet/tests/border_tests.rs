@@ -149,10 +149,13 @@ fn the_relief_has_no_step_at_a_border() {
 }
 
 #[test]
-fn a_border_weighs_each_biome_by_where_the_point_is_between_the_texels() {
+fn a_border_weighs_each_biome_by_where_the_place_is_between_the_texels() {
+    // The weights are the bilinear ones of the four texels round a place: of the point itself
+    // here, with no warp (#362: the Biomes of a column are weighed at the place the point is moved
+    // to, which has the same weights between its own four texels).
     let map = planet().map();
     for border in some_borders(40) {
-        let (_, blend) = map.fields_and_blend_at(border.middle);
+        let (_, blend) = map.fields_and_blend_unwarped(border.middle);
         assert!((blend.weights.iter().sum::<f64>() - 1.0).abs() < 1e-9);
         let weight_of = |id: BiomeId| -> f64 {
             blend
@@ -172,23 +175,25 @@ fn a_border_weighs_each_biome_by_where_the_point_is_between_the_texels() {
 }
 
 #[test]
-fn the_surface_at_a_border_is_a_biomes_of_the_four_texels_and_both_show() {
+fn the_surface_at_a_border_is_a_biomes_of_the_blend_there_and_both_show() {
     let table = biomes::table();
     let mut seen_both = 0;
     let borders = some_borders(25);
     assert!(borders.len() > 20, "{} borders", borders.len());
     let mut checked = 0;
     for border in &borders {
-        let (_, blend) = planet().map().fields_and_blend_at(border.middle);
-        let tops: Vec<Option<Material>> = blend
-            .biomes
-            .iter()
-            .map(|&id| Some(table.get(id).strata[0].1))
-            .collect();
         let mut shown = std::collections::BTreeSet::new();
-        for s in -6..=6 {
-            for t in -6..=6 {
-                let d = offset(border.middle, f64::from(s) * 8.0, f64::from(t) * 8.0);
+        // The border is warped by up to a few texels (#362): look 6 texels either side of the
+        // middle of the two texels, at the spacing of a fifth of one.
+        for s in -15..=15 {
+            for t in -15..=15 {
+                let d = offset(border.middle, f64::from(s) * 40.0, f64::from(t) * 40.0);
+                let (_, blend) = planet().map().fields_and_blend_at(d);
+                let tops: Vec<Option<Material>> = blend
+                    .biomes
+                    .iter()
+                    .map(|&id| Some(table.get(id).strata[0].1))
+                    .collect();
                 let top = top_voxel(d);
                 shown.insert(top.map(|m| m.0));
                 // Any other rule (the snow, a bank, the bedrock) is out of the way on this land.
@@ -411,10 +416,22 @@ fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
         let ground = planet().sea_radius() + planet().ground_height(up);
         // Along the row of texels, which is along one tangent or the other: try both.
         for way in [ahead, tangents(up).1] {
-            for step in -90..=90 {
+            // The band is where the warp has put it (#362), up to a few texels from the middle
+            // of the two texels: look along six texels either side, for the bricks where the
+            // blend weighs two Biomes.
+            for step in -1200..=1200 {
                 let along = f64::from(step) * 25.0;
                 let point: [f64; 3] =
                     std::array::from_fn(|a| up[a] * (ground - 3.0) + way[a] * along);
+                let (_, blend) = map.fields_and_blend_at(point);
+                let mixed = blend
+                    .biomes
+                    .iter()
+                    .zip(blend.weights)
+                    .any(|(&b, w)| w > 0.0 && b != blend.biomes[0]);
+                if !mixed {
+                    continue;
+                }
                 let coord = VoxelCoord(point.map(|c| c.round() as i32)).brick();
                 let samples = Samples::new(0, coord);
                 let corners: [[f64; 3]; 8] =
@@ -454,9 +471,240 @@ fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
         }
     }
     assert!(bricks > 500, "{bricks} bricks");
-    assert!(narrowed * 2 > bricks, "{narrowed} of {bricks} narrowed");
+    // Measured: 34% (1 280 of 3 799) with the border's warp (#362), 65% before it: the warp
+    // stretches the band where it moves the places apart, and a brick over a wider band keeps
+    // more of the Biomes that the mixing noise can pick.
+    assert!(narrowed * 4 > bricks, "{narrowed} of {bricks} narrowed");
     assert!(
         two > 0,
         "no brick keeps two Biomes: the test does not reach a threshold"
     );
+}
+
+/// Points on straight lines across the border of a pair of texels along `i` (their middle), from
+/// `texels` texels one side to `texels` the other, a `step` of a texel apart, along the face's
+/// axis: the places of the face's plane, as directions of the Planet.
+fn across(border: &BorderCell, texels: f64, step: f64) -> Vec<(f64, [f64; 3])> {
+    let map = planet().map();
+    let n = (2.0 * texels / step).round() as i32;
+    (0..=n)
+        .map(|k| {
+            let at = f64::from(k) * step - texels;
+            (
+                at,
+                map.node_of(
+                    border.face,
+                    f64::from(border.i) + 0.5 + at,
+                    f64::from(border.j),
+                ),
+            )
+        })
+        .collect()
+}
+
+/// Two texels side by side along `i` that are land of different Biomes, as their face, `i` (the
+/// first) and `j`.
+struct BorderCell {
+    face: usize,
+    i: u32,
+    j: u32,
+}
+
+/// The texels with a Biome border on their `i` side, far from the face's edge and from water: every
+/// `step`th of them.
+fn border_cells(step: usize) -> Vec<BorderCell> {
+    let map = planet().map();
+    let size = map.size();
+    let mut found = Vec::new();
+    for face in 0..6 {
+        for j in 12..size - 12 {
+            for i in 12..size - 13 {
+                let (a, b) = (map.texel(face, i, j), map.texel(face, i + 1, j));
+                if a.biome != b.biome && !a.is_ocean() && !b.is_ocean() {
+                    found.push(BorderCell { face, i, j });
+                }
+            }
+        }
+    }
+    found.into_iter().step_by(step).collect()
+}
+
+/// Where along the line across the border of `cell` the Biome that a Voxel `size` Voxels wide takes
+/// first leaves the first texel's, in texels from the middle of the two (None if it does not within
+/// the line: the border is further off than the line reaches).
+fn crossing(cell: &BorderCell, size: f64) -> Option<f64> {
+    let map = planet().map();
+    let first = map.texel(cell.face, cell.i, cell.j).biome;
+    let sea = planet().sea_radius();
+    // The line starts at the centre of the first texel's own column: a texel and a half in.
+    across(cell, 3.0, 1.0 / 16.0)
+        .into_iter()
+        .filter(|&(at, _)| at >= -1.5)
+        .find(|&(_, d)| planet().biome_at(d.map(|c| c * sea), size) != first)
+        .map(|(at, _)| at)
+}
+
+/// How far the border between two Biomes is from the middle of their two texels, in texels, along
+/// many lines across it, at the width of Voxel that `size` says. Before #362 the Biomes of a
+/// column were weighed between the four texels round it, so a border ran along the texels' own
+/// edges: a stair of 245 m steps, with a coarse Voxel's Biome picked by the weights alone (the
+/// noise that breaks the line up has no octave as wide as four such Voxels).
+fn border_offsets(size: f64) -> Vec<f64> {
+    border_cells(40)
+        .iter()
+        .filter_map(|cell| crossing(cell, size))
+        .collect()
+}
+
+#[test]
+fn a_far_border_is_not_the_stair_of_the_texels() {
+    // At 100 m a Voxel (level 11) the Biome of a column is the weighed majority of its place, with
+    // no noise: the old border was the line where the weights are even, which is the middle
+    // of the two texels (an offset of 0) wherever a border runs straight along a row of texels, and
+    // a texel's step wherever it does not. Warped, the line wanders by about a texel either side.
+    let offsets = border_offsets(2048.0);
+    assert!(offsets.len() > 60, "{} borders", offsets.len());
+    let mean = offsets.iter().sum::<f64>() / offsets.len() as f64;
+    let spread =
+        (offsets.iter().map(|o| (o - mean).powi(2)).sum::<f64>() / offsets.len() as f64).sqrt();
+    let on_the_middle = offsets.iter().filter(|o| o.abs() < 0.1).count();
+    println!(
+        "{} borders: mean {mean:.2}, spread {spread:.2} texels, {on_the_middle} within a tenth of the middle",
+        offsets.len()
+    );
+    assert!(spread > 0.5, "the borders wander by {spread:.2} texels");
+    assert!(
+        on_the_middle * 10 < offsets.len(),
+        "{on_the_middle} of {} borders are at the middle of their two texels",
+        offsets.len()
+    );
+}
+
+#[test]
+fn a_border_at_every_level_is_not_the_stair_of_the_texels() {
+    // The same, for the Voxels of a few levels between the finest and the far ground's: the
+    // octaves of the warp that a level keeps are the ones as wide as four of its Voxels.
+    for level in [0u32, 3, 6, 9] {
+        let offsets = border_offsets(f64::from(1u32 << level));
+        assert!(
+            offsets.len() > 40,
+            "level {level}: {} borders",
+            offsets.len()
+        );
+        let on_the_middle = offsets.iter().filter(|o| o.abs() < 0.1).count();
+        println!(
+            "level {level}: {on_the_middle} of {} borders within a tenth of the middle",
+            offsets.len()
+        );
+        assert!(
+            on_the_middle * 10 < offsets.len(),
+            "level {level}: {on_the_middle} of {} borders are at the middle",
+            offsets.len()
+        );
+    }
+}
+
+#[test]
+fn the_weights_of_the_biomes_are_continuous_across_texels_and_across_the_cubes_edges() {
+    // The warp is a continuous vector of the point, so the place that a point is weighed at moves
+    // as the point does, and the weights (summed by Biome, which two texels may share) change as
+    // the bilinear ones do: by a small step for a small step of the point, and never by a jump.
+    // The walk is along a row of texels across the edge of a face, at a fortieth of a texel a
+    // step, and along a row of the face's inside for the comparison.
+    let map = planet().map();
+    let size = f64::from(map.size());
+    let by_biome = |d: [f64; 3]| {
+        let (_, blend) = map.fields_and_blend_at(d);
+        let mut sums = std::collections::BTreeMap::new();
+        for (b, w) in blend.biomes.into_iter().zip(blend.weights) {
+            *sums.entry(b.0).or_insert(0.0) += w;
+        }
+        sums
+    };
+    let walk = |face: usize, j: f64, from: f64, to: f64| {
+        let steps = ((to - from) * 40.0) as usize;
+        let mut last = by_biome(map.node_of(face, from, j));
+        let mut worst = 0.0f64;
+        for k in 1..=steps {
+            let now = by_biome(map.node_of(face, from + k as f64 / 40.0, j));
+            let ids: std::collections::BTreeSet<u8> =
+                last.keys().chain(now.keys()).copied().collect();
+            for id in ids {
+                let (a, b) = (last.get(&id).unwrap_or(&0.0), now.get(&id).unwrap_or(&0.0));
+                worst = worst.max((a - b).abs());
+            }
+            last = now;
+        }
+        worst
+    };
+    let (mut across, mut inside) = (0.0f64, 0.0f64);
+    for face in 0..6 {
+        for j in [size * 0.31, size * 0.5, size * 0.77] {
+            across = across.max(walk(face, j, size - 6.0, size + 6.0));
+            inside = inside.max(walk(face, j, size * 0.4, size * 0.4 + 12.0));
+        }
+    }
+    println!(
+        "the weights change by at most {across:.3} a step across a cube's edge, {inside:.3} inside"
+    );
+    assert!(inside < 0.3, "{inside}");
+    assert!(
+        across <= inside * 1.5 + 0.02,
+        "a jump of {across:.3} across an edge, {inside:.3} the most inside a face"
+    );
+}
+
+/// Boxes `width` Voxels wide along the Biome borders of the test Planet, from `texels` texels
+/// either side of their middle, `every` Voxels apart along a line across: the corners of each.
+fn boxes_along_borders(width: f64, every: f64, texels: f64) -> Vec<[[f64; 3]; 8]> {
+    let sea = planet().sea_radius();
+    let chord = sea * std::f64::consts::FRAC_PI_2 / f64::from(planet().map().size());
+    let mut boxes = Vec::new();
+    for cell in border_cells(120) {
+        let lines = across(&cell, texels, every / chord);
+        for (_, d) in lines {
+            let at = d.map(|c| c * sea);
+            let low: [f64; 3] = at.map(|c| (c / width).floor() * width);
+            boxes.push(std::array::from_fn(|k| {
+                std::array::from_fn(|a| low[a] + if k >> a & 1 == 1 { width } else { 0.0 })
+            }));
+        }
+    }
+    boxes
+}
+
+#[test]
+fn the_biomes_over_a_box_are_those_of_every_column_in_it_at_every_size() {
+    // `ground_over_sized` is what the shortcuts decide a brick by: every Voxel a box can hold, at
+    // the size of Voxel that the box is sampled at, has a Biome that the set holds, over the
+    // warp's range, and the set keeps at least one Biome. Boxes of the bricks of levels 0 to 6,
+    // along borders, from a few texels either side.
+    let (mut boxes, mut mixed) = (0, 0);
+    for level in 0..=6u32 {
+        let size = f64::from(1u32 << level);
+        let width = 8.0 * size;
+        for corners in boxes_along_borders(width, 2.0 * width + 40.0, 5.0) {
+            let Some(set) = planet().map().ground_over_sized(&corners, size) else {
+                continue;
+            };
+            boxes += 1;
+            mixed += usize::from(set.biomes().len() > 1);
+            assert!(!set.biomes().is_empty());
+            for i in 0..64usize {
+                let local = [(i % 4) as f64, (i / 4 % 4) as f64, (i / 16) as f64];
+                let at: [f64; 3] = std::array::from_fn(|a| {
+                    corners[0][a] + (corners[7][a] - corners[0][a]) * (local[a] + 0.5) / 4.0
+                });
+                let biome = planet().biome_at(at, size);
+                assert!(
+                    set.biomes().contains(&biome),
+                    "level {level} box {:?}: {biome:?} is not in {:?}",
+                    corners[0],
+                    set.biomes()
+                );
+            }
+        }
+    }
+    assert!(boxes > 500, "{boxes} boxes");
+    assert!(mixed > 50, "{mixed} boxes of two Biomes or more");
 }

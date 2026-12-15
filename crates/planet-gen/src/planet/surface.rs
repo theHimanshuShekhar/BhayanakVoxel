@@ -48,9 +48,9 @@ use brick_store::{Material, VOXELS_PER_METRE};
 
 use crate::biomes::{self, BiomeId, SNOW_DEPTH, SNOWLINE_METRES};
 use crate::detail::Cache;
-use crate::distance;
 use crate::rivers;
 use crate::value_noise;
+use crate::world_map::border::noise_range;
 use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT};
 
 use super::{DEEP_ROCK, SNOW, STRATA_DEPTH};
@@ -247,72 +247,13 @@ impl Mixer {
         corners: &[[f64; 3]; 8],
         size: f64,
     ) -> (f64, f64) {
-        // The box of lattice points: each corner's, and a margin for the points between them
-        // (the projection to sea level bends the box's edges by about its width squared over its
-        // radius) and for the rounding.
-        let diameter = corners
-            .iter()
-            .map(|c| distance(std::array::from_fn(|a| c[a] - corners[0][a])))
-            .fold(0.0, f64::max);
-        let nearest = (corners
-            .iter()
-            .map(|c| distance(*c))
-            .fold(f64::INFINITY, f64::min)
-            - diameter)
-            .max(1.0);
-        let reach = 2.0 + 2.0 * diameter * diameter / nearest / VOXELS_PER_POINT;
-        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for c in corners {
-            let scale = self.sea / distance(*c);
-            for a in 0..3 {
-                let at = c[a] * scale;
-                low[a] = low[a].min(at);
-                high[a] = high[a].max(at);
-            }
-        }
-        let low = low.map(|v| (v - reach).floor() as i32);
-        let high = high.map(|v| (v + reach).ceil() as i32);
-        let (mut least, mut most) = (0.0, 0.0);
-        for (k, &(cell, weight)) in octaves.iter().enumerate() {
-            if f64::from(cell) * VOXELS_PER_POINT < 4.0 * size {
-                continue;
-            }
-            let salt = self.seed ^ salt ^ (k as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            // The noise is, in each lattice cell, a blend of the cell's corner values by fades
-            // that rise with the point, so over a box in one cell it is least and greatest at
-            // the box's corners; and it is continuous across the cells' faces. So cut the box
-            // at the lattice planes and take the noise at every corner of the pieces.
-            // The box of a brick is a few Voxels wide and the cells are at least 256: at most two
-            // planes cut it. A wider box (not asked for) is bounded by the whole range.
-            let along = |d: usize| {
-                let mut cuts = [low[d]; 4];
-                let mut n = 1;
-                let mut plane = (low[d] >> cell.trailing_zeros() << cell.trailing_zeros()) + cell;
-                while plane < high[d] && n < 3 {
-                    cuts[n] = plane;
-                    n += 1;
-                    plane += cell;
-                }
-                cuts[n] = high[d];
-                (plane >= high[d]).then_some((cuts, n + 1))
-            };
-            let (Some(xs), Some(ys), Some(zs)) = (along(0), along(1), along(2)) else {
-                return (0.0, 1.0);
-            };
-            let (mut a, mut b) = (f64::INFINITY, f64::NEG_INFINITY);
-            let mut kept = None;
-            for &x in &xs.0[..xs.1] {
-                for &y in &ys.0[..ys.1] {
-                    for &z in &zs.0[..zs.1] {
-                        let v = value_noise(salt, [x, y, z], cell, &mut kept);
-                        a = a.min(v);
-                        b = b.max(v);
-                    }
-                }
-            }
-            least += weight * a;
-            most += weight * b;
-        }
+        let (least, most) = noise_range(
+            self.sea,
+            octaves,
+            |k| self.seed ^ salt ^ (k as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+            corners,
+            size,
+        );
         let map = |total: f64| (0.5 + 0.5 * GAIN * total).clamp(0.0, 1.0);
         (map(least), map(most))
     }
