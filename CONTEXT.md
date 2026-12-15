@@ -30,6 +30,10 @@ _Avoid_: Block type, voxel type
 The one place on the home Planet where every character starts: the best spot the seed offers.
 _Avoid_: Spawn point, start position
 
+**Home**:
+The place a player comes back to after dying, set with a bed or by choosing a Waystone they have activated. A player has one; without it, they come back at the Spawn.
+_Avoid_: Respawn point, bed spawn
+
 **Debris**:
 A group of Voxels detached from the Planet by Edits that moves as a physical rigid body.
 _Avoid_: Fragment, chunk (reserved for storage, if used at all)
@@ -166,7 +170,11 @@ The bag a player wears in Survival. It sets how many litres their Ledger can hol
 _Avoid_: Backpack, bag, inventory
 
 **Container**:
-A placed chest or crate that holds a Ledger and stacks of crafted Pieces: the one kind of placed thing the Planet remembers. Digging into it breaks it and spills what it held as Materials. A player can pick it up whole, with what it holds, and set it down elsewhere, moving slower and with no Tool in hand while they carry it.
+A placed chest or crate that holds a Ledger and stacks of crafted Pieces: one of the few placed things the Planet remembers, with Graves and Waystones. Digging into it breaks it and spills what it held as Materials. A player can pick it up whole, with what it holds, and set it down elsewhere, moving slower and with no Tool in hand while they carry it.
+
+**Grave**:
+What a player leaves where they die in Survival: everything their Ledger and slots held, at the nearest safe open spot, marked by a Pin. Their Pack stays on them. It lasts until it is emptied. At first only its owner and their Guild can open it; after a while, anyone can.
+_Avoid_: Corpse, death chest, tombstone
 _Avoid_: Storage block, inventory
 
 **Clipboard**:
