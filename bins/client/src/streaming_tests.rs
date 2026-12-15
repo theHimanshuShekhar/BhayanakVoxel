@@ -1940,6 +1940,10 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
             "after Edit {n} the camera is buried (t at most 1) or looks at no ground: {after:?}"
         );
         shown += usize::from(before != after);
+        // Wait for the scene thread to pack this Edit before the next iteration measures the ground
+        // for its camera gap: under load the frames' waits can expire first, and the Edit would then
+        // land in the next `close_to_ground`'s sync and move the ground after the gap was measured.
+        world.sync().unwrap();
     }
     clicks.sort_by(f64::total_cmp);
     let (median, worst) = (clicks[clicks.len() / 2], clicks[clicks.len() - 1]);
