@@ -99,9 +99,7 @@ fn steepest_walk(pick: impl Fn(&Texel, &Texel) -> bool) -> (f64, usize) {
                 }
                 // The river channels carve their own ground into ledges and falls (#389,
                 // #334), which is not the Biomes' border this holds; skip a walk by water.
-                if map.wet_near(face, i as u32, j as u32)
-                    || map.wet_near(face, i as u32 + 1, j as u32)
-                {
+                if map.wet_near(face, i, j) || map.wet_near(face, i + 1, j) {
                     continue;
                 }
                 let (da, db) = (

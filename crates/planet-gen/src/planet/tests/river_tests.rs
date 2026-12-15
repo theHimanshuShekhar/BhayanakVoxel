@@ -216,10 +216,9 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
     let mut cache = detail::Cache::default();
     // The ground and whether it was by a fall, a quarter of a metre apart, for the 2 m window.
     let mut past = [(0.0_f64, false); 8];
-    let mut seen = 0usize;
     let mut last: Option<(f64, f64, bool, bool)> = None;
     walk.profiles += 1;
-    for m in -reach * 4..=reach * 4 {
+    for (seen, m) in (-reach * 4..=reach * 4).enumerate() {
         // One cache for the whole walk: what a cache that is not a brick's holds is made for the
         // texel's corners and is made again when the walk leaves the points it covers.
         let q: [f64; 3] = std::array::from_fn(|a| from[a] + side[a] * f64::from(m) * step);
@@ -248,7 +247,6 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
             }
         }
         past[slot] = (g, by_fall);
-        seen += 1;
         if let Some((lg, lw, _, ljunction)) = last {
             // The water ends against a bank: the ground where it stops is not far under it, above
             // the sea, which fills what is under it. At a channel junction its surface is capped
