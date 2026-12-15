@@ -138,26 +138,34 @@ fn trace_within(ray: Ray, reach_t: f32) -> Hit {
     return nearest;
 }
 
-// Whether a solid Voxel is in the ray's way within `reach_t`, which ends at the first one that any
-// box has (the order the boxes come in is the hardware's, not the ray's): `occluded`, for the
-// backend with early-out shadows (`shaders::hardware`).
-fn occluded_any_hit(ray: Ray, reach_t: f32) -> bool {
-    let w = hw_walk(ray);
-    let origin = vec3<f32>(ray.cell - hw_anchor.xyz) + ray.origin;
-    var rq: ray_query;
-    rayQueryInitialize(&rq, hw_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, 0.0, reach_t, origin, w.d));
+// A shadow ray's transmittance through foliage within `reach_t`, up to `max_depth` Voxels, by ray
+// queries: `occluded`, for the ray-query backend (`shaders::hardware`). It makes the same choice as
+// trace.wgsl's `occluded` (#402): a foliage Voxel is crossed (losing its `transmission` share) and
+// the next ray query starts just past its exit face, while an opaque Voxel or the depth bound stops
+// it at 0. Ray queries find the nearest solid hit in each segment (`trace_within`), so the sequence
+// of Voxels crossed is the compute walk's.
+fn occluded_any_hit(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {
+    var r = ray;
+    var remaining = reach_t;
+    var trans = 1.0;
+    var passed = 0u;
     loop {
-        if !rayQueryProceed(&rq) {
-            break;
+        let h = trace_within(r, remaining);
+        if !h.hit {
+            return trans;
         }
-        let c = rayQueryGetCandidateIntersection(&rq);
-        if c.kind != RAY_QUERY_INTERSECTION_AABB {
-            continue;
+        let leaf = transmission(h.material);
+        if leaf <= 0.0 || passed >= max_depth {
+            return 0.0;
         }
-        let h = hw_candidate(ray, w, c, reach_t);
-        if h.hit && h.t < reach_t {
-            return true;
+        trans *= leaf;
+        passed += 1u;
+        let advance = hit_exit_t(r, h) + TRANSMISSION_NUDGE;
+        if advance >= remaining {
+            return trans;
         }
+        remaining -= advance;
+        r = advance_ray(r, advance);
     }
-    return false;
+    return 0.0;
 }

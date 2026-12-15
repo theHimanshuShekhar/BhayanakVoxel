@@ -732,6 +732,11 @@ impl Offscreen {
         self.tracer.cloud_tier()
     }
 
+    /// Pins the foliage shadow-ray depth (#402), or lets the machine choose it with `None` (tests).
+    pub fn set_leaf_transmission_depth(&mut self, depth: Option<u32>) {
+        self.tracer.set_leaf_transmission_depth(depth);
+    }
+
     /// Sets the player's cap on the clouds' quality (Auto has none).
     pub fn set_cloud_quality(&mut self, quality: crate::cloud_control::CloudQuality) {
         self.tracer.set_cloud_quality(quality);

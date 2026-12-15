@@ -32,7 +32,7 @@ fn table() -> MaterialTable {
         source.push_str(&format!(
             "[[material]]\nid = {}\nname = \"{}\"\ncategory = \"natural\"\ncolour = {:?}\nnoise_scale = 1.0\n\
              hue_jitter = 0.0\nvalue_jitter = 0.0\nroughness = {}\nmetalness = 0.0\n\
-             emissive = {:?}\nemissive_intensity = {}\ntransparency = {}\nior = {}\n\
+             emissive = {:?}\nemissive_intensity = {}\ntransparency = {}\ntransmission = {}\nior = {}\n\
              hardness = 1.0\ndensity = 1000.0\nfluid = \"none\"\nwalk_through = {}\n",
             d.id,
             d.name,
@@ -41,6 +41,7 @@ fn table() -> MaterialTable {
             d.emissive,
             d.emissive_intensity,
             d.transparency,
+            d.transmission,
             d.ior,
             d.walk_through
         ));
@@ -48,7 +49,7 @@ fn table() -> MaterialTable {
     source.push_str(&format!(
         "[[material]]\nid = {}\nname = \"pond\"\ncategory = \"natural\"\ncolour = {:?}\nnoise_scale = 1.0\n\
          hue_jitter = 0.0\nvalue_jitter = 0.0\nroughness = {}\nmetalness = 0.0\n\
-         emissive = [0.0, 0.0, 0.0]\nemissive_intensity = 0.0\ntransparency = {}\nior = {}\n\
+         emissive = [0.0, 0.0, 0.0]\nemissive_intensity = 0.0\ntransparency = {}\ntransmission = 0.0\nior = {}\n\
          hardness = 1.0\ndensity = 1000.0\nfluid = \"none\"\nwalk_through = false\n",
         POND.0, water.colour, water.roughness, water.transparency, water.ior
     ));

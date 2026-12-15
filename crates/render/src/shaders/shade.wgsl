@@ -104,8 +104,10 @@ fn sun_sample(pixel: vec2<u32>, sample: u32) -> vec2<f32> {
     return sample_group(pixel_hash(pixel, SUN_SEED), sample, 0u, false).zw;
 }
 
-// The sun's light at the hit of each pixel (ADR 0005, "Sun and shadows"): the share of the sun that can
-// be seen from the hit, weighed by the surface's cosine to it. What can be seen is `frame.light.w`
+// The sun's light at the hit of each pixel (ADR 0005, "Sun and shadows" and "Leaf translucency"):
+// the share of the sun that can be seen from the hit, weighed by the surface's cosine to it on the
+// face's side, or for a foliage Material by the diffuse transmission lobe's cosine on the far side
+// (`leaf_lobe`, #402), with the shadow ray's transmittance through foliage (`occluded`). What can be seen is `frame.light.w`
 // shadow rays (2 by default, `tracer::DEFAULT_SHADOW_RAYS`), from the **geometric face**, each towards
 // its own point of the sun's disc, through trace(): the same disc as the Reference's. The points are
 // consecutive samples of one Owen-scrambled Sobol sequence, frame * rays + ray, so that the rays of a
@@ -141,30 +143,43 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let per_sample = frame.gi.z == 1u;
         // lighting: Sun and shadows
-        let centre = dot(normal, normalize(frame.sun.xyz));
+        let sun_dir = normalize(frame.sun.xyz);
+        // lighting: Sun and shadows
+        let centre = dot(normal, sun_dir);
+        // lighting: Leaf translucency
+        let leaf = transmission(hit.material) > 0.0;
         // Rays that no point of the disc can have a cosine above 0 for are not cast: nothing would
         // be lit. (The centre-cosine weight is zero at the centre's own 0; the per-sample weight
-        // reaches the cone's angular radius further.)
+        // reaches the cone's angular radius further.) A foliage Material also receives light from
+        // the far side of its face, through the leaf (leaf_lobe, #402), so its rays are always cast.
         // lighting: Sun and shadows
         let reach = sqrt(max(1.0 - frame.sun.w * frame.sun.w, 0.0));
-        let diffuse = max(centre, 0.0);
+        // lighting: Leaf translucency
+        let centre_lobe = leaf_lobe(normal, hit.normal, sun_dir, leaf);
         let rays = max(frame.light.w, 1u);
-        var seen = 0u;
+        var through = 0.0;
         var lit = 0.0;
-        for (var k = 0u; select(diffuse > 0.0, centre > -reach, per_sample) && k < rays; k++) {
+        for (var k = 0u; (leaf || select(centre_lobe > 0.0, centre > -reach, per_sample)) && k < rays; k++) {
             // lighting: Sun and shadows
             let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, sun_sample(id.xy, frame.light.x * rays + k));
-            let facing = dot(normal, to_sun);
-            // lighting: Sun and shadows
-            if dot(hit.normal, to_sun) > 0.0 && (facing > 0.0 || !per_sample) && !occluded(leave(ray, hit, to_sun), 3.4e38) {
-                seen += 1u;
-                lit += max(facing, 0.0);
+            // lighting: Leaf translucency
+            let lobe = leaf_lobe(normal, hit.normal, to_sun, leaf);
+            if lobe > 0.0 {
+                // lighting: Leaf translucency
+                let vis = occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w);
+                if vis > 0.0 {
+                    lit += lobe * vis;
+                    through += vis;
+                }
             }
         }
         // lighting: Sun and shadows
         let own = lit / (0.5 * (1.0 + frame.sun.w) * f32(rays));
         // lighting: Sun and shadows
-        weight = select(diffuse * f32(seen) / f32(rays), own, per_sample);
+        // lighting: Leaf translucency
+        let legacy = centre_lobe * through / f32(rays);
+        // lighting: Sun and shadows
+        weight = select(legacy, own, per_sample);
     }
     textureStore(sun_weights_out, id.xy, vec4<f32>(weight, 0.0, 0.0, 0.0));
 }

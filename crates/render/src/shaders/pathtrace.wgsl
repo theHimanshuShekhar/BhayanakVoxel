@@ -295,14 +295,22 @@ fn radiance(
 
         // The mean of the cosine over the sun's cone is (1 + cos(radius)) / 2 of its value at the
         // cone's centre, so the sample's weight is divided by that: the estimate is then the
-        // sun's light exactly, not 0.04 % short of it. Facing away it is zero, as it was.
+        // sun's light exactly, not 0.04 % short of it. Facing away it is zero, as it was, except
+        // for a foliage Material's diffuse transmission lobe (#402), whose light passes through the
+        // leaf Voxels the shadow ray crosses (`occluded`, the same walk as Primary's).
         // lighting: Sun and shadows
         let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, group.zw);
-        let facing = dot(normal, to_sun);
-        // lighting: Sun and shadows
-        if facing > 0.0 && dot(hit.normal, to_sun) > 0.0 && (NO_SHADOW_RAYS || !trace(leave(ray, hit, to_sun)).hit) {
+        // lighting: Leaf translucency
+        let leaf = transmission(hit.material) > 0.0;
+        // lighting: Leaf translucency
+        let lobe = leaf_lobe(normal, hit.normal, to_sun, leaf);
+        // lighting: Leaf translucency
+        if lobe > 0.0 {
+            // lighting: Leaf translucency
+            let vis = select(occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w), 1.0, NO_SHADOW_RAYS);
             // lighting: Sun and shadows
-            light += throughput * colour * frame.sun_radiance.xyz * (facing / (0.5 * (1.0 + frame.sun.w)));
+            // lighting: Leaf translucency
+            light += throughput * colour * frame.sun_radiance.xyz * (lobe * vis / (0.5 * (1.0 + frame.sun.w)));
         }
 
         // The sky's next-event estimate: a direction chosen in proportion to the sky's brightness,
@@ -332,15 +340,34 @@ fn radiance(
         if frame.light.z != 0u && frame.light.y != 0u && EMITTER_MODE != 1u {
             let at = leave(ray, hit, hit.normal);
             let lamp = sample_emitter(at, hit.voxel, emitter_uniform(pixel_seed, sample, depth));
-            let toward = bounce_pdf(normal, hit.normal, lamp.dir);
-            if lamp.pdf > 0.0 && toward > 0.0 {
-                let shadow = leave(ray, hit, lamp.dir);
-                // lighting: Emissive Voxels
-                let seen = trace(shadow);
-                if seen.hit && hit_in_box(shadow, seen, emitter_box(lamp.box)) {
-                    let over = select(toward + lamp.pdf, lamp.pdf, EMITTER_MODE == 2u || FAULT == FAULT_EMITTER_DOUBLE_COUNT);
-                    // lighting: Emissive Voxels
-                    light += throughput * colour * emission(lamp.material) * (toward / over);
+            // lighting: Leaf translucency
+            let leaf = transmission(hit.material) > 0.0;
+            let above = dot(lamp.dir, hit.normal) > 0.0;
+            if lamp.pdf > 0.0 && (above || leaf) {
+                var toward = bounce_pdf(normal, hit.normal, lamp.dir);
+                var transmitted = false;
+                if !above {
+                    // A foliage Material's diffuse transmission lobe from the far side (#402).
+                    // lighting: Leaf translucency
+                    toward = leaf_lobe(normal, hit.normal, lamp.dir, leaf) / PI;
+                    transmitted = true;
+                }
+                if toward > 0.0 {
+                    let shadow = leave(ray, hit, lamp.dir);
+                    // lighting: Leaf translucency
+                    let seen = trace_through(shadow, 3.4e38, frame.gi.w);
+                    if seen.hit.hit && hit_in_box(shadow, seen.hit, emitter_box(lamp.box)) {
+                        // A path that crossed foliage is found by this sample alone (bounce rays do
+                        // not pass through foliage); otherwise balance against the bounce sampling.
+                        let over = select(
+                            select(toward + lamp.pdf, lamp.pdf, EMITTER_MODE == 2u || FAULT == FAULT_EMITTER_DOUBLE_COUNT),
+                            toward / lamp.pdf,
+                            transmitted || seen.crossed > 0u,
+                        );
+                        // lighting: Emissive Voxels
+                        // lighting: Leaf translucency
+                        light += throughput * colour * emission(lamp.material) * over * seen.transmittance;
+                    }
                 }
             }
         }
