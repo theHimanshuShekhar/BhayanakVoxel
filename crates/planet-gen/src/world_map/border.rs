@@ -279,17 +279,10 @@ impl Warp {
             corners.iter().map(|c| c[a]).sum::<f64>() / corners.len() as f64
         });
         let moved = warped(self, center, size, &mut [None; SLOTS]);
-        let diameter = corners
-            .iter()
-            .map(|c| distance(std::array::from_fn(|a| c[a] - corners[0][a])))
-            .fold(0.0, f64::max);
-        let nearest = (corners
-            .iter()
-            .map(|c| distance(*c))
-            .fold(f64::INFINITY, f64::min)
-            - diameter)
-            .max(1.0);
-        let reach = 2.0 + 2.0 * diameter * diameter / nearest / VOXELS_PER_POINT;
+        // The projection to sea level bends the box by about its width squared over the
+        // radius (1e-5 of a lattice point for a brick); 0.01 covers that and the rounding at a
+        // lattice point's edge.
+        let margin = 0.01;
         let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for c in corners {
             let scale = self.sea / distance(*c);
@@ -300,7 +293,10 @@ impl Warp {
             }
         }
         let width: f64 = (0..3)
-            .map(|a| ((high[a] + reach).ceil() - (low[a] - reach).floor()).max(0.0))
+            .map(|a| {
+                let (lo, hi) = ((low[a] - margin).round(), (high[a] + margin).round());
+                (hi - lo).max(0.0)
+            })
             .sum();
         let rate: f64 = OCTAVES
             .iter()

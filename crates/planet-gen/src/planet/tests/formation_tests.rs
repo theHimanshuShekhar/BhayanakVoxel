@@ -423,6 +423,22 @@ fn the_highest_ground_and_the_sky_shortcuts_take_the_reach_of_a_kind_where_it_is
                     );
                 }
                 widened += usize::from(by_base && !claimed);
+            }
+        }
+    }
+    // And the sky above every reach is still claimed: a grid of bricks just under the Planet's
+    // highest ground, away from the face edges the warp's box reaches across.
+    let map = planet.map();
+    let size = map.size();
+    let margin = (map.warp().most(1.0) * f64::from(size)).ceil() as u32 + 4;
+    for face in 0..6 {
+        for j in (margin..size - margin).step_by(16) {
+            for i in (margin..size - margin).step_by(16) {
+                let d = map.texel_direction(face, i, j);
+                let at = d.map(|c| c * (f64::from(planet.max_radius()) - 1000.0));
+                let coord = VoxelCoord(at.map(|c| c.round() as i32)).brick();
+                let claimed = planet.air_below(0, coord);
+                assert!(is_air_below(&planet, 0, coord));
                 kept += usize::from(claimed);
             }
         }
@@ -456,12 +472,16 @@ fn the_reach_is_widened_only_where_the_kind_is_allowed() {
     let patch = adder(in_patches);
     let planet = with(&[&patch]);
     let map = planet.map();
+    // The warp's reach widens `Allowed::near`'s box by `warp.most(1.0)` (#362), in texels, and
+    // the margin includes the rounding at the texel's edge.
+    let reach = (map.warp().most(1.0) * f64::from(map.size())).ceil() as i32 + 3;
     let (mut same, mut near_allowed_differs) = (0, 0);
     for face in 0..6 {
-        for j in (4..map.size() - 4).step_by(9) {
-            for i in (4..map.size() - 4).step_by(9) {
-                let d = map.texel_direction(face, i, j);
-                let neighbourhood = (-3i32..=3).flat_map(|dj| (-3i32..=3).map(move |di| (di, dj)));
+        for j in (reach..map.size() as i32 - reach).step_by(9) {
+            for i in (reach..map.size() as i32 - reach).step_by(9) {
+                let d = map.texel_direction(face, i as u32, j as u32);
+                let neighbourhood =
+                    (-reach..=reach).flat_map(|dj| (-reach..=reach).map(move |di| (di, dj)));
                 let all_not = neighbourhood.clone().all(|(di, dj)| {
                     !in_patches(&map.texel(face, (i as i32 + di) as u32, (j as i32 + dj) as u32))
                 });

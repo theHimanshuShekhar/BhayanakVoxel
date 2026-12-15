@@ -2644,7 +2644,7 @@ mod tests {
         assert!(
             SPAWN_BIOMES.contains(
                 &biomes::table()
-                    .get(planet().map().sample(spawn).biome)
+                    .get(planet().biome_at(spawn, 1.0))
                     .name
                     .as_str()
             )
@@ -2693,7 +2693,7 @@ mod tests {
                     )
                 })
                 .filter(|(texel, point)| {
-                    spawn_biomes.contains(&texel.biome)
+                    spawn_biomes.contains(&planet.biome_at(*point, 1.0))
                         && SPAWN_ELEVATIONS.contains(&texel.elevation)
                         && planet.clear_of_caves(*point, SPAWN_REACH)
                         && planet.clear_of_formations(*point, SPAWN_REACH)
