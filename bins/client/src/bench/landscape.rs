@@ -230,14 +230,18 @@ fn read_png(path: &Path) -> Image {
     }
 }
 
-/// How many different colours there are in `rgba`, with each channel taken to 16 levels, of those
-/// that are at least 1% of its pixels.
-fn tones(rgba: &[u8]) -> usize {
+/// How many different colours there are in the box of `image`, with each channel taken to 16 levels,
+/// of those that are at least 1% of its pixels.
+fn tones(image: &Image, (x0, x1, y0, y1): (u32, u32, u32, u32)) -> usize {
     let mut counts = std::collections::HashMap::<[u8; 3], usize>::new();
-    for p in rgba.chunks(4) {
-        *counts.entry([p[0] >> 4, p[1] >> 4, p[2] >> 4]).or_default() += 1;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = ((y * image.width + x) * 4) as usize;
+            let p = &image.rgba[i..i + 3];
+            *counts.entry([p[0] >> 4, p[1] >> 4, p[2] >> 4]).or_default() += 1;
+        }
     }
-    let pixels = rgba.len() / 4;
+    let pixels = ((x1 - x0) * (y1 - y0)) as usize;
     counts.values().filter(|&&c| c * 100 >= pixels).count()
 }
 
@@ -257,15 +261,15 @@ fn mse(a: &Image, b: &Image) -> f64 {
     sum as f64 / f64::from(3 * a.width * a.height)
 }
 
-/// The most that the far sea's rows may alternate, in levels of luminance (0 to 255): a smooth sea has
-/// less than one, a frozen sea's per-Voxel ice variation is about 3.3, and the staircase of the sea's
-/// coarse Voxels, whose treads and risers mirrored two skies, had about twenty-six (#369, #392).
-const SEA_STRIPES_MAX: f64 = 5.0;
+/// The most that the far sea's rows may alternate, in levels of luminance (0 to 255): a smooth or
+/// frozen sea (each row averaged across its columns first) is under one, and the staircase of the
+/// sea's coarse Voxels, whose treads and risers mirrored two skies, had about ten (#369, #392).
+const SEA_STRIPES_MAX: f64 = 3.0;
 
 /// How much the sea alternates from one row to the next in the 20 km view, where it fills the corner
-/// at the lower left: the mean of the absolute second difference of the luminance down the columns
-/// 100 to 119 from row 262 to 287 (a smooth gradient's is near 0, stripes of two rows' period are
-/// twice their height).
+/// at the lower left: the mean of the absolute second difference of the row means of luminance over
+/// the columns 100 to 119 from row 262 to 287 (a smooth gradient's is near 0, stripes of two rows'
+/// period are twice their height; averaging across the row cancels single-Voxel ice variation).
 fn sea_stripes(image: &Image) -> f64 {
     let luma = |x: u32, y: u32| {
         let i = ((y * image.width + x) * 4) as usize;
@@ -274,15 +278,14 @@ fn sea_stripes(image: &Image) -> f64 {
             + f64::from(image.rgba[i + 2]))
             / 10.0
     };
+    let means: Vec<f64> = (262..=287)
+        .map(|y| (100..120).map(|x| luma(x, y)).sum::<f64>() / 20.0)
+        .collect();
     let mut sum = 0.0;
-    let mut count = 0.0;
-    for x in 100..120 {
-        for y in 262..286 {
-            sum += (luma(x, y) - 2.0 * luma(x, y + 1) + luma(x, y + 2)).abs();
-            count += 1.0;
-        }
+    for y in 0..means.len() - 2 {
+        sum += (means[y] - 2.0 * means[y + 1] + means[y + 2]).abs();
     }
-    sum / count
+    sum / (means.len() - 2) as f64
 }
 
 /// Boxes of open sea in the far view: `(x0, x1, y0, y1)`, clear of the sky, the limb and land, where
@@ -359,11 +362,15 @@ fn the_landscape_from_the_ground_500_m_and_20_km_matches_the_approved_images() {
         // The ground has relief and more than one kind of ground in it: the lower half of the view,
         // which is ground, has at least five different tones (the share of the sun on the faces
         // that the ground's steps show, and its Materials), at 16 levels a channel. The 20 km view
-        // is mostly the polar sea's uniform ice sheet, with land only at the corner (#392), so it
-        // has fewer tones than the two closer views.
-        let tones = tones(&image.rgba[image.rgba.len() / 2..]);
-        let min_tones = if *name == "20km" { 3 } else { 5 };
-        assert!(tones >= min_tones, "{name}: {tones} tones in the ground");
+        // is mostly the polar sea's uniform ice sheet (#392), so its land box is the corner where
+        // the land shows.
+        let region = if *name == "20km" {
+            (408, 432, 280, 288)
+        } else {
+            (0, image.width, image.height / 2, image.height)
+        };
+        let tones = tones(image, region);
+        assert!(tones >= 5, "{name}: {tones} tones in the ground");
         if *name == "20km" {
             let stripe = sea_stripes(image);
             assert!(
