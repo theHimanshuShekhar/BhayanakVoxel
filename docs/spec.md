@@ -259,7 +259,7 @@ A headless bot soak against the in-process server runs from M1a on (tick time an
 
 ## After the Vertical slice
 
-Decided 2026-11-11, and widened to PlanetSmith's scope on 2026-12-15. These are ordered but not designed. **The design spike** ([#398](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/398)), run with Opus right after the visual showcase and beside the optimisation pass, writes their ADRs and a roadmap of build tickets before saves (#62), the wire codec (#182) and M2 lock their formats: the entity model and its renderer path for moving, animated things, the server for 100 or more players, the solar system, boats and rockets, Waystones, Guilds and Claims, creatures and dangerous nights, and the goal chain.
+Decided 2026-11-11, and widened to PlanetSmith's scope on 2026-12-15. These are ordered but not designed. **The design spike** ([#398](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/398)), run with Opus right after the visual showcase and beside the optimisation pass, writes their ADRs and a roadmap of build tickets before saves (#62), the wire codec (#182) and M2 lock their formats: the entity model and its renderer path for moving, animated things, the server for 100 or more players, the solar system, boats and rockets, Waystones, Guilds and Claims, creatures and dangerous nights, the goal chain, and the player features of M7 (Graves and Homes, Exposure, Ruins).
 
 - **M6: Moving Pieces.** Doors and hatches, on Debris's moving bodies.
 - **M7: Survival and Tools.** Gathering, an inventory, health. A Tool is what a character holds; it owns the Brushes its holder can dig with, and replaces free Brush choice in Survival. Creative keeps free Brushes and Materials. Decided with the owner on 2026-11-28:
@@ -289,6 +289,26 @@ Decided 2026-11-11, and widened to PlanetSmith's scope on 2026-12-15. These are 
   - **Breaking behaviour** (felling, walls coming down, placed items breaking) is decided later. It works from the Voxels alone: Materials and connectivity, with unsupported parts falling as Debris (M3). The Planet keeps forgetting Pieces and Plants (ADR 0011).
   - **Creatures** (2026-12-15): wildlife and hostile creatures, and dangerous nights. They need an entity model, which does not exist yet; the design spike makes it.
   - **An authored chain of goals** gates the rocket and the other Planets (2026-12-15). The spike writes it.
+  - **Player features** (2026-12-15, after what most Minecraft modpacks carry; terms in `CONTEXT.md`):
+    - **Recipe book**, built in. In Survival it shows unlocked recipes, and locked ones as hints naming what unlocks them. Once a Material has been in the player's Ledger, it also shows where that Material is found and which Tool and tier digs it. Creative shows everything.
+    - **Map:** the Zoom is the map, with no separate map screen and no fog of war. **Pins** are named and coloured, the player's own unless shared with their Guild, and one drops where a player dies.
+      - An always-on **compass strip** shows heading to the north pole, Pins, activated Waystones and Guild-mates; latitude, longitude and altitude sit on a toggle.
+      - A corner **minimap** is drawn from the World map and the Edits, not path traced.
+    - **Pack:** worn, crafted in tiers, small at the start. It caps the Ledger as one total of litres (not weight, not per Material) and sets the item slots.
+      - A **Container can be carried** whole with what it holds: slower, no Tool in hand.
+      - **A sort key** sorts the slots. **Deposit nearby** sends litres and Pieces to Containers within a few metres that already hold them, only those the player or their Guild may open. No networked storage.
+    - **Death** (Survival): everything in the Ledger and slots goes into a **Grave** at the nearest safe open spot, marked by the death Pin; the Pack stays on.
+      - A Grave lasts until it is emptied. Its owner and their Guild can open it at first, then anyone after a while (a server setting).
+      - The player comes back at their **Home** (a bed, or an activated Waystone chosen as Home), or at the Spawn without one.
+      - No other penalty. Creative players cannot die.
+    - **Needs:** health, a gentle hunger, and **Exposure**: cold, heat and a lack of air in harsh Biomes and on hostile Planets, kept off by clothing, suits and shelter. Exposure is a rung of the goal chain on the way to the Rocket.
+    - **HUD:** minimal and fading. Bars show while they change or run low; the compass strip and minimap stay; one key hides everything.
+      - A small, always-on **look-at label** names what the player aims at: its Material or Plant, the Tool and tier that digs it, and whose Container, Grave or Claim it is.
+    - **Ruins:** dense and of many kinds (towers, camps, cave shrines, empty villages, alien sites on other Planets), each kind tied to Biomes and Planets. They are made from Ruin kinds fitted to the ground by placement rules, as forgotten Voxels like Plants; only their loot Containers and Waystones keep a record (ADR 0011).
+      - A Ruin holds progress on the goal chain (Recipe book unlocks, rare Materials), often a Waystone, and modest loot.
+      - No NPCs: Ruins are abandoned, and creatures are the only life.
+      - A Ruin shows in the Zoom from the start, but is marked and named only once the player or their Guild has been near it.
+      - Dense Ruins are much content and generator work per brick; the spike sizes both.
 - **M8: Solar system** (2026-12-15). One sun and 4 to 7 Planets a save, each 50 to 200 km in radius, varied by the seed: temperate, desert, ice, ocean, volcanic, alien.
   - **Moons:** a Moon is a Planet that orbits another Planet. It uses the same generator and rules, is near 50 km, and counts among the 4 to 7. The home Planet has a real Moon a player can fly to, and the night's Moon light comes from it. Other Planets may have Moons.
   - **Motion:** every Planet spins, so day and night are its rotation, and follows a circular orbit on rails computed from the World clock. It is deterministic, so every client agrees. How the World clock's one time of day becomes the rotation, the spike decides.
