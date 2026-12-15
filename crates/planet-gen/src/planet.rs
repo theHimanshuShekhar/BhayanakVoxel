@@ -52,8 +52,21 @@ pub use crystals::{
 
 use brick_store::{
     BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VOXELS_PER_METRE, VoxelCoord,
-    WaterEntry,
+    VoxelMask, WaterEntry,
 };
+
+/// Adds Voxel `at` (its index in the brick) to `material`'s mask in `masks`, keeping the
+/// Materials in first-use order so that filling them preserves the brick's palette order.
+fn add_mask(masks: &mut Vec<(Material, VoxelMask)>, at: usize, material: Material) {
+    let mask = match masks.iter_mut().find(|(m, _)| *m == material) {
+        Some((_, mask)) => mask,
+        None => {
+            masks.push((material, [0; 8]));
+            &mut masks.last_mut().expect("just pushed").1
+        }
+    };
+    mask[at / 64] |= 1 << (at % 64);
+}
 
 pub use crate::SOIL;
 use crate::biomes::{self, BiomeId};
@@ -1265,6 +1278,7 @@ impl Planet {
     fn carve(&self, samples: &Samples, carvers: &[Carver], brick: &mut Brick) {
         let half = (samples.size - 1.0) / 2.0;
         let mut cache = None;
+        let mut clear = [0u64; 8];
         for z in 0..8 {
             for y in 0..8 {
                 for x in 0..8 {
@@ -1272,11 +1286,13 @@ impl Planet {
                     if brick.get(local).is_some()
                         && self.carved(samples.at(local), half, carvers, &mut cache)
                     {
-                        brick.set(local, None);
+                        let at = usize::from(x) | usize::from(y) << 3 | usize::from(z) << 6;
+                        clear[at / 64] |= 1 << (at % 64);
                     }
                 }
             }
         }
+        brick.clear(&clear);
     }
 
     /// Gives the Voxels of `brick`, sampled at `samples`, that are exposed the Material at the
@@ -1285,6 +1301,7 @@ impl Planet {
         let size = samples.size;
         // Solidity as sampled, which the Materials set below leave as it is.
         let solid = brick.clone();
+        let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
         for z in 0..8 {
             for y in 0..8 {
                 for x in 0..8 {
@@ -1313,10 +1330,14 @@ impl Planet {
                         }
                     });
                     if exposed && let Some(surface) = self.top_within(point, size, cache) {
-                        brick.set(local, Some(surface));
+                        let at = usize::from(x) | usize::from(y) << 3 | usize::from(z) << 6;
+                        add_mask(&mut masks, at, surface);
                     }
                 }
             }
+        }
+        for (material, mask) in masks {
+            brick.fill(&mask, material);
         }
     }
 

@@ -227,7 +227,11 @@ impl Mixed {
             return;
         }
         let new_len = packed_len(count + 1, self.bits);
-        self.indices.resize(new_len, 0);
+        if new_len > self.indices.len() {
+            self.indices
+                .reserve_exact(new_len - self.indices.len());
+            self.indices.resize(new_len, 0);
+        }
         for r in (rank..count).rev() {
             let value = read_packed(&self.indices, self.bits, r);
             write_packed(&mut self.indices, self.bits, r + 1, value);

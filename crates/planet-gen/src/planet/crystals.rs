@@ -53,7 +53,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use brick_store::Material;
+use brick_store::{Material, VoxelMask};
 
 use super::*;
 use crate::caves::{Dice, ROUGHNESS};
@@ -991,6 +991,7 @@ impl Planet {
             return;
         }
         // Clusters are tried in the order of the cubes and of the cube's list, which is fixed.
+        let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
         for z in 0..8 {
             for y in 0..8 {
                 for x in 0..8 {
@@ -1000,10 +1001,14 @@ impl Planet {
                     }
                     let point = samples.at(local);
                     if let Some(cluster) = near.iter().find(|c| c.depth(point) >= 0.0) {
-                        brick.set(local, Some(cluster.material));
+                        let at = usize::from(x) | usize::from(y) << 3 | usize::from(z) << 6;
+                        add_mask(&mut masks, at, cluster.material);
                     }
                 }
             }
+        }
+        for (material, mask) in masks {
+            brick.fill(&mask, material);
         }
     }
 

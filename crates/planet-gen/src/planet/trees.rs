@@ -63,7 +63,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use brick_store::{Material, VOXELS_PER_METRE};
+use brick_store::{Material, VOXELS_PER_METRE, VoxelMask};
 
 use super::crystals::{dot, minus, plus, unit};
 use super::*;
@@ -2289,6 +2289,8 @@ impl Planet {
             .collect();
         let mut live = Vec::new();
         let mut claimed = [None; 512];
+        let mut occupied = brick.solid_mask();
+        let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
         for &tree in &near {
             tree.shapes_in(low, high, size, &mut live);
             if live.is_empty() {
@@ -2320,7 +2322,9 @@ impl Planet {
                         for x in sx.0..=sx.1 {
                             let at = (x + 8 * y + 64 * z) as usize;
                             let local = [x as u8, y as u8, z as u8];
-                            if claimed[at].is_some() || brick.get(local).is_some() {
+                            if claimed[at].is_some()
+                                || occupied[at / 64] >> (at % 64) & 1 != 0
+                            {
                                 continue;
                             }
                             let p = samples.at(local);
@@ -2340,8 +2344,12 @@ impl Planet {
                 let local = [(at & 7) as u8, (at >> 3 & 7) as u8, (at >> 6) as u8];
                 let covered = |above| covered_by_other(&near, tree, above, size);
                 let material = tree.with_snow(&live, samples.at(local), size, claim, &covered);
-                brick.set(local, Some(material));
+                add_mask(&mut masks, at, material);
+                occupied[at / 64] |= 1 << (at % 64);
             }
+        }
+        for (material, mask) in masks {
+            brick.fill(&mask, material);
         }
     }
 
