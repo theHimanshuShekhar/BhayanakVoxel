@@ -351,7 +351,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (5, [200000, 200000, 200000], Solid, 0xd97e511494bfdb25),
     // The same river and lake from level 3 and level 6, where a coarse Voxel the river crosses
     // takes the water Material (#266): the river is 5 m wide, over 1/8 of a Voxel up to level 9.
-    // The level 6 brick is over the river's wider skirt of generator 20 (#389, #334): its ground
+    // The level 6 brick is over the river's wider skirt of generator 21 (#389, #334): its ground
     // and water at the junction changed, the level 3 brick did not.
     (3, [609260, -510791, -98871], Mixed, 0xde13561ae8b46459),
     (6, [609260, -510791, -98871], Mixed, 0xbb71516807780758),

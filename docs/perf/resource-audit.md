@@ -1096,3 +1096,17 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
 - **Coarse levels:** `Kind::seen_at(size)` leaves the standing kinds out of every brick above level 10: a level-15 brick's box is millions of the cliffs' 200 m cubes, and asking was minutes a golden test (`golden_coarse_brick_hashes`); now 0.2 s, the same hashes. The cliffs and the arch fins are asked through level 10 by the volume of the biggest slab or fin (`size³` against its bounding box), keeping the normal 1.5× rule.
 - **Not cheap, on the follow-up list (owner decides):** the arches' cost per brick (16 boxes a band, each a `Shape::value`; a bound per piece before the pieces would cut it); the cliffs' 27 cubes of 200 m a level-0 brick (a lattice of 200 m with an overhang of 200 m: a cube of 400 m would take 8); the Allowed scans are 0.38 to 0.39 s of the Planet's build that could be cut by reading the map's texels in rows once for all four kinds instead of once for each.
 
+
+## Rivers at the junctions and the cliff test (#389, #334 items 1 and 2)
+
+What the river junction cap and the slope-limited skirts cost. One thread, `gen_cost --stride 4 --runs 3`, the river set built alone, back to back on the dev box at a load of 2.0 to 2.3, release, the 2048² map of the client's seed:
+
+| | main (generator 20) | head (generator 21) |
+|---|---|---|
+| river set, median µs a brick | 21.99 (21.94, 21.99, 22.52) | 22.70 (22.59, 22.70, 23.03) |
+| bricks / decided by bounds | 2 160 918 / 88.9% | 2 160 918 / 88.9% |
+| water entries / entry µs a brick | 20 621 / 0.032 | 20 754 / 0.031 |
+| scan µs a brick | 0.34 | 0.36 |
+
+- **The +0.7 µs a brick (+3.2%)** is the wider interval (`rise` includes the detail's range over the hull) and the second pass over the channels in `Near::shape` for the junction cap, the lake rim and the blended water levels; the bricks and the share decided by bounds are identical, and no budget is changed (the river set is read, not gated). The spawn ring and the other sets were not re-measured for this ticket.
+- **Left for later:** #334 items 3 and 4 (the Spawn's coarse levels 11–17 and the river-sampling bricks' per-column evaluation, cull and `wet` bit). The cliff test and the bounds proofs were run (12 295 profiles, 0 cliffs, 0 walls, 0 deep; bounds hold at levels 0 to 8 and over the hashed boxes); the hashes are the same at 1, 4 and all threads.
