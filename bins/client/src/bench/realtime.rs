@@ -5561,16 +5561,21 @@ mod tests {
     /// to hold. It is in `.github/real-thread-tests.txt`, and does
     /// not gate.
     ///
-    /// The catch-up after the Still hold is a completion check, not a bound: its cap is the short
-    /// script's 120 s. Measured on the loaded 12-thread dev box (4 copies of this test at once,
-    /// other agents' tests and compilers running; each test took 180 s of wall time against 74 s
-    /// alone), `catch_up.seconds` was 0.02 to 3.7 s and `before_hold.waited_s` 1.6 to 4.6 s over
-    /// the runs. CI's full Windows and Ubuntu real-thread jobs had it still unsettled at the old
-    /// 20 s cap (for example job 152553024630 and run 49513966136): the margin leaves the slow
-    /// loaded runner room without letting a catch-up that never finishes pass.
+    /// The catch-up after the Still hold and the wait before it are completion checks, not bounds:
+    /// both caps are 120 s in this test. Measured on the loaded 12-thread dev box (4 copies of this
+    /// test at once, other agents' tests and compilers running; each test took 180 s of wall time
+    /// against 74 s alone), `catch_up.seconds` was 0.02 to 3.7 s and `before_hold.waited_s` 1.6 to
+    /// 4.6 s over the runs; in a 10-copy run with the same box load the wait went past the game's
+    /// 12 s `CATCH_UP_CAP` (hit_cap true, 29 Voxels of lag left), so the test sets the world's cap
+    /// to 120 s and the game keeps 12 s. CI's full Windows and Ubuntu real-thread jobs had the
+    /// catch-up after the hold still unsettled at the old 20 s cap (for example job 152553024630
+    /// and run 49513966136): the margin leaves the slow loaded runner room without letting a
+    /// catch-up that never finishes pass.
     #[test]
     fn the_real_time_run_on_the_test_planet_completes_with_every_path_and_field() {
-        let built = build_test(&GenHooks::default()).expect("the test Planet builds");
+        let cap = Duration::from_secs(120);
+        let mut built = build_test(&GenHooks::default()).expect("the test Planet builds");
+        built.world.set_catch_up_cap(cap);
         let d0 = built.setup.d0;
         let run = one_run(
             built,
@@ -5607,7 +5612,7 @@ mod tests {
             still.before_hold.lag_when_held_voxels < crate::world::CAUGHT_UP_LAG,
             "{still:?}"
         );
-        assert!(still.before_hold.waited_s < crate::world::CATCH_UP_CAP.as_secs_f64());
+        assert!(still.before_hold.waited_s <= cap.as_secs_f64(), "{still:?}");
         // The crossing took the horizon cap off and on again (#213).
         let crossing = run.paths.iter().find(|p| p.name == "sea-level crossing");
         assert!(crossing.is_some_and(|p| p.cap_flips >= 2), "{crossing:?}");
