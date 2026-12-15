@@ -1073,3 +1073,42 @@ What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB
 - **Not cheap, on the follow-up list (owner decides):**
   - **Tighter bounds for the trees' pre-check**: the ridged layer's `REACH` is the sum of the strongest preset's amplitudes (72.1 m); the plants' bounds could read the preset's own (the `mild` and `medium` ones are 16 m and 47 m) or, better, the amplitude at the slope and height of the box (the layer's strength is 0 below a slope of 0.03 and a height of 100 m), which would take back most of the +7% on gentle ground. Not done: it changes what a box says it holds and so needs ADR 0012's proof again.
   - **The thermal pass's extra 1.2 s** (2.2 s on the low end): not profiled, no idea yet whether it can be cut; the pass keeps 10 to 12 CPUs busy, so the cost is work and not idle threads.
+
+## Leaf translucency (#402)
+
+What it costs, and what is not cheap. This is a Materials and renderer change only: the generator's
+output, `GENERATOR_VERSION`, the goldens and the determinism hashes do not move. The 4090's
+`passes[shadows]`, `passes[gi]` and `passes[primary]` on both profiles are the benchmark job's
+(`needs-benchmark`); nothing here was measured on a GPU that is not lavapipe.
+
+- **CPU:** none new. The shadow-ray depth is one word of the frame uniform (`frame.gi.w`), read
+  from `machine::profile()` with the clouds' `MachineClass` pattern (`leaf_transmission_depth`):
+  4 at the floor (the low-end profile and the compute tracer without ray queries), 6 in the middle,
+  8 at the ceiling (12 threads and 24 GiB with ray queries). The worst-case error of the bound is
+  `T_max^D` of the direct light behind more foliage than the bound, where `T_max = 0.30` is the
+  largest foliage transmission: 0.81% at the floor and 0.0066% at the ceiling, inside ADR 0005's
+  1% rule and in its bias ledger. Both views read the same word, so they agree at every machine.
+- **GPU, each shadow ray through foliage:** a foliage Voxel is crossed by finding its exit face
+  (`hit_exit_t`, the level-0 box rebuilt from the hit's level) and starting the next walk just past
+  it (`advance_ray`), losing the Material's `transmission` per Voxel. A shadow ray that hits no
+  foliage is the old single walk plus one table read (`materials[2].w`); a ray through `k` foliage
+  Voxels pays `k + 1` walks, up to the machine's bound. On the hardware backend `occluded` runs the
+  same pass-through over nearest-hit ray queries (`occluded_any_hit` in `trace_hw.wgsl`); emitters
+  and the Reference's next-event samples use the same `trace_through` walk, so no new pass or
+  buffer exists. The leaf lobe itself is a cosine and two `max`es.
+- **Memory:** none. The Material record stays four `vec4`s (the transmission lives in record 2's
+  unused `w`), the frame uniform is unchanged in size, and no scene buffer or texture grew.
+- **Follow-ups (not cheap), with what is known:**
+  - **A shadow ray through foliage restarts the walk per leaf Voxel** (up to 4 walks at the floor
+    and 8 at the ceiling), and every `shadows`/`gi` landing ray that meets a crown pays it. A
+    continuation walk that skips the per-level clipping and region search between leaves would
+    take the cost down to one walk; not done here to keep the sparse-brick work (#380) and the
+    brick-fetch functions untouched. The 4090's `shadows` and `gi` p95 record whether it matters.
+  - **Indirect transmission and sky transmission through leaves are not in the shared model.**
+    Both views sample direct sun and emitters through a leaf, and both stop bounce and sky rays at
+    the first leaf; the shared model is exact for that (ADR 0005's "Leaf translucency" row). A
+    full thin-leaf BSDF for indirect paths is a later extension; it would double the bounce work
+    in a forest and needs its own depth bound.
+  - **The coarse levels treat a coarse foliage Voxel as one leaf layer.** A level-L Voxel loses
+    one `transmission` rather than one per level-0 Voxel inside it, matching the LOD's view of a
+    crown as one volume; a per-level depth would change the look at distance and is not done.
