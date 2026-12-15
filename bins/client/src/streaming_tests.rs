@@ -1859,6 +1859,10 @@ fn a_panic_on_the_scene_thread_is_a_panic_on_the_frame_thread_not_a_wait() {
 /// and paste it. In release each is held to a few milliseconds; a build that is not optimised only
 /// runs it, with a smaller Brush. `-- --nocapture` prints them. The ghost, which is made again
 /// after a click (its plan, and its outline from the masks), is held to the same few milliseconds.
+///
+/// The frames' waits for an Edit can expire under load before the scene thread has packed it, so
+/// the end of each Edit's frames waits for the scene thread: the next camera gap is then measured
+/// on the scene with the previous Edit in it. Twenty loaded runs passed 20 of 20.
 #[test]
 fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_with_every_wait() {
     use crate::tool::Tool;

@@ -1134,7 +1134,7 @@ impl World {
     }
 
     /// Sets how long a Still view waits for the scene to reach the camera, instead of
-    /// [`CATCH_UP_CAP`]: for a test on a loaded runner.
+    /// [`CATCH_UP_CAP`]: the real-time smoke test's margin on a loaded runner.
     #[cfg(test)]
     pub fn set_catch_up_cap(&mut self, cap: std::time::Duration) {
         self.catch_up_cap = cap;

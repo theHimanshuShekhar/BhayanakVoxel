@@ -122,10 +122,9 @@ impl Script {
     }
 
     /// The smoke test, on the test Planet: the same paths for a second or two each. Its
-    /// `settle_cap` is the same 120 s as the measurement's: the smoke test asserts no time bound
-    /// ([`the_real_time_run_on_the_test_planet_completes_with_every_path_and_field`]), and a
-    /// loaded CI runner once had the catch-up after the Still hold still unsettled at the old
-    /// 20 s cap (see the test's doc comment).
+    /// `settle_cap` is the full script's 120 s: the smoke test's Still catch-up is a completion
+    /// check, not a time bound, and a loaded runner needs the margin (see the real-time test's doc
+    /// comment).
     pub fn short() -> Self {
         Self {
             flight: Duration::from_secs(1),
@@ -5570,7 +5569,7 @@ mod tests {
     /// to 120 s and the game keeps 12 s. CI's full Windows and Ubuntu real-thread jobs had the
     /// catch-up after the hold still unsettled at the old 20 s cap (for example job 152553024630
     /// and run 49513966136): the margin leaves the slow loaded runner room without letting a
-    /// catch-up that never finishes pass.
+    /// catch-up that never finishes pass. Twenty copies at once passed 20 of 20.
     #[test]
     fn the_real_time_run_on_the_test_planet_completes_with_every_path_and_field() {
         let cap = Duration::from_secs(120);
