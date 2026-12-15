@@ -1,5 +1,7 @@
 # A 320 km Planet with a coarse world map
 
+> **Superseded in part by [ADR 0015](0015-100-km-planets-50-200-km-per-save.md) (radius), 2026-12-15:** the home Planet is 100 km in radius, and every Planet's radius is drawn per save between 50 and 200 km. Continent size, peak height and the Climate's bands scale gently with the radius, and "There is no travel aid" gives way to Waystones on the same Planet. The rest of this ADR stands.
+
 Status: accepted, 2026-11-10 (the plan review, #165). Amended 2026-11-14, 2026-11-26, 2026-11-29 and 2026-12-02, below.
 
 The Planet's radius is 320 km, twenty times the 16 km of [Choose Voxel size & Planet radius](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/8). This supersedes that radius, and the sentence in ADR 0007 that let it stand; the Voxel stays 5 cm. It was decided in the plan review of 2026-11-10. A 16 km Planet is crossed in half an hour of flying and shows a horizon 250 m away from the ground; at 320 km the horizon is about 1.1 km away, the surface is 1.3 million km², and the view from orbit is of a world and not of a hill.

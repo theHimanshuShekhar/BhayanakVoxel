@@ -59,10 +59,12 @@ pub use caves::Tube;
 /// 19 grows the ground cover and undergrowth (#273): clumps of grass tufts, flowers, ferns, bushes,
 /// shrubs and mushrooms in the air of the bricks of levels 0 to 2, from the Biomes' `cover` in
 /// `biomes.toml`, and nine Materials for them.
-/// 20 warps the Biomes' borders (#362): a column's Biome is picked at a place that a noise of four
+/// 20 stands spires, sea stacks, arches and leaning cliffs on the ground where the Biome rows list
+/// them (#302): added Formations of the #297 interface, and the Spawn is clear of them.
+/// 21 warps the Biomes' borders (#362): a column's Biome is picked at a place that a noise of four
 /// octaves, from 6.5 km cells down to 100 m, moves the point to, so that a border is an irregular
 /// line and not the stair of the world map's texels (`world_map::border`).
-pub const GENERATOR_VERSION: u32 = 20;
+pub const GENERATOR_VERSION: u32 = 21;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
