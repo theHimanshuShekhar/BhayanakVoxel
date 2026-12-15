@@ -3073,6 +3073,42 @@ mod tests {
     }
 
     #[test]
+    fn the_spawn_falls_back_step_by_step_and_always_exists() {
+        // Every land texel forced to the Range family at 100 m: no valley or plains land is
+        // in the height band, so step 2 (no Biome) is used and the Spawn is still on land.
+        let mut map = WorldMap::with_radius(SEED, 64, TEST_RADIUS);
+        for texel in &mut map.texels {
+            if texel.elevation >= SEA_LEVEL {
+                texel.family = Family::Range;
+                texel.elevation = units(100.0) as i16;
+            }
+        }
+        let map = install_spawn(map, 4);
+        assert_eq!(map.spawn().step, SpawnStep::NoBiome);
+        assert!(map.elevation_at(map.spawn().direction) >= 0.0);
+
+        // Every land texel at 500 m, above the height band: step 3 (no height band), on land.
+        let mut map = WorldMap::with_radius(SEED, 64, TEST_RADIUS);
+        for texel in &mut map.texels {
+            if texel.elevation >= SEA_LEVEL {
+                texel.elevation = units(500.0) as i16;
+            }
+        }
+        let map = install_spawn(map, 4);
+        assert_eq!(map.spawn().step, SpawnStep::NoHeight);
+        assert!(map.elevation_at(map.spawn().direction) >= 0.0);
+
+        // A map with no land at all: the highest ground (step 5).
+        let mut map = WorldMap::with_radius(SEED, 64, TEST_RADIUS);
+        for texel in &mut map.texels {
+            texel.elevation = -units(100.0) as i16;
+        }
+        let map = install_spawn(map, 4);
+        assert_eq!(map.spawn().step, SpawnStep::Highest);
+        assert!(map.spawn().direction.iter().all(|c| c.is_finite()));
+    }
+
+    #[test]
     fn stepping_across_a_cube_edge_lands_beside_the_texel_and_can_be_undone() {
         let size = 16;
         let spacing = 2.0 / f64::from(size);

@@ -519,15 +519,20 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 15 (the stand's levels 1 to 3 are 1512, 1587 and 1566 and the walk's level 3 is 1538 with the bounds of the lattice box and the expansion, 1513, 1588, 1568 and 1539 before them: the region's extent is from the bounds of the ring's heights, which are tighter, and the Voxels of every non-uniform brick are the same, #295; the gradient octaves and the ridged layer of #295, which move the counts of levels 0 to 9 and leave those from level 10 up; before it generator 14's blended Biomes, #294; of generator 13: the climate and the Biome table of #293 change most levels, and the Spawn is another, clear of water now (its Spawn's counts moved again with it); before it, generator 11's rivers and lakes of #292 change one brick of the stand at level 6, 1636 to 1635, where the coarse tint and the carved gorge move a Voxel's solidity or a bound; the walk's levels 5 and 6, 1574 and 1613, are 1573 and 1612; that was the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
+    // The counts are those of the test Planet's ground of generator 20 (#296's Spawn, the temperate
+    // valley with a range in sight: the Spawn moved, so every level's count is another); before
+    // that of generator 15 (the stand's levels 1 to 3 were 1512, 1587 and 1566 and the walk's
+    // level 3 was 1538 with the bounds of the lattice box and the expansion, 1513, 1588, 1568 and
+    // 1539 before them: the region's extent is from the bounds of the ring's heights, which are
+    // tighter, and the Voxels of every non-uniform brick are the same, #295; the gradient octaves and the ridged layer of #295, which move the counts of levels 0 to 9 and leave those from level 10 up; before it generator 14's blended Biomes, #294; of generator 13: the climate and the Biome table of #293 change most levels, and the Spawn is another, clear of water now (its Spawn's counts moved again with it); before it, generator 11's rivers and lakes of #292 change one brick of the stand at level 6, 1636 to 1635, where the coarse tint and the carved gorge move a Voxel's solidity or a bound; the walk's levels 5 and 6, 1574 and 1613, are 1573 and 1612; that was the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1357, 1512, 1587, 1566, 1572, 1532, 1540, 1570, 1552, 1554, 1670, 1568, 1521, 1545, 417, 0,
+        1339, 1593, 1609, 1587, 1619, 1607, 1623, 1621, 1632, 1598, 1664, 1621, 1600, 1551, 413, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1881, 1547, 1492, 1538, 1545, 1575, 1607, 1576, 1549, 1554, 1670, 1568, 1521, 1545, 417, 0,
+        1901, 1542, 1556, 1585, 1606, 1635, 1606, 1628, 1630, 1598, 1664, 1621, 1600, 1551, 413, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
