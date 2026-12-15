@@ -497,7 +497,9 @@ walk_through = false
     #[test]
     fn foliage_transmits_and_every_other_material_is_opaque() {
         let table = MaterialTable::built_in();
-        for name in [
+        // Every foliage and ground-cover Material of `trees.rs`'s LEAF_MATERIALS and
+        // COVER_MATERIALS, and no other Material, transmits.
+        let foliage = [
             "leaves",
             "conifer needles",
             "jungle leaves",
@@ -513,25 +515,22 @@ walk_through = false
             "mushroom stem",
             "red cap",
             "brown cap",
-        ] {
-            let t = table.by_name(name).unwrap().transmission;
-            assert!(t > 0.0 && t <= 0.30, "{name}: transmission {t}");
+        ];
+        for def in table.defs() {
+            let should = foliage.contains(&def.name.as_str());
+            if should {
+                assert!(
+                    def.transmission > 0.0 && def.transmission <= 0.30,
+                    "{}: transmission {}",
+                    def.name,
+                    def.transmission
+                );
+            } else {
+                assert_eq!(def.transmission, 0.0, "{}", def.name);
+            }
         }
-        for name in [
-            "rock",
-            "soil",
-            "grassy soil",
-            "dry grass",
-            "moss",
-            "bark",
-            "wood",
-            "cactus",
-            "snow",
-            "water",
-            "clear glass",
-            "crystal blue",
-        ] {
-            assert_eq!(table.by_name(name).unwrap().transmission, 0.0, "{name}");
+        for name in foliage {
+            assert!(table.by_name(name).is_some(), "{name} is in the table");
         }
         // The largest transmission bounds the shadow-ray depth cap's error (ADR 0005).
         let most = table

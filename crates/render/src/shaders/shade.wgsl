@@ -154,22 +154,40 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
         // the far side of its face, through the leaf (leaf_lobe, #402), so its rays are always cast.
         // lighting: Sun and shadows
         let reach = sqrt(max(1.0 - frame.sun.w * frame.sun.w, 0.0));
-        // lighting: Leaf translucency
-        let centre_lobe = leaf_lobe(normal, hit.normal, sun_dir, leaf);
+        let diffuse = max(centre, 0.0);
         let rays = max(frame.light.w, 1u);
+        var seen = 0u;
         var through = 0.0;
         var lit = 0.0;
-        for (var k = 0u; (leaf || select(centre_lobe > 0.0, centre > -reach, per_sample)) && k < rays; k++) {
+        for (var k = 0u; (leaf || select(diffuse > 0.0, centre > -reach, per_sample)) && k < rays; k++) {
             // lighting: Sun and shadows
             let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, sun_sample(id.xy, frame.light.x * rays + k));
-            // lighting: Leaf translucency
-            let lobe = leaf_lobe(normal, hit.normal, to_sun, leaf);
-            if lobe > 0.0 {
+            let facing = dot(normal, to_sun);
+            // The opaque path is unchanged from #52/#55 (the centre-cosine switch keeps its
+            // original counting); a foliage Material's lobe is the diffuse back-side one too
+            // (#402), and one transmittance check serves both.
+            var shoot = false;
+            var lobe = 0.0;
+            if leaf {
+                // lighting: Leaf translucency
+                lobe = leaf_lobe(normal, hit.normal, to_sun, true);
+                shoot = lobe > 0.0;
+            } else if dot(hit.normal, to_sun) > 0.0 && (facing > 0.0 || !per_sample) {
+                shoot = true;
+                lobe = max(facing, 0.0);
+            }
+            if shoot {
+                // lighting: Sun and shadows
                 // lighting: Leaf translucency
                 let vis = occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w);
                 if vis > 0.0 {
-                    lit += lobe * vis;
-                    through += vis;
+                    if leaf {
+                        lit += lobe * vis;
+                        through += vis;
+                    } else {
+                        seen += 1u;
+                        lit += lobe;
+                    }
                 }
             }
         }
@@ -177,7 +195,11 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
         let own = lit / (0.5 * (1.0 + frame.sun.w) * f32(rays));
         // lighting: Sun and shadows
         // lighting: Leaf translucency
-        let legacy = centre_lobe * through / f32(rays);
+        let legacy = select(
+            diffuse * f32(seen) / f32(rays),
+            leaf_lobe(normal, hit.normal, sun_dir, true) * through / f32(rays),
+            leaf,
+        );
         // lighting: Sun and shadows
         weight = select(legacy, own, per_sample);
     }
