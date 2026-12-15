@@ -776,7 +776,10 @@ pub(super) fn test_planet_with(
     }
     // The stepped run and its counts pin the water tier: the floor (ADR 0014), whatever machine
     // it runs on, as the cloud goldens pin theirs.
-    let mut planet = Planet::new(map).with_water_reach(render::WaterTier::FLOOR.depth());
+    // The ground these tests were fitted to: without the standing Formations (#302), whose rule moves
+    // the test Planet's Spawn off a cliff coast. The tour and the Planet tests have them.
+    let mut planet =
+        Planet::without_standing_kinds(map).with_water_reach(render::WaterTier::FLOOR.depth());
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }

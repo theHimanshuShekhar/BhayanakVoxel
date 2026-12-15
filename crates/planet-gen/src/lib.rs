@@ -59,7 +59,9 @@ pub use caves::Tube;
 /// 19 grows the ground cover and undergrowth (#273): clumps of grass tufts, flowers, ferns, bushes,
 /// shrubs and mushrooms in the air of the bricks of levels 0 to 2, from the Biomes' `cover` in
 /// `biomes.toml`, and nine Materials for them.
-pub const GENERATOR_VERSION: u32 = 19;
+/// 20 stands spires, sea stacks, arches and leaning cliffs on the ground where the Biome rows list
+/// them (#302): added Formations of the #297 interface, and the Spawn is clear of them.
+pub const GENERATOR_VERSION: u32 = 20;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
