@@ -36,8 +36,8 @@ struct CloudU {
     cfg: vec4<u32>,
     // The frame, the block (2 or 4), the light march's steps, the most steps on a ray's segment.
     run: vec4<u32>,
-    // The step's growth per metre of distance, the range of the detail erosion in metres, then two
-    // unused.
+    // The step's growth per metre of distance, the range of the detail erosion in metres, the
+    // distance along a ray a lit sample's light is reused (0: none), then unused.
     march: vec4<f32>,
     // Two layers: base, top, cover, kind (0 cumulus, 1 deck, 2 cirrus, 3 tower, 4 sea); then the
     // extinction per metre at density 1, the weather map's cell in metres, then two unused.
@@ -688,6 +688,8 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>,
                 skip = select(min(skip * 1.4, 3.0), min(skip * 1.2, 1.5), puffy);
                 t_empty = t;
                 was_empty = true;
+                // A new cloud body gets its own light: do not carry one across the gap.
+                t_od = -1.0e9;
                 t += step * skip;
                 continue;
             }

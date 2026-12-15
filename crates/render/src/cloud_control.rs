@@ -165,10 +165,14 @@ pub(crate) fn steps_for(block: u32) -> (u32, u32) {
 }
 
 /// How far along a ray a lit sample's optical depth towards the light is reused by the samples after it, in
-/// metres (0: none): the quarter-resolution march of the floor lights a run of close samples of a puff's
-/// surface (the fine strides there) once, and the tiers above light every one.
-pub(crate) fn light_reuse_for(block: u32) -> f32 {
-    if block >= 4 { LIGHT_REUSE_M } else { 0.0 }
+/// metres (0: none): only the floor tier (`CloudTier::FLOOR`) lights a run of close samples of a puff's
+/// surface (the fine strides there) once; every tier above it lights each sample.
+pub(crate) fn light_reuse_for(tier: &CloudTier) -> f32 {
+    if *tier == CloudTier::FLOOR {
+        LIGHT_REUSE_M
+    } else {
+        0.0
+    }
 }
 
 /// The floor's reach of a lit sample (see [`light_reuse_for`]).
@@ -617,6 +621,15 @@ mod tests {
         for pair in rungs.windows(2) {
             knob(&pair[0], &pair[1]);
             assert_ne!(pair[0], pair[1]);
+        }
+    }
+
+    #[test]
+    fn only_the_floor_tier_reuses_a_lit_sample_and_the_rungs_above_it_light_every_one() {
+        assert_eq!(light_reuse_for(&CloudTier::FLOOR), LIGHT_REUSE_M);
+        for tier in big_ladder().into_iter().skip(1) {
+            // Quarter-resolution rungs above the floor are not the low end and keep every light sample.
+            assert_eq!(light_reuse_for(&tier), 0.0, "{tier:?}");
         }
     }
 

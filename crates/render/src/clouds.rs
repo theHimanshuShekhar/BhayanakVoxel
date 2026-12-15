@@ -1195,10 +1195,17 @@ impl Clouds {
         self.frame = 0;
         self.which = 0;
         self.reset_history();
+        self.last = None;
+        self.last_time = None;
+        self.live = None;
+        self.cache_live = None;
+        self.cache_times = [(0.0, 0.0); 2];
         self.fill_ms = None;
         self.fill_frames = None;
+        self.last_fill = None;
         self.cache_fill_ms = None;
         self.cache_fill_frames = None;
+        self.last_cache = None;
         self.fresh = true;
     }
 
@@ -1213,6 +1220,7 @@ impl Clouds {
         self.last = None;
         self.last_time = None;
         self.which = 0;
+        self.fresh = false;
         self.schedule.reset();
         self.maps = None;
         self.live = None;
@@ -1481,7 +1489,7 @@ impl Clouds {
             march: [
                 0.016,
                 1500.0,
-                crate::cloud_control::light_reuse_for(tier.march_block()),
+                crate::cloud_control::light_reuse_for(tier),
                 0.0,
             ],
             layer0: lay[0].0,
