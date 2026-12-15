@@ -18,8 +18,8 @@ pub type VoxelMask = [u64; 8];
 ///
 /// A brick that is all air or all one Material is stored as a flag only. Anything else keeps an
 /// occupancy mask and a palette of the Materials used, with a packed palette index per set Voxel
-/// (1, 2, 4, 8 or 16 bits, growing with the palette), in mask order (#380). A mixed brick of one
-/// Material (one Material plus air) stores no index bits.
+/// (1, 2, 4, 8 or 16 bits, growing with the palette), in mask order (#380). A mixed brick whose
+/// palette has one entry stores no index bits.
 #[derive(Clone, Debug)]
 pub struct Brick(Repr);
 
