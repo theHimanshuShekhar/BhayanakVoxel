@@ -197,6 +197,8 @@ fn radiance(
     var mirrored = false;
     var mirror_t = -1.0;
     var mirror_dir = vec3<f32>(0.0, 0.0, 1.0);
+    // The glint scale of the water body whose mirror this ray may be (water.wgsl, #386).
+    var mirror_glint = 1.0;
     var max_depth = MAX_DEPTH;
     if FAULT == FAULT_FOUR_BOUNCE_CUT {
         max_depth = FAULT_CUT_SURFACES;
@@ -215,7 +217,7 @@ fn radiance(
         if !hit.hit {
             if mirrored {
                 // lighting: Water
-                light += throughput * water_sky(ray.dir, 1.0);
+                light += throughput * water_sky(ray.dir, 1.0, mirror_glint);
             } else if depth == 0u {
                 // lighting: Sky and atmosphere
                 light += throughput * sky(ray.dir);
@@ -223,6 +225,13 @@ fn radiance(
                 // lighting: Sky and atmosphere
                 light += throughput * escaped_sky(ray.dir) * escape_weight(bounce_normal, bounce_face, ray.dir);
             }
+            break;
+        }
+        // A water mirror that finds water again found the staircase of the smooth sea's own Voxels:
+        // the ray goes on to the sky, as Primary's mirror does (#386).
+        if mirrored && is_water(hit.material) {
+            // lighting: Water
+            light += throughput * water_sky(ray.dir, 1.0, mirror_glint);
             break;
         }
         if depth == 0u {
@@ -244,7 +253,7 @@ fn radiance(
         // The normal the surface is shaded with: smooth for the camera's first hit, else the face's.
         var normal = hit.normal;
         if depth == 0u {
-            normal = shading_normal(hit);
+            normal = water_lighting_normal(hit);
         }
         // lighting: Per-Voxel colour variation
         var colour = surface_albedo(hit, FLAT_COLOURS);
@@ -261,12 +270,13 @@ fn radiance(
             // `water_pass` has it.
             // lighting: Water
             colour = water_body(water_see_through(first, hit, colour, FLAT_COLOURS), water);
+            mirror_glint = water.glint;
             if hashed_f32(pixel_seed, sample, WATER_COIN_DIM) < water.fresnel {
                 mirrored = true;
                 // A riser of the sea's staircase mirrors the sky alone, as Primary's does (water.wgsl).
                 if water.riser {
                     // lighting: Water
-                    light += throughput * water_sky(water.reflected, 1.0);
+                    light += throughput * water_sky(water.reflected, 1.0, water.glint);
                     break;
                 }
                 // The mirror goes on past the sun-and-sky-only view's first surface too.

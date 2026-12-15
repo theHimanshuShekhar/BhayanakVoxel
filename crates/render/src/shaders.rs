@@ -945,6 +945,8 @@ mod tests {
             "fn water_foam(",
             "fn water_see_through(",
             "fn water_straight_on(",
+            "fn water_kind(",
+            "fn water_lighting_normal(",
         ] {
             assert_eq!(water.matches(definition).count(), 1, "{definition}");
         }
@@ -953,6 +955,8 @@ mod tests {
             "fn water_fresnel(",
             "fn water_see_through_blend(",
             "fn water_transparency(",
+            "fn water_look(",
+            "fn water_tint(",
         ] {
             assert_eq!(waves.matches(definition).count(), 1, "{definition}");
         }
@@ -962,6 +966,10 @@ mod tests {
         ] {
             assert!(source.contains("water_surface("), "{name} does not call it");
             assert!(source.contains("water_sky("), "{name} has its own mirror");
+            assert!(
+                source.contains("water_lighting_normal("),
+                "{name} does not light the water's body from the shared normal"
+            );
             // The water's colour is the straight-on ray's, from the one function, in both: Primary's
             // `water_pass` and the Reference's first hit.
             let colour = if name == "shade.wgsl" {

@@ -106,8 +106,8 @@ fn schlick(facing: f64, ior: f64) -> f64 {
 #[test]
 fn a_mirror_under_the_sun_is_counted_once_in_the_reference() {
     assert!(
-        include_str!("../src/shaders/water.wgsl")
-            .contains(&format!("const WATER_GLINT = {GLINT};")),
+        include_str!("../src/shaders/water_waves.wgsl")
+            .contains(&format!("const WATER_D_GLINT = {GLINT};")),
         "GLINT is not the shader's"
     );
     // Flat still water and a wall of rock side by side, a sun whose mirror image is in the water's

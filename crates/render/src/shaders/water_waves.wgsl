@@ -266,34 +266,102 @@ fn water_foam_noise(p: vec2<f32>, time: f32) -> f32 {
     return 0.5 + 0.125 * sum;
 }
 
-// How far under the surface the water's colour sees, in metres: the board's falloff of 3.5 m for variant D (the
-// board's Voxels are 0.25 m and its falloff is in metres, so it is ours as it is), kept to the tier's D, which
-// is the less at the floor (2 m). It is a cap on the walk as well.
-const WATER_FALLOFF_M = 3.5;
+// The kinds of water body whose look leans from the base (variant D) toward the owner's
+// secondaries (#386, docs/water.md "The look reference board"): still water is the base D; the
+// sea and rivers lean toward A, lakes and falls toward C. Both views call `water_look` from the
+// one shared water module, so they agree.
+const WATER_BODY_STILL: u32 = 0u;
+const WATER_BODY_SEA: u32 = 1u;
+const WATER_BODY_LAKE: u32 = 2u;
+const WATER_BODY_RIVER: u32 = 3u;
+const WATER_BODY_FALL: u32 = 4u;
+// The flags of a water entry in the top byte of its word (`WaterEntry::FALL`, `::RIVER` in
+// brick-store/src/water.rs).
+const WATER_ENTRY_FALL: u32 = 1u;
+const WATER_ENTRY_RIVER: u32 = 2u;
+
+// The owner's look board (#374), in linear light: variant D (the base) and the secondaries A
+// (rivers and sea) and C (lakes and falls). The look leans a third of the way from D toward the
+// body's secondary (#386); glints stay restrained (D 0.35). D's deep colour was lifted from
+// #062f45 to #224857 (#386): a little toward the pastel, hazy look.
+const WATER_LEAN: f32 = 1.0 / 3.0;
+const WATER_D_SHALLOW = vec3<f32>(0.027321, 0.386429, 0.423268); // #2ea7ae
+const WATER_D_DEEP = vec3<f32>(0.015996, 0.064803, 0.095307); // #224857 (was #062f45)
+const WATER_D_FALLOFF_M: f32 = 3.5;
+const WATER_D_FOAM: f32 = 0.5;
+const WATER_D_GLINT: f32 = 0.35;
+const WATER_D_TRANSPARENCY: f32 = 0.6;
+const WATER_A_SHALLOW = vec3<f32>(0.048172, 0.644480, 0.552011); // #3ed2c4
+const WATER_A_DEEP = vec3<f32>(0.003677, 0.114435, 0.147027); // #0c5f6b
+const WATER_A_FALLOFF_M: f32 = 6.0;
+const WATER_A_FOAM: f32 = 0.6;
+const WATER_A_GLINT: f32 = 1.0;
+const WATER_A_TRANSPARENCY: f32 = 0.8;
+const WATER_C_SHALLOW = vec3<f32>(0.006995, 0.768151, 0.630757); // #14e3d0
+const WATER_C_DEEP = vec3<f32>(0.0, 0.187821, 0.262251); // #00788c
+const WATER_C_FALLOFF_M: f32 = 8.0;
+const WATER_C_FOAM: f32 = 0.5;
+const WATER_C_GLINT: f32 = 1.35;
+const WATER_C_TRANSPARENCY: f32 = 0.9;
+
+// One body's look: the tint's two ends, the see-through falloff (the board's D, kept to the
+// tier's D at the walk), the foam's strength, the glint's scale and the transparency at d = 0.
+struct WaterLook {
+    shallow: vec3<f32>,
+    deep: vec3<f32>,
+    falloff_m: f32,
+    foam: f32,
+    glint: f32,
+    transparency: f32,
+}
+
+fn water_look(kind: u32) -> WaterLook {
+    var look: WaterLook;
+    look.shallow = WATER_D_SHALLOW;
+    look.deep = WATER_D_DEEP;
+    look.falloff_m = WATER_D_FALLOFF_M;
+    look.foam = WATER_D_FOAM;
+    look.glint = WATER_D_GLINT;
+    look.transparency = WATER_D_TRANSPARENCY;
+    if kind == WATER_BODY_SEA || kind == WATER_BODY_RIVER {
+        look.shallow = mix(WATER_D_SHALLOW, WATER_A_SHALLOW, WATER_LEAN);
+        look.deep = mix(WATER_D_DEEP, WATER_A_DEEP, WATER_LEAN);
+        look.falloff_m = mix(WATER_D_FALLOFF_M, WATER_A_FALLOFF_M, WATER_LEAN);
+        look.foam = mix(WATER_D_FOAM, WATER_A_FOAM, WATER_LEAN);
+        look.glint = mix(WATER_D_GLINT, WATER_A_GLINT, WATER_LEAN);
+        look.transparency = mix(WATER_D_TRANSPARENCY, WATER_A_TRANSPARENCY, WATER_LEAN);
+    } else if kind == WATER_BODY_LAKE || kind == WATER_BODY_FALL {
+        look.shallow = mix(WATER_D_SHALLOW, WATER_C_SHALLOW, WATER_LEAN);
+        look.deep = mix(WATER_D_DEEP, WATER_C_DEEP, WATER_LEAN);
+        look.falloff_m = mix(WATER_D_FALLOFF_M, WATER_C_FALLOFF_M, WATER_LEAN);
+        look.foam = mix(WATER_D_FOAM, WATER_C_FOAM, WATER_LEAN);
+        look.glint = mix(WATER_D_GLINT, WATER_C_GLINT, WATER_LEAN);
+        look.transparency = mix(WATER_D_TRANSPARENCY, WATER_C_TRANSPARENCY, WATER_LEAN);
+    }
+    return look;
+}
 
 // The water's see-through colour (#369, docs/water.md "See-through and colour"), pure: how clear the
 // water is over `d` metres of it along a straight-on ray when the tier's depth is `depth` metres (D).
-// `base` is the Material's transparency, at the surface (d = 0); it falls smoothly to nothing at D with
-// no slope there (1 - smoothstep), so the bed fades into the deep colour with no step and no edge, and
-// from D on the water is opaque.
+// `base` is the transparency at the surface (d = 0); it falls smoothly to nothing at D with no slope
+// there (1 - smoothstep), so the bed fades into the deep colour with no step and no edge, and from D
+// on the water is opaque.
 fn water_transparency(base: f32, d: f32, depth: f32) -> f32 {
     let x = clamp(d / max(depth, 1e-4), 0.0, 1.0);
     return base * (1.0 - smoothstep(0.0, 1.0, x));
 }
 
-// The colour of the body of water that is `d` metres deep: the shallows' turquoise (the water look board's
-// variant D, #2ea7ae, in linear light), going to the Material's deep teal (`deep`, #062f45) at the depth
-// (and staying there).
-const WATER_SHALLOW_TINT = vec3<f32>(0.0273, 0.3864, 0.4233);
-fn water_tint(deep: vec3<f32>, d: f32, depth: f32) -> vec3<f32> {
+// The colour of the body of water that is `d` metres deep: the body's shallows, going to its deep
+// colour at the depth (and staying there).
+fn water_tint(look: WaterLook, d: f32, depth: f32) -> vec3<f32> {
     let x = clamp(d / max(depth, 1e-4), 0.0, 1.0);
-    return mix(WATER_SHALLOW_TINT, deep, smoothstep(0.0, 1.0, x));
+    return mix(look.shallow, look.deep, smoothstep(0.0, 1.0, x));
 }
 
 // The albedo of the water seen straight on: the bed's `bed` where the water is clear and the body's
 // tint where it is not: `T * bed + (1 - T) * tint(d)`. `d` is the distance in water before the bed
-// (D, or more, where there is none: then T is 0 and the albedo is the deep teal).
-fn water_see_through_blend(bed: vec3<f32>, deep: vec3<f32>, base: f32, d: f32, depth: f32) -> vec3<f32> {
-    let t = water_transparency(base, d, depth);
-    return t * bed + (1.0 - t) * water_tint(deep, d, depth);
+// (D, or more, where there is none: then T is 0 and the albedo is the deep colour).
+fn water_see_through_blend(bed: vec3<f32>, look: WaterLook, d: f32, depth: f32) -> vec3<f32> {
+    let t = water_transparency(look.transparency, d, depth);
+    return t * bed + (1.0 - t) * water_tint(look, d, depth);
 }

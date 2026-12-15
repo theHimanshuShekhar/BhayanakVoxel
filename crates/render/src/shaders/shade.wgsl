@@ -88,7 +88,7 @@ fn normals(@builtin(global_invocation_id) id: vec3<u32>) {
     let hit = load_hit(id.xy);
     var normal = vec4<f32>(0.0);
     if hit.hit {
-        normal = vec4<f32>(shading_normal(hit), 1.0);
+        normal = vec4<f32>(water_lighting_normal(hit), 1.0);
     }
     textureStore(shading_normals_out, id.xy, normal);
 }
@@ -156,7 +156,7 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
             let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, sun_sample(id.xy, frame.light.x * rays + k));
             let facing = dot(normal, to_sun);
             // lighting: Sun and shadows
-            if dot(hit.normal, to_sun) > 0.0 && (facing > 0.0 || !per_sample) && !occluded(leave(ray, hit, to_sun), 3.4e38) {
+            if (is_water(hit.material) || dot(hit.normal, to_sun) > 0.0) && (facing > 0.0 || !per_sample) && !occluded(leave(ray, hit, to_sun), 3.4e38) {
                 seen += 1u;
                 lit += max(facing, 0.0);
             }
@@ -197,12 +197,12 @@ fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec
         // traces the mirror and sees the whole disc wherever the sun is not hidden). The body keeps
         // the still normal's light.
         // lighting: Sun and shadows
-        let facing = max(dot(shading_normal(hit), normalize(frame.sun.xyz)), 0.02);
+        let facing = max(dot(water_lighting_normal(hit), normalize(frame.sun.xyz)), 0.02);
         // lighting: Water
         var mirror = traced.xyz;
         if traced.w < 0.5 {
             // lighting: Water
-            mirror = water_sky(water.reflected, clamp(sun / facing, 0.0, 1.0));
+            mirror = water_sky(water.reflected, clamp(sun / facing, 0.0, 1.0), water.glint);
         }
         // lighting: Water
         light = mix(light, mirror, water.fresnel);
@@ -326,6 +326,12 @@ fn traced_mirror(ray: Ray, hit: Hit, surface: WaterSurface, uv: vec2<f32>, pixel
     // lighting: Water
     let landed = trace_within(mirror, GI_REACH);
     if !landed.hit {
+        return vec4<f32>(0.0);
+    }
+    // A water mirror that finds water again found the staircase of the smooth sea's own Voxels
+    // (the mirror leaves the surface going up, so it can meet no other water surface, only a step
+    // beside it): as if it found no surface, it sees the sky (#386).
+    if is_water(landed.material) {
         return vec4<f32>(0.0);
     }
     // The light incident on the landing, as the view has it: the sun's light alone for the sun-and-sky-only
