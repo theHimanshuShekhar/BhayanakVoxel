@@ -2373,7 +2373,10 @@ mod tests {
         let along = dot(forward, up);
         let flat: [f64; 3] = std::array::from_fn(|a| forward[a] - up[a] * along);
         let flat = flat.map(|c| c / dot(flat, flat).sqrt());
-        assert!(dot(flat, facing) > 1.0 - 1e-9, "{flat:?} against {facing:?}");
+        assert!(
+            dot(flat, facing) > 1.0 - 1e-9,
+            "{flat:?} against {facing:?}"
+        );
     }
 
     #[test]

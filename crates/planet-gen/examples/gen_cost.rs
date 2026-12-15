@@ -518,15 +518,19 @@ fn main() {
         let (face, i, j) = planet.map().locate(spawn);
         let texel = planet.map().texel(face, i, j);
         let length = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let info = planet.spawn_info();
         println!(
-            "spawn: face {face} texel [{i}, {j}], direction ({:.4}, {:.4}, {:.4}), {:.1} m up, {}, rough {}",
+            "spawn: face {face} texel [{i}, {j}], direction ({:.4}, {:.4}, {:.4}), {:.1} m up, {}, rough {}, {}, score {}, view {:?}",
             spawn[0] / length,
             spawn[1] / length,
             spawn[2] / length,
             f64::from(texel.elevation)
                 / f64::from(planet_gen::world_map::ELEVATION_UNITS_PER_METRE),
             planet_gen::biomes::table().get(texel.biome).name,
-            texel.rough
+            texel.rough,
+            info.step,
+            info.score,
+            info.view
         );
     }
     let (steep_at, steep_bricks) = steep_ground(&planet);

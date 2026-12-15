@@ -1523,7 +1523,8 @@ impl WorldMap {
             }
     }
 
-    /// FNV-1a hash of the size and every texel, face by face, row by row.
+    /// FNV-1a hash of the size and every texel, face by face, row by row. The Spawn is not in it
+    /// (the cache file keeps it beside the texels, and `golden_spawn` holds it).
     pub fn content_hash(&self) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         let texels = self.texels.iter().flat_map(|texel| {
