@@ -249,7 +249,7 @@ impl Mixed {
         let new_len = packed_len(new_count, self.bits);
         self.indices.truncate(new_len);
         let used = new_count * self.bits as usize;
-        if used % 8 != 0
+        if !used.is_multiple_of(8)
             && let Some(last) = self.indices.last_mut()
         {
             *last &= (1u8 << (used % 8)) - 1;
@@ -978,8 +978,8 @@ mod tests {
                     }
                 }
             }
-            for i in 0..BRICK_VOXELS {
-                assert_eq!(brick.get(local(i)), grid[i], "step {step}, voxel {i}");
+            for (i, &want) in grid.iter().enumerate() {
+                assert_eq!(brick.get(local(i)), want, "step {step}, voxel {i}");
             }
         }
     }
