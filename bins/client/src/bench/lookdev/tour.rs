@@ -696,8 +696,8 @@ fn cliff_coast(t: &Tour) -> Result<Found, String> {
                             || lists(planet_gen::formation::ARCHES))
                             && (-120..0).contains(&sea.elevation)
                     };
-                    // Only a cliff that is high enough is taken before the others for it: a low coast with a
-                    // stack would win and then be refused for its height.
+                    // Only a cliff that is high enough is taken before the others for it: a
+                    // low coast with a stack would win and then be refused for its height.
                     let score = last.1
                         + if stands && last.1 >= enough {
                             100_000.0

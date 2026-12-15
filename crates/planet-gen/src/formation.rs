@@ -344,9 +344,10 @@ pub trait Kind: Send + Sync {
     }
 
     /// Whether a shape of the kind can be seen at a level whose Voxels are `size` of a Voxel apart
-    /// (a brick's [`Samples::size`]): the kinds that stand up at most 4 of those Voxels are lost at
-    /// the level (#302), so a coarse brick, whose box takes millions of the lattice's cubes, does
-    /// not ask for them. The default is yes: the tubes and the crystals.
+    /// (a brick's [`Samples::size`]): the thickened kinds that stand up at most 4 of those Voxels
+    /// are lost at the level, and the cliffs and fins where a Voxel's volume is over the biggest
+    /// slab's or fin's (#302), so a coarse brick, whose box takes millions of the lattice's cubes,
+    /// does not ask for them. The default is yes: the tubes and the crystals.
     fn seen_at(&self, _size: f64) -> bool {
         true
     }

@@ -64,10 +64,10 @@ fn world() -> &'static World {
 }
 
 /// A world on the same Planet, with its ground at a standing Formation instead of at the Spawn
-/// (#302): the first texel in the map's order that its kind is allowed at and that has a shape of a
-/// standing kind within a kilometre ahead of it, so that the walk over it meets the Formation with
-/// the loader behind. The Spawn is clear of them by rule, so without this no streaming test would
-/// draw one.
+/// (#302): the first texel in the map's order where a standing kind is allowed and that has a
+/// shape of one within 500 Voxels (25 m) of a point 400 Voxels (20 m) ahead of it, so that the
+/// walk over it meets the Formation with the loader behind. The Spawn is clear of them by rule, so
+/// without this no streaming test would draw one.
 fn beside_a_formation() -> &'static World {
     static SITE: OnceLock<World> = OnceLock::new();
     SITE.get_or_init(|| {
@@ -509,7 +509,15 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
 /// on the test Planet without them.
 #[test]
 fn walking_toward_a_standing_formation_while_the_loader_keeps_up_leaves_no_hole() {
+    /// Puts the thread's world back at the Spawn however the walk ends.
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SITE.with(|s| s.set(None));
+        }
+    }
     SITE.with(|s| s.set(Some(beside_a_formation())));
+    let _reset = Reset;
     walk_without_a_hole(true);
 }
 

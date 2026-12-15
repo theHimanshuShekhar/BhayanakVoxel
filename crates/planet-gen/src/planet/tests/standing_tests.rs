@@ -14,8 +14,8 @@ use crate::world_map::Family;
 use std::sync::Mutex;
 
 /// Land is allowed spires in full: the stand-in for the Biome rows that list "spires" (none in
-/// wave 1: the catalogue has them in the wave-2 Badlands, #304), so that the tests have sites to
-/// prove.
+/// wave 1: the catalogue has them in wave 2's Emerald peaks, Painted mountains, Badlands canyon
+/// and Mesa, #304), so that the tests have sites to prove.
 fn on_land(ground: &Ground<'_>, _: &'static str) -> f64 {
     if ground.texel.elevation >= 0 && ground.texel.family != Family::Ocean {
         1.0
@@ -853,11 +853,12 @@ fn volume_of(centre: [f64; 3], half: f64, size: f64, inside: impl FnMut([f64; 3]
 }
 
 /// What a lattice of `size` Voxels sees of a shape that has `truth` Voxels cubed (counted finely):
-/// within 1.5x of the truth once it has at least 4 Voxels of volume. Volume, not a Voxel across,
-/// is the leaning cliffs' and the fins' whole rule: below 4 Voxels' volume one coarse Voxel is a
-/// toss of whether the lattice falls inside the shape, so no ratio is asserted there (the kind is
-/// still asked for until its volume is under the biggest shape's, `Kind::seen_at`).
-fn assert_volume_agrees(level: usize, size: f64, truth: f64, seen: f64, what: &str) {
+/// within 1.5x of the truth once it has at least 4 Voxels of volume, whether or not it is 4 Voxels
+/// across. Volume, not a Voxel across, is the leaning cliffs' and the fins' whole rule: below 4
+/// Voxels' volume one coarse Voxel is a toss of whether the lattice falls inside the shape, so no
+/// ratio is asserted there (the kind is still asked for until its volume is under the biggest
+/// shape's, `Kind::seen_at`). Returns whether the 1.5x ratio was asserted.
+fn assert_volume_agrees(level: usize, size: f64, truth: f64, seen: f64, what: &str) -> bool {
     let voxels = truth / (size * size * size);
     let ratio = seen / truth;
     eprintln!("{what}, level {level}: {voxels:.0} Voxels of volume, x{ratio:.2}");
@@ -866,6 +867,9 @@ fn assert_volume_agrees(level: usize, size: f64, truth: f64, seen: f64, what: &s
             seen > 0.0 && (1.0 / 1.5..=1.5).contains(&ratio),
             "{what} at level {level}: volume x{ratio} ({seen:.0} of {truth:.0} Voxels)"
         );
+        true
+    } else {
+        false
     }
 }
 
@@ -883,14 +887,24 @@ fn the_tallest_and_the_longest_slabs_keep_their_volume_to_the_last_level_they_ar
         .iter()
         .max_by(|a, b| a.half_length.total_cmp(&b.half_length))
         .unwrap();
+    let volume = |s: &Slab| s.height * 2.0 * s.half_length * 2.0 * s.half_thick;
+    let big = all
+        .iter()
+        .max_by(|a, b| volume(a).total_cmp(&volume(b)))
+        .unwrap();
     let kind = slab_kind();
     let mut last_level = 0;
-    for (what, s) in [("tallest slab", tall), ("longest slab", long)] {
+    for (what, s) in [
+        ("tallest slab", tall),
+        ("longest slab", long),
+        ("biggest slab", big),
+    ] {
         let middle = std::array::from_fn(|k| s.anchor[k] + s.up[k] * s.height / 2.0);
         let half = 1.1 * (s.height.max(s.half_length) + s.lean);
         // Truth at a size that the box is a few hundred cells across.
         let fine = (2.0 * half / 300.0).ceil().max(8.0);
         let truth = volume_of(middle, half, fine, |p| s.covers(seed(), p, 0.0, &mut None));
+        let mut checked_below_four_across = false;
         for level in 5..=11usize {
             let size = f64::from(1u32 << level);
             if !kind.seen_at(size) {
@@ -898,14 +912,23 @@ fn the_tallest_and_the_longest_slabs_keep_their_volume_to_the_last_level_they_ar
             }
             last_level = last_level.max(level);
             let seen = volume_of(middle, half, size, |p| s.covers(seed(), p, 0.0, &mut None));
-            assert_volume_agrees(
+            let checked = assert_volume_agrees(
                 level,
                 size,
                 truth,
                 seen,
                 &format!("{what} {:.0} m", m(s.height)),
             );
+            if 2.0 * s.half_thick < 4.0 * size {
+                checked_below_four_across |= checked;
+            }
         }
+        // The 1.5x rule was asserted where the slab is thinner than 4 Voxels across.
+        assert!(
+            checked_below_four_across,
+            "{what} {:.0} m was never checked below 4 Voxels across",
+            m(s.height)
+        );
     }
     // The levels where a slab is asked for go up to the biggest one's volume: 10 and not 7.
     assert_eq!(last_level, 10);
@@ -925,12 +948,23 @@ fn the_biggest_fins_keep_their_volume_to_the_last_level_they_are_asked_for() {
         .map(|(f, _)| f)
         .max_by(|a, b| a.half_length.total_cmp(&b.half_length))
         .unwrap();
+    let volume = |f: &Fin| f.height * 2.0 * f.half_length * 2.0 * f.half_thick;
+    let big = fins
+        .iter()
+        .map(|(f, _)| f)
+        .max_by(|a, b| volume(a).total_cmp(&volume(b)))
+        .unwrap();
     let mut last_level = 0;
-    for (what, f) in [("tallest fin", tall), ("longest fin", long)] {
+    for (what, f) in [
+        ("tallest fin", tall),
+        ("longest fin", long),
+        ("biggest fin", big),
+    ] {
         let middle = std::array::from_fn(|k| f.frame.origin[k] + f.frame.u[k] * f.height / 2.0);
         let half = 1.1 * f.height.max(f.half_length);
         let fine = (2.0 * half / 300.0).ceil().max(4.0);
         let truth = volume_of(middle, half, fine, |p| f.covers(seed(), p, 0.0, &mut None));
+        let mut checked_below_four_across = false;
         for level in 4..=11usize {
             let size = f64::from(1u32 << level);
             if !kind.seen_at(size) {
@@ -938,14 +972,22 @@ fn the_biggest_fins_keep_their_volume_to_the_last_level_they_are_asked_for() {
             }
             last_level = last_level.max(level);
             let seen = volume_of(middle, half, size, |p| f.covers(seed(), p, 0.0, &mut None));
-            assert_volume_agrees(
+            let checked = assert_volume_agrees(
                 level,
                 size,
                 truth,
                 seen,
                 &format!("{what} {:.0} m", m(f.height)),
             );
+            if 2.0 * f.half_thick < 4.0 * size {
+                checked_below_four_across |= checked;
+            }
         }
+        assert!(
+            checked_below_four_across,
+            "{what} {:.0} m was never checked below 4 Voxels across",
+            m(f.height)
+        );
     }
     assert_eq!(last_level, 10);
 }
@@ -1166,8 +1208,9 @@ fn density_of(name: &str, sites: usize) -> (f64, f64) {
 
 #[test]
 fn spire_groups_arches_and_slabs_are_as_dense_as_the_terrain_spec_says_where_allowed() {
-    // No Biome row of wave 1 lists spires (the catalogue has them in the wave-2 Badlands, #304;
-    // the glacial peaks are leaning cliffs only, owner 2026-12-13), so the map allows them nowhere.
+    // No Biome row of wave 1 lists spires (the catalogue has them in wave 2's Emerald peaks,
+    // Painted mountains, Badlands canyon and Mesa, #304; the glacial peaks are leaning cliffs only,
+    // owner 2026-12-13), so the map allows them nowhere.
     assert!(
         !terrain_planet()
             .formations
