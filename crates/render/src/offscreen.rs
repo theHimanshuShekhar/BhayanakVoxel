@@ -451,7 +451,7 @@ impl Offscreen {
         } else {
             Target::new(&device, resolution)
         };
-        Ok(Self {
+        let offscreen = Self {
             info,
             rt,
             device,
@@ -468,7 +468,9 @@ impl Offscreen {
             last_draw: DrawTimes::default(),
             last_passes: Vec::new(),
             presenter: None,
-        })
+        };
+        crate::memory::sample(&offscreen.device);
+        Ok(offscreen)
     }
 
     /// Replaces the Planet being drawn, as the window's `Renderer::set_scene` does when the Planet
@@ -477,8 +479,11 @@ impl Offscreen {
     /// the window's code. **The ray backend stays what it is** (#50): a context on the hardware
     /// backend is on it after the new Planet, as the window's is.
     pub fn set_scene(&mut self, scene: &Scene) -> Result<()> {
-        self.tracer
-            .replace_scene(&self.device, &self.queue, scene, scene_centre(scene))
+        let result =
+            self.tracer
+                .replace_scene(&self.device, &self.queue, scene, scene_centre(scene));
+        crate::memory::sample(&self.device);
+        result
     }
 
     /// Changes the ray backend to `requested` for `scene`, which is the Planet being drawn: what the
@@ -487,13 +492,15 @@ impl Offscreen {
     /// them): without them the compute backend runs, with no error, and [`Offscreen::rt`] says why.
     pub fn set_backend(&mut self, scene: &Scene, requested: RtBackend) -> Result<()> {
         let rt = crate::choose_backend(requested, self.device.features(), &self.device.limits());
-        self.tracer.switch_backend(
+        let result = self.tracer.switch_backend(
             &self.device,
             &self.queue,
             scene,
             scene_centre(scene),
             rt.active,
-        )?;
+        );
+        crate::memory::sample(&self.device);
+        result?;
         self.rt = rt;
         Ok(())
     }
@@ -504,6 +511,7 @@ impl Offscreen {
         let began = std::time::Instant::now();
         self.tracer
             .update_scene(&self.device, &self.queue, scene, update)?;
+        crate::memory::sample(&self.device);
         let written = began.elapsed();
         // The writes are queued until the next submit: send them now, so that their cost is the
         // update's and not that of the frame drawn next.
@@ -1096,7 +1104,9 @@ impl Offscreen {
         );
         let size = self.target.resolution().internal;
         let texture = self.target.lit().texture.clone();
-        self.read_image(encoder, &texture, size)
+        let image = self.read_image(encoder, &texture, size);
+        crate::memory::sample(&self.device);
+        image
     }
 
     /// Renders one frame of what the window shows in primary mode, and reads back the image at
@@ -1145,7 +1155,9 @@ impl Offscreen {
         }
         let size = self.target.resolution().output;
         let texture = self.target.image().texture.clone();
-        self.read_image(encoder, &texture, size)
+        let image = self.read_image(encoder, &texture, size);
+        crate::memory::sample(&self.device);
+        image
     }
 
     /// Like [`Offscreen::render_upscaled`], without reading the image back: the frame is drawn and
@@ -1224,6 +1236,7 @@ impl Offscreen {
             wait: waited,
             gpu,
         };
+        crate::memory::sample(&self.device);
         submitted
     }
 
@@ -1280,7 +1293,9 @@ impl Offscreen {
         let encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.read_image(encoder, &texture, size)
+        let image = self.read_image(encoder, &texture, size);
+        crate::memory::sample(&self.device);
+        image
     }
 
     /// Adds one sample of the reference path tracer to the image of `camera`, without reading
@@ -1305,6 +1320,7 @@ impl Offscreen {
         // The uniforms of the next sample are written over these.
         self.queue.submit([encoder.finish()]);
         self.profiler.collect(&self.device, true);
+        crate::memory::sample(&self.device);
     }
 
     /// Shows the Reference view's mean so far again, under the current [`Stages`](crate::Stages)
@@ -1368,6 +1384,7 @@ impl Offscreen {
         self.profiler.resolve(&mut encoder);
         self.queue.submit([encoder.finish()]);
         self.profiler.collect(&self.device, true);
+        crate::memory::sample(&self.device);
         taken
     }
 
@@ -1419,6 +1436,7 @@ impl Offscreen {
                 .find(|&&(pass, _)| timings.passes()[pass].name == "reference")
                 .map(|&(_, ms)| ms)
         });
+        crate::memory::sample(&self.device);
         FrameDrawn {
             plan,
             samples: self.tracer.samples(),

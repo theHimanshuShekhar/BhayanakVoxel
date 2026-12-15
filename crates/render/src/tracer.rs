@@ -1288,6 +1288,8 @@ impl SceneBuffers {
             copied += old.size();
             // Until the copy is done, which the GPU does after this is submitted, both exist.
             *peak_extra += bigger.size();
+            // Both buffers are live now: count the peak the allocator has at this moment (#400).
+            crate::memory::sample(device);
             *old = bigger;
             self.capacity[i] = len;
             self.generation[i] += 1;
@@ -1406,6 +1408,8 @@ impl Tracer {
         // Never back to a count the old tracer's readers have seen.
         next.sun_epoch = self.sun_epoch;
         next.sun_changed();
+        // The old tracer and the new one are both live until the assignment; count the peak (#400).
+        crate::memory::sample(device);
         *self = next;
         Ok(())
     }
@@ -2419,7 +2423,10 @@ impl Tracer {
         match update {
             SceneUpdate::Rebuilt => {
                 let before = self.scene.bytes;
-                self.scene = SceneBuffers::new(device, Some(queue), &self.scene_layout, scene)?;
+                let next = SceneBuffers::new(device, Some(queue), &self.scene_layout, scene)?;
+                // The old scene and the new one are both live until the assignment (#400).
+                crate::memory::sample(device);
+                self.scene = next;
                 self.peak_rebuild_bytes = self.peak_rebuild_bytes.max(before + self.scene.bytes);
                 self.uploaded += self.scene.bytes;
                 return Ok(());
@@ -2490,7 +2497,10 @@ impl Tracer {
                     || scene.bricks.len() > buffers.capacity[3]
                 {
                     let before = self.scene.bytes;
-                    self.scene = SceneBuffers::new(device, Some(queue), &self.scene_layout, scene)?;
+                    let next = SceneBuffers::new(device, Some(queue), &self.scene_layout, scene)?;
+                    // The old scene and the new one are both live until the assignment (#400).
+                    crate::memory::sample(device);
+                    self.scene = next;
                     self.peak_rebuild_bytes =
                         self.peak_rebuild_bytes.max(before + self.scene.bytes);
                     self.uploaded += self.scene.bytes;

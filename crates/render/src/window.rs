@@ -170,7 +170,7 @@ impl Renderer {
             &composite,
             Resolution::scaled((config.width, config.height), DEFAULT_SCALE),
         );
-        Ok(Self {
+        let renderer = Self {
             instance,
             make_surface,
             surface,
@@ -204,7 +204,9 @@ impl Renderer {
             composite_group,
             began: Instant::now(),
             plan: Plan::Primary,
-        })
+        };
+        crate::memory::sample(&renderer.device);
+        Ok(renderer)
     }
 
     /// The images for `resolution`, with the Reference view at the output resolution, and the
@@ -268,6 +270,7 @@ impl Renderer {
             self.device.features(),
             &self.device.limits(),
         );
+        crate::memory::sample(&self.device);
         Ok(())
     }
 
@@ -306,6 +309,7 @@ impl Renderer {
         if reduced.is_some() {
             self.rt_device.reduced = reduced;
         }
+        crate::memory::sample(&self.device);
         Ok(())
     }
 
@@ -376,8 +380,11 @@ impl Renderer {
     /// Brings the GPU copy of the Planet up to date with `scene`, after `update` (the result of
     /// [`Scene::update`]) changed it. This starts the reference image over.
     pub fn update_scene(&mut self, scene: &Scene, update: &SceneUpdate) -> Result<()> {
-        self.tracer
-            .update_scene(&self.device, &self.queue, scene, update)
+        let result = self
+            .tracer
+            .update_scene(&self.device, &self.queue, scene, update);
+        crate::memory::sample(&self.device);
+        result
     }
 
     /// Says that the player's Edit changed `bricks` (when it was made, not when the scene thread's
@@ -657,6 +664,7 @@ impl Renderer {
         (self.target, self.composite_group) =
             Self::create_target(&self.device, &self.composite, resolution);
         self.tracer.reset_accumulation();
+        crate::memory::sample(&self.device);
     }
 
     /// Traces the view from `camera` and presents it: in reference mode, one more sample of the
@@ -778,6 +786,7 @@ impl Renderer {
         if suboptimal {
             self.surface.configure(&self.device, &self.config);
         }
+        crate::memory::sample(&self.device);
     }
 }
 

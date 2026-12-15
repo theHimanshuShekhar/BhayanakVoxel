@@ -80,6 +80,30 @@ fn a_value_that_is_not_understood_changes_nothing() {
 }
 
 #[test]
+fn the_gpu_memory_cap_is_the_profiles_video_memory_between_a_floor_and_a_ceiling() {
+    let with = |video_memory| Profile {
+        video_memory,
+        ..big()
+    };
+    // The low-end reference card's 4 GiB is the cap under --profile low-end.
+    assert_eq!(Profile::LOW_END.gpu_memory_cap(), Some(4 * GIB));
+    assert_eq!(with(Some(4 * GIB)).gpu_memory_cap(), Some(4 * GIB));
+    // The floor and the ceiling, and a bigger card held to the ceiling.
+    assert_eq!(with(Some(0)).gpu_memory_cap(), Some(GPU_MEMORY_CAP_FLOOR));
+    assert_eq!(with(Some(512 * MIB)).gpu_memory_cap(), Some(512 * MIB));
+    assert_eq!(
+        with(Some(24 * GIB)).gpu_memory_cap(),
+        Some(GPU_MEMORY_CAP_CEILING)
+    );
+    assert_eq!(
+        with(Some(48 * GIB)).gpu_memory_cap(),
+        Some(GPU_MEMORY_CAP_CEILING)
+    );
+    // Not known is no cap.
+    assert_eq!(with(None).gpu_memory_cap(), None);
+}
+
+#[test]
 fn the_thread_counts_leave_the_frame_and_simulation_threads_a_core_and_have_a_floor() {
     for (cores, bulk, loader) in [
         (1, 1, 1),

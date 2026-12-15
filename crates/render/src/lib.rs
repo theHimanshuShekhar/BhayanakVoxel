@@ -36,6 +36,7 @@ mod gpu_materials;
 pub mod hw;
 pub mod lod;
 pub mod look;
+pub mod memory;
 mod offscreen;
 pub mod overlay;
 pub mod post;
@@ -65,6 +66,7 @@ pub use debug_view::DebugView;
 pub use denoise::Denoise;
 pub use hw::{HwPhases, HwUpdate};
 pub use look::Look;
+pub use memory::MemoryTracker;
 pub use offscreen::{
     BACKEND_VARIABLE, DrawTimes, FrameDrawn, GpuInfo, GpuPasses, Image, Offscreen, UpdateTimes,
 };
@@ -520,6 +522,8 @@ fn finish_and_read(
     staging: &wgpu::Buffer,
     size: u64,
 ) -> Vec<u8> {
+    // The readback staging buffer is a GPU allocation too: count it while it exists.
+    memory::sample(device);
     queue.submit([encoder.finish()]);
     let (sender, receiver) = std::sync::mpsc::channel();
     staging
@@ -540,6 +544,7 @@ fn finish_and_read(
         .expect("mapped range")
         .to_vec();
     staging.unmap();
+    memory::sample(device);
     bytes
 }
 
