@@ -522,7 +522,9 @@ fn two_planets_of_different_radii_are_made_in_one_process() {
     );
     assert_eq!(big.molten_radius(), 2 * small.molten_radius());
     // The relief is the same in metres, so the highest point is as far above the sea at both.
-    assert_eq!(big.max_radius() - small.max_radius(), TEST_RADIUS);
+    // (Not the Formations' reach over it, which a 64² map of another radius allows by its own texels.)
+    let ground = |p: &Planet| p.max_radius() - p.formations().largest_reach().ceil() as i32;
+    assert_eq!(ground(&big) - ground(&small), TEST_RADIUS);
     assert_eq!(
         small.sea_radius(),
         f64::from(TEST_RADIUS + i32::from(SEA_LEVEL))
