@@ -1208,6 +1208,8 @@ impl Planet {
             // usually asks the map for the Biomes already; a brick across a coast that it left to
             // the point path is asked here, and a brick too large for the map's `ground_over`
             // (the very coarse levels) takes the sea branch so the point's own Biome decides.
+            // Only water and ice Voxels take the sea branch: a sea stack's rock in a polar sea
+            // keeps its own Material (#392 with #302).
             let (near, far) = samples.radii();
             let spans_sea = near < self.shape.sea && far + samples.size >= self.shape.sea;
             let over = match layers.get() {
@@ -1344,7 +1346,15 @@ impl Planet {
                             }
                         }
                     });
-                    if exposed && let Some(surface) = self.top_within(point, size, cache, sea_ice) {
+                    if exposed
+                        && let Some(surface) = self.top_within(
+                            point,
+                            size,
+                            cache,
+                            sea_ice
+                                && matches!(solid.get(local), Some(m) if m == WATER || m == ICE),
+                        )
+                    {
                         brick.set(local, Some(surface));
                     }
                 }
