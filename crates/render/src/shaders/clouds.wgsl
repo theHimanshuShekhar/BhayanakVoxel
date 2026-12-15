@@ -291,14 +291,15 @@ fn cover_of(q: vec3<f32>, cell: f32, cover: f32) -> f32 {
     return select(0.0, clamp(cover * syn * 1.12 + 0.03, 0.0, 1.0), cover > 0.0);
 }
 
-// The lobes of a puff, -0.5 to 0.5: the noise's smooth value fbm at two sizes (periods of 1.6 and of 0.6 cells,
-// 4.8 km and 1.8 km for the cumulus, a lobe being about half a period), not its Worley cones: those make a side of horizontal teeth, and a puff is round.
-fn puff_bump(q: vec3<f32>, pk: vec3<f32>, cell: f32) -> f32 {
-    let big = nz(pk / (cell * 1.6)).r;
-    // The small lobes are of the place on the ground and not of the height too: a side as steep as a tower's
-    // would be ridged in horizontal rings by lobes that change with height.
-    let small = nz(q / (cell * 0.6) + vec3<f32>(0.19, 0.43, 0.67)).r;
-    return clamp((big - 0.5) * 1.8 + (small - 0.5) * 1.2, -0.5, 0.5);
+// The lobes of a puff, -0.5 to 0.5: the noise's smooth value fbm at two big, round scales (periods of
+// 1.7 and 0.68 cells), both of the place in the cloud, so the billows rise up a tower's sides and round
+// its top rather than grooving a vertical side into ridges. The broad billow carries the weight and the
+// smaller one rounds it, for bigger, cleaner cauliflower lobes than the first 1d pass. Not the Worley
+// cones: those make a side of horizontal teeth.
+fn puff_bump(pk: vec3<f32>, cell: f32) -> f32 {
+    let big = nz(pk / (cell * 1.7)).r;
+    let small = nz(pk / (cell * 0.68) + vec3<f32>(0.19, 0.43, 0.67)).r;
+    return clamp((big - 0.5) * 2.4 + (small - 0.5) * 1.4, -0.5, 0.5);
 }
 
 // The extinction per metre of layer `l` at `p` (radius r, direction dir).
@@ -322,16 +323,17 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool) -> f3
     var d = 0.0;
     if l.kind < 0.5 {
         // Cumulus: a flat base and a dome of a top that is highest over the core, with a steep side. The
-        // lobes (`puff_bump`: smooth value noise at two sizes, a lobe being about half of a 4.8 km or a
-        // 1.8 km period for the cumulus) bite the sides and lift or lower the top, so the outline is a cauliflower of
-        // round puffs, and its edge is crisp: the density is full a short way in.
+        // lobes (`puff_bump`: broad round billows at two sizes) bite the sides and lift or lower the
+        // top, so the outline is a cauliflower of round puffs, and its edge is crisp: the density is full
+        // a short way in. The lobes push the sides and top further than the first 1d pass, for a
+        // hand-painted billow.
         if core <= 0.0 {
             return 0.0;
         }
-        let bump = puff_bump(q, pk, cell);
-        let c = clamp(core + bump * 0.3, 0.0, 1.0);
-        let top = 0.12 + 0.62 * sqrt(c * (2.0 - c)) + bump * 0.22;
-        d = smoothstep(0.0, 0.06, hf) * (1.0 - smoothstep(top - 0.08, top, hf)) * smoothstep(0.0, 0.05, c);
+        let bump = puff_bump(pk, cell * 0.45);
+        let c = clamp(core + bump * 0.46, 0.0, 1.0);
+        let top = 0.10 + 0.66 * sqrt(c * (2.0 - c)) + bump * 0.26;
+        d = smoothstep(0.0, 0.07, hf) * (1.0 - smoothstep(top - 0.055, top, hf)) * smoothstep(0.0, 0.05, c);
     } else if l.kind < 1.5 {
         // A deck: thick and even.
         base = core * smoothstep(0.0, 0.2, hf) * smoothstep(1.0, 0.65, hf);
@@ -339,17 +341,23 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool) -> f3
         // Cirrus: thin, high.
         base = core * smoothstep(0.0, 0.3, hf) * smoothstep(1.0, 0.5, hf);
     } else if l.kind < 3.5 {
-        // Towers: a stem as tall as the core is deep, flaring into an anvil near the top, with the same
-        // puffs on it.
+        // Towers: a broad connected body growing out of a flat base, tapering gently as it rises, then
+        // widening into an anvil that is part of the top and closing in a puffy crown. `thr` is how far
+        // inside the weather field the cloud must be at this height: low at the base, rising up the
+        // stem, falling again across the anvil's outflow, then rising past the lobes to close the top.
+        // The 3D lobes (`puff_bump` at 0.45 of the layer's cell, its billows fitted to a tower rather than
+        // the wider weather cell) make round cauliflower billows up the sides and over the top, and no
+        // height is a slab of its own.
         if core <= 0.0 {
             return 0.0;
         }
-        let bump = puff_bump(q, pk, cell);
-        let c = clamp(core + bump * 0.2, 0.0, 1.0);
-        let top = 0.2 + 0.8 * pow(c, 0.55) + bump * 0.16;
-        let stem = smoothstep(0.0, 0.04, hf) * (1.0 - smoothstep(top - 0.16, top, hf)) * smoothstep(0.0, 0.06, c);
-        let flare = smoothstep(0.62, 0.78, hf) * (1.0 - smoothstep(0.88, 1.0, hf)) * smoothstep(0.3, 0.7, c);
-        d = max(stem, flare * 0.9);
+        let bump = puff_bump(pk, cell * 0.45);
+        let taper = 0.36 * smoothstep(0.04, 0.68, hf);
+        let anvil = 0.26 * smoothstep(0.60, 0.78, hf) * (1.0 - smoothstep(0.84, 0.98, hf));
+        let crown = 1.10 * smoothstep(0.80, 0.99, hf);
+        let thr = 0.03 + taper - anvil + crown;
+        let edge = core + bump * 0.42 - thr;
+        d = smoothstep(0.0, 0.08, edge) * smoothstep(0.0, 0.05, core) * smoothstep(0.0, 0.03, hf);
     } else {
         // A sea of clouds: a flat top and a thick body that fills the low ground.
         let wh = w + 0.18;
@@ -524,6 +532,10 @@ fn sun_scatter(od: f32, cos_t: f32, octaves: u32) -> f32 {
 
 // The share of a cloud's scattering that goes everywhere alike.
 const ISOTROPIC = 0.4;
+// The key's single scattering on a puff, lifted a little for the brighter white lit bodies of the
+// hand-painted look (the shade stays the sky's pastel); the decks, cirrus and the sea keep the key as
+// it was.
+const CLOUD_DIRECT = 1.22;
 
 const LIGHT_STEPS = array<f32, 8>(25.0, 50.0, 100.0, 200.0, 350.0, 600.0, 900.0, 1400.0);
 
@@ -555,16 +567,18 @@ fn sky_table(mu: f32) -> vec3<f32> {
     return textureSampleLevel(ground_sky_clear, nsamp, vec2<f32>(0.5, clamp(mu, 0.0, 1.0)), 0.0).xyz;
 }
 
-// The tint of the shade: cool, a pastel blue.
+// The tint of the shade: cool, a pastel blue for the decks, cirrus and the sea; the puffs' is a
+// little more lavender, for the hand-painted shade.
 const CLOUD_SHADE = vec3<f32>(0.92, 0.97, 1.08);
+const PUFF_SHADE = vec3<f32>(0.86, 0.93, 1.15);
 
 // The light a cloud sends towards the camera from a point at the height fraction `hf` of its
 // layer, the optical depth `od_l` away from the key light, seen at the cosine `cos_t` from the
 // light: the key's single scattering with the octaves, and the sky's ambient, darker at the base
-// (#319) and brighter on the tops. The one function of the cloud's light, which the Reference view
-// calls too (slice 4).
-fn cloud_light(od_l: f32, cos_t: f32, hf: f32, visible: f32, amb_top: vec3<f32>, amb_hor: vec3<f32>, ground: vec3<f32>) -> vec3<f32> {
-    let direct = cu.key_rad.xyz * PI * sun_scatter(od_l, cos_t, cu.cfg.x) * visible;
+// (#319) and brighter on the tops. `puff_weight` is 1 for a cumulus or a tower and 0 for a deck, cirrus
+// or the sea. The one function of the cloud's light, which the Reference view calls too (slice 4).
+fn cloud_light(od_l: f32, cos_t: f32, hf: f32, visible: f32, amb_top: vec3<f32>, amb_hor: vec3<f32>, ground: vec3<f32>, puff_weight: f32) -> vec3<f32> {
+    let direct = cu.key_rad.xyz * (PI * mix(1.0, CLOUD_DIRECT, puff_weight) * sun_scatter(od_l, cos_t, cu.cfg.x) * visible);
     // The sky's light on a cloud is the pastel of the sky and not its haze: the table's colour, half
     // washed towards its own brightness (a hero-lit sky's is peach and mauve, and a cloud's shade
     // goes brown with it) and cooled a little, so a shaded side reads lavender-blue and the lit side
@@ -573,7 +587,8 @@ fn cloud_light(od_l: f32, cos_t: f32, hf: f32, visible: f32, amb_top: vec3<f32>,
     let grey = vec3<f32>(dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722)));
     // Under the moon the sky is violet and the cloud's with it: the wash is a sixth and the shade is not cooled.
     let moon = cu.key_rad.w;
-    let ambient = mix(grey, sky, mix(0.5, 0.85, moon)) * mix(CLOUD_SHADE, vec3<f32>(1.0), moon) * mix(0.45, 1.0, smoothstep(0.0, 0.6, hf));
+    let shade = mix(CLOUD_SHADE, PUFF_SHADE, puff_weight);
+    let ambient = mix(grey, sky, mix(0.5, 0.85, moon)) * mix(shade, vec3<f32>(1.0), moon) * mix(0.45, 1.0, smoothstep(0.0, 0.6, hf));
     return direct + ambient + ground;
 }
 
@@ -746,7 +761,7 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>,
                 }
                 let hf = clamp((length(p) - radius - ls.base) / (ls.top - ls.base), 0.0, 1.0);
                 // lighting: Clouds
-                var s_light = cloud_light(od_l, cos_t, hf, key_visible(p), amb_top, amb_hor, ground_bounce(p, hf, amb_hor));
+                var s_light = cloud_light(od_l, cos_t, hf, key_visible(p), amb_top, amb_hor, ground_bounce(p, hf, amb_hor), select(0.0, 1.0, puffy));
                 if air {
                     // The air between the camera and this sample takes its share of the cloud's light.
                     // lighting: Sky and atmosphere
