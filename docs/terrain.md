@@ -695,6 +695,66 @@ The Spawn moves when this lands, so the bench paths that start there and the gol
   The final fallback is today's "land that varies least", so every world map has a Spawn. The report says which step was used.
 - **Replaced:** today's `Planet::spawn` and `spawn_where` (temperate land 20–100 m above the sea within the first of 4096 seeded tries, with no river or lake in reach of the ring and the least rough of the first twelve such places, #293).
 
+## The terrain wave: a finer map, Provinces, strata, ice and gullies (2026-12-16, ADR 0016)
+
+Decided with you on 2026-12-16, after studying **Sprez's Realistic Terrain Generator** (a Minecraft world-gen mod; its generator is a Rust crate under the LGPL-3.0). **We take its ideas, not its code.** Its land reads as carved by water and ice because it erodes on a 32 m grid, adds a high-pass 8 m gully pass, varies the rock's hardness, steps the land on strata, and carves glacial valleys and fjords; every continent takes the character of a real place. Ours erodes on a 245 m map (77 m at 100 km), where everything finer is noise, and "the map alone does not get far" (Relief drama, above). What it does worse and we keep doing our way: one connected sphere (its continents are islands simulated alone, meeting in low valleys), an ocean kilometres deep (its is at most 48 m), a Climate by latitude with rain shadows (its is one Climate a continent), relief to 8 km (its is mostly 100–400 m), rivers with levees (its only cut; we keep ours), and all the machine's threads (its uses a fixed half).
+
+The wave lands **after #397** (the 100 km Planet) and **before the showcase**. Every number below is at 100 km unless it says otherwise.
+
+### A 4096² world map, memory-mapped
+
+- **4096² texels a face on every machine**: 38 m a texel at 100 km, 19 m at 50 km, 77 m at 200 km. The terrain must be the same on every machine, so the size cannot shrink on a small one.
+- **The cache is memory-mapped** (about 1.6 GB on disk). A process keeps the pages it reads resident; a low-end machine holds the part near the player, not the whole map. Nothing else holds a second copy of the map's fields.
+- **A new save shows a progress screen** while the map builds: about 80 s at 12 threads and about 160 s on the low-end profile (estimates, about 4× today's; the ticket measures them). Every stage stays parallel in fixed pieces and sized from `machine`; the map hash is the same at 1, 4 and all threads.
+- Everything tuned in texels (the warp's reach, `WALL_REACH`, river heads in texels, the Spawn's lattice) is re-stated in metres or re-checked at the new size.
+
+### Provinces
+
+- **A Province** is a large area of the Planet with one geological character (`CONTEXT.md`). Provinces are a warped Voronoi over the sphere, cells **30–60 km across** (about 15–40 a Planet, scaled with the radius and clamped), blended over a band of a few km.
+- **A Province kind** is a row of `crates/planet-gen/provinces.toml`. The first eight: **alpine** (Himalaya, Alps), **fjordland** (Norway, Patagonia), **canyon country** (Colorado Plateau), **rolling lowland** (the default between), **karst towers** (Guilin, Ha Long), **coastal ranges** (Big Sur), **badlands** and **highland moor** (Scotland). A row gives ranges for the rock's hardness, the uplift's style and strength, the spacing of valleys, the strata (thickness, hard and soft, dip) and how much the past ice age carved.
+- **The kind fits the plates**: a collision belt takes alpine or coastal ranges; a cold passive coast fjordland; an interior canyon country, karst, badlands, highland moor or rolling lowland; each drawn from the seed among those that fit.
+- A Province shapes **how the land was made**. The Landform still says what shape the land has at a place (read from the result), and the Climate still chooses the Biome.
+
+### Hardness and hillslope diffusion
+
+- The Province gives a **hardness** field (its range plus noise). It scales the erodibility in the map's stream-power pass and in the gully pass, so hard rock stands as knobs, caps and ridges and soft rock is cut into basins.
+- **Hillslope diffusion** joins the stream-power pass (implicit, as the solver is), rounding soft ground and leaving hard ground steep.
+- **The thermal pass of #383** is measured again once hardness and diffusion are in: if the land over 30 degrees stays at about today's 4% without it, it is removed, and `BHAYANAK_RELIEF`'s presets become scale factors of the Provinces; if not, it stays.
+
+### Strata steps
+
+- **Strata alternate hard and soft**, with the thickness and dip of the Province, and step the per-brick Relief: a hard layer holds a cliff, a soft one a bench or a slope of scree. That gives mesas, buttes, canyon benches and banded walls.
+- The colour bands (the Biome's strata in `biomes.toml`) follow the same layers, so a cliff's bands and its steps agree. Strata depths no longer step at a Biome patch's edge.
+
+### The past ice age, fjords and Glaciers
+
+- **A past ice age** carves with a snowline about 1 km below today's Climate: U-shaped valleys, cirques, glacial stairs and scoured lake basins on high ranges anywhere, and down to about 45–50 degrees of latitude.
+- **Fjords**: the largest glacial valleys that reach the sea are cut below it, deepest inland, with a sill at the mouth.
+- **Glaciers** (`CONTEXT.md`) lie where today's Climate keeps ice, from a mass balance along the valleys: an ice Material on the Relief, filling cirques and valleys, ending in a tongue, a lake or the sea. They do not move.
+
+### The gully pass
+
+- **Stream-power erosion with no uplift on an 8 m grid**, in **1 km tiles with 256 m margins**, keeping only its high-pass result (the change minus its blur), so it never moves the map's valleys or rivers. It reads the hardness, so badlands get ribs and hard rock stays clean.
+- **Near the player only**: the loader workers build tiles as the land streams in, a cache sized from the machine holds them (a floor on the low end, a ceiling on a big one), and beyond a few km the map alone is used, faded so there is no line.
+- **Gullies carry no water.** Rivers and lakes stay the map's, and the gully detail fades to nothing near them so their levels hold.
+- A tile is a pure function of the seed and its position; the same tile is the same at any thread count.
+
+### One shared warp
+
+- **One warp** reads the map for every stage: the Relief detail, the rivers, the Biome lookup and the strata. It generalises #362's Biome warp, so the 38 m texel grid never shows and rivers stay in their valleys.
+
+### The look gate
+
+- **One look-dev place for each Province kind** (an alpine valley, a fjord, a canyon, a lowland river, karst towers, a coastal range, badlands, a moor) on the local look board. You judge them by eye, with Sprez's frames as a mood reference, not a copy. The numbers are recorded beside them: the share of land over 30 and 45 degrees, the valley spacing, the lakes and the Glaciers' area.
+- The hard floors apply as always (holes, stalls and out-of-memory, determinism, a graceful low end, the scene under 704 MiB, Primary's FLIP at most 0.05).
+
+### Tickets (filed 2026-12-16)
+
+1. **#417 Map and Provinces**: the 4096² map, its memory-mapped cache and the progress screen; Provinces, `provinces.toml` and the eight kinds; hardness in erosion and hillslope diffusion; the shared warp. First.
+2. **#418 Strata and ice**: the strata steps; the past ice age, fjords and Glaciers. After 1.
+3. **#419 The gully pass.** After 1, beside 2.
+4. **#420 Look-dev and the thermal pass**: a place for each kind with its numbers; the thermal pass measured and removed or kept. Closes the wave.
+
 ## Data files
 
 - **The Biome table:** `crates/planet-gen/biomes.toml`, one `[[biome]]` table a row, in the style of `materials.toml`. Every property is required, and a missing or unknown one is a load error. A row has:
