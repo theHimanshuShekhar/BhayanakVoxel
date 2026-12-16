@@ -262,8 +262,6 @@ impl Ord for Job {
     fn cmp(&self, other: &Self) -> Ordering {
         self.class
             .cmp(&other.class)
-            .then_with(|| self.near.cmp(&other.near))
-            .then_with(|| self.too_coarse.cmp(&other.too_coarse))
             .then_with(|| other.distance.total_cmp(&self.distance))
             .then_with(|| other.key.cmp(&self.key))
     }
