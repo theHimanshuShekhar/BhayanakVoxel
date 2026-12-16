@@ -766,9 +766,9 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
 - **Generator version 24 (provisional; the generator PRs open beside it are #413, #415 and #416,
   which renumber it if they merge first).** Every golden moved on purpose: the world map hashes at the test radius, home 100 km,
   50 and 200 km; the Planet, coarse, cave, region, crystal, plant and cover goldens (new sites on
-  the 100 km map); the streaming counts golden and its speed-scale-off twin; the look-dev shots and
-  sites; the client landscape/crystal and render atmosphere/cloud/water goldens. `docs/terrain.md`
-  and `docs/measurements.md` record the numbers.
+  the 100 km map); the streaming counts golden and its speed-scale-off twin; the sim walk golden;
+  the look-dev shots and sites; the client landscape/crystal and render atmosphere/cloud/planet/
+  water goldens. `docs/terrain.md` and `docs/measurements.md` record the numbers.
 
 ## The terrain wave: a finer map, Provinces, strata, ice and gullies (2026-12-16, ADR 0016)
 
