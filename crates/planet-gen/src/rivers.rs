@@ -83,6 +83,8 @@ pub(crate) const BANK_DEPTH: f64 = 0.5 * VPM;
 pub(crate) const STEEP: f64 = 0.3;
 /// The two metres of fall at a node, or more, that make a ledge a fall (`by_a_fall`'s rule).
 const LEDGE: f64 = 2.0;
+/// The most a junction's water surface may stand above the ground beside it, in metres (#334).
+const JUNCTION_WALL: f64 = 0.5;
 
 /// `2^(k/32)` for `k` in 0 to 31, by repeated multiplication (no `powf`).
 const ROOT: [f64; 32] = {
@@ -248,11 +250,9 @@ struct Reach {
     levee: f64,
     /// How much the point is inside the channel: 1 in it, falling to 0 over a skirt of its bank.
     core: f64,
-    /// The distance to the centreline, the water's half-width at this level, the distance
-    /// within which it counts as a fall (`3 hw + 10 m`, as `Near::ledge_near`), and its surface.
+    /// The distance to the centreline, the water's half-width at this level, and its surface.
     s: f64,
     half: f64,
-    fall_range: f64,
     water: f64,
 }
 
@@ -265,7 +265,6 @@ impl Reach {
         core: 0.0,
         s: 0.0,
         half: 0.0,
-        fall_range: 0.0,
         water: 0.0,
     };
 }
@@ -744,6 +743,7 @@ impl Near {
         // fall rule): by a fall the cap may leave a dry ledge; away from a fall it must not raise
         // a channel's own bed above its water (#389).
         let (mut fall_low, mut fall_high) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut fall_slope = 0.0_f64;
         // Where channels overlap (a junction) the water is at the highest of their surfaces: the
         // upper channel floods the short stretch a lower one shares with it, and the surface then
         // steps down to the lower channel's own level at the upper channel's bank, a fall (#334).
@@ -765,6 +765,9 @@ impl Near {
                 let w = e.level_at(t) / VPM;
                 fall_low = fall_low.min(w);
                 fall_high = fall_high.max(w);
+                let length = chord(e.pts[0], e.pts[PARTS]) * self.planet;
+                let slope = 2.0 * (e.level[0] - e.level[1]).max(0.0) * (1.0 - t) / length.max(1.0);
+                fall_slope = fall_slope.max(slope);
             }
             // Narrower than the cutoff of this level: it fills in.
             if 2.0 * hw < size_m * CUTOFF {
@@ -812,7 +815,6 @@ impl Near {
                 core: fade * (1.0 - smoothstep(hw_e, core_end(hw_e, rise), s)),
                 s,
                 half: hw_e,
-                fall_range: 3.0 * hw + 10.0,
                 water: w,
             };
             if count < stack.len() {
@@ -846,7 +848,15 @@ impl Near {
                 level / VPM + 0.15 - slope * (d_m - edge_m).abs(),
             ))
         });
-        let fall = fall_high - fall_low > LEDGE;
+        let fall_span = fall_high - fall_low;
+        let fall_strength = if fall_span > LEDGE {
+            let span = smoothstep(LEDGE, LEDGE + 0.05, fall_span);
+            let slope = smoothstep(STEEP, STEEP + 0.005, fall_slope);
+            let meet = self.meet_fall_strength(dir, 0.0);
+            span * slope.max(meet)
+        } else {
+            0.0
+        };
         // The banks are cut through the damped Relief, the levees lift it where it dips below
         // the water, and then every channel's own floor is cut through whatever stands over it:
         // a levee holds its water against the cuts of the banks of others, and never fills the
@@ -873,11 +883,15 @@ impl Near {
             // surface within that channel's half-width (#389), nor under a lake's rim. Outside the
             // half the cap eases out over the bank at a slope of at most 5, so the upper channel's
             // water sits on its own bank and steps down to the lower channel's level. Away from a
-            // fall it never raises this channel's own floor above its own water: that dammed the
-            // lower channel into a dry bar where its water fell fast from the junction.
+            // fall, channels within the junction-wall limit need no cap (their levels are within
+            // 0.5 m), and inside a channel's own half-width the cap is eased in across only the
+            // inner 36% of the half-width so its bed keeps its depth (no sill across a node).
             let mut floor = r.floor;
             for q in all() {
                 if std::ptr::eq(r, q) || q.water <= r.floor {
+                    continue;
+                }
+                if fall_strength <= 0.0 && q.water - r.water <= JUNCTION_WALL {
                     continue;
                 }
                 let diff = q.water - r.floor;
@@ -890,20 +904,12 @@ impl Near {
                 if near <= 0.0 {
                     continue;
                 }
-                let mut raised = r.floor + diff * near;
-                // Outside the other channel's water, keep the ground below this channel's own
-                // water unless at a fall, and no more than LEDGE (less a step margin) above the
-                // other's bank: that keeps the channel wet with its bed intact and the ground
-                // step at a small ledge.
-                if !fall && r.s < r.half && q.s >= q.half {
-                    // A channel farther than the fall rule does not cap this bed at all.
-                    if q.s >= q.fall_range {
-                        continue;
-                    }
-                    let ceiling = (q.water - (LEDGE - 0.1)).min(r.water - 1e-6).max(r.floor);
-                    raised = raised.min(ceiling);
-                }
-                floor = floor.max(raised);
+                let bank = if r.s < r.half {
+                    smoothstep(0.0, 0.36 * r.half, r.s).max(fall_strength)
+                } else {
+                    1.0
+                };
+                floor = floor.max(r.floor + diff * near * bank);
             }
             if let Some((_, _, _, rim)) = lake
                 && rim > floor
@@ -1276,6 +1282,7 @@ impl Near {
     /// metres widen what is by one, for a box of that half-width about the point.
     pub(crate) fn ledge_near(&self, dir: [f64; 3], margin: f64) -> bool {
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut steep = false;
         for e in &self.edges {
             let (s, t) = e.nearest(dir, self.planet);
             let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
@@ -1283,9 +1290,42 @@ impl Near {
                 let w = e.level_at(t) / VPM;
                 low = low.min(w);
                 high = high.max(w);
+                let length = chord(e.pts[0], e.pts[PARTS]) * self.planet;
+                let slope = 2.0 * (e.level[0] - e.level[1]).max(0.0) * (1.0 - t) / length.max(1.0);
+                steep |= slope > STEEP;
             }
         }
-        high - low > LEDGE
+        high - low > LEDGE && (steep || self.edges_meet_in_fall(dir, margin))
+    }
+
+    fn edges_meet_in_fall(&self, dir: [f64; 3], margin: f64) -> bool {
+        self.meet_fall_strength(dir, margin) > 0.0
+    }
+
+    /// Continuous strength (0 to 1) of a junction fall where two channels share a node whose
+    /// levels differ by more than `LEDGE`, decaying to 0 at the edge of their fall range.
+    fn meet_fall_strength(&self, dir: [f64; 3], margin: f64) -> f64 {
+        let near = |e: &Edge| -> Option<f64> {
+            let (s, t) = e.nearest(dir, self.planet);
+            let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
+            let range = 3.0 * hw + 10.0 + margin - s;
+            (range > 0.0).then_some(range)
+        };
+        let mut best = 0.0_f64;
+        for (i, a) in self.edges.iter().enumerate() {
+            let Some(ra) = near(a) else { continue };
+            for b in self.edges.iter().skip(i + 1) {
+                let Some(rb) = near(b) else { continue };
+                for (pa, wa) in [(a.pts[0], a.level[0]), (a.pts[PARTS], a.level[1])] {
+                    for (pb, wb) in [(b.pts[0], b.level[0]), (b.pts[PARTS], b.level[1])] {
+                        if chord(pa, pb) < 1e-9 && (wa - wb).abs() / VPM > LEDGE {
+                            best = best.max(smoothstep(0.0, 0.5, ra.min(rb)));
+                        }
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// For the tests: whether a lake is near.
@@ -1559,7 +1599,9 @@ mod tests {
         let m = map();
         let planet = f64::from(m.radius());
         let (mut edges, mut samples, mut dry_by_fall, mut dry_away) = (0, 0, 0, 0);
+        let mut shallow_away = 0;
         let mut first_away = String::new();
+        let mut first_shallow = String::new();
         for (f, i, j) in river_texels(THRESHOLD).into_iter().step_by(11) {
             let (jx, jy) = jitter_of(m.seed(), f, i, j, 0);
             let start = m.node_of(f, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER);
@@ -1592,6 +1634,7 @@ mod tests {
                     let (elev, shape) = shaped(&near, dir, 1.0);
                     samples += 1;
                     let ground = elev + shape.offset;
+                    let depth_m = (shape.water - ground) / VPM;
                     if shape.water <= ground {
                         if near.by_a_fall(dir) {
                             dry_by_fall += 1;
@@ -1605,12 +1648,24 @@ mod tests {
                                 );
                             }
                         }
+                    } else if !near.by_a_fall(dir) {
+                        // Away from a fall the channel keeps its depth: at least 10 cm, or a
+                        // quarter of the channel's own depth where it is under 40 cm deep (#389).
+                        let least = 0.10_f64.min(0.25 * depth(hw));
+                        if depth_m < least {
+                            shallow_away += 1;
+                            if first_shallow.is_empty() {
+                                first_shallow = format!(
+                                    "{f} {i} {j} at t={at:.2}: depth {depth_m:.3} m < {least:.3} m (hw {hw:.2} m)"
+                                );
+                            }
+                        }
                     }
                 }
             }
         }
         eprintln!(
-            "{edges} edges, {samples} samples, {dry_by_fall} dry by a fall, {dry_away} dry away from a fall"
+            "{edges} edges, {samples} samples, {dry_by_fall} dry by a fall, {dry_away} dry away from a fall, {shallow_away} shallow away from a fall"
         );
         assert!(
             edges > 500 && samples > 250_000,
@@ -1618,7 +1673,11 @@ mod tests {
         );
         assert_eq!(
             dry_away, 0,
-            "{dry_away} dry centreline samples away from a fall ({dry_by_fall} by a fall):              first {first_away}"
+            "{dry_away} dry centreline samples away from a fall ({dry_by_fall} by a fall): first {first_away}"
+        );
+        assert_eq!(
+            shallow_away, 0,
+            "{shallow_away} shallow centreline samples away from a fall: first {first_shallow}"
         );
     }
 
