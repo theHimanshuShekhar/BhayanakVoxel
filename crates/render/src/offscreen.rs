@@ -625,6 +625,17 @@ impl Offscreen {
         self.tracer.pin_water_tier(tier);
     }
 
+    /// Pins how far Primary's bounce rays look (#406): the default is the machine's; goldens and
+    /// tests pin one.
+    pub fn set_gi_reach(&mut self, reach: crate::GiReach) {
+        self.tracer.set_gi_reach(reach);
+    }
+
+    /// Pins the bounce reach, or gives it back to the machine with `None`.
+    pub fn pin_gi_reach(&mut self, reach: Option<crate::GiReach>) {
+        self.tracer.pin_gi_reach(reach);
+    }
+
     /// Sets the wind the water's waves are weighted by (metres a second in the Planet's frame), or
     /// `None` for the Weather's. For look-dev.
     pub fn set_water_wind(&mut self, wind: Option<[f32; 3]>) {

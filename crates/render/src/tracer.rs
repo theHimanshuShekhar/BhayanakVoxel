@@ -17,6 +17,7 @@ use crate::daylight::{MOON_DISC, Night};
 use crate::debug_view::DebugView;
 use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
 use crate::emitters::{Applied, EmitterIndex, Emitters, emissive_materials};
+use crate::gi::GiReach;
 use crate::gpu_materials;
 use crate::look::{Look, LookUniform};
 use crate::post::{self, Exposed, HDR_FORMAT, Metering, Post, Scratch, Stages};
@@ -360,6 +361,8 @@ struct FrameUniform {
     /// The water tier's number of wave layers, its reflection mode (0 the sky's tables, 1 traced),
     /// its see-through depth D in metres (the bits of an f32), then one unused.
     water_tier: [u32; 4],
+    /// How far Primary's bounce rays look, in Voxels (see [`GiReach`]), then three unused.
+    gi_reach: [f32; 4],
 }
 
 /// The period of the water's animation, in seconds, that the water time is wrapped to (docs/water.md,
@@ -771,6 +774,9 @@ pub struct Tracer {
     /// A tier that a caller pinned ([`Tracer::set_water_tier`]: goldens and tests); none draws at
     /// the machine's ([`Tracer::water_tier`]).
     water_pin: Option<WaterTier>,
+    /// A bounce reach that a caller pinned ([`Tracer::set_gi_reach`]: goldens and tests); none draws
+    /// at the machine's ([`Tracer::gi_reach`]).
+    gi_reach_pin: Option<GiReach>,
     /// A wind the look-dev set, in metres a second ([`Tracer::set_water_wind`]); none reads the
     /// Weather's.
     water_wind: Option<[f32; 3]>,
@@ -1387,6 +1393,7 @@ impl Tracer {
         // The tier is not copied: it is the machine's again, read from the adapter's answer that
         // the new tracer is told, unless a caller pinned one.
         next.cloud_pin = self.cloud_pin;
+        next.gi_reach_pin = self.gi_reach_pin;
         // The player's cap and the machine's rate are kept; the controller starts again from the
         // top of the new tracer's ladder.
         next.cloud_state = std::sync::Mutex::new(CloudState {
@@ -1778,6 +1785,7 @@ impl Tracer {
             key_is_moon: false,
             water_time: 0.0,
             water_pin: None,
+            gi_reach_pin: None,
             water_wind: None,
             sun_and_sky_only: false,
             shadow_rays: DEFAULT_SHADOW_RAYS,
@@ -2744,6 +2752,23 @@ impl Tracer {
         })
     }
 
+    /// Sets how far Primary's bounce rays look (#406). The default is the machine's
+    /// ([`GiReach::for_machine`]); goldens and tests pin [`GiReach::FLOOR`].
+    pub fn set_gi_reach(&mut self, reach: GiReach) {
+        self.gi_reach_pin = Some(reach);
+    }
+
+    /// Pins the bounce reach, or lets the machine choose it again with `None`.
+    pub fn pin_gi_reach(&mut self, reach: Option<GiReach>) {
+        self.gi_reach_pin = reach;
+    }
+
+    /// How far Primary's bounce rays look: the pinned reach, or the machine's.
+    pub fn gi_reach(&self) -> GiReach {
+        self.gi_reach_pin
+            .unwrap_or_else(|| GiReach::for_machine(&machine::profile(), self.adapter_ray_queries))
+    }
+
     /// Sets the wind the water's waves are weighted by, in metres a second in the Planet's frame
     /// (the look-dev's wind control); `None` reads the Weather's wind. The wind only weights the
     /// bank's layers, so changing it moves no layer's phase.
@@ -3098,6 +3123,7 @@ impl Tracer {
                     0,
                 ]
             },
+            gi_reach: [self.gi_reach().reach(), 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
     }

@@ -973,7 +973,7 @@ mod tests {
             // A water mirror or shadow ray that finds a step of its own staircase traces past it
             // (#386), in both views.
             if name == "shade.wgsl" {
-                assert!(source.contains("trace_past_stairs(start, hit, GI_REACH)"));
+                assert!(source.contains("trace_past_stairs(start, hit, frame.gi_reach.x)"));
                 assert!(
                     source.contains(
                         "trace_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38).hit.hit"

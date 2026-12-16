@@ -81,6 +81,7 @@ fn gpu_of(scene: &Scene) -> Offscreen {
     let mut gpu = Offscreen::with_resolution(Resolution::native(W, H), scene).unwrap();
     gpu.use_legacy_light();
     gpu.set_flat_ambient(false);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
     gpu
 }
 
@@ -562,19 +563,130 @@ fn valley_in_a_far_ridges_shadow(ridge_at: Option<i32>, cone: f32) -> Scene {
 /// Primary's mean luminance and the Reference's, for the valley with and without a ridge `ridge_at`
 /// Voxels off, against truth.
 fn valley_means(ridge_at: i32, cone: f32) -> [(f32, f32); 2] {
+    valley_means_at(ridge_at, cone, render::GiReach::FLOOR)
+}
+
+fn valley_means_at(ridge_at: i32, cone: f32, reach: render::GiReach) -> [(f32, f32); 2] {
     let camera = Camera::looking_at([40.0, 24.0, 0.0], [-60.0, 14.0, 0.0]);
     let sun = Sun::new([1.0, 1.0, 0.0], cone).expect("a direction");
     [None, Some(ridge_at)].map(|ridge| {
         let scene = valley_in_a_far_ridges_shadow(ridge, cone);
         let mut gpu = gpu_of(&scene);
+        gpu.set_gi_reach(reach);
         gpu.set_sun(sun);
         warmed(&mut gpu, &camera, 60);
         let frames: Vec<Image> = (0..8).map(|_| gpu.render(&camera)).collect();
         let primary = frames.iter().map(mean).sum::<f32>() / 8.0;
         let reference = mean(&gpu.render_reference(&camera, 128));
-        eprintln!("ridge {ridge:?}: primary {primary} reference {reference}");
+        eprintln!("ridge {ridge:?} reach {reach:?}: primary {primary} reference {reference}");
         (primary, reference)
     })
+}
+
+/// A valley whose back wall is a coarse-level cliff 850 m off, past the 820 m floor reach: the
+/// floor is rock at level 0 and the cliff is solid level-4 bricks (6.4 m each) at 16.9 km Voxels,
+/// so it costs a few thousand bricks instead of millions. The sun is 45 degrees up behind it.
+fn far_valley_wall() -> Scene {
+    let rock = material("rock");
+    let mut store = BrickStore::new();
+    store.build_lod(4);
+    // Level-0 floor and low side walls around the origin.
+    for x in -8..8 {
+        for z in -8..8 {
+            store.insert(BrickCoord([x, -1, z]), Brick::solid(rock));
+        }
+    }
+    for y in 0..6 {
+        for a in -8..8 {
+            store.insert(BrickCoord([-8, y, a]), Brick::solid(rock));
+            store.insert(BrickCoord([a, y, -8]), Brick::solid(rock));
+            store.insert(BrickCoord([a, y, 7]), Brick::solid(rock));
+        }
+    }
+    // The held air ancestors above the level-0 bricks, so the selection reaches them.
+    let mut air = std::collections::BTreeSet::new();
+    for x in -8..8 {
+        for z in -8..8 {
+            for y in [-1, 0, 1, 2, 3, 4, 5] {
+                let mut c = BrickCoord([x, y, z]);
+                for level in 1..=4 {
+                    c = c.parent();
+                    air.insert((level, c));
+                }
+            }
+        }
+    }
+    for (level, coord) in air {
+        store.insert_at(level, coord, Brick::AIR);
+    }
+    // The cliff: one level-4 brick thick at x 16 896..17 024 Voxels, up to 19 200 and across
+    // +-8 064 Voxels. Level 4 bricks are 128 Voxels across.
+    for y in 0..150 {
+        for z in -63..63 {
+            store.insert_at(4, BrickCoord([132, y, z]), Brick::solid(rock));
+        }
+    }
+    let camera = [40.0, 24.0, 0.0];
+    let bands = render::lod::Bands::with_d0(1000.0);
+    let bound = render::scene::Bound {
+        centre: [0, 0, 0],
+        radius: 30_000,
+    };
+    Scene::rings(&store, camera, bands, bound).expect("the far valley scene")
+}
+
+/// A valley under a cliff past the old 820 m reach is lit by the sky instead of the cliff at the
+/// floor reach, and comes out brighter than the Reference; the machine's reach scales it down.
+/// Measured on lavapipe at 64x36: the floor's reach is 3.26% brighter than the Reference, the
+/// middle and ceiling 1.69% darker. The bound is 5% brighter at every tier, and within 2% at the
+/// middle and ceiling (where the cliff is within the bounce's reach).
+#[test]
+fn a_valley_under_a_cliff_past_the_old_reach_is_not_brighter_than_the_reference() {
+    let camera = Camera::looking_at([40.0, 24.0, 0.0], [-60.0, 14.0, 0.0]);
+    let sun = Sun::new([1.0, 1.0, 0.0], 0.02).expect("a direction");
+    let scene = far_valley_wall();
+    let gpu_at = |reach| {
+        let mut gpu = Offscreen::with_resolution(Resolution::native(64, 36), &scene).unwrap();
+        gpu.use_legacy_light();
+        gpu.set_flat_ambient(false);
+        gpu.set_gi_reach(reach);
+        gpu.set_sun(sun);
+        gpu
+    };
+    let reference = mean(&gpu_at(render::GiReach::FLOOR).render_reference(&camera, 32));
+    let mut primary = Vec::new();
+    for reach in [
+        render::GiReach::FLOOR,
+        render::GiReach::MID,
+        render::GiReach::CEILING,
+    ] {
+        let mut gpu = gpu_at(reach);
+        for _ in 0..24 {
+            gpu.render(&camera);
+        }
+        let frames: Vec<Image> = (0..2).map(|_| gpu.render(&camera)).collect();
+        let got = frames.iter().map(mean).sum::<f32>() / 2.0;
+        eprintln!(
+            "valley {reach:?}: primary {got:.6} reference {reference:.6} ratio {:.4}%",
+            (got / reference - 1.0) * 100.0
+        );
+        assert!(
+            got <= 1.05 * reference,
+            "{reach:?}: the valley floor is {got}, over 5% brighter than the Reference {reference}"
+        );
+        primary.push(got);
+    }
+    for got in &primary[1..] {
+        assert!(
+            (got / reference - 1.0).abs() < 0.02,
+            "past the old reach the cliff is in reach: {got} against {reference}"
+        );
+        assert!(
+            (got - reference).abs() < (primary[0] - reference).abs(),
+            "the longer reach must not be further from the Reference: {got} and {reference} against {}",
+            primary[0]
+        );
+    }
 }
 
 /// The valley is in the shadow of a ridge `ridge_at` Voxels off. The sun's rays of Primary's GI
