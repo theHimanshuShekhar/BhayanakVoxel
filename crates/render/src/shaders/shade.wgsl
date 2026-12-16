@@ -88,7 +88,7 @@ fn normals(@builtin(global_invocation_id) id: vec3<u32>) {
     let hit = load_hit(id.xy);
     var normal = vec4<f32>(0.0);
     if hit.hit {
-        normal = vec4<f32>(shading_normal(hit), 1.0);
+        normal = vec4<f32>(water_lighting_normal(hit), 1.0);
     }
     textureStore(shading_normals_out, id.xy, normal);
 }
@@ -167,10 +167,17 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
             // (#402), and one transmittance check serves both.
             var shoot = false;
             var lobe = 0.0;
+            var water_shadow = false;
             if leaf {
                 // lighting: Leaf translucency
                 lobe = leaf_lobe(normal, hit.normal, to_sun, true);
                 shoot = lobe > 0.0;
+            } else if is_water(hit.material) {
+                // #409's water rule: the body is lit as its still plane, and a shadow ray skips a
+                // step of its own staircase (water.wgsl, #386).
+                shoot = facing > 0.0 || !per_sample;
+                lobe = max(facing, 0.0);
+                water_shadow = true;
             } else if dot(hit.normal, to_sun) > 0.0 && (facing > 0.0 || !per_sample) {
                 shoot = true;
                 lobe = max(facing, 0.0);
@@ -178,7 +185,12 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
             if shoot {
                 // lighting: Sun and shadows
                 // lighting: Leaf translucency
-                let vis = occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w);
+                var vis = 0.0;
+                if water_shadow {
+                    vis = occluded_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38, frame.gi.w);
+                } else {
+                    vis = occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w);
+                }
                 if vis > 0.0 {
                     lit += lobe * vis;
                     through += vis;
@@ -224,12 +236,12 @@ fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec
         // traces the mirror and sees the whole disc wherever the sun is not hidden). The body keeps
         // the still normal's light.
         // lighting: Sun and shadows
-        let facing = max(dot(shading_normal(hit), normalize(frame.sun.xyz)), 0.02);
+        let facing = max(dot(water_lighting_normal(hit), normalize(frame.sun.xyz)), 0.02);
         // lighting: Water
         var mirror = traced.xyz;
         if traced.w < 0.5 {
             // lighting: Water
-            mirror = water_sky(water.reflected, clamp(sun / facing, 0.0, 1.0));
+            mirror = water_sky(water.reflected, clamp(sun / facing, 0.0, 1.0), water.glint);
         }
         // lighting: Water
         light = mix(light, mirror, water.fresnel);
@@ -274,7 +286,7 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
             // the body's own light is the still normal's, from the denoised signals below. Its albedo is
             // what `water_pass` saw through it, and the mirror's hit is its too.
             // lighting: Water
-            water = water_surface(ray, with_position(ray, hit));
+            water = water_surface(ray, with_position(ray, hit), water_style(hit));
             // lighting: Water
             colour = water_body(textureLoad(water_albedo, id.xy, 0).xyz, water);
             // lighting: Water
@@ -326,15 +338,16 @@ fn water_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let ray = camera_ray(id.xy, size, frame.jitter.xy);
     hit = with_position(ray, hit);
+    let style = water_style(hit);
     // lighting: Per-Voxel colour variation
     let deep = surface_albedo(hit, false);
     // lighting: Water
-    let see_through = water_see_through(ray, hit, deep, false);
+    let see_through = water_see_through(ray, hit, deep, false, style);
     textureStore(water_albedo_out, id.xy, vec4<f32>(see_through, 1.0));
     var traced = vec4<f32>(0.0);
     if frame.water_tier.y == 1u {
         // lighting: Water
-        let surface = water_surface(ray, hit);
+        let surface = water_surface(ray, hit, style);
         // A mirror of nothing (the foam takes all of it) is not traced.
         if surface.fresnel > 0.001 {
             traced = traced_mirror(ray, hit, surface, (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size), pixel_hash(id.xy, WATER_SEED));
@@ -349,9 +362,13 @@ fn traced_mirror(ray: Ray, hit: Hit, surface: WaterSurface, uv: vec2<f32>, pixel
     if surface.riser {
         return vec4<f32>(0.0);
     }
-    let mirror = leave(ray, hit, surface.reflected);
+    let start = leave(ray, hit, surface.reflected);
+    // A water mirror that finds its own staircase step traces past it, so a cliff or a fall behind
+    // the step still shows (#386).
     // lighting: Water
-    let landed = trace_within(mirror, GI_REACH);
+    let traced = trace_past_stairs(start, hit, GI_REACH);
+    var mirror = traced.ray;
+    let landed = traced.hit;
     if !landed.hit {
         return vec4<f32>(0.0);
     }
@@ -387,5 +404,5 @@ fn traced_mirror(ray: Ray, hit: Hit, surface: WaterSurface, uv: vec2<f32>, pixel
     // Finite and what a half float holds, as the denoiser's samples are.
     light = select(vec3<f32>(0.0), min(light, vec3<f32>(60000.0)), light == light);
     // lighting: Sky and atmosphere
-    return vec4<f32>(hazed(light, landed.t, uv, mirror.dir), 1.0);
+    return vec4<f32>(hazed(light, traced.skipped + landed.t, uv, mirror.dir), 1.0);
 }
