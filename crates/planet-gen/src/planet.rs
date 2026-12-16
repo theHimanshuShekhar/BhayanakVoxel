@@ -267,6 +267,10 @@ struct SpawnTarget {
     order: usize,
 }
 
+/// The optional test hook of the Spawn search ([`Planet::spawn_where`]): whether a point is clear
+/// of the caves and Formations, with those left out of the score.
+type ClearCheck<'a> = Option<&'a dyn Fn(&[f64; 3]) -> bool>;
+
 /// Salt of the Spawn's tries, so that they are not the world map's own randomness.
 const SPAWN_SALT: u64 = 0x510e_527f_ade6_82d1;
 
@@ -1574,11 +1578,7 @@ impl Planet {
         self.spawn_report_for(reach, Some(&clear)).point
     }
 
-    fn spawn_report_for(
-        &self,
-        reach: i32,
-        clear: Option<&dyn Fn(&[f64; 3]) -> bool>,
-    ) -> SpawnReport {
+    fn spawn_report_for(&self, reach: i32, clear: ClearCheck<'_>) -> SpawnReport {
         let size = self.map.size();
         let seed = self.map.seed() ^ SPAWN_SALT;
         let area = u64::from(size) * u64::from(size) * 6;
