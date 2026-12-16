@@ -61,13 +61,16 @@ pub use caves::Tube;
 /// `biomes.toml`, and nine Materials for them.
 /// 20 stands spires, sea stacks, arches and leaning cliffs on the ground where the Biome rows list
 /// them (#302): added Formations of the #297 interface, and the Spawn is clear of them.
-/// 21 has the river channels' junctions and cliff test of #389 and #334: another channel's floor
+/// 21 gives a coarse exposed sea-surface Voxel the sea's surface Material, ice on a polar sea and
+/// water elsewhere (#392), instead of sparse ice specks where its middle landed within 60 cm of
+/// sea level; level 0 is unchanged. 22 is #413's.
+/// 23 has the river channels' junctions and cliff test of #389 and #334: another channel's floor
 /// is capped against a higher channel's water within its half-width and eased out at a slope of
 /// under 5, the water at a junction is the higher channel's surface (stepping down at a fall),
 /// the river skirts are wider so no wall is steeper than a slope of about 5 (and a junction wall
 /// is at most half a metre), and the near-sea levee fades at half a metre; the river ground and
 /// water changed.
-pub const GENERATOR_VERSION: u32 = 21;
+pub const GENERATOR_VERSION: u32 = 23;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
