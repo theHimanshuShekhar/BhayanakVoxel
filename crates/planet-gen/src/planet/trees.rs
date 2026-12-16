@@ -3566,7 +3566,7 @@ pub(super) mod tests {
                 let point = up.map(|u| u * radius);
                 let size = f64::from(1u32 << (MAX_LEVEL + 1));
                 let mut cache = detail::Cache::default();
-                let top = planet.top_within(point, size, &mut cache);
+                let top = planet.top_within(point, size, &mut cache, false);
                 tinted += usize::from(top == Some(canopy));
                 // Not at the levels that have the shapes (a Plant's own leaves are the same
                 // Material there): the tint is of the levels above.
@@ -3583,7 +3583,7 @@ pub(super) mod tests {
             for up in texels_of(name, 6) {
                 let radius = planet.sea_radius() + planet.ground_height(up);
                 let point = up.map(|u| u * radius);
-                let top = planet.top_within(point, 256.0, &mut detail::Cache::default());
+                let top = planet.top_within(point, 256.0, &mut detail::Cache::default(), false);
                 assert!(
                     top.is_none_or(|m| !LEAF_MATERIALS.contains(&m)),
                     "{name}: {top:?}"
