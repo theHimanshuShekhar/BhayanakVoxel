@@ -6048,15 +6048,16 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 
 /// What the stepped run draws at `place` at the floor and at the ceiling, pinned: a change of one
 /// of these is a change of what is made and drawn beside water, and is made on purpose (with the
-/// stepped streaming golden, `docs/agents/benchmarking.md`).
+/// stepped streaming golden, `docs/agents/benchmarking.md`). The values are #397's 100 km test
+/// Planet (the ground and Spawn of generator 24).
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
-        (Place::Lake, 2) => 7075153703874230130,
-        (Place::Lake, 8) => 4783677602981163989,
-        (Place::River, 2) => 13342142780175503732,
-        (Place::River, 8) => 17309035076208726189,
-        (Place::Sea, 2) => 379501700557840531,
-        (Place::Sea, 8) => 1509142930769432675,
+        (Place::Lake, 2) => 10498981074926964324,
+        (Place::Lake, 8) => 4961349170611726351,
+        (Place::River, 2) => 1924474711985809677,
+        (Place::River, 8) => 13834437496169402613,
+        (Place::Sea, 2) => 2198873662905446930,
+        (Place::Sea, 8) => 9535654055841475940,
         _ => unreachable!("{place:?} {metres}"),
     }
 }

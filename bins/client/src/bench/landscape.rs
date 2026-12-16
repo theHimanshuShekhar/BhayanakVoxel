@@ -292,7 +292,7 @@ fn sea_stripes(image: &Image) -> f64 {
 /// the polar sea's coarse voxels showed as isolated bright ice specks (20 km) and dotted arcs along
 /// the coarse sea terraces (500 m) (#392).
 const FAR_SEA_BOXES: [(&str, u32, u32, u32, u32); 2] =
-    [("500m", 180, 330, 155, 175), ("20km", 180, 340, 210, 260)];
+    [("500m", 180, 330, 155, 175), ("20km", 180, 340, 234, 284)];
 
 /// How many pixels in the box stand `contrast` levels of luminance above every one of their eight
 /// neighbours: isolated bright specks, not smooth shading or a ridge.
