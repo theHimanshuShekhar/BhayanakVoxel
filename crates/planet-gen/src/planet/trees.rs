@@ -910,6 +910,7 @@ impl Builder<'_> {
     /// One branch of a leafy crown: a curved, tapering limb in bark, a leaf cluster at its end
     /// (and one along the first limbs), and its forks into thinner branches toward the top.
     /// `depth` 2 is a primary limb (forks into branches), 1 a branch (forks into twigs), 0 a twig.
+    #[allow(clippy::too_many_arguments)]
     fn grow_branch(
         &mut self,
         start: [f64; 3],
@@ -1012,6 +1013,7 @@ impl Builder<'_> {
     /// A leafy tree of a kind: a bending, tapering trunk (in bark), the trunk staggered up its
     /// upper half into several limbs at uneven heights and headings, each limb forking into
     /// thinner branches and twigs toward the top, with leaf clusters at their ends and along them.
+    #[allow(clippy::too_many_arguments)]
     fn leafy_crown(
         &mut self,
         height: f64,
@@ -2480,8 +2482,7 @@ impl Planet {
         // The chances can add to more than one where a Biome is dense: the pick still accepts
         // every candidate then, and the kind is drawn in proportion to its chance.
         let sel = if total > 1.0 {
-            let roll = dice.next() * total;
-            roll
+            dice.next() * total
         } else {
             pick
         };
