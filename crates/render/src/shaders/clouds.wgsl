@@ -217,10 +217,10 @@ fn noise_init(@builtin(global_invocation_id) id: vec3<u32>) {
     var fbm = 0.0;
     var amp = 0.5;
     var norm = 0.0;
-    // Two octaves only (4 and 8 cells a tile): the 16- and 32-cell octaves were 100 to 350 m across
-    // in the weather field, smaller than a puff's billows, and their bumps became detached crumbs
-    // and holes inside the large shapes instead of shaping them.
-    for (var o = 0; o < 2; o++) {
+    // One octave only (4 cells a tile): the finer octaves were narrow ridges in the weather field,
+    // thinner than a cloud's billows, and became detached crumbs, holes, lone balls and thin fingers
+    // beside the large shapes instead of shaping them.
+    for (var o = 0; o < 1; o++) {
         let cells = 4 << u32(o);
         fbm += amp * vnoise_t(u * f32(cells), cells);
         norm += amp;
@@ -279,7 +279,7 @@ fn layer_count() -> u32 {
 // evenly over 0 to 1 and a cover `c` has clouds over the share `c` of a layer's ground (a test holds it:
 // `cover_is_the_share_of_the_ground_the_clouds_stand_over`). `scale` sets the size of the field's
 // structure: the cumulus's is small (a fair sky is many clouds a kilometre or two wide), the decks' big.
-const WEATHER_SPREAD = 2.95;
+const WEATHER_SPREAD = 2.10;
 
 fn weather(q: vec3<f32>, cell: f32, fine: bool) -> f32 {
     // The weights of the three scales: the decks' field is mostly its big one, the puffs' mostly its small ones.
@@ -298,18 +298,21 @@ fn cover_of(q: vec3<f32>, cell: f32, cover: f32) -> f32 {
     return select(0.0, clamp(cover * syn * 1.22 + 0.03, 0.0, 1.0), cover > 0.0);
 }
 
-// The billows of a puff, about -0.5 to 0.5: one broad round 3D Worley field of the place in the
-// cloud on all three axes, at a period scaled to the cloud's size (the layer's cell times the
-// caller's scale). The b channel holds the two smooth Worley scales (4 and 8 cells a tile): the
-// 16- and 32-cell octaves of g and a are only 2 to 4 texels a cell and their grid showed as facets
-// on a crisp edge. A second, smaller billow field broke the bodies into separate balls; the fine
-// cauliflower is erosion of the near surface, not part of the shape.
+// The billows of a puff, about -0.5 to 0.5: a round 3D Worley field of the place in the cloud on
+// all three axes, at a period scaled to the cloud's size (the layer's cell times the caller's
+// scale). The b channel holds the two smooth Worley scales (4 and 8 cells a tile): the 16- and
+// 32-cell octaves of g and a are only 2 to 4 texels a cell and their grid showed as facets on a
+// crisp edge. The caller adds a broad billow for the body and a finer one for the cauliflower; the
+// asymmetric gain keeps a lobe a bump on the shape rather than a lone ball.
 fn puff_billows(pk: vec3<f32>, period: f32, offset: vec3<f32>, amp: f32) -> f32 {
-    return (nz(pk / period + offset).b - 0.50) * amp;
+    let v = nz(pk / period + offset).b - 0.50;
+    // Erode inward more than the billow bulges outward: the bays round the body, while a lobe stays
+    // a bump on the shape and cannot stand out from it as a lone ball.
+    return select(v, v * 0.50, v > 0.0) * amp;
 }
 
 // The extinction per metre of layer `l` at `p` (radius r, direction dir).
-fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool) -> f32 {
+fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool, soft: bool) -> f32 {
     let hf = (r - cu.key_dir.w - l.base) / (l.top - l.base);
     if hf <= 0.0 || hf >= 1.0 {
         return 0.0;
@@ -337,30 +340,28 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool) -> f3
         // Cumulus: a broad footprint growing from a soft flat base into round billows that close in
         // puffy tops. The body is `core_raw` against a threshold rising with height (`thr`): low at
         // the base, so the cloud is broad there and narrows upward, and closing before the layer's
-        // top so no height is cut by the layer bounds or a flat clamp. The big shape dominates the
-        // density; the billow field is edge erosion whose size grows with the cloud's core (`size`),
-        // so a lobe rounds a big cloud's side without cutting off a small piece of its own, and cloud
-        // exists only inside the weather footprint (no detached crumbs beyond it).
+        // top so no height is cut by the layer bounds or a flat clamp. Two scales of billows (broad
+        // and cauliflower) shape the edge, their size scaled with the cloud's core (`size`), so a
+        // lobe rounds a cloud's side without cutting off a small piece of its own, and cloud exists
+        // only inside the weather footprint (no detached crumbs beyond it).
         if core_raw <= 0.0 {
             return 0.0;
         }
-        let size = smoothstep(0.0, 0.20, core_raw);
-        let lobe = puff_billows(pk, cell * 0.95, vec3<f32>(0.0), 1.55 * size);
+        let size = mix(0.50, 1.0, smoothstep(0.0, 0.25, core_raw));
+        let lobe = puff_billows(pk, cell * 1.50, vec3<f32>(0.0), 1.25 * size);
+        // A finer billow scale is part of the shape itself (not an erosion of the near surface only),
+        // so the cauliflower lumps are on the contour at every distance and the edge search finds them.
+        let cauli = puff_billows(pk, cell * 0.34, vec3<f32>(0.13, 0.57, 0.29), 0.72 * size);
         let h2 = hf * hf;
         let h3 = h2 * hf;
-        let thr = 0.03 + 1.60 * h3 + 0.72 * h2 * h2;
-        let edge = core_raw * 1.15 + lobe - thr;
+        let h4 = h2 * h2;
+        // The height threshold starts with a linear taper, so the footprint narrows from the base
+        // upward in a rounded shoulder rather than rising as a straight-sided cylinder, then closes
+        // at the top in a soft dome.
+        let thr = 0.03 + 0.35 * hf + 1.32 * h3 + 0.66 * h4;
+        let edge = core_raw * 1.25 + lobe + cauli - thr;
         let base_f = smoothstep(0.0, 0.075, hf);
-        var edge_sharp = edge;
-        if detail {
-            // Cauliflower: the wisps bite the surface as offsets of the edge itself (an offset in the
-            // eroding density moved a sharp edge by only a metre or two and vanished); one smooth
-            // Worley noise sample gives the round cauliflower lumps. The gate keeps the wisps off the
-            // outer contour so they carve the surface rather than growing separate pieces beside it.
-            let w = nz(pk / (cell * 0.30) + vec3<f32>(0.13, 0.57, 0.29));
-            edge_sharp += (w.b - 0.50) * 1.50 * smoothstep(0.0, 0.02, edge);
-        }
-        d = smoothstep(0.0, 0.008, edge_sharp) * base_f;
+        d = smoothstep(select(0.0, -0.10, soft), 0.008, edge) * base_f;
     } else if l.kind < 1.5 {
         // A deck: thick and even.
         base = core * smoothstep(0.0, 0.2, hf) * smoothstep(1.0, 0.65, hf);
@@ -371,26 +372,22 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool) -> f3
         // Towers: one big column on a tall profile: a broad connected body out of a soft flat-ish
         // base, narrowing up the stem, flowing out into an anvil just below the top and closing in a
         // puffy crown. `thr` is how far inside the weather field the cloud must be at this height;
-        // the billow field at a period scaled to the tower is edge erosion scaled with the core, so
-        // the body stays one silhouette and the billows sit on its sides and top rather than breaking
-        // it into balls; cloud exists only inside the weather footprint.
+        // the broad and cauliflower billows at periods scaled to the tower are scaled with the core,
+        // so the body stays one silhouette and the billows sit on its sides and top rather than
+        // breaking it into balls; cloud exists only inside the weather footprint.
         if core_raw <= 0.0 {
             return 0.0;
         }
-        let size = smoothstep(0.0, 0.25, core_raw);
-        let lobe = puff_billows(pk, cell * 0.85, vec3<f32>(0.19, 0.43, 0.67), 1.50 * size);
-        let body = 0.42 * smoothstep(0.0, 0.45, hf);
+        let size = mix(0.50, 1.0, smoothstep(0.0, 0.30, core_raw));
+        let lobe = puff_billows(pk, cell * 1.25, vec3<f32>(0.19, 0.43, 0.67), 1.15 * size);
+        let cauli = puff_billows(pk, cell * 0.32, vec3<f32>(0.13, 0.57, 0.29), 0.68 * size);
+        let body = 0.42 * (0.25 * hf + 0.75 * smoothstep(0.0, 0.50, hf));
         let anvil = 0.22 * smoothstep(0.66, 0.78, hf) * (1.0 - smoothstep(0.80, 0.94, hf));
         let crown = 1.65 * smoothstep(0.76, 0.99, hf);
         let thr = 0.04 + body - anvil + crown;
-        let edge = core_raw * 1.35 + lobe - thr;
+        let edge = core_raw * 1.35 + lobe + cauli - thr;
         let base_f = smoothstep(0.0, 0.04, hf);
-        var edge_sharp = edge;
-        if detail {
-            let w = nz(pk / (cell * 0.45) + vec3<f32>(0.13, 0.57, 0.29));
-            edge_sharp += (w.b - 0.50) * 1.10 * size * smoothstep(0.0, 0.02, edge);
-        }
-        d = smoothstep(0.0, 0.009, edge_sharp) * base_f;
+        d = smoothstep(select(0.0, -0.10, soft), 0.009, edge) * base_f;
     } else {
         // A sea of clouds: a flat top and a thick body that fills the low ground.
         let wh = w + 0.18;
@@ -431,7 +428,20 @@ fn ext_at(p: vec3<f32>, detail: bool) -> f32 {
     let dir = p / r;
     var e = 0.0;
     for (var i = 0u; i < layer_count(); i++) {
-        e += layer_ext(p, r, dir, layer_of(i), detail);
+        e += layer_ext(p, r, dir, layer_of(i), detail, false);
+    }
+    return e;
+}
+
+// The density for the light and the shadow map: the same body with the puffs' edge ramp widened,
+// so that the light march's steps integrate a smooth optical depth instead of jumping when one of
+// them crosses the edge contour (the bands and smears of the light's step offsets).
+fn ext_soft(p: vec3<f32>) -> f32 {
+    let r = length(p);
+    let dir = p / r;
+    var e = 0.0;
+    for (var i = 0u; i < layer_count(); i++) {
+        e += layer_ext(p, r, dir, layer_of(i), false, true);
     }
     return e;
 }
@@ -496,7 +506,7 @@ fn ext_lit(p: vec3<f32>) -> f32 {
     if count_cache_samples {
         atomicAdd(&counters[C_CACHE_MISS], 1u);
     }
-    return ext_at(p, false);
+    return ext_soft(p);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -715,7 +725,6 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>,
     }
     var steps = 0u;
     let budget = cu.run.w;
-    let detail_range = cu.march.y;
     for (var si = 0u; si < 2u; si++) {
         let seg = select(seg_a, seg_b, si == 1u);
         let layer = select(layer_a, layer_b, si == 1u);
@@ -763,7 +772,7 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>,
                     // where the coarse density cache says there is cloud at a quarter or three quarters
                     // of the stride, take a short step instead of the long one.
                     adv = min(adv, 450.0);
-                    if step > 80.0 && cu.cache.x > 0u {
+                    if adv > 60.0 && cu.cache.x > 0u {
                         let a1 = cache_ext(ro + rd * (t + 0.25 * adv));
                         let a2 = cache_ext(ro + rd * (t + 0.75 * adv));
                         if (a1 >= 0.0 && a1 > 1.0e-5) || (a2 >= 0.0 && a2 > 1.0e-5) {
@@ -805,12 +814,10 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>,
             }
             was_empty = false;
             skip = 1.0;
-            // The wisps of erosion sculpt a puff's surface, and its silhouette is crisp only while the
-            // near surface keeps them: beyond `detail_range` (the far line) the density stays as it was,
-            // and deep inside a puff, where it is opaque anyway, the extra texture reads are skipped.
-            let surface_band = t < detail_range && puffy && (t - t_in < 120.0 + 0.02 * t || out.t > 0.35);
+            // The non-puff kinds' wisps of erosion sculpt their near surface; a puff's cauliflower
+            // lumps are part of its shape now, so the near surface needs no second density evaluation.
             var d = d_low;
-            if surface_band || (!puffy && t < 1500.0) {
+            if !puffy && t < 1500.0 {
                 d = ext_at(p, true);
             }
             // In a cloud the stride is short enough that one sample is at most 1.2 of optical depth (a thick
@@ -1271,6 +1278,6 @@ fn cache_fill(@builtin(global_invocation_id) id: vec3<u32>) {
     let h = cu.cb_floor[level] + (f32(layer) + 0.5) * cell;
     let radius = cu.key_dir.w;
     let dir = normalize(cu.cb_up.xyz + cu.cb_east.xyz * (xy.x / radius) + cu.cb_north.xyz * (xy.y / radius));
-    let e = ext_at(dir * (radius + h), false);
+    let e = ext_soft(dir * (radius + h));
     textureStore(cache_w, vec3<u32>(id.x, id.y, level * deep + layer), vec4<f32>(e, 0.0, 0.0, 0.0));
 }

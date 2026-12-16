@@ -473,6 +473,8 @@ fn broken_cumulus_matches_its_golden() {
     golden(Regime::Cumulus, "clouds_cumulus_256x144.png");
 }
 
+/// Re-recorded in round 8 (2026-12-17) on lavapipe: the weather field's value noise dropped its
+/// finer octave, which smoothed the deck's shapes (mse 4.87 against the 4 limit, no far-off pixels).
 #[test]
 fn a_stratocumulus_deck_matches_its_golden() {
     golden(Regime::Deck, "clouds_deck_256x144.png");
@@ -893,9 +895,11 @@ fn steepest_edge(image: &Image) -> f32 {
     steepest
 }
 
-/// Re-recorded in the 1d look fix on lavapipe: the synthetic edge's scene is drawn under the
-/// cumulus Weather, so the changed cloud density and lighting moved the background's values; the
-/// sharpest edge (asserted above the golden) is unchanged in kind, 45 against 45.
+/// Re-recorded in the 1d look fix on lavapipe, and again in round 8 (2026-12-17): the synthetic
+/// edge's scene is drawn under the cumulus Weather, so the changed cloud density and lighting (the
+/// one-octave weather field, two-scale billows, rounded shoulder and widened light-density edge)
+/// moved the background's values; the sharpest edge (asserted above the golden) is unchanged in
+/// kind, 45 against 44.
 #[test]
 fn the_denoiser_does_not_smear_a_cloud_shadows_edge() {
     let frames = SETTLED + 24;
@@ -1030,9 +1034,11 @@ fn clouds_on_the_far_side_of_the_planet_do_not_dim_a_place_in_the_night() {
 /// 0) and the tier pinned, so neither moves it.
 ///
 /// Re-recorded in the 1d look fix on lavapipe (cover 0.45; 34 552 of 65 536 texels under a cloud,
-/// 32 047 before), and again in round 7 on merged main: 34 516 texels under a cloud, from the
-/// two-octave weather field and the size-scaled billow erosion of the puffs. As the note above says,
-/// this map has always differed between lavapipe and the 4090 beyond its tolerance.
+/// 32 047 before), again in round 7 on merged main (34 516 texels, from the two-octave weather
+/// field and the size-scaled billow erosion of the puffs), and again in round 8 (32 670 texels:
+/// the one-octave weather field, the puffs' rounded shoulder and dome, two-scale billows and the
+/// widened light-density edge ramp). As the note above says, this map has always differed between
+/// lavapipe and the 4090 beyond its tolerance.
 #[test]
 fn the_shadow_map_that_the_march_fills_matches_its_golden() {
     let mut gpu = gpu(64, 36);
