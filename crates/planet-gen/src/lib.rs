@@ -71,7 +71,8 @@ pub use caves::Tube;
 /// junction is the higher channel's surface, a junction the cap lets go dry is a fall, and the
 /// fall strength ramps continuously to zero at its range edge; shared-node falls compare
 /// `level_at` at their nearest points; the cut's skirt widens with any levee it cuts through; the
-/// near-sea levee fades at half a metre; the river ground and water changed.
+/// near-sea levee fades at half a metre; a dry lip at a junction step of 2 m or less keeps a
+/// thin wet film so only a real >2 m fall leaves a dry ledge; the river ground and water changed.
 pub const GENERATOR_VERSION: u32 = 23;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.

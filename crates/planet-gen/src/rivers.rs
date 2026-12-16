@@ -953,6 +953,15 @@ impl Near {
                 bank = true;
             }
         }
+        // At a junction step of 2 m or less a dry lip keeps a thin film of water on its
+        // ground, so the river continues instead of breaking into dry strips; a real fall
+        // (over 2 m) may still leave its dry ledge (#370, #389).
+        if fall_span > 0.0 && fall_span <= LEDGE && water.is_finite() && surface <= ground * VPM {
+            let natural = surface / VPM;
+            let drop = if ground - natural > 0.6 { 0.25 } else { 0.03 };
+            ground -= drop;
+            surface = (ground + 0.12) * VPM;
+        }
         // Water only where the ground is under its surface: a dry ledge or fall has none.
         if surface <= ground * VPM {
             surface = f64::NEG_INFINITY;
@@ -2305,5 +2314,309 @@ mod tests {
             );
         }
         assert!(total <= main_total, "{total} > {main_total}");
+    }
+    /// The main generator's fall rule: the channels within `3 hw + 10 m` have surfaces more
+    /// than `LEDGE` (2 m) apart (`Near::ledge_near`'s span before the overlap extension).
+    fn real_fall(near: &Near, dir: [f64; 3]) -> bool {
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for e in &near.edges {
+            let (s, t) = e.nearest(dir, near.planet);
+            let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
+            if s < 3.0 * hw + 10.0 {
+                let w = e.level_at(t) / VPM;
+                low = low.min(w);
+                high = high.max(w);
+            }
+        }
+        high - low > LEDGE
+    }
+
+    /// A 0.5 m grid around the downstream node of every fourth river texel: away from a real
+    /// (>2 m) fall, an exposed water face at a junction (`wp - max(gp, gq, wq)` over 0.5 m;
+    /// water standing above its own ground and the neighbour's top) may not exceed the head
+    /// before the wet lip film (#389, #334). This catches the points `edges_overlap_in_fall`
+    /// calls falls, which the old wall gate skipped. The main generator had 1 688 such faces
+    /// (1 221 of 0.5-1 m, 353 of 1-2 m, 114 of 2-4 m); the previous head had 395
+    /// ([211, 70, 114, 0]) and this one 391 ([207, 70, 114, 0]).
+    #[test]
+    fn the_junction_exposed_faces_are_no_more_than_the_main_generator() {
+        let m = map();
+        let planet = f64::from(m.radius());
+        let edge_of = |f: usize, i: u32, j: u32| -> Option<Edge> {
+            let (jx, jy) = jitter_of(m.seed(), f, i, j, 0);
+            let node = m.node_of(f, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER);
+            let near = Near::build(m, &[node], 1.0)?;
+            near.edges
+                .iter()
+                .find(|e| chord(e.pts[0], node) < 1e-9)
+                .cloned()
+        };
+        let mut nodes = Vec::new();
+        for f in 0..6 {
+            for j in 0..m.size() {
+                for i in 0..m.size() {
+                    let t = m.texel(f, i, j);
+                    if t.drainage >= THRESHOLD && t.lake == NO_LAKE && t.receiver != NO_RECEIVER {
+                        nodes.push((f, i, j));
+                    }
+                }
+            }
+        }
+        let nodes: Vec<[f64; 3]> = nodes
+            .into_iter()
+            .step_by(4)
+            .filter_map(|(f, i, j)| Some(edge_of(f, i, j)?.pts[PARTS]))
+            .collect();
+        let h = 0.5;
+        let rr = 45.0;
+        let parts: Vec<_> = machine::par_map(&nodes, 1, machine::threads(), |&node| {
+            let up = norm(node);
+            let mut e1 = cross(up, [0.0, 0.0, 1.0]);
+            if dot(e1, e1) < 1e-6 {
+                e1 = cross(up, [1.0, 0.0, 0.0]);
+            }
+            let e1 = norm(e1);
+            let e2 = norm(cross(up, e1));
+            let corner = |a: f64, b: f64| {
+                norm(add(
+                    up,
+                    add(mul(e1, a * VPM / planet), mul(e2, b * VPM / planet)),
+                ))
+            };
+            let Some(near) = Near::build(
+                m,
+                &[
+                    corner(-rr, -rr),
+                    corner(rr, -rr),
+                    corner(-rr, rr),
+                    corner(rr, rr),
+                ],
+                1.0,
+            ) else {
+                return ([0usize; 4], 0usize, 0usize, false);
+            };
+            if near.has_lakes() {
+                return ([0usize; 4], 0usize, 0usize, false);
+            }
+            let mut hwmax: f64 = 0.0;
+            for e in &near.edges {
+                for (p, hw) in [(e.pts[0], e.hw[0]), (e.pts[PARTS], e.hw[1])] {
+                    if chord(p, node) < 1e-9 {
+                        hwmax = hwmax.max(hw);
+                    }
+                }
+            }
+            let r = (3.0 * hwmax + 12.0).min(rr - 1.0);
+            let n = (2.0 * r / h) as usize + 1;
+            let mut grid = vec![(f64::NAN, f64::NAN); n * n];
+            let dirs: Vec<[f64; 3]> = (0..n * n)
+                .map(|idx| corner(-r + (idx % n) as f64 * h, -r + (idx / n) as f64 * h))
+                .collect();
+            for idx in 0..n * n {
+                let d = dirs[idx];
+                if !near.covers(m, d, 1.0) {
+                    continue;
+                }
+                let elev = m.fields_at(d).elevation;
+                let sh = near.shape(d, elev, 0.0, 1.0);
+                let g = (elev + sh.offset) / VPM;
+                let w = if sh.water.is_finite() {
+                    sh.water / VPM
+                } else {
+                    f64::NAN
+                };
+                grid[idx] = (g, w);
+            }
+            let mut bins = [0usize; 4];
+            let mut wet = 0usize;
+            for y in 0..n {
+                for x in 0..n {
+                    let a = y * n + x;
+                    for b in [
+                        if x + 1 < n { Some(a + 1) } else { None },
+                        if y + 1 < n { Some(a + n) } else { None },
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        for (p, q) in [(a, b), (b, a)] {
+                            let (gp, wp) = grid[p];
+                            let (gq, wq) = grid[q];
+                            if gp.is_nan() || gq.is_nan() || wp.is_nan() {
+                                continue;
+                            }
+                            let top = if wq.is_nan() { gq } else { wq.max(gq) };
+                            let face = wp - gp.max(top);
+                            if face <= 0.5 {
+                                continue;
+                            }
+                            let fall = real_fall(&near, dirs[p]) || real_fall(&near, dirs[q]);
+                            let junc =
+                                near.near_two_channels(dirs[p]) || near.near_two_channels(dirs[q]);
+                            if fall || !junc {
+                                continue;
+                            }
+                            let bin = if face < 1.0 {
+                                0
+                            } else if face < 2.0 {
+                                1
+                            } else if face < 4.0 {
+                                2
+                            } else {
+                                3
+                            };
+                            bins[bin] += 1;
+                        }
+                    }
+                    if !grid[a].1.is_nan() {
+                        wet += 1;
+                    }
+                }
+            }
+            (bins, wet, n * n, true)
+        });
+        let (mut bins, mut wet, mut points, mut evaluated) = ([0usize; 4], 0usize, 0usize, 0usize);
+        for (b, w, p, ok) in parts {
+            for k in 0..4 {
+                bins[k] += b[k];
+            }
+            wet += w;
+            points += p;
+            evaluated += usize::from(ok);
+        }
+        let main = [1221usize, 353, 114, 0];
+        let previous = [211usize, 70, 114, 0];
+        let total: usize = bins.iter().sum();
+        eprintln!(
+            "junction exposed faces: {evaluated} nodes, {points} grid points, {wet} wet; away from real (>2 m) falls [0.5-1,1-2,2-4,4+] {bins:?} ({total}), previous head {previous:?} (395), main {main:?} (1688)"
+        );
+        assert!(evaluated > 1500, "{evaluated}");
+        assert!(wet > 1_000_000, "{wet}");
+        assert_eq!(bins[3], 0, "exposed faces over 4 m: {bins:?}");
+        for k in 0..4 {
+            assert!(
+                bins[k] <= previous[k],
+                "exposed face bin {k}: {} > previous head {} ({bins:?})",
+                bins[k],
+                previous[k]
+            );
+            assert!(
+                bins[k] <= main[k],
+                "bin {k}: {} > main {}",
+                bins[k],
+                main[k]
+            );
+        }
+        assert!(total <= 395, "{total} > 395");
+    }
+
+    /// No river is dry across its full width at a junction step under 2 m: walking every 11th
+    /// river texel's centreline 0.5 m apart, dry runs with water on both sides are classified by
+    /// the main fall rule, and a run that is not a >2 m fall is wet across its channel at the
+    /// run's middle (#389, #370). On the test Planet the 90 dry runs are all real falls; before
+    /// the wet lip film 155 under-2 m runs were dry, 39 across the full width.
+    #[test]
+    fn no_channel_is_dry_across_its_full_width_at_a_step_under_two_metres() {
+        let m = map();
+        let planet = f64::from(m.radius());
+        let edge_of = |f: usize, i: u32, j: u32| -> Option<Edge> {
+            let (jx, jy) = jitter_of(m.seed(), f, i, j, 0);
+            let node = m.node_of(f, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER);
+            let near = Near::build(m, &[node], 1.0)?;
+            near.edges
+                .iter()
+                .find(|e| chord(e.pts[0], node) < 1e-9)
+                .cloned()
+        };
+        let (mut samples, mut dry, mut dry_under_two, mut dry_real_fall) = (0, 0, 0, 0);
+        let (mut under_two_runs, mut full_dry_under_two) = (0, 0);
+        for (f, i, j) in river_texels(THRESHOLD).into_iter().step_by(11) {
+            let Some(edge) = edge_of(f, i, j) else {
+                continue;
+            };
+            let Some(near) = Near::build(m, &edge.pts, 1.0) else {
+                continue;
+            };
+            let mut seq: Vec<([f64; 3], bool, bool, f64)> = Vec::new();
+            for seg in edge.pts.windows(2) {
+                let seg_m = chord(seg[0], seg[1]) * planet / VPM;
+                let n = (seg_m / 0.5).ceil().max(1.0) as usize;
+                for k in 0..n {
+                    let t = k as f64 / n as f64;
+                    let dir = norm(add(seg[0], mul(sub(seg[1], seg[0]), t)));
+                    let (_, at) = edge.nearest(dir, planet);
+                    let hw = edge.hw[0] + (edge.hw[1] - edge.hw[0]) * at;
+                    let level = edge.level_at(at) / VPM;
+                    if hw < 1.0 || level < 1.0 {
+                        continue;
+                    }
+                    let elev = m.fields_at(dir).elevation;
+                    let sh = near.shape(dir, elev, 0.0, 1.0);
+                    let ground = (elev + sh.offset) / VPM;
+                    let wet = sh.water > elev + sh.offset;
+                    let fall = real_fall(&near, dir);
+                    samples += 1;
+                    if !wet {
+                        dry += 1;
+                        if fall {
+                            dry_real_fall += 1;
+                        } else {
+                            dry_under_two += 1;
+                        }
+                    }
+                    seq.push((dir, wet, fall, ground));
+                }
+            }
+            let mut a = 0;
+            while a < seq.len() {
+                if seq[a].1 {
+                    a += 1;
+                    continue;
+                }
+                let mut b = a;
+                while b < seq.len() && !seq[b].1 {
+                    b += 1;
+                }
+                let falls = seq[a..b].iter().any(|x| x.2);
+                if a > 0 && b < seq.len() && !falls {
+                    under_two_runs += 1;
+                    let (dir, _, _, _) = seq[(a + b) / 2];
+                    let (_, at) = edge.nearest(dir, planet);
+                    let hw = edge.hw[0] + (edge.hw[1] - edge.hw[0]) * at;
+                    let tan = edge.tangent_at(dir);
+                    let side = norm(cross(dir, tan));
+                    let (mut wetx, mut total) = (0usize, 0usize);
+                    let steps = ((2.0 * hw) / 0.25).ceil() as i32;
+                    for z in 0..=steps {
+                        let x = -hw + f64::from(z) * 0.25;
+                        let d = norm(add(dir, mul(side, x * VPM / planet)));
+                        let el = m.fields_at(d).elevation;
+                        let sh = near.shape(d, el, 0.0, 1.0);
+                        total += 1;
+                        if sh.water > el + sh.offset {
+                            wetx += 1;
+                        }
+                    }
+                    if wetx == 0 {
+                        full_dry_under_two += 1;
+                    }
+                    assert!(
+                        wetx > 0,
+                        "face {f} texel ({i},{j}): channel dry across its full width ({total}) at a step under 2 m"
+                    );
+                }
+                a = b;
+            }
+        }
+        eprintln!(
+            "dry lip walk: {samples} samples, {dry} dry ({dry_real_fall} at real >2 m falls, {dry_under_two} under 2 m); {under_two_runs} under-2 m gaps with water both sides, {full_dry_under_two} dry across the full width"
+        );
+        assert!(samples > 250_000, "{samples}");
+        assert_eq!(
+            (dry_under_two, under_two_runs, full_dry_under_two),
+            (0, 0, 0),
+            "dry at a junction step under 2 m"
+        );
+        assert!(dry_real_fall > 200, "{dry_real_fall}");
     }
 }
