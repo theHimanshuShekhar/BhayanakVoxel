@@ -184,6 +184,11 @@ const STRAFE_FRAMES: u32 = 16;
 /// it, and the mse of that against the view it is of, settled, and against the view of 8 frames
 /// before, settled.
 fn strafe_errors(scene: &Scene, frames: u32) -> (f64, f64) {
+    strafe_errors_at(scene, 0.4, frames)
+}
+
+/// The same at `step` Voxels a frame, for `frames` frames.
+fn strafe_errors_at(scene: &Scene, step: f64, frames: u32) -> (f64, f64) {
     let resolution = Resolution {
         internal: (80, 45),
         output: (W, H),
@@ -198,7 +203,7 @@ fn strafe_errors(scene: &Scene, frames: u32) -> (f64, f64) {
         let mut camera = room_camera();
         let right = camera.right();
         camera.position =
-            std::array::from_fn(|a| camera.position[a] + right[a] * 0.4 * f64::from(frames));
+            std::array::from_fn(|a| camera.position[a] + right[a] * step * f64::from(frames));
         // Inside the room (0..40 in x and z, and the wall is rock): a frame from inside a wall is
         // the same black image whatever the history holds, and says nothing.
         assert!(
@@ -217,14 +222,14 @@ fn strafe_errors(scene: &Scene, frames: u32) -> (f64, f64) {
     for frame in 1..=frames {
         image = moving.render_upscaled(&at(frame));
     }
-    // What the camera sees now, settled; and what it saw 8 frames before, settled.
+    // What the camera sees now, settled; and what it saw 8 frames before (or first), settled.
     let settled_at = |frame: u32| {
         let mut gpu = fresh();
         settled(&mut gpu, &at(frame), 100)
     };
     (
         mse(&image, &settled_at(frames)),
-        mse(&image, &settled_at(frames - 8)),
+        mse(&image, &settled_at(frames.saturating_sub(8))),
     )
 }
 
@@ -611,4 +616,21 @@ fn a_ridge_near_the_end_of_the_suns_reach_still_shades_the_valley_for_the_bounce
     // is within its reach (`GI_SUN_REACH`, 65 536 Voxels, 3.3 km). What is further than that is lit
     // as if open in the cache, which ADR 0005 names; this holds the reach itself.
     assert_far_ridges_shadow_is_held(44_000, 0.01);
+}
+
+#[test]
+fn a_pillar_passed_at_speed_does_not_ghost_in_noisy_gi() {
+    // The fast version of the pillar test above: 1.2 Voxels a frame, 6 frames, across the pillar's
+    // front in the lamp-lit room. The wall behind the pillar must not carry the pillar's light
+    // after it passes: the frame is close to the view it is of and far from the first view. With
+    // the upscaler's history carried on the same surface and clamped only by the wide still-view
+    // slack (before #399's fix), the frame is 154 from its view; with the history depth check and
+    // the fast-motion history shortened, it is 43 (the first view is 705 away).
+    let scene = pillared_room();
+    let (now, old) = strafe_errors_at(&scene, 1.2, 6);
+    eprintln!("fast strafe past a pillar: {now:.1} from its view, {old:.1} from the first");
+    assert!(
+        now < 80.0,
+        "the frame is {now} from its view (was 154 before the ghosting fix)"
+    );
 }

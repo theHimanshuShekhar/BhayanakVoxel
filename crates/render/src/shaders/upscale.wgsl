@@ -9,7 +9,8 @@
 //     the G-buffer's hit distance) with the previous camera, and reads the history there;
 //   - clamps the history to the range of colours of the traced samples around the pixel, so
 //     that what no longer belongs there (a Voxel uncovered, a shadow that moved) is not carried
-//     on, and
+//     on; drops it at fast motion when the surface depth changed (a close object uncovering
+//     background, or covering it), and shortens and tightens it as the camera's motion grows, and
 //   - blends the two, the history's share growing with the frames it has been through.
 // A still camera therefore keeps adding samples from new points of each pixel, which is what
 // makes the image sharp; a moving one gets the history of where its pixels were, or the current
@@ -51,6 +52,10 @@ struct Upscale {
 @group(0) @binding(4) var history_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var image: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(6) var history_sampler: sampler;
+// The forward distance of each history pixel's surface from its camera, in Voxels, or 0 for sky:
+// what tells the history of a surface from the history of something in front of it.
+@group(0) @binding(7) var history_depth: texture_2d<f32>;
+@group(0) @binding(8) var history_depth_out: texture_storage_2d<r32float, write>;
 
 // Frames after which a pixel's history has the share it keeps: the current frame is then 1/16 of
 // the pixel. Keep this in step with the colour scale of the history length view.
@@ -68,8 +73,27 @@ const CLAMP_REJECT = 0.1;
 // history is allowed: a pixel of noisy samples (GI) has a range that the mean of its light is
 // often outside of, and a hard clamp to it takes the light away.
 const CLAMP_SLACK = 1.5;
+// The clamp's slack once the camera moves fast: with the history short and geometry checked,
+// the wider still view's slack would only let an old colour that is within it trail behind.
+const FAST_CLAMP_SLACK = 0.25;
 // Keep in step with DebugView in debug_view.rs.
 const VIEW_HISTORY_LENGTH = 5u;
+// How far, in output pixels a frame, a pixel may move before its history is shortened, and the
+// history length it is shortened to: a fast pan or turn drops the history weight so near geometry
+// does not trail. A slow pan (about a pixel a frame) keeps the still view's history exactly.
+const FAST_MOTION_PX = 2.0;
+const FAST_HISTORY = 4.0;
+// How far the current surface's depth may be from the history's at the reprojected pixel, in
+// Voxels: three quarters of a Voxel, a share of the distance, and four footprints of the pixel
+// there (the nearest traced sample may flip to a neighbouring one as the jitter moves).
+const DEPTH_TOLERANCE = 0.75;
+const DEPTH_TOLERANCE_RELATIVE = 0.02;
+// Below this many output pixels a frame, the geometry check is not applied: the pixel's subpixel
+// jitter moves its nearest traced sample across an edge even when the camera is still, and the
+// history there is the anti-aliasing the upscaler exists to keep. At and above it, a pixel that
+// moved onto another surface (a close object uncovering background, or covering it) drops its
+// history of the old one.
+const DEPTH_REJECT_PX = 2.0;
 
 // sRGB's transfer function and its inverse, on values in 0 to 1.
 fn to_linear(encoded: vec3<f32>) -> vec3<f32> {
@@ -136,6 +160,25 @@ fn upscale_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let centre = (vec2<f32>(pixel) + 0.5) * vec2<f32>(in_size) / vec2<f32>(out_size);
     let jitter = upscale.jitter.xy;
     let nearest = vec2<i32>(floor(centre - jitter + 0.5));
+    // The ray through this output pixel's centre, for reprojecting the history.
+    let ndc = (vec2<f32>(pixel) + 0.5) / vec2<f32>(out_size) * 2.0 - 1.0;
+    let aspect = f32(out_size.x) / f32(out_size.y);
+    let tan_half = upscale.camera.params.x;
+    let dir = normalize(upscale.camera.forward.xyz
+        + upscale.camera.right.xyz * (ndc.x * aspect * tan_half)
+        - upscale.camera.up.xyz * (ndc.y * tan_half));
+    let nearest_t = bitcast<f32>(textureLoad(gbuffer, clamp(nearest, vec2<i32>(0), in_size - 1), 0).x);
+    // The exact hit point of that nearest traced sample, whose forward depth is stored as this
+    // pixel's surface depth. The traced sample is along its own jittered ray, not the output
+    // pixel's centre ray; the two differ by up to a traced pixel, which on a close slanted surface
+    // is several Voxels of depth.
+    let sample_ndc = (vec2<f32>(nearest) + jitter) / vec2<f32>(in_size) * 2.0 - 1.0;
+    let sample_dir = normalize(upscale.camera.forward.xyz
+        + upscale.camera.right.xyz * (sample_ndc.x * aspect * tan_half)
+        - upscale.camera.up.xyz * (sample_ndc.y * tan_half));
+    let point = sample_dir * nearest_t;
+    let current_depth = select(0.0, dot(point, upscale.camera.forward.xyz), nearest_t >= 0.0);
+    textureStore(history_depth_out, pixel, vec4<f32>(current_depth, 0.0, 0.0, 0.0));
 
     var low = vec3<f32>(1e9);
     var high = vec3<f32>(-1e9);
@@ -164,16 +207,9 @@ fn upscale_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         // Where this pixel's point was in the last frame. The point is the hit of the nearest
         // sample's distance along the ray through this pixel's centre; a miss is infinitely far,
         // so only the camera's turn moves it.
-        let ndc = (vec2<f32>(pixel) + 0.5) / vec2<f32>(out_size) * 2.0 - 1.0;
-        let aspect = f32(out_size.x) / f32(out_size.y);
-        let tan_half = upscale.camera.params.x;
-        let dir = normalize(upscale.camera.forward.xyz
-            + upscale.camera.right.xyz * (ndc.x * aspect * tan_half)
-            - upscale.camera.up.xyz * (ndc.y * tan_half));
-        let t = bitcast<f32>(textureLoad(gbuffer, clamp(nearest, vec2<i32>(0), in_size - 1), 0).x);
         var from_previous = dir;
-        if t >= 0.0 {
-            from_previous = dir * t + upscale.shift.xyz;
+        if nearest_t >= 0.0 {
+            from_previous = dir * nearest_t + upscale.shift.xyz;
         }
         let z = dot(from_previous, upscale.previous.forward.xyz);
         let previous_tan_half = upscale.previous.params.x;
@@ -183,11 +219,30 @@ fn upscale_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         );
         let at = (projected * 0.5 + 0.5) * vec2<f32>(out_size);
         if z > 1e-4 && all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(out_size)) {
+            // Reject the history if the surface at the reprojected pixel was another surface:
+            // a nearer object in front, or the background behind a nearer one (a disocclusion).
+            let prev_pixel = clamp(vec2<i32>(floor(at)), vec2<i32>(0), out_size - 1);
+            let prev_depth = textureLoad(history_depth, prev_pixel, 0).x;
+            let surface = nearest_t >= 0.0;
+            let footprint_prev = z * 2.0 * previous_tan_half / f32(out_size.y);
+            let tolerance = DEPTH_TOLERANCE + DEPTH_TOLERANCE_RELATIVE * z + 4.0 * footprint_prev;
+            // The current sample's forward depth in the previous camera (the sample is not on the
+            // output pixel's centre ray).
+            let z_sample = dot(point + upscale.shift.xyz, upscale.previous.forward.xyz);
+            let motion_px = length(at - (vec2<f32>(pixel) + 0.5));
+            let depth_ok = select(
+                prev_depth == 0.0,
+                prev_depth > 0.0 && abs(z_sample - prev_depth) <= tolerance,
+                surface,
+            );
+            let same_surface = motion_px < DEPTH_REJECT_PX || depth_ok;
             let past = read_history(at, out_size);
-            let slack = CLAMP_SLACK * (high - low);
+            let speed = clamp((motion_px - FAST_MOTION_PX) / 8.0, 0.0, 1.0);
+            let slack = mix(CLAMP_SLACK, FAST_CLAMP_SLACK, speed) * (high - low);
             let kept = clamp(past, low - slack, high + slack);
-            if distance(kept, past) <= CLAMP_REJECT {
-                let longest = select(MAX_HISTORY, SETTLING_HISTORY, upscale.params.z != 0u);
+            let speed_cap = mix(MAX_HISTORY, FAST_HISTORY, speed);
+            if same_surface && distance(kept, past) <= CLAMP_REJECT {
+                let longest = min(select(MAX_HISTORY, SETTLING_HISTORY, upscale.params.z != 0u), speed_cap);
                 frames = min(textureLoad(history, vec2<i32>(at), 0).a + 1.0, longest);
                 // A traced sample far from the pixel's centre (a weak total weight) says little
                 // about it, so it takes a smaller share than a near one.

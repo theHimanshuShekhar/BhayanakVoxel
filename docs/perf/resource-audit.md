@@ -1104,3 +1104,16 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
 - **Coarse levels:** `Kind::seen_at(size)` leaves the standing kinds out of every brick above level 10: a level-15 brick's box is millions of the cliffs' 200 m cubes, and asking was minutes a golden test (`golden_coarse_brick_hashes`); now 0.2 s, the same hashes. The cliffs and the arch fins are asked through level 10 by the volume of the biggest slab or fin (`size³` against its bounding box), keeping the normal 1.5× rule.
 - **Not cheap, on the follow-up list (owner decides):** the arches' cost per brick (16 boxes a band, each a `Shape::value`; a bound per piece before the pieces would cut it); the cliffs' 27 cubes of 200 m a level-0 brick (a lattice of 200 m with an overhang of 200 m: a cube of 400 m would take 8); the Allowed scans are 0.38 to 0.39 s of the Planet's build that could be cut by reading the map's texels in rows once for all four kinds instead of once for each.
 
+
+
+## Upscaler history and the ghosting measure (#399)
+
+What it costs, and what is not cheap. The ghosting fix measured on the dev box's lavapipe and the synthetic `close_object_sweep` probe (160×90 output, 80×45 traced, 12 moving frames against 32 settled frames); nothing here is a 4090 number (the benchmark job records `passes[upscale]`, `motion` and its own frame pair).
+
+- **GPU memory:** two `R32Float` history-depth textures at the output resolution, ping-ponged with the history: 4 bytes an output pixel each, **8 bytes an output pixel** — 7.4 MiB at 1280×720, 29.5 MiB at 2560×1440, 59.1 MiB at 4K. They are render targets, not part of the scene's 704 MiB.
+- **GPU, `upscale` pass:** at every output pixel, one `textureLoad` of the neighbours' depth (only when history is kept), the forward depth of the nearest traced hit written to the depth target, and the depth reprojection/tolerance arithmetic. The shader is shared by the hardware and compute backends; the still camera and slow panning take the same path as before for the colour blend, with the extra depth write and load.
+- **Motion measure cost (full phase only):** the synthetic scene is cheap (a few hundred thousand Voxels), but the measure draws 12 moving frames plus 12 settled runs of 32 frames at the report's output resolution (2560×1440 by default), plus 16 warm-up frames, in the full convergence phase; `--short` skips it. The 4090's `wall_s` will say what it adds.
+- **Follow-ups (not cheap / owner decides):**
+  - **Pack the history depth** with the history or store it at half precision/normalised: a 16-bit depth would halve the 29.5 MiB at 1440p, but fractional precision at far distances needs a range-relative encoding; not done.
+  - **The motion score's settled references are 32 frames per path frame** (384 frames of settled drawing at 1440p): a shared settle or a coarser settle could cut it, at the cost of matching the still-view settling definition.
+  - **The upscaler still has no per-object motion vectors** (spec/TAAU): camera reprojection only; the fix rejects changed surfaces and speeds the history down, not animated Voxels (the Plant sway, #152/#51, would need motion vectors).

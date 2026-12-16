@@ -286,7 +286,14 @@ use super::water::WaterReport;
 /// and otherwise `no_cache`, `quarter` and `half` (each a `tier`, `clouds_pass` and `frame_p99_ms`),
 /// `cache_gain`, `half_over_quarter` and `auto` (the controller's run: `rung`, `rungs`, `budget_ms`,
 /// `settled_after_s`, `tier`, `clouds_pass`, `frame_p99_ms` and its status). Nothing else is changed.
-pub const SCHEMA_VERSION: u32 = 44;
+///
+/// 45 (#399) adds the three full-planet convergence views (`forest_floor`, `far_landscape`,
+/// `night_emitters`: `views[]` has `gated` false for them and true for the five patch views, and
+/// their descriptions add the optional `time_of_day`, `weather`, `moon_elevation`, `planet_seed`
+/// and `planet_radius_voxels`) and the pinned moving path's temporal-stability score
+/// (`convergence.motion`: frames, per-frame FLIP against the same camera's settled Primary, mean,
+/// worst, worst p99, worst frame index; null with `--short`). Nothing else is changed.
+pub const SCHEMA_VERSION: u32 = 45;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -829,7 +836,7 @@ mod tests {
                 "water"
             ]
         );
-        assert_eq!(json["schema_version"], 44);
+        assert_eq!(json["schema_version"], 45);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);

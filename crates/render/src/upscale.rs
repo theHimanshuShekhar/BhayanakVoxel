@@ -3,9 +3,11 @@
 //! Primary visibility traces at the internal resolution, with the sample of each pixel moved to
 //! a different point in it every frame (jitter). The upscale pass then builds the output image
 //! from the current samples and a history of the output, reprojected to where the camera has
-//! moved to and clamped to the colours of the new samples around it. This is the decision of #10
-//! (1280x720 traced for 1440p), and the pass that later stages (shadows, GI, denoise) plug in
-//! next to.
+//! moved to and clamped to the colours of the new samples around it. Since #399 it also writes
+//! the history's surface depth and rejects (and at fast motion shortens and tightens) the
+//! history where the surface changed, so close objects do not ghost under fast camera motion.
+//! This is the decision of #10 (1280x720 traced for 1440p), and the pass that later stages
+//! (shadows, GI, denoise) plug in next to.
 //!
 //! What lives here is what does not need a GPU: how big the two images are, which point of the
 //! pixel each frame traces, and when the history is valid.
@@ -17,7 +19,8 @@ use crate::debug_view::DebugView;
 use crate::profiler::Profiler;
 use crate::shaders;
 use crate::tracer::{
-    HISTORY_FORMAT, IMAGE_FORMAT, Target, buffer_binding, layout_entry, storage_texture,
+    HISTORY_DEPTH_FORMAT, HISTORY_FORMAT, IMAGE_FORMAT, Target, buffer_binding, layout_entry,
+    storage_texture,
 };
 
 /// How big the traced image and the presented one are. They are independent: the upscaler
@@ -250,6 +253,11 @@ impl UpscalePass {
                     6,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
+                // The previous frame's surface depth, to reject the history where the surface
+                // changed at fast motion; and this frame's, written with its colour. R32Float:
+                // 8 bytes an output pixel for the ping-pong pair (#399).
+                texture(7, loaded),
+                layout_entry(8, storage_texture(HISTORY_DEPTH_FORMAT)),
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -324,6 +332,8 @@ impl UpscalePass {
                     binding: 6,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
+                view(7, &target.history_depth(frame.read).view),
+                view(8, &target.history_depth(frame.write).view),
             ],
         });
         let (width, height) = target.resolution().output;
