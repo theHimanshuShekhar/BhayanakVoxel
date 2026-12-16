@@ -271,14 +271,16 @@ impl Warp {
     /// One displacement at the box's centre, widened by a bound on the noise's rate of change:
     /// a value noise of cell `c` moves by at most 3/c per lattice point along any axis (its
     /// fade's steepest slope is 3/2, over half the [0,1] corner difference, doubled to [-1,1]),
-    /// so over a box whose lattice points span an L1 width `w` an octave of amplitude `a` moves
-    /// by at most `a * 3 / c * w`. The box of lattice points is the corners' projected to sea
-    /// level, plus the rounding margin; that covers every Voxel of the box.
+    /// so from the box's centre to any lattice point of it an octave of amplitude `a` moves by at
+    /// most `a * 3 / c * h`, `h` the greatest L1 distance from the centre's lattice point to the
+    /// box's. The box of lattice points is the corners' projected to sea level, rounded, plus a
+    /// small margin; that covers every Voxel of the box.
     pub fn range(&self, corners: &[[f64; 3]; 8], size: f64) -> [(f64, f64); 3] {
         let center = std::array::from_fn(|a| {
             corners.iter().map(|c| c[a]).sum::<f64>() / corners.len() as f64
         });
         let moved = warped(self, center, size, &mut [None; SLOTS]);
+        let center_at = lattice_point(center, self.sea);
         // The projection to sea level bends the box by about its width squared over the
         // radius (1e-5 of a lattice point for a brick); 0.01 covers that and the rounding at a
         // lattice point's edge.
@@ -294,8 +296,12 @@ impl Warp {
         }
         let width: f64 = (0..3)
             .map(|a| {
-                let (lo, hi) = ((low[a] - margin).round(), (high[a] + margin).round());
-                (hi - lo).max(0.0)
+                let (lo, hi) = (
+                    (low[a] - margin).round() as i32,
+                    (high[a] + margin).round() as i32,
+                );
+                let at = center_at[a];
+                ((at - lo).max(0) as f64).max((hi - at).max(0) as f64)
             })
             .sum();
         let rate: f64 = OCTAVES
