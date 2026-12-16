@@ -982,9 +982,7 @@ mod tests {
                 ));
             } else {
                 assert!(source.contains("trace_past_stairs(ray, mirror_origin, 3.4e38)"));
-                assert!(source.contains(
-                    "occluded_past_stairs(shadow, hit, 3.4e38, frame.gi.w)"
-                ));
+                assert!(source.contains("occluded_past_stairs(shadow, hit, 3.4e38, frame.gi.w)"));
             }
             // The water's colour is the straight-on ray's, from the one function, in both: Primary's
             // `water_pass` and the Reference's first hit.
