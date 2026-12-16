@@ -384,6 +384,7 @@ impl Renderer {
             .tracer
             .update_scene(&self.device, &self.queue, scene, update);
         crate::memory::sample(&self.device);
+        self.tracer.drop_retired();
         result
     }
 
@@ -661,10 +662,12 @@ impl Renderer {
 
     fn recreate_target(&mut self) {
         let resolution = Resolution::scaled((self.config.width, self.config.height), self.scale);
-        (self.target, self.composite_group) =
-            Self::create_target(&self.device, &self.composite, resolution);
-        self.tracer.reset_accumulation();
+        // The new target is made before the old one is dropped; sample while both are live (#400).
+        let (target, group) = Self::create_target(&self.device, &self.composite, resolution);
         crate::memory::sample(&self.device);
+        self.target = target;
+        self.composite_group = group;
+        self.tracer.reset_accumulation();
     }
 
     /// Traces the view from `camera` and presents it: in reference mode, one more sample of the
@@ -786,6 +789,8 @@ impl Renderer {
         if suboptimal {
             self.surface.configure(&self.device, &self.config);
         }
+        // The shipped game slices the allocator only when the bench turned tracking on or a cap
+        // exists (#400); the sample itself checks that.
         crate::memory::sample(&self.device);
     }
 }

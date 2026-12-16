@@ -42,9 +42,9 @@ pub struct Profile {
     pub memory: u64,
     /// Video memory, in bytes: only what a flag or the environment says (`--video-memory-mib`) or
     /// [`Profile::LOW_END`]'s 4 GiB, since no adapter's figure is read yet (`wgpu` does not give
-    /// one: `docs/perf/resource-audit.md`). The client holds its own GPU allocations to
-    /// [`Profile::gpu_memory_cap`], which is this figure clamped between a floor and a ceiling.
-    /// `None` is not known (and no cap).
+    /// one: `docs/perf/resource-audit.md`). The client measures its own GPU allocations against
+    /// [`Profile::gpu_memory_cap`], which is this figure with a floor of 1 MiB; `None` is not
+    /// known (and no cap).
     pub video_memory: Option<u64>,
     /// Whether the adapter has the ray queries that the hardware backend needs. Read by the
     /// renderer, which only ever turns it off here.
@@ -57,14 +57,10 @@ pub const MIB: u64 = 1 << 20;
 /// One gibibyte.
 pub const GIB: u64 = 1 << 30;
 
-/// The least video-memory cap the client will hold itself to: one mebibyte, the smallest whole
-/// MiB `--video-memory-mib` and `BHAYANAK_VIDEO_MEMORY_MIB` accept, so a deliberately tiny cap can
-/// show the named failure.
+/// The floor of the video-memory cap: one mebibyte, the smallest whole MiB
+/// `--video-memory-mib` and `BHAYANAK_VIDEO_MEMORY_MIB` accept, so a deliberately tiny cap can
+/// show the named failure. A card's size given explicitly is used as it is, with no ceiling.
 pub const GPU_MEMORY_CAP_FLOOR: u64 = MIB;
-
-/// The most video-memory cap the client will hold itself to: the 4090's 24 GiB, the largest card
-/// the project sizes for (`wgpu` does not expose a bigger card's figure yet).
-pub const GPU_MEMORY_CAP_CEILING: u64 = 24 * GIB;
 
 impl Profile {
     /// The low-end machine that the game is sized to run on (the owner's, #264): a GTX 1650 or
@@ -91,16 +87,16 @@ impl Profile {
         }
     }
 
-    /// The cap on the client's own GPU allocations (the buffers and textures it makes through
-    /// wgpu: the scene, caches, history and render targets), in bytes: the profile's
-    /// [`Profile::video_memory`] held between [`GPU_MEMORY_CAP_FLOOR`] and
-    /// [`GPU_MEMORY_CAP_CEILING`]. `None` where the profile does not know its video memory (the
-    /// default profile) and there is no cap. Under `--profile low-end` this is the 4 GiB of the
-    /// low-end reference card; `--video-memory-mib N` lowers it, and going over it is the bench's
-    /// named `gpu_memory` failure (#400).
+    /// The cap on the GPU memory the client measures and gates itself against (the buffers and
+    /// textures it makes through wgpu: the scene, caches, history and render targets), in bytes:
+    /// the profile's [`Profile::video_memory`], with [`GPU_MEMORY_CAP_FLOOR`] as its floor and no
+    /// ceiling. `None` where the profile does not know its video memory (the default profile) and
+    /// there is no cap. Under `--profile low-end` this is the 4 GiB of the low-end reference card;
+    /// `--video-memory-mib N` lowers it, and the allocator's reserved peak going over it is the
+    /// bench's named `gpu_memory` failure (#400).
     pub fn gpu_memory_cap(&self) -> Option<u64> {
         self.video_memory
-            .map(|bytes| bytes.clamp(GPU_MEMORY_CAP_FLOOR, GPU_MEMORY_CAP_CEILING))
+            .map(|bytes| bytes.max(GPU_MEMORY_CAP_FLOOR))
     }
 
     /// Whether this is the low end or less: no more threads than [`Profile::LOW_END`]'s

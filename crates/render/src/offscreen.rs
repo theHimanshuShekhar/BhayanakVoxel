@@ -482,7 +482,7 @@ impl Offscreen {
         let result =
             self.tracer
                 .replace_scene(&self.device, &self.queue, scene, scene_centre(scene));
-        crate::memory::sample(&self.device);
+        self.sample_memory();
         result
     }
 
@@ -499,7 +499,7 @@ impl Offscreen {
             scene_centre(scene),
             rt.active,
         );
-        crate::memory::sample(&self.device);
+        self.sample_memory();
         result?;
         self.rt = rt;
         Ok(())
@@ -511,7 +511,6 @@ impl Offscreen {
         let began = std::time::Instant::now();
         self.tracer
             .update_scene(&self.device, &self.queue, scene, update)?;
-        crate::memory::sample(&self.device);
         let written = began.elapsed();
         // The writes are queued until the next submit: send them now, so that their cost is the
         // update's and not that of the frame drawn next.
@@ -533,6 +532,14 @@ impl Offscreen {
     /// allocated in them, or `None` where it does not count (see [`crate::hw::DeviceMemory`]).
     pub fn device_memory(&self) -> Option<crate::hw::DeviceMemory> {
         crate::hw::DeviceMemory::of(&self.device)
+    }
+
+    /// Samples the device allocator into the process's GPU memory peak and drops any retired scene
+    /// buffers held for that sample (#400). The bench calls this after a timed span, so the sample
+    /// is not in its timings.
+    pub fn sample_memory(&mut self) {
+        crate::memory::sample(&self.device);
+        self.tracer.drop_retired();
     }
 
     /// The sizes in bytes of the device's live allocations, as the Vulkan allocator counts them
@@ -1104,9 +1111,7 @@ impl Offscreen {
         );
         let size = self.target.resolution().internal;
         let texture = self.target.lit().texture.clone();
-        let image = self.read_image(encoder, &texture, size);
-        crate::memory::sample(&self.device);
-        image
+        self.read_image(encoder, &texture, size)
     }
 
     /// Renders one frame of what the window shows in primary mode, and reads back the image at
@@ -1155,9 +1160,7 @@ impl Offscreen {
         }
         let size = self.target.resolution().output;
         let texture = self.target.image().texture.clone();
-        let image = self.read_image(encoder, &texture, size);
-        crate::memory::sample(&self.device);
-        image
+        self.read_image(encoder, &texture, size)
     }
 
     /// Like [`Offscreen::render_upscaled`], without reading the image back: the frame is drawn and
@@ -1236,7 +1239,6 @@ impl Offscreen {
             wait: waited,
             gpu,
         };
-        crate::memory::sample(&self.device);
         submitted
     }
 
@@ -1293,9 +1295,7 @@ impl Offscreen {
         let encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let image = self.read_image(encoder, &texture, size);
-        crate::memory::sample(&self.device);
-        image
+        self.read_image(encoder, &texture, size)
     }
 
     /// Adds one sample of the reference path tracer to the image of `camera`, without reading
@@ -1320,7 +1320,6 @@ impl Offscreen {
         // The uniforms of the next sample are written over these.
         self.queue.submit([encoder.finish()]);
         self.profiler.collect(&self.device, true);
-        crate::memory::sample(&self.device);
     }
 
     /// Shows the Reference view's mean so far again, under the current [`Stages`](crate::Stages)
@@ -1384,7 +1383,6 @@ impl Offscreen {
         self.profiler.resolve(&mut encoder);
         self.queue.submit([encoder.finish()]);
         self.profiler.collect(&self.device, true);
-        crate::memory::sample(&self.device);
         taken
     }
 
@@ -1436,7 +1434,6 @@ impl Offscreen {
                 .find(|&&(pass, _)| timings.passes()[pass].name == "reference")
                 .map(|&(_, ms)| ms)
         });
-        crate::memory::sample(&self.device);
         FrameDrawn {
             plan,
             samples: self.tracer.samples(),
@@ -1650,4 +1647,13 @@ fn scene_centre(scene: &Scene) -> [f64; 3] {
             (f64::from(l.occupied_first[a]) + f64::from(l.occupied_end[a])) * 32.0
         })
     })
+}
+
+impl Drop for Offscreen {
+    fn drop(&mut self) {
+        // The context's persistent allocations belong to the run's peak even when no operation
+        // sampled after they were made (#400); dropping is outside every timed span.
+        crate::memory::sample(&self.device);
+        self.tracer.drop_retired();
+    }
 }

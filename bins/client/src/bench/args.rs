@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use super::convergence::CHECKPOINTS;
 use super::daycycle::SHORTEST_DAY_SECONDS;
+use super::report::{ClockPair, GpuClocks};
 use super::rt::RtMode;
 
 pub const USAGE: &str = "\
@@ -23,11 +24,11 @@ Options:
   --bias F         LOD bias: output pixels one Voxel may cover [default: 1]. Every switch
                    distance between levels of detail scales with it; 2 does a quarter of the
                    work for up to a pixel more of error
-  --gpu-clocks GRAPHICS_MHZ,MEMORY_MHZ
-                   Record the graphics and memory clocks, in MHz, that the bench script locked
+  --gpu-clocks SET_G,SET_M,READ_G,READ_M
+                   Record the graphics and memory clocks, in MHz, that the bench script asked
+                   nvidia-smi to lock (`SET_G,SET_M`) and the driver reported (`READ_G,READ_M`)
                    for this run (for the throttled low-end run, #400). The client never sets
-                   clocks; the report's `gpu.graphics_clock_mhz` and `gpu.memory_clock_mhz`
-                   carry these, null if not given
+                   clocks; the report's `gpu.clocks` carries both pairs, null if not given
   --diag LIST      Switches for finding out where time goes, separated by commas; a report made
                    with any of them is not a measurement (and does not go with --real-time). no-follow: the Planet does not follow
                    the camera. no-upload: it does, on the CPU, but the GPU is not told.
@@ -244,9 +245,9 @@ pub struct Args {
     pub converged_frames: Option<u32>,
     pub size: Option<(u32, u32)>,
     pub bias: f64,
-    /// `--gpu-clocks`: the graphics and memory clocks, in MHz, that the bench script locked for
-    /// this run (#400). Only recorded; the client never sets clocks.
-    pub gpu_clocks: Option<(u32, u32)>,
+    /// `--gpu-clocks`: the graphics and memory clocks, in MHz, that the bench script asked to lock
+    /// and the driver reported for this run (#400). Only recorded; the client never sets clocks.
+    pub gpu_clocks: Option<GpuClocks>,
     pub diag: Diag,
 }
 
@@ -433,15 +434,18 @@ fn runs(text: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("`{text}` is not a number of runs like 3"))
 }
 
-/// `--gpu-clocks`: the graphics and memory clocks, in MHz, that the bench script locked, as
-/// `GRAPHICS,MEMORY`.
-fn gpu_clocks(text: &str) -> Result<(u32, u32), String> {
+/// `--gpu-clocks`: the requested and read graphics and memory clocks, in MHz, as
+/// `SET_G,SET_M,READ_G,READ_M`.
+fn gpu_clocks(text: &str) -> Result<GpuClocks, String> {
     let bad = || {
         format!(
-            "`--gpu-clocks` takes graphics and memory MHz separated by a comma like 210,1333, not `{text}`"
+            "`--gpu-clocks` takes four MHz values: set graphics, set memory, read graphics, read memory, like 210,810,210,810, not `{text}`"
         )
     };
-    let (graphics, memory) = text.split_once(',').ok_or_else(bad)?;
+    let values: Vec<&str> = text.split(',').collect();
+    if values.len() != 4 {
+        return Err(bad());
+    }
     let mhz = |value: &str| {
         value
             .trim()
@@ -450,7 +454,16 @@ fn gpu_clocks(text: &str) -> Result<(u32, u32), String> {
             .filter(|&n| n >= 1)
             .ok_or_else(bad)
     };
-    Ok((mhz(graphics)?, mhz(memory)?))
+    Ok(GpuClocks {
+        set: ClockPair {
+            graphics_mhz: mhz(values[0])?,
+            memory_mhz: mhz(values[1])?,
+        },
+        read: ClockPair {
+            graphics_mhz: mhz(values[2])?,
+            memory_mhz: mhz(values[3])?,
+        },
+    })
 }
 
 /// `--stream-slice-ms`: from 1 ms (under the 2 ms of an ordinary slice it would be no slice) to a
@@ -968,22 +981,34 @@ mod tests {
     }
 
     #[test]
-    fn the_gpu_clocks_are_two_positive_mhz_values_and_nothing_else() {
+    fn the_gpu_clocks_are_the_set_and_read_pairs_and_nothing_else() {
         assert_eq!(run(&[]).gpu_clocks, None);
         assert_eq!(
-            run(&["--gpu-clocks", "210,1333"]).gpu_clocks,
-            Some((210, 1333))
+            run(&["--gpu-clocks", "210,810,215,810"]).gpu_clocks,
+            Some(GpuClocks {
+                set: ClockPair {
+                    graphics_mhz: 210,
+                    memory_mhz: 810,
+                },
+                read: ClockPair {
+                    graphics_mhz: 215,
+                    memory_mhz: 810,
+                },
+            })
         );
         for bad in [
             &["--gpu-clocks"][..],
-            &["--gpu-clocks", "210"],
-            &["--gpu-clocks", "210,"],
-            &["--gpu-clocks", ",1333"],
-            &["--gpu-clocks", "210,1333,5000"],
-            &["--gpu-clocks", "0,1333"],
-            &["--gpu-clocks", "210,0"],
-            &["--gpu-clocks", "fast,1333"],
-            &["--gpu-clocks", "-210,1333"],
+            &["--gpu-clocks", "210,810"],
+            &["--gpu-clocks", "210,810,210"],
+            &["--gpu-clocks", "210,810,210,810,5000"],
+            &["--gpu-clocks", "210,810,210,"],
+            &["--gpu-clocks", ",810,210,810"],
+            &["--gpu-clocks", "0,810,210,810"],
+            &["--gpu-clocks", "210,0,210,810"],
+            &["--gpu-clocks", "210,810,0,810"],
+            &["--gpu-clocks", "210,810,210,0"],
+            &["--gpu-clocks", "fast,810,210,810"],
+            &["--gpu-clocks", "210,810,-210,810"],
         ] {
             assert!(parse_all(bad).is_err(), "{bad:?}");
         }

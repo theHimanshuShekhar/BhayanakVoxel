@@ -522,8 +522,6 @@ fn finish_and_read(
     staging: &wgpu::Buffer,
     size: u64,
 ) -> Vec<u8> {
-    // The readback staging buffer is a GPU allocation too: count it while it exists.
-    memory::sample(device);
     queue.submit([encoder.finish()]);
     let (sender, receiver) = std::sync::mpsc::channel();
     staging
@@ -544,21 +542,16 @@ fn finish_and_read(
         .expect("mapped range")
         .to_vec();
     staging.unmap();
-    memory::sample(device);
     bytes
 }
 
 fn staging_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+    device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
         size,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
-    });
-    // A readback staging buffer is a GPU allocation too, even when it is freed at the end of the
-    // read (#400).
-    memory::sample(device);
-    buffer
+    })
 }
 
 /// Copies `size` bytes of `buffer` (which needs `COPY_SRC`) to the CPU.

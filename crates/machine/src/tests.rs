@@ -80,7 +80,7 @@ fn a_value_that_is_not_understood_changes_nothing() {
 }
 
 #[test]
-fn the_gpu_memory_cap_is_the_profiles_video_memory_between_a_floor_and_a_ceiling() {
+fn the_gpu_memory_cap_is_the_profiles_video_memory_above_a_floor_and_with_no_ceiling() {
     let with = |video_memory| Profile {
         video_memory,
         ..big()
@@ -88,17 +88,11 @@ fn the_gpu_memory_cap_is_the_profiles_video_memory_between_a_floor_and_a_ceiling
     // The low-end reference card's 4 GiB is the cap under --profile low-end.
     assert_eq!(Profile::LOW_END.gpu_memory_cap(), Some(4 * GIB));
     assert_eq!(with(Some(4 * GIB)).gpu_memory_cap(), Some(4 * GIB));
-    // The floor and the ceiling, and a bigger card held to the ceiling.
+    // Below 1 MiB is held to the floor; an explicit card size is used as it is, with no ceiling.
     assert_eq!(with(Some(0)).gpu_memory_cap(), Some(GPU_MEMORY_CAP_FLOOR));
     assert_eq!(with(Some(512 * MIB)).gpu_memory_cap(), Some(512 * MIB));
-    assert_eq!(
-        with(Some(24 * GIB)).gpu_memory_cap(),
-        Some(GPU_MEMORY_CAP_CEILING)
-    );
-    assert_eq!(
-        with(Some(48 * GIB)).gpu_memory_cap(),
-        Some(GPU_MEMORY_CAP_CEILING)
-    );
+    assert_eq!(with(Some(24 * GIB)).gpu_memory_cap(), Some(24 * GIB));
+    assert_eq!(with(Some(48 * GIB)).gpu_memory_cap(), Some(48 * GIB));
     // Not known is no cap.
     assert_eq!(with(None).gpu_memory_cap(), None);
 }

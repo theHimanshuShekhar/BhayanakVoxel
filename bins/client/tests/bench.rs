@@ -396,7 +396,7 @@ fn check_schema(report: &Value, out: &Path) {
     assert!(profile["starting_bias"].as_f64().is_some_and(|b| b >= 1.0));
     assert_eq!(profile["default_bias"], 1.0);
 
-    // The GPU block (#400): the tracer, memory peak and cap, and the clocks if the bench script
+    // The GPU block (#400): the tracer, memory peaks and cap, and the clocks if the bench script
     // passed them. On the default profile the video memory is not known, so there is no cap.
     let gpu = &report["gpu"];
     assert_eq!(string(&gpu["tracer"]), string(&report["rt"]["active"]));
@@ -411,7 +411,7 @@ fn check_schema(report: &Value, out: &Path) {
         assert!(number(&gpu["memory_peak_mib"]) > 0.0, "{gpu}");
         assert!(number(&gpu["memory_reserved_peak_mib"]) > 0.0, "{gpu}");
     }
-    assert!(gpu["graphics_clock_mhz"].is_null() && gpu["memory_clock_mhz"].is_null());
+    assert!(gpu["clocks"].is_null());
     assert_eq!(gpu["gates"]["over"], serde_json::json!([]));
 
     let config = &report["config"];
@@ -851,7 +851,7 @@ fn a_forced_small_memory_cap_is_the_named_gpu_memory_failure_and_the_clocks_are_
         "--video-memory-mib",
         "1",
         "--gpu-clocks",
-        "210,1333",
+        "210,810,215,810",
         "--out",
         out.join("run").to_str().unwrap(),
         "--budgets",
@@ -864,9 +864,16 @@ fn a_forced_small_memory_cap_is_the_named_gpu_memory_failure_and_the_clocks_are_
     let gpu = &report["gpu"];
     assert_eq!(string(&gpu["tracer"]), "compute");
     assert_eq!(number(&gpu["memory_cap_mib"]), 1.0);
-    assert!(number(&gpu["memory_peak_mib"]) > 1.0, "{gpu}");
-    assert_eq!(gpu["graphics_clock_mhz"], 210);
-    assert_eq!(gpu["memory_clock_mhz"], 1333);
+    // The cap gates the reserved peak; both peaks are in the report.
+    assert!(number(&gpu["memory_reserved_peak_mib"]) > 1.0, "{gpu}");
+    number_or_null(&gpu["memory_peak_mib"]);
+    assert_eq!(
+        gpu["clocks"],
+        serde_json::json!({
+            "set": {"graphics_mhz": 210, "memory_mhz": 810},
+            "read": {"graphics_mhz": 215, "memory_mhz": 810}
+        })
+    );
     assert_eq!(gpu["gates"]["over"], serde_json::json!(["gpu_memory"]));
     // --no-fail reports the failure and exits 0.
     let no_fail = bench(&[

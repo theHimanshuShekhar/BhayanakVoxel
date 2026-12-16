@@ -289,13 +289,14 @@ use super::water::WaterReport;
 ///
 /// 45 (#400) adds the report's `gpu` block for the throttled low-end run: `tracer` (the tracer that
 /// ran the flight, the same as `rt.active`: `compute`, `hw` or `hw-nearest`), `memory_cap_mib` (the
-/// cap on the client's own GPU allocations, from `machine::profile().gpu_memory_cap()`: 4096 under
+/// cap on the client's own GPU memory, from `machine::profile().gpu_memory_cap()`: 4096 under
 /// `--profile low-end`, null when the profile does not know its video memory), `memory_peak_mib`
 /// (the peak of the allocator's live buffer and texture allocations over every context of the run),
-/// `memory_reserved_peak_mib` (the peak of its reserved blocks), `graphics_clock_mhz` and
-/// `memory_clock_mhz` (from `--gpu-clocks`, null if not given; the client never sets clocks), and
-/// `gates.over`, which names `gpu_memory` when the peak allocation went over the cap (exit status 2
-/// unless `--no-fail`). Nothing else is changed.
+/// `memory_reserved_peak_mib` (the peak of its reserved blocks; this is what the cap gates),
+/// `clocks` (from `--gpu-clocks SET_G,SET_M,READ_G,READ_M`: `set` the requested lock and `read`
+/// the driver's reading, each `graphics_mhz` and `memory_mhz`; null if not given, and the client
+/// never sets clocks), and `gates.over`, which names `gpu_memory` when the reserved peak went over
+/// the cap (exit status 2 unless `--no-fail`). Nothing else is changed.
 pub const SCHEMA_VERSION: u32 = 45;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
@@ -567,28 +568,42 @@ pub struct Build {
     pub commit: Option<String>,
 }
 
+/// A GPU graphics and memory clock pair, in MHz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ClockPair {
+    pub graphics_mhz: u32,
+    pub memory_mhz: u32,
+}
+
+/// The clocks of a throttled run: what the bench script asked `nvidia-smi` to lock (`set`) and what
+/// the driver reported (`read`), in MHz (#400). The client never sets or resets clocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct GpuClocks {
+    pub set: ClockPair,
+    pub read: ClockPair,
+}
+
 /// The GPU memory, tracer and locked clocks of the run (#400): what the throttled low-end run
 /// measured and was held to.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct GpuReport {
     /// The tracer that ran the flight: `compute`, `hw` or `hw-nearest` (the same as `rt.active`).
     pub tracer: String,
-    /// The cap on the client's own GPU allocations (buffers and textures made through wgpu), MiB;
-    /// null when the profile does not know its video memory (no cap). 4096 under `--profile low-end`.
+    /// The cap on the client's own GPU memory (buffers and textures made through wgpu), MiB; null
+    /// when the profile does not know its video memory (no cap). 4096 under `--profile low-end`.
     pub memory_cap_mib: Option<f64>,
     /// The peak of the device allocator's live allocations over every context of the run, MiB; null
     /// where the allocator cannot report (non-Vulkan).
     pub memory_peak_mib: Option<f64>,
-    /// The peak of the allocator's reserved blocks (VRAM), MiB; null where it cannot report.
+    /// The peak of the allocator's reserved blocks (VRAM), MiB; null where it cannot report. The
+    /// cap gates this peak.
     pub memory_reserved_peak_mib: Option<f64>,
-    /// The graphics and memory clocks, in MHz, that `--gpu-clocks` said the bench script locked, if
-    /// it passed one. The client never sets clocks itself.
-    pub graphics_clock_mhz: Option<u32>,
-    pub memory_clock_mhz: Option<u32>,
+    /// The requested and read clocks from `--gpu-clocks`, or null if not given.
+    pub clocks: Option<GpuClocks>,
     pub gates: GpuGates,
 }
 
-/// The GPU block's gates: `over` names `gpu_memory` when the peak allocation went over the cap.
+/// The GPU block's gates: `over` names `gpu_memory` when the reserved peak went over the cap.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct GpuGates {
     pub over: Vec<String>,
@@ -596,7 +611,7 @@ pub struct GpuGates {
 
 impl GpuReport {
     /// The GPU block from the process's peak and the machine profile.
-    pub fn of(tracer: &str, clocks: Option<(u32, u32)>) -> Self {
+    pub fn of(tracer: &str, clocks: Option<GpuClocks>) -> Self {
         Self::from_tracker(&render::memory::tracker(), tracer, clocks)
     }
 
@@ -604,7 +619,7 @@ impl GpuReport {
     pub fn from_tracker(
         tracker: &render::MemoryTracker,
         tracer: &str,
-        clocks: Option<(u32, u32)>,
+        clocks: Option<GpuClocks>,
     ) -> Self {
         let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
         let over: Vec<String> = tracker.failure().into_iter().map(str::to_string).collect();
@@ -613,8 +628,7 @@ impl GpuReport {
             memory_cap_mib: tracker.cap().map(mib),
             memory_peak_mib: tracker.peak_allocated().map(mib),
             memory_reserved_peak_mib: tracker.peak_reserved().map(mib),
-            graphics_clock_mhz: clocks.map(|(graphics, _)| graphics),
-            memory_clock_mhz: clocks.map(|(_, memory)| memory),
+            clocks,
             gates: GpuGates { over },
         }
     }
@@ -801,13 +815,26 @@ mod tests {
     }
 
     #[test]
-    fn the_gpu_block_names_gpu_memory_when_the_peak_is_over_the_cap() {
+    fn the_gpu_block_names_gpu_memory_when_the_reserved_peak_is_over_the_cap() {
+        let clocks = GpuClocks {
+            set: ClockPair {
+                graphics_mhz: 210,
+                memory_mhz: 810,
+            },
+            read: ClockPair {
+                graphics_mhz: 215,
+                memory_mhz: 810,
+            },
+        };
         let mut tracker = render::MemoryTracker::new(Some(machine::MIB));
-        tracker.observe(2 * machine::MIB, 3 * machine::MIB);
-        let gpu = GpuReport::from_tracker(&tracker, "compute", Some((210, 1333)));
+        // Allocated is under the 1 MiB cap; reserved is over it.
+        tracker.observe(machine::MIB / 2, 3 * machine::MIB);
+        let gpu = GpuReport::from_tracker(&tracker, "compute", Some(clocks));
         assert_eq!(gpu.memory_cap_mib, Some(1.0));
-        assert_eq!(gpu.memory_peak_mib, Some(2.0));
+        assert_eq!(gpu.memory_peak_mib, Some(0.5));
         assert_eq!(gpu.memory_reserved_peak_mib, Some(3.0));
+        assert_eq!(gpu.clocks.map(|c| c.set.graphics_mhz), Some(210));
+        assert_eq!(gpu.clocks.map(|c| c.read.graphics_mhz), Some(215));
         assert_eq!(gpu.gates.over, ["gpu_memory"]);
         // Under the cap: no failure.
         let mut under = render::MemoryTracker::new(Some(machine::GIB));
@@ -844,8 +871,16 @@ mod tests {
                 memory_cap_mib: Some(4096.0),
                 memory_peak_mib: Some(12.0),
                 memory_reserved_peak_mib: Some(16.0),
-                graphics_clock_mhz: Some(210),
-                memory_clock_mhz: Some(1333),
+                clocks: Some(GpuClocks {
+                    set: ClockPair {
+                        graphics_mhz: 210,
+                        memory_mhz: 810,
+                    },
+                    read: ClockPair {
+                        graphics_mhz: 210,
+                        memory_mhz: 810,
+                    },
+                }),
                 gates: GpuGates { over: Vec::new() },
             },
             config: Config {
@@ -928,8 +963,13 @@ mod tests {
         assert_eq!(json["gpu"]["tracer"], "compute");
         assert_eq!(json["gpu"]["memory_cap_mib"], 4096.0);
         assert_eq!(json["gpu"]["memory_peak_mib"], 12.0);
-        assert_eq!(json["gpu"]["graphics_clock_mhz"], 210);
-        assert_eq!(json["gpu"]["memory_clock_mhz"], 1333);
+        assert_eq!(
+            json["gpu"]["clocks"],
+            serde_json::json!({
+                "set": {"graphics_mhz": 210, "memory_mhz": 810},
+                "read": {"graphics_mhz": 210, "memory_mhz": 810}
+            })
+        );
         assert_eq!(json["gpu"]["gates"]["over"], serde_json::json!([]));
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);

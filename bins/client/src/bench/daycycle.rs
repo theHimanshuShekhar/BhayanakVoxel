@@ -257,6 +257,7 @@ pub fn run(
         let began = Instant::now();
         draw(gpu, Mode::Primary, &camera, 1, false);
         wall.push(began.elapsed().as_secs_f64() * 1e3);
+        gpu.sample_memory();
         if frame % EXPOSURE_EVERY == 0
             && let Some(stops) = gpu.exposure_stops(false)
         {
@@ -327,6 +328,7 @@ fn fixed_camera_exposure(
         let drive = daylight.step(clock.time_of_day(), clock.epoch());
         gpu.set_day_sky(drive.sky, drive.jumped);
         draw(gpu, Mode::Primary, camera, 1, false);
+        gpu.sample_memory();
         if frame % EXPOSURE_EVERY == 0
             && let Some(read) = gpu.exposure_stops(false)
         {
