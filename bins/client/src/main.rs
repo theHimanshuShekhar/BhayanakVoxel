@@ -214,11 +214,14 @@ const HEADROOM: f64 = 1.25;
 /// Planet, whose ground is not as steep a share of its bricks, until the full-size run measures
 /// it there (`streaming.sizing.measured.bricks_per_d0_squared` of the 4090's real-time run).
 ///
-/// #362 (the warped Biomes' borders, generator 21): the test Planet measures 4.939 (3.985
-/// before, #394's generator 20), as the wider, stronger warp makes the ground around its Spawn
-/// near a Biome border more varied with cover and trees. The constant is 4.05, the old one raised
-/// by that ratio (3.25 x 4.939 / 3.985 = 4.03); the limit is 5.06.
-const BRICKS_PER_D0_SQUARED: f64 = 4.05;
+/// #362 (the warped Biomes' borders, generator 21): the test Planet measures 4.939 (3.985 on
+/// #394's generator 20), over the 4.06 limit, as the wider, stronger warp makes the ground around
+/// its Spawn near a Biome border more varied with cover and trees. The production constant stays
+/// 3.25: it sizes the scene's reserved GPU buffers on every machine, including the 4 GB low end,
+/// and raising it by 25% would add about 200 MiB at full bands to fit a test Planet that is
+/// rougher than the 320 km Planet. The tests hold the test Planet to its own 4.0
+/// (`TEST_PLANET_BRICKS_PER_D0_SQUARED` in `bench::stream::tests`, #415's test sizing).
+const BRICKS_PER_D0_SQUARED: f64 = 3.25;
 /// Words of `brick_refs` and of `bricks` per brick drawn when the resident set was complete: 3.44
 /// million and 117.6 million words of them. The scene's first reservation, 28 words a brick and a
 /// tenth over, ran out 3.09 million bricks into the fill at 10 cm: the 10.4 s frame of #119 was
