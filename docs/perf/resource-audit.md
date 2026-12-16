@@ -946,7 +946,7 @@ The cost is in the **bricks of the ground and of the air within 2.8 m of it, at 
 
 ### Not cheap, and what is known (for the owner)
 
-- **The clump's shapes are 130 bytes each (`Prim`).** A cube of cover is up to 15.7 KB (`COVER_CUBE_BYTES` is 20 KiB), 8 clumps of 10 to 17 parts; a flower is 2 parts and a leaf cone, a bush 10. A smaller `Prim` (the shape in `f32` is not allowed: the floats must be the generator's) or a clump that is one part with a count would hold several times the cubes in the same memory. Not done: the cache is not what costs on the machines measured.
+- **The clump's shapes are 48 bytes each (`Prim`, packed `f32` local shapes, #403).** A cube of cover is up to 15.7 KB (`COVER_CUBE_BYTES` is 20 KiB), 8 clumps of 10 to 17 parts; a flower is 2 parts and a leaf cone, a bush 10. The smaller `Prim` (it was about 130 bytes) holds several times as many cubes in the same memory.
 - **The tilt of the ground under a clump is 3 `ground_height`s** (a fresh `detail::Cache` each, as `log_rise`'s are, so the clump does not depend on the thread's last rivers). Its cost was not measured apart; a tilt cached per cube would make it once for the clumps of a cube.
 - **The cover has no tint at the coarse levels.** A Meadow of grass at level 3 and up is the ground's grassy Material, as it was; a tint of the ground's Material over the cover's density (as the canopy's) would show the tufts' green from a hundred metres. Not built: it would change every coarse brick of the land, and the ticket's "open ground stays the grassy Materials".
 - **The low-end profile run** (`--profile low-end --streaming --real-time`, the cold fill and the stop after a flight) and the 4090's default run are the owner's; the figures above are the single-thread cost.
@@ -1138,38 +1138,55 @@ widened to 4 GiB on the default profile and 2 GiB on the low-end profile by a se
 gate in this branch still carries 704 MiB until that lands, and the scene is judged against 4 GiB
 by hand.
 
-- **What changed.** Broadleaf, jungle and savanna trees grow a bending, tapering trunk of bark
-  that forks at staggered heights into limbs, each limb forking into thinner curved branches and
-  twigs (all bark, tapering to 1 to 2 Voxels at the tips), with leaf clusters at the ends and
-  along the limbs. At levels 0 to 4 (`CLUMP_UP_TO` 16 Voxels, 0.8 m) each leaf cluster is carved
-  on a jittered 1.2 m cell lattice into bush-scale clumps (0.8 to 1.2 m) with air between them; at
-  coarser levels the leaf clusters themselves read. The conifer keeps its stacked cones, shorter,
-  offset and rim-notched, with air between the tiers. `Kind::pack` makes the trees denser
-  (Conifer 1.35, Broadleaf 1.8, Jungle 2.7, Savanna 2.3), and when a Biome's weighted chances add
-  to more than one the candidate is kept and the kind drawn in proportion; the site cube now holds
-  up to 31 088 bytes (`CUBE_BYTES` 32 KiB, up from 8 KiB), so the same cache memory keeps a third
-  as many cubes and the low-end cache may thrash more (a follow-up).
+- **What changed (limb round, generator 26).** Broadleaf, jungle and savanna trees draw one of
+  three habits per tree (about 65% decurrent, 30% excurrent with 5 to 9 staggered laterals, 5%
+  multi-stem; savanna always forks low, jungle is a clear bole with limbs only in the top quarter)
+  and grow 3D limbs, branches and twigs turned by drawn down-angles (`tan(θ/2)`, no trig) and the
+  golden angle, curving by an up tropism or a droop growing with length and a per-tree straightness
+  and scale. Their leaf clusters sit only at the tips of the last two orders and (0 to 1) along
+  their outer 30%, none within 45% of the crown radius of the trunk axis, with a per-tree shade
+  from two or three leaf Materials. At levels 0 to 4 each cluster is carved on a jittered 1 m cell
+  lattice into bush-scale clumps with the lattice rows shifted in z per tree, and has 3 to 5 bite
+  spheres at levels 0 to 3; at level 5 it is drawn at 0.71 of its radius (the cube root of the
+  mean fill). Above that the crown is level-aware (R3): one flattened leaf mass per primary limb
+  at levels 6 and 7 and one crown envelope at level 8, sized by bisection of the cube root of the
+  volume ratio from the clusters' bounding box so levels 1 to 7 stay within 0.5 to 2 times level 0
+  and level 8 is at most 6 times. The conifer keeps stacked tiers as drooping whorls of branches
+  with flat needle pads, a notch yaw and count (5 to 9) per tier and tree, a fine cone core and
+  pads at levels 0 to 4, a tier mass at 5 to 7 and an envelope at 8. `Kind::pack` makes the trees
+  denser (Conifer 1.35, Broadleaf 1.8, Jungle 2.7, Savanna 2.3), and when a Biome's weighted
+  chances add to more than one the candidate is kept and the kind drawn in proportion.
 - **A forest region** (the test `a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks`:
   a fixed 16 m square from 1 to 25 m above the ground in Temperate forest, test Planet): the
-  sampled leaf share falls from 23.6% (main) to 2.9%; the loader's bricks are the same 102 528
-  at level 0 (the tree bounds and reach did not move); the mixed bricks rise from 7 533 to 13 884
-  at level 0 (+84%, the test bounds them at twice main at every level) and the leaf-bearing bricks
-  from 26 838 to 13 392 at level 0. On the 32 m region (`print_a_forest_regions_leaves_and_bricks`)
-  the sampled leaf share is 2.7%, with 86 984 mixed, 80 758 leaf-bearing and 2 004 uniform leaf
-  bricks of 678 943 at level 0 (every level falls in leaf-bearing bricks).
-- **Canopy cover** (test Planet, 1 m Voxels from above): Temperate forest 0.845 (main 0.837),
-  Jungle 0.837 (0.748), Boreal valley 0.683 (0.621), Savanna 0.044 (0.075), Meadow 0.098 (0.087);
-  all inside the tests' bounds. The crown stays inside the old reach (`SIDE_REACH` 12.5 m,
-  `UP_REACH` 42 m); no bound was loosened.
+  sampled leaf share is 12.0% (main 23.6%, inside the test's 8 to 15% band); the mixed bricks
+  rise from 7 533 to 22 031 at level 0 (2.9 times main, inside the test's bound of four times);
+  the leaf-bearing bricks are 21 509 and the uniform leaf bricks 1 202. The generated brick
+  coordinates are geometry and are not asserted as a plant bound; the reach tests
+  (`no_plant_is_higher_or_wider_than_the_reach_or_has_a_voxel_past_its_bound`) hold the trees'
+  bounds and reach. On the 32 m region (`print_a_forest_regions_leaves_and_bricks`) the sampled
+  leaf share is 7.4%, with 116 097 mixed, 109 811 leaf-bearing and 5 573 uniform leaf bricks of
+  678 943 at level 0.
+- **Canopy cover** (test Planet, 1 m Voxels from above): the crown stays inside the old reach
+  (`SIDE_REACH` 12.5 m, `UP_REACH` 42 m); no bound was loosened. Leaf volume per kind at levels 1
+  to 7 stays within 0.5 to 2 times level 0 and level 8 is at most 6 times (the test
+  `every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level`).
+- **The site cache.** `Prim` is packed to 48 bytes (`f32` local shapes; it was 120). The site
+  cube of the test Planet's densest forest holds 31 776 bytes at most and 11 154 bytes on average
+  (over 1 997 non-empty cubes); `CUBE_BYTES` is 12 KiB nominal a slot (3 000 slots on the low end,
+  about 35 MiB), and `Sites` counts each cube's **real** bytes (capacity of its prims and trees)
+  against that byte budget, evicting a shard only when the real bytes exceed it. The first
+  crown-gaps cut counted every cube at 32 KiB and kept 1 120 cubes on the low end.
 - **Generator cost:** the extra per-tree work is inside the existing parallel brick generation
-  (no new serial path). Each leaf Voxel at levels 0 to 4 of a tree does one hash and a few
-  multiplies for the clump lattice; the forest set's `gen_cost` is the measure (to be read on the
-  dev box; it was not recorded before the first working push).
-- **Not cheap, on the follow-up list (owner decides):** the site cache's cube bytes grew 4x
-  (8 KiB to 32 KiB) with the forking limbs and leaf clusters (smaller compiler-side `Prim` or a
-  packed cluster shape would win it back); `Tree::pack` density and the lattice hash add to the
-  loader's per-brick cost on the default and low-end profiles (the low-end profile has levels 0
-  to 2 of shapes already, and density cutting on the low end is not done here); the scene's
-  memory will rise from the mixed leaf/air bricks and the denser canopy, to be measured on the
-  4090 against the 4 GiB limit; and the leaf clusters at levels 5 to 8 are whole ellipsoids, so
-  the clump gaps below a Voxel do not read at the coarsest levels (as far as the Voxel allows).
+  (no new serial path); the crown's stream is a per-tree xorshift seeded from two `Dice` draws,
+  with `bites` at levels 0 to 3 and the clump lattice hash at levels 0 to 4. `plant_level_cost`
+  (`--runs 1 --half 1 --biomes "Temperate forest,Jungle"`, dev box at load 47, medians with
+  plants in µs a brick, side by side with main): level 0 Temperate forest 283 (main 320), Jungle
+  125 (185); level 4 779 (1 213), Jungle 656 (996); level 8 19 694 (31 999), Jungle 4 236 (7 490).
+  All three levels and both forests are at or under main, level 8 most of all (the level bands
+  leave only the envelope and the thickest wood there).
+- **Not cheap, on the follow-up list (owner decides):** `Tree::pack` density and the lattice hash
+  add to the loader's per-brick cost on the default and low-end profiles (the low-end profile has
+  levels 0 to 2 of shapes already, and density cutting on the low end is not done here); the
+  scene's memory will rise from the mixed leaf/air bricks and the denser canopy, to be measured on
+  the 4090 against the 4 GiB limit; and savanna trees are small enough that their level-8 envelope
+  is under a Voxel, so some vanish at level 8 before the tint takes over.

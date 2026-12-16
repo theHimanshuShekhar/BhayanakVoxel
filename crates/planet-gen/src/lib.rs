@@ -64,12 +64,17 @@ pub use caves::Tube;
 /// 21 gives a coarse exposed sea-surface Voxel the sea's surface Material, ice on a polar sea and
 /// water elsewhere (#392), instead of sparse ice specks where its middle landed within 60 cm of
 /// sea level; level 0 is unchanged.
-/// 25 opens the tree crowns (#403): the leaf ellipsoids of the broadleaf, jungle and savanna
-/// crowns are carved into air-separated clumps at every level with shapes (a core, an eight-clump
-/// belt and two poles, turned by a yaw of the tree's seed), and the conifer's stacked cones are
-/// shorter, offset and rim-notched ragged tiers with air between them. The trees' bounds and the
-/// placement are unchanged; the golden hashes and the look-dev shots were remade.
-pub const GENERATOR_VERSION: u32 = 25;
+/// 25 opened the tree crowns (#403): the broadleaf, jungle and savanna crowns grow forking curved
+/// limbs carrying bush-scale clumps, and the conifer's cones became ragged tiers.
+/// 26 is the limb round of #403: 3D directions turned by drawn down-angles and the golden angle,
+/// curving limbs with tropism and droop, decurrent, excurrent and multi-stem habits, leaf clumps
+/// only at the tips of the last two orders and outside 45% of the crown radius, the level-aware
+/// crown (clusters at levels 0 to 5, one mass per limb at 6 and 7, one envelope at 8), per-tree
+/// leaf shades and scale, conifer whorls of needle pads with a notch yaw and count per tier,
+/// bites in each clump at levels 0 to 3, and a packed `Prim` with real-bytes cache accounting.
+/// The trees' bounds, reach and placement are unchanged; the golden hashes, the streaming counts
+/// and the look-dev places were remade.
+pub const GENERATOR_VERSION: u32 = 26;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
