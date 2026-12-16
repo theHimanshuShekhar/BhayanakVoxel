@@ -330,12 +330,23 @@ fn hit_brick(
 fn mixed_material(scene: &Scene, at: usize, bit: u32) -> u32 {
     let bricks = &scene.bricks;
     let header = bricks[at + BRICK_HEADER_WORD];
-    let bits = header_bits(header);
     let palette_len = header_palette_len(header);
     let palette = at + BRICK_PALETTE_WORD;
+    // A brick of one palette entry has no indices: every set Voxel is its Material.
+    if palette_len == 1 {
+        return bricks[palette] & 0xffff;
+    }
+    let bits = header_bits(header);
+    let word = (bit / 32) as usize;
+    let rem = bit % 32;
+    let lower = if rem == 0 { 0 } else { (1u32 << rem) - 1 };
+    let mut rank = (bricks[at + word] & lower).count_ones() as usize;
+    for w in 0..word {
+        rank += bricks[at + w].count_ones() as usize;
+    }
     let indices = palette + palette_len.div_ceil(2);
-    let position = bit * bits;
-    let index = (bricks[indices + (position / 32) as usize] >> (position % 32)) & ((1 << bits) - 1);
+    let position = rank * bits as usize;
+    let index = (bricks[indices + position / 32] >> (position % 32)) & ((1 << bits) - 1);
     (bricks[palette + (index / 2) as usize] >> ((index % 2) * 16)) & 0xffff
 }
 

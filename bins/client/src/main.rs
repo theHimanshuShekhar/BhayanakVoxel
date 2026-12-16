@@ -412,7 +412,14 @@ const REFS_PER_BRICK: f64 = 1.0;
 /// the bricks it draws than the real one (the 37.7 was an estimate from the test Planet's 43.77
 /// less what the full-size run had measured to be under it). The constant is 39.0: 1% over the
 /// full-size Planet, and the limit, 48.75, 7% over the test Planet.
-const WORDS_PER_BRICK: f64 = 39.0;
+///
+/// #380 (the sparse brick index): the test Planet's complete resident set measures **33.973**
+/// words a brick (`streaming.sizing.measured.words_per_brick` of the stepped run), down from
+/// 45.3 for the same bricks. Scaling the full-size Planet's 38.6 by that ratio
+/// gives about 28.95, so the constant is **30.0** (about 4% over the estimate, and the limit,
+/// 37.5, 10% over the test Planet): the scene's first reservation and the GPU's bricks buffer
+/// shrink by 23% for the same bands, so a 4 GB card gains the memory.
+const WORDS_PER_BRICK: f64 = 30.0;
 
 /// What the tables that hold the Planet are made roomy for at the start, for the full bands at a
 /// bias of 1: the most each held in the measurement of [`BRICKS_PER_D0_SQUARED`], with
