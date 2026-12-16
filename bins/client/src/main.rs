@@ -214,7 +214,7 @@ const HEADROOM: f64 = 1.25;
 /// Planet, whose ground is not as steep a share of its bricks, until the full-size run measures
 /// it there (`streaming.sizing.measured.bricks_per_d0_squared` of the 4090's real-time run).
 ///
-/// #362 (the warped Biomes' borders, generator 21): the test Planet measures 4.939 (3.985 on
+/// #362 (the warped Biomes' borders, generator 22; after #392's generator 21): the test Planet measures 4.939 (3.985 on
 /// #394's generator 20), over the 4.06 limit, as the wider, stronger warp makes the ground around
 /// its Spawn near a Biome border more varied with cover and trees. The production constant stays
 /// 3.25: it sizes the scene's reserved GPU buffers on every machine, including the 4 GB low end,
