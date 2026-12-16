@@ -79,6 +79,9 @@ struct Hit {
     // inside it that the hit is in: on the face the ray entered through.
     voxel: vec3<i32>,
     material: u32,
+    // The level of the walk that found the hit (0 for level 0's Voxels, and for a miss). The smooth
+    // normal reads the window of Voxels round the hit at this level (ADR 0005).
+    level: u32,
     // The water entry of the brick the hit is in (`water_entry`, #366): the four bytes that
     // `WaterEntry::pack` makes, or NO_WATER for a brick without one (or a hit in a region or a brick of
     // one Material). A look only: nothing in the walk reads it.
@@ -222,11 +225,12 @@ fn water_entry(at: u32) -> u32 {
 fn miss() -> Hit {
     var h: Hit;
     h.hit = false;
+    h.level = 0u;
     h.water = NO_WATER;
     return h;
 }
 
-fn hit_at(ray: Ray, t: f32, normal: vec3<f32>, voxel: vec3<i32>, material: u32) -> Hit {
+fn hit_at(ray: Ray, t: f32, normal: vec3<f32>, voxel: vec3<i32>, material: u32, level: u32) -> Hit {
     var h: Hit;
     h.hit = true;
     h.t = t;
@@ -234,6 +238,7 @@ fn hit_at(ray: Ray, t: f32, normal: vec3<f32>, voxel: vec3<i32>, material: u32) 
     h.normal = normal;
     h.voxel = voxel;
     h.material = material;
+    h.level = level;
     h.water = NO_WATER;
     return h;
 }
@@ -245,7 +250,7 @@ fn hit_level_voxel(ray: Ray, w: Walk, level: u32, t: f32, normal: vec3<f32>, vox
     let high = low + (1i << level) - 1;
     let at = clamp(voxel_at(ray, w, t), low, high);
     let inner = select(select(at, high, normal > vec3<f32>(0.0)), low, normal < vec3<f32>(0.0));
-    return hit_at(ray, t, normal, inner, material);
+    return hit_at(ray, t, normal, inner, material, level);
 }
 
 // The ray with what every level of the walk needs. `d` is the direction with zeros nudged off
@@ -526,10 +531,9 @@ fn trace_within(ray: Ray, reach_t: f32) -> Hit {
 // it may touch one along an edge or at a corner, and can hold air there, so a Voxel counted as air
 // in an unlisted brick may be solid. Next to a surface that is off by a few Voxels of the window
 // at a concave notch, which tilts the normal there by up to about 7 degrees (ADR 0005's ledger).
-// Level 0 only reaches so far: the shading stops before its end (`smooth_limit`, tracer.rs), where
-// the bricks past it are another level's and read as air here. For the shading, which asks about
-// the Voxels round one that was hit: it is not part of the walk. The last brick looked up is kept
-// in `cache`, because the Voxels asked about one after another are mostly in the same brick.
+// The smooth normal asks about a window at the hit's own level instead ([`solid_at_drawn`]); the
+// level is 0 unless `cache_at_level` sets another (the water's bed). The last brick looked up is
+// kept in `cache`, because the Voxels asked about one after another are mostly in the same brick.
 struct BrickCache {
     brick: vec3<i32>,
     // The brick's entry in `brick_refs`: SOLID_FLAG and its Material if it is one, else the word of
@@ -602,6 +606,76 @@ fn solid_at(voxel: vec3<i32>, cache: ptr<function, BrickCache>) -> bool {
     let local = vec3<u32>(voxel - brick * 8);
     let bit = local.x | (local.y << 3u) | (local.z << 6u);
     return ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u;
+}
+
+// Whether the Voxel at `voxel` of `level` (in the level's own coordinates) is solid as the drawn
+// level at that place has it. When the level LOD bands cut from the hit's level to a neighbour's,
+// a 5 x 5 x 5 window of the hit's level crosses into the other level's bricks; reading only the
+// hit's level would count them as air and tilt the normal. The selector is a cut through the
+// pyramid, so exactly one level lists a brick at a place (or none does, for air): the hit's own
+// level answers where it has a listed brick, and `solid_at_drawn` reads the neighbour at the
+// level it is actually drawn at. `own` caches the hit's level's last brick and `other` the
+// neighbour's. A neighbour can be at most one level coarser (a brick at L exists only because
+// its parent at L + 1 was split, so the space beside it is under a sibling at L + 1 or under its
+// finer descendants); finer neighbours are any level below L.
+fn solid_at_drawn(
+    voxel: vec3<i32>,
+    level: u32,
+    own: ptr<function, BrickCache>,
+    other: ptr<function, BrickCache>,
+) -> bool {
+    let brick = voxel >> vec3<u32>(3u);
+    if any(brick != (*own).brick) {
+        look_up_brick(own, brick);
+    }
+    if (*own).held {
+        let entry = (*own).entry;
+        if (entry & SOLID_FLAG) != 0u {
+            return true;
+        }
+        let local = vec3<u32>(voxel - brick * 8);
+        let bit = local.x | (local.y << 3u) | (local.z << 6u);
+        return ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u;
+    }
+    // The centre of this level's Voxel, in level 0's coordinates and then in each other level's.
+    var centre = voxel << vec3<u32>(level);
+    if level > 0u {
+        centre += vec3<i32>(1) << vec3<u32>(level - 1u);
+    }
+    let top = min(level + 1u, scene.level_count - 1u);
+    for (var l = 0u; l <= top; l++) {
+        if l == level {
+            continue;
+        }
+        let lv = scene.levels[l];
+        let shift = 6u + l;
+        if any(centre < lv.occupied_first << vec3<u32>(shift)) || any(centre >= lv.occupied_end << vec3<u32>(shift)) {
+            continue;
+        }
+        if all(lv.hole_end > lv.hole_first)
+            && all(centre >= lv.hole_first << vec3<u32>(shift))
+            && all(centre < lv.hole_end << vec3<u32>(shift)) {
+            continue;
+        }
+        let at = centre >> vec3<u32>(l);
+        let at_brick = at >> vec3<u32>(3u);
+        if (*other).level != l {
+            cache_at_level(other, l);
+        }
+        if any(at_brick != (*other).brick) {
+            look_up_brick(other, at_brick);
+        }
+        if (*other).held {
+            let entry = (*other).entry;
+            if (entry & SOLID_FLAG) != 0u {
+                return true;
+            }
+            let local = vec3<u32>(at - at_brick * 8);
+            let bit = local.x | (local.y << 3u) | (local.z << 6u);
+            return ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u;
+        }
+    }
+    return false;
 }
 
 // What `material_at` returns for a brick that the scene does not list (all water under the surface,

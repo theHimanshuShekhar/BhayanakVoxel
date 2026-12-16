@@ -5,7 +5,7 @@
 //! The tone curve, the exposure and the normals have a CPU twin here and in `render::post`, which the
 //! GPU is held to. The goldens are the check that the whole look is what was approved.
 
-use brick_store::{BrickStore, Material, VoxelCoord};
+use brick_store::{Brick, BrickCoord, BrickStore, Material, VoxelCoord};
 use materials::MaterialTable;
 use render::reference::{Ray, trace};
 use render::{
@@ -14,6 +14,104 @@ use render::{
 
 const STONE: Material = Material(1);
 const SIZE: u32 = 32;
+
+/// A tilted plane (solid where `2 * y <= x`) held as bricks of one mip `level` of a store's
+/// pyramid, with no finer bricks: a scene of rings then draws every hit at that level. Its top
+/// faces are straight up; its slope's true normal is `(-1, 2, 0) / sqrt(5)`.
+fn coarse_tilted_plane(level: usize) -> (BrickStore, Scene) {
+    let mut store = BrickStore::new();
+    store.build_lod(level);
+    for bx in 0..8 {
+        for bz in 0..8 {
+            for by in -2..=4 {
+                let mut brick = Brick::AIR;
+                for lx in 0..8 {
+                    for ly in 0..8 {
+                        for lz in 0..8 {
+                            let v = [bx * 8 + lx as i32, by * 8 + ly as i32, bz * 8 + lz as i32];
+                            let centre = |a: i32| (a << level) + (1 << (level - 1));
+                            if 2 * centre(v[1]) <= centre(v[0]) {
+                                brick.set([lx, ly, lz], Some(STONE));
+                            }
+                        }
+                    }
+                }
+                if !brick.is_air() {
+                    store.insert_at(level, BrickCoord([bx, by, bz]), brick);
+                }
+            }
+        }
+    }
+    let scale = (1u32 << level) as f64;
+    let camera = [32.5 * scale, 40.5 * scale, 32.5 * scale];
+    let bound = render::scene::Bound {
+        centre: [0, 0, 0],
+        radius: 64 << level,
+    };
+    let scene = Scene::rings(&store, camera, render::lod::Bands::with_d0(1024.0), bound).unwrap();
+    (store, scene)
+}
+
+/// The same tilted plane drawn at two levels of a store's pyramid: every level-`upper` brick is
+/// held, and all eight level-`lower` children under each are resident, so LOD bands that split a
+/// `upper` brick near the camera draw its `lower` bricks and leave the far ones at `upper`.
+fn two_level_tilted_plane(lower: usize, upper: usize) -> (BrickStore, Scene, Camera) {
+    let mut store = BrickStore::new();
+    store.build_lod(upper);
+    let brick_at = |level: usize, coord: BrickCoord| {
+        let mut brick = Brick::AIR;
+        for lx in 0..8 {
+            for ly in 0..8 {
+                for lz in 0..8 {
+                    let v = [
+                        coord.0[0] * 8 + lx as i32,
+                        coord.0[1] * 8 + ly as i32,
+                        coord.0[2] * 8 + lz as i32,
+                    ];
+                    let centre = |a: i32| (a << level) + (1 << (level - 1));
+                    if 2 * centre(v[1]) <= centre(v[0]) {
+                        brick.set([lx, ly, lz], Some(STONE));
+                    }
+                }
+            }
+        }
+        brick
+    };
+    for bx in 0..8 {
+        for bz in 0..8 {
+            for by in -2..=4 {
+                let coord = BrickCoord([bx, by, bz]);
+                let top = brick_at(upper, coord);
+                if top.is_air() {
+                    continue;
+                }
+                store.insert_at(upper, coord, top);
+                for child in coord.children() {
+                    let brick = brick_at(lower, child);
+                    if !brick.is_air() {
+                        store.insert_at(lower, child, brick);
+                    }
+                }
+            }
+        }
+    }
+    let camera = [128.5, 74.5, 128.5];
+    let target = [128.5, 74.5 - 100.0 * 10f64.to_radians().tan(), 228.5];
+    let bound = render::scene::Bound {
+        centre: [0, 0, 0],
+        radius: 2048,
+    };
+    // floor(upper) = d0 * 2^upper; at 3.75 that is 60 level-0 Voxels.
+    let scene = Scene::rings(
+        &store,
+        camera,
+        render::lod::Bands::with_d0(60.0 / f64::from(1u32 << upper)),
+        bound,
+    )
+    .unwrap();
+    let camera = Camera::looking_at(camera, target);
+    (store, scene, camera)
+}
 
 /// A flat floor, Voxels y -8..=-1 (its top face is at y = 0), x and z -64..=63.
 fn floor_of(material: Material) -> Scene {
@@ -159,9 +257,10 @@ fn staircase(material: Material) -> (BrickStore, Scene) {
     (store, scene)
 }
 
-/// What the shaders do (`smooth_normal` in `common.wgsl`): the solid Voxels of a cube of 5 round
-/// the empty Voxel in front of the face, each weighted by a Gaussian of 1.4 Voxels in its distance,
-/// pushed away from; kept to the face's side with `bias` of its normal.
+/// What the shaders do (`smooth_normal` in `common.wgsl`) for a level 0 Voxel of a single-level
+/// scene: the solid Voxels of a cube of 5 round the empty Voxel in front of the face, each weighted
+/// by a Gaussian of 1.4 Voxels in its distance, pushed away from; kept to the face's side with
+/// `bias` of its normal. (A coarse hit reads its window at its own level, `solid_at_drawn`.)
 fn smooth_normal(store: &BrickStore, voxel: [i32; 3], face: [i32; 3], bias: f64) -> [f64; 3] {
     let front = [0, 1, 2].map(|a| voxel[a] + face[a]);
     let mut sum = [0.0f64; 3];
@@ -287,20 +386,15 @@ fn built_materials_keep_their_hard_faces() {
 }
 
 #[test]
-fn hits_past_thirty_metres_keep_their_face_normals() {
+fn hits_past_thirty_metres_keep_their_smooth_normals() {
     let (_, scene) = staircase(STONE);
-    let size = SIZE;
-    // 30 m is 600 Voxels: from 700 Voxels up the stairs are all further than that.
     let far = over_the_stairs(700.0);
-    let mut gpu = Offscreen::new(size, size, &scene).unwrap();
+    let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
     gpu.set_debug_view(DebugView::Normals);
     let faces = gpu.render(&far);
-    assert_eq!(shading_normals(&scene, &far, Stages::default()), faces);
-    // From 100 up they are smoothed.
-    let near = over_the_stairs(100.0);
-    assert_ne!(shading_normals(&scene, &near, Stages::default()), {
-        gpu.render(&near)
-    });
+    // The smooth normal has no 30 m end: a single-level scene smooths at any distance (and a
+    // coarse level's window reads its own level: `a_coarse_tilted_plane_is_smoothed_at_its_own_level`).
+    assert_ne!(shading_normals(&scene, &far, Stages::default()), faces);
 }
 
 #[test]
@@ -526,84 +620,93 @@ fn the_reference_view_looks_as_bright_at_four_samples_as_at_sixty_four() {
     assert_eq!(later, sixty_four, "the exposure is held");
 }
 
-/// A flat ground, Voxels y -4..=-1 (its top face is at y = 0), x and z -120..120, as rings: the
-/// bands' `d0` of 40 puts the end of level 0 at 80 Voxels.
-fn ringed_ground() -> Scene {
-    let mut store = BrickStore::new();
-    for x in -120..120 {
-        for z in -120..120 {
-            for y in -4..0 {
-                store.set(VoxelCoord([x, y, z]), Some(STONE));
-            }
-        }
-    }
-    store.build_lod(4);
-    let bound = render::scene::Bound {
-        centre: [0, 0, 0],
-        radius: 400,
-    };
-    Scene::rings(
-        &store,
-        [0.5, 20.0, 0.5],
-        render::lod::Bands::with_d0(40.0),
-        bound,
-    )
-    .unwrap()
-}
-
 #[test]
-fn the_smooth_normals_end_before_level_zero_does() {
-    // Level 0 ends at 80 Voxels (a brick is certain to be its own up to 0.95 of that). Smoothed at
-    // the seam, a Voxel's window would hold the next level's bricks, which level 0 does not list,
-    // as air, and the flat ground's normal would tilt along the ring where they begin. On flat
-    // ground every normal is straight up, at every distance.
-    let scene = ringed_ground();
-    let camera = Camera::looking_at([0.5, 20.0, 0.5], [60.5, 8.0, 0.5]);
-    let image = shading_normals(&scene, &camera, Stages::default());
-    let mut ground = 0;
-    for y in 0..image.height {
-        for x in 0..image.width {
-            let n = normal_of(&image, (x, y));
-            if n[1] > 0.0 {
-                ground += 1;
-                assert!(n[1] > 0.98, "({x}, {y}): the normal {n:?} is tilted");
-            }
-        }
-    }
-    assert!(
-        ground > SIZE * SIZE / 4,
-        "the ground fills the view: {ground}"
-    );
-}
-
-#[test]
-fn the_smooth_normal_fades_into_the_face_normal_over_the_last_fifth_of_its_range() {
-    // Straight down onto the stairs from `t` Voxels over them: the middle of the image is `t`
-    // away, on the tread of the step at x = 32, 33. The tilt (the normal's x) is the smooth normal's
-    // up to 24 m (480 Voxels), is none from 30 m (600), and goes between in a line.
-    let (_, scene) = staircase(STONE);
-    let tilt_at = |t: f64| {
-        let camera = over_the_stairs(17.0 + t);
+fn a_coarse_tilted_plane_is_smoothed_at_its_own_level() {
+    let true_normal = [-1.0 / 5f64.sqrt(), 2.0 / 5f64.sqrt(), 0.0];
+    for level in 3..=8 {
+        let (_, scene) = coarse_tilted_plane(level);
+        let scale = (1u32 << level) as f64;
+        let camera = Camera::looking_at(
+            [32.5 * scale, 40.5 * scale, 32.5 * scale],
+            [36.5 * scale, 18.5 * scale, 32.5 * scale],
+        );
         let image = shading_normals(&scene, &camera, Stages::default());
-        normal_of(&image, (SIZE / 2, SIZE / 2))[0]
-    };
-    let full = tilt_at(300.0);
-    assert!(full.abs() > 0.1, "the stairs tilt the normal: {full}");
-    assert!(
-        (tilt_at(470.0) - full).abs() < 0.02,
-        "full smoothing before 24 m"
+        let mut angles = Vec::new();
+        for y in 2..SIZE - 2 {
+            for x in 2..SIZE - 2 {
+                let ray = pixel_ray(&camera, (x, y), SIZE);
+                let Some(hit) = trace(&scene, &ray) else {
+                    continue;
+                };
+                assert_eq!(hit.level, level as u32, "level {level} at {x},{y}");
+                if hit.normal != [0, 1, 0] {
+                    continue;
+                }
+                let got = normal_of(&image, (x, y));
+                let dot = (0..3).map(|c| got[c] * true_normal[c]).sum::<f64>();
+                let angle = dot.clamp(-1.0, 1.0).acos().to_degrees();
+                angles.push(angle);
+            }
+        }
+        assert!(angles.len() > 100, "level {level}: {} values", angles.len());
+        let mean = angles.iter().sum::<f64>() / angles.len() as f64;
+        let max = angles.iter().cloned().fold(0.0, f64::max);
+        eprintln!("level {level}: mean {mean:.1} deg, max {max:.1} deg");
+        assert!(mean < 15.0, "level {level}: mean {mean:.1} deg");
+        assert!(max < 40.0, "level {level}: max {max:.1} deg");
+    }
+}
+
+#[test]
+fn a_border_between_drawn_levels_does_not_read_the_other_level_as_air() {
+    let (_, scene, camera) = two_level_tilted_plane(3, 4);
+    let image = shading_normals(&scene, &camera, Stages::default());
+    let true_normal = [-1.0 / 5f64.sqrt(), 2.0 / 5f64.sqrt(), 0.0];
+    let face_angle = true_normal[1].acos().to_degrees();
+    let (mut seen, mut compared, mut worst) = ([0usize; 2], 0, 0.0f64);
+    let mut sums = [0.0f64; 2];
+    for y in 2..SIZE - 2 {
+        for x in 2..SIZE - 2 {
+            let ray = pixel_ray(&camera, (x, y), SIZE);
+            let Some(hit) = trace(&scene, &ray) else {
+                continue;
+            };
+            let i = match hit.level {
+                3 => 0,
+                4 => 1,
+                other => panic!("level {other} at {x},{y}"),
+            };
+            seen[i] += 1;
+            if hit.normal != [0, 1, 0] {
+                continue;
+            }
+            let got = normal_of(&image, (x, y));
+            let dot = (0..3).map(|c| got[c] * true_normal[c]).sum::<f64>();
+            let angle = dot.clamp(-1.0, 1.0).acos().to_degrees();
+            sums[i] += angle;
+            worst = worst.max(angle);
+            compared += 1;
+            assert!(
+                angle <= face_angle + 0.5,
+                "({x}, {y}) level {}: {angle:.1} deg against the face's {face_angle:.1} ({got:?})",
+                hit.level
+            );
+        }
+    }
+    eprintln!(
+        "levels 3/4: {} / {} hits, {compared} top faces, worst {worst:.1} deg, mean {:.1} / {:.1}",
+        seen[0],
+        seen[1],
+        sums[0] / seen[0].max(1) as f64,
+        sums[1] / seen[1].max(1) as f64
     );
-    let half = tilt_at(540.0);
+    assert!(seen[0] > 20 && seen[1] > 20, "both levels: {seen:?}");
+    assert!(compared > 100, "{compared}");
+    let mean = sums.iter().sum::<f64>() / compared as f64;
     assert!(
-        (half - full / 2.0).abs() < 0.03,
-        "half way: {half} for {full}"
+        mean < 15.0,
+        "the smooth norms are close to the slope: {mean:.1}"
     );
-    let near_end = tilt_at(588.0);
-    assert!(
-        (near_end - full / 10.0).abs() < 0.03,
-        "a tenth left at 29.4 m: {near_end}"
-    );
-    assert!(tilt_at(610.0).abs() < 0.01, "none past 30 m");
 }
 
 /// `image` (RGB, `width` wide) blurred along `axis` by a Gaussian of `sigma` pixels, its edge
