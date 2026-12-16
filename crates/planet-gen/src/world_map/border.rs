@@ -134,20 +134,10 @@ pub(crate) fn noise_range(
     corners: &[[f64; 3]; 8],
     size: f64,
 ) -> (f64, f64) {
-    // The box of lattice points: each corner's, and a margin for the points between them (the
-    // projection to sea level bends the box's edges by about its width squared over its radius)
-    // and for the rounding.
-    let diameter = corners
-        .iter()
-        .map(|c| distance(std::array::from_fn(|a| c[a] - corners[0][a])))
-        .fold(0.0, f64::max);
-    let nearest = (corners
-        .iter()
-        .map(|c| distance(*c))
-        .fold(f64::INFINITY, f64::min)
-        - diameter)
-        .max(1.0);
-    let reach = 2.0 + 2.0 * diameter * diameter / nearest / VOXELS_PER_POINT;
+    // The box of lattice points: each corner's projected to sea level and rounded. The projection
+    // bends a box by about its width squared over the radius (1e-5 of a lattice point for a
+    // brick), so 0.01 covers that and the rounding at a lattice point's edge.
+    let margin = 0.01;
     let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for c in corners {
         let scale = sea / distance(*c);
@@ -157,8 +147,8 @@ pub(crate) fn noise_range(
             high[a] = high[a].max(at);
         }
     }
-    let low = low.map(|v| (v - reach).floor() as i32);
-    let high = high.map(|v| (v + reach).ceil() as i32);
+    let low = low.map(|v| (v - margin).round() as i32);
+    let high = high.map(|v| (v + margin).round() as i32);
     let (mut least, mut most) = (0.0, 0.0);
     for (k, &(cell, weight)) in octaves.iter().enumerate() {
         if f64::from(cell) * VOXELS_PER_POINT < 4.0 * size {

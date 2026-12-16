@@ -1189,6 +1189,17 @@ impl WorldMap {
         )
     }
 
+    /// The Biome of the texel that `(i, j)` of `face` stands for, where either may be one beyond
+    /// the face's edge: across it, and at a cube corner the texel that is inside. Reads only the
+    /// Biome byte where the texel is inside the face (the hot path of the border lookup).
+    fn biome_beyond(&self, face: usize, i: i32, j: i32) -> BiomeId {
+        let last = self.size as i32 - 1;
+        if (0..=last).contains(&i) && (0..=last).contains(&j) {
+            return self.texels[join(self.size, face, i as u32, j as u32)].biome;
+        }
+        self.texel_beyond(face, i, j).biome
+    }
+
     /// The texel that `(i, j)` of `face` stands for, where either may be one beyond the face's edge:
     /// across it, and at a cube corner the texel that is inside.
     fn texel_beyond(&self, face: usize, i: i32, j: i32) -> Texel {
@@ -1281,7 +1292,7 @@ impl WorldMap {
         let (x, y) = (x - 0.5, y - 0.5);
         let (i, j) = (x.floor() as i32, y.floor() as i32);
         let (fx, fy) = (x - f64::from(i), y - f64::from(j));
-        let at = |di, dj| self.texel_beyond(face, i + di, j + dj).biome;
+        let at = |di, dj| self.biome_beyond(face, i + di, j + dj);
         let weights = kept_weights(fx, fy);
         let total: f64 = weights.iter().sum();
         (
@@ -1386,8 +1397,8 @@ impl WorldMap {
         if i1 - i0 >= 16 || j1 - j0 >= 16 {
             return false;
         }
-        let first = self.texel_beyond(face, i0, j0).biome;
-        (j0..=j1).all(|j| (i0..=i1).all(|i| self.texel_beyond(face, i, j).biome == first))
+        let first = self.biome_beyond(face, i0, j0);
+        (j0..=j1).all(|j| (i0..=i1).all(|i| self.biome_beyond(face, i, j) == first))
     }
 
     /// [`WorldMap::set_over`] for the points themselves, unwarped, with their temperature and
