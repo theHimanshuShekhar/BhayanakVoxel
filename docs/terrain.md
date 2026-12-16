@@ -750,10 +750,10 @@ The wave lands **after #397** (the 100 km Planet) and **before the showcase**. E
 
 ### Tickets (filed 2026-12-16)
 
-1. **Map and Provinces**: the 4096² map, its memory-mapped cache and the progress screen; Provinces, `provinces.toml` and the eight kinds; hardness in erosion and hillslope diffusion; the shared warp. First.
-2. **Strata and ice**: the strata steps; the past ice age, fjords and Glaciers. After 1.
-3. **The gully pass.** After 1, beside 2.
-4. **Look-dev and the thermal pass**: a place for each kind with its numbers; the thermal pass measured and removed or kept. Closes the wave.
+1. **#417 Map and Provinces**: the 4096² map, its memory-mapped cache and the progress screen; Provinces, `provinces.toml` and the eight kinds; hardness in erosion and hillslope diffusion; the shared warp. First.
+2. **#418 Strata and ice**: the strata steps; the past ice age, fjords and Glaciers. After 1.
+3. **#419 The gully pass.** After 1, beside 2.
+4. **#420 Look-dev and the thermal pass**: a place for each kind with its numbers; the thermal pass measured and removed or kept. Closes the wave.
 
 ## Data files
 
