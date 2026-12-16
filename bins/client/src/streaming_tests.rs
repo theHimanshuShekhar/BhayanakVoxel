@@ -21,7 +21,7 @@ use planet_gen::world_map::WorldMap;
 use render::lod::{Bands, LEVELS};
 use render::reference::{Ray, trace};
 use render::scene::{Bound, REGION_WORDS, Rebuild};
-use render::{Camera, Mode, RingsFull, Scene, SceneUpdate, camera};
+use render::{Camera, Mode, RingsFull, Scene, ScenePaging, SceneUpdate, camera};
 use sim::Predictor;
 
 use crate::loader::{Arrival, Loader, hold_guard};
@@ -2584,6 +2584,60 @@ fn coarsening_stands_while_what_is_wanted_does_not_fit_and_is_taken_back_when_it
     world.sync().unwrap();
     assert_eq!(world.stats().coarsening, 0);
     assert!(!world.store().over_limit());
+}
+
+/// A device whose scene cap is below the complete resident set lowers the LOD bands instead of
+/// returning a size error (#438): the farthest bands are coarsened, the scene stays within the
+/// cap, and there are no holes.
+#[test]
+fn a_device_scene_cap_coarsens_the_farthest_bands_instead_of_a_size_error() {
+    let (mut full, _s, camera) = margined_world(Run::Stepped, None);
+    fill(&mut full, camera.position);
+    full.sync().unwrap();
+    let complete_words = (full.used_bytes() / 4) as usize;
+    let drawn: usize = (0..LEVELS).map(|l| full.level_bricks(l)).sum();
+    drop(full);
+    let budget_words = complete_words * 80 / 100;
+    let paging = ScenePaging {
+        page_words: 1 << 25,
+        page_shift: 25,
+        pages: 4,
+        single_buffer_words: complete_words,
+        bricks_words: complete_words,
+        budget_words,
+    };
+    let (mut world, _server, camera) = margined_world(Run::Stepped, None);
+    world.set_scene_paging(paging);
+    world.count_holes();
+    let mut patience = Patience::new(Duration::from_secs(240));
+    loop {
+        stream(&mut world, camera.position);
+        world.sync().unwrap();
+        if idle(&world) && world.stats().coarsening > 0 && world.stats().soft_misses == 0 {
+            break;
+        }
+        patience.wait(&world, || {
+            format!(
+                "does not coarsen at the device cap: {} words of {budget_words}, coarsening {}",
+                world.used_bytes() / 4,
+                world.stats().coarsening
+            )
+        });
+    }
+    let now: usize = (0..LEVELS).map(|l| world.level_bricks(l)).sum();
+    assert!(world.stats().coarsening > 0);
+    assert!(now < drawn, "the scene is coarser: {now} of {drawn}");
+    assert!(
+        (world.used_bytes() / 4) as usize <= budget_words * 125 / 100,
+        "the scene stayed near its device cap: {} words of {budget_words}",
+        world.used_bytes() / 4
+    );
+    let down = ray_through(
+        camera.position,
+        std::array::from_fn(|a| camera.position[a] - camera.horizon_up[a]),
+    );
+    let hit = trace(world.scene(), &down).expect("ground under the camera");
+    assert_eq!(world.scene().level_at(hit.voxel), Some(0));
 }
 
 /// The steps of coarsening are held back while the view is Still, like following the camera (#217):

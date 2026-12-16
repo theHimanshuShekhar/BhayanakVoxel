@@ -19,6 +19,7 @@ use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
 use crate::emitters::{Applied, EmitterIndex, Emitters, emissive_materials};
 use crate::gpu_materials;
 use crate::look::{Look, LookUniform};
+use crate::paging::ScenePaging;
 use crate::post::{self, Exposed, HDR_FORMAT, Metering, Post, Scratch, Stages};
 use crate::profiler::Profiler;
 use crate::reference::{Hit, Ray};
@@ -698,6 +699,8 @@ struct CloudState {
 pub struct Tracer {
     scene: SceneBuffers,
     scene_layout: wgpu::BindGroupLayout,
+    /// The device's brick page layout and scene budget (#438).
+    paging: ScenePaging,
     camera_buffer: wgpu::Buffer,
     frame_buffer: wgpu::Buffer,
     /// The Material table (see [`gpu_materials`]), which nothing changes after the upload.
@@ -953,11 +956,13 @@ fn compute_pipeline(
     group_0: &wgpu::BindGroupLayout,
     hw: Option<&HwLayout>,
     constants: &[(&str, f64)],
+    paging: &ScenePaging,
 ) -> wgpu::ComputePipeline {
+    let source = shaders::paged(source, paging.page_shift, paging.pages);
     // The hardware backend replaces the module's walk of the Planet with ray queries (group 2).
     let source = match hw {
-        Some(hw) => shaders::hardware(source, hw.any_hit_shadows),
-        None => source.to_string(),
+        Some(hw) => shaders::hardware(&source, hw.any_hit_shadows),
+        None => source,
     };
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -1102,22 +1107,80 @@ pub fn upload_cost(scene: &Scene, update: &SceneUpdate) -> UploadCost {
 /// since an Edit appends to `brick_refs` and `bricks` (see [`Scene::update`]); those of rings
 /// are as big as the scene's, and one that the scene makes longer is made bigger on its own
 /// ([`SceneBuffers::grow`]).
+///
+/// The bricks are split across `paging.pages` storage buffers, each of `paging.page_words` words
+/// (#438). A page is made when the scene first writes into it, at its full page size: a page that
+/// fills is followed by a new page rather than the old pages being copied into one bigger buffer.
+/// The shaders select the page from the high bits of a brick word offset.
 struct SceneBuffers {
     header: wgpu::Buffer,
     table: wgpu::Buffer,
     regions: wgpu::Buffer,
     brick_refs: wgpu::Buffer,
-    bricks: wgpu::Buffer,
-    /// Sizes of `table`, `regions`, `brick_refs` and `bricks`, in words.
+    /// The brick pages made so far; a page not yet needed is `None` and bound to a zero dummy.
+    pages: Vec<Option<wgpu::Buffer>>,
+    /// Bound to any page that is not made yet, so the bind group is always whole.
+    dummy: wgpu::Buffer,
+    paging: ScenePaging,
+    /// Sizes of `table`, `regions`, `brick_refs` and the words the pages address, in words.
     capacity: [usize; 4],
-    /// Bytes of GPU memory in the five buffers.
+    /// Bytes of GPU memory in the scene's buffers (the pages made count, not the unused address
+    /// space).
     bytes: u64,
-    /// How many times each of `table`, `regions`, `brick_refs` and `bricks` has been replaced by a
-    /// bigger buffer: a buffer that did not grow has the generation it had. **A full
-    /// [`SceneBuffers::new`] (a rebuild) makes all of them again and starts at 0**: a count of
-    /// growths is only meaningful between rebuilds.
+    /// How many times each of `table`, `regions`, `brick_refs` and `bricks` (a page added) has
+    /// been replaced by a bigger one: a buffer that did not grow has the generation it had. **A
+    /// full [`SceneBuffers::new`] (a rebuild) makes all of them again and starts at 0**: a count
+    /// of growths is only meaningful between rebuilds.
     generation: [u32; 4],
     group: wgpu::BindGroup,
+}
+
+/// The usages of a bricks page: read and written by the shaders, written by the host through the
+/// queue, and copied from when a scene is rebuilt.
+const PAGE_BYTES_WRITE: usize = REBUILD_WRITE;
+
+fn bricks_page(
+    device: &wgpu::Device,
+    queue: Option<&wgpu::Queue>,
+    label: &str,
+    capacity_words: usize,
+    filled: Option<&[u32]>,
+) -> wgpu::Buffer {
+    let size = capacity_words as u64 * 4;
+    if let Some(words) = filled {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: STORAGE_USAGE,
+            mapped_at_creation: queue.is_none(),
+        });
+        if let Some(queue) = queue {
+            for (i, part) in bytemuck::cast_slice::<u32, u8>(words)
+                .chunks(PAGE_BYTES_WRITE)
+                .enumerate()
+            {
+                queue.write_buffer(&buffer, (i * PAGE_BYTES_WRITE) as u64, part);
+            }
+        } else if !words.is_empty() {
+            let mut view = buffer
+                .get_mapped_range_mut(..)
+                .expect("a buffer created mapped");
+            view.slice(..words.len() * 4)
+                .copy_from_slice(bytemuck::cast_slice(words));
+            drop(view);
+        }
+        if queue.is_none() {
+            buffer.unmap();
+        }
+        buffer
+    } else {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: STORAGE_USAGE,
+            mapped_at_creation: false,
+        })
+    }
 }
 
 impl SceneBuffers {
@@ -1126,7 +1189,16 @@ impl SceneBuffers {
         queue: Option<&wgpu::Queue>,
         layout: &wgpu::BindGroupLayout,
         scene: &Scene,
+        paging: ScenePaging,
     ) -> Result<Self> {
+        if scene.bricks_page_words() > paging.page_words {
+            return Err(format!(
+                "the scene is laid out for pages of {} words, more than the device's {} words",
+                scene.bricks_page_words(),
+                paging.page_words
+            )
+            .into());
+        }
         let header = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("scene header"),
             contents: bytemuck::bytes_of(&SceneHeader::new(scene)),
@@ -1164,34 +1236,71 @@ impl SceneBuffers {
             refs_filled,
             spare(scene.brick_refs.len()),
         )?;
-        let (bricks, bricks_capacity) = storage_buffer(
-            device,
-            queue,
-            "bricks",
-            &scene.bricks,
-            bricks_filled,
-            spare(scene.bricks.len()),
-        )?;
-        let mut buffers = Self {
-            group: Self::bind(
+        let dummy = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bricks dummy page"),
+            size: 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // The old single buffer was made roomy by `spare_words` for a scene that is not rings.
+        // Allocate the pages to that same capacity, but no page bigger than its device page size.
+        let bricks_capacity =
+            (scene.bricks.len() + spare(scene.bricks.len())).min(paging.bricks_words);
+        let needed_pages = if bricks_capacity == 0 {
+            0
+        } else {
+            (bricks_capacity - 1) / paging.page_words + 1
+        };
+        if needed_pages > paging.pages as usize {
+            return Err(format!(
+                "the scene needs {needed_pages} brick pages, more than the device's {}",
+                paging.pages
+            )
+            .into());
+        }
+        let mut pages: Vec<Option<wgpu::Buffer>> = (0..paging.pages).map(|_| None).collect();
+        for (i, slot) in pages.iter_mut().take(needed_pages).enumerate() {
+            let start = i * paging.page_words;
+            let capacity = (bricks_capacity - start).min(paging.page_words);
+            let end = (start + capacity).min(bricks_filled);
+            let filled = if start < end {
+                &scene.bricks[start..end]
+            } else {
+                &[]
+            };
+            *slot = Some(bricks_page(
                 device,
-                layout,
-                &header,
-                &table,
-                &regions,
-                &brick_refs,
-                &bricks,
-            ),
+                queue,
+                "bricks page",
+                capacity,
+                Some(filled),
+            ));
+        }
+        let group = Self::bind(
+            device,
+            layout,
+            &header,
+            &table,
+            &regions,
+            &brick_refs,
+            &pages,
+            &dummy,
+            paging.pages,
+        );
+        let mut buffers = Self {
+            group,
             header,
             table,
             regions,
             brick_refs,
-            bricks,
+            pages,
+            dummy,
+            paging,
             capacity: [
                 table_capacity,
                 regions_capacity,
                 refs_capacity,
-                bricks_capacity,
+                paging.bricks_words,
             ],
             bytes: 0,
             generation: [0; 4],
@@ -1200,6 +1309,7 @@ impl SceneBuffers {
         Ok(buffers)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bind(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
@@ -1207,9 +1317,11 @@ impl SceneBuffers {
         table: &wgpu::Buffer,
         regions: &wgpu::Buffer,
         brick_refs: &wgpu::Buffer,
-        bricks: &wgpu::Buffer,
+        pages: &[Option<wgpu::Buffer>],
+        dummy: &wgpu::Buffer,
+        page_count: u32,
     ) -> wgpu::BindGroup {
-        let entries: Vec<_> = [header, table, regions, brick_refs, bricks]
+        let mut entries: Vec<wgpu::BindGroupEntry> = [header, table, regions, brick_refs]
             .into_iter()
             .enumerate()
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -1217,6 +1329,16 @@ impl SceneBuffers {
                 resource: buffer.as_entire_binding(),
             })
             .collect();
+        for page in 0..page_count {
+            let buffer = pages
+                .get(page as usize)
+                .and_then(|p| p.as_ref())
+                .unwrap_or(dummy);
+            entries.push(wgpu::BindGroupEntry {
+                binding: 4 + page,
+                resource: buffer.as_entire_binding(),
+            });
+        }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene"),
             layout,
@@ -1224,25 +1346,113 @@ impl SceneBuffers {
         })
     }
 
-    fn measure(&self) -> u64 {
-        [
+    fn rebuild_group(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout) {
+        self.group = Self::bind(
+            device,
+            layout,
             &self.header,
             &self.table,
             &self.regions,
             &self.brick_refs,
-            &self.bricks,
-        ]
-        .iter()
-        .map(|buffer| buffer.size())
-        .sum()
+            &self.pages,
+            &self.dummy,
+            self.paging.pages,
+        );
     }
 
-    /// Makes each buffer that is shorter than the scene's (it grew, see [`RingPatch::sizes`]) a
-    /// new one of the scene's length, and copies what it had into it with `encoder`: on the GPU,
-    /// the host writes none of it. The buffers that did not grow are the same buffers. Returns the
-    /// bytes copied; the bind group is made again if any buffer was replaced. `peak_extra` is
-    /// added the bytes of the new buffers, which exist along with the old ones until the copy is
-    /// done.
+    fn measure(&self) -> u64 {
+        [&self.header, &self.table, &self.regions, &self.brick_refs]
+            .iter()
+            .map(|buffer| buffer.size())
+            .sum::<u64>()
+            + self.dummy.size()
+            + self
+                .pages
+                .iter()
+                .flatten()
+                .map(|buffer| buffer.size())
+                .sum::<u64>()
+    }
+
+    /// Makes sure the pages that cover the scene's bricks (at least the first `end` words) are
+    /// made, and grow a page whose capacity is too small for its share. A page that grows copies
+    /// only itself, never the older pages; a page that is added has no old words to copy. Returns
+    /// whether any page changed, and the bytes copied on the GPU, and adds the new buffers' bytes
+    /// to `peak_extra`.
+    fn ensure_pages(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        end: usize,
+        peak_extra: &mut u64,
+    ) -> Result<(bool, u64)> {
+        if end > self.paging.bricks_words {
+            return Err(format!(
+                "the scene's bricks need {end} words, more than the device's {} words in {} pages",
+                self.paging.bricks_words, self.paging.pages
+            )
+            .into());
+        }
+        let spare = if scene.is_rings() {
+            0
+        } else {
+            spare_words(scene.bricks.len())
+        };
+        let total = (scene.bricks.len() + spare)
+            .max(end)
+            .min(self.paging.bricks_words);
+        let need = if total == 0 {
+            0
+        } else {
+            (total - 1) / self.paging.page_words + 1
+        };
+        if need > self.paging.pages as usize {
+            return Err(format!(
+                "the scene's bricks need {need} pages, more than the device's {}",
+                self.paging.pages
+            )
+            .into());
+        }
+        let mut changed = false;
+        let mut copied = 0;
+        for i in 0..need {
+            let start = i * self.paging.page_words;
+            let capacity = (total - start).min(self.paging.page_words);
+            let size = capacity as u64 * 4;
+            match &mut self.pages[i] {
+                None => {
+                    let page = bricks_page(device, None, "bricks page", capacity, None);
+                    *peak_extra += page.size();
+                    self.pages[i] = Some(page);
+                    changed = true;
+                }
+                Some(old) if old.size() < size => {
+                    let bigger = bricks_page(device, None, "bricks page", capacity, None);
+                    if old.size() > 0 {
+                        encoder.copy_buffer_to_buffer(old, 0, &bigger, 0, old.size());
+                        copied += old.size();
+                    }
+                    *peak_extra += bigger.size();
+                    self.pages[i] = Some(bigger);
+                    changed = true;
+                }
+                Some(_) => {}
+            }
+        }
+        if changed {
+            self.generation[3] += 1;
+        }
+        Ok((changed, copied))
+    }
+
+    /// Makes each unpaged buffer that is shorter than the scene's (`table`, `regions`,
+    /// `brick_refs`) a new one of the scene's length, and copies what it had into it with
+    /// `encoder`: on the GPU, the host writes none of it. The buffers that did not grow are the
+    /// same buffers. Returns the bytes copied; the bind group is made again if any buffer was
+    /// replaced. `peak_extra` is added the bytes of the new buffers, which exist along with the
+    /// old ones until the copy is done. The bricks are paged and are grown by
+    /// [`SceneBuffers::ensure_pages`], without copying old pages.
     fn grow(
         &mut self,
         device: &wgpu::Device,
@@ -1251,13 +1461,15 @@ impl SceneBuffers {
         scene: &Scene,
         peak_extra: &mut u64,
     ) -> Result<u64> {
-        let limit = device.limits().max_storage_buffer_binding_size;
+        let limit = device
+            .limits()
+            .max_storage_buffer_binding_size
+            .min(device.limits().max_buffer_size);
         let mut copied = 0;
         for (i, (label, len)) in [
             ("region table", scene.table.len()),
             ("regions", scene.regions.len()),
             ("brick refs", scene.brick_refs.len()),
-            ("bricks", scene.bricks.len()),
         ]
         .into_iter()
         .enumerate()
@@ -1281,8 +1493,7 @@ impl SceneBuffers {
             let old = match i {
                 0 => &mut self.table,
                 1 => &mut self.regions,
-                2 => &mut self.brick_refs,
-                _ => &mut self.bricks,
+                _ => &mut self.brick_refs,
             };
             encoder.copy_buffer_to_buffer(old, 0, &bigger, 0, old.size());
             copied += old.size();
@@ -1293,15 +1504,7 @@ impl SceneBuffers {
             self.generation[i] += 1;
         }
         if copied > 0 {
-            self.group = Self::bind(
-                device,
-                layout,
-                &self.header,
-                &self.table,
-                &self.regions,
-                &self.brick_refs,
-                &self.bricks,
-            );
+            self.rebuild_group(device, layout);
             self.bytes = self.measure();
         }
         Ok(copied)
@@ -1440,6 +1643,40 @@ impl Tracer {
         Self::build(device, scene, table, None)
     }
 
+    /// [`Tracer::with_materials`] with a forced page layout (tests of paging, #438).
+    pub(crate) fn with_materials_paged(
+        device: &wgpu::Device,
+        scene: &Scene,
+        table: &MaterialTable,
+        paging: ScenePaging,
+    ) -> Result<Self> {
+        Self::build_paged(device, scene, table, None, Some(paging))
+    }
+
+    /// [`Tracer::on_backend`] with a forced page layout (for tests that force a tiny page size,
+    /// #438). The scene must be laid out for the same or a smaller page.
+    #[doc(hidden)]
+    pub(crate) fn on_backend_paged(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        camera: [f64; 3],
+        backend: crate::RtBackend,
+        paging: ScenePaging,
+    ) -> Result<Self> {
+        let hardware =
+            backend
+                .is_hardware()
+                .then_some((queue, camera, backend == crate::RtBackend::Hardware));
+        Self::build_paged(
+            device,
+            scene,
+            MaterialTable::built_in(),
+            hardware,
+            Some(paging),
+        )
+    }
+
     /// The constructor of all of them: with `hardware`, the queue and the camera, the hardware
     /// backend.
     fn build(
@@ -1448,21 +1685,36 @@ impl Tracer {
         table: &MaterialTable,
         hardware: Option<(&wgpu::Queue, [f64; 3], bool)>,
     ) -> Result<Self> {
+        Self::build_paged(device, scene, table, hardware, None)
+    }
+
+    fn build_paged(
+        device: &wgpu::Device,
+        scene: &Scene,
+        table: &MaterialTable,
+        hardware: Option<(&wgpu::Queue, [f64; 3], bool)>,
+        paging: Option<ScenePaging>,
+    ) -> Result<Self> {
+        let paging =
+            paging.unwrap_or_else(|| ScenePaging::new(&machine::profile(), &device.limits()));
         let hw_layout = hardware.map(|(_, _, any_hit_shadows)| HwLayout {
             layout: crate::hw::bind_group_layout(device),
             any_hit_shadows,
         });
+        let mut scene_entries = vec![
+            layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
+            layout_entry(1, buffer_binding(STORAGE_READ)),
+            layout_entry(2, buffer_binding(STORAGE_READ)),
+            layout_entry(3, buffer_binding(STORAGE_READ)),
+        ];
+        for page in 0..paging.pages {
+            scene_entries.push(layout_entry(4 + page, buffer_binding(STORAGE_READ)));
+        }
         let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene"),
-            entries: &[
-                layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
-                layout_entry(1, buffer_binding(STORAGE_READ)),
-                layout_entry(2, buffer_binding(STORAGE_READ)),
-                layout_entry(3, buffer_binding(STORAGE_READ)),
-                layout_entry(4, buffer_binding(STORAGE_READ)),
-            ],
+            entries: &scene_entries,
         });
-        let scene_buffers = SceneBuffers::new(device, None, &scene_layout, scene)?;
+        let scene_buffers = SceneBuffers::new(device, None, &scene_layout, scene, paging)?;
         // The hardware backend makes its boxes on the GPU, from the scene's buffers.
         let hw = match (hardware, &hw_layout) {
             (Some((queue, camera, _)), Some(hw)) => Some(Hardware {
@@ -1474,6 +1726,7 @@ impl Tracer {
                     &scene_buffers.group,
                     scene,
                     camera,
+                    paging,
                 )?,
                 layout: hw.clone(),
             }),
@@ -1641,6 +1894,7 @@ impl Tracer {
             &scene_layout,
             hw_layout.as_ref(),
             &[],
+            &paging,
         );
         let reference = compute_pipeline(
             device,
@@ -1651,6 +1905,7 @@ impl Tracer {
             &scene_layout,
             hw_layout.as_ref(),
             &ReferenceOptions::default().constants(),
+            &paging,
         );
         let normals = compute_pipeline(
             device,
@@ -1661,6 +1916,7 @@ impl Tracer {
             &scene_layout,
             hw_layout.as_ref(),
             &[],
+            &paging,
         );
         let shadows = compute_pipeline(
             device,
@@ -1671,6 +1927,7 @@ impl Tracer {
             &scene_layout,
             hw_layout.as_ref(),
             &[],
+            &paging,
         );
         let gi = compute_pipeline(
             device,
@@ -1681,6 +1938,7 @@ impl Tracer {
             &scene_layout,
             hw_layout.as_ref(),
             &[],
+            &paging,
         );
         let gi_resolve = compute_pipeline(
             device,
@@ -1691,6 +1949,7 @@ impl Tracer {
             &scene_layout,
             hw_layout.as_ref(),
             &[],
+            &paging,
         );
         let gi_cache = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("radiance cache"),
@@ -1709,6 +1968,7 @@ impl Tracer {
             &scene_layout,
             hw_layout.as_ref(),
             &[],
+            &paging,
         );
         let shade = compute_pipeline(
             device,
@@ -1719,6 +1979,7 @@ impl Tracer {
             &scene_layout,
             hw_layout.as_ref(),
             &[],
+            &paging,
         );
         let water = compute_pipeline(
             device,
@@ -1729,6 +1990,7 @@ impl Tracer {
             &scene_layout,
             hw_layout.as_ref(),
             &[],
+            &paging,
         );
         let emissive = emissive_materials(table);
         let emitter_index = EmitterIndex::scan(scene, &emissive);
@@ -1737,6 +1999,7 @@ impl Tracer {
         Ok(Self {
             scene: scene_buffers,
             scene_layout,
+            paging,
             camera_buffer,
             frame_buffer,
             materials,
@@ -2344,7 +2607,7 @@ impl Tracer {
         jobs: &[(u8, [i32; 3], u32)],
         chunk: usize,
     ) -> Vec<Vec<[u32; 8]>> {
-        let mut pass = crate::hw::BoxPass::new(device, &self.scene_layout);
+        let mut pass = crate::hw::BoxPass::new(device, &self.scene_layout, self.paging);
         if chunk != usize::MAX {
             pass.set_chunk(chunk);
         }
@@ -2419,7 +2682,8 @@ impl Tracer {
         match update {
             SceneUpdate::Rebuilt => {
                 let before = self.scene.bytes;
-                self.scene = SceneBuffers::new(device, Some(queue), &self.scene_layout, scene)?;
+                self.scene =
+                    SceneBuffers::new(device, Some(queue), &self.scene_layout, scene, self.paging)?;
                 self.peak_rebuild_bytes = self.peak_rebuild_bytes.max(before + self.scene.bytes);
                 self.uploaded += self.scene.bytes;
                 return Ok(());
@@ -2430,12 +2694,33 @@ impl Tracer {
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("scene upload"),
                 });
+                let copies = patch.copies();
+                // The highest brick word this patch writes, to make the pages it lands in first.
+                let mut bricks_end = 0;
+                for (part, range) in &copies {
+                    if *part == Part::Bricks {
+                        bricks_end = bricks_end.max(range.end);
+                    }
+                }
                 let grown_at = std::time::Instant::now();
                 let mut extra = 0;
                 let before = self.scene.bytes;
-                self.last_grown =
+                let (pages_grew, page_copied) =
                     self.scene
-                        .grow(device, &self.scene_layout, &mut encoder, scene, &mut extra)?;
+                        .ensure_pages(device, &mut encoder, scene, bricks_end, &mut extra)?;
+                let copied = page_copied
+                    + self.scene.grow(
+                        device,
+                        &self.scene_layout,
+                        &mut encoder,
+                        scene,
+                        &mut extra,
+                    )?;
+                if pages_grew {
+                    self.scene.rebuild_group(device, &self.scene_layout);
+                    self.scene.bytes = self.scene.measure();
+                }
+                self.last_grown = copied;
                 self.last_grow_time = grown_at.elapsed();
                 // Only a growth has a peak: with none, `before` is just the scene's size.
                 if extra > 0 {
@@ -2456,21 +2741,51 @@ impl Tracer {
                 // Each copy is a barrier on the GPU, and a patch is mostly small writes that are
                 // near each other, so they are made as a few long ones (see
                 // `RingPatch::copies`).
-                for (part, range) in patch.copies() {
-                    let (buffer, words) = match part {
-                        Part::Table => (&buffers.table, &scene.table),
-                        Part::Regions => (&buffers.regions, &scene.regions),
-                        Part::BrickRefs => (&buffers.brick_refs, &scene.brick_refs),
-                        Part::Bricks => (&buffers.bricks, &scene.bricks),
-                    };
-                    let bytes: &[u8] = bytemuck::cast_slice(&words[range.clone()]);
-                    let size = wgpu::BufferSize::new(bytes.len() as u64).expect("a range");
-                    self.belt
-                        .write_buffer(&mut encoder, buffer, range.start as u64 * 4, size)
-                        .slice(..)
-                        .copy_from_slice(bytes);
-                    written += bytes.len() as u64;
-                    writes += 1;
+                for (part, range) in copies {
+                    match part {
+                        Part::Bricks => {
+                            let mut start = range.start;
+                            while start < range.end {
+                                let page = start / buffers.paging.page_words;
+                                let page_start = page * buffers.paging.page_words;
+                                let end = range.end.min(page_start + buffers.paging.page_words);
+                                let buffer = buffers.pages[page]
+                                    .as_ref()
+                                    .expect("the bricks pages were made for the write");
+                                let bytes: &[u8] = bytemuck::cast_slice(&scene.bricks[start..end]);
+                                let size =
+                                    wgpu::BufferSize::new(bytes.len() as u64).expect("a range");
+                                self.belt
+                                    .write_buffer(
+                                        &mut encoder,
+                                        buffer,
+                                        (start - page_start) as u64 * 4,
+                                        size,
+                                    )
+                                    .slice(..)
+                                    .copy_from_slice(bytes);
+                                written += bytes.len() as u64;
+                                writes += 1;
+                                start = end;
+                            }
+                        }
+                        _ => {
+                            let (buffer, words) = match part {
+                                Part::Table => (&buffers.table, &scene.table),
+                                Part::Regions => (&buffers.regions, &scene.regions),
+                                Part::BrickRefs => (&buffers.brick_refs, &scene.brick_refs),
+                                Part::Bricks => unreachable!(),
+                            };
+                            let bytes: &[u8] = bytemuck::cast_slice(&words[range.clone()]);
+                            let size = wgpu::BufferSize::new(bytes.len() as u64).expect("a range");
+                            self.belt
+                                .write_buffer(&mut encoder, buffer, range.start as u64 * 4, size)
+                                .slice(..)
+                                .copy_from_slice(bytes);
+                            written += bytes.len() as u64;
+                            writes += 1;
+                        }
+                    }
                 }
                 let submitting = std::time::Instant::now();
                 self.belt.finish();
@@ -2485,17 +2800,47 @@ impl Tracer {
                 brick_refs_from,
                 bricks_from,
             } => {
-                let buffers = &self.scene;
-                if scene.brick_refs.len() > buffers.capacity[2]
-                    || scene.bricks.len() > buffers.capacity[3]
+                if scene.brick_refs.len() > self.scene.capacity[2]
+                    || scene.bricks.len() > self.scene.capacity[3]
                 {
                     let before = self.scene.bytes;
-                    self.scene = SceneBuffers::new(device, Some(queue), &self.scene_layout, scene)?;
+                    self.scene = SceneBuffers::new(
+                        device,
+                        Some(queue),
+                        &self.scene_layout,
+                        scene,
+                        self.paging,
+                    )?;
                     self.peak_rebuild_bytes =
                         self.peak_rebuild_bytes.max(before + self.scene.bytes);
                     self.uploaded += self.scene.bytes;
                     return Ok(());
                 }
+                let bricks_end = if *bricks_from < scene.bricks.len() {
+                    scene.bricks.len()
+                } else {
+                    0
+                };
+                let mut extra = 0;
+                let before = self.scene.bytes;
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("bricks page grow"),
+                });
+                let (pages_grew, page_copied) =
+                    self.scene
+                        .ensure_pages(device, &mut encoder, scene, bricks_end, &mut extra)?;
+                if page_copied > 0 {
+                    queue.submit(std::iter::once(encoder.finish()));
+                    self.last_grown += page_copied;
+                }
+                if pages_grew {
+                    self.scene.rebuild_group(device, &self.scene_layout);
+                    self.scene.bytes = self.scene.measure();
+                }
+                if extra > 0 {
+                    self.peak_growth_bytes = self.peak_growth_bytes.max(before + extra);
+                }
+                let buffers = &self.scene;
                 for &region in regions {
                     let at = region * REGION_WORDS;
                     writes += 1;
@@ -2506,13 +2851,32 @@ impl Tracer {
                         at,
                     );
                 }
-                for (buffer, words, from) in [
-                    (&buffers.brick_refs, &scene.brick_refs, *brick_refs_from),
-                    (&buffers.bricks, &scene.bricks, *bricks_from),
-                ] {
-                    if from < words.len() {
+                if *brick_refs_from < scene.brick_refs.len() {
+                    writes += 1;
+                    written += write_words(
+                        queue,
+                        &buffers.brick_refs,
+                        &scene.brick_refs[*brick_refs_from..],
+                        *brick_refs_from,
+                    );
+                }
+                if bricks_end > 0 {
+                    let mut start = *bricks_from;
+                    while start < scene.bricks.len() {
+                        let page = start / buffers.paging.page_words;
+                        let page_start = page * buffers.paging.page_words;
+                        let end = scene
+                            .bricks
+                            .len()
+                            .min(page_start + buffers.paging.page_words);
+                        let buffer = buffers.pages[page]
+                            .as_ref()
+                            .expect("the bricks pages were made for the write");
+                        let bytes: &[u8] = bytemuck::cast_slice(&scene.bricks[start..end]);
+                        queue.write_buffer(buffer, (start - page_start) as u64 * 4, bytes);
+                        written += bytes.len() as u64;
                         writes += 1;
-                        written += write_words(queue, buffer, &words[from..], from);
+                        start = end;
                     }
                 }
             }
@@ -2578,9 +2942,15 @@ impl Tracer {
         self.peak_rebuild_bytes
     }
 
-    /// Bytes of GPU memory that the Planet's bricks take: the five buffers of the scene.
+    /// Bytes of GPU memory that the Planet's bricks take: the header, the table, the regions, the
+    /// brick refs, and the pages made so far.
     pub fn scene_bytes(&self) -> u64 {
         self.scene.bytes
+    }
+
+    /// The device's brick page layout and the scene budget that fits it (#438).
+    pub fn paging(&self) -> ScenePaging {
+        self.paging
     }
 
     /// Bytes of the Planet written to the GPU so far: what [`Tracer::new`] made its buffers
@@ -2974,6 +3344,7 @@ impl Tracer {
             &self.scene_layout,
             self.hw.as_ref().map(|h| &h.layout),
             &options.constants(),
+            &self.paging,
         );
         self.restart_reference();
     }
@@ -3961,6 +4332,7 @@ impl Tracer {
             &self.scene_layout,
             self.hw.as_ref().map(|h| &h.layout),
             &[],
+            &self.paging,
         );
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {

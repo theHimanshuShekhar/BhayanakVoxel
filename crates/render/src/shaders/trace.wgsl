@@ -47,7 +47,33 @@ struct SceneHeader {
 @group(0) @binding(1) var<storage, read> table: array<u32>;
 @group(0) @binding(2) var<storage, read> regions: array<u32>;
 @group(0) @binding(3) var<storage, read> brick_refs: array<u32>;
-@group(0) @binding(4) var<storage, read> bricks: array<u32>;
+// BEGIN BRICK PAGES
+// The default: four pages of 2^28 words (1 GiB in bytes), selected by the high bits of a brick's
+// word offset (#438). `shaders::paged` replaces this block for the device's page count and page
+// size; the text here is what the shader tests validate.
+@group(0) @binding(4) var<storage, read> bricks_0: array<u32>;
+@group(0) @binding(5) var<storage, read> bricks_1: array<u32>;
+@group(0) @binding(6) var<storage, read> bricks_2: array<u32>;
+@group(0) @binding(7) var<storage, read> bricks_3: array<u32>;
+
+fn brick_word(at: u32) -> u32 {
+    let page = at >> 28u;
+    let index = at & 268435455u;
+    if page == 0u {
+        return bricks_0[index];
+    }
+    if page == 1u {
+        return bricks_1[index];
+    }
+    if page == 2u {
+        return bricks_2[index];
+    }
+    if page == 3u {
+        return bricks_3[index];
+    }
+    return 0u;
+}
+// END BRICK PAGES
 
 const REGION_WORDS = 17u;
 const SOLID_FLAG = 0x80000000u;
@@ -169,24 +195,24 @@ fn header_box_high(header: u32) -> vec3<i32> {
 // Voxels (#380), so a Voxel's slot is its rank: the count of mask bits set before its bit. A brick
 // of one palette entry has no indices at all.
 fn mixed_material(at: u32, bit: u32) -> u32 {
-    let header = bricks[at + 16u];
+    let header = brick_word(at + 16u);
     let palette_len = header_palette_len(header);
     let palette = at + 17u;
     if palette_len == 1u {
-        return bricks[palette] & 0xffffu;
+        return brick_word(palette) & 0xffffu;
     }
     let bits = header_bits(header);
     let word = bit >> 5u;
     let rem = bit & 31u;
     let lower = select(0u, (1u << rem) - 1u, rem > 0u);
-    var rank = countOneBits(bricks[at + word] & lower);
+    var rank = countOneBits(brick_word(at + word) & lower);
     for (var j = 0u; j < word; j++) {
-        rank += countOneBits(bricks[at + j]);
+        rank += countOneBits(brick_word(at + j));
     }
     let indices = palette + (palette_len + 1u) / 2u;
     let position = rank * bits;
-    let index = (bricks[indices + position / 32u] >> (position % 32u)) & ((1u << bits) - 1u);
-    return (bricks[palette + index / 2u] >> ((index % 2u) * 16u)) & 0xffffu;
+    let index = (brick_word(indices + position / 32u) >> (position % 32u)) & ((1u << bits) - 1u);
+    return (brick_word(palette + index / 2u) >> ((index % 2u) * 16u)) & 0xffffu;
 }
 
 // The entry a water face reads: `word` (a `Hit.water`) if it is one, else the sea's if the face is
@@ -202,7 +228,7 @@ fn water_read(word: u32, metres_over_sea: f32) -> u32 {
 // The water entry of the mixed brick at `at` in `bricks`, or NO_WATER: the word after the palette's
 // indices, which cover only the set Voxels (none for a one-entry palette).
 fn water_entry(at: u32) -> u32 {
-    let header = bricks[at + 16u];
+    let header = brick_word(at + 16u);
     if (header & WATER_FLAG) == 0u {
         return NO_WATER;
     }
@@ -211,12 +237,12 @@ fn water_entry(at: u32) -> u32 {
     if palette_len > 1u {
         var count = 0u;
         for (var j = 0u; j < 16u; j++) {
-            count += countOneBits(bricks[at + j]);
+            count += countOneBits(brick_word(at + j));
         }
         index_words = (count * header_bits(header) + 31u) / 32u;
     }
     let indices = at + 17u + (palette_len + 1u) / 2u;
-    return bricks[indices + index_words];
+    return brick_word(indices + index_words);
 }
 
 fn miss() -> Hit {
@@ -298,7 +324,7 @@ fn walk_brick(ray: Ray, w: Walk, level: u32, entry: u32, brick: vec3<i32>, first
     for (var i = 0; i < BLOCK_STEPS; i++) {
         let local = vec3<u32>(voxel - origin);
         let bit = local.x | (local.y << 3u) | (local.z << 6u);
-        if ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u {
+        if ((brick_word(entry + (bit >> 5u)) >> (bit & 31u)) & 1u) != 0u {
             var h = hit_level_voxel(ray, w, level, t, normal, voxel, mixed_material(entry, bit));
             h.water = water_entry(entry);
             return h;
@@ -326,7 +352,7 @@ fn hit_brick(ray: Ray, w: Walk, level: u32, entry: u32, brick: vec3<i32>, t_in: 
         let voxel = clamp(voxel_at(ray, w, t_in) >> vec3<u32>(level), first, first + 7);
         return hit_level_voxel(ray, w, level, t_in, normal_in, voxel, entry & 0xffffu);
     }
-    let header = bricks[entry + 16u];
+    let header = brick_word(entry + 16u);
     let low = first + header_box_low(header);
     let high = first + header_box_high(header) + 1;
     let span = box_span(ray, w, level, low, high);
@@ -601,7 +627,7 @@ fn solid_at(voxel: vec3<i32>, cache: ptr<function, BrickCache>) -> bool {
     }
     let local = vec3<u32>(voxel - brick * 8);
     let bit = local.x | (local.y << 3u) | (local.z << 6u);
-    return ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u;
+    return ((brick_word(entry + (bit >> 5u)) >> (bit & 31u)) & 1u) != 0u;
 }
 
 // What `material_at` returns for a brick that the scene does not list (all water under the surface,
@@ -627,7 +653,7 @@ fn material_at(voxel: vec3<i32>, cache: ptr<function, BrickCache>) -> u32 {
     }
     let local = vec3<u32>(voxel - brick * 8);
     let bit = local.x | (local.y << 3u) | (local.z << 6u);
-    if ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) == 0u {
+    if ((brick_word(entry + (bit >> 5u)) >> (bit & 31u)) & 1u) == 0u {
         return AIR_MATERIAL;
     }
     return mixed_material(entry, bit);

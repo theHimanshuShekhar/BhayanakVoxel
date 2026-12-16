@@ -39,6 +39,27 @@ fn the_low_end_profile_lowers_a_big_machine_to_the_reference_and_never_raises_a_
 }
 
 #[test]
+fn the_scene_budget_has_the_low_ends_512_mib_floor_and_the_default_profiles_4_gib_ceiling() {
+    assert_eq!(Profile::LOW_END.scene_budget(), SCENE_FLOOR);
+    assert_eq!(SCENE_FLOOR, 512 * MIB);
+    assert_eq!(big().scene_budget(), SCENE_CEILING);
+    assert_eq!(SCENE_CEILING, 4 * GIB);
+    // Four threads or fewer is the low end, whatever the machine has.
+    let small = Profile {
+        threads: 4,
+        memory: 64 * GIB,
+        video_memory: Some(24 * GIB),
+        ray_queries: true,
+    };
+    assert_eq!(small.scene_budget(), 512 * MIB);
+    let more = Profile {
+        threads: 5,
+        ..small
+    };
+    assert_eq!(more.scene_budget(), 4 * GIB);
+}
+
+#[test]
 fn the_single_overrides_each_lower_one_thing() {
     let p = from_environment(
         big(),

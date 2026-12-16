@@ -56,6 +56,13 @@ pub const MIB: u64 = 1 << 20;
 /// One gibibyte.
 pub const GIB: u64 = 1 << 30;
 
+/// The least scene budget, in bytes, a profile is given: 512 MiB, for the low-end reference
+/// (4 threads, 8 GB RAM, 4 GB VRAM, the compute tracer) and any machine at or below it (#438).
+pub const SCENE_FLOOR: u64 = 512 * MIB;
+/// The most scene budget, in bytes, a profile is given: 4 GiB, for the default profile and every
+/// bigger machine (#438; the owner's decision of 2026-12-16).
+pub const SCENE_CEILING: u64 = 4 * GIB;
+
 impl Profile {
     /// The low-end machine that the game is sized to run on (the owner's, #264): a GTX 1650 or
     /// RX 570 class PC, 4 threads, 8 GB of RAM, 4 GB of video memory, no ray queries, so the
@@ -88,6 +95,20 @@ impl Profile {
     /// end's own start-up limit (#247).
     pub fn is_low_end(&self) -> bool {
         self.threads <= Self::LOW_END.threads
+    }
+
+    /// The scene's memory budget in bytes: the bytes the scene's GPU buffers may hold in use
+    /// (`scene_used_peak_mib`), before the device's own limits cap it (#438). The low end gets
+    /// [`SCENE_FLOOR`] (512 MiB) and the default profile [`SCENE_CEILING`] (4 GiB): the floor is
+    /// enough for the low-end reference's measured 216 MiB plus room for plants, and its 4 GB of
+    /// VRAM cannot hold a bigger scene beside its other buffers; the ceiling is what the 4090's
+    /// 24 GB VRAM and the RAM model allow while the visual scope comes first.
+    pub fn scene_budget(&self) -> u64 {
+        if self.is_low_end() {
+            SCENE_FLOOR
+        } else {
+            SCENE_CEILING
+        }
     }
 
     /// This profile in one line, for the log and the benchmark's notes.
