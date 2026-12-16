@@ -3515,7 +3515,7 @@ fn one_run(
     let Built { world, setup, .. } = built;
     world.set_backed_up_slice(script.stream_slice);
     world.count_soft_misses();
-    world.measure_scene_thread();
+    world.time_scene_thread();
     // The work the scene thread had done before it was told to measure is the run's baseline.
     let mut session = Session::new(world, gpu, limit_ms);
     // A panic in the paths is the run's error too, with the step it was at, and the report is kept.
@@ -5980,7 +5980,7 @@ mod tests {
         let Built { world, setup, .. } = built;
         world.set_backed_up_slice(script.stream_slice);
         world.count_soft_misses();
-        world.measure_scene_thread();
+        world.time_scene_thread();
         let mut no_gpu = NoGpu;
         let mut session = Session::new(world, &mut no_gpu, BUDGETS.frame_time_p99_ms);
         let (cold, _) = session
@@ -6134,7 +6134,7 @@ mod tests {
         let Built { world, setup, .. } = built;
         world.set_backed_up_slice(script.stream_slice);
         world.count_soft_misses();
-        world.measure_scene_thread();
+        world.time_scene_thread();
         let mut no_gpu = NoGpu;
         let mut session = Session::new(world, &mut no_gpu, BUDGETS.frame_time_p99_ms);
         let course = Course::of(&setup.spawn);
@@ -6384,7 +6384,7 @@ mod tests {
         let script = Script::full();
         world.set_backed_up_slice(script.stream_slice);
         world.count_soft_misses();
-        world.measure_scene_thread();
+        world.time_scene_thread();
         let mut gpu = NoGpu;
         let mut session = Session::new(world, &mut gpu, BUDGETS.frame_time_p99_ms);
         let (_, _) = session.cold_start(&setup, &script).expect("the cold start");

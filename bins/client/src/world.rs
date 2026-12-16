@@ -728,18 +728,31 @@ impl World {
         self.predictor.shared_store()
     }
 
+    /// Has the scene thread look at every split brick for a hole every few seconds (the sampled
+    /// diagnostic look) and the time of the parts of its rounds be added up (see
+    /// [`World::scene_thread_time`]): what tests of the sampled look ask for. The real-time bench
+    /// uses [`World::time_scene_thread`], since holes are counted incrementally at every publish
+    /// (#195).
+    #[cfg(test)]
+    pub fn measure_scene_thread(&self) {
+        if let Some(worker) = &self.worker {
+            worker.count_holes(true);
+            worker.time_work(true);
+        }
+    }
+
     /// Has the scene thread time the parts of its rounds (see [`World::scene_thread_time`]) and
     /// record its publishes and the holes at them (see [`crate::scene_worker::Done::publishes`]);
     /// what the real-time bench asks for (#162, #195). It does not turn on the sampled look for
     /// holes: the scene's own count is incrementally exact at every publish.
-    pub fn measure_scene_thread(&self) {
+    pub fn time_scene_thread(&self) {
         if let Some(worker) = &self.worker {
             worker.time_work(true);
         }
     }
 
     /// How long the scene thread has spent on the parts of its rounds since
-    /// [`World::measure_scene_thread`].
+    /// [`World::time_scene_thread`] (or the tests' [`World::measure_scene_thread`]).
     pub fn scene_thread_time(&self) -> Spent {
         self.worker
             .as_ref()
