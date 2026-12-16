@@ -87,12 +87,12 @@ fn water_hit_level(hit: Hit) -> u32 {
 // Which body's look the water face has (#386): its entry's flags say whether it is a fall, a river
 // or a lake; a face with no entry is the sea within its widened band at the hit's level, and still
 // water otherwise. The look's lean is chosen from this.
-fn water_kind(hit: Hit, word: u32) -> u32 {
+fn water_kind(hit: Hit, word: u32, level: u32) -> u32 {
     return water_kind_of(
         hit.water,
         word,
         water_metres_over_sea(hit),
-        water_hit_level(hit),
+        level,
     );
 }
 
@@ -106,7 +106,17 @@ struct WaterStyle {
 
 fn water_style(hit: Hit) -> WaterStyle {
     let word = water_read(hit.water, water_metres_over_sea(hit));
-    let kind = water_kind(hit, word);
+    // The lookup is written out here rather than calling `water_hit_level`: llvmpipe (Mesa 25.2,
+    // LLVM 20.1) segfaults on that call inside this struct-returning helper, while the same loop
+    // in `water_straight_on` is fine (#409 CI).
+    var level = scene.level_count;
+    for (var l = 0u; l < scene.level_count; l++) {
+        if find_region(l, hit.voxel >> vec3<u32>(l + 6u)) >= 0 {
+            level = l;
+            break;
+        }
+    }
+    let kind = water_kind(hit, word, level);
     return WaterStyle(word, kind, water_look(kind));
 }
 
@@ -380,7 +390,7 @@ fn water_is_staircase(origin: Hit, other: Hit) -> bool {
     let other_word = water_read(other.water, water_metres_over_sea(other));
     let origin_level = water_hit_level(origin);
     let other_level = water_hit_level(other);
-    if water_kind(origin, origin_word) != water_kind(other, other_word) || origin_level != other_level {
+    if water_kind(origin, origin_word, origin_level) != water_kind(other, other_word, other_level) || origin_level != other_level {
         return false;
     }
     let level = min(origin_level, 24u);
