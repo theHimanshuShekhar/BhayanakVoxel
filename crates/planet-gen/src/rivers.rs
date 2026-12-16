@@ -736,6 +736,10 @@ impl Near {
         let reach = REACH * VPM / self.planet;
         let size_m = size / VPM;
         let (elev_m, detail_m) = (elevation / VPM, detail / VPM);
+        // By a fall (two channels within reach whose surfaces differ by more than LEDGE), the
+        // cap may leave a dry ledge; away from a fall it must not raise a channel's own bed above
+        // its water (#389).
+        let fall = self.ledge_near(dir, 0.0);
         let mut mask: f64 = 0.0;
         // Where channels overlap (a junction) the water is at the highest of their surfaces: the
         // upper channel floods the short stretch a lower one shares with it, and the surface then
@@ -866,7 +870,7 @@ impl Near {
                 }
                 let diff = q.water - r.floor;
                 let ease = (0.4 * diff).max(2.0);
-                let near = if q.s <= q.half {
+                let near = if q.s < q.half {
                     1.0
                 } else {
                     1.0 - smoothstep(q.half, q.half + ease, q.s)
@@ -874,7 +878,14 @@ impl Near {
                 if near <= 0.0 {
                     continue;
                 }
-                floor = floor.max(r.floor + diff * near);
+                let mut raised = r.floor + diff * near;
+                // Outside the other channel's water, do not raise this channel's own floor
+                // above its own water surface unless at a fall: that would dam its bed into a
+                // dry bar away from the junction (#389, review).
+                if !fall && r.s < r.half && q.s >= q.half {
+                    raised = raised.min(r.water - 1e-6);
+                }
+                floor = floor.max(raised);
             }
             if let Some((_, _, _, rim)) = lake
                 && rim > floor
@@ -1523,11 +1534,78 @@ mod tests {
         assert!(checked > 12, "{checked}");
     }
 
+    /// Every river centreline is under water, except a dry ledge that is by a fall (#389):
+    /// the channel's cap never dams its own bed away from the channels' level difference.
+    #[test]
+    fn the_centreline_of_a_river_is_wet_except_at_a_fall() {
+        let m = map();
+        let planet = f64::from(m.radius());
+        let (mut edges, mut samples, mut dry_by_fall, mut dry_away) = (0, 0, 0, 0);
+        let mut first_away = String::new();
+        for (f, i, j) in river_texels(THRESHOLD).into_iter().step_by(11) {
+            let (jx, jy) = jitter_of(m.seed(), f, i, j, 0);
+            let start = m.node_of(f, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER);
+            let Some(near_start) = near_at(start, 1.0) else {
+                continue;
+            };
+            let Some(edge) = near_start
+                .edges
+                .iter()
+                .find(|e| chord(e.pts[0], start) < 1e-9)
+            else {
+                continue;
+            };
+            edges += 1;
+            let Some(near) = Near::build(m, &edge.pts, 1.0) else {
+                continue;
+            };
+            for seg in edge.pts.windows(2) {
+                let seg_m = chord(seg[0], seg[1]) * planet / VPM;
+                let n = (seg_m / 0.5).ceil().max(1.0) as usize;
+                for k in 0..n {
+                    let t = k as f64 / n as f64;
+                    let dir = norm(add(seg[0], mul(sub(seg[1], seg[0]), t)));
+                    let (_, at) = edge.nearest(dir, planet);
+                    let hw = edge.hw[0] + (edge.hw[1] - edge.hw[0]) * at;
+                    let level = edge.level_at(at) / VPM;
+                    if hw < 1.0 || level < 1.0 {
+                        continue;
+                    }
+                    let (elev, shape) = shaped(&near, dir, 1.0);
+                    samples += 1;
+                    let ground = elev + shape.offset;
+                    if shape.water <= ground {
+                        if near.by_a_fall(dir) {
+                            dry_by_fall += 1;
+                        } else {
+                            dry_away += 1;
+                            if first_away.is_empty() {
+                                first_away = format!(
+                                    "{f} {i} {j} at t={at:.2}, ground {:.2} m, water {:.2} m",
+                                    ground / VPM,
+                                    shape.water / VPM
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            edges > 500 && samples > 250_000,
+            "{edges} edges, {samples} samples"
+        );
+        assert_eq!(
+            dry_away, 0,
+            "{dry_away} dry centreline samples away from a fall ({dry_by_fall} by a fall):              first {first_away}"
+        );
+    }
+
     #[test]
     fn the_ground_and_the_water_are_continuous_along_across_and_between_texels_and_faces() {
         let metres = f64::from(map().radius()) / VPM;
         let step = 0.25 / metres;
-        let (mut pairs, mut seams) = (0, 0);
+        let (mut pairs, mut seams, mut ledges) = (0, 0, 0);
         // At the finest level and at coarse ones, where a gorge is thickened.
         for size in [1.0, 32.0, 1024.0] {
             // Every river edge's points, across it, along it: the points a quarter metre apart, each
@@ -1608,14 +1686,30 @@ mod tests {
                                                         .as_ref()
                                                         .is_some_and(|n| n.near_two_channels(q));
                                             let ledge = if junction { 0.5 } else { 4.0 };
-                                            assert!(
-                                                diff.abs() < ledge * VPM + 0.3 * size,
-                                                "{} {} lakes {} edges {} at {offset} {along} k {k} of {f} {i} {j}",
-                                                sa.water,
-                                                sq.water,
-                                                near.lakes.len(),
-                                                near.edges.len()
-                                            );
+                                            let flat = diff.abs() < ledge * VPM + 0.3 * size;
+                                            // At a junction where the higher channel's water
+                                            // ends, a small ledge (at most LEDGE, 2 m) steps
+                                            // down with the ground; it never steps up.
+                                            let small_down = diff * (ha - hq) >= 0.0
+                                                && diff.abs() <= LEDGE * VPM;
+                                            if !flat && small_down {
+                                                ledges += 1;
+                                            } else {
+                                                assert!(
+                                                    flat,
+                                                    "{} {} (m {:.3} {:.3}, ground {:.3} {:.3}) lakes {} edges {} fall {} junc {} size {size} at {offset} {along} k {k} of {f} {i} {j}",
+                                                    sa.water,
+                                                    sq.water,
+                                                    sa.water / VPM,
+                                                    sq.water / VPM,
+                                                    ha / VPM,
+                                                    hq / VPM,
+                                                    near.lakes.len(),
+                                                    near.edges.len(),
+                                                    by_fall,
+                                                    junction
+                                                );
+                                            }
                                         }
                                     }
                                     pairs += 1;
@@ -1633,6 +1727,8 @@ mod tests {
             pairs > 1000 && seams > 10,
             "{pairs} pairs, {seams} across a texel"
         );
+        eprintln!("{pairs} pairs, {seams} seams, {ledges} small downward ledges (at most 2 m)");
+        assert!(ledges < 20, "{ledges} small downward ledges");
     }
 
     /// A gorge deeper than it is wide is carved wider at a coarse level, about a Voxel across, and

@@ -195,13 +195,15 @@ fn ground_and_water(dir: [f64; 3], size: f64, cache: &mut detail::Cache) -> (f64
 
 /// Walks a profile from `from` along `side` (unit directions), `reach` steps either way of a
 /// quarter of a metre, over the ground with the detail on, and counts what a cliff is: a slope
-/// over a 2 m window of more than 5 m a metre and a wall of water, where water ends against
-/// ground lower than its surface by more than 4 m, or by more than half a metre at a lake's shore
-/// or a channel junction (#334). No fall is excused; a fall's water must step down with the
-/// ground, not stand up. Returns the worst of either and its place.
+/// over a 2 m window of more than 5 m a metre, a single quarter-metre step of more than 2 m
+/// (the old slope-8 limit), and a wall of water, where water ends against ground lower than its
+/// surface by more than 4 m, or by more than half a metre at a lake's shore or a channel junction
+/// (#334). No fall is excused; a fall's water must step down with the ground, not stand up.
+/// Returns the worst of these and its place.
 struct Walk {
     profiles: usize,
     cliffs: usize,
+    steps: usize,
     walls: usize,
     deep: usize,
     worst: (f64, String),
@@ -243,6 +245,14 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
         past[slot] = g;
         let by_fall = cache.current_near().is_some_and(|near| near.by_a_fall(d));
         if let Some((lg, lw, llake, ljunction)) = last {
+            // The old check in a quarter of a metre: a step over 2 m (a slope of 8) is a cliff.
+            let jump = (g - lg).abs() / VPM;
+            if jump > 2.0 {
+                walk.steps += 1;
+                if jump > walk.worst.0 {
+                    walk.worst = (jump, format!("{name} at {} m", f64::from(m) * 0.25));
+                }
+            }
             // At a fall the water surface steps down with the ground: the higher water does not
             // stand up over the lower channel (#389).
             if by_fall && w.is_finite() && lw.is_finite() && (w - lw).abs() > 0.5 * VPM {
@@ -286,10 +296,10 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
 }
 
 /// Profiles across the rivers, a quarter of a metre apart over the whole reach of a channel and
-/// beyond, with the detail on: no cliff (a slope over a 2 m window of at most 5, no fall
-/// excused), no wall of water (4 m at most, half a metre at a junction), at a fall the water
-/// steps down with the ground and never stands up over the lower channel, and no river deeper
-/// than its channel.
+/// beyond, with the detail on: no cliff (a slope over a 2 m window of at most 5 and no quarter-
+/// metre step over 2 m, no fall excused), no wall of water (4 m at most, half a metre at a
+/// junction), at a fall the water steps down with the ground and never stands up over the lower
+/// channel, and no river deeper than its channel.
 #[test]
 fn the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river() {
     let reach = rivers::REACH as i32 + 60;
@@ -307,6 +317,7 @@ fn the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river() {
     let mut w = Walk {
         profiles: 0,
         cliffs: 0,
+        steps: 0,
         walls: 0,
         deep: 0,
         worst: (0.0, String::new()),
@@ -331,13 +342,13 @@ fn the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river() {
         }
     }
     eprintln!(
-        "{} profiles: {} cliffs, {} walls, {} deep, worst {:?}",
-        w.profiles, w.cliffs, w.walls, w.deep, w.worst
+        "{} profiles: {} cliffs, {} steps, {} walls, {} deep, worst {:?}",
+        w.profiles, w.cliffs, w.steps, w.walls, w.deep, w.worst
     );
     assert!(w.profiles > 100, "{} profiles", w.profiles);
     assert_eq!(
-        (w.cliffs, w.walls, w.deep),
-        (0, 0, 0),
+        (w.cliffs, w.steps, w.walls, w.deep),
+        (0, 0, 0, 0),
         "worst {:?}",
         w.worst
     );
@@ -361,6 +372,7 @@ fn the_water_of_a_lake_ends_against_a_bank_and_not_a_wall() {
     let mut w = Walk {
         profiles: 0,
         cliffs: 0,
+        steps: 0,
         walls: 0,
         deep: 0,
         worst: (0.0, String::new()),
@@ -380,11 +392,16 @@ fn the_water_of_a_lake_ends_against_a_bank_and_not_a_wall() {
         );
     }
     eprintln!(
-        "{} profiles: {} cliffs, {} walls, worst {:?}",
-        w.profiles, w.cliffs, w.walls, w.worst
+        "{} profiles: {} cliffs, {} steps, {} walls, worst {:?}",
+        w.profiles, w.cliffs, w.steps, w.walls, w.worst
     );
     assert!(w.profiles > 30, "{} profiles", w.profiles);
-    assert_eq!((w.cliffs, w.walls), (0, 0), "worst {:?}", w.worst);
+    assert_eq!(
+        (w.cliffs, w.steps, w.walls),
+        (0, 0, 0),
+        "worst {:?}",
+        w.worst
+    );
 }
 
 /// A river's bricks are decided by the bounds, as far as the bricks around a place with none are,
