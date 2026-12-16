@@ -61,9 +61,11 @@ pub use caves::Tube;
 /// `biomes.toml`, and nine Materials for them.
 /// 20 stands spires, sea stacks, arches and leaning cliffs on the ground where the Biome rows list
 /// them (#302): added Formations of the #297 interface, and the Spawn is clear of them.
-/// 21 warps the Biomes' borders (#362): a column's Biome is picked at a place that a noise of four
-/// octaves, from 6.5 km cells down to 100 m, moves the point to, so that a border is an irregular
-/// line and not the stair of the world map's texels (`world_map::border`).
+/// 21 warps the Biomes' borders (#362): a column's Biome is picked at a place that a noise of five
+/// octaves, from 6.5 km cells down to 100 m (amplitudes 2.5/1.2/0.8/0.6/0.15 texels), moves the
+/// point to, with a wider 196 m mixing band and coarse mixing octaves kept at level 11, so that a
+/// border is an irregular, banded line and not the stair of the world map's texels
+/// (`world_map::border`).
 pub const GENERATOR_VERSION: u32 = 21;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
