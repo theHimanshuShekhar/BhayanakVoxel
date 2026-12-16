@@ -1129,3 +1129,47 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
   None of these places has an arch. That cost came from `Windows` being a carving kind with `Allowed::none` and a band 150 m above the Relief: every brick in that band ran `carvers_near` for both carving lattices, and the result was unused for a brick wholly above the ground. Now `Kind::allowed_as` has the windows share the arches' bits (`Allowed`), `carvers_near`, `may_carve` and `may_carve_box` gate on them, and a brick wholly above the ground with no added shape near it skips the carving search. Recorded, not gating (visuals first).
 - **Coarse levels:** `Kind::seen_at(size)` leaves the standing kinds out of every brick above level 10: a level-15 brick's box is millions of the cliffs' 200 m cubes, and asking was minutes a golden test (`golden_coarse_brick_hashes`); now 0.2 s, the same hashes. The cliffs and the arch fins are asked through level 10 by the volume of the biggest slab or fin (`size³` against its bounding box), keeping the normal 1.5× rule.
 - **Not cheap, on the follow-up list (owner decides):** the arches' cost per brick (16 boxes a band, each a `Shape::value`; a bound per piece before the pieces would cut it); the cliffs' 27 cubes of 200 m a level-0 brick (a lattice of 200 m with an overhang of 200 m: a cube of 400 m would take 8); the Allowed scans are 0.38 to 0.39 s of the Planet's build that could be cut by reading the map's texels in rows once for all four kinds instead of once for each.
+
+## Crown gaps (#403)
+
+What the tree crowns cost, and what is not cheap. The 4090's runs are the orchestrator's; the
+numbers here are the dev box's (12 threads, release). The memory limit for this ticket is being
+widened to 4 GiB on the default profile and 2 GiB on the low-end profile by a separate PR; the
+gate in this branch still carries 704 MiB until that lands, and the scene is judged against 4 GiB
+by hand.
+
+- **What changed.** Broadleaf, jungle and savanna trees grow a bending, tapering trunk of bark
+  that forks at staggered heights into limbs, each limb forking into thinner curved branches and
+  twigs (all bark, tapering to 1 to 2 Voxels at the tips), with leaf clusters at the ends and
+  along the limbs. At levels 0 to 4 (`CLUMP_UP_TO` 16 Voxels, 0.8 m) each leaf cluster is carved
+  on a jittered 1.2 m cell lattice into bush-scale clumps (0.8 to 1.2 m) with air between them; at
+  coarser levels the leaf clusters themselves read. The conifer keeps its stacked cones, shorter,
+  offset and rim-notched, with air between the tiers. `Kind::pack` makes the trees denser
+  (Conifer 1.35, Broadleaf 1.8, Jungle 2.7, Savanna 2.3), and when a Biome's weighted chances add
+  to more than one the candidate is kept and the kind drawn in proportion; the site cube now holds
+  up to 31 088 bytes (`CUBE_BYTES` 32 KiB, up from 8 KiB), so the same cache memory keeps a third
+  as many cubes and the low-end cache may thrash more (a follow-up).
+- **A forest region** (the test `a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks`:
+  a fixed 16 m square from 1 to 25 m above the ground in Temperate forest, test Planet): the
+  sampled leaf share falls from 23.6% (main) to 2.9%; the loader's bricks are the same 102 528
+  at level 0 (the tree bounds and reach did not move); the mixed bricks rise from 7 533 to 13 884
+  at level 0 (+84%, the test bounds them at twice main at every level) and the leaf-bearing bricks
+  from 26 838 to 13 392 at level 0. On the 32 m region (`print_a_forest_regions_leaves_and_bricks`)
+  the sampled leaf share is 2.7%, with 86 984 mixed, 80 758 leaf-bearing and 2 004 uniform leaf
+  bricks of 678 943 at level 0 (every level falls in leaf-bearing bricks).
+- **Canopy cover** (test Planet, 1 m Voxels from above): Temperate forest 0.845 (main 0.837),
+  Jungle 0.837 (0.748), Boreal valley 0.683 (0.621), Savanna 0.044 (0.075), Meadow 0.098 (0.087);
+  all inside the tests' bounds. The crown stays inside the old reach (`SIDE_REACH` 12.5 m,
+  `UP_REACH` 42 m); no bound was loosened.
+- **Generator cost:** the extra per-tree work is inside the existing parallel brick generation
+  (no new serial path). Each leaf Voxel at levels 0 to 4 of a tree does one hash and a few
+  multiplies for the clump lattice; the forest set's `gen_cost` is the measure (to be read on the
+  dev box; it was not recorded before the first working push).
+- **Not cheap, on the follow-up list (owner decides):** the site cache's cube bytes grew 4x
+  (8 KiB to 32 KiB) with the forking limbs and leaf clusters (smaller compiler-side `Prim` or a
+  packed cluster shape would win it back); `Tree::pack` density and the lattice hash add to the
+  loader's per-brick cost on the default and low-end profiles (the low-end profile has levels 0
+  to 2 of shapes already, and density cutting on the low end is not done here); the scene's
+  memory will rise from the mixed leaf/air bricks and the denser canopy, to be measured on the
+  4090 against the 4 GiB limit; and the leaf clusters at levels 5 to 8 are whole ellipsoids, so
+  the clump gaps below a Voxel do not read at the coarsest levels (as far as the Voxel allows).

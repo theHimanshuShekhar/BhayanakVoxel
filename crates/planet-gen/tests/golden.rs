@@ -318,9 +318,9 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (24, [314836, 603519, -420434], Air, 0x6ab05ef9aa8b9b25),
     // The other Biomes, the sky above the land, the ocean, a coast and a polar sea.
     (3, [-84701, -796789, 56688], Mixed, 0xe340d78fa5e7409c),
-    (7, [-84701, -796789, 56688], Mixed, 0x66b2fe674ac20547),
+    (7, [-84701, -796789, 56688], Mixed, 0xbf2e7a9264da49ec),
     (3, [-457755, -343342, -565529], Solid, 0x40312cd046acb525),
-    (7, [-457755, -343342, -565529], Mixed, 0xb9071758a9326a02),
+    (7, [-457755, -343342, -565529], Mixed, 0x1c78effe9dc4428a),
     (4, [-611036, 102746, 506424], Mixed, 0xc93819135e1c5d30),
     (3, [314837, 603520, -420435], Mixed, 0x71ab22e420313f09),
     (5, [-704585, 367558, -91987], Mixed, 0xda5976fd34cc888d),
@@ -355,7 +355,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // The same river and lake from level 3 and level 6, where a coarse Voxel the river crosses
     // takes the water Material (#266): the river is 5 m wide, over 1/8 of a Voxel up to level 9.
     (3, [609260, -510791, -98871], Mixed, 0xde13561ae8b46459),
-    (6, [609260, -510791, -98871], Mixed, 0x6a622c4246cd2b51),
+    (6, [609260, -510791, -98871], Mixed, 0xa7dca73e99853719),
     (3, [578665, -548821, -75548], Mixed, 0x6163fcba94590be3),
     (6, [578665, -548821, -75548], Mixed, 0xec41e4c523aa2e11),
 ];
@@ -682,15 +682,18 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// The hash of the Plants in each of the boxes above, and how many there are: the rules that place
 /// them (the lattice, the Biome's chances, the slope, the water), the dice that grow them and the
 /// floats under all of it, before they are in any brick. The crown gaps (#403, generator 25)
-/// changed every tree of the four crown kinds' shapes (the clumps and conifer tiers), so these
-/// six hashes and the plant bricks below moved on purpose; the cover hashes did not.
+/// changed every tree of the four crown kinds' shapes (forking curved limbs and bush-scale leaf
+/// clumps on the three leafy kinds, ragged conifer tiers) and made the trees denser (`Kind::pack`
+/// and the chance draw when the chances add to more than one), so these six hashes and the plant
+/// bricks below moved on purpose (and the brick coordinates with them, from print_plant_goldens);
+/// the cover hashes did not.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (686, 0x12345035fefdac44),
-    (505, 0x6b384c14891bf803),
-    (133, 0x98b84154ce450e86),
-    (156, 0x73602aa364e3bbd7),
-    (30, 0xd279ba2f5256d8a2),
-    (538, 0x242724a0d15ca123),
+    (919, 0x7ae2521b632de50c),
+    (598, 0x9759fc7ccc604f8b),
+    (155, 0x7217f1df864b2917),
+    (345, 0x59c7eed3ff418f6f),
+    (48, 0xe31d96f9b46d2d2a),
+    (807, 0xb50dba41a9166d6a),
 ];
 
 #[test]
@@ -722,30 +725,30 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [563545, 569551, 9121], 509, 0xe0c107fac7df071d),
-    (2, [140886, 142387, 2280], 355, 0x85a8b33cbea61e6e),
-    (4, [35221, 35596, 570], 256, 0xc1165e3d81391fb5),
-    (7, [4402, 4449, 71], 93, 0xaf6b94838a9047a0),
-    (0, [454406, 652346, 93241], 499, 0x24c990ebdfebb44b),
+    (0, [563458, 569641, 9091], 512, 0xc82fc585d465a52c),
+    (2, [140864, 142410, 2272], 445, 0x6aca021f9181ae65),
+    (4, [35216, 35602, 568], 65, 0x095562d5c2433584),
+    (7, [4402, 4450, 71], 18, 0x42e84cef23b25967),
+    (0, [454405, 652345, 93241], 512, 0x66a72d8fa58f66f7),
     (2, [113601, 163086, 23310], 390, 0xe7ca36f34b4bb866),
     (4, [28400, 40771, 5827], 91, 0x169e94b1f5ae877d),
-    (7, [3550, 5096, 728], 18, 0x03a123531302be85),
-    (0, [-102704, 560893, 566865], 511, 0xb67b450a11e49097),
-    (2, [-25676, 140223, 141716], 150, 0x6818253995df3f5d),
-    (4, [-6419, 35055, 35429], 3, 0xe4ed39755c5ac130),
+    (7, [3550, 5096, 728], 19, 0xf5e431e1921b3031),
+    (0, [-102704, 560892, 566863], 512, 0x26f6086b289250b5),
+    (2, [-25676, 140223, 141715], 272, 0x322b847260393cf2),
+    (4, [-6419, 35055, 35428], 35, 0x0dfdad6d7578f9c1),
     (7, [-803, 4381, 4428], 8, 0xbea73871e5e59dfe),
-    (0, [511766, -51070, -617554], 0, 0x6ab05ef9aa8b9b25),
-    (2, [127941, -12768, -154389], 18, 0x93624ed402f763a9),
-    (4, [31985, -3192, -38598], 161, 0xba332002c1ae7609),
-    (7, [3998, -399, -4825], 62, 0x4f065825f8269c65),
-    (0, [191522, 100973, -772633], 512, 0xe6dca3326c5b1525),
-    (2, [47880, 25243, -193159], 512, 0x8113095147c2d577),
-    (4, [11970, 6310, -48290], 385, 0x29abd6ddf3cd6408),
-    (7, [1496, 788, -6037], 55, 0xa2596f278178330c),
-    (0, [-675772, 158185, 398370], 512, 0x363f5865e19eb525),
-    (2, [-168943, 39546, 99592], 495, 0xb4175d99bd3aa9a2),
-    (4, [-42236, 9886, 24898], 341, 0x693da392a9de029b),
-    (7, [-5280, 1235, 3112], 81, 0x7453c3dbbe3e132e),
+    (0, [511872, -51137, -617455], 0, 0x6ab05ef9aa8b9b25),
+    (2, [127968, -12785, -154364], 68, 0xafa5bafb90e7c269),
+    (4, [31992, -3197, -38591], 28, 0xf8cc577b23368afb),
+    (7, [3999, -400, -4824], 144, 0xc5665ff026d0276e),
+    (0, [191521, 100926, -772640], 215, 0x8924547b47bf0348),
+    (2, [47880, 25231, -193160], 105, 0x4111ac62f357c9d8),
+    (4, [11970, 6307, -48290], 71, 0xf2b2a467c284d17a),
+    (7, [1496, 788, -6037], 147, 0xf51afca500f0ad7e),
+    (0, [-675773, 158169, 398375], 170, 0xa8d4e070542727e1),
+    (2, [-168944, 39542, 99593], 80, 0x646481b56cbd32a5),
+    (4, [-42236, 9885, 24898], 121, 0xb54f0f766948197e),
+    (7, [-5280, 1235, 3112], 186, 0x98630dc4ca9ffeb7),
 ];
 
 #[test]
