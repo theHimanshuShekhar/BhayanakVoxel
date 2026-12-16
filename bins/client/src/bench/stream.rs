@@ -951,19 +951,19 @@ impl Streamer {
             self.counts.first_drawn = Some(self.world.stats().level_bricks);
         }
         sink.frame(self.frame, camera, self.world.scene(), update.as_ref())?;
-        if self.frame % 5 == 0 || self.breakdown.parts_total_mib == 0.0 {
-            if let Some(resident) = super::process::resident() {
-                let before = self.resident_peak;
-                self.resident_peak = self.resident_peak.max(Some(resident.now));
-                if self.resident_peak != before || self.breakdown.parts_total_mib == 0.0 {
-                    self.breakdown = MemoryBreakdown::measure(
-                        &self.world,
-                        self.map.memory_bytes(),
-                        sink.staging_bytes(),
-                        self.resident_peak,
-                        0,
-                    );
-                }
+        if (self.frame.is_multiple_of(5) || self.breakdown.parts_total_mib == 0.0)
+            && let Some(resident) = super::process::resident()
+        {
+            let before = self.resident_peak;
+            self.resident_peak = self.resident_peak.max(Some(resident.now));
+            if self.resident_peak != before || self.breakdown.parts_total_mib == 0.0 {
+                self.breakdown = MemoryBreakdown::measure(
+                    &self.world,
+                    self.map.memory_bytes(),
+                    sink.staging_bytes(),
+                    self.resident_peak,
+                    0,
+                );
             }
         }
         self.frame += 1;
