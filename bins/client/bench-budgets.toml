@@ -85,11 +85,15 @@ frame_time_p99_ms = 16.7
 frame_cpu_p99_ms = 8.0
 # Holes, found by the scene thread's looks at every split brick, summed over the runs: none, ever.
 holes = 0
-# The scene's buffers in use, at the most: 704 MiB (raised from the full-size test's 512 on 2026-12-11
-# for the trees of #205: 502.9 MiB on `main`, 640.0 with the Plants; #380 aims to win it back).
-# The store's budget is not here: the store holds its own (`STREAMED_PER_D0_SQUARED`, with the
-# overflow), and the report's peak is held to that limit.
-scene_mib = 704.0
+# The scene's buffers in use, at the most: 4096 MiB (raised from the full-size test's 512 on
+# 2026-12-11 to 704 for the trees of #205, then to 4096 on 2026-12-16 at the user's call: build the
+# scope first, optimise after). The store's budget is not here: the store holds its own
+# (`STREAMED_PER_D0_SQUARED`, with the overflow), and the report's peak is held to that limit.
+scene_mib = 4096.0
+# The same for a run on the low-end profile (`--profile low-end`: 4 threads, 5 GiB, 4 GB VRAM, no
+# ray queries): its 4 GB VRAM cannot hold a 4 GiB scene beside its framebuffers, so the scene is
+# held to 2048 MiB instead. The limit is provisional and may change after hardware research.
+low_end_scene_mib = 2048.0
 # Soft misses under the camera (ADR 0009, #168): the frames in which the ground straight below the
 # frame's camera is drawn coarser than the speed-scaled bands ask at its distance, summed over the
 # flight at 2 m, the flight at 50 m, the vertical take-off and the 180 degree turn: none. (The scene

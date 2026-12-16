@@ -62,6 +62,11 @@ pub struct StreamingBudgets {
     pub holes: u64,
     /// The scene the client draws from, at its most: MiB of its buffers in use.
     pub scene_mib: f64,
+    /// The same for a run on the low-end profile ([`machine::Profile::is_low_end`]): 2048 MiB,
+    /// held to instead of [`StreamingBudgets::scene_mib`]. Its 4 GB VRAM cannot hold a 4 GiB scene
+    /// beside its framebuffers; the limit is provisional and may change after hardware research
+    /// (the user, 2026-12-16).
+    pub low_end_scene_mib: f64,
     /// Soft misses under the camera (ADR 0009, #168): the frames, summed over the flight at 2 m,
     /// the flight at 50 m, the vertical take-off and the 180 degree turn, in which the ground
     /// straight below **the frame's camera** is drawn coarser than the speed-scaled bands ask at
@@ -113,6 +118,7 @@ impl Budgets {
                 ("frame_time_p99_ms", s.frame_time_p99_ms),
                 ("frame_cpu_p99_ms", s.frame_cpu_p99_ms),
                 ("scene_mib", s.scene_mib),
+                ("low_end_scene_mib", s.low_end_scene_mib),
                 ("scene_lag_d0_max", s.scene_lag_d0_max),
                 ("spawn_ring_s", s.spawn_ring_s),
                 ("time_to_control_s", s.time_to_control_s),
@@ -285,7 +291,8 @@ mod tests {
                 frame_time_p99_ms: 16.7,
                 frame_cpu_p99_ms: 8.0,
                 holes: 0,
-                scene_mib: 704.0,
+                scene_mib: 4096.0,
+                low_end_scene_mib: 2048.0,
                 camera_soft_miss_frames: 0,
                 scene_lag_d0_max: 8.0,
                 spawn_ring_s: 4.5,
@@ -323,7 +330,7 @@ mod tests {
     #[test]
     fn the_streaming_table_needs_every_key_and_positive_numbers_and_is_optional() {
         let table = |body: &str| format!("[streaming]\n{body}");
-        let all = "frame_time_p99_ms = 16.7\nframe_cpu_p99_ms = 8\nholes = 0\nscene_mib = 512\ncamera_soft_miss_frames = 0\nscene_lag_d0_max = 8\nspawn_ring_s = 2\ntime_to_control_s = 10\nlow_end_time_to_control_s = 20\nlow_end_spawn_ring_s = 18\nsettle_s = 30\ngi_mean_ms = 1.5\ngi_p99_ms = 3\n";
+        let all = "frame_time_p99_ms = 16.7\nframe_cpu_p99_ms = 8\nholes = 0\nscene_mib = 512\nlow_end_scene_mib = 384\ncamera_soft_miss_frames = 0\nscene_lag_d0_max = 8\nspawn_ring_s = 2\ntime_to_control_s = 10\nlow_end_time_to_control_s = 20\nlow_end_spawn_ring_s = 18\nsettle_s = 30\ngi_mean_ms = 1.5\ngi_p99_ms = 3\n";
         let parsed = Budgets::parse(&table(all)).unwrap().streaming.unwrap();
         assert_eq!((parsed.frame_cpu_p99_ms, parsed.holes), (8.0, 0));
         // Without the table there is no gate to hold, which the real-time mode refuses to run on.
@@ -334,6 +341,7 @@ mod tests {
             "frame_cpu_p99_ms",
             "holes",
             "scene_mib",
+            "low_end_scene_mib",
             "camera_soft_miss_frames",
             "scene_lag_d0_max",
             "spawn_ring_s",
@@ -356,6 +364,7 @@ mod tests {
             "frame_time_p99_ms = 0",
             "frame_cpu_p99_ms = -1",
             "scene_mib = nan",
+            "low_end_scene_mib = nan",
             "holes = -1",
             "holes = 0.5",
         ] {
