@@ -222,9 +222,13 @@ struct Job {
     class: Class,
     /// How far `key` was from the camera when this was queued or last ordered.
     distance: f64,
+    /// Whether this is a Drawn job within `Bands::floor(2)` of the camera: the player's own
+    /// ground, which comes before every other job of its class whatever its levels too coarse
+    /// (#430).
+    near: bool,
     /// How many whole levels coarser than the bands ask `key`'s brick is drawn at `distance`, at
     /// least 0 (#430). A whole number, so that ties fall through to [`Job::distance`].
-    too_coarse: usize,
+    too_coarse: u8,
     key: Key,
     /// Which request this is: a brick can be asked for again after it was given up on.
     ticket: u64,
@@ -258,6 +262,7 @@ impl Ord for Job {
     fn cmp(&self, other: &Self) -> Ordering {
         self.class
             .cmp(&other.class)
+            .then_with(|| self.near.cmp(&other.near))
             .then_with(|| self.too_coarse.cmp(&other.too_coarse))
             .then_with(|| other.distance.total_cmp(&self.distance))
             .then_with(|| other.key.cmp(&self.key))
@@ -266,8 +271,15 @@ impl Ord for Job {
 
 /// How many whole levels coarser than the bands ask the brick at `level` and `distance` is drawn,
 /// at least 0 (#430). A brick the bands would draw finer has 0.
-fn too_coarse(bands: Bands, level: usize, distance: f64) -> usize {
-    level.saturating_sub(bands.level_at(distance, LEVELS - 1))
+fn too_coarse(bands: Bands, level: usize, distance: f64) -> u8 {
+    u8::try_from(level.saturating_sub(bands.level_at(distance, LEVELS - 1))).unwrap_or(u8::MAX)
+}
+
+/// Whether a `class` job at `distance` is the Drawn near ground: the player's own ground, inside
+/// the level-2 band's floor (`Bands::floor(2)`, about 200 m at rest and scaled with the speed,
+/// #430). It comes first in the Drawn class by distance, before any far coarse job.
+fn near(bands: Bands, class: Class, distance: f64) -> bool {
+    class == Class::Drawn && distance < bands.floor(2)
 }
 
 struct State {
@@ -700,8 +712,9 @@ impl Loader {
     }
 
     /// Asks for the children of `keys`, the bricks that [`render::Scene::take_wanted`] says wait
-    /// for them. The nearest to the camera are generated first. A brick already asked for is not
-    /// asked for again.
+    /// for them. The jobs are ordered by class, then the Drawn near ground by distance, then how
+    /// many whole levels too coarse the brick is drawn, then distance (`Job::cmp`). A brick already
+    /// asked for is not asked for again.
     pub fn request(
         &mut self,
         store: &BrickStore,
@@ -733,6 +746,7 @@ impl Loader {
             self.outbox.push(Job {
                 class,
                 distance,
+                near: near(self.bands, class, distance),
                 too_coarse: too_coarse(self.bands, level, distance),
                 key,
                 ticket,
@@ -1002,6 +1016,7 @@ fn reordered(mut jobs: Vec<Job>, camera: [f64; 3], bands: Bands, reach: Reach) -
         job.too_coarse = too_coarse(bands, job.key.0, job.distance);
         // One that nothing wants now keeps the class it had: a worker drops it.
         job.class = at.class(bands, job.key.0, job.key.1).unwrap_or(job.class);
+        job.near = near(bands, job.class, job.distance);
     }
     BinaryHeap::from(jobs)
 }
@@ -1215,6 +1230,7 @@ mod tests {
         Job {
             class: Class::Drawn,
             distance,
+            near: false,
             too_coarse: 0,
             key: (3, BrickCoord([x, 0, 0])),
             ticket: 0,
@@ -1295,6 +1311,38 @@ mod tests {
             .map(|j| j.key.1.0[0])
             .collect();
         assert_eq!(order, [1, 10, 30]);
+    }
+
+    #[test]
+    fn near_drawn_jobs_come_before_coarser_far_jobs_and_by_distance_in_the_drawn_class() {
+        let with = |too_coarse, near, distance, x| Job {
+            too_coarse,
+            near,
+            ..job(distance, x)
+        };
+        let mut queue = BinaryHeap::from([
+            with(7, false, 60_000.0, 1),
+            with(1, true, 1_200.0, 2),
+            with(1, true, 800.0, 3),
+            with(2, false, 400.0, 4),
+        ]);
+        let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
+            .map(|j| j.key.1.0[0])
+            .collect();
+        // The near Drawn jobs first, nearest first, whatever the far jobs' levels too coarse; then
+        // the far ones, coarsest first, then nearest.
+        assert_eq!(order, [3, 2, 1, 4]);
+    }
+
+    #[test]
+    fn near_is_the_level_two_band_floor_for_drawn_jobs_only() {
+        // d0 = 64 Voxels: floor(2) = 256 Voxels, about 12.8 m in the test's units.
+        let bands = bands();
+        assert_eq!(bands.floor(2), 256.0);
+        assert!(near(bands, Class::Drawn, 128.0));
+        assert!(!near(bands, Class::Drawn, 256.0));
+        assert!(!near(bands, Class::Margin, 128.0));
+        assert!(!near(bands, Class::Prefetch, 128.0));
     }
 
     #[test]
@@ -1403,13 +1451,18 @@ mod tests {
         keys.sort_by(|a, b| {
             let order = |&(l, c): &Key| {
                 let d = brick_distance([0.0; 3], l, c);
-                (too_coarse(bands(), l, d), d)
+                (
+                    u8::from(near(bands(), Class::Drawn, d)),
+                    too_coarse(bands(), l, d),
+                    d,
+                )
             };
             let (a_order, b_order) = (order(a), order(b));
             b_order
                 .0
                 .cmp(&a_order.0)
-                .then_with(|| a_order.1.total_cmp(&b_order.1))
+                .then_with(|| b_order.1.cmp(&a_order.1))
+                .then_with(|| a_order.2.total_cmp(&b_order.2))
                 .then_with(|| a.cmp(b))
         });
         loader.request(&BrickStore::new(), keys.iter().copied(), [0.0; 3]);

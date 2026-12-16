@@ -1251,12 +1251,12 @@ impl Scene {
             .map_or(0, |rings| rings.selection.count(level))
     }
 
-    /// Whether every drawn brick whose box is between `near` and `far` Voxels from the camera is
-    /// drawn within 1 level, and within 2 levels, of the level the bands use at its distance (see
-    /// [`Selection::far_ring_within_levels`]; #430). `(true, true)` for a scene that is not rings.
-    pub fn far_ring_within_levels(&self, near: f64, far: f64) -> (bool, bool) {
-        self.rings.as_ref().map_or((true, true), |rings| {
-            rings.selection.far_ring_within_levels(near, far)
+    /// Whether every drawn brick still waiting for the loader whose box intersects the ring from
+    /// `near` to `far` Voxels around the camera is drawn at most `tolerance` levels too coarse (see
+    /// [`Selection::far_ring_within`]; #430). True for a scene that is not rings.
+    pub fn far_ring_within(&self, near: f64, far: f64, tolerance: usize) -> bool {
+        self.rings.as_ref().map_or(true, |rings| {
+            rings.selection.far_ring_within(near, far, tolerance)
         })
     }
 

@@ -1205,11 +1205,10 @@ mod tests {
     }
 
     #[test]
-    fn the_stepped_run_gives_the_same_counts_at_1_4_and_all_threads() {
-        let base = report().counts_hash.clone();
-        for cores in [1, 4, machine::threads()] {
+    fn the_stepped_run_gives_the_golden_counts_at_1_and_4_threads() {
+        for cores in [1, 4] {
             let hash = machine::with_cores(cores, || counts().counts_hash);
-            assert_eq!(hash, base, "{cores} threads");
+            assert_eq!(hash, GOLDEN.trim(), "{cores} threads");
         }
     }
 

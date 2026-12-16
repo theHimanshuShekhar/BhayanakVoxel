@@ -713,10 +713,11 @@ impl World {
     }
 
     /// Has the scene thread measure the 1–5 km far ring's levels too coarse for the cold start
-    /// (`Stats::far_ring_within`, #430): a diagnostic of the real-time bench.
-    pub fn measure_far_ring(&self, on: bool) {
+    /// against `tolerance` levels, or stop with `None` (`Stats::far_ring_pass`, #430): a diagnostic
+    /// of the real-time bench.
+    pub fn measure_far_ring(&self, tolerance: Option<u8>) {
         if let Some(worker) = &self.worker {
-            worker.measure_far_ring(on);
+            worker.measure_far_ring(tolerance);
         }
     }
 

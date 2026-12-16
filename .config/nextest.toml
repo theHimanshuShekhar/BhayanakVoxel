@@ -25,7 +25,7 @@ test(~streaming_tests::flying_with_margins_evicts_the_trail)
 | test(~bench::landscape::the_landscape_from_the_ground_500_m)
 | test(~bench::lookdev::run::tests::a_short_run_writes_a_folder)
 | test(~bench::stream::tests::the_extra_cost_changes_no_count)
-| test(~bench::stream::tests::the_stepped_run_gives_the_same_counts_at_1_4_and_all_threads)
+| test(~bench::stream::tests::the_stepped_run_gives_the_golden_counts_at_1_and_4_threads)
 | binary_id(prefetch-sim::suite)
 | test(~the_cache_keeps_up_with_a_drifting_sun)
 '''

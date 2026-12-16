@@ -3989,9 +3989,10 @@ fn most_listed(flown: &Flown) -> (u64, u32) {
 /// the follow steps not being cut to the budget (`Engine::next_place`). The unthrottled flight's
 /// worst update is 794 560 bytes in 67 copies and its largest follow step 616 760 bytes (generator
 /// 15); the throttled flight's follow steps are held to the budget, and its worst update to under
-/// two fifths of the unthrottled worst in bytes (it is 266 412, a third and a little over, at generator 15,
-/// and was under a third at 14: the brick set decides how far the unthrottled worst is above the
-/// one batch the budget is) and under half in copies, in messages that name the
+/// a third of the unthrottled worst in bytes (#430: 241 332 in 28 copies against 807 720 in 65 with
+/// the near-first Drawn order; on the baseline order 183 168 in 23 against 641 756 in 61, so the
+/// order changes the batches as it does the brick set, which decides how far the unthrottled worst
+/// is above the one batch the budget is) and under half in copies, in messages that name the
 /// throttled flight. A partly broken throttle that lets through fewer and smaller operations than
 /// the unthrottled flight, and stays under both margins, is not caught by this test, and then
 /// nothing in it says it is wrong.

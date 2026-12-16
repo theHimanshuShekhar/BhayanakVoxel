@@ -288,9 +288,10 @@ use super::water::WaterReport;
 /// `settled_after_s`, `tier`, `clouds_pass`, `frame_p99_ms` and its status). Nothing else is changed.
 ///
 /// 45 (#430) adds to the real-time report's cold start `far_ring_within_1_s` and
-/// `far_ring_within_2_s`: the seconds after control until every drawn brick whose box is 1–5 km
-/// from the camera is drawn within 1 (and 2) levels of its band's level. Recorded, not gated;
-/// nothing else is changed.
+/// `far_ring_within_2_s`: the seconds after control until every drawn brick still waiting for the
+/// loader whose box intersects the 1–5 km ring around the camera is drawn within 1 (and 2) levels
+/// of its band's level (null if it never fires). Recorded, not gated. Each scene thread block has
+/// `far_ring_ms`, the scene thread's time measuring it.
 pub const SCHEMA_VERSION: u32 = 45;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
