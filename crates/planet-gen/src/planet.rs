@@ -1886,13 +1886,13 @@ impl Planet {
 
     /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is air, for
     /// certain: it is wholly above the highest ground that its box is over (from the few texels of
-    /// the world map that the box is over, as [`Planet::solid_below`] has it), and the crystals on
-    /// it where there may be some, and above the sea.
-    /// Water and ice below sea level are solid, so the box must be out of the sea, and caves only
-    /// carve, so they do not matter. `false` means that it is not known, not that there is ground:
-    /// a coarse brick over a slope reads as air where the ground pokes up half a Voxel into it,
-    /// and this is `false` for it. Most bricks are decided by a distance or two: the sky high
-    /// above the ground by one.
+    /// the world map that the box is over, as [`Planet::solid_below`] has it) and the surface of
+    /// any lake or river water over it, and above the crystals on it where there may be some,
+    /// and above the sea. Water and ice below sea level are solid, so the box must be out of the
+    /// sea, and caves only carve, so they do not matter. `false` means that it is not known, not
+    /// that there is ground: a coarse brick over a slope reads as air where the ground pokes up
+    /// half a Voxel into it, and this is `false` for it. Most bricks are decided by a distance or
+    /// two: the sky high above the ground by one.
     pub fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
         let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
         let low = coord.0.map(|c| f64::from(c) * width);
@@ -1923,7 +1923,11 @@ impl Planet {
                     }
                 })
             });
-            let (_, highest) = self.ground_range(&corners, 1.0);
+            let river = Near::build(&self.map, &corners, 1.0);
+            let bounds = self.ground_range_water(&corners, 1.0, river.as_ref());
+            // A lake's or a river's surface can sit above the ground under it, so the highest
+            // surface under the brick is the higher of the ground and the water.
+            let highest = bounds.high.max(bounds.water);
             near >= self.shape.sea + highest + reach + SLACK
         };
         // An added Formation (#297, #302) stands up to the reach of the kinds that the map allows
@@ -3857,7 +3861,9 @@ mod tests {
                 }
             })
         });
-        let (_, highest) = planet.ground_range(&corners, 1.0);
+        let river = Near::build(&planet.map, &corners, 1.0);
+        let bounds = planet.ground_range_water(&corners, 1.0, river.as_ref());
+        let highest = bounds.high.max(bounds.water);
         near >= planet.shape.sea + highest + reach + SLACK
     }
 

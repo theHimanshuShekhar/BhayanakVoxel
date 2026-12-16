@@ -1014,7 +1014,7 @@ What the reach adds, `docs/water.md` "The bed within reach is drawn". The dev bo
 - **`gen_cost`**: `Planet::brick` and the generator's version are untouched, so the brick's cost is as before (the reach is asked by the loader's burial test and the renderer's classify, not by the generator). Not re-measured.
 - **The queries are memoised** (`Memoized`, 16 bits a slot now: solid, air, clear water, water within reach). The reach is asked **of every solid neighbour of every solid child** in the loader (`brick-store` `lod.rs`, `children_to_generate`: the neighbour's `water_in_reach` first, its `clear_water` only if that says yes) and of **all six faces** of every full brick in the selection (`render` `select.rs`, `classify`: `is_clear_water_in_reach`), not only of a full brick beside water. Per answer: a brick under the sea's surface band answers from the radii alone; a land brick runs `Near::build`, which for a brick far smaller than a texel over a texel the map's bit says has no lake or river near it (`wet_near`) returns `None` from one lookup. The memo keeps each answer for the next ask. The per-thread CPU below is the measure.
 - **Per-thread CPU** (`/proc/PID/task/*/stat`, sampled each second, the full-size no-GPU run `a_full_size_run_with_no_gpu`, release, 12 threads, memory pinned to 5300 MiB (`RUN 1` said 5.2 GiB to use both times), `BHAYANAK_WATER_TIER=none` against `ceiling`, one run each on a shared box): the ring loader's ten workers 839 s -> 822 s of CPU, the scene thread's `par_map` threads 261 s -> 217 s, total 1 112 s -> 1 047 s; load 2.1 s -> 1.9 s, level 0 under the camera 2.9 s -> 2.6 s, fill 125 s -> 81 s. **So the reach's cost is below this box's run-to-run spread** (the first `none` run, on a box with a load average of 60, got 3.9 GiB to use and 623 s / 213 s, so it is not comparable). The sampler misses threads that live under a second (the scoped threads of a `par_map`), so the scene figure is a floor for both runs; read the loader's, which is ten long-lived threads, and the totals.
-- **Not cheap, on the follow-up list (owner decides):** the tier is read once at the Planet's build (a runtime change needs a restart; measured: nothing, it is a restart); the client waits for the renderer's own adapter flag (`Tracer::set_adapter_ray_queries`'s, `Renderer::rt_unavailable`) after the world map is made, so the wait is at most what the window takes beyond the map (0.8 s cached, 25 s built); I could not measure it here (no window or GPU on this box), the 4090's `load` line is the figure; the coarse mixed rock-and-water neighbour and the polar sea's ice edge are buried by the loader and the selection until 3b makes water see-through (`docs/water.md`); `reach_tests.rs`'s `air_below` filter on lake and river edge bricks hides bricks that `air_below` proves air but that read as water (an existing defect, not new); the 4090 numbers are the orchestrator's.
+- **Not cheap, on the follow-up list (owner decides):** the tier is read once at the Planet's build (a runtime change needs a restart; measured: nothing, it is a restart); the client waits for the renderer's own adapter flag (`Tracer::set_adapter_ray_queries`'s, `Renderer::rt_unavailable`) after the world map is made, so the wait is at most what the window takes beyond the map (0.8 s cached, 25 s built); I could not measure it here (no window or GPU on this box), the 4090's `load` line is the figure; the coarse mixed rock-and-water neighbour and the polar sea's ice edge are buried by the loader and the selection until 3b makes water see-through (`docs/water.md`); the 4090 numbers are the orchestrator's.
 
 ## The moving surface (#368, water ticket 2)
 
@@ -1129,3 +1129,31 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
   None of these places has an arch. That cost came from `Windows` being a carving kind with `Allowed::none` and a band 150 m above the Relief: every brick in that band ran `carvers_near` for both carving lattices, and the result was unused for a brick wholly above the ground. Now `Kind::allowed_as` has the windows share the arches' bits (`Allowed`), `carvers_near`, `may_carve` and `may_carve_box` gate on them, and a brick wholly above the ground with no added shape near it skips the carving search. Recorded, not gating (visuals first).
 - **Coarse levels:** `Kind::seen_at(size)` leaves the standing kinds out of every brick above level 10: a level-15 brick's box is millions of the cliffs' 200 m cubes, and asking was minutes a golden test (`golden_coarse_brick_hashes`); now 0.2 s, the same hashes. The cliffs and the arch fins are asked through level 10 by the volume of the biggest slab or fin (`size³` against its bounding box), keeping the normal 1.5× rule.
 - **Not cheap, on the follow-up list (owner decides):** the arches' cost per brick (16 boxes a band, each a `Shape::value`; a bound per piece before the pieces would cut it); the cliffs' 27 cubes of 200 m a level-0 brick (a lattice of 200 m with an overhang of 200 m: a cube of 400 m would take 8); the Allowed scans are 0.38 to 0.39 s of the Planet's build that could be cut by reading the map's texels in rows once for all four kinds instead of once for each.
+
+## Edge lake and river water in `air_below` (#382)
+
+`Planet::air_below` takes its height from `ground_range_water` now and includes the lake's or
+river's water surface as well as the ground. A water surface can sit above the ground under it (and
+less than a Voxel above it at the edge), so the old ground-only bound proved some edge water bricks
+air, and the loader (`children_to_generate`) never made them. The water is included before any reach
+is added, so the bound stays conservative for the Plants, crystals and formations over it.
+
+- **Generator unchanged.** `Planet::brick`, the Voxels and `GENERATOR_VERSION` are untouched: no
+  `planet-gen` golden, map hash or side-table hash moved. `gen_cost` (`--stride 32 --runs 3`, one
+  thread, this dev box at a load of 49 to 85 from other agents) gives identical brick counts in every
+  set, and its CPU microseconds per brick are within that load's spread (base -> head; the gated
+  spawn ring is 7.80 -> 9.51, range 18.47 -> 18.93, coast 10.41 -> 9.70, river 31.54 -> 32.43,
+  border 12.08 -> 11.64, forest 57.98 -> 54.26, meadow 22.12 -> 23.71, steep 63.94 -> 76.73). The
+  sets' brick counts are 2 051 885 (spawn ring), 1 403 441 (range), 4 519 226 (coast), 2 160 918
+  (river), 2 172 684 (border), 2 665 742 (forest), 2 213 113 (meadow) and 25 014 (steep), the same
+  before and after; the ticket adds no generator cost against #247's 25–35 µs.
+- **Loader counts.** Over 400 sampled test-Planet wet texels (200 lake, 200 river; 2 800 level-1 and
+  2 800 level-2 parents around the ground), the before had 36 of 4 556 clear-water bricks proved air
+  and kept 13 417 level-1 and 16 926 level-2 children; the head has 0 proved air and keeps 13 466
+  (+49, 0.37%) and 16 970 (+44, 0.26%). The stepped streaming run's counts are unchanged: its golden
+  hash (`bins/client/src/bench/streaming-counts.golden`, `ce660095718dc493`) and the speed-scale-off
+  hash both still pass. So the loader's extra bricks are a few water-edge bricks and no
+  `needs-stream-bench` label is needed.
+- **Determinism.** `air_below` is the same at 1, 4 and all threads near lakes and rivers
+  (`reach_tests::air_below_is_the_same_at_1_4_and_all_threads_near_water`), and the
+  world-map/generator thread-count tests are unchanged and green.
