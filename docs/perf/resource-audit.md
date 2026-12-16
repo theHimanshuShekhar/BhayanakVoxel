@@ -1147,33 +1147,36 @@ other worktrees running, load 25 to 35 unless said); the 4090's runs are the orc
   30.58, forest 40.07 / 26.61, meadow 49.79 / 30.04 and steep 118.99 / 89.51. The whole table is
   in `docs/measurements.md`. This is recorded, not gated until after the showcase; the load's CPU
   contention is in the figures.
-- **Scene sizing constants:** `BRICKS_PER_D0_SQUARED` 3.25 → 3.45 because the 100 km test
-  fixture's stepped run measures 4.251 bricks per d0² (limit 4.3125); `REFS_PER_BRICK` 1.0,
-  `WORDS_PER_BRICK` 30 (measured 34.038) and `STREAMED_PER_D0_SQUARED` 19.8 all pass their
-  checks. The reservation rises 6% for the same bands.
-- **The Spawn search** (`Planet::spawn_report`): 512 seeded tries (cheap score and rough sort), a
-  32-candidate shortlist tested for safety and a range in sight, and the range targets scanned at
-  most every eighth texel of the 2048² map. The report for the pinned seed is in
-  `docs/measurements.md`. Border texels are not seeded as Spawn candidates: their 20 m ring can
-  cross a cube face seam, where the map's bounds over the ring fall back to the whole relief and
-  the region becomes a 12 km column of ~260 million bricks. For the same reason `Region::z_span`
-  solves each brick column's z interval analytically from the cylinder's two inequalities before
-  the existing `contains` test, instead of walking the cylinder's axis-aligned box (a face-corner
-  site's box is ~10^11 candidates; its 259M-brick cylinder is enumerated in 8.5 s on one thread).
-  The 2.1M-brick spawn ring enumerates in 65.9 ms on the loaded box.
-- **Small features and the curves** are in `crates/planet-gen/src/world_map/scaling.rs` and tested
-  at 50, 100 and 200 km (`tests/landscape.rs`: the radius table, Caves ≤3.6 m radius, strata 48 m,
-  Plants ≤42 m); the world-map hashes at 1, 4 and all threads include all three radii.
+- **Scene sizing constants:** `BRICKS_PER_D0_SQUARED` stays 3.25 (limit 4.06) for the real Planet;
+  with the 40 km test fixture restored to main's ground the stepped test is back under the limit.
+  `REFS_PER_BRICK` 1.0, `WORDS_PER_BRICK` 30 and `STREAMED_PER_D0_SQUARED` 19.8 pass. The 4090's
+  `streaming.sizing.measured.bricks_per_d0_squared` at 100 and 200 km sets the real constant.
+- **Metric rivers and wall reach:** the river threshold is 6.5449847 km² of catchment, computed
+  as a drainage code from each map's mean texel area, and width is `1.990046 m × sqrt(km²)`, so the
+  same catchment is the same river at every radius and map size (#417's 4096² map included).
+  `WALL_REACH_M` is 2 454.37 m, converted to texels of each map. At the test map's 245 m texel the code is 112
+  and the width is `0.45 × sqrt(texels)`, bit-for-bit main's fixture; `landscape.rs` measures the
+  formula's channel width at 50 and 200 km and a real stratum, Cave and Formation.
+- **The air scales with the radius** (`Atmosphere::at_radius` and `Tracer::set_planet_radius`):
+  shell top, scale heights and ozone lengths scale with `r`, scattering and absorption inversely,
+  and the hero tint's haze by the inverse square root, so 50, 100 and 200 km keep the approved 320 km
+  sunset, halo and horizon haze. The tables are CPU-built per Planet (one-off when the scene is
+  set); `set_ground_level` remains for local test patches.
+- **World-map cache:** files are named by seed and radius (`world-map-{seed}-{radius}.bin`) and the
+  header's build key includes the generator, size and build parameters, so a 200 km run cannot
+  overwrite the pinned 100 km map. `MOST_MAPS` still keeps the three most recently used files.
+- **The Spawn search** is main's until #415 (#296) merges; this branch cuts its own Spawn changes
+  back to the radius curves and will keep #415's search when merged, as the review asked.
 - **Not cheap, on the follow-up list (owner decides):**
-  - **Texel-tuned constants:** the river threshold (drainage 112, 128 texels), `WALL_REACH` (10
-    texels) and the erosion's 17 + 3 passes are in map texels, so their metric footprint changes
-    with the radius (a texel is about 38 m at 50 km, 77 m at 100 km, 153 m at 200 km). Not
-    retuned here; the radius curves are gentle and the map build times above are flat.
-  - **River junctions:** the river test's 37 junction profiles overlap the wall reach (tied to
-    #416's junction walls); its depth tolerance is 50 m here.
-  - **Atmosphere radius:** `render::atmosphere::PLANET_RADIUS_M` remains the home 100 km shell;
-    `Tracer::set_ground_level` moves the camera's height above sea level and the cloud geometry,
-    not the air's ground sphere, for a 50 or 200 km Planet. Not changed in #397 (it would change
-    every sky table and golden); the 4090's 200 km run should note the sky.
-  - **4090 runs:** `client bench --streaming --real-time` on both profiles and at
-    `--radius-km 200`, the cloud cases and the look-dev/showcase sheets at the new radii.
+  - **Face-seam fallback:** a ring whose square crosses a cube-face seam still makes `ground_range`
+    return the whole 12 km relief. For a face-corner site the region's axis-aligned box has ~10^11
+    candidates; `Region::z_span` cuts enumeration to the 259 M-brick cylinder in **8.5 s on one
+    thread**, and at the measured spawn-ring 23.97 µs a brick generating it is about **1.7 core-hours**
+    (still ~9 minutes on 12 threads, with the memory of 259 M held/streamed bricks), so a later
+    change that asks `region_around` near a seam must sample across the seam instead.
+  - **Erosion's 17 + 3 passes** are still in map texels; the river threshold and wall reach are
+    metric now. The passes' metric footprint is the remaining texel-tuned constant.
+  - **4090 runs:** `client bench --streaming --real-time` on the default (100 km) and low-end
+    profiles at 100 km, both profiles at 200 km with prebuilt maps, cold `client map-build` at both
+    radii and profiles, the look-dev sheet at 100 km beside main's 320 km sheet, orbit shots at 50
+    and 200 km, and recorded `gen_cost`, cloud cases, soft misses, settle and spawn ring.

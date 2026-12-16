@@ -667,16 +667,16 @@ Ore is ordinary Voxels of ore Materials, placed by the generator from the seed, 
 
 ### The Spawn (#262)
 
-> **Amended by ADR 0015 / #397 (2026-12-16):** these rules are now a scored **preference**, not
-> a requirement, and every seed and radius gives a Spawn; see "The 100 km Planet and the 50–200 km
-> radii" above. The text below is the original decision.
+> **Amended by ADR 0015 / #397 (2026-12-16):** #415 (#296, the Spawn valley) owns the scored
+> Spawn preferences and merges before this one; this branch keeps main's Spawn search until it
+> does, with the radius curves around it. The text below is the original decision.
 
 The Spawn moves when this lands, so the bench paths that start there and the goldens are remade with its `GENERATOR_VERSION` bump.
 
 - **Where: a valley with a view of a range.**
   - Valley or plains land.
   - Meadow, temperate forest or lush valley, all wave-1 Biomes.
-  - 20–300 m above the sea.
+  - 20–100 m above the sea.
   - A range of 2 km or more in sight within about 30 km.
 - **Safety: every Spawn passes all of these.**
   - The land across the spawn ring varies by at most 40 m.
@@ -714,7 +714,9 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   the drawn pair and makes another Planet from entered values. The seed and radius are printed on
   launch (`planet: seed 0x…, radius … km`) so a fresh draw can be repeated with the flags.
 - **The three radius curves and clamps** (`world_map/scaling.rs`). At the 100 km home radius all
-  three are exactly 1, so the home layout is the tuned one. Let `u = radius_km / 100`:
+  three are exactly 1, so the home layout is the tuned one; below 50 km they are the identity and
+  the landform model runs on the Planet's own radius, so the 40 km test fixture is main's ground
+  untouched. Let `u = radius_km / 100`:
   - **continents** `horizontal = clamp(sqrt(u), 0.75, 1.35)`: the landform model runs on the old
     320 km model sphere scaled by `u / horizontal` (`feature_radius_km`), so every km in its plates,
     noises, coasts and giants becomes `(100/320) * horizontal` km on the real sphere. 50 km runs
@@ -739,26 +741,24 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   with the radius inside the clamps. (At 50 km the largest mass is 40.8% of the land; the 100 km
   three-seed tests below hold 4..=8 continents and the largest at most 44%.)
 - **Small features stay metric.** Trees (at most 42 m high, 12.5 m wide), Caves (tubes at most
-  3.6 m in radius, 300 m deep), strata (48 m thick), river widths (0.45 m × sqrt(texels); 5 to
-  113 m) and Formations keep their metres at every radius; a test holds a Cave's width, a
-  stratum's 48 m and a Plant's 42 m at 50 and 200 km. The world map's texel follows the radius as
-  ADR 0015 says: about 38 m at 50 km, 77 m at 100 km and 153 m at 200 km at 2048² a face.
-  Anything tuned in texels rather than metres was checked and is unchanged: the river threshold
-  (drainage 112, 128 texels), `WALL_REACH` (10 texels) and the erosion's 17 + 3 passes are in map
-  texels, so their metric area changes with the radius; they are listed on the PR's follow-up
-  list rather than silently retuned here.
-- **The scene's sizing constants.** `BRICKS_PER_D0_SQUARED` goes 3.25 → **3.45** (its limit
-  4.3125): the 40 km test fixture's ground measures 4.251 bricks per d0² in the stepped bench
-  (it was 3.91 on the old fixture). `WORDS_PER_BRICK` stays 30 (measured 34.038, limit 37.5) and
-  the other two checks pass.
-- **The Spawn is the best spot the seed offers (#296 as a preference).** #296's rules are scored
-  weights, not requirements (`Planet::spawn_report`): a range in sight (32), temperate Biome (16),
-  valley or plains family (8), 20 to 300 m height (4), gentle 20 m ring (8), dry ring (4), clear of
-  Caves (4), clear of added Formations (4), far from a volcano (2); the best of 512 seeded tries is
-  taken (cheaply sorted to 32, ties by the least rough texel and earliest try), and a lattice
-  fallback gives a Spawn when there is no land among the tries. No land is reshaped and no seed is
-  rerolled; every tested seed and radius gives a Spawn. The pinned client seed's report is on the
-  PR.
+  3.6 m in radius, 300 m deep), strata (48 m thick), river widths and Formations keep their metres
+  at every radius. The river threshold is a catchment area ([`rivers::THRESHOLD_KM2`], 6.54498
+  km², 128 texels of the old 245 m map) and its width `1.99005 m × sqrt(catchment km²)`, so the
+  same catchment gives the same river at every radius and map size; `WALL_REACH_M` is 2 454.4 m,
+  converted to texels of each map; the erosion's 17 + 3 passes are still in
+  texels and are on the follow-up list. `tests/landscape.rs` measures a real stratum boundary
+  (48 m), a river's width against its drainage, a Cave's tube, a Plant and a Formation at 50 and
+  200 km. The world map's texel is about 38 m at 50 km, 77 m at 100 km and 153 m at 200 km at 2048²
+  a face.
+- **The scene's sizing constants.** `BRICKS_PER_D0_SQUARED` stays 3.25 (limit 4.06) for the real
+  Planet; with the 40 km test fixture back on main's ground the stepped bench measures its old
+  value again and passes under that limit. `WORDS_PER_BRICK` stays 30 and the refs and streamed
+  checks pass. The 4090's full-size run sets the real Planet's constant from
+  `streaming.sizing.measured.bricks_per_d0_squared`.
+- **The Spawn search is #415's.** Per the #397 review, this branch keeps main's Spawn search and
+  the radius curves; #415 (#296, the Spawn valley) owns the scored preferences and merges before
+  this one, and this branch keeps its search when merged. The pinned seed and radius still give a
+  Spawn on every map, and the radius-dependent terrain features are ours.
 - **Budgets at 200 km.** The Guard stays at level 13 through 17 (`GUARD_FIRST` 13): measured with
   `guard_size` on a 512² map, level 13 at 200 km is 158 398 bricks, 17.7 MiB payload (20.1 MiB
   with handles) and 5.2 s on the loaded 12-thread dev box; at 100 km it is 38 657 bricks, 4.5 MiB
@@ -767,12 +767,29 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   4 200 km; level 16's floor is 3 368 km and level 17's 6 736 km, so 17 levels stop short and 18
   are needed, no more. A smaller Planet uses the same levels or fewer; the 512² map build at 50, 100
   and 200 km takes 7.36, 6.62 and 6.99 s on 12 threads (table in `docs/measurements.md`).
+- **The air scales with the Planet.** `Atmosphere::at_radius` scales the shell's top and scale
+  heights, the ozone layer and the scattering coefficients inversely, and the tint's haze by the
+  inverse root of the radius, so the halo from orbit, sunset reddening and horizon haze stay the
+  approved 320 km look from 50 to 200 km. `Tracer::set_planet_radius` (used by the client,
+  benches, look-dev and the frame flythrough) sets the air's ground sphere with the Planet's;
+  `set_ground_level` remains the local ground height for test patches. Atmosphere goldens were
+  regenerated; the sunset reddening tests are back to the 2.0× and 1.5× bounds.
+- **The terrain look board (#397 review):** behind the dev-only `BHAYANAK_TERRAIN_LOOK`
+  environment variable (default A; the cache key includes it) the landform has variants A (as now,
+  heights unchanged), B (heights scaled by 0.3007 to match the 320 km median slope), C (heights ×
+  sqrt(r/320 km)), D (heights unchanged and relief features run at the Planet's own radius, so
+  their widths stay metric) and REF320 (main's 320 km reference). The board, its singles and the
+  slope numbers are under `docs/pr/425/`.
+- **The world-map cache file is keyed by seed and radius** (`world-map-{seed}-{radius}.bin`), so a
+  200 km run cannot overwrite the pinned 100 km map; the header's build key also includes the
+  generator, map size and build params.
 - **Generator version 24 (provisional; the generator PRs open beside it are #413, #415 and #416,
-  which renumber it if they merge first).** Every golden moved on purpose: the world map hashes at the test radius, home 100 km,
-  50 and 200 km; the Planet, coarse, cave, region, crystal, plant and cover goldens (new sites on
-  the 100 km map); the streaming counts golden and its speed-scale-off twin; the sim walk golden;
-  the look-dev shots and sites; the client landscape/crystal and render atmosphere/cloud/planet/
-  water goldens. `docs/terrain.md` and `docs/measurements.md` record the numbers.
+  which renumber it if they merge first).** Goldens were regenerated on purpose: the world map
+  hashes at the test radius (now main's), home 100 km, 50 and 200 km; the Planet, coarse and
+  region goldens now include the core edge, coast, deep sea floor, cave chambers, Biome border
+  and coarse river and lake water; the plant and cover goldens follow the metric river rule; the
+  look-dev shots and sites; the client landscape goldens and render goldens. `docs/terrain.md` and
+  `docs/measurements.md` record the numbers.
 
 ## The terrain wave: a finer map, Provinces, strata, ice and gullies (2026-12-16, ADR 0016)
 
@@ -785,7 +802,7 @@ The wave lands **after #397** (the 100 km Planet) and **before the showcase**. E
 - **4096² texels a face on every machine**: 38 m a texel at 100 km, 19 m at 50 km, 77 m at 200 km. The terrain must be the same on every machine, so the size cannot shrink on a small one.
 - **The cache is memory-mapped** (about 1.6 GB on disk). A process keeps the pages it reads resident; a low-end machine holds the part near the player, not the whole map. Nothing else holds a second copy of the map's fields.
 - **A new save shows a progress screen** while the map builds: about 80 s at 12 threads and about 160 s on the low-end profile (estimates, about 4× today's; the ticket measures them). Every stage stays parallel in fixed pieces and sized from `machine`; the map hash is the same at 1, 4 and all threads.
-- Everything tuned in texels (the warp's reach, `WALL_REACH`, river heads in texels, the Spawn's lattice) is re-stated in metres or re-checked at the new size.
+- Everything tuned in texels (the warp's reach, `WALL_REACH_M`, river heads in texels, the Spawn's lattice) is re-stated in metres or re-checked at the new size.
 
 ### Provinces
 
@@ -825,7 +842,7 @@ The wave lands **after #397** (the 100 km Planet) and **before the showcase**. E
 ### The look gate
 
 - **One look-dev place for each Province kind** (an alpine valley, a fjord, a canyon, a lowland river, karst towers, a coastal range, badlands, a moor) on the local look board. You judge them by eye, with Sprez's frames as a mood reference, not a copy. The numbers are recorded beside them: the share of land over 30 and 45 degrees, the valley spacing, the lakes and the Glaciers' area.
-- The hard floors apply as always (holes, stalls and out-of-memory, determinism, a graceful low end, the scene under 704 MiB, Primary's FLIP at most 0.05).
+- The hard floors apply as always (holes, stalls and out-of-memory, determinism, a graceful low end, the scene under 4 GiB on the 4090 and 512 MiB on the low-end profile, Primary's FLIP at most 0.05).
 
 ### Tickets (filed 2026-12-16)
 

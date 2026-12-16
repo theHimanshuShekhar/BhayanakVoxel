@@ -686,8 +686,9 @@ dev box, Ryzen 7 5700G, 16 GB, unless the row says low-end; the 4090's own numbe
 `world_map::scaling::Scaling`: at radius `u = r_km / 100`,
 `horizontal = clamp(sqrt(u), 0.75, 1.35)` (the landform model's km sizes; feature sphere 320 km at
 100 km), `height = clamp(u^0.75, 0.60, 1.15)` (peaks and trenches), `climate = clamp(u^0.25, 0.90,
-1.10)` (the sine of latitude the Climate's bands read). All three are 1 at the home 100 km radius.
-The curves and clamps are drawn in `docs/perf/397/radius-curves.png`.
+1.10)` (the sine of latitude the Climate's bands read). All three are 1 at the home 100 km radius and the identity below 50 km (the 40 km
+test fixture is main's ground). The curves and clamps are drawn in
+`docs/perf/397/radius-curves.png`.
 
 Measured on the pinned seed `3030886828` on 512² maps (land masses of at least 1.5% of the Planet's
 area; climate band means of sea-level temperature):
@@ -731,22 +732,21 @@ another on the shared box (load about 30), same seed `0xB4A7A9AC`:
 | 100 km | 6.62 s | 2.18 s | 0.90 s | 1.97 s | 73 MiB |
 | 200 km | 6.99 s | 2.69 s | 0.77 s | 1.61 s | 74 MiB |
 
-The 512² map is the radius-table size; the radii's content hashes are `0xc957be351d0451bb`,
-`0x0e8199d624874090` and `0x40c3b2c41fa90745`. The 2048² maps are made by `client map-build` and
-read from the cache at launch.
+The 512² map is the radius-table size; its content hashes after the review round are 50 km
+`0xeac7ef2bb2d743bc`, 100 km `0xb0ec98f310636959` and 200 km `0x6bfdf8770c383dee`. The 2048² maps
+are made by `client map-build` and read from the cache at launch, each keyed by seed and radius.
 
-**The Spawn** (`gen_cost`'s report on the pinned seed `0xB4A7A9AC` = `3030886828`, 100 km, the
-2048² map): face 0 texel `[1795, 1826]`, direction `(0.7059, 0.5133, -0.4881)`, **469.2 m**
-above the sea, **Meadow**, rough 61, score **78/82**: temperate, valley/plains, range in sight
-20 061.9 m, gentle, dry, clear of caves, clear of formations, far from volcano; the height band
-(20–100 m) is the one preference it does not meet. Every tested seed and radius is given a
-Spawn; the scoring is a preference, not a reshaped coast or a rerolled seed.
+**The Spawn** is main's search until #415 (#296, the Spawn valley) merges, as the #397 review
+asked; #415 owns the scored preferences and caches the Spawn. The pinned seed and radius still
+give a Spawn on every map. `gen_cost` reports the Spawn's place, height, Biome and roughness (no
+score, since the search is main's); the 4090's quiet-box run re-records it.
 
 **The generator's cost** (`gen_cost --seed 3030886828 --stride 32 --runs 3 --json`, one thread,
 2048² map, the same shared box at a load of 25 to 35; every 32nd brick of each set, wall and CPU
-medians in µs a brick; the brick counts are of the whole set). Recorded, not gated until after
-the showcase; the 4090's quiet-box run is the orchestrator's, and the load makes the absolute
-figure (and even the CPU figure through the shared cores) higher than a quiet one:
+medians in µs a brick; the brick counts are of the whole set). Measured before the review's
+metric-river map change; recorded, not gated until after the showcase. The 4090's quiet-box run
+is the orchestrator's, and the load makes the absolute figure (and even the CPU figure through the
+shared cores) higher than a quiet one:
 
 | set | bricks | wall µs | CPU µs | bounds-decided |
 |---|---|---|---|---|

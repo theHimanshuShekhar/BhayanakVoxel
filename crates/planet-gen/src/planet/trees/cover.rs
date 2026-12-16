@@ -425,12 +425,12 @@ mod tests {
         // no cover; the Boreal valley 364 a hectare and the Lush valley 441 measured, 600 and 550 before.)
         for (name, least, most) in [
             ("Meadow", 900.0, 1900.0),
-            ("Temperate forest", 600.0, 1600.0),
+            ("Temperate forest", 600.0, 1300.0),
             ("Savanna", 800.0, 1800.0),
             ("Jungle", 850.0, 1900.0),
             ("Boreal valley", 300.0, 1300.0),
             ("Lush valley", 300.0, 1300.0),
-            ("Wetlands", 350.0, 1200.0),
+            ("Wetlands", 350.0, 900.0),
             ("Desert dunes", 20.0, 200.0),
         ] {
             let d = per_ha(name);

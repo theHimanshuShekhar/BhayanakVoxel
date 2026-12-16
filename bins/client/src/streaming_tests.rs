@@ -521,13 +521,12 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     // The counts are those of the test Planet's ground of generator 15 (the stand's levels 1 to 3 are 1512, 1587 and 1566 and the walk's level 3 is 1538 with the bounds of the lattice box and the expansion, 1513, 1588, 1568 and 1539 before them: the region's extent is from the bounds of the ring's heights, which are tighter, and the Voxels of every non-uniform brick are the same, #295; the gradient octaves and the ridged layer of #295, which move the counts of levels 0 to 9 and leave those from level 10 up; before it generator 14's blended Biomes, #294; of generator 13: the climate and the Biome table of #293 change most levels, and the Spawn is another, clear of water now (its Spawn's counts moved again with it); before it, generator 11's rivers and lakes of #292 change one brick of the stand at level 6, 1636 to 1635, where the coarse tint and the carved gorge move a Voxel's solidity or a bound; the walk's levels 5 and 6, 1574 and 1613, are 1573 and 1612; that was the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
-    // #397's 100 km test ground (generator 24) remade these from the generator-15 values.
     const STANDING: [usize; LEVELS] = [
-        1414, 1641, 1612, 1602, 1735, 1905, 1734, 1666, 1614, 1623, 1766, 1565, 1531, 1504, 425, 0,
+        1357, 1512, 1587, 1566, 1572, 1532, 1540, 1570, 1552, 1554, 1670, 1568, 1521, 1545, 417, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1939, 1599, 1565, 1588, 1798, 1908, 1766, 1659, 1614, 1623, 1766, 1565, 1531, 1504, 425, 0,
+        1881, 1547, 1492, 1538, 1545, 1575, 1607, 1576, 1549, 1554, 1670, 1568, 1521, 1545, 417, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -6049,16 +6048,15 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 
 /// What the stepped run draws at `place` at the floor and at the ceiling, pinned: a change of one
 /// of these is a change of what is made and drawn beside water, and is made on purpose (with the
-/// stepped streaming golden, `docs/agents/benchmarking.md`). The values are #397's 100 km test
-/// Planet (the ground and Spawn of generator 24).
+/// stepped streaming golden, `docs/agents/benchmarking.md`).
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
-        (Place::Lake, 2) => 10498981074926964324,
-        (Place::Lake, 8) => 4961349170611726351,
-        (Place::River, 2) => 1924474711985809677,
-        (Place::River, 8) => 13834437496169402613,
-        (Place::Sea, 2) => 2198873662905446930,
-        (Place::Sea, 8) => 9535654055841475940,
+        (Place::Lake, 2) => 7075153703874230130,
+        (Place::Lake, 8) => 4783677602981163989,
+        (Place::River, 2) => 13342142780175503732,
+        (Place::River, 8) => 17309035076208726189,
+        (Place::Sea, 2) => 379501700557840531,
+        (Place::Sea, 8) => 1509142930769432675,
         _ => unreachable!("{place:?} {metres}"),
     }
 }

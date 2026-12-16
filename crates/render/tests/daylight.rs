@@ -645,13 +645,12 @@ fn assert_handoff_is_dark(from: f64, to: f64, name: &str) {
     for key in [before, after] {
         assert!(key.2 < 5e-4, "{name}: the key at the swap is {}", key.2);
     }
-    // No step of its light, anywhere in the window, is more than what a smooth fade makes. On
-    // the 100 km home Planet's thicker air shell the fade at the handoff is 0.00057.
+    // No step of its light, anywhere in the window, is more than what a smooth fade makes.
     let step = keys
         .windows(2)
         .map(|w| (w[1].2 - w[0].2).abs())
         .fold(0.0f32, f32::max);
-    assert!(step < 1e-3, "{name}: the key's light steps by {step}");
+    assert!(step < 5e-4, "{name}: the key's light steps by {step}");
 }
 
 #[test]

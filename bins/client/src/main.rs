@@ -108,9 +108,13 @@ impl PlanetFlags {
                         planet_gen::world_map::MAX_RADIUS_KM,
                     );
                     if !(lo..=hi).contains(&km) {
-                        return Err(format!(
-                            "--radius-km {km} is outside the 50 to 200 km a Planet can be"
-                        ));
+                        let reference = std::env::var(planet_gen::world_map::scaling::LOOK_ENV)
+                            .is_ok_and(|v| v.eq_ignore_ascii_case("REF320"));
+                        if !(reference && km == 320) {
+                            return Err(format!(
+                                "--radius-km {km} is outside the 50 to 200 km a Planet can be"
+                            ));
+                        }
                     }
                     flags.radius_km = Some(km);
                 }
@@ -367,7 +371,7 @@ const HEADROOM: f64 = 1.25;
 ///
 /// Checked against `streaming.sizing.measured.bricks_per_d0_squared` of the bench report (`client
 /// bench --streaming`): the bricks drawn at the levels below the Guard on the test Planet when its
-/// resident set is complete, per `d0` squared. It must not be over this times [`HEADROOM`], 4.31.
+/// resident set is complete, per `d0` squared. It must not be over this times [`HEADROOM`], 4.06.
 ///
 /// That is not 1.25 times what the constant counted: it counted the Guard's 178 000 bricks, which
 /// the measurement leaves out (they do not scale with `d0`), so the like-for-like value at full
@@ -385,12 +389,7 @@ const HEADROOM: f64 = 1.25;
 /// 4% under what the test Planet measures; the limit is 4.06. It is an estimate for the 320 km
 /// Planet, whose ground is not as steep a share of its bricks, until the full-size run measures
 /// it there (`streaming.sizing.measured.bricks_per_d0_squared` of the 4090's real-time run).
-///
-/// #397 (the 100 km home Planet and 50–200 km radii): the test Planet's ground on the 40 km
-/// fixture measures **4.251** bricks per `d0` squared, over the old limit of 4.0625. The constant
-/// is 3.45 (6% over 3.25), its limit 4.3125, 1.4% over what is measured; the 4090's real-time
-/// run measures the home 100 km and 200 km Planets against it.
-const BRICKS_PER_D0_SQUARED: f64 = 3.45;
+const BRICKS_PER_D0_SQUARED: f64 = 3.25;
 /// Words of `brick_refs` and of `bricks` per brick drawn when the resident set was complete: 3.44
 /// million and 117.6 million words of them. The scene's first reservation, 28 words a brick and a
 /// tenth over, ran out 3.09 million bricks into the fill at 10 cm: the 10.4 s frame of #119 was
@@ -428,7 +427,7 @@ const REFS_PER_BRICK: f64 = 1.0;
 ///
 /// #380 (the sparse brick index): the test Planet's complete resident set measures **33.973**
 /// words a brick (`streaming.sizing.measured.words_per_brick` of the stepped run), down from
-/// 45.3 for the same bricks (#397's test ground measures 34.038). Scaling the full-size Planet's 38.6 by that ratio
+/// 45.3 for the same bricks. Scaling the full-size Planet's 38.6 by that ratio
 /// gives about 28.95, so the constant is **30.0** (about 4% over the estimate, and the limit,
 /// 37.5, 10% over the test Planet): the scene's first reservation and the GPU's bricks buffer
 /// shrink by 23% for the same bands, so a 4 GB card gains the memory.
@@ -1432,7 +1431,7 @@ impl App {
         }
         if let Some(renderer) = &mut self.renderer {
             // The atmosphere measures the camera's height from the Planet's sea level.
-            renderer.set_ground_level(f64::from(self.planet.radius));
+            renderer.set_planet_radius(f64::from(self.planet.radius));
             // The clouds take about 8% of a frame at the display's rate, under the player's cap.
             renderer.set_cloud_quality(self.settings.cloud_quality.quality());
         }
@@ -1468,7 +1467,7 @@ impl App {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_scene(&loaded.scene)?;
                     // The atmosphere measures the camera's height from this Planet's sea level.
-                    renderer.set_ground_level(loaded.sea);
+                    renderer.set_planet_radius(loaded.sea);
                     // The Planet's first hardware build can fall back too (#271).
                     if let Some(note) = renderer.rt_note() {
                         eprintln!("ray tracing: {note}");

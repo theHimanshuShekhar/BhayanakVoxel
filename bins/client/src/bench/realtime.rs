@@ -3751,7 +3751,7 @@ fn run_once(
         render::Denoise::Full
     });
     // The atmosphere measures the camera's height from the Planet's sea level.
-    gpu.set_ground_level(f64::from(if full {
+    gpu.set_planet_radius(f64::from(if full {
         crate::tool_planet().radius
     } else {
         TEST_RADIUS

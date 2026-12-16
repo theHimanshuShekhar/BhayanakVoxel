@@ -125,17 +125,17 @@ fn folder(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     base.map(|b| b.join("bhayanakvoxel"))
 }
 
-/// The file of the map of `seed` in `dir`: one file for each seed, overwritten when its key
-/// changes.
-pub fn path_in(dir: &Path, seed: u64) -> PathBuf {
-    dir.join(format!("world-map-{seed:016x}.bin"))
+/// The file of the map of `seed` at `radius` in `dir`: one file for each seed and radius, so a
+/// 200 km run cannot overwrite a 100 km map of the same seed.
+pub fn path_in(dir: &Path, seed: u64, radius: i32) -> PathBuf {
+    dir.join(format!("world-map-{seed:016x}-{radius:08x}.bin"))
 }
 
 /// A hash of the main numbers the build is made from (the noise's cells, the share of the ocean,
 /// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 17] = [
+    let numbers: [u64; 18] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
         landform::OCEAN_SHARE.to_bits(),
@@ -156,6 +156,8 @@ pub fn params_hash() -> u64 {
         crate::biomes::choice_key(),
         // #383: the preset of the relief's drama and every number of it.
         drama::key(),
+        // #397 review: the dev-only terrain look variant, so its maps do not use the shipping keys.
+        u64::from(scaling::terrain_look().key()),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }
@@ -304,7 +306,7 @@ pub fn load_on(
     size: u32,
     radius: i32,
 ) -> Result<WorldMap, Miss> {
-    let path = path_in(dir, seed);
+    let path = path_in(dir, seed, radius);
     let map = read(threads, &path, seed, size, radius)?;
     // A hit is a use: the folder keeps the maps used last ([`MOST_MAPS`]). It costs nothing if the
     // file cannot be touched.
@@ -403,7 +405,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     if bad {
         return Err(corrupt("has a texel that cannot be"));
     }
-    let (river, wet) = super::derived_water(size, &texels, machine::threads());
+    let (river, wet) = super::derived_water(size, radius, &texels, threads);
     Ok(WorldMap {
         uid: super::next_uid(),
         seed,
@@ -431,7 +433,7 @@ pub fn store_on(threads: usize, dir: &Path, map: &WorldMap) -> io::Result<()> {
     // (`WorldMap::with_drama`) would be filed under the wrong key.
     debug_assert_eq!(map.drama(), drama::current());
     fs::create_dir_all(dir)?;
-    let path = path_in(dir, map.seed);
+    let path = path_in(dir, map.seed, map.radius);
     let temporary = path.with_extension(format!("tmp{}", std::process::id()));
     let written = (|| {
         let mut out = BufWriter::with_capacity(1 << 20, File::create(&temporary)?);

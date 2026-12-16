@@ -6,7 +6,9 @@
 
 use brick_store::{VOXELS_PER_METRE, VoxelCoord};
 use planet_gen::biomes;
-use planet_gen::planet::{ICE, Planet, WATER};
+use planet_gen::formation::spire::Spires;
+use planet_gen::formation::{Context, Ground, Shape};
+use planet_gen::planet::{ICE, Planet, WATER, tangents};
 use planet_gen::world_map::{
     ELEVATION_UNITS_PER_METRE, Family, SEA_LEVEL, Scaling, TEST_RADIUS, WORLD_RADIUS, WorldMap,
 };
@@ -81,8 +83,14 @@ fn the_radius_scales_are_clamped_gentle_curves_and_unit_at_the_home_planet() {
     assert!((a.horizontal - 0.75).abs() < 1e-9 && (b.horizontal - 1.35).abs() < 1e-9);
     assert!((a.height - 0.60).abs() < 1e-9 && (b.height - 1.15).abs() < 1e-9);
     assert!((a.climate - 0.90).abs() < 1e-9 && (b.climate - 1.10).abs() < 1e-9);
-    // Beyond the 50-200 km range the clamps hold, so the generator never sees a wilder scale.
-    for (km, want) in [(1.0, a), (1000.0, b)] {
+    // Below 50 km the curves are the identity so the 40 km test fixture is main's ground; above
+    // 200 km the upper clamps hold, so the generator never sees a wilder scale.
+    let identity = Scaling {
+        horizontal: 1.0,
+        height: 1.0,
+        climate: 1.0,
+    };
+    for (km, want) in [(40.0, identity), (1.0, identity), (1000.0, b)] {
         let s = Scaling::for_radius_km(km);
         assert_eq!(s, want, "{km} km");
     }
@@ -712,11 +720,187 @@ fn the_climates_latitude_bands_scale_with_radius() {
     assert!(poles[0] > poles[1] && poles[1] > poles[2], "{poles:?}");
 }
 
-/// Small features stay metric at 50 and 200 km (#397): a Cave's tube is at most 3.6 m in radius
-/// whatever the Planet's radius, a stratum is 48 m thick, and a Plant is at most 42 m high.
+/// Measures a river that starts in a texel of `map` from the generated Voxels: finds a water
+/// Voxel near the texel (the node is jittered up to a fifth of a texel from its centre), then
+/// scans across the channel's flow at the water's height and returns the contiguous water width
+/// in metres.
+fn measure_river_width(
+    planet: &Planet,
+    face: usize,
+    i: u32,
+    j: u32,
+) -> Option<(f64, f64, u8, usize, u32, u32)> {
+    let map = planet.map();
+    if map.texel(face, i, j).is_ocean()
+        || i == 0
+        || j == 0
+        || i + 1 >= map.size()
+        || j + 1 >= map.size()
+    {
+        return None;
+    }
+    let texel = map.texel(face, i, j);
+    let d = map.texel_direction(face, i, j);
+    let radius_m = f64::from(planet.radius()) / VOXELS_PER_METRE;
+    let tangent = |raw: [f64; 3]| {
+        let l = raw.iter().map(|c| c * c).sum::<f64>().sqrt();
+        raw.map(|c| c / l)
+    };
+    // Measure at the middle of the edge toward the receiver, away from the junction at the node.
+    let (rf, ri, rj) = map.neighbour8(face, i, j, usize::from(texel.receiver))?;
+    let next = map.texel_direction(rf, ri, rj);
+    let mid = tangent(std::array::from_fn(|k| d[k] + next[k]));
+    let (ahead, aside) = tangents(mid);
+    let flow_dir = tangent(std::array::from_fn(|k| next[k] - mid[k]));
+    let across = tangent([
+        mid[1] * flow_dir[2] - mid[2] * flow_dir[1],
+        mid[2] * flow_dir[0] - mid[0] * flow_dir[2],
+        mid[0] * flow_dir[1] - mid[1] * flow_dir[0],
+    ]);
+    let across_a: f64 = (0..3).map(|k| across[k] * ahead[k]).sum();
+    let across_b: f64 = (0..3).map(|k| across[k] * aside[k]).sum();
+    // The probe height just under the water surface the expected width's drop makes.
+    let receiver = map.texel(rf, ri, rj);
+    let width_a = map.river_width_metres(texel.drainage);
+    let width_b = map.river_width_metres(receiver.drainage).max(width_a * 0.9);
+    let width = 0.5 * (width_a + width_b);
+    let depth = (0.6 + 0.14 * (width / 2.0)).min(12.0);
+    let drop = 0.6 * depth + 0.3;
+    let elevation = (texel.elevation_voxels() + receiver.elevation_voxels()) / 2.0;
+    let probe = planet.sea_radius() + elevation - (drop * VOXELS_PER_METRE).max(1.0) + 2.0;
+    let texel_m = radius_m * std::f64::consts::FRAC_PI_2 / f64::from(map.size());
+    let direction = |a: f64, b: f64| {
+        let rad = |m: f64| m / radius_m;
+        let (aa, bb) = (rad(a), rad(b));
+        let u: [f64; 3] = std::array::from_fn(|k| mid[k] + ahead[k] * aa + aside[k] * bb);
+        let l = u.iter().map(|c| c * c).sum::<f64>().sqrt();
+        u.map(|c| c / l)
+    };
+    let sample = |a: f64, b: f64| planet.voxel(along(direction(a, b), probe));
+    // Find the water near the edge's middle: the spline's meander reaches a quarter of a texel
+    // at most, so search a square of 0.4 texels with steps well under the width.
+    let reach_m = 0.4 * texel_m;
+    let step = (width * 0.12).clamp(2.0, 6.0);
+    let n = (reach_m / step).ceil() as i32;
+    let mut found = None;
+    'find: for ay in -n..=n {
+        for ax in -n..=n {
+            if sample(f64::from(ax) * step, f64::from(ay) * step) == Some(WATER) {
+                found = Some((f64::from(ax) * step, f64::from(ay) * step));
+                break 'find;
+            }
+        }
+    }
+    let (fx, fy) = found?;
+    // The water's surface at that point is the highest water Voxel in its column; the cross
+    // section is measured just under it.
+    let found_dir = direction(fx, fy);
+    let mut top = probe;
+    for r in
+        (probe as i32 - 4 * VOXELS_PER_METRE as i32)..=(probe as i32 + 20 * VOXELS_PER_METRE as i32)
+    {
+        if planet.voxel(along(found_dir, f64::from(r))) == Some(WATER) {
+            top = f64::from(r);
+        }
+    }
+    let surface = top - 1.0;
+    // The water line across the flow through the found point.
+    let reach = width * 1.8 + 4.0;
+    let step = 0.05;
+    let count = (reach / step).ceil() as i32;
+    let mut best = 0i32;
+    let mut run = 0i32;
+    for k in -count..=count {
+        let off = f64::from(k) * step;
+        let u = direction(fx + across_a * off, fy + across_b * off);
+        if planet.voxel(along(u, surface)) == Some(WATER) {
+            run += 1;
+            best = best.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let voxel_width = f64::from(best) * step;
+    let geometry = planet.river_width_at(found_dir)?;
+    let (tf, ti, tj) = map.locate(found_dir);
+    let located = map.texel(tf, ti, tj);
+    (voxel_width > 0.0).then_some((voxel_width, geometry, located.drainage, tf, ti, tj))
+}
+
+/// Finds a land spire on `planet` and measures its real height along its axis and its width across
+/// at mid-height from the voxel grid, in metres.
+fn measure_formation(planet: &Planet) -> Option<(f64, f64)> {
+    fn on_land(ground: &Ground<'_>, _: &'static str) -> f64 {
+        f64::from(u8::from(
+            ground.texel.elevation >= 0 && ground.texel.family != Family::Ocean,
+        ))
+    }
+    let map = planet.map();
+    let kind = Spires::land().with_rule(on_land);
+    let context = Context {
+        map,
+        planet: 0x0005_ca1e,
+        kind: 0,
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut spire = None;
+    'scan: for face in 0..6 {
+        for j in (0..map.size()).step_by(2) {
+            for i in (0..map.size()).step_by(2) {
+                let d = map.texel_direction(face, i, j);
+                let r = planet.sea_radius() + map.elevation_at(d);
+                let cell = kind.cell_of(d.map(|c| c * r));
+                if !seen.insert(cell) {
+                    continue;
+                }
+                let found = kind.spires_of(context, cell);
+                if let Some(first) = found.first() {
+                    spire = Some(**first);
+                    break 'scan;
+                }
+            }
+        }
+    }
+    let spire = spire?;
+    let up = spire.up;
+    let (ahead, _) = tangents(up);
+    let covers = |t: f64, side: f64| {
+        let p: [f64; 3] = std::array::from_fn(|k| spire.anchor[k] + up[k] * t + ahead[k] * side);
+        spire.covers_sized(map.seed(), p, 1.0, &mut None)
+    };
+    // Top above the ground along the axis, in metres (the spire sinks into the ground below it).
+    let mut top = 0.0f64;
+    let vpm = VOXELS_PER_METRE;
+    for k in 0..=(320.0 * vpm) as i32 {
+        let t = f64::from(k) / vpm;
+        if covers(t * vpm, 0.0) {
+            top = t;
+        }
+    }
+    let mid = top * 0.5 * vpm;
+    let mut lo = 0.0f64;
+    let mut hi = 0.0f64;
+    let reach = 64.0 * vpm;
+    for k in 0..=(reach / 0.5) as i32 {
+        let step = f64::from(k) * 0.5;
+        if covers(mid, step) {
+            hi = hi.max(step);
+        }
+        if covers(mid, -step) {
+            lo = lo.min(-step);
+        }
+    }
+    let height = top;
+    let width = (hi - lo) / vpm;
+    (height > 0.0 && width > 0.0).then_some((height, width))
+}
+
+/// Small features stay metric at 50 and 200 km (#397): the test measures real ones from the
+/// generated Voxels: a Cave tube's radius, a stratum's depth boundary in a column, a river's water
+/// width against its catchment, a Plant's height and a standing Formation's height and width.
 #[test]
 fn small_features_stay_metric_at_50_and_200_km() {
-    use planet_gen::planet::{DEEP_ROCK, PLANT_UP_REACH, STRATA_DEPTH};
+    use planet_gen::planet::{DEEP_ROCK, PLANT_UP_REACH};
     const TREE_REACH: f64 = 42.0;
     const CAVE_RADIUS: f64 = 3.6;
     for km in [50u32, 200] {
@@ -739,11 +923,12 @@ fn small_features_stay_metric_at_50_and_200_km() {
                 tube.ra.max(tube.rb)
             );
         }
-        // A stratum: find a land column (near the Spawn and around the map) where the ground is
-        // solid at 44 m and deep rock has begun by 50 m below the surface. The depth is the metre
-        // thickness of the strata, whatever the radius: 48 m.
+        // A stratum: find land columns where the ground is solid at 44 m and deep rock has begun
+        // by 48.5 m, then actually find the Voxel depth where the first deep rock begins and hold
+        // it to the 48 m stratum.
         let sea = planet.sea_radius();
         let mut strata_checked = 0;
+        let mut strata_sum = 0.0;
         let mut directions = vec![up];
         for face in 0..6 {
             for j in (0..planet.map().size()).step_by(16) {
@@ -767,18 +952,62 @@ fn small_features_stay_metric_at_50_and_200_km() {
             };
             let (upper, deep) = (at(44.0), at(48.5));
             if deep == Some(DEEP_ROCK) && upper.is_some() && upper != Some(DEEP_ROCK) {
-                strata_checked += 1;
-                assert_eq!(
-                    STRATA_DEPTH,
-                    (48.0 * VOXELS_PER_METRE) as i32,
-                    "{km} km: the strata depth changed"
+                let first_deep = (0..=80 * VOXELS_PER_METRE as i32).find(|&k| {
+                    let r = sea + h - f64::from(k);
+                    planet.voxel(along(direction, r)) == Some(DEEP_ROCK)
+                });
+                let measured =
+                    f64::from(first_deep.expect("deep rock at 48.5 m")) / VOXELS_PER_METRE;
+                assert!(
+                    (46.5..=49.5).contains(&measured),
+                    "{km} km: the first deep rock is at {measured} m, not about 48 m"
                 );
+                strata_checked += 1;
+                strata_sum += measured;
             }
             if strata_checked >= 3 {
                 break;
             }
         }
         assert!(strata_checked > 0, "{km} km: no clear strata column found");
+        eprintln!(
+            "{km} km: strata boundary at {:.2} m over {strata_checked} columns",
+            strata_sum / strata_checked as f64
+        );
+        // A real river of the map: its measured water width against the width its drainage area
+        // gives, in metres, at both radii.
+        let map = planet.map();
+        let mut river = None;
+        for face in 0..6 {
+            for j in 1..map.size() - 1 {
+                for i in 1..map.size() - 1 {
+                    let t = map.texel(face, i, j);
+                    if t.is_ocean()
+                        || t.lake != planet_gen::world_map::NO_LAKE
+                        || t.drainage < map.river_threshold()
+                        || t.receiver == planet_gen::world_map::NO_RECEIVER
+                    {
+                        continue;
+                    }
+                    if river.is_none_or(|(_, _, _, best): (usize, u32, u32, u8)| t.drainage > best)
+                    {
+                        river = Some((face, i, j, t.drainage));
+                    }
+                }
+            }
+        }
+        let (face, i, j, _) = river.expect("a river on the map");
+        let (voxel_width, width, drainage, lf, li, lj) = measure_river_width(&planet, face, i, j)
+            .unwrap_or_else(|| panic!("{km} km: no river water found near face {face} {i},{j}"));
+        let expected = map.river_width_metres(drainage);
+        eprintln!(
+            "{km} km: river at face {lf} {li},{lj} drainage {drainage}: voxel cross-section {voxel_width:.2} m, channel width {width:.2} m, formula {expected:.2} m"
+        );
+        assert!(voxel_width > 0.5, "{km} km: no water width measured");
+        assert!(
+            (width - expected).abs() <= expected * 0.35 + 0.5,
+            "{km} km: river channel width {width} m against {expected} m"
+        );
         // A Plant: the trees near the Spawn are metric: no tree is taller than 42 m or wider than
         // 12.5 m; the box is searched in growing rings so a sparse Biome still has one.
         let mut sites = Vec::new();
@@ -804,6 +1033,22 @@ fn small_features_stay_metric_at_50_and_200_km() {
             tallest >= 4.0 * VOXELS_PER_METRE,
             "{km} km: the tallest Plant is only {:.1} m",
             tallest / VOXELS_PER_METRE
+        );
+        // A real standing Formation: the height and width measured from the Spire's own cover.
+        let (height, width) = measure_formation(&planet)
+            .unwrap_or_else(|| panic!("{km} km: no standing Formation on the map"));
+        eprintln!("{km} km: Formation {height:.1} m tall, {width:.1} m across");
+        assert!(
+            (15.0..=250.0).contains(&height),
+            "{km} km: Formation height {height} m"
+        );
+        assert!(
+            (0.5..=120.0).contains(&width),
+            "{km} km: Formation width {width} m"
+        );
+        assert!(
+            (2.0..=14.0).contains(&(height / width)),
+            "{km} km: Formation {height} m tall and {width} m wide"
         );
     }
 }

@@ -35,6 +35,16 @@ use crate::bench::write_png;
 /// Voxels round a shot's place that the level 0 ring holds: 30 m.
 pub(super) const RING: i32 = (30.0 * VOXELS_PER_METRE) as i32;
 
+/// The ring radius for this run: [`RING`], unless the dev-only `BHAYANAK_LOOKDEV_RING_M` asks for
+/// another (the terrain board's quick pictures: the full 30 m ring is slow on the new steep home
+/// ground, and the board only needs the near foreground).
+pub(super) fn ring() -> i32 {
+    std::env::var("BHAYANAK_LOOKDEV_RING_M")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .map_or(RING, |m| (m.max(1.0) * VOXELS_PER_METRE) as i32)
+}
+
 /// The sun's elevation in a shot's own frame, in degrees (hero light B's).
 const SUN_ELEVATION: f64 = 8.0;
 /// The sun's angle from the shot's forward, in degrees, to the same side as the prototype's: the
@@ -720,11 +730,11 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         // bricks (it took 461 s to make the first shot's, after #290 moved the test Planet's
         // sea), so the short run's ring is the test Planet's Spawn, as every other test's is.
         let ring_at = if options.short {
-            planet.spawn(RING)
+            planet.spawn(ring())
         } else {
             site
         };
-        let mut store = planet.crust_around(ring_at, RING, crate::RING_LEVELS - 1);
+        let mut store = planet.crust_around(ring_at, ring(), crate::RING_LEVELS - 1);
         crate::loader::hold_guard(&mut store, &planet, guard_first);
         let written = place_stamps(&mut store, shot);
         let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
@@ -751,7 +761,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             versus: Vec::new(),
             strip: Vec::new(),
         };
-        gpu.set_ground_level(ground_level);
+        gpu.set_planet_radius(ground_level);
         // The clouds draw at the machine's ceiling, as a kept picture must: the controller adapts to
         // this run's timings, and a contact sheet does not follow them (#337).
         gpu.pin_cloud_tier_to_machine();

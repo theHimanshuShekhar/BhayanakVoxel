@@ -21,7 +21,7 @@ impl Dir {
     }
 
     fn file(&self) -> PathBuf {
-        path_in(&self.0, SEED)
+        path_in(&self.0, SEED, TEST_RADIUS)
     }
 }
 
@@ -172,19 +172,30 @@ fn a_file_of_another_key_is_rebuilt_and_written_over() {
     let dir = Dir::new();
     let map = fresh();
     store(&dir.0, &map).unwrap();
-    // The same file asked for another size, another radius and (a file of another seed put where
-    // this seed's is) another seed.
+    // The same file asked for another size, and (a file of another seed put where this seed's is)
+    // another seed; another radius is another file and leaves this one alone.
     assert!(matches!(
         load(&dir.0, SEED, SIZE * 2, TEST_RADIUS),
         Err(Miss::OtherKey(_))
     ));
-    assert!(matches!(
-        load(&dir.0, SEED, SIZE, TEST_RADIUS / 2),
-        Err(Miss::OtherKey(_))
-    ));
+    let other_radius = WorldMap::with_threads(SEED, SIZE, TEST_RADIUS / 2, 4).0;
+    store(&dir.0, &other_radius).unwrap();
+    same(
+        &load(&dir.0, SEED, SIZE, TEST_RADIUS / 2).expect("the other radius is its own file"),
+        &other_radius,
+    );
+    assert!(
+        dir.0
+            .join(format!("world-map-{SEED:016x}-{:08x}.bin", TEST_RADIUS / 2))
+            .exists()
+    );
+    same(
+        &load(&dir.0, SEED, SIZE, TEST_RADIUS).expect("the first radius is still there"),
+        &map,
+    );
     let other = WorldMap::with_threads(SEED + 1, SIZE, TEST_RADIUS, 4).0;
     store(&dir.0, &other).unwrap();
-    fs::rename(path_in(&dir.0, SEED + 1), dir.file()).unwrap();
+    fs::rename(path_in(&dir.0, SEED + 1, TEST_RADIUS), dir.file()).unwrap();
     let launch = load_or_build(Some(&dir.0), SEED, SIZE, TEST_RADIUS, 4);
     assert!(matches!(launch.outcome, Outcome::Built(Miss::OtherKey(_))));
     same(&launch.map, &map);
@@ -368,14 +379,14 @@ fn the_folder_keeps_the_maps_used_last_and_a_hit_is_a_use() {
     let of = |seed: u64| WorldMap::with_threads(seed, SIZE, TEST_RADIUS, 4).0;
     let kept = |last: u64| -> Vec<u64> {
         (1..=last)
-            .filter(|&s| path_in(&dir.0, s).exists())
+            .filter(|&s| path_in(&dir.0, s, TEST_RADIUS).exists())
             .collect()
     };
     // Five seeds' maps, the first the oldest, each a day older than the next.
     for seed in 1..=5 {
         store(&dir.0, &of(seed)).unwrap();
         set_age(
-            &path_in(&dir.0, seed),
+            &path_in(&dir.0, seed, TEST_RADIUS),
             Duration::from_secs((6 - seed) * 86_400),
         );
     }

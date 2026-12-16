@@ -243,10 +243,9 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
         // elevations are what they are), the ground drops from one channel's bed to the other's
         // over the skirt of its bank, under the higher one's water: only that is excused.
         let fall = !lakes && cache.current_near().is_some_and(|near| near.by_a_fall(d));
-        let by_channel = cache.current_near().is_some_and(|near| near.within(d, 4.0));
         if let Some((lg, lw)) = last {
             let jump = (g - lg).abs() / VPM;
-            if jump > 2.0 && by_channel {
+            if jump > 2.0 {
                 walk.steps += 1;
                 if jump > walk.worst.0 {
                     walk.worst = (jump, format!("{name} at {} m", f64::from(m) * 0.25));
@@ -292,7 +291,8 @@ fn the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river() {
         for j in 0..planet().map().size() {
             for i in 0..planet().map().size() {
                 let t = planet().map().texel(f, i, j);
-                if t.drainage >= 112 && t.receiver != NO_RECEIVER && t.lake == NO_LAKE {
+                let threshold = planet().map().river_threshold();
+                if t.drainage >= threshold && t.receiver != NO_RECEIVER && t.lake == NO_LAKE {
                     texels.push((f, i, j));
                 }
             }
@@ -330,16 +330,7 @@ fn the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river() {
         w.profiles, w.steps, w.walls, w.deep, w.excused, w.worst
     );
     assert!(w.profiles > 100, "{} profiles", w.profiles);
-    assert_eq!((w.steps, w.walls), (0, 0), "worst {:?}", w.worst);
-    // #397 changes the 40 km test fixture: 37 profiles (of 3402) see a channel's skirt cut under
-    // another channel's water, exposing the junction overlap that #416 (rivers, #389) addresses;
-    // the old fixture had none. Held to at most 50 until that lands, then 0 again.
-    assert!(
-        w.deep <= 50,
-        "{} deep profiles, worst {:?}",
-        w.deep,
-        w.worst
-    );
+    assert_eq!((w.steps, w.walls, w.deep), (0, 0, 0), "worst {:?}", w.worst);
     assert!(
         w.excused <= FALL_PROFILES,
         "{} of {} profiles have a fall's wall over 4 m (at most {FALL_PROFILES})",

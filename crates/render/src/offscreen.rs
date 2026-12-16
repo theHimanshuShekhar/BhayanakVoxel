@@ -686,6 +686,13 @@ impl Offscreen {
         self.tracer.set_ground_level(voxels);
     }
 
+    /// Sets the Planet's sea radius to `voxels` Voxels and scales the atmosphere's air with it
+    /// (#397): the ground level and the air's top, scale heights and scattering all follow the
+    /// Planet's radius.
+    pub fn set_planet_radius(&mut self, voxels: f64) {
+        self.tracer.set_planet_radius(voxels);
+    }
+
     /// Sets the Weather that the Primary view's clouds draw (#335; [`Weather::Clear`] is the default:
     /// no clouds, no pass). A Planet is needed ([`Offscreen::set_ground_level`]).
     pub fn set_weather(&mut self, weather: crate::clouds::Weather) {

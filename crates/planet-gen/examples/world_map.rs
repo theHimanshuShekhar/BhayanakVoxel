@@ -902,12 +902,13 @@ fn erosion_report(map: &WorldMap) {
         }
         println!("{name}: {total} texels, {heads} heads");
     }
-    // The walls of the channels: the rise to both sides at `WALL_REACH` texels, along four axes, for the texels where
-    // enough drains (what the family's canyons and valleys are judged by).
-    for threshold in [96u8, 112] {
+    // The walls of the channels: the rise to both sides at the wall reach, along four axes, for
+    // the texels where enough drains (what the family's canyons and valleys are judged by).
+    let s = size as usize;
+    let r = planet_gen::world_map::wall_reach(map.radius(), map.size());
+    let threshold = map.river_threshold();
+    for threshold in [threshold.saturating_sub(16), threshold] {
         let mut walls: Vec<i32> = Vec::new();
-        let s = size as usize;
-        let r = planet_gen::world_map::WALL_REACH;
         for k in 0..count {
             let (_, i, j) = split(size, k);
             let (i, j) = (i as usize, j as usize);

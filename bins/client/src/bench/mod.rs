@@ -322,7 +322,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         // too small a thing at the origin to be in view, so every ray is a sky ray, which is the
         // pass's most work (a ray that hits ground is marched less far).
         let sea_level = f64::from(crate::tool_planet().radius);
-        gpu.set_ground_level(sea_level);
+        gpu.set_planet_radius(sea_level);
         match clouds::run(&mut gpu, sea_level, plan.patch, &cloud_budgets) {
             Ok(report) => Some(report),
             Err(e) => {
@@ -698,7 +698,7 @@ fn prepare(gpu: &mut Offscreen, plan: &Plan, time_of_day: Option<f64>) {
     gpu.set_denoise(render::Denoise::Full);
     if !plan.patch {
         // The atmosphere measures the camera's height from the Planet's sea level.
-        gpu.set_ground_level(f64::from(crate::tool_planet().radius));
+        gpu.set_planet_radius(f64::from(crate::tool_planet().radius));
     }
     gpu.set_keep_history(true);
     // `--time-of-day`: the flight is lit by the world clock's sky at that time, stopped there.
@@ -853,7 +853,7 @@ fn run_streaming(
     let mut gpu = Offscreen::with_resolution(resolution, streamer.scene())?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
-    gpu.set_ground_level(f64::from(planet_gen::world_map::TEST_RADIUS));
+    gpu.set_planet_radius(f64::from(planet_gen::world_map::TEST_RADIUS));
     streamer.set_buffer_limit(gpu.buffer_limit_words());
     // A frame is drawn every frame in a measurement, and every tenth in a smoke test, where a
     // software driver takes long to draw one.

@@ -54,6 +54,49 @@ pub const HEIGHT_CLAMP: (f64, f64) = (0.60, 1.15);
 /// The clamp on [`Scaling::climate`].
 pub const CLIMATE_CLAMP: (f64, f64) = (0.90, 1.10);
 
+/// The environment variable that selects a development terrain look (#397 review's A-D board):
+/// unset or `A` is the shipping look, `B` scales the heights to the 320 km median slope, `C`
+/// scales them by `sqrt(r / 320 km)`, `D` keeps the relief features' widths in metres and `REF320`
+/// is main's 320 km reference model. Not a shipped setting and not a default.
+pub const LOOK_ENV: &str = "BHAYANAK_TERRAIN_LOOK";
+
+/// The terrain look variants the board compares (`LOOK_ENV`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerrainLook {
+    A,
+    B,
+    C,
+    D,
+    Ref320,
+}
+
+impl TerrainLook {
+    pub fn key(self) -> u8 {
+        match self {
+            TerrainLook::A => 0,
+            TerrainLook::B => 1,
+            TerrainLook::C => 2,
+            TerrainLook::D => 3,
+            TerrainLook::Ref320 => 4,
+        }
+    }
+}
+
+/// The dev-only terrain look selected by [`LOOK_ENV`] (A when unset).
+pub fn terrain_look() -> TerrainLook {
+    match std::env::var(LOOK_ENV).ok().as_deref() {
+        Some("B") | Some("b") => TerrainLook::B,
+        Some("C") | Some("c") => TerrainLook::C,
+        Some("D") | Some("d") => TerrainLook::D,
+        Some("REF320") | Some("ref320") => TerrainLook::Ref320,
+        _ => TerrainLook::A,
+    }
+}
+
+/// The height multiplier variant B uses at the home radius, tuned so the 100 km map's median
+/// slope matches the 320 km tuning's (see the PR's board).
+pub const B_HEIGHT_MULTIPLIER: f64 = 0.3007;
+
 /// The radius's scales for the three big features. See the module documentation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scaling {
@@ -72,14 +115,37 @@ impl Scaling {
         Scaling::for_radius_km(radius_km)
     }
 
-    /// [`Scaling::of`] for a radius in kilometres.
+    /// [`Scaling::of`] for a radius in kilometres. Below [`MIN_RADIUS_KM`] the scales are all
+    /// exactly 1: that is the test Planet's 40 km fixture, which must stay the ground main had
+    /// before ADR 0015's curves (#397 review).
     pub fn for_radius_km(radius_km: f64) -> Scaling {
+        if radius_km < f64::from(MIN_RADIUS_KM) {
+            return Scaling {
+                horizontal: 1.0,
+                height: 1.0,
+                climate: 1.0,
+            };
+        }
+        let look = terrain_look();
+        if look == TerrainLook::Ref320 {
+            return Scaling {
+                horizontal: 1.0,
+                height: 1.0,
+                climate: 1.0,
+            };
+        }
         let ratio = radius_km / HOME_RADIUS_KM;
         let root2 = ratio.max(0.0).sqrt();
         let root4 = root2.sqrt();
+        let mut height = (root2 * root4).clamp(HEIGHT_CLAMP.0, HEIGHT_CLAMP.1);
+        match look {
+            TerrainLook::B => height *= B_HEIGHT_MULTIPLIER,
+            TerrainLook::C => height *= (radius_km / MODEL_RADIUS_KM).max(0.0).sqrt(),
+            _ => {}
+        }
         Scaling {
             horizontal: root2.clamp(HORIZONTAL_CLAMP.0, HORIZONTAL_CLAMP.1),
-            height: (root2 * root4).clamp(HEIGHT_CLAMP.0, HEIGHT_CLAMP.1),
+            height,
             climate: root4.clamp(CLIMATE_CLAMP.0, CLIMATE_CLAMP.1),
         }
     }
@@ -87,9 +153,27 @@ impl Scaling {
     /// The radius in km the landform model should work in: the tuned sphere scaled by the radius
     /// ratio and divided by the horizontal scale, so every km in the model becomes
     /// `(100 km / 320 km) * horizontal` km on the real sphere. At 100 km it is 320 km and the
-    /// home Planet is the tuned layout.
+    /// home Planet is the tuned layout. Below [`MIN_RADIUS_KM`] it is the radius itself, so the
+    /// 40 km test fixture runs the model on its own sphere as main did.
     pub fn feature_radius_km(&self, radius_km: f64) -> f64 {
+        if radius_km < f64::from(MIN_RADIUS_KM) {
+            return radius_km;
+        }
+        if terrain_look() == TerrainLook::Ref320 {
+            return radius_km;
+        }
         MODEL_RADIUS_KM * (radius_km / HOME_RADIUS_KM) / self.horizontal
+    }
+
+    /// The radius in km the relief features (ranges, hills, canyons, valleys, plateaus and the
+    /// giants) work in: [`Scaling::feature_radius_km`], but variant D keeps their widths in
+    /// metres by running them on the Planet's own radius (#397 review).
+    pub fn relief_radius_km(&self, radius_km: f64) -> f64 {
+        if terrain_look() == TerrainLook::D {
+            radius_km
+        } else {
+            self.feature_radius_km(radius_km)
+        }
     }
 }
 

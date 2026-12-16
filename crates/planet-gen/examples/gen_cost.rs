@@ -522,8 +522,7 @@ fn main() {
     );
     let [highest, coast, river, border, forest, meadow] = fixed_places(&map);
     let planet = Planet::new(map).with_cover_density(options.cover_density);
-    let report = planet.spawn_report(options.reach);
-    let spawn = report.point;
+    let spawn = planet.spawn(options.reach);
     {
         // Where the Spawn is, so that a change of its rule shows in the figures (#293, #397).
         let (face, i, j) = planet.map().locate(spawn);
@@ -538,28 +537,6 @@ fn main() {
                 / f64::from(planet_gen::world_map::ELEVATION_UNITS_PER_METRE),
             planet_gen::biomes::table().get(texel.biome).name,
             texel.rough
-        );
-        println!(
-            "spawn score {}/{}: temperate {}, valley/plains {}, height band {}, range in sight {:?} m, gentle {}, dry {}, clear of caves {}, clear of formations {}, far from volcano {}",
-            report.score,
-            planet_gen::planet::SPAWN_SCORE_RANGE
-                + planet_gen::planet::SPAWN_SCORE_TEMPERATE
-                + planet_gen::planet::SPAWN_SCORE_VALLEY
-                + planet_gen::planet::SPAWN_SCORE_HEIGHT
-                + planet_gen::planet::SPAWN_SCORE_GENTLE
-                + planet_gen::planet::SPAWN_SCORE_DRY
-                + planet_gen::planet::SPAWN_SCORE_CAVES
-                + planet_gen::planet::SPAWN_SCORE_FORMATIONS
-                + planet_gen::planet::SPAWN_SCORE_VOLCANO,
-            report.temperate,
-            report.valley_or_plains,
-            report.height_band,
-            report.range_in_sight_m,
-            report.gentle,
-            report.dry,
-            report.clear_of_caves,
-            report.clear_of_formations,
-            report.far_from_volcano
         );
     }
     let (steep_at, steep_bricks) = steep_ground(&planet);

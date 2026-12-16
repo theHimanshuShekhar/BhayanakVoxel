@@ -54,10 +54,10 @@ pub const LEVELS: usize = 18;
 
 /// The first level of the Guard: the levels from here to the top of the pyramid (13 to 17, since
 /// [`LEVELS`] is 18) are generated for the whole Planet right after the spawn ring (ADR 0004).
-/// Level 13 is the one whose Voxels are 410 m across. At the largest radius a save can draw (200 km,
-/// ADR 0015) its Guard is about 113 thousand bricks, 18 MiB and under 2 s on eight cores; at the
-/// home 100 km it is about 28 thousand bricks, 4.5 MiB and under a second. The client's loader
-/// and the prefetch simulator both use it.
+/// Level 13 is the one whose Voxels are 410 m across. Measured on a 512² map of the pinned seed
+/// (12 threads on a loaded box): at the largest radius a save can draw (200 km, ADR 0015) its
+/// Guard is **158 398 bricks, 17.7 MiB payload, 5.2 s**; at the home 100 km it is **38 657
+/// bricks, 4.5 MiB, 1.3 s**. The client's loader and the prefetch simulator both use it.
 pub const GUARD_FIRST: usize = 13;
 
 /// The levels that [`Bands::weight`] counts: 0 to 8, as when the Guard began at level 9. At 320

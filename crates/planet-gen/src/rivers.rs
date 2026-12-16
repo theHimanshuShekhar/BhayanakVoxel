@@ -5,7 +5,7 @@
 //! [`REACH`]) and makes the channels from them, the same ones whichever brick, level, thread or
 //! face asks.
 //!
-//! **A river edge** runs from the node of a texel that drains enough ([`THRESHOLD`]) to the node of
+//! **A river edge** runs from the node of a texel that drains enough ([`threshold_code`]) to the node of
 //! its dominant receiver (`Texel::receiver`). A node is its texel's centre moved by a hash
 //! ([`JITTER`] of a texel), so the rivers do not run along the grid. The edge is a Hermite
 //! spline between the two nodes, whose tangents are the mean flow directions (`Texel::flow`) at the
@@ -49,13 +49,16 @@ use brick_store::VOXELS_PER_METRE as VPM;
 use crate::hash;
 use crate::world_map::{NO_LAKE, NO_RECEIVER, WET_REACH, WorldMap};
 
-/// The drainage code (16 times the log base 2 of the texels that drain through) from which a
-/// texel's river is drawn: 128 texels, about 6.5 km², where a river is about 5 m wide.
-pub(crate) const THRESHOLD: u8 = 112;
+/// The catchment area, in square kilometres, from which a texel's river is drawn: 128 texels of
+/// the old 320 km map's mean texel area, about 6.5 km², where a river is about 5 m wide (#397).
+/// In area rather than texels it is the same river at every radius and map size.
+pub(crate) const THRESHOLD_KM2: f64 = 6.544_984_694_978_736;
+/// Metres of width for each square root of a square kilometre of catchment: twice the old
+/// prototype's 0.45 m per square root of a 320 km map texel, so the same catchment gives the same
+/// width at every radius and map size (#397).
+pub(crate) const WIDTH_PER_SQRT_KM2: f64 = 1.990_046_300_954_892_5;
 /// A river is drawn at a level while its width is at least this share of the level's Voxel.
 pub(crate) const CUTOFF: f64 = 1.0 / 8.0;
-/// Metres of width for each square root of a texel of drainage: about twice the prototype's.
-const WIDTH: f64 = 0.45;
 /// How far a node is moved from its texel's centre, as a share of a texel.
 const JITTER: f64 = 0.2;
 /// How much wider a river's mouth is at the sea than the river upstream.
@@ -94,11 +97,73 @@ const ROOT: [f64; 32] = {
     t
 };
 
-/// The width in metres of a river whose texel has drainage code `d`: [`WIDTH`] times the square
-/// root of the texels that drain through (`2^(d/32)`).
-pub(crate) fn width(d: u8) -> f64 {
+/// The mean area of a map's texels in square kilometres: a sphere's area over its six square
+/// faces of `size` texels a side. The drainage counts texels, so physical areas use this mean.
+pub(crate) fn mean_texel_area_km2(radius_voxels: i32, size: u32) -> f64 {
+    let km = f64::from(radius_voxels) / VPM / 1000.0;
+    let n = f64::from(size);
+    4.0 * std::f64::consts::PI * km * km / (6.0 * n * n)
+}
+
+/// The drainage code at which a texel's catchment reaches [`THRESHOLD_KM2`] on a map whose mean
+/// texel area is `area_km2`. The code is 16 steps of log base 2; only `+ - * /` are used, so it
+/// is the same on every machine.
+pub(crate) fn threshold_code(area_km2: f64) -> u8 {
+    const STEP: f64 = 1.044_273_782_427_413_8; // 2^(1/16)
+    const HALF: f64 = 1.021_897_148_654_116_7; // 2^(1/32)
+    let mut texels = THRESHOLD_KM2 / area_km2;
+    let mut exp = 0i32;
+    while texels >= 2.0 {
+        texels *= 0.5;
+        exp += 1;
+    }
+    while texels < 1.0 {
+        texels *= 2.0;
+        exp -= 1;
+    }
+    let (mut frac, mut scale) = (0u32, 1.0f64);
+    while frac < 16 && scale * STEP <= texels {
+        scale *= STEP;
+        frac += 1;
+    }
+    let mut code = exp * 16 + frac as i32;
+    if frac < 16 && texels >= scale * HALF {
+        code += 1;
+    }
+    code.clamp(0, 255) as u8
+}
+
+/// The width in metres of a river whose texel has drainage code `d` on a map whose mean texel
+/// area is `area_km2`: [`WIDTH_PER_SQRT_KM2`] times the square root of its catchment in km².
+pub(crate) fn width(d: u8, area_km2: f64) -> f64 {
     let whole = f64::from(1u32 << (d / 32));
-    WIDTH * whole * ROOT[usize::from(d % 32)]
+    WIDTH_PER_SQRT_KM2 * area_km2.sqrt() * whole * ROOT[usize::from(d % 32)]
+}
+
+/// The reference 320 km model's own texel threshold and width, for the dev board's REF320
+/// reference (not the shipping metric rule).
+const REFERENCE_THRESHOLD: u8 = 112;
+const REFERENCE_WIDTH: f64 = 0.45;
+
+/// [`threshold_code`] for a map of `radius_voxels` and `size`, or the reference's fixed texel
+/// threshold for the dev-only REF320 model.
+pub(crate) fn threshold_for(radius_voxels: i32, size: u32) -> u8 {
+    if crate::world_map::scaling::terrain_look() == crate::world_map::scaling::TerrainLook::Ref320 {
+        REFERENCE_THRESHOLD
+    } else {
+        threshold_code(mean_texel_area_km2(radius_voxels, size))
+    }
+}
+
+/// [`width`] for a map of `radius_voxels` and `size`, or the reference's texel width for the
+/// dev-only REF320 model.
+pub(crate) fn width_for(radius_voxels: i32, size: u32, d: u8) -> f64 {
+    if crate::world_map::scaling::terrain_look() == crate::world_map::scaling::TerrainLook::Ref320 {
+        let whole = f64::from(1u32 << (d / 32));
+        REFERENCE_WIDTH * whole * ROOT[usize::from(d % 32)]
+    } else {
+        width(d, mean_texel_area_km2(radius_voxels, size))
+    }
 }
 
 /// How deep the water is in the middle of a river of half-width `hw` metres: about twice the
@@ -1001,16 +1066,18 @@ impl Edge {
         if b.lake != NO_LAKE && a.lake != NO_LAKE {
             return None;
         }
-        // A river's texel that drains less than [`THRESHOLD`] (its upstream's dominant receiver
+        // A river's texel that drains less than the threshold (its upstream's dominant receiver
         // is not its own: the flow split) has the width of the smallest river.
-        let hw_a = width(a.drainage.max(THRESHOLD)) / 2.0;
+        let least = threshold_for(map.radius(), map.size());
+        let width_of = |d: u8| width_for(map.radius(), map.size(), d);
+        let hw_a = width_of(a.drainage.max(least)) / 2.0;
         let (hw_b, ocean) = if b.is_ocean() {
             (hw_a * FLARE, true)
         } else if b.lake != NO_LAKE {
             (hw_a, false)
         } else {
             (
-                (width(b.drainage.max(THRESHOLD)) / 2.0).max(hw_a * 0.9),
+                (width_of(b.drainage.max(least)) / 2.0).max(hw_a * 0.9),
                 false,
             )
         };
@@ -1241,6 +1308,14 @@ mod tests {
     }
 
     /// Texels that start a river edge, in the map's order.
+    fn area() -> f64 {
+        mean_texel_area_km2(map().radius(), map().size())
+    }
+
+    fn width_at(d: u8) -> f64 {
+        width(d, area())
+    }
+
     fn river_texels(least: u8) -> Vec<(usize, u32, u32)> {
         let map = map();
         let mut out = Vec::new();
@@ -1268,17 +1343,30 @@ mod tests {
     }
 
     #[test]
-    fn the_width_is_twice_the_prototypes_and_about_a_hundred_metres_at_the_biggest_mouths() {
-        // About 5 m where a river starts, 100 to 115 m at the top of the drainage code.
-        assert!(
-            (4.5..6.0).contains(&width(THRESHOLD)),
-            "{}",
-            width(THRESHOLD)
-        );
-        assert!((100.0..120.0).contains(&width(255)), "{}", width(255));
+    fn each_catchment_has_the_same_width_in_metres_at_every_radius_and_map_size() {
+        // At the test map's old 245 m texels the widths are main's: about 5 m where a river starts,
+        // 100 to 120 m at the top of the drainage code.
+        let least = threshold_code(area());
+        assert_eq!(least, 112);
+        assert!((4.5..6.0).contains(&width_at(least)), "{}", width_at(least));
+        assert!((100.0..120.0).contains(&width_at(255)), "{}", width_at(255));
         // 16 steps of the code is a doubling of the area: a factor of the root of 2.
-        assert!((width(176) / width(160) - 2f64.sqrt()).abs() < 1e-9);
-        assert!(depth(width(255) / 2.0) <= 12.0 && depth(1.0) < 1.0);
+        assert!((width_at(176) / width_at(160) - 2f64.sqrt()).abs() < 1e-9);
+        assert!(depth(width_at(255) / 2.0) <= 12.0 && depth(1.0) < 1.0);
+        // A catchment of 6.5449847 km² has the same width (about 5.09 m) at 50, 100 and 200 km,
+        // and on the finer 4096-texel map of #417.
+        let km2 = THRESHOLD_KM2;
+        let physical = WIDTH_PER_SQRT_KM2 * km2.sqrt();
+        for (radius, size) in [(50, 2048), (100, 2048), (200, 2048), (100, 4096)] {
+            let rv = crate::world_map::scaling::radius_voxels(radius);
+            let a = mean_texel_area_km2(rv, size);
+            let code = threshold_code(a);
+            assert!(
+                (width(code, a) - physical).abs() < 0.25,
+                "{radius} km, {size}: {} against {physical}",
+                width(code, a)
+            );
+        }
     }
 
     /// The bricks that the map's bits skip have nothing near them: over hashed bricks of every
@@ -1287,7 +1375,7 @@ mod tests {
     fn the_bits_of_the_map_skip_only_the_bricks_with_no_water_near_them() {
         let (mut skipped, mut found) = (0, 0);
         let n = map().size();
-        let wet = river_texels(THRESHOLD);
+        let wet = river_texels(threshold_code(area()));
         let (mut h, next) = (0x292u64, move |h: &mut u64| {
             *h = hash(*h, [1, 2, 3]);
             *h
@@ -1345,7 +1433,7 @@ mod tests {
                     };
                     let b = m.texel(rf, ri, rj);
                     let lake_outlet = a.lake != NO_LAKE && b.lake == NO_LAKE && !b.is_ocean();
-                    let resumed_here = a.lake == NO_LAKE && a.drainage < THRESHOLD;
+                    let resumed_here = a.lake == NO_LAKE && a.drainage < threshold_code(area());
                     if !(lake_outlet || resumed_here) || (outlets + resumed) % 7 != 0 {
                         outlets += usize::from(lake_outlet);
                         resumed += usize::from(resumed_here);
@@ -1579,7 +1667,7 @@ mod tests {
         let n = map().size();
         let metres = f64::from(map().radius()) / VPM;
         let mut checked = 0;
-        for (f, i, j) in river_texels(THRESHOLD) {
+        for (f, i, j) in river_texels(threshold_code(area())) {
             if !(i < 3 || j < 3 || i + 3 >= n || j + 3 >= n) {
                 continue;
             }
@@ -1628,7 +1716,11 @@ mod tests {
     fn a_river_is_drawn_at_a_level_exactly_while_it_is_an_eighth_of_a_voxel_wide() {
         let sea = f64::from(map().radius());
         let mut tried = 0;
-        for (f, i, j) in river_texels(THRESHOLD).into_iter().step_by(53).take(40) {
+        for (f, i, j) in river_texels(threshold_code(area()))
+            .into_iter()
+            .step_by(53)
+            .take(40)
+        {
             let Some(base) = near_at(map().texel_direction(f, i, j), 1.0) else {
                 continue;
             };
@@ -1670,7 +1762,7 @@ mod tests {
     #[test]
     fn the_scan_a_thread_keeps_is_the_scan_made_for_the_brick_alone() {
         let metres = f64::from(map().radius()) / VPM;
-        let rivers: Vec<_> = river_texels(THRESHOLD)
+        let rivers: Vec<_> = river_texels(threshold_code(area()))
             .into_iter()
             .step_by(97)
             .take(25)
@@ -1739,7 +1831,7 @@ mod tests {
             v
         };
         let mut checked = 0;
-        let rivers: Vec<_> = river_texels(THRESHOLD)
+        let rivers: Vec<_> = river_texels(threshold_code(area()))
             .into_iter()
             .step_by(29)
             .take(30)

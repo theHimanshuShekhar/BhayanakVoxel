@@ -60,7 +60,7 @@ const REFERENCE_PEAK_M: f64 = 8_000.0;
 /// Nodes of the survey in a piece of work.
 pub const PIECE: usize = 256;
 
-/// Texels between two nodes of the survey: 8, about 300 m on the 100 km home Planet.
+/// Texels between two nodes of the survey: 8, about 616 m on the 100 km home Planet.
 const STRIDE: u32 = 8;
 
 /// A cell of the survey's grid, in km.

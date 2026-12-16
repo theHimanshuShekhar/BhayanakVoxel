@@ -3313,7 +3313,7 @@ pub(super) mod tests {
     /// shares are the Biomes' own, for the ground that they grow on.
     fn covers(name: &str, texels: usize, wet: bool) -> Vec<f64> {
         let rock_from = planet().map().drama().look().rock.0;
-        let places: Vec<[f64; 3]> = texels_of(name, 800)
+        let places: Vec<[f64; 3]> = texels_of(name, 200)
             .into_iter()
             .filter(|&up| planet().by_water(up) == wet)
             .filter(|&up| planet().map().fields_and_blend_at(up).1.slope < rock_from)
