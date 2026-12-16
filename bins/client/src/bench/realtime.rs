@@ -1366,8 +1366,8 @@ pub struct Gates {
 ///
 /// `low_end` is whether the runs were on the low-end profile ([`machine::Profile::is_low_end`]):
 /// they are held to `low_end_time_to_control_s` where the others are held to `time_to_control_s`
-/// (#247) and to `low_end_spawn_ring_s` where the others are held to `spawn_ring_s` (#287), and
-/// every other gate is the same.
+/// (#247), to `low_end_spawn_ring_s` where the others are held to `spawn_ring_s` (#287), and to
+/// `low_end_scene_mib` where the others are held to `scene_mib`, and every other gate is the same.
 pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> Gates {
     let paths = || runs.iter().flat_map(|r| &r.paths);
     let worst = |values: &mut dyn Iterator<Item = f64>| values.fold(0.0, f64::max);
@@ -1390,7 +1390,11 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
         runs.is_empty() || (hole_looks_fewest_in_a_run > 0 && hole_looks_fewest_in_a_path > 0);
     let scene_mib = Limit {
         worst: worst(&mut runs.iter().map(|r| r.memory.scene_used_peak_mib)),
-        limit: budgets.scene_mib,
+        limit: if low_end {
+            budgets.low_end_scene_mib
+        } else {
+            budgets.scene_mib
+        },
     };
     let store_bricks = Limit {
         worst: worst(&mut runs.iter().map(|r| r.memory.store_peak_bricks as f64)),
@@ -3065,8 +3069,8 @@ impl<'a> Session<'a> {
                 // (`World::caught_up`): so the path ends with nothing left to absorb, which would
                 // spill into the next path. At the bottom the flip is *not* waited for: the scene a
                 // cap that is off builds when it is waited for is the wide one (544 to 557 MiB at
-                // 30 m under the sea, 567 at the top, over the 512 MiB gate then (704 since 2026-12-11); see
-                // `measurements.md`),
+                // 30 m under the sea, 567 at the top, over the 512 MiB gate then (704 since 2026-12-11,
+                // 4096 since 2026-12-16); see `measurements.md`),
                 // and what the path is for is the flip's update.
                 let held = |camera: Camera, next: Leg, absorbed: bool| {
                     let at_camera = world.lag(camera.position) < crate::world::CAUGHT_UP_LAG;
@@ -4029,7 +4033,8 @@ mod tests {
         frame_time_p99_ms: 16.7,
         frame_cpu_p99_ms: 8.0,
         holes: 0,
-        scene_mib: 704.0,
+        scene_mib: 4096.0,
+        low_end_scene_mib: 512.0,
         camera_soft_miss_frames: 0,
         scene_lag_d0_max: 8.0,
         spawn_ring_s: 2.0,
@@ -4386,7 +4391,7 @@ mod tests {
 
     #[test]
     fn the_memory_gate_fires_alone_for_the_scene_over_its_budget_or_the_store_over_its_limit() {
-        let scene = run_with(|r| r.memory.scene_used_peak_mib = 704.5);
+        let scene = run_with(|r| r.memory.scene_used_peak_mib = 4096.5);
         assert_eq!(over(std::slice::from_ref(&scene)), ["memory"]);
         let store = run_with(|r| r.memory.store_peak_bricks = r.memory.store_limit_bricks + 1);
         assert_eq!(over(std::slice::from_ref(&store)), ["memory"]);
@@ -4502,6 +4507,24 @@ mod tests {
         assert!(low.over.is_empty());
         let slower = [run_with(|r| r.cold_start.spawn_ring_s = 5.01)];
         assert_eq!(gates(&slower, &BUDGETS, true).over, ["spawn_ring"]);
+    }
+
+    #[test]
+    fn a_low_end_run_is_held_to_its_own_scene_limit() {
+        let runs = [run_with(|r| r.memory.scene_used_peak_mib = 1024.0)];
+        let (default, low) = (gates(&runs, &BUDGETS, false), gates(&runs, &BUDGETS, true));
+        // The limits are the budgets' own: 4096 MiB for the default profile, 512 for the low end.
+        assert_eq!(default.scene_mib.limit, BUDGETS.scene_mib);
+        assert_eq!(low.scene_mib.limit, BUDGETS.low_end_scene_mib);
+        assert_ne!(default.scene_mib.limit, low.scene_mib.limit);
+        assert_eq!(default.scene_mib.worst, low.scene_mib.worst);
+        // 1024 MiB is within the one and over the other, and 4096.5 is over both.
+        assert!(default.over.is_empty());
+        assert_eq!(low.over, ["memory"]);
+        let larger = [run_with(|r| {
+            r.memory.scene_used_peak_mib = BUDGETS.scene_mib + 0.5;
+        })];
+        assert_eq!(gates(&larger, &BUDGETS, false).over, ["memory"]);
     }
 
     #[test]
@@ -6326,11 +6349,15 @@ mod tests {
         // The crossing's memory is the gate's: its release at the bottom makes the scene again
         // there, and a camera under the sea has the cap of the sea's sphere (#226), not the wide
         // scene (552 to 572 MiB before it).
-        assert!(
-            crossing.scene_used_peak_mib <= BUDGETS.scene_mib,
-            "the crossing's scene peaked at {:.1} MiB, over the {} MiB gate",
-            crossing.scene_used_peak_mib,
+        let scene_limit = if machine::profile().is_low_end() {
+            BUDGETS.low_end_scene_mib
+        } else {
             BUDGETS.scene_mib
+        };
+        assert!(
+            crossing.scene_used_peak_mib <= scene_limit,
+            "the crossing's scene peaked at {:.1} MiB, over the {scene_limit} MiB gate",
+            crossing.scene_used_peak_mib,
         );
         // The cap goes off in the held path (8 m/s: no release, so the scene follows the camera
         // under the sea and flips) and comes on again in the crossing: the dive at 50 m/s gives
@@ -6339,10 +6366,9 @@ mod tests {
         assert!(held.cap_flips >= 1, "the held camera's cap went off");
         assert_eq!(held.holes, 0);
         assert!(
-            held.scene_used_peak_mib <= BUDGETS.scene_mib,
-            "the held camera's scene peaked at {:.1} MiB, over the {} MiB gate",
+            held.scene_used_peak_mib <= scene_limit,
+            "the held camera's scene peaked at {:.1} MiB, over the {scene_limit} MiB gate",
             held.scene_used_peak_mib,
-            BUDGETS.scene_mib
         );
         // The bound is loose since #168: an "ordinary" update now includes the follow step right
         // after a step of the speed scale's depth (550 to 718 ms on the 4090 at `0f5a936`, 504 to 665
@@ -6389,11 +6415,15 @@ mod tests {
             held.cap_flips
         );
         assert_eq!(held.holes, 0);
-        assert!(
-            held.scene_used_peak_mib <= BUDGETS.scene_mib,
-            "the held camera's scene peaked at {:.1} MiB, over the {} MiB gate",
-            held.scene_used_peak_mib,
+        let scene_limit = if machine::profile().is_low_end() {
+            BUDGETS.low_end_scene_mib
+        } else {
             BUDGETS.scene_mib
+        };
+        assert!(
+            held.scene_used_peak_mib <= scene_limit,
+            "the held camera's scene peaked at {:.1} MiB, over the {scene_limit} MiB gate",
+            held.scene_used_peak_mib,
         );
     }
 
