@@ -1029,8 +1029,9 @@ fn clouds_on_the_far_side_of_the_planet_do_not_dim_a_place_in_the_night() {
 /// extinction (0..0.01 per metre). The Weather is held (an override, at time
 /// 0) and the tier pinned, so neither moves it.
 ///
-/// Re-recorded in the 1d look fix on lavapipe (cover 0.45): the signed-core puffs and their smooth
-/// Worley billows put 34 552 of 65 536 texels under a cloud (32 047 before); as the note above says,
+/// Re-recorded in the 1d look fix on lavapipe (cover 0.45; 34 552 of 65 536 texels under a cloud,
+/// 32 047 before), and again in round 7 on merged main: 34 516 texels under a cloud, from the
+/// two-octave weather field and the size-scaled billow erosion of the puffs. As the note above says,
 /// this map has always differed between lavapipe and the 4090 beyond its tolerance.
 #[test]
 fn the_shadow_map_that_the_march_fills_matches_its_golden() {

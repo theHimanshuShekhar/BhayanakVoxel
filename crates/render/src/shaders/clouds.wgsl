@@ -217,7 +217,10 @@ fn noise_init(@builtin(global_invocation_id) id: vec3<u32>) {
     var fbm = 0.0;
     var amp = 0.5;
     var norm = 0.0;
-    for (var o = 0; o < 4; o++) {
+    // Two octaves only (4 and 8 cells a tile): the 16- and 32-cell octaves were 100 to 350 m across
+    // in the weather field, smaller than a puff's billows, and their bumps became detached crumbs
+    // and holes inside the large shapes instead of shaping them.
+    for (var o = 0; o < 2; o++) {
         let cells = 4 << u32(o);
         fbm += amp * vnoise_t(u * f32(cells), cells);
         norm += amp;
@@ -276,7 +279,7 @@ fn layer_count() -> u32 {
 // evenly over 0 to 1 and a cover `c` has clouds over the share `c` of a layer's ground (a test holds it:
 // `cover_is_the_share_of_the_ground_the_clouds_stand_over`). `scale` sets the size of the field's
 // structure: the cumulus's is small (a fair sky is many clouds a kilometre or two wide), the decks' big.
-const WEATHER_SPREAD = 3.6;
+const WEATHER_SPREAD = 2.95;
 
 fn weather(q: vec3<f32>, cell: f32, fine: bool) -> f32 {
     // The weights of the three scales: the decks' field is mostly its big one, the puffs' mostly its small ones.
@@ -290,21 +293,19 @@ fn weather(q: vec3<f32>, cell: f32, fine: bool) -> f32 {
 // from one region to the next; a quarter more or less).
 fn cover_of(q: vec3<f32>, cell: f32, cover: f32) -> f32 {
     let syn = clamp((nz(q / (cell * 40.0) + vec3<f32>(0.23, 0.61, 0.07)).r - 0.25) * 4.0, 0.8, 1.25);
-    // (A little over the cover: the cloud skin that is too thin to see and the puffs the lobes bite away take
-    // a tenth of what is clouded, which the test of the cover measures.)
-    return select(0.0, clamp(cover * syn * 1.12 + 0.03, 0.0, 1.0), cover > 0.0);
+    // (A little over the cover: the cloud skin that is too thin to see and the erosion of the edge
+    // take a fifth of what is clouded, which the test of the cover measures.)
+    return select(0.0, clamp(cover * syn * 1.22 + 0.03, 0.0, 1.0), cover > 0.0);
 }
 
-// The round billows of a puff, about -0.5 to 0.5: the noise's 3D Worley billows at two sizes, the
-// broad one carrying the body and the smaller one its cauliflower. It is of the place in the cloud
-// on all three axes, so the billows are round lobes up a tower's sides and over its top rather than
-// a 2D footprint extruded in height. The b channel holds the two smooth Worley scales (4 and 8 cells
-// a tile): the 16- and 32-cell octaves of g and a are only 2 to 4 texels a cell and their grid
-// showed as facets on a crisp edge.
-fn puff_lobes(pk: vec3<f32>, cell: f32) -> f32 {
-    let big = nz(pk / (cell * 0.95)).b;
-    let small = nz(pk / (cell * 0.40) + vec3<f32>(0.19, 0.43, 0.67)).b;
-    return (big - 0.50) * 1.50 + (small - 0.50) * 1.05;
+// The billows of a puff, about -0.5 to 0.5: one broad round 3D Worley field of the place in the
+// cloud on all three axes, at a period scaled to the cloud's size (the layer's cell times the
+// caller's scale). The b channel holds the two smooth Worley scales (4 and 8 cells a tile): the
+// 16- and 32-cell octaves of g and a are only 2 to 4 texels a cell and their grid showed as facets
+// on a crisp edge. A second, smaller billow field broke the bodies into separate balls; the fine
+// cauliflower is erosion of the near surface, not part of the shape.
+fn puff_billows(pk: vec3<f32>, period: f32, offset: vec3<f32>, amp: f32) -> f32 {
+    return (nz(pk / period + offset).b - 0.50) * amp;
 }
 
 // The extinction per metre of layer `l` at `p` (radius r, direction dir).
@@ -334,15 +335,17 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool) -> f3
     var d = 0.0;
     if l.kind < 0.5 {
         // Cumulus: a broad footprint growing from a soft flat base into round billows that close in
-        // puffy tops. The body is `core_raw + the 3D lobes` against a threshold rising with height
-        // (`thr`): low at the base, so the cloud is broad there and narrows upward, and closing past
-        // the lobes before the layer's top so no height is cut by the layer bounds or a flat clamp.
-        // The bound on `core_raw` is past the reach of the widest Worley lobe, so the edge is the
-        // billows' own and never a clipped wall.
-        if core_raw <= -1.00 {
+        // puffy tops. The body is `core_raw` against a threshold rising with height (`thr`): low at
+        // the base, so the cloud is broad there and narrows upward, and closing before the layer's
+        // top so no height is cut by the layer bounds or a flat clamp. The big shape dominates the
+        // density; the billow field is edge erosion whose size grows with the cloud's core (`size`),
+        // so a lobe rounds a big cloud's side without cutting off a small piece of its own, and cloud
+        // exists only inside the weather footprint (no detached crumbs beyond it).
+        if core_raw <= 0.0 {
             return 0.0;
         }
-        let lobe = puff_lobes(pk, cell);
+        let size = smoothstep(0.0, 0.20, core_raw);
+        let lobe = puff_billows(pk, cell * 0.95, vec3<f32>(0.0), 1.55 * size);
         let h2 = hf * hf;
         let h3 = h2 * hf;
         let thr = 0.03 + 1.60 * h3 + 0.72 * h2 * h2;
@@ -352,9 +355,10 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool) -> f3
         if detail {
             // Cauliflower: the wisps bite the surface as offsets of the edge itself (an offset in the
             // eroding density moved a sharp edge by only a metre or two and vanished); one smooth
-            // Worley noise sample gives the round cauliflower lumps.
+            // Worley noise sample gives the round cauliflower lumps. The gate keeps the wisps off the
+            // outer contour so they carve the surface rather than growing separate pieces beside it.
             let w = nz(pk / (cell * 0.30) + vec3<f32>(0.13, 0.57, 0.29));
-            edge_sharp += (w.b - 0.47) * 1.25;
+            edge_sharp += (w.b - 0.50) * 1.50 * smoothstep(0.0, 0.02, edge);
         }
         d = smoothstep(0.0, 0.008, edge_sharp) * base_f;
     } else if l.kind < 1.5 {
@@ -364,27 +368,27 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool) -> f3
         // Cirrus: thin, high.
         base = core * smoothstep(0.0, 0.3, hf) * smoothstep(1.0, 0.5, hf);
     } else if l.kind < 3.5 {
-        // Towers: the same 3D billow shape on a tall profile: a broad connected body out of a soft
+        // Towers: one big column on a tall profile: a broad connected body out of a soft flat-ish
         // base, narrowing up the stem, flowing out into an anvil just below the top and closing in a
-        // puffy crown. `thr` is how far inside the weather field (plus the 3D lobes) the cloud must be
-        // at this height; all its turns are smooth and the 3D lobes break them into cauliflower, so the
-        // anvil is part of the body and no height is a detached slab or a layered sheet. The signed
-        // core lets the lobes round the foot of the tower off rather than clip it to the foot's
-        // contour.
-        if core_raw <= -0.85 {
+        // puffy crown. `thr` is how far inside the weather field the cloud must be at this height;
+        // the billow field at a period scaled to the tower is edge erosion scaled with the core, so
+        // the body stays one silhouette and the billows sit on its sides and top rather than breaking
+        // it into balls; cloud exists only inside the weather footprint.
+        if core_raw <= 0.0 {
             return 0.0;
         }
-        let lobe = puff_lobes(pk, cell * 0.75);
-        let body = 0.45 * smoothstep(0.0, 0.55, hf);
-        let anvil = 0.30 * smoothstep(0.52, 0.72, hf) * (1.0 - smoothstep(0.74, 0.94, hf));
-        let crown = 1.85 * smoothstep(0.78, 0.99, hf);
+        let size = smoothstep(0.0, 0.25, core_raw);
+        let lobe = puff_billows(pk, cell * 0.85, vec3<f32>(0.19, 0.43, 0.67), 1.50 * size);
+        let body = 0.42 * smoothstep(0.0, 0.45, hf);
+        let anvil = 0.22 * smoothstep(0.66, 0.78, hf) * (1.0 - smoothstep(0.80, 0.94, hf));
+        let crown = 1.65 * smoothstep(0.76, 0.99, hf);
         let thr = 0.04 + body - anvil + crown;
         let edge = core_raw * 1.35 + lobe - thr;
         let base_f = smoothstep(0.0, 0.04, hf);
         var edge_sharp = edge;
         if detail {
-            let w = nz(pk / (cell * 0.30) + vec3<f32>(0.13, 0.57, 0.29));
-            edge_sharp += (w.b - 0.47) * 1.25;
+            let w = nz(pk / (cell * 0.45) + vec3<f32>(0.13, 0.57, 0.29));
+            edge_sharp += (w.b - 0.50) * 1.10 * size * smoothstep(0.0, 0.02, edge);
         }
         d = smoothstep(0.0, 0.009, edge_sharp) * base_f;
     } else {
