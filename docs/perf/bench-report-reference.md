@@ -2097,9 +2097,10 @@ the clouds on).
 
 **`client lookdev --out DIR --day`** is the sheet for the eye: the shots **meadow** (ground), **pull-out
 to the Planet** (orbit: the Zoom's far end) and **crystal cave, cyan** at **dawn, golden hour (hero light B's
-sun, on its way down), noon, dusk and night**, each in the Reference view and in Primary settled, with the
-world clock stopped there. At night the sky's frame is turned so that the moon is in view. It needs the real
-Planet (25 s of world map), and on lavapipe at 320x180 and 8 samples took about 3 minutes:
+sun, on its way down), noon, dusk and midnight** (the Moon's night view, dark under the violet sky since
+#405), each in the Reference view and in Primary settled, with the world clock stopped there. At night the
+sky's frame is turned so that the moon is in view. It needs the real Planet (25 s of world map), and on
+lavapipe at 320x180 and 8 samples took about 3 minutes:
 
 ```
 cargo run --release -p client -- lookdev --out /tmp/lookdev-day --day --size 320x180 --spp 8

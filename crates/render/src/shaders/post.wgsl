@@ -32,7 +32,8 @@ struct Post {
     // middle grey that the exposure aims at (1 by day, less at night).
     sigmas: vec4<f32>,
     // The number of partial sums (the workgroups of `exposure`); 1 if the exposure is metered on
-    // 4 x 4 boxes of pixels (the Reference view's), 0 if on pixels; then two unused.
+    // 4 x 4 boxes of pixels (the Reference view's), 0 if on pixels; the highest exposure at night
+    // (an f32's bits); then one unused.
     counts: vec4<u32>,
 }
 
@@ -56,10 +57,10 @@ struct Post {
 @group(0) @binding(14) var bloom_sampler: sampler;
 @group(0) @binding(15) var shown: texture_storage_2d<rgba8unorm, write>;
 
-// The grey that the exposure puts the image's mean at, and how far it may go: -3 to +5 stops.
+// The grey that the exposure puts the image's mean at, and how far it may go: -3 to +5 stops by
+// day, with the ceiling lower at night (`post.rs::max_exposure`, #405).
 const MIDDLE_GREY = 0.18;
 const MIN_EXPOSURE = 0.125;
-const MAX_EXPOSURE = 32.0;
 
 fn luminance(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -67,9 +68,10 @@ fn luminance(c: vec3<f32>) -> f32 {
 
 // The exposure that puts the mean of the log luminance at middle grey, within its range.
 // `grey_share` is how much of middle grey it aims at: 1 by day, less at night (#203), so a night's
-// dim scene is not shown as bright as a day's.
-fn settled_exposure(mean_log_luminance: f32, grey_share: f32) -> f32 {
-    return clamp(MIDDLE_GREY * grey_share / exp(mean_log_luminance), MIN_EXPOSURE, MAX_EXPOSURE);
+// dim scene is not shown as bright as a day's; `max_exposure` is the ceiling, lowered at night
+// (#405).
+fn settled_exposure(mean_log_luminance: f32, grey_share: f32, max_exposure: f32) -> f32 {
+    return clamp(MIDDLE_GREY * grey_share / exp(mean_log_luminance), MIN_EXPOSURE, max_exposure);
 }
 
 var<workgroup> sums: array<f32, 256>;
@@ -139,12 +141,17 @@ fn exposure_adapt(@builtin(local_invocation_index) local: u32) {
         if post.counts.y != 0u {
             pixels = f32(post.sizes.z) * f32(post.sizes.w);
         }
-        let target_stops = log2(settled_exposure(sums[0] / pixels, post.sigmas.w));
+        let target_stops = log2(settled_exposure(sums[0] / pixels, post.sigmas.w, bitcast<f32>(post.counts.z)));
         // The eye adapts in stops, so a step of N stops takes the same time to cross whether the
-        // image went brighter or darker. The first frame has nothing to adapt from.
+        // image went brighter or darker. The first frame has nothing to adapt from; a rate of 1
+        // sets it at once, exactly at the target, whatever it was before.
         var stops = target_stops;
         if exposure_state[2] != 0.0 {
-            stops = exposure_state[0] + (target_stops - exposure_state[0]) * post.params.y;
+            if post.params.y >= 1.0 {
+                stops = target_stops;
+            } else {
+                stops = exposure_state[0] + (target_stops - exposure_state[0]) * post.params.y;
+            }
             // A held exposure is the one already metered (the Reference view's, once it has enough
             // samples to meter): it is kept as it is.
             if post.params.z != 0.0 {

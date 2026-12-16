@@ -44,12 +44,17 @@ const BLOOM_DOWN: u32 = 4;
 
 /// The grey that auto-exposure puts the scene's mean at.
 pub const MIDDLE_GREY: f32 = 0.18;
-/// What the grey of the auto-exposure is at full night, as a share of [`MIDDLE_GREY`] (#203): the
-/// exposure that makes a night's dim scene as bright as a day's would show it as day, so the night
-/// is put under it (1.7 stops) and stays dark, and the sky's stars and the moon stand out of it.
-pub const NIGHT_GREY_SHARE: f32 = 0.3;
-/// The exposures auto-exposure may reach: -3 and +5 stops.
+/// What the grey of the auto-exposure is at full night, as a share of [`MIDDLE_GREY`] (#203,
+/// #405): the exposure that makes a night's dim scene as bright as a day's would show it as day, so
+/// the night is put under it (3.3 stops) and stays dark, and the sky's stars, the Moon and the
+/// emitters stand out of it. The violet sky floor is still there to be seen.
+pub const NIGHT_GREY_SHARE: f32 = 0.10;
+/// The exposures auto-exposure may reach by day: -3 and +5 stops.
 pub const EXPOSURE_RANGE: (f32, f32) = (0.125, 32.0);
+/// The highest exposure auto-exposure may reach at full night (#405): +3 stops. The night's ceiling
+/// is lowered with the grey share so that a night with no Moon or emitters cannot be lifted to day,
+/// while a scene lit by lamps stays lit by them and not by an exposure that follows them.
+pub const NIGHT_MAX_EXPOSURE: f32 = 8.0;
 /// The time constant of the exposure's adaptation, in seconds.
 pub const ADAPTATION_TAU: f32 = 2.5;
 
@@ -215,13 +220,24 @@ pub fn bloom_sigmas(width: u32) -> [f32; 3] {
 }
 
 /// The exposure that puts a scene whose mean log luminance (natural log) is `mean_log_luminance`
-/// at middle grey, within [`EXPOSURE_RANGE`]: the settled exposure.
-pub fn settled_exposure(mean_log_luminance: f32) -> f32 {
-    (MIDDLE_GREY / mean_log_luminance.exp()).clamp(EXPOSURE_RANGE.0, EXPOSURE_RANGE.1)
+/// at middle grey, within [`EXPOSURE_RANGE`] by day and `max_exposure` at night: the settled
+/// exposure.
+pub fn settled_exposure(mean_log_luminance: f32, max_exposure: f32) -> f32 {
+    (MIDDLE_GREY / mean_log_luminance.exp()).clamp(EXPOSURE_RANGE.0, max_exposure)
+}
+
+/// The highest exposure auto-exposure may reach when the sky is `night_level` dark (0 to 1): the
+/// day's [`EXPOSURE_RANGE`] ceiling, lowered towards [`NIGHT_MAX_EXPOSURE`] at night, smooth
+/// between (geometrically in stops, so the day's and the night's curves join with no step).
+pub fn max_exposure(night_level: f32) -> f32 {
+    let night = night_level.clamp(0.0, 1.0);
+    let day = EXPOSURE_RANGE.1;
+    day * (NIGHT_MAX_EXPOSURE / day).powf(night)
 }
 
 /// The share of [`MIDDLE_GREY`] that auto-exposure aims at when the sky is `night_level` dark (0 to
-/// 1: [`crate::DaySky::night`]): 1 by day, [`NIGHT_GREY_SHARE`] at night, smooth between.
+/// 1: [`crate::DaySky::night`]): 1 by day, [`NIGHT_GREY_SHARE`] at night, smooth between. The
+/// night curve is [`NIGHT_GREY_SHARE`] and [`max_exposure`] together (#405).
 pub fn grey_share(night_level: f32) -> f32 {
     1.0 - (1.0 - NIGHT_GREY_SHARE) * night_level.clamp(0.0, 1.0)
 }
@@ -362,7 +378,8 @@ pub(crate) struct Post {
     blur_h: Pipeline,
     blur_v: Pipeline,
     tone: Pipeline,
-    /// How dark the sky is, 0 to 1: it lowers the grey the exposure aims at ([`grey_share`]).
+    /// How dark the sky is, 0 to 1: it lowers the grey the exposure aims at ([`grey_share`])
+    /// and the highest exposure it may reach ([`max_exposure`]).
     night_level: f32,
 }
 
@@ -545,7 +562,7 @@ impl Post {
                 counts: [
                     scratch.partial_count,
                     u32::from(view == Exposed::Reference),
-                    0,
+                    max_exposure(self.night_level).to_bits(),
                     0,
                 ],
             }),
@@ -689,25 +706,44 @@ mod tests {
     #[test]
     fn the_exposure_aims_lower_the_darker_the_sky() {
         assert_eq!(grey_share(0.0), 1.0);
-        assert_eq!(grey_share(1.0), NIGHT_GREY_SHARE);
+        assert!((grey_share(1.0) - NIGHT_GREY_SHARE).abs() < 1e-6);
         assert!(grey_share(0.5) < 1.0 && grey_share(0.5) > NIGHT_GREY_SHARE);
         assert_eq!(grey_share(-3.0), 1.0, "clamped");
-        assert_eq!(grey_share(9.0), NIGHT_GREY_SHARE, "clamped");
+        assert!((grey_share(9.0) - NIGHT_GREY_SHARE).abs() < 1e-6, "clamped");
+    }
+
+    #[test]
+    fn the_nights_exposure_ceiling_stays_at_the_day_until_dark_and_lowers_to_the_nights() {
+        assert_eq!(max_exposure(0.0), EXPOSURE_RANGE.1);
+        assert!((max_exposure(1.0) - NIGHT_MAX_EXPOSURE).abs() < 1e-5);
+        assert!(max_exposure(0.5) < EXPOSURE_RANGE.1 && max_exposure(0.5) > NIGHT_MAX_EXPOSURE);
+        assert_eq!(max_exposure(-2.0), EXPOSURE_RANGE.1, "clamped");
+        assert!(
+            (max_exposure(4.0) - NIGHT_MAX_EXPOSURE).abs() < 1e-5,
+            "clamped"
+        );
+        // In stops the ceiling runs smoothly from day's +5 to night's +3.
+        assert!((max_exposure(0.5).log2() - 4.0).abs() < 1e-5);
     }
 
     #[test]
     fn the_exposure_puts_the_mean_at_middle_grey_within_minus_three_and_plus_five_stops() {
         // A scene whose log-average luminance is 0.36 is brought down by a stop.
-        assert!((settled_exposure(0.36f32.ln()) - 0.5).abs() < 1e-6);
+        assert!((settled_exposure(0.36f32.ln(), EXPOSURE_RANGE.1) - 0.5).abs() < 1e-6);
         assert_eq!(
-            settled_exposure(1e-6f32.ln()),
+            settled_exposure(1e-6f32.ln(), EXPOSURE_RANGE.1),
             32.0,
             "a dark scene: +5 stops"
         );
         assert_eq!(
-            settled_exposure(1e3f32.ln()),
+            settled_exposure(1e3f32.ln(), EXPOSURE_RANGE.1),
             0.125,
             "a bright one: -3 stops"
+        );
+        assert_eq!(
+            settled_exposure(1e-6f32.ln(), NIGHT_MAX_EXPOSURE),
+            NIGHT_MAX_EXPOSURE,
+            "a dark night: +3 stops"
         );
     }
 
