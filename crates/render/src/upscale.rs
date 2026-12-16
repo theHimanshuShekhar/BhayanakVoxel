@@ -4,8 +4,9 @@
 //! a different point in it every frame (jitter). The upscale pass then builds the output image
 //! from the current samples and a history of the output, reprojected to where the camera has
 //! moved to and clamped to the colours of the new samples around it. Since #399 it also writes
-//! the history's surface depth and rejects (and at fast motion shortens and tightens) the
-//! history where the surface changed, so close objects do not ghost under fast camera motion.
+//! the history's surface depth, tests the 5x5 footprint around the reprojection against the
+//! current surface (range and plane tests), shortens and tightens the history by camera motion,
+//! and resets it on a teleport, so close objects do not ghost under fast camera motion.
 //! This is the decision of #10 (1280x720 traced for 1440p), and the pass that later stages
 //! (shadows, GI, denoise) plug in next to.
 //!
@@ -60,6 +61,10 @@ impl Resolution {
 /// Samples before the sequence of jitter offsets repeats.
 const JITTER_PERIOD: u32 = 16;
 
+/// A camera jump further than this between frames, in Voxels (50 m), is a teleport: the history
+/// starts over rather than carry a reprojection across it.
+const TELEPORT_VOXELS: f64 = 50.0 * brick_store::VOXELS_PER_METRE;
+
 /// Index `index` of the Halton sequence in `base`: a number in `0..1` that fills the interval
 /// evenly however many have been taken.
 fn halton(mut index: u32, base: u32) -> f32 {
@@ -96,8 +101,12 @@ pub(crate) struct UpscaleUniform {
     shift: [f32; 4],
     /// Where in its pixel the traced sample is, then two unused.
     jitter: [f32; 4],
+    /// Where in its pixel the previous frame's traced sample was, for reconstructing the history
+    /// pixel's hit point when the history depth is tested against the current surface (#399).
+    previous_jitter: [f32; 4],
     /// 1 if there is a history to use, 0 on the first frame; then the debug view; then 1 while the
-    /// light is settling after an Edit (the history is kept short); then one unused.
+    /// light is settling after an Edit (the history is kept short); then 1 if the camera moved
+    /// since the last frame (0 for a still camera, whose history is not geometry-tested).
     params: [u32; 4],
 }
 
@@ -181,13 +190,21 @@ impl History {
     /// colours are not a history to carry on from.
     pub fn begin(&mut self, resolution: Resolution, camera: &Camera, view: DebugView) -> Frame {
         let temporal = matches!(view, DebugView::Lit | DebugView::HistoryLength);
-        if !temporal || self.resolution != Some(resolution) {
+        let teleported = self.previous.is_some_and(|previous| {
+            let d2: f64 = (0..3)
+                .map(|a| (camera.position[a] - previous.position[a]).powi(2))
+                .sum();
+            d2 > TELEPORT_VOXELS * TELEPORT_VOXELS
+        });
+        if !temporal || self.resolution != Some(resolution) || teleported {
             *self = Self::default();
         }
         let previous = self.previous.unwrap_or(*camera);
         let shift: [f32; 3] =
             std::array::from_fn(|a| (camera.position[a] - previous.position[a]) as f32);
         let [x, y] = jitter(self.frames);
+        let [px, py] = jitter(self.frames.saturating_sub(1));
+        let moved = self.previous.is_some_and(|p| p != *camera);
         let frame = Frame {
             frames: self.frames,
             uniform: UpscaleUniform {
@@ -195,7 +212,13 @@ impl History {
                 previous: previous.uniform(),
                 shift: [shift[0], shift[1], shift[2], 0.0],
                 jitter: [x, y, 0.0, 0.0],
-                params: [u32::from(self.previous.is_some()), view.index(), 0, 0],
+                previous_jitter: [px, py, 0.0, 0.0],
+                params: [
+                    u32::from(self.previous.is_some()),
+                    view.index(),
+                    0,
+                    u32::from(moved),
+                ],
             },
             read: self.latest,
             write: 1 - self.latest,
@@ -429,6 +452,45 @@ mod tests {
         let frame = history.begin(RES, &moved, DebugView::Lit);
         assert_eq!(frame.uniform.shift, [2.0, -1.0, 0.5, 0.0]);
         assert_eq!(frame.uniform.previous, camera().uniform());
+    }
+
+    #[test]
+    fn a_teleport_starts_the_history_over() {
+        let mut history = History::default();
+        let mut cam = camera();
+        history.begin(RES, &cam, DebugView::Lit);
+        history.begin(RES, &cam, DebugView::Lit);
+        let before = history.frames;
+        cam.position[0] += TELEPORT_VOXELS + 1.0;
+        let frame = history.begin(RES, &cam, DebugView::Lit);
+        assert_eq!(
+            frame.uniform.params[0], 0,
+            "the teleport frame has no history"
+        );
+        assert_eq!(frame.uniform.jitter[..2], [0.5, 0.5]);
+        assert!(history.frames < before);
+        // A step below the threshold keeps the history.
+        let mut history = History::default();
+        let mut cam = camera();
+        history.begin(RES, &cam, DebugView::Lit);
+        cam.position[0] += TELEPORT_VOXELS - 1.0;
+        let frame = history.begin(RES, &cam, DebugView::Lit);
+        assert_eq!(frame.uniform.params[0], 1);
+    }
+
+    #[test]
+    fn the_previous_jitter_is_the_frame_before_and_a_still_camera_is_not_moved() {
+        let mut history = History::default();
+        let first = history.begin(RES, &camera(), DebugView::Lit);
+        assert_eq!(first.uniform.params[3], 0);
+        let second = history.begin(RES, &camera(), DebugView::Lit);
+        assert_eq!(second.uniform.previous_jitter[..2], jitter(0));
+        assert_eq!(second.uniform.params[3], 0, "a still camera is not moved");
+        let mut moved = camera();
+        moved.position[0] += 1.0;
+        let third = history.begin(RES, &moved, DebugView::Lit);
+        assert_eq!(third.uniform.previous_jitter[..2], jitter(1));
+        assert_eq!(third.uniform.params[3], 1);
     }
 
     #[test]

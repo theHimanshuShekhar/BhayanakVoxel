@@ -634,3 +634,18 @@ fn a_pillar_passed_at_speed_does_not_ghost_in_noisy_gi() {
         "the frame is {now} from its view (was 154 before the ghosting fix)"
     );
 }
+
+#[test]
+fn a_slow_strafe_past_a_close_pillar_does_not_ghost_the_wall_behind_it() {
+    // A strafe at 0.4 Voxels a frame at 160x90: the close pillar (about 2.1 output pixels a
+    // frame) passes the wall behind it, which moves only about 0.85 pixels a frame (under the
+    // first fix's 2-pixel per-pixel gate, so it was a no-op there). The wall must not carry the
+    // pillar's light: main's upscaler gave 104.80 from its view; this head gives 52.76.
+    let scene = pillared_room();
+    let (now, old) = strafe_errors_at(&scene, 0.4, STRAFE_FRAMES);
+    eprintln!("slow strafe past a pillar: {now:.2} from its view, {old:.2} from 8 frames back");
+    assert!(
+        now < 75.0,
+        "the frame is {now} from its view (was 104.80 before the neighbourhood fix)"
+    );
+}

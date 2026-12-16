@@ -9,7 +9,7 @@
 //! was 4 m by 6 m and 4 m deep. Nothing in the tracer depends on a Voxel's size in metres, so the
 //! pictures are the same.
 
-use brick_store::{BrickCoord, BrickStore, Material, VoxelCoord};
+use brick_store::{Brick, BrickCoord, BrickStore, Material, VoxelCoord};
 use materials::MaterialTable;
 use planet_gen::planet::Planet;
 use render::daylight::{DaySky, PINNED_DATE, SkyFit, latitude_degrees};
@@ -572,11 +572,16 @@ pub struct PinnedWorld {
     pub haze: f32,
     /// Whether the scene gets the pinned emissive Voxels of the night view (`night_emitters`).
     pub emissive: bool,
+    /// The camera's height above the Planet's ground at `from`, in metres: eye height for the
+    /// two ground views, and 3.388 km above the terrain (5 km above sea level) for the far one.
+    /// Checked in [`build_world_view`], so a move of the Planet (#397) fails loudly instead of
+    /// drawing a view far above the ground.
+    pub height_metres: f64,
 }
 
 /// The three pinned full-planet views of #399. The places were found on the client's 320 km home
 /// Planet (seed `0xB4A7A9AC`, generator 21): the forest floor the tour's search picks (247 trees
-/// within 40 m, a 17 m broadleaf 12 m ahead), the greatest range from 5 km up and 20 km out
+/// within 40 m, a 17 m broadleaf 12 m ahead), the greatest range from 5 km above sea level (3.4 km above the terrain) and 20 km out
 /// aimed at the 7995 m peak, and a valley floor at 135 m with 6477 m of relief within 22 km for
 /// the night camp. They move when the Planet's radius or seed changes (#397).
 pub fn pinned_world_views() -> [PinnedWorld; 3] {
@@ -592,10 +597,11 @@ pub fn pinned_world_views() -> [PinnedWorld; 3] {
             time_of_day: 0.5,
             haze: 0.02,
             emissive: false,
+            height_metres: 1.7,
         },
         PinnedWorld {
             name: WORLD_VIEWS[1],
-            what: "the greatest range from 5 km up and 20 km out, aimed at its 7995 m peak: the \
+            what: "the greatest range from 5 km above sea level (3.4 km above the terrain) and 20 km out, aimed at its 7995 m peak: the \
                    far LOD levels, the haze and the distant trees, midday",
             scene_name: W,
             from: [3653880.249344925, 4214198.504202722, 3337617.4272409678],
@@ -603,6 +609,7 @@ pub fn pinned_world_views() -> [PinnedWorld; 3] {
             time_of_day: 0.5,
             haze: 0.0075,
             emissive: false,
+            height_metres: 3388.225,
         },
         PinnedWorld {
             name: WORLD_VIEWS[2],
@@ -614,6 +621,7 @@ pub fn pinned_world_views() -> [PinnedWorld; 3] {
             time_of_day: 0.0,
             haze: 0.015,
             emissive: true,
+            height_metres: 1.7,
         },
     ]
 }
@@ -876,8 +884,8 @@ fn fill_scene(
         // Nearest first, as the loader does: the finest detail the camera sees is made first, and
         // the sort is by distance alone (ties are in the selection's deterministic order).
         pending.sort_by(|a, b| {
-            render::lod::brick_distance(position, b.0, b.1)
-                .total_cmp(&render::lod::brick_distance(position, a.0, a.1))
+            render::lod::brick_distance(position, a.0, a.1)
+                .total_cmp(&render::lod::brick_distance(position, b.0, b.1))
         });
         let take = pending.len().min(WAVE);
         let wave: Vec<(usize, BrickCoord)> = pending.drain(..take).collect();
@@ -898,6 +906,21 @@ pub fn build_world_view(
     fit: SkyFit,
     spec: &PinnedWorld,
 ) -> Result<View, Box<dyn std::error::Error>> {
+    // The camera must be at the height its spec pinned (eye height, or 5 km above sea level for
+    // the far view): a move of the Planet (#397, the 100 km shrink) leaves the old coordinates
+    // thousands of km above the ground, and this fails loudly rather than draw an empty view.
+    let len = spec.from.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let up = spec.from.map(|v| v / len);
+    let height =
+        (len - planet.sea_radius() - planet.ground_height(up)) / brick_store::VOXELS_PER_METRE;
+    assert!(
+        (height - spec.height_metres).abs() <= 1.0,
+        "pinned view {}: the camera is {:.2} m above the ground, not {:.2} m: the Planet moved \
+         (does #397 pin it again?)",
+        spec.name,
+        height,
+        spec.height_metres
+    );
     // A store that streams from the Planet's source, like the game's: only the bricks the
     // capped selection wants are generated, none of the whole-menu crust or Guard first. This
     // is what a still, pinned view needs (the client's loader pre-generates its spawn ring and
@@ -974,31 +997,62 @@ pub fn build_world_view(
 
 // The motion/ghosting scene (#399) ---------------------------------------------------------
 
-/// The pinned moving path of the ghosting measure: two keys in a small close-object scene, a fast
-/// sweep across near trunks and a bush with sky and far ground behind them.
+/// A pinned moving path of the ghosting measure: two camera keys in the close-object scene,
+/// the resolution's vertical field of view, and the path's name and description.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionPath {
+    pub name: &'static str,
+    pub what: &'static str,
     pub from: [f64; 3],
     pub from_target: [f64; 3],
     pub to: [f64; 3],
     pub to_target: [f64; 3],
+    pub fov_y_deg: f64,
 }
 
-/// The pinned path: the camera starts looking left and sweeps right while moving 0.75 m forward and
-/// 1 m sideways over 12 frames; the close trunks and bush are 1.5 to 2.5 m ahead.
+/// The first pinned path: the camera starts looking left and sweeps right while moving 0.75 m
+/// forward and 1 m sideways over 12 frames, a fast turn across the close trunks and bush.
 pub fn motion_path() -> MotionPath {
     MotionPath {
+        name: "close_object_sweep",
+        what: "a fast sweep across close trunks and a low bush 2 to 2.7 m from the camera, with a \
+               far backdrop 54 m behind them",
         from: [0.0, 34.0, 80.0],
         from_target: [-60.0, 30.0, 0.0],
         to: [20.0, 34.0, 65.0],
         to_target: [60.0, 30.0, 0.0],
+        fov_y_deg: 70.0,
     }
 }
 
+/// The second pinned path: a strafe only, 0.7 Voxels (3.5 cm) a frame to the right for 12 frames
+/// with the camera looking straight ahead, past a close trunk 2.5 m away. At 160x90 the trunk
+/// moves about 2.4 output pixels a frame while the far wall behind it moves about 0.11; at
+/// 2560x1440 the trunk moves about 38 and the wall about 1.7, still under the upscaler's 2-pixel
+/// per-pixel motion gate (the case #399's first fix missed).
+pub fn strafe_path() -> MotionPath {
+    MotionPath {
+        name: "strafe_past_trunk",
+        what: "a pure strafe to the right at 0.7 Voxels a frame, 3.5 cm (2.1 m/s at 60 Hz), past \
+               a close trunk 2.5 m ahead, with a textured wall 54 m behind it",
+        from: [-100.0, 34.0, 80.0],
+        from_target: [-100.0, 30.0, 0.0],
+        to: [-92.3, 34.0, 80.0],
+        to_target: [-92.3, 30.0, 0.0],
+        fov_y_deg: 30.0,
+    }
+}
+
+/// Both pinned paths of the motion measure, in report order.
+pub fn motion_paths() -> [MotionPath; 2] {
+    [motion_path(), strafe_path()]
+}
+
 /// The small scene of the motion measure: a flat patch of grassy ground with bark trunks, leaf
-/// crowns and a bush close to the camera, against the sky above the horizon and the ground beyond.
-/// It is a synthetic pin like the `golden` patch: cheap enough to run on lavapipe in a test and
-/// deterministic, while showing the near-edge-against-far-background motion that ghosts in play.
+/// crowns and a bush close to the camera, against a textured far wall 54 m behind them and the
+/// sky above it. It is a synthetic pin like the `golden` patch: cheap enough to run on lavapipe
+/// in a test and deterministic, while showing the near-edge-against-far-background motion that
+/// ghosts in play.
 pub fn motion_view() -> View {
     let ground = material("grassy soil");
     let soil = material("soil");
@@ -1018,23 +1072,30 @@ pub fn motion_view() -> View {
     let mut put = |x: i32, y: i32, z: i32, m: Material| {
         store.set(VoxelCoord([x, y, z]), Some(m));
     };
-    // Trunks and their crowns: one left, one right, a low bush in front and a far tree behind.
-    for (cx, cz, radius, height) in [
-        (-20i32, 30i32, 4i32, 100i32),
-        (24, 42, 5, 86),
-        (-10, -35, 6, 155),
-        (-50, 48, 3, 60),
+    // Trunks and their crowns: one left, one right, a low bush and a far tree for the close
+    // sweep, and a green soil trunk in a clear lane 2.5 m ahead of the strafe path (its colour
+    // lies inside the clamp slack of the far wall's rock-and-bark texture, as near-foreground
+    // history does against noisy GI).
+    let rock = material("rock");
+    for (cx, cz, radius, height, material) in [
+        (-20i32, 30i32, 4i32, 100i32, bark),
+        (24, 42, 5, 86, bark),
+        (-90, 30, 4, 90, soil),
+        (-10, -35, 6, 155, bark),
+        (-50, 48, 3, 60, bark),
     ] {
         for y in 1..=height {
             for i in -radius..=radius {
                 for j in -radius..=radius {
                     if i * i + j * j <= radius * radius {
-                        put(cx + i, y, cz + j, bark);
+                        put(cx + i, y, cz + j, material);
                     }
                 }
             }
         }
-        let (ry, rx) = (height + 6, radius * 5);
+        // The crown is an ellipsoid round the top (not down to the ground: the trunk and the
+        // far wall must show under it for the strafe path).
+        let (ry, rx) = (radius * 4, radius * 5);
         for dy in -ry..=ry {
             for i in -rx..=rx {
                 for j in -rx..=rx {
@@ -1064,17 +1125,30 @@ pub fn motion_view() -> View {
             }
         }
     }
+    // A textured wall 54 m behind the camera's start (z = -1008..-1001 Voxels), covering the
+    // 30-degree strafe lane: 130 by 81 solid bricks of rock and bark in a checker of 0.4 m bricks.
+    for bx in -77i32..=52 {
+        for by in -40i32..=40 {
+            let m = if (bx + by).rem_euclid(2) == 0 {
+                rock
+            } else {
+                bark
+            };
+            store.insert(BrickCoord([bx, by, -126]), Brick::solid(m));
+        }
+    }
     let path = motion_path();
-    let camera = Camera::looking_at(path.from, path.from_target);
+    let mut camera = Camera::looking_at(path.from, path.from_target);
+    camera.fov_y = path.fov_y_deg.to_radians();
     View {
         name: "motion_scene",
-        scene_name: "a pinned patch of ground with close trunks and a bush against far ground and sky",
+        scene_name: "a pinned patch of ground with close trunks and a bush against a far wall and sky",
         scene: Scene::new(&store, None),
         camera,
         sun: Sun::legacy(),
         description: description(
-            "a pinned close-object scene for the motion/ghosting score: trunks and a bush 1.5 to \
-             2.5 m from the camera, sky and far ground behind them",
+            "a pinned close-object scene for the motion/ghosting score: trunks 2.5 m from the \
+             camera, a low bush 1.8 m away, and a textured wall 54 m behind them against the sky",
             (path.from, path.from_target),
             &camera,
             {
@@ -1182,16 +1256,30 @@ mod tests {
         }
     }
     #[test]
-    fn the_motion_path_is_pinned_across_close_objects_and_the_scene_has_them() {
-        let path = motion_path();
+    fn the_motion_paths_are_pinned_across_close_objects_and_the_scene_has_them() {
+        let [path, strafe] = motion_paths();
+        assert_eq!(path.name, "close_object_sweep");
         assert_eq!(path.from, [0.0, 34.0, 80.0]);
         assert_eq!(path.to, [20.0, 34.0, 65.0]);
         assert_eq!(path.from_target, [-60.0, 30.0, 0.0]);
         assert_eq!(path.to_target, [60.0, 30.0, 0.0]);
-        // The camera moves 1 m sideways and 0.75 m forward, and its look sweeps right.
+        assert_eq!(path.fov_y_deg, 70.0);
+        // The first camera moves 1 m sideways and 0.75 m forward, and its look sweeps right.
         assert_eq!(path.to[0] - path.from[0], 20.0);
         assert_eq!(path.to[2] - path.from[2], -15.0);
         assert!(path.to_target[0] > path.from_target[0]);
+        // The second strafes only to the right, keeping its look direction: 7.7 Voxels over 11
+        // intervals (0.7 a frame) with a 30-degree vertical field of view.
+        assert_eq!(strafe.name, "strafe_past_trunk");
+        assert_eq!(strafe.from, [-100.0, 34.0, 80.0]);
+        assert_eq!(strafe.from[2], 80.0);
+        assert_eq!(strafe.to[2], 80.0);
+        assert!((strafe.to[0] - strafe.from[0] - 7.7).abs() < 1e-9);
+        assert!((strafe.fov_y_deg - 30.0).abs() < 1e-9);
+        assert_eq!(
+            strafe.to_target[0] - strafe.from_target[0],
+            strafe.to[0] - strafe.from[0]
+        );
         let view = motion_view();
         assert_eq!(view.name, "motion_scene");
         assert!(!view.gated);
@@ -1200,6 +1288,18 @@ mod tests {
         // A bark trunk and the low bush are within a few metres of the path, and the ground is under it.
         assert_eq!(view.scene.level_at([0, 0, 0]), Some(0), "the ground");
         assert_eq!(view.scene.level_at([-20, 1, 30]), Some(0), "a close trunk");
+        assert_eq!(
+            view.scene.level_at([-90, 1, 30]),
+            Some(0),
+            "the strafe trunk"
+        );
         assert_eq!(view.scene.level_at([30, 18, 59]), Some(0), "the low bush");
+        // The far wall's front face is at z = -1001 Voxels, 54 m behind the camera at z = 80,
+        // in the strafe lane at x = -100.
+        assert_eq!(
+            view.scene.level_at([-100, 0, -1001]),
+            Some(0),
+            "the far wall"
+        );
     }
 }

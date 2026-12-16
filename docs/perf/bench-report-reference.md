@@ -1172,7 +1172,7 @@ Truth sample counts matter: the error against a truth of M samples carries the t
 
 - `forest_floor`: a temperate forest floor at eye height, 12 m from a 17 m tree, midday, with the
   generated canopy and ground cover (#205, #273);
-- `far_landscape`: the greatest range from 5 km up and 20 km out, midday, so the far levels, haze
+- `far_landscape`: the greatest range from 5 km above sea level (3.4 km above the terrain) and 20 km out, midday, so the far levels, haze
   and distant trees are scored;
 - `night_emitters`: a valley floor at midnight, lit by the pinned emissive Voxels (crystal clusters,
   warm light blocks, glowing moss and mushrooms) and the Moon light.
@@ -1183,32 +1183,50 @@ reads) and the clear-sky Weather override; the descriptions carry `time_of_day`,
 `views[].gated` is false and `convergence.gi.gates.over` does not name them; they gate from the
 optimisation pass after the showcase, together with the clouds in the Reference view (#342). Their
 scenes are built with the landscape golden's 360p LOD bands (d0 257 Voxels) and only in the full
-phase; `--short` leaves them out and does not build the 320 km world map.
+phase; `--short` leaves them out and does not build the 320 km world map. `build_world_view` checks each camera's height above `planet.ground_height` against its pinned spec (1.7 m for the two ground views, 3.388 km for `far_landscape`), so a moved Planet (#397) fails loudly.
 
-`convergence.motion` is the pinned moving path's temporal-stability (ghosting) score: the
-`close_object_sweep` path on a synthetic pinned close-object scene (grassy ground, trunks, crowns
-and a low bush 1.5 to 2.5 m from the camera, sky and far ground behind), 12 frames after 16 warm-up
-frames, turning quickly across the close objects while moving 1 m sideways and 0.75 m forward. Each
-moving Primary frame (under the legacy light, with the upscaler and denoiser history carried along the path) is scored by
-FLIP (mean and p99) against the **same camera's settled Primary** — history reset, then
-`settle_frames` (32) frames of the still camera with the exposure set at once — so the difference is
-the temporal error (trails, smearing, disocclusion noise) without per-frame Reference truths.
-`motion` has `name`, `what`, `scene`, `width`, `height`, `frames`, `warm_frames`, `settle_frames`,
-`camera_from`, `camera_to` (the path's first and last camera positions), `flip_mean` (mean over
-frames 1.., after the still start), `flip_max`, `flip_p99_max`, `worst_frame` (the frame whose
-images are written), `per_frame[]` (`frame`, `camera_position`, `camera_target`, `flip_mean`,
-`flip_p99`), `files` (`motion/moving.png`, `motion/settled.png` of the worst frame) and `method`; it
+`convergence.motion` is the pinned moving paths' temporal-stability (ghosting) score on a
+synthetic close-object scene (grassy ground, trunks, crowns, a 1.8 m bush, and a textured rock-and-
+bark wall 54 m behind them against the sky). Two paths run, each 12 frames after 16 warm-up frames
+with the legacy light, GI and denoiser full and the upscaler on: `close_object_sweep` (two keys
+sweep right across the close objects while moving 1 m sideways and 0.75 m forward, 70° vertical
+field of view) and `strafe_past_trunk` (a 0.7 Voxel a frame pure strafe to the right past a trunk
+2.5 m ahead, 30° field of view; at 160×90 the trunk moves about 2.4 output pixels a frame and the
+wall about 0.11, at 2560×1440 about 38 and 1.7). Each moving Primary frame is scored by FLIP (mean
+and p99) against the **same camera's settled Primary** — history reset, then `settle_frames` (32)
+frames of the still camera with the exposure set at once — so the difference is the temporal error
+(trails, smearing, disocclusion noise) without per-frame Reference truths. `motion` has `backend`
+(the ray backend that ran: `compute`, `hw` or `hw-nearest`), `scene`, `width`, `height`, `method`
+and `paths[]`; each path has `name`, `what`, `frames`, `warm_frames`, `settle_frames`,
+`fov_y_deg`, `camera_from`, `camera_to` (first and last camera positions), `flip_floor` (frame 0's
+FLIP mean: the still start against the settled camera, a noise floor), `flip_mean` (mean over
+frames 1..), `flip_max`, `flip_p99_max`, `worst_frame` (the frame whose images are written),
+`per_frame[]` (`frame`, `camera_position`, `camera_target`, `flip_mean`, `flip_p99`) and `files`
+(`motion/<path>/moving.png`, `motion/<path>/settled.png`). The motion thresholds are in output
+pixels a frame, so numbers compare only at the same recorded `width`/`height`; `convergence.motion`
 is null with `--short` or without FLIP, and recorded and not gated until the same time.
 
-**The upscaler's history depth (#399, the ghosting fix).** `upscale.wgsl` writes an
-output-resolution `R32Float` history depth beside the history (two textures, ping-ponged, 8 bytes an
-output pixel) and rejects the history at 2 or more output pixels a frame of motion where the current
-surface's depth is not the history's within `0.75 + 0.02·z + 4` output footprints. Below that motion
-it keeps the still camera's subpixel anti-aliasing, as before. At fast motion it also caps the
-history at 4 frames and tightens the clamp slack from 1.5 to 0.25 of the current 3×3 colour range. The
-local lavapipe `close_object_sweep` probe at 160×90 (traced 80×45) moved from mean FLIP 0.1728,
-worst 0.5015 (frame 10), worst p99 0.8845 before the fix to 0.1535, 0.3000 (frame 11; frame 10
-0.2890), 0.8763 after; the 4090's first numbers are the orchestrator's.
+**The upscaler's history and the ghosting fix (#399).** `upscale.wgsl` writes an output-resolution
+`R32Float` history depth beside the history (two textures, ping-ponged, 8 bytes an output pixel:
+29.5 MiB at 2560×1440, 63.3 MiB at 4K) and keeps the previous frame's jitter to reconstruct each
+history texel's exact hit point. When the camera translates or turns more than 1 output pixel a
+frame, it tests a **5×5 history-depth footprint** around the reprojected pixel (covering Catmull-
+Rom's 4×4 colour support and the jittered samples on both sides): the current depth must lie in
+the range of the history depths around it plus `0.75 + 0.02·|z|` Voxels (so a grazing slope's large
+depth gradient keeps its history), and each history texel's point must lie within
+`0.75 + 0.75·footprint` Voxels of the current face plane; when the footprint straddles a silhouette
+the colour read takes the nearest matching texel rather than mixing across the colour edge. A still
+camera or a pure turn under 1 output pixel a frame (the panning golden) takes the original code
+path unchanged. The history cap is shortened to 4 frames and the clamp slack tightened to 0.25
+from the camera's turn plus its translation at the nearest history depth (so a background pixel
+beside a fast close object is shortened too), and a camera jump over 50 m between frames resets
+the history (a teleport). The local lavapipe 160×90 motion probe after this round gives `close_object_sweep` mean FLIP
+0.1717 (worst 0.1969, floor 0.0413) and `strafe_past_trunk` mean 0.1582 (worst 0.1691, floor
+0.0619); the strafe regression test in `gi.rs` scores 104.80 on main and 52.76 here, the
+far-ground yaw test in `upscale.rs` has 720 of 720 far pixels at one-frame history before this
+round and 12 of 720 after, and the still and panning goldens' MSE are unchanged (1.6175 and
+1.4475). The 4090's first
+numbers are the orchestrator's.
 
 **In CI** (`--short`): the phase runs at half of the traced size with three checkpoints (1, 4, 16),
 truths of 16 samples and **no FLIP** (`convergence.flip` is null, and so are every FLIP number and

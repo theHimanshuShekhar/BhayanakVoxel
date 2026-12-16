@@ -9,8 +9,11 @@
 //     the G-buffer's hit distance) with the previous camera, and reads the history there;
 //   - clamps the history to the range of colours of the traced samples around the pixel, so
 //     that what no longer belongs there (a Voxel uncovered, a shadow that moved) is not carried
-//     on; drops it at fast motion when the surface depth changed (a close object uncovering
-//     background, or covering it), and shortens and tightens it as the camera's motion grows, and
+//     on; when the camera moves it also tests the history depth's 5x5 footprint around the
+//     reprojected pixel (a range test for grazing slopes and a plane test per texel, choosing a
+//     matching texel where the footprint crosses a silhouette), shortens and tightens the
+//     history by the camera's motion at the nearest depth in that footprint, and resets the
+//     history on a teleport; and
 //   - blends the two, the history's share growing with the frames it has been through.
 // A still camera therefore keeps adding samples from new points of each pixel, which is what
 // makes the image sharp; a moving one gets the history of where its pixels were, or the current
@@ -37,8 +40,12 @@ struct Upscale {
     shift: vec4<f32>,
     // Where in its pixel the traced sample is, (0, 0) to (1, 1), then two unused.
     jitter: vec4<f32>,
+    // Where in its pixel the previous frame's traced sample was, for reconstructing the history
+    // pixel's hit point, then two unused.
+    previous_jitter: vec4<f32>,
     // 1 if there is a history (0 on the first frame), the debug view, 1 for the frames after an
-    // Edit (the light is settling), then one unused.
+    // Edit (the light is settling), then 1 if the camera moved since the last frame (0 for a
+    // still camera, whose history is not geometry-tested).
     params: vec4<u32>,
 }
 
@@ -78,22 +85,30 @@ const CLAMP_SLACK = 1.5;
 const FAST_CLAMP_SLACK = 0.25;
 // Keep in step with DebugView in debug_view.rs.
 const VIEW_HISTORY_LENGTH = 5u;
-// How far, in output pixels a frame, a pixel may move before its history is shortened, and the
-// history length it is shortened to: a fast pan or turn drops the history weight so near geometry
-// does not trail. A slow pan (about a pixel a frame) keeps the still view's history exactly.
+// How far, in output pixels a frame, the camera's motion at a pixel may be before its history is
+// shortened, and the history length it is shortened to: a fast pan, turn or pass by a close
+// object drops the history weight so near geometry does not trail. A slow pan (about a pixel a
+// frame) keeps the still view's history exactly.
 const FAST_MOTION_PX = 2.0;
 const FAST_HISTORY = 4.0;
-// How far the current surface's depth may be from the history's at the reprojected pixel, in
-// Voxels: three quarters of a Voxel, a share of the distance, and four footprints of the pixel
-// there (the nearest traced sample may flip to a neighbouring one as the jitter moves).
+// How far the current surface's depth may be outside the range of the history depths around the
+// reprojected pixel, in Voxels: three quarters of a Voxel, then a share of the distance. On a
+// grazing surface the neighbouring depths differ by far more than this; the range test accepts
+// any current depth between the history's nearest and farthest texel, so slope is never a reason
+// to drop the history, while a nearer object's history is far outside the background's range.
 const DEPTH_TOLERANCE = 0.75;
 const DEPTH_TOLERANCE_RELATIVE = 0.02;
-// Below this many output pixels a frame, the geometry check is not applied: the pixel's subpixel
-// jitter moves its nearest traced sample across an edge even when the camera is still, and the
-// history there is the anti-aliasing the upscaler exists to keep. At and above it, a pixel that
-// moved onto another surface (a close object uncovering background, or covering it) drops its
-// history of the old one.
-const DEPTH_REJECT_PX = 2.0;
+// A camera that only turns less than this many output pixels a frame keeps the original path:
+// below it the history is the anti-aliasing of a slow pan (and the approved panning golden), while
+// a camera that translates is always geometry-tested, even at a slow walk, because a close object
+// moves many pixels while the background behind it moves under one.
+const ROTATION_GATE_PX = 1.0;
+// How far a history texel's own surface point may be from the current surface's plane, in
+// Voxels, for the colour read to keep its tap: three quarters of a Voxel plus the pixel's
+// footprint there (a coarse Voxel step can be one footprint). Taps off the plane are left out of
+// the colour read, so a silhouette does not carry the near object's colour over the background.
+const PLANE_TOLERANCE = 0.75;
+const PLANE_FOOTPRINT = 0.75;
 
 // sRGB's transfer function and its inverse, on values in 0 to 1.
 fn to_linear(encoded: vec3<f32>) -> vec3<f32> {
@@ -147,6 +162,37 @@ fn length_colour(frames: f32) -> vec3<f32> {
     return mix(vec3<f32>(0.10, 0.0, 0.30), vec3<f32>(1.0, 0.90, 0.20), scale);
 }
 
+// The face's normal from the face code `primary.wgsl` stores in the G-buffer.
+fn face_normal(code: u32) -> vec3<f32> {
+    var n = vec3<f32>(0.0);
+    if code != 0u {
+        let axis = (code - 1u) / 2u;
+        n[axis] = select(-1.0, 1.0, ((code - 1u) % 2u) == 1u);
+    }
+    return n;
+}
+
+// The unnormalised ray (its forward component is 1) through the sample that output pixel `q`
+// traced in the previous frame: output pixel q's nearest internal sample, placed with the
+// previous jitter. A point on it with forward depth z is the ray times z, so the stored forward
+// depth reconstructs the exact hit point with no square root or divide.
+fn previous_sample_ray(q: vec2<i32>, in_size: vec2<i32>, out_size: vec2<i32>, previous: Camera, previous_jitter: vec2<f32>) -> vec3<f32> {
+    let centre = (vec2<f32>(q) + 0.5) * vec2<f32>(in_size) / vec2<f32>(out_size);
+    let nearest = floor(centre - previous_jitter + 0.5);
+    let ndc = (nearest + previous_jitter) / vec2<f32>(in_size) * 2.0 - 1.0;
+    let aspect = f32(out_size.x) / f32(out_size.y);
+    let tan_half = previous.params.x;
+    return previous.forward.xyz + previous.right.xyz * (ndc.x * aspect * tan_half) - previous.up.xyz * (ndc.y * tan_half);
+}
+
+// The camera's rotation between the frames, in radians.
+fn camera_rotation() -> f32 {
+    let df = acos(clamp(dot(upscale.camera.forward.xyz, upscale.previous.forward.xyz), -1.0, 1.0));
+    let du = acos(clamp(dot(upscale.camera.up.xyz, upscale.previous.up.xyz), -1.0, 1.0));
+    let dr = acos(clamp(dot(upscale.camera.right.xyz, upscale.previous.right.xyz), -1.0, 1.0));
+    return max(df, max(du, dr));
+}
+
 @compute @workgroup_size(8, 8)
 fn upscale_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let out_size = vec2<i32>(textureDimensions(image));
@@ -167,7 +213,9 @@ fn upscale_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let dir = normalize(upscale.camera.forward.xyz
         + upscale.camera.right.xyz * (ndc.x * aspect * tan_half)
         - upscale.camera.up.xyz * (ndc.y * tan_half));
-    let nearest_t = bitcast<f32>(textureLoad(gbuffer, clamp(nearest, vec2<i32>(0), in_size - 1), 0).x);
+    let g = textureLoad(gbuffer, clamp(nearest, vec2<i32>(0), in_size - 1), 0);
+    let nearest_t = bitcast<f32>(g.x);
+    let nearest_normal = face_normal(g.y >> 24u);
     // The exact hit point of that nearest traced sample, whose forward depth is stored as this
     // pixel's surface depth. The traced sample is along its own jittered ray, not the output
     // pixel's centre ray; the two differ by up to a traced pixel, which on a close slanted surface
@@ -219,39 +267,104 @@ fn upscale_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         );
         let at = (projected * 0.5 + 0.5) * vec2<f32>(out_size);
         if z > 1e-4 && all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(out_size)) {
-            // Reject the history if the surface at the reprojected pixel was another surface:
-            // a nearer object in front, or the background behind a nearer one (a disocclusion).
-            let prev_pixel = clamp(vec2<i32>(floor(at)), vec2<i32>(0), out_size - 1);
-            let prev_depth = textureLoad(history_depth, prev_pixel, 0).x;
-            let surface = nearest_t >= 0.0;
-            let footprint_prev = z * 2.0 * previous_tan_half / f32(out_size.y);
-            let tolerance = DEPTH_TOLERANCE + DEPTH_TOLERANCE_RELATIVE * z + 4.0 * footprint_prev;
-            // The current sample's forward depth in the previous camera (the sample is not on the
-            // output pixel's centre ray).
-            let z_sample = dot(point + upscale.shift.xyz, upscale.previous.forward.xyz);
-            let motion_px = length(at - (vec2<f32>(pixel) + 0.5));
-            let depth_ok = select(
-                prev_depth == 0.0,
-                prev_depth > 0.0 && abs(z_sample - prev_depth) <= tolerance,
-                surface,
-            );
-            let same_surface = motion_px < DEPTH_REJECT_PX || depth_ok;
-            let past = read_history(at, out_size);
-            let speed = clamp((motion_px - FAST_MOTION_PX) / 8.0, 0.0, 1.0);
-            let slack = mix(CLAMP_SLACK, FAST_CLAMP_SLACK, speed) * (high - low);
-            let kept = clamp(past, low - slack, high + slack);
-            let speed_cap = mix(MAX_HISTORY, FAST_HISTORY, speed);
-            if same_surface && distance(kept, past) <= CLAMP_REJECT {
-                let longest = min(select(MAX_HISTORY, SETTLING_HISTORY, upscale.params.z != 0u), speed_cap);
-                frames = min(textureLoad(history, vec2<i32>(at), 0).a + 1.0, longest);
-                // A traced sample far from the pixel's centre (a weak total weight) says little
-                // about it, so it takes a smaller share than a near one.
-                // In linear light: the mean of noisy samples (one sample of GI a frame) in the encoded
-                // colour is darker than their light, by more the noisier they are.
-                shown = to_encoded(mix(to_linear(kept), to_linear(shown), clamp(total, 0.0, 1.0) / frames));
+            let moved = upscale.params.w != 0u;
+            let rotation_px = camera_rotation() * f32(out_size.y) / (2.0 * previous_tan_half);
+            let geometry_active = moved
+                && (length(upscale.shift.xyz) > 1e-4 || rotation_px > ROTATION_GATE_PX);
+            if !geometry_active {
+                // A still camera, or one only turning slowly, keeps the history of its subpixel
+                // jittered samples: the original path, unchanged, so still views and the approved
+                // panning golden cannot move.
+                let past = read_history(at, out_size);
+                let slack = CLAMP_SLACK * (high - low);
+                let kept = clamp(past, low - slack, high + slack);
+                if distance(kept, past) <= CLAMP_REJECT {
+                    let longest = select(MAX_HISTORY, SETTLING_HISTORY, upscale.params.z != 0u);
+                    frames = min(textureLoad(history, vec2<i32>(at), 0).a + 1.0, longest);
+                    shown = to_encoded(mix(to_linear(kept), to_linear(shown), clamp(total, 0.0, 1.0) / frames));
+                }
+            } else {
+                // The history's 4x4 colour footprint around `at` (Catmull-Rom's taps): its
+                // depths, range and plane match to the current surface.
+                let surface = nearest_t >= 0.0;
+                let base = vec2<i32>(floor(at));
+                let plane_bias = dot(nearest_normal, point + upscale.shift.xyz);
+                let z_sample = select(0.0, dot(point + upscale.shift.xyz, upscale.previous.forward.xyz), surface);
+                let footprint_prev = abs(z_sample) * 2.0 * previous_tan_half / f32(out_size.y);
+                let plane_tol = PLANE_TOLERANCE + PLANE_FOOTPRINT * footprint_prev;
+                let depth_tol = DEPTH_TOLERANCE + DEPTH_TOLERANCE_RELATIVE * abs(z_sample);
+                var min_depth = 1.0e30;
+                var max_depth = -1.0e30;
+                var saw_sky = false;
+                var all_match = true;
+                var any_match = false;
+                var best_q = vec2<i32>(0);
+                var best_d2 = 1.0e30;
+                for (var oy = -2; oy <= 2; oy++) {
+                    for (var ox = -2; ox <= 2; ox++) {
+                        let q = clamp(base + vec2<i32>(ox, oy), vec2<i32>(0), out_size - vec2<i32>(1));
+                        let depth = textureLoad(history_depth, q, 0).x;
+                        if depth > 0.0 {
+                            min_depth = min(min_depth, depth);
+                            max_depth = max(max_depth, depth);
+                        } else {
+                            saw_sky = true;
+                        }
+                        let ray = previous_sample_ray(q, in_size, out_size, upscale.previous, upscale.previous_jitter.xy);
+                        let plane_off = abs(dot(nearest_normal, ray) * depth - plane_bias);
+                        let matches = select(depth <= 0.0, depth > 0.0 && plane_off <= plane_tol, surface);
+                        if !matches {
+                            all_match = false;
+                        } else {
+                            any_match = true;
+                            let dc = vec2<f32>(q) + 0.5 - at;
+                            let d2 = dot(dc, dc);
+                            if d2 < best_d2 {
+                                best_d2 = d2;
+                                best_q = q;
+                            }
+                        }
+                    }
+                }
+                // The depth gate: the current surface's depth must lie in the range of the
+                // history depths around `at` (plus a small tolerance). A close occluder's history
+                // is far outside the background's range, while a grazing surface's large depth
+                // gradient is accepted because the current pixel lies between its neighbours.
+                let range_slack = depth_tol;
+                let in_range = select(
+                    saw_sky,
+                    min_depth <= max_depth
+                        && z_sample >= min_depth - range_slack
+                        && z_sample <= max_depth + range_slack,
+                    surface,
+                );
+                if in_range && any_match {
+                    // The motion that decides the history's length and clamp: the camera's turn,
+                    // plus its translation at the nearest surface in the history footprint, so a
+                    // background pixel next to a fast close object takes the short history too.
+                    let near_depth = select(1.0, max(min_depth, 1.0), min_depth < 1.0e29);
+                    let focal = f32(out_size.y) / (2.0 * previous_tan_half);
+                    let motion_px = rotation_px + length(upscale.shift.xyz) / near_depth * focal;
+                    let speed = clamp((motion_px - FAST_MOTION_PX) / 8.0, 0.0, 1.0);
+                    var past = vec3<f32>(0.0);
+                    var past_frames = 0.0;
+                    if all_match {
+                        past = read_history(at, out_size);
+                        past_frames = textureLoad(history, clamp(vec2<i32>(at), vec2<i32>(0), out_size - vec2<i32>(1)), 0).a;
+                    } else {
+                        past = textureLoad(history, best_q, 0).rgb;
+                        past_frames = textureLoad(history, best_q, 0).a;
+                    }
+                    let slack = mix(CLAMP_SLACK, FAST_CLAMP_SLACK, speed) * (high - low);
+                    let kept = clamp(past, low - slack, high + slack);
+                    let speed_cap = mix(MAX_HISTORY, FAST_HISTORY, speed);
+                    if distance(kept, past) <= CLAMP_REJECT {
+                        let longest = min(select(MAX_HISTORY, SETTLING_HISTORY, upscale.params.z != 0u), speed_cap);
+                        frames = min(past_frames + 1.0, longest);
+                        shown = to_encoded(mix(to_linear(kept), to_linear(shown), clamp(total, 0.0, 1.0) / frames));
+                    }
+                }
             }
-            // Otherwise the history was of something else: it is thrown away, and the pixel
-            // starts again from this frame's samples alone (frames is 1, the current colour).
         }
     }
 

@@ -290,9 +290,11 @@ use super::water::WaterReport;
 /// 45 (#399) adds the three full-planet convergence views (`forest_floor`, `far_landscape`,
 /// `night_emitters`: `views[]` has `gated` false for them and true for the five patch views, and
 /// their descriptions add the optional `time_of_day`, `weather`, `moon_elevation`, `planet_seed`
-/// and `planet_radius_voxels`) and the pinned moving path's temporal-stability score
-/// (`convergence.motion`: frames, per-frame FLIP against the same camera's settled Primary, mean,
-/// worst, worst p99, worst frame index; null with `--short`). Nothing else is changed.
+/// and `planet_radius_voxels`) and the pinned moving paths' temporal-stability score
+/// (`convergence.motion`: `backend`, `scene`, `width`, `height`, `method` and `paths[]`, each
+/// path with `name`, `what`, frames/warm/settle counts, `fov_y_deg`, start/end cameras,
+/// `flip_floor` from the still start, per-frame FLIP against the same camera's settled Primary,
+/// mean/worst/p99/worst frame and files; null with `--short`). Nothing else is changed.
 pub const SCHEMA_VERSION: u32 = 45;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
