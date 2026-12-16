@@ -105,13 +105,13 @@ const DEFAULT_BIAS: f32 = 1.0;
 /// tables, the scene's host buffers, the store) goes with `d0` squared, and `d0` with the bias,
 /// so it is `MEMORY_SCALED` over the square of the bias; the Guard, the spawn ring, the code and
 /// the runtime do not scale and are `MEMORY_FIXED`. Fitted to the 4090 PC's full-size runs of
-/// #264 (the largest `resident_peak_mib` sampled, which is what the estimate is for): 8850 MiB at
-/// a bias of 1.0 (the default profile; the runs measured 8377 to 8850) and 5228 MiB at 1.35 (the
-/// low-end profile, 5 GiB, pinned to 4 CPUs, compute tracer; 4941 to 5228), which gives about
-/// 825 MiB and 8025 MiB; these are a few MiB over that. (The 6.66 GiB of #167 was the resident set
-/// after the fill at 2 m, not the peak of the run, and the estimate built on it was 1.8 GiB short.)
-const MEMORY_FIXED: u64 = 830 * machine::MIB;
-const MEMORY_SCALED: u64 = 8_030 * machine::MIB;
+/// #380 (`docs/research/pc-hardware-2026-12-16.md` §10: **10 757 MiB** at the default profile,
+/// bias 1.0, and **5 455 MiB** on `--profile low-end`, bias 1.5, pinned to 4 CPUs, compute
+/// tracer), which gives about 1 213 MiB and 9 544 MiB. (The 6.66 GiB of #167 was the resident set
+/// after the fill at 2 m, not the peak of the run, and the estimate built on it was 1.8 GiB short;
+/// #264's model was fitted to 8850 and 5228 MiB and was 1.1 GiB short at 1.5.)
+const MEMORY_FIXED: u64 = 1_213 * machine::MIB;
+const MEMORY_SCALED: u64 = 9_544 * machine::MIB;
 
 /// The share of the memory the machine has to use that the process may hold at its peak: a tenth
 /// is left to the system, the other programs and the estimate's error.
@@ -123,7 +123,7 @@ const MEMORY_USED_AT_MOST: f64 = 0.9;
 const MOST_BIAS: f32 = 3.0;
 
 /// The LOD bias to start with on a machine that has `memory` bytes to use: the default where it
-/// has the memory for the default's peak (about 9.7 GiB to use), and coarser (a larger bias, so the bands are
+/// has the memory for the default's peak (about 11.7 GiB to use), and coarser (a larger bias, so the bands are
 /// nearer in Voxels and fewer bricks are drawn and held) in the square root of the shortfall, up
 /// to [`MOST_BIAS`], so that a machine with little memory draws less far and less fine instead of
 /// running out of it. The floor of what it draws is the Guard (the whole Planet, coarse) and
@@ -344,7 +344,9 @@ fn room_for(bands: Bands) -> Room {
 }
 
 /// What the store may hold (`BrickStore::streamed_len`: the bricks held under the Guard, and an
-/// entry for each unit whose children are resident), per d0 squared. The complete resident set
+/// entry for each unit whose children are resident), per d0 squared, at the ceiling of
+/// [`STREAMED_PER_D0_SQUARED_BUDGET`]: the default profile's budget, which is also the constant
+/// the sizing measurement is checked against. The complete resident set
 /// counted 20.90 million with the margins of ADR 0004 at a `d0` of 1028.2 Voxels (#143: 18.43
 /// million bricks held, 0.68 million of them the Guard's, which are not counted, and 3.15 million
 /// units resident), which is 19.77 per d0 squared. Without the margins it was 16.13 million
@@ -382,6 +384,23 @@ fn room_for(bands: Bands) -> Room {
 /// store that no path of the benches fills, so they are left to grow beyond what was measured; a
 /// lower budget would make eviction start where the paths go and is for a run that measures it.
 const STREAMED_PER_D0_SQUARED: f64 = 19.8;
+/// The floor of the store's budget, per d0 squared, and the ceiling (the measurement constant
+/// above): a machine with 5 GiB free is at the floor, 12.0; the budget rises with the machine's
+/// memory (`12.0 * memory / 5 GiB`) and reaches the ceiling at 8.25 GiB.
+pub const STREAMED_PER_D0_SQUARED_BUDGET: (f64, f64) = (12.0, STREAMED_PER_D0_SQUARED);
+
+/// The store's budget per d0 squared on a machine with `profile`, between
+/// [`STREAMED_PER_D0_SQUARED_BUDGET`]'s floor and ceiling: the low end's 5 GiB gets the floor
+/// (12.0 per d0 squared, about 39% less held than the default's 19.8), and a machine with 8.25 GiB
+/// or more gets the ceiling.
+pub(crate) fn streamed_per_d0_squared_for(profile: &machine::Profile) -> f64 {
+    let scaled = 12.0 * profile.memory as f64 / (machine::Profile::LOW_END.memory as f64);
+    scaled.clamp(
+        STREAMED_PER_D0_SQUARED_BUDGET.0,
+        STREAMED_PER_D0_SQUARED_BUDGET.1,
+    )
+}
+
 /// The spawn ring's share of what the store counted at full size: 5.63 million of the 20.90 million
 /// (level 0's bricks round the spawn, held before the fill starts), at the `d0` of 1028.2 Voxels
 /// that the constant was measured at. It does not scale with `d0`.
@@ -420,8 +439,9 @@ const BUDGET_OVERFLOW: f64 = 0.1;
 /// level: a flight holds a different mix of levels than the fill, and a table that is near the
 /// size of its hash table can double once in a long flight.
 fn budget_for(bands: Bands) -> Budget {
+    let per = streamed_per_d0_squared_for(&machine::profile());
     Budget {
-        bricks: (STREAMED_PER_D0_SQUARED * bands.d0() * bands.d0()) as usize,
+        bricks: (per * bands.d0() * bands.d0()) as usize,
         overflow: BUDGET_OVERFLOW,
     }
 }
@@ -2283,9 +2303,9 @@ mod tests {
     fn the_bias_has_a_floor_at_the_default_and_a_ceiling_and_grows_as_memory_shrinks() {
         let gib = machine::GIB;
         // Memory to spare, up to the 4090 PC's (18.7 GiB to use): the default, never finer (that
-        // is #230's). 10 GiB is about the least that holds the default's 8.7 GiB peak.
+        // is #230's). 12 GiB is about the least that holds the default's 10.8 GiB peak.
         for memory in [
-            10 * gib,
+            12 * gib,
             16 * gib,
             18 * gib + 700 * machine::MIB,
             64 * gib,
@@ -2294,10 +2314,10 @@ mod tests {
             assert_eq!(bias_for(memory), DEFAULT_BIAS, "{memory} bytes");
         }
         // The low-end reference (8 GB, 5 GiB free): coarser, and its estimated peak is at most 90%
-        // of its memory (the 4090 measured 5228 MiB at 1.35, which was over 5 GiB: the estimate
-        // is fitted to that and to 8850 MiB at 1.0).
+        // of its memory (the 4090 measured 5455 MiB at 1.5: the estimate is fitted to that and
+        // to 10757 MiB at 1.0).
         let low = bias_for(machine::Profile::LOW_END.memory);
-        assert_eq!(low, 1.5);
+        assert_eq!(low, 1.7);
         // Every bias holds the estimate under the share of the memory it may use, to the least
         // memory that does not need the ceiling, and starts coarser the less there is.
         for memory in (4..=10).map(|g| g * gib) {
@@ -2308,13 +2328,14 @@ mod tests {
                 "{memory}: {peak}"
             );
         }
-        // The estimate reproduces what the 4090 measured, a little over it.
+        // The estimate reproduces what the 4090 measured (#380).
         let at = |bias: f64| {
             (MEMORY_FIXED as f64 + MEMORY_SCALED as f64 / (bias * bias)) / machine::MIB as f64
         };
-        assert!((8850.0..8950.0).contains(&at(1.0)), "{}", at(1.0));
-        assert!((5228.0..5330.0).contains(&at(1.35)), "{}", at(1.35));
-        // A tenth short of the default's memory is already coarser.
+        assert!((10750.0..10765.0).contains(&at(1.0)), "{}", at(1.0));
+        assert!((5450.0..5465.0).contains(&at(1.5)), "{}", at(1.5));
+        // Less memory than the default's peak is already coarser.
+        assert!(bias_for(10 * gib) > DEFAULT_BIAS);
         assert!(bias_for(9 * gib) > DEFAULT_BIAS);
         // Less and less memory is coarser and coarser, to a ceiling, and nothing makes it fail.
         let mut last = low;
@@ -2327,6 +2348,36 @@ mod tests {
             last = bias;
         }
         assert_eq!(bias_for(0), bias_for(gib));
+    }
+
+    #[test]
+    fn the_store_budget_is_derived_from_the_machine_between_a_floor_and_a_ceiling() {
+        let profile = |memory| machine::Profile {
+            memory,
+            ..machine::Profile::LOW_END
+        };
+        let floor = STREAMED_PER_D0_SQUARED_BUDGET.0;
+        let ceiling = STREAMED_PER_D0_SQUARED_BUDGET.1;
+        // The low-end reference is the floor, and less memory does not go below it.
+        assert_eq!(
+            streamed_per_d0_squared_for(&machine::Profile::LOW_END),
+            floor
+        );
+        assert_eq!(streamed_per_d0_squared_for(&profile(0)), floor);
+        assert_eq!(streamed_per_d0_squared_for(&profile(machine::MIB)), floor);
+        // More memory gives more, to the ceiling (the default profile's 18.7 GiB and above).
+        let mut last = floor;
+        for g in (5..=9).map(|g| g * machine::GIB) {
+            let b = streamed_per_d0_squared_for(&profile(g));
+            assert!(b >= last && b <= ceiling, "{g}: {b}");
+            last = b;
+        }
+        assert_eq!(
+            streamed_per_d0_squared_for(&profile(64 * machine::GIB)),
+            ceiling
+        );
+        assert_eq!(streamed_per_d0_squared_for(&profile(u64::MAX)), ceiling);
+        assert_eq!(ceiling, STREAMED_PER_D0_SQUARED);
     }
 
     #[test]

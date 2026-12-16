@@ -50,7 +50,7 @@ use brick_store::{Brick, BrickCoord, BrickStore, BrickView, TableSize};
 use super::select::{self, Selection};
 use super::{
     Bound, Level, MAX_LEVELS, REGION_BRICKS, REGION_FIRST_REF, REGION_VOXELS, REGION_WORDS,
-    SOLID_FLAG, Scene, SceneUpdate, bit_of, encode_view, region_of,
+    SOLID_FLAG, Scene, SceneMemory, SceneUpdate, bit_of, encode_view, region_of,
 };
 use crate::lod::{AHEAD, Bands, Horizon, LEVELS, Margins, Reach};
 use crate::tracer::SceneHeader;
@@ -1219,6 +1219,13 @@ impl Scene {
     /// The size of everything of a scene of rings that is made roomy up front: the selection's
     /// tables, the words of `brick_refs` and of `bricks` in use against what the buffers hold,
     /// and the regions each level lists against what it can (these are fitted again whenever the
+    /// Bytes of the selection's tables and lists, for a scene of rings (zero for a copy).
+    pub(crate) fn selection_memory_bytes(&self) -> u64 {
+        self.rings
+            .as_ref()
+            .map_or(0, |rings| rings.selection.memory_bytes())
+    }
+
     /// scene is packed again, not reserved, and grow, each on its own, when they fill). Empty for a scene that is
     /// not rings.
     pub fn table_sizes(&self) -> Vec<TableSize> {
@@ -2208,6 +2215,21 @@ impl Scene {
     pub fn reserved_bytes(&self) -> u64 {
         (self.table.len() + self.regions.len() + self.brick_refs.len() + self.bricks.len()) as u64
             * 4
+    }
+
+    /// Bytes the scene holds on the host: its packed buffers and, for the scene of rings that owns
+    /// a selection, the selection's tables and lists.
+    pub fn memory_bytes(&self) -> SceneMemory {
+        let buffers = (self.table.capacity()
+            + self.regions.capacity()
+            + self.brick_refs.capacity()
+            + self.bricks.capacity()) as u64
+            * 4
+            + (self.levels.capacity() * std::mem::size_of::<Level>()) as u64;
+        SceneMemory {
+            buffers,
+            selection: self.selection_memory_bytes(),
+        }
     }
 
     /// Bytes of the scene's buffers that hold something. The buffers of rings are allocated

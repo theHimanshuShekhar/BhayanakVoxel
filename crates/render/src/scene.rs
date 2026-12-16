@@ -249,6 +249,20 @@ pub struct Scene {
     changed: u64,
 }
 
+/// Bytes a [`Scene`] holds on the host: its packed buffers, and the selection if this is the
+/// scene of rings that owns one (not a mirror copy).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneMemory {
+    pub buffers: u64,
+    pub selection: u64,
+}
+
+impl SceneMemory {
+    pub fn total(&self) -> u64 {
+        self.buffers + self.selection
+    }
+}
+
 /// Room to leave in a buffer of `len` words for it to grow by: a sixteenth, and some. The GPU
 /// buffers are made this much bigger than the scene, and [`Scene::update`] packs the scene again
 /// once its garbage passes this much.

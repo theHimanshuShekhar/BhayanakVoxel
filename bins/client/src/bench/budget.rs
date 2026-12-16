@@ -92,6 +92,10 @@ pub struct StreamingBudgets {
     /// is on the 4090, and the ring's own limit is the share of it that leaves the Guard's visible
     /// part and the first scene (1.5 s) their time.
     pub low_end_spawn_ring_s: f64,
+    /// The whole process's resident peak on a low-end run ([`machine::Profile::is_low_end`]), in
+    /// MiB: 5120 (#439). Measured against `whole_process_peak_mib`, and only checked on a low-end
+    /// run; it is the graceful low-end / no-out-of-memory floor.
+    pub low_end_process_ram_mib: f64,
     /// Settle time: seconds from the camera stopping after a flight of 50 m/s to a scene that is
     /// at the camera, has no soft miss and nothing left to look at again for the bands: main's
     /// 47.8 s on the 4090 plus 15%.
@@ -118,6 +122,7 @@ impl Budgets {
                 ("time_to_control_s", s.time_to_control_s),
                 ("low_end_time_to_control_s", s.low_end_time_to_control_s),
                 ("low_end_spawn_ring_s", s.low_end_spawn_ring_s),
+                ("low_end_process_ram_mib", s.low_end_process_ram_mib),
                 ("settle_s", s.settle_s),
                 ("gi_mean_ms", s.gi_mean_ms),
                 ("gi_p99_ms", s.gi_p99_ms),
@@ -292,6 +297,7 @@ mod tests {
                 time_to_control_s: 5.0,
                 low_end_time_to_control_s: 15.0,
                 low_end_spawn_ring_s: 13.5,
+                low_end_process_ram_mib: 5120.0,
                 settle_s: 55.0,
                 gi_mean_ms: 1.5,
                 gi_p99_ms: 3.0,
@@ -323,7 +329,7 @@ mod tests {
     #[test]
     fn the_streaming_table_needs_every_key_and_positive_numbers_and_is_optional() {
         let table = |body: &str| format!("[streaming]\n{body}");
-        let all = "frame_time_p99_ms = 16.7\nframe_cpu_p99_ms = 8\nholes = 0\nscene_mib = 512\ncamera_soft_miss_frames = 0\nscene_lag_d0_max = 8\nspawn_ring_s = 2\ntime_to_control_s = 10\nlow_end_time_to_control_s = 20\nlow_end_spawn_ring_s = 18\nsettle_s = 30\ngi_mean_ms = 1.5\ngi_p99_ms = 3\n";
+        let all = "frame_time_p99_ms = 16.7\nframe_cpu_p99_ms = 8\nholes = 0\nscene_mib = 512\ncamera_soft_miss_frames = 0\nscene_lag_d0_max = 8\nspawn_ring_s = 2\ntime_to_control_s = 10\nlow_end_time_to_control_s = 20\nlow_end_spawn_ring_s = 18\nlow_end_process_ram_mib = 5120\nsettle_s = 30\ngi_mean_ms = 1.5\ngi_p99_ms = 3\n";
         let parsed = Budgets::parse(&table(all)).unwrap().streaming.unwrap();
         assert_eq!((parsed.frame_cpu_p99_ms, parsed.holes), (8.0, 0));
         // Without the table there is no gate to hold, which the real-time mode refuses to run on.
@@ -340,6 +346,7 @@ mod tests {
             "time_to_control_s",
             "low_end_time_to_control_s",
             "low_end_spawn_ring_s",
+            "low_end_process_ram_mib",
             "settle_s",
             "gi_mean_ms",
             "gi_p99_ms",

@@ -74,7 +74,7 @@ RX 570 class that the project's low end is. The process is **pinned to 4 logical
 that its threads, not only the work's, compete for 4 as on that machine (on Windows every thread; on
 Linux all but Mesa's shader disk-cache thread, which resets its own mask); the report's
 `machine.profile` says which (`pinned_cpus`, or why it was not pinned), the memory found and the
-LOD bias the client started at (1.5 at 5 GiB: the default 1.0 needs 9.7 GiB free). `speed_ramp_depth` is the depth, in levels, that ADR 0009's speed ramp ends at on that profile (#312): 3.0 on 16 threads and over (the 4090) and, as `LOW_END_DEPTH` is 3.0, on every profile today (a deeper floor would be on 4 threads and under, in steps of half a level in between: `render::lod::most_depth_for`), or `BHAYANAK_SPEED_DEPTH`'s (held to 8); it is what the 50 m/s flights of **`streaming_real_time`** were drawn at. It does not describe the stepped `streaming` section, which always runs at 3.0 (the deterministic counts do not depend on the machine). **A full-size
+LOD bias the client started at (1.7 at 5 GiB: the default 1.0 needs 11.7 GiB free). `speed_ramp_depth` is the depth, in levels, that ADR 0009's speed ramp ends at on that profile (#312): 3.0 on 16 threads and over (the 4090) and, as `LOW_END_DEPTH` is 3.0, on every profile today (a deeper floor would be on 4 threads and under, in steps of half a level in between: `render::lod::most_depth_for`), or `BHAYANAK_SPEED_DEPTH`'s (held to 8); it is what the 50 m/s flights of **`streaming_real_time`** were drawn at. It does not describe the stepped `streaming` section, which always runs at 3.0 (the deterministic counts do not depend on the machine). **A full-size
 real-time run of the default profile that did not start at 1.0 has `starting_bias` in
 `gates.over`**, since the gates are budgeted for 1.0; a run on fewer threads or less memory than the
 machine has (`machine.profile.lowered`) is not held to that. `--no-ray-queries` and
@@ -828,7 +828,20 @@ camera, and `holes_after_catch_up` the holes the look after it found, which must
   - `whole_process_peak_mib`: the OS's own peak for the **whole process** (Windows' peak working
     set, which cannot be reset; Linux's `VmHWM`) since it began. It includes the normal bench's
     generation of the full Planet and every earlier run, so it is an upper bound of the run's, and
-    only grows over the runs. Null where the system does not say (as `resident_peak_mib`).
+    only grows over the runs. Null where the system does not say (as `resident_peak_mib`). **The
+    low-end RAM gate `process_ram` is on this for `Profile::is_low_end` runs (#439).**
+  - `breakdown` (#439): what the resident peak was made of at the sample that first saw it, in
+    MiB: `brick_store_mib` (`brick_store_index_mib` tables and `brick_store_bricks_mib` the heap of
+    mixed bricks), `sites_trees_mib` and `sites_cover_mib` (the two site caches),
+    `world_map_mib` and `world_map_cache_mib` (the map's texels and derived water bitmasks),
+    `loader_memory_mib` (`loader_queue_mib`, `loader_requested_mib`, and the peak queue
+    `loader_queue_peak_jobs` jobs of `loader_job_bytes` bytes = `loader_queue_peak_mib`),
+    `scene_host_mib` (the frame thread's scene copy, with `scene_host_peak_growth_mib` the growth
+    peak), `scene_thread_mib` (`scene_thread_buffers_mib` + `scene_selection_mib`),
+    `upload_staging_mib` (the staging belt's chunks), `parts_total_mib`, and `allocator_mib` =
+    the resident peak less the parts (the allocator, runtime, driver and GPU host mappings). The
+    stepped mode has the same block at `streaming.memory`; it is filled after `counts_hash` is
+    computed, so it is not in the committed counts hash.
   - `scene_used_peak_in` and `scene_used_peak_level_bricks` (#168): what the run was doing when
     `scene_used_peak_mib` was reached (a path's name, or "the loader's catch-up after ...", which
     is time that is in no path), and the bricks drawn at each level then. The run's peak is of
@@ -969,15 +982,16 @@ In `bins/client/bench-budgets.toml`, table `[streaming]`; every key is needed (a
 turn its gate off, so it is an error, like a misspelt one), and `--real-time` with budgets that
 have no such table does not run. Each gate is held to the worst of the runs, and a gate that is
 over exits with status 2 (0 with `--no-fail`). `gates.over` in the report lists the gates that are over
-by these names: `frame_time`, `frame_cpu`, `holes`, `memory`, `soft_misses`, `scene_lag`, `spawn_ring`,
-`time_to_control`, `settle`, `gi` and `starting_bias`. The limits are in the file; the table says what each is held to.
+by these names: `frame_time`, `frame_cpu`, `holes`, `memory`, `process_ram`, `soft_misses`,
+`scene_lag`, `spawn_ring`, `time_to_control`, `settle`, `gi` and `starting_bias`. The limits are in the file; the table says what each is held to.
 
 | Gate (`gates.over`) | Key | The worst over the runs of |
 | --- | --- | --- |
 | `frame_time` | `frame_time_p99_ms` | the p99 of `frame_time`, of every path |
 | `frame_cpu` | `frame_cpu_p99_ms` | the p99 of `frame_cpu`, of every path |
 | `holes` | `holes` | the holes that the scene thread's looks found over each **whole run**, from the moment the measuring began, summed over the runs. It also fails if a run, or a path of a run, had **no look at all**: a gate that looked at nothing has not passed |
-| `memory` | `scene_mib` | the scene's buffers **in use** (`scene_used_peak_mib`). **It is not VRAM**: what the GPU reserves is `scene_reserved_mib`, reported and not gated. Also held: the store's size against its own limit, `store_limit_bricks`, which the client sets from `STREAMED_PER_D0_SQUARED` and `BUDGET_OVERFLOW` |
+| `memory` | `scene_mib` | the scene's buffers **in use** (`scene_used_peak_mib`). **It is not VRAM**: what the GPU reserves is `scene_reserved_mib`, reported and not gated. Also held: the store's size against its own limit, `store_limit_bricks`, which the client sets from `STREAMED_PER_D0_SQUARED` (the ceiling of `streamed_per_d0_squared_for`, from `machine::profile()`) and `BUDGET_OVERFLOW` |
+| `process_ram` | `low_end_process_ram_mib` | the whole process's resident peak (`whole_process_peak_mib`), on a low-end run (`Profile::is_low_end`) only: 5120 MiB (#439), the graceful low end / no-out-of-memory floor. Not checked on the default profile |
 | `soft_misses` | `camera_soft_miss_frames` | the frames in which the ground straight below the frame's camera is drawn coarser than the speed-scaled bands ask, summed over the flights at 2 m and 50 m, the take-off and the turn (ADR 0009, #168). The scene thread's own count is reported and not gated |
 | `scene_lag` | `scene_lag_d0_max` | how far behind the camera the drawn scene is, in `d0`, at the most over those four flights (a limit set from main's measurement, to tighten once the follow fixes land) |
 | `spawn_ring` | `spawn_ring_s` | seconds to make the 20 m of full detail round the Spawn |
@@ -1860,9 +1874,10 @@ primary = 1.0
 primary = 8.6
 ```
 
-The `[streaming]` table has the gates of the real-time mode, eleven keys ("The gates", above):
+The `[streaming]` table has the gates of the real-time mode ("The gates", above):
 `frame_time_p99_ms`, `frame_cpu_p99_ms`, `holes`, `scene_mib`, `camera_soft_miss_frames`,
-`scene_lag_d0_max`, `spawn_ring_s`, `time_to_control_s`, `settle_s`, `gi_mean_ms` and `gi_p99_ms`.
+`scene_lag_d0_max`, `spawn_ring_s`, `time_to_control_s`, `low_end_time_to_control_s`,
+`low_end_spawn_ring_s`, `low_end_process_ram_mib`, `settle_s`, `gi_mean_ms` and `gi_p99_ms`.
 
 Anything else in the file, a pass or mode with a zero, negative or non-numeric budget, a
 `[streaming]` table with a key missing or an unknown one, is an error: a typo must not silently turn

@@ -64,7 +64,7 @@ prints the profile it runs with on its first line (`machine: ...`).
 | 6 | `loader::workers_for`, `GUARD_WORKERS` | `cores − 2`; the Guard's background share 2 workers whatever the workers | `workers_for` is `machine::loader_workers_for`, so a constrained profile gets 2 workers on 4 threads; the Guard's share is `max(2, workers / 3)` (`guard_share`) | 2 workers; the Guard has all but one when the queue is empty, one beside it | 30 workers on a 32-thread machine, 10 on the Guard beside the queue (was 2) |
 | 7 | **Not fixed:** `Selection::arrived` and `Scene::arrive`, the scene thread's tree update (`select.rs`, `rings.rs`) | 43 to 54 s of the shot fill's 92 to 131 s, on one core: `decide` for each brick that arrived and its children was 43 s of the 131 s of the full-size fill (2.8 million decisions, 15 µs) | **A parallel plan was tried (#269) and reverted: it did not help on the 4090 and cost the frame thread** (follow-up 1). #309: the source's answers are shared by every thread (`brick_store::Memoized`, below), 43% of the scene thread's source queries hit it and `decide` fell from 12.6 to 9.3 µs a call on the dev box | | follow-up 1 below |
 | 10 | The start of the load (`load`, `crust_around`, `Scene::pack_rings`' buffers, `BrickStore::build_lod`) | 1.77 to 1.88 s to control on the dev box (the spawn ring 0.85 to 0.93 s and 0.92 to 1.00 s of setup, on one thread): the ring's table grew a dozen times over its 1.1 million bricks, `build_lod(0)` collected 1.1 million keys to remake no level, and the scene's two buffers (813 MiB at full size) were written on one thread | **1.41 to 1.53 s** (the ring 0.81 to 0.90 s, the setup 0.60 to 0.63 s): the ring's store reserves room for what it found before inserting (about 0.1 s), `build_lod(0)` returns at once (80 ms), and the buffers are made in pieces of 1 MiB on `bulk_threads()` (`rings::extended`, 0.3 s; the threads run `worker_start`, so they stay under the frame thread; `make_room` uses it, and the frame thread's copy, `mirror`, is the code it was; **a buffer that grows now keeps the old one beside the new until it is copied, where `resize` could move it in place on Linux: about 400 MiB more at the peak of the load at full size**). The same words | the same pieces on 3 threads | the load's remaining serial setup is listed in follow-up 8 |
-| 8 | The LOD bias the client starts at, `bias_for` in `bins/client/src/main.rs` | 1.0 whatever the memory | 1.0 where the machine has the room (the peak is estimated as `MEMORY_FIXED` 830 MiB + `MEMORY_SCALED` 8030 MiB / bias², fitted to the 4090's measurements, and may be 90% of the memory: **9.7 GiB free**; the 4090's 18.7 GiB has the room); coarser in the square root of the shortfall, up to 3.0, below that. The tables (`room_for`, `budget_for`, `expected_words`) scale with `d0²`, so a larger bias is a smaller resident set. A multiple of 0.05. **The report says it** (`machine.profile.starting_bias`) and a full-size real-time run of the default profile that did not start at 1.0 has `starting_bias` in `gates.over`: the gates are budgeted for 1.0 | the low-end reference (5 GiB) gets **1.5** (estimated peak 4.3 GiB, 86% of it; it was 1.35 and peaked at 5228 MiB, over the 5 GiB, before the 4090 run recalibrated the estimate); never fails, never below the Guard and the ring | the ceiling is the default 1.0: spending spare memory and GPU on quality is #230's |
+| 8 | The LOD bias the client starts at, `bias_for` in `bins/client/src/main.rs` | 1.0 whatever the memory | 1.0 where the machine has the room (the peak is estimated as `MEMORY_FIXED` 1213 MiB + `MEMORY_SCALED` 9544 MiB / bias², fitted to the 4090's full-size #380 runs in `docs/research/pc-hardware-2026-12-16.md` §10: 10757 MiB at 1.0 and 5455 MiB at 1.5, and may be 90% of the memory: **11.7 GiB free**; the 4090's 18.7 GiB has the room); coarser in the square root of the shortfall, up to 3.0, below that. The tables (`room_for`, `budget_for`, `expected_words`) scale with `d0²`, so a larger bias is a smaller resident set. A multiple of 0.05. **The report says it** (`machine.profile.starting_bias`) and a full-size real-time run of the default profile that did not start at 1.0 has `starting_bias` in `gates.over`: the gates are budgeted for 1.0. The store's budget also comes from the machine (`streamed_per_d0_squared_for`, 12.0 floor at 5 GiB to 19.8 ceiling at 8.25 GiB) and the loader queue is capped from it (`queue_cap_for`, a 128th of memory between 16 and 128 MiB; #439) | the low-end reference (5 GiB) gets **1.7** (estimated peak 4515 MiB, 88% of its 5 GiB); never fails, never below the Guard and the ring | the ceiling is the default 1.0: spending spare memory and GPU on quality is #230's |
 | 9 | The constrained profile's ray queries, `request_gpu_for` in `crates/render/src/lib.rs` | the adapter's | `ray_queries = false` removes `EXPERIMENTAL_RAY_QUERY` from the requested features and the experimental opt-in from the device, as the compute setting does (#260), so the compute tracer runs on any machine. A hardware tracer that fails to build at start, or a device request that fails, falls back to compute or to fewer demands (#271) | the compute tracer | the adapter's |
 | 11 | The world map's plates and shape stages (#290), `world_map/plates.rs`, `landform.rs` | the old shape stage: **12.5 to 14 s in all** at 2048² on 8 threads (75 s of CPU, 540% of a core), **365 MiB** peak; 21 s, 70 s of CPU and 347 MiB on 4 pinned processors | **plates 10.7 s and shape 5.5 s, 25 to 27 s in all** on the shared dev box (136 to 165 s of CPU, 440 to 540% of a core; **788 MiB** peak: the stage's `Cell`s of 16-bit fields for 25 million texels). Every stage is in fixed pieces on `machine::par_*`, reduced in piece order; the same hash at 1, 4 and 8 threads. The sea early-outs to the sea-floor terms (the same heights). CPU adds up: 130 s of CPU over 4 processors is 33 s, and the low end took 36 to 37 s at 350% | **36 to 37 s, 350% of the 4 pinned processors, 787 MiB** (plates 16.6 to 17.3 s, shape 5.7 to 5.8 s): in the 5 GiB, and under the 2 minutes. Never fails | all threads, to the pieces |
 | 12 | The world map's stream-power erosion, lakes and routing (#291), `world_map/erosion.rs`, `routing.rs` | no such stage: **20.1 s** in all at 2048² on 8 threads (base `ac9a2c5`, generator 9), 788 MiB; 35.1 s on 4 pinned processors | **stream 2.4 s, lakes 0.3 s, drainage 0.7 s: 22.6 s in all** on 8 threads (167 s of CPU, 2 s of it system, 847 MiB; owner's coarse to fine, 17 + 3 steps, 2026-12-02), 37.8 s on 4 threads, 141.6 s on 1; amplify 20 on equal terms 30.6 s (stream 10.3 s, 224 s of CPU, 787 MiB). Every phase is in fixed pieces on `machine::par_*` or a `machine::Crew` that stays for the stage (the rounds of the levels), reduced in order, with integer heights and areas; the same hash at 1, 4 and 8 threads, and the map at 1, 2 and 64 threads with every round shared. **The stream stage scales 4.1 to 4.3 times** from 1 thread to 8 (round 1: 2.8; its 16.9 s of system time is 2.0 s now) and runs at 545 to 745% of 8 cores (round 1: 340 to 370%). Not cheap: area and solve scale 3.6 and 3.9 times (memory-bound rounds), follow-up 10 below | **56.6 s, 4 processors, never fails** | all threads, to the pieces |
@@ -965,14 +965,14 @@ Windows artifact: `client.exe --profile low-end bench --streaming --real-time`):
   the first frame (how many threads were at 100%, not Task Manager's total). Before this change the
   map's erosion and drainage ran at about one core for 16 s of the 24 on the dev box.
 - **`resident_peak_mib` on the low-end profile:** it must be at most 90% of the profile's 5 GiB
-  (4608 MiB). The 4090's first run of this PR (56a26fb) measured the memory model wrong: the
-  estimate was 7 GiB at bias 1.0 (the 6.66 GiB after the fill, #167, which is not the run's peak),
-  but the 4090 peaks at 8377 to 8850 MiB at 1.0 and the low-end run, at the 1.35 that the estimate
-  chose, peaked at 4941 to 5228 MiB, over its 5 GiB (the estimate said 3.9 GiB). The model is now
-  `MEMORY_FIXED` 830 MiB + `MEMORY_SCALED` 8030 MiB / bias², fitted to those two peaks (8850 at 1.0,
-  5228 at 1.35), and the starting bias is the least multiple of 0.05 that puts the estimate under
-  90% of the memory: **1.5 at 5 GiB, an estimated 4399 MiB (86%)**; 1.0 from about 9.7 GiB free (the
-  4090's 18.7 GiB). This run, at 1.5, checks it again. The report's `machine.profile` says the profile, the
+  (4608 MiB), and the #439 gate holds the whole process's peak (`whole_process_peak_mib`,
+  `process_ram`) to 5120 MiB. The memory model was recalibrated from #380's 4090 runs
+  (`docs/research/pc-hardware-2026-12-16.md` §10: 10757 MiB at 1.0, 5455 MiB at 1.5):
+  `MEMORY_FIXED` 1213 MiB + `MEMORY_SCALED` 9544 MiB / bias², and the starting bias is the least
+  multiple of 0.05 that puts the estimate under 90% of the memory: **1.7 at 5 GiB, an estimated
+  4515 MiB (88%)**, 1.0 from about 11.7 GiB free (the 4090's 18.7 GiB). The low end's store budget
+  (12.0 per d0² against the 19.8 ceiling) and the loader queue cap shrink the measured peak below
+  the model. The report's `machine.profile` says the profile, the
   processors the run was pinned to, the memory found and the starting bias; the Windows memory read
   (`GlobalMemoryStatusEx`) is run by CI's `windows-tests` (the `machine` crate's, since #268's fix
   added `-p machine` to them) and by this run, and `machine: ...` on its first line says what it
@@ -985,6 +985,67 @@ Windows artifact: `client.exe --profile low-end bench --streaming --real-time`):
   workers, starting at 4 096. It should be faster on the 4090 (more threads) and is not measured
   there: the run compares it with `main`'s, and a rise is this change's.
 - **The ground cover (#273):** `scene_used_peak_mib` against the estimate in "Ground cover" (646 MiB with the trees; about 652 expected and 666 at the most, the limit 704), the bricks by level 0 to 2 against the trees-only run, and on `--profile low-end` (density 0.35) the cold fill and the stop after a flight against the figures above.
+
+## Process RAM breakdown (#439)
+
+The low-end profile's process peak was **5.45 GiB** on the 4090 run of #380's head (69bc874),
+against about 5 GiB free on the 8 GB reference (`docs/research/pc-hardware-2026-12-16.md` §10).
+The default profile peaked at 10.5 GiB. The real-time report's `memory.breakdown` now records what
+the peak was made of, and the stepped mode's `streaming.memory` has the same block.
+
+**Local measurement** (dev box, shared with other jobs, release, lavapipe, `client --short
+--size 64x36 bench --streaming --no-convergence --no-fail`, under each profile; the stepped
+run is the test Planet, so the absolute figures are much smaller than the 4090's full-size run and
+the test Planet does not exercise the full-size store bias or eviction; the after run is on the same
+test Planet with the budget/gate changes in):
+
+| Part (MiB) | Low end, before | Low end, after | Default, before | Default, after |
+|---|---|---|---|---|
+| brick store (index + mixed-brick heap) | 200.5 (117.9 + 82.5) | 200.5 (117.9 + 82.5) | 200.4 (118.0 + 82.4) | 200.5 (117.9 + 82.5) |
+| site cache: trees | 8.0 | 6.4 | 9.1 | 6.4 |
+| site cache: cover | 6.8 | 6.8 | 6.8 | 6.8 |
+| World map (texels + derived cache) | 6.0 + 0.1 | 6.0 + 0.1 | 6.0 + 0.1 | 6.0 + 0.1 |
+| loader queue + tables (peak jobs x 80 B) | 1.7 (7 835 x 80 B = 0.6) | 1.7 (7 835 x 80 B = 0.6) | 1.7 (7 835 x 80 B = 0.6) | 1.7 (7 835 x 80 B = 0.6) |
+| scene host copy (growth peak) | 8.5 (0.0) | 8.5 (0.0) | 8.5 (0.0) | 8.5 (0.0) |
+| scene thread (buffers + selection) | 12.1 (8.5 + 3.6) | 12.1 (8.5 + 3.6) | 12.2 (8.5 + 3.6) | 12.1 (8.5 + 3.6) |
+| upload staging | 12.0 | 12.0 | 12.0 | 12.0 |
+| parts total | 255.7 | 254.1 | 256.9 | 254.1 |
+| allocator, runtime, driver and rest (resident peak less parts) | 413.9 | 396.6 | 426.2 | 406.5 |
+| resident peak (sampled `/proc/PID/status`) | 669.7 | 650.8 | 683.2 | 660.8 |
+
+The box is shared with other jobs, so its free memory moved between the runs and the stepped test
+Planet (a 256-texel map, a 64-Voxel `d0`) is far below the full-size store budget and the loader
+cap; its loader queue peaked at 7 835 jobs, under the cap floor. The stepped before/after table
+therefore shows the breakdown instrumentation and noise, not the full-size budget effect: that is
+the model's 5455 -> 4515 MiB at the low end, and the 4090's `needs-stream-bench` run reports the
+measured full-size breakdown after.
+
+The `allocator_mib` share is the resident peak minus the listed parts (the glibc/Windows allocator
+that retains freed pages, the runtime, the Vulkan driver's host mappings and, on lavapipe here, the
+render targets). On the 4090's full-size run the same parts scale with the bias and the store
+budget; the model's 10757 MiB at bias 1.0 and 5455 MiB at bias 1.5 includes this residual, and the
+new budgets and bias 1.7 bring the model to 4515 MiB for the low end while leaving the default
+profile's budget ceiling unchanged (so the default peak does not rise). The full-size low-end peak
+and its breakdown are what the `needs-stream-bench` 4090 run reports.
+
+**Budgets, all from `machine::profile()` with a floor and a ceiling, tested at both:**
+
+- **The brick store's budget** (`streamed_per_d0_squared_for`): 12.0 per d0² at the 5 GiB floor,
+  rising with memory to the 19.8 ceiling at 8.25 GiB (the default profile's unchanged value).
+- **The site caches** (`SiteBudget::of`, `SiteBudget::of_layer`): a 128th of the memory, trees
+  from 32 to 512 MiB and cover from 48 to 512 MiB (existing; low end 40 + 48 MiB).
+- **The loader queue** (`queue_cap_for`): a 128th of the memory between 16 and 128 MiB, divided by
+  the cost of a queued job (`QUEUE_JOB_COST`: 80 B job + 48 B requested-table share = 128 B): 327 680 jobs at
+  the 5 GiB low end (40 MiB), 1 048 576 at the 128 MiB ceiling (the 4090's memory is at the ceiling,
+  so its queue peak of 1.13 M jobs is now capped at about 1.05 M). Over the cap the least urgent
+  jobs are dropped (keeping four fifths) and reported as `Arrival::Dropped`, so the scene unwants
+  and asks for them again when there is room; nothing fails or stalls.
+- **The World map**: its texels (2048² now, 16 bytes a texel) and derived wet/river masks are fixed
+  by the generator and its hash (ADR 0003); there is no profile-derived budget to change the map
+  itself, and #417 will memory-map the 4096² cache. Its memory is reported (`world_map_mib`,
+  `world_map_cache_mib`) and is not gated.
+- **The scene tables and host copies** scale with `d0²` (through `bias_for`, itself from the
+  profile's memory; the low end now starts at 1.7).
 
 ## Rules this file keeps
 

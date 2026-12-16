@@ -59,6 +59,7 @@ use super::budget::{EXIT_OVER_BUDGET, StreamingBudgets};
 use super::ground::GroundReport;
 #[cfg(test)]
 use super::ground::SpawnGround;
+use super::memory::MemoryBreakdown;
 use super::process;
 use super::rt::{AccelSummary, HwFrame, PathHardware};
 use super::stream::{
@@ -158,6 +159,11 @@ pub trait Gpu {
     }
 
     fn peak_rebuild_bytes(&self) -> u64 {
+        0
+    }
+
+    /// Bytes the upload staging belt holds now (zero with no GPU or a stepped one).
+    fn staging_bytes(&self) -> u64 {
         0
     }
 
@@ -270,6 +276,10 @@ impl Gpu for OffscreenGpu<'_> {
 
     fn peak_growth_bytes(&self) -> u64 {
         self.gpu.peak_growth_bytes()
+    }
+
+    fn staging_bytes(&self) -> u64 {
+        self.gpu.staging_bytes()
     }
 
     fn pass_times(&self) -> Vec<(String, f64)> {
@@ -1239,6 +1249,8 @@ pub struct Memory {
     /// hold before eviction starts.
     pub store_peak_bricks: u64,
     pub store_limit_bricks: u64,
+    /// What the resident peak was made of, at the sample that saw it (#439).
+    pub breakdown: MemoryBreakdown,
 }
 
 /// What the dig of a run came to.
@@ -1330,6 +1342,9 @@ pub struct Gates {
     /// the store.
     pub scene_mib: Limit,
     pub store_bricks: Limit,
+    /// The whole process's resident peak, in MiB, on a low-end run (#439): checked only when
+    /// [`machine::Profile::is_low_end`], and zero on a default run.
+    pub process_ram_mib: Limit,
     /// Frames on the flights (the flights at 2 m and 50 m, the take-off and the turn) in which the
     /// ground below the frame's camera was drawn coarser than the speed-scaled bands ask
     /// ([`PathReport::camera_soft_miss_frames`]), at the most of a run. The speed-scaled level is
@@ -1356,9 +1371,10 @@ pub struct Gates {
     /// How many paths of the runs had a time for the `gi` pass. **0 is over**: a gate that looked at
     /// nothing has not passed (a GPU with no timers has no pass times).
     pub gi_paths_timed: u64,
-    /// The gates that are over: `frame_time`, `frame_cpu`, `holes`, `memory`, `soft_misses`,
-    /// `scene_lag`, `spawn_ring`, `time_to_control`, `settle`, `gi`, and `starting_bias`: a full-size
-    /// run of the default profile that did not start at the default LOD bias ([`ProfileReport`]).
+    /// The gates that are over: `frame_time`, `frame_cpu`, `holes`, `memory`, `process_ram`,
+    /// `soft_misses`, `scene_lag`, `spawn_ring`, `time_to_control`, `settle`, `gi`, and
+    /// `starting_bias`: a full-size run of the default profile that did not start at the default
+    /// LOD bias ([`ProfileReport`]).
     pub over: Vec<&'static str>,
 }
 
@@ -1399,6 +1415,18 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
             .map(|r| r.memory.store_limit_bricks as f64)
             .reduce(f64::min)
             .unwrap_or(0.0),
+    };
+    let process_ram_mib = Limit {
+        worst: if low_end {
+            worst(
+                &mut runs
+                    .iter()
+                    .map(|r| r.memory.whole_process_peak_mib.unwrap_or(0.0)),
+            )
+        } else {
+            0.0
+        },
+        limit: budgets.low_end_process_ram_mib,
     };
     let camera_soft_miss_frames = Limit {
         worst: worst(&mut runs.iter().map(|r| {
@@ -1468,6 +1496,15 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
         ("frame_cpu", frame_cpu_p99_ms.over()),
         ("holes", holes.over() || !looked),
         ("memory", scene_mib.over() || store_bricks.over()),
+        (
+            "process_ram",
+            low_end
+                && runs.iter().any(|r| {
+                    r.memory
+                        .whole_process_peak_mib
+                        .is_some_and(|peak| peak > budgets.low_end_process_ram_mib)
+                }),
+        ),
         ("soft_misses", camera_soft_miss_frames.over()),
         ("scene_lag", scene_lag_d0_max.over()),
         ("spawn_ring", spawn_ring_s.over()),
@@ -1490,6 +1527,7 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
         hole_looks_fewest_in_a_path,
         scene_mib,
         store_bricks,
+        process_ram_mib,
         camera_soft_miss_frames,
         scene_soft_miss_frames,
         scene_lag_d0_max,
@@ -1559,7 +1597,7 @@ pub struct RealTimeReport {
 
 /// What the machine had, what the run was held to, and the bias it started at (#264). Without
 /// this a report cannot say whether the gates were passed at the bias they are budgeted for: a
-/// machine with under 9.7 GiB free starts coarser (`bias_for`), which makes the gates easier.
+/// machine with under 11.7 GiB free starts coarser (`bias_for`), which makes the gates easier.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ProfileReport {
     /// The profile the run used: threads, free memory (MiB), video memory (MiB, null if not
@@ -1871,7 +1909,8 @@ fn build_test_as(hooks: &GenHooks, stepped: bool) -> Result<Built, Box<dyn Error
     // The budget of the client's constants, for this `d0`, over the spawn ring that is held as well
     // (it is not scaled with `d0`).
     let budget = Budget {
-        bricks: (crate::STREAMED_PER_D0_SQUARED * bands.d0() * bands.d0()) as usize
+        bricks: (crate::streamed_per_d0_squared_for(&machine::profile()) * bands.d0() * bands.d0())
+            as usize
             + start.streamed,
         overflow: crate::BUDGET_OVERFLOW,
     };
@@ -2602,6 +2641,12 @@ struct Session<'a> {
     whole_process_peak: Option<u64>,
     store_peak: usize,
     frames: u64,
+    /// The World map's memory, for the breakdown (set by `one_run`; zero in tests).
+    map_memory: planet_gen::world_map::MapMemory,
+    /// The largest upload staging the GPU held, in bytes.
+    staging_peak: u64,
+    /// What was resident when `resident_peak` was reached.
+    breakdown: MemoryBreakdown,
     /// The frame-time limit, for counting the frames over it.
     limit_ms: f64,
     /// How long working out the camera of the next frame took (a flight reads the store).
@@ -2656,6 +2701,9 @@ impl<'a> Session<'a> {
             whole_process_peak: None,
             store_peak: 0,
             frames: 0,
+            map_memory: planet_gen::world_map::MapMemory::default(),
+            staging_peak: 0,
+            breakdown: MemoryBreakdown::default(),
         };
         session.look_at_resident_memory();
         session
@@ -2835,10 +2883,23 @@ impl<'a> Session<'a> {
     }
 
     fn look_at_resident_memory(&mut self) {
+        self.staging_peak = self.staging_peak.max(self.gpu.staging_bytes());
+        let mut grew = false;
         if let Some(resident) = process::resident() {
+            let before = self.resident_peak;
             self.resident_peak = self.resident_peak.max(Some(resident.now));
+            grew = self.resident_peak != before;
             // The OS's peak only rises, but the largest of what was read is kept in case a reading lags.
             self.whole_process_peak = self.whole_process_peak.max(Some(resident.peak_since_start));
+        }
+        if grew || self.breakdown.parts_total_mib == 0.0 {
+            self.breakdown = MemoryBreakdown::measure(
+                &self.world,
+                self.map_memory,
+                self.staging_peak,
+                self.resident_peak,
+                self.scene_host_peak_bytes,
+            );
         }
     }
 
@@ -3461,6 +3522,7 @@ impl<'a> Session<'a> {
             scene_host_peak_growth_mib: mib(self.scene_host_peak_bytes),
             store_peak_bricks: self.store_peak as u64,
             store_limit_bricks: setup.store_limit as u64,
+            breakdown: self.breakdown.clone(),
         };
         Ok(RunReport {
             cold_start,
@@ -3516,6 +3578,7 @@ fn one_run(
     world.measure_scene_thread();
     // The work the scene thread had done before it was told to measure is the run's baseline.
     let mut session = Session::new(world, gpu, limit_ms);
+    session.map_memory = setup.map.memory_bytes();
     // A panic in the paths is the run's error too, with the step it was at, and the report is kept.
     catching(|| session.paths(&setup, script)).map_err(|error| Stopped {
         step: session.step.clone(),
@@ -3871,7 +3934,7 @@ pub fn run(
 }
 
 /// The gates are budgeted for the default LOD bias. A full-size run of the default profile that
-/// started coarser (a machine with under 9.7 GiB free) did not pass them at it: it is over, with a
+/// started coarser (a machine with under 11.7 GiB free) did not pass them at it: it is over, with a
 /// name that says why, whatever else it measured. (The test Planet of `--short`, which CI runs,
 /// does not take its bands from the machine's memory, so it is not held to this; nor is a run of a
 /// constrained profile, which is for finding out what the low end does and says so.)
@@ -4034,6 +4097,7 @@ mod tests {
         time_to_control_s: 2.0,
         low_end_time_to_control_s: 6.0,
         low_end_spawn_ring_s: 5.0,
+        low_end_process_ram_mib: 5120.0,
         settle_s: 30.0,
         gi_mean_ms: 1.5,
         gi_p99_ms: 3.0,
@@ -4239,8 +4303,8 @@ mod tests {
             }),
             edit_not_made: None,
             memory: Memory {
-                resident_peak_mib: Some(8000.0),
-                whole_process_peak_mib: Some(9000.0),
+                resident_peak_mib: Some(4000.0),
+                whole_process_peak_mib: Some(5000.0),
                 scene_used_peak_mib: 474.0,
                 scene_used_peak_in: String::new(),
                 scene_used_peak_level_bricks: Vec::new(),
@@ -4255,6 +4319,7 @@ mod tests {
                 scene_host_peak_growth_mib: 600.0,
                 store_peak_bricks: 20_000_000,
                 store_limit_bricks: 23_000_000,
+                breakdown: MemoryBreakdown::default(),
             },
             sizing: Sizing::check(measured(), &Constants::of_the_client()),
             still_after_flight: StillAfterFlight {
@@ -4401,6 +4466,29 @@ mod tests {
         assert!(over(&[run_with(|r| r.memory.whole_process_peak_mib = Some(1e9))]).is_empty());
         let report = RealTimeReport::new("test".into(), 64.0, vec![store], &BUDGETS);
         assert_eq!(exit_code(&report, false), 2);
+    }
+
+    #[test]
+    fn the_process_ram_gate_fires_only_on_a_low_end_run_over_its_limit() {
+        // A default-profile run reports its whole-process peak and is not held to the low-end gate.
+        let run = run_with(|r| r.memory.whole_process_peak_mib = Some(6000.0));
+        assert!(over(std::slice::from_ref(&run)).is_empty());
+        // On the low end it is over when the whole-process peak is over the limit, and within at it.
+        let mut budgets = BUDGETS;
+        budgets.low_end_process_ram_mib = 5120.0;
+        let over_gate = gates(std::slice::from_ref(&run), &budgets, true);
+        assert_eq!(over_gate.over, ["process_ram"]);
+        assert_eq!(over_gate.process_ram_mib.worst, 6000.0);
+        let within = run_with(|r| r.memory.whole_process_peak_mib = Some(5120.0));
+        assert!(
+            gates(std::slice::from_ref(&within), &budgets, true)
+                .over
+                .is_empty()
+        );
+        // A tiny limit fails a low-end run at 5120.
+        budgets.low_end_process_ram_mib = 1.0;
+        let tiny = gates(&[within], &budgets, true);
+        assert_eq!(tiny.over, ["process_ram"]);
     }
 
     #[test]
@@ -4801,6 +4889,7 @@ mod tests {
         assert_eq!(
             keys(&json["runs"][0]["memory"]),
             [
+                "breakdown",
                 "device_allocated_mib",
                 "device_blocks",
                 "device_empty_blocks",
@@ -5030,6 +5119,7 @@ mod tests {
                 "hole_looks_fewest_in_a_run",
                 "holes",
                 "over",
+                "process_ram_mib",
                 "scene_lag_d0_max",
                 "scene_mib",
                 "scene_soft_miss_frames",

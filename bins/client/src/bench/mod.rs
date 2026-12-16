@@ -22,6 +22,7 @@ mod ground;
 #[cfg(test)]
 mod landscape;
 pub(crate) mod lookdev;
+mod memory;
 pub(crate) mod path;
 mod process;
 pub(crate) mod realtime;
@@ -858,8 +859,9 @@ fn run_streaming(
     // A frame is drawn every frame in a measurement, and every tenth in a smoke test, where a
     // software driver takes long to draw one.
     let mut sink = stream::GpuSink::new(&mut gpu, if plan.patch { 10 } else { 1 });
-    let mut report = streamer.run(&mut sink)?;
+    let (mut report, memory) = streamer.run(&mut sink)?;
     report.timing = Some(sink.timing());
+    report.memory = Some(memory);
     Ok(report)
 }
 

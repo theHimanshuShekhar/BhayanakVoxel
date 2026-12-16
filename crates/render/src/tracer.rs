@@ -2,6 +2,8 @@
 //! Windowed and offscreen rendering share this, so the golden image test exercises the same
 //! code path the window does.
 
+use std::collections::HashSet;
+
 use brick_store::{BrickCoord, WaterEntry};
 use bytemuck::{Pod, Zeroable};
 use materials::MaterialTable;
@@ -854,7 +856,7 @@ pub struct Tracer {
     peak_rebuild_bytes: u64,
     /// The staging memory that patches of rings are written through: a few big chunks, handed back
     /// by the GPU and used again, instead of a staging buffer for each write.
-    belt: wgpu::util::StagingBelt,
+    belt: TrackedBelt,
     /// The hardware ray-tracing backend (#50), if the device runs it: its acceleration structures
     /// and the layout of its bind group. `None` is the compute backend, the default.
     hw: Option<Hardware>,
@@ -885,8 +887,72 @@ const BELT_CHUNK: u64 = 4 << 20;
 /// 0.4). Three are one in use, one the GPU has, and one to spare; a belt that needs more keeps them.
 const BELT_WARM_CHUNKS: usize = 3;
 
+/// A [`wgpu::util::StagingBelt`] that keeps the total size of the chunks it has made, so that the
+/// bench can report the staging memory (the belt does not expose its chunks). A chunk is kept by
+/// the belt until it is dropped, so counting each buffer once is its size.
+struct TrackedBelt {
+    inner: wgpu::util::StagingBelt,
+    chunks: HashSet<wgpu::Buffer>,
+    bytes: u64,
+}
+
+impl TrackedBelt {
+    fn new(device: wgpu::Device, chunk_size: u64) -> Self {
+        Self {
+            inner: wgpu::util::StagingBelt::new(device, chunk_size),
+            chunks: HashSet::new(),
+            bytes: 0,
+        }
+    }
+
+    fn allocate(
+        &mut self,
+        size: wgpu::BufferSize,
+        alignment: wgpu::BufferSize,
+    ) -> wgpu::BufferSlice<'_> {
+        let Self {
+            inner,
+            chunks,
+            bytes,
+        } = self;
+        let slice = inner.allocate(size, alignment);
+        let buffer = slice.buffer().clone();
+        if chunks.insert(buffer.clone()) {
+            *bytes += buffer.size();
+        }
+        slice
+    }
+
+    fn write_buffer(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Buffer,
+        offset: u64,
+        size: wgpu::BufferSize,
+    ) -> wgpu::BufferViewMut {
+        let alignment = wgpu::BufferSize::new(4).expect("a word");
+        let slice = self.allocate(size, alignment);
+        encoder.copy_buffer_to_buffer(slice.buffer(), slice.offset(), target, offset, size.get());
+        slice
+            .get_mapped_range_mut()
+            .expect("a mapped staging belt slice")
+    }
+
+    fn finish(&mut self) {
+        self.inner.finish();
+    }
+
+    fn recall(&mut self) {
+        self.inner.recall();
+    }
+
+    fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
 /// Gives `belt` [`BELT_WARM_CHUNKS`] chunks that are free to be written to.
-fn warm_belt(device: &wgpu::Device, belt: &mut wgpu::util::StagingBelt) {
+fn warm_belt(device: &wgpu::Device, belt: &mut TrackedBelt) {
     let size = wgpu::BufferSize::new(BELT_CHUNK).expect("a chunk is not empty");
     let align = wgpu::BufferSize::new(4).expect("a word");
     // A request of a whole chunk fills the one it is given, so that the next makes another.
@@ -1480,7 +1546,7 @@ impl Tracer {
             _ => None,
         };
         let scene_bytes = scene_buffers.bytes;
-        let mut belt = wgpu::util::StagingBelt::new(device.clone(), BELT_CHUNK);
+        let mut belt = TrackedBelt::new(device.clone(), BELT_CHUNK);
         warm_belt(device, &mut belt);
 
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -2581,6 +2647,11 @@ impl Tracer {
     /// Bytes of GPU memory that the Planet's bricks take: the five buffers of the scene.
     pub fn scene_bytes(&self) -> u64 {
         self.scene.bytes
+    }
+
+    /// Bytes of staging memory the belt's chunks take now.
+    pub fn staging_bytes(&self) -> u64 {
+        self.belt.bytes()
     }
 
     /// Bytes of the Planet written to the GPU so far: what [`Tracer::new`] made its buffers
