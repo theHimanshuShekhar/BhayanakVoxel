@@ -1119,7 +1119,7 @@ impl Builder<'_> {
         };
         let crown = (0.2 * height + 1.5).min(8.0);
         let reach = crown * 0.60;
-        let side_limit = (SIDE_REACH / M) - BROADLEAF_CROWN.clump.1 - 0.5;
+        let side_limit = (SIDE_REACH / M) - BROADLEAF_CROWN.clump.1 * 1.55 - 1.3;
         self.leafy_crown(
             height,
             trunk,
@@ -1196,7 +1196,7 @@ impl Builder<'_> {
                 BARK,
             );
         }
-        let side_limit = (SIDE_REACH / M) - JUNGLE_CROWN.clump.1 - 0.5;
+        let side_limit = (SIDE_REACH / M) - JUNGLE_CROWN.clump.1 * 1.55 - 1.3;
         self.leafy_crown(
             height,
             trunk,
@@ -1220,7 +1220,7 @@ impl Builder<'_> {
             let width = (0.55 * height + 2.0).min(9.5);
             (height, trunk, lean, width)
         };
-        let side_limit = (SIDE_REACH / M) - SAVANNA_CROWN.clump.1 - 0.5;
+        let side_limit = (SIDE_REACH / M) - SAVANNA_CROWN.clump.1 * 1.55 - 1.3;
         self.leafy_crown(
             height,
             trunk,
