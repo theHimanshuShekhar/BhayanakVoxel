@@ -637,6 +637,15 @@ pub fn loader_workers_for(cores: usize) -> usize {
 /// rest of the threads waiting at the end of a fixed share. `f` of a number is what is in the
 /// result at that number, whichever thread ran it.
 pub fn par_pieces<R: Send>(pieces: usize, threads: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    par_pieces_impl(pieces, threads, false, f)
+}
+
+fn par_pieces_impl<R: Send>(
+    pieces: usize,
+    threads: usize,
+    preferred: bool,
+    f: impl Fn(usize) -> R + Sync,
+) -> Vec<R> {
     if pieces == 0 {
         return Vec::new();
     }
@@ -659,7 +668,7 @@ pub fn par_pieces<R: Send>(pieces: usize, threads: usize, f: impl Fn(usize) -> R
         }
     }
     let slots = Slots((0..pieces).map(|_| UnsafeCell::new(None)).collect());
-    pool::run(pieces, threads, |piece| {
+    pool::run(pieces, threads, preferred, |piece| {
         let result = f(piece);
         slots.set(piece, result);
     });
@@ -690,7 +699,7 @@ pub fn par_fold<A: Send>(
         return vec![acc];
     }
     let accs: Vec<Mutex<A>> = (0..threads).map(|_| Mutex::new(init())).collect();
-    pool::run(pieces, threads, |piece| {
+    pool::run(pieces, threads, false, |piece| {
         let mut first = piece % threads;
         loop {
             for offset in 0..threads {
@@ -731,8 +740,18 @@ pub fn par_map<T: Sync, R: Send>(
     threads: usize,
     f: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
+    par_map_impl(items, piece, threads, false, f)
+}
+
+fn par_map_impl<T: Sync, R: Send>(
+    items: &[T],
+    piece: usize,
+    threads: usize,
+    preferred: bool,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     let piece = piece.max(1);
-    let parts = par_pieces(items.len().div_ceil(piece), threads, |n| {
+    let parts = par_pieces_impl(items.len().div_ceil(piece), threads, preferred, |n| {
         let range = n * piece..((n + 1) * piece).min(items.len());
         items[range].iter().map(&f).collect::<Vec<R>>()
     });
@@ -751,7 +770,7 @@ pub fn par_map_joined<T: Sync, R: Send>(
     threads: usize,
     f: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
-    par_map(items, piece, threads, f)
+    par_map_impl(items, piece, threads, true, f)
 }
 
 /// Sets `out[index]` to `f(index)` for every index, on up to `threads` threads, in pieces of
@@ -786,12 +805,12 @@ pub fn par_chunks<T: Send>(
         }
         return;
     }
-    // The pieces are handed out in order, a lock a piece: a piece is thousands of slots.
+    // The pieces are handed out in order, a lock a piece: one chunk a pool piece, so a worker
+    // yields between chunks as it would between any pieces.
     let chunks = Mutex::new(out.chunks_mut(piece).enumerate());
-    pool::run(pieces, threads, |_| {
-        loop {
-            let next = chunks.lock().unwrap_or_else(|e| e.into_inner()).next();
-            let Some((n, chunk)) = next else { break };
+    pool::run(pieces, threads, false, |_| {
+        let next = chunks.lock().unwrap_or_else(|e| e.into_inner()).next();
+        if let Some((n, chunk)) = next {
             f(n * piece, chunk);
         }
     });

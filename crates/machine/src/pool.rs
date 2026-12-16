@@ -16,9 +16,11 @@
 //! start: below the frame thread, so a burst of pieces cannot take its core, and above the
 //! loader's workers, which stay the lowest priority.
 //!
-//! **A long job yields to a newer one.** After each piece a worker checks whether another job has
-//! been pushed since it joined this one; if a newer job with a free slot exists it switches to it,
-//! so a long bulk pass does not hold every worker while a per-tick call waits.
+//! **A long bulk job yields to a newer one, and tick work is preferred.** After each piece a
+//! worker checks whether another job has been pushed since it joined this one; if a newer job
+//! with a free slot exists it switches to it (a preferred job first), but never to an older one.
+//! A worker on a preferred job (`par_map_joined`, the frame or tick work) stays on it, so a newer
+//! bulk pass cannot pull workers off a tick's fill.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -78,6 +80,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A call's batch of pieces. The work closure lives on the caller's stack and is erased here; it
 /// is valid until the caller has seen every piece done.
 struct Job {
+    /// Push order: a worker only switches to a job with a higher `seq` than its current one.
+    seq: usize,
+    /// Frame or tick work (`par_map_joined`): workers already on it stay, and a bulk worker
+    /// prefers a newer preferred job.
+    preferred: bool,
     pieces: usize,
     /// Workers that may join this job besides its caller.
     worker_slots: usize,
@@ -194,9 +201,9 @@ fn worker_loop(state: &State) {
                 break;
             }
             run_piece(&job, piece);
-            if state.pushed.load(Ordering::Relaxed) != seen {
+            if !job.preferred && state.pushed.load(Ordering::Relaxed) != seen {
                 let guard = lock(&state.state);
-                let next = find_job(&guard, Some(Arc::as_ptr(&job)));
+                let next = find_job(&guard, Some(&job));
                 seen = state.pushed.load(Ordering::Acquire);
                 drop(guard);
                 if let Some(next) = next {
@@ -209,9 +216,25 @@ fn worker_loop(state: &State) {
     }
 }
 
-fn find_job(state: &PoolState, except: Option<*const Job>) -> Option<Arc<Job>> {
+/// The newest preferred job newer than `current` if there is one, else the newest newer job;
+/// `None` if `current` is preferred or no newer job is free. A `current` of `None` is an idle
+/// worker choosing any joinable job, preferring a preferred one.
+fn find_job(state: &PoolState, current: Option<&Job>) -> Option<Arc<Job>> {
+    if let Some(job) = current
+        && job.preferred
+    {
+        return None;
+    }
+    let min_seq = current.map_or(0, |job| job.seq);
+    find_job_kind(state, min_seq, true).or_else(|| find_job_kind(state, min_seq, false))
+}
+
+fn find_job_kind(state: &PoolState, min_seq: usize, preferred: bool) -> Option<Arc<Job>> {
     for job in state.jobs.iter().rev() {
-        if except.is_some_and(|p| std::ptr::eq(Arc::as_ptr(job), p)) {
+        if job.seq <= min_seq {
+            break;
+        }
+        if job.preferred != preferred {
             continue;
         }
         if job.next.load(Ordering::Relaxed) >= job.pieces {
@@ -284,7 +307,7 @@ fn wait_done(job: &Job) {
 /// is clamped to `pieces` and includes the caller; up to `threads - 1` pool workers join. The
 /// caller takes pieces itself, so nested calls from a worker cannot deadlock. A panic in a piece
 /// is raised here once every piece is done.
-pub(crate) fn run<F>(pieces: usize, threads: usize, work: F)
+pub(crate) fn run<F>(pieces: usize, threads: usize, preferred: bool, work: F)
 where
     F: Fn(usize) + Sync,
 {
@@ -306,27 +329,30 @@ where
         return;
     }
     let data = (&work as *const F).cast::<()>();
-    let job = Arc::new(Job {
-        pieces,
-        worker_slots: threads - 1,
-        next: AtomicUsize::new(0),
-        done: AtomicUsize::new(0),
-        active_workers: AtomicUsize::new(0),
-        panicked: Mutex::new(None),
-        finish: Mutex::new(()),
-        finished: Condvar::new(),
-        data,
-        run: run_erased::<F>,
-    });
-    {
+    let job = {
         let mut state = lock(&pool.state.state);
+        let seq = pool.state.pushed.fetch_add(1, Ordering::AcqRel) + 1;
+        let job = Arc::new(Job {
+            seq,
+            preferred,
+            pieces,
+            worker_slots: threads - 1,
+            next: AtomicUsize::new(0),
+            done: AtomicUsize::new(0),
+            active_workers: AtomicUsize::new(0),
+            panicked: Mutex::new(None),
+            finish: Mutex::new(()),
+            finished: Condvar::new(),
+            data,
+            run: run_erased::<F>,
+        });
         state.jobs.push(Arc::clone(&job));
-        pool.state.pushed.fetch_add(1, Ordering::Release);
         let wake = (threads - 1).min(state.waiters);
         for _ in 0..wake {
             pool.state.wake.notify_one();
         }
-    }
+        job
+    };
     run_job_until_empty(&job);
     wait_done(&job);
     {
