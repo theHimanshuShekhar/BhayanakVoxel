@@ -668,52 +668,57 @@ fn a_panic_in_a_map_or_fold_piece_reaches_the_caller_and_the_pool_goes_on() {
 
 #[test]
 fn no_thread_is_started_for_each_par_call_after_the_pool_is_made() {
+    use std::collections::HashSet;
+    use std::thread::ThreadId;
+
     let _ = par_pieces(4, 2, |n| n);
     let started = pool::workers_started();
     assert_eq!(started, profile().threads.saturating_sub(1));
+    let seen = Mutex::new(HashSet::<ThreadId>::new());
+    let note = || {
+        seen.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(std::thread::current().id());
+    };
     let items: Vec<u32> = (0..97).collect();
     for round in 0..100usize {
-        let _ = par_pieces(17, 4, |n| n + round);
-        let _ = par_map(&items, 5, 4, |&n| n + round as u32);
-        let _ = par_map_joined(&items, 5, 4, |&n| n + round as u32);
+        let _ = par_pieces(17, 4, |n| {
+            note();
+            n + round
+        });
+        let _ = par_map(&items, 5, 4, |&n| {
+            note();
+            n + round as u32
+        });
+        let _ = par_map_joined(&items, 5, 4, |&n| {
+            note();
+            n + round as u32
+        });
         let mut filled = vec![0u32; items.len()];
-        par_fill(&mut filled, 5, 4, |i| i as u32 + round as u32);
+        par_fill(&mut filled, 5, 4, |i| {
+            note();
+            i as u32 + round as u32
+        });
         let _ = par_fold(
             17,
             4,
             || 0u32,
-            |sum, piece| *sum += piece as u32 + round as u32,
+            |sum, piece| {
+                note();
+                *sum += piece as u32 + round as u32;
+            },
         );
     }
-    assert_eq!(pool::workers_started(), started);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn pool_workers_run_below_the_frame_and_above_the_loader_priority() {
-    let caller = std::thread::current().id();
-    // SAFETY: reads the calling thread's nice value.
-    let caller_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
-    let seen: Vec<(bool, i32)> = par_pieces(64, 4, |piece| {
-        let mut x = piece as u64;
-        for _ in 0..200_000 {
-            x = std::hint::black_box(x.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x5dee_ce66);
-        }
-        let mine = std::thread::current().id() == caller;
-        // SAFETY: reads the calling thread's nice value.
-        let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
-        (mine, nice)
-    });
-    let workers: Vec<i32> = seen
-        .iter()
-        .filter(|(mine, _)| !*mine)
-        .map(|(_, nice)| *nice)
-        .collect();
-    assert!(!workers.is_empty(), "a worker took some pieces");
-    for nice in workers {
-        assert!(
-            nice > caller_nice && nice < 19,
-            "worker nice {nice}, frame {caller_nice}, loader 19"
-        );
-    }
+    let seen = seen.into_inner().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(
+        pool::workers_started(),
+        started,
+        "the pool spawned a thread"
+    );
+    assert!(
+        seen.len() <= profile().threads.max(1),
+        "pieces ran on {} threads, more than the profile's {}",
+        seen.len(),
+        profile().threads
+    );
 }

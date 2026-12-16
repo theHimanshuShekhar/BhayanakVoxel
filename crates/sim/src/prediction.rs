@@ -153,11 +153,10 @@ impl Warmer {
                     // No lock on the store is held here: a thread that the loader's workers
                     // outrank, preempted while it held one, would keep the scene thread's writer
                     // waiting, and the frame thread's read behind that writer (#309).
-                    let made = machine::par_map_with(
+                    let made = machine::par_map(
                         &job.coords,
                         WARM_PIECE,
                         machine::bulk_threads(),
-                        machine::worker_start(),
                         |&coord| {
                             (seen.load(Ordering::Relaxed) == job.id)
                                 .then(|| job.source.brick(0, coord))

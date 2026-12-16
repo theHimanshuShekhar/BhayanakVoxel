@@ -37,7 +37,7 @@ pub use pool::lower_worker_priority;
 
 use std::cell::UnsafeCell;
 use std::ops::Range;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, TryLockError};
 
 /// What a machine has that the game sizes itself from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -632,37 +632,11 @@ pub fn loader_workers_for(cores: usize) -> usize {
     cores.saturating_sub(2).max(1)
 }
 
-/// What each worker of the `par_*` pool runs once when it is made: the client lowers their
-/// priority with it. The pool also lowers its workers itself ([`lower_worker_priority`]), to
-/// below the frame thread and above the loader's; this is for any extra set-up a caller wants.
-static WORKER_START: OnceLock<fn()> = OnceLock::new();
-
-/// Sets what each worker of the `par_*` pool runs once when the pool is made. Once: a second call
-/// changes nothing.
-pub fn set_worker_start(start: fn()) {
-    let _ = WORKER_START.set(start);
-}
-
-/// What [`set_worker_start`] set, to be passed as the `start` of [`par_pieces_with`].
-pub fn worker_start() -> Option<fn()> {
-    WORKER_START.get().copied()
-}
-
 /// `f` of each piece number in `0..pieces`, on up to `threads` threads, in piece order. The
 /// threads take the next number as they finish one, so the pieces that are slow do not leave the
 /// rest of the threads waiting at the end of a fixed share. `f` of a number is what is in the
 /// result at that number, whichever thread ran it.
 pub fn par_pieces<R: Send>(pieces: usize, threads: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
-    par_pieces_with(pieces, threads, None, f)
-}
-
-/// [`par_pieces`] in which each worker of the pool runs `start` once, when the pool is made.
-pub fn par_pieces_with<R: Send>(
-    pieces: usize,
-    threads: usize,
-    start: Option<fn()>,
-    f: impl Fn(usize) -> R + Sync,
-) -> Vec<R> {
     if pieces == 0 {
         return Vec::new();
     }
@@ -685,7 +659,7 @@ pub fn par_pieces_with<R: Send>(
         }
     }
     let slots = Slots((0..pieces).map(|_| UnsafeCell::new(None)).collect());
-    pool::run(pieces, threads, start, |piece| {
+    pool::run(pieces, threads, |piece| {
         let result = f(piece);
         slots.set(piece, result);
     });
@@ -696,11 +670,11 @@ pub fn par_pieces_with<R: Send>(
         .collect()
 }
 
-/// Folds the pieces `0..pieces` into one accumulator a slot: `threads` accumulators are made with
-/// `init` and piece `n` is folded into accumulator `n % threads`, so each accumulates a fixed set
-/// of pieces. Combine the accumulators only with an operation that is exact in any order and
-/// grouping (a sum of integers, a least, a greatest), never a sum of floats, and use
-/// [`par_pieces`] when the result of each piece has to be kept apart.
+/// Folds the pieces `0..pieces` into `threads` accumulators: each is made with `init` and a
+/// participant takes any free accumulator for a piece. **Which pieces are in which accumulator is
+/// not fixed**, so combine them only with an operation that is exact in any order and grouping (a
+/// sum of integers, a least, a greatest), never a sum of floats, and use [`par_pieces`] when the
+/// result of each piece has to be kept apart.
 pub fn par_fold<A: Send>(
     pieces: usize,
     threads: usize,
@@ -716,11 +690,27 @@ pub fn par_fold<A: Send>(
         return vec![acc];
     }
     let accs: Vec<Mutex<A>> = (0..threads).map(|_| Mutex::new(init())).collect();
-    pool::run(pieces, threads, None, |piece| {
-        let mut acc = accs[piece % threads]
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        fold(&mut acc, piece);
+    pool::run(pieces, threads, |piece| {
+        let mut first = piece % threads;
+        loop {
+            for offset in 0..threads {
+                let index = (first + offset) % threads;
+                match accs[index].try_lock() {
+                    Ok(mut acc) => {
+                        fold(&mut acc, piece);
+                        return;
+                    }
+                    Err(TryLockError::Poisoned(poisoned)) => {
+                        let mut acc = poisoned.into_inner();
+                        fold(&mut acc, piece);
+                        return;
+                    }
+                    Err(TryLockError::WouldBlock) => {}
+                }
+            }
+            first = (first + 1) % threads;
+            std::thread::yield_now();
+        }
     });
     accs.into_iter()
         .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
@@ -741,7 +731,14 @@ pub fn par_map<T: Sync, R: Send>(
     threads: usize,
     f: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
-    par_map_with(items, piece, threads, None, f)
+    let piece = piece.max(1);
+    let parts = par_pieces(items.len().div_ceil(piece), threads, |n| {
+        let range = n * piece..((n + 1) * piece).min(items.len());
+        items[range].iter().map(&f).collect::<Vec<R>>()
+    });
+    let mut all = Vec::with_capacity(items.len());
+    all.extend(parts.into_iter().flatten());
+    all
 }
 
 /// [`par_map`] with the caller helping with the pieces at its own priority: it takes pieces as
@@ -754,25 +751,7 @@ pub fn par_map_joined<T: Sync, R: Send>(
     threads: usize,
     f: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
-    par_map_with(items, piece, threads, None, f)
-}
-
-/// [`par_map`] in which each worker of the pool runs `start` once, when the pool is made.
-pub fn par_map_with<T: Sync, R: Send>(
-    items: &[T],
-    piece: usize,
-    threads: usize,
-    start: Option<fn()>,
-    f: impl Fn(&T) -> R + Sync,
-) -> Vec<R> {
-    let piece = piece.max(1);
-    let parts = par_pieces_with(items.len().div_ceil(piece), threads, start, |n| {
-        let range = n * piece..((n + 1) * piece).min(items.len());
-        items[range].iter().map(&f).collect::<Vec<R>>()
-    });
-    let mut all = Vec::with_capacity(items.len());
-    all.extend(parts.into_iter().flatten());
-    all
+    par_map(items, piece, threads, f)
 }
 
 /// Sets `out[index]` to `f(index)` for every index, on up to `threads` threads, in pieces of
@@ -798,17 +777,6 @@ pub fn par_chunks<T: Send>(
     threads: usize,
     f: impl Fn(usize, &mut [T]) + Sync,
 ) {
-    par_chunks_with(out, piece, threads, None, f);
-}
-
-/// [`par_chunks`] in which each worker of the pool runs `start` once, when the pool is made.
-pub fn par_chunks_with<T: Send>(
-    out: &mut [T],
-    piece: usize,
-    threads: usize,
-    start: Option<fn()>,
-    f: impl Fn(usize, &mut [T]) + Sync,
-) {
     let piece = piece.max(1);
     let pieces = out.len().div_ceil(piece);
     let threads = threads.clamp(1, pieces.max(1));
@@ -820,7 +788,7 @@ pub fn par_chunks_with<T: Send>(
     }
     // The pieces are handed out in order, a lock a piece: a piece is thousands of slots.
     let chunks = Mutex::new(out.chunks_mut(piece).enumerate());
-    pool::run(pieces, threads, start, |_| {
+    pool::run(pieces, threads, |_| {
         loop {
             let next = chunks.lock().unwrap_or_else(|e| e.into_inner()).next();
             let Some((n, chunk)) = next else { break };

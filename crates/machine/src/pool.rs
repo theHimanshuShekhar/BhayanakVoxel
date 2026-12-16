@@ -14,16 +14,18 @@
 //!
 //! **Workers sit between the frame and the loader.** They lower their own priority when they
 //! start: below the frame thread, so a burst of pieces cannot take its core, and above the
-//! loader's workers, which stay the lowest priority. The pool does not use
-//! [`worker_start`](crate::worker_start) for that (it may name the loader's priority); it runs the
-//! optional start once when a worker is made.
+//! loader's workers, which stay the lowest priority.
+//!
+//! **A long job yields to a newer one.** After each piece a worker checks whether another job has
+//! been pushed since it joined this one; if a newer job with a free slot exists it switches to it,
+//! so a long bulk pass does not hold every worker while a per-tick call waits.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
-use crate::{profile, worker_start};
+use crate::profile;
 
 /// How many times a waiting caller looks for its finished pieces before it sleeps: about 20 µs.
 const SPINS: u32 = 4_000;
@@ -33,11 +35,16 @@ const SPINS: u32 = 4_000;
 pub fn lower_worker_priority() {
     #[cfg(target_os = "linux")]
     {
-        // SAFETY: `setpriority` takes plain integers; on Linux who = 0 is the calling thread, whose
-        // nice value is its own.
-        let result = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
-        if result != 0 {
-            warn_priority(&std::io::Error::last_os_error().to_string());
+        // SAFETY: `getpriority` and `setpriority` take plain integers; on Linux who = 0 is the
+        // calling thread, whose nice value is its own. Never try to raise the priority of a thread
+        // that is already nicer than 10 (that would need a capability and fail).
+        let current = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        let wanted = current.max(10);
+        if current < wanted {
+            let result = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, wanted) };
+            if result != 0 {
+                warn_priority(&std::io::Error::last_os_error().to_string());
+            }
         }
     }
     #[cfg(windows)]
@@ -111,6 +118,8 @@ struct PoolState {
 struct State {
     state: Mutex<PoolState>,
     wake: Condvar,
+    /// Jobs ever pushed; workers compare it after a piece to yield to a newer job.
+    pushed: AtomicUsize,
 }
 
 struct Pool {
@@ -120,9 +129,8 @@ struct Pool {
 
 static POOL: OnceLock<Pool> = OnceLock::new();
 
-/// The pool, made once from `profile().threads - 1` workers. `start` is run once on each worker
-/// when it is made; the first call's explicit start (or the global [`worker_start`]) is used.
-fn pool(start: Option<fn()>) -> &'static Pool {
+/// The pool, made once from `profile().threads - 1` workers.
+fn pool() -> &'static Pool {
     POOL.get_or_init(|| {
         let wanted = profile().threads.saturating_sub(1);
         let state = Arc::new(State {
@@ -131,16 +139,20 @@ fn pool(start: Option<fn()>) -> &'static Pool {
                 waiters: 0,
             }),
             wake: Condvar::new(),
+            pushed: AtomicUsize::new(0),
         });
-        let start = start.or_else(worker_start);
         let mut workers = 0;
         for n in 0..wanted {
             let state = Arc::clone(&state);
             let spawned = std::thread::Builder::new()
                 .name(format!("mach-worker {n}"))
-                .spawn(move || worker_loop(&state, start));
+                .spawn(move || worker_loop(&state));
             match spawned {
-                Ok(_) => workers += 1,
+                Ok(_) => {
+                    workers += 1;
+                    #[cfg(test)]
+                    SPAWNED.fetch_add(1, Ordering::Relaxed);
+                }
                 Err(err) => {
                     eprintln!("warning: could not start a machine worker: {err}");
                     break;
@@ -151,37 +163,57 @@ fn pool(start: Option<fn()>) -> &'static Pool {
     })
 }
 
-/// Workers started by the pool so far: for the test that no thread is started per call. Since the
-/// pool is made once, this is the pool's size after the first parallel call and never grows.
+/// OS threads the pool has started: for the test that no thread is started per call.
+#[cfg(test)]
+static SPAWNED: AtomicUsize = AtomicUsize::new(0);
+
+/// Workers spawned so far: the test checks it does not grow across calls (and a regression that
+/// spawns threads per call is caught by the thread ids the pieces run on too).
 #[cfg(test)]
 pub(crate) fn workers_started() -> usize {
-    POOL.get().map_or(0, |pool| pool.workers)
+    SPAWNED.load(Ordering::Relaxed)
 }
 
-fn worker_loop(state: &State, start: Option<fn()>) {
+fn worker_loop(state: &State) {
     lower_worker_priority();
-    if let Some(start) = start {
-        start();
-    }
     loop {
-        let job = {
+        let (mut job, mut seen) = {
             let mut guard = lock(&state.state);
             loop {
-                if let Some(job) = find_job(&guard) {
-                    break job;
+                if let Some(job) = find_job(&guard, None) {
+                    break (job, state.pushed.load(Ordering::Acquire));
                 }
                 guard.waiters += 1;
                 guard = state.wake.wait(guard).unwrap_or_else(|e| e.into_inner());
                 guard.waiters -= 1;
             }
         };
-        run_job_until_empty(&job);
+        loop {
+            let piece = job.next.fetch_add(1, Ordering::Relaxed);
+            if piece >= job.pieces {
+                break;
+            }
+            run_piece(&job, piece);
+            if state.pushed.load(Ordering::Relaxed) != seen {
+                let guard = lock(&state.state);
+                let next = find_job(&guard, Some(Arc::as_ptr(&job)));
+                seen = state.pushed.load(Ordering::Acquire);
+                drop(guard);
+                if let Some(next) = next {
+                    job.active_workers.fetch_sub(1, Ordering::Release);
+                    job = next;
+                }
+            }
+        }
         job.active_workers.fetch_sub(1, Ordering::Release);
     }
 }
 
-fn find_job(state: &PoolState) -> Option<Arc<Job>> {
+fn find_job(state: &PoolState, except: Option<*const Job>) -> Option<Arc<Job>> {
     for job in state.jobs.iter().rev() {
+        if except.is_some_and(|p| std::ptr::eq(Arc::as_ptr(job), p)) {
+            continue;
+        }
         if job.next.load(Ordering::Relaxed) >= job.pieces {
             continue;
         }
@@ -252,7 +284,7 @@ fn wait_done(job: &Job) {
 /// is clamped to `pieces` and includes the caller; up to `threads - 1` pool workers join. The
 /// caller takes pieces itself, so nested calls from a worker cannot deadlock. A panic in a piece
 /// is raised here once every piece is done.
-pub(crate) fn run<F>(pieces: usize, threads: usize, start: Option<fn()>, work: F)
+pub(crate) fn run<F>(pieces: usize, threads: usize, work: F)
 where
     F: Fn(usize) + Sync,
 {
@@ -266,7 +298,7 @@ where
         }
         return;
     }
-    let pool = pool(start);
+    let pool = pool();
     if pool.workers == 0 {
         for piece in 0..pieces {
             work(piece);
@@ -289,6 +321,7 @@ where
     {
         let mut state = lock(&pool.state.state);
         state.jobs.push(Arc::clone(&job));
+        pool.state.pushed.fetch_add(1, Ordering::Release);
         let wake = (threads - 1).min(state.waiters);
         for _ in 0..wake {
             pool.state.wake.notify_one();

@@ -636,11 +636,10 @@ const EXTEND_PIECE: usize = 1 << 18;
 fn extended(old: &[u32], len: usize) -> Vec<u32> {
     debug_assert!(old.len() <= len);
     let mut words = vec![0u32; len];
-    machine::par_chunks_with(
+    machine::par_chunks(
         &mut words,
         EXTEND_PIECE,
         machine::bulk_threads(),
-        machine::worker_start(),
         |from, chunk| {
             let used = old.len().saturating_sub(from).min(chunk.len());
             if used > 0 {

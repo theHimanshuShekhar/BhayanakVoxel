@@ -242,7 +242,7 @@ fn map_shared<T: Sync, R: Send>(
     threads: usize,
     look: &(impl Fn(&T) -> R + Sync),
 ) -> Vec<R> {
-    machine::par_map_with(items, LOOK_PIECE, threads, machine::worker_start(), look)
+    machine::par_map(items, LOOK_PIECE, threads, look)
 }
 
 /// A node that is close enough to the edge of its hysteresis to be looked at every frame.
@@ -488,26 +488,12 @@ fn decide(store: &BrickStore, level: usize, coord: BrickCoord, p: impl FnOnce() 
 /// before into the tree.
 const PLAN_CHUNK: usize = 1 << 16;
 
-/// Sets what each worker of the `par_*` pool runs once when it is made: extra set-up for the
-/// threads of [`par_map`], the look at due entries and the look for holes. The pool lowers its
-/// workers itself, below the frame thread and above the loader's (#359); once: a second call
-/// changes nothing.
-pub fn set_worker_start(start: fn()) {
-    machine::set_worker_start(start);
-}
-
 /// `f` of each of `items`, in order, on the machine's threads but one (the frame thread's, see
 /// [`machine::bulk_threads`]), in pieces of 16 items that the threads take as they finish one.
 /// Generating the bricks of a Planet is what takes the time, and it does not depend on the order.
 pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     const BLOCK: usize = 16;
-    machine::par_map_with(
-        items,
-        BLOCK,
-        machine::bulk_threads(),
-        machine::worker_start(),
-        f,
-    )
+    machine::par_map(items, BLOCK, machine::bulk_threads(), f)
 }
 
 /// Whether a node `distance` from the camera changes: what is drawn, or (for a whole node) whether
@@ -1308,9 +1294,9 @@ impl Selection {
     /// that, and is zero.
     ///
     /// The look is shared among the pool's workers, which run below the frame thread's priority
-    /// (see [`set_worker_start`]): a pass over every node was 90 ms of the scene thread on the 4090,
-    /// with the store's read lock held, and a flight at 2 m had 17 to 30 frames of misses under the
-    /// camera in the second that it came in (#168). The count is the same whatever the threads.
+    /// and above the loader's (#359): a pass over every node was 90 ms of the scene thread on the
+    /// 4090, with the store's read lock held, and a flight at 2 m had 17 to 30 frames of misses under
+    /// the camera in the second that it came in (#168). The count is the same whatever the threads.
     pub fn holes(&self, store: &BrickStore) -> usize {
         let threads = if self.nodes.len() < PARALLEL_FROM {
             1
@@ -1335,15 +1321,9 @@ impl Selection {
             return split.filter(|key| hole(key)).count();
         }
         let split: Vec<Key> = split.by_ref().collect();
-        machine::par_map_with(
-            &split,
-            LOOK_PIECE,
-            threads,
-            machine::worker_start(),
-            |key| usize::from(hole(key)),
-        )
-        .into_iter()
-        .sum()
+        machine::par_map(&split, LOOK_PIECE, threads, |key| usize::from(hole(key)))
+            .into_iter()
+            .sum()
     }
 
     /// Takes `key` off the bricks that wait, because its children will not be generated after all (the
