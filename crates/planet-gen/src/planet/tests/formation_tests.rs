@@ -483,7 +483,7 @@ fn the_reach_is_widened_only_where_the_kind_is_allowed() {
                 let neighbourhood =
                     (-reach..=reach).flat_map(|dj| (-reach..=reach).map(move |di| (di, dj)));
                 let all_not = neighbourhood.clone().all(|(di, dj)| {
-                    !in_patches(&map.texel(face, (i as i32 + di) as u32, (j as i32 + dj) as u32))
+                    !in_patches(&map.texel(face, (i + di) as u32, (j + dj) as u32))
                 });
                 let on = d.map(|c| c * (planet.sea_radius() + map.elevation_at(d)));
                 for height in [0.0, 100.0, 300.0, 500.0] {
