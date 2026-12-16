@@ -248,9 +248,11 @@ struct Reach {
     levee: f64,
     /// How much the point is inside the channel: 1 in it, falling to 0 over a skirt of its bank.
     core: f64,
-    /// The distance to the centreline, the water's half-width at this level, and its surface.
+    /// The distance to the centreline, the water's half-width at this level, the distance
+    /// within which it counts as a fall (`3 hw + 10 m`, as `Near::ledge_near`), and its surface.
     s: f64,
     half: f64,
+    fall_range: f64,
     water: f64,
 }
 
@@ -263,6 +265,7 @@ impl Reach {
         core: 0.0,
         s: 0.0,
         half: 0.0,
+        fall_range: 0.0,
         water: 0.0,
     };
 }
@@ -736,11 +739,11 @@ impl Near {
         let reach = REACH * VPM / self.planet;
         let size_m = size / VPM;
         let (elev_m, detail_m) = (elevation / VPM, detail / VPM);
-        // By a fall (two channels within reach whose surfaces differ by more than LEDGE), the
-        // cap may leave a dry ledge; away from a fall it must not raise a channel's own bed above
-        // its water (#389).
-        let fall = self.ledge_near(dir, 0.0);
         let mut mask: f64 = 0.0;
+        // The lowest and highest surfaces of channels near the point (within 3 hw + 10 m, the
+        // fall rule): by a fall the cap may leave a dry ledge; away from a fall it must not raise
+        // a channel's own bed above its water (#389).
+        let (mut fall_low, mut fall_high) = (f64::INFINITY, f64::NEG_INFINITY);
         // Where channels overlap (a junction) the water is at the highest of their surfaces: the
         // upper channel floods the short stretch a lower one shares with it, and the surface then
         // steps down to the lower channel's own level at the upper channel's bank, a fall (#334).
@@ -758,6 +761,11 @@ impl Near {
             }
             let (s, t) = e.nearest(dir, self.planet);
             let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
+            if s < 3.0 * hw + 10.0 {
+                let w = e.level_at(t) / VPM;
+                fall_low = fall_low.min(w);
+                fall_high = fall_high.max(w);
+            }
             // Narrower than the cutoff of this level: it fills in.
             if 2.0 * hw < size_m * CUTOFF {
                 continue;
@@ -804,6 +812,7 @@ impl Near {
                 core: fade * (1.0 - smoothstep(hw_e, core_end(hw_e, rise), s)),
                 s,
                 half: hw_e,
+                fall_range: 3.0 * hw + 10.0,
                 water: w,
             };
             if count < stack.len() {
@@ -837,6 +846,7 @@ impl Near {
                 level / VPM + 0.15 - slope * (d_m - edge_m).abs(),
             ))
         });
+        let fall = fall_high - fall_low > LEDGE;
         // The banks are cut through the damped Relief, the levees lift it where it dips below
         // the water, and then every channel's own floor is cut through whatever stands over it:
         // a levee holds its water against the cuts of the banks of others, and never fills the
@@ -862,7 +872,9 @@ impl Near {
             // A channel's floor or skirt must not lower the ground below another channel's water
             // surface within that channel's half-width (#389), nor under a lake's rim. Outside the
             // half the cap eases out over the bank at a slope of at most 5, so the upper channel's
-            // water sits on its own bank and steps down to the lower channel's level.
+            // water sits on its own bank and steps down to the lower channel's level. Away from a
+            // fall it never raises this channel's own floor above its own water: that dammed the
+            // lower channel into a dry bar where its water fell fast from the junction.
             let mut floor = r.floor;
             for q in all() {
                 if std::ptr::eq(r, q) || q.water <= r.floor {
@@ -879,11 +891,17 @@ impl Near {
                     continue;
                 }
                 let mut raised = r.floor + diff * near;
-                // Outside the other channel's water, do not raise this channel's own floor
-                // above its own water surface unless at a fall: that would dam its bed into a
-                // dry bar away from the junction (#389, review).
+                // Outside the other channel's water, keep the ground below this channel's own
+                // water unless at a fall, and no more than LEDGE (less a step margin) above the
+                // other's bank: that keeps the channel wet with its bed intact and the ground
+                // step at a small ledge.
                 if !fall && r.s < r.half && q.s >= q.half {
-                    raised = raised.min(r.water - 1e-6);
+                    // A channel farther than the fall rule does not cap this bed at all.
+                    if q.s >= q.fall_range {
+                        continue;
+                    }
+                    let ceiling = (q.water - (LEDGE - 0.1)).min(r.water - 1e-6).max(r.floor);
+                    raised = raised.min(ceiling);
                 }
                 floor = floor.max(raised);
             }
@@ -1591,6 +1609,9 @@ mod tests {
                 }
             }
         }
+        eprintln!(
+            "{edges} edges, {samples} samples, {dry_by_fall} dry by a fall, {dry_away} dry away from a fall"
+        );
         assert!(
             edges > 500 && samples > 250_000,
             "{edges} edges, {samples} samples"

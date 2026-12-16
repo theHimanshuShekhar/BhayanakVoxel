@@ -66,10 +66,10 @@ pub use caves::Tube;
 /// sea level; level 0 is unchanged. 22 is #413's.
 /// 23 has the river channels' junctions and cliff test of #389 and #334: another channel's floor
 /// is capped against a higher channel's water within its half-width and eased out at a slope of
-/// under 5, the water at a junction is the higher channel's surface (stepping down at a fall),
-/// the river skirts are wider so no wall is steeper than a slope of about 5 (and a junction wall
-/// is at most half a metre), and the near-sea levee fades at half a metre; the river ground and
-/// water changed.
+/// under 5, without raising a channel's own bed above its water away from a fall, the water at
+/// a junction is the higher channel's surface (stepping down at a fall), the river skirts are
+/// wider so no wall is steeper than a slope of about 5 (and a junction wall is at most half a
+/// metre), and the near-sea levee fades at half a metre; the river ground and water changed.
 pub const GENERATOR_VERSION: u32 = 23;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
