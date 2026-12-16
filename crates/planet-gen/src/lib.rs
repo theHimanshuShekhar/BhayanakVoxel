@@ -27,6 +27,7 @@ pub mod formation;
 pub mod noise;
 pub mod planet;
 mod rivers;
+pub mod weather;
 pub mod world_map;
 
 pub use caves::Tube;

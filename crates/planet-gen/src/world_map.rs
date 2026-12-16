@@ -47,6 +47,7 @@ use machine::{par_chunks, par_fill};
 
 pub mod cache;
 pub mod climate;
+pub mod climate_grid;
 pub mod drama;
 mod erosion;
 mod grid;
@@ -55,6 +56,7 @@ mod plates;
 pub mod routing;
 
 pub use crate::biomes::BiomeId;
+pub use climate_grid::{ClimateCell, ClimateGrid, ClimateGridPlan};
 pub use drama::Strength;
 pub use erosion::{Change, ErosionMode, StreamParts};
 pub use routing::{NO_LAKE, NO_RECEIVER};
@@ -587,6 +589,8 @@ pub struct BuildTimes {
     pub climate: Duration,
     /// Climate, Biome, allowances and roughness of every texel.
     pub texels: Duration,
+    /// Baking the coarse Climate grid that the Weather is worked out from (#320, #321).
+    pub climate_grid: Duration,
     /// The whole build.
     pub total: Duration,
     /// The threads it was run on at the most.
@@ -624,6 +628,8 @@ pub struct WorldMap {
     /// The texels a river runs through: every texel that drains enough to start one, and every
     /// texel downstream of one along the receivers to the sea (derived, not stored, not hashed).
     river: Vec<u64>,
+    /// The Climate grid baked with the map (#320, #321): what the Weather is worked out from.
+    climate: ClimateGrid,
 }
 
 /// A number no other map of this process has had.
@@ -678,6 +684,28 @@ impl WorldMap {
             threads,
             ErosionMode::DEFAULT,
             drama::current(),
+            ClimateGridPlan::for_machine(&machine::profile(), radius),
+        )
+    }
+
+    /// [`WorldMap::with_threads`] with the Climate grid's extent pinned to `plan`: for the tests
+    /// and tools that hold the grid to the same physical size on every machine, and for the
+    /// floor and ceiling checks (#320, #321).
+    pub fn with_climate_plan(
+        seed: u64,
+        size: u32,
+        radius: i32,
+        threads: usize,
+        plan: ClimateGridPlan,
+    ) -> (WorldMap, BuildTimes) {
+        Self::generate_on(
+            seed,
+            size,
+            radius,
+            threads,
+            ErosionMode::DEFAULT,
+            drama::current(),
+            plan,
         )
     }
 
@@ -692,7 +720,15 @@ impl WorldMap {
         threads: usize,
         strength: Strength,
     ) -> (WorldMap, BuildTimes) {
-        Self::generate_on(seed, size, radius, threads, ErosionMode::DEFAULT, strength)
+        Self::generate_on(
+            seed,
+            size,
+            radius,
+            threads,
+            ErosionMode::DEFAULT,
+            strength,
+            ClimateGridPlan::for_machine(&machine::profile(), radius),
+        )
     }
 
     /// [`WorldMap::with_threads`] with another way to run the stream-power erosion (#291): for
@@ -704,7 +740,15 @@ impl WorldMap {
         threads: usize,
         mode: ErosionMode,
     ) -> (WorldMap, BuildTimes) {
-        Self::generate_on(seed, size, radius, threads, mode, drama::current())
+        Self::generate_on(
+            seed,
+            size,
+            radius,
+            threads,
+            mode,
+            drama::current(),
+            ClimateGridPlan::for_machine(&machine::profile(), radius),
+        )
     }
 
     fn generate_on(
@@ -714,6 +758,7 @@ impl WorldMap {
         threads: usize,
         mode: ErosionMode,
         strength: Strength,
+        climate_plan: ClimateGridPlan,
     ) -> (WorldMap, BuildTimes) {
         assert!(size > 0, "a world map needs at least one texel");
         assert!(
@@ -772,7 +817,7 @@ impl WorldMap {
         lap();
         // The Climate runs once, on the land that is left (#293): the winds' moisture on a grid
         // of the sphere, then every texel's temperature, moisture and Biome.
-        let wind = climate::Grid::build(&eroded, size, threads);
+        let wind = climate::Grid::build(&eroded, size, radius, threads);
         let climate_took = lap();
         let biomes = biomes::table();
         let mut texels = vec![blank; count];
@@ -824,6 +869,10 @@ impl WorldMap {
                 lake: routed.lake[index],
             }
         });
+        let texels_took = lap();
+        let climate_cells = ClimateGrid::bake(&texels, size, &wind, climate_plan, threads);
+        let climate_grid_took = lap();
+        drop(wind);
         let times = BuildTimes {
             plates: shaped.plates,
             shape: shaped.shape,
@@ -834,7 +883,8 @@ impl WorldMap {
             lakes: routed.lakes,
             drainage: routed.drainage_took,
             climate: climate_took,
-            texels: lap(),
+            texels: texels_took,
+            climate_grid: climate_grid_took,
             total: started.elapsed(),
             threads,
         };
@@ -850,6 +900,7 @@ impl WorldMap {
             river,
             wet,
             texels,
+            climate: climate_cells,
         };
         (map, times)
     }
@@ -902,6 +953,11 @@ impl WorldMap {
     /// Texels along one face's edge.
     pub fn size(&self) -> u32 {
         self.size
+    }
+
+    /// The coarse Climate grid baked with this map (#320, #321).
+    pub fn climate_grid(&self) -> &ClimateGrid {
+        &self.climate
     }
 
     /// The distance of sea level from the Planet's centre, in Voxels.
@@ -1556,6 +1612,12 @@ fn unwarp(a: f64) -> f64 {
 /// The cube coordinate in `[-1, 1]` of the centre of texel `k` along an axis.
 fn coordinate(size: u32, k: u32) -> f64 {
     f64::from(2 * k + 1) / f64::from(size) - 1.0
+}
+
+/// The unit direction of the centre of cell `(i, j)` of `face` of a cube-sphere grid of `size`
+/// cells a face: the Weather's coarse Planet map uses the same unwarped grid as the world map.
+pub(crate) fn cube_direction(size: u32, face: usize, i: u32, j: u32) -> [f64; 3] {
+    centre(size, face, i, j)
 }
 
 /// The point of the unit sphere at the centre of a texel.
@@ -2834,7 +2896,7 @@ mod tests {
     fn the_climate_is_the_same_at_1_4_and_all_threads() {
         let heights: Vec<i16> = all_texels(map()).map(|(.., t)| t.elevation).collect();
         let sum = |threads: usize| {
-            let grid = climate::Grid::build(&heights, SIZE, threads);
+            let grid = climate::Grid::build(&heights, SIZE, TEST_RADIUS, threads);
             let (rows, cols) = grid.shape();
             // Every cell's moisture, bit for bit.
             (0..rows * cols)
