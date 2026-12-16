@@ -1129,3 +1129,64 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
   None of these places has an arch. That cost came from `Windows` being a carving kind with `Allowed::none` and a band 150 m above the Relief: every brick in that band ran `carvers_near` for both carving lattices, and the result was unused for a brick wholly above the ground. Now `Kind::allowed_as` has the windows share the arches' bits (`Allowed`), `carvers_near`, `may_carve` and `may_carve_box` gate on them, and a brick wholly above the ground with no added shape near it skips the carving search. Recorded, not gating (visuals first).
 - **Coarse levels:** `Kind::seen_at(size)` leaves the standing kinds out of every brick above level 10: a level-15 brick's box is millions of the cliffs' 200 m cubes, and asking was minutes a golden test (`golden_coarse_brick_hashes`); now 0.2 s, the same hashes. The cliffs and the arch fins are asked through level 10 by the volume of the biggest slab or fin (`size³` against its bounding box), keeping the normal 1.5× rule.
 - **Not cheap, on the follow-up list (owner decides):** the arches' cost per brick (16 boxes a band, each a `Shape::value`; a bound per piece before the pieces would cut it); the cliffs' 27 cubes of 200 m a level-0 brick (a lattice of 200 m with an overhang of 200 m: a cube of 400 m would take 8); the Allowed scans are 0.38 to 0.39 s of the Planet's build that could be cut by reading the map's texels in rows once for all four kinds instead of once for each.
+
+## Paging the bricks (#438)
+
+What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB, no GPU, lavapipe; a
+shared box, so the bench's timings mean nothing; the memory figures are the scene's bytes); the 4090's
+pass times, streaming peaks and the past-2-GiB run are the orchestrator's (`needs-benchmark` and
+`needs-stream-bench`).
+
+- **The layout.** `ScenePaging` (`crates/render/src/paging.rs`) picks a page of a power of two words,
+  at most `min(1 GiB, max_storage_buffer_binding_size, max_buffer_size, the profile's scene budget)`
+  and at least 128 MiB where the device allows it. Up to four pages are plain separate storage
+  bindings (bindings 4 to 7), fewer if `max_storage_buffers_per_shader_stage` leaves fewer than nine
+  bindings besides the page bindings. The scene's in-use budget is the profile's budget
+  (`machine::Profile::scene_budget`: 4 GiB default, 512 MiB low end), capped by `page size * pages`
+  and `max_buffer_size`, less a fifth of that cap for the growth a buffer's quarter-length growth
+  needs. The CPU packer keeps every mixed-brick record inside one page (`DEFAULT_BRICKS_PAGE_WORDS`,
+  128 MiB of bytes, so a larger device page is a whole number of layout units and no brick crosses
+  it); `trace.wgsl`'s `brick_word` selects the page from the high bits of the word offset and the
+  word's index in the page. The hardware backend's boxes (`hw_boxes.wgsl`) and the Reference use the
+  same function; no other reader of the bricks exists.
+
+  | Device limits | Page | Pages | Scene cap before growth reserve |
+  | --- | --- | --- | --- |
+  | 4090 / NVIDIA (binding 2 GiB − 1, allocation 4 GiB − 2 MiB) | 1 GiB | 4 | 4 GiB − 2 MiB (budget 3.2 GiB) |
+  | AMD (allocation 2 GiB) | 1 GiB | 2 | 2 GiB (budget 1.6 GiB) |
+  | Intel Arc (binding 1 GiB − 4, rounded down to a power of two) | 512 MiB | 4 | 2 GiB (budget 1.6 GiB) |
+  | Low-end profile (512 MiB budget, binding ≥ 1 GiB) | 512 MiB | 1 | 512 MiB (budget 409.6 MiB) |
+  | Old 128 MiB binding | 128 MiB | 4 | 512 MiB (budget 409.6 MiB) |
+
+- **Memory on this box.** `client --profile low-end bench --short --no-convergence` on lavapipe
+  (whose binding limit is 128 MiB): "the Planet takes **2.2 MiB** of GPU memory" before and **2.2
+  MiB** after. The test Planet's resident scene in the stepped world is 693,521 words (2.65 MiB) in
+  use both before and after, and the layout adds no words to a scene below the 128 MiB layout unit.
+  A ring scene's pages are allocated at the device page size, so a page that fills is followed by
+  a new page with no old page copied; a flat scene (the patch bench and its tests) allocates pages
+  to the scene's reserved extent, so small scenes keep their small buffers, and a page whose
+  reserve grows before it is full grows and copies only itself (`SceneBuffers::ensure_pages`). On
+  the 4090 the full-size 491 MiB scene's 1 GiB page replaces the old ~971 MiB reserved single
+  buffer; the streaming run's `scene_used_peak_mib` and `scene_gpu_peak_growth_mib` are the
+  orchestrator's figures.
+- **GPU cost of the page read.** Every brick-word read pays a shift, a mask and a compare chain of
+  up to four page bindings (one compare when the low end has one page). This is on the hot walk in
+  all passes that trace; no GPU timing was measured here. The `needs-benchmark` run records the
+  passes' means against main; the work is expected to be inside run-to-run noise, and if not the
+  next step is one compare for the common first page before the chain (or a binding array).
+- **No new serial hot path.** The page layout is computed once per device; the scene packer's extra
+  check is one division and a copy only when a record would cross a page boundary. The packing is
+  the same at 1, 4 and all threads: the goldens and determinism hashes pass unchanged.
+- **Not cheap, on the follow-up list (owner decides):**
+  - **Non-power-of-two pages.** Rounding down to whole words of a power of two makes Arc's
+    1 GiB − 4 binding a 512 MiB page, so its four pages cap the scene at 2 GiB (budget 1.6 GiB)
+    instead of nearly 4 GiB; supporting `1 GiB − 4` pages would need a division or mask in every
+    brick-word read, or `STORAGE_RESOURCE_BINDING_ARRAY` (not prototyped). Cost on Arc: 2 GiB of
+    scene rather than 4 GiB; no Arc hardware here to measure anything else.
+  - **A page grow copies the page.** A page whose reserved extent grows beyond its current
+    capacity copies that one page on the GPU (up to its device page size; the older pages are
+    never copied); this is smaller than the old whole-bricks growth peak when there are several
+    pages, but not zero. On the test Planet no growth occurred in the short bench; the 4090's
+    `scene_gpu_peak_growth_mib` measures it.
+  - **The 4090's pass times, streaming peaks, and the run past 2 GiB** are not measured here
+    (lavapipe, no GPU): the orchestrator's report answers the acceptance.
