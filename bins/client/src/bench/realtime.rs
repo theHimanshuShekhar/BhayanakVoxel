@@ -1169,6 +1169,11 @@ pub struct ColdStart {
     pub guard_complete_s: f64,
     /// From the start of the load to the resident set being complete.
     pub fill_s: f64,
+    /// Seconds after control until every drawn brick whose box is 1–5 km from the camera is
+    /// drawn within 1 level (and within 2 levels) of its band's level (#430). Recorded, not
+    /// gated: the cold-start far-ring metric.
+    pub far_ring_within_1_s: f64,
+    pub far_ring_within_2_s: f64,
     /// An Edit made at the Spawn while the loader was filling the resident set (#168: a long
     /// slice of taking in is on the scene thread at the time, and the Edit waits for the round to
     /// end or for the slice to give way), timed as the one after the paths is. Null if the fill
@@ -2926,8 +2931,11 @@ impl<'a> Session<'a> {
         let mut capture = Capture::start("cold start", &self.world, self.limit_ms);
         let mut control = None;
         let mut guard_complete = None;
+        let mut far_ring_within_1 = None;
+        let mut far_ring_within_2 = None;
         let mut edit_during_fill = None;
         let mut edit_pending = 0;
+        self.world.measure_far_ring(true);
         while !self.idle() || control.is_none() {
             let frame = self.frame(&setup.spawn, true)?;
             capture.add(&frame);
@@ -2936,6 +2944,20 @@ impl<'a> Session<'a> {
             }
             if guard_complete.is_none() && self.world.guard_complete() {
                 guard_complete = Some(setup.load + began.elapsed());
+            }
+            if let Some(control) = control {
+                let after = (setup.load + began.elapsed()).saturating_sub(control);
+                if let Some((within_1, within_2)) = self.world.stats().far_ring_within {
+                    if far_ring_within_1.is_none() && within_1 {
+                        far_ring_within_1 = Some(after.as_secs_f64());
+                    }
+                    if far_ring_within_2.is_none() && within_2 {
+                        far_ring_within_2 = Some(after.as_secs_f64());
+                    }
+                }
+                if far_ring_within_1.is_some() && far_ring_within_2.is_some() {
+                    self.world.measure_far_ring(false);
+                }
             }
             // One Edit, in the fill, once the loader has a queue (its workers are ahead, and the
             // scene thread takes in for a long slice): its time is not the next frame's wait.
@@ -2960,6 +2982,10 @@ impl<'a> Session<'a> {
                 .into());
             }
         }
+        self.world.measure_far_ring(false);
+        let control = control.expect("the loop ends with control");
+        let fill = setup.load + began.elapsed();
+        let after_control = fill.saturating_sub(control).as_secs_f64();
         let cold = ColdStart {
             world_map_s: setup.world_map_s,
             load_s: setup.load.as_secs_f64(),
@@ -2968,13 +2994,13 @@ impl<'a> Session<'a> {
             guard_cells: setup.guard_cells.0 as u32,
             guard_cells_at_control: setup.guard_cells.1 as u32,
             time_to_control_s: setup.load.as_secs_f64(),
-            time_to_level_0_under_camera_s: control
-                .expect("the loop ends with control")
-                .as_secs_f64(),
+            time_to_level_0_under_camera_s: control.as_secs_f64(),
             guard_complete_s: guard_complete
                 .expect("the loop ends with the Guard complete")
                 .as_secs_f64(),
-            fill_s: (setup.load + began.elapsed()).as_secs_f64(),
+            fill_s: fill.as_secs_f64(),
+            far_ring_within_1_s: far_ring_within_1.unwrap_or(after_control),
+            far_ring_within_2_s: far_ring_within_2.unwrap_or(after_control),
             edit_during_fill,
             edit_during_fill_pending: edit_pending,
         };
@@ -4222,6 +4248,8 @@ mod tests {
                 time_to_level_0_under_camera_s: 61.0,
                 guard_complete_s: 20.0,
                 fill_s: 200.0,
+                far_ring_within_1_s: 40.0,
+                far_ring_within_2_s: 20.0,
                 edit_during_fill: None,
                 edit_during_fill_pending: 0,
             },
@@ -5005,6 +5033,8 @@ mod tests {
             [
                 "edit_during_fill",
                 "edit_during_fill_pending",
+                "far_ring_within_1_s",
+                "far_ring_within_2_s",
                 "fill_s",
                 "guard_cells",
                 "guard_cells_at_control",
@@ -5778,13 +5808,15 @@ mod tests {
                     panic!("the run stopped at {}: {}", stopped.step, stopped.error)
                 });
             eprintln!(
-                "RUN {run}: machine {}, speed ramp ends at {} levels, stream slice {:?}, load {:.1} s, level 0 under the camera {:.1} s, fill {:.0} s, holes {}, edit {:?}, edit in the fill {:?} with {} asked for, scene thread in the release rebuild {:.0} ms",
+                "RUN {run}: machine {}, speed ramp ends at {} levels, stream slice {:?}, load {:.1} s, level 0 under the camera {:.1} s, fill {:.0} s, far ring within 1 level {:.1} s and 2 levels {:.1} s after control, holes {}, edit {:?}, edit in the fill {:?} with {} asked for, scene thread in the release rebuild {:.0} ms",
                 machine::profile().describe(),
                 render::lod::most_depth(),
                 script.stream_slice,
                 report.cold_start.load_s,
                 report.cold_start.time_to_level_0_under_camera_s,
                 report.cold_start.fill_s,
+                report.cold_start.far_ring_within_1_s,
+                report.cold_start.far_ring_within_2_s,
                 report.holes,
                 report.edit_latency,
                 report.cold_start.edit_during_fill,

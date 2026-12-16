@@ -1251,6 +1251,15 @@ impl Scene {
             .map_or(0, |rings| rings.selection.count(level))
     }
 
+    /// Whether every drawn brick whose box is between `near` and `far` Voxels from the camera is
+    /// drawn within 1 level, and within 2 levels, of the level the bands use at its distance (see
+    /// [`Selection::far_ring_within_levels`]; #430). `(true, true)` for a scene that is not rings.
+    pub fn far_ring_within_levels(&self, near: f64, far: f64) -> (bool, bool) {
+        self.rings.as_ref().map_or((true, true), |rings| {
+            rings.selection.far_ring_within_levels(near, far)
+        })
+    }
+
     /// The level of the brick that is drawn where the Voxel of level 0 at `voxel` is, if one is.
     /// A copy of a scene of rings ([`Scene::mirror`]) finds it in the regions it lists.
     pub fn level_at(&self, voxel: [i32; 3]) -> Option<usize> {

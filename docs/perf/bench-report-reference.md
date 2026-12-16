@@ -448,6 +448,9 @@ camera, and `holes_after_catch_up` the holes the look after it found, which must
   (`load`: the spawn ring, the Guard, the first scene), **`time_to_level_0_under_camera_s`** (from
   the start of the load to the first frame in which one ray from the camera straight down hits the
   ground at level 0) and `fill_s` (from the start of the load to the resident set being complete).
+  `far_ring_within_1_s` and `far_ring_within_2_s` (#430, schema 45) are the seconds after control
+  until every drawn brick whose box is 1–5 km from the camera is drawn within 1 and within 2 levels
+  of the level the bands use at its distance: recorded, not gated.
   `time_to_level_0_under_camera_s` is not gated, and **is not the spec's "time to control"**: the
   field is named for the ray that it uses, and the window opens at the end of the load, so it reads
   the load time. **`spawn_ring_s`, `guard_s` and `time_to_control_s`** (#168, #220) are the parts of the

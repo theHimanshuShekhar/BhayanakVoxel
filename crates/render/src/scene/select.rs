@@ -1011,6 +1011,49 @@ impl Selection {
             .map(|(&key, _)| key)
     }
 
+    /// Whether every drawn brick whose box is between `near` and `far` Voxels from the camera is
+    /// drawn within 1 level, and within 2 levels, of the bands' level at its distance (#430). The
+    /// real-time bench's cold-start far-ring metric asks this.
+    ///
+    /// When the horizon cap covers the ring, the scan looks at `stuck`, the drawn whole bricks the
+    /// bands split: a brick drawn two or more levels too coarse is in it (its distance is under
+    /// half its own band's floor). Otherwise it walks every drawn node.
+    pub fn far_ring_within_levels(&self, near: f64, far: f64) -> (bool, bool) {
+        let (camera, bands, top) = (self.camera, self.bands, self.top);
+        let (mut within_1, mut within_2) = (true, true);
+        let mut check = |level: usize, coord: BrickCoord| -> bool {
+            let distance = brick_distance(camera, level, coord);
+            if distance < near || distance > far {
+                return true;
+            }
+            let gap = level.saturating_sub(bands.level_at(distance, top));
+            if gap > 1 {
+                within_1 = false;
+            }
+            if gap > 2 {
+                within_2 = false;
+            }
+            within_1 || within_2
+        };
+        if self.placed.cap_covers(far) {
+            for &(level, coord) in &self.stuck {
+                let Some(node) = self.nodes.get(&(level, coord)) else {
+                    continue;
+                };
+                if node.state == State::Whole && node.draws && !check(level, coord) {
+                    break;
+                }
+            }
+        } else {
+            for (&(level, coord), node) in &self.nodes {
+                if node.state == State::Whole && node.draws && !check(level, coord) {
+                    break;
+                }
+            }
+        }
+        (within_1, within_2)
+    }
+
     /// For each level, how near the camera the nearest brick drawn at it is, if nearer than the
     /// level is used from: a brick that is drawn whole because there is nothing under it to be
     /// split into (the store holds no Voxels of level 0 there, say). `None` for a level with no
@@ -2495,6 +2538,43 @@ mod tests {
     }
 
     const D0: f64 = 32.0;
+
+    #[test]
+    fn the_far_ring_within_levels_is_the_bands_check_over_every_drawn_brick_in_the_ring() {
+        let (_, capped) = capped_ball([0.0, SEA + 8.0, 0.0], true);
+        for (selection, ring) in [
+            (
+                select(&flat(8, 4), [0.0, 4.0, 0.0], D0),
+                (0.0, f64::INFINITY),
+            ),
+            (capped, (0.0, f64::INFINITY)),
+        ] {
+            let camera = selection.camera();
+            let gap = |level: usize, coord: BrickCoord| {
+                let d = brick_distance(camera, level, coord);
+                level.saturating_sub(selection.bands.level_at(d, selection.top))
+            };
+            let (mut direct_1, mut direct_2) = (true, true);
+            for (&(level, coord), node) in &selection.nodes {
+                if node.state != State::Whole || !node.draws {
+                    continue;
+                }
+                let d = brick_distance(camera, level, coord);
+                if d < ring.0 || d > ring.1 {
+                    continue;
+                }
+                let g = gap(level, coord);
+                direct_1 &= g <= 1;
+                direct_2 &= g <= 2;
+            }
+            assert_eq!(
+                selection.far_ring_within_levels(ring.0, ring.1),
+                (direct_1, direct_2),
+                "{:?}",
+                selection.camera()
+            );
+        }
+    }
 
     /// `reserve` is room for that many in all, not that many more (#167): reserving what the
     /// table's room already is, on a selection that holds nodes, makes no new room (`HashMap::reserve`

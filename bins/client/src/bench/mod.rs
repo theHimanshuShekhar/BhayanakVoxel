@@ -1424,6 +1424,10 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             c.guard_complete_s,
             c.fill_s
         );
+        eprintln!(
+            "    far ring (1–5 km): within 1 level {:.1} s, within 2 levels {:.1} s after control",
+            c.far_ring_within_1_s, c.far_ring_within_2_s
+        );
         for p in run.paths.iter().chain([&run.unpaced_control]) {
             eprintln!(
                 "    {:<20} {:>5} frames: frame p99 {:>6.2} worst {:>7.2} ms, cpu p99 {:>6.2} worst {:>7.2} ms, soft misses {:.2} a frame, holes {} in {} looks ({:.0} ms, {:.0}% of the scene thread's busy time; the end look {:.0} ms), {} frames over the limit{}",

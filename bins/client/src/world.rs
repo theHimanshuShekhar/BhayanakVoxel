@@ -712,6 +712,14 @@ impl World {
         }
     }
 
+    /// Has the scene thread measure the 1–5 km far ring's levels too coarse for the cold start
+    /// (`Stats::far_ring_within`, #430): a diagnostic of the real-time bench.
+    pub fn measure_far_ring(&self, on: bool) {
+        if let Some(worker) = &self.worker {
+            worker.measure_far_ring(on);
+        }
+    }
+
     /// Has the scene thread count the holes it finds in [`crate::scene_worker::Done::holes_found`] (at a look it is asked
     /// for, [`World::look_now`], and every few seconds): the scene thread counts none until it is
     /// told to, so that a world that asks for none pays for none.

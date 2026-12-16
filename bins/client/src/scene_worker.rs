@@ -245,6 +245,13 @@ const BARRED_FOR: f64 = 4.0;
 /// How often the soft misses are counted, when a diagnostic asks for them.
 const SOFT_MISSES_EVERY: Duration = Duration::from_millis(100);
 
+/// How often the cold-start far ring (1–5 km) is measured, when the real-time bench asks for it
+/// (#430): the metric is in seconds, and the scan early-exits while the ring is too coarse.
+const FAR_RING_EVERY: Duration = Duration::from_millis(250);
+/// The near and far edges of the cold-start far ring, in metres (#430).
+const FAR_RING_NEAR_M: f64 = 1000.0;
+const FAR_RING_FAR_M: f64 = 5000.0;
+
 /// How often every split brick is looked at for a hole, when the real-time bench asks for it
 /// (#162). The look is one pass over every node of the selection with the store's read lock held:
 /// a third of a second at full size, so it is not done every frame, and the bench reports how much
@@ -385,6 +392,10 @@ pub struct Stats {
     /// both counted with the soft misses, and only when counted exactly (see
     /// [`SceneWorker::count_exactly`]).
     pub soft_misses_by_level: [usize; LEVELS],
+    /// Whether every drawn brick of the 1–5 km ring is drawn within 1 level, and within 2 levels,
+    /// of its band's level (#430); `None` until the real-time bench asks for it (see
+    /// [`SceneWorker::measure_far_ring`]).
+    pub far_ring_within: Option<(bool, bool)>,
     pub holes: usize,
     /// What the thread has done, by category, since the start.
     pub work: Done,
@@ -580,6 +591,7 @@ impl Stats {
     fn same_counts(&self, other: &Stats, exactly: bool) -> bool {
         self.waiting == other.waiting
             && self.soft_misses == other.soft_misses
+            && self.far_ring_within == other.far_ring_within
             && (self.rebanding > 0) == (other.rebanding > 0)
             && self.speed_releasing == other.speed_releasing
             && self.coarsening == other.coarsening
@@ -609,6 +621,7 @@ fn stats_of(scene: &Scene, loader: &Loader, slow: &Arc<Slow>, eviction: Eviction
         coarsening: 0,
         soft_misses: 0,
         soft_misses_by_level: [0; LEVELS],
+        far_ring_within: None,
         holes: 0,
         work: Done::default(),
         throttled: false,
@@ -802,6 +815,9 @@ struct Shared {
     /// Whether [`Stats::soft_misses`] is counted, which looks at every brick that waits (a
     /// diagnostic: see [`SceneWorker::count_soft_misses`]).
     count_soft_misses: AtomicBool,
+    /// Whether the cold-start far ring is measured (a diagnostic: see
+    /// [`SceneWorker::measure_far_ring`], #430).
+    measure_far_ring: AtomicBool,
     /// Whether the soft misses and the holes are counted at every publish, not a few times a second
     /// (see [`SceneWorker::count_exactly`]).
     count_exactly: AtomicBool,
@@ -970,6 +986,7 @@ impl SceneWorker {
             finished: Condvar::new(),
             paused: AtomicBool::new(false),
             count_soft_misses: AtomicBool::new(false),
+            measure_far_ring: AtomicBool::new(false),
             count_exactly: AtomicBool::new(false),
             count_holes: AtomicBool::new(false),
             looking: AtomicBool::new(false),
@@ -1036,6 +1053,8 @@ impl SceneWorker {
             soft_misses_by_level: [0; LEVELS],
             holes: 0,
             soft_misses_at: clock.now(),
+            far_ring_within: None,
+            far_ring_at: clock.now(),
             holes_at: clock.now(),
             recount_due: false,
             look_due: false,
@@ -1306,6 +1325,13 @@ impl SceneWorker {
     /// since it looks at every brick that waits.
     pub fn count_soft_misses(&self, on: bool) {
         self.shared.count_soft_misses.store(on, Ordering::Relaxed);
+    }
+
+    /// Has the thread measure the cold-start far ring (the 1–5 km ring's levels too coarse, see
+    /// [`Stats::far_ring_too_coarse`]) a few times a second (#430): a diagnostic of the real-time
+    /// bench.
+    pub fn measure_far_ring(&self, on: bool) {
+        self.shared.measure_far_ring.store(on, Ordering::Relaxed);
     }
 
     /// Has the thread look at every split brick for a hole every [`HOLES_EVERY`] (or not), and add
@@ -1704,6 +1730,9 @@ struct Engine {
     soft_misses_by_level: [usize; LEVELS],
     holes: usize,
     soft_misses_at: Instant,
+    /// The last answer for the far ring's levels and when (see [`FAR_RING_EVERY`], #430).
+    far_ring_within: Option<(bool, bool)>,
+    far_ring_at: Instant,
     /// When every split brick was last looked at for a hole (see [`HOLES_EVERY`]).
     holes_at: Instant,
     /// A [`Job::Look`] is waiting to be done in the next publish: the count of the soft misses, and
@@ -3349,6 +3378,18 @@ impl Engine {
             stats.soft_misses_by_level = self.soft_misses_by_level;
             stats.holes = self.holes;
         }
+        if self.shared.measure_far_ring.load(Ordering::Relaxed)
+            && (self.far_ring_within.is_none()
+                || self.clock.since(self.far_ring_at) >= FAR_RING_EVERY
+                || stats.waiting == 0)
+        {
+            self.far_ring_at = self.clock.now();
+            self.far_ring_within = Some(self.scene.far_ring_within_levels(
+                FAR_RING_NEAR_M * VOXELS_PER_METRE,
+                FAR_RING_FAR_M * VOXELS_PER_METRE,
+            ));
+        }
+        stats.far_ring_within = self.far_ring_within;
         let changes = std::mem::replace(&mut self.changes, Changes::None);
         let causes = std::mem::take(&mut self.causes);
         if matches!(changes, Changes::None)

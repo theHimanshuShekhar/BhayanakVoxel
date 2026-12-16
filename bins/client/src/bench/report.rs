@@ -286,7 +286,12 @@ use super::water::WaterReport;
 /// and otherwise `no_cache`, `quarter` and `half` (each a `tier`, `clouds_pass` and `frame_p99_ms`),
 /// `cache_gain`, `half_over_quarter` and `auto` (the controller's run: `rung`, `rungs`, `budget_ms`,
 /// `settled_after_s`, `tier`, `clouds_pass`, `frame_p99_ms` and its status). Nothing else is changed.
-pub const SCHEMA_VERSION: u32 = 44;
+///
+/// 45 (#430) adds to the real-time report's cold start `far_ring_within_1_s` and
+/// `far_ring_within_2_s`: the seconds after control until every drawn brick whose box is 1–5 km
+/// from the camera is drawn within 1 (and 2) levels of its band's level. Recorded, not gated;
+/// nothing else is changed.
+pub const SCHEMA_VERSION: u32 = 45;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -829,7 +834,7 @@ mod tests {
                 "water"
             ]
         );
-        assert_eq!(json["schema_version"], 44);
+        assert_eq!(json["schema_version"], 45);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);
