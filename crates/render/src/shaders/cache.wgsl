@@ -11,7 +11,10 @@
 // **incident** light on its face, a multiple of the surface's colour (what a lit surface is the
 // colour times, the same unit as `sun_radiance`): not the emitted light of the face itself, which
 // is added where it is seen, and not multiplied by a colour, so that Voxels of different colours
-// in one cell share it.
+// in one cell share it. It is incident **diffuse** light, not directional radiance; a glossy
+// surface reads a cell on a traced reflection's landing as a diffuse landing (`traced_reflection`),
+// and for a rough reflection's global estimate (the sky table mixed with the denoised GI), not as
+// the radiance along its lobe (#404, ADR 0005's bias ledger).
 //
 // Samples are added to a cell with atomic integer adds of fixed-point numbers, which commute: the
 // sums, and so the cache, are the same whatever order the threads ran in. A frame's samples are

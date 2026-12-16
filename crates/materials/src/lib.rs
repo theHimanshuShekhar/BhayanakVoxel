@@ -55,7 +55,7 @@ pub struct MaterialDef {
     pub value_jitter: f32,
     /// 0 mirror-smooth to 1 fully diffuse.
     pub roughness: f32,
-    /// 0 dielectric to 1 metal. Stored now; only M1b shades it.
+    /// 0 dielectric to 1 metal. Read by both views' GGX specular lobe (#404).
     pub metalness: f32,
     /// Colour of the light given off, each channel 0..=1.
     pub emissive: [f32; 3],

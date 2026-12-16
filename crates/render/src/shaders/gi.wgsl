@@ -23,6 +23,16 @@
 // Nothing is kept from a frame but the cache; the noise of a pixel's sample is the upscaler's to
 // average, as it is with the sun's two rays.
 //
+// **The bounce stays diffuse (#404).** The one bounce ray here is cosine-weighted about the shading
+// normal for every surface, glossy ones included; a glossy Material's specular reflection is not
+// followed by this bounce: `shade.wgsl`'s `glossy_sun` and `glossy_indirect` add the highlight and
+// the environment (a traced reflection ray in `water_pass` for smooth Materials, or the sky table
+// and the incident light this cache holds for rough ones), and `shade` weights the diffuse part by
+// `1 - metalness`. That is a stated bias: the Reference follows the combined diffuse/GI-specular
+// lobe exactly (ADR 0005, "Glossy reflections"), while Primary's diffuse GI ignores that a glossy
+// dielectric's diffuse lobe is partly shadowed by its specular one and its glossy bounce replaces
+// the diffuse bounce's geometry; the convergence phase's `glossy` view measures the gap.
+//
 // **One pixel in four.** `gi_trace` runs for one pixel of every 2 x 2 block, a different one of the
 // four each frame (`gi_lattice_offset`), as a dispatch of a quarter of the size, so that the warps
 // are full of pixels that trace: the rays of a bounce are the incoherent ones, and a pixel's

@@ -79,6 +79,10 @@ struct Frame {
     // tables, 1: one traced mirror ray, `water_pass`), then the see-through depth D in metres as the
     // bits of an f32, and one unused.
     water_tier: vec4<u32>,
+    // The specular tier (`SpecularTier`): the greatest roughness that traces a reflection ray (0:
+    // none, the floor), the pixels between traced reflection rays (1: every pixel, 2: one in four
+    // in each direction), then two unused.
+    specular: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> camera: Camera;
@@ -119,6 +123,22 @@ fn emission(material: u32) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     return materials[material * RECORD_VEC4S + 2u].xyz;
+}
+
+// The Material's roughness: 0 mirror-smooth to 1 fully diffuse. An unknown Material is matte.
+fn roughness(material: u32) -> f32 {
+    if !is_known(material) {
+        return 1.0;
+    }
+    return clamp(materials[material * RECORD_VEC4S].w, 0.0, 1.0);
+}
+
+// The Material's metalness: 0 dielectric to 1 metal. An unknown Material is a dielectric.
+fn metalness(material: u32) -> f32 {
+    if !is_known(material) {
+        return 0.0;
+    }
+    return clamp(materials[material * RECORD_VEC4S + 1u].w, 0.0, 1.0);
 }
 
 fn hash_voxel(cell: vec3<i32>) -> u32 {

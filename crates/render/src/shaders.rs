@@ -33,6 +33,8 @@ pub const SHADE: &str = concat!(
     "\n",
     include_str!("shaders/sampling.wgsl"),
     "\n",
+    include_str!("shaders/specular.wgsl"),
+    "\n",
     include_str!("shaders/atmosphere_model.wgsl"),
     "\n",
     include_str!("shaders/sky.wgsl"),
@@ -63,6 +65,8 @@ pub const PATHTRACE: &str = concat!(
     include_str!("shaders/common.wgsl"),
     "\n",
     include_str!("shaders/sampling.wgsl"),
+    "\n",
+    include_str!("shaders/specular.wgsl"),
     "\n",
     include_str!("shaders/atmosphere_model.wgsl"),
     "\n",
@@ -460,7 +464,7 @@ mod tests {
 
     /// The bindings the shaders have, none of which is a source of light that has no row. A new
     /// one fails the check until it is added here with a decision.
-    const BINDINGS: [&str; 57] = [
+    const BINDINGS: [&str; 59] = [
         "scene",
         "table",
         "regions",
@@ -514,6 +518,8 @@ mod tests {
         "water_mirror",
         "water_albedo_out",
         "water_mirror_out",
+        "glossy_out",
+        "glossy",
         // The Primary's cloud pass (#335): its uniform (the key light's direction and radiance are
         // read from it by `cloud_light`'s caller, marked there), the lit image it composites over,
         // its history and the noise that erodes the density. They carry the "Clouds" row's light,
@@ -554,7 +560,7 @@ mod tests {
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is
     /// listed here.
-    const FILES: [&str; 23] = [
+    const FILES: [&str; 24] = [
         "trace.wgsl",
         // The hardware backend's boxes, made on the GPU (#236): lights nothing, joined to trace.wgsl by `boxes`.
         "hw_boxes.wgsl",
@@ -562,6 +568,7 @@ mod tests {
         "trace_hw.wgsl",
         "common.wgsl",
         "sampling.wgsl",
+        "specular.wgsl",
         "primary.wgsl",
         "shade.wgsl",
         "post.wgsl",
@@ -614,10 +621,11 @@ mod tests {
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("primary.wgsl", include_str!("shaders/primary.wgsl")),
     ];
-    const SHADE_FILES: [(&str, &str); 12] = [
+    const SHADE_FILES: [(&str, &str); 13] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
+        ("specular.wgsl", include_str!("shaders/specular.wgsl")),
         (
             "atmosphere_model.wgsl",
             include_str!("shaders/atmosphere_model.wgsl"),
@@ -644,10 +652,11 @@ mod tests {
         ("sky.wgsl", include_str!("shaders/sky.wgsl")),
         ("clouds.wgsl", include_str!("shaders/clouds.wgsl")),
     ];
-    const PATHTRACE_FILES: [(&str, &str); 9] = [
+    const PATHTRACE_FILES: [(&str, &str); 10] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
+        ("specular.wgsl", include_str!("shaders/specular.wgsl")),
         (
             "atmosphere_model.wgsl",
             include_str!("shaders/atmosphere_model.wgsl"),

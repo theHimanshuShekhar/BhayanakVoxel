@@ -33,6 +33,12 @@
 //
 // This file reads no source of light: it filters the two signals it is handed, and the reads of
 // those (in gi.wgsl) carry their `// lighting:` comments.
+//
+// **Specular (#404) needs no signal of its own here.** Primary's direct sun highlight is a
+// deterministic function of the sun visibility `shadows` already writes, so its only noise is the
+// sun signal this denoiser filters; the traced mirror reads the radiance cache's cells, which are
+// the world's settled light, and the rough environment reads the denoised GI; neither adds a noisy
+// per-frame sample that the temporal accumulation and à-trous filter would have to see.
 
 struct Camera {
     cell: vec4<i32>,

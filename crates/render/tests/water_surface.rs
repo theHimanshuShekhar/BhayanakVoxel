@@ -23,7 +23,9 @@ const LAMP: Material = Material(16);
 /// The glint's scale (`WATER_D_GLINT` in `water_waves.wgsl`, the water look board's variant D): the sun's disc in the mirror.
 const GLINT: f64 = 0.35;
 
-/// The built-in table plus `POND`, a copy of the water.
+/// The built-in table plus `POND`, a Material of the water's colour that is not water. It is at
+/// roughness 1.0, because a later hit on water is an ordinary diffuse surface (ADR 0005's first-hit
+/// rule, #404).
 fn table() -> MaterialTable {
     let built_in = MaterialTable::built_in();
     let water = built_in.by_name("water").expect("the water Material");
@@ -50,7 +52,7 @@ fn table() -> MaterialTable {
          hue_jitter = 0.0\nvalue_jitter = 0.0\nroughness = {}\nmetalness = 0.0\n\
          emissive = [0.0, 0.0, 0.0]\nemissive_intensity = 0.0\ntransparency = {}\nior = {}\n\
          hardness = 1.0\ndensity = 1000.0\nfluid = \"none\"\nwalk_through = false\n",
-        POND.0, water.colour, water.roughness, water.transparency, water.ior
+        POND.0, water.colour, 1.0, water.transparency, water.ior
     ));
     MaterialTable::parse(&source).unwrap()
 }
