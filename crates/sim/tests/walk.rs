@@ -1219,12 +1219,14 @@ fn the_client_and_the_server_agree_on_every_bit_of_climbing_a_wall_and_mantling_
     eprintln!("{modes:?}, {up} Voxels up");
     assert!(modes.count("Climb") > 60, "{modes:?}");
     assert_eq!(top.mode, net::MoveMode::Walk);
-    // 3 m up on the block (and the ground it is on may be 1 m either way), 4.5 to 8.5 m ahead.
+    // 3 m up on the block (and the ground it is on may be 1 m either way), about 4.3 to 9 m
+    // ahead (#397's test-Planet ground stops it at 86 Voxels, just back from the old 90).
     assert!(
         top.grounded && (40.0..80.0).contains(&up),
         "{up} up, {top:?}"
     );
-    assert!((90.0..180.0).contains(&spot.ahead_of(top.position)));
+    let ahead = spot.ahead_of(top.position);
+    assert!((80.0..180.0).contains(&ahead), "ahead {ahead}");
 }
 
 #[test]
