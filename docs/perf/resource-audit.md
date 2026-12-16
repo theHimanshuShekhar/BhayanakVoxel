@@ -1099,14 +1099,25 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
 
 ## Rivers at the junctions and the cliff test (#389, #334 items 1 and 2)
 
-What the river junction cap and the slope-limited skirts cost. One thread, `gen_cost --stride 4 --runs 3`, the river set built alone, back to back on the dev box at a load of 2.0 to 2.3, release, the 2048² map of the client's seed:
+What the river junction cap and the slope-limited skirts cost. The final code caps every channel's floor against another channel's higher water inside its half-width and eases the cap out at `max(0.4 * drop, 2) m` (a slope under 5), takes the higher channel's water surface at overlaps (no blend), splits `rise` (cut and fade only above water) from `levee_rise` (the levee's lift), and keeps the near-sea levee fade at `smoothstep(0.3, 0.5, w)` so mouth junctions stay within the 0.5 m wall cap; reverting that fade to `0.3..1.5` left 0.53–0.54 m walls at `3 227 131 probe 12`. The fall and deep checks no longer excuse `by_fall`, and at a fall the tests require the water to step down with the ground rather than stand up over the lower channel. The Biome-border continuity test no longer skips water walks.
 
-| | main (generator 20) | head (generator 21) |
+`gen_cost` now also measures the Spawn's coarse levels 11–17 (#334 item 3): the 27 bricks round the Spawn's brick at each level, per brick.
+
+One thread, `gen_cost --stride 4 --runs 3`, release, the 2048² map of the client's seed, back to back on the dev box at a load of 2.3 to 3.4; the spawn ring and river sets are sampled every 4th brick, while the coarse sets measure all 27 bricks round the Spawn's brick at each level (`--sets`). Median µs a brick (range of the three runs):
+
+| set | main (generator 20) | head (generator 21) |
 |---|---|---|
-| river set, median µs a brick | 21.99 (21.94, 21.99, 22.52) | 22.70 (22.59, 22.70, 23.03) |
-| bricks / decided by bounds | 2 160 918 / 88.9% | 2 160 918 / 88.9% |
-| water entries / entry µs a brick | 20 621 / 0.032 | 20 754 / 0.031 |
-| scan µs a brick | 0.34 | 0.36 |
+| spawn ring (level 0) | 6.28 (6.26–6.29) | 6.34 (6.31–6.35) |
+| river | 22.34 (22.27–22.64) | 24.10 (24.04–24.24) |
+| spawn 11 | 64.36 (63.75–66.52) | 64.55 (64.20–66.68) |
+| spawn 12 | 71.60 (71.21–73.59) | 71.87 (71.76–72.75) |
+| spawn 13 | 92.10 (91.76–93.88) | 92.42 (92.25–94.51) |
+| spawn 14 | 131.71 (130.80–132.98) | 130.33 (129.76–132.17) |
+| spawn 15 | 225.33 (223.37–227.40) | 219.84 (219.47–221.52) |
+| spawn 16 | 541.57 (532.45–543.36) | 539.23 (525.40–547.61) |
+| spawn 17 | 1 280.60 (1 263.38–1 288.77) | 1 251.13 (1 239.02–1 254.25) |
 
-- **The +0.7 µs a brick (+3.2%)** is the wider interval (`rise` includes the detail's range over the hull) and the second pass over the channels in `Near::shape` for the junction cap, the lake rim and the blended water levels; the bricks and the share decided by bounds are identical, and no budget is changed (the river set is read, not gated). The spawn ring and the other sets were not re-measured for this ticket.
-- **Left for later:** #334 items 3 and 4 (the Spawn's coarse levels 11–17 and the river-sampling bricks' per-column evaluation, cull and `wet` bit). The cliff test and the bounds proofs were run (12 295 profiles, 0 cliffs, 0 walls, 0 deep; bounds hold at levels 0 to 8 and over the hashed boxes); the hashes are the same at 1, 4 and all threads.
+- **The river set's +1.76 µs a brick (+7.9%)** is the wider bounds interval and the second pass over the channels in `Near::shape` for the floor cap, the lake rim and the water surface (the river set has 88.9% decided by bounds on both sides; the head's dry-ledge/fall water removal drops its sampled water entries from 20 621 to 14 455 of 540 230 bricks, entry cost 0.023 µs a brick). The spawn ring is +0.06 µs (+1%), inside #247's budget. The Spawn's coarse levels 11–17 total 63.97 ms a run on the head against 65.00 ms on main (-1.6%, all 27 bricks at each level; the issue's earlier slow numbers were 10–15 ms worse than this head), so item 3's measurement is recorded and not gated.
+
+- **The cost** is the wider bounds interval and the second pass over the channels in `Near::shape` for the floor cap, the lake rim and the water surface; no budget is changed (the river set is read, not gated). The spawn ring (the gated figure) is within #247's budget.
+- **Follow-up (not cheap):** the floor-cap loop in `Near::shape` is quadratic in the channels that reach a point (each channel's floor checks every other channel; the stack holds 12 and `spill` the rest). A point usually sees one or two channels, so the measured cost is small; a cull of channels that do not overlap or a precomputed order would take it linear, and is not done here. #334 item 4 (the river-sampling bricks' per-column evaluation, cull and `wet` bit) remains for later. The cliff test and the bounds proofs were run (12 295 profiles, 0 cliffs, 0 walls, 0 deep, no fall exemptions; bounds hold at levels 0 to 8 and over the hashed boxes); the hashes are the same at 1, 4 and all threads.

@@ -523,5 +523,5 @@ mod tests {
     /// table does, which is on purpose and says so; the terrain's goldens do not. Generator 21
     /// (#389, #334) moved the river's ground and junction water, so the entries of the bricks
     /// near them changed.
-    const PINNED_ENTRY_HASH: u64 = 0xd889_8ce9_bcc1_0dd0;
+    const PINNED_ENTRY_HASH: u64 = 0x04f6_38a6_1e60_6e69;
 }

@@ -354,7 +354,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // The level 6 brick is over the river's wider skirt of generator 21 (#389, #334): its ground
     // and water at the junction changed, the level 3 brick did not.
     (3, [609260, -510791, -98871], Mixed, 0xde13561ae8b46459),
-    (6, [609260, -510791, -98871], Mixed, 0xbb71516807780758),
+    (6, [609260, -510791, -98871], Mixed, 0xa61f402e5b4fcb8b),
     (3, [578665, -548821, -75548], Mixed, 0x6163fcba94590be3),
     (6, [578665, -548821, -75548], Mixed, 0xec41e4c523aa2e11),
 ];

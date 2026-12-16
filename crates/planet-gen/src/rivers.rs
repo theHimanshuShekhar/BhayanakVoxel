@@ -65,7 +65,9 @@ const PARTS: usize = 6;
 /// The farthest a river reaches the ground from its centreline, in metres: the damping of the
 /// detail, the banks and the lip all end by then. A texel is about 245 m, so with the nodes'
 /// jitter and the meander, an edge that starts two texels from a point cannot reach it, and the
-/// 5 by 5 texels hold every edge that can (a test widens the box and finds no more).
+/// 5 by 5 texels hold every edge that can (a test widens the box and finds no more). The fade's
+/// outer end is capped here (`fade_outer`): a channel farther than this is not in the brick's
+/// `Near` at all and cannot touch it, so its cut must have ended by `REACH` whatever its `rise`.
 pub(crate) const REACH: f64 = 190.0;
 /// The widest half-width a gorge is thickened to, in metres.
 const THICK_MAX: f64 = 128.0;
@@ -234,10 +236,14 @@ pub(crate) struct Near {
 
 /// What one channel does to the ground at a point it reaches: how much of it (1 in the channel
 /// and by its banks, fading to 0 at its outer reach), the height of its floor there, and of its
-/// levee, in metres above sea level.
+/// levee, in metres above sea level. `fade` is for the cut (driven by the Relief above the water,
+/// `rise`); `lift_fade` is for the levee (driven by how far the water is above the Relief,
+/// `levee_rise`), so a levee is not raised by its own valley's walls and a channel's cut is not
+/// widened by a levee it does not have.
 #[derive(Clone, Copy, Debug)]
 struct Reach {
     fade: f64,
+    lift_fade: f64,
     floor: f64,
     levee: f64,
     /// How much the point is inside the channel: 1 in it, falling to 0 over a skirt of its bank.
@@ -251,6 +257,7 @@ struct Reach {
 impl Reach {
     const NONE: Reach = Reach {
         fade: 0.0,
+        lift_fade: 0.0,
         floor: 0.0,
         levee: 0.0,
         core: 0.0,
@@ -576,14 +583,10 @@ impl Near {
             let hw_e = hw_max.max(0.5 * size_m).min(THICK_MAX.max(hw_max));
             let (w_hi, w_lo) = (e.level_at(t_lo) / VPM, e.level_at(t_hi) / VPM);
             // The greatest `rise` the shape can see for this edge over the hull: the Relief
-            // (elevation and detail, in their ranges) against the bed or the water.
-            let (x_lo, x_hi) = (w_lo - depth(hw_max), w_hi.max(w_lo - depth(hw_min)));
-            let (e_lo, e_hi) = (
-                elev_lo + detail_lo.min(detail_hi).min(0.0),
-                elev_hi + detail_lo.max(detail_hi).max(0.0),
-            );
-            let rise_hi = (e_hi - x_lo).max(x_hi - e_lo).max(0.0);
-            if s_lo >= fade_outer(hw_e, rise_hi) {
+            // (elevation and the positive part of the detail, in their ranges) above the water.
+            let rise_hi = (elev_hi + detail_hi.max(0.0) - w_lo).max(0.0);
+            let levee_rise_hi = (w_hi - (elev_lo + detail_lo.min(0.0))).max(0.0);
+            if s_lo >= fade_outer(hw_e, rise_hi).max(fade_outer(hw_e, levee_rise_hi)) {
                 continue;
             }
             reached = true;
@@ -734,10 +737,10 @@ impl Near {
         let size_m = size / VPM;
         let (elev_m, detail_m) = (elevation / VPM, detail / VPM);
         let mut mask: f64 = 0.0;
-        // Where channels overlap (a junction) their levels are blended by how far the point is
-        // inside each half-width, so the surface runs smoothly from one channel to the other and
-        // has no step where one channel's disc ends inside another (#334).
-        let (mut water_sum, mut water_weight, mut water_lowest) = (0.0_f64, 0.0_f64, f64::INFINITY);
+        // Where channels overlap (a junction) the water is at the highest of their surfaces: the
+        // upper channel floods the short stretch a lower one shares with it, and the surface then
+        // steps down to the lower channel's own level at the upper channel's bank, a fall (#334).
+        let mut water = f64::NEG_INFINITY;
         let mut bank = false;
         // What each channel does, found first and applied together, in this order: the detail is
         // damped by the most, the levees lift the ground, and then every channel's floor is cut
@@ -760,29 +763,22 @@ impl Near {
             // A gorge: the Relief here above the bed, more than the width. It is carved at least a
             // Voxel wide (a half-width of half a Voxel), more as it is deeper.
             let cut = elev_m - (w - hd);
-            let bed = w - hd;
-            let rise = (elev_m - bed)
-                .abs()
-                .max((elev_m + detail_m - bed).abs())
-                .max((elev_m - w).abs())
-                .max((elev_m + detail_m - w).abs());
+            let rise = (elev_m.max(elev_m + detail_m) - w).max(0.0);
+            let levee_rise = (w - elev_m.min(elev_m + detail_m)).max(0.0);
             let gorge = smoothstep(0.5, 1.0, cut / (2.0 * hw));
             let hw_e = (hw + (0.5 * size_m - hw).max(0.0) * gorge).min(THICK_MAX.max(hw));
-            let outer = fade_outer(hw_e, rise);
+            let outer = fade_outer(hw_e, rise).max(fade_outer(hw_e, levee_rise));
             if s >= outer {
                 continue;
             }
-            let inner = (hw_e * 1.4 + 3.0).min(outer - 20.0);
-            let fade = 1.0 - smoothstep(inner, outer, s);
+            let fade = fade_at(hw_e, rise, s);
+            let lift_fade = fade_at(hw_e, levee_rise, s);
             mask = mask.max(fade);
             // The narrow rivers have steep banks: a gorge's walls.
             let wall = (8.0 / (2.0 * hw)).clamp(0.35, 2.5);
             let floor = if s < hw_e {
                 let q = s / hw_e;
-                let presence = 1.0 - smoothstep(0.0, hw_e, s);
-                water_sum += w * presence;
-                water_weight += presence;
-                water_lowest = water_lowest.min(w);
+                water = water.max(w);
                 w - hd * (1.0 - q * q)
             } else {
                 w + wall * (s - hw_e)
@@ -792,12 +788,13 @@ impl Near {
             }
             // A levee holds the water where the Relief dips below it beside the channel: the bank
             // rises to 15 cm above the water and falls away from there at a slope of a half. It
-            // is a ramp, so that the ground has no wall where it starts or ends, and it fades
-            // out below half a metre at the sea, where the sea itself fills the bank and a
-            // junction wall can be half a metre high at most (#334).
+            // is a ramp, so that the ground has no wall where it starts or ends, and it fades out
+            // for a river at sea level. The fade ends at 0.5 m and not 1.5 m: at 1.5 m mouth
+            // junctions left 0.53-0.54 m water walls (3 227 131 probe 12, #389).
             let high = w + 0.15 - 3.0 * (1.0 - smoothstep(0.3, 0.5, w));
             let reach = Reach {
                 fade,
+                lift_fade,
                 floor,
                 levee: floor.min(high - 0.5 * (s - hw_e).max(0.0)),
                 core: fade * (1.0 - smoothstep(hw_e, core_end(hw_e, rise), s)),
@@ -850,7 +847,7 @@ impl Near {
         let cut_ground = base + cut;
         let mut lift = 0.0_f64;
         for r in all() {
-            lift = lift.max(r.fade * (r.levee - cut_ground).max(0.0));
+            lift = lift.max(r.lift_fade * (r.levee - cut_ground).max(0.0));
         }
         if let Some((_, _, fade, rim)) = lake {
             lift = lift.max(fade * (rim - cut_ground).max(0.0));
@@ -858,28 +855,26 @@ impl Near {
         let lifted = cut_ground + lift;
         let mut ground = lifted;
         for r in all() {
-            // A channel's skirt must not lower the ground below another channel's water surface
-            // within that channel's half-width (#389), nor under a lake's rim. Outside the half
-            // the cap eases out over another half-width, so the bank holds the water at its edge
-            // rather than ending in a wall; where the two channels are at different levels the
-            // step between them is a dry ledge or a fall for #370 to dress.
+            // A channel's floor or skirt must not lower the ground below another channel's water
+            // surface within that channel's half-width (#389), nor under a lake's rim. Outside the
+            // half the cap eases out over the bank at a slope of at most 5, so the upper channel's
+            // water sits on its own bank and steps down to the lower channel's level.
             let mut floor = r.floor;
-            if r.s >= r.half {
-                for q in all() {
-                    if std::ptr::eq(r, q) || q.water <= floor {
-                        continue;
-                    }
-                    let near = if q.s < q.half {
-                        1.0
-                    } else {
-                        1.0 - smoothstep(q.half, 2.0 * q.half, q.s)
-                    };
-                    if near <= 0.0 {
-                        continue;
-                    }
-                    let clamped = r.floor + (q.water - r.floor) * near;
-                    floor = floor.max(clamped);
+            for q in all() {
+                if std::ptr::eq(r, q) || q.water <= r.floor {
+                    continue;
                 }
+                let diff = q.water - r.floor;
+                let ease = (0.4 * diff).max(2.0);
+                let near = if q.s <= q.half {
+                    1.0
+                } else {
+                    1.0 - smoothstep(q.half, q.half + ease, q.s)
+                };
+                if near <= 0.0 {
+                    continue;
+                }
+                floor = floor.max(r.floor + diff * near);
             }
             if let Some((_, _, _, rim)) = lake
                 && rim > floor
@@ -890,11 +885,6 @@ impl Near {
             }
             ground = ground.min(lifted + r.core * (floor - lifted).min(0.0));
         }
-        let water = if water_weight > 0.0 {
-            water_sum / water_weight
-        } else {
-            water_lowest
-        };
         let mut surface = if water.is_finite() {
             water * VPM
         } else {
@@ -907,6 +897,10 @@ impl Near {
             if ground * VPM < level * VPM + VPM {
                 bank = true;
             }
+        }
+        // Water only where the ground is under its surface: a dry ledge or fall has none.
+        if surface <= ground * VPM {
+            surface = f64::NEG_INFINITY;
         }
         Shaped {
             offset: ground * VPM - elevation,
@@ -1270,11 +1264,17 @@ impl Near {
     pub(crate) fn has_lakes(&self) -> bool {
         !self.lakes.is_empty()
     }
-
-    /// For the tests: whether the point `dir` is at a junction, where two channels are near
-    /// enough for their discs about it to meet (the distance to both is within their reach).
+    /// For the tests: whether the point `dir` is within a lake's reach, where the lake's water
+    /// and its bank may reach the ground.
     #[cfg(test)]
-    pub(crate) fn at_a_junction(&self, dir: [f64; 3]) -> bool {
+    pub(crate) fn at_a_lake(&self, dir: [f64; 3]) -> bool {
+        let reach = LAKE_REACH * self.texel_chord;
+        self.lakes.iter().any(|&(c, _)| chord(dir, c) < reach)
+    }
+    /// For the tests: whether the point `dir` is near two channels, where their banks about it
+    /// meet (`3 * hw + 10 m` of each), over the half a metre a junction is held to (#334).
+    #[cfg(test)]
+    pub(crate) fn near_two_channels(&self, dir: [f64; 3]) -> bool {
         let near = self
             .edges
             .iter()
@@ -1569,8 +1569,8 @@ mod tests {
                                     // 2.5 and the 4.5 of a gorge's wall, whose cut fades out over
                                     // its reach (the dense profiles of `river_tests` hold the same).
                                     assert!(
-                                        na.as_ref()
-                                            .is_some_and(|n| n.by_a_fall(a) || n.at_a_cutoff(a))
+                                        na.as_ref().is_some_and(|n| n.at_a_cutoff(a))
+                                            || nq.as_ref().is_some_and(|n| n.at_a_cutoff(q))
                                             || (ha - hq).abs() <= 12.0 * 0.25 * VPM,
                                         "{ha} {hq} at {offset} {along} size {size} texel {f} {i} {j} k {k}"
                                     );
@@ -1578,28 +1578,45 @@ mod tests {
                                     // texel border: the stepped, downhill-falling surface the ticket
                                     // asks for, so only rivers are held to the small step.
                                     if near.lakes.is_empty()
-                                        && !na.as_ref().is_some_and(|n| n.by_a_fall(a))
                                         && sa.water > f64::NEG_INFINITY
                                         && sq.water > f64::NEG_INFINITY
                                     {
                                         // The surface is stepped where two edges meet: a ledge of a
                                         // few metres on a steep river's fall (4 m, and a third of a
-                                        // Voxel where the channels are thickened to one), never a wall;
-                                        // by a fall of channels at different heights, the fall. At a
-                                        // junction the blended surface is capped at half a metre
-                                        // (#334).
-                                        let junction =
-                                            na.as_ref().is_some_and(|n| n.at_a_junction(a))
-                                                || nq.as_ref().is_some_and(|n| n.at_a_junction(q));
-                                        let ledge = if junction { 0.5 } else { 4.0 };
-                                        assert!(
-                                            (sa.water - sq.water).abs() < ledge * VPM + 0.3 * size,
-                                            "{} {} lakes {} edges {} at {offset} {along} k {k} of {f} {i} {j}",
-                                            sa.water,
-                                            sq.water,
-                                            near.lakes.len(),
-                                            near.edges.len()
-                                        );
+                                        // Voxel where the channels are thickened to one), never a wall.
+                                        // At a junction the surface is capped at half a metre (#334).
+                                        // At a fall of channels at different heights the higher water
+                                        // stands on higher ground: the water steps down with the
+                                        // ground, it does not stand up over the lower one (#389).
+                                        let diff = sa.water - sq.water;
+                                        let by_fall = na.as_ref().is_some_and(|n| n.by_a_fall(a))
+                                            || nq.as_ref().is_some_and(|n| n.by_a_fall(q));
+                                        if by_fall && diff.abs() >= 0.5 * VPM + 0.3 * size {
+                                            let dh = ha - hq;
+                                            assert!(
+                                                diff * dh >= 0.0,
+                                                "a fall's water steps up (water {diff}, ground {dh}; wa={} ga={} wb={} gb={}) at {offset} {along} k {k} of {f} {i} {j}",
+                                                sa.water / VPM,
+                                                ha / VPM,
+                                                sq.water / VPM,
+                                                hq / VPM
+                                            );
+                                        } else {
+                                            let junction =
+                                                na.as_ref().is_some_and(|n| n.near_two_channels(a))
+                                                    || nq
+                                                        .as_ref()
+                                                        .is_some_and(|n| n.near_two_channels(q));
+                                            let ledge = if junction { 0.5 } else { 4.0 };
+                                            assert!(
+                                                diff.abs() < ledge * VPM + 0.3 * size,
+                                                "{} {} lakes {} edges {} at {offset} {along} k {k} of {f} {i} {j}",
+                                                sa.water,
+                                                sq.water,
+                                                near.lakes.len(),
+                                                near.edges.len()
+                                            );
+                                        }
                                     }
                                     pairs += 1;
                                     if map().locate(a) != map().locate(q) {

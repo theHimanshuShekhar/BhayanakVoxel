@@ -193,12 +193,12 @@ fn ground_and_water(dir: [f64; 3], size: f64, cache: &mut detail::Cache) -> (f64
     (fields.elevation + relief.offset, relief.water)
 }
 
-/// Walks a profile from `from` along `side` (unit directions), `count` steps either way of
-/// a quarter of a metre, over `near`'s ground with the detail on, and counts what a cliff is:
-/// a slope over a 2 m window of more than 5 m a metre (the banks' 2.5 and a gorge's walls, which
-/// the carve's fade makes up to 4.5, are inside it; falls are excused) and a wall of water, where
-/// water ends against ground lower than its surface by more than 4 m, or by more than half a
-/// metre at a lake's shore or a channel junction (#334). Returns the worst of either and its place.
+/// Walks a profile from `from` along `side` (unit directions), `reach` steps either way of a
+/// quarter of a metre, over the ground with the detail on, and counts what a cliff is: a slope
+/// over a 2 m window of more than 5 m a metre and a wall of water, where water ends against
+/// ground lower than its surface by more than 4 m, or by more than half a metre at a lake's shore
+/// or a channel junction (#334). No fall is excused; a fall's water must step down with the
+/// ground, not stand up. Returns the worst of either and its place.
 struct Walk {
     profiles: usize,
     cliffs: usize,
@@ -214,8 +214,8 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
     let metres = f64::from(planet().map().radius()) / VPM;
     let step = 0.25 / metres;
     let mut cache = detail::Cache::default();
-    // The ground and whether it was by a fall, a quarter of a metre apart, for the 2 m window.
-    let mut past = [(0.0_f64, false); 8];
+    // The ground a quarter of a metre apart, for the 2 m window.
+    let mut past = [0.0_f64; 8];
     let mut last: Option<(f64, f64, bool, bool)> = None;
     walk.profiles += 1;
     for (seen, m) in (-reach * 4..=reach * 4).enumerate() {
@@ -224,34 +224,42 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
         let q: [f64; 3] = std::array::from_fn(|a| from[a] + side[a] * f64::from(m) * step);
         let d = q.map(|c| c / distance(q));
         let (g, w) = ground_and_water(d, 1.0, &mut cache);
-        // By a fall, where channels at different heights meet at a node (the texels' own
-        // elevations are what they are), the ground drops from one channel's bed to the other's
-        // over the skirt of its bank, under the higher one's water: the slope there is excused.
-        let by_fall = cache.current_near().is_some_and(|near| near.by_a_fall(d));
-        let lake_here = lakes || cache.current_near().is_some_and(|near| near.has_lakes());
-        let junction = !lake_here
+        let lake_now = cache.current_near().is_some_and(|near| near.at_a_lake(d));
+        let junction = !lake_now
             && cache
                 .current_near()
-                .is_some_and(|near| near.at_a_junction(d));
+                .is_some_and(|near| near.near_two_channels(d));
         let slot = seen % past.len();
         if seen >= past.len() {
-            let (old_g, old_fall) = past[slot];
-            if !by_fall && !old_fall {
-                let slope = (g - old_g).abs() / (2.0 * VPM);
-                if slope > CLIFF_SLOPE {
-                    walk.cliffs += 1;
-                    if slope > walk.worst.0 {
-                        walk.worst = (slope, format!("{name} at {} m", f64::from(m) * 0.25));
-                    }
+            let old_g = past[slot];
+            let slope = (g - old_g).abs() / (2.0 * VPM);
+            if slope > CLIFF_SLOPE {
+                walk.cliffs += 1;
+                if slope > walk.worst.0 {
+                    walk.worst = (slope, format!("{name} at {} m", f64::from(m) * 0.25));
                 }
             }
         }
-        past[slot] = (g, by_fall);
-        if let Some((lg, lw, _, ljunction)) = last {
+        past[slot] = g;
+        let by_fall = cache.current_near().is_some_and(|near| near.by_a_fall(d));
+        if let Some((lg, lw, llake, ljunction)) = last {
+            // At a fall the water surface steps down with the ground: the higher water does not
+            // stand up over the lower channel (#389).
+            if by_fall && w.is_finite() && lw.is_finite() && (w - lw).abs() > 0.5 * VPM {
+                assert!(
+                    (w - lw) * (g - lg) >= -1e-6,
+                    "fall water steps against the ground: {name} at {} m ({:.2}->{:.2} m, ground {:.2}->{:.2})",
+                    f64::from(m) * 0.25,
+                    lw / VPM,
+                    w / VPM,
+                    lg / VPM,
+                    g / VPM
+                );
+            }
             // The water ends against a bank: the ground where it stops is not far under it, above
             // the sea, which fills what is under it. At a channel junction its surface is capped
             // at half a metre (#334); elsewhere a ledge is 4 m at most.
-            let ledge = if lake_here || junction || ljunction {
+            let ledge = if lakes || lake_now || llake || junction || ljunction {
                 0.5
             } else {
                 4.0
@@ -270,17 +278,18 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
             }
         }
         // A river's water is no deeper than its channel (a lake's is its basin's).
-        if !lake_here && !by_fall && w > f64::NEG_INFINITY && (w - g) / VPM > 13.0 {
+        if !lakes && !lake_now && w > f64::NEG_INFINITY && (w - g) / VPM > 13.0 {
             walk.deep += 1;
         }
-        last = Some((g, w, by_fall, junction));
+        last = Some((g, w, lake_now, junction));
     }
 }
 
 /// Profiles across the rivers, a quarter of a metre apart over the whole reach of a channel and
-/// beyond, with the detail on: no cliff (a slope over a 2 m window of at most 5, falls excused),
-/// no wall of water (4 m at most, half a metre at a junction), and no river deeper than its
-/// channel.
+/// beyond, with the detail on: no cliff (a slope over a 2 m window of at most 5, no fall
+/// excused), no wall of water (4 m at most, half a metre at a junction), at a fall the water
+/// steps down with the ground and never stands up over the lower channel, and no river deeper
+/// than its channel.
 #[test]
 fn the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river() {
     let reach = rivers::REACH as i32 + 60;
