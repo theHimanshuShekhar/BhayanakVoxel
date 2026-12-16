@@ -118,9 +118,12 @@ fn many_updates_in_a_row_pack_the_scene_again_and_still_draw_right() {
     let mut gpu = Offscreen::new(48, 48, &scene).unwrap();
     let mut rebuilt = 0;
     // Each dig replaces the records of the bricks it touches, so garbage piles up until the
-    // scene is packed again (see `scene.rs` for the bound), which happens twice over these.
+    // scene is packed again (see `scene.rs` for the bound). The digs move over the crust and
+    // into the core so each touches new bricks: the sparse brick records are shorter now, and
+    // repeating one small set of craters no longer fills the spare more than once.
     for i in 0..120 {
-        let changed = dig(&mut store, [i % 7 * 5 - 15, 98, i % 5 * 6 - 12], 12);
+        let centre = [i % 7 * 5 - 15, 98 - i % 4 * 4, (i * 7 % 13) * 5 - 30];
+        let changed = dig(&mut store, centre, 12);
         let update = scene.update(&store, &changed).unwrap();
         rebuilt += usize::from(update == SceneUpdate::Rebuilt);
         gpu.update_scene(&scene, &update).unwrap();
