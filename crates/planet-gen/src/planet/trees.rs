@@ -7,9 +7,15 @@
 //! **Growers.** A Plant kind has a parametric grower, seeded per Plant by a [`Dice`] of the cube
 //! of sites it is in, so every tree differs and nothing is authored: a trunk of tapering capsules
 //! that leans, branches that are capsules, and crowns of leaf clumps (an ellipsoid or a cone),
-//! solid inside, with a **broken leafy shell** 2 to 4 Voxels deep (a Voxel at depth `d` in the
-//! shell is there with the chance `d` over the shell's depth, by a hash of the Voxel, so the
-//! shell is ragged and the core of a crown is uniform leaf bricks, which cost nothing).
+//! with a **broken leafy shell** 2 to 4 Voxels deep at the fine levels (a Voxel at depth `d` in
+//! the shell is there with the chance `d` over the shell's depth, by a hash of the Voxel).
+//! **Crown gaps (#403):** a broadleaf, jungle and savanna crown is not solid: its leaf ellipsoids
+//! are carved into clumps around a small core, an eight-clump belt and two poles in the tree's
+//! frame, turned by a yaw of the tree's seed, so the sky and sun show through from below and
+//! from the side at every level with shapes, and the top-down cover stays what it was. A conifer
+//! keeps its stacked cones, with shorter tiers (air between them), each tier offset from the
+//! trunk and its rim notched so the tiers are ragged. The clumps and notches scale with a shape
+//! as the level's Voxel does, so a coarse brick sees them with the rest of the shape.
 //! Wood (trunks, branches, logs, cactus) is first in a tree's list, so it wins over leaves.
 //! A [`Kind`] is each grower: a conifer (stacked cones), a broadleaf (a trunk, branches to
 //! leaf lobes), a jungle tree (buttress roots, a high flat crown), a flat-topped savanna tree, a
@@ -45,7 +51,7 @@
 //! (#266). Beyond [`MAX_LEVEL`] the Plants' shapes are gone and a coarse ground Voxel takes the
 //! canopy Material wherever the Biome's canopy covers more than half the ground
 //! ([`Planet::canopy_tint`]), so a forest reads as forest from orbit. The shell's breaks are for
-//! the levels whose Voxels are no wider than 2.
+//! the levels whose Voxels are no wider than 2; the clumps and notches are at every level.
 //!
 //! **Snow.** A leaf Voxel of a tree whose ground is snow, with open sky over it, is snow: the cap
 //! of a conifer. Open sky is nothing of its own tree above it and no neighbour's crown above it
@@ -181,6 +187,15 @@ pub const BAND: f64 = 40.0;
 const SHELL: (f64, f64) = (2.0, 4.0);
 /// The Voxel size, in Voxels, up to which the shell is broken.
 const BREAKS_UP_TO: f64 = 2.0;
+/// A crown's leaf mass is carved into clumps: the share of a leaf ellipsoid's radius that a
+/// clump has (the clumps sit on the shell `1 - CLUMP` of its radius), and the solid core at its
+/// middle.
+const CLUMP: f64 = 0.35;
+const CLUMP_CORE: f64 = 0.30;
+/// The depth (share of a cone tier's radius) and width (of the ratio of its cross-section's
+/// axes) of the notches that make a conifer's tier ragged.
+const RAGGED_DEPTH: (f64, f64) = (0.72, 0.88);
+const RAGGED_WIDTH: (f64, f64) = (0.05, 0.10);
 
 /// The names that a Biome's `plants` use. "copse" is broadleaf in patches, and "riparian" is
 /// broadleaf only within [`BAND`] of water.
@@ -525,6 +540,8 @@ pub(crate) struct Tree {
     /// How deep the broken shell of its leaves goes, in Voxels.
     shell: f64,
     seed: u64,
+    /// The yaw of its crowns' clump pattern, in the frame's ahead and across.
+    yaw: [f64; 2],
     prims: Vec<Prim>,
     /// How far from the anchor any Voxel of the Plant is at level 0.
     bound: f64,
@@ -751,13 +768,20 @@ impl Builder<'_> {
             (trunk * 0.6, 0.06),
             BARK,
         );
+        let step = (height - start) * 0.93 / tiers as f64;
         for i in 0..tiers {
             let t = i as f64 / tiers as f64;
-            let z = start + (height - start) * t * 0.93;
+            let z = start + step * i as f64;
             let wobble = 0.8 + 0.4 * self.dice.next();
-            let radius = (widest * (1.0 - t) * wobble).max(0.6);
-            let h = ((height - start) / tiers as f64 * 2.4).min(height - z);
-            let sway = [lean[0] * z / height, lean[1] * z / height, z];
+            let radius = (widest * (1.0 - t) * wobble * 1.16).max(0.6);
+            let h = (step * self.dice.between((0.66, 0.82))).min(height - z);
+            let turn = self.heading();
+            let off = radius * self.dice.between((0.0, 0.18));
+            let sway = [
+                lean[0] * z / height + turn[0] * off,
+                lean[1] * z / height + turn[1] * off,
+                z,
+            ];
             self.cone(sway, h.max(0.8), radius, leaf);
         }
     }
@@ -928,6 +952,19 @@ impl Tree {
         let frame = [ahead, aside, up];
         let seed = dice.seed ^ crate::hash(dice.seed, dice.cube);
         let shell = dice.between(SHELL);
+        let yaw = if matches!(
+            kind,
+            Kind::Conifer | Kind::Broadleaf | Kind::Jungle | Kind::Savanna
+        ) {
+            let a =
+                (crate::hash(seed, [1, 0, 0]) >> 11) as f64 * (2.0 / 9_007_199_254_740_992.0) - 1.0;
+            let b =
+                (crate::hash(seed, [0, 1, 0]) >> 11) as f64 * (2.0 / 9_007_199_254_740_992.0) - 1.0;
+            let n = (a * a + b * b).sqrt().max(1e-6);
+            [a / n, b / n]
+        } else {
+            [1.0, 0.0]
+        };
         let mut b = Builder::new(anchor, frame, dice);
         if let Extra::Tilt(tilt) = extra {
             b.tilt = tilt;
@@ -977,6 +1014,7 @@ impl Tree {
             snowy,
             shell,
             seed,
+            yaw,
             prims: wood,
             bound: extents.bound,
             height: extents.high,
@@ -1081,8 +1119,95 @@ impl Tree {
         self.parts_of(0..self.prims.len(), p, size)
     }
 
+    /// Whether a point `p` of a leaf ellipsoid or a cone tier is in one of the air gaps between
+    /// its clumps: an ellipsoid has a solid core, eight clumps on a belt round its middle (the
+    /// four axes across the ground and the four diagonals between them) and two at its poles in
+    /// the tree's frame, turned by the tree's yaw; the nearest clump of each group is the one
+    /// whose direction shares the point's signs, so a dot finds it. A conifer cone has eight
+    /// V-notches round its rim.
+    fn carved(&self, prim: &Prim, p: [f64; 3], size: f64) -> bool {
+        if !matches!(
+            self.kind,
+            Kind::Conifer | Kind::Broadleaf | Kind::Jungle | Kind::Savanna
+        ) {
+            return false;
+        }
+        let half = size * 0.5;
+        let [ahead, aside, up] = self.frame;
+        let [cy, sy] = self.yaw;
+        match prim.shape {
+            Shape::Blob { c, r } => {
+                let r = r.map(|r| r.max(half));
+                let d = minus(p, c);
+                let q = [
+                    dot(d, ahead) / r[0],
+                    dot(d, aside) / r[1],
+                    dot(d, up) / r[2],
+                ];
+                let q2 = dot(q, q);
+                if q2 <= CLUMP_CORE * CLUMP_CORE {
+                    return false;
+                }
+                let x = q[0] * cy + q[1] * sy;
+                let y = q[0] * sy - q[1] * cy;
+                let z = q[2];
+                let shell = 1.0 - CLUMP;
+                let clear = CLUMP * CLUMP;
+                // The eight clumps of the belt (the four axes across the ground and the four
+                // diagonals between them), and the two at the poles.
+                let belt = x.abs().max(y.abs());
+                if q2 + shell * shell - 2.0 * shell * belt <= clear {
+                    return false;
+                }
+                let diagonal = (x.abs() + y.abs()) * 0.707_106_781_186_547_6;
+                if q2 + shell * shell - 2.0 * shell * diagonal <= clear {
+                    return false;
+                }
+                if q2 + shell * shell - 2.0 * shell * z.abs() <= clear {
+                    return false;
+                }
+                true
+            }
+            Shape::Cone {
+                base,
+                height,
+                radius,
+            } => {
+                let d = minus(p, base);
+                let z = dot(d, up);
+                if z < 0.0 || z > height {
+                    return false;
+                }
+                let at = (radius.max(half)) * (1.0 - z / height);
+                if at <= 1e-9 {
+                    return false;
+                }
+                let x = dot(d, ahead) / at;
+                let y = dot(d, aside) / at;
+                let xr = x * cy + y * sy;
+                let yr = x * sy - y * cy;
+                let (ax, ay) = (xr.abs(), yr.abs());
+                let hi = ax.max(ay);
+                let lo = ax.min(ay);
+                let rho2 = ax * ax + ay * ay;
+                // Ragged tiers: eight V-notches round the rim, of a depth and width drawn by
+                // the tree's yaw, cut from the outer part of the tier towards its middle.
+                if hi > 1e-9 {
+                    let ratio = lo / hi;
+                    let depth = RAGGED_DEPTH.0 + (RAGGED_DEPTH.1 - RAGGED_DEPTH.0) * sy.abs();
+                    let width = RAGGED_WIDTH.0 + (RAGGED_WIDTH.1 - RAGGED_WIDTH.0) * cy.abs();
+                    if rho2 > depth * depth && (ratio - 0.414_213_562_373_095_1).abs() < width {
+                        return true;
+                    }
+                }
+                false
+            }
+            Shape::Limb { .. } => false,
+        }
+    }
+
     /// Whether `prim` has the point `p`, a Voxel `size` wide: inside it, and not in a hole of the
-    /// broken shell of the leaves.
+    /// broken shell of the leaves or between the clumps of a crown.
     fn prim_has(&self, prim: &Prim, p: [f64; 3], size: f64) -> bool {
         if size > 1.0 && prim.width * 8.0 < size {
             return false;
@@ -1090,6 +1215,9 @@ impl Tree {
         let Some(depth) = self.depth(prim, p, size) else {
             return false;
         };
+        if prim.leaf && self.carved(prim, p, size) {
+            return false;
+        }
         if prim.leaf && size <= BREAKS_UP_TO && depth < self.shell {
             // A Voxel in the shell is there with the chance `depth` over the shell's depth.
             let cell = p.map(|c| (c / size).floor() as i32);
@@ -2468,6 +2596,12 @@ impl Planet {
             let mut numbers: Vec<f64> = tree.anchor.to_vec();
             numbers.push(tree.bound);
             numbers.push(tree.shell);
+            if matches!(
+                tree.kind,
+                Kind::Conifer | Kind::Broadleaf | Kind::Jungle | Kind::Savanna
+            ) {
+                numbers.extend(tree.yaw);
+            }
             for prim in &tree.prims {
                 numbers.push(prim.width);
                 match prim.shape {
@@ -3705,5 +3839,305 @@ pub(super) mod tests {
             }
         }
         assert!(clear > 0, "{clear} places away from every Plant");
+    }
+
+    /// One Temperate forest region's leaf share and bricks at each level, for the crown-gaps
+    /// measure (#403): a box 32 m square and from 1 to 41 m above the ground round a broadleaf
+    /// of the scan.
+    #[test]
+    #[ignore = "prints the region's leaf share and bricks at each level (#403)"]
+    fn print_a_forest_regions_leaves_and_bricks() {
+        use brick_store::BrickView;
+        let planet = planet();
+        let site = scan()
+            .sites
+            .iter()
+            .find(|s| s.kind == Kind::Broadleaf)
+            .expect("a broadleaf in the scan");
+        let up = site.up;
+        let (ahead, aside) = tangents(up);
+        let ground = site.anchor;
+        let half = 320.0; // 16 m each way
+        let z_low = 20.0; // 1 m above the ground
+        let z_high = 840.0; // 42 m
+        // The leaf share of the box, sampled every 2 m at level 0.
+        let (mut leaves, mut plant, mut samples) = (0, 0, 0);
+        let mut step = 0.0;
+        while step <= 2.0 * half {
+            let mut other = 0.0;
+            while other <= 2.0 * half {
+                let mut z = z_low;
+                while z <= z_high {
+                    let p = plus(
+                        plus(plus(ground, ahead, -half + step), aside, -half + other),
+                        up,
+                        z,
+                    );
+                    samples += 1;
+                    if let Some(m) = planet.plant_at(p, 1.0) {
+                        if LEAF_MATERIALS.contains(&m) {
+                            leaves += 1;
+                        }
+                        if m == BARK || m == WOOD || LEAF_MATERIALS.contains(&m) || m == SNOW {
+                            plant += 1;
+                        }
+                    }
+                    z += 40.0;
+                }
+                other += 40.0;
+            }
+            step += 40.0;
+        }
+        println!(
+            "leaf share {leaves}/{samples} = {:.4}, plant share {plant}/{samples} = {:.4}",
+            leaves as f64 / samples as f64,
+            plant as f64 / samples as f64
+        );
+        // The bricks of the region at each level: all that overlap the box's horizontal circle,
+        // from the ground up to the reach. Counted with what each holds.
+        let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+            let a = if i & 1 == 0 { -half } else { half };
+            let b = if i & 2 == 0 { -half } else { half };
+            let c = if i & 4 == 0 { z_low } else { z_high };
+            plus(plus(plus(ground, ahead, a), aside, b), up, c)
+        });
+        for level in 0..=MAX_LEVEL {
+            let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+            let mut lo = [i32::MAX; 3];
+            let mut hi = [i32::MIN; 3];
+            for c in corners {
+                for a in 0..3 {
+                    let k = (c[a] / width).floor() as i32;
+                    lo[a] = lo[a].min(k);
+                    hi[a] = hi[a].max(k);
+                }
+            }
+            let mut coords = Vec::new();
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        let c = BrickCoord([x, y, z]);
+                        let mid: [f64; 3] =
+                            std::array::from_fn(|a| (f64::from(c.0[a]) + 0.5) * width);
+                        // Keep the bricks whose centre is within the region's horizontal half
+                        // width and height, with the brick's own half width of room.
+                        let d = minus(mid, ground);
+                        let along = dot(d, up);
+                        let across = [dot(d, ahead), dot(d, aside)];
+                        if across[0].abs() <= half + 0.5 * width
+                            && across[1].abs() <= half + 0.5 * width
+                            && along >= z_low - 0.5 * width
+                            && along <= z_high + 0.5 * width
+                        {
+                            coords.push(c);
+                        }
+                    }
+                }
+            }
+            let counts = machine::par_map(&coords, 128, machine::threads(), |&c| {
+                let brick = if level == 0 {
+                    planet.brick(c)
+                } else {
+                    planet.coarse_brick(level, c)
+                };
+                let leaf = match brick.view() {
+                    BrickView::Air => false,
+                    BrickView::Solid(m) => LEAF_MATERIALS.contains(&m) || m == SNOW,
+                    BrickView::Mixed { palette, .. } => palette
+                        .iter()
+                        .any(|m| LEAF_MATERIALS.contains(m) || *m == SNOW),
+                };
+                [
+                    usize::from(!brick.is_air()),
+                    usize::from(!brick.is_uniform() && !brick.is_air()),
+                    usize::from(leaf),
+                    usize::from(brick.is_uniform() && leaf),
+                ]
+            });
+            let total: [usize; 4] = counts.into_iter().fold([0; 4], |mut s, c| {
+                for a in 0..4 {
+                    s[a] += c[a];
+                }
+                s
+            });
+            println!(
+                "level {level}: {} bricks generated, {} non-air, {} mixed, {} with leaves, {} uniform leaf",
+                coords.len(),
+                total[0],
+                total[1],
+                total[2],
+                total[3],
+            );
+        }
+    }
+
+    /// Every kind of tree's crown is open at every level with shapes: a sample of the largest
+    /// leaf shape has points inside it that are leaf and points the clumps or notches cut away
+    /// (#403).
+    #[test]
+    fn every_tree_kind_has_gaps_in_its_largest_crown_shape_at_every_level() {
+        let all = trees();
+        for kind in [Kind::Broadleaf, Kind::Conifer, Kind::Jungle, Kind::Savanna] {
+            let tree = all
+                .iter()
+                .filter(|t| t.kind == kind)
+                .max_by(|a, b| a.bound.total_cmp(&b.bound))
+                .unwrap_or_else(|| panic!("no {kind:?} in the scan"));
+            let prim = tree
+                .prims
+                .iter()
+                .filter(|p| p.leaf)
+                .max_by(|a, b| a.width.total_cmp(&b.width))
+                .unwrap();
+            let (c, r) = prim.sphere;
+            for level in 0..=MAX_LEVEL {
+                let size = f64::from(1u32 << level);
+                let reach = r.max(size * 0.5) + size;
+                let n = 24;
+                let (mut inside, mut has) = (0, 0);
+                for i in 0..n {
+                    for j in 0..n {
+                        for k in 0..n {
+                            let p = [
+                                c[0] - reach + 2.0 * reach * f64::from(i as u32) / f64::from(n - 1),
+                                c[1] - reach + 2.0 * reach * f64::from(j as u32) / f64::from(n - 1),
+                                c[2] - reach + 2.0 * reach * f64::from(k as u32) / f64::from(n - 1),
+                            ];
+                            if tree.depth(prim, p, size).is_some() {
+                                inside += 1;
+                                has += usize::from(tree.prim_has(prim, p, size));
+                            }
+                        }
+                    }
+                }
+                assert!(inside > 8, "{kind:?} level {level}: {inside} inside");
+                assert!(
+                    has > 0 && has < inside,
+                    "{kind:?} level {level}: {has} of {inside} filled, no gaps or no leaves"
+                );
+            }
+        }
+    }
+
+    /// A small Temperate forest region's crown gaps: a 16 m square and from 1 to 25 m above the
+    /// ground round a broadleaf of the scan. Main's leaf share there is 47.8%; with the clumps
+    /// and conifer tiers it falls by more than 11 points, the loader generates the same bricks
+    /// (the trees' bounds did not move), and the level-0 mixed bricks rise by at most 50% (from
+    /// 14 389 to 21 168 on main and this change, #403).
+    #[test]
+    fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
+        use brick_store::BrickView;
+        let planet = planet();
+        let site = scan()
+            .sites
+            .iter()
+            .find(|s| s.kind == Kind::Broadleaf)
+            .expect("a broadleaf in the scan");
+        let up = site.up;
+        let (ahead, aside) = tangents(up);
+        let ground = site.anchor;
+        let half = 160.0;
+        let z_low = 20.0;
+        let z_high = 500.0;
+        let (mut leaves, mut samples) = (0, 0);
+        let mut step = 0.0;
+        while step <= 2.0 * half {
+            let mut other = 0.0;
+            while other <= 2.0 * half {
+                let mut z = z_low;
+                while z <= z_high {
+                    let p = plus(
+                        plus(plus(ground, ahead, -half + step), aside, -half + other),
+                        up,
+                        z,
+                    );
+                    samples += 1;
+                    if planet
+                        .plant_at(p, 1.0)
+                        .is_some_and(|m| LEAF_MATERIALS.contains(&m))
+                    {
+                        leaves += 1;
+                    }
+                    z += 40.0;
+                }
+                other += 40.0;
+            }
+            step += 40.0;
+        }
+        let share = leaves as f64 / samples as f64;
+        assert!(share < 0.36, "leaf share {share:.3}, main 0.478");
+        let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+            let a = if i & 1 == 0 { -half } else { half };
+            let b = if i & 2 == 0 { -half } else { half };
+            let c = if i & 4 == 0 { z_low } else { z_high };
+            plus(plus(plus(ground, ahead, a), aside, b), up, c)
+        });
+        // Main's bricks generated and mixed at each level, on the same region.
+        const MAIN_BRICKS: [usize; MAX_LEVEL + 1] = [102_626, 13_687, 1_911, 300, 64, 14, 4, 1, 1];
+        const MAIN_MIXED: [usize; MAX_LEVEL + 1] = [14_389, 3_481, 951, 244, 62, 14, 4, 1, 1];
+        for level in 0..=MAX_LEVEL {
+            let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+            let mut lo = [i32::MAX; 3];
+            let mut hi = [i32::MIN; 3];
+            for c in corners {
+                for a in 0..3 {
+                    let k = (c[a] / width).floor() as i32;
+                    lo[a] = lo[a].min(k);
+                    hi[a] = hi[a].max(k);
+                }
+            }
+            let mut coords = Vec::new();
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        let c = BrickCoord([x, y, z]);
+                        let mid: [f64; 3] =
+                            std::array::from_fn(|a| (f64::from(c.0[a]) + 0.5) * width);
+                        let d = minus(mid, ground);
+                        let along = dot(d, up);
+                        let across = [dot(d, ahead), dot(d, aside)];
+                        if across[0].abs() <= half + 0.5 * width
+                            && across[1].abs() <= half + 0.5 * width
+                            && along >= z_low - 0.5 * width
+                            && along <= z_high + 0.5 * width
+                        {
+                            coords.push(c);
+                        }
+                    }
+                }
+            }
+            assert_eq!(coords.len(), MAIN_BRICKS[level], "level {level} generated");
+            let mixed = machine::par_map(&coords, 128, machine::threads(), |&c| {
+                let brick = if level == 0 {
+                    planet.brick(c)
+                } else {
+                    planet.coarse_brick(level, c)
+                };
+                let leaf = match brick.view() {
+                    BrickView::Air => false,
+                    BrickView::Solid(m) => LEAF_MATERIALS.contains(&m) || m == SNOW,
+                    BrickView::Mixed { palette, .. } => palette
+                        .iter()
+                        .any(|m| LEAF_MATERIALS.contains(m) || *m == SNOW),
+                };
+                [
+                    usize::from(!brick.is_uniform() && !brick.is_air()),
+                    usize::from(leaf),
+                ]
+            })
+            .into_iter()
+            .fold([0usize; 2], |mut sum, c| {
+                sum[0] += c[0];
+                sum[1] += c[1];
+                sum
+            });
+            assert!(
+                mixed[0] * 2 <= MAIN_MIXED[level] * 3,
+                "level {level}: {} mixed bricks, main {} (more than half again)",
+                mixed[0],
+                MAIN_MIXED[level]
+            );
+            assert!(mixed[1] > 0, "level {level}: no bricks with leaves");
+        }
     }
 }

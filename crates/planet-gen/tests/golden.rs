@@ -56,7 +56,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 21);
+    assert_eq!(GENERATOR_VERSION, 25);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -124,7 +124,7 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([-611033, 102746, 506421], Solid, 0x0dc0fd820e036725),
     ([-611008, 102742, 506401], Solid, 0xe0e4f56507851525),
     ([-610971, 102735, 506370], Solid, 0x0dc0fd820e036725),
-    ([-84701, -796789, 56688], Mixed, 0x90be059b34f1681a),
+    ([-84701, -796789, 56688], Mixed, 0xbf9e73f974474e4e),
     ([-84701, -796785, 56688], Air, 0x6ab05ef9aa8b9b25),
     ([-84700, -796774, 56687], Mixed, 0x3aa54da908c28d10),
     ([-84698, -796753, 56686], Solid, 0x4a6835539d1e5b25),
@@ -317,10 +317,10 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (20, [314836, 603519, -420434], Mixed, 0x625b5a0fdc3f9ca8),
     (24, [314836, 603519, -420434], Air, 0x6ab05ef9aa8b9b25),
     // The other Biomes, the sky above the land, the ocean, a coast and a polar sea.
-    (3, [-84701, -796789, 56688], Mixed, 0x033ae8fc604897ce),
-    (7, [-84701, -796789, 56688], Mixed, 0x55d405b463b9f168),
+    (3, [-84701, -796789, 56688], Mixed, 0xe340d78fa5e7409c),
+    (7, [-84701, -796789, 56688], Mixed, 0x66b2fe674ac20547),
     (3, [-457755, -343342, -565529], Solid, 0x40312cd046acb525),
-    (7, [-457755, -343342, -565529], Mixed, 0xfc36d1b0953d7632),
+    (7, [-457755, -343342, -565529], Mixed, 0xb9071758a9326a02),
     (4, [-611036, 102746, 506424], Mixed, 0xc93819135e1c5d30),
     (3, [314837, 603520, -420435], Mixed, 0x71ab22e420313f09),
     (5, [-704585, 367558, -91987], Mixed, 0xda5976fd34cc888d),
@@ -681,14 +681,16 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 
 /// The hash of the Plants in each of the boxes above, and how many there are: the rules that place
 /// them (the lattice, the Biome's chances, the slope, the water), the dice that grow them and the
-/// floats under all of it, before they are in any brick.
+/// floats under all of it, before they are in any brick. The crown gaps (#403, generator 25)
+/// changed every tree of the four crown kinds' shapes (the clumps and conifer tiers), so these
+/// six hashes and the plant bricks below moved on purpose; the cover hashes did not.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (686, 0x950235266fece156),
-    (505, 0x7e8bc5cae5673c7b),
-    (133, 0x533e6473ccac3eda),
-    (156, 0x24f046beebe58474),
-    (30, 0xf0855e246b70d8b9),
-    (538, 0x85135ba8787399e2),
+    (686, 0x12345035fefdac44),
+    (505, 0x6b384c14891bf803),
+    (133, 0x98b84154ce450e86),
+    (156, 0x73602aa364e3bbd7),
+    (30, 0xd279ba2f5256d8a2),
+    (538, 0x242724a0d15ca123),
 ];
 
 #[test]
@@ -720,30 +722,30 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [563545, 569551, 9121], 512, 0x2634a0aa02baa725),
-    (2, [140886, 142387, 2280], 512, 0xfc720c1819b1da5a),
-    (4, [35221, 35596, 570], 453, 0x1dd031ac8531067f),
-    (7, [4402, 4449, 71], 157, 0xbfbf5407f4cb45d8),
-    (0, [454406, 652346, 93241], 512, 0x8b92aff8f1126e73),
-    (2, [113601, 163086, 23310], 512, 0x624e1f8c68f79102),
-    (4, [28400, 40771, 5827], 205, 0xc11b409e9d8f5895),
-    (7, [3550, 5096, 728], 46, 0x05957ab7e69f098d),
-    (0, [-102704, 560893, 566865], 512, 0xb728970a1277d1c2),
-    (2, [-25676, 140223, 141716], 512, 0x846a45a4410c958c),
-    (4, [-6419, 35055, 35429], 27, 0x142656bb350ce6b5),
-    (7, [-803, 4381, 4428], 21, 0x7f0679037b3b38c0),
+    (0, [563545, 569551, 9121], 509, 0xe0c107fac7df071d),
+    (2, [140886, 142387, 2280], 355, 0x85a8b33cbea61e6e),
+    (4, [35221, 35596, 570], 256, 0xc1165e3d81391fb5),
+    (7, [4402, 4449, 71], 93, 0xaf6b94838a9047a0),
+    (0, [454406, 652346, 93241], 499, 0x24c990ebdfebb44b),
+    (2, [113601, 163086, 23310], 390, 0xe7ca36f34b4bb866),
+    (4, [28400, 40771, 5827], 91, 0x169e94b1f5ae877d),
+    (7, [3550, 5096, 728], 18, 0x03a123531302be85),
+    (0, [-102704, 560893, 566865], 511, 0xb67b450a11e49097),
+    (2, [-25676, 140223, 141716], 150, 0x6818253995df3f5d),
+    (4, [-6419, 35055, 35429], 3, 0xe4ed39755c5ac130),
+    (7, [-803, 4381, 4428], 8, 0xbea73871e5e59dfe),
     (0, [511766, -51070, -617554], 0, 0x6ab05ef9aa8b9b25),
     (2, [127941, -12768, -154389], 18, 0x93624ed402f763a9),
-    (4, [31985, -3192, -38598], 307, 0x712a614a7d576f71),
-    (7, [3998, -399, -4825], 110, 0x3961307b55ea4437),
+    (4, [31985, -3192, -38598], 161, 0xba332002c1ae7609),
+    (7, [3998, -399, -4825], 62, 0x4f065825f8269c65),
     (0, [191522, 100973, -772633], 512, 0xe6dca3326c5b1525),
-    (2, [47880, 25243, -193159], 512, 0x02d2a6fa1b22543d),
-    (4, [11970, 6310, -48290], 467, 0x29d058d2684f162e),
-    (7, [1496, 788, -6037], 100, 0xbe8f1970df275405),
+    (2, [47880, 25243, -193159], 512, 0x8113095147c2d577),
+    (4, [11970, 6310, -48290], 385, 0x29abd6ddf3cd6408),
+    (7, [1496, 788, -6037], 55, 0xa2596f278178330c),
     (0, [-675772, 158185, 398370], 512, 0x363f5865e19eb525),
-    (2, [-168943, 39546, 99592], 512, 0x363f5865e19eb525),
-    (4, [-42236, 9886, 24898], 484, 0x4c484ee34b512fca),
-    (7, [-5280, 1235, 3112], 126, 0x5b1d50c19805bc7b),
+    (2, [-168943, 39546, 99592], 495, 0xb4175d99bd3aa9a2),
+    (4, [-42236, 9886, 24898], 341, 0x693da392a9de029b),
+    (7, [-5280, 1235, 3112], 81, 0x7453c3dbbe3e132e),
 ];
 
 #[test]

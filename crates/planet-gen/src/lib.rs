@@ -64,7 +64,12 @@ pub use caves::Tube;
 /// 21 gives a coarse exposed sea-surface Voxel the sea's surface Material, ice on a polar sea and
 /// water elsewhere (#392), instead of sparse ice specks where its middle landed within 60 cm of
 /// sea level; level 0 is unchanged.
-pub const GENERATOR_VERSION: u32 = 21;
+/// 25 opens the tree crowns (#403): the leaf ellipsoids of the broadleaf, jungle and savanna
+/// crowns are carved into air-separated clumps at every level with shapes (a core, an eight-clump
+/// belt and two poles, turned by a yaw of the tree's seed), and the conifer's stacked cones are
+/// shorter, offset and rim-notched ragged tiers with air between them. The trees' bounds and the
+/// placement are unchanged; the golden hashes and the look-dev shots were remade.
+pub const GENERATOR_VERSION: u32 = 25;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
