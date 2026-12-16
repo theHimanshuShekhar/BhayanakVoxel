@@ -626,8 +626,8 @@ impl Brick {
             };
             let old_count_bits = old.map_or(1, |mixed| mixed.bits);
             let (mut old_rank, mut new_rank) = (0, 0);
-            for w in 0..8 {
-                let mut left = new_occ[w];
+            for (w, &new_word) in new_occ.iter().enumerate() {
+                let mut left = new_word;
                 while left != 0 {
                     let b = left.trailing_zeros() as usize;
                     let bit = 1u64 << b;
