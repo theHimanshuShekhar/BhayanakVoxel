@@ -472,8 +472,9 @@ fn the_reach_is_widened_only_where_the_kind_is_allowed() {
     let patch = adder(in_patches);
     let planet = with(&[&patch]);
     let map = planet.map();
-    // The warp's reach widens `Allowed::near`'s box by `warp.most(1.0)` (#362), in texels, and
-    // the margin includes the rounding at the texel's edge.
+    // The warp widens `Allowed::near`'s box by about 6.2 texels at the middle of a face and up
+    // to about 10.7 near a cube corner (#362); the neighbourhood here is wider still, and the
+    // margin includes the rounding at the texel's edge.
     let reach = (map.warp().most(1.0) * f64::from(map.size())).ceil() as i32 + 3;
     let (mut same, mut near_allowed_differs) = (0, 0);
     for face in 0..6 {

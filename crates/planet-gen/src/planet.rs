@@ -1556,7 +1556,7 @@ impl Planet {
         spots()
             .map(|spot| ground(&spot))
             .filter(|(texel, point)| {
-                spawn_biomes.contains(&self.biome_at(*point, 1.0))
+                spawn_biomes.contains(&texel.biome)
                     && SPAWN_ELEVATIONS.contains(&texel.elevation)
                     && relief(*point) <= GENTLE
                     && clear(point)
@@ -1567,7 +1567,7 @@ impl Planet {
             .or_else(|| {
                 // The same with water in reach: a Planet whose temperate land is all by water.
                 spots().map(|spot| ground(&spot)).find(|(texel, point)| {
-                    spawn_biomes.contains(&self.biome_at(*point, 1.0))
+                    spawn_biomes.contains(&texel.biome)
                         && SPAWN_ELEVATIONS.contains(&texel.elevation)
                         && relief(*point) <= GENTLE
                         && clear(point)
@@ -2644,7 +2644,7 @@ mod tests {
         assert!(
             SPAWN_BIOMES.contains(
                 &biomes::table()
-                    .get(planet().biome_at(spawn, 1.0))
+                    .get(planet().map().sample(spawn).biome)
                     .name
                     .as_str()
             )
@@ -2693,7 +2693,7 @@ mod tests {
                     )
                 })
                 .filter(|(texel, point)| {
-                    spawn_biomes.contains(&planet.biome_at(*point, 1.0))
+                    spawn_biomes.contains(&texel.biome)
                         && SPAWN_ELEVATIONS.contains(&texel.elevation)
                         && planet.clear_of_caves(*point, SPAWN_REACH)
                         && planet.clear_of_formations(*point, SPAWN_REACH)

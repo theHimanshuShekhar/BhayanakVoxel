@@ -952,10 +952,11 @@ fn texels_of(map: &WorldMap, hull: Hull, grow: f64) -> Near {
         Hull::On(face, x, y) => (face, x, y),
     };
     let edge = TEXEL_EDGE * f64::from(map.radius()) / f64::from(size);
-    // The Biomes' border warp (#362) moves what a place reads by up to `warp.most(1.0)`, so a
-    // box of texels that any point in the hull can read is grown by that many texels too.
-    let warp = map.warp().most(1.0) * f64::from(size) / TEXEL_EDGE;
-    let margin = (grow / edge).ceil() + 1.0 + warp.ceil();
+    // The Biomes' border warp (#362) moves what a place reads; the box of texels that any point
+    // in the hull can read is the warped box at that face position, not the widest texel's reach
+    // everywhere.
+    let (x, y) = map.warp_box(face, x, y);
+    let margin = (grow / edge).ceil() + 1.0;
     let (i0, i1) = ((x.0 - margin).floor() as i32, (x.1 + margin).floor() as i32);
     let (j0, j1) = ((y.0 - margin).floor() as i32, (y.1 + margin).floor() as i32);
     // A box wider than the limit is not read texel by texel: the scan is of its width squared, and

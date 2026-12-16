@@ -1251,6 +1251,63 @@ impl WorldMap {
         border::Warp::new(self.seed, self.radius, self.size)
     }
 
+    /// The box of face `face` that holds the positions that the warp can move any point of the
+    /// box `x` by `y` to, in texels of the face: the least and greatest each coordinate can be
+    /// over the box and every displacement in `[-warp.most(1.0), warp.most(1.0)]^3`.
+    ///
+    /// On a face, a direction is `n + a u + b v` over its unit length `L = sqrt(1 + a^2 + b^2)`;
+    /// adding a displacement `m` moves the ratio `a` to `(a + L u·m) / (1 + L n·m)` and `b` as
+    /// `(b + L v·m) / (1 + L n·m)`, and the coordinate is `(unwarp(ratio) + 1) / 2 * size`.
+    /// The ratio is monotone in `a` (or `b`), in `L` and in each part of `m`, so its extremes over
+    /// the box and the cube of displacements are at the ends of `a` (or `b`) and `L` and at the
+    /// eight corners of `m`. At the middle of a face `L` is 1 (about 6.2 texels for the 5.25
+    /// texels of the warp's reach, where the old widest-texel margin took 10); at a cube corner
+    /// `L` is sqrt 3 and two parts push the face coordinate up to about 10.7 texels.
+    pub(crate) fn warp_box(
+        &self,
+        face: usize,
+        x: (f64, f64),
+        y: (f64, f64),
+    ) -> ((f64, f64), (f64, f64)) {
+        let size = f64::from(self.size);
+        let [n, u, v] = FACES[face].map(|axis| axis.map(f64::from));
+        let m = self.warp().most(1.0);
+        let ratio = |coord: f64| warp(2.0 * coord / size - 1.0);
+        let (a0, a1) = (ratio(x.0), ratio(x.1));
+        let (b0, b1) = (ratio(y.0), ratio(y.1));
+        let a_max = a0.abs().max(a1.abs());
+        let b_max = b0.abs().max(b1.abs());
+        let l_max = (1.0 + a_max * a_max + b_max * b_max).sqrt();
+        let lengths: &[f64] = if l_max > 1.0 { &[1.0, l_max] } else { &[1.0] };
+        let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+        let extent = |lo: f64, hi: f64, axis: [f64; 3]| -> (f64, f64) {
+            let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+            for l in lengths {
+                for k in 0..8usize {
+                    let moved = [
+                        if k & 1 == 0 { -m } else { m },
+                        if k & 2 == 0 { -m } else { m },
+                        if k & 4 == 0 { -m } else { m },
+                    ];
+                    let den = 1.0 + l * dot(n, moved);
+                    let num = l * dot(axis, moved);
+                    for a in [lo, hi] {
+                        let at = (a + num) / den;
+                        let coord = (unwarp(at) + 1.0) / 2.0 * size;
+                        least = least.min(coord);
+                        most = most.max(coord);
+                    }
+                }
+            }
+            (least, most)
+        };
+        let (xs, ys) = (extent(a0, a1, u), extent(b0, b1, v));
+        (
+            (x.0.min(xs.0), x.1.max(xs.1)),
+            (y.0.min(ys.0), y.1.max(ys.1)),
+        )
+    }
+
     /// Where `direction` is on the map after the warp of the Biomes' borders (#362): the face and
     /// texel coordinates that the categorical layers following the Biome read.
     pub fn warped_locate(&self, direction: [f64; 3]) -> (usize, u32, u32) {

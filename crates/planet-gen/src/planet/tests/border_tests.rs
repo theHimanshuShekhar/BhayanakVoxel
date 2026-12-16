@@ -732,8 +732,9 @@ fn a_level_11_border_bends_away_from_the_texel_grid_within_a_dozen_texels() {
         residuals.len()
     );
     assert!(
-        median > 0.2,
-        "the level 11 border is a straight stair: median residual {median:.3} texels"
+        median > 0.6,
+        "the level 11 border is a straight stair: median residual {median:.3} texels \
+         (the old warp measured 0.440, this one 0.812)"
     );
 }
 
@@ -841,4 +842,75 @@ fn the_biomes_over_a_box_are_those_of_every_column_in_it_at_every_size() {
     }
     assert!(boxes > 500, "{boxes} boxes");
     assert!(mixed > 50, "{mixed} boxes of two Biomes or more");
+}
+
+#[test]
+fn the_warp_box_holds_every_place_the_warp_moves_a_hull_to_and_is_tighter_at_mid_face() {
+    // The box of texels that `Allowed::near` scans is the face position of the hull grown by
+    // the warp's reach (#362), not the widest texel's constant margin: at the middle of a face
+    // the equal-area projection stretches a displacement to about 6.2 texels for the 5.25 texels
+    // of the warp's reach (the old constant margin took 10); near a cube corner two parts of the
+    // displacement and the projection's factor push the coordinate up to about 10.7 texels.
+    let map = planet().map();
+    let size = f64::from(map.size());
+    let warp = map.warp();
+    let mut cache = crate::world_map::border::Cache::default();
+    let half = 4.0;
+    let (middle, corner) = (
+        map.warp_box(
+            0,
+            (size / 2.0 - half, size / 2.0 + half),
+            (size / 2.0 - half, size / 2.0 + half),
+        ),
+        map.warp_box(0, (size - 6.0, size - 3.0), (size - 6.0, size - 3.0)),
+    );
+    let reach = ((size / 2.0 - half) - middle.0.0).max(middle.0.1 - (size / 2.0 + half));
+    let at_corner = (corner.0.1 - (size - 3.0)).max(corner.1.1 - (size - 3.0));
+    println!(
+        "warp box reach at mid face {reach:.2} texels (from the 4-texel box), near a corner {at_corner:.2}"
+    );
+    assert!((5.0..8.0).contains(&reach), "mid-face reach {reach}");
+    assert!(at_corner > 5.0, "corner reach {at_corner}");
+
+    // Every warped sample of a box is in the box, on this face; a sample that the warp moves
+    // across a face's edge has a box that reaches beyond the face (where the lookup says
+    // "unknown", which is a bound still).
+    for face in 0..6 {
+        for &(cx, cy) in &[
+            (size * 0.5, size * 0.5),
+            (size * 0.2, size * 0.7),
+            (size - 8.0, size - 8.0),
+            (9.0, size * 0.5),
+            (size * 0.5, size - 9.0),
+        ] {
+            let (x, y) = ((cx - 3.0, cx + 3.0), (cy - 3.0, cy + 3.0));
+            let (wx, wy) = map.warp_box(face, x, y);
+            for a in 0..7 {
+                for b in 0..7 {
+                    let px = x.0 + (x.1 - x.0) * f64::from(a) / 6.0;
+                    let py = y.0 + (y.1 - y.0) * f64::from(b) / 6.0;
+                    let d = map.node_of(face, px - 0.5, py - 0.5);
+                    let moved = warp.displacement(d, 1.0, &mut cache);
+                    let place: [f64; 3] = std::array::from_fn(|k| d[k] + moved[k]);
+                    let (f, pxw, pyw) = map.position_of(place);
+                    if f == face {
+                        assert!(
+                            pxw >= wx.0 - 1e-9
+                                && pxw <= wx.1 + 1e-9
+                                && pyw >= wy.0 - 1e-9
+                                && pyw <= wy.1 + 1e-9,
+                            "face {face} ({px:.2},{py:.2}) -> ({pxw:.2},{pyw:.2}) outside \
+                             x {wx:?} y {wy:?}"
+                        );
+                    } else {
+                        assert!(
+                            wx.0 <= 0.0 || wx.1 >= size || wy.0 <= 0.0 || wy.1 >= size,
+                            "face {face} ({px:.2},{py:.2}) crossed to face {f} but the box \
+                             x {wx:?} y {wy:?} stays inside"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
