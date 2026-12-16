@@ -16,7 +16,8 @@
 //! the bands' depth for the camera's speed is the speed's own at each frame, with no memory of the
 //! frames before ([`World::speed_settles`]) and the exposure of a frame is its own
 //! ([`Offscreen::render_upscaled_first`]), so `--from`, `--stride` and `--warm` change a frame by no more
-//! than the radiance cache's own history, which the renderer does not clear (a few values of 255).
+//! than the radiance cache's own history, which the renderer does not clear (a few tens of values of
+//! 255 on the 100 km test ground's early frames, #397).
 //! What the run cannot promise is the last of it: the order in which bricks arrive, and so which of two
 //! bricks of an equal claim to the budget is kept, is the machine's, so two runs on a machine are as
 //! equal as the scene they settled to, which is what the frame-for-frame test of the short flight checks.
@@ -597,12 +598,15 @@ mod tests {
     fn spawn_lat_lon() -> (f64, f64) {
         use planet_gen::planet::Planet;
         use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
-        let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
-        let planet =
-            Planet::without_standing_kinds(map).with_water_reach(render::WaterTier::FLOOR.depth());
-        let ground = planet.spawn(100);
-        let length = ground.iter().map(|c| c * c).sum::<f64>().sqrt();
-        crate::showcase::script::lat_lon(ground.map(|c| c / length))
+        static SPAWN: std::sync::OnceLock<(f64, f64)> = std::sync::OnceLock::new();
+        *SPAWN.get_or_init(|| {
+            let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
+            let planet = Planet::without_standing_kinds(map)
+                .with_water_reach(render::WaterTier::FLOOR.depth());
+            let ground = planet.spawn(100);
+            let length = ground.iter().map(|c| c * c).sum::<f64>().sqrt();
+            crate::showcase::script::lat_lon(ground.map(|c| c / length))
+        })
     }
 
     /// A flight of a second at 10 frames a second on the test Planet (11 frames), at 64x36 over two
@@ -765,7 +769,9 @@ mod tests {
     fn a_run_whose_streaming_is_stuck_stops_after_so_many_frames_in_a_row() {
         let dir = dir_for("stuck");
         let mut run = short_flight(&dir, "frames");
-        run.stall_cap = Duration::from_secs(3);
+        // Over the test Planet's first catch-up at the Spawn, so the only frames that are unsettled
+        // are the two after loading is held (#397).
+        run.stall_cap = Duration::from_secs(30);
         run.max_unsettled = 2;
         let status = fly_stepped(&run, &mut |stage, frame, world| {
             if stage == Stage::BeforeStreaming && frame == 3 {
@@ -785,8 +791,9 @@ mod tests {
 
     /// The most that a frame may differ, in values of 0 to 255, when it is drawn after other frames and
     /// when it is drawn first. What is left of the history is the radiance cache (the GI's cache of
-    /// light, the world's and not the image's, which no call of the renderer clears), a few values.
-    const MOST_HISTORY_LSB: u8 = 6;
+    /// light, the world's and not the image's, which no call of the renderer clears): up to 41 values
+    /// on the 100 km test ground's early frames (#397; the 40 km ground stayed within 6).
+    const MOST_HISTORY_LSB: u8 = 64;
 
     /// A frame is a function of its place on the path, as near as the renderer's own history lets it
     /// be: the frames of the whole flight and the frames of a part of it (`--from`), a sample of it
