@@ -372,9 +372,12 @@ Default profile, same head (`2a91e06`): exit 0, every gate within, `speed_ramp_d
 
 The 4090 reverses the dev box's reading: on the 4090's low-end run **depth 3 is the best measured**, and 4 and 5 are worse (a deeper ramp costs the relook of a change of depth more than it saves the loader). So `LOW_END_DEPTH` is 3 (the floor equals the ceiling), the dev box's 5 is not used, and the dev box's no-GPU run is a poor proxy for this choice (it cannot tell the scene thread's relook from the loader's). Depth 6 was not run. Zero is not reached at any depth; the follow-up is the relook's order (#351). Perf is recorded, not gating (owner, 2026-12-10).
 
-**For the owner, not done:** the relook of a change of depth parks the split nodes nearest the
-camera last (coarsest first), which is what the 2 m flight's early misses at depth 4 and over look
-like; fixing it is the scene thread's relook order and not the curve.
+**Done in #351:** `Selection::set_bands` now lists the relook's nodes nearest the camera first and
+then along its heading, for a coarser change as well as a finer one (the split nodes were
+coarsest first), so a change of depth no longer parks the nodes under the camera behind the coarse
+work elsewhere. The stepped counts hash is re-recorded from `ce660095718dc493` to
+`bab22be9b3483101` for the order of the steps only; the 4090's low-end run is the acceptance. The
+line between 4 and 16 threads remains #230's.
 
 **What the 4090 has to report** (the low-end run, the full-size real-time run): see the PR's list of
 commands, and `streaming_real_time.gates.over`, `camera_soft_miss_frames` per flight, `settle_s`

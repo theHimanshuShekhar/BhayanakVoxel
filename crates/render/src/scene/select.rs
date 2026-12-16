@@ -301,6 +301,28 @@ const HOT: f64 = 8.0;
 /// camera between the calls.
 pub const RELOOK: usize = 16 * 1024;
 
+/// The distance buckets that [`Selection::set_bands`] lists the relook's nodes in: 32 a doubling,
+/// over 32 doublings, so that the nearest to the camera are at the end of `relook` (the next it
+/// looks at) and the buckets put a 2.2% step in distance between two nodes.
+const RELOOK_BUCKETS: usize = 1024;
+const RELOOK_PER_DOUBLING: f64 = 32.0;
+
+fn relook_bucket(distance: f64) -> usize {
+    ((RELOOK_PER_DOUBLING * distance.max(1.0).log2()) as usize).min(RELOOK_BUCKETS - 1)
+}
+
+/// How far the centre of the brick `key` is from `camera` along `heading` (a unit vector), in
+/// Voxels: positive ahead of the camera.
+fn along_heading(camera: [f64; 3], heading: [f64; 3], key: Key) -> f64 {
+    let size = (8u64 << key.0) as f64;
+    (0..3)
+        .map(|a| {
+            let centre = (f64::from(key.1.0[a]) + 0.5) * size;
+            (centre - camera[a]) * heading[a]
+        })
+        .sum()
+}
+
 /// What changed in what is drawn: the bricks that are drawn now and were not, and the bricks
 /// that were drawn and are not. A brick that came and went in the same change is in neither.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1404,6 +1426,17 @@ impl Selection {
         }
     }
 
+    /// The camera's heading, if it is looking ahead along its velocity: the unit vector from the
+    /// first place it looks ahead to to the second, both of which are on its velocity's line
+    /// ([`Selection::set_ahead`]), so that the scene's lag in the camera's position does not
+    /// turn it.
+    fn heading(&self) -> Option<[f64; 3]> {
+        let (first, second) = (self.reach.ahead[0]?, self.reach.ahead[1]?);
+        let delta: [f64; 3] = std::array::from_fn(|a| second[a] - first[a]);
+        let length = delta.iter().map(|d| d * d).sum::<f64>().sqrt();
+        (length > 0.0 && length.is_finite()).then(|| delta.map(|d| d / length))
+    }
+
     /// Draws by other `bands`, **in place**: the tree is kept, not made again (that is
     /// [`crate::Scene::set_bands`]'s, seconds at full size). It is the speed-scaled `d0` of ADR 0009
     /// (#168): the bands differ only in `d0`'s scale, a few times in a flight. This only lists the
@@ -1411,14 +1444,18 @@ impl Selection {
     /// [`Selection::relook_some`] looks at them, a few at a time, and says what changed.
     ///
     /// **Coarser** bands (a smaller `d0`) bring a split node's merge nearer, and a whole node's
-    /// split further, so the nodes to look at are the split ones: coarsest first, as a merge takes
-    /// what is under it with it. A whole node that holds a margin request is not one: its entry is
-    /// for a split nearer than the new bands' (it comes due early, and the node is watched again),
-    /// and the margin that the node may now let go is let go then. Listed, it was parked, and a
-    /// parked node is watched by nothing: a margin node that the camera came to before the relook
-    /// (590 thousand nodes behind, in a flight) was not split though its children were resident,
-    /// and was the soft miss under the camera for 45 frames at a time. **Finer** bands bring a whole node's split nearer, and a split node's merge further: the
-    /// whole nodes of level 1 and up, nearest the camera first (level 0 cannot split).
+    /// split further, so the nodes to look at are the split ones. A whole node that holds a margin
+    /// request is not one: its entry is for a split nearer than the new bands' (it comes due early,
+    /// and the node is watched again), and the margin that the node may now let go is let go then.
+    /// Listed, it was parked, and a parked node is watched by nothing: a margin node that the
+    /// camera came to before the relook (590 thousand nodes behind, in a flight) was not split
+    /// though its children were resident, and was the soft miss under the camera for 45 frames at
+    /// a time. **Finer** bands bring a whole node's split nearer, and a split node's merge further:
+    /// the whole nodes of level 1 and up (level 0 cannot split).
+    ///
+    /// Either way the nodes are listed nearest the camera first, and at the same distance along its
+    /// heading (#351): the ground under a take-off is looked at before the coarse work elsewhere,
+    /// rather than parked behind it.
     pub fn set_bands(&mut self, bands: Bands) {
         if self.bands == bands {
             return;
@@ -1466,27 +1503,36 @@ impl Selection {
         let valid = |node: &Node| back && watched(node.stamp) && node.stamp <= mark;
         self.parked_for = Some(old);
         self.park_mark = self.stamps;
-        if coarser {
-            let mut by_level: [Vec<Key>; LEVELS] = std::array::from_fn(|_| Vec::new());
-            for (&key, node) in &self.nodes {
-                if (node.state == State::Split || pending.contains(&key)) && !valid(node) {
-                    by_level[key.0].push(key);
-                }
+        // Nearest the camera first, and at the same distance along its heading: the ground under
+        // the camera must not wait behind coarse work elsewhere (#351). The buckets are a 2.2%
+        // step in distance (32 a doubling, over 32 doublings); within one, ahead along the
+        // heading goes first and the key breaks a remaining tie, so the order is deterministic.
+        // The next node to look at is at the end of `relook`.
+        let heading = self.heading();
+        let camera = self.camera;
+        let mut by_distance: Vec<Vec<Key>> = vec![Vec::new(); RELOOK_BUCKETS];
+        for (&key, node) in &self.nodes {
+            let listed = if coarser {
+                node.state == State::Split
+            } else {
+                node.state == State::Whole && key.0 >= 1
+            } || pending.contains(&key);
+            if listed && !valid(node) {
+                let d = brick_distance(camera, key.0, key.1);
+                by_distance[relook_bucket(d)].push(key);
             }
-            self.relook = by_level.into_iter().flatten().collect();
-        } else {
-            // About 64 buckets of distance, a doubling in two: nearest at the end, with no sort.
-            let mut by_distance: Vec<Vec<Key>> = vec![Vec::new(); 64];
-            for (&key, node) in &self.nodes {
-                if ((node.state == State::Whole && key.0 >= 1) || pending.contains(&key))
-                    && !valid(node)
-                {
-                    let d = brick_distance(self.camera, key.0, key.1).max(1.0);
-                    by_distance[((2.0 * d.log2()) as usize).min(63)].push(key);
-                }
-            }
-            self.relook = by_distance.into_iter().rev().flatten().collect();
         }
+        for bucket in &mut by_distance {
+            match heading {
+                Some(h) => bucket.sort_unstable_by(|&a, &b| {
+                    along_heading(camera, h, a)
+                        .total_cmp(&along_heading(camera, h, b))
+                        .then_with(|| b.cmp(&a))
+                }),
+                None => bucket.sort_unstable_by(|a, b| b.cmp(a)),
+            }
+        }
+        self.relook = by_distance.into_iter().rev().flatten().collect();
         self.park_relook();
     }
 
@@ -3667,6 +3713,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A change to coarser bands looks at the nodes nearest the camera first and, at the same
+    /// distance, the ones along its heading, so that the ground under the camera is not parked
+    /// behind coarse work elsewhere (#351).
+    #[test]
+    fn a_reband_looks_at_the_ground_under_the_camera_before_coarse_work_elsewhere() {
+        let store = flat(64, 4);
+        let camera = [16.0, 20.0, 16.0];
+        let mut selection = select(&store, camera, D0);
+        // The camera flies along +x.
+        let ahead_at = |metres: f64| Some([camera[0] + metres, camera[1], camera[2]]);
+        selection.set_ahead([ahead_at(100.0), ahead_at(200.0)]);
+        selection.set_bands(at_speed(1.5));
+        let ground: Key = (2, BrickCoord([0, -1, 0]));
+        assert!(
+            matches!(selection.nodes.get(&ground), Some(n) if n.state == State::Split),
+            "the ground under the camera is split before the change"
+        );
+        let ahead: Key = (2, BrickCoord([1, -1, 0]));
+        let behind: Key = (2, BrickCoord([-1, -1, 0]));
+        assert_eq!(
+            brick_distance(camera, ahead.0, ahead.1),
+            brick_distance(camera, behind.0, behind.1)
+        );
+        // Equal distances: the node along the heading is looked at before the one behind.
+        let position = |key: Key| {
+            selection
+                .relook
+                .iter()
+                .position(|&k| k == key)
+                .unwrap_or_else(|| panic!("{key:?} is not listed"))
+        };
+        assert!(
+            position(ahead) > position(behind),
+            "the node along the heading is looked at after the one behind"
+        );
+        // A little of the relook: the ground under the camera has been looked at, not left
+        // parked behind the coarse nodes far out.
+        selection.relook_some(&store, 32, usize::MAX);
+        let node = selection
+            .nodes
+            .get(&ground)
+            .expect("the ground is in the tree");
+        assert!(
+            watched(node.stamp),
+            "the ground under the camera is still parked after a look at the nearest nodes"
+        );
     }
 
     /// Bands that go to and fro, a flight's every change, do not make the hot list and the queue
