@@ -1255,9 +1255,9 @@ impl Scene {
     /// `near` to `far` Voxels around the camera is drawn at most `tolerance` levels too coarse (see
     /// [`Selection::far_ring_within`]; #430). True for a scene that is not rings.
     pub fn far_ring_within(&self, near: f64, far: f64, tolerance: usize) -> bool {
-        self.rings.as_ref().map_or(true, |rings| {
-            rings.selection.far_ring_within(near, far, tolerance)
-        })
+        self.rings
+            .as_ref()
+            .is_none_or(|rings| rings.selection.far_ring_within(near, far, tolerance))
     }
 
     /// The level of the brick that is drawn where the Voxel of level 0 at `voxel` is, if one is.
