@@ -19,10 +19,17 @@
 //!    | 0..16      | 512-bit occupancy mask, Voxel `x \| y << 3 \| z << 6` is bit `i % 32` of word `i / 32` |
 //!    | 16         | the brick's **header**, see below                                     |
 //!    | 17..       | palette: two 16-bit Materials per word, low half first               |
-//!    | after that | one `bits`-wide palette index per Voxel, packed from the lowest bit  |
+//!    | after that | one `bits`-wide palette index per **set** Voxel, in mask order (#380) |
 //!
-//! The header word has the base 2 logarithm of `bits` (bits per palette index: 1, 2, 4, 8 or 16) in
-//! bits 0 to 2, the palette's length in bits 3 to 12 (at most [`MAX_PALETTE`]), and in bits 13 to 30
+//! The palette indices cover only the Voxels set in the mask: a set Voxel's slot is its rank among
+//! the set Voxels before it (the popcount of the mask bits before its bit), packed little-endian
+//! from the lowest bit into whole words (the unused high bits of the last word are zero). A brick
+//! with one palette entry (one Material plus air, or a one-Material brick carrying a water entry)
+//! has no index words at all: every set Voxel is that Material.
+//!
+//! The header word has the base 2 logarithm of `bits` (bits per palette index: 1, 2, 4, 8 or 16; 1
+//! for a one-entry palette, which stores no indices) in bits 0 to 2, the palette's length in bits 3
+//! to 12 (at most [`MAX_PALETTE`]), and in bits 13 to 30
 //! the brick's **tight box** (#50, [`pack_box`]): the lowest and highest Voxel its mask sets,
 //! `lo.x | lo.y << 3 | lo.z << 6 | hi.x << 9 | hi.y << 12 | hi.z << 15`. Both backends enter a brick
 //! through that box and no more of it: the compute walk (`hit_brick`) and the ray-query boxes
@@ -392,30 +399,27 @@ fn encode_mixed(
         let high = pair.get(1).map_or(0, |m| u32::from(m.0));
         out.push(low | high << 16);
     }
-    // The CPU packs indices into bytes from the lowest bit; little-endian words keep that order.
-    out.extend(
-        indices
-            .chunks(4)
-            .map(|c| u32::from_le_bytes(c.try_into().expect("indices are whole words"))),
-    );
+    // A one-entry palette has no indices: every set Voxel is its Material. Otherwise the indices
+    // cover the set Voxels only, in mask order (rank by popcount), and the CPU packs them into
+    // bytes from the lowest bit. Little-endian words keep that order; the last is zero-padded.
+    if palette.len() > 1 {
+        let count: usize = mask.iter().map(|w| w.count_ones() as usize).sum();
+        let bytes = (count * bits as usize).div_ceil(8);
+        debug_assert_eq!(indices.len(), bytes, "sparse index bytes");
+        for chunk in indices[..bytes].chunks(4) {
+            let mut word = [0u8; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            out.push(u32::from_le_bytes(word));
+        }
+    }
     out.extend(water.map(|entry| entry.pack()));
 }
 
 /// Appends the record of a brick that is `material` throughout and has a water entry: a mixed
-/// brick with every Voxel set and a palette of one (the indices are all 0, one bit each).
+/// brick with every Voxel set and a palette of one (no index words).
 fn encode_solid_with_water(out: &mut Vec<u32>, material: Material, entry: WaterEntry) {
-    encode_mixed(
-        out,
-        &[u64::MAX; 8],
-        &[material],
-        1,
-        &[0; BRICK_INDEX_BYTES_1BIT],
-        Some(entry),
-    );
+    encode_mixed(out, &[u64::MAX; 8], &[material], 1, &[], Some(entry));
 }
-
-/// Bytes of the palette indices of a brick whose indices are one bit each.
-const BRICK_INDEX_BYTES_1BIT: usize = 512 / 8;
 
 /// The words that `brick` takes in `bricks` when it has the water entry `water`: none for a solid
 /// brick with none (it is its `brick_refs` entry), and else a mixed brick's.
@@ -777,12 +781,23 @@ impl Scene {
         if entry & SOLID_FLAG != 0 {
             return 0;
         }
-        let header = self.bricks[entry as usize + 16];
+        let at = entry as usize;
+        let header = self.bricks[at + BRICK_HEADER_WORD];
         let (bits, palette_len) = (header_bits(header) as usize, header_palette_len(header));
-        // Occupancy and header, the palette, then 512 indices of `bits` bits, and the water entry.
+        // Occupancy and header, the palette, then one index per set Voxel of `bits` bits (none
+        // for a one-entry palette), and the water entry.
+        let index_words = if palette_len == 1 {
+            0
+        } else {
+            let count: usize = self.bricks[at..at + 16]
+                .iter()
+                .map(|w| w.count_ones() as usize)
+                .sum();
+            (count * bits).div_ceil(32)
+        };
         BRICK_PALETTE_WORD
             + palette_len.div_ceil(2)
-            + 512 * bits / 32
+            + index_words
             + usize::from(header_has_water(header))
     }
 
@@ -1064,16 +1079,16 @@ mod tests {
             assert_eq!(e & SOLID_FLAG, 0);
             assert!(header_has_water(scene.bricks[*e as usize + 16]));
         }
-        // The all-water brick is 16 mask words, the header, a palette word, 16 index words and the
-        // entry: 35 words of 4 bytes, for a brick that was one word of `brick_refs`.
-        assert_eq!(scene.mixed_words(entries[1]), 35);
-        let words = &scene.bricks[entries[1] as usize..][..35];
+        // The all-water brick is 16 mask words, the header, a palette word and the entry: 19
+        // words of 4 bytes, with no index words for its one palette entry.
+        assert_eq!(scene.mixed_words(entries[1]), 19);
+        let words = &scene.bricks[entries[1] as usize..][..19];
         assert!(words[..16].iter().all(|&w| w == u32::MAX));
         assert_eq!(header_bits(words[16]), 1);
         assert_eq!(header_palette_len(words[16]), 1);
         assert_eq!(header_box(words[16]), ([0; 3], [7; 3]));
         assert_eq!(words[17], 27);
-        assert_eq!(words[34], river(77).pack());
+        assert_eq!(words[18], river(77).pack());
     }
 
     #[test]
@@ -1086,8 +1101,9 @@ mod tests {
         }
         let without = Scene::new(&plain, None);
         assert_same_voxels(&with, &without, [0, 0, 0], [32, 8, 8]);
-        // One word on the mixed brick, 35 words for the water brick that was one flag, none else.
-        assert_eq!(with.bricks.len() - without.bricks.len(), 1 + 35);
+        // One entry word on the mixed brick, a 19-word record for the water brick that was one
+        // flag, none else.
+        assert_eq!(with.bricks.len() - without.bricks.len(), 1 + 19);
         assert_eq!(with.brick_refs.len(), without.brick_refs.len());
     }
 
@@ -1145,10 +1161,10 @@ mod tests {
         assert_eq!(header_palette_len(b[16]), 2);
         assert_eq!(header_box(b[16]), ([0, 0, 0], [2, 0, 4]));
         assert_eq!(b[17], 1 | 2 << 16, "ROCK then SOIL in one word");
-        // 512 one-bit indices are 16 words; voxel 2 is index 1, voxel 256 is index 1.
-        assert_eq!(b.len(), 17 + 1 + 16);
-        assert_eq!(b[18], 0b100);
-        assert_eq!(b[18 + 8], 1);
+        // Three set Voxels have three one-bit indices: one word, padded with zeros. Voxel 1 is
+        // rank 0 (index 0), Voxel 2 rank 1 (index 1) and Voxel 256 rank 2 (index 1).
+        assert_eq!(b.len(), 17 + 1 + 1);
+        assert_eq!(b[18], 0b110);
     }
 
     #[test]
