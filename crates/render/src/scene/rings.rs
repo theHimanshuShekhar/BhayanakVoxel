@@ -1444,11 +1444,33 @@ impl Scene {
     }
 
     /// Bricks that are split in the selection although the bricks under them are not resident in
-    /// `store`: the scene draws their children, and the store does not hold them, so a ray that
+    /// the store: the scene draws their children, and the store does not hold them, so a ray that
     /// reaches the brick finds nothing where there is ground. Zero unless eviction took what the
     /// scene still draws, which it never does (see [`BrickStore::evict_children`]).
-    pub fn holes(&self, store: &BrickStore) -> usize {
-        self.rings.as_ref().map_or(0, |r| r.selection.holes(store))
+    ///
+    /// **Incremental:** the selection keeps the count as nodes are made or unmade split and as
+    /// residency changes ([`Scene::arrived`], [`Scene::children_evicted`]), so a publish reads it
+    /// with no pass over the nodes (which costs hundreds of milliseconds at full size:
+    /// [`Scene::look_for_holes`]).
+    pub fn holes(&self) -> usize {
+        self.rings.as_ref().map_or(0, |r| r.selection.holes())
+    }
+
+    /// Notes that eviction took the bricks under `(level, coord)` from the store: if the selection
+    /// splits that brick, it is a hole now. See [`Scene::holes`].
+    pub fn children_evicted(&mut self, level: usize, coord: BrickCoord) {
+        if let Some(rings) = &mut self.rings {
+            rings.selection.children_evicted(level, coord);
+        }
+    }
+
+    /// The full look for holes: a pass over every split brick against `store`, which agrees with
+    /// [`Scene::holes`] (the incremental count). Kept for the sampled diagnostic look and tests;
+    /// it is not what a publish reads.
+    pub fn look_for_holes(&self, store: &BrickStore) -> usize {
+        self.rings
+            .as_ref()
+            .map_or(0, |r| r.selection.look_for_holes(store))
     }
 
     /// How many bricks drawn have come or gone in the selections that packed this scene since it

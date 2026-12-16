@@ -1426,7 +1426,7 @@ fn print_real_time(r: &realtime::RealTimeReport) {
         );
         for p in run.paths.iter().chain([&run.unpaced_control]) {
             eprintln!(
-                "    {:<20} {:>5} frames: frame p99 {:>6.2} worst {:>7.2} ms, cpu p99 {:>6.2} worst {:>7.2} ms, soft misses {:.2} a frame, holes {} in {} looks ({:.0} ms, {:.0}% of the scene thread's busy time; the end look {:.0} ms), {} frames over the limit{}",
+                "    {:<20} {:>5} frames: frame p99 {:>6.2} worst {:>7.2} ms, cpu p99 {:>6.2} worst {:>7.2} ms, soft misses {:.2} a frame, holes {} at {} publishes ({} with a hole, {:.4} a publish), {} frames over the limit{}",
                 p.name,
                 p.frames,
                 p.frame_time.p99_ms,
@@ -1435,10 +1435,9 @@ fn print_real_time(r: &realtime::RealTimeReport) {
                 p.frame_cpu.worst_ms,
                 p.soft_misses_per_frame,
                 p.holes,
-                p.hole_looks,
-                p.scene_thread.hole_scan_ms,
-                p.scene_thread.hole_scan_share * 100.0,
-                p.end_look_ms,
+                p.publishes,
+                p.hole_publishes,
+                p.holes_per_publish,
                 p.frames_over_limit,
                 p.settle.map_or(String::new(), |s| format!(
                     ", settled after {:.1} s{}",
@@ -1517,7 +1516,7 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             if p.frames_over_limit > 0 {
                 for f in p.slowest.iter().take(3) {
                     eprintln!(
-                        "        frame {:>5} at {:>8.0} ms: {:>6.2} ms = recentre {:.2} + update {:.2} ({} writes, {} {} B) + encode {:.2} + submit {:.2} + GPU wait {:.2} + other {:.2}; camera before {:.2}, memory after {:.2}{}",
+                        "        frame {:>5} at {:>8.0} ms: {:>6.2} ms = recentre {:.2} + update {:.2} ({} writes, {} {} B) + encode {:.2} + submit {:.2} + GPU wait {:.2} + other {:.2}; camera before {:.2}, memory after {:.2}",
                         f.index,
                         f.at_ms,
                         f.time_ms,
@@ -1532,25 +1531,19 @@ fn print_real_time(r: &realtime::RealTimeReport) {
                         f.other_ms,
                         f.camera_ms,
                         f.after_ms,
-                        if f.hole_look {
-                            ", hole look running"
-                        } else {
-                            ""
-                        }
                     );
                 }
             }
         }
         let t = &run.scene_thread;
         eprintln!(
-            "    scene thread: follow {:.0}, reband {:.0}, pack {:.0}, upload {:.0}, eviction {:.0}, coarse {:.0}, hole looks {:.0} ms; scene used peak {:.0} MiB (reserved {:.0} MiB), store peak {} of {} bricks, resident peak {} MiB (whole process {} MiB); {} looks, {} holes in the run; {}",
+            "    scene thread: follow {:.0}, reband {:.0}, pack {:.0}, upload {:.0}, eviction {:.0}, coarse {:.0} ms; scene used peak {:.0} MiB (reserved {:.0} MiB), store peak {} of {} bricks, resident peak {} MiB (whole process {} MiB); {} publishes ({} with a hole), {} holes in the run; {}",
             t.follow_ms,
             t.reband_ms,
             t.pack_ms,
             t.upload_ms,
             t.evict_ms,
             t.coarse_ms,
-            t.hole_scan_ms,
             run.memory.scene_used_peak_mib,
             run.memory.scene_reserved_mib,
             run.memory.store_peak_bricks,
@@ -1561,7 +1554,8 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             run.memory
                 .whole_process_peak_mib
                 .map_or("n/a".to_string(), |m| format!("{m:.0}")),
-            run.hole_looks,
+            run.publishes,
+            run.hole_publishes,
             run.holes,
             run.edit_latency.map_or_else(
                 || format!("no Edit made ({})", run.edit_not_made.unwrap_or("?")),
