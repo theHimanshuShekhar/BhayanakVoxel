@@ -56,7 +56,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 21);
+    assert_eq!(GENERATOR_VERSION, 26);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -124,8 +124,8 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([-611033, 102746, 506421], Solid, 0x0dc0fd820e036725),
     ([-611008, 102742, 506401], Solid, 0xe0e4f56507851525),
     ([-610971, 102735, 506370], Solid, 0x0dc0fd820e036725),
-    ([-84701, -796789, 56688], Mixed, 0x90be059b34f1681a),
-    ([-84701, -796785, 56688], Air, 0x6ab05ef9aa8b9b25),
+    ([-84701, -796789, 56688], Air, 0x6ab05ef9aa8b9b25),
+    ([-84701, -796785, 56688], Mixed, 0xe571365bf1a345b8),
     ([-84700, -796774, 56687], Mixed, 0x3aa54da908c28d10),
     ([-84698, -796753, 56686], Solid, 0x4a6835539d1e5b25),
     ([-84692, -796705, 56682], Solid, 0x4d3463ca4f10d325),
@@ -317,10 +317,10 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (20, [314836, 603519, -420434], Mixed, 0x625b5a0fdc3f9ca8),
     (24, [314836, 603519, -420434], Air, 0x6ab05ef9aa8b9b25),
     // The other Biomes, the sky above the land, the ocean, a coast and a polar sea.
-    (3, [-84701, -796789, 56688], Mixed, 0x033ae8fc604897ce),
-    (7, [-84701, -796789, 56688], Mixed, 0x55d405b463b9f168),
+    (3, [-84701, -796789, 56688], Mixed, 0x3ac31aa5f62c301b),
+    (7, [-84701, -796789, 56688], Mixed, 0x4273f0afc3901110),
     (3, [-457755, -343342, -565529], Solid, 0x40312cd046acb525),
-    (7, [-457755, -343342, -565529], Mixed, 0xfc36d1b0953d7632),
+    (7, [-457755, -343342, -565529], Mixed, 0xac3006e2e4148b6a),
     (4, [-611036, 102746, 506424], Mixed, 0xc93819135e1c5d30),
     (3, [314837, 603520, -420435], Mixed, 0x71ab22e420313f09),
     (5, [-704585, 367558, -91987], Mixed, 0xda5976fd34cc888d),
@@ -355,7 +355,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // The same river and lake from level 3 and level 6, where a coarse Voxel the river crosses
     // takes the water Material (#266): the river is 5 m wide, over 1/8 of a Voxel up to level 9.
     (3, [609260, -510791, -98871], Mixed, 0xde13561ae8b46459),
-    (6, [609260, -510791, -98871], Mixed, 0x6a622c4246cd2b51),
+    (6, [609260, -510791, -98871], Mixed, 0xa7dca73e99853719),
     (3, [578665, -548821, -75548], Mixed, 0x6163fcba94590be3),
     (6, [578665, -548821, -75548], Mixed, 0xec41e4c523aa2e11),
 ];
@@ -681,14 +681,20 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 
 /// The hash of the Plants in each of the boxes above, and how many there are: the rules that place
 /// them (the lattice, the Biome's chances, the slope, the water), the dice that grow them and the
-/// floats under all of it, before they are in any brick.
+/// floats under all of it, before they are in any brick. The limb round of #403 (generator 26)
+/// changed every tree of the four crown kinds' shapes (3D golden-angle limbs and three habits,
+/// tip-only clusters carved on a 1 m lattice with bites, level-aware masses and envelopes, conifer
+/// whorls with per-tier notches, per-tree shades and scale, packed `Prim` coordinates), so these
+/// six hashes and the plant bricks below moved on purpose (and the brick coordinates with them,
+/// from print_plant_goldens); the cover voxels did not change, though `cover_hash` moved because
+/// it hashes the packed prims' bands and `f32` local coordinates.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (686, 0x950235266fece156),
-    (505, 0x7e8bc5cae5673c7b),
-    (133, 0x533e6473ccac3eda),
-    (156, 0x24f046beebe58474),
-    (30, 0xf0855e246b70d8b9),
-    (538, 0x85135ba8787399e2),
+    (919, 0xcc4b7fe2a5817b48),
+    (598, 0xb73827f2ce93761b),
+    (155, 0x6006385881768ba2),
+    (345, 0x99488c1fe4f90833),
+    (48, 0x497a9914e30579a1),
+    (807, 0xd889eb70aebb9090),
 ];
 
 #[test]
@@ -709,10 +715,10 @@ fn golden_plants_hash() {
     assert_eq!(actual, PLANTS_GOLDEN, "actual {hex:?}");
 }
 
-/// The Materials that Plants are made of (not snow): bark, wood, leaves, cactus and the four
+/// The Materials that Plants are made of (not snow): bark, wood, leaves, cactus and the seven
 /// leaf Materials of the kinds.
 fn is_plant(material: Option<brick_store::Material>) -> bool {
-    material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70))
+    material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70 | 80..=82))
 }
 
 /// Bricks over the tallest Plant of each box above, at levels 0, 2, 4 and 7 (all with shapes; the
@@ -720,30 +726,30 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [563545, 569551, 9121], 512, 0x2634a0aa02baa725),
-    (2, [140886, 142387, 2280], 512, 0xfc720c1819b1da5a),
-    (4, [35221, 35596, 570], 453, 0x1dd031ac8531067f),
-    (7, [4402, 4449, 71], 157, 0xbfbf5407f4cb45d8),
-    (0, [454406, 652346, 93241], 512, 0x8b92aff8f1126e73),
-    (2, [113601, 163086, 23310], 512, 0x624e1f8c68f79102),
-    (4, [28400, 40771, 5827], 205, 0xc11b409e9d8f5895),
-    (7, [3550, 5096, 728], 46, 0x05957ab7e69f098d),
-    (0, [-102704, 560893, 566865], 512, 0xb728970a1277d1c2),
-    (2, [-25676, 140223, 141716], 512, 0x846a45a4410c958c),
-    (4, [-6419, 35055, 35429], 27, 0x142656bb350ce6b5),
-    (7, [-803, 4381, 4428], 21, 0x7f0679037b3b38c0),
-    (0, [511766, -51070, -617554], 0, 0x6ab05ef9aa8b9b25),
-    (2, [127941, -12768, -154389], 18, 0x93624ed402f763a9),
-    (4, [31985, -3192, -38598], 307, 0x712a614a7d576f71),
-    (7, [3998, -399, -4825], 110, 0x3961307b55ea4437),
-    (0, [191522, 100973, -772633], 512, 0xe6dca3326c5b1525),
-    (2, [47880, 25243, -193159], 512, 0x02d2a6fa1b22543d),
-    (4, [11970, 6310, -48290], 467, 0x29d058d2684f162e),
-    (7, [1496, 788, -6037], 100, 0xbe8f1970df275405),
-    (0, [-675772, 158185, 398370], 512, 0x363f5865e19eb525),
-    (2, [-168943, 39546, 99592], 512, 0x363f5865e19eb525),
-    (4, [-42236, 9886, 24898], 484, 0x4c484ee34b512fca),
-    (7, [-5280, 1235, 3112], 126, 0x5b1d50c19805bc7b),
+    (0, [563560, 569541, 9126], 0, 0x6ab05ef9aa8b9b25),
+    (2, [140890, 142385, 2281], 16, 0x501d35e194f6b1b3),
+    (4, [35222, 35596, 570], 62, 0xe1de0e59b14d7d93),
+    (7, [4402, 4449, 71], 59, 0xd748232895397ace),
+    (0, [454281, 652412, 93372], 512, 0x849032ee6c46f525),
+    (2, [113570, 163103, 23343], 235, 0x0efa83d02082ed14),
+    (4, [28392, 40775, 5835], 134, 0x08989907e4ad6817),
+    (7, [3549, 5096, 729], 48, 0x2607a122c940b835),
+    (0, [-102623, 560849, 566914], 512, 0x66ad2ee94b1f4c25),
+    (2, [-25656, 140212, 141728], 323, 0xe42824f99a096057),
+    (4, [-6414, 35053, 35432], 17, 0x47f92b9c501f38f4),
+    (7, [-802, 4381, 4429], 0, 0x974f68dc946e114a),
+    (0, [511941, -51016, -617405], 0, 0x6ab05ef9aa8b9b25),
+    (2, [127985, -12754, -154352], 8, 0x15c6610ec8dfadf5),
+    (4, [31996, -3189, -38588], 49, 0x9ce154aead9089ba),
+    (7, [3999, -399, -4824], 121, 0x7a182bea85bcb9ba),
+    (0, [191528, 100994, -772653], 0, 0x6ab05ef9aa8b9b25),
+    (2, [47882, 25248, -193164], 0, 0x6ab05ef9aa8b9b25),
+    (4, [11970, 6312, -48291], 56, 0x95e730ca0e4811e9),
+    (7, [1496, 789, -6037], 26, 0xa983b8faab03a2fe),
+    (0, [-675665, 158321, 398521], 0, 0x6ab05ef9aa8b9b25),
+    (2, [-168917, 39580, 99630], 9, 0x5df7f9b359947f82),
+    (4, [-42230, 9895, 24907], 99, 0x98016cabfb3743ec),
+    (7, [-5279, 1236, 3113], 62, 0x66280cf36d1c3175),
 ];
 
 #[test]
@@ -840,16 +846,17 @@ const LUSH_BOX: ([f64; 3], [f64; 3]) = (
 
 /// The hash of the clumps in each of the boxes above, and how many there are: the rules that place
 /// them (the lattice, the Biome's cover, the slope and the ground's own surface), the dice that
-/// grow them and the floats under all of it, before they are in any brick.
+/// grow them and the floats under all of it, before they are in any brick (generator 26: packed
+/// `Prim` local coordinates and level bands).
 const COVER_GOLDEN: [(usize, u64); 8] = [
-    (2330, 0x2d3d5041a42bfd1e),
-    (1819, 0x21fd5c9594d7e87b),
+    (2330, 0x7ba1c767a01ad55e),
+    (1819, 0xa859a311b2469f7d),
     (0, 0xcbf29ce484222325),
-    (2565, 0x43324acbb19ea3ca),
-    (114, 0xc101452cdd72e008),
-    (105, 0xf41ba5248f8cf165),
-    (2187, 0xa938acf3d0b05e69),
-    (2098, 0x9db48b66185f464e),
+    (2565, 0xb33a2286ab427598),
+    (114, 0x25a06ec24668293d),
+    (105, 0xebfe8f9b4d6b2d0c),
+    (2187, 0xeaeb2d3c9ac6d9fb),
+    (2098, 0xc2a65ebc4e753be0),
 ];
 
 #[test]

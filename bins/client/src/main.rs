@@ -213,7 +213,11 @@ const HEADROOM: f64 = 1.25;
 /// 4% under what the test Planet measures; the limit is 4.06. It is an estimate for the 320 km
 /// Planet, whose ground is not as steep a share of its bricks, until the full-size run measures
 /// it there (`streaming.sizing.measured.bricks_per_d0_squared` of the 4090's real-time run).
-const BRICKS_PER_D0_SQUARED: f64 = 3.25;
+///
+/// #403 (generator 26, the tree crowns): the test Planet measures 4.19: the crowns' mixed bricks
+/// and the denser trees add 0.28 to the 3.91 of #287. The constant is 3.5, 17% over the old one;
+/// the limit is 4.375.
+const BRICKS_PER_D0_SQUARED: f64 = 3.5;
 /// Words of `brick_refs` and of `bricks` per brick drawn when the resident set was complete: 3.44
 /// million and 117.6 million words of them. The scene's first reservation, 28 words a brick and a
 /// tenth over, ran out 3.09 million bricks into the fill at 10 cm: the 10.4 s frame of #119 was
