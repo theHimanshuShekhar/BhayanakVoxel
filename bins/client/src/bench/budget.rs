@@ -58,7 +58,7 @@ pub struct StreamingBudgets {
     pub frame_time_p99_ms: f64,
     /// CPU time of the frame thread, p99: milliseconds.
     pub frame_cpu_p99_ms: f64,
-    /// Holes found by the scene thread's looks, summed: none.
+    /// Holes at every publish (the scene's incremental count), summed: none.
     pub holes: u64,
     /// The scene the client draws from, at its most: MiB of its buffers in use. The scene cannot
     /// actually grow past about 2 GiB today: wgpu caps a storage buffer binding at 2 GiB - 1, so

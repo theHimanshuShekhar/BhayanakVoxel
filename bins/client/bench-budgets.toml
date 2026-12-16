@@ -83,7 +83,8 @@ frame_time_p99_ms = 16.7
 # CPU time of the frame thread (recentring, the copy to the GPU, encoding the frame), p99 of each
 # path: half a frame.
 frame_cpu_p99_ms = 8.0
-# Holes, found by the scene thread's looks at every split brick, summed over the runs: none, ever.
+# Holes at every publish of the scene thread's incremental count, summed over the runs: none,
+# ever (#195).
 holes = 0
 # The scene's buffers in use, at the most: 4096 MiB (raised from the full-size test's 512 on
 # 2026-12-11 to 704 for the trees of #205, then to 4096 on 2026-12-16 at the user's call: build the
