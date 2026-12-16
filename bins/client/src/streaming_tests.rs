@@ -6053,8 +6053,8 @@ fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
         (Place::Lake, 2) => 7075153703874230130,
         (Place::Lake, 8) => 4783677602981163989,
-        (Place::River, 2) => 13342142780175503732,
-        (Place::River, 8) => 17309035076208726189,
+        (Place::River, 2) => 4402448314501812793,
+        (Place::River, 8) => 17056449054224740548,
         (Place::Sea, 2) => 379501700557840531,
         (Place::Sea, 8) => 1509142930769432675,
         _ => unreachable!("{place:?} {metres}"),

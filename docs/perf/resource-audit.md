@@ -1152,8 +1152,11 @@ is added, so the bound stays conservative for the Plants, crystals and formation
   and kept 13 417 level-1 and 16 926 level-2 children; the head has 0 proved air and keeps 13 466
   (+49, 0.37%) and 16 970 (+44, 0.26%). The stepped streaming run's counts are unchanged: its golden
   hash (`bins/client/src/bench/streaming-counts.golden`, `ce660095718dc493`) and the speed-scale-off
-  hash both still pass. So the loader's extra bricks are a few water-edge bricks and no
-  `needs-stream-bench` label is needed.
+  hash both still pass. The pinned drawn set beside a river moved with the edge bricks:
+  `streaming_tests::pinned_drawn_hash` River 2 m 13 342 142 780 175 503 732 -> 4 402 448 314 501 812 793
+  and 8 m 17 309 035 076 208 726 189 -> 17 056 449 054 224 740 548; the lake and sea sets did not
+  move. So the loader's extra bricks are a few water-edge bricks and no `needs-stream-bench` label is
+  needed.
 - **Determinism.** `air_below` is the same at 1, 4 and all threads near lakes and rivers
   (`reach_tests::air_below_is_the_same_at_1_4_and_all_threads_near_water`), and the
   world-map/generator thread-count tests are unchanged and green.
