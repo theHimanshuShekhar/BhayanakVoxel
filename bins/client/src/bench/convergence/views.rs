@@ -598,7 +598,7 @@ mod tests {
         assert_eq!(store.get(VoxelCoord([-6, 2, 10])), Some(material("copper")));
         assert_eq!(store.get(VoxelCoord([0, -1, 0])), Some(material("granite")));
         // At the centre of the floor the camera's mirror direction is the legacy sun's direction.
-        let to_camera = std::array::from_fn(|a| view.camera.position[a] - 0.0);
+        let to_camera: [f64; 3] = std::array::from_fn(|a| view.camera.position[a]);
         let len = to_camera.iter().map(|c| c * c).sum::<f64>().sqrt();
         let v: [f64; 3] = std::array::from_fn(|a| to_camera[a] / len);
         let mirror = [-v[0], v[1], -v[2]];

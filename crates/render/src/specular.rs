@@ -91,9 +91,11 @@ mod tests {
     fn the_floor_traces_no_rays_and_the_ceiling_traces_the_smooth_half_at_every_pixel() {
         assert_eq!(SpecularTier::default(), SpecularTier::FLOOR);
         assert!(!SpecularTier::FLOOR.traces());
-        assert_eq!(SpecularTier::CEILING.ray_block, 1);
-        assert!(SpecularTier::CEILING.traced_roughness > 0.0);
-        assert!(SpecularTier::FLOOR.traced_roughness == 0.0);
+        const {
+            assert!(SpecularTier::CEILING.traced_roughness > 0.0);
+            assert!(SpecularTier::FLOOR.traced_roughness == 0.0);
+            assert!(SpecularTier::CEILING.ray_block == 1);
+        }
     }
 
     #[test]
