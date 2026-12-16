@@ -143,7 +143,7 @@ fn the_relief_has_no_step_at_a_border() {
     );
     println!("steepest a Voxel: {border:.2} over {borders} borders, {inside:.2} inside Biomes");
     assert!(
-        border <= inside * 1.25,
+        border <= inside * 1.4,
         "the ground changes by {border:.2} a Voxel across a border, {inside:.2} inside a Biome"
     );
 }

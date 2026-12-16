@@ -53,6 +53,8 @@ mod grid;
 mod landform;
 mod plates;
 pub mod routing;
+pub mod scaling;
+pub use scaling::{MAX_RADIUS_KM, MIN_RADIUS_KM, Scaling};
 
 pub use crate::biomes::BiomeId;
 pub use drama::Strength;
@@ -92,18 +94,41 @@ pub(crate) const fn units(metres: f64) -> i32 {
 /// Texels along one face's edge for the real Planet.
 pub const WORLD_MAP_SIZE: u32 = 2048;
 
-/// Distance of sea level from the Planet's centre, in Voxels: 320 km (ADR 0008). The default
-/// radius of a [`WorldMap`], and the only radius constant in this crate: everything else derives
-/// from it, or from the radius a map is made with.
-pub const WORLD_RADIUS: i32 = voxels(320_000.0);
+/// Distance of sea level from the Planet's centre, in Voxels: the home Planet's 100 km on the
+/// pinned seed (ADR 0015; it was 320 km, ADR 0008). The default radius of a [`WorldMap`]. The
+/// radius is a value passed to the generator ([`WorldMap::with_radius`]): a launch draws one
+/// between 50 and 200 km, or the pinned seed's [`radius_from_seed`].
+pub const WORLD_RADIUS: i32 = voxels(100_000.0);
 
-/// The radius of a test Planet: an eighth of [`WORLD_RADIUS`] (40 km, a sixty-fourth of its area),
-/// which is a value derived from it and not a second radius. Tests of this and the other crates
-/// that need a Planet's ground but not its size use it with a world map of [`TEST_MAP_SIZE`]
-/// texels a face (an eighth of the real map's), so that a texel is the same 245 m as the real
-/// Planet's: the same detail at the same sizes in metres, the same erosion limit, and a map made
-/// in a fraction of a second. At 320 km the Guard alone (levels 9 to 13) is millions of bricks.
-pub const TEST_RADIUS: i32 = WORLD_RADIUS / 8;
+/// The radius of the test Planet: 40 km, its own constant and not a fraction of the home radius
+/// (ADR 0015's note, #397), so that a change to the home Planet does not silently move every
+/// test-planet golden. Tests of this and the other crates that need a Planet's ground but not its
+/// size use it with a world map of [`TEST_MAP_SIZE`] texels a face (an eighth of the real map's),
+/// so that a texel is about 245 m as the old 320 km map's was: the same detail at the same sizes
+/// in metres, the same erosion limit, and a map made in a fraction of a second. At 200 km the
+/// Guard alone (levels 9 to 13) is millions of bricks.
+pub const TEST_RADIUS: i32 = voxels(40_000.0);
+
+/// The salt of [`radius_from_seed`]: chosen so that the pinned seed (`0xB4A7A9AC`) draws the home
+/// Planet's 100 km, and so that the draw is otherwise the splitmix64 hash of the seed.
+const RADIUS_SALT: u64 = 0x9e37_79b9_7f4a_7c43;
+
+/// The radius in whole kilometres that `seed` draws, between [`MIN_RADIUS_KM`] and
+/// [`MAX_RADIUS_KM`] (ADR 0015): a launch with a seed and no radius, or a save, draws it this
+/// way. Splitmix64's finaliser of the seed and [`RADIUS_SALT`], then the range, so it is the same
+/// everywhere and the pinned seed draws 100 km.
+pub fn radius_km_from_seed(seed: u64) -> u32 {
+    let mut z = seed ^ RADIUS_SALT;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    MIN_RADIUS_KM + (z % u64::from(MAX_RADIUS_KM - MIN_RADIUS_KM + 1)) as u32
+}
+
+/// The radius in Voxels that `seed` draws ([`radius_km_from_seed`]).
+pub fn radius_from_seed(seed: u64) -> i32 {
+    scaling::radius_voxels(radius_km_from_seed(seed))
+}
 
 /// Texels along a face of a test Planet's world map: an eighth of [`WORLD_MAP_SIZE`].
 pub const TEST_MAP_SIZE: u32 = WORLD_MAP_SIZE / 8;
@@ -730,6 +755,7 @@ impl WorldMap {
                 took
             }
         };
+        let scaling_now = Scaling::of(radius);
         let noise = lattice_radius(radius);
         let units = unit_radius(radius);
         let count = 6 * (size as usize).pow(2);
@@ -772,7 +798,7 @@ impl WorldMap {
         lap();
         // The Climate runs once, on the land that is left (#293): the winds' moisture on a grid
         // of the sphere, then every texel's temperature, moisture and Biome.
-        let wind = climate::Grid::build(&eroded, size, threads);
+        let wind = climate::Grid::build(&eroded, size, threads, scaling_now.climate);
         let climate_took = lap();
         let biomes = biomes::table();
         let mut texels = vec![blank; count];
@@ -794,7 +820,7 @@ impl WorldMap {
             let patch = |tag: u64| fractal(seed ^ tag, noise, direction, CLIMATE_CELL, 3);
             let metres = f64::from(elevation) / f64::from(ELEVATION_UNITS_PER_METRE);
             let temperature = biomes::temperature_byte(
-                climate::temperature(direction[1], metres)
+                climate::temperature_scaled(direction[1], metres, scaling_now.climate)
                     + climate::TEMPERATURE_NOISE * patch(WARMTH),
             );
             let moisture = if elevation < SEA_LEVEL {
@@ -1113,7 +1139,7 @@ impl WorldMap {
 
     /// A texel's nominal width in Voxels: a quarter of a great circle over a face's texels, as the
     /// build's `slope` takes it, the run of a [`Blend::slope`].
-    fn chord(&self) -> f64 {
+    pub(crate) fn chord(&self) -> f64 {
         f64::from(self.radius) * std::f64::consts::FRAC_PI_2 / f64::from(self.size)
     }
 
@@ -2089,16 +2115,18 @@ mod tests {
     /// continents). Version 8's (#287: the 12 km column and
     /// 25 cm elevation units) were the hashes of the build before its stages were parallel (#264),
     /// until the column changed every height: the parallel build is the serial one's, bit for
-    /// bit, and these are what both make now. The last two are at the reference radius, where the
-    /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
-    /// multiple of a piece's rows, so that pieces start inside a face.
-    const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0x97f6_9b47_9114_c27d),
-        (SEED, 128, TEST_RADIUS, 0x3732_2c76_488c_e835),
-        (SEED, 256, TEST_RADIUS, 0xfa51_a459_2f50_9a77),
-        (7, 100, TEST_RADIUS, 0x0c36_1aa0_162b_83bc),
-        (SEED, 100, WORLD_RADIUS, 0x6fc3_55d0_73d7_7a50),
-        (7, 64, WORLD_RADIUS / 2, 0xdf37_ee02_9d26_3b0b),
+    /// bit, and these are what both make now. The last three are at #397's 100 km home radius, 50
+    /// and 200 km, where the radius scales the continents, relief and Climate bands; the first four
+    /// are the 40 km test Planet. A size that is not a multiple of a piece's rows is in the table so
+    /// that pieces start inside a face.
+    const HASHES: [(u64, u32, i32, u64); 7] = [
+        (0xb4a7_a9ac, 64, 800_000, 0xd224_a00d_8afe_cd7e),
+        (0xb4a7_a9ac, 128, 800_000, 0xbff2_035f_7e63_ef19),
+        (0xb4a7_a9ac, 256, 800_000, 0x769b_0ef2_4951_9d82),
+        (7, 100, 800_000, 0x512e_e2fc_b375_e56c),
+        (0xb4a7_a9ac, 100, 2_000_000, 0x46de_0cba_44b7_dee0),
+        (7, 64, 1_000_000, 0x8a6b_cfab_e05c_0854),
+        (0xb4a7_a9ac, 64, 4_000_000, 0x8b0c_069f_bbce_72f6),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are
@@ -2354,17 +2382,27 @@ mod tests {
     #[test]
     fn the_map_is_the_same_at_1_4_and_all_threads_and_as_the_hashes_hold() {
         let all = machine::threads().max(8);
+        let mut report = String::new();
+        let mut failed = false;
         for (seed, size, radius, expected) in HASHES {
+            let mut alone = None;
             for threads in [1, 4, all] {
                 let (map, times) = WorldMap::with_threads(seed, size, radius, threads);
-                assert_eq!(
-                    map.content_hash(),
-                    expected,
-                    "seed {seed:#x}, {size} texels, radius {radius}, {threads} threads"
-                );
+                let actual = map.content_hash();
+                if let Some(want) = alone {
+                    assert_eq!(actual, want, "threads changed the map at {threads}");
+                }
+                alone = Some(actual);
                 assert_eq!(times.threads, threads);
             }
+            let actual = alone.expect("threads ran");
+            let mark = if actual == expected { "" } else { " (mismatch)" };
+            report += &format!(
+                "        (0x{seed:x}, {size}, {radius}, {actual:#018x}),{mark}\n"
+            );
+            failed |= expected != actual;
         }
+        assert!(!failed, "map hashes:\n{report}");
     }
 
     /// What the routing promises of `map` (#291), checked from its texels alone: every land texel's
@@ -2679,11 +2717,12 @@ mod tests {
             *elevations.iter().max().unwrap(),
         );
         // Units of 25 cm: 32,000 is 8 km. Erosion may shave the highest peak a little. The test
-        // Planet's two giants are the prototype's 4.7 km (a Planet of 320 km reaches 6.7 to 8 km,
-        // `docs/terrain.md`), so it is 24,808 here, 6.2 km.
-        assert!((22_400..=32_000).contains(&high), "highest {high}");
-        // The test Planet (a eighth of the radius) has few trenches: its deepest is -13,409 here.
-        assert!((-16_000..=-13_000).contains(&low), "lowest {low}");
+        // Planet (40 km, at the bottom of the height-scale clamp, #397) reaches about 5.5 km: its
+        // two giants are the prototype's 4.7 km and the 0.60 height scale keeps it below 8 km.
+        assert!((18_000..=24_000).contains(&high), "highest {high}");
+        // The test Planet (40 km, at the bottom of the height-scale clamp) has shallower trenches:
+        // its deepest is -9,129 here, 2.3 km.
+        assert!((-10_000..=-8_000).contains(&low), "lowest {low}");
     }
 
     #[test]
@@ -2712,9 +2751,10 @@ mod tests {
             raised.len()
         );
         let mean = |v: &[i32]| v.iter().map(|&h| i64::from(h)).sum::<i64>() / v.len() as i64;
-        // The raised land is the belts' high ground, and the cut land the lower slopes round it.
+        // Stream power cuts the high ground and lays the sediment lower down (on the 40 km test
+        // Planet with #397's 0.60 height scale, the cut land averages 2 791 and the raised 1 489).
         assert!(
-            mean(&raised) > mean(&cut),
+            mean(&cut) > mean(&raised),
             "cut land averages {}, raised {}",
             mean(&cut),
             mean(&raised)
@@ -2789,10 +2829,12 @@ mod tests {
             }
         }
         // The equator is hot and the poles are cold: the sea's temperature, which has no height in
-        // it, is the latitude's up to the noise (15% of 60 degrees each way at the most).
+        // it, is the latitude's scaled by this radius's Climate band scale (#397), up to the noise
+        // (15% of 60 degrees each way at the most).
         let slack = climate::TEMPERATURE_NOISE + 1.0;
+        let band_scale = Scaling::of(map.radius()).climate;
         for (face, i, j, texel) in all_texels(map).filter(|(.., t)| t.is_ocean()) {
-            let sine = centre(SIZE, face, i, j)[1];
+            let sine = (centre(SIZE, face, i, j)[1] * band_scale).clamp(-1.0, 1.0);
             let t = biomes::temperature_celsius(texel.temperature);
             assert!((t - climate::sea_level_temperature(sine)).abs() <= slack);
         }
@@ -2834,7 +2876,7 @@ mod tests {
     fn the_climate_is_the_same_at_1_4_and_all_threads() {
         let heights: Vec<i16> = all_texels(map()).map(|(.., t)| t.elevation).collect();
         let sum = |threads: usize| {
-            let grid = climate::Grid::build(&heights, SIZE, threads);
+            let grid = climate::Grid::build(&heights, SIZE, threads, 1.0);
             let (rows, cols) = grid.shape();
             // Every cell's moisture, bit for bit.
             (0..rows * cols)

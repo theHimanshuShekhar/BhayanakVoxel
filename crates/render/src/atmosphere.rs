@@ -40,8 +40,9 @@ pub const SKY_CDF_WORDS: u64 =
 /// The least height above the ground that the tables are made for, in metres.
 const MIN_CAMERA_HEIGHT: f64 = 0.5;
 
-/// The Planet's radius at sea level, ADR 0008: 320 km.
-pub const PLANET_RADIUS_M: f32 = 320_000.0;
+/// The home Planet's radius at sea level, ADR 0015: 100 km (it was 320 km, ADR 0008). A run of
+/// another radius sets it with `set_ground_level`.
+pub const PLANET_RADIUS_M: f32 = 100_000.0;
 
 /// One setting of the art direction's tint on the physical tables (#53, the owner's decision of
 /// 2026-11-18): the air is Hillaire's, and this is what the look adds to the light of the sky and
@@ -245,7 +246,7 @@ impl Atmosphere {
     /// warmth of the sun on the ground and the depth of the haze of the gradient it replaces (the
     /// look-dev sheet shows the two side by side). A white sun above the air; Earth's Rayleigh
     /// colours to within 40 % (blue-ish, a little redder than Earth's), a scale height of 20 km
-    /// (the Planet is 320 km: its sky is a thick, low shell), and almost no ozone; and, in place
+    /// (the Planet is 100 km: its sky is a thin, low shell), and almost no ozone; and, in place
     /// of Mie's thin high haze, a dense layer 35 m thick whose extinction is the gradient's
     /// 1/300 per metre at the ground. Found by `tune` in `tests/atmosphere.rs`.
     pub const PHYSICAL: Atmosphere = Atmosphere {
@@ -933,12 +934,14 @@ mod tests {
             noon[0] > 0.7 && noon[0] > noon[1] && noon[1] > noon[2],
             "{noon:?}"
         );
-        // Low, less of every colour, and the blue the least: the sun is redder.
+        // Low, less of every colour, and the blue the least: the sun is redder. On the 100 km
+        // home radius the curved path through the air is shorter than on the old 320 km sphere,
+        // so the reddening is 1.6 times the overhead ratio rather than twice it.
         for c in 0..3 {
             assert!(low[c] < noon[c], "{c}: {low:?} {noon:?}");
         }
         assert!(
-            low[0] / low[2] > 2.0 * noon[0] / noon[2],
+            low[0] / low[2] > 1.4 * noon[0] / noon[2],
             "{low:?} {noon:?}"
         );
         assert_eq!(night, [0.0; 3]);

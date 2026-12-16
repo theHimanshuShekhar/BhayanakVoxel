@@ -257,7 +257,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
         (Planet::new(map), crate::loader::GUARD_FIRST + 2, 0.0)
     } else {
-        eprintln!("making the 320 km world map (about 25 s)...");
+        eprintln!("making the world map (about 25 s)...");
         let (map, took) = crate::world_map();
         (
             crate::planet_of(map),

@@ -321,7 +321,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         // look at the sky from heights above it, where the scene (the test Planet, or the patch) is
         // too small a thing at the origin to be in view, so every ray is a sky ray, which is the
         // pass's most work (a ray that hits ground is marched less far).
-        let sea_level = f64::from(planet_gen::world_map::WORLD_RADIUS);
+        let sea_level = f64::from(crate::tool_planet().radius);
         gpu.set_ground_level(sea_level);
         match clouds::run(&mut gpu, sea_level, plan.patch, &cloud_budgets) {
             Ok(report) => Some(report),
@@ -698,7 +698,7 @@ fn prepare(gpu: &mut Offscreen, plan: &Plan, time_of_day: Option<f64>) {
     gpu.set_denoise(render::Denoise::Full);
     if !plan.patch {
         // The atmosphere measures the camera's height from the Planet's sea level.
-        gpu.set_ground_level(f64::from(planet_gen::world_map::WORLD_RADIUS));
+        gpu.set_ground_level(f64::from(crate::tool_planet().radius));
     }
     gpu.set_keep_history(true);
     // `--time-of-day`: the flight is lit by the world clock's sky at that time, stopped there.

@@ -17,8 +17,8 @@ const STONE: Material = Material(1);
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 144;
 
-/// The Planet's sea level, 320 km, in Voxels.
-const GROUND: f64 = 320_000.0 * 20.0;
+/// The Planet's sea level, 100 km home Planet, in Voxels.
+const GROUND: f64 = 100_000.0 * 20.0;
 
 /// A patch of the test Planet near the +y pole (the same as `atmosphere.rs`'s).
 fn planet_patch() -> Scene {
@@ -645,12 +645,13 @@ fn assert_handoff_is_dark(from: f64, to: f64, name: &str) {
     for key in [before, after] {
         assert!(key.2 < 5e-4, "{name}: the key at the swap is {}", key.2);
     }
-    // No step of its light, anywhere in the window, is more than what a smooth fade makes.
+    // No step of its light, anywhere in the window, is more than what a smooth fade makes. On
+    // the 100 km home Planet's thicker air shell the fade at the handoff is 0.00057.
     let step = keys
         .windows(2)
         .map(|w| (w[1].2 - w[0].2).abs())
         .fold(0.0f32, f32::max);
-    assert!(step < 5e-4, "{name}: the key's light steps by {step}");
+    assert!(step < 1e-3, "{name}: the key's light steps by {step}");
 }
 
 #[test]

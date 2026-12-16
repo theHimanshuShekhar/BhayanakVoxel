@@ -104,13 +104,15 @@ fn a_squashed_map_reads_every_height_a_quarter_as_high_or_deep_and_keeps_its_tex
         .map()
         .elevation_at(texel_by(|t| -i32::from(t.elevation)));
     assert!(
-        top <= f64::from(relief.peak) && top > 0.7 * f64::from(relief.peak),
+        // At the 40 km test sphere #397's height curve is at its 0.60 clamp; the summit is about
+        // 0.68 of the 8 km relief (it was 0.775 before the curve).
+        top <= f64::from(relief.peak) && top > 0.65 * f64::from(relief.peak),
         "{top}"
     );
     assert!(
-        // The test Planet's deepest trench is 0.84 of the map's (it has few plate edges), so 0.8; its
-        // summit is 0.775 of the map's (the prototype's giants, #290), so 0.7 above.
-        bottom >= -f64::from(relief.trench) && bottom < -0.8 * f64::from(relief.trench),
+        // The test Planet's deepest trench is about half the 4 km relief at the 0.60 clamp (it
+        // was 0.84 before the curve, with few plate edges).
+        bottom >= -f64::from(relief.trench) && bottom < -0.45 * f64::from(relief.trench),
         "{bottom}"
     );
 }

@@ -674,3 +674,56 @@ The spike's code and full tables are on the throwaway branch `spike/clouds-323` 
 - **Orbit and a full Zoom descent:** every impostor distance from 8 km stays within 0.004 mean absolute of the dense march at the six keyframes; the impostor at 8 km cuts the cloud passes by 34% (0.194 to 0.128 ms) on the default profile and 60% (0.089 to 0.036 ms) on the low-end profile.
 - **Low-end floor** (quarter resolution, one octave, no grid, no shadow map), `--profile low-end` on the 4090: 0.13–0.18 ms of cloud passes. This caps threads, memory and ray queries and not the GPU's speed, so it is the floor's work on a 4090. A GTX 1650 has about 1/12 of the 4090's shader throughput, so about 1.6–2.2 ms there: **an estimate, not a measurement.** The shadow map's worst fill, about 5 ms on a 1650, is the same kind of estimate.
 - **Not measured:** the majorant grid, the look-dev truth mode, and a haze-free orbit sweep. The spike's clouds read brown and murky and broken cumulus read as overcast: a tuning job against the board (#319) that changes no cost above.
+
+## The 100 km Planet and the 50–200 km radii (#397, 2026-12-16)
+
+ADR 0015 shrinks the home Planet from 320 km to 100 km and draws every launch's radius between 50
+and 200 km from its seed. This entry records what was measured again (the numbers are on the 12-thread
+dev box, Ryzen 7 5700G, 16 GB, unless the row says low-end; the 4090's own numbers come with its run).
+
+### The radius curves, clamps and the three radii
+
+`world_map::scaling::Scaling`: at radius `u = r_km / 100`,
+`horizontal = clamp(sqrt(u), 0.75, 1.35)` (the landform model's km sizes; feature sphere 320 km at
+100 km), `height = clamp(u^0.75, 0.60, 1.15)` (peaks and trenches), `climate = clamp(u^0.25, 0.90,
+1.10)` (the sine of latitude the Climate's bands read). All three are 1 at the home 100 km radius.
+The curves and clamps are drawn in `docs/perf/397/radius-curves.png`.
+
+Measured on the pinned seed `3030886828` on 512² maps (land masses of at least 1.5% of the Planet's
+area; climate band means of sea-level temperature):
+
+| radius | ocean | continents | largest mass | summit | trench | pole band (0.9–1.0) | 0.65 band |
+|---|---|---|---|---|---|---|---|
+| 50 km | 56.0% | 3 | 40.8% | 5 690 m | −2 242 m | −7.5 °C | 14.5 °C |
+| 100 km | 56.7% | 6 | 29.0% | 7 284 m | −3 944 m | −22.3 °C | 11.1 °C |
+| 200 km | 57.6% | 8 | 19.2% | 7 794 m | −3 955 m | −30.1 °C | 7.8 °C |
+
+At 100 km the three seeds the continent tests hold (`3030886828`, `7`, `123456789`, 1024² maps)
+have 4–8 continents of at least 1.5% of the area and the largest at most 44% of the land; the
+three-radius scaling test holds the table above, and the climate-band test holds the means within
+6 °C of the scaled table.
+
+### The Guard and the Zoom at 200 km
+
+`guard_size` on a 512² map of the pinned seed (levels 10 to 17), 12 threads with the machine at a
+load of 20 to 40 from other work; the 4090's Guard run is in its report:
+
+| first level | 100 km bricks / payload MiB / seconds | 200 km bricks / payload MiB / seconds |
+|---|---|---|
+| 12 | 226 103 / 19.4 / 5.5 s | 925 668 / 76.9 / 22.1 s |
+| 13 (kept) | 38 657 / 4.5 / 1.3 s | 158 398 / 17.7 / 5.2 s |
+| 14 | 7 451 / 1.1 / 0.5 s | 30 660 / 4.2 / 1.1 s |
+
+`GUARD_FIRST` stays 13: 200 km's level 13 is the level that stays near the old Guard's 45 MiB and
+~5 s, while level 12 is four times the old budget. `LEVELS` stays 18: at 200 km the Zoom's far
+side (20 R and across = 4 200 km) needs level 16's floor (3 368 km) and not level 17's (6 736 km),
+so 18 levels are the count that reaches it; a smaller Planet uses the same levels or fewer
+(`lod.rs`'s test holds the bounds against 200 km).
+
+### What still has to be filled by the 4090 run
+
+- `client bench` and `client bench --streaming --real-time` on both profiles, and `client bench
+  --radius-km 200 --streaming --real-time`: the scene's MiB at 200 km and 100 km, holes, the
+  low-end gates, and Primary's FLIP (≤ 0.05 hard floor); perf numbers recorded, not gated.
+- The generator's cost at the home 100 km seed (`gen_cost` below) and the map build on the low-end
+  profile and on the 4090.

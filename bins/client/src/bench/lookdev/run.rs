@@ -665,11 +665,11 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     let ground_level = if options.short {
         f64::from(TEST_RADIUS)
     } else {
-        f64::from(planet_gen::world_map::WORLD_RADIUS)
+        f64::from(crate::tool_planet().radius)
     };
     let (planet, guard_first, shots): (Planet, usize, Vec<usize>) = if options.short {
-        // The shots' places are those of the 320 km Planet. On the test one they are in empty
-        // space, which is enough to run every step of the render.
+        // The shots' places are those of the home 100 km Planet. On the test one they are in
+        // empty space, which is enough to run every step of the render.
         let descent = SHOTS.iter().position(|s| s.name == "dark descent").unwrap();
         (
             Planet::new(WorldMap::with_radius(
@@ -681,7 +681,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             vec![0, descent],
         )
     } else {
-        eprintln!("making the 320 km world map (about 25 s)...");
+        eprintln!("making the world map (about 25 s)...");
         let planet = crate::planet_of(crate::world_map().0);
         let first = crate::loader::GUARD_FIRST;
         (planet, first, (0..SHOTS.len()).collect())
@@ -1706,7 +1706,7 @@ mod tests {
         }
     }
 
-    /// The shot list's places are those of the 320 km Planet, which a test does not build (25 s):
+    /// The shot list's places are those of the home 100 km Planet, which a test does not build (25 s):
     /// the smoke test draws them on the test Planet, where they are empty space, which is enough
     /// to run every step. What it holds is that every file the sheet names is a PNG of the size
     /// asked for, in a folder for each shot, nine Reference combinations and a Primary for each,

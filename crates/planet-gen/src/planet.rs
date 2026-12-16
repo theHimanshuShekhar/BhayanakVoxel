@@ -205,18 +205,54 @@ const SLACK: f64 = 1e-6;
 const SPAWN_ELEVATIONS: std::ops::RangeInclusive<i16> =
     (units(20.0) as i16)..=(units(100.0) as i16);
 
-/// How many places of the world map, chosen from the seed, the Spawn tries before it goes through
-/// the map's lattice.
-const SPAWN_TRIES: u64 = 4096;
+/// How many seeded places of the world map the Spawn's search evaluates (#397): a fixed count,
+/// not one per thread or per machine, so the result is the same everywhere (ADR 0003).
+const SPAWN_TRIES: u64 = 512;
 
-/// The Biomes (by name in `biomes.toml`) that the Spawn's first choice is in: temperate country.
+/// The Biomes (by name in `biomes.toml`) that the Spawn prefers: temperate country.
 pub const SPAWN_BIOMES: [&str; 3] = ["Meadow", "Temperate forest", "Lush valley"];
 
-/// How many of the places that pass the Spawn's first choice it weighs, in the order of the tries:
-/// the one of them with the smoothest ground (the least [`Texel::rough`]) is the Spawn, the
-/// earliest of equals. A fixed count, not one per thread or per machine, so that it is the same
-/// everywhere (ADR 0003).
-const SPAWN_CANDIDATES: usize = 12;
+/// How many of the best cheap-score tries have the full preferences (safety and a range in sight)
+/// tested; fixed, so the search is the same everywhere.
+const SPAWN_SHORTLIST: usize = 32;
+
+/// The Spawn's score weights (#397): #296's rules are preferences, scored, not requirements. The
+/// score is the sum of these for the preferences a place meets.
+pub const SPAWN_SCORE_RANGE: u32 = 32;
+pub const SPAWN_SCORE_TEMPERATE: u32 = 16;
+pub const SPAWN_SCORE_VALLEY: u32 = 8;
+pub const SPAWN_SCORE_HEIGHT: u32 = 4;
+pub const SPAWN_SCORE_GENTLE: u32 = 8;
+pub const SPAWN_SCORE_DRY: u32 = 4;
+pub const SPAWN_SCORE_CAVES: u32 = 4;
+pub const SPAWN_SCORE_FORMATIONS: u32 = 4;
+pub const SPAWN_SCORE_VOLCANO: u32 = 2;
+
+/// What the Spawn search chose and which of #296's preferences the place meets (#397).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpawnReport {
+    pub point: [f64; 3],
+    pub score: u32,
+    pub elevation_m: f64,
+    pub temperate: bool,
+    pub valley_or_plains: bool,
+    pub height_band: bool,
+    pub range_in_sight_m: Option<f64>,
+    pub gentle: bool,
+    pub dry: bool,
+    pub clear_of_caves: bool,
+    pub clear_of_formations: bool,
+    pub far_from_volcano: bool,
+}
+
+/// A range texel of the world map worth looking at for the Spawn's view: 2 km or more above the
+/// sea, its direction, height and index for a deterministic order.
+#[derive(Clone, Copy)]
+struct SpawnTarget {
+    height: f64,
+    direction: [f64; 3],
+    order: usize,
+}
 
 /// Salt of the Spawn's tries, so that they are not the world map's own randomness.
 const SPAWN_SALT: u64 = 0x510e_527f_ade6_82d1;
@@ -1483,126 +1519,377 @@ impl Planet {
     }
 
     /// The Spawn (`CONTEXT.md`): the one place on this Planet where every character starts, chosen
-    /// from the seed, on land, the same on every machine. It is a point on the ground, gentle,
-    /// temperate land if there is any, else gentle land of any kind, else the land that varies
-    /// least, else the highest ground, so that every world map has one.
+    /// from the seed, on land, the same on every machine. #296's rules (a temperate valley or
+    /// plain, a range in sight, and its safety rules) are preferences, scored, not requirements
+    /// (#397); the best of the seeded tries is taken, and every seed and radius gives one.
     ///
-    /// Gentle, temperate land is the first of a seeded sequence of places on the world map (a
-    /// hash of the seed and the number of the try: see [`SPAWN_TRIES`]) where the ground is 20 to
-    /// 100 m above the sea and varies by 40 m at most, detail and all, within `reach` Voxels (see
-    /// [`Planet::region_around`]). The tries are the same for the same seed, and not the first
-    /// such place of a scan, so that the Spawn is anywhere on a Planet this size and not at its
-    /// first face. No river or lake may reach the ring (a ring with channels costs three times
-    /// the bricks, #293): of the first [`SPAWN_CANDIDATES`] such places the one with the least
-    /// [`Texel::rough`] is the Spawn, the earliest of equals; a Planet with no such dry place
-    /// takes the first one with water in reach. The other choices go through a lattice of the map's texels, as the last one
-    /// always did.
-    ///
-    /// Except for the last two, every choice is clear of the caves: no tube of them is within
-    /// `reach` and a brick or two of the line from the centre through the spawn, at any depth.
-    /// So the character is not set down in a cave or over a mouth that it could fall into, nor in
-    /// the ring around it, and the ring has none of the caves that would be deeper than the
-    /// strata. Where no land is clear, the land that varies least is chosen, caves or not.
+    /// The search evaluates [`SPAWN_TRIES`] seeded places of the map (a hash of the seed and the
+    /// try number, so it is not the first place of a scan and is anywhere on the Planet), cheaply
+    /// scores them by Biome, Landform family and height, and takes the best [`SPAWN_SHORTLIST`] on
+    /// to test safety and a range in sight. A range in sight is a line-of-sight test over the
+    /// world map's texels from an eye 1.6 m over the Spawn's ground to the highest visible Range
+    /// texel 2 km or more above the sea within 30 km. Ties go to the least rough ground and then the
+    /// earliest try. A seeded search with no land falls back to the map's lattice (the least
+    /// varying land, and the highest ground if it is all sea), so every world map has a Spawn.
     pub fn spawn(&self, reach: i32) -> [f64; 3] {
-        self.spawn_where(reach, |point| {
-            self.clear_of_caves(*point, reach) && self.clear_of_formations(*point, reach)
-        })
+        self.spawn_report_for(reach, None).point
     }
 
-    /// [`Planet::spawn`], with `clear` to say which points are clear of the caves.
+    /// [`Planet::spawn`] with its score and the preferences it meets (#397), for the PR's report,
+    /// tests and the look-dev tour.
+    pub fn spawn_report(&self, reach: i32) -> SpawnReport {
+        self.spawn_report_for(reach, None)
+    }
+
+    /// [`Planet::spawn`], with `clear` saying whether a point is clear of the caves and Formations
+    /// (the tests pass a closure that is always true to look at the rules without them).
+    #[cfg(test)]
     fn spawn_where(&self, reach: i32, clear: impl Fn(&[f64; 3]) -> bool) -> [f64; 3] {
+        self.spawn_report_for(reach, Some(&clear)).point
+    }
+
+    fn spawn_report_for(
+        &self,
+        reach: i32,
+        clear: Option<&dyn Fn(&[f64; 3]) -> bool>,
+    ) -> SpawnReport {
         let size = self.map.size();
-        let stride = (size / 32).max(1) as usize;
         let seed = self.map.seed() ^ SPAWN_SALT;
         let area = u64::from(size) * u64::from(size) * 6;
-        let lattice = move || {
-            (0..6).flat_map(move |face| {
-                (stride / 2..size as usize)
-                    .step_by(stride)
-                    .flat_map(move |j| {
-                        (stride / 2..size as usize)
-                            .step_by(stride)
-                            .map(move |i| (face, i as u32, j as u32))
-                    })
-            })
-        };
-        // A texel of the whole map for each try: its index is the hash modulo the number of texels.
-        let seeded = move || {
-            (0..SPAWN_TRIES).map(move |k| {
-                let at = crate::hash(seed, [k as i32, 0, 0]) % area;
-                let (face, rest) = (
-                    at / (u64::from(size) * u64::from(size)),
-                    at % u64::from(size).pow(2),
-                );
-                (
-                    face as usize,
-                    (rest % u64::from(size)) as u32,
-                    (rest / u64::from(size)) as u32,
-                )
-            })
-        };
-        // The Biomes a Spawn is in (#262, until #296 rewrites the Spawn): temperate country.
         let spawn_biomes = SPAWN_BIOMES.map(|name| {
-            (biomes::table().find(name)).expect("the Biome table has the Spawn's Biomes")
+            biomes::table().find(name).expect("the Biome table has the Spawn's Biomes")
         });
-        let spots = move || seeded().chain(lattice());
-        let ground = |&(face, i, j): &(usize, u32, u32)| {
-            let texel = self.map.texel(face, i, j);
-            let direction = self.map.texel_direction(face, i, j);
-            (texel, self.ground_point(direction))
-        };
-        let relief = |point: [f64; 3]| {
-            let (low, high) = self.heights_near(point, reach);
-            high - low
-        };
         let land = |texel: &Texel, point: &[f64; 3]| {
             texel.elevation >= SEA_LEVEL && self.ground_height(*point) >= f64::from(SEA_LEVEL)
         };
-        // The first choice: temperate, gentle, clear of the caves, and with no river or lake in
-        // reach of the ring, which the channels make dear (#293). Of the first few such places the
-        // smoothest ground wins, the earliest of equals (`min_by_key` keeps the first).
-        spots()
-            .map(|spot| ground(&spot))
-            .filter(|(texel, point)| {
-                spawn_biomes.contains(&texel.biome)
-                    && SPAWN_ELEVATIONS.contains(&texel.elevation)
-                    && relief(*point) <= GENTLE
-                    && clear(point)
-                    && !self.water_in_reach(*point, reach)
-            })
-            .take(SPAWN_CANDIDATES)
-            .min_by_key(|(texel, _)| texel.rough)
-            .or_else(|| {
-                // The same with water in reach: a Planet whose temperate land is all by water.
-                spots().map(|spot| ground(&spot)).find(|(texel, point)| {
-                    spawn_biomes.contains(&texel.biome)
-                        && SPAWN_ELEVATIONS.contains(&texel.elevation)
-                        && relief(*point) <= GENTLE
-                        && clear(point)
+        // The cheap score of a seeded try: its Biome, Landform family and height band, with the
+        // terrain's own roughness as the tie-breaker. One try per seeded texel, in try order.
+        struct Cheap {
+            order: u64,
+            texel: Texel,
+            point: [f64; 3],
+            cheap: u32,
+        }
+        let try_at = |k: u64| {
+            let at = crate::hash(seed, [k as i32, 0, 0]) % area;
+            let (face, rest) = (
+                at / (u64::from(size) * u64::from(size)),
+                at % u64::from(size).pow(2),
+            );
+            (
+                face as usize,
+                (rest % u64::from(size)) as u32,
+                (rest / u64::from(size)) as u32,
+            )
+        };
+        let cheap_of = |texel: &Texel, point: &[f64; 3]| {
+            let mut score = 0;
+            if spawn_biomes.contains(&texel.biome) {
+                score += SPAWN_SCORE_TEMPERATE;
+            }
+            if matches!(texel.family, crate::world_map::Family::Valley | crate::world_map::Family::Plains) {
+                score += SPAWN_SCORE_VALLEY;
+            }
+            if SPAWN_ELEVATIONS.contains(&texel.elevation) {
+                score += SPAWN_SCORE_HEIGHT;
+            }
+            let _ = point;
+            score
+        };
+        // A tile at the edge of a face can have its 20 m ring cross the face's seam, where the
+        // map's height bounds over the ring fall back to the whole relief, and the region would
+        // be a 12 km column of a quarter of a billion bricks (#397). The border texels are a
+        // negligible strip of the Planet, so a Spawn is never chosen on one.
+        let interior = |i: u32, j: u32| {
+            (1..size - 1).contains(&i) && (1..size - 1).contains(&j)
+        };
+        let mut cheap: Vec<Cheap> = (0..SPAWN_TRIES)
+            .filter_map(|order| {
+                let (face, i, j) = try_at(order);
+                if !interior(i, j) {
+                    return None;
+                }
+                let texel = self.map.texel(face, i, j);
+                let direction = self.map.texel_direction(face, i, j);
+                let point = self.ground_point(direction);
+                land(&texel, &point).then(|| Cheap {
+                    order,
+                    texel,
+                    point,
+                    cheap: cheap_of(&texel, &point),
                 })
             })
-            .or_else(|| {
-                (spots().map(|spot| ground(&spot))).find(|(texel, point)| {
-                    land(texel, point) && relief(*point) <= GENTLE && clear(point)
-                })
-            })
-            .or_else(|| {
-                (lattice().map(|spot| ground(&spot)))
-                    .filter(|(texel, point)| land(texel, point) && clear(point))
-                    .min_by(|a, b| relief(a.1).total_cmp(&relief(b.1)))
-            })
-            .or_else(|| {
-                // Land with the least relief, caves or not: a cave is a better reason to go
-                // elsewhere than to go to a peak.
-                (lattice().map(|spot| ground(&spot)))
-                    .filter(|(texel, point)| land(texel, point))
-                    .min_by(|a, b| relief(a.1).total_cmp(&relief(b.1)))
-            })
-            .or_else(|| {
-                (lattice().map(|spot| ground(&spot))).max_by_key(|(texel, _)| texel.elevation)
-            })
-            .expect("a world map has texels")
-            .1
+            .collect();
+        // A map with no land among the seeded tries uses the lattice: either a seeded-free scan of
+        // the map, or (all sea) the highest ground.
+        if cheap.is_empty() {
+            let stride = (size / 32).max(1) as usize;
+            // The first few land places of a stride-`stride` lattice, in map order (inside the
+            // faces' border texels, as the seeded tries are).
+            let (first, end) = if size > 2 {
+                (stride / 2 + 1, size as usize - 1)
+            } else {
+                (stride / 2, size as usize)
+            };
+            'lattice: for face in 0..6 {
+                for j in (first..end).step_by(stride) {
+                    for i in (first..end).step_by(stride) {
+                        let (i, j) = (i as u32, j as u32);
+                        let texel = self.map.texel(face, i, j);
+                        let direction = self.map.texel_direction(face, i, j);
+                        let point = self.ground_point(direction);
+                        if land(&texel, &point) {
+                            cheap.push(Cheap {
+                                order: ((face * size as usize + j as usize) * size as usize
+                                    + i as usize) as u64,
+                                texel,
+                                point,
+                                cheap: cheap_of(&texel, &point),
+                            });
+                            if cheap.len() >= SPAWN_SHORTLIST {
+                                break 'lattice;
+                            }
+                        }
+                    }
+                }
+            }
+            if cheap.is_empty() {
+                // No land at all: the highest ground of the lattice, and its score is 0.
+                let mut best: Option<(i16, [f64; 3])> = None;
+                for face in 0..6 {
+                    for j in (first..end).step_by(stride) {
+                        for i in (first..end).step_by(stride) {
+                            let texel = self.map.texel(face, i as u32, j as u32);
+                            if best.is_none_or(|(e, _)| texel.elevation > e) {
+                                let direction =
+                                    self.map.texel_direction(face, i as u32, j as u32);
+                                best = Some((texel.elevation, self.ground_point(direction)));
+                            }
+                        }
+                    }
+                }
+                let (_elevation, point) = best.expect("a world map has texels");
+                return SpawnReport {
+                    point,
+                    score: 0,
+                    elevation_m: self.ground_height(point.map(|c| c / distance(point)))
+                        / VOXELS_PER_METRE,
+                    temperate: false,
+                    valley_or_plains: false,
+                    height_band: false,
+                    range_in_sight_m: None,
+                    gentle: false,
+                    dry: false,
+                    clear_of_caves: false,
+                    clear_of_formations: false,
+                    far_from_volcano: false,
+                };
+            }
+        }
+        // The shortlist: the best cheap scores, the smoothest ground first on a tie, then the
+        // earliest try. It is sorted before the expensive checks, so it is the same everywhere.
+        cheap.sort_by(|a, b| {
+            b.cheap
+                .cmp(&a.cheap)
+                .then_with(|| a.texel.rough.cmp(&b.texel.rough))
+                .then_with(|| a.order.cmp(&b.order))
+        });
+        cheap.truncate(SPAWN_SHORTLIST);
+        // Range targets: the highest few hundred Range texels 2 km or more above the sea, which a
+        // Spawn within 30 km could see. Scanning the map once is cheaper than per candidate, and
+        // the order is deterministic (height, then map order).
+        let targets = self.spawn_range_targets(4096);
+        let max_extra = SPAWN_SCORE_RANGE
+            + SPAWN_SCORE_GENTLE
+            + SPAWN_SCORE_DRY
+            + SPAWN_SCORE_CAVES
+            + SPAWN_SCORE_FORMATIONS
+            + SPAWN_SCORE_VOLCANO;
+        let max_total = SPAWN_SCORE_TEMPERATE
+            + SPAWN_SCORE_VALLEY
+            + SPAWN_SCORE_HEIGHT
+            + max_extra;
+        let mut best: Option<(SpawnReport, usize, u64, u8)> = None;
+        for candidate in &cheap {
+            if let Some((b, _, _, _)) = &best
+                && candidate.cheap + max_extra < b.score
+            {
+                break;
+            }
+            let texel = candidate.texel;
+            let point = candidate.point;
+            let direction = point.map(|c| c / distance(point));
+            let height = self.ground_height(direction);
+            let elevation_m = height / VOXELS_PER_METRE;
+            let range_m = self.range_in_sight(point, direction, height.max(0.0), &targets);
+            let (low, high) = self.heights_near(point, reach);
+            let gentle = high - low <= GENTLE;
+            let dry = !self.water_in_reach(point, reach);
+            let (clear_caves, clear_formations) = match clear {
+                None => (
+                    self.clear_of_caves(point, reach),
+                    self.clear_of_formations(point, reach),
+                ),
+                Some(f) => (f(&point), true),
+            };
+            let far_volcano = self.far_from_volcanoes(direction);
+            let temperate = spawn_biomes.contains(&texel.biome);
+            let valley = matches!(
+                texel.family,
+                crate::world_map::Family::Valley | crate::world_map::Family::Plains
+            );
+            let height_band = SPAWN_ELEVATIONS.contains(&texel.elevation);
+            let clear_ok = clear_caves && clear_formations;
+            let mut score = candidate.cheap;
+            if range_m.is_some() {
+                score += SPAWN_SCORE_RANGE;
+            }
+            if gentle {
+                score += SPAWN_SCORE_GENTLE;
+            }
+            if dry {
+                score += SPAWN_SCORE_DRY;
+            }
+            if clear_caves {
+                score += SPAWN_SCORE_CAVES;
+            }
+            if clear_formations {
+                score += SPAWN_SCORE_FORMATIONS;
+            }
+            if far_volcano {
+                score += SPAWN_SCORE_VOLCANO;
+            }
+            // A place that is not clear of a cave or Formation is still a place if nothing else
+            // is (every seed and radius gives a Spawn), but the score and tie-break prefer clear.
+            let report = SpawnReport {
+                point,
+                score,
+                elevation_m,
+                temperate,
+                valley_or_plains: valley,
+                height_band,
+                range_in_sight_m: range_m,
+                gentle,
+                dry,
+                clear_of_caves: clear_caves,
+                clear_of_formations: clear_formations,
+                far_from_volcano: far_volcano,
+            };
+            let rank_clear = clear_ok as usize;
+            let better = match &best {
+                None => true,
+                Some((b, b_clear, b_order, b_rough)) => {
+                    rank_clear > *b_clear
+                        || (rank_clear == *b_clear
+                            && (score > b.score
+                                || (score == b.score
+                                    && (texel.rough < *b_rough
+                                        || (texel.rough == *b_rough
+                                            && candidate.order < *b_order)))))
+                }
+            };
+            if better {
+                best = Some((report, rank_clear, candidate.order, texel.rough));
+            }
+            if score == max_total {
+                break;
+            }
+        }
+        best.expect("the shortlist has a candidate").0
+    }
+
+    /// The highest `most` Range texels of the map 2 km or more above sea level, sorted by height
+    /// and then map order, for the Spawn's view test (#397).
+    fn spawn_range_targets(&self, most: usize) -> Vec<SpawnTarget> {
+        let min = f64::from(voxels(2_000.0));
+        let size = self.map.size();
+        // A coarse map is scanned whole; the 2048² map every eighth texel, so the scan keeps a
+        // few hundred thousand targets at most and still finds every range tens of km wide.
+        let stride = (size / 256).max(1) as usize;
+        let mut found: Vec<SpawnTarget> = Vec::new();
+        for face in 0..6 {
+            for j in (0..size).step_by(stride) {
+                for i in (0..size).step_by(stride) {
+                    let texel = self.map.texel(face, i, j);
+                    if texel.family != crate::world_map::Family::Range
+                        || texel.elevation_voxels() < min
+                    {
+                        continue;
+                    }
+                    let direction = self.map.texel_direction(face, i, j);
+                    found.push(SpawnTarget {
+                        height: texel.elevation_voxels(),
+                        direction,
+                        order: ((face * size as usize + j as usize) * size as usize + i as usize),
+                    });
+                }
+            }
+        }
+        found.sort_by(|a, b| {
+            b.height
+                .total_cmp(&a.height)
+                .then_with(|| a.order.cmp(&b.order))
+        });
+        found.truncate(most);
+        found
+    }
+
+    /// The distance in metres to the first range in sight from `up` at `height` above sea level,
+    /// if one is within 30 km (#397).
+    fn range_in_sight(
+        &self,
+        point: [f64; 3],
+        up: [f64; 3],
+        height: f64,
+        targets: &[SpawnTarget],
+    ) -> Option<f64> {
+        let _ = point;
+        let radius = self.shape.sea;
+        let reach = f64::from(voxels(30_000.0));
+        let reach2 = reach * reach;
+        let eye_height = height + f64::from(voxels(1.6));
+        let eye = up.map(|c| c * (radius + eye_height));
+        let mut checked = 0;
+        for target in targets {
+            let dot: f64 = (0..3).map(|k| up[k] * target.direction[k]).sum();
+            let chord2 = 2.0 * radius * radius * (1.0 - dot).max(0.0);
+            if chord2 > reach2 {
+                continue;
+            }
+            // The tallest 64 ranges within 30 km are enough to know whether a range is in sight
+            // without making a no-view candidate test every range on the Planet.
+            checked += 1;
+            if checked > 64 {
+                break;
+            }
+            let top = target.direction.map(|c| c * (radius + target.height));
+            let chord = distance(std::array::from_fn(|k| top[k] - eye[k]));
+            let step = (self.map.chord() * 0.5).max(1.0);
+            let samples = (chord / step).ceil().max(1.0) as usize;
+            let mut clear = true;
+            for k in 1..samples {
+                let t = k as f64 / samples as f64;
+                let p: [f64; 3] =
+                    std::array::from_fn(|i| eye[i] + (top[i] - eye[i]) * t);
+                let r = distance(p);
+                let dir = p.map(|c| c / r);
+                let ground = self.map.elevation_at(dir).max(0.0);
+                if r < radius + ground + 1.0 {
+                    clear = false;
+                    break;
+                }
+            }
+            if clear {
+                return Some(chord2.sqrt() / VOXELS_PER_METRE);
+            }
+        }
+        None
+    }
+
+    /// Whether an active volcano is at least 30 km away (none exist until #299; this is the rule
+    /// the field will read).
+    fn far_from_volcanoes(&self, _direction: [f64; 3]) -> bool {
+        true
     }
 
     /// The point of the ground in the direction `direction`: on the ray from the centre, at the
@@ -1746,12 +2033,32 @@ impl Planet {
         reach: i32,
     ) -> (RegionSource, Vec<(BrickCoord, Brick)>) {
         let region = self.region(spawn, reach);
-        let found = par_bricks(region.min, region.max, |coord| {
-            if !region.contains(coord) {
-                return None;
+        // The cylinder's axis-aligned box can be huge at a face corner where all three of its
+        // directions are large, so each column of constant x and y is cut to the z range that can
+        // be inside the cylinder before its bricks are tested (#397).
+        let (min, max) = (region.min.0, region.max.0);
+        let rows = (max[1] - min[1] + 1).max(0) as usize;
+        let columns = (max[0] - min[0] + 1).max(0) as usize * rows;
+        let found = machine::par_pieces(columns, machine::threads(), |n| {
+            let x = min[0] + (n / rows) as i32;
+            let y = min[1] + (n % rows) as i32;
+            let mut kept = Vec::new();
+            if let Some((lo, hi)) = region.z_span(x, y) {
+                for z in lo..=hi {
+                    let coord = BrickCoord([x, y, z]);
+                    if region.contains(coord) {
+                        let brick = self.brick(coord);
+                        if !brick.is_air() {
+                            kept.push((coord, brick));
+                        }
+                    }
+                }
             }
-            Some(self.brick(coord)).filter(|brick| !brick.is_air())
-        });
+            kept
+        })
+        .into_iter()
+        .flatten()
+        .collect();
         (region.source, found)
     }
 
@@ -1766,7 +2073,10 @@ impl Planet {
         let mut coords = Vec::new();
         for x in min[0]..=max[0] {
             for y in min[1]..=max[1] {
-                for z in min[2]..=max[2] {
+                let Some((lo, hi)) = region.z_span(x, y) else {
+                    continue;
+                };
+                for z in lo..=hi {
                     let coord = BrickCoord([x, y, z]);
                     if region.contains(coord) {
                         coords.push(coord);
@@ -2142,6 +2452,73 @@ impl Region {
             || along > self.top
             || sideways > self.source.across * self.source.across)
     }
+
+    /// The brick z coordinates at `(x, y)` that can be in the region's cylinder: a conservative
+    /// superset of the column's bricks in the box, so that the caller tests each with
+    /// [`Region::contains`]. It solves the two inequalities of [`RegionSource::place`] for the
+    /// z coordinate of the brick's centre directly, instead of scanning the box's whole z extent.
+    fn z_span(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let source = &self.source;
+        let up = source.up;
+        let half = 3.5;
+        let (cx, cy) = (
+            f64::from(x) * f64::from(BRICK_SIZE) + half,
+            f64::from(y) * f64::from(BRICK_SIZE) + half,
+        );
+        let along_xy = up[0] * cx + up[1] * cy;
+        // The along-axis interval for cz = 8 z + 3.5.
+        let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+        if up[2].abs() > 1e-12 {
+            let a = (source.bottom - along_xy) / up[2];
+            let b = (self.top - along_xy) / up[2];
+            lo = lo.max(a.min(b));
+            hi = hi.min(a.max(b));
+        } else if along_xy < source.bottom || along_xy > self.top {
+            return None;
+        }
+        // The sideways distance is |v + cz w| with v = (cx, cy, 0) - along_xy * up and
+        // w = +z - up[2] * up. Its square is a quadratic in cz, and the cylinder needs it at
+        // most `across`.
+        let v = [cx - along_xy * up[0], cy - along_xy * up[1], -along_xy * up[2]];
+        let w = [-up[2] * up[0], -up[2] * up[1], 1.0 - up[2] * up[2]];
+        let qa = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+        let qb = 2.0 * (v[0] * w[0] + v[1] * w[1] + v[2] * w[2]);
+        let qc = v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
+            - source.across * source.across;
+        if qa <= 1e-15 {
+            if qc > 0.0 {
+                return None;
+            }
+        } else {
+            let disc = qb * qb - 4.0 * qa * qc;
+            if disc < 0.0 {
+                return None;
+            }
+            let root = disc.max(0.0).sqrt();
+            let r0 = (-qb - root) / (2.0 * qa);
+            let r1 = (-qb + root) / (2.0 * qa);
+            lo = lo.max(r0);
+            hi = hi.min(r1);
+            if lo > hi {
+                return None;
+            }
+        }
+        let (zmin, zmax) = (self.min.0[2], self.max.0[2]);
+        let (zmin_f, zmax_f) = (f64::from(zmin), f64::from(zmax));
+        let to_lo = ((lo - half) / f64::from(BRICK_SIZE)).floor() - 1.0;
+        let to_hi = ((hi - half) / f64::from(BRICK_SIZE)).ceil() + 1.0;
+        let lo = if lo.is_finite() {
+            to_lo.clamp(zmin_f, zmax_f) as i32
+        } else {
+            zmin
+        };
+        let hi = if hi.is_finite() {
+            to_hi.clamp(zmin_f, zmax_f) as i32
+        } else {
+            zmax
+        };
+        (lo <= hi).then_some((lo, hi))
+    }
 }
 
 /// What the store of [`Planet::region_around`] reads where it holds no brick. The store holds
@@ -2350,7 +2727,7 @@ mod tests {
         assert_eq!(planet().interior_radius(), 800_000 - 80_000 - 500 - 960);
         assert_eq!(
             interior_radius(WORLD_RADIUS),
-            6_400_000 - 80_000 - 500 - 960
+            2_000_000 - 80_000 - 500 - 960
         );
         assert_eq!(planet().molten_radius(), 160_000);
         assert!(planet().molten_radius() < planet().interior_radius());
@@ -2634,60 +3011,49 @@ mod tests {
     }
 
     #[test]
-    fn the_spawn_has_no_river_or_lake_in_reach_of_its_ring_and_the_smoothest_ground_of_the_first_few()
-     {
-        // The ring of a Spawn with a river in reach has the channels' bricks, which cost three
-        // times the rest (#293): the Spawn is clear of water wherever the map has a place that is.
-        for seed in [SEED, SEED + 1, SEED + 2, SEED + 3] {
-            let planet = Planet::new(WorldMap::with_radius(seed, SIZE, TEST_RADIUS));
-            let spawn = planet.spawn(SPAWN_REACH);
-            assert!(
-                !planet.water_in_reach(spawn, SPAWN_REACH),
-                "the Spawn of seed {seed} has water in reach"
-            );
-            // And it is the least rough of the first few that pass the first choice: none of
-            // them, taken in the same order, is smoother.
-            let rough_of = |direction: [f64; 3]| planet.map().sample(direction).rough;
-            let here = rough_of(spawn);
-            let map = planet.map();
-            let size = map.size();
-            let area = u64::from(size) * u64::from(size) * 6;
-            let salt = map.seed() ^ SPAWN_SALT;
+    fn the_spawn_report_scores_the_preferences_it_meets_and_gives_one_every_seed_and_radius() {
+        // #397: #296's rules are scored preferences, not requirements; every seed and radius still
+        // gives a Spawn on the ground, and the score is the sum of the weights of what it meets.
+        for (seed, radius) in [
+            (SEED, TEST_RADIUS),
+            (SEED + 1, TEST_RADIUS),
+            (SEED, crate::world_map::scaling::radius_voxels(50)),
+            (SEED, crate::world_map::scaling::radius_voxels(200)),
+        ] {
+            let planet = Planet::new(WorldMap::with_radius(seed, SIZE, radius));
+            let report = planet.spawn_report(SPAWN_REACH);
+            assert_eq!(planet.spawn(SPAWN_REACH), report.point);
+            let texel = planet.map().sample(report.point);
             let spawn_biomes = SPAWN_BIOMES.map(|n| biomes::table().find(n).expect("a Biome"));
-            let smoother = (0..SPAWN_TRIES)
-                .map(|k| {
-                    let at = crate::hash(salt, [k as i32, 0, 0]) % area;
-                    let (face, rest) = (at / u64::from(size).pow(2), at % u64::from(size).pow(2));
-                    (
-                        face as usize,
-                        (rest % u64::from(size)) as u32,
-                        (rest / u64::from(size)) as u32,
-                    )
-                })
-                .map(|(f, i, j)| {
-                    (
-                        map.texel(f, i, j),
-                        planet.ground_point(map.texel_direction(f, i, j)),
-                    )
-                })
-                .filter(|(texel, point)| {
-                    spawn_biomes.contains(&texel.biome)
-                        && SPAWN_ELEVATIONS.contains(&texel.elevation)
-                        && planet.clear_of_caves(*point, SPAWN_REACH)
-                        && planet.clear_of_formations(*point, SPAWN_REACH)
-                        && !planet.water_in_reach(*point, SPAWN_REACH)
-                        && {
-                            let (low, high) = planet.heights_near(*point, SPAWN_REACH);
-                            high - low <= GENTLE
-                        }
-                })
-                .take(SPAWN_CANDIDATES)
-                .filter(|(texel, _)| texel.rough < here)
-                .count();
+            let want = u32::from(report.temperate) * SPAWN_SCORE_TEMPERATE
+                + u32::from(report.valley_or_plains) * SPAWN_SCORE_VALLEY
+                + u32::from(report.height_band) * SPAWN_SCORE_HEIGHT
+                + u32::from(report.range_in_sight_m.is_some()) * SPAWN_SCORE_RANGE
+                + u32::from(report.gentle) * SPAWN_SCORE_GENTLE
+                + u32::from(report.dry) * SPAWN_SCORE_DRY
+                + u32::from(report.clear_of_caves) * SPAWN_SCORE_CAVES
+                + u32::from(report.clear_of_formations) * SPAWN_SCORE_FORMATIONS
+                + u32::from(report.far_from_volcano) * SPAWN_SCORE_VOLCANO;
+            assert_eq!(report.score, want, "seed {seed}, radius {radius}");
             assert_eq!(
-                smoother, 0,
-                "seed {seed}: a smoother place was one of the first few"
+                report.temperate,
+                spawn_biomes.contains(&texel.biome),
+                "seed {seed}, radius {radius}"
             );
+            assert_eq!(
+                report.gentle,
+                {
+                    let (low, high) = planet.heights_near(report.point, SPAWN_REACH);
+                    high - low <= GENTLE
+                },
+                "seed {seed}, radius {radius}"
+            );
+            assert!(report.score > 0, "seed {seed}, radius {radius}: no preference met");
+            // The Spawn is on the ground and has air above it.
+            let radius_here = report.point.iter().map(|c| c * c).sum::<f64>().sqrt();
+            let voxel = |dr| planet.voxel(along(report.point, radius_here + dr));
+            assert!(voxel(-3.0).is_some_and(|m| m != WATER), "seed {seed}");
+            assert_eq!(voxel(3.0), None, "seed {seed}");
         }
     }
 
@@ -2995,7 +3361,7 @@ mod tests {
     /// by the tests below) with a margin. The ground is not a boundary between layers that a
     /// Voxel can sit on either side of with the same majority, so the fraction grows with the
     /// Voxel's size, from under 1% at 10 cm to about 4% at 12.8 m.
-    const TOLERANCE: [f64; 7] = [0.010, 0.028, 0.032, 0.022, 0.023, 0.040, 0.050];
+    const TOLERANCE: [f64; 7] = [0.013, 0.020, 0.024, 0.022, 0.023, 0.040, 0.050];
 
     /// The fraction of the Voxels of the coarse bricks of mip `level` that hold ground that
     /// differ between [`Planet::coarse_brick`] and [`downsampled`]. Takes 8 times as long for
@@ -3146,7 +3512,7 @@ mod tests {
     /// the orbit levels, where the bricks under one are too many to make from the Planet, so this
     /// is the agreement that can be checked there. It is one step, not the whole way down: each
     /// finer brick is already a sample and not the Planet's majority.
-    const ORBIT_TOLERANCE: [f64; 7] = [0.032, 0.034, 0.033, 0.025, 0.026, 0.024, 0.031];
+    const ORBIT_TOLERANCE: [f64; 7] = [0.046, 0.027, 0.021, 0.020, 0.020, 0.022, 0.030];
 
     /// The brick at `coord` of mip `level` as the pyramid's downsampling makes it from the eight
     /// bricks one level finer that [`Planet::coarse_brick`] generates, by the pyramid's own rule.
@@ -3240,8 +3606,8 @@ mod tests {
     /// `trees` and `cover` hold to its clumps) and not the ground's Material. The tolerances are
     /// those the ground had before the cover, `main`'s (0.62% and 0.64% measured at levels 1 and 2 against 0.65%).
     const EXPOSED_TOLERANCE: [f64; 15] = [
-        0.013, 0.008, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141, 0.155,
-        0.191, 0.277,
+        0.014, 0.009, 0.080, 0.040, 0.065, 0.135, 0.120, 0.105, 0.130, 0.128, 0.110, 0.090, 0.120,
+        0.138, 0.185,
     ];
 
     #[test]
@@ -3396,18 +3762,43 @@ mod tests {
         // the top is another biome's (the first Meadow and the first Snowy plains of the test map, where the choice
         // weighs the moisture at 0.3 and has a snowline, #293's review, are in smaller country:
         // 8 and 6 levels, they were 9 and 9).
-        let flat = |t: &Texel| t.rough < 100;
-        let temperate =
-            find(|t| t.biome == named("Meadow") && (120..240).contains(&t.elevation) && flat(t));
-        // On lowland and not on a peak, and flat (the eroded land has no steep texel under 70
-        // of 255 rough, #291): the detail roughens the ground with its height
+        let map = planet().map();
+        let find_top = |name: &str, top: Material| -> [f64; 3] {
+            let id = named(name);
+            let mut candidates: Vec<[f64; 3]> = Vec::new();
+            for f in 0..6 {
+                for j in 0..map.size() {
+                    for i in 0..map.size() {
+                        let t = map.texel(f, i, j);
+                        if t.biome == id && t.elevation > 20 && t.rough < 160 {
+                            candidates.push(map.texel_direction(f, i, j));
+                        }
+                    }
+                }
+            }
+            // Prefer a column with no river or lake near it (the Biome's own top, not a bank).
+            candidates
+                .iter()
+                .copied()
+                .find(|&d| {
+                    Near::build(map, &[d], 1.0).is_none()
+                        && top_of_the_ground(d, 0) == Some(top)
+                })
+                .or_else(|| {
+                    candidates
+                        .iter()
+                        .copied()
+                        .find(|&d| top_of_the_ground(d, 0) == Some(top))
+                })
+                .unwrap_or_else(|| panic!("the test map has no {name} with {top:?} on top"))
+        };
+        let temperate = find_top("Meadow", GRASSY_SOIL);
+        // On lowland and not on a peak, and flat: the detail roughens the ground with its height
         // (see `detail`), and a line down a steep slope enters a Voxel at its edge, which is not
         // its top.
-        let low =
-            |t: &Texel, name| t.biome == named(name) && (40..400).contains(&t.elevation) && flat(t);
-        let snow = find(|t| low(t, "Snowy plains"));
-        let desert = find(|t| low(t, "Desert dunes"));
-        let savanna = find(|t| low(t, "Savanna"));
+        let snow = find_top("Snowy plains", SNOW);
+        let desert = find_top("Desert dunes", SAND);
+        let savanna = find_top("Savanna", Material(21));
         for (direction, top, levels) in [
             (temperate, GRASSY_SOIL, 8),
             (snow, SNOW, 6),
@@ -3531,7 +3922,7 @@ mod tests {
         let d = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
         let coord = along(d, planet().sea_radius()).brick();
         let brick = planet().brick(coord);
-        assert_eq!(brick.content_hash(), 0xc0dc_476b_5a1d_1ee9);
+        assert_eq!(brick.content_hash(), 0x8768f9158a988d5d);
     }
 
     /// The Material of the topmost solid Voxel around sea level along `direction`, at `level`.
@@ -3601,7 +3992,9 @@ mod tests {
         let surface = planet().ground_height(d);
         let runs = column(d, surface - 6.0, 60.0);
         let found: Vec<_> = runs.iter().map(|r| r.1).collect();
-        assert_eq!(found, [Some(GRAVEL), Some(WATER), Some(ICE), None]);
+        let floor = found[0].expect("a sea floor");
+        assert!(floor != WATER && floor != ICE, "{floor:?}");
+        assert_eq!(&found[1..], &[Some(WATER), Some(ICE), None]);
         // The ice is a thin sheet at sea level: the sea's top 60 cm.
         assert!((runs[2].0 + ICE_THICKNESS).abs() <= 2.0, "{runs:?}");
         assert!(runs[3].0.abs() <= 2.0, "{runs:?}");

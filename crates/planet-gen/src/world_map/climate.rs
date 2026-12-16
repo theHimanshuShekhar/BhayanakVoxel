@@ -126,7 +126,15 @@ pub fn sea_level_temperature(sine: f64) -> f64 {
 /// The temperature at `sine` of the latitude and `metres` above the sea (the sea's own is the
 /// surface's: below sea level the air is not warmer or colder), before noise.
 pub fn temperature(sine: f64, metres: f64) -> f64 {
-    sea_level_temperature(sine) - LAPSE_RATE * metres.max(0.0) / 1000.0
+    temperature_scaled(sine, metres, 1.0)
+}
+
+/// [`temperature`] with the Climate's latitude bands scaled by `band_scale` (ADR 0015, #397): the
+/// sine of latitude the bands read is multiplied by the scale, clamped to the sphere. A scale of 1
+/// is the home Planet's own.
+pub fn temperature_scaled(sine: f64, metres: f64, band_scale: f64) -> f64 {
+    let banded = (sine * band_scale).clamp(-1.0, 1.0);
+    sea_level_temperature(banded) - LAPSE_RATE * metres.max(0.0) / 1000.0
 }
 
 /// A hash of every number of the climate, for the world map's cache key: the grid's size and the
@@ -206,15 +214,15 @@ pub struct Grid {
 
 impl Grid {
     /// The grid for the eroded `heights` of a map of `size` texels a face, on at most `threads`
-    /// threads.
-    pub fn build(heights: &[i16], size: u32, threads: usize) -> Grid {
+    /// threads, with the latitude bands scaled by `band_scale` ([`temperature_scaled`], #397).
+    pub fn build(heights: &[i16], size: u32, threads: usize, band_scale: f64) -> Grid {
         let rows = rows_for(size);
         let cols = 2 * rows;
         let mut moisture = vec![0.0f64; rows * cols];
         par_chunks(&mut moisture, cols * ROWS, threads, |from, chunk| {
             let first = from / cols;
             for (k, row) in chunk.chunks_mut(cols).enumerate() {
-                sweep(heights, size, rows, cols, first + k, row);
+                sweep(heights, size, rows, cols, first + k, band_scale, row);
             }
         });
         Grid {
@@ -253,7 +261,15 @@ impl Grid {
 
 /// One row of the grid: the air goes twice round the ring of its cells along the band's wind, and
 /// the rain that it makes on the second lap is the row's moisture.
-fn sweep(heights: &[i16], size: u32, rows: usize, cols: usize, r: usize, out: &mut [f64]) {
+fn sweep(
+    heights: &[i16],
+    size: u32,
+    rows: usize,
+    cols: usize,
+    r: usize,
+    band_scale: f64,
+    out: &mut [f64],
+) {
     let sine = -1.0 + (r as f64 + 0.5) * 2.0 / rows as f64;
     let at = |c: usize, d: f64| (c as f64 + 0.5 + d) * 4.0 / cols as f64;
     let dsine = 1.0 / rows as f64;
@@ -276,18 +292,20 @@ fn sweep(heights: &[i16], size: u32, rows: usize, cols: usize, r: usize, out: &m
     let step: Vec<f64> = (0..cols)
         .map(|c| chord(centres[c], centres[(c + 1) % cols]))
         .collect();
-    march(&metres, &step, sine, out);
+    march(&metres, &step, sine, band_scale, out);
 }
 
-/// The wind pass over one ring of cells at the sine of latitude `sine`, with the cells' heights in
-/// `metres` and `step[c]` the distance on the unit sphere from cell `c` to cell `c + 1` (and round).
-/// The air goes twice round, and `out` is the moisture that the second lap makes.
-fn march(metres: &[f64], step: &[f64], sine: f64, out: &mut [f64]) {
+/// The wind pass over one ring of cells at the sine of latitude `sine`, with the bands scaled by
+/// `band_scale`, the cells' heights in `metres` and `step[c]` the distance on the unit sphere from
+/// cell `c` to cell `c + 1` (and round). The air goes twice round, and `out` is the moisture that
+/// the second lap makes.
+fn march(metres: &[f64], step: &[f64], sine: f64, band_scale: f64, out: &mut [f64]) {
     let cols = metres.len();
-    let sea_temperature = sea_level_temperature(sine);
-    let zone = linear(&ZONES, sine.abs());
+    let banded = (sine * band_scale).clamp(-1.0, 1.0);
+    let sea_temperature = sea_level_temperature(banded);
+    let zone = linear(&ZONES, banded.abs());
     // The wind goes east (to the larger column) in the westerlies and west elsewhere.
-    let east = sine.abs() >= TRADE_WINDS_END && sine.abs() < WESTERLIES_END;
+    let east = banded.abs() >= TRADE_WINDS_END && banded.abs() < WESTERLIES_END;
     let mut held = 0.0f64;
     for lap in 0..2 {
         for k in 0..cols {
@@ -384,7 +402,7 @@ mod tests {
             })
             .collect();
         let mut out = vec![0.0; cols];
-        march(&metres, &vec![0.0245; cols], 0.6, &mut out);
+        march(&metres, &vec![0.0245; cols], 0.6, 1.0, &mut out);
         out
     }
 

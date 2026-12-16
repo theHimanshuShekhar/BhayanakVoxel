@@ -1047,6 +1047,11 @@ fn main() {
     let seed: u64 = args
         .next()
         .map_or(0xB4A7_A9AC, |s| s.parse().expect("SEED"));
+    let radius: i32 = args
+        .next()
+        .map_or(WORLD_RADIUS, |s| {
+            planet_gen::world_map::scaling::radius_voxels(s.parse().expect("RADIUS_KM"))
+        });
 
     let started = Instant::now();
     // `EROSION=amplify:20` or `EROSION=coarse:60:3` runs the other modes (#291).
@@ -1054,7 +1059,7 @@ fn main() {
     let (map, stages) = WorldMap::with_erosion(
         seed,
         size,
-        WORLD_RADIUS,
+        radius,
         machine::threads(),
         mode.unwrap_or(ErosionMode::DEFAULT),
     );

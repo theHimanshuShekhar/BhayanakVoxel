@@ -517,7 +517,7 @@ mod tests {
         let mut covered = 0;
         let mut frames = 0;
         loop {
-            let step = schedule.step(plan, [0.0, 320_000.0, 0.0], [0.3, 0.8, 0.5]);
+            let step = schedule.step(plan, [0.0, 100_000.0, 0.0], [0.3, 0.8, 0.5]);
             assert_eq!(step.rows.start, covered, "rows follow one another");
             covered = step.rows.end;
             frames += 1;
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn a_change_of_the_frames_a_generation_takes_goes_on_with_its_rows_and_a_change_of_size_starts_over()
      {
-        let at = [0.0, 320_000.0, 0.0];
+        let at = [0.0, 100_000.0, 0.0];
         let light = [0.3, 0.8, 0.5];
         let plan = ShadowPlan::FLOOR;
         let mut schedule = FillSchedule::new();
@@ -556,7 +556,7 @@ mod tests {
         let frames = plan.total_rows().div_ceil(plan.rows_per_frame());
         let mut slots = Vec::new();
         for n in 0..3 * frames {
-            let step = schedule.step(plan, [0.0, 320_000.0, 0.0], [0.3, 0.8, 0.5]);
+            let step = schedule.step(plan, [0.0, 100_000.0, 0.0], [0.3, 0.8, 0.5]);
             if n < frames {
                 assert!(step.live.is_none(), "frame {n}: nothing to read yet");
             } else {
@@ -577,7 +577,7 @@ mod tests {
         let frames = plan.total_rows().div_ceil(plan.rows_per_frame());
         let mut schedule = FillSchedule::new();
         // The camera flies 2 km sideways while the generations are filled.
-        let mut camera = [0.0, 320_000.0, 0.0];
+        let mut camera = [0.0, 100_000.0, 0.0];
         let mut last = None;
         for _ in 0..4 * frames {
             camera[0] += 2_000.0 / (4 * frames) as f64;
@@ -585,7 +585,7 @@ mod tests {
             last = step.live.map(|(g, _)| g);
         }
         let live = last.expect("live");
-        let home = Geometry::new(&plan, [0.0, 320_000.0, 0.0], light);
+        let home = Geometry::new(&plan, [0.0, 100_000.0, 0.0], light);
         // The live map's centre has followed (by up to two generations' flight), and sits on its
         // own texel grid.
         assert_ne!(live.centres[0], home.centres[0]);
@@ -600,7 +600,7 @@ mod tests {
     fn a_still_camera_keeps_the_same_texel_grid_so_the_shadows_do_not_shimmer() {
         let plan = ShadowPlan::CEILING;
         let light = [0.3, 0.8, 0.5];
-        let first = Geometry::new(&plan, [100.0, 320_000.0, 50.0], light);
+        let first = Geometry::new(&plan, [100.0, 100_000.0, 50.0], light);
         // A camera on the grid's own point, and one a fraction of a texel from it along the plane's
         // axis, get the same generation; one a texel and a half away gets the next.
         let texel = f64::from(plan.finest_texel_m());
@@ -630,7 +630,7 @@ mod tests {
             [0.0, 0.9999, 0.0141],
             [-0.7, 0.1, -0.7],
         ] {
-            let g = Geometry::new(&plan, [0.0, 320_000.0, 0.0], light);
+            let g = Geometry::new(&plan, [0.0, 100_000.0, 0.0], light);
             let d = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| f64::from(a[i] * b[i])).sum::<f64>();
             assert!(d(g.light, g.right).abs() < 1e-5, "{light:?}");
             assert!(d(g.light, g.up).abs() < 1e-5, "{light:?}");
@@ -644,11 +644,11 @@ mod tests {
     #[test]
     fn a_place_is_in_the_finest_cascade_that_holds_it() {
         let plan = ShadowPlan::CEILING;
-        let camera = [0.0, 320_000.0, 0.0];
+        let camera = [0.0, 100_000.0, 0.0];
         let g = Geometry::new(&plan, camera, [0.0, 1.0, 0.0]);
         // Straight overhead light: the plane is the ground's own, so offsets along the ground are
         // offsets in the plane.
-        let at = |d: f64| [d, 320_000.0, 0.0];
+        let at = |d: f64| [d, 100_000.0, 0.0];
         assert_eq!(g.locate(at(0.0)).map(|l| l.cascade), Some(0));
         assert_eq!(g.locate(at(2_900.0)).map(|l| l.cascade), Some(0));
         assert_eq!(g.locate(at(3_200.0)).map(|l| l.cascade), Some(1));

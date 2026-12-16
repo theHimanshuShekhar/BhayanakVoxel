@@ -371,7 +371,7 @@ impl FillSchedule {
 mod tests {
     use super::*;
 
-    const RADIUS: f64 = 320_000.0;
+    const RADIUS: f64 = 100_000.0;
 
     fn big() -> machine::Profile {
         machine::Profile {

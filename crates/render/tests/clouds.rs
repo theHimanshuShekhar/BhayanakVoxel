@@ -5,7 +5,7 @@
 //! goldens of the four regimes at the floor tier.
 //!
 //! The goldens set a Weather override and pin `CloudTier::FLOOR`, so neither the adaptive quality
-//! nor the seeded Weather can move a hash (ADR 0013). They look up from the side of the 320 km
+//! nor the seeded Weather can move a hash (ADR 0013). They look up from the side of the 100 km
 //! Planet (like `atmosphere.rs`'s), where the clouds' sizes in metres are the game's; the look is
 //! slice 1d's, and what they hold is that the pass is deterministic and its composite is where it is.
 
@@ -22,9 +22,9 @@ use render::{
 
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 144;
-/// The Planet's sea level, 320 km, in Voxels: the weather and the clouds' sizes are in metres over
+/// The Planet's sea level, 100 km home Planet, in Voxels: the weather and the clouds' sizes are in metres over
 /// a Planet of this size, so a view of the sky is from the side of one (as `atmosphere.rs`'s are).
-const GROUND_LEVEL: f64 = 320_000.0 * 20.0;
+const GROUND_LEVEL: f64 = 100_000.0 * 20.0;
 /// The frames each golden is of: the history has been fed for a whole period of the march's
 /// jitter (a 4 x 4 block).
 const FRAMES: usize = 16;
@@ -531,9 +531,15 @@ fn od_over_the_camera(gpu: &Offscreen) -> f32 {
     map[0][(size / 2) * size + size / 2][2]
 }
 
-/// A sea of cloud over the camera at its full cover: the sky is closed and thick over it.
+/// A sea of cloud over the camera at its full cover: the sky is closed and thick over it. The
+/// Weather is held at a time whose drift puts the 100 km home Planet's weather field's thick part
+/// over the test's +x floor (at time 0 the same field has a gap there, as `gap()` has).
 fn overcast() -> Weather {
-    Weather::Override(WeatherOverride::new(Regime::Sea).with_cover(1.0))
+    Weather::Override(
+        WeatherOverride::new(Regime::Sea)
+            .with_cover(1.0)
+            .at_time(5_000.0),
+    )
 }
 
 /// Broken cumulus at the goldens' heavy cover, at time 0, where the camera's place is in a gap: the

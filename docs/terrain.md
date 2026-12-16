@@ -667,6 +667,10 @@ Ore is ordinary Voxels of ore Materials, placed by the generator from the seed, 
 
 ### The Spawn (#262)
 
+> **Amended by ADR 0015 / #397 (2026-12-16):** these rules are now a scored **preference**, not
+> a requirement, and every seed and radius gives a Spawn; see "The 100 km Planet and the 50–200 km
+> radii" above. The text below is the original decision.
+
 The Spawn moves when this lands, so the bench paths that start there and the goldens are remade with its `GENERATOR_VERSION` bump.
 
 - **Where: a valley with a view of a range.**
@@ -694,6 +698,77 @@ The Spawn moves when this lands, so the bench paths that start there and the gol
 
   The final fallback is today's "land that varies least", so every world map has a Spawn. The report says which step was used.
 - **Replaced:** today's `Planet::spawn` and `spawn_where` (temperate land 20–100 m above the sea within the first of 4096 seeded tries, with no river or lake in reach of the ring and the least rough of the first twelve such places, #293).
+
+## The 100 km Planet and the 50–200 km radii (#397, 2026-12-16)
+
+ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch's radius between
+**50 and 200 km** from its seed. The Voxel stays 5 cm (ADR 0007). This is what was built.
+
+- **The radius.** `world_map::WORLD_RADIUS` is the pinned seed's 100 km (`2 000 000` Voxels);
+  `TEST_RADIUS` is its own 40 km fixture (`800 000` Voxels) and no longer an eighth of the home
+  radius. `radius_km_from_seed(seed)` draws whole kilometres 50..=200 with a splitmix64 finaliser
+  and a salt chosen so the pinned seed `0xB4A7A9AC` draws 100 km; `radius_from_seed` gives Voxels.
+  Every world-map function already took the radius as a value, and the cache key holds it. A launch
+  with no flags draws a random seed and the radius from it; `--seed N` and `--radius-km R` (on the
+  client, before or after a tool subcommand) set either alone, and the in-game Planet panel shows
+  the drawn pair and makes another Planet from entered values. The seed and radius are printed on
+  launch (`planet: seed 0x…, radius … km`) so a fresh draw can be repeated with the flags.
+- **The three radius curves and clamps** (`world_map/scaling.rs`). At the 100 km home radius all
+  three are exactly 1, so the home layout is the tuned one. Let `u = radius_km / 100`:
+  - **continents** `horizontal = clamp(sqrt(u), 0.75, 1.35)`: the landform model runs on the old
+    320 km model sphere scaled by `u / horizontal` (`feature_radius_km`), so every km in its plates,
+    noises, coasts and giants becomes `(100/320) * horizontal` km on the real sphere. 50 km runs
+    the model on a 213 km sphere (16 plates, ~4 continents); 200 km on a 474 km sphere (79 plates,
+    ~18 continents).
+  - **peaks and trenches** `height = clamp(u^0.75, 0.60, 1.15)` (`sqrt * fourth root`), scaling the
+    shape model's relief in metres before normalise.
+  - **Climate latitude bands** `climate = clamp(u^0.25, 0.90, 1.10)` (the fourth root): the sine
+    of latitude read by the temperature, wind and rain zones is multiplied by it and clamped to the
+    sphere.
+- **Measured on the pinned seed `3030886828`** (512² a face; land masses at least 1.5% of the
+  Planet's area; the climate is the mean sea-level temperature of texels in the 0.9..1.0
+  |sin latitude| band, and in the 0.6..0.7 band):
+
+  | radius | ocean | continents | largest mass | summit | trench | pole band | 0.65 band |
+  |---|---|---|---|---|---|---|---|
+  | 50 km | 56.0% | 3 | 40.8% | 5 690 m | −2 242 m | −7.5 °C | 14.5 °C |
+  | 100 km | 56.7% | 6 | 29.0% | 7 284 m | −3 944 m | −22.3 °C | 11.1 °C |
+  | 200 km | 57.6% | 8 | 19.2% | 7 794 m | −3 955 m | −30.1 °C | 7.8 °C |
+
+  The continents, the largest mass's share, the summit and trench and the climate bands all move
+  with the radius inside the clamps. (At 50 km the largest mass is 40.8% of the land; the 100 km
+  three-seed tests below hold 4..=8 continents and the largest at most 44%.)
+- **Small features stay metric.** Trees (at most 42 m high, 12.5 m wide), Caves (tubes at most
+  3.6 m in radius, 300 m deep), strata (48 m thick), river widths (0.45 m × sqrt(texels); 5 to
+  113 m) and Formations keep their metres at every radius; a test holds a Cave's width, a
+  stratum's 48 m and a Plant's 42 m at 50 and 200 km. The world map's texel follows the radius as
+  ADR 0015 says: about 38 m at 50 km, 77 m at 100 km and 153 m at 200 km at 2048² a face.
+  Anything tuned in texels rather than metres was checked and is unchanged: the river threshold
+  (drainage 112, 128 texels), `WALL_REACH` (10 texels) and the erosion's 17 + 3 passes are in map
+  texels, so their metric area changes with the radius; they are listed on the PR's follow-up
+  list rather than silently retuned here.
+- **The Spawn is the best spot the seed offers (#296 as a preference).** #296's rules are scored
+  weights, not requirements (`Planet::spawn_report`): a range in sight (32), temperate Biome (16),
+  valley or plains family (8), 20 to 300 m height (4), gentle 20 m ring (8), dry ring (4), clear of
+  Caves (4), clear of added Formations (4), far from a volcano (2); the best of 512 seeded tries is
+  taken (cheaply sorted to 32, ties by the least rough texel and earliest try), and a lattice
+  fallback gives a Spawn when there is no land among the tries. No land is reshaped and no seed is
+  rerolled; every tested seed and radius gives a Spawn. The pinned client seed's report is on the
+  PR.
+- **Budgets at 200 km.** The Guard stays at level 13 through 17 (`GUARD_FIRST` 13): measured with
+  `guard_size` on a 512² map, level 13 at 200 km is 158 398 bricks, 17.7 MiB payload (20.1 MiB
+  with handles) and 5.2 s on the loaded 12-thread dev box; at 100 km it is 38 657 bricks, 4.5 MiB
+  and 1.3 s. Level 12 at 200 km is 925 668 bricks, 77 MiB and 22 s, too coarse a cost, so 13 is
+  kept. The Zoom's levels stay 18 (`LEVELS` 18): the farthest 200 km Zoom at 20 R and across is
+  4 200 km; level 16's floor is 3 368 km and level 17's 6 736 km, so 17 levels stop short and 18
+  are needed, no more. A smaller Planet uses the same levels or fewer; the world map is much
+  cheaper at smaller radius (50/100/200 measurements in `docs/measurements.md`).
+- **Generator version 24 (provisional; the generator PRs open beside it are #413, #415 and #416,
+  which renumber it if they merge first).** Every golden moved on purpose: the world map hashes at the test radius, home 100 km,
+  50 and 200 km; the Planet, coarse, cave, region, crystal, plant and cover goldens (new sites on
+  the 100 km map); the streaming counts golden and its speed-scale-off twin; the look-dev shots and
+  sites; the client landscape/crystal and render atmosphere/cloud/water goldens. `docs/terrain.md`
+  and `docs/measurements.md` record the numbers.
 
 ## The terrain wave: a finer map, Provinces, strata, ice and gullies (2026-12-16, ADR 0016)
 

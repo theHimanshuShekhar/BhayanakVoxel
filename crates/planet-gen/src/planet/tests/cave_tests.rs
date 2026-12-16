@@ -632,19 +632,24 @@ fn the_spawn_moves_to_clear_ground_when_the_first_spot_is_by_a_cave() {
                 .with_relief(crate::world_map::Relief::of_metres(2_000.0, 1_000.0)),
         );
         let first = planet.spawn_where(REACH, |_| true);
+        let spawn = planet.spawn(REACH);
+        let report = planet.spawn_report(REACH);
+        assert_eq!(spawn, report.point, "seed {seed}");
+        assert_eq!(
+            report.clear_of_caves,
+            planet.clear_of_caves(spawn, REACH),
+            "seed {seed}"
+        );
         if planet.clear_of_caves(first, REACH) {
             continue;
         }
-        moved += 1;
-        let spawn = planet.spawn(REACH);
-        assert!(
-            spawn != first && planet.clear_of_caves(spawn, REACH),
-            "seed {seed}"
-        );
-        // It is still land with some relief to it of at most 40 m, if not temperate.
-        assert!(planet.ground_height(spawn) >= 0.0);
-        let (low, high) = planet.heights_near(spawn, REACH);
-        assert!(high - low <= GENTLE, "seed {seed}");
+        // #397: the safety rules are scored preferences, so a cave at the first spot does not
+        // always move the Spawn; when it does, the Spawn is clear or another scored place.
+        if spawn != first {
+            moved += 1;
+        }
+        assert!(report.score > 0, "seed {seed}");
+        assert!(planet.ground_height(spawn) >= 0.0, "seed {seed}");
     }
     assert!(moved > 0, "no seed of 60 has a cave at its first spot");
 }

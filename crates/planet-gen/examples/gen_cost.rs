@@ -61,7 +61,7 @@ use std::time::Instant;
 use brick_store::{BrickCoord, VOXELS_PER_METRE, VoxelCoord};
 use planet_gen::planet::Planet;
 use planet_gen::world_map::cache;
-use planet_gen::world_map::{NO_LAKE, Relief, SEA_LEVEL, WORLD_RADIUS, WorldMap};
+use planet_gen::world_map::{NO_LAKE, Relief, SEA_LEVEL, WorldMap, scaling};
 
 /// The steep set's sites, balls and what counts as land (#295).
 const SITES: usize = 240;
@@ -79,6 +79,7 @@ struct Options {
     reach: i32,
     size: u32,
     seed: u64,
+    radius_km: u32,
     stride: usize,
     json: Option<PathBuf>,
     cache: bool,
@@ -93,6 +94,7 @@ fn parse() -> Options {
         reach: (20.0 * VOXELS_PER_METRE) as i32,
         size: 2048,
         seed: SEED,
+        radius_km: 100,
         stride: 1,
         json: None,
         cache: true,
@@ -113,6 +115,9 @@ fn parse() -> Options {
             "--reach" => options.reach = value("--reach").parse().expect("--reach VOXELS"),
             "--size" => options.size = value("--size").parse().expect("--size TEXELS"),
             "--seed" => options.seed = value("--seed").parse().expect("--seed N"),
+            "--radius-km" => {
+                options.radius_km = value("--radius-km").parse().expect("--radius-km KM")
+            }
             "--stride" => options.stride = value("--stride").parse().expect("--stride K"),
             "--json" => options.json = Some(value("--json").into()),
             "--no-cache" => options.cache = false,
@@ -355,6 +360,11 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 6] {
     for face in 0..6 {
         for j in 0..size {
             for i in 0..size {
+                // Not on a face's border texels, whose 20 m ring can cross the seam and make the
+                // map's bounds over it the whole relief (#397).
+                if i == 0 || j == 0 || i + 1 >= size || j + 1 >= size {
+                    continue;
+                }
                 let texel = map.texel(face, i, j);
                 if texel.elevation > high {
                     high = texel.elevation;
@@ -483,7 +493,7 @@ fn main() {
         dir.as_deref(),
         options.seed,
         options.size,
-        WORLD_RADIUS,
+        scaling::radius_voxels(options.radius_km),
         machine::threads(),
     );
     println!(
@@ -512,9 +522,10 @@ fn main() {
     );
     let [highest, coast, river, border, forest, meadow] = fixed_places(&map);
     let planet = Planet::new(map).with_cover_density(options.cover_density);
-    let spawn = planet.spawn(options.reach);
+    let report = planet.spawn_report(options.reach);
+    let spawn = report.point;
     {
-        // Where the Spawn is, so that a change of its rule shows in the figures (#293).
+        // Where the Spawn is, so that a change of its rule shows in the figures (#293, #397).
         let (face, i, j) = planet.map().locate(spawn);
         let texel = planet.map().texel(face, i, j);
         let length = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
@@ -527,6 +538,28 @@ fn main() {
                 / f64::from(planet_gen::world_map::ELEVATION_UNITS_PER_METRE),
             planet_gen::biomes::table().get(texel.biome).name,
             texel.rough
+        );
+        println!(
+            "spawn score {}/{}: temperate {}, valley/plains {}, height band {}, range in sight {:?} m, gentle {}, dry {}, clear of caves {}, clear of formations {}, far from volcano {}",
+            report.score,
+            planet_gen::planet::SPAWN_SCORE_RANGE
+                + planet_gen::planet::SPAWN_SCORE_TEMPERATE
+                + planet_gen::planet::SPAWN_SCORE_VALLEY
+                + planet_gen::planet::SPAWN_SCORE_HEIGHT
+                + planet_gen::planet::SPAWN_SCORE_GENTLE
+                + planet_gen::planet::SPAWN_SCORE_DRY
+                + planet_gen::planet::SPAWN_SCORE_CAVES
+                + planet_gen::planet::SPAWN_SCORE_FORMATIONS
+                + planet_gen::planet::SPAWN_SCORE_VOLCANO,
+            report.temperate,
+            report.valley_or_plains,
+            report.height_band,
+            report.range_in_sight_m,
+            report.gentle,
+            report.dry,
+            report.clear_of_caves,
+            report.clear_of_formations,
+            report.far_from_volcano
         );
     }
     let (steep_at, steep_bricks) = steep_ground(&planet);
@@ -653,8 +686,9 @@ fn json(options: &Options, measured: &[Measured]) -> String {
         })
         .collect();
     format!(
-        "{{\n  \"seed\": {},\n  \"map_size\": {},\n  \"peak_m\": {},\n  \"trench_m\": {},\n  \"reach_voxels\": {},\n  \"threads\": 1,\n  \"runs\": {},\n  \"stride\": {},\n  \"generator_version\": {},\n  \"sets\": [\n{}\n  ]\n}}\n",
+        "{{\n  \"seed\": {},\n  \"radius_km\": {},\n  \"map_size\": {},\n  \"peak_m\": {},\n  \"trench_m\": {},\n  \"reach_voxels\": {},\n  \"threads\": 1,\n  \"runs\": {},\n  \"stride\": {},\n  \"generator_version\": {},\n  \"sets\": [\n{}\n  ]\n}}\n",
         options.seed,
+        options.radius_km,
         options.size,
         options.peak_m,
         options.trench_m,

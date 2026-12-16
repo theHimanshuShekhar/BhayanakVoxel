@@ -44,21 +44,20 @@
 
 use brick_store::{BrickCoord, VOXELS_PER_METRE};
 
-/// Levels of the pyramid that are drawn: 0 to 17. Level 17's Voxels are 6.6 km across: a pixel at
-/// 6 740 km, which is the far side of the Planet seen from 6 400 km, 20 Planet radii, the greatest
-/// distance of the Zoom range (ADR 0008).
-/// (It was 14 levels, 0 to 13, on the 16 km Planet: level 13's 410 m Voxels were under a pixel at
-/// 800 km.) The levels past 13 draw what the horizon cap leaves whole beyond the horizon: with
-/// 14 levels that was level 13's 211 thousand bricks, and with 18 it is a few thousand of the
-/// coarsest.
+/// Levels of the pyramid that are drawn: 0 to 17. Level 17's Voxels are 6.6 km across and level 16
+/// is the last floor under the far side of the largest Planet a save can draw at the Zoom's 20
+/// radii (200 km, ADR 0015; the farthest is 4 200 km across, and level 16's floor is 3 368 km).
+/// A smaller Planet uses the same levels or fewer. The levels past 13 draw what the horizon cap
+/// leaves whole beyond the horizon: with 14 levels that was level 13's 211 thousand bricks, and
+/// with 18 it is a few thousand of the coarsest.
 pub const LEVELS: usize = 18;
 
 /// The first level of the Guard: the levels from here to the top of the pyramid (13 to 17, since
 /// [`LEVELS`] is 18) are generated for the whole Planet right after the spawn ring (ADR 0004).
-/// Level 13 is the one whose Voxels are 410 m across. It is four levels coarser than the Guard of
-/// the 16 km Planet (level 9, 25.6 m), which is what keeps the whole Planet to 274 thousand
-/// bricks, 45 MiB and 4 to 7 s on eight cores at 320 km (ADR 0008; level 12 is 1.29 million bricks,
-/// 192 MiB and 13 s). The client's loader and the prefetch simulator both use it.
+/// Level 13 is the one whose Voxels are 410 m across. At the largest radius a save can draw (200 km,
+/// ADR 0015) its Guard is about 113 thousand bricks, 18 MiB and under 2 s on eight cores; at the
+/// home 100 km it is about 28 thousand bricks, 4.5 MiB and under a second. The client's loader
+/// and the prefetch simulator both use it.
 pub const GUARD_FIRST: usize = 13;
 
 /// The levels that [`Bands::weight`] counts: 0 to 8, as when the Guard began at level 9. At 320
@@ -1066,15 +1065,15 @@ mod tests {
     }
 
     #[test]
-    fn the_pyramid_reaches_the_farthest_zoom_distance_and_no_further() {
+    fn the_pyramid_reaches_the_farthest_zoom_distance_of_the_largest_planet_and_no_further() {
         // A level owns what is beyond its floor, so the farthest the Zoom shows (its far side:
-        // 20 Planet radii out and one more across at 320 km, ADR 0008, 6 720 km) is owned by the
-        // level whose floor is the last one under it, level 16, and the top level, 17, begins just
-        // past it: it is only what the horizon cap's roots are drawn at. One level fewer would
-        // stop short of the Zoom's far side, and one more would be a level that nothing could
-        // reach, so both bounds pin the count at 18.
+        // 20 Planet radii out and one more across at the largest 200 km radius a save can draw,
+        // ADR 0015, 4 200 km) is owned by the level whose floor is the last one under it, level 16,
+        // and the top level, 17, begins past it: it is only what the horizon cap's roots are drawn
+        // at. One level fewer would stop short of the Zoom's far side on a 200 km Planet, and one
+        // more would be a level that nothing could reach, so both bounds pin the count at 18.
         let bands = Bands::new(1440, VFOV, 1.0);
-        let farthest = 21.0 * 320_000.0 * VOXELS_PER_METRE;
+        let farthest = 21.0 * 200_000.0 * VOXELS_PER_METRE;
         assert!(bands.floor(LEVELS - 2) <= farthest);
         assert!(bands.floor(LEVELS - 1) > farthest);
     }
@@ -1338,7 +1337,8 @@ mod tests {
         assert!(reach.raised([0.0; 3]).iter().all(|c| c.is_finite()));
     }
 
-    /// The Planet of the client: 320 km of 5 cm Voxels.
+    /// A test sphere of the old 320 km radius, for the horizon geometry tests (a fixture of these
+    /// maths, not a Planet a save can draw; the home 100 km is ADR 0015).
     const SEA: f64 = 320_000.0 * VOXELS_PER_METRE;
 
     fn capped(vertical: f64) -> Reach {
@@ -1354,7 +1354,7 @@ mod tests {
     }
 
     #[test]
-    fn the_horizon_is_a_kilometre_and_a_tenth_from_the_ground_of_320_km() {
+    fn the_horizon_is_a_kilometre_and_a_tenth_from_the_ground_of_the_320_km_test_sphere() {
         let horizon = Horizon::new(SEA);
         // 2 m up: sqrt(2 R h) = 1131 m. 20 m up: 3578 m.
         let metres = |up: f64| horizon.tangent(SEA + up * VOXELS_PER_METRE) / VOXELS_PER_METRE;
