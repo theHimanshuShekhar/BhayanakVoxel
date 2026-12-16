@@ -29,6 +29,9 @@ pub struct View {
     /// [`water_open`]): those are drawn under their own sun, not the legacy one, and are measured
     /// and not gated.
     pub water: Option<WaterLook>,
+    /// What the glossy lobe traces, for the view that shows it ([`glossy`]): pinned at the ceiling
+    /// so that the view is the same on every machine and its truth compares from run to run.
+    pub specular: Option<render::SpecularTier>,
 }
 
 /// What a water view pins, so that its two views and every run draw the same water (ADR 0003):
@@ -54,6 +57,9 @@ impl View {
             gpu.set_water_tier(water.tier);
             gpu.set_water_wind(Some(water.wind));
             gpu.set_water_time(water.time);
+        }
+        if let Some(specular) = self.specular {
+            gpu.set_specular_tier(specular);
         }
     }
 
@@ -148,6 +154,7 @@ pub fn golden() -> View {
             None,
         ),
         water: None,
+        specular: None,
     }
 }
 
@@ -272,6 +279,7 @@ pub fn pit() -> View {
             Some(pit),
         ),
         water: None,
+        specular: None,
     }
 }
 
@@ -319,6 +327,7 @@ fn water_view(
         sun: Sun::from_angles(sun_angles.0, sun_angles.1, sun_angles.2),
         description: description(what, (from, to), &camera, sun_angles, None),
         water: Some(water_look()),
+        specular: None,
     }
 }
 
@@ -345,6 +354,64 @@ pub fn water_open() -> View {
         ([4.0, 11.0, 20.0], [-40.0, 8.0, 0.0]),
         (-1.99, 0.3, 0.04),
     )
+}
+
+/// The glossy view (#404): a floor of granite under the legacy sun, with polished marble, ice,
+/// steel and copper blocks. The camera is placed so that the floor's mirror direction at the
+/// centre of the view is the sun's direction: the flat floor catches the sun's highlight, the
+/// blocks show their own glints and each other's reflections, and the rough granite sees only the
+/// soft sky and bounced light.
+fn glossy_store() -> BrickStore {
+    let mut store = BrickStore::new();
+    let granite = material("granite");
+    for x in -32..32 {
+        for z in -32..32 {
+            for y in -4..0 {
+                store.set(VoxelCoord([x, y, z]), Some(granite));
+            }
+        }
+    }
+    let block =
+        |store: &mut BrickStore, name: &str, x: (i32, i32), y: (i32, i32), z: (i32, i32)| {
+            let m = material(name);
+            for x in x.0..x.1 {
+                for y in y.0..y.1 {
+                    for z in z.0..z.1 {
+                        store.set(VoxelCoord([x, y, z]), Some(m));
+                    }
+                }
+            }
+        };
+    block(&mut store, "marble", (6, 10), (0, 5), (-4, 0));
+    block(&mut store, "ice", (2, 6), (0, 3), (8, 12));
+    block(&mut store, "steel", (12, 16), (0, 4), (4, 8));
+    block(&mut store, "copper", (-8, -4), (0, 4), (8, 12));
+    store
+}
+
+pub fn glossy() -> View {
+    let (from, to) = ([-5.0, 8.0, -3.0], [0.0, 0.0, 0.0]);
+    let camera = Camera::looking_at(from, to);
+    let sun = Sun::legacy();
+    let (azimuth, elevation) = sun.angles();
+    let store = glossy_store();
+    View {
+        name: "glossy",
+        scene_name: "a granite floor with marble, ice, steel and copper blocks (flat test scene)",
+        scene: Scene::new(&store, None),
+        camera,
+        sun,
+        description: description(
+            "a granite floor with polished marble, ice, steel and copper blocks under the \
+             legacy sun: the sun's highlight on the floor and the glossy blocks' reflections",
+            (from, to),
+            &camera,
+            (azimuth, elevation, sun.angular_radius()),
+            None,
+        ),
+        water: None,
+        specular: Some(render::SpecularTier::CEILING),
+    }
 }
 
 /// The rock of the room's walls and the block of light in it.
@@ -410,6 +477,7 @@ pub fn room() -> View {
             None,
         ),
         water: None,
+        specular: None,
     }
 }
 
@@ -515,6 +583,29 @@ mod tests {
         assert_eq!(store.get(VoxelCoord([30, 10, 0])), Some(rock));
         assert_eq!(store.get(VoxelCoord([0, 7, 0])), Some(material("water")));
         assert!(store.get(VoxelCoord([0, 8, 0])).is_none());
+    }
+
+    #[test]
+    fn the_glossy_view_shows_the_polished_materials_and_its_floor_mirrors_the_legacy_sun() {
+        let view = glossy();
+        assert_eq!(view.name, "glossy");
+        assert_eq!(view.specular, Some(render::SpecularTier::CEILING));
+        let store = glossy_store();
+        // The view's blocks are the polished and metal Materials of the ticket, on a rough floor.
+        assert_eq!(store.get(VoxelCoord([8, 2, -2])), Some(material("marble")));
+        assert_eq!(store.get(VoxelCoord([4, 1, 10])), Some(material("ice")));
+        assert_eq!(store.get(VoxelCoord([14, 2, 6])), Some(material("steel")));
+        assert_eq!(store.get(VoxelCoord([-6, 2, 10])), Some(material("copper")));
+        assert_eq!(store.get(VoxelCoord([0, -1, 0])), Some(material("granite")));
+        // At the centre of the floor the camera's mirror direction is the legacy sun's direction.
+        let to_camera = std::array::from_fn(|a| view.camera.position[a] - 0.0);
+        let len = to_camera.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let v: [f64; 3] = std::array::from_fn(|a| to_camera[a] / len);
+        let mirror = [-v[0], v[1], -v[2]];
+        let sun = view.sun.direction().map(f64::from);
+        for a in 0..3 {
+            assert!((mirror[a] - sun[a]).abs() < 1e-6, "{mirror:?} vs {sun:?}");
+        }
     }
 
     #[test]

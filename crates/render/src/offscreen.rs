@@ -631,6 +631,21 @@ impl Offscreen {
         self.tracer.set_water_wind(wind);
     }
 
+    /// Sets what the specular lobe traces ([`crate::SpecularTier`]): goldens and tests pin it.
+    pub fn set_specular_tier(&mut self, tier: crate::SpecularTier) {
+        self.tracer.set_specular_tier(tier);
+    }
+
+    /// Lifts the pin of [`Offscreen::set_specular_tier`]: the machine's tier again.
+    pub fn pin_specular_tier(&mut self, tier: Option<crate::SpecularTier>) {
+        self.tracer.pin_specular_tier(tier);
+    }
+
+    /// The specular tier this renderer draws at.
+    pub fn specular_tier(&self) -> crate::SpecularTier {
+        self.tracer.specular_tier()
+    }
+
     /// The frame that the day's sky is in, in place of each camera's own: for a view whose sun is
     /// put relative to where it looks (the look-dev sheet's), not to the Planet's zero-yaw heading.
     pub fn set_sky_frame(&mut self, frame: Option<LocalFrame>) {

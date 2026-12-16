@@ -353,6 +353,7 @@ pub fn run(settings: &Settings, out: &Path) -> Result<ConvergenceReport, Box<dyn
         views::room(),
         views::water_shore(),
         views::water_open(),
+        views::glossy(),
     ] {
         views.push(run_view(view, settings, out)?);
     }
@@ -1279,7 +1280,7 @@ mod tests {
         eprintln!("the phase took {:.1?}", began.elapsed());
         print_summary(&report);
         assert_eq!(report.flip.as_ref().map(|f| f.ppd), Some(67.02));
-        assert_eq!(report.views.len(), 5);
+        assert_eq!(report.views.len(), 6);
         for view in &report.views {
             // The curve falls: more samples are closer to the truth, by every score.
             let flips: Vec<f64> = view.curve.iter().map(|p| p.flip_mean.unwrap()).collect();

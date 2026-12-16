@@ -13,7 +13,8 @@
 //!
 //! The ids are 16 bits, so the table is at most 64 Ki records of 64 bytes. Hardness, density and
 //! the Fluid kind are for the simulation, not the shaders, so they are not here. Keep the layout
-//! in step with `materials` in `common.wgsl`.
+//! in step with `materials` in `common.wgsl`: the shaders read roughness and metalness through its
+//! `roughness()` and `metalness()` accessors (#404).
 
 use materials::{Category, MaterialTable};
 
@@ -110,6 +111,24 @@ mod tests {
                 .iter()
                 .any(|d| record(&packed, d.id)[3][3] == 1.0)
         );
+    }
+
+    #[test]
+    fn roughness_and_metalness_are_what_the_shader_reads() {
+        let table = MaterialTable::built_in();
+        let packed = pack(table);
+        for name in ["obsidian", "ice", "crystal", "marble", "mud", "granite"] {
+            let d = table.by_name(name).unwrap();
+            assert_eq!(record(&packed, d.id)[0][3], d.roughness, "{name}");
+            assert_eq!(record(&packed, d.id)[1][3], d.metalness, "{name}");
+        }
+        for name in ["iron", "steel", "copper"] {
+            let d = table.by_name(name).unwrap();
+            assert_eq!(record(&packed, d.id)[1][3], 1.0, "{name}");
+        }
+        // The matte Materials are pure diffuse, so #404's lobe is the polished ones' alone.
+        assert_eq!(table.by_name("rock").unwrap().roughness, 1.0);
+        assert_eq!(table.by_name("grassy soil").unwrap().roughness, 1.0);
     }
 
     #[test]

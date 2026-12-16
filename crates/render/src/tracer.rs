@@ -23,6 +23,7 @@ use crate::post::{self, Exposed, HDR_FORMAT, Metering, Post, Scratch, Stages};
 use crate::profiler::Profiler;
 use crate::reference::{Hit, Ray};
 use crate::scene::{MAX_LEVELS, Part, REGION_WORDS, Scene, SceneUpdate, UploadCost, spare_words};
+use crate::specular::SpecularTier;
 use crate::still::{Cuts, Plan, Still};
 use crate::sun::{Sun, SunUniform};
 use crate::upscale::{History, Resolution, UpscalePass};
@@ -95,6 +96,9 @@ const WATER_ALBEDO_BINDING: u32 = 24;
 const WATER_MIRROR_BINDING: u32 = 25;
 const WATER_ALBEDO_OUT_BINDING: u32 = 26;
 const WATER_MIRROR_OUT_BINDING: u32 = 27;
+/// The traced glossy reflection (`water_pass` writes it, `shade_pass` reads it, #404).
+const GLOSSY_OUT_BINDING: u32 = 30;
+const GLOSSY_BINDING: u32 = 31;
 
 /// How `shadows` weighs the light of each of a pixel's shadow rays (ADR 0005, "Sun and shadows").
 /// The two agree in expectation where the surface faces the sun squarely, and differ by the change of
@@ -360,6 +364,9 @@ struct FrameUniform {
     /// The water tier's number of wave layers, its reflection mode (0 the sky's tables, 1 traced),
     /// its see-through depth D in metres (the bits of an f32), then one unused.
     water_tier: [u32; 4],
+    /// The specular tier: the greatest roughness that traces a reflection ray (0 none), the
+    /// pixels between traced rays (1 every pixel, 2 one in four), then two unused.
+    specular: [f32; 4],
 }
 
 /// The period of the water's animation, in seconds, that the water time is wrapped to (docs/water.md,
@@ -481,6 +488,9 @@ pub struct Target {
     /// the lit image's pass at the pixels that are water.
     water_albedo: Plane,
     water_mirror: Plane,
+    /// The traced glossy reflection of smooth Materials (`water_pass`, #404), read by the lit
+    /// image's pass.
+    glossy: Plane,
     /// The denoiser's samples, history and results (`denoise.rs`).
     denoise: denoise::Buffers,
     reference_size: (u32, u32),
@@ -525,6 +535,7 @@ impl Target {
             gi_light: Plane::new(device, "gi light", internal, GI_FORMAT),
             water_albedo: Plane::new(device, "water albedo", internal, GI_FORMAT),
             water_mirror: Plane::new(device, "water mirror", internal, GI_FORMAT),
+            glossy: Plane::new(device, "glossy reflection", internal, GI_FORMAT),
             denoise: denoise::Buffers::new(device, internal),
             reference_size,
             reference_hdr: Plane::new(
@@ -774,6 +785,9 @@ pub struct Tracer {
     /// A wind the look-dev set, in metres a second ([`Tracer::set_water_wind`]); none reads the
     /// Weather's.
     water_wind: Option<[f32; 3]>,
+    /// A tier that a caller pinned ([`Tracer::set_specular_tier`]: goldens and tests); none draws
+    /// at the machine's ([`Tracer::specular_tier`]).
+    specular_pin: Option<SpecularTier>,
     /// Whether the view has neither GI nor emitters (see [`Tracer::set_sun_and_sky_only`]).
     sun_and_sky_only: bool,
     /// The shadow rays a pixel casts (see [`Tracer::set_shadow_rays`]).
@@ -1571,10 +1585,12 @@ impl Tracer {
                 texture(5, uint),
                 texture(6, uint),
                 texture(8, loaded),
+                layout_entry(EMITTERS_BINDING, buffer_binding(STORAGE_READ)),
                 layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
                 texture(DENOISED_BINDING, loaded),
                 texture(WATER_ALBEDO_BINDING, loaded),
                 texture(WATER_MIRROR_BINDING, loaded),
+                texture(GLOSSY_BINDING, loaded),
             ]
             .into_iter()
             .chain(AtmosphereTables::layout_entries())
@@ -1592,10 +1608,12 @@ impl Tracer {
                 layout_entry(4, buffer_binding(STORAGE_READ)),
                 texture(5, uint),
                 texture(6, uint),
+                texture(8, loaded),
                 layout_entry(EMITTERS_BINDING, buffer_binding(STORAGE_READ)),
                 layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
                 layout_entry(WATER_ALBEDO_OUT_BINDING, storage_texture(GI_FORMAT)),
                 layout_entry(WATER_MIRROR_OUT_BINDING, storage_texture(GI_FORMAT)),
+                layout_entry(GLOSSY_OUT_BINDING, storage_texture(GI_FORMAT)),
             ]
             .into_iter()
             .chain(AtmosphereTables::layout_entries())
@@ -1779,6 +1797,7 @@ impl Tracer {
             water_time: 0.0,
             water_pin: None,
             water_wind: None,
+            specular_pin: None,
             sun_and_sky_only: false,
             shadow_rays: DEFAULT_SHADOW_RAYS,
             shadow_weight: ShadowWeight::default(),
@@ -2744,6 +2763,24 @@ impl Tracer {
         })
     }
 
+    /// Sets what the specular lobe traces ([`SpecularTier`]): goldens and tests pin it; the game
+    /// draws at the machine's ([`Tracer::specular_tier`]).
+    pub fn set_specular_tier(&mut self, tier: SpecularTier) {
+        self.specular_pin = Some(tier);
+    }
+
+    /// Lifts the pin of [`Tracer::set_specular_tier`] with `None`, or sets one.
+    pub fn pin_specular_tier(&mut self, tier: Option<SpecularTier>) {
+        self.specular_pin = tier;
+    }
+
+    /// The tier the specular lobe draws at: the pinned one, or else the machine's.
+    pub fn specular_tier(&self) -> SpecularTier {
+        self.specular_pin.unwrap_or_else(|| {
+            SpecularTier::for_machine(&machine::profile(), self.adapter_ray_queries)
+        })
+    }
+
     /// Sets the wind the water's waves are weighted by, in metres a second in the Planet's frame
     /// (the look-dev's wind control); `None` reads the Weather's wind. The wind only weights the
     /// bank's layers, so changing it moves no layer's phase.
@@ -3097,6 +3134,10 @@ impl Tracer {
                     (tier.depth_m as f32).to_bits(),
                     0,
                 ]
+            },
+            specular: {
+                let tier = self.specular_tier();
+                [tier.traced_roughness, tier.ray_block as f32, 0.0, 0.0]
             },
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -3646,8 +3687,9 @@ impl Tracer {
     }
 
     /// The water's pass (`water_pass` in `shade.wgsl`, #369), timed as `water`: the albedo of every
-    /// water pixel seen straight on, and on a tier that traces the reflection one mirror ray's lit hit.
-    /// After `gi`, which folds the frame's samples into the radiance cache the mirror's hit is lit
+    /// water pixel seen straight on, its mirror ray's lit hit on a tier that traces the reflection,
+    /// and (since #404) the traced reflection of smooth non-water Materials on the specular tier.
+    /// After `gi`, which folds the frame's samples into the radiance cache the landing is lit
     /// from; the lit image's pass reads what it writes.
     fn dispatch_water(
         &self,
@@ -3669,10 +3711,12 @@ impl Tracer {
                 buffer_entry(4, &self.materials),
                 view(5, &target.gbuffer),
                 view(6, &target.surface),
+                view(8, &target.normals),
                 buffer_entry(EMITTERS_BINDING, &self.emitter_buffer),
                 buffer_entry(GI_CACHE_BINDING, &self.gi_cache),
                 view(WATER_ALBEDO_OUT_BINDING, &target.water_albedo),
                 view(WATER_MIRROR_OUT_BINDING, &target.water_mirror),
+                view(GLOSSY_OUT_BINDING, &target.glossy),
                 buffer_entry(28, shadow_uniform),
                 view_entry(29, shadow_map),
             ]
@@ -3777,6 +3821,7 @@ impl Tracer {
                 view(5, &target.gbuffer),
                 view(6, &target.surface),
                 view(8, &target.normals),
+                buffer_entry(EMITTERS_BINDING, &self.emitter_buffer),
                 buffer_entry(GI_CACHE_BINDING, &self.gi_cache),
                 view(
                     DENOISED_BINDING,
@@ -3784,6 +3829,7 @@ impl Tracer {
                 ),
                 view(WATER_ALBEDO_BINDING, &target.water_albedo),
                 view(WATER_MIRROR_BINDING, &target.water_mirror),
+                view(GLOSSY_BINDING, &target.glossy),
                 buffer_entry(28, shadow_uniform),
                 view_entry(29, shadow_map),
             ]
