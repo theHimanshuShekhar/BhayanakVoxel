@@ -95,6 +95,7 @@ impl StillHold {
     /// camera and nothing else is going to move it ([`World::caught_up`]) and `lag` how far behind
     /// it is. A hold that has begun lasts as long as the view is Still: the scene does not move,
     /// so it stays caught up.
+    #[cfg(test)]
     pub fn step(
         &mut self,
         mode: Mode,
@@ -103,6 +104,20 @@ impl StillHold {
         lag: f64,
         now: std::time::Instant,
     ) -> Hold {
+        self.step_with_cap(mode, still_frames, caught_up, lag, now, CATCH_UP_CAP)
+    }
+
+    /// [`StillHold::step`] with the cap for the catch-up given, for a test that needs a margin on
+    /// a loaded runner (`CATCH_UP_CAP` is the game's).
+    fn step_with_cap(
+        &mut self,
+        mode: Mode,
+        still_frames: u32,
+        caught_up: bool,
+        lag: f64,
+        now: std::time::Instant,
+        cap: std::time::Duration,
+    ) -> Hold {
         if !loading_paused_for(mode, still_frames) {
             *self = Self::default();
             return Hold::Open;
@@ -110,7 +125,7 @@ impl StillHold {
         let (since, lag_when_still) = *self.since.get_or_insert((now, lag));
         if self.began.is_none() {
             let waited = now.saturating_duration_since(since);
-            if caught_up || waited >= CATCH_UP_CAP {
+            if caught_up || waited >= cap {
                 self.began = Some(HoldBegan {
                     lag_when_still,
                     lag_when_held: lag,
@@ -383,6 +398,9 @@ pub struct World {
     lengthened: std::time::Duration,
     /// How long [`World::edit_due`] waits: [`EDIT_WAIT`], or more in a test on a slow build.
     edit_wait: std::time::Duration,
+    /// How long a Still view waits for the scene to reach the camera: [`CATCH_UP_CAP`], or more
+    /// in a test on a loaded runner.
+    catch_up_cap: std::time::Duration,
     /// Whether [`World::recentre`] tells the scene thread how the camera is moving, for prefetch.
     lead: bool,
     motion: Motion,
@@ -512,6 +530,7 @@ impl World {
             outbox_wait: std::time::Duration::ZERO,
             lengthened: std::time::Duration::ZERO,
             edit_wait: EDIT_WAIT,
+            catch_up_cap: CATCH_UP_CAP,
             lead: true,
             motion: Motion::default(),
             clock: Clock::real(),
@@ -836,9 +855,14 @@ impl World {
         let caught_up = self.caught_up(camera);
         let lag = self.lag(camera);
         let now = self.clock.now();
-        let hold = self
-            .still_hold
-            .step(mode, still_frames, caught_up, lag, now);
+        let hold = self.still_hold.step_with_cap(
+            mode,
+            still_frames,
+            caught_up,
+            lag,
+            now,
+            self.catch_up_cap,
+        );
         self.pause_loading(hold == Hold::Held);
         hold
     }
@@ -1107,6 +1131,13 @@ impl World {
     /// nothing to follow.
     pub fn caught_up(&self, camera: [f64; 3]) -> bool {
         self.lag(camera) < CAUGHT_UP_LAG && !self.reband_pending() && !self.stats.absorbing
+    }
+
+    /// Sets how long a Still view waits for the scene to reach the camera, instead of
+    /// [`CATCH_UP_CAP`]: the real-time smoke test's margin on a loaded runner.
+    #[cfg(test)]
+    pub fn set_catch_up_cap(&mut self, cap: std::time::Duration) {
+        self.catch_up_cap = cap;
     }
 
     /// Whether the bands have changed and nodes are yet to be looked at again for them, or the
