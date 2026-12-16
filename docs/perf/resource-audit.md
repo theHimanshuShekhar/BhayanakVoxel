@@ -1147,6 +1147,10 @@ other worktrees running, load 25 to 35 unless said); the 4090's runs are the orc
   30.58, forest 40.07 / 26.61, meadow 49.79 / 30.04 and steep 118.99 / 89.51. The whole table is
   in `docs/measurements.md`. This is recorded, not gated until after the showcase; the load's CPU
   contention is in the figures.
+- **Scene sizing constants:** `BRICKS_PER_D0_SQUARED` 3.25 → 3.45 because the 100 km test
+  fixture's stepped run measures 4.251 bricks per d0² (limit 4.3125); `REFS_PER_BRICK` 1.0,
+  `WORDS_PER_BRICK` 30 (measured 34.038) and `STREAMED_PER_D0_SQUARED` 19.8 all pass their
+  checks. The reservation rises 6% for the same bands.
 - **The Spawn search** (`Planet::spawn_report`): 512 seeded tries (cheap score and rough sort), a
   32-candidate shortlist tested for safety and a range in sight, and the range targets scanned at
   most every eighth texel of the 2048² map. The report for the pinned seed is in

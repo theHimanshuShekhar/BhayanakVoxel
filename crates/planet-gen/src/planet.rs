@@ -3774,7 +3774,12 @@ mod tests {
             let voxel = at.0.map(|c| c.div_euclid(size));
             let brick = BrickCoord(voxel.map(|v| v.div_euclid(8)));
             let local = voxel.map(|v| v.rem_euclid(8) as u8);
-            if let Some(material) = terrain_planet().coarse_brick(level, brick).get(local) {
+            let material = if level == 0 {
+                terrain_planet().brick(brick).get(local)
+            } else {
+                terrain_planet().coarse_brick(level, brick).get(local)
+            };
+            if let Some(material) = material {
                 return Some(material);
             }
             h -= f64::from(size) / 16.0;

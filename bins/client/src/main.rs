@@ -367,7 +367,7 @@ const HEADROOM: f64 = 1.25;
 ///
 /// Checked against `streaming.sizing.measured.bricks_per_d0_squared` of the bench report (`client
 /// bench --streaming`): the bricks drawn at the levels below the Guard on the test Planet when its
-/// resident set is complete, per `d0` squared. It must not be over this times [`HEADROOM`], 4.06.
+/// resident set is complete, per `d0` squared. It must not be over this times [`HEADROOM`], 4.31.
 ///
 /// That is not 1.25 times what the constant counted: it counted the Guard's 178 000 bricks, which
 /// the measurement leaves out (they do not scale with `d0`), so the like-for-like value at full
@@ -385,7 +385,12 @@ const HEADROOM: f64 = 1.25;
 /// 4% under what the test Planet measures; the limit is 4.06. It is an estimate for the 320 km
 /// Planet, whose ground is not as steep a share of its bricks, until the full-size run measures
 /// it there (`streaming.sizing.measured.bricks_per_d0_squared` of the 4090's real-time run).
-const BRICKS_PER_D0_SQUARED: f64 = 3.25;
+///
+/// #397 (the 100 km home Planet and 50–200 km radii): the test Planet's ground on the 40 km
+/// fixture measures **4.251** bricks per `d0` squared, over the old limit of 4.0625. The constant
+/// is 3.45 (6% over 3.25), its limit 4.3125, 1.4% over what is measured; the 4090's real-time
+/// run measures the home 100 km and 200 km Planets against it.
+const BRICKS_PER_D0_SQUARED: f64 = 3.45;
 /// Words of `brick_refs` and of `bricks` per brick drawn when the resident set was complete: 3.44
 /// million and 117.6 million words of them. The scene's first reservation, 28 words a brick and a
 /// tenth over, ran out 3.09 million bricks into the fill at 10 cm: the 10.4 s frame of #119 was
@@ -423,7 +428,7 @@ const REFS_PER_BRICK: f64 = 1.0;
 ///
 /// #380 (the sparse brick index): the test Planet's complete resident set measures **33.973**
 /// words a brick (`streaming.sizing.measured.words_per_brick` of the stepped run), down from
-/// 45.3 for the same bricks. Scaling the full-size Planet's 38.6 by that ratio
+/// 45.3 for the same bricks (#397's test ground measures 34.038). Scaling the full-size Planet's 38.6 by that ratio
 /// gives about 28.95, so the constant is **30.0** (about 4% over the estimate, and the limit,
 /// 37.5, 10% over the test Planet): the scene's first reservation and the GPU's bricks buffer
 /// shrink by 23% for the same bands, so a 4 GB card gains the memory.

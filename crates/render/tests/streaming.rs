@@ -95,7 +95,7 @@ fn beside_a_formation() -> &'static World {
                     let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
                     let (ahead, _) = tangents(up);
                     let middle: [f64; 3] = std::array::from_fn(|a| at[a] + ahead[a] * 400.0);
-                    let (low, high) = (middle.map(|c| c - 500.0), middle.map(|c| c + 500.0));
+                    let (low, high) = (middle.map(|c| c - 120.0), middle.map(|c| c + 120.0));
                     if !planet
                         .formations()
                         .adds_near(map, low, high, 1.0)

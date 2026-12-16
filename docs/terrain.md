@@ -747,6 +747,10 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   (drainage 112, 128 texels), `WALL_REACH` (10 texels) and the erosion's 17 + 3 passes are in map
   texels, so their metric area changes with the radius; they are listed on the PR's follow-up
   list rather than silently retuned here.
+- **The scene's sizing constants.** `BRICKS_PER_D0_SQUARED` goes 3.25 → **3.45** (its limit
+  4.3125): the 40 km test fixture's ground measures 4.251 bricks per d0² in the stepped bench
+  (it was 3.91 on the old fixture). `WORDS_PER_BRICK` stays 30 (measured 34.038, limit 37.5) and
+  the other two checks pass.
 - **The Spawn is the best spot the seed offers (#296 as a preference).** #296's rules are scored
   weights, not requirements (`Planet::spawn_report`): a range in sight (32), temperate Biome (16),
   valley or plains family (8), 20 to 300 m height (4), gentle 20 m ring (8), dry ring (4), clear of

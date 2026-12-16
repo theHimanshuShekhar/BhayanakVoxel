@@ -592,18 +592,34 @@ mod tests {
         assert_eq!(frame_name(3600), "frame_003600.png");
     }
 
+    /// The test Planet's Spawn latitude and longitude in degrees, for the short flight to start
+    /// over the ring that is made at launch (#397: the Spawn moved with the 100 km test ground).
+    fn spawn_lat_lon() -> (f64, f64) {
+        use planet_gen::planet::Planet;
+        use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
+        let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
+        let planet =
+            Planet::without_standing_kinds(map).with_water_reach(render::WaterTier::FLOOR.depth());
+        let ground = planet.spawn(100);
+        let length = ground.iter().map(|c| c * c).sum::<f64>().sqrt();
+        crate::showcase::script::lat_lon(ground.map(|c| c / length))
+    }
+
     /// A flight of a second at 10 frames a second on the test Planet (11 frames), at 64x36 over two
-    /// frames each: the script and the run that flies it into `dir`.
+    /// frames each: the script and the run that flies it into `dir`. It starts over the test
+    /// Planet's Spawn, where the launch ring is, so the first wait is short.
     fn short_flight(dir: &std::path::Path, name: &str) -> Run {
         std::fs::create_dir_all(dir).unwrap();
         let script = dir.join("path.toml");
-        std::fs::write(
-            &script,
+        let (lat, lon) = spawn_lat_lon();
+        let text = format!(
             "[flight]\nfps = 10\nsize = [64, 36]\nsettle = 2\n\
-             [[key]]\nat = { lat = 0, lon = 0, height = 40 }\nlook = { bearing = 90, pitch = -20 }\ntime = 0.3\n\
-             [[key]]\nat = { lat = 0.005, lon = 0.01, height = 25 }\nlook = { bearing = 90, pitch = -20 }\ntime = 0.6\ncover = 0.5\nduration = 1\n",
-        )
-        .unwrap();
+             [[key]]\nat = {{ lat = {lat:.9}, lon = {lon:.9}, height = 40 }}\nlook = {{ bearing = 90, pitch = -20 }}\ntime = 0.3\n\
+             [[key]]\nat = {{ lat = {:.9}, lon = {:.9}, height = 25 }}\nlook = {{ bearing = 90, pitch = -20 }}\ntime = 0.6\ncover = 0.5\nduration = 1\n",
+            lat + 0.005,
+            lon + 0.01
+        );
+        std::fs::write(&script, text).unwrap();
         Run {
             script,
             out: dir.join(name),
