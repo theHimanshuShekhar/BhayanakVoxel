@@ -60,12 +60,14 @@ pub struct StreamingBudgets {
     pub frame_cpu_p99_ms: f64,
     /// Holes found by the scene thread's looks, summed: none.
     pub holes: u64,
-    /// The scene the client draws from, at its most: MiB of its buffers in use.
+    /// The scene the client draws from, at its most: MiB of its buffers in use. The scene cannot
+    /// actually grow past about 2 GiB today: wgpu caps a storage buffer binding at 2 GiB - 1, so
+    /// the bricks buffer has to be split into pages first (a ticket for that is being filed).
     pub scene_mib: f64,
-    /// The same for a run on the low-end profile ([`machine::Profile::is_low_end`]): 2048 MiB,
-    /// held to instead of [`StreamingBudgets::scene_mib`]. Its 4 GB VRAM cannot hold a 4 GiB scene
-    /// beside its framebuffers; the limit is provisional and may change after hardware research
-    /// (the user, 2026-12-16).
+    /// The same for a run on the low-end profile ([`machine::Profile::is_low_end`]): 512 MiB, held
+    /// to instead of [`StreamingBudgets::scene_mib`]. The low-end run holds about 216 MiB today
+    /// (hardware research, PR #428), so 512 MiB catches a regression; its 4 GB VRAM also cannot
+    /// hold a 4 GiB scene beside its framebuffers.
     pub low_end_scene_mib: f64,
     /// Soft misses under the camera (ADR 0009, #168): the frames, summed over the flight at 2 m,
     /// the flight at 50 m, the vertical take-off and the 180 degree turn, in which the ground
@@ -292,7 +294,7 @@ mod tests {
                 frame_cpu_p99_ms: 8.0,
                 holes: 0,
                 scene_mib: 4096.0,
-                low_end_scene_mib: 2048.0,
+                low_end_scene_mib: 512.0,
                 camera_soft_miss_frames: 0,
                 scene_lag_d0_max: 8.0,
                 spawn_ring_s: 4.5,

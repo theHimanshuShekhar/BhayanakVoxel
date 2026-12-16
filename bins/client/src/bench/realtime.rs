@@ -4032,7 +4032,7 @@ mod tests {
         frame_cpu_p99_ms: 8.0,
         holes: 0,
         scene_mib: 4096.0,
-        low_end_scene_mib: 2048.0,
+        low_end_scene_mib: 512.0,
         camera_soft_miss_frames: 0,
         scene_lag_d0_max: 8.0,
         spawn_ring_s: 2.0,
@@ -4509,14 +4509,14 @@ mod tests {
 
     #[test]
     fn a_low_end_run_is_held_to_its_own_scene_limit() {
-        let runs = [run_with(|r| r.memory.scene_used_peak_mib = 3000.0)];
+        let runs = [run_with(|r| r.memory.scene_used_peak_mib = 1024.0)];
         let (default, low) = (gates(&runs, &BUDGETS, false), gates(&runs, &BUDGETS, true));
-        // The limits are the budgets' own: 4096 MiB for the default profile, 2048 for the low end.
+        // The limits are the budgets' own: 4096 MiB for the default profile, 512 for the low end.
         assert_eq!(default.scene_mib.limit, BUDGETS.scene_mib);
         assert_eq!(low.scene_mib.limit, BUDGETS.low_end_scene_mib);
         assert_ne!(default.scene_mib.limit, low.scene_mib.limit);
         assert_eq!(default.scene_mib.worst, low.scene_mib.worst);
-        // 3000 MiB is within the one and over the other, and 4096.5 is over both.
+        // 1024 MiB is within the one and over the other, and 4096.5 is over both.
         assert!(default.over.is_empty());
         assert_eq!(low.over, ["memory"]);
         let larger = [run_with(|r| {
