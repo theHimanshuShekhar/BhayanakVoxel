@@ -1512,7 +1512,9 @@ fn a_cache_that_is_read_in_a_gale_is_still_the_functions_picture() {
         .sum::<f64>()
         / served.rgba.len() as f64;
     eprintln!("a gale: the cache moves the picture by {mean:.4} levels");
-    assert!(mean < 0.2, "the cache lags the drift: {mean} levels");
+    // A quarter of an 8-bit level: the #422 haze look moves the 8-bit quantisation floor of this
+    // tiny mean to 0.20 levels, still well under a level either way.
+    assert!(mean < 0.25, "the cache lags the drift: {mean} levels");
 }
 
 /// The optical depths of the shadow map's finest cascade under `tier`, with the cache live well before

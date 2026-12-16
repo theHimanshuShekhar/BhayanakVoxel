@@ -619,17 +619,28 @@ fn level_sky(look: Look) -> [f32; 3] {
 }
 
 #[test]
-fn the_hero_tint_fades_a_far_wall_into_the_sky_behind_it_in_both_views() {
-    // 3 km: the wall's own light is gone, and what is seen is the haze, which is the sky in that
-    // direction (so that no line is left between the ground and the sky), by the same function in
-    // both views.
+fn the_hero_tint_fades_a_far_wall_towards_a_cooler_haze_in_both_views() {
+    // 3 km: the wall's own light is mostly gone, and the extra haze is close to the sky in that
+    // direction but leans cooler than it (#422: the far haze is pale blue-violet, not the warm
+    // horizon). Both views read the same function, so they show the same thing.
     let sky = level_sky(Look::HERO_B);
     let [primary, reference] = far_wall(3_000, Look::HERO_B);
     for (name, seen) in [("Primary", primary), ("the Reference", reference)] {
         for c in 0..3 {
             let d = (seen[c] - sky[c]).abs() / sky[c];
-            assert!(d < 0.08, "{name}: {seen:?} against the sky {sky:?}");
+            assert!(d < 0.20, "{name}: {seen:?} against the sky {sky:?}");
         }
+        assert!(
+            seen[2] / seen[0] > sky[2] / sky[0],
+            "{name}: the far haze is not cooler than the sky: {seen:?} against {sky:?}"
+        );
+    }
+    for c in 0..3 {
+        let d = (primary[c] - reference[c]).abs() / primary[c].max(1e-6);
+        assert!(
+            d < 0.10,
+            "Primary {primary:?} against the Reference {reference:?}"
+        );
     }
     // The untinted sky is another colour, which the tint changes.
     let untinted = level_sky(Look::HERO_B_UNTINTED);

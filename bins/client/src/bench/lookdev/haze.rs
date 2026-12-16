@@ -80,13 +80,28 @@ const SUNS: [(&str, f64); 2] = [("noon", 60.0), ("hero8", 8.0)];
 const KEY_VISIBILITY: [f64; 5] = [1.35, 1.30, 1.20, 1.08, 1.0];
 
 /// The extra-haze look for `variant`, with each time-of-day key's ground visibility scaled from
-/// noon's by [`KEY_VISIBILITY`].
+/// noon's by [`KEY_VISIBILITY`]. The `today` column keeps the pre-#422 uniform haze of 1/300 to
+/// 1/160 per metre even after D became the default, so the board can still be rendered beside it.
 fn look_for(variant: Variant) -> Look {
     let base = Look::HERO_B;
-    let Some(visibility) = variant.visibility_m else {
-        return base;
-    };
     let mut air = base.atmosphere.expect("hero light B has an atmosphere");
+    let Some(visibility) = variant.visibility_m else {
+        for (key, density) in air.tint.keys.iter_mut().zip([
+            1.0 / 300.0,
+            1.0 / 290.0,
+            1.0 / 270.0,
+            1.0 / 200.0,
+            1.0 / 160.0,
+        ]) {
+            key.haze_per_metre = density;
+            key.haze_height = 0.0;
+            key.haze_cool = 0.0;
+        }
+        return Look {
+            atmosphere: Some(air),
+            ..base
+        };
+    };
     let ground = f64::from(air.ground_radius);
     let height = f64::from(variant.height_m);
     for (key, scale) in air.tint.keys.iter_mut().zip(KEY_VISIBILITY) {

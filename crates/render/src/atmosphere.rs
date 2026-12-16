@@ -145,59 +145,72 @@ impl Tint {
     }
 }
 
+/// The picked hero haze layer (#422, owner's pick D on 2026-12-16): a 1 km exponential layer of
+/// the extra haze, whose far colour is taken 0.75 of the way to the pale blue-violet, and whose
+/// ground half-fade at midday is 18 km (the time-of-day keys' half-fades are scaled from that:
+/// night x1.35, dusk x1.30, hero 8 degrees x1.20, afternoon x1.08, midday x1.00).
+const HERO_HAZE_HEIGHT: f32 = 1_000.0;
+const HERO_HAZE_COOL: f32 = 0.75;
+
 /// The hero tint (see [`Atmosphere::HERO`]). The look is hazy, soft and pastel (the owner's
 /// direction of 2026-11-18): every setting takes its colours part of the way to grey, lifting them
-/// toward white, and has more haze than the gradient's 1/300 per metre.
+/// toward white. Since the owner's pick of #422 (D, 2026-12-16) the extra haze is a 1 km exponential
+/// layer whose ground half-fade at midday is 18 km (clearer air than the old 1/160 per metre
+/// uniform haze), with the time-of-day keys' densities scaled from the look board's values and
+/// its far colour leaning to a paler blue-violet.
 const HERO_TINT: Tint = Tint {
     keys: [
         // Night: the sky and the haze lean violet, a pastel violet and lilac. Set by eye on the
-        // look-dev sheet's time-of-day strip (the physical sky is a dim blue-grey).
+        // look-dev sheet's time-of-day strip (the physical sky is a dim blue-grey). Haze ground
+        // half-fade 24.3 km (x1.35 of midday).
         TintKey {
             sky_horizon: [1.0, 0.45, 1.8],
             sky_zenith: [0.5, 0.25, 1.2],
-            haze_per_metre: 1.0 / 300.0,
+            haze_per_metre: 3.744_43e-5,
             pastel: 0.35,
-            haze_height: 0.0,
-            haze_cool: 0.0,
+            haze_height: HERO_HAZE_HEIGHT,
+            haze_cool: HERO_HAZE_COOL,
         },
-        // Dusk: pastel mauve and purple.
+        // Dusk: pastel mauve and purple. Haze ground half-fade 23.4 km (x1.30 of midday).
         TintKey {
             sky_horizon: [1.8, 0.85, 1.7],
             sky_zenith: [0.8, 0.45, 1.15],
-            haze_per_metre: 1.0 / 290.0,
+            haze_per_metre: 3.820_813_5e-5,
             pastel: 0.38,
-            haze_height: 0.0,
-            haze_cool: 0.0,
+            haze_height: HERO_HAZE_HEIGHT,
+            haze_cool: HERO_HAZE_COOL,
         },
         // Hero light B's sun (8 degrees): warmer at the horizon, and bluer overhead, than the air
         // makes it (an 8-degree sun on a thick shell of air gives a pale, cool sky where the
-        // gradient was mauve). Fitted to the gradient before the soft, pastel look; the pastel and
-        // the haze are set by eye.
+        // gradient was mauve). Fitted to the gradient before the soft, pastel look; the pastel is
+        // set by eye. Haze ground half-fade 21.6 km (x1.20 of midday).
         TintKey {
             sky_horizon: [1.916, 0.928, 0.687],
             sky_zenith: [0.769, 0.714, 1.206],
-            haze_per_metre: 1.0 / 270.0,
+            haze_per_metre: 4.000_836e-5,
             pastel: 0.3,
-            haze_height: 0.0,
-            haze_cool: 0.0,
+            haze_height: HERO_HAZE_HEIGHT,
+            haze_cool: HERO_HAZE_COOL,
         },
-        // The afternoon: a warm, hazy sky, not a clear blue one.
+        // The afternoon: a warm, hazy sky, not a clear blue one. Haze ground half-fade 19.44 km
+        // (x1.08 of midday).
         TintKey {
             sky_horizon: [4.2, 1.8, 0.7],
             sky_zenith: [3.8, 1.5, 0.65],
-            haze_per_metre: 1.0 / 200.0,
+            haze_per_metre: 4.277_069_4e-5,
             pastel: 0.2,
-            haze_height: 0.0,
-            haze_cool: 0.0,
+            haze_height: HERO_HAZE_HEIGHT,
+            haze_cool: HERO_HAZE_COOL,
         },
-        // Midday: a light, hazy orange, peach and apricot, with the most haze.
+        // Midday: a light, hazy orange, peach and apricot, with the most haze. Ground half-fade
+        // 18 km.
         TintKey {
             sky_horizon: [5.0, 2.1, 0.8],
             sky_zenith: [5.0, 1.8, 0.65],
-            haze_per_metre: 1.0 / 160.0,
+            haze_per_metre: 4.508_783e-5,
             pastel: 0.15,
-            haze_height: 0.0,
-            haze_cool: 0.0,
+            haze_height: HERO_HAZE_HEIGHT,
+            haze_cool: HERO_HAZE_COOL,
         },
     ],
 };
@@ -1076,8 +1089,94 @@ mod tests {
 
     #[test]
     fn the_uniform_is_the_size_the_shader_declares() {
-        // Thirteen vec4s: `Atmo` in atmosphere_model.wgsl.
-        assert_eq!(size_of::<AtmosphereUniform>(), 13 * 16);
+        // Fourteen vec4s: `Atmo` in atmosphere_model.wgsl (the extra haze's shape is the last).
+        assert_eq!(size_of::<AtmosphereUniform>(), 14 * 16);
+    }
+
+    #[test]
+    fn the_hero_haze_half_fades_at_eighteen_km_at_the_ground_at_midday() {
+        let air = Atmosphere::HERO;
+        let key = air.tint.at(Tint::ELEVATIONS[4].to_radians().sin());
+        assert_eq!(key.haze_height, HERO_HAZE_HEIGHT);
+        assert_eq!(key.haze_cool, HERO_HAZE_COOL);
+        let ground = f64::from(air.ground_radius);
+        let height = f64::from(key.haze_height);
+        let tau_at = |metres: f64| {
+            f64::from(key.haze_per_metre)
+                * haze_layer_integral(ground, ground, 0.0, 0.0, metres, height)
+        };
+        let tau = tau_at(18_000.0);
+        assert!(
+            (tau / std::f64::consts::LN_2 - 1.0).abs() < 0.01,
+            "tau at 18 km is {tau}, ln 2 is {}",
+            std::f64::consts::LN_2
+        );
+        // A horizontal ray at the ground is half faded at 18 km: nearer is clearer, farther is
+        // hazier.
+        assert!((-tau_at(10_000.0)).exp() > 0.55);
+        assert!((-tau_at(30_000.0)).exp() < 0.45);
+    }
+
+    #[test]
+    fn the_hero_haze_is_thinner_at_three_km_than_at_the_ground() {
+        let air = Atmosphere::HERO;
+        let key = air.tint.at(Tint::ELEVATIONS[4].to_radians().sin());
+        let ground = f64::from(air.ground_radius);
+        let height = f64::from(key.haze_height);
+        let density = f64::from(key.haze_per_metre);
+        let horizontal = |altitude: f64| {
+            density * haze_layer_integral(ground, ground + altitude, 0.0, 0.0, 15_000.0, height)
+        };
+        let (low, high) = (horizontal(0.0), horizontal(3_000.0));
+        assert!(high > 0.0);
+        assert!(
+            high < 0.1 * low,
+            "the layer at 3 km is not measurably thinner: {high} against {low}"
+        );
+        // The layer's density falls as exp(-h / 1 km): a short vertical column at 3 km is about
+        // e^-3 of one at the ground.
+        let vertical =
+            |altitude: f64| haze_layer_integral(ground, ground + altitude, 1.0, 0.0, 1.0, height);
+        let ratio = vertical(3_000.0) / vertical(0.0);
+        assert!(
+            (ratio / (-3.0f64).exp() - 1.0).abs() < 0.01,
+            "the density ratio at 3 km is {ratio}, e^-3 is {}",
+            (-3.0f64).exp()
+        );
+    }
+
+    #[test]
+    fn the_far_haze_is_cooler_than_the_near_haze() {
+        let air = Atmosphere::HERO;
+        let key = air.tint.at(Tint::ELEVATIONS[4].to_radians().sin());
+        // The warm horizon colour of the look (linear RGB): a near ray sees it, a ray that goes
+        // deep into the extra haze turns pale blue-violet.
+        let warm = key.sky_horizon;
+        let cool = key.haze_cool;
+        let blue_over_red = |c: [f32; 3]| c[2] / c[0];
+        let near = haze_added_colour(warm, cool, 0.05);
+        let far = haze_added_colour(warm, cool, 6.0);
+        assert!(
+            blue_over_red(far) > 2.5 * blue_over_red(near),
+            "far {far:?} against near {near:?}"
+        );
+        let mut last = blue_over_red(near);
+        for tau in [0.25, 1.0, 3.0, 6.0] {
+            let c = haze_added_colour(warm, cool, tau);
+            let now = blue_over_red(c);
+            assert!(
+                now > last,
+                "the haze did not get cooler with depth {tau}: {c:?}"
+            );
+            last = now;
+        }
+        // The far colour keeps the near colour's luminance: it is paler, not darker.
+        let far_colour = haze_far_colour(warm, cool);
+        assert!(
+            (haze_luminance(far_colour) - haze_luminance(warm)).abs()
+                < 0.002 * haze_luminance(warm),
+            "{far_colour:?} against {warm:?}"
+        );
     }
 
     #[test]
