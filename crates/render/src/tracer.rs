@@ -225,18 +225,18 @@ pub struct ReferenceOptions {
 /// How the Reference estimates the light of emissive Voxels on a surface. The player's view is
 /// [`EmitterEstimator::Both`]; the other two are for the test that shows that the weights of the two
 /// estimators add up to 1, which is that all three have the same expected value (where every
-/// emitter is in the list of every surface that sees it).
+/// emitter is in the tree).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EmitterEstimator {
-    /// One emitter chosen from the cell's list and a direction over the solid angle it covers, and
-    /// the bounce ray that finds an emitter, weighed against each other (multiple importance
-    /// sampling).
+    /// One emitter chosen by importance-sampling the light tree and a direction over the solid
+    /// angle it covers, and the bounce ray that finds an emitter, weighed against each other
+    /// (multiple importance sampling).
     #[default]
     Both,
     /// The bounce rays alone.
     BounceOnly,
-    /// The emitters' own samples alone (an emitter that is not in the list of a surface is still
-    /// found by the bounce ray that hits it).
+    /// The emitters' own samples alone (an emitter that the tree does not hold is still found by
+    /// the bounce ray that hits it).
     SamplesOnly,
 }
 
@@ -702,9 +702,9 @@ pub struct Tracer {
     frame_buffer: wgpu::Buffer,
     /// The Material table (see [`gpu_materials`]), which nothing changes after the upload.
     materials: wgpu::Buffer,
-    /// The emissive Voxels of the scene as lights (see [`crate::emitters`]): which Materials give
-    /// off light, the emitters of the scene as they were last found, and their buffer.
-    emissive: Vec<bool>,
+    /// The emissive Voxels of the scene as lights (see [`crate::emitters`]): each Material's
+    /// emission weight, the emitters of the scene as they were last found, and their buffer.
+    emissive: Vec<f32>,
     emitters: Emitters,
     emitter_buffer: wgpu::Buffer,
     camera_layout: wgpu::BindGroupLayout,
@@ -1731,8 +1731,10 @@ impl Tracer {
             &[],
         );
         let emissive = emissive_materials(table);
+        let emitting = std::time::Instant::now();
         let emitter_index = EmitterIndex::scan(scene, &emissive);
         let emitters = emitter_index.emitters();
+        let last_emitters = emitting.elapsed();
         let emitter_buffer = emitter_buffer(device, &emitters);
         Ok(Self {
             scene: scene_buffers,
@@ -1812,7 +1814,7 @@ impl Tracer {
             last_grow_time: std::time::Duration::ZERO,
             last_upload_submit: std::time::Duration::ZERO,
             last_queue_submit: std::time::Duration::ZERO,
-            last_emitters: std::time::Duration::ZERO,
+            last_emitters,
             peak_growth_bytes: 0,
             peak_rebuild_bytes: 0,
             belt,
@@ -2542,7 +2544,8 @@ impl Tracer {
         self.last_grow_time
     }
 
-    /// The host's time in the emitter index of the last [`Tracer::update_scene`].
+    /// The host's time in the emitter index and light tree of [`Tracer::build`] or the last
+    /// [`Tracer::update_scene`].
     pub fn last_emitters(&self) -> std::time::Duration {
         self.last_emitters
     }

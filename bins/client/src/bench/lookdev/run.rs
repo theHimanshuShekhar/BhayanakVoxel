@@ -56,19 +56,20 @@ pub(super) const CAVE_SPP_FACTOR: u32 = 4;
 const DAY_SHOTS: [&str; 3] = ["meadow", "pull-out to the Planet", "crystal cave, cyan"];
 
 /// The day sheet's times of day, as fractions of the day: dawn, the golden hour (hero light B's
-/// sun, on its way down: the Spawn's golden hour of the fit), noon, dusk and night.
+/// sun, on its way down: the Spawn's golden hour of the fit), noon, dusk and midnight (the night's
+/// Moon view, #405).
 fn day_times(fit: &SkyFit) -> [(&'static str, f64); 5] {
     [
         ("dawn", 0.255),
         ("golden hour", fit.hero_time()),
         ("noon", 0.5),
         ("dusk", 0.78),
-        ("night", 0.92),
+        ("night", 0.0),
     ]
 }
 
 const USAGE: &str = "usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day [--date N] [--latitude DEG]] [--untinted] [--shot NAME]...\n  \
---day (#203): instead of the combinations, the world clock's sky at dawn, the golden hour, noon, dusk and night\n  \
+--day (#203, #405): instead of the combinations, the world clock's sky at dawn, the golden hour, noon, dusk and midnight (the Moon's view)\n  \
 (Reference and settled Primary) at day 3 (late spring) and the Spawn of the Planet it runs on (the client's own, 36.3 degrees south), where the sun at\n  \
 the golden hour is today's hero light B, or at --date N (0 to 15 from the Spawn hemisphere's spring equinox) and\n  \
 --latitude DEG (#339: with --day only), from the meadow, from orbit (the Zoom's far end) and in the cyan crystal cave.\n  \
@@ -1190,10 +1191,10 @@ fn write_day_sheet(
         "<h1>The day (#203)</h1>\
          <p class=d>Rendered at {w}&times;{h} at the game's settings by the renderer's own pipeline, the world \
          clock stopped at each time of day: the sun through the art direction's palette (hero light B near the \
-         golden hour, then dusk, then night), the moon (a dim, cool key light that is the one shadowed light \
-         while the sun is down), the stars and the violet night sky. For each shot, the Reference ({} samples a \
+         golden hour, then dusk, then midnight), the Moon (the one shadowed light while the sun is down), the \
+         stars and the violet night sky, dark under it (#405). For each shot, the Reference ({} samples a \
          pixel, {}&times; that in the cave) over Primary settled after {} frames of a still camera. At night the \
-         view is turned to the moon. Took {:.0} s.{}</p>",
+         view is turned to the Moon. Took {:.0} s.{}</p>",
         options.spp,
         CAVE_SPP_FACTOR,
         settle_frames(options),

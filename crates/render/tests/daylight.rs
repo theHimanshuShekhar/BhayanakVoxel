@@ -295,6 +295,39 @@ fn the_key_light_is_the_sun_by_day_and_the_moon_by_night() {
     }
 }
 
+#[test]
+fn the_moon_body_drives_the_key_lights_direction_size_and_light() {
+    // #405: the Moon's light comes from one place (`MoonBody`), so #398's Moon body can drive it.
+    // Today the stand-in daylight moon fills it, and a body set on the renderer moves the key light.
+    let camera = ground_camera();
+    let mut gpu = ground_gpu();
+    gpu.set_day_sky(DaySky::at(0.0), true);
+    let stand_in = gpu.key_light(&camera);
+    assert!(stand_in.is_moon, "the Moon is the key at midnight");
+    let body = render::MoonBody::new([0.0, 1.0, 0.0], 0.04, 0.5).expect("a body");
+    gpu.set_moon_body(Some(body));
+    let half = gpu.key_light(&camera);
+    assert!(half.is_moon);
+    assert_eq!(half.light.direction(), body.direction);
+    assert!((half.light.angular_radius() - body.angular_radius).abs() < 1e-6);
+    gpu.set_moon_body(Some(
+        render::MoonBody::new([0.0, 1.0, 0.0], 0.04, 1.0).unwrap(),
+    ));
+    let full = gpu.key_light(&camera);
+    for c in 0..3 {
+        assert!(
+            (half.radiance[c] - 0.5 * full.radiance[c]).abs() < 1e-5,
+            "{c}: half {:?} full {:?}",
+            half.radiance,
+            full.radiance
+        );
+    }
+    // With no body set, it is the stand-in sky's Moon again.
+    gpu.set_moon_body(None);
+    let again = gpu.key_light(&camera);
+    assert_eq!(again.light.direction(), stand_in.light.direction());
+}
+
 /// The view as the game draws it, with its radiance cache and the upscaler's history settled: the
 /// sky of `time_of_day`, `frames` frames of the same view.
 fn settled(gpu: &mut Offscreen, camera: &Camera, time_of_day: f64, frames: u32) -> render::Image {
@@ -582,8 +615,8 @@ fn the_cache_keeps_up_with_a_drifting_sun_at_the_games_pace_and_at_a_sped_up_one
 #[test]
 fn the_exposure_aims_lower_when_the_sky_is_dark_so_a_night_stays_dark() {
     // The same lit floor under the legacy look (no atmosphere, so nothing but the night level
-    // differs): the metered exposure settles lower by the log2 of the grey's share (0.65 at half night: 0.62 stops; 1.74 at full
-    // night, which this scene's bright floor would take under the range's -3 stops).
+    // differs): the metered exposure settles lower by the log2 of the grey's share (#405: 0.55 at
+    // half night, 0.1 at full night, 3.3 stops under the day).
     let camera = Camera::looking_at([4.0, 60.0, 40.0], [4.0, 0.0, 4.0]);
     let stops = |night: f32| {
         let mut gpu = small_gpu();
@@ -599,7 +632,7 @@ fn the_exposure_aims_lower_when_the_sky_is_dark_so_a_night_stays_dark() {
         f64::from(gpu.exposure_stops(false).expect("metered"))
     };
     let (day, night) = (stops(0.0), stops(0.5));
-    let want = 0.65f64.log2();
+    let want = f64::from(render::post::grey_share(0.5)).log2();
     assert!(
         (night - day - want).abs() < 0.02,
         "day {day}, night {night}: {} stops, wanted {want}",
@@ -645,12 +678,13 @@ fn assert_handoff_is_dark(from: f64, to: f64, name: &str) {
     for key in [before, after] {
         assert!(key.2 < 5e-4, "{name}: the key at the swap is {}", key.2);
     }
-    // No step of its light, anywhere in the window, is more than what a smooth fade makes.
+    // No step of its light, anywhere in the window, is more than what a smooth fade makes. The
+    // bound is scaled to the Moon's brighter light of #405 (three times the old moon's).
     let step = keys
         .windows(2)
         .map(|w| (w[1].2 - w[0].2).abs())
         .fold(0.0f32, f32::max);
-    assert!(step < 5e-4, "{name}: the key's light steps by {step}");
+    assert!(step < 2e-3, "{name}: the key's light steps by {step}");
 }
 
 #[test]

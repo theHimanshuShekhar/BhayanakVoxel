@@ -201,6 +201,9 @@ pub struct Offscreen {
     /// above while there is one, and the frame that it is in (the camera's own if none is set).
     day_sky: Option<DaySky>,
     sky_frame: Option<LocalFrame>,
+    /// The Moon body that drives the Moon's direction, size and phase, in place of the stand-in
+    /// sky's moon (#405), when #398's Moon body is wired in.
+    moon_body: Option<crate::daylight::MoonBody>,
     /// Whether `update_scene` sends its writes at once; see `set_flush_scene_updates`.
     flush_scene_updates: bool,
     last_update: UpdateTimes,
@@ -463,6 +466,7 @@ impl Offscreen {
             local_sun: None,
             day_sky: None,
             sky_frame: None,
+            moon_body: None,
             flush_scene_updates: true,
             last_update: UpdateTimes::default(),
             last_draw: DrawTimes::default(),
@@ -637,6 +641,22 @@ impl Offscreen {
         self.sky_frame = frame;
     }
 
+    /// Sets the Moon body that drives the Moon's direction, its size and its phase (#405), or
+    /// `None` for the stand-in sky's moon. #398's Moon body will call this with its body.
+    pub fn set_moon_body(&mut self, body: Option<crate::daylight::MoonBody>) {
+        self.moon_body = body;
+    }
+
+    /// The emitters of the scene as the shaders have them: the boxes and their light tree.
+    pub fn emitters(&self) -> &crate::emitters::Emitters {
+        self.tracer.emitters()
+    }
+
+    /// The host's time in the emitter index and light tree of the last scene update.
+    pub fn last_emitters(&self) -> std::time::Duration {
+        self.tracer.last_emitters()
+    }
+
     /// The light that casts the shadows of a frame of `camera` now: the sun or the moon, with the
     /// radiance it is given (see [`KeyLight`](crate::tracer::KeyLight)).
     pub fn key_light(&mut self, camera: &Camera) -> crate::tracer::KeyLight {
@@ -663,6 +683,10 @@ impl Offscreen {
                 None => self.sun,
             };
             (sun, Night::NONE)
+        };
+        let night = match self.moon_body {
+            Some(body) => night.with_moon_body(body),
+            None => night,
         };
         self.tracer.set_night(night);
         sun

@@ -7,8 +7,8 @@
 // it in the same pass.
 //
 // For each pixel with a surface:
-//   * one emitter sample (the Reference's `sample_emitter`, from the cell's list of emitters), which
-//     counts where the first thing along it is that emitter;
+//   * one emitter sample (the Reference's `sample_emitter`, from the scene's light tree of
+//     emitters), which counts where the first thing along it is that emitter;
 //   * one bounce ray, cosine-weighted about the shading normal as the Reference's first bounce is.
 //     Where it lands: on nothing, the sky as a surface sees it (`escaped_sky`); on an emitter,
 //     its light, unless the list the emitter sample came from holds that emitter (then the sample
@@ -84,7 +84,7 @@ fn gi_bounce(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec2<f32>) -> Ray {
     return leave(ray, hit, dir);
 }
 
-// The light of the emitter that one sample of the cell's list found from `hit`, as incident light:
+// The light of the emitter that one sample of the light tree found from `hit`, as incident light:
 // its emission times the bounce's density of the direction over the density it was chosen with, if
 // the first thing the ray finds is that emitter.
 fn gi_emitters(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec4<f32>) -> vec3<f32> {
@@ -127,8 +127,8 @@ fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
 }
 
 // The emitted light of `landed`, which a bounce ray (`ray`) from the surface of `voxel` found: all
-// of it, unless the emitter is one that the sample of `voxel`'s cell's list could choose, which
-// counted it already.
+// of it, unless the emitter is one that the light tree's sample could choose, which counted it
+// already.
 fn gi_emitted(ray: Ray, landed: Hit, voxel: vec3<i32>) -> vec3<f32> {
     // lighting: Emissive Voxels
     let light = emission(landed.material) * f32(frame.light.z);

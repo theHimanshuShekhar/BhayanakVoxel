@@ -290,11 +290,13 @@ fn the_moons_shadows_are_the_same_on_the_hardware_backend_as_on_compute() {
         "the key at 0.9 is the moon"
     );
     let want = linear_green(&mut compute, &camera);
-    // There is a shadow to agree on: a good share of the pixels are far darker than the lit floor.
+    // There is a shadow to agree on: the floor in the pillar's shadow is dark against the lit
+    // floor. (The Moon's brighter light of #405 puts the lit floor above the sky's night floor, so
+    // this counts the shadow itself; its wide soft penumbra covers about 1% of the frame.)
     let lit = want.iter().copied().fold(0.0f32, f32::max);
     let shadowed = want.iter().filter(|&&l| l < 0.5 * lit).count();
     assert!(
-        shadowed > want.len() / 50,
+        shadowed > want.len() / 150,
         "{shadowed} of {} pixels in shadow",
         want.len()
     );

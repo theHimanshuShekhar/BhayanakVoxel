@@ -63,9 +63,10 @@ pub const MOON_PHASE_OFFSET: f64 = 15.0;
 pub const MOON_ANGULAR_RADIUS: f32 = 0.06;
 
 /// The moon's light on a surface that faces it above the air, as a multiple of the surface's
-/// colour (the sun's `Atmosphere::sun_light` is the same kind of number): dim and cool, a twentieth
-/// of the sun's, which the exposure then lifts.
-pub const MOON_LIGHT: [f32; 3] = [0.018, 0.020, 0.038];
+/// colour (the sun's `Atmosphere::sun_light` is the same kind of number): cool, and dim beside the
+/// sun, but enough to read the ground and the shadows by on a dark night (#405). The night's
+/// exposure no longer lifts a night to day, so this is the light the night has.
+pub const MOON_LIGHT: [f32; 3] = [0.065, 0.080, 0.145];
 
 /// The moon's disc as the sky shows it: its radiance (the units of the sky's own), pale and cool.
 /// The disc is added to the sky and the light it stands for is the key light's, so nothing counts it
@@ -483,6 +484,52 @@ impl LocalFrame {
     }
 }
 
+/// The Moon as a body in the sky (#405): its direction, its size and its phase. This is the one
+/// place that the Moon's light and disc come from: today's sky fills it from the stand-in moon of
+/// `DaySky` (always full), and when #398's Moon body lands it drives this in place of that.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoonBody {
+    /// The unit vector from a point on the Planet towards the Moon.
+    pub direction: [f32; 3],
+    /// Half the angle the body's disc spans, in radians: the disc and the light's penumbra.
+    pub angular_radius: f32,
+    /// The lit fraction of the disc, 0 (new) to 1 (full). It scales the body's light.
+    pub phase: f32,
+}
+
+impl MoonBody {
+    /// A body towards `direction`, with `angular_radius` and `phase`, or `None` if the direction is
+    /// zero or not finite.
+    pub fn new(direction: [f32; 3], angular_radius: f32, phase: f32) -> Option<Self> {
+        let length = direction.iter().map(|c| c * c).sum::<f32>().sqrt();
+        if !length.is_finite() || length == 0.0 || angular_radius.is_nan() || phase.is_nan() {
+            return None;
+        }
+        Some(Self {
+            direction: direction.map(|c| c / length),
+            angular_radius: angular_radius.clamp(0.0, std::f32::consts::FRAC_PI_2),
+            phase: phase.clamp(0.0, 1.0),
+        })
+    }
+
+    /// The light above the air of a Moon Body (see [`MOON_LIGHT`]): a full moon's light, less as
+    /// its phase wanes.
+    pub fn light(&self) -> [f32; 3] {
+        let lit = self.phase.clamp(0.0, 1.0);
+        MOON_LIGHT.map(|c| c * lit)
+    }
+
+    /// The Moon as the views read it, with `visible` how much of its disc the sky shows.
+    pub fn moon(&self, visible: f32) -> Moon {
+        Moon {
+            direction: self.direction,
+            angular_radius: self.angular_radius,
+            light: self.light(),
+            visible,
+        }
+    }
+}
+
 /// The moon as the views have it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Moon {
@@ -518,12 +565,30 @@ impl Night {
         stars: 0.0,
         star_rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
     };
+
+    /// The same night with its Moon driven by `body` in place of the stand-in sky's moon (#405):
+    /// its direction, its angular size and its phase, with the disc's visibility kept.
+    pub fn with_moon_body(mut self, body: MoonBody) -> Night {
+        let visible = self.moon.map_or(1.0, |m| m.visible);
+        self.moon = Some(body.moon(visible));
+        self
+    }
 }
 
 impl DaySky {
     /// The sun of this sky in the world, with the default angular size.
     pub fn sun_in(&self, frame: &LocalFrame) -> Sun {
         Sun::new(frame.to_world(self.sun), DEFAULT_ANGULAR_RADIUS).expect("a unit vector")
+    }
+
+    /// The stand-in Moon body of this sky in the world (#405): the Moon it draws as a disc, always
+    /// full, at [`MOON_ANGULAR_RADIUS`]. When #398's Moon body lands, its orbit replaces this.
+    pub fn moon_body(&self, frame: &LocalFrame) -> MoonBody {
+        MoonBody {
+            direction: frame.to_world(self.moon),
+            angular_radius: MOON_ANGULAR_RADIUS,
+            phase: 1.0,
+        }
     }
 
     /// The night of this sky in the world.
@@ -540,12 +605,7 @@ impl DaySky {
             })
         });
         Night {
-            moon: Some(Moon {
-                direction: frame.to_world(self.moon),
-                angular_radius: MOON_ANGULAR_RADIUS,
-                light: MOON_LIGHT,
-                visible: self.moon_visible,
-            }),
+            moon: Some(self.moon_body(frame).moon(self.moon_visible)),
             level: self.night,
             stars: self.stars,
             star_rows: rows,
@@ -1355,6 +1415,44 @@ mod tests {
         let sky = DaySky::on(&fit, fit.hero_time(), PINNED_DATE, 90.0);
         let l: f32 = sky.sun.iter().map(|c| c * c).sum::<f32>().sqrt();
         assert!((l - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_moon_body_is_the_one_place_the_moons_direction_and_light_come_from() {
+        // Until #398's Moon body drives the sky, the stand-in daylight moon fills `MoonBody`, and
+        // its direction is the one the views and the key light read.
+        let camera = Camera::looking_at([0.0, 10.0, 0.0], [0.0; 3]);
+        let frame = LocalFrame::of(&camera);
+        for t in [0.0, 0.2, 0.5, 0.78, 0.92] {
+            let sky = DaySky::at(t);
+            let body = sky.moon_body(&frame);
+            let night = sky.night_in(&frame);
+            let moon = night.moon.expect("the stand-in sky has a moon");
+            assert_eq!(body.direction, moon.direction, "t {t}");
+            assert_eq!(body.direction, frame.to_world(sky.moon), "t {t}");
+            assert_eq!(body.angular_radius, MOON_ANGULAR_RADIUS);
+            assert_eq!(body.phase, 1.0, "the stand-in is full");
+            assert_eq!(moon.angular_radius, body.angular_radius);
+            assert_eq!(moon.light, MOON_LIGHT);
+            // The local geometry agrees with `DaySky::at`'s moon.
+            let l = sky.moon.iter().map(|c| c * c).sum::<f32>().sqrt();
+            assert!((l - 1.0).abs() < 1e-5, "{t}: {l}");
+        }
+        // A body of another direction, size and phase drives the Moon the views read: the phase
+        // dims the light, and the visibility is the sky's.
+        let body = MoonBody::new([0.0, 1.0, 0.0], 0.04, 0.5).expect("a body");
+        let sky = DaySky::at(0.9);
+        let mut night = sky.night_in(&frame);
+        let visible = night.moon.unwrap().visible;
+        night = night.with_moon_body(body);
+        let moon = night.moon.unwrap();
+        assert_eq!(moon.direction, [0.0, 1.0, 0.0]);
+        assert_eq!(moon.angular_radius, 0.04);
+        assert_eq!(moon.visible, visible);
+        for (got, want) in moon.light.iter().zip(MOON_LIGHT) {
+            assert!((got - want * 0.5).abs() < 1e-6, "{got} {want}");
+        }
+        assert_eq!(MoonBody::new([0.0; 3], 0.04, 1.0), None);
     }
 
     #[test]
