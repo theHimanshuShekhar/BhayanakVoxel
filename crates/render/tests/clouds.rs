@@ -464,6 +464,10 @@ fn golden(regime: Regime, name: &str) {
     check_golden(name, &frames(&mut gpu, &view_of(regime), FRAMES), &PRIMARY);
 }
 
+/// Re-recorded in the 1d look fix (2026-12-16) on lavapipe: cumulus and towers now have rounder
+/// signed-core billows from the smooth b-channel Worley field, a crisp edge with cauliflower wisps
+/// near the surface, deterministic midpoint light steps, and the brighter puffs' key and ambient;
+/// the deck and the sea keep their paths and their goldens are unchanged.
 #[test]
 fn broken_cumulus_matches_its_golden() {
     golden(Regime::Cumulus, "clouds_cumulus_256x144.png");
@@ -474,6 +478,9 @@ fn a_stratocumulus_deck_matches_its_golden() {
     golden(Regime::Deck, "clouds_deck_256x144.png");
 }
 
+/// Re-recorded in the 1d look fix on lavapipe with the cumulus golden: the tower's density gained
+/// the same signed-core billows, smooth Worley lobes, crisp edge and near-surface wisps, and its
+/// light the new deterministic steps and brighter puff shading.
 #[test]
 fn towers_with_anvils_match_their_golden() {
     golden(Regime::Tower, "clouds_tower_256x144.png");
@@ -886,6 +893,9 @@ fn steepest_edge(image: &Image) -> f32 {
     steepest
 }
 
+/// Re-recorded in the 1d look fix on lavapipe: the synthetic edge's scene is drawn under the
+/// cumulus Weather, so the changed cloud density and lighting moved the background's values; the
+/// sharpest edge (asserted above the golden) is unchanged in kind, 45 against 45.
 #[test]
 fn the_denoiser_does_not_smear_a_cloud_shadows_edge() {
     let frames = SETTLED + 24;
@@ -1018,6 +1028,10 @@ fn clouds_on_the_far_side_of_the_planet_do_not_dim_a_place_in_the_night() {
 /// red is the optical depth over the place (0..4), green is 1 under a cloud, blue the mean
 /// extinction (0..0.01 per metre). The Weather is held (an override, at time
 /// 0) and the tier pinned, so neither moves it.
+///
+/// Re-recorded in the 1d look fix on lavapipe (cover 0.45): the signed-core puffs and their smooth
+/// Worley billows put 34 552 of 65 536 texels under a cloud (32 047 before); as the note above says,
+/// this map has always differed between lavapipe and the 4090 beyond its tolerance.
 #[test]
 fn the_shadow_map_that_the_march_fills_matches_its_golden() {
     let mut gpu = gpu(64, 36);

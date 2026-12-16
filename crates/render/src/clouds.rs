@@ -1488,7 +1488,7 @@ impl Clouds {
             ],
             march: [
                 0.016,
-                1500.0,
+                5000.0,
                 crate::cloud_control::light_reuse_for(tier),
                 0.0,
             ],
