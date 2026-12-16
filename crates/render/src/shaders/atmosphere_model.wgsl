@@ -46,6 +46,9 @@ struct Atmo {
     // (rgb) and how much of it there is, 0 (day) to 1 (night) (w), then at the zenith (rgb).
     night_horizon: vec4<f32>,
     night_zenith: vec4<f32>,
+    // The extra haze's shape (#422): its scale height above the ground in metres (x), and how far
+    // its far colour turns to the pale blue-violet (y).
+    haze: vec4<f32>,
 }
 
 // The tables' sizes. Keep in step with atmosphere.rs.
@@ -333,4 +336,67 @@ fn aerial_distance(w: f32) -> f32 {
 
 fn aerial_depth(distance: f32) -> f32 {
     return log(1.0 + max(distance, 0.0) / AERIAL_T_REF) / AERIAL_LOG_SPAN;
+}
+
+// ---- The extra haze's altitude layer (#422): its optical depth along a camera ray in closed
+// form, no marching. The density at altitude h is `exp(-h / H)`, and the column from distance a
+// to b along the ray is `integral exp(-(h_low + mu u + c u^2) / H) du` from the lower end (closer
+// to the tangent), whose integral is an `erfcx` closed form. For no layer (H <= 0) it is `b - a`.
+
+// `erfcx(x) = exp(x^2) erfc(x)` for x >= 0, from Numerical Recipes' `erfc` approximation (relative
+// error about 1e-7), without the overflowing exp(x^2). The CPU twin is `erfcx` in atmosphere.rs.
+fn erfcx(x_in: f32) -> f32 {
+    let x = max(x_in, 0.0);
+    let t = 2.0 / (2.0 + x);
+    let poly = -1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 + t * (-0.18628806 + t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277))))))));
+    return t * exp(poly);
+}
+
+fn haze_integral_piece(ground: f32, r: f32, mu: f32, a: f32, b: f32, height: f32) -> f32 {
+    let d = b - a;
+    if d <= 0.0 {
+        return 0.0;
+    }
+    let ra = radius_at(r, mu, a);
+    let rb = radius_at(r, mu, b);
+    let r_low = min(ra, rb);
+    let h_low = max(r_low - ground, 0.0);
+    if h_low / height > 30.0 {
+        return 0.0;
+    }
+    let s0 = sqrt(max(1.0 - mu * mu, 0.0));
+    let sin_low = (r * s0) / r_low;
+    let mu_low = sqrt(max(1.0 - sin_low * sin_low, 0.0));
+    let c = (sin_low * sin_low) / (2.0 * r_low);
+    let a_coef = c / height;
+    let b_coef = mu_low / height;
+    let exp_h = exp(-h_low / height);
+    if a_coef <= 1e-30 || a_coef * d * d < 1e-3 {
+        let bd = b_coef * d;
+        if bd < 1e-4 {
+            return d * exp_h;
+        }
+        return exp_h * (1.0 - exp(-bd)) / b_coef;
+    }
+    let sqrt_a = sqrt(a_coef);
+    let x1 = b_coef / (2.0 * sqrt_a);
+    let x2 = x1 + sqrt_a * d;
+    let span = a_coef * d * d + b_coef * d;
+    let integral = sqrt(ATMO_PI / (4.0 * a_coef)) * (erfcx(x1) - exp(-span) * erfcx(x2));
+    return exp_h * integral;
+}
+
+fn haze_layer_integral(ground: f32, r: f32, mu: f32, a: f32, b: f32, height: f32) -> f32 {
+    if b <= a {
+        return 0.0;
+    }
+    if height <= 0.0 {
+        return b - a;
+    }
+    let tangent = -r * mu;
+    if tangent > a && tangent < b {
+        return haze_integral_piece(ground, r, mu, a, tangent, height)
+            + haze_integral_piece(ground, r, mu, tangent, b, height);
+    }
+    return haze_integral_piece(ground, r, mu, a, b, height);
 }

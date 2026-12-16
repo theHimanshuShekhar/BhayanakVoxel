@@ -57,15 +57,26 @@ pub struct TintKey {
     /// air adds along a camera ray to a surface (by that ray's elevation).
     pub sky_horizon: [f32; 3],
     pub sky_zenith: [f32; 3],
-    /// An extra haze on the camera ray to a surface: `1 - exp(-haze * d)` of what is behind it is
-    /// replaced by the sky in the ray's direction over the `d` metres the ray travels in air,
-    /// whatever the air's density there, so that far ground dissolves into the sky with no line
-    /// between them. The physical air is the same; this is added to it. 0 for none.
+    /// An extra haze on the camera ray to a surface: its density per metre at the ground. With
+    /// [`haze_height`](Self::haze_height) <= 0 it is uniform along the ray, and with
+    /// [`haze_cool`](Self::haze_cool) 0 it replaces what is behind it with the sky in the ray's
+    /// direction, so that far ground dissolves into the sky with no line between them, as it did
+    /// before #422. A positive `haze_height` makes it a ground-hugging exponential layer, and
+    /// `haze_cool` leans its far colour to a pale blue-violet. The physical air is the same; this
+    /// is added to it. 0 for none.
     pub haze_per_metre: f32,
     /// How far the tinted light is taken toward the grey of the same luminance, 0 to 1: 0 is the
     /// tint's own colours, and more is paler, milkier, more pastel. It applies wherever the tint
     /// does.
     pub pastel: f32,
+    /// The scale height of the extra haze above the ground, in metres: its density falls off as
+    /// `exp(-h / haze_height)` with altitude `h`. At or under 0 the haze is uniform with height,
+    /// as it was before #422.
+    pub haze_height: f32,
+    /// How far the far haze turns from the sky's warm near colour to a pale blue-violet of the
+    /// same luminance, 0 to 1: 0 fades to the sky in the ray's direction (as before #422), and
+    /// more leans blue-violet with distance, like aerial perspective.
+    pub haze_cool: f32,
 }
 
 impl TintKey {
@@ -75,6 +86,8 @@ impl TintKey {
         sky_zenith: [1.0; 3],
         haze_per_metre: 0.0,
         pastel: 0.0,
+        haze_height: 0.0,
+        haze_cool: 0.0,
     };
 
     fn lerp(self, other: TintKey, t: f32) -> TintKey {
@@ -84,6 +97,8 @@ impl TintKey {
             sky_zenith: mix3(self.sky_zenith, other.sky_zenith),
             haze_per_metre: self.haze_per_metre + (other.haze_per_metre - self.haze_per_metre) * t,
             pastel: self.pastel + (other.pastel - self.pastel) * t,
+            haze_height: self.haze_height + (other.haze_height - self.haze_height) * t,
+            haze_cool: self.haze_cool + (other.haze_cool - self.haze_cool) * t,
         }
     }
 }
@@ -142,6 +157,8 @@ const HERO_TINT: Tint = Tint {
             sky_zenith: [0.5, 0.25, 1.2],
             haze_per_metre: 1.0 / 300.0,
             pastel: 0.35,
+            haze_height: 0.0,
+            haze_cool: 0.0,
         },
         // Dusk: pastel mauve and purple.
         TintKey {
@@ -149,6 +166,8 @@ const HERO_TINT: Tint = Tint {
             sky_zenith: [0.8, 0.45, 1.15],
             haze_per_metre: 1.0 / 290.0,
             pastel: 0.38,
+            haze_height: 0.0,
+            haze_cool: 0.0,
         },
         // Hero light B's sun (8 degrees): warmer at the horizon, and bluer overhead, than the air
         // makes it (an 8-degree sun on a thick shell of air gives a pale, cool sky where the
@@ -159,6 +178,8 @@ const HERO_TINT: Tint = Tint {
             sky_zenith: [0.769, 0.714, 1.206],
             haze_per_metre: 1.0 / 270.0,
             pastel: 0.3,
+            haze_height: 0.0,
+            haze_cool: 0.0,
         },
         // The afternoon: a warm, hazy sky, not a clear blue one.
         TintKey {
@@ -166,6 +187,8 @@ const HERO_TINT: Tint = Tint {
             sky_zenith: [3.8, 1.5, 0.65],
             haze_per_metre: 1.0 / 200.0,
             pastel: 0.2,
+            haze_height: 0.0,
+            haze_cool: 0.0,
         },
         // Midday: a light, hazy orange, peach and apricot, with the most haze.
         TintKey {
@@ -173,6 +196,8 @@ const HERO_TINT: Tint = Tint {
             sky_zenith: [5.0, 1.8, 0.65],
             haze_per_metre: 1.0 / 160.0,
             pastel: 0.15,
+            haze_height: 0.0,
+            haze_cool: 0.0,
         },
     ],
 };
@@ -355,6 +380,145 @@ impl AtmosphereView {
     }
 }
 
+/// The pale blue-violet that the extra haze's far colour leans to (#422), scaled to a luminance
+/// of 1 so that it keeps the near colour's brightness: `dot(chroma, luminance) = 1.00056`.
+pub const HAZE_COOL_CHROMA: [f32; 3] = [0.86, 1.0, 1.42];
+
+/// Luminance of a linear RGB colour, as the haze's far colour is matched to its near colour.
+pub fn haze_luminance(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// The far colour of the extra haze (#422): `near` taken `cool` of the way to a pale blue-violet
+/// of the same luminance. At `cool` 0 it is `near`, so the haze fades to the sky as before.
+pub fn haze_far_colour(near: [f32; 3], cool: f32) -> [f32; 3] {
+    let lum = haze_luminance(near);
+    std::array::from_fn(|c| near[c] + (HAZE_COOL_CHROMA[c] * lum - near[c]) * cool)
+}
+
+/// The extra haze's added light along a ray of extra optical depth `tau` (#422): the source colour
+/// runs from the warm `near` colour at the camera to the cooler `haze_far_colour` deeper in the
+/// layer, integrated in closed form: `far (1 - e^-tau) + (near - far) tau e^-tau`.
+pub fn haze_added_colour(near: [f32; 3], cool: f32, tau: f64) -> [f32; 3] {
+    let far = haze_far_colour(near, cool);
+    let e = (-tau).exp() as f32;
+    let tau = tau as f32;
+    std::array::from_fn(|c| far[c] * (1.0 - e) + (near[c] - far[c]) * tau * e)
+}
+
+/// The compressed complementary error function `erfcx(x) = exp(x^2) erfc(x)` for `x >= 0`, from
+/// Numerical Recipes' `erfc` approximation (relative error about 1e-7), without the overflowing
+/// `exp(x^2)`. The CPU twin of `erfcx` in `atmosphere_model.wgsl`.
+pub fn erfcx(x: f64) -> f64 {
+    let x = x.max(0.0);
+    let t = 2.0 / (2.0 + x);
+    let poly = -1.26551223
+        + t * (1.00002368
+            + t * (0.37409196
+                + t * (0.09678418
+                    + t * (-0.18628806
+                        + t * (0.27886807
+                            + t * (-1.13520398
+                                + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277))))))));
+    t * poly.exp()
+}
+
+fn haze_radius_at(r: f64, mu: f64, t: f64) -> f64 {
+    let s = (1.0 - mu * mu).max(0.0).sqrt();
+    (r * mu + t).hypot(r * s)
+}
+
+/// The extra haze's column along the straight ray from distance `a` to `b` from a camera of radius
+/// `r` whose direction has cosine `mu` with the local up, for a layer of scale height `height`
+/// metres (#422): `integral exp(-h/H) ds`. Closed form, no marching: the height is a quadratic
+/// in the ray's distance (to the second order of the sphere's geometry) and the integral is
+/// evaluated by `erfcx`; at `height <= 0` the density is uniform and the column is `b - a`.
+/// `ground_radius` is the radius of the ground. The CPU twin of `haze_layer_integral` in
+/// `atmosphere_model.wgsl`.
+pub fn haze_layer_integral(
+    ground_radius: f64,
+    r: f64,
+    mu: f64,
+    a: f64,
+    b: f64,
+    height: f64,
+) -> f64 {
+    if b <= a {
+        return 0.0;
+    }
+    if height <= 0.0 {
+        return b - a;
+    }
+    let tangent = -r * mu;
+    if tangent > a && tangent < b {
+        haze_integral_piece_impl(ground_radius, r, mu, a, tangent, height)
+            + haze_integral_piece_impl(ground_radius, r, mu, tangent, b, height)
+    } else {
+        haze_integral_piece_impl(ground_radius, r, mu, a, b, height)
+    }
+}
+
+fn haze_integral_piece_impl(
+    ground_radius: f64,
+    r: f64,
+    mu: f64,
+    a: f64,
+    b: f64,
+    height: f64,
+) -> f64 {
+    let d = b - a;
+    if d <= 0.0 {
+        return 0.0;
+    }
+    let (ra, rb) = (haze_radius_at(r, mu, a), haze_radius_at(r, mu, b));
+    // Integrate from whichever end is lower (closer to the tangent), outwards: the height then
+    // increases monotonically from the dense end.
+    let r_low = ra.min(rb);
+    let h_low = (r_low - ground_radius).max(0.0);
+    if h_low / height > 30.0 {
+        return 0.0;
+    }
+    let s0 = (1.0 - mu * mu).max(0.0).sqrt();
+    let sin_low = (r * s0) / r_low;
+    let mu_low = (1.0 - sin_low * sin_low).max(0.0).sqrt();
+    let c = (sin_low * sin_low) / (2.0 * r_low);
+    let a_coef = c / height;
+    let b_coef = mu_low / height;
+    let exp_h = (-h_low / height).exp();
+    if a_coef <= 1e-30 || a_coef * d * d < 1e-3 {
+        let bd = b_coef * d;
+        if bd < 1e-4 {
+            return d * exp_h;
+        }
+        return exp_h * (1.0 - (-bd).exp()) / b_coef;
+    }
+    let sqrt_a = a_coef.sqrt();
+    let x1 = b_coef / (2.0 * sqrt_a);
+    let x2 = x1 + sqrt_a * d;
+    let span = a_coef * d * d + b_coef * d;
+    let integral =
+        (std::f64::consts::PI / (4.0 * a_coef)).sqrt() * (erfcx(x1) - (-span).exp() * erfcx(x2));
+    exp_h * integral
+}
+
+/// The ground-level density per metre of the extra haze that half-fades a horizontal ray at the
+/// ground at `visibility_m` metres: `ln 2` over the layer's column along that ray (#422). With
+/// `height_m <= 0` (uniform) it is `ln 2 / visibility_m`.
+pub fn haze_ground_density(visibility_m: f64, height_m: f64, ground_radius: f64) -> f64 {
+    if height_m <= 0.0 {
+        return std::f64::consts::LN_2 / visibility_m;
+    }
+    let column = haze_layer_integral(
+        ground_radius,
+        ground_radius,
+        0.0,
+        0.0,
+        visibility_m,
+        height_m,
+    );
+    std::f64::consts::LN_2 / column
+}
+
 /// `Atmo` in `atmosphere_model.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, PartialEq)]
@@ -372,6 +536,9 @@ pub struct AtmosphereUniform {
     tint_zenith: [f32; 4],
     night_horizon: [f32; 4],
     night_zenith: [f32; 4],
+    /// The extra haze's shape (#422): the scale height in metres (w unused), and how far its far
+    /// colour turns to the pale blue-violet.
+    haze: [f32; 4],
 }
 
 impl Atmosphere {
@@ -402,6 +569,7 @@ impl Atmosphere {
             tint_zenith: v3(tint.sky_zenith, tint.pastel),
             night_horizon: v3(self.night_floor.horizon, view.night_level),
             night_zenith: v3(self.night_floor.zenith, 0.0),
+            haze: [tint.haze_height, tint.haze_cool, 0.0, 0.0],
         }
     }
 }
