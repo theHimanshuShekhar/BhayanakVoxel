@@ -1159,13 +1159,9 @@ fn the_limb_is_a_lit_glow_at_long_zoom_too() {
         // Above the peak the glow fades into space over many rows, not a step: half a degree up
         // it is still over half the peak (held short of the horizon, it is a twentieth), and a
         // degree up it is a fraction.
-        let row = |degrees: f64| {
-            (degrees / f64::from(fov) * f64::from(h)).round().max(1.0) as usize
-        };
-        let (near, far) = (
-            column[peak_row - row(0.5)],
-            column[peak_row - row(1.0)],
-        );
+        let row =
+            |degrees: f64| (degrees / f64::from(fov) * f64::from(h)).round().max(1.0) as usize;
+        let (near, far) = (column[peak_row - row(0.5)], column[peak_row - row(1.0)]);
         assert!(
             near > 0.45 * peak,
             "{radii} radii: the glow is not a step: {near} against {peak}"

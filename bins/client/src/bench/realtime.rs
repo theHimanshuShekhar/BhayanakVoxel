@@ -3841,9 +3841,11 @@ pub fn run(
     if let Some(us) = asked.hooks.extra_us {
         planet.push_str(&format!(", +{us} µs a brick"));
     }
-    let relief = asked
-        .hooks
-        .report(if full { crate::tool_planet().radius } else { TEST_RADIUS });
+    let relief = asked.hooks.report(if full {
+        crate::tool_planet().radius
+    } else {
+        TEST_RADIUS
+    });
     if relief.stretched {
         planet.push_str(&format!(
             ", relief {} m peaks and {} m trenches",

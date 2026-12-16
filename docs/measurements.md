@@ -720,10 +720,54 @@ side (20 R and across = 4 200 km) needs level 16's floor (3 368 km) and not leve
 so 18 levels are the count that reaches it; a smaller Planet uses the same levels or fewer
 (`lod.rs`'s test holds the bounds against 200 km).
 
+### The map build, the Spawn and the generator's cost on the shared dev box
+
+`map_build` on 12 threads, a 512² map (a quarter of the face's texels each way), one build after
+another on the shared box (load about 30), same seed `0xB4A7A9AC`:
+
+| radius | build | plates | shape | erosion | peak RSS |
+|---|---|---|---|---|---|
+| 50 km | 7.36 s | 1.53 s | 1.30 s | 2.60 s | 79 MiB |
+| 100 km | 6.62 s | 2.18 s | 0.90 s | 1.97 s | 73 MiB |
+| 200 km | 6.99 s | 2.69 s | 0.77 s | 1.61 s | 74 MiB |
+
+The 512² map is the radius-table size; the radii's content hashes are `0xc957be351d0451bb`,
+`0x0e8199d624874090` and `0x40c3b2c41fa90745`. The 2048² maps are made by `client map-build` and
+read from the cache at launch.
+
+**The Spawn** (`gen_cost`'s report on the pinned seed `0xB4A7A9AC` = `3030886828`, 100 km, the
+2048² map): face 0 texel `[1795, 1826]`, direction `(0.7059, 0.5133, -0.4881)`, **469.2 m**
+above the sea, **Meadow**, rough 61, score **78/82**: temperate, valley/plains, range in sight
+20 061.9 m, gentle, dry, clear of caves, clear of formations, far from volcano; the height band
+(20–100 m) is the one preference it does not meet. Every tested seed and radius is given a
+Spawn; the scoring is a preference, not a reshaped coast or a rerolled seed.
+
+**The generator's cost** (`gen_cost --seed 3030886828 --stride 32 --runs 3 --json`, one thread,
+2048² map, the same shared box at a load of 25 to 35; every 32nd brick of each set, wall and CPU
+medians in µs a brick; the brick counts are of the whole set). Recorded, not gated until after
+the showcase; the 4090's quiet-box run is the orchestrator's, and the load makes the absolute
+figure (and even the CPU figure through the shared cores) higher than a quiet one:
+
+| set | bricks | wall µs | CPU µs | bounds-decided |
+|---|---|---|---|---|
+| spawn ring (gated) | 2 129 741 | 23.97 | 20.28 | 95.4% |
+| range | 5 903 754 | 27.09 | 20.43 | 96.7% |
+| coast | 4 983 801 | 17.84 | 13.36 | 94.2% |
+| river | 2 253 132 | 45.93 | 36.78 | 93.3% |
+| border | 2 061 715 | 37.53 | 30.58 | 91.6% |
+| forest | 2 693 721 | 40.07 | 26.61 | 87.4% |
+| meadow | 2 407 473 | 49.79 | 30.04 | 92.4% |
+| steep | 25 014 | 118.99 | 89.51 | 52.3% |
+
+The sets' heights are 465 m (spawn ring), 7 996 m (range), 24 m (coast), 176 m (river), 218 m
+(border), 895 m (forest), 547 m (meadow) and 415 m (steep). All four of the spawn ring, range,
+coast and border have 0.0% of their bricks near river or lake water; the river set is 100.0%,
+its 706 water entries (of 70 411 bricks sampled by `--stride 32`) costing 0.023 µs a brick.
+
 ### What still has to be filled by the 4090 run
 
 - `client bench` and `client bench --streaming --real-time` on both profiles, and `client bench
   --radius-km 200 --streaming --real-time`: the scene's MiB at 200 km and 100 km, holes, the
   low-end gates, and Primary's FLIP (≤ 0.05 hard floor); perf numbers recorded, not gated.
-- The generator's cost at the home 100 km seed (`gen_cost` below) and the map build on the low-end
-  profile and on the 4090.
+- The map build on the low-end profile and on the 4090, and the look-dev / showcase sheets at the
+  new radius.

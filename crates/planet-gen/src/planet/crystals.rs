@@ -1790,12 +1790,8 @@ pub(super) mod tests {
         // scales seed 54 has 5 such texels (searched 1 to 181 at 128 texels; the seeds move with
         // the generator).
         let squashed = Planet::new(
-            WorldMap::with_radius(
-                54,
-                planet().map().size(),
-                planet().map().radius(),
-            )
-            .with_relief(crate::world_map::Relief::of_metres(1500.0, 750.0)),
+            WorldMap::with_radius(54, planet().map().size(), planet().map().radius())
+                .with_relief(crate::world_map::Relief::of_metres(1500.0, 750.0)),
         );
         let planet = &squashed;
         let map = planet.map();

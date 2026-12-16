@@ -761,8 +761,8 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   and 1.3 s. Level 12 at 200 km is 925 668 bricks, 77 MiB and 22 s, too coarse a cost, so 13 is
   kept. The Zoom's levels stay 18 (`LEVELS` 18): the farthest 200 km Zoom at 20 R and across is
   4 200 km; level 16's floor is 3 368 km and level 17's 6 736 km, so 17 levels stop short and 18
-  are needed, no more. A smaller Planet uses the same levels or fewer; the world map is much
-  cheaper at smaller radius (50/100/200 measurements in `docs/measurements.md`).
+  are needed, no more. A smaller Planet uses the same levels or fewer; the 512² map build at 50, 100
+  and 200 km takes 7.36, 6.62 and 6.99 s on 12 threads (table in `docs/measurements.md`).
 - **Generator version 24 (provisional; the generator PRs open beside it are #413, #415 and #416,
   which renumber it if they merge first).** Every golden moved on purpose: the world map hashes at the test radius, home 100 km,
   50 and 200 km; the Planet, coarse, cave, region, crystal, plant and cover goldens (new sites on

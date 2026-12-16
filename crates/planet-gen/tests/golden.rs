@@ -216,7 +216,16 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
 
 /// Boxes of Voxels from the centre, a few caves' cubes each, that [`CAVES_GOLDEN`] hashes the
 /// tubes of: around the mouths and chambers of the bricks above.
-const CAVES_BOXES: [([f64; 3], [f64; 3]); 2] = [([-233252.16353367758, -1278497.0175067978, -1526081.58853773], [-228252.16353367758, -1273497.0175067978, -1521081.58853773]), ([-196690.5027145054, -1288325.0981873283, -1522375.1403654725], [-191690.5027145054, -1283325.0981873283, -1517375.1403654725])];
+const CAVES_BOXES: [([f64; 3], [f64; 3]); 2] = [
+    (
+        [-233252.16353367758, -1278497.0175067978, -1526081.58853773],
+        [-228252.16353367758, -1273497.0175067978, -1521081.58853773],
+    ),
+    (
+        [-196690.5027145054, -1288325.0981873283, -1522375.1403654725],
+        [-191690.5027145054, -1283325.0981873283, -1517375.1403654725],
+    ),
+];
 
 /// The hash of the tubes of the caves that the walk makes in each of the boxes above: the tubes
 /// themselves, so that a change to the walk, or to the floats under it, shows here before it
@@ -365,12 +374,34 @@ fn golden_coarse_brick_hashes() {
 /// hashes bit for bit, anchors, normals, Materials and every prism: two of ground clusters on
 /// sunlit slopes of the crystal country, and two bigger boxes of its caves, which hold clusters on
 /// the walls of the caves (most of them) and on the ground over them.
-const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [([1958573.0, 378991.0, 160805.0], [1961133.0, 381551.0, 163365.0]), ([-2021968.0, 9285.0, -168397.0], [-2019408.0, 11845.0, -165837.0]), ([874578.0, 1575823.0, -877139.0], [877138.0, 1578383.0, -874579.0]), ([930593.0, -502728.0, -1731998.0], [933153.0, -500168.0, -1729438.0])];
+const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [
+    (
+        [1958573.0, 378991.0, 160805.0],
+        [1961133.0, 381551.0, 163365.0],
+    ),
+    (
+        [-2021968.0, 9285.0, -168397.0],
+        [-2019408.0, 11845.0, -165837.0],
+    ),
+    (
+        [874578.0, 1575823.0, -877139.0],
+        [877138.0, 1578383.0, -874579.0],
+    ),
+    (
+        [930593.0, -502728.0, -1731998.0],
+        [933153.0, -500168.0, -1729438.0],
+    ),
+];
 
 /// The hash of the clusters in each of the boxes above, and how many there are: the rules that
 /// place them (sunlit slope, cave wall, room), the dice that shape them and the floats under all
 /// of it, before they are in any brick.
-const CRYSTALS_GOLDEN: [(usize, u64); 4] = [(3, 0x9937df26e243273a), (17, 0xeeb2905408a9e6e7), (23, 0xa8f7a4b8d5d7cdce), (18, 0x311fd39c047ad687)];
+const CRYSTALS_GOLDEN: [(usize, u64); 4] = [
+    (3, 0x9937df26e243273a),
+    (17, 0xeeb2905408a9e6e7),
+    (23, 0xa8f7a4b8d5d7cdce),
+    (18, 0x311fd39c047ad687),
+];
 
 #[test]
 fn golden_crystal_clusters_hash() {
@@ -613,12 +644,44 @@ mod noise_golden {
 /// Boxes of Voxels from the centre, (low, high), whose Plants (#205) [`PLANTS_GOLDEN`] hashes bit
 /// for bit, anchors, shapes and Materials: a temperate forest, a boreal forest, the snowy
 /// conifers of the snowy plains, a jungle, a savanna and the riparian trees and cacti of the desert.
-const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [([1394413.0, -1382464.0, -425651.0], [1396973.0, -1379904.0, -423091.0]), ([950618.0, 1661574.0, 577396.0], [953178.0, 1664134.0, 579956.0]), ([-297851.0, 1429946.0, 1415066.0], [-295291.0, 1432506.0, 1417626.0]), ([1364269.0, -782987.0, -1241060.0], [1366829.0, -780427.0, -1238500.0]), ([1750673.0, -86290.0, -974244.0], [1753233.0, -83730.0, -971684.0]), ([1795538.0, 818496.0, 371046.0], [1798098.0, 821056.0, 373606.0])];
+const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
+    (
+        [1394413.0, -1382464.0, -425651.0],
+        [1396973.0, -1379904.0, -423091.0],
+    ),
+    (
+        [950618.0, 1661574.0, 577396.0],
+        [953178.0, 1664134.0, 579956.0],
+    ),
+    (
+        [-297851.0, 1429946.0, 1415066.0],
+        [-295291.0, 1432506.0, 1417626.0],
+    ),
+    (
+        [1364269.0, -782987.0, -1241060.0],
+        [1366829.0, -780427.0, -1238500.0],
+    ),
+    (
+        [1750673.0, -86290.0, -974244.0],
+        [1753233.0, -83730.0, -971684.0],
+    ),
+    (
+        [1795538.0, 818496.0, 371046.0],
+        [1798098.0, 821056.0, 373606.0],
+    ),
+];
 
 /// The hash of the Plants in each of the boxes above, and how many there are: the rules that place
 /// them (the lattice, the Biome's chances, the slope, the water), the dice that grow them and the
 /// floats under all of it, before they are in any brick.
-const PLANTS_GOLDEN: [(usize, u64); 6] = [(512, 0xf6b11c36d7fbb3ce), (219, 0xcb1e46b54dc05517), (57, 0xcb736478a204084f), (23, 0x1112f391e910f59e), (53, 0x48efa40cea2d7ef0), (489, 0xfc4d7fe5c57ef291)];
+const PLANTS_GOLDEN: [(usize, u64); 6] = [
+    (512, 0xf6b11c36d7fbb3ce),
+    (219, 0xcb1e46b54dc05517),
+    (57, 0xcb736478a204084f),
+    (23, 0x1112f391e910f59e),
+    (53, 0x48efa40cea2d7ef0),
+    (489, 0xfc4d7fe5c57ef291),
+];
 
 #[test]
 fn golden_plants_hash() {
@@ -758,13 +821,28 @@ const COVER_BOXES: [([f64; 3], [f64; 3]); 8] = [
     LUSH_BOX,
 ];
 
-const MEADOW_BOX: ([f64; 3], [f64; 3]) = ([1424559.0, -1412297.0, -152851.0], [1427119.0, -1409737.0, -150291.0]);
-const LUSH_BOX: ([f64; 3], [f64; 3]) = ([1543395.0, -1221918.0, -362842.0], [1545955.0, -1219358.0, -360282.0]);
+const MEADOW_BOX: ([f64; 3], [f64; 3]) = (
+    [1424559.0, -1412297.0, -152851.0],
+    [1427119.0, -1409737.0, -150291.0],
+);
+const LUSH_BOX: ([f64; 3], [f64; 3]) = (
+    [1543395.0, -1221918.0, -362842.0],
+    [1545955.0, -1219358.0, -360282.0],
+);
 
 /// The hash of the clumps in each of the boxes above, and how many there are: the rules that place
 /// them (the lattice, the Biome's cover, the slope and the ground's own surface), the dice that
 /// grow them and the floats under all of it, before they are in any brick.
-const COVER_GOLDEN: [(usize, u64); 8] = [(1890, 0xf5e02fe6407a5f1b), (424, 0x72c5a90ea084db83), (0, 0xcbf29ce484222325), (576, 0x1b3c84924847d134), (2119, 0x9d9ad6c57b3c3358), (94, 0xc4a578fa4037dc20), (2428, 0xcbf703a01d490f2f), (2171, 0x0c17b95c2e9f9b75)];
+const COVER_GOLDEN: [(usize, u64); 8] = [
+    (1890, 0xf5e02fe6407a5f1b),
+    (424, 0x72c5a90ea084db83),
+    (0, 0xcbf29ce484222325),
+    (576, 0x1b3c84924847d134),
+    (2119, 0x9d9ad6c57b3c3358),
+    (94, 0xc4a578fa4037dc20),
+    (2428, 0xcbf703a01d490f2f),
+    (2171, 0x0c17b95c2e9f9b75),
+];
 
 #[test]
 fn golden_cover_hash() {

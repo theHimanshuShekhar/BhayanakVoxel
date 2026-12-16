@@ -243,8 +243,7 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
         // elevations are what they are), the ground drops from one channel's bed to the other's
         // over the skirt of its bank, under the higher one's water: only that is excused.
         let fall = !lakes && cache.current_near().is_some_and(|near| near.by_a_fall(d));
-        let by_channel =
-            cache.current_near().is_some_and(|near| near.within(d, 4.0));
+        let by_channel = cache.current_near().is_some_and(|near| near.within(d, 4.0));
         if let Some((lg, lw)) = last {
             let jump = (g - lg).abs() / VPM;
             if jump > 2.0 && by_channel {

@@ -2396,10 +2396,12 @@ mod tests {
                 assert_eq!(times.threads, threads);
             }
             let actual = alone.expect("threads ran");
-            let mark = if actual == expected { "" } else { " (mismatch)" };
-            report += &format!(
-                "        (0x{seed:x}, {size}, {radius}, {actual:#018x}),{mark}\n"
-            );
+            let mark = if actual == expected {
+                ""
+            } else {
+                " (mismatch)"
+            };
+            report += &format!("        (0x{seed:x}, {size}, {radius}, {actual:#018x}),{mark}\n");
             failed |= expected != actual;
         }
         assert!(!failed, "map hashes:\n{report}");

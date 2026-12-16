@@ -14,8 +14,8 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
-use planet_gen::world_map::cache;
 use planet_gen::world_map::WORLD_MAP_SIZE;
+use planet_gen::world_map::cache;
 
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     let mut write = true;

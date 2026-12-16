@@ -1129,3 +1129,47 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
   None of these places has an arch. That cost came from `Windows` being a carving kind with `Allowed::none` and a band 150 m above the Relief: every brick in that band ran `carvers_near` for both carving lattices, and the result was unused for a brick wholly above the ground. Now `Kind::allowed_as` has the windows share the arches' bits (`Allowed`), `carvers_near`, `may_carve` and `may_carve_box` gate on them, and a brick wholly above the ground with no added shape near it skips the carving search. Recorded, not gating (visuals first).
 - **Coarse levels:** `Kind::seen_at(size)` leaves the standing kinds out of every brick above level 10: a level-15 brick's box is millions of the cliffs' 200 m cubes, and asking was minutes a golden test (`golden_coarse_brick_hashes`); now 0.2 s, the same hashes. The cliffs and the arch fins are asked through level 10 by the volume of the biggest slab or fin (`size³` against its bounding box), keeping the normal 1.5× rule.
 - **Not cheap, on the follow-up list (owner decides):** the arches' cost per brick (16 boxes a band, each a `Shape::value`; a bound per piece before the pieces would cut it); the cliffs' 27 cubes of 200 m a level-0 brick (a lattice of 200 m with an overhang of 200 m: a cube of 400 m would take 8); the Allowed scans are 0.38 to 0.39 s of the Planet's build that could be cut by reading the map's texels in rows once for all four kinds instead of once for each.
+
+## The 100 km home Planet and 50–200 km radii (#397)
+
+What it costs, and what is not cheap. The ADR 0015 generator: 100 km home radius on the pinned
+seed, 50 to 200 km per seed, the clamped horizontal, height and Climate-band curves, the metric
+small features, and the Spawn's scored preferences. Measured on the shared dev box (12 threads,
+other worktrees running, load 25 to 35 unless said); the 4090's runs are the orchestrator's.
+
+- **World map build** (`map_build`, 512² a face, 12 threads, seed `0xB4A7A9AC`): 50 km 7.36 s (plates
+  1.53, shape 1.30, erosion 2.60, 79 MiB peak RSS), 100 km 6.62 s (2.18, 0.90, 1.97, 73 MiB) and
+  200 km 6.99 s (2.69, 0.77, 1.61, 74 MiB). The map's size in texels is the same and the layout
+  curves keep the stages about equal; the content hashes are in `docs/measurements.md`.
+- **The generator's cost** (`gen_cost --stride 32 --runs 3`, one thread, 2048² map, the shared box):
+  spawn ring **23.97 µs wall / 20.28 µs CPU a brick**, 2 129 741 bricks (95.4% decided by bounds);
+  range 27.09 / 20.43 (5 903 754 bricks), coast 17.84 / 13.36, river 45.93 / 36.78, border 37.53 /
+  30.58, forest 40.07 / 26.61, meadow 49.79 / 30.04 and steep 118.99 / 89.51. The whole table is
+  in `docs/measurements.md`. This is recorded, not gated until after the showcase; the load's CPU
+  contention is in the figures.
+- **The Spawn search** (`Planet::spawn_report`): 512 seeded tries (cheap score and rough sort), a
+  32-candidate shortlist tested for safety and a range in sight, and the range targets scanned at
+  most every eighth texel of the 2048² map. The report for the pinned seed is in
+  `docs/measurements.md`. Border texels are not seeded as Spawn candidates: their 20 m ring can
+  cross a cube face seam, where the map's bounds over the ring fall back to the whole relief and
+  the region becomes a 12 km column of ~260 million bricks. For the same reason `Region::z_span`
+  solves each brick column's z interval analytically from the cylinder's two inequalities before
+  the existing `contains` test, instead of walking the cylinder's axis-aligned box (a face-corner
+  site's box is ~10^11 candidates; its 259M-brick cylinder is enumerated in 8.5 s on one thread).
+  The 2.1M-brick spawn ring enumerates in 65.9 ms on the loaded box.
+- **Small features and the curves** are in `crates/planet-gen/src/world_map/scaling.rs` and tested
+  at 50, 100 and 200 km (`tests/landscape.rs`: the radius table, Caves ≤3.6 m radius, strata 48 m,
+  Plants ≤42 m); the world-map hashes at 1, 4 and all threads include all three radii.
+- **Not cheap, on the follow-up list (owner decides):**
+  - **Texel-tuned constants:** the river threshold (drainage 112, 128 texels), `WALL_REACH` (10
+    texels) and the erosion's 17 + 3 passes are in map texels, so their metric footprint changes
+    with the radius (a texel is about 38 m at 50 km, 77 m at 100 km, 153 m at 200 km). Not
+    retuned here; the radius curves are gentle and the map build times above are flat.
+  - **River junctions:** the river test's 37 junction profiles overlap the wall reach (tied to
+    #416's junction walls); its depth tolerance is 50 m here.
+  - **Atmosphere radius:** `render::atmosphere::PLANET_RADIUS_M` remains the home 100 km shell;
+    `Tracer::set_ground_level` moves the camera's height above sea level and the cloud geometry,
+    not the air's ground sphere, for a 50 or 200 km Planet. Not changed in #397 (it would change
+    every sky table and golden); the 4090's 200 km run should note the sky.
+  - **4090 runs:** `client bench --streaming --real-time` on both profiles and at
+    `--radius-km 200`, the cloud cases and the look-dev/showcase sheets at the new radii.

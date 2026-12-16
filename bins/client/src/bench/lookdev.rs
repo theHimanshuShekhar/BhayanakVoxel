@@ -266,7 +266,9 @@ mod tests {
         assert!(heights.windows(2).all(|h| h[0] < h[1]), "{heights:?}");
         assert!(heights[0] < 5.0 * VOXELS_PER_METRE + relief);
         let last = heights[heights.len() - 1];
-        assert!((500_000.0..=20.0 * radius / VOXELS_PER_METRE).contains(&(last / VOXELS_PER_METRE)));
+        assert!(
+            (500_000.0..=20.0 * radius / VOXELS_PER_METRE).contains(&(last / VOXELS_PER_METRE))
+        );
         // It ends looking at the Planet.
         assert_eq!(pull.keys.last().map(|k| k.target), Some([0.0; 3]));
     }

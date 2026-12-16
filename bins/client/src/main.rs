@@ -150,7 +150,10 @@ impl PlanetFlags {
 
 fn parse_seed(text: &str) -> Result<u64, String> {
     let trimmed = text.trim();
-    let parsed = if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+    let parsed = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
         u64::from_str_radix(hex, 16)
     } else {
         trimmed.parse()
@@ -169,7 +172,9 @@ fn random_seed() -> u64 {
         .map_or(0, |d| d.as_nanos() as u64);
     let mut z = nanos
         ^ (u64::from(std::process::id()) << 32)
-        ^ CALLS.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        ^ CALLS
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     z ^ (z >> 31)
@@ -216,7 +221,10 @@ pub(crate) fn set_tool_planet(config: PlanetConfig) {
 
 /// The Planet the running tool compares on ([`PlanetConfig::pinned`] unless the flags set it).
 pub(crate) fn tool_planet() -> PlanetConfig {
-    TOOL_PLANET.get().copied().unwrap_or_else(PlanetConfig::pinned)
+    TOOL_PLANET
+        .get()
+        .copied()
+        .unwrap_or_else(PlanetConfig::pinned)
 }
 
 /// Longest time step the camera takes, so that a long stall (such as uploading the Planet)
@@ -2021,12 +2029,15 @@ impl App {
                         ));
                         ui.horizontal(|ui| {
                             ui.label("seed");
-                            ui.add(egui::TextEdit::singleline(&mut panel.seed).desired_width(110.0));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut panel.seed).desired_width(110.0),
+                            );
                         });
                         ui.horizontal(|ui| {
                             ui.label("radius km");
                             ui.add(
-                                egui::TextEdit::singleline(&mut panel.radius_km).desired_width(60.0),
+                                egui::TextEdit::singleline(&mut panel.radius_km)
+                                    .desired_width(60.0),
                             );
                         });
                         if let Some(error) = &panel.error {
@@ -2560,7 +2571,12 @@ mod tests {
     #[test]
     fn the_seed_and_radius_flags_parse_and_resolve_and_the_launch_draws_both_randomly() {
         let mut args: Vec<String> = [
-            "bench", "--out", "d", "--seed=0xB4A7A9AC", "--radius-km", "200",
+            "bench",
+            "--out",
+            "d",
+            "--seed=0xB4A7A9AC",
+            "--radius-km",
+            "200",
         ]
         .map(str::to_string)
         .into();
@@ -2582,10 +2598,7 @@ mod tests {
         assert!(args.is_empty());
         let c = flags.resolve_pinned();
         assert_eq!(c.seed, 7);
-        assert_eq!(
-            c.radius_km(),
-            planet_gen::world_map::radius_km_from_seed(7)
-        );
+        assert_eq!(c.radius_km(), planet_gen::world_map::radius_km_from_seed(7));
         let mut args = vec!["--radius-km".to_string(), "50".to_string()];
         let flags = PlanetFlags::take(&mut args).unwrap();
         let c = flags.resolve_pinned();
@@ -2605,14 +2618,21 @@ mod tests {
         }
         .resolve_launch();
         assert_eq!(only_seed.seed, 7);
-        assert_eq!(only_seed.radius_km(), planet_gen::world_map::radius_km_from_seed(7));
+        assert_eq!(
+            only_seed.radius_km(),
+            planet_gen::world_map::radius_km_from_seed(7)
+        );
         let only_radius = PlanetFlags {
             seed: None,
             radius_km: Some(50),
         }
         .resolve_launch();
         assert_eq!(only_radius.radius_km(), 50);
-        assert!((50..=200).contains(&planet_gen::world_map::radius_km_from_seed(only_radius.seed)));
+        assert!(
+            (50..=200).contains(&planet_gen::world_map::radius_km_from_seed(
+                only_radius.seed
+            ))
+        );
         // Bad values are errors.
         for bad in [
             vec!["--radius-km", "49"],

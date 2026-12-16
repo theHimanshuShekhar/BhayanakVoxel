@@ -575,7 +575,10 @@ fn two_planets_of_different_radii_are_made_in_one_process() {
         let r = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
         // The scaling makes the relief 60% at the 40 km test sphere and 85% at 80 km, so the Spawn
         // can be over a kilometre up on a steep seed; the ground is still on its own Planet.
-        assert!((r - planet.sea_radius()).abs() < 8_000.0 * VOXELS_PER_METRE, "{r}");
+        assert!(
+            (r - planet.sea_radius()).abs() < 8_000.0 * VOXELS_PER_METRE,
+            "{r}"
+        );
         assert!(planet.ground_height(spawn) > 0.0);
     }
     // Where the small Planet has sky, the big one has ground.
@@ -588,7 +591,11 @@ fn two_planets_of_different_radii_are_made_in_one_process() {
 const RADII_KM: [u32; 3] = [50, 100, 200];
 
 fn map_of_km(seed: u64, size: u32, km: u32) -> WorldMap {
-    WorldMap::with_radius(seed, size, planet_gen::world_map::scaling::radius_voxels(km))
+    WorldMap::with_radius(
+        seed,
+        size,
+        planet_gen::world_map::scaling::radius_voxels(km),
+    )
 }
 
 /// The big features of ADR 0015 scale gently with the radius, clamped, and the three radii on the
@@ -640,7 +647,11 @@ fn continents_peaks_and_ocean_scale_with_radius_and_stay_inside_their_clamps() {
     assert!((2..=4).contains(&a.2) && (4..=8).contains(&b.2) && (5..=10).contains(&c.2));
     // The largest mass is 40.9%, 29.0% and 19.2% of the land: no supercontinent, and smaller as
     // the radius grows and the continents are split more.
-    assert!((0.35..=0.47).contains(&a.3) && (0.23..=0.35).contains(&b.3) && (0.14..=0.25).contains(&c.3));
+    assert!(
+        (0.35..=0.47).contains(&a.3)
+            && (0.23..=0.35).contains(&b.3)
+            && (0.14..=0.25).contains(&c.3)
+    );
     // Peaks: about 5.7, 7.3 and 7.8 km. Trenches: about 2.2, 3.9 and 4.0 km.
     assert!((5400.0..=6000.0).contains(&a.4) && (6800.0..=7600.0).contains(&b.4));
     assert!((7600.0..=8020.0).contains(&c.4), "{}", c.4);
@@ -688,8 +699,14 @@ fn the_climates_latitude_bands_scale_with_radius() {
         eprintln!(
             "{km} km climate {scale:.3}: pole {pole:.1} C (expected {expected_pole:.1}), 0.65 lat {warm:.1} C (expected {expected_warm:.1})"
         );
-        assert!((pole - expected_pole).abs() < 6.0, "{km}: {pole} vs {expected_pole}");
-        assert!((warm - expected_warm).abs() < 5.0, "{km}: {warm} vs {expected_warm}");
+        assert!(
+            (pole - expected_pole).abs() < 6.0,
+            "{km}: {pole} vs {expected_pole}"
+        );
+        assert!(
+            (warm - expected_warm).abs() < 5.0,
+            "{km}: {warm} vs {expected_warm}"
+        );
         poles.push(pole);
     }
     assert!(poles[0] > poles[1] && poles[1] > poles[2], "{poles:?}");
@@ -767,20 +784,14 @@ fn small_features_stay_metric_at_50_and_200_km() {
         let mut sites = Vec::new();
         for half_m in [300.0, 1_000.0, 3_000.0] {
             let half = half_m * VOXELS_PER_METRE;
-            let sites_here = planet.plant_sites(
-                spawn.map(|c| c - half),
-                spawn.map(|c| c + half),
-            );
+            let sites_here = planet.plant_sites(spawn.map(|c| c - half), spawn.map(|c| c + half));
             if !sites_here.is_empty() {
                 sites = sites_here;
                 break;
             }
         }
         assert!(!sites.is_empty(), "{km} km: no Plants near the Spawn");
-        let tallest = sites
-            .iter()
-            .map(|s| s.height)
-            .fold(0.0_f64, f64::max);
+        let tallest = sites.iter().map(|s| s.height).fold(0.0_f64, f64::max);
         for site in &sites {
             assert!(
                 site.height <= PLANT_UP_REACH,

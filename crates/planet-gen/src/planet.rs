@@ -1583,7 +1583,9 @@ impl Planet {
         let seed = self.map.seed() ^ SPAWN_SALT;
         let area = u64::from(size) * u64::from(size) * 6;
         let spawn_biomes = SPAWN_BIOMES.map(|name| {
-            biomes::table().find(name).expect("the Biome table has the Spawn's Biomes")
+            biomes::table()
+                .find(name)
+                .expect("the Biome table has the Spawn's Biomes")
         });
         let land = |texel: &Texel, point: &[f64; 3]| {
             texel.elevation >= SEA_LEVEL && self.ground_height(*point) >= f64::from(SEA_LEVEL)
@@ -1613,7 +1615,10 @@ impl Planet {
             if spawn_biomes.contains(&texel.biome) {
                 score += SPAWN_SCORE_TEMPERATE;
             }
-            if matches!(texel.family, crate::world_map::Family::Valley | crate::world_map::Family::Plains) {
+            if matches!(
+                texel.family,
+                crate::world_map::Family::Valley | crate::world_map::Family::Plains
+            ) {
                 score += SPAWN_SCORE_VALLEY;
             }
             if SPAWN_ELEVATIONS.contains(&texel.elevation) {
@@ -1626,9 +1631,7 @@ impl Planet {
         // map's height bounds over the ring fall back to the whole relief, and the region would
         // be a 12 km column of a quarter of a billion bricks (#397). The border texels are a
         // negligible strip of the Planet, so a Spawn is never chosen on one.
-        let interior = |i: u32, j: u32| {
-            (1..size - 1).contains(&i) && (1..size - 1).contains(&j)
-        };
+        let interior = |i: u32, j: u32| (1..size - 1).contains(&i) && (1..size - 1).contains(&j);
         let mut cheap: Vec<Cheap> = (0..SPAWN_TRIES)
             .filter_map(|order| {
                 let (face, i, j) = try_at(order);
@@ -1687,8 +1690,7 @@ impl Planet {
                         for i in (first..end).step_by(stride) {
                             let texel = self.map.texel(face, i as u32, j as u32);
                             if best.is_none_or(|(e, _)| texel.elevation > e) {
-                                let direction =
-                                    self.map.texel_direction(face, i as u32, j as u32);
+                                let direction = self.map.texel_direction(face, i as u32, j as u32);
                                 best = Some((texel.elevation, self.ground_point(direction)));
                             }
                         }
@@ -1731,10 +1733,7 @@ impl Planet {
             + SPAWN_SCORE_CAVES
             + SPAWN_SCORE_FORMATIONS
             + SPAWN_SCORE_VOLCANO;
-        let max_total = SPAWN_SCORE_TEMPERATE
-            + SPAWN_SCORE_VALLEY
-            + SPAWN_SCORE_HEIGHT
-            + max_extra;
+        let max_total = SPAWN_SCORE_TEMPERATE + SPAWN_SCORE_VALLEY + SPAWN_SCORE_HEIGHT + max_extra;
         let mut best: Option<(SpawnReport, usize, u64, u8)> = None;
         for candidate in &cheap {
             if let Some((b, _, _, _)) = &best
@@ -1895,8 +1894,7 @@ impl Planet {
             let mut clear = true;
             for k in 1..samples {
                 let t = k as f64 / samples as f64;
-                let p: [f64; 3] =
-                    std::array::from_fn(|i| eye[i] + (top[i] - eye[i]) * t);
+                let p: [f64; 3] = std::array::from_fn(|i| eye[i] + (top[i] - eye[i]) * t);
                 let r = distance(p);
                 let dir = p.map(|c| c / r);
                 let ground = self.map.elevation_at(dir).max(0.0);
@@ -2505,12 +2503,15 @@ impl Region {
         // The sideways distance is |v + cz w| with v = (cx, cy, 0) - along_xy * up and
         // w = +z - up[2] * up. Its square is a quadratic in cz, and the cylinder needs it at
         // most `across`.
-        let v = [cx - along_xy * up[0], cy - along_xy * up[1], -along_xy * up[2]];
+        let v = [
+            cx - along_xy * up[0],
+            cy - along_xy * up[1],
+            -along_xy * up[2],
+        ];
         let w = [-up[2] * up[0], -up[2] * up[1], 1.0 - up[2] * up[2]];
         let qa = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
         let qb = 2.0 * (v[0] * w[0] + v[1] * w[1] + v[2] * w[2]);
-        let qc = v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
-            - source.across * source.across;
+        let qc = v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - source.across * source.across;
         if qa <= 1e-15 {
             if qc > 0.0 {
                 return None;
@@ -3074,7 +3075,10 @@ mod tests {
                 },
                 "seed {seed}, radius {radius}"
             );
-            assert!(report.score > 0, "seed {seed}, radius {radius}: no preference met");
+            assert!(
+                report.score > 0,
+                "seed {seed}, radius {radius}: no preference met"
+            );
             // The Spawn is on the ground and has air above it.
             let radius_here = report.point.iter().map(|c| c * c).sum::<f64>().sqrt();
             let voxel = |dr| planet.voxel(along(report.point, radius_here + dr));
@@ -3807,8 +3811,7 @@ mod tests {
                 .iter()
                 .copied()
                 .find(|&d| {
-                    Near::build(map, &[d], 1.0).is_none()
-                        && top_of_the_ground(d, 0) == Some(top)
+                    Near::build(map, &[d], 1.0).is_none() && top_of_the_ground(d, 0) == Some(top)
                 })
                 .or_else(|| {
                     candidates
