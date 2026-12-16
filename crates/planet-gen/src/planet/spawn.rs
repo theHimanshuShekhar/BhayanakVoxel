@@ -26,13 +26,14 @@
 //!    lattice (and, if there is no land at all, the highest ground).
 //!
 //! The search runs in the world map's build, on its threads, and is kept in the world map and its
-//! cache file. It is a pure function of the seed, the world map and the machine's thread count
-//! (ADR 0003): the tries run in try order and ties are broken by try index.
+//! cache file. It is a pure function of the seed and the world map (ADR 0003): the tries run in try
+//! order and ties are broken by try index, so the result is the same at any thread count.
 
 use std::fmt;
 
 use brick_store::VOXELS_PER_METRE;
 
+use crate::biomes::BiomeId;
 use crate::world_map::{Family, NO_LAKE, SEA_LEVEL, WorldMap, voxels};
 use crate::{distance, hash};
 
@@ -323,9 +324,17 @@ impl Spawn {
         })
     }
 
-    /// A stable hash of the search's rules and constants, for the world map's cache key.
+    /// A stable hash of the search's rules and constants, for the world map's cache key. A Biomes
+    /// choice is the column's at one Voxel (`Planet::biome_at(point, 1.0)`), not the texel's, and
+    /// the Spawn's Biome list is in it too.
     pub(crate) fn key() -> u64 {
-        let words: [u64; 12] = [
+        let biomes = SPAWN_BIOMES.map(|name| {
+            crate::biomes::table()
+                .find(name)
+                .expect("the Biome table has the Spawn's Biomes")
+                .0
+        });
+        let words: [u64; 16] = [
             SPAWN_TRIES,
             SPAWN_SALT,
             SPAWN_REACH as u64,
@@ -338,6 +347,10 @@ impl Spawn {
             EYE_M.to_bits(),
             LOS_SLACK.to_bits(),
             u64::from(SCORE_KNOWN),
+            1.0f64.to_bits(),
+            u64::from(biomes[0]),
+            u64::from(biomes[1]),
+            u64::from(biomes[2]),
         ];
         words.into_iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
             (h ^ v).wrapping_mul(0x0000_0100_0000_01b3)
@@ -361,6 +374,8 @@ struct Evaluated {
     direction: [f64; 3],
     point: [f64; 3],
     land: bool,
+    /// The Biome of the column at the point, if it is land.
+    biome: Option<BiomeId>,
     safe: bool,
 }
 
@@ -404,15 +419,18 @@ pub(crate) fn find(planet: &Planet, threads: usize) -> Spawn {
             .find(name)
             .expect("the Biome table has the Spawn's Biomes")
     });
-    // Step 0 and 1: valley or plains land, in a temperate Biome, in the height band, safe.
+    // Step 0 and 1: valley or plains land, in a temperate Biome, in the height band, safe. The
+    // Biome is the column's (`Planet::biome_at`), not the texel's, so a Spawn on a border stays in
+    // its Biome when the Biome borders are warped (#362).
     let full_tries = seeded_tries(map, seed, |texel| {
         texel.elevation >= SEA_LEVEL
             && matches!(texel.family, Family::Valley | Family::Plains)
-            && spawn_biomes.contains(&texel.biome)
             && SPAWN_ELEVATIONS.contains(&texel.elevation)
     });
     let full_evals = evaluate_tries(planet, &full_tries, threads);
-    let full = indices(&full_evals, &|e| e.safe);
+    let full = indices(&full_evals, &|e| {
+        e.safe && e.biome.is_some_and(|biome| spawn_biomes.contains(&biome))
+    });
     if !full.is_empty() {
         let scored = score(planet, &full_evals, &full, threads);
         if let Some(best) = best(&scored, true) {
@@ -501,13 +519,14 @@ fn evaluate(planet: &Planet, t: &Try) -> Evaluated {
     let map = planet.map();
     let direction = map.texel_direction(t.face, t.i, t.j);
     let texel = map.texel(t.face, t.i, t.j);
-    let (mut land, mut point) = (false, [0.0; 3]);
+    let (mut land, mut point, mut biome) = (false, [0.0; 3], None);
     if texel.elevation >= SEA_LEVEL {
         let p = planet.ground_point(direction);
         let height = distance(p) - planet.shape.sea;
         if height >= 0.0 {
             land = true;
             point = p;
+            biome = Some(planet.biome_at(point, 1.0));
         }
     }
     let safe = land && safe(planet, &direction, &point);
@@ -516,6 +535,7 @@ fn evaluate(planet: &Planet, t: &Try) -> Evaluated {
         direction,
         point,
         land,
+        biome,
         safe,
     }
 }
@@ -833,7 +853,8 @@ mod tests {
             "family {:?}",
             texel.family
         );
-        let name = &crate::biomes::table().get(texel.biome).name;
+        let column = planet.biome_at(spawn.point, 1.0);
+        let name = &crate::biomes::table().get(column).name;
         assert!(SPAWN_BIOMES.contains(&name.as_str()), "biome {name}");
         assert!(
             SPAWN_ELEVATIONS.contains(&texel.elevation),

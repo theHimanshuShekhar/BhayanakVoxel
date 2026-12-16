@@ -55,6 +55,12 @@ const D0: f64 = 64.0;
 /// it holds more bricks a level). The levels below it are the Ring's, as the real Planet's levels
 /// below 13 are, which is what the sizing constants are measured on.
 const TEST_GUARD_FIRST: usize = GUARD_FIRST - 3;
+/// Bricks the test Planet's Rings draw per `d0` squared when the resident set is complete: the
+/// test Planet's ground is rougher than the full-size Planet's (its 40 km radius carries the 8 km
+/// peaks), and #296's Spawn moved it into a rougher valley, where it measures 4.613. Its sizing
+/// check uses this, 8% under the measurement with [`crate::HEADROOM`], while the client sizes its
+/// tables from `BRICKS_PER_D0_SQUARED` (3.25) until the full-size run measures it.
+pub const TEST_PLANET_BRICKS_PER_D0_SQUARED: f64 = 4.0;
 /// A frame at 60 a second.
 const FRAME: Duration = Duration::from_micros(16_667);
 /// The most frames the fill takes before it is said not to fill.
@@ -484,6 +490,15 @@ impl Constants {
             headroom: crate::HEADROOM,
         }
     }
+
+    /// The client's constants with the test Planet's own figure for its rougher ground, for the
+    /// checks on the test Planet ([`TEST_PLANET_BRICKS_PER_D0_SQUARED`]).
+    pub fn of_the_test_planet() -> Self {
+        Self {
+            bricks_per_d0_squared: TEST_PLANET_BRICKS_PER_D0_SQUARED,
+            ..Self::of_the_client()
+        }
+    }
 }
 
 impl Sizing {
@@ -776,8 +791,10 @@ pub(super) fn test_planet_with(
     }
     // The stepped run and its counts pin the water tier: the floor (ADR 0014), whatever machine
     // it runs on, as the cloud goldens pin theirs.
-    // The ground these tests were fitted to: without the standing Formations (#302), whose rule moves
-    // the test Planet's Spawn off a cliff coast. The tour and the Planet tests have them.
+    // The ground these tests were fitted to: without the standing Formations (#302), so that the
+    // bricks are the loader's and the body's and not the Formations'. The map's Spawn is found with
+    // the standing kinds when the map is built, and `Planet::spawn` returns it either way here. The
+    // tour and the Planet tests have the standing kinds.
     let mut planet =
         Planet::without_standing_kinds(map).with_water_reach(render::WaterTier::FLOOR.depth());
     if let Some(extra) = extra {
@@ -1063,7 +1080,7 @@ impl Streamer {
                 outbox_latency_frames: counts.outbox.clone(),
             },
             holes: counts.holes.clone(),
-            sizing: Sizing::check(measured, &Constants::of_the_client()),
+            sizing: Sizing::check(measured, &Constants::of_the_test_planet()),
             timing: None,
         };
         report.counts_hash = counts_hash(frames_hash, &report);
@@ -1315,7 +1332,7 @@ mod tests {
     #[test]
     fn a_constant_lowered_below_what_is_measured_fails_its_check_and_no_other() {
         let measured = report().sizing.measured.clone();
-        let real = Constants::of_the_client();
+        let real = Constants::of_the_test_planet();
         type Lower = fn(&mut Constants, f64);
         let lowered: [(&str, Lower); 4] = [
             ("BRICKS_PER_D0_SQUARED", |c, v| c.bricks_per_d0_squared = v),

@@ -1192,8 +1192,12 @@ fn the_client_and_the_server_agree_on_every_bit_of_climbing_a_wall_and_mantling_
     let spot = Spot::new();
     let mut pair = spot_pair(spot.at(0.0, 4.0));
     pair.run(60, 1000, |_, _| MoveInput::default());
-    // A block 4 m on a side, its near face 4.5 m ahead: a wall and a ledge 3 m up.
-    pair.dig(spot.cube(Material(35), 40, 90.0 + 40.0, 20.0), true);
+    // A block 4 m on a side, its near face 4.5 m ahead: a wall and a ledge 3 m up. Turned one
+    // step (`rotation: 1`, into a diamond in the brush's horizontal frame) so it spans the way
+    // ahead the spot's heading puts it on after the Spawn moved (#296).
+    let mut block = spot.cube(Material(35), 40, 90.0 + 40.0, 20.0);
+    block.rotation = 1;
+    pair.dig(block, true);
     pair.run(60, 1000, |_, _| MoveInput::default());
     assert_eq!((pair.client.pending(), pair.client.desyncs()), (0, 0));
     let start = spot.height(pair.server_state().position);
@@ -1382,12 +1386,12 @@ fn on_a_machine_of_4_threads_the_boost_is_flown_at_45_m_s_with_no_correction_too
     assert_eq!(flight.corrected, 0);
 }
 
-/// The floor: a machine of 1 or 2 threads makes the 1024 bricks a tick that it always did, and the
-/// boost is held at the edge of its leash, slower than 50 m/s and never stopped, through ground
-/// that is not there or in a hole. The client is corrected when it runs ahead of that edge.
+/// The floor: a machine of 1 or 2 threads makes 1 345 bricks a tick, and
+/// the boost is held at the edge of its leash, slower than 50 m/s and never stopped, through
+/// ground that is not there or in a hole. The client is corrected when it runs ahead of that edge.
 #[test]
 fn on_a_machine_of_2_threads_the_boost_is_held_to_the_ground_that_is_made_and_goes_on() {
-    assert_eq!(Ground::ceiling_for(2), 1024);
+    assert_eq!(Ground::ceiling_for(2), 1345);
     let flight = boosted_flight(Ground::ceiling_for(2), Some(1), 10);
     eprintln!(
         "floor: metres in each second of the boost: {:.0?}, corrected {} times",
@@ -1473,7 +1477,7 @@ fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_an
 /// further on. The walking tests' goldens did not change. The ground is made with the ceiling
 /// pinned ([`PINNED_CEILING`]), so that the run does not depend on the machine's threads.
 /// Remade again for #295's ground (generator 15: it was `0xe1bf_2d9c_c7b4_5479` on generator 14's),
-/// and for #296's Spawn (generator 20: it was `0x664f_344d_5318_2894` on generator 17's).
+/// and for #296's Spawn (generator 21: it was `0x664f_344d_5318_2894` from generator 15 on).
 const GOLDEN_MODES: u64 = 0xa2fb_4eac_8408_e575;
 
 /// FNV-1a over the bits of the state: the position, the velocity and the stamina, the mode and the

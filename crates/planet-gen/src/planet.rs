@@ -448,8 +448,9 @@ impl Planet {
     }
 
     /// [`Planet::new`] without the standing Formations (#302), for the fixtures that are about the
-    /// loader or the body and not the ground's Formations: the Spawn is where it was before them.
-    /// The map is not scanned for where they are allowed, which `.with_formations(Vec::new())` on
+    /// loader or the body and not the ground's Formations. The Spawn is the world map's, found
+    /// when the map was built with the standing kinds, so removing them here does not move it; the
+    /// map is not scanned for where they are allowed, which `.with_formations(Vec::new())` on
     /// [`Planet::new`] does first.
     pub fn without_standing_kinds(map: impl Into<Arc<WorldMap>>) -> Planet {
         Planet::made(map.into(), Vec::new())
@@ -481,7 +482,8 @@ impl Planet {
     /// highest ground widens by the greatest reach of an added kind that the world map allows
     /// anywhere ([`Planet::max_radius`]), and a brick widens its own bound by a kind's reach only
     /// where the kind is allowed. This is how tests put other kinds in or replace the standing
-    /// ones with none (`Planet::without_standing_kinds`).
+    /// ones with none (`Planet::without_standing_kinds`). The Spawn is the world map's and does not
+    /// change: it is found when the map is built.
     pub fn with_formations(mut self, kinds: Vec<Arc<dyn Kind>>) -> Planet {
         let tubes: Arc<dyn Kind> = self.caves.clone();
         let all = std::iter::once(tubes).chain(kinds).collect();
@@ -609,6 +611,27 @@ impl Planet {
     /// that the world map allows anywhere (#297, #302).
     pub fn max_radius(&self) -> i32 {
         self.shape.max
+    }
+
+    /// The Biome that the column at `point` (which is not the centre) takes, as a Voxel `size`
+    /// Voxels wide samples it: the Biome whose ground the Material there is made of (#294), the
+    /// border's mixing and all. 1 for the finest level. For tools and tests that look at where the
+    /// Biomes meet.
+    pub fn biome_at(&self, point: [f64; 3], size: f64) -> BiomeId {
+        let mut cache = detail::Cache::default();
+        let (_, blend) = self.map.fields_and_blend_at(point);
+        Column::new(
+            &blend,
+            &self.mixer,
+            point,
+            distance(point),
+            size,
+            0.0,
+            false,
+            None,
+            &mut cache,
+        )
+        .biome()
     }
 
     /// The height of the ground above sea level at `point` (which is not the centre), in Voxels

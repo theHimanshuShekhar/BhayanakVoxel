@@ -82,9 +82,12 @@ const RECENTRE: u32 = 3;
 /// 54 a tick in the mean at 10 cm Voxels, in bursts of the most there are while the ball is moved a
 /// few bricks (at 64 it did not keep up, once in a kilometre). At 5 cm it is about 8 times as many
 /// (the ball is 8 times the bricks, and a brick is half as wide): 768 left the character waiting a
-/// tick in a kilometre, so it is 1024. A tick of the server or the client cost 2.2 ms in the mean at
-/// 10 cm and costs 12.8 ms at 5 cm (ADR 0007).
-const RATE: usize = 1024;
+/// tick in a kilometre. The client also has to cover a leash that the server has decided around a
+/// centre a brick off its own ball's; the crescent a one-brick move of the full 160-Voxel ball adds
+/// is at most 1 345 bricks (its cross-section along an axis), which one fill must make so that the
+/// input is not lost to a tick of waiting (#166, #296). So it is 1 345. A tick of the server or the
+/// client cost 2.2 ms in the mean at 10 cm and costs 12.8 ms at 5 cm for 1 024 (ADR 0007).
+const RATE: usize = 1345;
 /// Bricks of a piece of a fill: the next free thread takes the next piece, so a few bricks that
 /// cost more (the surface, against the air above it) leave no thread idle at the end. The same
 /// whatever the machine, as a fixed piece size must be.
@@ -114,7 +117,7 @@ const HEADROOM: f64 = 1.25;
 /// the renderer have the rest.
 const SHARE: f64 = 0.5;
 /// What a brick costs to generate on one thread at the surface of the Planet, in microseconds:
-/// 12.5 (the 12.8 ms of a fill of 1024, in the note on [`RATE`]); the air above it is a third of
+/// 12.5 (the 12.8 ms of a fill of 1 024, in the note on [`RATE`]); the air above it is a third of
 /// that. It sets how many bricks the machine's threads make in a tick, so that the ceiling is bricks
 /// and not time (a time budget would make the leash depend on the clock, and the sim's time is the
 /// inputs).
@@ -810,7 +813,7 @@ mod tests {
         // The boost needs the bricks of the ball's cross-section for each brick it goes.
         let boost = Ground::rate_at(at(50.0), ceiling);
         assert!((1800..2400).contains(&boost), "{boost}");
-        assert!(boost > 2 * RATE);
+        assert!(boost > 3 * RATE / 2);
         // Not a number, or no speed that a body has: the floor and the ceiling, never a panic.
         assert_eq!(Ground::rate_at(f64::MAX, ceiling), ceiling);
         assert_eq!(Ground::rate_at(f64::NAN, ceiling), RATE);

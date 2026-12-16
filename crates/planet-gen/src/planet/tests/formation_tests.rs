@@ -535,7 +535,7 @@ fn the_spawn_is_not_under_an_allowed_formation() {
     let everywhere = with(&[&adder(anywhere)]);
     assert!(!everywhere.clear_of_formations(spawn, SPAWN_REACH));
     let fallback = crate::planet::spawn::find(&everywhere, machine::threads());
-    assert!(fallback.step.number() > 0, "{}", fallback.step);
+    assert_eq!(fallback.step, SpawnStep::LeastRelief, "{}", fallback.step);
     assert!(everywhere.ground_height(fallback.point) >= 0.0);
     // The game's Planet allows none, so its Spawn has no Formation overhead.
     assert!(base().clear_of_formations(spawn, SPAWN_REACH));

@@ -220,8 +220,9 @@ mod tests {
             if let Some(relief) = relief {
                 map = map.with_relief(relief);
             }
-            // As the bench's test Planet is: without the standing Formations (#302), whose rule
-            // moves a Spawn, so that this is the Spawn that its camera is put on.
+            // As the bench's test Planet is: without the standing Formations (#302) for its
+            // ground. `Planet::spawn` is the world map's Spawn either way, found when the map was
+            // built with the standing kinds' allowances.
             Planet::without_standing_kinds(map).spawn()
         };
         // The same map and relief give the same Spawn again.
