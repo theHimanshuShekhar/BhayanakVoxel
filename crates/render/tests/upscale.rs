@@ -493,3 +493,70 @@ fn drawing_without_reading_back_leaves_the_same_history_and_the_same_times() {
         assert_eq!(times(&drawn, "upscale"), times(&read, "upscale"));
     }
 }
+
+/// A flat floor of solid rock bricks whose top face is at y = 0, from x -35..35 m to z -160..0 m
+/// (20 Voxels a metre): enough far ground to test the upscaler's history at grazing angles.
+fn far_ground_scene() -> Scene {
+    let mut store = BrickStore::new();
+    for bx in -88..=87 {
+        for bz in -400..=0 {
+            store.insert(
+                brick_store::BrickCoord([bx, -1, bz]),
+                brick_store::Brick::solid(STONE),
+            );
+        }
+    }
+    Scene::new(&store, None)
+}
+
+#[test]
+fn far_grazing_ground_keeps_its_history_through_a_yaw() {
+    // Yaw at eye height (34 Voxels) over a flat floor, 3 output pixels a frame: the far ground past
+    // 100 m is a grazing surface whose depth changes by tens of Voxels a pixel. Its history must
+    // not fall to one frame: the first fix's per-pixel depth tolerance lost 720 of 720 such
+    // pixels, while this head loses 12 of 720 (border pixels outside the previous view).
+    let resolution = Resolution {
+        internal: (90, 90),
+        output: (180, 180),
+    };
+    let scene = far_ground_scene();
+    let mut gpu = legacy(Offscreen::with_resolution(resolution, &scene).unwrap());
+    let mut camera = Camera::looking_at([0.0, 34.0, 0.0], [0.0, 34.0, -1.0]);
+    camera.fov_y = 15f64.to_radians();
+    gpu.set_debug_view(DebugView::HistoryLength);
+    let focal = 180.0 / (2.0 * (camera.fov_y / 2.0).tan());
+    let turn = 3.0 / focal;
+    let mut image = gpu.render_upscaled(&camera);
+    for _ in 1..12 {
+        camera.turn(turn, 0.0);
+        image = gpu.render_upscaled(&camera);
+    }
+    let g = gpu.gbuffer();
+    let jitter = render::upscale::jitter(11);
+    let mut far = 0usize;
+    let mut young = 0usize;
+    for y in 0..180u32 {
+        for x in 0..180u32 {
+            let cx = (f64::from(x) + 0.5) * 90.0 / 180.0;
+            let cy = (f64::from(y) + 0.5) * 90.0 / 180.0;
+            let nx = ((cx - f64::from(jitter[0]) + 0.5).floor() as i64).clamp(0, 89) as usize;
+            let ny = ((cy - f64::from(jitter[1]) + 0.5).floor() as i64).clamp(0, 89) as usize;
+            let depth = g.depth[ny * 90 + nx];
+            // Far ground past 100 m and inside the 160 m patch's edge, so its history is of
+            // ground (the edge rows beyond it are sky in the previous jittered sample).
+            if (2000.0..2900.0).contains(&depth) {
+                far += 1;
+                let red = image.rgba[((y * 180 + x) * 4) as usize];
+                if red < 33 {
+                    young += 1;
+                }
+            }
+        }
+    }
+    eprintln!("far grazing ground: far {far} pixels, one-frame history {young}");
+    assert!(far > 100, "the view has far ground: {far} pixels");
+    assert!(
+        young * 20 < far,
+        "far ground fell to one frame of history: {young} of {far} pixels"
+    );
+}

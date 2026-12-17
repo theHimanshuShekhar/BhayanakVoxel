@@ -85,6 +85,9 @@ const EVERYWHERE: ([i32; 3], [i32; 3]) = ([i32::MIN / 2; 3], [i32::MAX / 2; 3]);
 
 /// Format of the upscaler's history: encoded colour, and in alpha the frames it has been through.
 pub const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Format of the upscaler's history depth: the forward distance of the history pixel's surface
+/// from its camera, in Voxels, or 0 where it was sky. R32Float; read and written as one texel.
+pub const HISTORY_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
 /// Where `shade_pass` reads the light that it lights the image with (the denoiser's result, or the
 /// frame's samples as they are when it is off): a texture of [`SAMPLES_FORMAT`], the incident light
@@ -491,6 +494,8 @@ pub struct Target {
     accum: wgpu::Buffer,
     image: Plane,
     history: [Plane; 2],
+    /// The depth of the surface each history pixel is of, for the upscaler's disocclusion test.
+    history_depth: [Plane; 2],
 }
 
 impl Target {
@@ -539,6 +544,14 @@ impl Target {
             image: Plane::new(device, "upscaled image", output, IMAGE_FORMAT),
             history: [0, 1]
                 .map(|i| Plane::new(device, &format!("history {i}"), output, HISTORY_FORMAT)),
+            history_depth: [0, 1].map(|i| {
+                Plane::new(
+                    device,
+                    &format!("history depth {i}"),
+                    output,
+                    HISTORY_DEPTH_FORMAT,
+                )
+            }),
         }
     }
 
@@ -595,6 +608,11 @@ impl Target {
     /// The upscaler's history image `which` (0 or 1).
     pub(crate) fn history(&self, which: usize) -> &Plane {
         &self.history[which]
+    }
+
+    /// The depth of the surface the upscaler's history `which` is of.
+    pub(crate) fn history_depth(&self, which: usize) -> &Plane {
+        &self.history_depth[which]
     }
 }
 
