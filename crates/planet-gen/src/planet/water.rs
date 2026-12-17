@@ -520,6 +520,9 @@ mod tests {
     }
 
     /// The hash of the entries of the bricks that the test above makes. It changes when the side
-    /// table does, which is on purpose and says so; the terrain's goldens do not.
-    const PINNED_ENTRY_HASH: u64 = 0xa681_391b_8a7a_34ae;
+    /// table does, which is on purpose and says so; the terrain's goldens do not. Generator 23
+    /// (#389, #334) moved the river's ground and junction water, so the entries of the bricks
+    /// near them changed; the reused junction cap and fall edges of the round-3 review moved
+    /// them again.
+    const PINNED_ENTRY_HASH: u64 = 0x7937_fb80_49d2_ae11;
 }

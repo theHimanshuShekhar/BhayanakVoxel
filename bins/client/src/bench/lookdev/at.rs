@@ -75,6 +75,11 @@ fn numbers(text: &str, what: &str, min: usize, max: usize) -> Result<Vec<f64>, S
 }
 
 impl Request {
+    /// The bearing `--look` gave (degrees clockwise from north), for the cloud pictures.
+    pub fn bearing(&self) -> Option<f64> {
+        self.look.map(|(bearing, _)| bearing)
+    }
+
     /// Whether any place was asked for.
     pub fn is_asked(&self) -> bool {
         !self.shots.is_empty() || self.list.is_some()
