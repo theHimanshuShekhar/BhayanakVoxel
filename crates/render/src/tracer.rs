@@ -855,6 +855,11 @@ pub struct Tracer {
     /// The staging memory that patches of rings are written through: a few big chunks, handed back
     /// by the GPU and used again, instead of a staging buffer for each write.
     belt: wgpu::util::StagingBelt,
+    /// The old scene buffers of a growth, kept alive until the caller samples the GPU memory peak
+    /// after its timed spans and calls [`Tracer::drop_retired`] (#400).
+    retired_buffers: Vec<wgpu::Buffer>,
+    /// The old scene of a rebuild, kept alive for the same reason.
+    retired_scenes: Vec<SceneBuffers>,
     /// The hardware ray-tracing backend (#50), if the device runs it: its acceleration structures
     /// and the layout of its bind group. `None` is the compute backend, the default.
     hw: Option<Hardware>,
@@ -1250,6 +1255,7 @@ impl SceneBuffers {
         encoder: &mut wgpu::CommandEncoder,
         scene: &Scene,
         peak_extra: &mut u64,
+        retired: &mut Vec<wgpu::Buffer>,
     ) -> Result<u64> {
         let limit = device.limits().max_storage_buffer_binding_size;
         let mut copied = 0;
@@ -1288,7 +1294,8 @@ impl SceneBuffers {
             copied += old.size();
             // Until the copy is done, which the GPU does after this is submitted, both exist.
             *peak_extra += bigger.size();
-            *old = bigger;
+            // Keep the old buffer until the caller samples the peak after its timed spans (#400).
+            retired.push(std::mem::replace(old, bigger));
             self.capacity[i] = len;
             self.generation[i] += 1;
         }
@@ -1406,6 +1413,8 @@ impl Tracer {
         // Never back to a count the old tracer's readers have seen.
         next.sun_epoch = self.sun_epoch;
         next.sun_changed();
+        // The old tracer and the new one are both live until the assignment; count the peak (#400).
+        crate::memory::sample(device);
         *self = next;
         Ok(())
     }
@@ -1816,6 +1825,8 @@ impl Tracer {
             peak_growth_bytes: 0,
             peak_rebuild_bytes: 0,
             belt,
+            retired_buffers: Vec::new(),
+            retired_scenes: Vec::new(),
             hw,
         })
     }
@@ -2416,10 +2427,15 @@ impl Tracer {
         self.last_grow_time = std::time::Duration::ZERO;
         self.last_upload_submit = std::time::Duration::ZERO;
         self.last_queue_submit = std::time::Duration::ZERO;
+        // A caller that did not sample the last update's retired buffers drops them here.
+        self.drop_retired();
         match update {
             SceneUpdate::Rebuilt => {
                 let before = self.scene.bytes;
-                self.scene = SceneBuffers::new(device, Some(queue), &self.scene_layout, scene)?;
+                let next = SceneBuffers::new(device, Some(queue), &self.scene_layout, scene)?;
+                // Keep the old scene until the caller samples the peak after its timed spans (#400).
+                let old = std::mem::replace(&mut self.scene, next);
+                self.retired_scenes.push(old);
                 self.peak_rebuild_bytes = self.peak_rebuild_bytes.max(before + self.scene.bytes);
                 self.uploaded += self.scene.bytes;
                 return Ok(());
@@ -2433,10 +2449,17 @@ impl Tracer {
                 let grown_at = std::time::Instant::now();
                 let mut extra = 0;
                 let before = self.scene.bytes;
-                self.last_grown =
-                    self.scene
-                        .grow(device, &self.scene_layout, &mut encoder, scene, &mut extra)?;
+                let mut retired = Vec::new();
+                self.last_grown = self.scene.grow(
+                    device,
+                    &self.scene_layout,
+                    &mut encoder,
+                    scene,
+                    &mut extra,
+                    &mut retired,
+                )?;
                 self.last_grow_time = grown_at.elapsed();
+                self.retired_buffers = retired;
                 // Only a growth has a peak: with none, `before` is just the scene's size.
                 if extra > 0 {
                     self.peak_growth_bytes = self.peak_growth_bytes.max(before + extra);
@@ -2490,7 +2513,10 @@ impl Tracer {
                     || scene.bricks.len() > buffers.capacity[3]
                 {
                     let before = self.scene.bytes;
-                    self.scene = SceneBuffers::new(device, Some(queue), &self.scene_layout, scene)?;
+                    let next = SceneBuffers::new(device, Some(queue), &self.scene_layout, scene)?;
+                    // Keep the old scene until the caller samples the peak (#400).
+                    let old = std::mem::replace(&mut self.scene, next);
+                    self.retired_scenes.push(old);
                     self.peak_rebuild_bytes =
                         self.peak_rebuild_bytes.max(before + self.scene.bytes);
                     self.uploaded += self.scene.bytes;
@@ -2576,6 +2602,13 @@ impl Tracer {
     /// was made** (the old scene and the new): 0 if there has been no rebuild.
     pub fn peak_rebuild_bytes(&self) -> u64 {
         self.peak_rebuild_bytes
+    }
+
+    /// Drops the old scene buffers of the last growth or rebuild, after the caller has sampled the
+    /// GPU memory peak with them still alive (#400).
+    pub(crate) fn drop_retired(&mut self) {
+        self.retired_buffers.clear();
+        self.retired_scenes.clear();
     }
 
     /// Bytes of GPU memory that the Planet's bricks take: the five buffers of the scene.

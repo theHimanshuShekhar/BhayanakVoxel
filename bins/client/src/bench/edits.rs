@@ -217,6 +217,7 @@ pub fn run(
             let updated = began.elapsed();
             gpu.edit_made(&changed);
             let done = began.elapsed();
+            gpu.sample_memory();
             let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
             let grow_ms = ms(gpu.last_grow_time());
             grown.push(gpu.last_grown_bytes());

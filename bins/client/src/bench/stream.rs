@@ -154,11 +154,13 @@ impl Sink for GpuSink<'_> {
             self.writes += u64::from(self.gpu.last_writes());
             self.grown_bytes += self.gpu.last_grown_bytes();
             self.upload_ms.push(began.elapsed().as_secs_f64() * 1e3);
+            self.gpu.sample_memory();
         }
         if index.is_multiple_of(self.draw_every) {
             let began = Instant::now();
             self.gpu.draw_upscaled(camera);
             self.draw_ms.push(began.elapsed().as_secs_f64() * 1e3);
+            self.gpu.sample_memory();
         }
         Ok(())
     }

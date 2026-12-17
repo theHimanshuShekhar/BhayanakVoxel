@@ -215,6 +215,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_low_ends_gpu_memory_budgets_fit_under_the_gpu_memory_cap() {
+        let budgets = Budgets::parse(EMBEDDED).unwrap();
+        let streaming = budgets.streaming.expect("the budgets have [streaming]");
+        let profile = machine::Profile::LOW_END;
+        let cap = profile
+            .gpu_memory_cap()
+            .expect("the low end knows its video memory");
+        let mib = |bytes: u64| bytes as f64 / machine::MIB as f64;
+        // The cloud march's images are sized from the same 4 GiB: 128 MiB.
+        let images = render::clouds::march_image_budget(&profile);
+        assert_eq!(mib(images), 128.0);
+        assert_eq!(mib(cap), 4096.0);
+        // With the low-end streaming scene's gate (512 MiB in the budgets file), the two are under
+        // a quarter of the 4 GiB the client may allocate.
+        assert!(streaming.low_end_scene_mib > 0.0);
+        assert!(
+            streaming.low_end_scene_mib + mib(images) < mib(cap) / 4.0,
+            "low-end scene gate {} MiB + images {} MiB against cap {} MiB",
+            streaming.low_end_scene_mib,
+            mib(images),
+            mib(cap)
+        );
+    }
+
+    #[test]
     fn a_mean_up_to_the_budget_is_within_and_above_it_is_over() {
         assert_eq!(status(Some(1.0), Some(0.4)), Status::Within);
         assert_eq!(status(Some(1.0), Some(1.0)), Status::Within);

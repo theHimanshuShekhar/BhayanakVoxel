@@ -451,7 +451,7 @@ impl Offscreen {
         } else {
             Target::new(&device, resolution)
         };
-        Ok(Self {
+        let offscreen = Self {
             info,
             rt,
             device,
@@ -468,7 +468,9 @@ impl Offscreen {
             last_draw: DrawTimes::default(),
             last_passes: Vec::new(),
             presenter: None,
-        })
+        };
+        crate::memory::sample(&offscreen.device);
+        Ok(offscreen)
     }
 
     /// Replaces the Planet being drawn, as the window's `Renderer::set_scene` does when the Planet
@@ -477,8 +479,11 @@ impl Offscreen {
     /// the window's code. **The ray backend stays what it is** (#50): a context on the hardware
     /// backend is on it after the new Planet, as the window's is.
     pub fn set_scene(&mut self, scene: &Scene) -> Result<()> {
-        self.tracer
-            .replace_scene(&self.device, &self.queue, scene, scene_centre(scene))
+        let result =
+            self.tracer
+                .replace_scene(&self.device, &self.queue, scene, scene_centre(scene));
+        self.sample_memory();
+        result
     }
 
     /// Changes the ray backend to `requested` for `scene`, which is the Planet being drawn: what the
@@ -487,13 +492,15 @@ impl Offscreen {
     /// them): without them the compute backend runs, with no error, and [`Offscreen::rt`] says why.
     pub fn set_backend(&mut self, scene: &Scene, requested: RtBackend) -> Result<()> {
         let rt = crate::choose_backend(requested, self.device.features(), &self.device.limits());
-        self.tracer.switch_backend(
+        let result = self.tracer.switch_backend(
             &self.device,
             &self.queue,
             scene,
             scene_centre(scene),
             rt.active,
-        )?;
+        );
+        self.sample_memory();
+        result?;
         self.rt = rt;
         Ok(())
     }
@@ -525,6 +532,14 @@ impl Offscreen {
     /// allocated in them, or `None` where it does not count (see [`crate::hw::DeviceMemory`]).
     pub fn device_memory(&self) -> Option<crate::hw::DeviceMemory> {
         crate::hw::DeviceMemory::of(&self.device)
+    }
+
+    /// Samples the device allocator into the process's GPU memory peak and drops any retired scene
+    /// buffers held for that sample (#400). The bench calls this after a timed span, so the sample
+    /// is not in its timings.
+    pub fn sample_memory(&mut self) {
+        crate::memory::sample(&self.device);
+        self.tracer.drop_retired();
     }
 
     /// The sizes in bytes of the device's live allocations, as the Vulkan allocator counts them
@@ -1632,4 +1647,13 @@ fn scene_centre(scene: &Scene) -> [f64; 3] {
             (f64::from(l.occupied_first[a]) + f64::from(l.occupied_end[a])) * 32.0
         })
     })
+}
+
+impl Drop for Offscreen {
+    fn drop(&mut self) {
+        // The context's persistent allocations belong to the run's peak even when no operation
+        // sampled after they were made (#400); dropping is outside every timed span.
+        crate::memory::sample(&self.device);
+        self.tracer.drop_retired();
+    }
 }

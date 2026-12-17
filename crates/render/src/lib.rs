@@ -36,6 +36,7 @@ mod gpu_materials;
 pub mod hw;
 pub mod lod;
 pub mod look;
+pub mod memory;
 mod offscreen;
 pub mod overlay;
 pub mod post;
@@ -65,6 +66,7 @@ pub use debug_view::DebugView;
 pub use denoise::Denoise;
 pub use hw::{HwPhases, HwUpdate};
 pub use look::Look;
+pub use memory::MemoryTracker;
 pub use offscreen::{
     BACKEND_VARIABLE, DrawTimes, FrameDrawn, GpuInfo, GpuPasses, Image, Offscreen, UpdateTimes,
 };

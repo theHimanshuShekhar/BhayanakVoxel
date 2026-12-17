@@ -2329,6 +2329,21 @@ mod tests {
     }
 
     #[test]
+    fn the_low_ends_gpu_memory_budgets_fit_under_the_gpu_memory_cap() {
+        let cap = machine::Profile::LOW_END
+            .gpu_memory_cap()
+            .expect("the low end knows its video memory");
+        assert_eq!(cap, 4 * machine::GIB);
+        // The march's images are a thirty-second of the low end's 4 GiB: 128 MiB.
+        let images = march_image_budget(&machine::Profile::LOW_END);
+        assert_eq!(images, 128 * machine::MIB);
+        // The client's budget test checks this and the streaming scene's gate together; here the
+        // images alone are a thirty-second of the cap.
+        assert!(images < cap);
+        assert_eq!(images, cap / 32);
+    }
+
+    #[test]
     fn the_budget_for_the_images_has_a_floor_and_a_ceiling_from_the_video_memory() {
         let with = |video_memory| machine::Profile {
             video_memory,

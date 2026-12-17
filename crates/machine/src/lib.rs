@@ -42,8 +42,9 @@ pub struct Profile {
     pub memory: u64,
     /// Video memory, in bytes: only what a flag or the environment says (`--video-memory-mib`) or
     /// [`Profile::LOW_END`]'s 4 GiB, since no adapter's figure is read yet (`wgpu` does not give
-    /// one: `docs/perf/resource-audit.md`). **Nothing sizes a budget from it yet.** `None` is not
-    /// known.
+    /// one: `docs/perf/resource-audit.md`). The client measures its own GPU allocations against
+    /// [`Profile::gpu_memory_cap`], which is this figure with a floor of 1 MiB; `None` is not
+    /// known (and no cap).
     pub video_memory: Option<u64>,
     /// Whether the adapter has the ray queries that the hardware backend needs. Read by the
     /// renderer, which only ever turns it off here.
@@ -55,6 +56,11 @@ pub const MIB: u64 = 1 << 20;
 
 /// One gibibyte.
 pub const GIB: u64 = 1 << 30;
+
+/// The floor of the video-memory cap: one mebibyte, the smallest whole MiB
+/// `--video-memory-mib` and `BHAYANAK_VIDEO_MEMORY_MIB` accept, so a deliberately tiny cap can
+/// show the named failure. A card's size given explicitly is used as it is, with no ceiling.
+pub const GPU_MEMORY_CAP_FLOOR: u64 = MIB;
 
 impl Profile {
     /// The low-end machine that the game is sized to run on (the owner's, #264): a GTX 1650 or
@@ -79,6 +85,18 @@ impl Profile {
             },
             ray_queries: self.ray_queries && limit.ray_queries,
         }
+    }
+
+    /// The cap on the GPU memory the client measures and gates itself against (the buffers and
+    /// textures it makes through wgpu: the scene, caches, history and render targets), in bytes:
+    /// the profile's [`Profile::video_memory`], with [`GPU_MEMORY_CAP_FLOOR`] as its floor and no
+    /// ceiling. `None` where the profile does not know its video memory (the default profile) and
+    /// there is no cap. Under `--profile low-end` this is the 4 GiB of the low-end reference card;
+    /// `--video-memory-mib N` lowers it, and the allocator's reserved peak going over it is the
+    /// bench's named `gpu_memory` failure (#400).
+    pub fn gpu_memory_cap(&self) -> Option<u64> {
+        self.video_memory
+            .map(|bytes| bytes.max(GPU_MEMORY_CAP_FLOOR))
     }
 
     /// Whether this is the low end or less: no more threads than [`Profile::LOW_END`]'s

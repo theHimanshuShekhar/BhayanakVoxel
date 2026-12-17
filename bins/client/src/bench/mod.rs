@@ -46,8 +46,8 @@ use args::{Args, Diag, Parsed, USAGE};
 use budget::{Budgets, Status};
 use path::{CameraPath, Keyframe};
 use report::{
-    Altitude, Build, CaveStill, Config, KeyframeLod, Machine, Measured, ModeReport, Modes, Report,
-    SCHEMA_VERSION,
+    Altitude, Build, CaveStill, Config, GpuReport, KeyframeLod, Machine, Measured, ModeReport,
+    Modes, Report, SCHEMA_VERSION,
 };
 use rt::{AccelReport, AccelSummary, AccelUpdate, BackendTimes, Comparison, RtMode, RtReport};
 use stats::Stats;
@@ -150,6 +150,10 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
+    // The GPU memory peak is this run's contexts, not an earlier device of the process (#400); the
+    // bench turns tracking on so the default profile records its peak too.
+    render::memory::reset_peak();
+    render::memory::set_tracking(true);
     // Every hardware backend of the run is made with it (#236).
     if let Some(grouping) = args.hw_group {
         render::hw::set_process_grouping(grouping);
@@ -491,6 +495,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
             timers_supported,
             profile: realtime::ProfileReport::now(),
         },
+        gpu: GpuReport::of(choice.active.name(), args.gpu_clocks),
         config: Config {
             width: plan.width,
             height: plan.height,
@@ -620,13 +625,29 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         }
         _ => 0,
     };
+    // The client's own GPU allocations over the cap (#400): a named hard failure, whatever --diag
+    // said of the budgets; --no-fail reports it and exits 0.
+    let gpu_code = if !report.gpu.gates.over.is_empty() {
+        let mib = |v: Option<f64>| v.map_or("n/a".to_string(), |v| format!("{v:.0} MiB"));
+        eprintln!(
+            "gpu memory: reserved peak {} over cap {} (allocated peak {}): {}",
+            mib(report.gpu.memory_reserved_peak_mib),
+            mib(report.gpu.memory_cap_mib),
+            mib(report.gpu.memory_peak_mib),
+            report.gpu.gates.over.join(", ")
+        );
+        if args.no_fail { 0 } else { 2 }
+    } else {
+        0
+    };
     let code = code
         .max(clouds_code)
         .max(streaming_code)
         .max(real_time_code)
         .max(real_time_hw_code)
         .max(gi_code)
-        .max(day_code);
+        .max(day_code)
+        .max(gpu_code);
     // An error of the real-time mode is exit status 1, not 2 (a gate that is over): nothing says
     // whether its gates would have held.
     // The hardware half of `--rt-backend both` is the same (an adapter with no ray queries stops it
@@ -979,8 +1000,10 @@ fn run_mode(
     // of the reference mode starts a new image.
     let end = path.camera_at(share.frames.saturating_sub(1), share.frames);
     flight.follow(gpu, &end)?;
+    gpu.sample_memory();
     for _ in 0..share.warmup {
         draw(gpu, mode, &end, share.spp, false);
+        gpu.sample_memory();
     }
     flight.accel.warmup.extend(gpu.take_hardware_updates());
     // The timers' histories hold everything since the start of the run, warm-up and the other
@@ -1003,6 +1026,7 @@ fn run_mode(
         let following = Instant::now();
         flight.follow(gpu, &camera)?;
         scene_update.push(following.elapsed().as_secs_f64() * 1e3);
+        gpu.sample_memory();
         if shots.is_some() && keyframes.contains(&frame) && flight.scene.is_rings() {
             let radius = f64::from(planet_gen::PLANET_RADIUS);
             let distance = camera.position.iter().map(|c| c * c).sum::<f64>().sqrt();
@@ -1018,6 +1042,7 @@ fn run_mode(
         let shot = shots.is_some() && keyframes.contains(&frame);
         let image = draw(gpu, mode, &camera, share.spp, shot);
         wall.push(began.elapsed().as_secs_f64() * 1e3);
+        gpu.sample_memory();
         if frame == 0 {
             flight.accel.first_frame.extend(gpu.take_hardware_updates());
         }
@@ -1115,13 +1140,13 @@ fn settle_for_edits(
     // hardware's builds) is paid for in those frames and not in the first Edit's (#236: that Edit's
     // submit was 5.8 ms on compute and 7.0 on hardware, against 0.06 on the Edits after it, with
     // the stress going on at once). What they cost is printed.
-    let frame_ms: Vec<f64> = (0..SETTLE_FRAMES)
-        .map(|_| {
-            let began = Instant::now();
-            gpu.draw_upscaled(&camera);
-            began.elapsed().as_secs_f64() * 1e3
-        })
-        .collect();
+    let mut frame_ms = Vec::with_capacity(SETTLE_FRAMES as usize);
+    for _ in 0..SETTLE_FRAMES {
+        let began = Instant::now();
+        gpu.draw_upscaled(&camera);
+        frame_ms.push(began.elapsed().as_secs_f64() * 1e3);
+        gpu.sample_memory();
+    }
     eprintln!(
         "settle: {SETTLE_FRAMES} frames drawn before the Edits, in ms: {}",
         frame_ms
@@ -1295,6 +1320,35 @@ fn print_summary(report: &Report) {
             report.config.diag.join(",")
         );
     }
+    let g = &report.gpu;
+    let cap = g
+        .memory_cap_mib
+        .map_or("no cap".to_string(), |m| format!("{m:.0} MiB cap"));
+    let peak = g
+        .memory_peak_mib
+        .map_or("allocated peak n/a".to_string(), |m| {
+            format!("{m:.1} MiB allocated peak")
+        });
+    let reserved = g
+        .memory_reserved_peak_mib
+        .map_or("reserved peak n/a".to_string(), |m| {
+            format!("{m:.1} MiB reserved peak")
+        });
+    let clocks = g.clocks.map_or_else(String::new, |c| {
+        format!(
+            "; clocks set {} MHz graphics/{} MHz memory, read {} MHz graphics/{} MHz memory",
+            c.set.graphics_mhz, c.set.memory_mhz, c.read.graphics_mhz, c.read.memory_mhz
+        )
+    });
+    eprintln!(
+        "gpu: tracer {}; {peak}, {reserved} of {cap}{clocks}{}",
+        g.tracer,
+        if g.gates.over.is_empty() {
+            String::new()
+        } else {
+            format!("; OVER: {}", g.gates.over.join(", "))
+        }
+    );
     if let Some(d) = &report.day_cycle {
         print_day_cycle(d);
     }

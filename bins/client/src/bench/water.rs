@@ -160,12 +160,14 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
         placed.gpu.set_keep_history(true);
         for _ in 0..warmup {
             placed.gpu.draw_upscaled(&placed.camera);
+            placed.gpu.sample_memory();
         }
         let mut wall = Vec::with_capacity(frames as usize);
         for _ in 0..frames {
             let began = Instant::now();
             placed.gpu.draw_upscaled(&placed.camera);
             wall.push(began.elapsed().as_secs_f64() * 1e3);
+            placed.gpu.sample_memory();
         }
         let tail = |h: &[f64]| h[h.len().saturating_sub(frames as usize)..].to_vec();
         let total = tail(placed.gpu.timings().total().history());

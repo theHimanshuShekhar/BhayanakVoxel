@@ -417,6 +417,7 @@ fn time_case(gpu: &mut Offscreen, path: &CameraPath, frames: u32, warmup: u32) -
     // A new view starts a new history: draw the settle frames at the first camera.
     for _ in 0..warmup {
         gpu.draw_upscaled(&first);
+        gpu.sample_memory();
     }
     let mut wall = Vec::with_capacity(frames as usize);
     for frame in 0..frames {
@@ -424,6 +425,7 @@ fn time_case(gpu: &mut Offscreen, path: &CameraPath, frames: u32, warmup: u32) -
         let began = Instant::now();
         gpu.draw_upscaled(&camera);
         wall.push(began.elapsed().as_secs_f64() * 1e3);
+        gpu.sample_memory();
     }
     let n = frames as usize;
     let total = gpu.timings().total().history();
@@ -477,11 +479,13 @@ fn under_the_controller(
     if short {
         for _ in 0..warmup {
             gpu.draw_upscaled(&first);
+            gpu.sample_memory();
         }
     } else {
         loop {
             gpu.draw_upscaled(&first);
             let now = began.elapsed().as_secs_f64();
+            gpu.sample_memory();
             let at = gpu.cloud_status().rung;
             if at != rung {
                 rung = at;
@@ -588,6 +592,7 @@ pub fn run(
         let last = path.camera_at(frames - 1, frames);
         gpu.draw_upscaled(&last);
         gpu.draw_upscaled(&last);
+        gpu.sample_memory();
         let counters = gpu.read_cloud_counters().map(|c| CountersReport::of(&c));
         gpu.set_cloud_counters(false);
 
@@ -699,6 +704,7 @@ pub fn run(
     // The plan the last frame ran (the frames a generation takes follow the measured fill).
     gpu.set_cloud_tier(ceiling);
     gpu.draw_upscaled(&path_of(&CASES[0], sea_level).camera_at(0, 2));
+    gpu.sample_memory();
     let plan = gpu.cloud_shadow_stats().map(|s| s.plan).or(ceiling.shadow);
     gpu.set_weather(Weather::Clear);
     gpu.unpin_cloud_tier();

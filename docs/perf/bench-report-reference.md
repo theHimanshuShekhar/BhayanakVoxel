@@ -39,7 +39,8 @@ release: a debug build's CPU side is slow enough to distort the frame times.
 | `--hw-wait` | A diagnosis, not a measurement of the frame (#236): every update of the hardware backend waits for the GPU, so the paths' `hardware.wait` (and the slowest frames' `wait_ms`) is the GPU's time of the frame's boxes' pass, BLAS builds and TLAS. Use it to see whether a frame's `wait_not_passes` is the builds. The gates mean nothing with it. |
 | `--gen-extra-us N` | With `--real-time` (#242): an artificial CPU cost of `N` µs (0 to 1000) for each brick the generator is asked for, at every level, wherever generation runs (the loader's workers, the load's spawn ring and Guard cells). For the headroom curve of the streaming gates ("Headroom hooks" below). The report's `gen_extra_us_asked` and `gen_extra_us_measured` say what it was and what a charge really took. |
 | `--peak-m M`, `--trench-m M` | With `--real-time` (#242): today's world map with its heights stretched to peaks of `M` m (default 2000) and trenches of `M` m (default 1000); either alone changes only that side. A cost proxy for a taller ground column, not a new terrain ("Headroom hooks" below). The report's `relief` says what ran. |
-| `--profile low-end` | Before the subcommand (`client --profile low-end bench ...`), or `BHAYANAK_PROFILE=low-end`: size threads and memory as the low-end machine and pin the process to 4 logical processors ("The machine profile", below). `--threads N`, `--memory-mib N`, `--video-memory-mib N` and `--no-ray-queries` lower one thing at a time. |
+| `--profile low-end` | Before the subcommand (`client --profile low-end bench ...`), or `BHAYANAK_PROFILE=low-end`: size threads and memory as the low-end machine, measure the client's own GPU memory against the 4 GiB cap, and pin the process to 4 logical processors ("The machine profile", below). `--threads N`, `--memory-mib N`, `--video-memory-mib N` and `--no-ray-queries` lower one thing at a time. The reserved GPU memory going over the cap is named `gpu_memory` in `gpu.gates.over` (#400). |
+| `--gpu-clocks SET_G,SET_M,READ_G,READ_M` | Record two graphics/memory clock pairs, in MHz, for the throttled low-end run (#400): what the bench script asked `nvidia-smi` to lock and what the driver reported. The client never sets clocks; `gpu.clocks.set` and `gpu.clocks.read` carry these, or the block is null if not given. |
 | `--shadow-rays N` | Shadow rays a pixel of Primary casts towards the sun's disc in the convergence phase's sun-and-sky view (#52), 1 to 16, default the renderer's (2). The report's `convergence.shadows.shadow_rays` says which. |
 | `--shadow-weight W` | How Primary weighs the sun's shadow rays in the convergence phase (#55): `per-sample` (the default, each ray's own cosine, the Reference's) or `centre-cosine` (what shipped with #52). The gates are held on the chosen weight; the other is reported beside it (`other_shadow_weight`). |
 | `--converged-frames N` | Frames of a still view that Primary with no denoiser is averaged over in the convergence phase, for `Primary converged` (#55). Default 1024; 0 leaves it out. |
@@ -69,8 +70,10 @@ The client and the bench size their threads and memory from the machine (`crates
 `docs/perf/resource-audit.md`). Every run prints `machine: ...` first. To measure the low end on a
 bigger machine, put `--profile low-end` before the subcommand (or set `BHAYANAK_PROFILE=low-end`):
 4 threads, 5 GiB of free memory (the 8 GB machine's: Windows at idle leaves 4.5 to 5), 4 GB of
-video memory (not read by any budget yet) and no ray queries (the compute tracer), the GTX 1650 /
-RX 570 class that the project's low end is. The process is **pinned to 4 logical processors**, so
+video memory (the cap the client measures and gates its own GPU memory against, `gpu.memory_cap_mib`;
+the cloud march's images and the low-end scene's 512 MiB gate are sized under it) and no ray queries (the
+compute tracer), the
+GTX 1650 / RX 570 class that the project's low end is. The process is **pinned to 4 logical processors**, so
 that its threads, not only the work's, compete for 4 as on that machine (on Windows every thread; on
 Linux all but Mesa's shader disk-cache thread, which resets its own mask); the report's
 `machine.profile` says which (`pinned_cpus`, or why it was not pinned), the memory found and the
@@ -83,6 +86,26 @@ machine has (`machine.profile.lowered`) is not held to that. `--no-ray-queries` 
 profile is not comparable with the budgets (they are the 4090's); it is for finding out whether the
 low end streams, holds its memory and loads in a reasonable time. The `needs-stream-bench` run of a
 PR that changes the load or the loader runs both, the default and `--profile low-end`.
+
+**The GPU block (#400).** `gpu` states what the client ran on and was held to:
+
+- `tracer`: the tracer that ran the flight, the same as `rt.active`: `compute`, `hw` or `hw-nearest`.
+- `memory_cap_mib`: the cap the client measures and gates its own GPU memory against, from
+  `machine::profile().gpu_memory_cap()`: 4096 under `--profile low-end`, null when the profile does
+  not know its video memory. `--video-memory-mib N` lowers it, to at least 1 MiB (the floor; an
+  explicit card size has no ceiling).
+- `memory_peak_mib` and `memory_reserved_peak_mib`: the peak of the device allocator's live
+  allocations and reserved blocks over every context of the run (MiB; null where the allocator
+  cannot report, i.e. non-Vulkan). The peaks are sampled at context creation and, outside timed
+  spans, after allocations, scene updates, draws and readbacks. **The cap gates the reserved peak**:
+  the allocator keeps empty blocks, so reserved can be hundreds of MiB higher than allocated, and it
+  is what a real card must hold.
+- `clocks`: null if `--gpu-clocks SET_G,SET_M,READ_G,READ_M` was not given; otherwise `set` (the
+  graphics and memory MHz the bench script asked `nvidia-smi` to lock) and `read` (the driver's
+  reading), each `graphics_mhz` and `memory_mhz`. The client never changes clocks.
+- `gates.over`: names `gpu_memory` when `memory_reserved_peak_mib` went over `memory_cap_mib`; exit
+  status 2 unless `--no-fail`. The cloud march's images (128 MiB under low-end) and the streaming
+  scene's 704 MiB gate are checked against the cap in the client's tests (`bench::budget`).
 
 The 320 km world map takes 11 s to build on 8 threads of the dev box (it was 24 s before #264) and
 is kept in a file after the first build: `%LOCALAPPDATA%\bhayanakvoxel` on Windows,
@@ -1721,7 +1744,7 @@ rays; those that need ray queries skip themselves, printing why, where there are
 
 ```
 {
-  "schema_version": 41,
+  "schema_version": 45,
   "build":   { "version", "commit" },          // commit: CI builds only, else null; on a PR
                                                // build it is GitHub's merge commit, not the head
   "machine": { "gpu", "device_type", "driver", "driver_info", "backend", "os", "arch",
@@ -1730,6 +1753,10 @@ rays; those that need ray queries skip themselves, printing why, where there are
                             "found_threads", "found_memory_mib", "constrained", "pinning",
                             "pinned_cpus", "starting_bias", "default_bias",
                             "speed_ramp_depth" } },  // #264; #312
+  "gpu":     { "tracer", "memory_cap_mib", "memory_peak_mib", "memory_reserved_peak_mib",
+               "clocks": { "set": { "graphics_mhz", "memory_mhz" },
+                           "read": { "graphics_mhz", "memory_mhz" } } | null,
+               "gates": { "over": [] } },            // #400; gpu_memory over the reserved peak
   "config":  { "width", "height", "output_width", "output_height", "scene", "path",
                "keyframes", "bias", "diag" },          // width, height: traced; output_*: upscaled
   "modes": {

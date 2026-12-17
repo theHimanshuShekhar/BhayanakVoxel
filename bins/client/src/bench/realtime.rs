@@ -167,6 +167,9 @@ pub trait Gpu {
         None
     }
 
+    /// Samples the run's GPU memory peak outside the timed frame (#400). A no-op with no GPU.
+    fn sample_memory(&mut self) {}
+
     /// The GPU's own time of each pass of the frame just drawn, by the pass's name, in
     /// milliseconds: empty with no GPU, no timers, or where this frame's times did not come in.
     fn pass_times(&self) -> Vec<(String, f64)> {
@@ -282,6 +285,10 @@ impl Gpu for OffscreenGpu<'_> {
 
     fn device_memory(&self) -> Option<render::hw::DeviceMemory> {
         self.gpu.device_memory()
+    }
+
+    fn sample_memory(&mut self) {
+        self.gpu.sample_memory();
     }
 }
 
@@ -2691,6 +2698,8 @@ impl<'a> Session<'a> {
             .frame(camera, self.world.scene(), update.as_ref())?;
         let looking = looking || self.world.looking_for_holes();
         let time = began.elapsed();
+        // The sample is outside the frame's time, and the retired scene buffers live until it (#400).
+        self.gpu.sample_memory();
         let lock_wait = self.look_at_memory();
         let after_end = began.elapsed();
         let after = after_end - time;
@@ -2852,6 +2861,7 @@ impl<'a> Session<'a> {
     fn look(&mut self, camera: &Camera, holes: bool) -> Result<(), Box<dyn Error>> {
         if let Some(update) = self.world.look_now(holes)? {
             self.gpu.frame(camera, self.world.scene(), Some(&update))?;
+            self.gpu.sample_memory();
         }
         // Not a frame of a path: what it took to lengthen the copy is not any frame's.
         self.world.take_lengthened();
