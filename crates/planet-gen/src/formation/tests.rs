@@ -278,18 +278,20 @@ fn a_biome_rows_density_is_what_the_kind_reads_and_crystals_stand_in_the_crystal
         for j in (0..map.size()).step_by(3) {
             for i in (0..map.size()).step_by(3) {
                 let texel = map.texel(face, i, j);
+                let direction = map.texel_direction(face, i, j);
+                let warped = map.warped_texel(direction);
                 // No Biome row lists crystals or tubes yet (the rows that list a kind list the
                 // standing ones of #302): the allowance is the stand-in's, which is the crystal
-                // country as the map marks it, and the tubes' is all of it.
+                // country as the warped map marks it, and the tubes' is all of it.
                 assert!(
                     (table.get(texel.biome).formations.iter())
                         .all(|a| a.kind != CRYSTALS && a.kind != TUBES)
                 );
-                let stand_in = texel.extra.contains(crate::world_map::Extra::CRYSTALS);
-                assert_eq!(crystal_allowance(&texel), if stand_in { 1.0 } else { 0.0 });
-                let ground = Ground::new(&map, TUBES, map.texel_direction(face, i, j));
+                let stand_in = warped.extra.contains(crate::world_map::Extra::CRYSTALS);
+                assert_eq!(crystal_allowance(&warped), if stand_in { 1.0 } else { 0.0 });
+                let ground = Ground::new(&map, TUBES, direction);
                 assert_eq!(ground.density, None);
-                assert_eq!(ground.texel, texel);
+                assert_eq!(ground.texel, warped);
                 country += usize::from(stand_in);
                 elsewhere += usize::from(!stand_in);
             }

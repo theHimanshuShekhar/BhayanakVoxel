@@ -45,6 +45,7 @@ use std::time::{Duration, Instant};
 use brick_store::VOXELS_PER_METRE;
 use machine::{par_chunks, par_fill};
 
+pub(crate) mod border;
 pub mod cache;
 pub mod climate;
 pub mod drama;
@@ -366,14 +367,16 @@ pub struct ElevationCell {
 }
 
 /// What the ground of a point of the map is made of (#294): the Biomes of the four texels whose
-/// centres surround it, each weighed by the bilinear weight that the elevation has of that texel
+/// centres surround the place that the point is moved to (#362: the border's warp, see
+/// [`border`]), each weighed by the bilinear weight that the elevation has of that texel there
 /// less [`BLEND_FLOOR`] (and scaled to sum to 1), so that the weights are continuous across the
 /// map (and across the cube's edges, as the elevation is) and a texel's own Biome weighs 1 at its
-/// centre and about it; and the temperature there. See `planet::surface`.
+/// centre and about it; and the temperature and the slope where the point is. See
+/// `planet::surface`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Blend {
-    /// The Biomes of the texels at `(i, j)`, `(i + 1, j)`, `(i, j + 1)` and `(i + 1, j + 1)`
-    /// (two of them may be one Biome).
+    /// The Biomes of the texels at `(i, j)`, `(i + 1, j)`, `(i, j + 1)` and `(i + 1, j + 1)` of the
+    /// cell that holds the point's warped place (two of them may be one Biome).
     pub biomes: [BiomeId; 4],
     /// The weights of the four, which sum to 1.
     pub weights: [f64; 4],
@@ -429,8 +432,9 @@ pub struct CellBox {
 }
 
 impl CellBox {
-    /// The widest a box is for [`GroundSet::cell`], in cells.
-    pub const MAX_EXTENT: f64 = 0.01;
+    /// The widest a box is for [`GroundSet::cell`], in cells: a level-0 brick plus the warp's
+    /// range bound is about 7% of a cell (#362).
+    pub const MAX_EXTENT: f64 = 0.25;
 
     /// The Biomes that a column over the box can take if the mixing noise it picks by (see
     /// `planet::surface`) is in `[low, high]` everywhere over the box, and how many: a Biome with
@@ -440,7 +444,7 @@ impl CellBox {
     pub fn picked(&self, low: f64, high: f64) -> ([BiomeId; 4], usize) {
         // A weight is what is kept over the total kept: at least the least kept over the greatest
         // total, and at most the greatest kept over the least total (which is above 0: the
-        // bilinear weights sum to 1, so one is over a quarter, and the floor is a fifth).
+        // bilinear weights sum to 1, so one is over a quarter, and the floor is a tenth).
         let total_most: f64 = self.kept_most.iter().sum();
         let total_least: f64 = self.kept_least.iter().sum();
         let least = self.kept_least.map(|k| k / total_most);
@@ -468,14 +472,22 @@ impl CellBox {
 /// and the slope of the ground there.
 type Corner = ([f64; 3], BiomeId, u8, f64);
 
+/// A box of cells on one face of the map, in cells' coordinates (a texel's centre is a whole
+/// number): the face, and the box along its two axes.
+struct FaceBox {
+    face: usize,
+    x: (f64, f64),
+    y: (f64, f64),
+}
+
 /// What the bilinear weight of a texel falls short by before it counts in the mix of Biomes: a
 /// texel weighs `max(0, w - BLEND_FLOOR)` (then the four are scaled to sum to 1). The Biomes
-/// then mix in a band across the middle of the cell, 60% of its width at most (between two
-/// centres, from 0.2 to 0.8 of the way: 147 m of a texel's 245 m), and a Biome has no say over
+/// then mix in a band across the middle of the cell, 80% of its width at most (between two
+/// centres, from 0.1 to 0.9 of the way: 196 m of a texel's 245 m), and a Biome has no say over
 /// the rest, which is what lets a brick of ground away from a border be decided by the
 /// bounds ([`WorldMap::ground_over`]). It is below a quarter, the weight of each of four texels at
 /// the middle of a cell, so a sum of the four is never zero.
-pub const BLEND_FLOOR: f64 = 0.2;
+pub const BLEND_FLOOR: f64 = 0.1;
 
 /// The bilinear weights of the four texels of a cell at `(fx, fy)` in it, in the order of
 /// [`Blend::biomes`].
@@ -492,6 +504,23 @@ fn bilinear_weights(fx: f64, fy: f64) -> [f64; 4] {
 /// weight less [`BLEND_FLOOR`], not below 0.
 fn kept_weights(fx: f64, fy: f64) -> [f64; 4] {
     bilinear_weights(fx, fy).map(|w| (w - BLEND_FLOOR).max(0.0))
+}
+
+/// The warp's per-thread cache (#362): the last lattice cells of the border warp's octaves and,
+/// for a level-0 brick, the displacement at each lattice point its Voxels are on. It only saves
+/// work, the result is the same with any.
+#[derive(Default)]
+pub struct WarpCache {
+    inner: border::Cache,
+}
+
+impl WarpCache {
+    /// A cache for the Voxels of one brick `size` Voxels apart.
+    pub(crate) fn for_brick(size: f64) -> WarpCache {
+        WarpCache {
+            inner: border::Cache::for_brick(size),
+        }
+    }
 }
 
 impl Blend {
@@ -514,19 +543,48 @@ impl Blend {
             slope: lerp(lerp(s00, s10, fx), lerp(s01, s11, fx), fy),
         }
     }
+
+    /// This blend with the Biomes `biomes` and their `weights` in place of its own.
+    fn with_biomes(mut self, biomes: [BiomeId; 4], weights: [f64; 4]) -> Blend {
+        self.biomes = biomes;
+        self.weights = weights;
+        self
+    }
 }
 
 impl ElevationCell {
     /// What [`WorldMap::fields_at`] says of `direction`, by the same sums, if it is in this cell;
     /// else `None`.
     pub fn fields_at(&self, direction: [f64; 3]) -> Option<Fields> {
-        self.fields_and_blend_at(direction)
+        self.fields_and_blend_unwarped(direction)
             .map(|(fields, _)| fields)
     }
 
-    /// [`ElevationCell::fields_at`] and what [`WorldMap::fields_and_blend_at`] says of the Biomes
-    /// there, if `direction` is in this cell.
-    pub fn fields_and_blend_at(&self, direction: [f64; 3]) -> Option<(Fields, Blend)> {
+    /// [`ElevationCell::fields_at`] and what [`WorldMap::fields_and_blend_sized`] says of the ground
+    /// there, if `direction` is in this cell: the Biomes are weighed at the warped place if `kept`
+    /// is given (it is the lattice cells that the warp last read, which it only saves work with),
+    /// and are those of the cell, unwarped, if it is not: for a caller that knows the column's Biome
+    /// already.
+    pub fn fields_and_blend_sized(
+        &self,
+        map: &WorldMap,
+        direction: [f64; 3],
+        size: f64,
+        kept: Option<&mut WarpCache>,
+    ) -> Option<(Fields, Blend)> {
+        let (fields, blend) = self.fields_and_blend_unwarped(direction)?;
+        Some(match kept {
+            Some(kept) => {
+                let (biomes, weights) = map.warped_biomes(direction, size, kept);
+                (fields, blend.with_biomes(biomes, weights))
+            }
+            None => (fields, blend),
+        })
+    }
+
+    /// The fields and the Blend of this cell at `direction`, with the Biomes of the cell's own
+    /// texels at the weights that the place itself has, if `direction` is in this cell.
+    fn fields_and_blend_unwarped(&self, direction: [f64; 3]) -> Option<(Fields, Blend)> {
         let (face, x, y) = position(self.size, direction);
         let (x, y) = (x - 0.5, y - 0.5);
         let (i, j) = (x.floor() as i32, y.floor() as i32);
@@ -1122,6 +1180,29 @@ impl WorldMap {
     /// around it (as [`WorldMap::fields_beyond`]) and the Biome and temperature of the texel
     /// that is inside.
     fn corner_beyond(&self, face: usize, i: i32, j: i32) -> Corner {
+        let texel = self.texel_beyond(face, i, j);
+        (
+            self.fields_beyond(face, i, j),
+            texel.biome,
+            texel.temperature,
+            self.texel_steepness(face, i, j),
+        )
+    }
+
+    /// The Biome of the texel that `(i, j)` of `face` stands for, where either may be one beyond
+    /// the face's edge: across it, and at a cube corner the texel that is inside. Reads only the
+    /// Biome byte where the texel is inside the face (the hot path of the border lookup).
+    fn biome_beyond(&self, face: usize, i: i32, j: i32) -> BiomeId {
+        let last = self.size as i32 - 1;
+        if (0..=last).contains(&i) && (0..=last).contains(&j) {
+            return self.texels[join(self.size, face, i as u32, j as u32)].biome;
+        }
+        self.texel_beyond(face, i, j).biome
+    }
+
+    /// The texel that `(i, j)` of `face` stands for, where either may be one beyond the face's edge:
+    /// across it, and at a cube corner the texel that is inside.
+    fn texel_beyond(&self, face: usize, i: i32, j: i32) -> Texel {
         let last = self.size as i32 - 1;
         let (inner_i, inner_j) = (i.clamp(0, last), j.clamp(0, last));
         let (ci, cj) = (inner_i as u32, inner_j as u32);
@@ -1130,13 +1211,7 @@ impl WorldMap {
             (true, false) => step(self.size, face, ci, cj, usize::from(i > 0)),
             (false, true) => step(self.size, face, ci, cj, 2 + usize::from(j > 0)),
         };
-        let texel = self.texel(at.0, at.1, at.2);
-        (
-            self.fields_beyond(face, i, j),
-            texel.biome,
-            texel.temperature,
-            self.texel_steepness(face, i, j),
-        )
+        self.texel(at.0, at.1, at.2)
     }
 
     /// The slope at the centre of texel `(i, j)` of `face` (either may be one beyond its edge): the
@@ -1150,8 +1225,142 @@ impl WorldMap {
     }
 
     /// What the ground of the ray from the Planet's centre along `direction` is made of, and the
-    /// fields there: [`WorldMap::fields_at`] and [`Blend`] with one lookup of the position.
+    /// fields there: [`WorldMap::fields_at`] and [`Blend`] with one lookup of the position. The
+    /// Biomes are weighed at the warped place of full detail (a Voxel of the finest level).
     pub fn fields_and_blend_at(&self, direction: [f64; 3]) -> (Fields, Blend) {
+        self.fields_and_blend_sized(direction, 1.0, &mut WarpCache::default())
+    }
+
+    /// [`WorldMap::fields_and_blend_at`] for a Voxel `size` Voxels wide, which has the octaves of
+    /// the warp that are as wide as four of it. `cache` keeps the warp's lattice cells and, per
+    /// brick, the displacement at each lattice point; it only saves work, the result is the same
+    /// with or without it.
+    pub fn fields_and_blend_sized(
+        &self,
+        direction: [f64; 3],
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> (Fields, Blend) {
+        let (fields, blend) = self.fields_and_blend_unwarped(direction);
+        let (biomes, weights) = self.warped_biomes(direction, size, cache);
+        (fields, blend.with_biomes(biomes, weights))
+    }
+
+    /// The warp of the Biomes' borders of this map (#362, [`border`]).
+    pub(crate) fn warp(&self) -> border::Warp {
+        border::Warp::new(self.seed, self.radius, self.size)
+    }
+
+    /// The box of face `face` that holds the positions that the warp can move any point of the
+    /// box `x` by `y` to, in texels of the face: the least and greatest each coordinate can be
+    /// over the box and every displacement in `[-warp.most(1.0), warp.most(1.0)]^3`.
+    ///
+    /// On a face, a direction is `n + a u + b v` over its unit length `L = sqrt(1 + a^2 + b^2)`;
+    /// adding a displacement `m` moves the ratio `a` to `(a + L u·m) / (1 + L n·m)` and `b` as
+    /// `(b + L v·m) / (1 + L n·m)`, and the coordinate is `(unwarp(ratio) + 1) / 2 * size`.
+    /// The ratio is monotone in `a` (or `b`), in `L` and in each part of `m`, so its extremes over
+    /// the box and the cube of displacements are at the ends of `a` (or `b`) and `L` and at the
+    /// eight corners of `m`. At the middle of a face `L` is 1 (about 6.2 texels for the 5.25
+    /// texels of the warp's reach, where the old widest-texel margin took 10); at a cube corner
+    /// `L` is sqrt 3 and two parts push the face coordinate up to about 10.7 texels.
+    pub(crate) fn warp_box(
+        &self,
+        face: usize,
+        x: (f64, f64),
+        y: (f64, f64),
+    ) -> ((f64, f64), (f64, f64)) {
+        let size = f64::from(self.size);
+        let [n, u, v] = FACES[face].map(|axis| axis.map(f64::from));
+        let m = self.warp().most(1.0);
+        let ratio = |coord: f64| warp(2.0 * coord / size - 1.0);
+        let (a0, a1) = (ratio(x.0), ratio(x.1));
+        let (b0, b1) = (ratio(y.0), ratio(y.1));
+        let a_max = a0.abs().max(a1.abs());
+        let b_max = b0.abs().max(b1.abs());
+        let l_max = (1.0 + a_max * a_max + b_max * b_max).sqrt();
+        let lengths: &[f64] = if l_max > 1.0 { &[1.0, l_max] } else { &[1.0] };
+        let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+        let extent = |lo: f64, hi: f64, axis: [f64; 3]| -> (f64, f64) {
+            let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+            for l in lengths {
+                for k in 0..8usize {
+                    let moved = [
+                        if k & 1 == 0 { -m } else { m },
+                        if k & 2 == 0 { -m } else { m },
+                        if k & 4 == 0 { -m } else { m },
+                    ];
+                    let den = 1.0 + l * dot(n, moved);
+                    let num = l * dot(axis, moved);
+                    for a in [lo, hi] {
+                        let at = (a + num) / den;
+                        let coord = (unwarp(at) + 1.0) / 2.0 * size;
+                        least = least.min(coord);
+                        most = most.max(coord);
+                    }
+                }
+            }
+            (least, most)
+        };
+        let (xs, ys) = (extent(a0, a1, u), extent(b0, b1, v));
+        (
+            (x.0.min(xs.0), x.1.max(xs.1)),
+            (y.0.min(ys.0), y.1.max(ys.1)),
+        )
+    }
+
+    /// Where `direction` is on the map after the warp of the Biomes' borders (#362): the face and
+    /// texel coordinates that the categorical layers following the Biome read.
+    pub fn warped_locate(&self, direction: [f64; 3]) -> (usize, u32, u32) {
+        let length = (direction[0] * direction[0]
+            + direction[1] * direction[1]
+            + direction[2] * direction[2])
+            .sqrt();
+        let moved = self
+            .warp()
+            .displacement(direction, 1.0, &mut border::Cache::default());
+        let place: [f64; 3] = std::array::from_fn(|a| direction[a] / length + moved[a]);
+        self.locate(place)
+    }
+
+    /// The texel that `direction` is in after the warp of the Biomes' borders (#362): the
+    /// categorical layers that follow the Biome (`crystal_allowance`, a Formation's allowance and
+    /// its strata) read this, not the unwarped [`WorldMap::sample`].
+    pub fn warped_texel(&self, direction: [f64; 3]) -> Texel {
+        let (face, i, j) = self.warped_locate(direction);
+        self.texel(face, i, j)
+    }
+
+    /// The Biomes of the four texels around the place that the point at `direction` (any distance
+    /// from the centre) is warped to, for a Voxel `size` wide, and their weights there: the
+    /// bilinear weights less [`BLEND_FLOOR`], scaled to sum to 1.
+    fn warped_biomes(
+        &self,
+        direction: [f64; 3],
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> ([BiomeId; 4], [f64; 4]) {
+        let length = (direction[0] * direction[0]
+            + direction[1] * direction[1]
+            + direction[2] * direction[2])
+            .sqrt();
+        let moved = self.warp().displacement(direction, size, &mut cache.inner);
+        let place: [f64; 3] = std::array::from_fn(|a| direction[a] / length + moved[a]);
+        let (face, x, y) = position(self.size, place);
+        let (x, y) = (x - 0.5, y - 0.5);
+        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (fx, fy) = (x - f64::from(i), y - f64::from(j));
+        let at = |di, dj| self.biome_beyond(face, i + di, j + dj);
+        let weights = kept_weights(fx, fy);
+        let total: f64 = weights.iter().sum();
+        (
+            [at(0, 0), at(1, 0), at(0, 1), at(1, 1)],
+            weights.map(|w| w / total),
+        )
+    }
+
+    /// The fields at `direction` and the [`Blend`] of the cell it is in with the Biomes of its own
+    /// texels, at the weights that the point itself has (no warp).
+    pub(crate) fn fields_and_blend_unwarped(&self, direction: [f64; 3]) -> (Fields, Blend) {
         let (face, x, y) = position(self.size, direction);
         let (x, y) = (x - 0.5, y - 0.5);
         let (i, j) = (x.floor() as i32, y.floor() as i32);
@@ -1174,8 +1383,84 @@ impl WorldMap {
 
     /// What can be at any point in the hull of `directions` ([`GroundSet`]): the texels that the
     /// box's points are interpolated between. `None` if the box is not over one face or is
-    /// more than three cells across.
+    /// more than three cells across. For the Voxels of the finest level, see
+    /// [`WorldMap::ground_over_sized`].
     pub fn ground_over(&self, directions: &[[f64; 3]]) -> Option<GroundSet> {
+        self.ground_over_sized(directions, 1.0)
+    }
+
+    /// [`WorldMap::ground_over`] for the Voxels `size` Voxels wide that the ground is read at
+    /// (`fields_and_blend_sized`): the Biomes of the set are those of the texels that the points'
+    /// warped places (#362, [`border`]) can be between, which the warp's range over the box bounds
+    /// (the widest it can be, if the box is far from any border: a window of texels round the
+    /// box that are all one Biome decides it without the noise); its temperature and slope are those
+    /// of the points themselves.
+    pub fn ground_over_sized(&self, directions: &[[f64; 3]], size: f64) -> Option<GroundSet> {
+        let set = self.set_over_points(directions)?;
+        let (low, high) = points_box(directions);
+        let (unit_low, unit_high) = unit_box(low, high)?;
+        let warp = self.warp();
+        // A window of texels round everything the warp can move the box to is of one Biome: the
+        // ground is that Biome's wherever the points are warped to.
+        let most = warp.most(size);
+        let wide = |s: f64| (unit_low.map(|v| v - s), unit_high.map(|v| v + s));
+        if let Some(FaceBox { face, x, y }) = self.hull_of_box(wide(most))
+            && self.one_biome_in(face, x, y)
+        {
+            return Some(GroundSet { cell: None, ..set });
+        }
+        // Else the box of the places that the warp's range over the box moves the points to.
+        let corners: [[f64; 3]; 8] = std::array::from_fn(|k| {
+            std::array::from_fn(|a| if k >> a & 1 == 0 { low[a] } else { high[a] })
+        });
+        let moved = warp.range(&corners, size);
+        let lowest = std::array::from_fn(|a| unit_low[a] + moved[a].0);
+        let highest = std::array::from_fn(|a| unit_high[a] + moved[a].1);
+        let FaceBox { face, x, y } = self.hull_of_box((lowest, highest))?;
+        let warped = self.set_over(face, x, y, false)?;
+        Some(GroundSet {
+            coldest: set.coldest,
+            steepest: set.steepest,
+            ..warped
+        })
+    }
+
+    /// The face and the box in it, in cells' coordinates (a texel's centre is a whole number), that
+    /// the box of points `(low, high)` of the unit sphere's coordinates is over: `None` if the box's
+    /// corners are not all on one face. A projection from the centre onto a face's plane takes
+    /// a box to the box of its corners' images.
+    fn hull_of_box(&self, (low, high): ([f64; 3], [f64; 3])) -> Option<FaceBox> {
+        let mut places = (0..8usize).map(|k| {
+            let corner = std::array::from_fn(|a| if k >> a & 1 == 0 { low[a] } else { high[a] });
+            position(self.size, corner)
+        });
+        let (face, x, y) = places.next()?;
+        let (mut xs, mut ys) = ((x - 0.5, x - 0.5), (y - 0.5, y - 0.5));
+        for (f, x, y) in places {
+            if f != face {
+                return None;
+            }
+            xs = (xs.0.min(x - 0.5), xs.1.max(x - 0.5));
+            ys = (ys.0.min(y - 0.5), ys.1.max(y - 0.5));
+        }
+        Some(FaceBox { face, x: xs, y: ys })
+    }
+
+    /// Whether the texels that the cells over the box `x` by `y` read are all of one Biome. A box
+    /// over more than sixteen texels along a side is not looked at: it is said not to be.
+    fn one_biome_in(&self, face: usize, x: (f64, f64), y: (f64, f64)) -> bool {
+        let (i0, i1) = (x.0.floor() as i32, x.1.floor() as i32 + 1);
+        let (j0, j1) = (y.0.floor() as i32, y.1.floor() as i32 + 1);
+        if i1 - i0 >= 16 || j1 - j0 >= 16 {
+            return false;
+        }
+        let first = self.biome_beyond(face, i0, j0);
+        (j0..=j1).all(|j| (i0..=i1).all(|i| self.biome_beyond(face, i, j) == first))
+    }
+
+    /// [`WorldMap::set_over`] for the points themselves, unwarped, with their temperature and
+    /// slope: the hull of `directions`.
+    fn set_over_points(&self, directions: &[[f64; 3]]) -> Option<GroundSet> {
         let mut places = directions.iter().map(|&d| position(self.size, d));
         let (face, x, y) = places.next().expect("directions must not be empty");
         // The box in the cells' coordinates (a texel's centre is a whole number).
@@ -1187,6 +1472,20 @@ impl WorldMap {
             (x0, x1) = (x0.min(x - 0.5), x1.max(x - 0.5));
             (y0, y1) = (y0.min(y - 0.5), y1.max(y - 0.5));
         }
+        self.set_over(face, (x0, x1), (y0, y1), true)
+    }
+
+    /// What can be at any point of the box `x` by `y` of `face`, in cells' coordinates: the
+    /// Biomes of the texels it is between. With `ground`, the coldest and the steepest of them too
+    /// (else they are not looked up: 0 and infinity). `None` if the box is more than three cells
+    /// across.
+    fn set_over(
+        &self,
+        face: usize,
+        (x0, x1): (f64, f64),
+        (y0, y1): (f64, f64),
+        ground: bool,
+    ) -> Option<GroundSet> {
         let (i0, i1, j0, j1) = (
             x0.floor() as i32,
             x1.floor() as i32,
@@ -1204,7 +1503,16 @@ impl WorldMap {
             steepest: 0.0,
             cell: None,
         };
-        let corner = |i, j| self.corner_beyond(face, i, j);
+        // The Biome, temperature byte and slope of a texel; the slope costs more than the others,
+        // so it is only looked up for the points' own set.
+        let corner = |i, j| -> Corner {
+            if ground {
+                self.corner_beyond(face, i, j)
+            } else {
+                let texel = self.texel_beyond(face, i, j);
+                ([0.0; 3], texel.biome, texel.temperature, 0.0)
+            }
+        };
         for j in j0..=j1 {
             for i in i0..=i1 {
                 let [c00, c10, c01, c11] =
@@ -1584,6 +1892,35 @@ fn position(size: u32, direction: [f64; 3]) -> (usize, f64, f64) {
     let depth = dot(n);
     let along = |axis: [f64; 3]| (unwarp(dot(axis) / depth) + 1.0) / 2.0 * f64::from(size);
     (face, along(u), along(v))
+}
+
+/// The least and the greatest of each coordinate of `points`, which must not be empty.
+fn points_box(points: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    for p in points {
+        for a in 0..3 {
+            low[a] = low[a].min(p[a]);
+            high[a] = high[a].max(p[a]);
+        }
+    }
+    (low, high)
+}
+
+/// A box of the unit sphere's coordinates that holds the direction of every point of the box
+/// `(low, high)` (a box of points that are not at the centre): each coordinate of a direction is the
+/// point's over its distance from the centre, which is between the box's nearest and farthest.
+/// `None` if the box holds the centre.
+fn unit_box(low: [f64; 3], high: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
+    let length = |p: [f64; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+    let nearest = length(std::array::from_fn(|a| 0f64.clamp(low[a], high[a])));
+    let farthest = length(std::array::from_fn(|a| low[a].abs().max(high[a].abs())));
+    if nearest <= 0.0 {
+        return None;
+    }
+    let from = |lo: f64| lo / if lo >= 0.0 { farthest } else { nearest };
+    let to = |hi: f64| hi / if hi >= 0.0 { nearest } else { farthest };
+    Some((low.map(from), high.map(to)))
 }
 
 /// The unit direction at the fractional texel coordinates `(fi, fj)` of `face`

@@ -45,6 +45,11 @@ use crate::world::World;
 const MAP_SIZE: u32 = TEST_MAP_SIZE;
 /// Voxels that the loader's first ring reaches round the spawn.
 const RING: i32 = 160;
+/// The test Planet's own `BRICKS_PER_D0_SQUARED` (#415's test sizing): its ground near the Spawn is
+/// rougher than the 320 km Planet's, so its report is checked against this, while the production
+/// constant in `main.rs` stays 3.25 because it sizes the scene's reserved GPU buffers on every
+/// machine (#362).
+pub(crate) const TEST_PLANET_BRICKS_PER_D0_SQUARED: f64 = 4.0;
 /// The bands' `d0`, in Voxels. A small one makes a fill of a few hundred frames; the sizing
 /// constants are per `d0` squared, so they carry over to the game's.
 const D0: f64 = 64.0;
@@ -482,6 +487,15 @@ impl Constants {
             streamed_level_0_beyond_the_ring_per_d0_squared:
                 crate::STREAMED_LEVEL_0_BEYOND_THE_RING_PER_D0_SQUARED,
             headroom: crate::HEADROOM,
+        }
+    }
+
+    /// The client's constants for the test Planet: [`TEST_PLANET_BRICKS_PER_D0_SQUARED`] is its own
+    /// 4.0 (#415's test sizing), the rest are the client's.
+    pub fn of_the_test_planet() -> Self {
+        Self {
+            bricks_per_d0_squared: TEST_PLANET_BRICKS_PER_D0_SQUARED,
+            ..Self::of_the_client()
         }
     }
 }
@@ -1063,7 +1077,7 @@ impl Streamer {
                 outbox_latency_frames: counts.outbox.clone(),
             },
             holes: counts.holes.clone(),
-            sizing: Sizing::check(measured, &Constants::of_the_client()),
+            sizing: Sizing::check(measured, &Constants::of_the_test_planet()),
             timing: None,
         };
         report.counts_hash = counts_hash(frames_hash, &report);
@@ -1213,9 +1227,9 @@ mod tests {
     /// until the continental share 0.48, the plateau push 0.5 and the faded reach (#290), and "c4e41a8e2d25a78a"
     /// until the eroded ground (#291, generator 10), and "8ed55705dccab73b" until that ground was
     /// eroded coarse to fine, "8f36257fd1fe6f65" until the rivers and lakes (#292, generator 11), "c655ab5b8be3c438" until their final ground (per-brick bounds, levees faded and floors cut last), "a82f9dbc11f6f30d" until the climate and the Biome table (#293, generator 13), and "81b9babdd3a8da80" until the Biomes blend and the land takes the Biome's ground (#294, generator 14), and "78b5f25891703abc" until the review's bedrock rows (four cold sediment rows, #294, still
-    /// generator 14), and "32201283b57b7add" until the gradient octaves and the ridged layer (#295, generator 15), and "25789f87cd93fc10" until the tighter bounds of the lattice box and the expansion (#295, the same generator: the bounds change which uniform bricks the ring keeps at its edge), and "bd7b6a4e2c9b643a" until the ring's height bounds were taken over 8 by 8 tiles (#295), and "f28a854674aa3db0" until the water entries (#366: the Guard's bricks that hold river or lake water have a word more in the scene, so its words and the upload's bytes are a few thousand more; no Voxel and no count of stepping, selection or following changed), and "3eb4f597ebb0a019" until the bed within reach of the water (#367: the run pins the floor tier, D = 2 m, so the bricks of the bed under the water that the sea, a lake or a river covers are drawn, and the counts of the scene and the upload are more), and "629c38ee90979d66" until the Plants (#205, generator 16: the ring and the Guard have trees now, with their riparian bands, snow by open sky, the tint's slope and shapes to level 8, the owner's far trees), and "3ea9d0d0d57a6f61" until the relief drama (#383, generator 17: the strong ground moves what the ring and the Guard hold); and "0085c45dfb89ea9b" until the ground cover (#273, generator 19: its bricks, and `air_below` asking the Plants' reach above their last level with shapes too, so that the bricks over a crown at levels 9 to 12 are not called air); the standing Formations (#302, generator 20) pin the stepped fixtures without the standing kinds, so the counts stayed "00e5694f0dcf818a" until the coarse polar sea surface (#392, generator 21: its top coarse Voxel takes the ice Material, so the mixed surface bricks have three Materials), and "efae8a6539fc696c" until the sparse brick index (#380: each brick's palette indices cover only its set Voxels and a one-entry palette stores none, so the scene's words, and the upload's bytes and writes, are fewer; no Voxel and no count of stepping, selection or following changed); the speed
+    /// generator 14), and "32201283b57b7add" until the gradient octaves and the ridged layer (#295, generator 15), and "25789f87cd93fc10" until the tighter bounds of the lattice box and the expansion (#295, the same generator: the bounds change which uniform bricks the ring keeps at its edge), and "bd7b6a4e2c9b643a" until the ring's height bounds were taken over 8 by 8 tiles (#295), and "f28a854674aa3db0" until the water entries (#366: the Guard's bricks that hold river or lake water have a word more in the scene, so its words and the upload's bytes are a few thousand more; no Voxel and no count of stepping, selection or following changed), and "3eb4f597ebb0a019" until the bed within reach of the water (#367: the run pins the floor tier, D = 2 m, so the bricks of the bed under the water that the sea, a lake or a river covers are drawn, and the counts of the scene and the upload are more), and "629c38ee90979d66" until the Plants (#205, generator 16: the ring and the Guard have trees now, with their riparian bands, snow by open sky, the tint's slope and shapes to level 8, the owner's far trees), and "3ea9d0d0d57a6f61" until the relief drama (#383, generator 17: the strong ground moves what the ring and the Guard hold); and "0085c45dfb89ea9b" until the ground cover (#273, generator 19: its bricks, and `air_below` asking the Plants' reach above their last level with shapes too, so that the bricks over a crown at levels 9 to 12 are not called air); the standing Formations (#302, generator 20) pin the stepped fixtures without the standing kinds, so the counts stayed "00e5694f0dcf818a" until the coarse polar sea surface (#392, generator 21: its top coarse Voxel takes the ice Material, so the mixed surface bricks have three Materials), and "efae8a6539fc696c" until the sparse brick index (#380: each brick's palette indices cover only its set Voxels and a one-entry palette stores none, so the scene's words, and the upload's bytes and writes, are fewer; no Voxel and no count of stepping, selection or following changed), and "0db232d1b3cea329" until the warped Biomes' borders (#362, generator 24: a column's Biome is picked at a place the border's noise moves it to, with a stronger texel-scale warp and a wider mixing band; the standing Formations of #302 are off in this run, so the counts are the ground's); the speed
     /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following).
-    const BEFORE_SPEED_SCALING: &str = "0db232d1b3cea329";
+    const BEFORE_SPEED_SCALING: &str = "6ab0a3d38cc6aacc";
 
     #[test]
     fn with_the_speed_scale_off_the_counts_are_those_the_run_had_before_it() {
@@ -1307,15 +1321,15 @@ mod tests {
         assert_eq!(
             sizing.over(),
             Vec::<&str>::new(),
-            "a measured size is over its constant times HEADROOM: the constant in main.rs is too \
-             small for the Planet (or the measurement moved): see the report's sizing.checks"
+            "a measured size is over its constant times HEADROOM: the test Planet's constant is \
+             too small (or the measurement moved): see the report's sizing.checks"
         );
     }
 
     #[test]
     fn a_constant_lowered_below_what_is_measured_fails_its_check_and_no_other() {
         let measured = report().sizing.measured.clone();
-        let real = Constants::of_the_client();
+        let real = Constants::of_the_test_planet();
         type Lower = fn(&mut Constants, f64);
         let lowered: [(&str, Lower); 4] = [
             ("BRICKS_PER_D0_SQUARED", |c, v| c.bricks_per_d0_squared = v),

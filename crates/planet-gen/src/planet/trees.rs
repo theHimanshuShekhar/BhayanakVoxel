@@ -1938,7 +1938,7 @@ impl Planet {
         if far < under || near > over || over < self.shape.sea + LAND_MIN {
             return None;
         }
-        let (fields, blend) = self.map.fields_and_blend_at(up);
+        let (fields, blend) = self.map.fields_and_blend_sized(up, 1.0, &mut cache.warp);
         let table = biomes::table();
         let most = blend
             .biomes
@@ -2422,7 +2422,9 @@ impl Planet {
         if !self.plants || size <= f64::from(1u32 << self.plant_levels) {
             return None;
         }
-        let (_, blend) = self.map.fields_and_blend_at(point);
+        let (_, blend) = self
+            .map
+            .fields_and_blend_sized(point, size, &mut cache.warp);
         let mut column = Column::new(
             &blend,
             &self.mixer,
@@ -2516,17 +2518,40 @@ pub(super) mod tests {
     pub(in crate::planet) fn texels_of(name: &str, n: usize) -> Vec<[f64; 3]> {
         let map = planet().map();
         let id = biomes::table().find(name).expect(name);
-        let mut found = Vec::new();
-        for face in 0..6 {
-            for j in 0..map.size() {
-                for i in 0..map.size() {
-                    let t = map.texel(face, i, j);
-                    if t.biome == id && t.elevation > 8 {
-                        found.push(map.texel_direction(face, i, j));
-                    }
-                }
-            }
-        }
+        let land: Vec<(usize, u32, u32)> = (0..6)
+            .flat_map(|f| {
+                (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
+            })
+            .filter(|&(f, i, j)| {
+                let t = map.texel(f, i, j);
+                t.biome == id && t.elevation > 8
+            })
+            .collect();
+        // Texels whose Biome holds for some texels round them: the Biomes of a column are weighed
+        // at a place that the border's warp moves (#362), so a texel at a border is not its Biome's.
+        // As far in as the map has enough of them, and a Biome too narrow for that has its own.
+        let found: Vec<[f64; 3]> = [3, 2, 1, 0]
+            .into_iter()
+            .map(|reach| {
+                (land.iter())
+                    .filter(|&&(f, i, j)| {
+                        reach == 0 || crate::planet::tests::biome_holds_round(f, i, j, reach)
+                    })
+                    .map(|&(f, i, j)| map.texel_direction(f, i, j))
+                    // And a place whose own column is the Biome's, which in a strip of one texel the
+                    // warp makes of the neighbour's about as often.
+                    .filter(|&d| {
+                        let at = d.map(|c| c * planet().sea_radius());
+                        planet().biome_at(at, 1.0) == id
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .find(|found| found.len() >= 6)
+            .unwrap_or_else(|| {
+                land.iter()
+                    .map(|&(f, i, j)| map.texel_direction(f, i, j))
+                    .collect()
+            });
         let step = (found.len() / n.max(1)).max(1);
         found.into_iter().step_by(step).take(n).collect()
     }
@@ -2536,6 +2561,20 @@ pub(super) mod tests {
         let planet = planet();
         let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
         (at.map(|c| c - half), at.map(|c| c + half))
+    }
+
+    /// Whether the whole box of `half` Voxels round the ground at `up` is in the Biome `id` as
+    /// the warped Biomes see it (#362): the corners and the middle. Tests that measure a Biome's
+    /// own Plants sample sites whose box is away from a border, rather than at a border where a
+    /// neighbour's Biome can win part of the box.
+    pub(in crate::planet) fn box_is_biome(up: [f64; 3], half: f64, id: BiomeId) -> bool {
+        let (low, high) = box_at(up, half);
+        let sample = |x: usize, y: usize, z: usize| {
+            let idx = [x, y, z];
+            [0, 1, 2].map(|a| low[a] + (high[a] - low[a]) * idx[a] as f64 / 2.0)
+        };
+        (0..3)
+            .all(|z| (0..3).all(|y| (0..3).all(|x| planet().biome_at(sample(x, y, z), 1.0) == id)))
     }
 
     /// The Biomes the tests look in: forests, the dry ones with their riparian trees and cacti,
@@ -3313,10 +3352,13 @@ pub(super) mod tests {
     /// shares are the Biomes' own, for the ground that they grow on.
     fn covers(name: &str, texels: usize, wet: bool) -> Vec<f64> {
         let rock_from = planet().map().drama().look().rock.0;
+        let id = biomes::table().find(name).expect(name);
+        let half = if wet { 6.0 * 60.0 } else { 12.0 * 60.0 };
         let places: Vec<[f64; 3]> = texels_of(name, 200)
             .into_iter()
             .filter(|&up| planet().by_water(up) == wet)
             .filter(|&up| planet().map().fields_and_blend_at(up).1.slope < rock_from)
+            .filter(|&up| box_is_biome(up, half, id))
             .collect();
         let step = (places.len() / (texels + 2)).max(1);
         places
@@ -3699,6 +3741,17 @@ pub(super) mod tests {
                         entries(row).next().is_some()
                             || layer_entries(Layer::Undergrowth, row).next().is_some()
                     });
+                    // The Biomes of a column are weighed at a place the border's warp moves (#362) by
+                    // a texel or two: a Biome with Plants within three texels may be the region's.
+                    let near = near
+                        || (-3..=3).any(|dj: i32| {
+                            (-3..=3).any(|di: i32| {
+                                let (f, a, b) = map.resolve(face, i as i32 + di, j as i32 + dj);
+                                let row = table.get(map.texel(f, a, b).biome);
+                                entries(row).next().is_some()
+                                    || layer_entries(Layer::Undergrowth, row).next().is_some()
+                            })
+                        });
                     if !near {
                         clear += 1;
                         assert!(

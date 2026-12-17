@@ -63,7 +63,7 @@ pub use caves::Tube;
 /// them (#302): added Formations of the #297 interface, and the Spawn is clear of them.
 /// 21 gives a coarse exposed sea-surface Voxel the sea's surface Material, ice on a polar sea and
 /// water elsewhere (#392), instead of sparse ice specks where its middle landed within 60 cm of
-/// sea level; level 0 is unchanged. 22 is #413's.
+/// sea level; level 0 is unchanged.
 /// 23 has the river channels' junctions and cliff test of #389 and #334: another channel's floor
 /// is capped against a higher channel's water across its half-width and eased out beyond it at a
 /// slope under 5 (and held across that half-width while the difference exceeds the junction-wall
@@ -73,7 +73,12 @@ pub use caves::Tube;
 /// `level_at` at their nearest points; the cut's skirt widens with any levee it cuts through; the
 /// near-sea levee fades at half a metre; a dry lip at a junction step of 2 m or less keeps a
 /// thin wet film so only a real >2 m fall leaves a dry ledge; the river ground and water changed.
-pub const GENERATOR_VERSION: u32 = 23;
+/// 24 warps the Biomes' borders (#362): a column's Biome is picked at a place that a noise of five
+/// octaves, from 6.5 km cells down to 100 m (amplitudes 2.5/1.2/0.8/0.6/0.15 texels), moves the
+/// point to, with a wider 196 m mixing band and coarse mixing octaves kept at level 11, so that a
+/// border is an irregular, banded line and not the stair of the world map's texels
+/// (`world_map::border`).
+pub const GENERATOR_VERSION: u32 = 24;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

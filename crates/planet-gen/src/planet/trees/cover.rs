@@ -248,7 +248,7 @@ impl Builder<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{box_at, texels_of};
+    use super::super::tests::{box_at, box_is_biome, texels_of};
     use super::*;
     use crate::planet::tests::planet;
     use brick_store::VoxelCoord;
@@ -282,8 +282,19 @@ mod tests {
         static SCAN: OnceLock<Scan> = OnceLock::new();
         SCAN.get_or_init(|| {
             let (mut boxes, mut sites) = (Vec::new(), Vec::new());
+            // Sites whose whole box is the Biome's, away from a border (the warped Biomes put a
+            // neighbour's Biome in part of a box at a border, #362) and off bare steep rock, where
+            // the Biome's cover does not grow.
+            let rock_from = planet().map().drama().look().rock.0;
             for name in COUNTRIES {
-                for up in texels_of(name, 3) {
+                let id = crate::biomes::table().find(name).expect(name);
+                let valid: Vec<[f64; 3]> = texels_of(name, 200)
+                    .into_iter()
+                    .filter(|&up| planet().map().fields_and_blend_at(up).1.slope < rock_from)
+                    .filter(|&up| box_is_biome(up, HALF, id))
+                    .collect();
+                let step = (valid.len() / 3).max(1);
+                for up in valid.into_iter().step_by(step).take(3) {
                     let (low, high) = box_at(up, HALF);
                     sites.extend(
                         planet()
