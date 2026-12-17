@@ -42,8 +42,8 @@ pub struct Profile {
     pub memory: u64,
     /// Video memory, in bytes: only what a flag or the environment says (`--video-memory-mib`) or
     /// [`Profile::LOW_END`]'s 4 GiB, since no adapter's figure is read yet (`wgpu` does not give
-    /// one: `docs/perf/resource-audit.md`). **Nothing sizes a budget from it yet.** `None` is not
-    /// known.
+    /// one: `docs/perf/resource-audit.md`). [`Profile::scene_budget`] and the clouds' budget use
+    /// it where it is known; `None` is not known.
     pub video_memory: Option<u64>,
     /// Whether the adapter has the ray queries that the hardware backend needs. Read by the
     /// renderer, which only ever turns it off here.
@@ -103,12 +103,35 @@ impl Profile {
     /// enough for the low-end reference's measured 216 MiB plus room for plants, and its 4 GB of
     /// VRAM cannot hold a bigger scene beside its other buffers; the ceiling is what the 4090's
     /// 24 GB VRAM and the RAM model allow while the visual scope comes first.
+    ///
+    /// Where the profile knows the card's video memory, the budget is also held to the scene
+    /// that card can carry, by the hardware research's arithmetic (section 11): the card's VRAM
+    /// less the Windows/driver share (512 MiB on a 4 GB card, 1 GiB on a bigger one) and the other
+    /// buffers (about 1.1 GiB on the compute path and 1.9 GiB on the hardware path), half of what
+    /// is left being the scene in use when the allocator reserves about twice that. It is held
+    /// between [`SCENE_FLOOR`] and [`SCENE_CEILING`]. The low end's own budget stays the floor;
+    /// the adapter's VRAM is not read yet (follow-up 4), so a default profile gets this cap only
+    /// when a flag or the environment gives its video memory.
     pub fn scene_budget(&self) -> u64 {
-        if self.is_low_end() {
+        let tier = if self.is_low_end() {
             SCENE_FLOOR
         } else {
             SCENE_CEILING
-        }
+        };
+        let Some(vram) = self.video_memory else {
+            return tier;
+        };
+        // The Windows and driver share of the card, from the research's 4 GB and bigger cards.
+        let driver = if vram <= 4 * GIB { 512 * MIB } else { GIB };
+        // The measured non-scene memory of the two paths (about 1.1 GiB compute, 1.9 GiB hardware).
+        let non_scene = if self.ray_queries {
+            1900 * MIB
+        } else {
+            1100 * MIB
+        };
+        let available = vram.saturating_sub(driver).saturating_sub(non_scene);
+        let by_vram = available / 2;
+        tier.min(by_vram.max(SCENE_FLOOR))
     }
 
     /// This profile in one line, for the log and the benchmark's notes.

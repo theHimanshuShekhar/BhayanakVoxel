@@ -196,6 +196,9 @@ impl Pool {
         if self.page_words == 0 {
             return Some(range.start);
         }
+        if len > self.page_words {
+            return None;
+        }
         let mut page = (range.start / self.page_words) * self.page_words;
         loop {
             let lo = range.start.max(page);
@@ -945,6 +948,20 @@ impl Scene {
         }
         if let (true, Sizing::Fitted(headroom, at_least)) = (fitted, sizing) {
             scene.make_room(headroom, at_least);
+        }
+        for (part, needed, limit) in [
+            (Part::Table, scene.table.len(), limits.0),
+            (Part::Regions, scene.regions.len(), limits.0),
+            (Part::BrickRefs, scene.brick_refs.len(), limits.0),
+            (Part::Bricks, scene.bricks.len(), limits.1),
+        ] {
+            if needed > limit {
+                return Err(RingsFull::BufferLimit {
+                    part,
+                    needed,
+                    limit,
+                });
+            }
         }
         scene.sync_header();
         scene.take_patch();
@@ -2162,6 +2179,13 @@ impl Scene {
         } else {
             0
         };
+        if page > 0 && len > page {
+            return Err(RingsFull::BufferLimit {
+                part,
+                needed: len,
+                limit: page,
+            });
+        }
         let at = match pool.take(len) {
             Some(at) => at,
             None if matches!(rings.sizing, Sizing::Fitted(..)) => {
@@ -3178,6 +3202,62 @@ mod tests {
     /// The lengths that the scene's next patch says, if it says any.
     fn patch_sizes_of(scene: &mut Scene) -> Lengths {
         scene.take_patch().sizes.expect("a buffer grew")
+    }
+
+    #[test]
+    fn packing_or_rebuilding_beyond_the_bricks_limit_is_a_buffer_limit_error() {
+        let normal = rings_at(ABOVE);
+        let used = normal.filled_words().1;
+        assert!(used > 1000, "{used}");
+        let limit = used / 2;
+        // A scene packed with a bricks limit below what its bricks need is not cut off: the
+        // packer says which part passed the limit (#438).
+        let packed = Scene::rings_sized(
+            ground(),
+            ABOVE,
+            bands(),
+            bound(),
+            Sizing::Fitted(2.0, (0, 0)),
+            None,
+            Reach::NONE,
+            DEFAULT_BRICKS_PAGE_WORDS,
+            (usize::MAX, limit),
+        );
+        assert!(
+            matches!(
+                packed,
+                Err(RingsFull::BufferLimit {
+                    part: Part::Bricks,
+                    ..
+                })
+            ),
+            "{:?}",
+            packed.err()
+        );
+        // A rebuild checks the same limit, and a failed one leaves the scene as it was.
+        let mut scene = rings_at(ABOVE);
+        scene.set_limits(usize::MAX, limit);
+        let before = Lengths::of(&scene);
+        let rebuilt = scene.rebuild_after_limit(ground(), ABOVE, bands());
+        assert!(
+            matches!(
+                rebuilt,
+                Err(RingsFull::BufferLimit {
+                    part: Part::Bricks,
+                    ..
+                })
+            ),
+            "{:?}",
+            rebuilt.err()
+        );
+        assert_eq!(Lengths::of(&scene), before);
+        // A limit that holds the bricks lets the rebuild through.
+        scene.set_limits(usize::MAX, normal.filled_words().1 + 4096);
+        assert_eq!(
+            scene.rebuild_after_limit(ground(), ABOVE, bands()),
+            Ok(SceneUpdate::Rebuilt)
+        );
+        assert!(scene.bricks.len() <= normal.filled_words().1 + 4096);
     }
 
     #[test]

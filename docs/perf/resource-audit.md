@@ -411,11 +411,11 @@ For the owner. None is filed (the ticket said to list them).
    the calls reached 2 048 bricks. A round of 4 000 instead of 400 took the fill from 110 s to
    92.65 s (the part of `arrive` that grows with the number of rounds falls) but it changes the
    order the bricks are loaded in, which the look-dev's stills depend on, so it is not done.
-2. **Video memory is not read.** `wgpu` does not expose it. `Profile::video_memory` is only what
-   `--video-memory-mib` or the low-end profile's 4 GiB says, and **no budget reads it**: the scene's buffers and the
-   resident set are sized from the system memory and `d0²`. A read through the adapter's raw handle
-   (Vulkan's memory heaps, DXGI's `QueryVideoMemoryInfo`) is a ticket; the 4 GB low-end figure is
-   what the compute tracer's budgets should then be checked against on a GTX 1650.
+2. **The adapter's video memory is not read.** `wgpu` does not expose it. `Profile::video_memory`
+   is only what `--video-memory-mib` or the low-end profile's 4 GiB says; `Profile::scene_budget`
+   and the clouds' budget use it when it is known, but the default profile has `None` until a read
+   through the adapter's raw handle (Vulkan's memory heaps, DXGI's `QueryVideoMemoryInfo`) is
+   added. The low-end profile's 4 GB figure is now the scene budget's floor when it is known.
 3. **The frame-time budgets are fixed and were measured on the 4090 only:** `UPLOAD_BUDGET` (8 MiB
    and 2 048 writes a frame, `scene_worker.rs:113`), `hw::BUILD_BUDGET` (1 << 18 boxes of BLASes a
    frame, `hw.rs:102`) and `batch::BATCH_BUDGET_MS` (12 ms of the 16.7, `batch.rs:39`). They bound a
@@ -1132,61 +1132,110 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
 
 ## Paging the bricks (#438)
 
-What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB, no GPU, lavapipe; a
-shared box, so the bench's timings mean nothing; the memory figures are the scene's bytes); the 4090's
-pass times, streaming peaks and the past-2-GiB run are the orchestrator's (`needs-benchmark` and
-`needs-stream-bench`).
+What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB, no GPU,
+lavapipe; a shared box, so the bench's timings mean nothing; the memory figures are the scene's
+bytes); the 4090's pass times, streaming peaks and the past-2-GiB run are the orchestrator's
+(`needs-benchmark` and `needs-stream-bench`).
 
-- **The layout.** `ScenePaging` (`crates/render/src/paging.rs`) picks a page of a power of two words,
-  at most `min(1 GiB, max_storage_buffer_binding_size, max_buffer_size, the profile's scene budget)`
-  and at least 128 MiB where the device allows it. Up to four pages are plain separate storage
-  bindings (bindings 4 to 7), fewer if `max_storage_buffers_per_shader_stage` leaves fewer than nine
-  bindings besides the page bindings. The scene's in-use budget is the profile's budget
-  (`machine::Profile::scene_budget`: 4 GiB default, 512 MiB low end), capped by `page size * pages`
-  and `max_buffer_size`, less a fifth of that cap for the growth a buffer's quarter-length growth
-  needs. The CPU packer keeps every mixed-brick record inside one page (`DEFAULT_BRICKS_PAGE_WORDS`,
-  128 MiB of bytes, so a larger device page is a whole number of layout units and no brick crosses
-  it); `trace.wgsl`'s `brick_word` selects the page from the high bits of the word offset and the
-  word's index in the page. The hardware backend's boxes (`hw_boxes.wgsl`) and the Reference use the
-  same function; no other reader of the bricks exists.
+- **The layout.** `ScenePaging` (`crates/render/src/paging.rs`) picks a page of a power-of-two
+  number of words, at most `min(1 GiB, max_storage_buffer_binding_size, max_buffer_size)` and at
+  least 128 MiB where the device allows it; it is not capped by the profile's scene budget. The
+  number of pages is `ceil(profile budget / page)`, clamped to the storage bindings left after the
+  nine other storage buffers (`OTHER_STORAGE_BINDINGS`, counted from Naga's reflection of the
+  shaders by a test) and to the 2^31-word address ceiling (bit 31 of a `brick_refs` word is
+  `SOLID_FLAG`). Pages are plain separate storage bindings, bindings 4 onwards, allocated lazily
+  on the GPU. The scene's in-use budget (`budget_words`) is the profile's budget
+  (`machine::Profile::scene_budget`: 4 GiB default, 512 MiB low end), capped by `page * pages`,
+  less a fifth of it for the growth a quarter-length growth step needs. The CPU packer keeps every
+  mixed-brick record inside one page (`DEFAULT_BRICKS_PAGE_WORDS`, 128 MiB of bytes, so a larger
+  device page is a whole number of layout units and no brick crosses it); `trace.wgsl`'s
+  `brick_word` selects the page from the high bits of the word offset and the word's index in the
+  page. One page is compiled apart as `bricks_0[at]` with no shift, mask or compare. The hardware
+  backend's boxes (`hw_boxes.wgsl`) and the Reference use the same function; no other reader of the
+  bricks exists.
 
-  | Device limits | Page | Pages | Scene cap before growth reserve |
-  | --- | --- | --- | --- |
-  | 4090 / NVIDIA (binding 2 GiB − 1, allocation 4 GiB − 2 MiB) | 1 GiB | 4 | 4 GiB − 2 MiB (budget 3.2 GiB) |
-  | AMD (allocation 2 GiB) | 1 GiB | 2 | 2 GiB (budget 1.6 GiB) |
-  | Intel Arc (binding 1 GiB − 4, rounded down to a power of two) | 512 MiB | 4 | 2 GiB (budget 1.6 GiB) |
-  | Low-end profile (512 MiB budget, binding ≥ 1 GiB) | 512 MiB | 1 | 512 MiB (budget 409.6 MiB) |
-  | Old 128 MiB binding | 128 MiB | 4 | 512 MiB (budget 409.6 MiB) |
+  | Device limits | Page | Pages | Address space | Scene budget (gate) |
+  | --- | --- | --- | --- | --- |
+  | 4090 / NVIDIA (binding 2 GiB − 1, allocation 4 GiB − 2 MiB) | 1 GiB | 4 | 4 GiB | 3.2 GiB |
+  | AMD (binding 2 GiB − 1, allocation 2 GiB) | 1 GiB | 4 | 4 GiB | 3.2 GiB |
+  | Intel Arc (binding 1 GiB − 4, allocation 4 GiB − 64 KiB) | 512 MiB | 8 | 4 GiB | 3.2 GiB |
+  | Low-end profile (512 MiB budget, binding ≥ 1 GiB) | 1 GiB | 1 | 1 GiB | 409.6 MiB |
+  | Old 128 MiB binding (binding room for 32 pages) | 128 MiB | 32 | 4 GiB | 3.2 GiB |
+
+  `max_buffer_size` caps one page and each unpaged buffer, not the sum of pages: AMD gets four
+  1 GiB pages, not 2 GiB of scene. The low-end profile's one 1 GiB page leaves address room for the
+  rings' ~2× reserve past its 409.6 MiB gate. Where the profile knows the card's VRAM,
+  `Profile::scene_budget` also caps the budget at the research's section 11 arithmetic: half of
+  VRAM less the Windows/driver share (512 MiB on a 4 GB card, 1 GiB above) and the non-scene
+  buffers (1.1 GiB compute, 1.9 GiB hardware), held between the 512 MiB floor and 4 GiB ceiling.
+  A 4 GB 8-thread hardware card gets 842 MiB (674 MiB after growth reserve), a 4 GB compute card
+  1.2 GiB (floored to 512 MiB only at or under 4 threads); the adapter's own VRAM is still not
+  read (`video_memory: None` on the default profile), so that cap applies when a flag or the
+  environment gives it.
 
 - **Memory on this box.** `client --profile low-end bench --short --no-convergence` on lavapipe
-  (whose binding limit is 128 MiB): "the Planet takes **2.2 MiB** of GPU memory" before and **2.2
-  MiB** after. The test Planet's resident scene in the stepped world is 693,521 words (2.65 MiB) in
-  use both before and after, and the layout adds no words to a scene below the 128 MiB layout unit.
+  (binding 128 MiB): "the Planet takes **2.2 MiB** of GPU memory" before and **2.2 MiB** after.
+  The `--streaming --real-time --short` low-end smoke run on the test Planet reported
+  `scene_used_peak_mib` **2.85 MiB**, `scene_reserved_mib` **5.58 MiB**,
+  `scene_gpu_peak_growth_mib` **8.4 MiB** and `scene_gpu_peak_rebuild_mib` **11.4 MiB**, holes 0.
   A ring scene's pages are allocated at the device page size, so a page that fills is followed by
   a new page with no old page copied; a flat scene (the patch bench and its tests) allocates pages
   to the scene's reserved extent, so small scenes keep their small buffers, and a page whose
-  reserve grows before it is full grows and copies only itself (`SceneBuffers::ensure_pages`). On
-  the 4090 the full-size 491 MiB scene's 1 GiB page replaces the old ~971 MiB reserved single
-  buffer; the streaming run's `scene_used_peak_mib` and `scene_gpu_peak_growth_mib` are the
-  orchestrator's figures.
-- **GPU cost of the page read.** Every brick-word read pays a shift, a mask and a compare chain of
-  up to four page bindings (one compare when the low end has one page). This is on the hot walk in
-  all passes that trace; no GPU timing was measured here. The `needs-benchmark` run records the
-  passes' means against main; the work is expected to be inside run-to-run noise, and if not the
-  next step is one compare for the common first page before the chain (or a binding array).
+  reserve grows before it is full grows and copies only itself (`SceneBuffers::ensure_pages`). A
+  ring rebuild reuses the fixed-size page buffers and writes the new words into them, so it does
+  not hold two sets of pages. On the 4090 the full-size 491 MiB scene's 1 GiB page replaces the old
+  ~971 MiB reserved single buffer; the streaming run's `scene_used_peak_mib` and
+  `scene_gpu_peak_growth_mib` are the orchestrator's figures.
+
+- **GPU cost of the page read.** Measured on lavapipe with a `ScenePaging` whose only difference
+  is the declared page count, on the reference-golden patch view at 96×54 (release):
+  **1 page (the direct `bricks_0[at]` read, as `main`): median 17.4 ms** over 6 frames (14.4 to
+  21.8); **4 pages: median 12.0 ms** (11.4 to 12.0); both images had the same hash. The difference
+  is software-driver noise on a shared box, not a slowdown from paging. No GPU timing was run
+  here: the 4090's `needs-benchmark` run decides the hot-loop cost, and if it shows the page
+  branch, the next step is one compare for page 0 before the chain (already first) or recompiling
+  the shader for fewer declared pages when a page is added.
+
+- **Per-thread CPU samples.** `client bench --streaming --real-time --short --size 1x1 --runs 1
+  --no-convergence` under `BHAYANAK_PROFILE=low-end` (pinned to 4 CPUs), sampled from
+  `/proc/PID/task/*/stat` every 100 ms. Before (`origin/main`) and after (this branch): wall 118.9
+  s vs 124.5 s, process worker CPU 310.97 s vs 327.00 s, `scene` thread CPU 7.09 s vs 8.46 s,
+  `ring loader 0`/`1` CPU 5.28/5.31 s vs 6.41/6.45 s, llvmpipe threads 0.68–0.72 s each both.
+  The scene and loader threads moved by the same ~19–21% (shared-box drift); the scene share of
+  process CPU is 2.3% vs 2.6%. The new per-round work is one device-cap check; the rare
+  `recover_size_limit` path is not hit in this smoke run. `scene_thread` reports pack 239 ms
+  (arrive 158 ms) and coarse 72 ms on the branch.
+
 - **No new serial hot path.** The page layout is computed once per device; the scene packer's extra
   check is one division and a copy only when a record would cross a page boundary. The packing is
   the same at 1, 4 and all threads: the goldens and determinism hashes pass unchanged.
+
+- **Tests.** `crates/render/tests/paging.rs`: the flat 1024-word 4-page scene is bit-identical to
+  one page on compute and the Reference, and on the hardware backend where it runs; a scene that
+  needs more pages than it has is a hard `Err` (not cut off); the multi-page streaming ring test
+  streams 256 bricks through two 4096-word pages, adds the second page mid-stream, checks the GPU
+  made that page once, checks `holes = 0` at every update, steps the camera out and back so one
+  uploaded copy crosses the page boundary (the tracer splits it at the page), and compares the
+  compute render, Reference and the hardware box pass with the same ring scene at the default
+  layout (`crates/render/src/scene/rings.rs` checks pack and `rebuild_after_limit` return
+  `BufferLimit` over the limit). `crates/render/src/paging.rs`: floor/ceiling, 4090-class 4×1 GiB,
+  Arc 8×512 MiB, AMD 4×1 GiB, low-end one 1 GiB page with room for the reserve, binding-room cap,
+  VRAM floor/ceiling, and the `BHAYANAK_BRICK_PAGE_MIB` override (power-of-two MiB the device can
+  bind, else warned and ignored). `bins/client/src/streaming_tests.rs`: the device-cap test
+  asserts the tight budget and holes = 0, and a new test forces `recover_size_limit` from a
+  `BufferLimit` with a budget above the scene and asserts coarsening, no fail, holes = 0 and
+  `bricks.len() <= bricks_words`.
+
 - **Not cheap, on the follow-up list (owner decides):**
-  - **Non-power-of-two pages.** Rounding down to whole words of a power of two makes Arc's
-    1 GiB − 4 binding a 512 MiB page, so its four pages cap the scene at 2 GiB (budget 1.6 GiB)
-    instead of nearly 4 GiB; supporting `1 GiB − 4` pages would need a division or mask in every
-    brick-word read, or `STORAGE_RESOURCE_BINDING_ARRAY` (not prototyped). Cost on Arc: 2 GiB of
-    scene rather than 4 GiB; no Arc hardware here to measure anything else.
-  - **A page grow copies the page.** A page whose reserved extent grows beyond its current
-    capacity copies that one page on the GPU (up to its device page size; the older pages are
-    never copied); this is smaller than the old whole-bricks growth peak when there are several
-    pages, but not zero. On the test Planet no growth occurred in the short bench; the 4090's
-    `scene_gpu_peak_growth_mib` measures it.
-  - **The 4090's pass times, streaming peaks, and the run past 2 GiB** are not measured here
-    (lavapipe, no GPU): the orchestrator's report answers the acceptance.
+  - **A page grow copies the page.** A flat scene page whose reserved extent grows beyond its
+    current capacity copies that one page on the GPU (up to its device page size; ring pages add
+    a new fixed page without copying, and a ring rebuild reuses its pages). On the test Planet the
+    short run's `scene_gpu_peak_growth_mib` was 8.4 MiB; the 4090's `scene_gpu_peak_growth_mib`
+    measures it at full size.
+  - **The adapter's VRAM is still not read**, so the 4 GB card cap only applies when a flag or the
+    environment gives `video_memory`; the default profile's budget stays the 4 GiB ceiling until
+    follow-up 4 of the hardware research.
+  - **The 4090's pass times, streaming peaks and the run past 2 GiB** are not measured here
+    (lavapipe, no GPU): the orchestrator's report answers the acceptance. The past-2-GiB command is
+    `client.exe bench --streaming --real-time --bias 0.7 --no-fail`, and `scene_reserved_mib` >
+    2048 is the line showing the old 2 GiB wall is gone.

@@ -60,6 +60,33 @@ fn the_scene_budget_has_the_low_ends_512_mib_floor_and_the_default_profiles_4_gi
 }
 
 #[test]
+fn the_scene_budget_takes_the_cards_video_memory_with_a_floor_and_a_ceiling() {
+    let with = |vram: Option<u64>, ray_queries: bool| Profile {
+        threads: 8,
+        memory: 32 * GIB,
+        video_memory: vram,
+        ray_queries,
+    };
+    // A small card hits the floor: 512 MiB at most, never less.
+    assert_eq!(with(Some(512 * MIB), true).scene_budget(), SCENE_FLOOR);
+    assert_eq!(with(Some(2 * GIB), false).scene_budget(), SCENE_FLOOR);
+    assert_eq!(with(Some(0), true).scene_budget(), SCENE_FLOOR);
+    // A 4 GB card: VRAM less 512 MiB driver share and 1.9 GiB hardware buffers, halved.
+    assert_eq!(
+        with(Some(4 * GIB), true).scene_budget(),
+        (4 * GIB - 512 * MIB - 1900 * MIB) / 2
+    );
+    assert_eq!(
+        with(Some(4 * GIB), false).scene_budget(),
+        (4 * GIB - 512 * MIB - 1100 * MIB) / 2
+    );
+    // A big card hits the ceiling, and an unknown one is the tier's budget.
+    assert_eq!(with(Some(24 * GIB), true).scene_budget(), SCENE_CEILING);
+    assert_eq!(with(Some(64 * GIB), false).scene_budget(), SCENE_CEILING);
+    assert_eq!(with(None, true).scene_budget(), SCENE_CEILING);
+}
+
+#[test]
 fn the_single_overrides_each_lower_one_thing() {
     let p = from_environment(
         big(),

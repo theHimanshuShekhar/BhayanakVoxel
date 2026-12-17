@@ -8,24 +8,30 @@
 //!
 //! A [`ScenePaging`] is the device's page layout and the scene budget that follows from it:
 //!
-//! * a page is a power of two number of words, at most [`MAX_PAGE_BYTES`] (1 GiB), the profile's
-//!   scene budget, the device's `max_storage_buffer_binding_size` and its `max_buffer_size`, and at
-//!   least [`MIN_PAGE_BYTES`] (128 MiB) where the device allows it;
-//! * up to [`MAX_PAGES`] (4) pages are bound as plain separate storage buffers (bindings 4 to 7),
-//!   capped by the storage bindings the shaders have left in `max_storage_buffers_per_shader_stage`;
-//! * `4 GiB` of the default profile's budget takes 4 pages of 1 GiB, the low end's 512 MiB takes
-//!   one page of 512 MiB, and a device whose binding limit is 1 GiB - 4 gets 512 MiB pages and a
-//!   2 GiB cap;
-//! * the scene's in-use budget is the smaller of the profile's budget ([`machine::Profile::scene_budget`]),
-//!   `page size * pages` and `max_buffer_size`, less the spare room growth needs: a buffer that
-//!   fills grows by a quarter of its length, so the budget reserves a fifth of the device cap for
-//!   that growth and the coarsening keeps every page's offsets inside the bound.
+//! * a page is a power of two number of words, at most [`MAX_PAGE_BYTES`] (1 GiB), the device's
+//!   `max_storage_buffer_binding_size` and its `max_buffer_size`, and at least [`MIN_PAGE_BYTES`]
+//!   (128 MiB) where the device allows it;
+//! * the page count is the one that holds the profile's scene budget, clamped to the storage
+//!   bindings the shaders have left in `max_storage_buffers_per_shader_stage` and to the 2^31-word
+//!   addressing ceiling (bit 31 of a `brick_refs` word is `SOLID_FLAG`). There are no more than
+//!   one page for the low end's 512 MiB, four 1 GiB pages for the default profile's 4 GiB, and
+//!   eight 512 MiB pages on Arc;
+//! * each page is its own buffer of at most 1 GiB, so `max_buffer_size` caps a page and the
+//!   unpaged buffers, not the sum of the pages (AMD gets 4 GiB of 1 GiB pages, not 2 GiB);
+//! * the scene's budget is the profile's budget ([`machine::Profile::scene_budget`]), capped by
+//!   the addressable page space (`page size * pages`) and less the spare room growth needs: a
+//!   buffer that fills grows by a quarter of its length, so the budget reserves a fifth of the cap
+//!   for that growth. The address space can be bigger than the budget, which leaves the ring
+//!   scene's reserve room instead of hitting a buffer limit before the budget's coarsening does.
 //!
 //! The shaders pick a page from the high bits of the brick's word offset and the rest is the word's
-//! index in the page. The scene's CPU packer lays bricks out so that no brick crosses a page
-//! boundary; its layout is padded at [`DEFAULT_PAGE_WORDS`] (128 MiB) so every page layout at or
-//! above the floor is aligned with it. A test can force a tiny page layout through
-//! [`ScenePaging::for_test`] to exercise several pages on a small scene.
+//! index in the page (`brick_word` in `trace.wgsl`). A shader compiled for one page reads the
+//! buffer directly, with no shift, mask or compare. The scene's CPU packer lays bricks out so that
+//! no brick crosses a page boundary; its layout is padded at [`DEFAULT_PAGE_WORDS`] (128 MiB) so
+//! every page layout at or above the floor is aligned with it. A test can force a tiny page layout
+//! through [`ScenePaging::for_test`] to exercise several pages on a small scene, and
+//! `BHAYANAK_BRICK_PAGE_MIB` (a power-of-two MiB from 128 to 1024 that the device can bind) forces
+//! a smaller device page for streaming runs on a big card.
 
 use machine::Profile;
 
@@ -34,14 +40,20 @@ pub const MAX_PAGE_BYTES: u64 = machine::GIB;
 /// The floor on one brick page: 128 MiB, the smallest `maxStorageBufferRange` common drivers report
 /// (older Intel drivers).
 pub const MIN_PAGE_BYTES: u64 = 128 * machine::MIB;
-/// The most separate page bindings: four pages of 1 GiB are the default profile's 4 GiB.
-pub const MAX_PAGES: u32 = 4;
+/// The most words the paged bricks can address: a `brick_refs` word uses bit 31 for `SOLID_FLAG`,
+/// so a brick's word offset is below 2^31 (/ 8 GiB of words).
+pub const ADDRESS_LIMIT_WORDS: usize = 1 << 31;
 /// Storage buffers the heaviest shader binds besides the brick pages: table, regions, brick refs
 /// (group 0), the Material table, sky CDF, emitters and the radiance cache (group 1), and the
-/// hardware backend's instances and box pool (group 2).
+/// hardware backend's instances and box pool (group 2). A test counts this from naga's reflection
+/// of the shaders.
 pub const OTHER_STORAGE_BINDINGS: u32 = 9;
 /// The word layout the CPU scene packer pads at by default: 128 MiB in bytes.
 pub const DEFAULT_PAGE_WORDS: usize = (MIN_PAGE_BYTES / 4) as usize;
+/// The environment variable that forces a smaller brick page for streaming runs on a big card, in
+/// MiB: a power of two from 128 to 1024, no bigger than the device can bind. Anything else is
+/// warned about and ignored.
+pub const ENV_BRICK_PAGE_MIB: &str = "BHAYANAK_BRICK_PAGE_MIB";
 
 /// The device's brick page layout and the scene budget that fits it (#438).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +62,7 @@ pub struct ScenePaging {
     pub page_words: usize,
     /// log2 of `page_words`, the shift that picks the page from a brick word offset.
     pub page_shift: u32,
-    /// How many pages the shaders declare and bind, 1 to [`MAX_PAGES`].
+    /// How many pages the shaders declare and bind.
     pub pages: u32,
     /// The most words one unpaged scene buffer (table, regions, brick refs) may have.
     pub single_buffer_words: usize,
@@ -65,13 +77,26 @@ pub struct ScenePaging {
 impl ScenePaging {
     /// The paging for `profile` on a device with `limits`.
     pub fn new(profile: &Profile, limits: &wgpu::Limits) -> Self {
-        // A page is at most 1 GiB, the device's binding range and its allocation size, and a power
-        // of two words so the shader's page is the word offset's high bits.
-        let page_bytes = limits
-            .max_storage_buffer_binding_size
-            .min(limits.max_buffer_size)
-            .min(MAX_PAGE_BYTES)
-            .min(profile.scene_budget().max(MIN_PAGE_BYTES));
+        Self::compute(profile, limits, None)
+    }
+
+    /// [`ScenePaging::new`], with the `BHAYANAK_BRICK_PAGE_MIB` debug override read.
+    pub fn for_device(profile: &Profile, limits: &wgpu::Limits) -> Self {
+        let requested = std::env::var(ENV_BRICK_PAGE_MIB)
+            .ok()
+            .and_then(|text| parse_page_override(&text, limits));
+        Self::compute(profile, limits, requested)
+    }
+
+    fn compute(profile: &Profile, limits: &wgpu::Limits, page_bytes_override: Option<u64>) -> Self {
+        // A page is at most the override, 1 GiB, the device's binding range and its allocation size,
+        // and a power of two words so the shader's page is the word offset's high bits.
+        let page_bytes = page_bytes_override.unwrap_or_else(|| {
+            limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size)
+                .min(MAX_PAGE_BYTES)
+        });
         let page_words = largest_power_of_two_words(page_bytes).max(1);
         let page_shift = page_words.trailing_zeros();
         let single_buffer_words = (limits
@@ -81,24 +106,24 @@ impl ScenePaging {
         let bind_room = limits
             .max_storage_buffers_per_shader_stage
             .saturating_sub(OTHER_STORAGE_BINDINGS)
-            .clamp(1, MAX_PAGES);
+            .max(1) as usize;
+        let address_pages = (ADDRESS_LIMIT_WORDS / page_words).max(1);
         let profile_words = (profile.scene_budget() / 4) as usize;
-        let max_buffer_words = (limits.max_buffer_size / 4) as usize;
-        // The device cap before growth room: the profile's budget, capped by the pages the device
-        // can bind and by the device's allocation limit.
-        let cap_words = profile_words
-            .min(page_words.saturating_mul(bind_room as usize))
-            .min(max_buffer_words);
-        let pages = cap_words.div_ceil(page_words).clamp(1, bind_room as usize) as u32;
-        let bricks_words = page_words.saturating_mul(pages as usize);
-        let device_cap_words = profile_words.min(bricks_words).min(max_buffer_words);
+        let wanted_pages = profile_words.div_ceil(page_words).max(1);
+        let pages = wanted_pages.min(bind_room).min(address_pages).max(1);
+        let bricks_words = page_words.saturating_mul(pages);
+        assert!(
+            bricks_words <= ADDRESS_LIMIT_WORDS,
+            "bricks address space of {bricks_words} words passes the 2^31-word ceiling"
+        );
+        let device_cap_words = profile_words.min(bricks_words);
         // Growth adds a quarter of a buffer; reserve a fifth of the cap for it.
         let spare_words = device_cap_words.div_ceil(5);
         let budget_words = device_cap_words.saturating_sub(spare_words).max(1);
         Self {
             page_words,
             page_shift,
-            pages,
+            pages: pages as u32,
             single_buffer_words,
             bricks_words,
             budget_words,
@@ -106,8 +131,9 @@ impl ScenePaging {
     }
 
     /// A forced layout for a test of paging: `page_words` is a power of two, at least 1024 words
-    /// (4 KiB, larger than the longest brick record); `pages` is 1 to [`MAX_PAGES`]. The budget is
-    /// the whole addressable bricks space minus growth room.
+    /// (4 KiB, larger than the longest brick record); `pages` is at least 1 and the total address
+    /// space is at most [`ADDRESS_LIMIT_WORDS`]. The budget is the whole addressable bricks space
+    /// minus growth room.
     pub fn for_test(page_words: usize, pages: u32) -> Self {
         assert!(
             page_words.is_power_of_two(),
@@ -117,8 +143,14 @@ impl ScenePaging {
             page_words >= 1024,
             "a page must hold the longest brick record"
         );
-        assert!((1..=MAX_PAGES).contains(&pages), "{pages} pages");
-        let bricks_words = page_words * pages as usize;
+        assert!(pages >= 1, "{pages} pages");
+        let bricks_words = page_words
+            .checked_mul(pages as usize)
+            .expect("page address space overflows");
+        assert!(
+            bricks_words <= ADDRESS_LIMIT_WORDS,
+            "{pages} pages too many"
+        );
         Self {
             page_words,
             page_shift: page_words.trailing_zeros(),
@@ -138,10 +170,39 @@ impl ScenePaging {
     pub fn bricks_limit_words(&self) -> usize {
         self.bricks_words
     }
+}
 
-    /// The mask of a word's index in its page.
-    pub fn page_mask(&self) -> u32 {
-        (self.page_words - 1) as u32
+/// The page size in bytes that `BHAYANAK_BRICK_PAGE_MIB` asks for, if it is a power-of-two
+/// number of MiB from [`MIN_PAGE_BYTES`] to [`MAX_PAGE_BYTES`] that this device can bind.
+fn parse_page_override(text: &str, limits: &wgpu::Limits) -> Option<u64> {
+    let mib = text.trim().parse::<u64>().ok();
+    match mib {
+        Some(mib) if mib.is_power_of_two() => {
+            let bytes = mib.checked_mul(machine::MIB);
+            let allowed = bytes.is_some_and(|bytes| {
+                (MIN_PAGE_BYTES..=MAX_PAGE_BYTES).contains(&bytes)
+                    && bytes <= limits.max_storage_buffer_binding_size
+                    && bytes <= limits.max_buffer_size
+            });
+            if allowed {
+                bytes
+            } else {
+                eprintln!(
+                    "warning: {ENV_BRICK_PAGE_MIB}={text:?} is not a power-of-two MiB from {} to \
+                     {} that this device can bind; ignored",
+                    MIN_PAGE_BYTES / machine::MIB,
+                    MAX_PAGE_BYTES / machine::MIB
+                );
+                None
+            }
+        }
+        _ => {
+            eprintln!(
+                "warning: {ENV_BRICK_PAGE_MIB}={text:?} is not a power-of-two number of MiB; \
+                 ignored"
+            );
+            None
+        }
     }
 }
 
@@ -180,74 +241,76 @@ mod tests {
     #[test]
     fn a_big_device_gets_four_1_gib_pages_for_4_gib_and_room_for_growth() {
         // The 4090's wgpu limits: 2 GiB - 1 binding, 4 GiB - 2 MiB allocation size.
-        let limits = limits_with(0x7fff_ffff, 4 * machine::GIB - 2 * machine::MIB, 16);
+        let limits = limits_with(0x7fff_ffff, 4 * machine::GIB - 2 * machine::MIB, 48);
         let paging = ScenePaging::new(&big(), &limits);
         assert_eq!(paging.page_words, 1 << 28);
         assert_eq!(paging.page_shift, 28);
         assert_eq!(paging.page_bytes(), machine::GIB);
         assert_eq!(paging.pages, 4);
-        // The profile budget is 4 GiB; the cap is the smaller allocation size, less the growth
-        // room, and fits in the 4 pages.
-        let cap = ((4 * machine::GIB - 2 * machine::MIB) / 4) as usize;
+        // The profile budget is 4 GiB; the budget is the device cap less the growth room.
+        let cap = profile_words(&big());
+        assert_eq!(paging.bricks_words, cap);
         assert_eq!(paging.budget_words, cap - cap.div_ceil(5));
-        assert!(paging.bricks_words >= cap);
         assert!(paging.budget_words < cap);
     }
 
     #[test]
-    fn the_low_end_gets_one_page_and_512_mib_capped() {
-        let limits = limits_with(0x7fff_ffff, 4 * machine::GIB - 2 * machine::MIB, 16);
+    fn the_low_end_gets_one_1_gib_page_and_room_for_the_rings_reserve() {
+        // The GTX 1650 class: binding 2 GiB - 1. The page is 1 GiB, larger than the 512 MiB
+        // budget, so the ring's reserved length (~2x use) has room before a buffer limit.
+        let limits = limits_with(0x7fff_ffff, 4 * machine::GIB - 2 * machine::MIB, 48);
         let paging = ScenePaging::new(&Profile::LOW_END, &limits);
-        assert_eq!(paging.page_bytes(), 512 * machine::MIB);
+        assert_eq!(paging.page_bytes(), machine::GIB);
         assert_eq!(paging.pages, 1);
-        let cap = (512 * machine::MIB / 4) as usize;
+        assert_eq!(paging.bricks_words, machine::GIB as usize / 4);
+        let cap = profile_words(&Profile::LOW_END);
         assert_eq!(paging.budget_words, cap - cap.div_ceil(5));
-        assert!(paging.bricks_words >= cap);
+        assert!(paging.bricks_words >= 2 * paging.budget_words);
+    }
+
+    fn profile_words(profile: &Profile) -> usize {
+        (profile.scene_budget() / 4) as usize
     }
 
     #[test]
     fn the_pages_have_a_floor_and_a_ceiling_and_cap_the_scene_at_the_devices_limits() {
-        // The floor: a device that binds only 128 MiB.
-        let floor = ScenePaging::new(&big(), &limits_with(MIN_PAGE_BYTES, 4 * machine::GIB, 16));
+        // The floor: a device that binds only 128 MiB needs 32 pages for the 4 GiB budget (its
+        // room allows it), each page 128 MiB.
+        let floor = ScenePaging::new(&big(), &limits_with(MIN_PAGE_BYTES, 4 * machine::GIB, 48));
         assert_eq!(floor.page_bytes(), MIN_PAGE_BYTES);
-        assert_eq!(floor.pages, 4);
-        // 4 pages of 128 MiB cap the scene at 512 MiB, much below the profile's 4 GiB.
-        assert_eq!(floor.bricks_words, 512 * machine::MIB as usize / 4);
-        assert_eq!(
-            floor.budget_words,
-            floor.bricks_words - floor.bricks_words.div_ceil(5)
-        );
-        // The ceiling: a device that binds more than 1 GiB still gets pages of 1 GiB.
+        assert_eq!(floor.pages, 32);
+        assert_eq!(floor.bricks_words, profile_words(&big()));
+        // The ceiling: a device that binds more than 1 GiB still gets pages of 1 GiB and needs
+        // only the four the default budget is.
         let ceiling = ScenePaging::new(
             &big(),
-            &limits_with(8 * machine::GIB, 16 * machine::GIB, 16),
+            &limits_with(8 * machine::GIB, 16 * machine::GIB, 48),
         );
         assert_eq!(ceiling.page_bytes(), MAX_PAGE_BYTES);
-        // Four 1 GiB pages are all the default profile's 4 GiB needs.
         assert_eq!(ceiling.pages, 4);
     }
 
     #[test]
-    fn an_arc_binding_limit_and_an_amd_buffer_limit_both_lower_the_cap() {
-        // Intel Arc: wgpu binding limit 1 GiB - 4 -> the largest power of two words is 512 MiB.
-        // Four pages give 2 GiB, below the 4 GiB profile budget.
-        let arc = ScenePaging::new(&big(), &limits_with(1_073_741_820, 4_294_901_760, 16));
+    fn an_arc_binding_limit_and_an_amd_buffer_limit_both_hold_4_gib() {
+        // Intel Arc: wgpu binding limit 1 GiB - 4 -> 512 MiB pages; eight of them are 4 GiB.
+        let arc = ScenePaging::new(&big(), &limits_with(1_073_741_820, 4_294_901_760, 48));
         assert_eq!(arc.page_bytes(), 512 * machine::MIB);
-        assert_eq!(arc.pages, 4);
-        assert_eq!(arc.bricks_words, 2 * machine::GIB as usize / 4);
-        assert!(arc.budget_words < 4 * machine::GIB as usize / 4);
+        assert_eq!(arc.pages, 8);
+        assert_eq!(arc.bricks_words, profile_words(&big()));
+        assert!(arc.budget_words < profile_words(&big()));
 
-        // AMD: wgpu binding limit 2 GiB - 1 and allocation size 2 GiB.
-        let amd = ScenePaging::new(&big(), &limits_with(0x7fff_ffff, 2 * machine::GIB, 16));
+        // AMD: wgpu binding limit 2 GiB - 1 and allocation size 2 GiB. `max_buffer_size` is per
+        // buffer, so four 1 GiB pages still give the whole 4 GiB.
+        let amd = ScenePaging::new(&big(), &limits_with(0x7fff_ffff, 2 * machine::GIB, 48));
         assert_eq!(amd.page_bytes(), machine::GIB);
-        assert_eq!(amd.pages, 2);
-        assert_eq!(amd.bricks_words, 2 * machine::GIB as usize / 4);
-        assert!(amd.budget_words < 4 * machine::GIB as usize / 4);
+        assert_eq!(amd.pages, 4);
+        assert_eq!(amd.bricks_words, profile_words(&big()));
+        assert!(amd.budget_words < profile_words(&big()));
     }
 
     #[test]
     fn too_few_storage_bindings_use_fewer_pages_and_a_lower_cap() {
-        // 9 existing storage buffers + 2 left = 2 pages.
+        // 9 existing storage buffers + 2 left = 2 pages of 1 GiB.
         let few = ScenePaging::new(&big(), &limits_with(0x7fff_ffff, 4 * machine::GIB, 11));
         assert_eq!(few.pages, 2);
         assert_eq!(few.bricks_words, 2 * machine::GIB as usize / 4);
@@ -262,11 +325,68 @@ mod tests {
     }
 
     #[test]
+    fn the_vram_caps_which_profile_gets_which_pages() {
+        // A 4 GB card with hardware rays in an 8-thread PC: its VRAM budget is under the
+        // 4 GiB ceiling, and the paging follows it.
+        let card = Profile {
+            threads: 8,
+            memory: 16 * machine::GIB,
+            video_memory: Some(4 * machine::GIB),
+            ray_queries: true,
+        };
+        let limits = limits_with(0x7fff_ffff, 4 * machine::GIB - 2 * machine::MIB, 48);
+        let paging = ScenePaging::new(&card, &limits);
+        let expected = card.scene_budget();
+        assert!(expected < machine::GIB);
+        assert_eq!(paging.pages, 1);
+        assert_eq!(paging.bricks_words, machine::GIB as usize / 4);
+        let cap = (expected / 4) as usize;
+        assert_eq!(paging.budget_words, cap - cap.div_ceil(5));
+        // A card at the floor gets a 1 GiB address space and the 512 MiB budget.
+        let tiny = Profile {
+            video_memory: Some(512 * machine::MIB),
+            ..card
+        };
+        assert_eq!(tiny.scene_budget(), machine::SCENE_FLOOR);
+        let p = ScenePaging::new(&tiny, &limits);
+        assert_eq!(p.pages, 1);
+    }
+
+    #[test]
     fn a_forced_tiny_page_layout_has_power_of_two_pages_and_no_straddle_space_outside_them() {
         let paging = ScenePaging::for_test(1024, 4);
         assert_eq!(paging.page_words, 1024);
         assert_eq!(paging.page_shift, 10);
-        assert_eq!(paging.page_mask(), 1023);
         assert_eq!(paging.bricks_words, 4096);
+        // Many pages are allowed now that the count is derived: up to the 2^31-word ceiling.
+        let many = ScenePaging::for_test(1024, 1024);
+        assert_eq!(many.pages, 1024);
+        assert_eq!(many.bricks_words, 1024 * 1024);
+    }
+
+    #[test]
+    fn the_page_override_takes_a_power_of_two_mib_the_device_can_bind() {
+        let limits = limits_with(0x7fff_ffff, 4 * machine::GIB - 2 * machine::MIB, 48);
+        for mib in [128, 256, 512, 1024] {
+            let bytes = parse_page_override(&mib.to_string(), &limits);
+            assert_eq!(bytes, Some(mib * machine::MIB), "{mib}");
+            let paging = ScenePaging::compute(&big(), &limits, bytes);
+            assert_eq!(paging.page_bytes(), mib * machine::MIB);
+            assert_eq!(u64::from(paging.pages), 4096 / mib);
+            assert_eq!(paging.bricks_words, profile_words(&big()));
+        }
+        for text in ["64", "2048", "300", "0", "-128", "lots", "128.0"] {
+            assert_eq!(parse_page_override(text, &limits), None, "{text:?}");
+        }
+        // A page the device cannot bind is ignored.
+        let small = limits_with(256 * machine::MIB, 4 * machine::GIB, 48);
+        assert_eq!(parse_page_override("512", &small), None);
+        assert_eq!(parse_page_override("256", &small), Some(256 * machine::MIB));
+        let low_max = limits_with(0x7fff_ffff, 128 * machine::MIB, 48);
+        assert_eq!(parse_page_override("256", &low_max), None);
+        assert_eq!(
+            parse_page_override("128", &low_max),
+            Some(128 * machine::MIB)
+        );
     }
 }

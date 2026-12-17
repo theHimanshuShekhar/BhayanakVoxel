@@ -2628,9 +2628,74 @@ fn a_device_scene_cap_coarsens_the_farthest_bands_instead_of_a_size_error() {
     assert!(world.stats().coarsening > 0);
     assert!(now < drawn, "the scene is coarser: {now} of {drawn}");
     assert!(
-        (world.used_bytes() / 4) as usize <= budget_words * 125 / 100,
-        "the scene stayed near its device cap: {} words of {budget_words}",
+        (world.used_bytes() / 4) as usize <= budget_words,
+        "the scene stayed within its device cap: {} words of {budget_words}",
         world.used_bytes() / 4
+    );
+    assert_eq!(world.stats().work.holes_found, 0, "holes at the device cap");
+    world.look_now(true).unwrap();
+    assert_eq!(world.stats().work.holes_found, 0, "holes at the cap's look");
+    let down = ray_through(
+        camera.position,
+        std::array::from_fn(|a| camera.position[a] - camera.horizon_up[a]),
+    );
+    let hit = trace(world.scene(), &down).expect("ground under the camera");
+    assert_eq!(world.scene().level_at(hit.voxel), Some(0));
+}
+
+/// A scene whose bricks grow into the limit of the pages' address space recovers by making the
+/// scene again with coarser bands until it fits, instead of failing with a buffer-size error
+/// (#438). The scene budget is above the scene's size, so the device cap of the previous test is
+/// not what coarsens it: the `BufferLimit` is.
+#[test]
+fn a_buffer_limit_recovers_by_coarsening_and_keeps_the_pages_inside_their_limit() {
+    let (mut full, _s, camera) = margined_world(Run::Stepped, None);
+    fill(&mut full, camera.position);
+    full.sync().unwrap();
+    let complete_words = (full.used_bytes() / 4) as usize;
+    let drawn: usize = (0..LEVELS).map(|l| full.level_bricks(l)).sum();
+    drop(full);
+    let bricks_words = complete_words * 60 / 100;
+    let paging = ScenePaging {
+        page_words: 1 << 25,
+        page_shift: 25,
+        pages: 4,
+        single_buffer_words: complete_words * 2,
+        bricks_words,
+        budget_words: complete_words * 2,
+    };
+    let (mut world, _server, camera) = margined_world(Run::Stepped, None);
+    world.set_scene_paging(paging);
+    world.count_holes();
+    let mut patience = Patience::new(Duration::from_secs(240));
+    loop {
+        stream(&mut world, camera.position);
+        world.sync().unwrap();
+        if idle(&world) && world.stats().coarsening > 0 {
+            break;
+        }
+        patience.wait(&world, || {
+            format!(
+                "does not recover at the bricks limit: {} bricks words of {bricks_words}, \
+                 coarsening {}",
+                world.scene().bricks.len(),
+                world.stats().coarsening
+            )
+        });
+    }
+    let now: usize = (0..LEVELS).map(|l| world.level_bricks(l)).sum();
+    assert!(world.stats().coarsening > 0);
+    assert!(now < drawn, "the scene is coarser: {now} of {drawn}");
+    assert!(
+        world.scene().bricks.len() <= bricks_words,
+        "the recovered scene is inside the pages' limit: {} of {bricks_words}",
+        world.scene().bricks.len()
+    );
+    world.look_now(true).unwrap();
+    assert_eq!(
+        world.stats().work.holes_found,
+        0,
+        "holes after the recovery"
     );
     let down = ray_through(
         camera.position,

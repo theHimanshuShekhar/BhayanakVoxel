@@ -2184,13 +2184,6 @@ impl Engine {
         self.spend(Part::Evict, began);
         self.work.evict_steps += u64::from(evicting);
         worked |= evicting;
-        let store_over = self
-            .store
-            .read()
-            .expect("the store's lock is not poisoned")
-            .over_limit();
-        self.over_the_cap =
-            (store_over || self.scene_over_device_cap()) && self.coarsening < COARSENING.len();
         if !frozen {
             self.coarsen_more();
             self.relax();
@@ -3065,11 +3058,9 @@ impl Engine {
             };
             self.evicting = None;
             drop(store);
-            // Everything that is left is wanted and it is still over the limit, or the scene is
-            // over the device's budget (#438): draw the farthest bands coarser rather than drop a
-            // brick that is wanted (ADR 0004).
-            self.over_the_cap =
-                (over_limit || self.scene_over_device_cap()) && self.coarsening < COARSENING.len();
+            // Everything that is left is wanted and it is still over the limit: draw the farthest
+            // bands coarser rather than drop a brick that is wanted (ADR 0004).
+            self.over_the_cap = over_limit && self.coarsening < COARSENING.len();
         }
         self.evicting.is_some()
     }
@@ -3077,13 +3068,15 @@ impl Engine {
     /// At the memory cap, takes the next step of [`COARSENING`] once the last has stood for
     /// [`COARSEN_HOLD`], and has eviction look again.
     fn coarsen_more(&mut self) {
-        // At the device's scene cap the buffers have finite headroom, so a step is taken at once
-        // rather than after the RAM cap's hold; the hold still spaces the steps taken back.
-        let device_cap = self.scene_over_device_cap();
-        if !self.over_the_cap
-            || self.scene.rebanding() > 0
-            || (!device_cap && self.clock.since(self.coarsened_at) < COARSEN_HOLD)
-        {
+        // The RAM cap's rule (ADR 0004) is `over_the_cap`, set by eviction once everything left is
+        // wanted; the device's scene cap is added here. At the device cap the buffers have finite
+        // headroom, so a step is taken at once rather than after the RAM cap's hold; the hold
+        // still spaces the steps taken back.
+        let device_cap = self.scene_over_device_cap() && self.coarsening < COARSENING.len();
+        if (!self.over_the_cap && !device_cap) || self.scene.rebanding() > 0 {
+            return;
+        }
+        if !device_cap && self.clock.since(self.coarsened_at) < COARSEN_HOLD {
             return;
         }
         // What the store holds for each node, while all it holds is wanted: taken before the
