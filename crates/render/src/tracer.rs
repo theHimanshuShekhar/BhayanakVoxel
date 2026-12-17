@@ -1183,10 +1183,12 @@ fn bricks_page(
     }
 }
 
-/// The words the pages must address and how many pages that takes for `scene`: the scene's own
-/// length, or for a flat scene the old single buffer's room (`spare_words`) as well, capped at the
-/// page address space for room but never silently dropping scene words. An over-size scene is an
-/// `Err`: its bricks would read past the last page as air or another brick.
+/// The words the pages must address (`required`) and the words they reserve (`reserved`) for
+/// `scene`: a ring scene's own length for both; a flat scene's own length (and `end`, the last
+/// word an update writes) for the required space, and the old single buffer's room
+/// (`spare_words`) as well for the reserve, capped at the page address space for room but never
+/// silently dropping scene words. An over-size scene is an `Err`: its bricks would read past the
+/// last page as air or another brick.
 fn bricks_layout(scene: &Scene, paging: ScenePaging, end: usize) -> Result<(usize, usize, bool)> {
     if scene.bricks.len() > paging.bricks_words {
         return Err(format!(
@@ -1205,31 +1207,28 @@ fn bricks_layout(scene: &Scene, paging: ScenePaging, end: usize) -> Result<(usiz
         .into());
     }
     let rings = scene.is_rings();
-    let spare = if rings {
-        0
-    } else {
-        spare_words(scene.bricks.len())
-    };
-    let total = if rings {
+    let required = if rings {
         scene.bricks.len()
     } else {
-        (scene.bricks.len() + spare)
-            .max(end)
+        scene.bricks.len().max(end)
+    };
+    let reserved = if rings {
+        scene.bricks.len()
+    } else {
+        (scene.bricks.len() + spare_words(scene.bricks.len()))
+            .max(required)
             .min(paging.bricks_words)
     };
-    let need = if total == 0 {
+    Ok((required, reserved, rings))
+}
+
+/// How many pages `words` need at `paging`'s page size.
+fn pages_for(words: usize, paging: ScenePaging) -> usize {
+    if words == 0 {
         0
     } else {
-        (total - 1) / paging.page_words + 1
-    };
-    if need > paging.pages as usize {
-        return Err(format!(
-            "the scene's bricks need {need} pages, more than the device's {}",
-            paging.pages
-        )
-        .into());
+        (words - 1) / paging.page_words + 1
     }
-    Ok((total, need, rings))
 }
 
 impl SceneBuffers {
@@ -1294,7 +1293,15 @@ impl SceneBuffers {
         // A ring scene's pages are made at the device page size: a page that fills is followed by
         // a new page, with no old page copied. A flat scene (the patch bench and tests) is packed
         // in the old single buffer's room (`spare_words`), so its small scenes stay small pages.
-        let (total, needed_pages, rings) = bricks_layout(scene, paging, scene.bricks.len())?;
+        let (_, total, rings) = bricks_layout(scene, paging, scene.bricks.len())?;
+        let needed_pages = pages_for(total, paging);
+        if needed_pages > paging.pages as usize {
+            return Err(format!(
+                "the scene's bricks need {needed_pages} pages, more than the device's {}",
+                paging.pages
+            )
+            .into());
+        }
         let mut pages: Vec<Option<wgpu::Buffer>> = (0..paging.pages).map(|_| None).collect();
         for (i, slot) in pages.iter_mut().take(needed_pages).enumerate() {
             let start = i * paging.page_words;
@@ -1428,7 +1435,15 @@ impl SceneBuffers {
         end: usize,
         peak_extra: &mut u64,
     ) -> Result<(bool, u64)> {
-        let (total, need, rings) = bricks_layout(scene, self.paging, end)?;
+        let (required, reserved, rings) = bricks_layout(scene, self.paging, end)?;
+        let need = pages_for(required, self.paging);
+        if need > self.paging.pages as usize {
+            return Err(format!(
+                "the scene's bricks need {need} pages, more than the device's {}",
+                self.paging.pages
+            )
+            .into());
+        }
         let mut changed = false;
         let mut copied = 0;
         for i in 0..need {
@@ -1436,9 +1451,14 @@ impl SceneBuffers {
             let capacity = if rings {
                 self.paging.page_words
             } else {
-                (total - start).min(self.paging.page_words)
+                (reserved - start).min(self.paging.page_words)
             };
-            let size = capacity as u64 * 4;
+            let required_capacity = if rings {
+                self.paging.page_words
+            } else {
+                (required - start).min(self.paging.page_words)
+            };
+            let size = required_capacity as u64 * 4;
             match &mut self.pages[i] {
                 None => {
                     let page = bricks_page(device, None, "bricks page", capacity, None);
@@ -1477,7 +1497,15 @@ impl SceneBuffers {
         scene: &Scene,
     ) -> Result<u64> {
         let paging = self.paging;
-        let (total, needed_pages, rings) = bricks_layout(scene, paging, scene.bricks.len())?;
+        let (_, total, rings) = bricks_layout(scene, paging, scene.bricks.len())?;
+        let needed_pages = pages_for(total, paging);
+        if needed_pages > paging.pages as usize {
+            return Err(format!(
+                "the scene's bricks need {needed_pages} pages, more than the device's {}",
+                paging.pages
+            )
+            .into());
+        }
         let header = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("scene header"),
             contents: bytemuck::bytes_of(&SceneHeader::new(scene)),
