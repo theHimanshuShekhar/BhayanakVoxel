@@ -522,8 +522,9 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 20 (#296's Spawn, the temperate
-    // valley with a range in sight: the Spawn moved, so every level's count is another); before
+    // The counts are those of the test Planet's ground of generator 24 (#296's Spawn, the temperate
+    // valley with a range in sight, on the #389 river ground; the Spawn moved, so level 9's count
+    // is 1599 instead of 1598); before
     // that of generator 15 (the stand's levels 1 to 3 were 1512, 1587 and 1566 and the walk's
     // level 3 was 1538 with the bounds of the lattice box and the expansion, 1513, 1588, 1568 and
     // 1539 before them: the region's extent is from the bounds of the ring's heights, which are
@@ -531,11 +532,11 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1339, 1593, 1609, 1587, 1619, 1607, 1623, 1621, 1632, 1598, 1664, 1621, 1600, 1551, 413, 0,
+        1339, 1593, 1609, 1587, 1619, 1607, 1623, 1621, 1632, 1599, 1664, 1621, 1600, 1551, 413, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1901, 1542, 1556, 1585, 1606, 1635, 1606, 1628, 1630, 1598, 1664, 1621, 1600, 1551, 413, 0,
+        1901, 1542, 1556, 1585, 1606, 1635, 1606, 1628, 1630, 1599, 1664, 1621, 1600, 1551, 413, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -948,8 +949,8 @@ const HELD_FILL_SECS: f64 = 300.0;
 /// at rest is 391 MB (`prefetch-sim`'s `shell_size`). The bands bound the scene whatever the
 /// store holds, and the margins are not drawn, so this is a ceiling on the client, with little
 /// room over what was measured. Raised from 512 to the gate's 704 on 2026-12-11 for the trees of
-/// #205.
-const SCENE_MIB_MOST: f64 = 704.0;
+/// #205, then to 4096 on 2026-12-16 at the user's call: build the scope first, optimise after.
+const SCENE_MIB_MOST: f64 = 4096.0;
 
 impl Held {
     fn assert(&self, what: &str, work: &SceneWork, updates: &Updates) {
@@ -6057,15 +6058,16 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 
 /// What the stepped run draws at `place` at the floor and at the ceiling, pinned: a change of one
 /// of these is a change of what is made and drawn beside water, and is made on purpose (with the
-/// stepped streaming golden, `docs/agents/benchmarking.md`).
+/// stepped streaming golden, `docs/agents/benchmarking.md`). Remade for generator 21 (#389, #334):
+/// the river ground and its junctions changed the river sets; the lake and sea sets did not move.
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
-        (Place::Lake, 2) => 7075153703874230130,
-        (Place::Lake, 8) => 4783677602981163989,
-        (Place::River, 2) => 13342142780175503732,
-        (Place::River, 8) => 17309035076208726189,
-        (Place::Sea, 2) => 379501700557840531,
-        (Place::Sea, 8) => 1509142930769432675,
+        (Place::Lake, 2) => 4815074429936854025,
+        (Place::Lake, 8) => 3965671825389882042,
+        (Place::River, 2) => 17529770235660245081,
+        (Place::River, 8) => 7749559925358149788,
+        (Place::Sea, 2) => 15929596641674832547,
+        (Place::Sea, 8) => 279579832074759143,
         _ => unreachable!("{place:?} {metres}"),
     }
 }

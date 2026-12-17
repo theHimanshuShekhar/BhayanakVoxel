@@ -540,20 +540,31 @@ impl Occupancy for Footing<'_> {
 /// it: the walk-through ones are in neither mask, as air is.
 fn wet(occupancy: &[u64; 8], palette: &[Material], bits: u32, indices: &[u8]) -> Content<'static> {
     let (mut solid, mut water) = (*occupancy, [0u64; 8]);
-    let read = |i: usize| -> usize {
+    // The palette indices cover only the set Voxels, in rank order (#380); a brick of one
+    // palette entry stores no indices.
+    let read = |rank: usize| -> usize {
+        if palette.len() <= 1 {
+            return 0;
+        }
         match bits {
-            16 => usize::from(u16::from_le_bytes([indices[2 * i], indices[2 * i + 1]])),
+            16 => usize::from(u16::from_le_bytes([
+                indices[2 * rank],
+                indices[2 * rank + 1],
+            ])),
             _ => {
-                let at = i * bits as usize;
+                let at = rank * bits as usize;
                 usize::from(indices[at / 8] >> (at % 8)) & ((1 << bits) - 1)
             }
         }
     };
+    let mut rank = 0usize;
     for i in 0..BRICK_SIZE.pow(3) as usize {
         if occupancy[i / 64] >> (i % 64) & 1 == 0 {
             continue;
         }
-        match palette.get(read(i)) {
+        let index = read(rank);
+        rank += 1;
+        match palette.get(index) {
             Some(&WATER) => {
                 solid[i / 64] &= !(1 << (i % 64));
                 water[i / 64] |= 1 << (i % 64);
@@ -1078,5 +1089,76 @@ mod tests {
             }
         }
         assert_eq!((air, solid, mixed), (1, 3, 2));
+    }
+
+    #[test]
+    fn wet_content_reads_sparse_mixed_indices_and_one_entry_bricks() {
+        let leaves = Material(MaterialTable::built_in().by_name("leaves").unwrap().id);
+        // Palette [WATER, STONE, leaves] with set Voxels at bits 1, 2, 3 and 68. Rank order is
+        // the same as bit order; the sparse slots are not the Voxel indices (bit 68 is rank 3).
+        let mut mixed = Brick::AIR;
+        mixed.set([1, 0, 0], Some(WATER));
+        mixed.set([2, 0, 0], Some(STONE));
+        mixed.set([3, 0, 0], Some(leaves));
+        mixed.set([4, 0, 1], Some(WATER));
+        let BrickView::Mixed {
+            occupancy,
+            palette,
+            bits,
+            indices,
+        } = mixed.view()
+        else {
+            panic!("expected a mixed brick");
+        };
+        assert_eq!(palette, [WATER, STONE, leaves]);
+        let Content::Wet { solid, water } = wet(occupancy, palette, bits, indices) else {
+            panic!("expected wet content");
+        };
+        let bit = |m: &[u64; 8], i: usize| m[i / 64] >> (i % 64) & 1 == 1;
+        assert_eq!(solid.iter().map(|w| w.count_ones()).sum::<u32>(), 1);
+        assert_eq!(water.iter().map(|w| w.count_ones()).sum::<u32>(), 2);
+        assert!(bit(&solid, 2), "stone stays solid");
+        assert!(bit(&water, 1) && bit(&water, 68), "water moves to water");
+        assert!(
+            !bit(&solid, 3) && !bit(&water, 3),
+            "leaves are walk-through"
+        );
+
+        // One palette entry with no indices: all water, and all walk-through.
+        let mut all_water = Brick::solid(WATER);
+        all_water.set([0, 0, 0], None);
+        let BrickView::Mixed {
+            occupancy,
+            palette,
+            bits,
+            indices,
+        } = all_water.view()
+        else {
+            panic!("expected a mixed brick");
+        };
+        assert_eq!(palette, [WATER]);
+        assert!(indices.is_empty());
+        let Content::Wet { solid, water } = wet(occupancy, palette, bits, indices) else {
+            panic!("expected wet content");
+        };
+        assert_eq!(solid, [0; 8]);
+        assert_eq!(water, *occupancy);
+
+        let mut all_leaves = Brick::solid(leaves);
+        all_leaves.set([7, 7, 7], None);
+        let BrickView::Mixed {
+            occupancy,
+            palette,
+            bits,
+            indices,
+        } = all_leaves.view()
+        else {
+            panic!("expected a mixed brick");
+        };
+        let Content::Wet { solid, water } = wet(occupancy, palette, bits, indices) else {
+            panic!("expected wet content");
+        };
+        assert_eq!(solid, [0; 8]);
+        assert_eq!(water, [0; 8]);
     }
 }

@@ -945,6 +945,8 @@ mod tests {
             "fn water_foam(",
             "fn water_see_through(",
             "fn water_straight_on(",
+            "fn water_kind(",
+            "fn water_lighting_normal(",
         ] {
             assert_eq!(water.matches(definition).count(), 1, "{definition}");
         }
@@ -953,6 +955,8 @@ mod tests {
             "fn water_fresnel(",
             "fn water_see_through_blend(",
             "fn water_transparency(",
+            "fn water_look(",
+            "fn water_tint(",
         ] {
             assert_eq!(waves.matches(definition).count(), 1, "{definition}");
         }
@@ -962,6 +966,23 @@ mod tests {
         ] {
             assert!(source.contains("water_surface("), "{name} does not call it");
             assert!(source.contains("water_sky("), "{name} has its own mirror");
+            assert!(
+                source.contains("water_lighting_normal("),
+                "{name} does not light the water's body from the shared normal"
+            );
+            // A water mirror or shadow ray that finds a step of its own staircase traces past it
+            // (#386), in both views.
+            if name == "shade.wgsl" {
+                assert!(source.contains("trace_past_stairs(start, hit, GI_REACH)"));
+                assert!(
+                    source.contains(
+                        "trace_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38).hit.hit"
+                    )
+                );
+            } else {
+                assert!(source.contains("trace_past_stairs(ray, mirror_origin, 3.4e38)"));
+                assert!(source.contains("trace_past_stairs(shadow, hit, 3.4e38).hit.hit"));
+            }
             // The water's colour is the straight-on ray's, from the one function, in both: Primary's
             // `water_pass` and the Reference's first hit.
             let colour = if name == "shade.wgsl" {

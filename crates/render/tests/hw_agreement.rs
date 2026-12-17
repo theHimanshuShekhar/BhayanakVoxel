@@ -421,16 +421,35 @@ fn hardware_and_compute_find_the_same_hits_on_a_small_scene() {
     }
 }
 
+/// What [`place_edit_and_compare`] does to the store.
+enum Edit {
+    /// A block of Stone `n` Voxels each way on the ground at `(x0, z0)`.
+    Block(i32),
+    /// Swap one solid coarse Voxel of a level-1 brick for an air one directly above it, keeping
+    /// the brick's Voxel count (and word length) and growing its tight box: an Edit that writes
+    /// the coarse brick's words in place.
+    Swap,
+}
+
+/// Where the rays that check the backend are cast: down at the horizontal rectangle `x` by `z`
+/// from `from_y`, aimed at height `aim_y`.
+struct RayBox {
+    x: (f64, f64),
+    z: (f64, f64),
+    from_y: f64,
+    aim_y: f64,
+}
+
 /// Builds the rings of a patch of the test Planet around `camera`, builds the hardware backend's
-/// acceleration structures for it, places a block of Stone, `size` Voxels each way, on the ground at
-/// `x, z` (Voxels), and brings the backend up to date as the bench's Edit stress does. Returns the
-/// scene's patch, the update that the backend recorded and how many groups there are in all, after
-/// checking that the hits of the hardware backend and of a fresh compute backend on rays down at the
-/// block are the same. `None` where the adapter has no ray queries.
-fn place_a_block_and_compare(
+/// acceleration structures for it, applies `edit` at `(x0, z0)` (Voxels), and brings the backend
+/// up to date as the bench's Edit stress does. Returns the scene's patch, the update that the
+/// backend recorded and how many groups there are in all, after checking that the hits of the
+/// hardware backend and of a fresh compute backend on rays down at the edit are the same. `None`
+/// where the adapter has no ray queries.
+fn place_edit_and_compare(
     camera: [f64; 3],
     (x0, z0): (i32, i32),
-    size: i32,
+    edit: Edit,
     grouping: Grouping,
 ) -> Option<(render::scene::RingPatch, render::HwUpdate, u32)> {
     let mut store = generate_region(7, BrickCoord([-12, 178, -12]), BrickCoord([12, 193, 12]));
@@ -456,22 +475,73 @@ fn place_a_block_and_compare(
     }
     assert!(total > 1, "the scene has {total} groups");
 
-    // A block of Stone on the ground: higher than the bricks' tight boxes are, so a box that is
-    // not made again is below the block.
     let top = (1400..1650)
         .rev()
         .find(|&y| store.get(VoxelCoord([x0, y, z0])).is_some())
         .expect("ground in the patch");
     let mut changed = std::collections::BTreeSet::new();
-    for x in x0..x0 + size {
-        for y in top + 1..top + 1 + size {
-            for z in z0..z0 + size {
-                let at = VoxelCoord([x, y, z]);
-                store.set(at, Some(STONE));
-                changed.insert(at.brick());
+    let rays_box = match edit {
+        Edit::Block(size) => {
+            // A block of Stone on the ground: higher than the bricks' tight boxes are, so a box
+            // that is not made again is below the block.
+            for x in x0..x0 + size {
+                for y in top + 1..top + 1 + size {
+                    for z in z0..z0 + size {
+                        let at = VoxelCoord([x, y, z]);
+                        store.set(at, Some(STONE));
+                        changed.insert(at.brick());
+                    }
+                }
+            }
+            RayBox {
+                x: (f64::from(x0), f64::from(x0 + size)),
+                z: (f64::from(z0), f64::from(z0 + size)),
+                from_y: f64::from(top + 60),
+                aim_y: f64::from(top) + 1.0 + f64::from(size) / 2.0,
             }
         }
-    }
+        Edit::Swap => {
+            let level1 = VoxelCoord([x0, top, z0]).brick().parent();
+            let brick = store.brick_at(1, level1);
+            // The highest solid coarse Voxel of the brick with air directly above it.
+            let mut spot = None;
+            'search: for z in 0..8u8 {
+                for y in (0..7u8).rev() {
+                    for x in 0..8u8 {
+                        if brick.get([x, y, z]).is_some() && brick.get([x, y + 1, z]).is_none() {
+                            spot = Some((x, y, z));
+                            break 'search;
+                        }
+                    }
+                }
+            }
+            let (lx, ly, lz) = spot.expect("a solid coarse Voxel with air above it");
+            let material = brick.get([lx, ly, lz]).unwrap();
+            let base = [
+                level1.0[0] * 16 + i32::from(lx) * 2,
+                level1.0[1] * 16 + i32::from(ly) * 2,
+                level1.0[2] * 16 + i32::from(lz) * 2,
+            ];
+            for dx in 0..2 {
+                for dy in 0..2 {
+                    for dz in 0..2 {
+                        let at = VoxelCoord([base[0] + dx, base[1] + dy, base[2] + dz]);
+                        let above = VoxelCoord([base[0] + dx, base[1] + 2 + dy, base[2] + dz]);
+                        store.set(at, None);
+                        store.set(above, Some(material));
+                        changed.insert(at.brick());
+                        changed.insert(above.brick());
+                    }
+                }
+            }
+            RayBox {
+                x: (f64::from(base[0]), f64::from(base[0] + 2)),
+                z: (f64::from(base[2]), f64::from(base[2] + 2)),
+                from_y: f64::from(base[1] + 64),
+                aim_y: f64::from(base[1]) + 3.0,
+            }
+        }
+    };
     let changed: Vec<BrickCoord> = changed.into_iter().collect();
     store.refresh_lod(changed.iter().copied());
     let update = scene.update(&store, &changed).unwrap();
@@ -484,19 +554,18 @@ fn place_a_block_and_compare(
     assert_eq!(after.len(), 1, "{after:?}");
     let recorded = after[0].clone();
 
-    // Rays down at the block from above: what they hit is the block, through the old boxes' tops.
+    // Rays down at the edit from above: what they hit is the new matter, through the old boxes.
     let mut rng = Lcg(5);
-    let top = top as f64;
     let rays: Vec<_> = (0..1024)
         .map(|_| {
-            let x = f64::from(x0) + f64::from(rng.next() * size as f32);
-            let z = f64::from(z0) + f64::from(rng.next() * size as f32);
+            let x = rays_box.x.0 + f64::from(rng.next()) * (rays_box.x.1 - rays_box.x.0);
+            let z = rays_box.z.0 + f64::from(rng.next()) * (rays_box.z.1 - rays_box.z.0);
             let from = [
                 x + f64::from(rng.next() - 0.5),
-                top + 60.0,
+                rays_box.from_y,
                 z + f64::from(rng.next() - 0.5),
             ];
-            ray(from, [x, top + 1.0 + f64::from(size) / 2.0, z])
+            ray(from, [x, rays_box.aim_y, z])
         })
         .collect();
     let mut compute = Offscreen::new(8, 8, &scene).unwrap();
@@ -515,7 +584,7 @@ fn place_a_block_and_compare(
         .count();
     assert!(
         b.iter().flatten().count() > 900,
-        "the rays should hit the block"
+        "the rays should hit the new matter"
     );
     assert!(
         differing <= rays.len() / 200,
@@ -531,7 +600,7 @@ fn place_a_block_and_compare(
 fn an_edit_near_the_camera_rebuilds_only_the_groups_it_touched_and_the_hardware_agrees() {
     for grouping in groupings() {
         let Some((_, update, total)) =
-            place_a_block_and_compare([0.0, 1565.0, 0.0], (0, 0), 8, grouping)
+            place_edit_and_compare([0.0, 1565.0, 0.0], (0, 0), Edit::Block(8), grouping)
         else {
             return;
         };
@@ -552,9 +621,12 @@ fn an_edit_near_the_camera_rebuilds_only_the_groups_it_touched_and_the_hardware_
 /// update is `none` and the rays hit the ground under the block.
 #[test]
 fn an_edit_in_place_at_a_coarse_level_makes_its_group_again() {
-    let Some((patch, update, total)) =
-        place_a_block_and_compare([0.0, 1565.0, 0.0], (100, 100), 4, Grouping::default())
-    else {
+    let Some((patch, update, total)) = place_edit_and_compare(
+        [0.0, 1565.0, 0.0],
+        (100, 100),
+        Edit::Swap,
+        Grouping::default(),
+    ) else {
         return;
     };
     assert!(

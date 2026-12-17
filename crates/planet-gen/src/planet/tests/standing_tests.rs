@@ -91,6 +91,32 @@ fn sea_stacks() -> (&'static Spires, &'static Vec<Vec<Spire>>) {
     (kind, groups(kind, 2))
 }
 
+/// A shallow sea on a polar Biome that freezes (its sea ice).
+fn in_polar_shallows(ground: &Ground<'_>, _: &'static str) -> f64 {
+    f64::from(u8::from(
+        ground.texel.family == Family::Ocean
+            && (-120..0).contains(&ground.texel.elevation)
+            && crate::biomes::table().get(ground.texel.biome).sea_ice,
+    ))
+}
+
+fn polar_stacks() -> (&'static Spires, &'static Vec<Vec<Spire>>) {
+    static KIND: OnceLock<Spires> = OnceLock::new();
+    let kind = KIND.get_or_init(|| Spires::sea_stacks().with_rule(in_polar_shallows));
+    (kind, groups(kind, 42))
+}
+
+fn polar_stacks_planet() -> &'static Planet {
+    static PLANET: OnceLock<Planet> = OnceLock::new();
+    PLANET.get_or_init(|| {
+        Planet::from_shared_map(planet().shared_map())
+            .without_plants()
+            .with_formations(vec![Arc::new(
+                Spires::sea_stacks().with_rule(in_polar_shallows),
+            )])
+    })
+}
+
 /// The metres of `voxels`.
 fn m(voxels: f64) -> f64 {
     voxels / VOXELS_PER_METRE
@@ -1313,6 +1339,84 @@ fn sea_stacks_stand_in_the_shallows_beside_a_cliff_coast_and_rise_above_the_wate
         }
     }
     assert!(seen >= 20, "{seen} sea stacks");
+}
+
+#[test]
+fn a_sea_stack_in_a_polar_sea_keeps_its_rock_at_the_coarse_levels() {
+    // #392: the coarse sea-surface rule takes the sea's ice Material only for water and ice
+    // Voxels. A sea stack's rock in a polar sea is an added Formation and keeps its own Material,
+    // even where its coarse Voxel's middle sits below sea level.
+    let (_, groups) = polar_stacks();
+    let planet = polar_stacks_planet();
+    let map = planet.map();
+    let sea = planet.sea_radius();
+    let seed = map.seed();
+    let stacks: Vec<&Spire> = groups.iter().flatten().collect();
+    assert!(!stacks.is_empty(), "no sea stack in a polar sea");
+    let mut rock_voxels = 0;
+    let mut exposed_below_sea = 0;
+    for s in stacks.iter().take(4) {
+        let top: [f64; 3] = std::array::from_fn(|a| s.anchor[a] + s.up[a] * s.height);
+        let low: [f64; 3] = std::array::from_fn(|a| s.anchor[a].min(top[a]) - s.foot - 4.0);
+        let high: [f64; 3] = std::array::from_fn(|a| s.anchor[a].max(top[a]) + s.foot + 4.0);
+        for level in 4..=10 {
+            let size = 1i32 << level;
+            let width = 8 * size;
+            let c0 = low.map(|v| (v / f64::from(width)).floor() as i32);
+            let c1 = high.map(|v| (v / f64::from(width)).floor() as i32);
+            for bx in c0[0]..=c1[0] {
+                for by in c0[1]..=c1[1] {
+                    for bz in c0[2]..=c1[2] {
+                        let coord = BrickCoord([bx, by, bz]);
+                        let brick = planet.coarse_brick(level, coord);
+                        let samples = Samples::new(level, coord);
+                        for z in 0..8u8 {
+                            for y in 0..8u8 {
+                                for x in 0..8u8 {
+                                    let p = samples.at([x, y, z]);
+                                    let size_f = f64::from(size);
+                                    if distance(p) < sea
+                                        && s.covers_sized(seed, p, size_f, &mut None)
+                                    {
+                                        rock_voxels += 1;
+                                        let material = brick.get([x, y, z]);
+                                        assert_ne!(
+                                            material,
+                                            Some(ICE),
+                                            "level {level} {coord:?} {x},{y},{z} took ice on rock"
+                                        );
+                                        assert_ne!(
+                                            material,
+                                            Some(WATER),
+                                            "level {level} {coord:?} {x},{y},{z} took water on rock"
+                                        );
+                                        // A rock Voxel of the stack that is solid below sea level
+                                        // and has air toward the surface is the one the old rule
+                                        // would have turned to ice.
+                                        if let Some(m) = planet.material_sized(p, size_f)
+                                            && m != WATER
+                                            && m != ICE
+                                        {
+                                            let out: [f64; 3] =
+                                                std::array::from_fn(|a| p[a] + s.up[a] * size_f);
+                                            if planet.material_sized(out, size_f).is_none() {
+                                                exposed_below_sea += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(rock_voxels > 0, "no coarse rock Voxel of a polar sea stack");
+    assert!(
+        exposed_below_sea > 0,
+        "no exposed polar sea stack rock below sea level to check"
+    );
 }
 
 #[test]

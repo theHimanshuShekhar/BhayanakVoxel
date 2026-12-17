@@ -197,6 +197,11 @@ fn radiance(
     var mirrored = false;
     var mirror_t = -1.0;
     var mirror_dir = vec3<f32>(0.0, 0.0, 1.0);
+    // The glint scale of the water body whose mirror this ray may be (water.wgsl, #386).
+    var mirror_glint = 1.0;
+    // The water hit whose mirror this ray is and the distance already skipped past staircase steps
+    // before this ray's origin, for comparing and hazing the mirror (#386).
+    var mirror_origin = miss();
     var max_depth = MAX_DEPTH;
     if FAULT == FAULT_FOUR_BOUNCE_CUT {
         max_depth = FAULT_CUT_SURFACES;
@@ -210,12 +215,24 @@ fn radiance(
         max_depth = 1u;
     }
     for (var depth = 0u; depth < max_depth; depth++) {
-        // lighting: Bounce light
-        let hit = trace(ray);
+        var hit: Hit;
+        var trace_skipped = 0.0;
+        if mirrored {
+            // A water mirror that finds its own staircase step traces past it, so a cliff or a fall
+            // behind the step still shows (#386).
+            // lighting: Bounce light
+            let traced = trace_past_stairs(ray, mirror_origin, 3.4e38);
+            hit = traced.hit;
+            ray = traced.ray;
+            trace_skipped = traced.skipped;
+        } else {
+            // lighting: Bounce light
+            hit = trace(ray);
+        }
         if !hit.hit {
             if mirrored {
                 // lighting: Water
-                light += throughput * water_sky(ray.dir, 1.0);
+                light += throughput * water_sky(ray.dir, 1.0, mirror_glint);
             } else if depth == 0u {
                 // lighting: Sky and atmosphere
                 light += throughput * sky(ray.dir);
@@ -228,7 +245,7 @@ fn radiance(
         if depth == 0u {
             first_t = hit.t;
         } else if mirrored {
-            mirror_t = hit.t;
+            mirror_t = trace_skipped + hit.t;
             mirror_dir = ray.dir;
         } else if BOUNCE_HAZE && atmosphere_on() {
             let across = ray.dir - atmo.up.xyz * dot(ray.dir, atmo.up.xyz);
@@ -244,7 +261,7 @@ fn radiance(
         // The normal the surface is shaded with: smooth for the camera's first hit, else the face's.
         var normal = hit.normal;
         if depth == 0u {
-            normal = shading_normal(hit);
+            normal = water_lighting_normal(hit);
         }
         // lighting: Per-Voxel colour variation
         var colour = surface_albedo(hit, FLAT_COLOURS);
@@ -255,18 +272,21 @@ fn radiance(
         // the body's, which is Primary's model's with nothing left out. The sun's and the sky's
         // next-event samples below belong to the body alone, so the mirrored sun is counted once.
         if depth == 0u && is_water(hit.material) {
+            let style = water_style(hit);
             // lighting: Water
-            let water = water_surface(first, hit);
+            let water = water_surface(first, hit, style);
             // The body's albedo is what the straight-on ray sees through it (water.wgsl), as Primary's
             // `water_pass` has it.
             // lighting: Water
-            colour = water_body(water_see_through(first, hit, colour, FLAT_COLOURS), water);
+            colour = water_body(water_see_through(first, hit, colour, FLAT_COLOURS, style), water);
+            mirror_glint = water.glint;
             if hashed_f32(pixel_seed, sample, WATER_COIN_DIM) < water.fresnel {
                 mirrored = true;
+                mirror_origin = hit;
                 // A riser of the sea's staircase mirrors the sky alone, as Primary's does (water.wgsl).
                 if water.riser {
                     // lighting: Water
-                    light += throughput * water_sky(water.reflected, 1.0);
+                    light += throughput * water_sky(water.reflected, 1.0, water.glint);
                     break;
                 }
                 // The mirror goes on past the sun-and-sky-only view's first surface too.
@@ -299,8 +319,23 @@ fn radiance(
         // lighting: Sun and shadows
         let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, group.zw);
         let facing = dot(normal, to_sun);
+        // A water surface's body is lit as its still plane: a shadow ray that finds a step of its
+        // own staircase continues past it, as a mirror does (water.wgsl, #386).
+        let water_first = depth == 0u && is_water(hit.material);
+        let facing_ok = facing > 0.0 && (water_first || dot(hit.normal, to_sun) > 0.0);
+        var blocked = false;
+        if facing_ok && !NO_SHADOW_RAYS {
+            let shadow = leave(ray, hit, to_sun);
+            if water_first {
+                // lighting: Sun and shadows
+                blocked = trace_past_stairs(shadow, hit, 3.4e38).hit.hit;
+            } else {
+                // lighting: Sun and shadows
+                blocked = occluded(shadow, 3.4e38);
+            }
+        }
         // lighting: Sun and shadows
-        if facing > 0.0 && dot(hit.normal, to_sun) > 0.0 && (NO_SHADOW_RAYS || !trace(leave(ray, hit, to_sun)).hit) {
+        if facing_ok && !blocked {
             // lighting: Sun and shadows
             light += throughput * colour * frame.sun_radiance.xyz * (facing / (0.5 * (1.0 + frame.sun.w)));
         }

@@ -168,22 +168,50 @@ fn caves_are_under_land_within_300_m_of_the_ground_and_a_few_metres_across() {
         let up = mouth.map(|c| c / mouth.iter().map(|c| c * c).sum::<f64>().sqrt());
         let top = mouth.iter().map(|c| c * c).sum::<f64>().sqrt();
         // Down from the ground, in steps of a Voxel, to 310 m: the runs of air.
-        let (mut run, mut deepest) = (0, 0.0);
+        let (mut run, mut deepest, mut longest, mut longest_end) = (0, 0.0, 0, 0);
         for k in 0..6_200 {
             let depth = f64::from(k);
             let air = planet().voxel(along(up, top - depth)).is_none();
             if air && k > 0 {
                 run += 1;
                 deepest = depth;
-                widest = widest.max(run);
+                if run > longest {
+                    longest = run;
+                    longest_end = k;
+                }
             } else {
                 run = 0;
             }
         }
         assert!(deepest <= 300.0 * VOXELS_PER_METRE + 2.0, "{deepest}");
+        // A vertical line through a tube of up to 3.6 m radius is at most about 7.2 m of it, and
+        // a few tubes that overlap make a little more. A tube that runs steeply down (a walk
+        // can turn back inward off its cube's boundary radially) can hold a vertical line for
+        // longer than its width; for such a run, measure the width across it at the middle of
+        // the run, along the two horizontal axes.
+        let mut width = longest;
+        if longest > (2.0 * 3.6 * VOXELS_PER_METRE) as i32 {
+            let middle = along(up, top - f64::from(longest_end - longest / 2));
+            let across = |axis: [i32; 3]| {
+                let mut n = 1;
+                for sign in [-1, 1] {
+                    for step in 1..1_500 {
+                        let at = VoxelCoord(std::array::from_fn(|a| {
+                            middle.0[a] + sign * step * axis[a]
+                        }));
+                        if planet().voxel(at).is_none() {
+                            n += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                n
+            };
+            width = across([1, 0, 0]).max(across([0, 0, 1]));
+        }
+        widest = widest.max(width);
     }
-    // A vertical line through a tube of up to 3.6 m radius is at most 7.2 m of it, and a few
-    // tubes that overlap make a little more.
     assert!(widest >= VOXELS_PER_METRE as i32, "{widest}");
     assert!(widest <= (4.0 * 3.6 * VOXELS_PER_METRE) as i32, "{widest}");
 }

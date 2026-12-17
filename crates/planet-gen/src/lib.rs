@@ -61,9 +61,22 @@ pub use caves::Tube;
 /// `biomes.toml`, and nine Materials for them.
 /// 20 stands spires, sea stacks, arches and leaning cliffs on the ground where the Biome rows list
 /// them (#302): added Formations of the #297 interface, and the Spawn is clear of them.
-/// 21 is the Spawn search (#262): the Spawn is a temperate valley with a range in sight, with
+/// 21 gives a coarse exposed sea-surface Voxel the sea's surface Material, ice on a polar sea and
+/// water elsewhere (#392), instead of sparse ice specks where its middle landed within 60 cm of
+/// sea level; level 0 is unchanged. 22 is #413's.
+/// 23 has the river channels' junctions and cliff test of #389 and #334: another channel's floor
+/// is capped against a higher channel's water across its half-width and eased out beyond it at a
+/// slope under 5 (and held across that half-width while the difference exceeds the junction-wall
+/// limit), without raising a channel's own bed above its water away from a fall; the water at a
+/// junction is the higher channel's surface, a junction the cap lets go dry is a fall, and the
+/// fall strength ramps continuously to zero at its range edge; shared-node falls compare
+/// `level_at` at their nearest points; the cut's skirt widens with any levee it cuts through; the
+/// near-sea levee fades at half a metre; a dry lip at a junction step of 2 m or less keeps a
+/// thin wet film so only a real >2 m fall leaves a dry ledge; the river ground and water changed.
+/// 24 is the Spawn search (#262): the Spawn is a temperate valley with a range in sight, with
 /// safety rules and a fallback report, kept in the world map and its cache file.
-pub const GENERATOR_VERSION: u32 = 21;
+pub const GENERATOR_VERSION: u32 = 24;
+
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
