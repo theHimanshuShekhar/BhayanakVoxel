@@ -91,6 +91,9 @@ pub struct Hit {
     /// The water entry of the mixed brick the hit is in, if it has one (`Hit.water` in
     /// `trace.wgsl`; #366). A look only: nothing in the walk reads it.
     pub water: Option<WaterEntry>,
+    /// The level of the walk that found the hit (`Hit.level` in `trace.wgsl`: 0 for level 0's
+    /// Voxels, and for a miss). The smooth normal reads the window at this level (#433).
+    pub level: u32,
 }
 
 /// Brick entries are walked with at most this many steps: a ray crosses at most 3 * 8 - 2.
@@ -156,7 +159,7 @@ fn voxel_at(ray: &Ray, w: &Walk, t: f32) -> [i32; 3] {
     std::array::from_fn(|a| ray.cell[a].wrapping_add((ray.origin[a] + w.d[a] * t).floor() as i32))
 }
 
-fn hit_at(ray: &Ray, t: f32, normal: [i32; 3], voxel: [i32; 3], material: u32) -> Hit {
+fn hit_at(ray: &Ray, t: f32, normal: [i32; 3], voxel: [i32; 3], material: u32, level: u32) -> Hit {
     Hit {
         t,
         position: std::array::from_fn(|a| ray.origin[a] + ray.dir[a] * t),
@@ -164,6 +167,7 @@ fn hit_at(ray: &Ray, t: f32, normal: [i32; 3], voxel: [i32; 3], material: u32) -
         voxel,
         material: material as u16,
         water: None,
+        level,
     }
 }
 
@@ -187,7 +191,7 @@ fn hit_level_voxel(
         n if n > 0 => high[a],
         _ => at[a],
     });
-    hit_at(ray, t, normal, inner, material)
+    hit_at(ray, t, normal, inner, material, level)
 }
 
 fn clamp3(v: [i32; 3], lo: [i32; 3], hi: [i32; 3]) -> [i32; 3] {

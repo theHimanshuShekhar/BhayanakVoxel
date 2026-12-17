@@ -41,7 +41,8 @@ pub const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// that was hit in the last (0 for no hit, else 1 + 2 * axis + 1 if it points along the positive
 /// direction). The normals are along the axes, so a byte holds them exactly. The third is the
 /// water entry of the brick the hit is in (`Hit.water`: `NO_WATER` for none, which is also what a
-/// miss has), which the lit image reads to shade water (#368); the fourth is unused.
+/// miss has), which the lit image reads to shade water (#368); the fourth is the hit's level
+/// (`Hit.level`, 0 for a miss), which the smooth normals read their window at (#433).
 pub const GBUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
 /// Format of what primary visibility writes beside the G-buffer: the absolute Voxel that was hit
@@ -328,8 +329,9 @@ struct FrameUniform {
     look_up: [f32; 4],
     /// The light's palette (see [`Look`]).
     look: LookUniform,
-    /// 1 if natural Materials are shaded with smooth computed normals; the end of the smooth range
-    /// in Voxels and the face normal's weight in it (both an f32's bits); one unused.
+    /// 1 if natural Materials are shaded with smooth computed normals; unused; the weight of the
+    /// face's normal that the smooth normal is kept to the face's side with (an f32's bits); 1 if
+    /// the sky and the air are the atmosphere's (0: the gradient sky).
     flags: [u32; 4],
     /// The frame of Primary's sun samples; whether the view has GI (0 no, 1 yes, 2 Primary's flat
     /// ambient, see [`Tracer::set_flat_ambient`]); 1 if it has emitted light; the number of shadow
@@ -586,6 +588,12 @@ impl Target {
         &self.gbuffer
     }
 
+    /// The smooth normals that the `normals` pass wrote (`NORMALS_FORMAT`): xyz is the normal and
+    /// w is 1 where there was a hit. For tests that check the shipped G-buffer path (#433).
+    pub(crate) fn shading_normals(&self) -> &Plane {
+        &self.normals
+    }
+
     /// The reference path tracer's running mean: one `vec4<f32>` a pixel (the fourth is 1), rows
     /// from the top, at the reference size.
     pub(crate) fn accum(&self) -> &wgpu::Buffer {
@@ -812,8 +820,6 @@ pub struct Tracer {
     stages: Stages,
     /// The time of the last frame of [`Tracer::encode_frame`], for how far the exposure adapts.
     last_frame_at: Option<std::time::Duration>,
-    /// Where the smooth normals end, in Voxels from the camera ([`smooth_end`]).
-    smooth_end: f32,
     upscale: UpscalePass,
     /// Decides what each frame of [`Tracer::encode_frame`] draws.
     still: Still<(View, u64)>,
@@ -1796,7 +1802,6 @@ impl Tracer {
             look: Look::default(),
             stages: Stages::default(),
             last_frame_at: None,
-            smooth_end: smooth_end(scene),
             upscale: UpscalePass::new(device),
             still: Still::new(),
             scene_epoch: 0,
@@ -2402,7 +2407,6 @@ impl Tracer {
         update: &SceneUpdate,
     ) -> Result<()> {
         self.restart_reference();
-        self.smooth_end = smooth_end(scene);
         let emitting = std::time::Instant::now();
         self.update_emitters(device, scene, update);
         self.last_emitters = emitting.elapsed();
@@ -3031,7 +3035,7 @@ impl Tracer {
             },
             flags: [
                 u32::from(self.stages.smooth_normals),
-                self.smooth_end.to_bits(),
+                0,
                 self.stages.normal_bias.weight().to_bits(),
                 u32::from(self.look.atmosphere.is_some()),
             ],
@@ -3987,6 +3991,7 @@ impl Tracer {
                     material: c[2][3] as u16,
                     // A real entry's top byte has its three reserved bits clear, NO_WATER's does not.
                     water: (c[3][0] != u32::MAX).then(|| WaterEntry::unpack(c[3][0])),
+                    level: c[3][2],
                 });
                 (hit, read)
             })
@@ -3997,26 +4002,6 @@ impl Tracer {
 /// The pixels in an image of `size`.
 fn pixels(size: (u32, u32)) -> u64 {
     u64::from(size.0) * u64::from(size.1)
-}
-
-/// How far from the camera the smooth normals reach, in Voxels: 30 m, the prototype's, and no
-/// further than level 0 does.
-pub const SMOOTH_UP_TO: f32 = 600.0;
-
-/// A smoothed hit looks at the Voxels of a cube of 5 round the one in front of its face: its far
-/// corner is at most `|(4, 3, 3)|`, under 6 Voxels, from the point that was hit.
-const SMOOTH_REACH: f32 = 6.0;
-
-/// Where the smooth normals end for `scene`, in Voxels from the camera: [`SMOOTH_UP_TO`], or
-/// where that is more than level 0 holds, the distance that a brick is certain to be level 0's up
-/// to (a level 1 brick is only split while it is nearer than its boundary less the hysteresis,
-/// [`crate::lod::HYSTERESIS`]) less the reach of the window. A scene that is not made of rings has
-/// one level, and no end but 30 m.
-fn smooth_end(scene: &Scene) -> f32 {
-    scene.bands().map_or(SMOOTH_UP_TO, |bands| {
-        let level_0 = bands.floor(1) * (1.0 - crate::lod::HYSTERESIS);
-        SMOOTH_UP_TO.min(level_0 as f32 - SMOOTH_REACH).max(1.0)
-    })
 }
 
 /// The samples one dispatch takes when `samples` are asked for on an image of `size`: at least 1,

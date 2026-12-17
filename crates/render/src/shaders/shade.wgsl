@@ -68,6 +68,7 @@ fn load_hit(pixel: vec2<u32>) -> Hit {
     hit.normal = face_normal(g.y >> 24u);
     hit.voxel = bitcast<vec3<i32>>(s.xyz);
     hit.material = s.w;
+    hit.level = g.w;
     hit.water = select(NO_WATER, g.z, hit.hit);
     return hit;
 }
