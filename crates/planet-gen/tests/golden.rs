@@ -56,7 +56,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 20);
+    assert_eq!(GENERATOR_VERSION, 23);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -299,7 +299,10 @@ fn golden_region_hash() {
 /// level 0 bricks are those of the ground above, and the coarse brick is the one over each.
 /// The Voxels with air beside them take the Material at the ground's surface (#79), so the
 /// bricks over the ground changed with it, from level 4; those of levels 1 to 3 with ground
-/// in them, the sea, the sky and the interior did not.
+/// in them, the sea, the sky and the interior did not. A coarse polar sea surface brick takes the
+/// ice Material (#392, generator 21): on the ground merged with #394's standing Formations, the
+/// polar sea's levels 4 and 8 and the Cold steppe's level 20 brick (whose box spans the polar sea's
+/// surface bricks) moved; level 0 and the rest did not.
 #[rustfmt::skip]
 const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // Cold steppe (it was a Meadow), from 5 cm Voxels up to orbit: a brick is 1.6 km across at level 12, 13 km at
@@ -311,7 +314,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (9, [314836, 603519, -420434], Mixed, 0xb995037671991797),
     (12, [314836, 603519, -420434], Mixed, 0x9dc9d7728c1be901),
     (15, [314836, 603519, -420434], Mixed, 0x02504e9cc0ad99b1),
-    (20, [314836, 603519, -420434], Mixed, 0x2dfd2ef6f151e178),
+    (20, [314836, 603519, -420434], Mixed, 0x625b5a0fdc3f9ca8),
     (24, [314836, 603519, -420434], Air, 0x6ab05ef9aa8b9b25),
     // The other Biomes, the sky above the land, the ocean, a coast and a polar sea.
     (3, [-84701, -796789, 56688], Mixed, 0x033ae8fc604897ce),
@@ -324,8 +327,8 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (10, [-704585, 367558, -91987], Mixed, 0x43b8a7f4784868c9),
     (5, [-472297, 597676, -244375], Mixed, 0xa7812bd1c689f3d1),
     (2, [-29908, 798501, -38746], Mixed, 0xcd2682c2cf3c9871),
-    (4, [-29908, 798501, -38746], Mixed, 0xe7722b37b3569e61),
-    (8, [-29908, 798501, -38746], Mixed, 0xf18b7618cfa2982d),
+    (4, [-29908, 798501, -38746], Mixed, 0xbfbb26e1688a9e59),
+    (8, [-29908, 798501, -38746], Mixed, 0x5daa16a722b9fbc1),
     // Under the caves: a Voxel is a cave at the levels where a tube holds most of it, and not
     // from level 8, so these differ from what the ground makes at levels 1 to 4 and not at 8.
     (2, [160328, 221068, -751960], Mixed, 0xaa222d2f825c907d),
@@ -351,8 +354,10 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (5, [200000, 200000, 200000], Solid, 0xd97e511494bfdb25),
     // The same river and lake from level 3 and level 6, where a coarse Voxel the river crosses
     // takes the water Material (#266): the river is 5 m wide, over 1/8 of a Voxel up to level 9.
+    // The level 6 brick is over the river's wider skirt of generator 21 (#389, #334): its ground
+    // and water at the junction changed, the level 3 brick did not.
     (3, [609260, -510791, -98871], Mixed, 0xde13561ae8b46459),
-    (6, [609260, -510791, -98871], Mixed, 0x6a622c4246cd2b51),
+    (6, [609260, -510791, -98871], Mixed, 0xa61f402e5b4fcb8b),
     (3, [578665, -548821, -75548], Mixed, 0x6163fcba94590be3),
     (6, [578665, -548821, -75548], Mixed, 0xec41e4c523aa2e11),
 ];

@@ -60,8 +60,15 @@ pub struct StreamingBudgets {
     pub frame_cpu_p99_ms: f64,
     /// Holes found by the scene thread's looks, summed: none.
     pub holes: u64,
-    /// The scene the client draws from, at its most: MiB of its buffers in use.
+    /// The scene the client draws from, at its most: MiB of its buffers in use. The scene cannot
+    /// actually grow past about 2 GiB today: wgpu caps a storage buffer binding at 2 GiB - 1, so
+    /// the bricks buffer has to be split into pages first (a ticket for that is being filed).
     pub scene_mib: f64,
+    /// The same for a run on the low-end profile ([`machine::Profile::is_low_end`]): 512 MiB, held
+    /// to instead of [`StreamingBudgets::scene_mib`]. The low-end run holds about 216 MiB today
+    /// (hardware research, PR #428), so 512 MiB catches a regression; its 4 GB VRAM also cannot
+    /// hold a 4 GiB scene beside its framebuffers.
+    pub low_end_scene_mib: f64,
     /// Soft misses under the camera (ADR 0009, #168): the frames, summed over the flight at 2 m,
     /// the flight at 50 m, the vertical take-off and the 180 degree turn, in which the ground
     /// straight below **the frame's camera** is drawn coarser than the speed-scaled bands ask at
@@ -113,6 +120,7 @@ impl Budgets {
                 ("frame_time_p99_ms", s.frame_time_p99_ms),
                 ("frame_cpu_p99_ms", s.frame_cpu_p99_ms),
                 ("scene_mib", s.scene_mib),
+                ("low_end_scene_mib", s.low_end_scene_mib),
                 ("scene_lag_d0_max", s.scene_lag_d0_max),
                 ("spawn_ring_s", s.spawn_ring_s),
                 ("time_to_control_s", s.time_to_control_s),
@@ -219,13 +227,13 @@ mod tests {
         let images = render::clouds::march_image_budget(&profile);
         assert_eq!(mib(images), 128.0);
         assert_eq!(mib(cap), 4096.0);
-        // With the scene's streaming gate (704 MiB in the budgets file), the two are under a
-        // quarter of the 4 GiB the client may allocate.
-        assert!(streaming.scene_mib > 0.0);
+        // With the low-end streaming scene's gate (512 MiB in the budgets file), the two are under
+        // a quarter of the 4 GiB the client may allocate.
+        assert!(streaming.low_end_scene_mib > 0.0);
         assert!(
-            streaming.scene_mib + mib(images) < mib(cap) / 4.0,
-            "scene gate {} MiB + images {} MiB against cap {} MiB",
-            streaming.scene_mib,
+            streaming.low_end_scene_mib + mib(images) < mib(cap) / 4.0,
+            "low-end scene gate {} MiB + images {} MiB against cap {} MiB",
+            streaming.low_end_scene_mib,
             mib(images),
             mib(cap)
         );
@@ -310,7 +318,8 @@ mod tests {
                 frame_time_p99_ms: 16.7,
                 frame_cpu_p99_ms: 8.0,
                 holes: 0,
-                scene_mib: 704.0,
+                scene_mib: 4096.0,
+                low_end_scene_mib: 512.0,
                 camera_soft_miss_frames: 0,
                 scene_lag_d0_max: 8.0,
                 spawn_ring_s: 4.5,
@@ -348,7 +357,7 @@ mod tests {
     #[test]
     fn the_streaming_table_needs_every_key_and_positive_numbers_and_is_optional() {
         let table = |body: &str| format!("[streaming]\n{body}");
-        let all = "frame_time_p99_ms = 16.7\nframe_cpu_p99_ms = 8\nholes = 0\nscene_mib = 512\ncamera_soft_miss_frames = 0\nscene_lag_d0_max = 8\nspawn_ring_s = 2\ntime_to_control_s = 10\nlow_end_time_to_control_s = 20\nlow_end_spawn_ring_s = 18\nsettle_s = 30\ngi_mean_ms = 1.5\ngi_p99_ms = 3\n";
+        let all = "frame_time_p99_ms = 16.7\nframe_cpu_p99_ms = 8\nholes = 0\nscene_mib = 512\nlow_end_scene_mib = 384\ncamera_soft_miss_frames = 0\nscene_lag_d0_max = 8\nspawn_ring_s = 2\ntime_to_control_s = 10\nlow_end_time_to_control_s = 20\nlow_end_spawn_ring_s = 18\nsettle_s = 30\ngi_mean_ms = 1.5\ngi_p99_ms = 3\n";
         let parsed = Budgets::parse(&table(all)).unwrap().streaming.unwrap();
         assert_eq!((parsed.frame_cpu_p99_ms, parsed.holes), (8.0, 0));
         // Without the table there is no gate to hold, which the real-time mode refuses to run on.
@@ -359,6 +368,7 @@ mod tests {
             "frame_cpu_p99_ms",
             "holes",
             "scene_mib",
+            "low_end_scene_mib",
             "camera_soft_miss_frames",
             "scene_lag_d0_max",
             "spawn_ring_s",
@@ -381,6 +391,7 @@ mod tests {
             "frame_time_p99_ms = 0",
             "frame_cpu_p99_ms = -1",
             "scene_mib = nan",
+            "low_end_scene_mib = nan",
             "holes = -1",
             "holes = 0.5",
         ] {

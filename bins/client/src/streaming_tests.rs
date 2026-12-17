@@ -939,8 +939,8 @@ const HELD_FILL_SECS: f64 = 300.0;
 /// at rest is 391 MB (`prefetch-sim`'s `shell_size`). The bands bound the scene whatever the
 /// store holds, and the margins are not drawn, so this is a ceiling on the client, with little
 /// room over what was measured. Raised from 512 to the gate's 704 on 2026-12-11 for the trees of
-/// #205.
-const SCENE_MIB_MOST: f64 = 704.0;
+/// #205, then to 4096 on 2026-12-16 at the user's call: build the scope first, optimise after.
+const SCENE_MIB_MOST: f64 = 4096.0;
 
 impl Held {
     fn assert(&self, what: &str, work: &SceneWork, updates: &Updates) {
@@ -1693,6 +1693,16 @@ fn an_edit_the_frame_after_does_not_wait_for_slow_coarse_levels_and_reads_of_the
     world.worker().slow_coarse(Duration::ZERO);
 }
 
+/// The frame thread waits [`EDIT_WAIT`] for an Edit the scene thread is too busy to pack, and no
+/// more: the thread is stalled 300 ms, and each look returns well before that stall is over.
+///
+/// The loaded spread of the two looks, measured over 20 runs on the 12-thread dev box with 8 CPU
+/// spinners and 4 copies of this test at once: the first look (no wait) took 0.003 to 0.008 ms,
+/// and the second (the `EDIT_WAIT` 4 ms timeout) 4.0 to 7.5 ms. Windows' condition-variable tick
+/// is 15.6 ms, and CI's full real-thread job once overshot the old 30 ms bound (>30 ms in job
+/// 152553024630, no elapsed printed). The bound is 60 ms: eight times the loaded spread and about
+/// twice the CI overshoot, while a fifth of the 300 ms stall, so waiting for the busy scene thread
+/// still fails.
 #[test]
 fn an_edit_the_scene_thread_is_too_busy_to_pack_shows_when_it_has_and_the_frame_does_not_wait() {
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
@@ -1711,7 +1721,11 @@ fn an_edit_the_scene_thread_is_too_busy_to_pack_shows_when_it_has_and_the_frame_
     for _ in 0..2 {
         let looking = Instant::now();
         world.recentre(aim.position).unwrap();
-        assert!(looking.elapsed() < Duration::from_millis(30));
+        let waited = looking.elapsed();
+        assert!(
+            waited < Duration::from_millis(60),
+            "the frame thread waited for the busy scene thread: {waited:?}"
+        );
     }
     assert!((depth(&world) - whole).abs() < 0.5, "not shown yet");
     // It shows once the thread has packed it.
@@ -1849,6 +1863,23 @@ fn a_panic_on_the_scene_thread_is_a_panic_on_the_frame_thread_not_a_wait() {
 /// and paste it. In release each is held to a few milliseconds; a build that is not optimised only
 /// runs it, with a smaller Brush. `-- --nocapture` prints them. The ghost, which is made again
 /// after a click (its plan, and its outline from the masks), is held to the same few milliseconds.
+///
+/// The frames' waits for an Edit can expire under load before the scene thread has packed it, so
+/// the end of each Edit's frames waits for the scene thread: the next camera gap is then measured
+/// on the scene with the previous Edit in it. Twenty loaded runs passed 20 of 20.
+///
+/// In release the click, the store read, the look and the ghost are timed apart into the frame
+/// thread's CPU time and its time asleep waiting (off the CPU and off the run queue, from
+/// `CLOCK_THREAD_CPUTIME_ID` and `/proc/thread-self/schedstat` on Linux, see [`thread_sched`] and
+/// [`elapsed_sched`]): their own work and their waits are both held, and a loaded processor
+/// preempting them reads as runqueue time, which is neither. Measured in release over 20 loaded
+/// runs on the 12-thread dev box (4 copies of this test at once, other agents' tests running):
+/// click CPU 2.9 to 5.4 ms median and 4.2 to 10.5 ms worst, wait 0.1 to 10.1 ms; store CPU 0.05
+/// to 0.10 ms, wait 0.8 to 15.0 ms; look CPU 0.04 to 0.08 ms, wait 0.9 to 4.0 ms; ghost CPU 4.0
+/// to 6.7 ms, wait 0.2 to 4.6 ms. The bounds are click CPU median 8 and worst 15 ms, click wait
+/// 20 ms, store CPU 2 ms and wait 30 ms, look CPU 2 ms and wait 15 ms, ghost CPU and wait 15 ms;
+/// all still catch the 40 ms Edit hitch the test was written for (#156): a 200 ms sleep in the
+/// click fails the wait bound.
 #[test]
 fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_with_every_wait() {
     use crate::tool::Tool;
@@ -1873,9 +1904,10 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
         radius,
         ..Tool::default()
     };
-    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
     // The worst of each, over the Edits, in milliseconds.
-    let (mut store, mut ghost, mut look) = (0f64, 0f64, 0f64);
+    let (mut store_cpu, mut store_wait, mut ghost, mut look_cpu, mut look_wait) =
+        (0f64, 0f64, 0f64, 0f64, 0f64);
+    let (mut click_wait, mut ghost_wait) = (0f64, 0f64);
     let mut shown = 0;
     let mut clicks = Vec::new();
     // The most frames after a click that the ghost took to show.
@@ -1904,9 +1936,12 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
             before.is_some_and(|t| (t - gap).abs() < 3.1),
             "the camera stands {gap} Voxels from the ground before Edit {n}: {before:?}"
         );
+        let sched = thread_sched();
         let started = Instant::now();
         world.edit(&aim, &tool(mode)).unwrap();
-        clicks.push(ms(started));
+        let (_, cpu, wait) = elapsed_sched(started, sched);
+        clicks.push(cpu);
+        click_wait = click_wait.max(wait);
         // The frames after: each reads the store as the character does, makes the ghost of the
         // next click, and looks at the scene, as the frame does, with the time of a frame between.
         // Six frames are timed, and then the frames go on until the ghost is there, up to a
@@ -1916,12 +1951,18 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
             if frame >= 6 && appeared.is_some() {
                 break;
             }
+            let sched = thread_sched();
             let asked = Instant::now();
             drop(world.store());
-            store = store.max(ms(asked));
+            let (_, cpu, wait) = elapsed_sched(asked, sched);
+            store_cpu = store_cpu.max(cpu);
+            store_wait = store_wait.max(wait);
+            let sched = thread_sched();
             let asked = Instant::now();
             world.show_ghost(&aim, &tool(mode));
-            ghost = ghost.max(ms(asked));
+            let (_, cpu, wait) = elapsed_sched(asked, sched);
+            ghost = ghost.max(cpu);
+            ghost_wait = ghost_wait.max(wait);
             // The ghost that counts is the one for the current aim and up to date, not the last.
             if appeared.is_none()
                 && world
@@ -1930,9 +1971,12 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
             {
                 appeared = Some(frame + 1);
             }
+            let sched = thread_sched();
             let asked = Instant::now();
             world.recentre(aim.position).unwrap();
-            look = look.max(ms(asked));
+            let (_, cpu, wait) = elapsed_sched(asked, sched);
+            look_cpu = look_cpu.max(cpu);
+            look_wait = look_wait.max(wait);
             std::thread::sleep(Duration::from_millis(16));
         }
         let appeared = appeared.unwrap_or_else(|| panic!("no ghost after 64 frames (Edit {n})"));
@@ -1943,23 +1987,38 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
             "after Edit {n} the camera is buried (t at most 1) or looks at no ground: {after:?}"
         );
         shown += usize::from(before != after);
+        // Wait for the scene thread to pack this Edit before the next iteration measures the ground
+        // for its camera gap: under load the frames' waits can expire first, and the Edit would then
+        // land in the next `close_to_ground`'s sync and move the ground after the gap was measured.
+        world.sync().unwrap();
     }
     clicks.sort_by(f64::total_cmp);
     let (median, worst) = (clicks[clicks.len() / 2], clicks[clicks.len() - 1]);
     eprintln!(
-        "frame thread, 8 Edits of a cube of {radius}, in ms: click median {median:.2} worst \
-         {worst:.2}; the worst read of the store {store:.2}, look at the scene (the wait for the \
-         Edit, and the paste) {look:.2}, ghost made after a click {ghost:.2}, shown at the \
-         latest {latest} frames after it"
+        "frame thread, 8 Edits of a cube of {radius}, in ms: click CPU median {median:.2} worst \
+         {worst:.2}, wait {click_wait:.2}; store CPU {store_cpu:.2} wait {store_wait:.2}, look \
+         CPU {look_cpu:.2} wait {look_wait:.2}, ghost CPU made after a click {ghost:.2}, wait \
+         {ghost_wait:.2}, shown at the latest {latest} frames after it"
     );
     assert!(shown >= 6, "the Edits show: {shown} of 8");
     if release {
         // The click is the plan, which reads bricks the generator makes the first time (the worst
         // click), and the write. The store is not held for more than a step of the coarse levels,
         // and the looks wait for the Edit's pack for a few milliseconds at the most.
-        assert!(median < 5.0 && worst < 12.0, "a hitch in the click");
-        assert!(store < 2.0 && look < 6.0, "a wait: {store} and {look}");
-        assert!(ghost < 10.0, "the ghost: {ghost}");
+        assert!(median < 8.0 && worst < 15.0, "a hitch in the click");
+        assert!(click_wait < 20.0, "the click waited: {click_wait}");
+        assert!(
+            store_cpu < 2.0 && store_wait < 30.0,
+            "the store: {store_cpu} cpu, {store_wait} waited"
+        );
+        assert!(
+            look_cpu < 2.0 && look_wait < 15.0,
+            "the look: {look_cpu} cpu, {look_wait} waited"
+        );
+        assert!(
+            ghost < 15.0 && ghost_wait < 15.0,
+            "the ghost: {ghost} and {ghost_wait}"
+        );
     }
 }
 
@@ -3711,17 +3770,72 @@ fn the_horizon_cap_is_in_force_in_the_capped_world_and_draws_fewer_bricks() {
     assert!(with < without, "{with} {without}");
 }
 
-/// The time this thread has been on a CPU, where the system says (Linux), else the wall clock:
-/// a round that is timed with it is not made longer by the machine being busy with other things.
-fn thread_time() -> Duration {
+/// The time this thread has been on a CPU, where Linux has `CLOCK_THREAD_CPUTIME_ID`, else the
+/// wall clock: a round that is timed with it is not made longer by the machine being busy.
+fn thread_cpu_time() -> Option<Duration> {
     #[cfg(target_os = "linux")]
-    if let Ok(stat) = std::fs::read_to_string("/proc/thread-self/schedstat")
-        && let Some(ns) = stat.split_whitespace().next().and_then(|n| n.parse().ok())
     {
-        return Duration::from_nanos(ns);
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `CLOCK_THREAD_CPUTIME_ID` is a valid clock and `ts` is a valid timespec.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0
+            && ts.tv_sec >= 0
+            && ts.tv_nsec >= 0
+        {
+            return Some(Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32));
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+fn thread_time() -> Duration {
+    if let Some(cpu) = thread_cpu_time() {
+        return cpu;
     }
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed()
+}
+
+/// The thread's time on the CPU (`CLOCK_THREAD_CPUTIME_ID`) and its time runnable waiting for a
+/// CPU (schedstat's second field), where Linux has them; `None` elsewhere.
+fn thread_sched() -> Option<(Duration, Duration)> {
+    #[cfg(target_os = "linux")]
+    {
+        let cpu = thread_cpu_time()?;
+        let stat = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+        let runqueue = stat.split_whitespace().nth(1)?.parse().ok()?;
+        Some((cpu, Duration::from_nanos(runqueue)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// The wall, CPU and wait time of an operation in milliseconds. The wait is the time the thread
+/// was off the CPU and not on the run queue (asleep or blocked), on Linux; elsewhere CPU is the
+/// wall time and the wait is zero.
+fn elapsed_sched(started: Instant, before: Option<(Duration, Duration)>) -> (f64, f64, f64) {
+    let wall = started.elapsed();
+    match (before, thread_sched()) {
+        (Some((cpu0, run0)), Some((cpu1, run1))) => {
+            let cpu = cpu1.saturating_sub(cpu0);
+            let runqueue = run1.saturating_sub(run0);
+            let wait = wall.saturating_sub(cpu).saturating_sub(runqueue);
+            let ms = |d: Duration| d.as_secs_f64() * 1e3;
+            (ms(wall), ms(cpu), ms(wait))
+        }
+        _ => {
+            let wall_ms = wall.as_secs_f64() * 1e3;
+            (wall_ms, wall_ms, 0.0)
+        }
+    }
 }
 
 #[test]
@@ -5934,15 +6048,16 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 
 /// What the stepped run draws at `place` at the floor and at the ceiling, pinned: a change of one
 /// of these is a change of what is made and drawn beside water, and is made on purpose (with the
-/// stepped streaming golden, `docs/agents/benchmarking.md`).
+/// stepped streaming golden, `docs/agents/benchmarking.md`). Remade for generator 21 (#389, #334):
+/// the river ground and its junctions changed the river sets; the lake and sea sets did not move.
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
-        (Place::Lake, 2) => 7075153703874230130,
-        (Place::Lake, 8) => 4783677602981163989,
-        (Place::River, 2) => 13342142780175503732,
-        (Place::River, 8) => 17309035076208726189,
-        (Place::Sea, 2) => 379501700557840531,
-        (Place::Sea, 8) => 1509142930769432675,
+        (Place::Lake, 2) => 4815074429936854025,
+        (Place::Lake, 8) => 3965671825389882042,
+        (Place::River, 2) => 17529770235660245081,
+        (Place::River, 8) => 7749559925358149788,
+        (Place::Sea, 2) => 15929596641674832547,
+        (Place::Sea, 8) => 279579832074759143,
         _ => unreachable!("{place:?} {metres}"),
     }
 }

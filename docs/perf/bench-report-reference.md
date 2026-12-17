@@ -71,7 +71,7 @@ The client and the bench size their threads and memory from the machine (`crates
 bigger machine, put `--profile low-end` before the subcommand (or set `BHAYANAK_PROFILE=low-end`):
 4 threads, 5 GiB of free memory (the 8 GB machine's: Windows at idle leaves 4.5 to 5), 4 GB of
 video memory (the cap the client measures and gates its own GPU memory against, `gpu.memory_cap_mib`;
-the cloud march's images and the scene's 704 MiB gate are sized under it) and no ray queries (the
+the cloud march's images and the low-end scene's 512 MiB gate are sized under it) and no ray queries (the
 compute tracer), the
 GTX 1650 / RX 570 class that the project's low end is. The process is **pinned to 4 logical processors**, so
 that its threads, not only the work's, compete for 4 as on that machine (on Windows every thread; on

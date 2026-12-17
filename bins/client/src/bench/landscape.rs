@@ -230,14 +230,18 @@ fn read_png(path: &Path) -> Image {
     }
 }
 
-/// How many different colours there are in `rgba`, with each channel taken to 16 levels, of those
-/// that are at least 1% of its pixels.
-fn tones(rgba: &[u8]) -> usize {
+/// How many different colours there are in the box of `image`, with each channel taken to 16 levels,
+/// of those that are at least 1% of its pixels.
+fn tones(image: &Image, (x0, x1, y0, y1): (u32, u32, u32, u32)) -> usize {
     let mut counts = std::collections::HashMap::<[u8; 3], usize>::new();
-    for p in rgba.chunks(4) {
-        *counts.entry([p[0] >> 4, p[1] >> 4, p[2] >> 4]).or_default() += 1;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = ((y * image.width + x) * 4) as usize;
+            let p = &image.rgba[i..i + 3];
+            *counts.entry([p[0] >> 4, p[1] >> 4, p[2] >> 4]).or_default() += 1;
+        }
     }
-    let pixels = rgba.len() / 4;
+    let pixels = ((x1 - x0) * (y1 - y0)) as usize;
     counts.values().filter(|&&c| c * 100 >= pixels).count()
 }
 
@@ -257,15 +261,15 @@ fn mse(a: &Image, b: &Image) -> f64 {
     sum as f64 / f64::from(3 * a.width * a.height)
 }
 
-/// The most that the far sea's rows may alternate, in levels of luminance (0 to 255): a smooth sea has
-/// less than one, and the staircase of the sea's coarse Voxels, whose treads and risers mirrored two
-/// skies, had about twenty-six (#369).
+/// The most that the far sea's rows may alternate, in levels of luminance (0 to 255): a smooth or
+/// frozen sea (each row averaged across its columns first) is under one, and the staircase of the
+/// sea's coarse Voxels, whose treads and risers mirrored two skies, had about ten (#369, #392).
 const SEA_STRIPES_MAX: f64 = 3.0;
 
 /// How much the sea alternates from one row to the next in the 20 km view, where it fills the corner
-/// at the lower left: the mean of the absolute second difference of the luminance down the columns
-/// 100 to 119 from row 262 to 287 (a smooth gradient's is near 0, stripes of two rows' period are
-/// twice their height).
+/// at the lower left: the mean of the absolute second difference of the row means of luminance over
+/// the columns 100 to 119 from row 262 to 287 (a smooth gradient's is near 0, stripes of two rows'
+/// period are twice their height; averaging across the row cancels single-Voxel ice variation).
 fn sea_stripes(image: &Image) -> f64 {
     let luma = |x: u32, y: u32| {
         let i = ((y * image.width + x) * 4) as usize;
@@ -274,16 +278,61 @@ fn sea_stripes(image: &Image) -> f64 {
             + f64::from(image.rgba[i + 2]))
             / 10.0
     };
+    let means: Vec<f64> = (262..=287)
+        .map(|y| (100..120).map(|x| luma(x, y)).sum::<f64>() / 20.0)
+        .collect();
     let mut sum = 0.0;
-    let mut count = 0.0;
-    for x in 100..120 {
-        for y in 262..286 {
-            sum += (luma(x, y) - 2.0 * luma(x, y + 1) + luma(x, y + 2)).abs();
-            count += 1.0;
+    for y in 0..means.len() - 2 {
+        sum += (means[y] - 2.0 * means[y + 1] + means[y + 2]).abs();
+    }
+    sum / (means.len() - 2) as f64
+}
+
+/// Boxes of open sea in the far view: `(x0, x1, y0, y1)`, clear of the sky, the limb and land, where
+/// the polar sea's coarse voxels showed as isolated bright ice specks (20 km) and dotted arcs along
+/// the coarse sea terraces (500 m) (#392).
+const FAR_SEA_BOXES: [(&str, u32, u32, u32, u32); 2] =
+    [("500m", 180, 330, 155, 175), ("20km", 180, 340, 210, 260)];
+
+/// How many pixels in the box stand `contrast` levels of luminance above every one of their eight
+/// neighbours: isolated bright specks, not smooth shading or a ridge.
+fn isolated_bright(image: &Image, (x0, x1, y0, y1): (u32, u32, u32, u32), contrast: f64) -> usize {
+    let luma = |x: u32, y: u32| {
+        let i = ((y * image.width + x) * 4) as usize;
+        (3.0 * f64::from(image.rgba[i])
+            + 6.0 * f64::from(image.rgba[i + 1])
+            + f64::from(image.rgba[i + 2]))
+            / 10.0
+    };
+    let mut count = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let centre = luma(x, y);
+            let brightest = [
+                (x - 1, y - 1),
+                (x, y - 1),
+                (x + 1, y - 1),
+                (x - 1, y),
+                (x + 1, y),
+                (x - 1, y + 1),
+                (x, y + 1),
+                (x + 1, y + 1),
+            ]
+            .into_iter()
+            .map(|(nx, ny)| luma(nx, ny))
+            .fold(f64::MIN, f64::max);
+            if centre - brightest > contrast {
+                count += 1;
+            }
         }
     }
-    sum / count
+    count
 }
+
+/// The most isolated bright pixels over open sea that either far view may show (#392): the sea's
+/// own shading is smooth, and the polar sea's coarse ice was specks on the 20 km view and arcs of
+/// them on the 500 m view.
+const FAR_SEA_SPECKS_MAX: usize = 0;
 
 #[test]
 fn the_landscape_from_the_ground_500_m_and_20_km_matches_the_approved_images() {
@@ -314,8 +363,15 @@ fn the_landscape_from_the_ground_500_m_and_20_km_matches_the_approved_images() {
         );
         // The ground has relief and more than one kind of ground in it: the lower half of the view,
         // which is ground, has at least five different tones (the share of the sun on the faces
-        // that the ground's steps show, and its Materials), at 16 levels a channel.
-        let tones = tones(&image.rgba[image.rgba.len() / 2..]);
+        // that the ground's steps show, and its Materials), at 16 levels a channel. The 20 km view
+        // is mostly the polar sea's uniform ice sheet (#392), so its land box is the corner where
+        // the land shows.
+        let region = if *name == "20km" {
+            (408, 432, 280, 288)
+        } else {
+            (0, image.width, image.height / 2, image.height)
+        };
+        let tones = tones(image, region);
         assert!(tones >= 5, "{name}: {tones} tones in the ground");
         if *name == "20km" {
             let stripe = sea_stripes(image);
@@ -323,6 +379,18 @@ fn the_landscape_from_the_ground_500_m_and_20_km_matches_the_approved_images() {
                 stripe < SEA_STRIPES_MAX,
                 "the far sea has stripes: {stripe:.1} levels of row-to-row alternation (limit {SEA_STRIPES_MAX})"
             );
+        }
+        for &(view, x0, x1, y0, y1) in &FAR_SEA_BOXES {
+            if *name == view {
+                let specks = isolated_bright(image, (x0, x1, y0, y1), 15.0);
+                if specks > FAR_SEA_SPECKS_MAX {
+                    std::fs::create_dir_all(&out).unwrap();
+                    write_png(&out.join(format!("{name}.png")), image).unwrap();
+                    failures.push(format!(
+                        "{name}: {specks} isolated bright pixels over open sea (limit {FAR_SEA_SPECKS_MAX})"
+                    ));
+                }
+            }
         }
         let error = mse(image, &read_png(&path));
         if error > MAX_MSE {

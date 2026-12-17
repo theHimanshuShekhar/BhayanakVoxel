@@ -52,8 +52,21 @@ pub use crystals::{
 
 use brick_store::{
     BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VOXELS_PER_METRE, VoxelCoord,
-    WaterEntry,
+    VoxelMask, WaterEntry,
 };
+
+/// Adds Voxel `at` (its index in the brick) to `material`'s mask in `masks`, keeping the
+/// Materials in first-use order so that filling them preserves the brick's palette order.
+fn add_mask(masks: &mut Vec<(Material, VoxelMask)>, at: usize, material: Material) {
+    let mask = match masks.iter_mut().find(|(m, _)| *m == material) {
+        Some((_, mask)) => mask,
+        None => {
+            masks.push((material, [0; 8]));
+            &mut masks.last_mut().expect("just pushed").1
+        }
+    };
+    mask[at / 64] |= 1 << (at % 64);
+}
 
 pub use crate::SOIL;
 use crate::biomes::{self, BiomeId};
@@ -1043,9 +1056,13 @@ impl Planet {
                 if (low >= 0.0 || near >= sea) && near > sea + river_water + SLACK {
                     return Brick::AIR;
                 }
-                // All water, unless it reaches the ice on a polar sea.
+                // All water, unless it reaches the ice on a polar sea. A coarse brick near the
+                // surface can have all its sample points below the ice yet still be the exposed
+                // top of the sea, so leave it to `expose` (#392); at level 0 `margin` is 0 and
+                // the rule is unchanged.
+                let margin = samples.size - 1.0;
                 if far < sea
-                    && (far < sea - ICE_THICKNESS
+                    && (far + margin < sea - ICE_THICKNESS
                         || self.map.ground_over(&corners).is_some_and(|set| {
                             set.biomes()
                                 .iter()
@@ -1189,17 +1206,42 @@ impl Planet {
             Some(material) if voxels.iter().all(|&v| v == Some(material)) => Brick::solid(material),
             None if voxels.iter().all(Option::is_none) => Brick::AIR,
             _ => {
-                let mut brick = Brick::AIR;
+                let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
                 for (i, &voxel) in voxels.iter().enumerate() {
-                    brick.set([(i & 7) as u8, (i >> 3 & 7) as u8, (i >> 6) as u8], voxel);
+                    if let Some(material) = voxel {
+                        add_mask(&mut masks, i, material);
+                    }
                 }
-                brick
+                Brick::from_masks(&masks)
             }
         };
         if samples.size > 1.0
             && let Some(floor) = self.air_floor(samples, cache.current_near())
         {
-            self.expose(samples, floor, &mut brick, &mut cache);
+            // A sea-surface Voxel takes the sea's ice Material only over a polar sea (#392): warm
+            // seas have only water there, so they keep main's cost and bytes. `ground_bounds`
+            // usually asks the map for the Biomes already; a brick across a coast that it left to
+            // the point path is asked here, and a brick too large for the map's `ground_over`
+            // (the very coarse levels) takes the sea branch so the point's own Biome decides.
+            // Only water and ice Voxels take the sea branch: a sea stack's rock in a polar sea
+            // keeps its own Material (#392 with #302).
+            let (near, far) = samples.radii();
+            let spans_sea = near < self.shape.sea && far + samples.size >= self.shape.sea;
+            let over = match layers.get() {
+                Some(set) => *set,
+                None if spans_sea => {
+                    let corners: [[f64; 3]; 8] =
+                        std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
+                    self.map.ground_over(&corners)
+                }
+                None => None,
+            };
+            let sea_ice = over.map_or(spans_sea, |set| {
+                set.biomes()
+                    .iter()
+                    .any(|&id| biomes::table().get(id).sea_ice)
+            });
+            self.expose(samples, floor, &mut brick, &mut cache, sea_ice);
         }
         if !carvers.is_empty() {
             self.carve(samples, carvers, &mut brick);
@@ -1265,31 +1307,43 @@ impl Planet {
     fn carve(&self, samples: &Samples, carvers: &[Carver], brick: &mut Brick) {
         let half = (samples.size - 1.0) / 2.0;
         let mut cache = None;
+        let solid = brick.solid_mask();
+        let mut clear = [0u64; 8];
         for z in 0..8 {
             for y in 0..8 {
                 for x in 0..8 {
-                    let local = [x, y, z];
-                    if brick.get(local).is_some()
-                        && self.carved(samples.at(local), half, carvers, &mut cache)
+                    let at = usize::from(x) | usize::from(y) << 3 | usize::from(z) << 6;
+                    if solid[at / 64] >> (at % 64) & 1 != 0
+                        && self.carved(samples.at([x, y, z]), half, carvers, &mut cache)
                     {
-                        brick.set(local, None);
+                        clear[at / 64] |= 1 << (at % 64);
                     }
                 }
             }
         }
+        brick.clear(&clear);
     }
 
     /// Gives the Voxels of `brick`, sampled at `samples`, that are exposed the Material at the
     /// ground's surface within them (see [`Planet::evaluate`]). `floor` is the [`Planet::air_floor`].
-    fn expose(&self, samples: &Samples, floor: f64, brick: &mut Brick, cache: &mut detail::Cache) {
+    fn expose(
+        &self,
+        samples: &Samples,
+        floor: f64,
+        brick: &mut Brick,
+        cache: &mut detail::Cache,
+        sea_ice: bool,
+    ) {
         let size = samples.size;
         // Solidity as sampled, which the Materials set below leave as it is.
-        let solid = brick.clone();
+        let solid = brick.solid_mask();
+        let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
         for z in 0..8 {
             for y in 0..8 {
                 for x in 0..8 {
                     let local = [x, y, z];
-                    if solid.get(local).is_none() {
+                    let at = usize::from(x) | usize::from(y) << 3 | usize::from(z) << 6;
+                    if solid[at / 64] >> (at % 64) & 1 == 0 {
                         continue;
                     }
                     let point = samples.at(local);
@@ -1303,7 +1357,11 @@ impl Planet {
                         next[face / 2] += step;
                         match next[face / 2] {
                             // Within the brick, as sampled.
-                            0..8 => solid.get(next.map(|c| c as u8)).is_none(),
+                            0..8 => {
+                                let next = next.map(|c| c as usize);
+                                let bit = next[0] | next[1] << 3 | next[2] << 6;
+                                solid[bit / 64] >> (bit % 64) & 1 == 0
+                            }
                             // In the next brick over.
                             _ => {
                                 let mut beside = point;
@@ -1312,25 +1370,38 @@ impl Planet {
                             }
                         }
                     });
-                    if exposed && let Some(surface) = self.top_within(point, size, cache) {
-                        brick.set(local, Some(surface));
+                    if exposed
+                        && let Some(surface) = self.top_within(
+                            point,
+                            size,
+                            cache,
+                            sea_ice
+                                && matches!(brick.get(local), Some(m) if m == WATER || m == ICE),
+                        )
+                    {
+                        let at = usize::from(x) | usize::from(y) << 3 | usize::from(z) << 6;
+                        add_mask(&mut masks, at, surface);
                     }
                 }
             }
         }
+        brick.fill_masks(&masks);
     }
 
-    /// The Material at the top of a Voxel whose middle at `point` is below the ground, which is
-    /// what is seen of it from above: the Voxel is `size` Voxels wide, and reaches half of that
-    /// towards the sky along the way the ground faces, which is away from the centre. That is
-    /// half its width only if it faces along an axis, and up to sqrt(3) times more across the
-    /// corner of a cube. If it reaches into the air, the top is the surface: the ground's, or the
-    /// sea's if the ground is under it. `None` if the middle is not below the ground.
+    /// The Material at the top of a Voxel whose middle at `point` is below the ground or below the
+    /// sea's surface, which is what is seen of it from above: the Voxel is `size` Voxels wide, and
+    /// reaches half of that towards the sky along the way the ground faces, which is away from the
+    /// centre. That is half its width only if it faces along an axis, and up to sqrt(3) times more
+    /// across the corner of a cube. If it reaches into the air, the top is the surface: the
+    /// ground's, or the sea's if the ground is under it (and over a polar sea a coarse Voxel takes
+    /// the sea surface's ice Material even where its top face sits below the sea's surface, #392).
+    /// `None` if the middle is not below the ground and not below the sea, or not over a polar sea.
     fn top_within(
         &self,
         point: [f64; 3],
         size: f64,
         cache: &mut detail::Cache,
+        sea_ice: bool,
     ) -> Option<Material> {
         let radius = distance(point);
         if radius == 0.0 {
@@ -1340,7 +1411,8 @@ impl Planet {
         let sea = self.shape.sea;
         let ground =
             sea + fields.elevation + self.relief_at(point, radius, fields, size, cache).offset;
-        if ground <= radius {
+        let below_ground = ground > radius;
+        if !below_ground && (!sea_ice || radius >= sea) {
             return None;
         }
         let lean = (point[0].abs() + point[1].abs() + point[2].abs()) / radius;
@@ -1348,9 +1420,14 @@ impl Planet {
         let on_axis = |r: f64| point.map(|c| c * r / radius);
         let top = on_axis(radius + size / 2.0 * lean);
         // In the air, a little below the highest ground or sea there.
-        let surface = self
-            .ground_at(top, size, cache)
-            .or_else(|| self.ground_at(on_axis(ground.max(sea) - 0.5), size, cache))?;
+        let surface = if below_ground {
+            self.ground_at(top, size, cache)
+                .or_else(|| self.ground_at(on_axis(ground.max(sea) - 0.5), size, cache))?
+        } else {
+            // The middle is in a polar sea: the top of the Voxel is the sea's surface, a little
+            // below it, whether or not the Voxel's top face is above the water.
+            self.ground_at(on_axis(sea - 0.5), size, cache)?
+        };
         // A coarse Voxel that a river crosses takes the water Material, and its shape does not
         // change (#266, ADR 0002).
         let tinted = cache
@@ -3470,6 +3547,77 @@ mod tests {
                 ground_there += usize::from(made.get(local).is_some());
             }
             assert!(ground_there > 0, "level {level}");
+        }
+    }
+
+    #[test]
+    fn a_polar_sea_surface_level_zero_brick_is_byte_identical() {
+        // The coarse sea-surface rule (#392) is only for levels above 0: a level-0 polar sea
+        // surface brick keeps the hash it had on main before the change.
+        let d = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
+        let coord = along(d, planet().sea_radius()).brick();
+        let brick = planet().brick(coord);
+        assert_eq!(brick.content_hash(), 0xc0dc_476b_5a1d_1ee9);
+    }
+
+    /// The Material of the topmost solid Voxel around sea level along `direction`, at `level`.
+    fn top_of_the_sea(direction: [f64; 3], level: usize) -> Option<Material> {
+        let size = 1i32 << level;
+        let size_f = f64::from(size);
+        let mut h = 3.0 * size_f;
+        while h > -3.0 * size_f {
+            let at = along(direction, planet().sea_radius() + h);
+            let voxel = at.0.map(|c| c.div_euclid(size));
+            let brick = BrickCoord(voxel.map(|v| v.div_euclid(8)));
+            let local = voxel.map(|v| v.rem_euclid(8) as u8);
+            if let Some(material) = planet().coarse_brick(level, brick).get(local) {
+                return Some(material);
+            }
+            h -= size_f / 16.0;
+        }
+        None
+    }
+
+    #[test]
+    fn a_coarse_polar_sea_surface_is_ice_at_every_level() {
+        // A coarse sea-surface Voxel takes the sea's surface Material (#392): ice on a polar sea
+        // and water elsewhere, not sparse ice specks where a Voxel's middle happens to land within
+        // 60 cm of sea level.
+        let frozen = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
+        let warm = find(|t| t.biome == named("Warm shelf") && t.elevation < -120);
+        for level in 1..=8 {
+            assert_eq!(
+                top_of_the_sea(frozen, level),
+                Some(ICE),
+                "frozen level {level}"
+            );
+            assert_eq!(
+                top_of_the_sea(warm, level),
+                Some(WATER),
+                "warm level {level}"
+            );
+        }
+        // The same bricks, hash for hash, at one, four and every thread.
+        let mut coords = Vec::new();
+        for level in 1..=8 {
+            let across = 8 * (1i32 << level);
+            for direction in [frozen, warm] {
+                let base = along(direction, planet().sea_radius())
+                    .0
+                    .map(|c| c.div_euclid(across));
+                for dy in -1..=1 {
+                    coords.push((level, BrickCoord([base[0], base[1] + dy, base[2]])));
+                }
+            }
+        }
+        let hashes = |threads: usize| {
+            machine::par_map(&coords, 4, threads, |&(level, coord)| {
+                planet().coarse_brick(level, coord).content_hash()
+            })
+        };
+        let alone = hashes(1);
+        for threads in [4, machine::threads()] {
+            assert_eq!(hashes(threads), alone, "{threads} threads");
         }
     }
 
