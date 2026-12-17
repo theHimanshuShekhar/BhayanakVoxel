@@ -2,36 +2,57 @@
 # `ground half-fade` is the distance along a horizontal ray at the ground at which the extra haze has optical depth ln 2.
 
 [00-today] today: 1/160 m uniform at noon, fades to sky
-      night -8: haze_per_metre 3.333333e-3, half-fade 207.9 m, layer height 0 m, far cool 0.00
-        dusk 0: haze_per_metre 3.448276e-3, half-fade 201.0 m, layer height 0 m, far cool 0.00
-        hero 8: haze_per_metre 3.703704e-3, half-fade 187.1 m, layer height 0 m, far cool 0.00
-  afternoon 28: haze_per_metre 5.000000e-3, half-fade 138.6 m, layer height 0 m, far cool 0.00
-     midday 60: haze_per_metre 6.250000e-3, half-fade 110.9 m, layer height 0 m, far cool 0.00
+      night -8: haze_per_metre 3.333333e-3, half-fade 207.9 m, visibility 207.9 m, layer height 0 m, far cool 0.00, far chroma [1.00, 1.00, 1.00]
+        dusk 0: haze_per_metre 3.448276e-3, half-fade 201.0 m, visibility 201.0 m, layer height 0 m, far cool 0.00, far chroma [1.00, 1.00, 1.00]
+        hero 8: haze_per_metre 3.703704e-3, half-fade 187.1 m, visibility 187.1 m, layer height 0 m, far cool 0.00, far chroma [1.00, 1.00, 1.00]
+  afternoon 28: haze_per_metre 5.000000e-3, half-fade 138.6 m, visibility 138.6 m, layer height 0 m, far cool 0.00, far chroma [1.00, 1.00, 1.00]
+     midday 60: haze_per_metre 6.250000e-3, half-fade 110.9 m, visibility 110.9 m, layer height 0 m, far cool 0.00, far chroma [1.00, 1.00, 1.00]
 
 [01-a-15km-1km-cool45] A: 15 km, layer 1 km, far cool 0.45
-      night -8: haze_per_metre 4.164572e-5, half-fade 20250.0 m, layer height 1000 m, far cool 0.45
-        dusk 0: haze_per_metre 4.268330e-5, half-fade 19500.0 m, layer height 1000 m, far cool 0.45
-        hero 8: haze_per_metre 4.508783e-5, half-fade 18000.0 m, layer height 1000 m, far cool 0.45
-  afternoon 28: haze_per_metre 4.869844e-5, half-fade 16200.0 m, layer height 1000 m, far cool 0.45
-     midday 60: haze_per_metre 5.167701e-5, half-fade 15000.0 m, layer height 1000 m, far cool 0.45
+      night -8: haze_per_metre 4.164572e-5, half-fade 20250.0 m, visibility 20250.0 m, layer height 1000 m, far cool 0.45, far chroma [0.86, 1.00, 1.42]
+        dusk 0: haze_per_metre 4.268330e-5, half-fade 19500.0 m, visibility 19500.0 m, layer height 1000 m, far cool 0.45, far chroma [0.86, 1.00, 1.42]
+        hero 8: haze_per_metre 4.508783e-5, half-fade 18000.0 m, visibility 18000.0 m, layer height 1000 m, far cool 0.45, far chroma [0.86, 1.00, 1.42]
+  afternoon 28: haze_per_metre 4.869844e-5, half-fade 16200.0 m, visibility 16200.0 m, layer height 1000 m, far cool 0.45, far chroma [0.86, 1.00, 1.42]
+     midday 60: haze_per_metre 5.167701e-5, half-fade 15000.0 m, visibility 15000.0 m, layer height 1000 m, far cool 0.45, far chroma [0.86, 1.00, 1.42]
 
 [02-b-15km-05km-cool75] B: 15 km, layer 0.5 km, far cool 0.75
-      night -8: haze_per_metre 4.909328e-5, half-fade 20250.0 m, layer height 500 m, far cool 0.75
-        dusk 0: haze_per_metre 4.986425e-5, half-fade 19500.0 m, layer height 500 m, far cool 0.75
-        hero 8: haze_per_metre 5.172607e-5, half-fade 18000.0 m, layer height 500 m, far cool 0.75
-  afternoon 28: haze_per_metre 5.467309e-5, half-fade 16200.0 m, layer height 500 m, far cool 0.75
-     midday 60: haze_per_metre 5.720451e-5, half-fade 15000.0 m, layer height 500 m, far cool 0.75
+      night -8: haze_per_metre 4.909328e-5, half-fade 20250.0 m, visibility 20250.0 m, layer height 500 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+        dusk 0: haze_per_metre 4.986425e-5, half-fade 19500.0 m, visibility 19500.0 m, layer height 500 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+        hero 8: haze_per_metre 5.172607e-5, half-fade 18000.0 m, visibility 18000.0 m, layer height 500 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+  afternoon 28: haze_per_metre 5.467309e-5, half-fade 16200.0 m, visibility 16200.0 m, layer height 500 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+     midday 60: haze_per_metre 5.720451e-5, half-fade 15000.0 m, visibility 15000.0 m, layer height 500 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
 
 [03-c-12km-2km-cool35] C: 12 km, layer 2 km, far cool 0.35
-      night -8: haze_per_metre 4.572893e-5, half-fade 16200.0 m, layer height 2000 m, far cool 0.35
-        dusk 0: haze_per_metre 4.726450e-5, half-fade 15600.0 m, layer height 2000 m, far cool 0.35
-        hero 8: haze_per_metre 5.074737e-5, half-fade 14400.0 m, layer height 2000 m, far cool 0.35
-  afternoon 28: haze_per_metre 5.583247e-5, half-fade 12960.0 m, layer height 2000 m, far cool 0.35
-     midday 60: haze_per_metre 5.993598e-5, half-fade 12000.0 m, layer height 2000 m, far cool 0.35
+      night -8: haze_per_metre 4.572893e-5, half-fade 16200.0 m, visibility 16200.0 m, layer height 2000 m, far cool 0.35, far chroma [0.86, 1.00, 1.42]
+        dusk 0: haze_per_metre 4.726450e-5, half-fade 15600.0 m, visibility 15600.0 m, layer height 2000 m, far cool 0.35, far chroma [0.86, 1.00, 1.42]
+        hero 8: haze_per_metre 5.074737e-5, half-fade 14400.0 m, visibility 14400.0 m, layer height 2000 m, far cool 0.35, far chroma [0.86, 1.00, 1.42]
+  afternoon 28: haze_per_metre 5.583247e-5, half-fade 12960.0 m, visibility 12960.0 m, layer height 2000 m, far cool 0.35, far chroma [0.86, 1.00, 1.42]
+     midday 60: haze_per_metre 5.993598e-5, half-fade 12000.0 m, visibility 12000.0 m, layer height 2000 m, far cool 0.35, far chroma [0.86, 1.00, 1.42]
 
 [04-d-18km-1km-cool75] D: 18 km, layer 1 km, far cool 0.75
-      night -8: haze_per_metre 3.744430e-5, half-fade 24300.0 m, layer height 1000 m, far cool 0.75
-        dusk 0: haze_per_metre 3.820813e-5, half-fade 23400.0 m, layer height 1000 m, far cool 0.75
-        hero 8: haze_per_metre 4.000836e-5, half-fade 21600.0 m, layer height 1000 m, far cool 0.75
-  afternoon 28: haze_per_metre 4.277069e-5, half-fade 19440.0 m, layer height 1000 m, far cool 0.75
-     midday 60: haze_per_metre 4.508783e-5, half-fade 18000.0 m, layer height 1000 m, far cool 0.75
+      night -8: haze_per_metre 3.744430e-5, half-fade 24300.0 m, visibility 24300.0 m, layer height 1000 m, far cool 0.75, far chroma [1.05, 0.90, 1.20]
+        dusk 0: haze_per_metre 3.820813e-5, half-fade 23400.0 m, visibility 23400.0 m, layer height 1000 m, far cool 0.75, far chroma [1.15, 0.87, 1.18]
+        hero 8: haze_per_metre 4.000836e-5, half-fade 21600.0 m, visibility 21600.0 m, layer height 1000 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+  afternoon 28: haze_per_metre 4.277069e-5, half-fade 19440.0 m, visibility 19440.0 m, layer height 1000 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+     midday 60: haze_per_metre 4.508783e-5, half-fade 18000.0 m, visibility 18000.0 m, layer height 1000 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+
+[dusk-night/before] before: pre-#422 uniform haze
+      night -8: haze_per_metre 3.333333e-3, half-fade 207.9 m, visibility 207.9 m, layer height 0 m, far cool 0.00, far chroma [1.00, 1.00, 1.00]
+        dusk 0: haze_per_metre 3.448276e-3, half-fade 201.0 m, visibility 201.0 m, layer height 0 m, far cool 0.00, far chroma [1.00, 1.00, 1.00]
+        hero 8: haze_per_metre 3.703704e-3, half-fade 187.1 m, visibility 187.1 m, layer height 0 m, far cool 0.00, far chroma [1.00, 1.00, 1.00]
+  afternoon 28: haze_per_metre 5.000000e-3, half-fade 138.6 m, visibility 138.6 m, layer height 0 m, far cool 0.00, far chroma [1.00, 1.00, 1.00]
+     midday 60: haze_per_metre 6.250000e-3, half-fade 110.9 m, visibility 110.9 m, layer height 0 m, far cool 0.00, far chroma [1.00, 1.00, 1.00]
+
+[dusk-night/d-as-now] D as now: blue far chroma at every key
+      night -8: haze_per_metre 3.744430e-5, half-fade 24300.0 m, visibility 24300.0 m, layer height 1000 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+        dusk 0: haze_per_metre 3.820813e-5, half-fade 23400.0 m, visibility 23400.0 m, layer height 1000 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+        hero 8: haze_per_metre 4.000836e-5, half-fade 21600.0 m, visibility 21600.0 m, layer height 1000 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+  afternoon 28: haze_per_metre 4.277069e-5, half-fade 19440.0 m, visibility 19440.0 m, layer height 1000 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+     midday 60: haze_per_metre 4.508783e-5, half-fade 18000.0 m, visibility 18000.0 m, layer height 1000 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+
+[dusk-night/d-fixed] D fixed: violet/lilac far at night and dusk
+      night -8: haze_per_metre 3.744430e-5, half-fade 24300.0 m, visibility 24300.0 m, layer height 1000 m, far cool 0.75, far chroma [1.05, 0.90, 1.20]
+        dusk 0: haze_per_metre 3.820813e-5, half-fade 23400.0 m, visibility 23400.0 m, layer height 1000 m, far cool 0.75, far chroma [1.15, 0.87, 1.18]
+        hero 8: haze_per_metre 4.000836e-5, half-fade 21600.0 m, visibility 21600.0 m, layer height 1000 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+  afternoon 28: haze_per_metre 4.277069e-5, half-fade 19440.0 m, visibility 19440.0 m, layer height 1000 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]
+     midday 60: haze_per_metre 4.508783e-5, half-fade 18000.0 m, visibility 18000.0 m, layer height 1000 m, far cool 0.75, far chroma [0.86, 1.00, 1.42]

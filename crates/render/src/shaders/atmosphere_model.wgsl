@@ -47,8 +47,11 @@ struct Atmo {
     night_horizon: vec4<f32>,
     night_zenith: vec4<f32>,
     // The extra haze's shape (#422): its scale height above the ground in metres (x), and how far
-    // its far colour turns to the pale blue-violet (y).
+    // its far colour turns to `haze_far` (y).
     haze: vec4<f32>,
+    // The extra haze's far colour chroma per time-of-day key (linear RGB, normalised to the near
+    // luminance in `aerial_kernel`): violet and lilac at night and dusk, pale blue-violet by day.
+    haze_far: vec4<f32>,
 }
 
 // The tables' sizes. Keep in step with atmosphere.rs.
@@ -67,6 +70,10 @@ const AERIAL_T_REF = 1.0;
 const AERIAL_T_CAP = 400000.0;
 // ln(1 + AERIAL_T_CAP / AERIAL_T_REF).
 const AERIAL_LOG_SPAN = 12.899222;
+// The sine of the elevation over which the extra haze's far colour blends from the sky at the
+// horizon to its full cool chroma (#422 review); keep in step with HAZE_HORIZON_SOFT in
+// atmosphere.rs.
+const HAZE_HORIZON_SOFT = 0.08;
 
 // A table's coordinate that reaches the texel centres at the ends, which a linear filter needs.
 fn to_sub_uv(u: f32, n: f32) -> f32 {

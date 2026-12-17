@@ -355,7 +355,11 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
         let extra = exp(-tau);
         let near = fade;
         let lum = dot(near, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let far = mix(near, vec3<f32>(0.86, 1.0, 1.42) * lum, atmo.haze.y);
+        let far_lum = max(dot(atmo.haze_far.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-6);
+        // At the horizon the far haze is the sky there (no cooler line between far ground or
+        // clouds and the sky); it reaches its full cool chroma by HAZE_HORIZON_SOFT of elevation.
+        let horizon = smoothstep(0.0, HAZE_HORIZON_SOFT, abs(mu));
+        let far = mix(near, atmo.haze_far.xyz * (lum / far_lum), atmo.haze.y * horizon);
         let added = tint_sky(state.l, mu) * extra
             + far * (1.0 - extra)
             + (near - far) * tau * extra;

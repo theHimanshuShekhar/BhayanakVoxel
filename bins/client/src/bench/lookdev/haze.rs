@@ -1,15 +1,15 @@
-//! The haze look board (#422): `client lookdev --haze --out DIR`. Renders today's extra haze
-//! beside four candidate looks (their ground visibility, layer scale height and how far the far
-//! colour turns cooler) from the ground at the Spawn, from 500 m and from 3 km over a range,
-//! under the noon and hero-light (8 degree) suns. It is a look-dev sheet only: nothing in it is
-//! timed or gated, and the default look is untouched.
+//! The haze look board (#422): `client lookdev --haze --out DIR`. Renders the candidate looks
+//! (their ground visibility, layer scale height and far colour) beside the pre-#422 haze from the
+//! ground at the Spawn, from 500 m and from 3 km over a range, under noon and hero light (8°), and
+//! a dusk/night board showing the pick before the review's per-key violet fix, as it was landed
+//! first, and the fixed look. It is a look-dev sheet only: nothing in it is timed or gated.
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use planet_gen::planet::Planet;
-use render::atmosphere::{haze_ground_density, haze_layer_integral};
+use render::atmosphere::{HAZE_FAR_BLUE_VIOLET, haze_layer_integral};
 use render::lod::Bands;
 use render::{Camera, Look, Offscreen, Resolution, Stages};
 
@@ -21,8 +21,9 @@ use crate::bench::path::{CameraPath, Keyframe};
 use crate::bench::write_png;
 
 /// A candidate extra-haze look: the ground visibility at midday (metres at which a horizontal ray
-/// at the ground is half faded), the scale height of the layer, how far the far colour turns to
-/// pale blue-violet, and whether it is today's uniform haze.
+/// at the ground is half faded), the scale height of the layer, how far the far colour turns, and
+/// the far chroma (None keeps the landed per-key chroma; Some is the day blue-violet used by the
+/// pre-pick candidates).
 #[derive(Clone, Copy)]
 struct Variant {
     slug: &'static str,
@@ -30,9 +31,11 @@ struct Variant {
     visibility_m: Option<f64>,
     height_m: f32,
     cool: f32,
+    far: Option<[f32; 3]>,
 }
 
-/// The five columns of the board: today's main and four candidates around the issue's picks.
+/// The five columns of the main board: the pre-#422 main and four candidates around the issue's
+/// picks.
 const VARIANTS: [Variant; 5] = [
     Variant {
         slug: "00-today",
@@ -40,6 +43,7 @@ const VARIANTS: [Variant; 5] = [
         visibility_m: None,
         height_m: 0.0,
         cool: 0.0,
+        far: None,
     },
     Variant {
         slug: "01-a-15km-1km-cool45",
@@ -47,6 +51,7 @@ const VARIANTS: [Variant; 5] = [
         visibility_m: Some(15_000.0),
         height_m: 1_000.0,
         cool: 0.45,
+        far: Some(HAZE_FAR_BLUE_VIOLET),
     },
     Variant {
         slug: "02-b-15km-05km-cool75",
@@ -54,6 +59,7 @@ const VARIANTS: [Variant; 5] = [
         visibility_m: Some(15_000.0),
         height_m: 500.0,
         cool: 0.75,
+        far: Some(HAZE_FAR_BLUE_VIOLET),
     },
     Variant {
         slug: "03-c-12km-2km-cool35",
@@ -61,6 +67,7 @@ const VARIANTS: [Variant; 5] = [
         visibility_m: Some(12_000.0),
         height_m: 2_000.0,
         cool: 0.35,
+        far: Some(HAZE_FAR_BLUE_VIOLET),
     },
     Variant {
         slug: "04-d-18km-1km-cool75",
@@ -68,50 +75,116 @@ const VARIANTS: [Variant; 5] = [
         visibility_m: Some(18_000.0),
         height_m: 1_000.0,
         cool: 0.75,
+        far: None,
     },
 ];
 
-/// The sun elevations of the board, in degrees: noon and hero light B's 8 degrees.
+/// The sun elevations of the main board, in degrees: noon and hero light B's 8 degrees.
 const SUNS: [(&str, f64); 2] = [("noon", 60.0), ("hero8", 8.0)];
+
+/// The three columns of the dusk/night board (#422 review): the pre-#422 haze, D as it landed
+/// with the blue far chroma at every key, and D fixed with violet/lilac far chromas at dusk and
+/// night.
+#[derive(Clone, Copy)]
+enum NightColumn {
+    Before,
+    DAsNow,
+    DFixed,
+}
+
+const NIGHT_COLUMNS: [(&str, &str, NightColumn); 3] = [
+    (
+        "before",
+        "before: pre-#422 uniform haze",
+        NightColumn::Before,
+    ),
+    (
+        "d-as-now",
+        "D as now: blue far chroma at every key",
+        NightColumn::DAsNow,
+    ),
+    (
+        "d-fixed",
+        "D fixed: violet/lilac far at night and dusk",
+        NightColumn::DFixed,
+    ),
+];
+
+/// The sun elevations of the dusk/night board, in degrees: the dusk and night keys.
+const NIGHT_SUNS: [(&str, f64); 2] = [("dusk", 0.0), ("night", -8.0)];
 
 /// The time-of-day keys' ground visibility as multiples of noon's: night and dusk are clearest
 /// and midday is haziest, as the old uniform haze's ratios had it (1/300 at night to 1/160 at
 /// noon), kept inside the reach of the finite exponential layer so every key still half-fades.
 const KEY_VISIBILITY: [f64; 5] = [1.35, 1.30, 1.20, 1.08, 1.0];
 
-/// The extra-haze look for `variant`, with each time-of-day key's ground visibility scaled from
-/// noon's by [`KEY_VISIBILITY`]. The `today` column keeps the pre-#422 uniform haze of 1/300 to
-/// 1/160 per metre even after D became the default, so the board can still be rendered beside it.
-fn look_for(variant: Variant) -> Look {
+/// The pre-#422 uniform extra-haze look: 1/300 per metre at night to 1/160 at midday, fading to
+/// the sky in the ray's direction (uniform with height, cool 0).
+fn before_look() -> Look {
     let base = Look::HERO_B;
     let mut air = base.atmosphere.expect("hero light B has an atmosphere");
-    let Some(visibility) = variant.visibility_m else {
-        for (key, density) in air.tint.keys.iter_mut().zip([
-            1.0 / 300.0,
-            1.0 / 290.0,
-            1.0 / 270.0,
-            1.0 / 200.0,
-            1.0 / 160.0,
-        ]) {
-            key.haze_per_metre = density;
-            key.haze_height = 0.0;
-            key.haze_cool = 0.0;
-        }
-        return Look {
-            atmosphere: Some(air),
-            ..base
-        };
-    };
-    let ground = f64::from(air.ground_radius);
-    let height = f64::from(variant.height_m);
-    for (key, scale) in air.tint.keys.iter_mut().zip(KEY_VISIBILITY) {
-        key.haze_per_metre = haze_ground_density(visibility * scale, height, ground) as f32;
-        key.haze_height = variant.height_m;
-        key.haze_cool = variant.cool;
+    let visibilities = [
+        std::f64::consts::LN_2 * 300.0,
+        std::f64::consts::LN_2 * 290.0,
+        std::f64::consts::LN_2 * 270.0,
+        std::f64::consts::LN_2 * 200.0,
+        std::f64::consts::LN_2 * 160.0,
+    ];
+    for (key, visibility) in air.tint.keys.iter_mut().zip(visibilities) {
+        key.haze_visibility = visibility as f32;
+        key.haze_height = 0.0;
+        key.haze_cool = 0.0;
+        key.haze_far = [1.0; 3];
     }
     Look {
         atmosphere: Some(air),
         ..base
+    }
+}
+
+/// D as it landed on 2026-12-16: the blue far chroma at every key, before the review's per-key
+/// violet/lilac fix.
+fn d_as_now_look() -> Look {
+    let base = Look::HERO_B;
+    let mut air = base.atmosphere.expect("hero light B has an atmosphere");
+    for key in &mut air.tint.keys {
+        key.haze_far = HAZE_FAR_BLUE_VIOLET;
+    }
+    Look {
+        atmosphere: Some(air),
+        ..base
+    }
+}
+
+/// The extra-haze look for `variant`, with each time-of-day key's ground visibility scaled from
+/// noon's by [`KEY_VISIBILITY`]. The `today` column keeps the pre-#422 uniform haze of 1/300 to
+/// 1/160 per metre even after D became the default, so the board can still be rendered beside it.
+fn look_for(variant: Variant) -> Look {
+    let Some(visibility) = variant.visibility_m else {
+        return before_look();
+    };
+    let base = Look::HERO_B;
+    let mut air = base.atmosphere.expect("hero light B has an atmosphere");
+    for (key, scale) in air.tint.keys.iter_mut().zip(KEY_VISIBILITY) {
+        key.haze_visibility = (visibility * scale) as f32;
+        key.haze_height = variant.height_m;
+        key.haze_cool = variant.cool;
+        if let Some(far) = variant.far {
+            key.haze_far = far;
+        }
+    }
+    Look {
+        atmosphere: Some(air),
+        ..base
+    }
+}
+
+/// The look of one column of the dusk/night board.
+fn night_look(column: NightColumn) -> Look {
+    match column {
+        NightColumn::Before => before_look(),
+        NightColumn::DAsNow => d_as_now_look(),
+        NightColumn::DFixed => Look::HERO_B,
     }
 }
 
@@ -195,15 +268,15 @@ fn place(
     Ok((gpu, camera))
 }
 
-/// A cell of the board, and the images that make the sheet.
+/// One cell of a board, drawn under `look` at `elevation`.
 fn render_one(
     gpu: &mut Offscreen,
     camera: &Camera,
-    variant: Variant,
+    look: Look,
     elevation: f64,
     settle: u32,
 ) -> render::Image {
-    gpu.set_look(look_for(variant));
+    gpu.set_look(look);
     gpu.set_sun(sun_at(camera, elevation));
     gpu.set_stages(Stages::default());
     gpu.reset_accumulation();
@@ -231,8 +304,53 @@ fn paste(board: &mut render::Image, image: &render::Image, x: u32, y: u32) {
     }
 }
 
-/// Renders the board, writes one PNG a cell (`<variant>/<view>-<sun>.png`), a `board.png` with the
-/// labels, `variants.txt` with every value, and returns the board's path.
+/// Writes a board grid from its column headers and rows of `(row label, image per column)`.
+fn board_grid(
+    path: &Path,
+    title: &str,
+    columns: &[&str],
+    rows: &[(String, Vec<render::Image>)],
+) -> Result<(), Box<dyn Error>> {
+    let cell_w = rows[0].1[0].width;
+    let cell_h = rows[0].1[0].height;
+    let label_w = (title.chars().count() as u32 * 12 + 16).max(
+        rows.iter()
+            .map(|(label, _)| label.chars().count() as u32 * 12 + 16)
+            .max()
+            .unwrap_or(0),
+    );
+    let header_h = 34u32;
+    let board_w = label_w + cell_w * columns.len() as u32;
+    let board_h = header_h + cell_h * rows.len() as u32;
+    let mut board = render::Image {
+        width: board_w,
+        height: board_h,
+        rgba: vec![24; (board_w * board_h * 4) as usize],
+    };
+    for (c, name) in columns.iter().enumerate() {
+        let x = label_w + c as u32 * cell_w + 4;
+        draw_text(&mut board, x as usize, 4, 2, name, [240, 240, 240, 255]);
+    }
+    for (r, (label, images)) in rows.iter().enumerate() {
+        let y = header_h + r as u32 * cell_h;
+        draw_text(
+            &mut board,
+            8,
+            (y + 8) as usize,
+            2,
+            label,
+            [220, 220, 220, 255],
+        );
+        for (c, image) in images.iter().enumerate() {
+            paste(&mut board, image, label_w + c as u32 * cell_w, y);
+        }
+    }
+    write_png(path, &board)?;
+    Ok(())
+}
+
+/// Renders both boards: the main noon/hero board (`board.png`) and the dusk/night board with
+/// before, D as now and D fixed (`board-dusk-night.png`), their cells, and `variants.txt`.
 pub fn run(options: &super::run::Options) -> Result<PathBuf, Box<dyn Error>> {
     let began = Instant::now();
     let out = &options.out;
@@ -244,13 +362,9 @@ pub fn run(options: &super::run::Options) -> Result<PathBuf, Box<dyn Error>> {
     let spawn = spawn_view(&planet, &world);
     let range500 = haze_range(&world, 60.0, 500.0)?;
     let range3k = haze_range(&world, 60.0, 3_000.0)?;
-    let views: [(&str, &Found, &Found); 2] = [
-        ("spawn-ground", &spawn, &spawn),
-        ("range-500m-3km", &range500, &range3k),
-    ];
-    let (w, h) = options.size;
-    let mut cells: Vec<(&str, &str, Variant, render::Image)> = Vec::new();
-    for (view_name, primary_found, _) in views {
+    let mut main_cells: Vec<(&str, &str, &str, &str, render::Image)> = Vec::new();
+    let mut night_cells: Vec<(&str, &str, &str, &str, render::Image)> = Vec::new();
+    for (view_name, primary_found) in [("spawn-ground", &spawn), ("range-500m-3km", &range500)] {
         let t = Instant::now();
         let (mut gpu, main_camera) = place(&planet, &world, primary_found, options.size)?;
         eprintln!(
@@ -275,11 +389,11 @@ pub fn run(options: &super::run::Options) -> Result<PathBuf, Box<dyn Error>> {
                 ]
             }
         };
-        for (height_name, camera) in cameras {
+        for (height_name, camera) in &cameras {
             for (sun_name, elevation) in SUNS {
                 for variant in VARIANTS {
                     let cell_t = Instant::now();
-                    let image = render_one(&mut gpu, &camera, variant, elevation, settle);
+                    let image = render_one(&mut gpu, camera, look_for(variant), elevation, settle);
                     let dir = out.join(variant.slug);
                     std::fs::create_dir_all(&dir)?;
                     let file = format!("{view_name}-{height_name}-{sun_name}.png");
@@ -289,92 +403,200 @@ pub fn run(options: &super::run::Options) -> Result<PathBuf, Box<dyn Error>> {
                         variant.slug,
                         cell_t.elapsed().as_secs_f64()
                     );
-                    cells.push((view_name, height_name, variant, image));
+                    main_cells.push((view_name, height_name, sun_name, variant.slug, image));
+                }
+            }
+            for (sun_name, elevation) in NIGHT_SUNS {
+                for (column_slug, _, column) in NIGHT_COLUMNS {
+                    let cell_t = Instant::now();
+                    let image = render_one(&mut gpu, camera, night_look(column), elevation, settle);
+                    let dir = out.join("dusk-night").join(column_slug);
+                    std::fs::create_dir_all(&dir)?;
+                    let file = format!("{view_name}-{height_name}-{sun_name}.png");
+                    write_png(&dir.join(&file), &image)?;
+                    eprintln!(
+                        "  dusk-night {view_name} {height_name} {sun_name} {column_slug}: {:.1} s",
+                        cell_t.elapsed().as_secs_f64()
+                    );
+                    night_cells.push((view_name, height_name, sun_name, column_slug, image));
                 }
             }
         }
     }
-    // The board PNG: six view rows by five variant columns, with the sun and height labelled.
-    let cell_w = w;
-    let cell_h = h;
-    let label_w = 340u32;
-    let header_h = 34u32;
-    let board_w = label_w + cell_w * VARIANTS.len() as u32;
-    let board_h = header_h + cell_h * 6;
-    let mut board = render::Image {
-        width: board_w,
-        height: board_h,
-        rgba: vec![24; (board_w * board_h * 4) as usize],
-    };
-    for (c, v) in VARIANTS.iter().enumerate() {
-        let x = label_w + c as u32 * cell_w + 4;
-        draw_text(&mut board, x as usize, 4, 2, v.slug, [240, 240, 240, 255]);
-    }
-    let mut row_names: Vec<(&str, &str, &str)> = Vec::new();
-    for (view, height, sun) in [
+    // The main board: six view rows by five variant columns.
+    let main_rows: Vec<(String, Vec<render::Image>)> = [
         ("spawn-ground", "ground", "noon"),
         ("spawn-ground", "ground", "hero8"),
         ("range-500m-3km", "500m", "noon"),
         ("range-500m-3km", "500m", "hero8"),
         ("range-500m-3km", "3km", "noon"),
         ("range-500m-3km", "3km", "hero8"),
-    ] {
-        row_names.push((view, height, sun));
-    }
-    for (r, (view, height, sun)) in row_names.iter().enumerate() {
-        let y = header_h + r as u32 * cell_h;
-        let text = format!("{height} {sun}");
-        draw_text(
-            &mut board,
-            8,
-            (y + 8) as usize,
-            1,
-            &text,
-            [220, 220, 220, 255],
-        );
-        for (c, variant) in VARIANTS.iter().enumerate() {
-            if let Some((_, _, _, image)) = cells
-                .iter()
-                .find(|(v, h, var, _)| v == view && h == height && var.slug == variant.slug)
-            {
-                paste(&mut board, image, label_w + c as u32 * cell_w, y);
-            }
-        }
-    }
+    ]
+    .into_iter()
+    .map(|(view, height, sun)| {
+        let images = VARIANTS
+            .iter()
+            .map(|variant| {
+                main_cells
+                    .iter()
+                    .find(|(v, h, s, slug, _)| {
+                        *v == view && *h == height && *s == sun && *slug == variant.slug
+                    })
+                    .map(|(_, _, _, _, img)| img.clone())
+                    .unwrap_or_else(|| {
+                        panic!("missing main cell {view} {height} {sun} {}", variant.slug)
+                    })
+            })
+            .collect();
+        (format!("{height} {sun}"), images)
+    })
+    .collect();
     let board_path = out.join("board.png");
-    write_png(&board_path, &board)?;
+    let column_names: Vec<&str> = VARIANTS.iter().map(|v| v.slug).collect();
+    board_grid(&board_path, "Haze board (#422)", &column_names, &main_rows)?;
 
-    // The values, per variant and per time-of-day key.
+    // The dusk/night board: six view rows by three columns (before, D as now, D fixed).
+    let night_rows: Vec<(String, Vec<render::Image>)> = [
+        ("spawn-ground", "ground", "dusk"),
+        ("spawn-ground", "ground", "night"),
+        ("range-500m-3km", "500m", "dusk"),
+        ("range-500m-3km", "500m", "night"),
+        ("range-500m-3km", "3km", "dusk"),
+        ("range-500m-3km", "3km", "night"),
+    ]
+    .into_iter()
+    .map(|(view, height, sun)| {
+        let images = NIGHT_COLUMNS
+            .iter()
+            .map(|(slug, _, _)| {
+                night_cells
+                    .iter()
+                    .find(|(v, h, s, c, _)| *v == view && *h == height && *s == sun && *c == *slug)
+                    .map(|(_, _, _, _, img)| img.clone())
+                    .unwrap_or_else(|| panic!("missing night cell {view} {height} {sun} {slug}"))
+            })
+            .collect();
+        (format!("{height} {sun}"), images)
+    })
+    .collect();
+    let night_board_path = out.join("board-dusk-night.png");
+    let night_columns: Vec<&str> = NIGHT_COLUMNS.iter().map(|(s, _, _)| *s).collect();
+    board_grid(
+        &night_board_path,
+        "Haze dusk/night board (#422 review)",
+        &night_columns,
+        &night_rows,
+    )?;
+
+    // The values, per column and per time-of-day key.
     let mut values = String::new();
     values.push_str("# Haze board (#422) values\n");
     values.push_str("# `ground half-fade` is the distance along a horizontal ray at the ground at which the extra haze has optical depth ln 2.\n");
-    for variant in VARIANTS {
-        values.push_str(&format!("\n[{}] {}\n", variant.slug, variant.label));
-        let look = look_for(variant);
+    let labels = ["night -8", "dusk 0", "hero 8", "afternoon 28", "midday 60"];
+    let elevations = [-8.0f32, 0.0, 8.0, 28.0, 60.0];
+    let write_look = |values: &mut String, name: &str, label: &str, look: Look| {
+        values.push_str(&format!("\n[{name}] {label}\n"));
         let air = look.atmosphere.expect("hero light B has an atmosphere");
         let ground = f64::from(air.ground_radius);
-        let labels = ["night -8", "dusk 0", "hero 8", "afternoon 28", "midday 60"];
-        let elevation = [-8.0f32, 0.0, 8.0, 28.0, 60.0];
-        for (label, elev) in labels.iter().zip(elevation) {
+        for (label, elev) in labels.iter().zip(elevations) {
             let key = air.tint.at(elev.to_radians().sin());
-            let vis = half_fade_distance(
-                f64::from(key.haze_per_metre),
-                f64::from(key.haze_height),
-                ground,
-            );
+            let density = key.haze_per_metre(air.ground_radius);
+            let vis = half_fade_distance(f64::from(density), f64::from(key.haze_height), ground);
             values.push_str(&format!(
-                "  {label:>12}: haze_per_metre {:.6e}, half-fade {:.1} m, layer height {:.0} m, far cool {:.2}\n",
-                key.haze_per_metre, vis, key.haze_height, key.haze_cool
+                "  {label:>12}: haze_per_metre {:.6e}, half-fade {:.1} m, visibility {:.1} m, layer height {:.0} m, far cool {:.2}, far chroma [{:.2}, {:.2}, {:.2}]\n",
+                density, vis, key.haze_visibility, key.haze_height, key.haze_cool,
+                key.haze_far[0], key.haze_far[1], key.haze_far[2]
             ));
         }
+    };
+    for variant in VARIANTS {
+        write_look(&mut values, variant.slug, variant.label, look_for(variant));
+    }
+    for (slug, label, column) in NIGHT_COLUMNS {
+        write_look(
+            &mut values,
+            &format!("dusk-night/{slug}"),
+            label,
+            night_look(column),
+        );
     }
     std::fs::write(out.join("variants.txt"), &values)?;
     eprintln!(
-        "wrote {} ({} cells, {:.0} s)\n{}",
+        "wrote {} and {} ({} + {} cells, {:.0} s)\n{}",
         board_path.display(),
-        cells.len(),
+        night_board_path.display(),
+        main_cells.len(),
+        night_cells.len(),
         began.elapsed().as_secs_f64(),
         values
     );
     Ok(board_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use render::atmosphere::{Atmosphere, haze_ground_density};
+
+    #[test]
+    fn variant_d_is_the_landed_hero_tint_and_matches_the_board_formula() {
+        let d = VARIANTS
+            .iter()
+            .copied()
+            .find(|v| v.slug.starts_with("04-d"))
+            .unwrap();
+        let board = look_for(d);
+        let landed = Look::HERO_B;
+        assert_eq!(board, landed);
+        let air = landed.atmosphere.unwrap();
+        let ground = f64::from(air.ground_radius);
+        for (i, scale) in KEY_VISIBILITY.into_iter().enumerate() {
+            let key = air.tint.keys[i];
+            let want_visibility = 18_000.0 * scale;
+            assert!(
+                (f64::from(key.haze_visibility) - want_visibility).abs() < 1.0,
+                "key {i}: visibility {} against {want_visibility}",
+                key.haze_visibility
+            );
+            assert_eq!(key.haze_height, d.height_m);
+            assert_eq!(key.haze_cool, d.cool);
+            let want = haze_ground_density(want_visibility, d.height_m as f64, ground);
+            let got = f64::from(key.haze_per_metre(air.ground_radius));
+            assert!(
+                (got / want - 1.0).abs() < 1e-5,
+                "key {i}: density {got} against {want}"
+            );
+        }
+        assert_ne!(
+            Atmosphere::HERO.tint,
+            Atmosphere::PHYSICAL.tint,
+            "the landed look has the haze tint"
+        );
+    }
+
+    #[test]
+    fn d_as_now_differs_from_d_fixed_only_in_the_violet_dusk_and_night_keys() {
+        let now = d_as_now_look();
+        let fixed = Look::HERO_B;
+        let (now, fixed) = (now.atmosphere.unwrap().tint, fixed.atmosphere.unwrap().tint);
+        for i in 0..5 {
+            assert_eq!(
+                now.keys[i].haze_visibility, fixed.keys[i].haze_visibility,
+                "key {i}"
+            );
+            assert_eq!(now.keys[i].haze_height, fixed.keys[i].haze_height);
+            assert_eq!(now.keys[i].haze_cool, fixed.keys[i].haze_cool);
+            assert_eq!(now.keys[i].sky_horizon, fixed.keys[i].sky_horizon);
+            if i < 2 {
+                assert_ne!(now.keys[i].haze_far, fixed.keys[i].haze_far, "key {i}");
+                assert!(
+                    fixed.keys[i].haze_far[0] > fixed.keys[i].haze_far[1],
+                    "key {i} is not violet: {:?}",
+                    fixed.keys[i].haze_far
+                );
+            } else {
+                assert_eq!(now.keys[i].haze_far, fixed.keys[i].haze_far, "key {i}");
+            }
+        }
+    }
 }
