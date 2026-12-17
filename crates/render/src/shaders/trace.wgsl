@@ -608,71 +608,159 @@ fn solid_at(voxel: vec3<i32>, cache: ptr<function, BrickCache>) -> bool {
     return ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u;
 }
 
+// What `solid_at_drawn` remembers for the brick of the hit's level that the 5 x 5 x 5 window is
+// currently in. The window touches at most eight of its bricks, so a brick's coarse lookup and
+// whether any finer level can reach it are worked out once, not once per sample.
+struct SampleBrick {
+    brick: vec3<i32>,
+    // The coarser level that lists a brick covering this whole brick, or 0 if none does.
+    coarse: u32,
+    // Whether a finer level's occupied box overlaps this brick's box (false: nothing finer can be
+    // there, so the brick is air or buried and every sample is air).
+    finer: bool,
+    valid: bool,
+}
+
+// Whether a level-`level` brick (in its own coordinates) can overlap a listed brick of `l`: its
+// box in level-0 Voxels against that level's occupied box, less the part wholly in its hole.
+fn level_box_overlaps(l: u32, low: vec3<i32>, high: vec3<i32>) -> bool {
+    let lv = scene.levels[l];
+    let shift = 6u + l;
+    if any(lv.occupied_end << vec3<u32>(shift) <= low) || any(lv.occupied_first << vec3<u32>(shift) >= high) {
+        return false;
+    }
+    if all(lv.hole_end > lv.hole_first)
+        && all(low >= lv.hole_first << vec3<u32>(shift))
+        && all(high <= lv.hole_end << vec3<u32>(shift)) {
+        return false;
+    }
+    return true;
+}
+
+// Whether a point `at` (level-0 Voxels) can be inside a listed brick of level `l`: in its occupied
+// box and not in its hole, the box where no brick of the level is.
+fn level_can_hold(l: u32, at: vec3<i32>) -> bool {
+    let lv = scene.levels[l];
+    let shift = 6u + l;
+    if any(at < lv.occupied_first << vec3<u32>(shift)) || any(at >= lv.occupied_end << vec3<u32>(shift)) {
+        return false;
+    }
+    if all(lv.hole_end > lv.hole_first)
+        && all(at >= lv.hole_first << vec3<u32>(shift))
+        && all(at < lv.hole_end << vec3<u32>(shift)) {
+        return false;
+    }
+    return true;
+}
+
 // Whether the Voxel at `voxel` of `level` (in the level's own coordinates) is solid as the drawn
-// level at that place has it. When the level LOD bands cut from the hit's level to a neighbour's,
-// a 5 x 5 x 5 window of the hit's level crosses into the other level's bricks; reading only the
-// hit's level would count them as air and tilt the normal. The selector is a cut through the
-// pyramid, so exactly one level lists a brick at a place (or none does, for air): the hit's own
-// level answers where it has a listed brick, and `solid_at_drawn` reads the neighbour at the
-// level it is actually drawn at. `own` caches the hit's level's last brick and `other` the
-// neighbour's. A neighbour can be at most one level coarser (a brick at L exists only because
-// its parent at L + 1 was split, so the space beside it is under a sibling at L + 1 or under its
-// finer descendants); finer neighbours are any level below L.
+// level at that place has it. When the LOD cut from the hit's level to a neighbour's falls across
+// a 5 x 5 x 5 window of the hit's level, reading only the hit's level would count the other
+// level's bricks as air and tilt the normal. The selector is a cut through the pyramid, so
+// exactly one level lists a brick at a place (or none does, for air): the hit's own level answers
+// where it has a listed brick, and `solid_at_drawn` reads the neighbour at the level it is
+// actually drawn at. `own` caches the hit's level's last brick; `fine` and `coarse` cache the
+// finer and coarser neighbour levels, so moving between a finer and a coarser candidate does not
+// reset either. A neighbour can be any coarser level: a brick stays whole until the bricks under
+// it are resident, and the horizon cap leaves bricks whole too, so a hit at level L can border a
+// brick at L + 2 or coarser (a soft miss, in the fill). Finer neighbours are any level below L;
+// the adjacent finer level (L - 1) is read by the coarse half-solid rule, and a deeper finer
+// neighbour at its child at the sample's centre.
 fn solid_at_drawn(
     voxel: vec3<i32>,
     level: u32,
     own: ptr<function, BrickCache>,
-    other: ptr<function, BrickCache>,
+    fine: ptr<function, BrickCache>,
+    coarse: ptr<function, BrickCache>,
+    sample: ptr<function, SampleBrick>,
 ) -> bool {
     let brick = voxel >> vec3<u32>(3u);
     if any(brick != (*own).brick) {
         look_up_brick(own, brick);
     }
     if (*own).held {
-        let entry = (*own).entry;
-        if (entry & SOLID_FLAG) != 0u {
-            return true;
-        }
-        let local = vec3<u32>(voxel - brick * 8);
-        let bit = local.x | (local.y << 3u) | (local.z << 6u);
-        return ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u;
+        return solid_at(voxel, own);
     }
-    // The centre of this level's Voxel, in level 0's coordinates and then in each other level's.
+    if !(*sample).valid || any((*sample).brick != brick) {
+        (*sample).brick = brick;
+        (*sample).valid = true;
+        (*sample).coarse = 0u;
+        (*sample).finer = false;
+        let low = brick << vec3<u32>(level + 3u);
+        let high = low + (vec3<i32>(1) << vec3<u32>(level + 3u));
+        let mid = low + (vec3<i32>(1) << vec3<u32>(level + 2u));
+        let top = scene.level_count - 1u;
+        for (var l = level + 1u; l <= top; l++) {
+            if !level_can_hold(l, mid) {
+                continue;
+            }
+            if (*coarse).level != l {
+                cache_at_level(coarse, l);
+            }
+            let at = mid >> vec3<u32>(l);
+            let at_brick = at >> vec3<u32>(3u);
+            if any(at_brick != (*coarse).brick) {
+                look_up_brick(coarse, at_brick);
+            }
+            if (*coarse).held {
+                (*sample).coarse = l;
+                break;
+            }
+        }
+        if (*sample).coarse == 0u {
+            for (var l = 0u; l < level; l++) {
+                if level_box_overlaps(l, low, high) {
+                    (*sample).finer = true;
+                    break;
+                }
+            }
+        }
+    }
+    // The centre of this level's Voxel, in level 0's coordinates.
     var centre = voxel << vec3<u32>(level);
     if level > 0u {
         centre += vec3<i32>(1) << vec3<u32>(level - 1u);
     }
-    let top = min(level + 1u, scene.level_count - 1u);
-    for (var l = 0u; l <= top; l++) {
-        if l == level {
+    if (*sample).coarse > 0u {
+        let l = (*sample).coarse;
+        if (*coarse).level != l {
+            cache_at_level(coarse, l);
+        }
+        return solid_at(centre >> vec3<u32>(l), coarse);
+    }
+    if !(*sample).finer {
+        return false;
+    }
+    for (var l = 0u; l < level; l++) {
+        if !level_can_hold(l, centre) {
             continue;
         }
-        let lv = scene.levels[l];
-        let shift = 6u + l;
-        if any(centre < lv.occupied_first << vec3<u32>(shift)) || any(centre >= lv.occupied_end << vec3<u32>(shift)) {
-            continue;
-        }
-        if all(lv.hole_end > lv.hole_first)
-            && all(centre >= lv.hole_first << vec3<u32>(shift))
-            && all(centre < lv.hole_end << vec3<u32>(shift)) {
-            continue;
+        if (*fine).level != l {
+            cache_at_level(fine, l);
         }
         let at = centre >> vec3<u32>(l);
         let at_brick = at >> vec3<u32>(3u);
-        if (*other).level != l {
-            cache_at_level(other, l);
+        if any(at_brick != (*fine).brick) {
+            look_up_brick(fine, at_brick);
         }
-        if any(at_brick != (*other).brick) {
-            look_up_brick(other, at_brick);
-        }
-        if (*other).held {
-            let entry = (*other).entry;
-            if (entry & SOLID_FLAG) != 0u {
-                return true;
+        if (*fine).held {
+            if l + 1u == level {
+                // The adjacent finer level: the coarse rule of ADR 0002, solid when at least half
+                // of the 8 children are (not the single (+, +, +) child at the centre).
+                var count = 0u;
+                let base = voxel << vec3<u32>(1u);
+                for (var dz = 0; dz < 2; dz++) {
+                    for (var dy = 0; dy < 2; dy++) {
+                        for (var dx = 0; dx < 2; dx++) {
+                            if solid_at(base + vec3<i32>(dx, dy, dz), fine) {
+                                count += 1u;
+                            }
+                        }
+                    }
+                }
+                return count >= 4u;
             }
-            let local = vec3<u32>(at - at_brick * 8);
-            let bit = local.x | (local.y << 3u) | (local.z << 6u);
-            return ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u;
+            return solid_at(at, fine);
         }
     }
     return false;

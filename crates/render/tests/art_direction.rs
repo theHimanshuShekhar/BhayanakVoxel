@@ -652,8 +652,8 @@ fn a_coarse_tilted_plane_is_smoothed_at_its_own_level() {
         let mean = angles.iter().sum::<f64>() / angles.len() as f64;
         let max = angles.iter().cloned().fold(0.0, f64::max);
         eprintln!("level {level}: mean {mean:.1} deg, max {max:.1} deg");
-        assert!(mean < 15.0, "level {level}: mean {mean:.1} deg");
-        assert!(max < 40.0, "level {level}: max {max:.1} deg");
+        assert!(mean < 9.0, "level {level}: mean {mean:.1} deg");
+        assert!(max < 10.0, "level {level}: max {max:.1} deg");
     }
 }
 
@@ -662,7 +662,6 @@ fn a_border_between_drawn_levels_does_not_read_the_other_level_as_air() {
     let (_, scene, camera) = two_level_tilted_plane(3, 4);
     let image = shading_normals(&scene, &camera, Stages::default());
     let true_normal = [-1.0 / 5f64.sqrt(), 2.0 / 5f64.sqrt(), 0.0];
-    let face_angle = true_normal[1].acos().to_degrees();
     let (mut seen, mut compared, mut worst) = ([0usize; 2], 0, 0.0f64);
     let mut sums = [0.0f64; 2];
     for y in 2..SIZE - 2 {
@@ -687,8 +686,8 @@ fn a_border_between_drawn_levels_does_not_read_the_other_level_as_air() {
             worst = worst.max(angle);
             compared += 1;
             assert!(
-                angle <= face_angle + 0.5,
-                "({x}, {y}) level {}: {angle:.1} deg against the face's {face_angle:.1} ({got:?})",
+                angle <= 12.0,
+                "({x}, {y}) level {}: {angle:.1} deg from the slope's normal (worst bound 12) ({got:?})",
                 hit.level
             );
         }
@@ -704,8 +703,175 @@ fn a_border_between_drawn_levels_does_not_read_the_other_level_as_air() {
     assert!(compared > 100, "{compared}");
     let mean = sums.iter().sum::<f64>() / compared as f64;
     assert!(
-        mean < 15.0,
+        mean < 10.0,
         "the smooth norms are close to the slope: {mean:.1}"
+    );
+}
+
+/// A flat ground, Voxels y -4..=-1 (its top face is at y = 0), x and z -120..120, as rings: the
+/// bands' `d0` of 40 puts level 0's end at 80 Voxels, so the view crosses from level 0 into the
+/// next level.
+fn ringed_ground() -> Scene {
+    let mut store = BrickStore::new();
+    for x in -120..120 {
+        for z in -120..120 {
+            for y in -4..0 {
+                store.set(VoxelCoord([x, y, z]), Some(STONE));
+            }
+        }
+    }
+    store.build_lod(4);
+    let bound = render::scene::Bound {
+        centre: [0, 0, 0],
+        radius: 400,
+    };
+    Scene::rings(
+        &store,
+        [0.5, 20.0, 0.5],
+        render::lod::Bands::with_d0(40.0),
+        bound,
+    )
+    .unwrap()
+}
+
+#[test]
+fn flat_ground_stays_flat_across_every_drawn_level_border() {
+    // Level 0 ends at 80 Voxels (a brick is certain to be its own up to 0.95 of that). Smoothed at
+    // the seam, a window of level 0 would hold the next level's bricks, which level 0 does not
+    // list, as air, and the flat ground's normal would tilt along the ring where they begin. On
+    // flat ground every normal is straight up, at every distance.
+    let scene = ringed_ground();
+    let camera = Camera::looking_at([0.5, 20.0, 0.5], [60.5, 8.0, 0.5]);
+    let image = shading_normals(&scene, &camera, Stages::default());
+    let mut ground = 0;
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let n = normal_of(&image, (x, y));
+            if n[1] > 0.0 {
+                ground += 1;
+                assert!(n[1] > 0.98, "({x}, {y}): the normal {n:?} is tilted");
+            }
+        }
+    }
+    assert!(
+        ground > SIZE * SIZE / 4,
+        "the ground fills the view: {ground}"
+    );
+}
+
+/// A flat ground drawn at level 3 beneath one top-level brick, next to a whole level-5 brick that
+/// has no children (a soft miss, as the fill and the horizon cap leave them): a level-3 hit lies
+/// within two Voxels of a level-5 brick, two levels coarser.
+fn flat_ground_next_to_a_two_level_coarser_brick() -> (Scene, Camera) {
+    let mut store = BrickStore::new();
+    store.build_lod(5);
+    // A flat ground across a grid of top-level bricks, with only the brick under the camera
+    // refined to level 3; the others have no children, so the selection leaves them whole even
+    // where their distance would split them.
+    for bx in 0..=2 {
+        for bz in -1..=3 {
+            let coord = BrickCoord([bx, -1, bz]);
+            store.insert_at(5, coord, Brick::solid(STONE));
+            if (bx, bz) == (0, 0) {
+                for child4 in coord.children() {
+                    store.insert_at(4, child4, Brick::solid(STONE));
+                    for child3 in child4.children() {
+                        store.insert_at(3, child3, Brick::solid(STONE));
+                    }
+                }
+            }
+        }
+    }
+    let camera = [200.5, 12.5, 128.5];
+    let bound = render::scene::Bound {
+        centre: [0, 0, 0],
+        radius: 2048,
+    };
+    let scene = Scene::rings(&store, camera, render::lod::Bands::with_d0(1.0), bound).unwrap();
+    let camera = Camera::looking_at(camera, [300.5, 0.0, 128.5]);
+    (scene, camera)
+}
+
+#[test]
+fn a_hit_next_to_a_two_level_coarser_brick_is_not_read_as_air() {
+    let (scene, camera) = flat_ground_next_to_a_two_level_coarser_brick();
+    let image = shading_normals(&scene, &camera, Stages::default());
+    let (mut seen, mut ground) = ([0usize; 2], 0);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let ray = pixel_ray(&camera, (x, y), SIZE);
+            let Some(hit) = trace(&scene, &ray) else {
+                continue;
+            };
+            match hit.level {
+                3 => seen[0] += 1,
+                5 => seen[1] += 1,
+                4 => {}
+                other => panic!("level {other} at {x},{y}"),
+            }
+            if hit.normal != [0, 1, 0] {
+                continue;
+            }
+            ground += 1;
+            let n = normal_of(&image, (x, y));
+            assert!(
+                n[1] > 0.98,
+                "({x}, {y}) level {}: the normal {n:?} is tilted",
+                hit.level
+            );
+        }
+    }
+    assert!(seen[0] > 20 && seen[1] > 20, "levels 3 and 5: {seen:?}");
+    assert!(ground > 100, "{ground}");
+}
+
+#[test]
+fn the_primary_normals_pass_reads_the_level_word_and_matches_the_reference_on_a_coarse_plane() {
+    let level = 5;
+    let (_, scene) = coarse_tilted_plane(level);
+    let scale = (1u32 << level) as f64;
+    let camera = Camera::looking_at(
+        [32.5 * scale, 40.5 * scale, 32.5 * scale],
+        [36.5 * scale, 18.5 * scale, 32.5 * scale],
+    );
+    let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
+    gpu.set_stages(Stages::default());
+    gpu.render(&camera);
+    let primary = gpu.read_shading_normals();
+    gpu.set_debug_view(DebugView::ShadingNormals);
+    let reference = gpu.render_reference(&camera, 1);
+    let true_normal = [-1.0 / 5f64.sqrt(), 2.0 / 5f64.sqrt(), 0.0];
+    let (mut compared, mut worst) = (0, 0.0f64);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let ray = pixel_ray(&camera, (x, y), SIZE);
+            let Some(hit) = trace(&scene, &ray) else {
+                assert!(primary[(y * SIZE + x) as usize][3] < 0.5, "sky at {x},{y}");
+                continue;
+            };
+            let got = primary[(y * SIZE + x) as usize];
+            assert!(got[3] > 0.5, "no normal pass hit at {x},{y}");
+            let want = normal_of(&reference, (x, y));
+            for c in 0..3 {
+                assert!(
+                    (f64::from(got[c]) - want[c]).abs() < 0.03,
+                    "({x},{y}): primary normal {got:?} is not the reference's {want:?}"
+                );
+            }
+            if hit.normal == [0, 1, 0] {
+                let dot = (0..3)
+                    .map(|c| f64::from(got[c]) * true_normal[c])
+                    .sum::<f64>();
+                let angle = dot.clamp(-1.0, 1.0).acos().to_degrees();
+                worst = worst.max(angle);
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 100, "{compared}");
+    assert!(
+        worst < 10.0,
+        "the level word reached the normals pass: {worst:.1} deg"
     );
 }
 

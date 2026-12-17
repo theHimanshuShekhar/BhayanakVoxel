@@ -588,6 +588,12 @@ impl Target {
         &self.gbuffer
     }
 
+    /// The smooth normals that the `normals` pass wrote (`NORMALS_FORMAT`): xyz is the normal and
+    /// w is 1 where there was a hit. For tests that check the shipped G-buffer path (#433).
+    pub(crate) fn shading_normals(&self) -> &Plane {
+        &self.normals
+    }
+
     /// The reference path tracer's running mean: one `vec4<f32>` a pixel (the fourth is 1), rows
     /// from the top, at the reference size.
     pub(crate) fn accum(&self) -> &wgpu::Buffer {

@@ -192,13 +192,16 @@ fn smooth_normal(voxel: vec3<i32>, face: vec3<f32>, level: u32) -> vec3<f32> {
     let front = voxel + vec3<i32>(face);
     var own = new_brick_cache();
     cache_at_level(&own, level);
-    var other = new_brick_cache();
+    var fine = new_brick_cache();
+    var coarse = new_brick_cache();
+    var sample: SampleBrick;
+    sample.valid = false;
     var sum = vec3<f32>(0.0);
     for (var dz = -SMOOTH_WINDOW; dz <= SMOOTH_WINDOW; dz++) {
         for (var dy = -SMOOTH_WINDOW; dy <= SMOOTH_WINDOW; dy++) {
             for (var dx = -SMOOTH_WINDOW; dx <= SMOOTH_WINDOW; dx++) {
                 let d = vec3<i32>(dx, dy, dz);
-                if solid_at_drawn(front + d, level, &own, &other) {
+                if solid_at_drawn(front + d, level, &own, &fine, &coarse, &sample) {
                     sum += vec3<f32>(d) * SMOOTH_WEIGHTS[u32(dx * dx + dy * dy + dz * dz)];
                 }
             }
