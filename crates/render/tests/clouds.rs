@@ -895,11 +895,12 @@ fn steepest_edge(image: &Image) -> f32 {
     steepest
 }
 
-/// Re-recorded in the 1d look fix on lavapipe, and again in round 8 (2026-12-17): the synthetic
-/// edge's scene is drawn under the cumulus Weather, so the changed cloud density and lighting (the
-/// one-octave weather field, two-scale billows, rounded shoulder and widened light-density edge)
-/// moved the background's values; the sharpest edge (asserted above the golden) is unchanged in
-/// kind, 45 against 44.
+/// Re-recorded in the 1d look fix on lavapipe, again in round 8 (2026-12-17), and again in round 9:
+/// the synthetic edge's scene is drawn under the cumulus Weather, so the changed cloud density and
+/// lighting (one-octave weather, two-scale billows, rounded shoulder, widened light-density edge,
+/// and in round 9 the height-varied weather, stronger gated billows and -0.38 soft ramp) moved the
+/// background's values; the sharpest edge (asserted above the golden) is unchanged in kind, 45
+/// against 44.
 #[test]
 fn the_denoiser_does_not_smear_a_cloud_shadows_edge() {
     let frames = SETTLED + 24;
@@ -1035,10 +1036,12 @@ fn clouds_on_the_far_side_of_the_planet_do_not_dim_a_place_in_the_night() {
 ///
 /// Re-recorded in the 1d look fix on lavapipe (cover 0.45; 34 552 of 65 536 texels under a cloud,
 /// 32 047 before), again in round 7 on merged main (34 516 texels, from the two-octave weather
-/// field and the size-scaled billow erosion of the puffs), and again in round 8 (32 670 texels:
-/// the one-octave weather field, the puffs' rounded shoulder and dome, two-scale billows and the
-/// widened light-density edge ramp). As the note above says, this map has always differed between
-/// lavapipe and the 4090 beyond its tolerance.
+/// field and the size-scaled billow erosion of the puffs), again in round 8 (32 670 texels: the
+/// one-octave weather field, the puffs' rounded shoulder and dome, two-scale billows and the
+/// widened light-density edge ramp), and again in round 9 (35 967 texels: the cumulus weather's
+/// height term, stronger gated billows, -0.38 cumulus soft ramp and the towers' coarser weather
+/// weights). As the note above says, this map has always differed between lavapipe and the 4090
+/// beyond its tolerance.
 #[test]
 fn the_shadow_map_that_the_march_fills_matches_its_golden() {
     let mut gpu = gpu(64, 36);

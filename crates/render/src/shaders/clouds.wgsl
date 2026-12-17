@@ -281,9 +281,17 @@ fn layer_count() -> u32 {
 // structure: the cumulus's is small (a fair sky is many clouds a kilometre or two wide), the decks' big.
 const WEATHER_SPREAD = 2.10;
 
-fn weather(q: vec3<f32>, cell: f32, fine: bool) -> f32 {
-    // The weights of the three scales: the decks' field is mostly its big one, the puffs' mostly its small ones.
-    let k = select(vec3<f32>(0.5, 0.32, 0.18), vec3<f32>(0.3, 0.4, 0.3), fine);
+fn weather(q: vec3<f32>, cell: f32, kind: f32) -> f32 {
+    // The weights of the three scales: the decks' field is mostly its big one, the cumulus's the
+    // middle ones, the towers' the two big ones (their small scale made thin separate fins beside
+    // the towers, which read as wavy vertical ribbons).
+    let fine = kind < 0.5 || (kind > 2.5 && kind < 3.5);
+    let tower = kind > 2.5 && kind < 3.5;
+    let k = select(
+        select(vec3<f32>(0.5, 0.32, 0.18), vec3<f32>(0.3, 0.4, 0.3), fine),
+        vec3<f32>(0.45, 0.45, 0.10),
+        tower,
+    );
     let w = nz(q / (cell * 14.0)).r * k.x + nz(q / (cell * 4.7) + vec3<f32>(0.37, 0.11, 0.73)).r * k.y
         + nz(q / (cell * 1.6) + vec3<f32>(0.71, 0.53, 0.29)).r * k.z;
     return smoothstep(0.0, 1.0, clamp(0.5 + (w - 0.5) * WEATHER_SPREAD, 0.0, 1.0));
@@ -311,6 +319,12 @@ fn puff_billows(pk: vec3<f32>, period: f32, offset: vec3<f32>, amp: f32) -> f32 
     return select(v, v * 0.50, v > 0.0) * amp;
 }
 
+// The raw billow value, about -0.5 to 0.5, for a caller that shapes positive and negative lobes
+// differently (the cumulus).
+fn puff_raw(pk: vec3<f32>, period: f32, offset: vec3<f32>) -> f32 {
+    return nz(pk / period + offset).b - 0.50;
+}
+
 // The extinction per metre of layer `l` at `p` (radius r, direction dir).
 fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool, soft: bool) -> f32 {
     let hf = (r - cu.key_dir.w - l.base) / (l.top - l.base);
@@ -318,11 +332,17 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool, soft:
         return 0.0;
     }
     let drift = cu.wind.xyz * cu.cam.w;
-    let q = dir * cu.key_dir.w + drift;
     let cell = l.cell;
     // The cumulus's and the towers' fields are finer than the decks': many clouds, not one mass.
     let fine = l.kind < 0.5 || (l.kind > 2.5 && l.kind < 3.5);
-    let w = weather(q, cell * select(1.0, select(0.55, 0.7, l.kind < 0.5), fine), fine);
+    // The weather field is sampled on the sea-level sphere, so without the height term a cloud is
+    // a vertical extrusion of a 2-D contour (straight vertical sides and a flat top). The cumulus
+    // samples it a little further out with height (0.45 of the height over the layer's base): the
+    // body tapers and leans in 3-D, and a small weather peak at one height no longer makes a tall
+    // fin. The towers keep one coherent column.
+    let h_above = r - cu.key_dir.w - l.base;
+    let q = dir * (cu.key_dir.w + h_above * select(0.0, 0.45, l.kind < 0.5)) + drift;
+    let w = weather(q, cell * select(1.0, select(0.55, 0.7, l.kind < 0.5), fine), l.kind);
     let cov = cover_of(q, cell, l.cover);
     if cov <= 0.0 {
         return 0.0;
@@ -337,31 +357,29 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool, soft:
     var base = 0.0;
     var d = 0.0;
     if l.kind < 0.5 {
-        // Cumulus: a broad footprint growing from a soft flat base into round billows that close in
-        // puffy tops. The body is `core_raw` against a threshold rising with height (`thr`): low at
-        // the base, so the cloud is broad there and narrows upward, and closing before the layer's
-        // top so no height is cut by the layer bounds or a flat clamp. Two scales of billows (broad
-        // and cauliflower) shape the edge, their size scaled with the cloud's core (`size`), so a
-        // lobe rounds a cloud's side without cutting off a small piece of its own, and cloud exists
-        // only inside the weather footprint (no detached crumbs beyond it).
+        // Cumulus: a flat base and rounded puffy body, its sides and top shaped by two scales of
+        // billows (broad and cauliflower) whose size grows with the cloud's core (`size`). Both
+        // scales are eroded harder than the lobes bulge (the positive lobes are gated by `gate` near
+        // the weather contour so a peak cannot stand out as a lone ball), the edge threshold has a
+        // small floor (-0.03) to suppress tiny peaks, and `thr` closes the top before the layer's
+        // bounds. The weather field's height term above makes the footprint vary in 3D instead of
+        // extruding vertically; the wider soft ramp (`ext_soft`) keeps the light march smooth.
         if core_raw <= 0.0 {
             return 0.0;
         }
         let size = mix(0.50, 1.0, smoothstep(0.0, 0.25, core_raw));
-        let lobe = puff_billows(pk, cell * 1.50, vec3<f32>(0.0), 1.25 * size);
-        // A finer billow scale is part of the shape itself (not an erosion of the near surface only),
-        // so the cauliflower lumps are on the contour at every distance and the edge search finds them.
-        let cauli = puff_billows(pk, cell * 0.34, vec3<f32>(0.13, 0.57, 0.29), 0.72 * size);
+        let big = puff_raw(pk, cell * 1.50, vec3<f32>(0.0));
+        let fine = puff_raw(pk, cell * 0.34, vec3<f32>(0.13, 0.57, 0.29));
+        let gate = smoothstep(0.03, 0.14, core_raw);
+        let billow = (select(big, big * gate * 0.8, big > 0.0) * 1.8
+            + select(fine, fine * gate * 0.6, fine > 0.0) * 1.5) * size;
         let h2 = hf * hf;
         let h3 = h2 * hf;
         let h4 = h2 * h2;
-        // The height threshold starts with a linear taper, so the footprint narrows from the base
-        // upward in a rounded shoulder rather than rising as a straight-sided cylinder, then closes
-        // at the top in a soft dome.
         let thr = 0.03 + 0.35 * hf + 1.32 * h3 + 0.66 * h4;
-        let edge = core_raw * 1.25 + lobe + cauli - thr;
+        let edge = core_raw * 1.25 + billow - thr - 0.03;
         let base_f = smoothstep(0.0, 0.075, hf);
-        d = smoothstep(select(0.0, -0.10, soft), 0.008, edge) * base_f;
+        d = smoothstep(select(0.0, -0.38, soft), 0.008, edge) * base_f;
     } else if l.kind < 1.5 {
         // A deck: thick and even.
         base = core * smoothstep(0.0, 0.2, hf) * smoothstep(1.0, 0.65, hf);
@@ -433,9 +451,10 @@ fn ext_at(p: vec3<f32>, detail: bool) -> f32 {
     return e;
 }
 
-// The density for the light and the shadow map: the same body with the puffs' edge ramp widened,
-// so that the light march's steps integrate a smooth optical depth instead of jumping when one of
-// them crosses the edge contour (the bands and smears of the light's step offsets).
+// The density for the light and the shadow map: the same body with the puffs' edge ramp widened
+// (the cumulus's to -0.38, a whole light step's reach, so its steep edge no longer leaves vertical
+// hair; the towers' to -0.10), so that the light march's steps integrate a smooth optical depth
+// instead of jumping when one of them crosses the edge contour.
 fn ext_soft(p: vec3<f32>) -> f32 {
     let r = length(p);
     let dir = p / r;
@@ -761,7 +780,10 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>,
             var d_low = ext_at(p, false);
             steps += 1u;
             if d_low <= 1e-6 {
-                skip = select(min(skip * 1.4, 3.0), min(skip * 1.2, 1.5), puffy);
+                // Empty air before a puff is walked in strides grown by 1.25 to at most twice the
+                // step (the other kinds 1.4 to 3): the denser billowed body hides the thin fringes
+                // the old 1.5 cap was watching for, and the cache probe still shortens long strides.
+                skip = select(min(skip * 1.4, 3.0), min(skip * 1.25, 2.0), puffy);
                 t_empty = t;
                 was_empty = true;
                 // A new cloud body gets its own light: do not carry one across the gap.
