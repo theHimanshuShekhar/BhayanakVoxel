@@ -1444,11 +1444,39 @@ impl Scene {
     }
 
     /// Bricks that are split in the selection although the bricks under them are not resident in
-    /// `store`: the scene draws their children, and the store does not hold them, so a ray that
+    /// the store: the scene draws their children, and the store does not hold them, so a ray that
     /// reaches the brick finds nothing where there is ground. Zero unless eviction took what the
     /// scene still draws, which it never does (see [`BrickStore::evict_children`]).
-    pub fn holes(&self, store: &BrickStore) -> usize {
-        self.rings.as_ref().map_or(0, |r| r.selection.holes(store))
+    ///
+    /// **Incremental:** the selection keeps the count as nodes are made or unmade split and as
+    /// residency changes ([`Scene::arrived`], [`Scene::sync_evictions`]), so a publish reads it
+    /// with no pass over the nodes (which costs hundreds of milliseconds at full size:
+    /// [`Scene::look_for_holes`]).
+    pub fn holes(&self) -> usize {
+        self.rings.as_ref().map_or(0, |r| r.selection.holes())
+    }
+
+    /// Drains the units that eviction has taken from `store` since the last call
+    /// ([`BrickStore::take_evicted`]) into the selection, keeping [`Scene::holes`] exact. Called
+    /// by the scene thread before each publish, so no caller of [`BrickStore::evict_children`] has
+    /// to tell the scene. A unit that became resident again before the drain is not a hole.
+    pub fn sync_evictions(&mut self, store: &mut BrickStore) {
+        let evicted = store.take_evicted();
+        if evicted.is_empty() {
+            return;
+        }
+        if let Some(rings) = &mut self.rings {
+            rings.selection.sync_evictions(store, &evicted);
+        }
+    }
+
+    /// The full look for holes: a pass over every split brick against `store`, which agrees with
+    /// [`Scene::holes`] (the incremental count). Kept for the sampled diagnostic look and tests;
+    /// it is not what a publish reads.
+    pub fn look_for_holes(&self, store: &BrickStore) -> usize {
+        self.rings
+            .as_ref()
+            .map_or(0, |r| r.selection.look_for_holes(store))
     }
 
     /// How many bricks drawn have come or gone in the selections that packed this scene since it

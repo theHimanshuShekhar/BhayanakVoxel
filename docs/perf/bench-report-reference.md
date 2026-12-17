@@ -249,8 +249,9 @@ except `timing`.
     published in it. The upload budget (#145) does not change that: it holds work back in the
     scene thread, before it is published, so every patch the frame takes is whole and the field
     stays 0; it is there to show when a change makes the outbox hold results.
-- `holes`: Split bricks whose children are not resident in the store, per frame. **The gate:** any
-  hole fails the run with status 2 (unless `--no-fail`).
+- `holes`: Split bricks whose children are not resident in the store, per frame (the scene's
+  incremental count at every publish, as in the real-time mode below). **The gate:** any hole fails
+  the run with status 2 (unless `--no-fail`).
 - `sizing`: see below.
 - `timing`: the one part that is not deterministic: CPU time of each copy to the GPU and of each
   draw (every frame in a measurement, every tenth with `--short`), and the bytes the GPU counted.
@@ -438,7 +439,8 @@ from then. What the frame thread takes in meanwhile is the cuts of the Reference
 (`cuts`, as `still_cuts` below, under the paths) over the held frames. **The acceptance of #217 is at most 1 cut here from
 scene patches** (the Planet has no Edit in this run). Then the view changes (loading goes on) and
 `catch_up` is the time to the first frame with no soft misses, nothing waiting and the scene at the
-camera, and `holes_after_catch_up` the holes the look after it found, which must be 0. Reported, not gated.
+camera, and `holes_after_catch_up` the holes at the publishes from the catch-up on (the scene's
+incremental count, see below), which must be 0. Reported, not gated.
 
 ### The fields
 
@@ -491,7 +493,8 @@ camera, and `holes_after_catch_up` the holes the look after it found, which must
     only. **At most 1 is the acceptance of #217.**
   - `catch_up`: `seconds` and `settled`, from the frame that ended the hold to the first frame with no soft
     misses, nothing waiting and the scene at the camera (or the cap).
-  - `holes_after_catch_up`: the holes the look after it found. Must be 0.
+  - `holes_after_catch_up`: the holes at the publishes from the catch-up on (the scene's
+    incremental count). Must be 0.
 - `paths[]`: `name`, `frames`, `seconds` and, for each path:
   - `frame_time`: `samples`, `mean_ms`, **`p99_ms`** (nearest rank) and **`worst_ms`**. A frame is
     the frame thread's work in the game's order: `World::recentre`, the copy of what the scene
@@ -505,7 +508,7 @@ camera, and `holes_after_catch_up` the holes the look after it found, which must
     else the frame thread does between (`other_ms` below, a few microseconds). `frame_cpu` is the
     same without the GPU wait. **Outside both**: working out the camera of a flight before the frame
     starts (it reads the store for the ground, and takes its read lock, so it can wait for a lock
-    that a look for holes or an eviction holds; it delays the frame's start and is not in its time),
+    that an eviction or a sampled look holds; it delays the frame's start and is not in its time),
     and the frame's look at the memory after its time was taken (the store's lock again, every 6
     frames, and the harness's read of the process's resident memory, every 30). Both are reported
     for a slow frame as `camera_ms` and `after_ms`, and `after_lock_ms` says how much of `after_ms`
@@ -544,8 +547,8 @@ camera, and `holes_after_catch_up` the holes the look after it found, which must
       frame's start), `time_ms` and `cpu_ms`;
     - **the frame's pacing** (schema 19, #167), outside `time_ms`: `before_ms` (from the end of the
       frame before, its sleep done, to this frame's start: working out the camera and the
-      harness's own bookkeeping; 0 for a path's first frame, since the end look of the path before
-      it, about 0.3 s at full size, is not a wait for a wake-up), `sleep_asked_ms` (the sleep that
+      harness's own bookkeeping; 0 for a path's first frame, since there is no frame before it),
+      `sleep_asked_ms` (the sleep that
       fills the frame to 16.667 ms; 0 if it was longer), `sleep_over_ms` (by how much the sleep ran
       over that), `between_ms` (the harness's bookkeeping between the look at the memory and the sleep; `time_ms`,
       `after_ms`, `between_ms`, `sleep_asked_ms` and `sleep_over_ms` add up to `cycle_ms`, which a
@@ -603,11 +606,6 @@ camera, and `holes_after_catch_up` the holes the look after it found, which must
     - what the update copied: `update` (`none`, `patch` or `rebuild`: a rebuild makes new buffers
       for the whole scene), `upload_bytes` (all the update writes, headers and tables included) and
       `patch_bytes` (the words that a patch lists);
-    - `hole_look`: whether a look for holes **overlapped** the frame: the scene thread was in one at
-      the start or at the end of it, from before it takes the store's read lock to after it lets go
-      (so waiting for the lock is in it). It does not say that the look blocked the frame, and a
-      look that began after the frame's start and was done before its end is missed.
-
     The measuring costs a few clock reads a frame. In `min` and `max` the i-th slowest frame of each
     run is taken with the i-th of the others, member by member (a `slowest` of runs that did not
     keep the same number of frames is null there): read the runs for a frame's own parts.
@@ -655,7 +653,7 @@ camera, and `holes_after_catch_up` the holes the look after it found, which must
     limit tightens to about 2 `d0` once the follow fixes land**; it is not a statement of what the
     lag should be.
   - `generated_bricks`, `arrived_bricks`, `loader_queue_max` and `loader_queue_mean` (#168): what
-    the loader did in the path (and in the forced look after it): the bricks the generator was
+    the loader did in the path's frames: the bricks the generator was
     asked for, and the bricks of the arrivals that the scene thread took in; and the loader's
     queue, the bricks asked for and not yet taken in (`LoaderStats::pending`), as of each frame,
     its most and its mean. They are for reading a flight as limited by the generator (a long
@@ -714,19 +712,26 @@ camera, and `holes_after_catch_up` the holes the look after it found, which must
     rest of the roomy buffers is zero, which the GPU makes itself): a rebuild writes about half of
     what `upload.bytes_max` says (940 MB), which still counts the buffers made, the used words and
     the zeros, so that the count is the same on every machine. Reported, not gated.
-  - `hole_looks`, `holes` and `holes_per_frame`: **holes are sampled, not counted for every
-    frame** (see "What the holes gate can and cannot catch"). Looking at every split brick takes
-    0.3 s at full size with the store's read lock held, so the scene thread does it every 5 s
-    (`SceneWorker::count_holes`; **in threads on every core, and a look that is only due waits while
-    the bands are speed-scaled**, #168: on the 4090 it held the lock for about 90 ms in a flight and the
-    camera had misses in the second after it), and **one more look is forced at the end of every path**
-    (`SceneWorker::look_now`), so no path has 0 looks. The report has how many looks there were in
-    the path and what they found.
+  - `publishes`, `hole_publishes`, `holes` and `holes_per_publish` (#195, schema 45): **holes are
+    counted exactly at every publish**, from the scene's incremental count (`Scene::holes`): the
+    selection keeps a flag and a count of split bricks whose children are not resident, updated as
+    nodes are made or unmade split and when arrivals and evictions change residency, so a publish
+    reads it with no pass over the nodes. A hole that opens and fills between two frames is still
+    counted at its publish. The path reports how many publishes the scene thread made in its
+    frames (`publishes`), how many of those had a hole (`hole_publishes`), the holes at them summed
+    (`holes`) and the mean per publish (`holes_per_publish`). The real-time run no longer makes
+    periodic or per-path sampled looks for holes (`SceneWorker::count_holes` keeps that for
+    `client flythrough --hole-every` and tests): a full look over every split brick cost 0.3 to
+    0.7 s at full size with the store's read lock held, and one full look is kept at the end of
+    each run for `holes_cross_check` below. Zero publishes in a path is a scene that did not
+    change there; it was checked at the publish before it, and the summary warns if any path
+    published nothing.
   - `scene_used_peak_mib` (#213): the most MiB of the scene in use at the end of one of the path's frames (the run's `memory.scene_used_peak_mib`, which is the gate, is the most of these and of the looks between frames; this says which path holds it).
   - `scene_used_end_mib` and `scene_level_bricks_end` (#168, schema 27): the scene's buffers in use (MiB) and the bricks drawn at each level when the path ended, to be read against `scene_used_peak_mib` and the bricks at each level at that peak (`memory.scene_used_peak_level_bricks`): a peak far over the end is a transient, and the levels say what it was made of (the crossing's 552 to 572 MiB was 251 K bricks at level 13). Reported, not gated.
   - `scene_round_max_ms`, `scene_update_max_ms`, `cap_flips`, `cap_flip_max_ms`, `backlog_peak`,
     `absorb_updates`, `absorb_ms` (#213, schema 26): the longest round of the scene thread in the
-    path's frames (without the look for holes), the longest single update of the scene to a camera in
+    path's frames (no sampled look for holes runs in them; the run's one end look is outside them),
+    and the longest single update of the scene to a camera in
     them (one step of `follow`, the selection's update: the time the scene stood still for the frame
     thread), the number of times the horizon cap went off or on, and the longest update that was a
     flip's or part of absorbing one (0 if none). A flip of the cap makes every node be looked at
@@ -758,21 +763,14 @@ camera, and `holes_after_catch_up` the holes the look after it found, which must
     rest of `pack` being the waits for locks and the loop; they are left out of the busy sum below),
     `upload` (publishing: copying what changed out for the frame thread, which
     copies it to the GPU), `evict` (eviction), `coarse` (the coarse levels over an Edit) and
-    `hole_scan` (the looks for holes), `release` (making the scene again for a depth that was
-    given back, and the listing that was not looked at: `Rebuild::Release`), `reband` (looking again at the nodes that a change of the
-    bands for the camera's speed listed, and packing what changed: **not in `follow`**; ADR 0009),
-    and **`hole_scan_share`**: the looks' share of the scene
-    thread's **busy** time, which is the sum of the parts above (`pack` once, not with its own parts)
-    and not wall time (a thread that is
-    idle most of the time can still read high). **A path's figures are those of its frames: the look
-    that is forced after the last frame is not in them**, so a path in which no look came due reads
-    0 and not 100%; its time is `end_look_ms`. **While a look runs the scene thread publishes
-    nothing**, so the looks of a path are time in which the frame thread's updates were held back
-    (a look at full size is 0.3 s with the store's read lock held), and a frame says whether one was
-    running in `hole_look`. The run's `scene_thread` is over the whole run and has every look in it,
-    the forced ones too.
-  - `end_look_ms`: what the look that is forced at the end of the path took in the scene thread
-    (the scan itself), in milliseconds. It is made after the frames, so it is in no frame's time.
+    `hole_scan` (the sampled looks for holes: 0 in a path, and the one end-of-run full look in the
+    run's `scene_thread`), `release` (making the scene again for a depth that was given back, and
+    the listing that was not looked at: `Rebuild::Release`), `reband` (looking again at the nodes
+    that a change of the bands for the camera's speed listed, and packing what changed: **not in
+    `follow`**; ADR 0009), and **`hole_scan_share`**: the looks' share of the scene thread's
+    **busy** time, which is the sum of the parts above (`pack` once, not with its own parts) and
+    not wall time. A path's figures are those of its frames. The run's `scene_thread` is over the
+    whole run, including the end-of-run cross-check look.
   - `still_cuts`, for `stop after a flight` only (null for the others; #217, schema 22):
     `still_frames`, `cuts` and `by_cause` (`edit`, `bands`, `coarse`, `follow`, `arrival`, `coarsen`, `reband`).
     A **cut** is an update that the frame thread took in while the view was Still and the Reference view
@@ -803,26 +801,32 @@ camera, and `holes_after_catch_up` the holes the look after it found, which must
     The scene thread's count of soft misses can be from before the stop (it counts a few times a
     second, and not at all while it sleeps), so a stale 0 would read as settled at once. So the
     stop is followed by **a count made after it** (`SceneWorker::look_now(false)`, the count and no
-    look for holes, whose 0.3 s would be in the time), and the camera is settled when that count
+    look for holes, which the real-time mode does not make during the run), and the camera is settled
+    when that count
     or a later one is 0 **and `waiting()` is 0**. The check is on `waiting` (the bricks the scene
     still waits for the loader's to split) and not on the loader's `pending`, because pending also
     holds jobs ahead of the view, which the view does not wait for; a count after the forced one is
     not stale, since the scene thread counts again at once when nothing waits any more, and every
     100 ms while it works. The time has the resolution of a frame, and of the count's 100 ms.
-- `hole_looks` and `holes` of the run: the looks for holes over the whole run, **from the moment the
-  measuring began** (the paths, the catching up between them, the sizing and the Edit), and what
-  they found. **The holes gate is held to this**, not to the sum of the paths'. A look is forced at
-  the end of each catch-up (once the loader has caught up, at the Spawn), after the sizing, and at
-  the end of the run.
+- `publishes`, `hole_publishes`, `holes` and `holes_per_publish` of the run: the scene thread's
+  publishes over the whole run, **from the moment the measuring began** (the paths, the catching up
+  between them, the sizing and the Edit), those with a hole, the holes at them summed and the mean
+  per publish. **The holes gate is held to this**, not to the sum of the paths', and to there
+  having been at least one publish (`publishes_fewest_in_a_run`).
+- `holes_cross_check` of the run: one full look at the end of the run (after the Edit, outside the
+  measured frames), reporting the incremental count (`incremental`), the full look's count
+  (`full`) and the look's time in the scene thread (`look_ms`). **The holes gate fails if they
+  differ or either is above 0.** `publishes_fewest_in_a_path` is also in `gates`; the summary
+  warns when a path published nothing.
 - `edit_latency`: the Edit that the run makes, **frames**, **ms** and `call_ms` (see below); null
   if there was no Edit to time, and then **`edit_not_made`** says why (`nothing in reach` or
   `refused`; null when the Edit was made).
 - `memory`:
   - `resident_peak_mib`: **the largest resident set sampled during the run** (Windows' working set,
     Linux's `VmRSS`). A sample is taken every 30 frames of the cold start and the paths (every half
-    second), and at the start and the end of the run; **not during the sizing, the looks for holes
-    or the waits between paths, and not inside the generation of this run's world map and its
-    `load`**, which come before the first sample. The samples are of the whole process, so **the
+    second), and at the start and the end of the run; **not during the sizing, the sampled looks
+    for holes or the waits between paths, and not inside the generation of this run's world map and
+    its `load`**, which come before the first sample. The samples are of the whole process, so **the
     allocator may still hold memory from the normal bench that runs first and from earlier runs**,
     and the figure can include it: the first run's is the cleanest reading of what a run needs.
   - `whole_process_peak_mib`: the OS's own peak for the **whole process** (Windows' peak working
@@ -887,7 +891,8 @@ camera, and `holes_after_catch_up` the holes the look after it found, which must
 `gates` holds, for each measure, the `worst` over every run (and path) and the `limit`, and `over`
 lists the gates that are over: `frame_time`, `frame_cpu`, `holes`, `memory`, `soft_misses`
 (under the camera), `scene_lag`, `spawn_ring`, `time_to_control`, `settle`, `gi`. For the holes it also
-has `hole_looks_fewest_in_a_run` and `hole_looks_fewest_in_a_path`. **`gi`** (#54, schema 29) holds Primary's
+has `publishes_fewest_in_a_run` (0 is over: nothing was checked) and `publishes_fewest_in_a_path`
+(reported; the summary warns when a path published nothing). **`gi`** (#54, schema 29) holds Primary's
 `gi` pass in this run, on the full-size Planet, which the stepped bench's small flight understated by
 about 15 times (0.3 ms there, 4 to 5 ms here in the first run): the worst path's mean (`gi_mean_ms`, the
 pass's own 1.5 ms) and 99th percentile (`gi_p99_ms`, 3 ms), from `paths[].gpu_passes.gi`; with no
@@ -976,7 +981,7 @@ by these names: `frame_time`, `frame_cpu`, `holes`, `memory`, `soft_misses`, `sc
 | --- | --- | --- |
 | `frame_time` | `frame_time_p99_ms` | the p99 of `frame_time`, of every path |
 | `frame_cpu` | `frame_cpu_p99_ms` | the p99 of `frame_cpu`, of every path |
-| `holes` | `holes` | the holes that the scene thread's looks found over each **whole run**, from the moment the measuring began, summed over the runs. It also fails if a run, or a path of a run, had **no look at all**: a gate that looked at nothing has not passed |
+| `holes` | `holes` | the holes at every publish over each **whole run**, from the moment the measuring began, summed over the runs, and the largest of the run's publish holes and its `holes_cross_check.incremental`/`full`. It also fails if a run had **no publish at all**, or if `holes_cross_check.incremental != holes_cross_check.full` |
 | `memory` | `scene_mib` | the scene's buffers **in use** (`scene_used_peak_mib`). **It is not VRAM**: what the GPU reserves is `scene_reserved_mib`, reported and not gated. Also held: the store's size against its own limit, `store_limit_bricks`, which the client sets from `STREAMED_PER_D0_SQUARED` and `BUDGET_OVERFLOW` |
 | `soft_misses` | `camera_soft_miss_frames` | the frames in which the ground straight below the frame's camera is drawn coarser than the speed-scaled bands ask, summed over the flights at 2 m and 50 m, the take-off and the turn (ADR 0009, #168). The scene thread's own count is reported and not gated |
 | `scene_lag` | `scene_lag_d0_max` | how far behind the camera the drawn scene is, in `d0`, at the most over those four flights (a limit set from main's measurement, to tighten once the follow fixes land) |
@@ -997,22 +1002,23 @@ of #10, per pass (#13).
 
 #### What the holes gate can and cannot catch
 
-It catches a brick that is split with the bricks under it not resident **at the moment of a look**:
-the scene thread looks every 5 s (`HOLES_EVERY`) while it works (not while the camera's speed has the bands scaled: the look is made after the release), a look is forced at the end of
-every path, of every catch-up, of the sizing and of the run, and the gate is on everything those
-looks found in the run, between the paths too. It fails when a run or a path had no look at all.
+It catches a brick that is split with the bricks under it not resident **at any publish**: the
+scene keeps the count incrementally (`Scene::holes`: a split node whose children are not resident
+is a hole, updated as nodes are made or unmade split and as arrivals and evictions change
+residency, with the store listing evicted units that `Scene::sync_evictions` drains before each
+publish), so the scene thread reads it at every publish with no pass over the nodes. A hole that
+is made and filled between two frames is counted at the publish in between: the gate is on
+everything published in the run, between the paths too, and fails when a run published nothing.
 
-It cannot catch a hole that is made and filled **between two looks**: one that lasted less than
-the interval between looks is not seen, and that includes a hole that is in one frame of a flight
-and gone by the next. A path's looks are at the interval and the end of the path, so the 2 s turn
-and the 6 s take-off have the one at their end and, at most, one more. The stepped mode on the
-test Planet counts holes in every frame, and so catches those on the test Planet, where the
-scene thread splits only a brick whose children are resident (so a hole is a bug in that rule). **An
-exact count at every publish at full size would be follow-up work in `render`**: `Scene::holes` is
-a pass over every split brick, which at full size is about 0.3 s, and what would make it exact is
-keeping the count of split bricks with a missing child as the scene changes (made and unmade by the
-selection and by eviction), so that a publish reads it and no pass is needed. Until then the gate
-is a sample.
+The full look (`Scene::look_for_holes`, formerly `Scene::holes`) is kept as the oracle: in
+`count_exactly` mode (the stepped bench and its tests) it runs at every publish and a disagreement
+fails the stepped run with status 2; the real-time run makes one full look at the end of each run
+(`holes_cross_check`), outside the measured frames, and fails `holes` if it disagrees with the
+incremental count or either is above 0. The periodic sampled looks and per-path looks are not made
+in the real-time run; a look over every split brick cost 0.3 to 0.7 s at full size with the
+store's read lock held and still missed a hole that opened and filled between looks. A hole that
+is created and removed without any publish between is not a state the renderer ever drew; one in
+a published scene is counted at that publish.
 
 ### Reading it and tests
 
@@ -1020,18 +1026,22 @@ The gates, the least and the most over runs, the shape of the report, the report
 stopped, and the budgets table are unit tests in `bench/realtime.rs` and `bench/budget.rs`, with no
 GPU and no Planet: one test per gate builds runs that are within every gate but one and checks that
 exactly that gate fires, with status 2 (the report is built from numbers, so they gate on Linux and
-on Windows). For the holes there are three: a hole in a path, a hole **outside** any path (between
-them, at the sizing, at the last look) and a gate that looked at nothing. A stepped test of the
-scene thread (`streaming_tests`) checks that a look that is asked for counts the soft misses and
-looks for holes whatever the clock says.
+on Windows). For the holes there are four: a hole in a path, a hole **outside** any path (between
+them, at the sizing), a gate that published nothing, and an end-of-run cross-check disagreement. A
+stepped test of the scene thread (`streaming_tests`) checks that a look that is asked for counts
+the soft misses and looks for holes whatever the clock says, and that a hole made and filled
+between two sampled looks is counted at the publish; another holds the incremental hole and
+publish counts at 1, 4 and all threads. A randomised render test compares the incremental count
+with the full look over 12 seeds of 4,000 streaming steps, including careless evictions that make
+holes; and the stepped bench cross-checks the count against the full look at every publish.
 The slowest-frames list, the frames over the limit by update kind, GPU pass times that are null and
 not zero, a dig with nothing in reach and a dig refused (spent by digging in a world with no scene
 thread; the report has `edit_latency` null with its reason, and the run goes on), the envelope of a
 run with no Edit, and the catching of a panic are
 synthetic tests of the same kind, with no threads, and gate.
 `the_real_time_run_on_the_test_planet_completes_with_every_path_and_field` runs the mode on the
-test Planet with real threads and no GPU, and asserts what was run, no time (a look for holes in
-every path, the Edit taken in); `a_run_that_stops_names_the_step_it_was_at` is its error case.
+test Planet with real threads and no GPU, and asserts what was run, no time (a publish in the run,
+the Edit taken in); `a_run_that_stops_names_the_step_it_was_at` is its error case.
 Both are in `.github/real-thread-tests.txt` and so do not gate. CI does not run the full-size mode.
 
 #### When a run stops
@@ -1721,7 +1731,7 @@ rays; those that need ray queries skip themselves, printing why, where there are
 
 ```
 {
-  "schema_version": 41,
+  "schema_version": 45,
   "build":   { "version", "commit" },          // commit: CI builds only, else null; on a PR
                                                // build it is GitHub's merge commit, not the head
   "machine": { "gpu", "device_type", "driver", "driver_info", "backend", "os", "arch",

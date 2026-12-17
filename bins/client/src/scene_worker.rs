@@ -381,9 +381,10 @@ pub struct Stats {
     /// only if [`SceneWorker::count_soft_misses`] says to.
     pub soft_misses: usize,
     /// [`Stats::soft_misses`] by the level of the brick drawn whole (the Ring that is behind), and
-    /// the bricks that are split with the bricks under them not resident (holes, which are none);
-    /// both counted with the soft misses, and only when counted exactly (see
-    /// [`SceneWorker::count_exactly`]).
+    /// the bricks that are split with the bricks under them not resident (holes, which are none).
+    /// The soft misses by level are counted with the soft misses, and only when counted exactly
+    /// (see [`SceneWorker::count_exactly`]); the holes are the scene's incremental count at every
+    /// publish (see [`Scene::holes`]).
     pub soft_misses_by_level: [usize; LEVELS],
     pub holes: usize,
     /// What the thread has done, by category, since the start.
@@ -451,6 +452,16 @@ pub struct Done {
     /// those looks found, summed.
     pub hole_scans: u64,
     pub holes_found: u64,
+    /// Publishes of the scene thread (what it made available to the frame thread), those in which
+    /// the published scene had a hole, and the holes at them summed (`Stats::holes` at each
+    /// publish, counted incrementally by the scene: see [`Scene::holes`]).
+    pub publishes: u64,
+    pub hole_publishes: u64,
+    pub holes_at_publish: u64,
+    /// In `count_exactly` mode (the stepped bench and its tests): number of publishes whose
+    /// incremental hole count disagreed with the full look. Must be 0; the stepped gate fails on
+    /// any disagreement.
+    pub hole_count_disagreements: u64,
     /// Rounds in which the thread held work back for the upload budget.
     pub budget_cuts: u64,
     /// Times the camera's speed moved the bands to another depth (ADR 0009), and the bricks drawn
@@ -574,9 +585,11 @@ pub struct Slow {
 
 impl Stats {
     /// Whether `other` has the same counts, which are cheap to look at: the rest changes slowly.
-    /// What the thread has done (see [`Done`]) and the soft misses by level and the holes are only
-    /// compared when the counts are exact (the bench's): they change on rounds that change nothing
-    /// else, and the game does not publish for them.
+    /// What the thread has done (see [`Done`]) and the soft misses by level are only compared when
+    /// the counts are exact (the bench's): they change on rounds that change nothing else, and the
+    /// game does not publish for them. The holes are always compared: the scene keeps the count
+    /// incrementally, so a publish that changed whether the scene has a hole is made even in the
+    /// game's mode (it is a bug if it is ever not zero).
     fn same_counts(&self, other: &Stats, exactly: bool) -> bool {
         self.waiting == other.waiting
             && self.soft_misses == other.soft_misses
@@ -587,9 +600,9 @@ impl Stats {
             && self.loader == other.loader
             && self.level_bricks == other.level_bricks
             && self.work.hole_scans == other.work.hole_scans
+            && self.holes == other.holes
             && (!exactly
-                || (self.holes == other.holes
-                    && self.soft_misses_by_level == other.soft_misses_by_level
+                || (self.soft_misses_by_level == other.soft_misses_by_level
                     && self.work == other.work))
     }
 }
@@ -609,7 +622,7 @@ fn stats_of(scene: &Scene, loader: &Loader, slow: &Arc<Slow>, eviction: Eviction
         coarsening: 0,
         soft_misses: 0,
         soft_misses_by_level: [0; LEVELS],
-        holes: 0,
+        holes: scene.holes(),
         work: Done::default(),
         throttled: false,
         loader: LoaderStats::of(loader),
@@ -807,8 +820,6 @@ struct Shared {
     count_exactly: AtomicBool,
     /// Whether every split brick is looked at for a hole every [`HOLES_EVERY`].
     count_holes: AtomicBool,
-    /// Whether a look for holes is going on now (see [`SceneWorker::looking_for_holes`]).
-    looking: AtomicBool,
     /// Whether the time of the parts of a round is added to `spent` (reading the clock is not free,
     /// so the game does not).
     time_work: AtomicBool,
@@ -972,7 +983,6 @@ impl SceneWorker {
             count_soft_misses: AtomicBool::new(false),
             count_exactly: AtomicBool::new(false),
             count_holes: AtomicBool::new(false),
-            looking: AtomicBool::new(false),
             time_work: AtomicBool::new(false),
             spent: std::array::from_fn(|_| AtomicU64::new(0)),
             longest_round: AtomicU64::new(0),
@@ -1034,7 +1044,6 @@ impl SceneWorker {
             over_the_cap: false,
             soft_misses: 0,
             soft_misses_by_level: [0; LEVELS],
-            holes: 0,
             soft_misses_at: clock.now(),
             holes_at: clock.now(),
             recount_due: false,
@@ -1240,6 +1249,92 @@ impl SceneWorker {
         engine.caught_up_after = Some(batches);
     }
 
+    /// A brick of a stepped scene's selection that is split, near `camera` (for a test that makes
+    /// a hole by evicting what it splits into).
+    #[cfg(test)]
+    pub fn split_near_for_test(&self, camera: [f64; 3]) -> Option<(usize, BrickCoord)> {
+        let engine = self
+            .stepped
+            .as_ref()
+            .expect("only a stepped thread")
+            .lock()
+            .expect("the engine is not poisoned");
+        let floor = {
+            let store = engine
+                .store
+                .read()
+                .expect("the store's lock is not poisoned");
+            store.stream_floor().unwrap_or(usize::MAX)
+        };
+        for level in 1..=floor.min(LEVELS - 1) {
+            let span = (8i32 << level) as f64;
+            let centre: [i32; 3] = camera.map(|v| (v / span).floor() as i32);
+            for dx in -4..=4 {
+                for dy in -4..=4 {
+                    for dz in -4..=4 {
+                        let coord = BrickCoord([centre[0] + dx, centre[1] + dy, centre[2] + dz]);
+                        // What eviction may take: split, and no child is split (a unit is taken
+                        // only when there is nothing resident under it).
+                        if engine.scene.splits(level, coord)
+                            && (level == 1
+                                || coord
+                                    .children()
+                                    .iter()
+                                    .all(|&c| !engine.scene.splits(level - 1, c)))
+                        {
+                            return Some((level, coord));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Evicts the children of `(level, coord)` from the store as eviction would, for a test that
+    /// makes a hole.
+    #[cfg(test)]
+    pub fn evict_children_for_test(&self, level: usize, coord: BrickCoord) -> bool {
+        let engine = self
+            .stepped
+            .as_ref()
+            .expect("only a stepped thread")
+            .lock()
+            .expect("the engine is not poisoned");
+        let mut store = engine
+            .store
+            .write()
+            .expect("the store's lock is not poisoned");
+        store.evict_children(level, coord, |_, _| false).is_some()
+    }
+
+    /// Marks the children of `(level, coord)` resident and tells the scene, as a loader arrival
+    /// does, for a test that fills a hole.
+    #[cfg(test)]
+    pub fn arrive_children_for_test(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+    ) -> Result<(), RingsFull> {
+        let mut engine = self
+            .stepped
+            .as_ref()
+            .expect("only a stepped thread")
+            .lock()
+            .expect("the engine is not poisoned");
+        {
+            let mut store = engine
+                .store
+                .write()
+                .expect("the store's lock is not poisoned");
+            store.set_children_resident(level, coord);
+        }
+        let Engine { scene, store, .. } = &mut *engine;
+        let store = store.read().expect("the store's lock is not poisoned");
+        scene.arrive(&store, &[(level, coord)])?;
+        Ok(())
+    }
+
     /// For a test of the slice's giving way to the camera: `batches` into a round the frame thread's
     /// camera is at `to`, as a moving camera would be, with no job.
     #[cfg(test)]
@@ -1309,18 +1404,12 @@ impl SceneWorker {
     }
 
     /// Has the thread look at every split brick for a hole every [`HOLES_EVERY`] (or not), and add
-    /// the holes found to [`Done::holes_found`]: for the real-time bench, which cannot count them at
-    /// every publish as [`SceneWorker::count_exactly`] does (that is a pass over every node each
-    /// time, and the thread would do nothing else).
+    /// the holes found to [`Done::holes_found`]: the sampled diagnostic of `client flythrough`
+    /// (and tests). The real-time bench does not use it: the scene counts holes incrementally at
+    /// every publish (`Stats::holes`), and the full look costs hundreds of milliseconds at full
+    /// size.
     pub fn count_holes(&self, on: bool) {
         self.shared.count_holes.store(on, Ordering::Relaxed);
-    }
-
-    /// Whether the thread is in a look for holes at this moment: from before it takes the store's
-    /// read lock (so waiting for the lock is in it) to after it has let go of it, and it publishes
-    /// nothing meanwhile. For the real-time bench, which says if one overlapped a slow frame.
-    pub fn looking_for_holes(&self) -> bool {
-        self.shared.looking.load(Ordering::Relaxed)
     }
 
     /// Has the thread add the time of the parts of its rounds to what [`SceneWorker::spent`] says
@@ -1371,17 +1460,18 @@ impl SceneWorker {
     /// Has the thread count the soft misses (if they are counted) **now**, and look at every split
     /// brick for a hole if `holes` (and [`SceneWorker::count_holes`] is on), with the camera it
     /// has been told and the bricks it has taken in, publish, and returns when that is published.
-    /// For the real-time bench, which wants a look at the end of each path and when the camera
-    /// has stood still, and a count of the soft misses that was made after the camera stopped, not
-    /// one from before it.
+    /// For the real-time bench's count of the soft misses that was made after the camera stopped,
+    /// not one from before it (and for `client flythrough`'s sampled hole looks).
     pub fn look_now(&self, holes: bool) -> Result<(), RingsFull> {
         self.job(Job::Look { holes })
     }
 
-    /// Has the thread count the soft misses (by level) and the holes at every publish, not a few
-    /// times a second by the clock (which a stepped clock that a frame moves on by a sixtieth of a
-    /// second would make one in six): for the bench, which wants a count for each frame. Counting
-    /// them is turned on too. It looks at every brick that waits and every brick that is split.
+    /// Has the thread count the soft misses (by level) and the words by level at every publish,
+    /// not a few times a second by the clock (which a stepped clock that a frame moves on by a
+    /// sixtieth of a second would make one in six): for the bench, which wants a count for each
+    /// frame. Counting them is turned on too. Holes are always counted at every publish from the
+    /// scene's incremental count; in this mode the full look also runs at each publish as a
+    /// cross-check, counted in [`Done::hole_count_disagreements`] (and a debug assert in tests).
     pub fn count_exactly(&self) {
         self.shared.count_soft_misses.store(true, Ordering::Relaxed);
         self.shared.count_exactly.store(true, Ordering::Relaxed);
@@ -1702,7 +1792,6 @@ struct Engine {
     /// The last count of soft misses, and when (see [`SOFT_MISSES_EVERY`]).
     soft_misses: usize,
     soft_misses_by_level: [usize; LEVELS],
-    holes: usize,
     soft_misses_at: Instant,
     /// When every split brick was last looked at for a hole (see [`HOLES_EVERY`]).
     holes_at: Instant,
@@ -3244,6 +3333,15 @@ impl Engine {
     /// that it takes with, so that it never finds the outbox empty when a job is done; it takes
     /// with a try-lock, except after a job, so the copying costs it nothing.
     fn publish(&mut self, job: Option<u64>) {
+        // Drain what eviction took from the store into the selection before the hole count is
+        // read (and before a forced look): no caller of `evict_children` has to tell the scene.
+        {
+            let mut store = self
+                .store
+                .write()
+                .expect("the store's lock is not poisoned");
+            self.scene.sync_evictions(&mut store);
+        }
         self.scan_for_holes();
         let began = self.began();
         self.publish_changes(job);
@@ -3251,7 +3349,7 @@ impl Engine {
     }
 
     /// Looks at every split brick for a hole, if the bench asked for that and [`HOLES_EVERY`] has
-    /// gone by since the last look, or a [`Job::Look`] says to now (`Scene::holes`).
+    /// gone by since the last look, or a [`Job::Look`] says to now (`Scene::look_for_holes`).
     fn scan_for_holes(&mut self) {
         let forced = std::mem::take(&mut self.look_due);
         let due = forced || self.clock.since(self.holes_at) >= HOLES_EVERY;
@@ -3267,11 +3365,9 @@ impl Engine {
             return;
         }
         let began = self.began();
-        self.shared.looking.store(true, Ordering::Relaxed);
         let store = self.store.read().expect("the store's lock is not poisoned");
-        let found = self.scene.holes(&store);
+        let found = self.scene.look_for_holes(&store);
         drop(store);
-        self.shared.looking.store(false, Ordering::Relaxed);
         self.holes_at = self.clock.now();
         self.work.hole_scans += 1;
         self.work.holes_found += found as u64;
@@ -3316,6 +3412,25 @@ impl Engine {
         stats.speed_releasing = self.speed.releasing();
         stats.work = self.work;
         stats.throttled = self.throttled;
+        // In `count_exactly` mode (the stepped bench and the tests that ask for exact counts)
+        // cross-check the incremental count against the full look at every publish, as main did
+        // before the incremental count existed. A disagreement is counted for the stepped gate
+        // and panics in tests, so the new instrument is calibrated against the old one.
+        if exactly {
+            let incremental = self.scene.holes();
+            let store = self.store.read().expect("the store's lock is not poisoned");
+            let full = self.scene.look_for_holes(&store);
+            drop(store);
+            if incremental != full {
+                self.work.hole_count_disagreements += 1;
+                debug_assert_eq!(
+                    incremental, full,
+                    "the incremental hole count disagrees with the full look"
+                );
+            }
+            stats.holes = incremental;
+            stats.work = self.work;
+        }
         #[cfg(test)]
         {
             stats.excess_ops = std::mem::take(&mut self.excess_ops);
@@ -3340,14 +3455,9 @@ impl Engine {
                 self.soft_misses_at = self.clock.now();
                 self.soft_misses_by_level = self.scene.soft_misses_by_level();
                 self.soft_misses = self.soft_misses_by_level.iter().sum();
-                if exactly {
-                    let store = self.store.read().expect("the store's lock is not poisoned");
-                    self.holes = self.scene.holes(&store);
-                }
             }
             stats.soft_misses = self.soft_misses;
             stats.soft_misses_by_level = self.soft_misses_by_level;
-            stats.holes = self.holes;
         }
         let changes = std::mem::replace(&mut self.changes, Changes::None);
         let causes = std::mem::take(&mut self.causes);
@@ -3358,6 +3468,13 @@ impl Engine {
         {
             return;
         }
+        // This publish is counted: what a path's and a run's figures are differences of.
+        self.work.publishes += 1;
+        if stats.holes > 0 {
+            self.work.hole_publishes += 1;
+            self.work.holes_at_publish += stats.holes as u64;
+        }
+        stats.work = self.work;
         // A copy of all of the scene is tens of milliseconds: it is made before the lock is taken.
         let rebuilt = matches!(changes, Changes::Rebuilt).then(|| Box::new(self.scene.mirror()));
         let mut outbox = lock(&self.shared.outbox);
