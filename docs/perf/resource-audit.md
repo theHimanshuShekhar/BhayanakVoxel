@@ -1082,6 +1082,49 @@ What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB
   - **Tighter bounds for the trees' pre-check**: the ridged layer's `REACH` is the sum of the strongest preset's amplitudes (72.1 m); the plants' bounds could read the preset's own (the `mild` and `medium` ones are 16 m and 47 m) or, better, the amplitude at the slope and height of the box (the layer's strength is 0 below a slope of 0.03 and a height of 100 m), which would take back most of the +7% on gentle ground. Not done: it changes what a box says it holds and so needs ADR 0012's proof again.
   - **The thermal pass's extra 1.2 s** (2.2 s on the low end): not profiled, no idea yet whether it can be cut; the pass keeps 10 to 12 CPUs busy, so the cost is work and not idle threads.
 
+## Leaf translucency (#402)
+
+What it costs, and what is not cheap. This is a Materials and renderer change only: the generator's
+output, `GENERATOR_VERSION`, the goldens and the determinism hashes do not move. The 4090's
+`passes[shadows]`, `passes[gi]` and `passes[primary]` on both profiles are the benchmark job's
+(`needs-benchmark`); nothing here was measured on a GPU that is not lavapipe.
+
+- **CPU:** none new. The shadow-ray depth is one word of the frame uniform (`frame.gi.w`), read
+  from `machine::profile()` with the clouds' `MachineClass` pattern (`leaf_transmission_depth`)
+  and the **active backend**: 4 at the floor (the low-end profile and the compute tracer, whichever
+  the adapter), 6 in the middle, 8 at the ceiling (12 threads and 24 GiB with the hardware
+  ray-query backend active). Offscreen pins the floor so goldens do not depend on the machine. The
+  worst-case error of the bound is `T_max^D` of the direct light behind more foliage than the
+  bound, where `T_max = 0.30` is the largest foliage transmission: 0.81% at the floor and 0.0066%
+  at the ceiling, inside ADR 0005's 1% rule and in its bias ledger. Both views read the same word,
+  so they agree at every machine; the table-load check holds `max(colour) * (1 + T) + T <= 1` for
+  every Material (the seven bright foliage transmissions were retuned).
+- **GPU, each shadow ray through foliage:** a foliage Voxel is crossed by finding its exit face
+  (`hit_exit_t`, the level-0 box rebuilt from the hit's level) and starting the next walk just past
+  it (`advance_ray`), losing the Material's `transmission` per level-0 Voxel (a level-L Voxel loses
+  `share^(2^L)` and counts 2^L toward the cap). A shadow ray that hits no foliage is the old single
+  walk plus one table read (`materials[2].w`); a ray through `k` foliage level-0 Voxels pays `k + 1`
+  walks on the compute tracer, up to the machine's bound (so up to 5 walks under a canopy at depth
+  4, and 9 at depth 8). On the hardware backend `occluded_any_hit` runs an any-hit ray query first:
+  no candidate box is 1, an opaque hit is 0, and only a ray that met a box runs the nearest-hit
+  `trace_through` walk; emitters and the Reference's next-event samples use the same
+  `trace_through` walk, so no new pass or buffer exists. The leaf lobe itself is a cosine and two
+  `max`es.
+- **Memory:** none. The Material record stays four `vec4`s (the transmission lives in record 2's
+  unused `w`), the frame uniform is unchanged in size, and no scene buffer or texture grew.
+- **Follow-ups (not cheap), with what is known:**
+  - **A shadow ray through foliage restarts the walk per leaf Voxel: the compute tracer pays up
+    to 5 walks under a canopy at depth 4** (and up to 9 at depth 8 on hardware), and every
+    `shadows`/`gi` landing ray that meets a crown pays it. On the 4090 the compute tracer's
+    `passes[shadows]` and `passes[gi]` p95 against main are what record whether it matters; a
+    continuation walk that skips the per-level clipping and region search between leaves would take
+    the cost down to one walk, not done here to keep the sparse-brick work (#380) and the
+    brick-fetch functions untouched.
+  - **Indirect transmission and sky transmission through leaves are not in the shared model.**
+    Both views sample direct sun and emitters through a leaf, and both stop bounce and sky rays at
+    the first leaf; the shared model is exact for that (ADR 0005's "Leaf translucency" row). A
+    full thin-leaf BSDF for indirect paths is a later extension; it would double the bounce work
+    in a forest and needs its own depth bound.
 ## Sparse brick index (#380)
 
 What it costs, and what is not cheap. The `Scene` mixed-brick record keeps palette indices only for set Voxels, in occupancy-mask order (a Voxel's slot is the popcount of the mask bits before it), and a brick whose palette has one entry (one Material plus air, or a one-Material brick carrying a water entry) stores no index words at all. The CPU `BrickStore`/`BrickView` and the tracer's CPU reference use the same sparse layout; the compute and hardware ray-query shaders rank the hit Voxel by popcount and skip the index read for a one-entry palette (`trace.wgsl` `mixed_material`, `water_entry`). The generator's Voxels, Materials and `GENERATOR_VERSION` are untouched: `planet-gen`'s golden hashes pass unchanged.

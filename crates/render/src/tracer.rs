@@ -337,7 +337,8 @@ struct FrameUniform {
     light: [u32; 4],
     /// Primary's radiance cache: the frame's number, 1 if an Edit or the sun changed lately (in the
     /// cells of the box below), then how `shadows` weighs each ray (0: the cosine at the disc's
-    /// centre, 1: the ray's own cosine, [`ShadowWeight`]), and one unused.
+    /// centre, 1: the ray's own cosine, [`ShadowWeight`]), then the foliage shadow-ray depth
+    /// ([`leaf_transmission_depth`], #402).
     gi: [u32; 4],
     /// The first Voxel of the box that the cache forgets faster in, and one past its last (the
     /// fourth word of each is unused).
@@ -360,6 +361,28 @@ struct FrameUniform {
     /// The water tier's number of wave layers, its reflection mode (0 the sky's tables, 1 traced),
     /// its see-through depth D in metres (the bits of an f32), then one unused.
     water_tier: [u32; 4],
+}
+
+/// The least and the most foliage Voxels a shadow ray crosses before a foliage surface is treated
+/// as opaque (`leaf_transmission_depth`, #402): the floor for the low-end machine and the compute
+/// tracer, the ceiling for the biggest machines with ray queries. The error of the bound is at
+/// most the largest foliage `transmission` (0.30) to the depth: 0.81 % at the floor, 0.0066 % at
+/// the ceiling (ADR 0005's bias ledger).
+pub const LEAF_TRANSMISSION_DEPTH_FLOOR: u32 = 4;
+/// The middle machine's depth, between the floor and the ceiling.
+pub const LEAF_TRANSMISSION_DEPTH_MID: u32 = 6;
+pub const LEAF_TRANSMISSION_DEPTH_CEILING: u32 = 8;
+
+/// The bounded depth of the leaf-translucency shadow ray (#402) for a machine, from the clouds'
+/// [`crate::cloud_cache::MachineClass`] pattern: the low-end profile, the active compute backend
+/// or no ray queries at the floor, a mid machine between, and the biggest with the active
+/// ray-query backend at the ceiling.
+pub fn leaf_transmission_depth(profile: &machine::Profile, active_ray_queries: bool) -> u32 {
+    match crate::cloud_cache::MachineClass::of(profile, active_ray_queries) {
+        crate::cloud_cache::MachineClass::Floor => LEAF_TRANSMISSION_DEPTH_FLOOR,
+        crate::cloud_cache::MachineClass::Mid => LEAF_TRANSMISSION_DEPTH_MID,
+        crate::cloud_cache::MachineClass::Big => LEAF_TRANSMISSION_DEPTH_CEILING,
+    }
 }
 
 /// The period of the water's animation, in seconds, that the water time is wrapped to (docs/water.md,
@@ -787,6 +810,9 @@ pub struct Tracer {
     ground_level: f64,
     /// The Weather the clouds draw (#335): clear until something sets it, and then no pass runs.
     weather: Weather,
+    /// A foliage shadow-ray depth a caller pinned ([`Tracer::set_leaf_transmission_depth`]: tests);
+    /// none reads the machine's ([`leaf_transmission_depth`]).
+    leaf_transmission_depth_pin: Option<u32>,
     /// A tier that a caller pinned ([`Tracer::set_cloud_tier`]: goldens and tests); none draws at
     /// the machine's ([`Tracer::cloud_tier`]).
     cloud_pin: Option<CloudTier>,
@@ -1386,6 +1412,7 @@ impl Tracer {
         next.weather = self.weather;
         // The tier is not copied: it is the machine's again, read from the adapter's answer that
         // the new tracer is told, unless a caller pinned one.
+        next.leaf_transmission_depth_pin = self.leaf_transmission_depth_pin;
         next.cloud_pin = self.cloud_pin;
         // The player's cap and the machine's rate are kept; the controller starts again from the
         // top of the new tracer's ladder.
@@ -1529,6 +1556,7 @@ impl Tracer {
             entries: &[
                 layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
                 layout_entry(2, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(4, buffer_binding(STORAGE_READ)),
                 texture(5, uint),
                 texture(6, uint),
                 texture(8, loaded),
@@ -1785,6 +1813,7 @@ impl Tracer {
             atmosphere: AtmosphereTables::new(device),
             ground_level: 0.0,
             weather: Weather::Clear,
+            leaf_transmission_depth_pin: None,
             cloud_pin: None,
             cloud_state: std::sync::Mutex::new(CloudState::default()),
             adapter_ray_queries: false,
@@ -3052,7 +3081,9 @@ impl Tracer {
                 self.gi_frame,
                 u32::from(self.gi_boost > 0),
                 self.shadow_weight as u32,
-                0,
+                self.leaf_transmission_depth_pin.unwrap_or_else(|| {
+                    leaf_transmission_depth(&machine::profile(), self.backend().is_hardware())
+                }),
             ],
             boost_min: [
                 self.gi_boost_box.0[0],
@@ -3186,6 +3217,11 @@ impl Tracer {
 
     pub fn weather(&self) -> Weather {
         self.weather
+    }
+
+    /// Pins the foliage shadow-ray depth (#402), or lets the machine choose it with `None` (tests).
+    pub fn set_leaf_transmission_depth(&mut self, depth: Option<u32>) {
+        self.leaf_transmission_depth_pin = depth;
     }
 
     /// Sets what the cloud pass does. The default is the machine's ([`CloudTier::for_machine`]);
@@ -3568,6 +3604,7 @@ impl Tracer {
             entries: &[
                 buffer_entry(0, &self.camera_buffer),
                 buffer_entry(2, &self.frame_buffer),
+                buffer_entry(4, &self.materials),
                 view(5, &target.gbuffer),
                 view(6, &target.surface),
                 view(8, &target.normals),
