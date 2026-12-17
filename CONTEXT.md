@@ -56,6 +56,18 @@ _Avoid_: Weather, environment
 The kind of shape the land takes at a place, such as a range, plateau, canyon, valley, plains, coast, volcanic land or ocean.
 _Avoid_: Terrain type, relief
 
+**Province**:
+A large area of the Planet with one geological character, such as alpine, fjordland, canyon country or karst: how hard its rock is, how its land was lifted, how far apart its valleys are and how far a past ice age carved it. It shapes how the land was made; the Landform says what shape the land takes at a place, and the Climate chooses the Biome.
+_Avoid_: Region (retired), blueprint (a saved build), zone, terrain preset
+
+**Province kind**:
+One of the named characters a Province can have, such as alpine, fjordland, canyon country, rolling lowland, karst towers, coastal ranges, badlands or highland moor. A Province takes the kind that fits how its plates meet.
+_Avoid_: Archetype, blueprint, preset
+
+**Glacier**:
+A body of ice lying on the Relief where today's Climate is cold enough to keep it, filling cirques and valleys and ending in a tongue, a lake or the sea. It does not move. The valleys a past ice age carved stay even where no Glacier is left.
+_Avoid_: Ice sheet (the far sea's ice), snow (a surface layer)
+
 **Biome**:
 A named kind of land with its own surface and life, chosen by the Climate from those its Landform allows (a canyon in a hot, dry Climate is badlands), or, for a Cave Biome, by the land above it and its depth.
 _Avoid_: Zone, region

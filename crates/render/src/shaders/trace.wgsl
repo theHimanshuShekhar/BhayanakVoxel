@@ -174,14 +174,26 @@ fn header_box_high(header: u32) -> vec3<i32> {
     return vec3<i32>(vec3<u32>((header >> 22u) & 7u, (header >> 25u) & 7u, (header >> 28u) & 7u));
 }
 
-// Material of Voxel `bit` in the mixed brick at `at` in `bricks`.
+// Material of Voxel `bit` in the mixed brick at `at` in `bricks`. The indices cover only the set
+// Voxels (#380), so a Voxel's slot is its rank: the count of mask bits set before its bit. A brick
+// of one palette entry has no indices at all.
 fn mixed_material(at: u32, bit: u32) -> u32 {
     let header = bricks[at + 16u];
-    let bits = header_bits(header);
     let palette_len = header_palette_len(header);
     let palette = at + 17u;
+    if palette_len == 1u {
+        return bricks[palette] & 0xffffu;
+    }
+    let bits = header_bits(header);
+    let word = bit >> 5u;
+    let rem = bit & 31u;
+    let lower = select(0u, (1u << rem) - 1u, rem > 0u);
+    var rank = countOneBits(bricks[at + word] & lower);
+    for (var j = 0u; j < word; j++) {
+        rank += countOneBits(bricks[at + j]);
+    }
     let indices = palette + (palette_len + 1u) / 2u;
-    let position = bit * bits;
+    let position = rank * bits;
     let index = (bricks[indices + position / 32u] >> (position % 32u)) & ((1u << bits) - 1u);
     return (bricks[palette + index / 2u] >> ((index % 2u) * 16u)) & 0xffffu;
 }
@@ -197,15 +209,23 @@ fn water_read(word: u32, metres_over_sea: f32) -> u32 {
 }
 
 // The water entry of the mixed brick at `at` in `bricks`, or NO_WATER: the word after the palette's
-// indices, which are 16 words for each bit of an index (512 Voxels).
+// indices, which cover only the set Voxels (none for a one-entry palette).
 fn water_entry(at: u32) -> u32 {
     let header = bricks[at + 16u];
     if (header & WATER_FLAG) == 0u {
         return NO_WATER;
     }
-    let bits = header_bits(header);
-    let indices = at + 17u + (header_palette_len(header) + 1u) / 2u;
-    return bricks[indices + 16u * bits];
+    let palette_len = header_palette_len(header);
+    var index_words = 0u;
+    if palette_len > 1u {
+        var count = 0u;
+        for (var j = 0u; j < 16u; j++) {
+            count += countOneBits(bricks[at + j]);
+        }
+        index_words = (count * header_bits(header) + 31u) / 32u;
+    }
+    let indices = at + 17u + (palette_len + 1u) / 2u;
+    return bricks[indices + index_words];
 }
 
 fn miss() -> Hit {
