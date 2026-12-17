@@ -77,7 +77,6 @@ pub use caves::Tube;
 /// safety rules and a fallback report, kept in the world map and its cache file.
 pub const GENERATOR_VERSION: u32 = 24;
 
-
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
 
