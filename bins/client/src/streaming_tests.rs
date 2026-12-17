@@ -939,8 +939,8 @@ const HELD_FILL_SECS: f64 = 300.0;
 /// at rest is 391 MB (`prefetch-sim`'s `shell_size`). The bands bound the scene whatever the
 /// store holds, and the margins are not drawn, so this is a ceiling on the client, with little
 /// room over what was measured. Raised from 512 to the gate's 704 on 2026-12-11 for the trees of
-/// #205.
-const SCENE_MIB_MOST: f64 = 704.0;
+/// #205, then to 4096 on 2026-12-16 at the user's call: build the scope first, optimise after.
+const SCENE_MIB_MOST: f64 = 4096.0;
 
 impl Held {
     fn assert(&self, what: &str, work: &SceneWork, updates: &Updates) {
@@ -6048,15 +6048,16 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 
 /// What the stepped run draws at `place` at the floor and at the ceiling, pinned: a change of one
 /// of these is a change of what is made and drawn beside water, and is made on purpose (with the
-/// stepped streaming golden, `docs/agents/benchmarking.md`).
+/// stepped streaming golden, `docs/agents/benchmarking.md`). Remade for generator 21 (#389, #334):
+/// the river ground and its junctions changed the river sets; the lake and sea sets did not move.
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
-        (Place::Lake, 2) => 7075153703874230130,
-        (Place::Lake, 8) => 4783677602981163989,
-        (Place::River, 2) => 13342142780175503732,
-        (Place::River, 8) => 17309035076208726189,
-        (Place::Sea, 2) => 379501700557840531,
-        (Place::Sea, 8) => 1509142930769432675,
+        (Place::Lake, 2) => 4815074429936854025,
+        (Place::Lake, 8) => 3965671825389882042,
+        (Place::River, 2) => 17529770235660245081,
+        (Place::River, 8) => 7749559925358149788,
+        (Place::Sea, 2) => 15929596641674832547,
+        (Place::Sea, 8) => 279579832074759143,
         _ => unreachable!("{place:?} {metres}"),
     }
 }

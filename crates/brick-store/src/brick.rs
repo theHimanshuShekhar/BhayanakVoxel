@@ -17,8 +17,9 @@ pub type VoxelMask = [u64; 8];
 /// Sparse 8×8×8 block of Voxels.
 ///
 /// A brick that is all air or all one Material is stored as a flag only. Anything else keeps an
-/// occupancy mask and a palette of the Materials used, with a packed palette index per Voxel
-/// (1, 2, 4 or 8 bits, growing with the palette).
+/// occupancy mask and a palette of the Materials used, with a packed palette index per set Voxel
+/// (1, 2, 4, 8 or 16 bits, growing with the palette), in mask order (#380). A mixed brick whose
+/// palette has one entry stores no index bits.
 #[derive(Clone, Debug)]
 pub struct Brick(Repr);
 
@@ -39,9 +40,11 @@ struct Mixed {
     /// its header, `render::scene::MAX_PALETTE`) and asserts it, which the table, of about 65,
     /// stays far below (a test in `render` checks it).
     palette: Vec<Material>,
-    /// Bits per palette index.
+    /// Bits per palette index (for a brick of one Material, 1 even though no index is stored).
     bits: u32,
-    /// One packed palette index per Voxel. Indices of air Voxels are meaningless.
+    /// One packed palette index per set Voxel, in Voxel order (the rank of a set Voxel is the
+    /// number of set Voxels before it in the occupancy mask), packed little-endian from the
+    /// lowest bit. Empty when the palette has one entry: every index is 0.
     indices: Vec<u8>,
 }
 
@@ -75,8 +78,9 @@ pub enum BrickView<'a> {
         palette: &'a [Material],
         /// Bits per palette index: 1, 2, 4, 8 or 16.
         bits: u32,
-        /// One `bits`-wide palette index per Voxel, packed little-endian from the lowest bit.
-        /// Indices of air Voxels are meaningless.
+        /// One `bits`-wide palette index per set Voxel, in Voxel order (rank by the occupancy
+        /// mask's popcount), packed little-endian from the lowest bit. Empty when the palette
+        /// has one entry: every index is 0 (#380).
         indices: &'a [u8],
     },
 }
@@ -100,13 +104,51 @@ fn bits_for(palette_len: usize) -> u32 {
     }
 }
 
+/// Bytes that `count` indices of `bits` bits take when packed.
+fn packed_len(count: usize, bits: u32) -> usize {
+    (count * bits as usize).div_ceil(8)
+}
+
+/// Reads the `bits`-wide index at slot `rank` from packed indices.
+fn read_packed(indices: &[u8], bits: u32, rank: usize) -> usize {
+    match bits {
+        16 => usize::from(u16::from_le_bytes([
+            indices[2 * rank],
+            indices[2 * rank + 1],
+        ])),
+        8 => usize::from(indices[rank]),
+        bits => {
+            let bit = rank * bits as usize;
+            usize::from(indices[bit / 8] >> (bit % 8)) & ((1usize << bits) - 1)
+        }
+    }
+}
+
+/// Writes `index` into slot `rank` of packed indices.
+fn write_packed(indices: &mut [u8], bits: u32, rank: usize, index: usize) {
+    match bits {
+        16 => {
+            let [lo, hi] = (index as u16).to_le_bytes();
+            indices[2 * rank] = lo;
+            indices[2 * rank + 1] = hi;
+        }
+        8 => indices[rank] = index as u8,
+        bits => {
+            let bit = rank * bits as usize;
+            let mask = ((1u8 << bits) - 1) << (bit % 8);
+            let byte = &mut indices[bit / 8];
+            *byte = *byte & !mask | (index as u8) << (bit % 8);
+        }
+    }
+}
+
 impl Mixed {
     fn empty() -> Self {
         Self {
             occupancy: [0; 8],
             palette: Vec::new(),
             bits: 1,
-            indices: vec![0; BRICK_VOXELS / 8],
+            indices: Vec::new(),
         }
     }
 
@@ -122,34 +164,98 @@ impl Mixed {
         self.occupancy[i / 64] >> (i % 64) & 1 == 1
     }
 
-    fn read_index(&self, i: usize) -> usize {
-        match self.bits {
-            16 => usize::from(u16::from_le_bytes([
-                self.indices[2 * i],
-                self.indices[2 * i + 1],
-            ])),
-            8 => usize::from(self.indices[i]),
-            bits => {
-                let bit = i * bits as usize;
-                usize::from(self.indices[bit / 8] >> (bit % 8)) & ((1 << bits) - 1)
-            }
+    fn count(&self) -> usize {
+        self.occupancy
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum()
+    }
+
+    /// How many set Voxels come before `i` in Voxel order: the slot of `i` if it is set.
+    fn rank_below(&self, i: usize) -> usize {
+        let (word, bit) = (i / 64, i % 64);
+        let mut rank: usize = self.occupancy[..word]
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum();
+        if bit > 0 {
+            rank += (self.occupancy[word] & ((1u64 << bit) - 1)).count_ones() as usize;
+        }
+        rank
+    }
+
+    fn index_len(&self) -> usize {
+        if self.palette.len() <= 1 {
+            0
+        } else {
+            packed_len(self.count(), self.bits)
         }
     }
 
+    fn read_at_rank(&self, rank: usize) -> usize {
+        if self.palette.len() <= 1 {
+            0
+        } else {
+            read_packed(&self.indices, self.bits, rank)
+        }
+    }
+
+    fn write_at_rank(&mut self, rank: usize, index: usize) {
+        if self.palette.len() > 1 {
+            write_packed(&mut self.indices, self.bits, rank, index);
+        }
+    }
+
+    fn read_index(&self, i: usize) -> usize {
+        self.read_at_rank(self.rank_below(i))
+    }
+
     fn write_index(&mut self, i: usize, index: usize) {
-        match self.bits {
-            16 => {
-                let [lo, hi] = (index as u16).to_le_bytes();
-                self.indices[2 * i] = lo;
-                self.indices[2 * i + 1] = hi;
-            }
-            8 => self.indices[i] = index as u8,
-            bits => {
-                let bit = i * bits as usize;
-                let mask = ((1u8 << bits) - 1) << (bit % 8);
-                let byte = &mut self.indices[bit / 8];
-                *byte = *byte & !mask | (index as u8) << (bit % 8);
-            }
+        if self.palette.len() <= 1 {
+            debug_assert_eq!(index, 0);
+            return;
+        }
+        let rank = self.rank_below(i);
+        self.write_at_rank(rank, index);
+    }
+
+    /// Makes room at `rank` for a new set Voxel's index, moving the later ones up. `count` is
+    /// the number of set Voxels before the new one.
+    fn insert_index(&mut self, rank: usize, count: usize, index: usize) {
+        if self.palette.len() <= 1 {
+            debug_assert_eq!(index, 0);
+            return;
+        }
+        let new_len = packed_len(count + 1, self.bits);
+        if new_len > self.indices.len() {
+            self.indices.reserve_exact(new_len - self.indices.len());
+            self.indices.resize(new_len, 0);
+        }
+        for r in (rank..count).rev() {
+            let value = read_packed(&self.indices, self.bits, r);
+            write_packed(&mut self.indices, self.bits, r + 1, value);
+        }
+        write_packed(&mut self.indices, self.bits, rank, index);
+    }
+
+    /// Removes the index at `rank`, moving the later ones down. `count` is the number of set
+    /// Voxels before the removal.
+    fn remove_index(&mut self, rank: usize, count: usize) {
+        if self.palette.len() <= 1 {
+            return;
+        }
+        let new_count = count - 1;
+        for r in rank..new_count {
+            let value = read_packed(&self.indices, self.bits, r + 1);
+            write_packed(&mut self.indices, self.bits, r, value);
+        }
+        let new_len = packed_len(new_count, self.bits);
+        self.indices.truncate(new_len);
+        let used = new_count * self.bits as usize;
+        if !used.is_multiple_of(8)
+            && let Some(last) = self.indices.last_mut()
+        {
+            *last &= (1u8 << (used % 8)) - 1;
         }
     }
 
@@ -157,9 +263,20 @@ impl Mixed {
     fn widen(&mut self, bits: u32) {
         let old = self.clone();
         self.bits = bits;
-        self.indices = vec![0; BRICK_VOXELS * bits as usize / 8];
-        for i in (0..BRICK_VOXELS).filter(|&i| old.is_solid(i)) {
-            self.write_index(i, old.read_index(i));
+        self.indices = if self.palette.len() <= 1 {
+            Vec::new()
+        } else {
+            vec![0; packed_len(old.count(), bits)]
+        };
+        if self.palette.len() > 1 {
+            let mut rank = 0;
+            for i in 0..BRICK_VOXELS {
+                if old.is_solid(i) {
+                    let value = old.read_at_rank(rank);
+                    write_packed(&mut self.indices, bits, rank, value);
+                    rank += 1;
+                }
+            }
         }
     }
 
@@ -169,12 +286,115 @@ impl Mixed {
 
     fn set(&mut self, i: usize, voxel: Option<Material>) {
         let Some(material) = voxel else {
+            if !self.is_solid(i) {
+                return;
+            }
+            if self.palette.len() > 1 {
+                let count = self.count();
+                let rank = self.rank_below(i);
+                self.remove_index(rank, count);
+            }
             self.occupancy[i / 64] &= !(1 << (i % 64));
             return;
         };
+        let was_solid = self.is_solid(i);
         let index = self.palette_index(material);
-        self.occupancy[i / 64] |= 1 << (i % 64);
-        self.write_index(i, index);
+        if was_solid {
+            self.write_index(i, index);
+        } else {
+            if self.palette.len() > 1 {
+                let count = self.count();
+                let rank = self.rank_below(i);
+                self.insert_index(rank, count, index);
+            }
+            self.occupancy[i / 64] |= 1 << (i % 64);
+        }
+    }
+
+    /// Makes the Voxels of `mask` air, keeping the indices of the rest.
+    fn clear_mask(&mut self, mask: &VoxelMask) {
+        let old = self.occupancy;
+        let occupancy = std::array::from_fn(|w| old[w] & !mask[w]);
+        if occupancy == old {
+            return;
+        }
+        if self.palette.len() <= 1 {
+            self.occupancy = occupancy;
+            return;
+        }
+        let old_indices = std::mem::take(&mut self.indices);
+        let new_count = occupancy.iter().map(|w| w.count_ones() as usize).sum();
+        let mut indices = vec![0; packed_len(new_count, self.bits)];
+        let (mut old_rank, mut new_rank) = (0, 0);
+        for w in 0..8 {
+            let mut bits = old[w];
+            while bits != 0 {
+                let b = bits.trailing_zeros() as usize;
+                let value = read_packed(&old_indices, self.bits, old_rank);
+                old_rank += 1;
+                if mask[w] >> b & 1 == 0 {
+                    write_packed(&mut indices, self.bits, new_rank, value);
+                    new_rank += 1;
+                }
+                bits &= bits - 1;
+            }
+        }
+        self.occupancy = occupancy;
+        self.indices = indices;
+    }
+
+    /// Makes the Voxels of `mask` `material`, keeping the indices of the rest.
+    fn fill_mask(&mut self, mask: &VoxelMask, material: Material) {
+        let index = self.palette_index(material);
+        let old = self.occupancy;
+        let occupancy = std::array::from_fn(|w| old[w] | mask[w]);
+        if self.palette.len() <= 1 {
+            debug_assert_eq!(index, 0);
+            self.occupancy = occupancy;
+            return;
+        }
+        // Overwriting Voxels that are already set leaves every rank unchanged: write their
+        // slots directly instead of rebuilding the sparse indices.
+        if occupancy == old {
+            for (w, &mask_word) in mask.iter().enumerate() {
+                let mut bits = mask_word & old[w];
+                while bits != 0 {
+                    let b = bits.trailing_zeros() as usize;
+                    let at = w * 64 + b;
+                    let rank = self.rank_below(at);
+                    self.write_at_rank(rank, index);
+                    bits &= bits - 1;
+                }
+            }
+            return;
+        }
+        let old_indices = std::mem::take(&mut self.indices);
+        let new_count = occupancy.iter().map(|w| w.count_ones() as usize).sum();
+        let mut indices = vec![0; packed_len(new_count, self.bits)];
+        let (mut old_rank, mut new_rank) = (0, 0);
+        for w in 0..8 {
+            let mut bits = occupancy[w];
+            while bits != 0 {
+                let b = bits.trailing_zeros() as usize;
+                let bit = 1u64 << b;
+                let old_solid = old[w] & bit != 0;
+                let old_value = old_solid.then(|| {
+                    let value = read_packed(&old_indices, self.bits, old_rank);
+                    old_rank += 1;
+                    value
+                });
+                let value = if mask[w] & bit != 0 {
+                    index
+                } else {
+                    old_value.expect("a set Voxel that is not filled was set before")
+                };
+                write_packed(&mut indices, self.bits, new_rank, value);
+                new_rank += 1;
+                bits &= bits - 1;
+            }
+        }
+        self.occupancy = occupancy;
+        self.indices = indices;
     }
 
     /// The place of `material` in the palette, which it is added to if it is not there.
@@ -183,9 +403,18 @@ impl Mixed {
             .iter()
             .position(|&m| m == material)
             .unwrap_or_else(|| {
+                let old_len = self.palette.len();
                 self.palette.push(material);
                 let bits = bits_for(self.palette.len());
-                if bits != self.bits {
+                if old_len < 2 {
+                    self.bits = bits;
+                    if self.palette.len() <= 1 {
+                        self.indices.clear();
+                    } else {
+                        // The first index slot of each set Voxel is 0 (the old material).
+                        self.indices = vec![0; self.index_len()];
+                    }
+                } else if bits != self.bits {
                     self.widen(bits);
                 }
                 self.palette.len() - 1
@@ -206,7 +435,6 @@ impl Mixed {
             .then_some(Repr::Solid(first))
     }
 }
-
 impl Brick {
     /// A brick of only air.
     pub const AIR: Brick = Brick(Repr::Air);
@@ -214,6 +442,64 @@ impl Brick {
     /// A brick filled with one Material.
     pub fn solid(material: Material) -> Brick {
         Brick(Repr::Solid(material))
+    }
+
+    /// Makes a brick whose Voxels are the union of `masks`, each `material` for its mask, in one
+    /// pass (the generator's occupied Voxels are collected as a mask per Material). Materials are
+    /// kept in first-use order.
+    pub fn from_masks(masks: &[(Material, VoxelMask)]) -> Brick {
+        let mut occupancy = [0u64; 8];
+        for (_, mask) in masks {
+            for (word, bits) in occupancy.iter_mut().zip(mask) {
+                *word |= *bits;
+            }
+        }
+        if occupancy == [0; 8] {
+            return Brick::AIR;
+        }
+        let mut palette: Vec<Material> = Vec::new();
+        for &(material, _) in masks {
+            if !palette.contains(&material) {
+                palette.push(material);
+            }
+        }
+        if occupancy == [u64::MAX; 8] && palette.len() == 1 {
+            return Brick::solid(palette[0]);
+        }
+        let bits = bits_for(palette.len());
+        let count = occupancy.iter().map(|w| w.count_ones() as usize).sum();
+        let mut indices = if palette.len() <= 1 {
+            Vec::new()
+        } else {
+            vec![0; packed_len(count, bits)]
+        };
+        if palette.len() > 1 {
+            let mut rank = 0;
+            for (w, &word) in occupancy.iter().enumerate() {
+                let mut left = word;
+                while left != 0 {
+                    let b = left.trailing_zeros() as usize;
+                    let material = masks
+                        .iter()
+                        .find(|(_, mask)| mask[w] >> b & 1 != 0)
+                        .map(|&(m, _)| m)
+                        .expect("every set Voxel is in a mask");
+                    let index = palette
+                        .iter()
+                        .position(|&m| m == material)
+                        .expect("the Material is in the palette");
+                    write_packed(&mut indices, bits, rank, index);
+                    rank += 1;
+                    left &= left - 1;
+                }
+            }
+        }
+        Brick(Repr::Mixed(Box::new(Mixed {
+            occupancy,
+            palette,
+            bits,
+            indices,
+        })))
     }
 
     /// The Voxel at `local`: `None` for air.
@@ -263,9 +549,7 @@ impl Brick {
             Repr::Air => unreachable!("an air brick has returned"),
             Repr::Solid(material) => Box::new(Mixed::filled(material)),
         };
-        for (word, clear) in mixed.occupancy.iter_mut().zip(mask) {
-            *word &= !clear;
-        }
+        mixed.clear_mask(mask);
         self.0 = mixed.uniform().unwrap_or(Repr::Mixed(mixed));
     }
 
@@ -284,16 +568,102 @@ impl Brick {
             Repr::Air => Box::new(Mixed::empty()),
             Repr::Solid(material) => Box::new(Mixed::filled(material)),
         };
-        let index = mixed.palette_index(material);
-        for (layer, word) in mask.iter().enumerate() {
-            mixed.occupancy[layer] |= word;
-            let mut bits = *word;
-            while bits != 0 {
-                mixed.write_index(layer * 64 + bits.trailing_zeros() as usize, index);
-                bits &= bits - 1;
+        mixed.fill_mask(mask, material);
+        self.0 = mixed.uniform().unwrap_or(Repr::Mixed(mixed));
+    }
+
+    /// Makes the Voxels of each `(material, mask)` solid, applying the masks in one pass (the
+    /// generator's Voxels are collected as a mask per Material). The same as calling
+    /// [`Brick::fill`] for each pair in order, with the masks disjoint.
+    pub fn fill_masks(&mut self, masks: &[(Material, VoxelMask)]) {
+        if masks.is_empty() {
+            return;
+        }
+        let mut new_occ = self.solid_mask();
+        for (_, mask) in masks {
+            for (word, bits) in new_occ.iter_mut().zip(mask) {
+                *word |= *bits;
             }
         }
-        self.0 = mixed.uniform().unwrap_or(Repr::Mixed(mixed));
+        if new_occ == [0; 8] {
+            self.0 = Repr::Air;
+            return;
+        }
+        let old_palette: Vec<Material> = match &self.0 {
+            Repr::Air => Vec::new(),
+            Repr::Solid(material) => vec![*material],
+            Repr::Mixed(mixed) => mixed.palette.clone(),
+        };
+        let old = match &self.0 {
+            Repr::Mixed(mixed) => Some(mixed),
+            _ => None,
+        };
+        let mut palette = old_palette;
+        for &(material, _) in masks {
+            if !palette.contains(&material) {
+                palette.push(material);
+            }
+        }
+        let bits = bits_for(palette.len());
+        let count = new_occ.iter().map(|w| w.count_ones() as usize).sum();
+        let mut indices = if palette.len() <= 1 {
+            Vec::new()
+        } else {
+            vec![0; packed_len(count, bits)]
+        };
+        if palette.len() > 1 {
+            let mask_index = |w: usize, b: usize| -> Option<usize> {
+                masks
+                    .iter()
+                    .rev()
+                    .find(|(_, mask)| mask[w] >> b & 1 != 0)
+                    .map(|&(material, _)| {
+                        palette
+                            .iter()
+                            .position(|&m| m == material)
+                            .expect("the Material is in the palette")
+                    })
+            };
+            let old_count_bits = old.map_or(1, |mixed| mixed.bits);
+            let (mut old_rank, mut new_rank) = (0, 0);
+            for (w, &new_word) in new_occ.iter().enumerate() {
+                let mut left = new_word;
+                while left != 0 {
+                    let b = left.trailing_zeros() as usize;
+                    let bit = 1u64 << b;
+                    let old_solid = old.is_some_and(|mixed| mixed.occupancy[w] & bit != 0)
+                        || matches!(self.0, Repr::Solid(_));
+                    let old_value = if old_solid {
+                        let value = if let Some(mixed) = old {
+                            if mixed.palette.len() <= 1 {
+                                0
+                            } else {
+                                read_packed(&mixed.indices, old_count_bits, old_rank)
+                            }
+                        } else {
+                            0
+                        };
+                        old_rank += 1;
+                        Some(value)
+                    } else {
+                        None
+                    };
+                    let value = mask_index(w, b).unwrap_or_else(|| {
+                        old_value.expect("a set Voxel that is not filled was set before")
+                    });
+                    write_packed(&mut indices, bits, new_rank, value);
+                    new_rank += 1;
+                    left &= left - 1;
+                }
+            }
+        }
+        let mixed = Mixed {
+            occupancy: new_occ,
+            palette,
+            bits,
+            indices,
+        };
+        self.0 = mixed.uniform().unwrap_or(Repr::Mixed(Box::new(mixed)));
     }
 
     /// The brick's stored representation.
@@ -477,6 +847,44 @@ mod tests {
                     assert_eq!(by_mask.content_hash(), by_voxel.content_hash());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn from_masks_and_fill_masks_match_setting_and_filling_each_voxel() {
+        let (a, b) = (Material(11), Material(12));
+        let mut mask_a = [0u64; 8];
+        let mut mask_b = [0u64; 8];
+        for i in 0..BRICK_VOXELS {
+            if i % 5 == 0 && i % 3 != 1 {
+                mask_a[i / 64] |= 1 << (i % 64);
+            } else if i % 7 == 2 {
+                mask_b[i / 64] |= 1 << (i % 64);
+            }
+        }
+        // from_masks is setting each mask's Voxels in mask order.
+        let mut by_voxel = Brick::AIR;
+        for i in 0..BRICK_VOXELS {
+            if mask_a[i / 64] >> (i % 64) & 1 != 0 {
+                by_voxel.set(local(i), Some(a));
+            } else if mask_b[i / 64] >> (i % 64) & 1 != 0 {
+                by_voxel.set(local(i), Some(b));
+            }
+        }
+        assert_eq!(Brick::from_masks(&[(a, mask_a), (b, mask_b)]), by_voxel);
+        // fill_masks applies them in one pass, the same as filling each in turn.
+        let mut together = patchy();
+        together.fill_masks(&[(a, mask_a), (b, mask_b)]);
+        let mut one_by_one = patchy();
+        one_by_one.fill(&mask_a, a);
+        one_by_one.fill(&mask_b, b);
+        assert_eq!(together, one_by_one);
+        for i in 0..BRICK_VOXELS {
+            assert_eq!(
+                together.get(local(i)),
+                one_by_one.get(local(i)),
+                "voxel {i}"
+            );
         }
     }
 
@@ -668,8 +1076,9 @@ mod tests {
         assert_eq!(occupancy[0], 0b110);
         assert_eq!(palette, [ROCK, Material(9)]);
         assert_eq!(bits, 1);
-        // Voxel 1 uses palette index 0 and voxel 2 uses index 1: bit 2 of byte 0.
-        assert_eq!(indices[0], 0b100);
+        // Voxel 1 uses palette index 0 and voxel 2 uses index 1: rank 0 and rank 1, so bit 1
+        // of byte 0.
+        assert_eq!(indices[0], 0b10);
     }
 
     #[test]
@@ -677,5 +1086,121 @@ mod tests {
         let small = with_distinct_materials(2).storage_bytes();
         let large = with_distinct_materials(17).storage_bytes();
         assert!(large > small);
+    }
+
+    #[test]
+    fn indices_cover_only_set_voxels_and_one_material_stores_none() {
+        // One Material plus air has no index bytes.
+        let mut partial = Brick::solid(ROCK);
+        partial.set([3, 3, 3], None);
+        let BrickView::Mixed {
+            palette, indices, ..
+        } = partial.view()
+        else {
+            panic!("expected a mixed brick");
+        };
+        assert_eq!(palette, [ROCK]);
+        assert!(indices.is_empty());
+
+        // Three set Voxels of two Materials: three one-bit indices in rank order.
+        let mut b = Brick::AIR;
+        b.set(local(2), Some(Material(9)));
+        b.set(local(65), Some(ROCK));
+        b.set(local(500), Some(Material(9)));
+        let BrickView::Mixed {
+            occupancy,
+            palette,
+            bits,
+            indices,
+        } = b.view()
+        else {
+            panic!("expected a mixed brick");
+        };
+        let count: u32 = occupancy.iter().map(|w| w.count_ones()).sum();
+        assert_eq!(count, 3);
+        assert_eq!(palette, [Material(9), ROCK]);
+        assert_eq!(bits, 1);
+        assert_eq!(indices.len(), 1);
+        // rank 0 -> index 0, rank 1 -> index 1, rank 2 -> index 0.
+        assert_eq!(indices[0], 0b010);
+
+        // Clearing a lower Voxel moves the later slots down.
+        b.set(local(2), None);
+        assert_eq!(b.get(local(65)), Some(ROCK));
+        assert_eq!(b.get(local(500)), Some(Material(9)));
+        let BrickView::Mixed { indices, .. } = b.view() else {
+            panic!("expected a mixed brick");
+        };
+        assert_eq!(indices[0] & 0b11, 0b01);
+
+        // A third Material widens every slot to two bits and keeps every Voxel.
+        b.set(local(1), Some(Material(5)));
+        assert_eq!(b.index_bits(), 2);
+        for (i, want) in [
+            (1, Some(Material(5))),
+            (2, None),
+            (65, Some(ROCK)),
+            (500, Some(Material(9))),
+        ] {
+            assert_eq!(b.get(local(i)), want, "voxel {i}");
+        }
+    }
+
+    #[test]
+    fn random_edits_keep_every_voxel_and_match_a_voxel_grid() {
+        let mut brick = Brick::AIR;
+        let mut grid = [None; BRICK_VOXELS];
+        fn next(state: &mut u64) -> u64 {
+            *state ^= *state << 13;
+            *state ^= *state >> 7;
+            *state ^= *state << 17;
+            *state
+        }
+        fn mask(state: &mut u64) -> [u64; 8] {
+            let mut m = [0u64; 8];
+            for _ in 0..1 + (next(state) % 8) as usize {
+                let i = (next(state) % BRICK_VOXELS as u64) as usize;
+                m[i / 64] |= 1 << (i % 64);
+            }
+            m
+        }
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for step in 0..400 {
+            match next(&mut state) % 4 {
+                0 => {
+                    let i = (next(&mut state) % BRICK_VOXELS as u64) as usize;
+                    let material = Some(Material(1 + (next(&mut state) % 7) as u16));
+                    brick.set(local(i), material);
+                    grid[i] = material;
+                }
+                1 => {
+                    let i = (next(&mut state) % BRICK_VOXELS as u64) as usize;
+                    brick.set(local(i), None);
+                    grid[i] = None;
+                }
+                2 => {
+                    let m = mask(&mut state);
+                    let material = Material(1 + (next(&mut state) % 7) as u16);
+                    brick.fill(&m, material);
+                    for (i, cell) in grid.iter_mut().enumerate() {
+                        if m[i / 64] >> (i % 64) & 1 != 0 {
+                            *cell = Some(material);
+                        }
+                    }
+                }
+                _ => {
+                    let m = mask(&mut state);
+                    brick.clear(&m);
+                    for (i, cell) in grid.iter_mut().enumerate() {
+                        if m[i / 64] >> (i % 64) & 1 != 0 {
+                            *cell = None;
+                        }
+                    }
+                }
+            }
+            for (i, &want) in grid.iter().enumerate() {
+                assert_eq!(brick.get(local(i)), want, "step {step}, voxel {i}");
+            }
+        }
     }
 }

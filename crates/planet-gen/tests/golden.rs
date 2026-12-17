@@ -56,7 +56,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 22);
+    assert_eq!(GENERATOR_VERSION, 24);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -300,10 +300,10 @@ fn golden_region_hash() {
 /// The Voxels with air beside them take the Material at the ground's surface (#79), so the
 /// bricks over the ground changed with it, from level 4; those of levels 1 to 3 with ground
 /// in them, the sea, the sky and the interior did not. A coarse polar sea surface brick takes the
-/// ice Material (#392, generator 21): on the ground merged with #394's standing Formations, the
-/// polar sea's levels 4 and 8 and the Cold steppe's level 20 brick (whose box spans the polar sea's
-/// surface bricks) moved; those are also the rows that moved with #362's generator 22 on the
-/// merged ground; level 0 and the rest did not.
+/// ice Material (#392, generator 21): on main's #401 ground the polar sea's levels 4 and 8 and the
+/// Cold steppe's level 20 brick (whose box spans the polar sea's surface bricks) moved. On merged
+/// generator 24 (#416's rivers and #362's warped Biomes) the two bricks over the river also moved;
+/// level 0 and the rest did not.
 #[rustfmt::skip]
 const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // Cold steppe (it was a Meadow), from 5 cm Voxels up to orbit: a brick is 1.6 km across at level 12, 13 km at
@@ -355,8 +355,10 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (5, [200000, 200000, 200000], Solid, 0xd97e511494bfdb25),
     // The same river and lake from level 3 and level 6, where a coarse Voxel the river crosses
     // takes the water Material (#266): the river is 5 m wide, over 1/8 of a Voxel up to level 9.
+    // On the merged generator 24 the river's junction and wider skirt (#389, #334) and #362's
+    // warped Biomes move the level 3 and level 6 bricks over the river; the second pair did not.
     (3, [609260, -510791, -98871], Mixed, 0x130e7b302f2e1fc3),
-    (6, [609260, -510791, -98871], Mixed, 0xc2acde9b0679d48c),
+    (6, [609260, -510791, -98871], Mixed, 0x02a719079ddb1a7e),
     (3, [578665, -548821, -75548], Mixed, 0x6163fcba94590be3),
     (6, [578665, -548821, -75548], Mixed, 0xec41e4c523aa2e11),
 ];

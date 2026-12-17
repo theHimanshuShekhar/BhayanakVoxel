@@ -537,17 +537,20 @@ fn brick_boxes(
     // The emitting Voxel's Material, by bit, or 0 where there is none (no Material is 0 and emits
     // by accident: a Voxel's id 0 is air in the occupancy).
     let mut grid = [0u32; 512];
+    let mut rank = 0usize;
     for (bit, cell) in grid.iter_mut().enumerate() {
         if bricks[at + bit / 32] >> (bit % 32) & 1 == 0 {
             continue;
         }
-        // A brick of one palette entry has no indices.
-        let position = bit as u32 * bits;
-        let index = if bits == 0 {
+        // A brick of one palette entry has no indices; otherwise the indices cover the set
+        // Voxels only, in mask order.
+        let index = if palette_len == 1 {
             0
         } else {
-            (bricks[indices + (position / 32) as usize] >> (position % 32)) & ((1 << bits) - 1)
+            let position = rank * bits as usize;
+            (bricks[indices + position / 32] >> (position % 32)) & ((1 << bits) - 1)
         };
+        rank += 1;
         let material = (bricks[palette + (index / 2) as usize] >> ((index % 2) * 16)) & 0xffff;
         if emits(material) {
             *cell = material + 1;
