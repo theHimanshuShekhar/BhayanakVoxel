@@ -569,6 +569,8 @@ pub struct Slow {
     pub scene_memory: SceneMemory,
     /// Bytes the loader's queue and tables hold now, and the most jobs ever queued.
     pub loader_memory: LoaderMemory,
+    /// Bytes the trees' and cover's site caches hold now.
+    pub site_memory: planet_gen::planet::SiteCacheMemory,
     /// The words of `brick_refs` and of `bricks` that the bricks drawn at each level take (see
     /// [`Scene::words_by_level`]), worked out only when the counts are asked for exactly (see
     /// [`SceneWorker::count_exactly`]), and then at every publish, so that they are of the scene
@@ -643,6 +645,7 @@ fn slow_of(scene: &Scene, loader: &Loader, exactly: bool) -> Arc<Slow> {
         used_bytes: scene.used_bytes(),
         scene_memory: scene.memory_bytes(),
         loader_memory: loader.memory_bytes(),
+        site_memory: planet_gen::planet::site_cache_bytes(),
         words_by_level: if exactly {
             scene.words_by_level()
         } else {
@@ -3309,6 +3312,7 @@ impl Engine {
                 used_bytes: self.slow.used_bytes,
                 scene_memory: self.slow.scene_memory,
                 loader_memory: self.slow.loader_memory,
+                site_memory: self.slow.site_memory,
                 words_by_level: self.scene.words_by_level(),
             });
         }

@@ -1,5 +1,7 @@
-//! The low-end and default process-RAM breakdown (#439): what the resident peak is made of,
-//! part by part, so that a budget can be held to its share of the machine.
+//! The low-end and default process-RAM breakdown (#439): what the **sampled** resident peak
+//! (`resident_peak_mib`, at the step in `resident_peak_in`) is made of, part by part, so that a
+//! budget can be held to its share of the machine. It is not a snapshot of the OS's
+//! `whole_process_peak_mib`, which may have been reached before this run (or by an earlier one).
 
 use planet_gen::world_map::MapMemory;
 use serde::Serialize;
@@ -32,7 +34,7 @@ pub struct MemoryBreakdown {
     pub world_map_cache_mib: f64,
     /// The loader's queue and tables now.
     pub loader_memory_mib: f64,
-    /// The loader's job queue now.
+    /// The loader's job queue's allocated capacity now.
     pub loader_queue_mib: f64,
     /// The most jobs the loader has queued at once, and what `job_bytes` each took.
     pub loader_queue_peak_jobs: u64,
@@ -68,8 +70,8 @@ impl MemoryBreakdown {
         scene_host_peak_growth_bytes: u64,
     ) -> Self {
         let store = world.store().memory_bytes();
-        let sites = planet_gen::planet::site_cache_bytes();
         let slow = &world.stats().slow;
+        let sites = slow.site_memory;
         let scene_host = world.scene().memory_bytes();
         let scene_thread = slow.scene_memory;
         let loader = slow.loader_memory;

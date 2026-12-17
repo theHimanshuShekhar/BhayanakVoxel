@@ -62,26 +62,6 @@ pub use render::lod::GUARD_FIRST;
 /// most this many to be taken in before it is taken. The frame takes in a hundred or so a frame.
 pub const MAX_AHEAD: usize = 512;
 
-/// The loader queue's memory budget, in bytes: a 128th of the machine's memory, from a floor of
-/// 16 MiB to a ceiling of 128 MiB (see [`queue_cap_for`]). A job is a [`Job`] in the queue plus
-/// its entry in the loader's requested table, about [`JOB_BYTES`] together; the queue is capped
-/// at the number that fit, and the least urgent jobs beyond it are given up on with
-/// [`Arrival::Dropped`] so the scene asks for them again when there is room.
-pub const QUEUE_MEMORY: (u64, u64) = (16 * machine::MIB, 128 * machine::MIB);
-/// Bytes of the queue's budget that one queued job takes (the job and its requested-table entry).
-const QUEUE_JOB_COST: u64 = std::mem::size_of::<Job>() as u64 + 48;
-
-/// The loader queue's byte budget on a machine with `profile`: a 128th of its memory, held
-/// between [`QUEUE_MEMORY`]'s floor and ceiling.
-pub fn queue_bytes_for(profile: &machine::Profile) -> u64 {
-    (profile.memory / 128).clamp(QUEUE_MEMORY.0, QUEUE_MEMORY.1)
-}
-
-/// The most jobs the loader queue may hold on a machine with `profile` (see [`QUEUE_MEMORY`]).
-pub fn queue_cap_for(profile: &machine::Profile) -> usize {
-    (queue_bytes_for(profile) / QUEUE_JOB_COST) as usize
-}
-
 /// How many jobs given up on the loader lets pile up before it takes them out of the queue.
 const PRUNE_FROM: usize = 256;
 
@@ -533,11 +513,6 @@ pub struct Loader {
     reach: Reach,
     /// How long the jobs taken in waited, by class and where (#251).
     latency: Latency,
-    /// The most jobs the queue may hold, from the machine's profile (see [`queue_cap_for`]).
-    queue_cap: usize,
-    /// Jobs dropped from the queue to keep it under `queue_cap`, to be reported as
-    /// [`Arrival::Dropped`] on the next [`Loader::receive`].
-    dropped: Vec<Key>,
     /// A test says the loader is backed up whatever its workers are doing (a stepped one has none).
     #[cfg(test)]
     pretend_backed_up: bool,
@@ -686,8 +661,6 @@ impl Loader {
             bands,
             reach: Reach::NONE,
             latency: Latency::default(),
-            queue_cap: queue_cap_for(&machine::profile()),
-            dropped: Vec::new(),
             #[cfg(test)]
             pretend_backed_up: false,
         }
@@ -910,18 +883,8 @@ impl Loader {
             .queue
             .extend(self.outbox.drain(..).map(|job| Job { synced, ..job }));
         state.guard.extend(self.guard_outbox.drain(..));
-        let mut dropped = Vec::new();
-        if state.queue.len() > self.queue_cap {
-            dropped = prune_queue(&mut state.queue, self.queue_cap);
-        }
         state.peak_queue = state.peak_queue.max(queued_before.max(state.queue.len()));
         drop(state);
-        if !dropped.is_empty() {
-            for key in dropped {
-                self.requested.remove(&key);
-                self.dropped.push(key);
-            }
-        }
         if pushed {
             self.shared.wake.notify_all();
         }
@@ -934,13 +897,6 @@ impl Loader {
         self.assert_alive();
         let mut out = Vec::new();
         let mut counted = 0;
-        if !self.dropped.is_empty() {
-            let n = self.dropped.len().min(most);
-            for key in self.dropped.drain(..n) {
-                out.push(Arrival::Dropped(key));
-                counted += 1;
-            }
-        }
         let mut taken = 0;
         while counted < most {
             match self.arrivals.try_recv() {
@@ -1086,30 +1042,6 @@ impl Drop for Loader {
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
-    }
-}
-
-/// Drops the least urgent jobs from `queue` until it holds at most `cap`, keeping four fifths of
-/// `cap` so that the next syncs do not prune again at once. The jobs' `Ord` says the most urgent
-/// is greatest (by class, then nearest), so the greatest `keep` are kept. Returns the dropped
-/// keys in the order of the jobs' heap storage, which is not an order anything depends on: the
-/// scene only unwants them.
-fn prune_queue(queue: &mut BinaryHeap<Job>, cap: usize) -> Vec<Key> {
-    if queue.len() <= cap {
-        return Vec::new();
-    }
-    let keep = (cap * 4 / 5).max(1);
-    let mut jobs = std::mem::take(queue).into_vec();
-    let len = jobs.len();
-    if keep < len {
-        jobs.select_nth_unstable_by(keep, |a, b| b.cmp(a));
-        let dropped: Vec<Key> = jobs[keep..].iter().map(|job| job.key).collect();
-        jobs.truncate(keep);
-        *queue = BinaryHeap::from(jobs);
-        dropped
-    } else {
-        *queue = BinaryHeap::from(jobs);
-        Vec::new()
     }
 }
 
@@ -1736,75 +1668,6 @@ mod tests {
 
     /// The most steps a test takes before it says that something never came.
     const MOST_STEPS: usize = 10_000;
-
-    #[test]
-    fn the_queue_cap_is_sized_from_the_machine_between_a_floor_and_a_ceiling() {
-        let profile = |memory| machine::Profile {
-            memory,
-            ..machine::Profile::LOW_END
-        };
-        // The floor: less memory than enough does not go below it, and the low-end reference is
-        // above it (40 MiB at 5 GiB).
-        assert_eq!(queue_bytes_for(&profile(0)), QUEUE_MEMORY.0);
-        assert_eq!(queue_bytes_for(&profile(machine::MIB)), QUEUE_MEMORY.0);
-        assert!(queue_bytes_for(&machine::Profile::LOW_END) >= QUEUE_MEMORY.0);
-        // The ceiling: a big machine reaches it and no more.
-        assert_eq!(
-            queue_bytes_for(&profile(1024 * machine::GIB)),
-            QUEUE_MEMORY.1
-        );
-        assert_eq!(queue_bytes_for(&profile(u64::MAX)), QUEUE_MEMORY.1);
-        let low = queue_cap_for(&machine::Profile::LOW_END);
-        let huge = queue_cap_for(&profile(1024 * machine::GIB));
-        assert!(low >= 1 && low < huge, "{low} {huge}");
-        assert!(low as u64 * QUEUE_JOB_COST <= queue_bytes_for(&machine::Profile::LOW_END));
-        assert!(huge as u64 * QUEUE_JOB_COST <= QUEUE_MEMORY.1);
-    }
-
-    #[test]
-    fn a_queue_over_its_cap_drops_its_least_urgent_jobs_and_reports_them_dropped() {
-        let source = Arc::new(Counting::default());
-        let mut loader = new_loader(source);
-        loader.queue_cap = 100;
-        let mut keys = near_the_origin();
-        keys.sort_by(|a, b| {
-            let d = |&(l, c): &Key| brick_distance([0.0; 3], l, c);
-            d(a).total_cmp(&d(b)).then(a.cmp(b))
-        });
-        loader.request(&BrickStore::new(), keys.iter().copied(), [0.0; 3]);
-        loader.sync([0.0; 3], bands());
-        assert!(loader.outbox.is_empty(), "the outbox was synced");
-        assert!(loader.queue_sizes().0 <= 100, "{:?}", loader.queue_sizes());
-        let dropped = loader.dropped.len();
-        assert!(dropped > 0);
-        assert_eq!(loader.requested.len(), keys.len() - dropped);
-        // The dropped ones are the farthest (the least urgent) and are reported as `Dropped`.
-        let received = loader.receive(usize::MAX);
-        assert_eq!(received.len(), dropped);
-        let mut arrived = 0;
-        let mut dropped_keys = Vec::new();
-        for arrival in received {
-            match arrival {
-                Arrival::Dropped(key) => dropped_keys.push(key),
-                _ => arrived += 1,
-            }
-        }
-        assert_eq!(arrived, 0);
-        let kept: Vec<Key> = loader.requested.keys().copied().collect();
-        let distance = |&(l, c): &Key| brick_distance([0.0; 3], l, c);
-        let farthest_kept = kept.iter().map(distance).fold(0.0, f64::max);
-        let nearest_dropped = dropped_keys
-            .iter()
-            .map(distance)
-            .fold(f64::INFINITY, f64::min);
-        assert!(
-            farthest_kept <= nearest_dropped + 1e-9,
-            "{farthest_kept} > {nearest_dropped}"
-        );
-        // The kept jobs are still made by a worker step.
-        loader.step(kept.len());
-        assert_eq!(loader.receive(usize::MAX).len(), kept.len());
-    }
 
     #[test]
     fn the_workers_go_no_further_ahead_than_what_the_frame_thread_has_taken_in() {

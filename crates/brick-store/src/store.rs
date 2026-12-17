@@ -506,7 +506,8 @@ impl BrickStore {
     ///
     /// In a store that streams this is how an Edit changes a brick that is held, so the brick is
     /// diverged, and kept from eviction ([`Self::evict_children`]).
-    pub fn brick_mut(&mut self, coord: BrickCoord) -> Option<&mut Brick> {
+    #[cfg(test)]
+    fn brick_mut(&mut self, coord: BrickCoord) -> Option<&mut Brick> {
         let brick = self.bricks.get_mut(&coord)?;
         if self.streaming.is_some() {
             self.diverged.mark(coord);
@@ -527,7 +528,7 @@ impl BrickStore {
         let brick = self.bricks.get_mut(&coord)?;
         let answer = f(brick);
         let new = brick.heap_bytes();
-        self.mixed_heap_bytes = self.mixed_heap_bytes - old + new;
+        self.mixed_heap_bytes = self.mixed_heap_bytes + new - old;
         if self.streaming.is_some() {
             self.diverged.mark(coord);
         }

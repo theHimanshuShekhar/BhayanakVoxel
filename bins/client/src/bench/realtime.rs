@@ -1201,8 +1201,16 @@ pub struct Memory {
     pub resident_peak_mib: Option<f64>,
     /// The OS's own peak for the **whole process** since it began, which includes the normal
     /// bench's generation of the Planet and every earlier run (the peak working set cannot be reset
-    /// on Windows): only an upper bound of this run's.
+    /// on Windows): only an upper bound of this run's. **The low-end RAM gate is on this.**
     pub whole_process_peak_mib: Option<f64>,
+    /// The peak committed memory since the process began: `PeakPagefileUsage` on Windows (peak
+    /// commit charge) and `VmPeak` on Linux (peak virtual address space). Reported, not gated.
+    pub whole_process_commit_peak_mib: Option<f64>,
+    /// What the run was doing when `resident_peak_mib` was last raised (the step label), or empty
+    /// where the system does not report a peak.
+    pub resident_peak_in: String,
+    /// What the run was doing when `whole_process_peak_mib` was last raised.
+    pub whole_process_peak_in: String,
     /// The scene's buffers in use (`Scene::used_bytes`), at the most of what the scene thread said,
     /// which it works out every 250 ms: not a value per frame. **The memory gate is on this**, not
     /// on what the GPU reserves.
@@ -1249,7 +1257,9 @@ pub struct Memory {
     /// hold before eviction starts.
     pub store_peak_bricks: u64,
     pub store_limit_bricks: u64,
-    /// What the resident peak was made of, at the sample that saw it (#439).
+    /// What the **sampled** resident peak (`resident_peak_mib`) was made of, at the sample that
+    /// saw it (#439); this is a snapshot of that sampled peak, not of the OS's
+    /// `whole_process_peak_mib` (which may have been reached earlier, before this run).
     pub breakdown: MemoryBreakdown,
 }
 
@@ -1321,12 +1331,16 @@ pub struct Limit {
 }
 
 impl Limit {
-    fn over(&self) -> bool {
+    pub(crate) fn over(&self) -> bool {
         self.worst > self.limit
     }
 }
 
-/// The four gates of the real-time mode (the budgets' `[streaming]`), each held to the worst run.
+/// The low-end process-RAM target (MiB) beside the 5120 MiB gate (#439): above this is warned,
+/// not over. It is the issue's 4.5 GiB goal.
+pub const LOW_END_PROCESS_RAM_WARN_MIB: f64 = 4608.0;
+
+/// The gates of the real-time mode (the budgets' `[streaming]`), each held to the worst run.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Gates {
     /// The 99th percentile of frame time, of the worst path of the worst run.
@@ -1343,8 +1357,12 @@ pub struct Gates {
     pub scene_mib: Limit,
     pub store_bricks: Limit,
     /// The whole process's resident peak, in MiB, on a low-end run (#439): checked only when
-    /// [`machine::Profile::is_low_end`], and zero on a default run.
+    /// [`machine::Profile::is_low_end`], and zero on a default run. Checked against
+    /// `low_end_process_ram_mib` (5120 MiB); a low-end run whose system reports no peak is over.
     pub process_ram_mib: Limit,
+    /// The low-end target beside the gate (#439): the same peak against 4608 MiB (4.5 GiB). Over
+    /// this is a warning (printed with the bench summary), not a gate; zero on a default run.
+    pub process_ram_target_mib: Limit,
     /// Frames on the flights (the flights at 2 m and 50 m, the take-off and the turn) in which the
     /// ground below the frame's camera was drawn coarser than the speed-scaled bands ask
     /// ([`PathReport::camera_soft_miss_frames`]), at the most of a run. The speed-scaled level is
@@ -1420,6 +1438,10 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
             .reduce(f64::min)
             .unwrap_or(0.0),
     };
+    let process_ram_missing = low_end
+        && runs
+            .iter()
+            .any(|r| r.memory.whole_process_peak_mib.is_none());
     let process_ram_mib = Limit {
         worst: if low_end {
             worst(
@@ -1431,6 +1453,10 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
             0.0
         },
         limit: budgets.low_end_process_ram_mib,
+    };
+    let process_ram_target_mib = Limit {
+        worst: process_ram_mib.worst,
+        limit: LOW_END_PROCESS_RAM_WARN_MIB,
     };
     let camera_soft_miss_frames = Limit {
         worst: worst(&mut runs.iter().map(|r| {
@@ -1502,12 +1528,7 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
         ("memory", scene_mib.over() || store_bricks.over()),
         (
             "process_ram",
-            low_end
-                && runs.iter().any(|r| {
-                    r.memory
-                        .whole_process_peak_mib
-                        .is_some_and(|peak| peak > budgets.low_end_process_ram_mib)
-                }),
+            low_end && (process_ram_mib.over() || process_ram_missing),
         ),
         ("soft_misses", camera_soft_miss_frames.over()),
         ("scene_lag", scene_lag_d0_max.over()),
@@ -1532,6 +1553,7 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
         scene_mib,
         store_bricks,
         process_ram_mib,
+        process_ram_target_mib,
         camera_soft_miss_frames,
         scene_soft_miss_frames,
         scene_lag_d0_max,
@@ -1601,7 +1623,7 @@ pub struct RealTimeReport {
 
 /// What the machine had, what the run was held to, and the bias it started at (#264). Without
 /// this a report cannot say whether the gates were passed at the bias they are budgeted for: a
-/// machine with under 11.7 GiB free starts coarser (`bias_for`), which makes the gates easier.
+/// machine with under 9 GiB free starts coarser (`bias_for`), which makes the gates easier.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ProfileReport {
     /// The profile the run used: threads, free memory (MiB), video memory (MiB, null if not
@@ -1913,8 +1935,7 @@ fn build_test_as(hooks: &GenHooks, stepped: bool) -> Result<Built, Box<dyn Error
     // The budget of the client's constants, for this `d0`, over the spawn ring that is held as well
     // (it is not scaled with `d0`).
     let budget = Budget {
-        bricks: (crate::streamed_per_d0_squared_for(&machine::profile()) * bands.d0() * bands.d0())
-            as usize
+        bricks: (crate::STREAMED_PER_D0_SQUARED * bands.d0() * bands.d0()) as usize
             + start.streamed,
         overflow: crate::BUDGET_OVERFLOW,
     };
@@ -2643,6 +2664,9 @@ struct Session<'a> {
     scene_host_peak_bytes: u64,
     resident_peak: Option<u64>,
     whole_process_peak: Option<u64>,
+    whole_process_commit_peak: Option<u64>,
+    resident_peak_in: String,
+    whole_process_peak_in: String,
     store_peak: usize,
     frames: u64,
     /// The World map's memory, for the breakdown (set by `one_run`; zero in tests).
@@ -2703,6 +2727,9 @@ impl<'a> Session<'a> {
             scene_host_peak_bytes: 0,
             resident_peak: None,
             whole_process_peak: None,
+            whole_process_commit_peak: None,
+            resident_peak_in: String::new(),
+            whole_process_peak_in: String::new(),
             store_peak: 0,
             frames: 0,
             map_memory: planet_gen::world_map::MapMemory::default(),
@@ -2893,8 +2920,18 @@ impl<'a> Session<'a> {
             let before = self.resident_peak;
             self.resident_peak = self.resident_peak.max(Some(resident.now));
             grew = self.resident_peak != before;
-            // The OS's peak only rises, but the largest of what was read is kept in case a reading lags.
+            if grew {
+                self.resident_peak_in.clone_from(&self.step);
+            }
+            // The OS's peaks only rise, but the largest of what was read is kept in case a reading lags.
+            let before_whole = self.whole_process_peak;
             self.whole_process_peak = self.whole_process_peak.max(Some(resident.peak_since_start));
+            if self.whole_process_peak != before_whole {
+                self.whole_process_peak_in.clone_from(&self.step);
+            }
+            self.whole_process_commit_peak = self
+                .whole_process_commit_peak
+                .max(Some(resident.commit_peak_since_start));
         }
         if grew || self.breakdown.parts_total_mib == 0.0 {
             self.breakdown = MemoryBreakdown::measure(
@@ -3512,6 +3549,9 @@ impl<'a> Session<'a> {
         let memory = Memory {
             resident_peak_mib: self.resident_peak.map(mib),
             whole_process_peak_mib: self.whole_process_peak.map(mib),
+            whole_process_commit_peak_mib: self.whole_process_commit_peak.map(mib),
+            resident_peak_in: self.resident_peak_in.clone(),
+            whole_process_peak_in: self.whole_process_peak_in.clone(),
             scene_used_peak_mib: mib(self.scene_used_peak_bytes),
             scene_used_peak_in: self.scene_used_peak_in.clone(),
             scene_used_peak_level_bricks: self.scene_used_peak_levels.clone(),
@@ -3938,7 +3978,7 @@ pub fn run(
 }
 
 /// The gates are budgeted for the default LOD bias. A full-size run of the default profile that
-/// started coarser (a machine with under 11.7 GiB free) did not pass them at it: it is over, with a
+/// started coarser (a machine with under 9 GiB free) did not pass them at it: it is over, with a
 /// name that says why, whatever else it measured. (The test Planet of `--short`, which CI runs,
 /// does not take its bands from the machine's memory, so it is not held to this; nor is a run of a
 /// constrained profile, which is for finding out what the low end does and says so.)
@@ -4310,6 +4350,9 @@ mod tests {
             memory: Memory {
                 resident_peak_mib: Some(4000.0),
                 whole_process_peak_mib: Some(5000.0),
+                whole_process_commit_peak_mib: Some(5100.0),
+                resident_peak_in: String::new(),
+                whole_process_peak_in: String::new(),
                 scene_used_peak_mib: 474.0,
                 scene_used_peak_in: String::new(),
                 scene_used_peak_level_bricks: Vec::new(),
@@ -4485,10 +4528,21 @@ mod tests {
         assert_eq!(over_gate.over, ["process_ram"]);
         assert_eq!(over_gate.process_ram_mib.worst, 6000.0);
         let within = run_with(|r| r.memory.whole_process_peak_mib = Some(5120.0));
+        let at_limit = gates(std::slice::from_ref(&within), &budgets, true);
+        assert!(at_limit.over.is_empty());
         assert!(
-            gates(std::slice::from_ref(&within), &budgets, true)
-                .over
-                .is_empty()
+            at_limit.process_ram_target_mib.over(),
+            "above the 4608 target warns"
+        );
+        // Between the target and the gate it warns but is not over; at the target it does not warn.
+        let target = run_with(|r| r.memory.whole_process_peak_mib = Some(4608.0));
+        let at_target = gates(std::slice::from_ref(&target), &budgets, true);
+        assert!(at_target.over.is_empty() && !at_target.process_ram_target_mib.over());
+        // No reported peak on a low-end run is over, as a gate that saw nothing has not passed.
+        let none = run_with(|r| r.memory.whole_process_peak_mib = None);
+        assert_eq!(
+            gates(std::slice::from_ref(&none), &budgets, true).over,
+            ["process_ram"]
         );
         // A tiny limit fails a low-end run at 5120.
         budgets.low_end_process_ram_mib = 1.0;
@@ -4918,6 +4972,7 @@ mod tests {
                 "device_empty_blocks",
                 "device_empty_mib",
                 "device_reserved_mib",
+                "resident_peak_in",
                 "resident_peak_mib",
                 "scene_gpu_peak_growth_mib",
                 "scene_gpu_peak_rebuild_mib",
@@ -4928,6 +4983,8 @@ mod tests {
                 "scene_used_peak_mib",
                 "store_limit_bricks",
                 "store_peak_bricks",
+                "whole_process_commit_peak_mib",
+                "whole_process_peak_in",
                 "whole_process_peak_mib"
             ]
         );
@@ -5143,6 +5200,7 @@ mod tests {
                 "holes",
                 "over",
                 "process_ram_mib",
+                "process_ram_target_mib",
                 "scene_lag_d0_max",
                 "scene_mib",
                 "scene_soft_miss_frames",
