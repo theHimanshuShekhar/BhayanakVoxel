@@ -4573,6 +4573,15 @@ fn a_follow_step_is_within_the_budget_after_a_run_of_quiet_steps_and_after_telep
     }
 }
 
+/// The upload budget of `the_selection_travels_as_far_as_the_scene_walks_when_the_camera_goes_faster`:
+/// under what a 40 Voxel move over generator 24's ground costs (about 96 KB when the steps are
+/// cut a share of [`STEP_BUDGET`]), so that the scene cannot keep up here: with [`STEP_BUDGET`] the
+/// whole 40 Voxels fit in one update of about 96 KB and the scene walked with the camera.
+const SELECTION_BUDGET: render::UploadCost = render::UploadCost {
+    bytes: 128 << 10,
+    writes: 32,
+};
+
 /// What it costs the scene thread to follow a camera that it cannot keep up with is in
 /// proportion to how far it walked the scene, not to how far the camera went. The selection looks
 /// at the nodes that the camera's travel (and that of the places it looks ahead to) can have changed;
@@ -4580,8 +4589,8 @@ fn a_follow_step_is_within_the_budget_after_a_run_of_quiet_steps_and_after_telep
 /// Voxels counted 24 more travel, however far the round walked the scene: every call looked at what
 /// 1 300 Voxels at full size (about 3 million nodes, 0.75 s) had made due, for a step of 64.
 /// Now the places are the scene's own plus the lead. The test is the model of that: the selection's
-/// travel (see [`render::Scene::travelled`]) is at most 2.5 times what the scene walked (2.0
-/// times, against 3.5 with the places from the camera: the camera goes 2.4 times as far as the
+/// travel (see [`render::Scene::travelled`]) is at most 2.5 times what the scene walked (2.1
+/// times, against 3.5 with the places from the camera: the camera goes about 4 times as far as the
 /// scene walks here, and about 8 times at full size, where the difference is the 3 million nodes
 /// of each call); it cannot show the time, since the stepped clock does not measure the work.
 #[test]
@@ -4589,7 +4598,7 @@ fn the_selection_travels_as_far_as_the_scene_walks_when_the_camera_goes_faster()
     let (mut world, _server, camera) = spawned_world(Run::Stepped);
     world.count_exactly();
     fill(&mut world, camera.position);
-    world.worker().set_upload_budget(STEP_BUDGET);
+    world.worker().set_upload_budget(SELECTION_BUDGET);
     let (ahead, _) = tangents(camera.horizon_up);
     let along = |world: &World, voxels: f64| {
         let moved = std::array::from_fn(|a| camera.position[a] + ahead[a] * voxels);
