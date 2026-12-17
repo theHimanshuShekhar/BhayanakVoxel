@@ -135,13 +135,18 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
-        Ok(Parsed::Run(args)) => match run(&args) {
-            Ok(code) => ExitCode::from(code),
-            Err(err) => {
-                eprintln!("bench failed: {err}");
-                ExitCode::FAILURE
+        Ok(Parsed::Run(args)) => {
+            if let Some(reach) = args.gi_reach {
+                render::set_process_gi_reach(Some(reach));
             }
-        },
+            match run(&args) {
+                Ok(code) => ExitCode::from(code),
+                Err(err) => {
+                    eprintln!("bench failed: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Err(err) => {
             eprintln!("{err}\n\n{USAGE}");
             ExitCode::FAILURE
@@ -213,6 +218,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         output: (plan.width * 2, plan.height * 2),
     };
     let mut gpu = Offscreen::with_backend(resolution, &flight.scene, args.rt.main_backend())?;
+    let gi_reach = gpu.gi_reach();
     let choice = gpu.rt().clone();
     if let Some(why) = &choice.fallback {
         eprintln!(
@@ -490,6 +496,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
             arch: std::env::consts::ARCH.to_string(),
             timers_supported,
             profile: realtime::ProfileReport::now(),
+            gi_reach: report::GiReachReport::of(gi_reach),
         },
         config: Config {
             width: plan.width,

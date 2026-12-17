@@ -636,6 +636,12 @@ impl Offscreen {
         self.tracer.pin_gi_reach(reach);
     }
 
+    /// The bounce reach in use: the pinned one, the `--gi-reach` override, or the machine's for
+    /// the active backend.
+    pub fn gi_reach(&self) -> crate::GiReach {
+        self.tracer.gi_reach()
+    }
+
     /// Sets the wind the water's waves are weighted by (metres a second in the Planet's frame), or
     /// `None` for the Weather's. For look-dev.
     pub fn set_water_wind(&mut self, wind: Option<[f32; 3]>) {

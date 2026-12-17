@@ -1144,4 +1144,84 @@ mod tests {
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
     }
+    #[test]
+    fn no_shader_names_gi_reach_and_the_sun_reach_equals_the_bounce_ceiling() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
+        let mut seen = 0usize;
+        for entry in std::fs::read_dir(&dir).expect("the shaders folder") {
+            let path = entry.expect("a shader entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("wgsl") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("a shader source");
+            seen += 1;
+            assert!(
+                !source.contains("GI_REACH"),
+                "{} names GI_REACH; a bounce or mirror ray reads frame.gi_reach.x (#406)",
+                path.display()
+            );
+        }
+        assert!(seen >= 20, "only {seen} shader files were read");
+        let gi = include_str!("shaders/gi.wgsl");
+        let at = gi
+            .find("const GI_SUN_REACH =")
+            .expect("gi.wgsl's GI_SUN_REACH");
+        let rest = gi[at + "const GI_SUN_REACH =".len()..].trim_start();
+        let value: f64 = rest
+            .split(';')
+            .next()
+            .expect("GI_SUN_REACH's value")
+            .trim()
+            .trim_end_matches('f')
+            .parse()
+            .expect("GI_SUN_REACH is a number");
+        assert_eq!(
+            value,
+            f64::from(crate::GiReach::CEILING.voxels),
+            "GI_SUN_REACH must equal the bounce ceiling {} (#406)",
+            crate::GiReach::CEILING.voxels
+        );
+    }
+
+    #[test]
+    fn the_frame_struct_and_its_rust_uniform_have_the_same_fields_in_the_same_order() {
+        let common = include_str!("shaders/common.wgsl");
+        let at = common.find("struct Frame {").expect("common.wgsl's Frame");
+        let body = &common[at + "struct Frame {".len()..];
+        let end = body.find("\n}").expect("Frame's end");
+        let mut wgsl: Vec<(String, usize)> = Vec::new();
+        let mut offset = 0usize;
+        for line in body[..end].lines() {
+            let line = line.split("//").next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let (name, ty) = line.split_once(':').expect("a field of Frame");
+            let ty = ty.trim().trim_end_matches(',').trim();
+            assert!(
+                ty.starts_with("vec4<"),
+                "Frame.{} is {ty}; the layout check expects vec4 fields",
+                name.trim()
+            );
+            offset = offset.next_multiple_of(16);
+            wgsl.push((name.trim().to_string(), offset));
+            offset += 16;
+        }
+        let wgsl_size = offset.next_multiple_of(16);
+        let (rust, rust_size) = crate::tracer::frame_wgsl_layout();
+        assert_eq!(
+            wgsl.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            rust.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            "Frame's field names or order differ from FrameUniform"
+        );
+        assert_eq!(
+            wgsl.iter().map(|(_, o)| *o).collect::<Vec<_>>(),
+            rust.iter().map(|(_, o)| *o).collect::<Vec<_>>(),
+            "Frame's field offsets differ from FrameUniform"
+        );
+        assert_eq!(
+            wgsl_size, rust_size,
+            "Frame's size differs from FrameUniform"
+        );
+    }
 }

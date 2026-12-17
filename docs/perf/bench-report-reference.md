@@ -34,6 +34,7 @@ release: a debug build's CPU side is slow enough to distort the frame times.
 | `--no-convergence` | Leave out the convergence phase (below), which otherwise runs after the caves. |
 | `--truth-spp N` | Samples of each of the convergence phase's two truths (the emissive room's have at least 8192 with FLIP, `ROOM_TRUTH_SPP`). Default 1024; ADR 0005's is 8192, which takes eight times as long (`client.exe bench --truth-spp 8192` is the 4090 baseline). At least 1024, the last checkpoint. |
 | `--rt-backend B` | How rays find the Planet (#50): **`auto`** (the default, since #50 Part 2: what the player gets, ray queries where the adapter has them and else the compute path with a warning and the reason in `rt.fallback`), `compute` (the compute-shader DDA, the reference and the player's setting for compute), `hw` (ray queries over the bricks' tight boxes, shadow rays ending at the first hit, for the flight, the sweep and the Edit stress, and for `--streaming --real-time`'s runs, #236; on an adapter without them the same warning and fallback in the main bench, and an error in the real-time mode), `hw-nearest` (`hw` with shadow rays that look for the nearest hit) or `both` (the bench as for `compute`, then the same flight and Edit stress on `hw` and the flight on `hw-nearest`, each on a context of its own, and the three compared). See "The hardware ray backend" below. |
+| `--gi-reach R` | Pin Primary's bounce reach (#406): `floor` (820 m), `mid` (1.6 km), `ceiling` (3.3 km), or a positive number of metres (`m`, the default for a bare number), kilometres (`km`) or Voxels (`v` or `voxels`). The default is the machine's for the active backend; the compute tracer is the 820 m floor. The report's `machine.gi_reach` says which ran (`voxels` and `metres`). Also a flag of `client` (the game) and `client lookdev`. |
 | `--hw-group-regions G` | How the hardware backend makes its BLASes (#236): `G` regions along an edge of each, `4` (one cell), `8`, `16` or `32`, or `NEAR:FAR@LEVEL` (levels below LEVEL have BLASes of NEAR regions, the others FAR: `4:16@6`), or `NEAR:MID@LEVEL:FAR@LEVEL` (a third size from the second LEVEL up: `8:16@1:32@3`). **The default is `16:32@2`** (`PRODUCTION_GROUPING`): 16 regions for levels 0 and 1, 32 from level 2. The 4090's sweeps of #236: every real-time gate passes, its update `p95` is the lowest of the sizes tried (worst path 0.55 ms; 16 everywhere 0.91, 32 everywhere 0.57 with a soft-miss gate missed), 43% fewer BLASes than 16 everywhere, and its level 0 is 16's, whose Edit by the ground (`hw_edits_ground`) is 0.97 ms at `p95` (a finer level 0, `4:16@1`, 0.73). A BLAS is built again whole when any cell of it is stale, so bigger ones cost the frame thread less (fewer builds to record, fewer instances for a submit that traces to check) and the GPU more (more boxes a patch). The report's `rt.hw_group_regions` and `streaming_real_time.rt.hw_group_regions` say what the flag said, and `rt.comparison.hw_accel.group_regions` and the `group_regions` of an Edit stress's or a real-time run's `accel` what the context that ran had. |
 | `--hw-build-blas N` | The most BLASes a frame builds of the groups that may wait (#236), default no bound; the groups that may not wait (they gained boxes or have no BLAS, or waited too long) are built at once whatever it is, and a frame that built nothing builds one. It spreads a burst of builds over frames without breaking the hole rule: `accel.*.blas_urgent` and the paths' `hardware.blas_urgent` are what it cannot spread. |
 | `--hw-wait` | A diagnosis, not a measurement of the frame (#236): every update of the hardware backend waits for the GPU, so the paths' `hardware.wait` (and the slowest frames' `wait_ms`) is the GPU's time of the frame's boxes' pass, BLAS builds and TLAS. Use it to see whether a frame's `wait_not_passes` is the builds. The gates mean nothing with it. |
@@ -74,7 +75,9 @@ RX 570 class that the project's low end is. The process is **pinned to 4 logical
 that its threads, not only the work's, compete for 4 as on that machine (on Windows every thread; on
 Linux all but Mesa's shader disk-cache thread, which resets its own mask); the report's
 `machine.profile` says which (`pinned_cpus`, or why it was not pinned), the memory found and the
-LOD bias the client started at (1.5 at 5 GiB: the default 1.0 needs 9.7 GiB free). `speed_ramp_depth` is the depth, in levels, that ADR 0009's speed ramp ends at on that profile (#312): 3.0 on 16 threads and over (the 4090) and, as `LOW_END_DEPTH` is 3.0, on every profile today (a deeper floor would be on 4 threads and under, in steps of half a level in between: `render::lod::most_depth_for`), or `BHAYANAK_SPEED_DEPTH`'s (held to 8); it is what the 50 m/s flights of **`streaming_real_time`** were drawn at. It does not describe the stepped `streaming` section, which always runs at 3.0 (the deterministic counts do not depend on the machine). **A full-size
+LOD bias the client started at (1.5 at 5 GiB: the default 1.0 needs 9.7 GiB free). `machine.gi_reach`
+is the bounce reach that ran (#406), in Voxels and metres: the machine's tier for the active backend
+(820 m at the floor, 1.6 km in the middle, 3.3 km at the ceiling), or the `--gi-reach` pin. `speed_ramp_depth` is the depth, in levels, that ADR 0009's speed ramp ends at on that profile (#312): 3.0 on 16 threads and over (the 4090) and, as `LOW_END_DEPTH` is 3.0, on every profile today (a deeper floor would be on 4 threads and under, in steps of half a level in between: `render::lod::most_depth_for`), or `BHAYANAK_SPEED_DEPTH`'s (held to 8); it is what the 50 m/s flights of **`streaming_real_time`** were drawn at. It does not describe the stepped `streaming` section, which always runs at 3.0 (the deterministic counts do not depend on the machine). **A full-size
 real-time run of the default profile that did not start at 1.0 has `starting_bias` in
 `gates.over`**, since the gates are budgeted for 1.0; a run on fewer threads or less memory than the
 machine has (`machine.profile.lowered`) is not held to that. `--no-ray-queries` and
@@ -1721,7 +1724,7 @@ rays; those that need ray queries skip themselves, printing why, where there are
 
 ```
 {
-  "schema_version": 41,
+  "schema_version": 45,
   "build":   { "version", "commit" },          // commit: CI builds only, else null; on a PR
                                                // build it is GitHub's merge commit, not the head
   "machine": { "gpu", "device_type", "driver", "driver_info", "backend", "os", "arch",
@@ -1729,7 +1732,8 @@ rays; those that need ray queries skip themselves, printing why, where there are
                "profile": { "threads", "memory_mib", "video_memory_mib", "ray_queries",
                             "found_threads", "found_memory_mib", "constrained", "pinning",
                             "pinned_cpus", "starting_bias", "default_bias",
-                            "speed_ramp_depth" } },  // #264; #312
+                            "speed_ramp_depth" },  // #264; #312
+               "gi_reach": { "voxels", "metres" } },  // #406: the bounce reach that ran
   "config":  { "width", "height", "output_width", "output_height", "scene", "path",
                "keyframes", "bias", "diag" },          // width, height: traced; output_*: upscaled
   "modes": {

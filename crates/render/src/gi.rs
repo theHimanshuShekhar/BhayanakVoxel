@@ -7,7 +7,24 @@
 //! machines. Goldens and tests pin one ([`GiReach::FLOOR`]) so that they do not move with the
 //! machine they run on.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use crate::cloud_cache::MachineClass;
+
+/// A process-wide reach pinned before any renderer is made (the client's `--gi-reach`, #406):
+/// 0 is none. A [`GiReach`] pin on a renderer or test still takes precedence over it.
+static PROCESS_REACH: AtomicU32 = AtomicU32::new(0);
+
+/// Pins the reach for the whole process, as the client's `--gi-reach` flag does, or clears it.
+pub fn set_process_gi_reach(reach: Option<GiReach>) {
+    PROCESS_REACH.store(reach.map_or(0, |r| r.voxels), Ordering::Relaxed);
+}
+
+/// The reach `--gi-reach` pinned for the process, if it did.
+pub(crate) fn process_gi_reach() -> Option<GiReach> {
+    let voxels = PROCESS_REACH.load(Ordering::Relaxed);
+    (voxels != 0).then_some(GiReach { voxels })
+}
 
 /// How far Primary's bounce rays look, in Voxels (20 to a metre).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,11 +44,13 @@ impl GiReach {
     /// The ceiling: 65 536 Voxels (3.3 km), what a big machine with ray queries looks.
     pub const CEILING: GiReach = GiReach { voxels: 65536 };
 
-    /// The reach for a machine: the floor on the low end (the low-end profile, a profile that
-    /// holds ray queries off, or an adapter that has none), the middle on a machine that is not
-    /// big, and the ceiling on a big one, as [`MachineClass`] says it.
-    pub fn for_machine(profile: &machine::Profile, adapter_ray_queries: bool) -> GiReach {
-        match MachineClass::of(profile, adapter_ray_queries) {
+    /// The reach for a machine and the backend that is active: the floor on the low end (the
+    /// low-end profile, a profile that holds ray queries off, an adapter that has none, or the
+    /// compute tracer), the middle on a machine with the hardware ray-query backend that is not
+    /// big, and the ceiling on a big one with that backend, as [`MachineClass`] says it. A
+    /// ray-query machine running the player's compute setting is at the floor.
+    pub fn for_machine(profile: &machine::Profile, hardware_backend: bool) -> GiReach {
+        match MachineClass::of(profile, hardware_backend) {
             MachineClass::Floor => Self::FLOOR,
             MachineClass::Mid => Self::MID,
             MachineClass::Big => Self::CEILING,
@@ -41,6 +60,11 @@ impl GiReach {
     /// The reach in Voxels as the shaders read it (`frame.gi_reach.x`).
     pub fn reach(self) -> f32 {
         self.voxels as f32
+    }
+
+    /// The reach in metres, for the report and the flag.
+    pub fn metres(self) -> f64 {
+        f64::from(self.voxels) / brick_store::VOXELS_PER_METRE
     }
 }
 
@@ -80,6 +104,9 @@ mod tests {
         assert_eq!(GiReach::default(), GiReach::FLOOR);
         assert!(GiReach::FLOOR.reach() < GiReach::MID.reach());
         assert!(GiReach::MID.reach() < GiReach::CEILING.reach());
+        assert!((GiReach::FLOOR.metres() - 819.2).abs() < 1e-9);
+        assert!((GiReach::MID.metres() - 1638.4).abs() < 1e-9);
+        assert!((GiReach::CEILING.metres() - 3276.8).abs() < 1e-9);
     }
 
     #[test]
@@ -90,7 +117,8 @@ mod tests {
         );
         assert_eq!(GiReach::for_machine(&mid(), true), GiReach::MID);
         assert_eq!(GiReach::for_machine(&big(), true), GiReach::CEILING);
-        // No ray queries on the adapter, or in the profile: the floor, whatever the threads.
+        // The compute tracer, no ray queries in the profile, or fewer resources: the floor,
+        // whatever the threads and memory.
         assert_eq!(GiReach::for_machine(&big(), false), GiReach::FLOOR);
         assert_eq!(
             GiReach::for_machine(

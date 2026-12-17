@@ -214,6 +214,9 @@ pub struct Options {
     pub water_wind: Option<[f32; 3]>,
     /// The tier the water is drawn at (`--water-tier`, #368): the machine's if none.
     pub water_tier: Option<render::WaterTier>,
+    /// A pinned Primary bounce reach (`--gi-reach`, #406): the machine's for the active backend
+    /// if none.
+    pub gi_reach: Option<render::GiReach>,
     /// Shots at given coordinates (#364): `--at`, `--at-brick`, `--shots`: drawn in place of the rest.
     pub at: super::at::Request,
 }
@@ -238,6 +241,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         water_time: 0.0,
         water_wind: None,
         water_tier: None,
+        gi_reach: None,
         at: super::at::Request::default(),
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
@@ -364,6 +368,11 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                     }
                 });
             }
+            "--gi-reach" => {
+                options.gi_reach = Some(crate::gi_reach::parse(&value(
+                    crate::gi_reach::VALUE_HELP,
+                )?)?);
+            }
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -425,19 +434,24 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
 /// Runs `client lookdev` with the arguments after `lookdev`.
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     match parse(args) {
-        Ok(options) => match if options.at.is_asked() {
-            super::at::run(&options)
-        } else if options.tour {
-            super::tour::run(&options)
-        } else {
-            run(&options)
-        } {
-            Ok(_) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("lookdev: {e}");
-                ExitCode::FAILURE
+        Ok(options) => {
+            if let Some(reach) = options.gi_reach {
+                render::set_process_gi_reach(Some(reach));
             }
-        },
+            match if options.at.is_asked() {
+                super::at::run(&options)
+            } else if options.tour {
+                super::tour::run(&options)
+            } else {
+                run(&options)
+            } {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("lookdev: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Err(message) => {
             eprintln!("{message}");
             ExitCode::FAILURE
@@ -1563,6 +1577,21 @@ mod tests {
         assert_eq!(o.water_time, 12.5);
         for bad in ["-1", "x", "inf"] {
             assert!(parse(args(&["--out", "d", "--water-time", bad])).is_err());
+        }
+    }
+
+    #[test]
+    fn the_gi_reach_flag_pins_the_tier_or_a_reach_and_defaults_to_none() {
+        assert_eq!(parse(args(&["--out", "d"])).unwrap().gi_reach, None);
+        let o = parse(args(&["--out", "d", "--gi-reach", "ceiling"])).unwrap();
+        assert_eq!(o.gi_reach, Some(render::GiReach::CEILING));
+        let o = parse(args(&["--out", "d", "--gi-reach", "3.3km"])).unwrap();
+        assert_eq!(o.gi_reach.unwrap().voxels, 66_000);
+        for bad in [["--gi-reach", "x"], ["--gi-reach", "-1"]] {
+            assert!(
+                parse(args(&["--out", "d", bad[0], bad[1]])).is_err(),
+                "{bad:?}"
+            );
         }
     }
 

@@ -64,7 +64,7 @@ pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride};
 pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, Night};
 pub use debug_view::DebugView;
 pub use denoise::Denoise;
-pub use gi::GiReach;
+pub use gi::{GiReach, set_process_gi_reach};
 pub use hw::{HwPhases, HwUpdate};
 pub use look::Look;
 pub use offscreen::{

@@ -1129,3 +1129,14 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
   None of these places has an arch. That cost came from `Windows` being a carving kind with `Allowed::none` and a band 150 m above the Relief: every brick in that band ran `carvers_near` for both carving lattices, and the result was unused for a brick wholly above the ground. Now `Kind::allowed_as` has the windows share the arches' bits (`Allowed`), `carvers_near`, `may_carve` and `may_carve_box` gate on them, and a brick wholly above the ground with no added shape near it skips the carving search. Recorded, not gating (visuals first).
 - **Coarse levels:** `Kind::seen_at(size)` leaves the standing kinds out of every brick above level 10: a level-15 brick's box is millions of the cliffs' 200 m cubes, and asking was minutes a golden test (`golden_coarse_brick_hashes`); now 0.2 s, the same hashes. The cliffs and the arch fins are asked through level 10 by the volume of the biggest slab or fin (`size³` against its bounding box), keeping the normal 1.5× rule.
 - **Not cheap, on the follow-up list (owner decides):** the arches' cost per brick (16 boxes a band, each a `Shape::value`; a bound per piece before the pieces would cut it); the cliffs' 27 cubes of 200 m a level-0 brick (a lattice of 200 m with an overhang of 200 m: a cube of 400 m would take 8); the Allowed scans are 0.38 to 0.39 s of the Planet's build that could be cut by reading the map's texels in rows once for all four kinds instead of once for each.
+
+## Bounce reach (#406)
+
+- **Follow-ups, not cheap:** a runtime rung on the cloud controller's ladder so a small GPU on a
+  big-CPU machine lowers the reach when its `gi` pass is over budget: today the tier keys on the
+  CPU's `MachineClass` and whether the active backend is the hardware ray-query one (the compute
+  tracer is the 820 m floor), and `window.rs` rebuilds do not lower it at runtime. The 1.6 km,
+  6.6 km and 13 km costs on the 4090 and the `far_landscape` FLIP error against the Reference are
+  not measured here: `client bench --gi-reach` and `client lookdev --gi-reach` run them, and the
+  report's `machine.gi_reach` records the reach that ran; the ADR's 1.42 and 2.73 ms at 3.3 km are
+  projected until that run replaces them.

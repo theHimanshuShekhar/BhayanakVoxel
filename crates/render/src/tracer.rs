@@ -365,6 +365,41 @@ struct FrameUniform {
     gi_reach: [f32; 4],
 }
 
+/// The WGSL field names `Frame` has, flattened to one entry each in declaration order, with the
+/// byte offset of each field in [`FrameUniform`]. The test in `shaders.rs` holds the WGSL struct to
+/// this field by field, so the uniform cannot be written in another order (#406).
+#[cfg(test)]
+pub(crate) fn frame_wgsl_layout() -> (Vec<(&'static str, usize)>, usize) {
+    use std::mem::{offset_of, size_of};
+    let look = offset_of!(FrameUniform, look);
+    let stars = offset_of!(FrameUniform, star_rows);
+    let fields = vec![
+        ("sun", offset_of!(FrameUniform, sun)),
+        ("params", offset_of!(FrameUniform, params)),
+        ("jitter", offset_of!(FrameUniform, jitter)),
+        ("look_up", offset_of!(FrameUniform, look_up)),
+        ("sun_radiance", look + offset_of!(LookUniform, sun)),
+        ("zenith", look + offset_of!(LookUniform, zenith)),
+        ("horizon", look + offset_of!(LookUniform, horizon_and_haze)),
+        ("flags", offset_of!(FrameUniform, flags)),
+        ("light", offset_of!(FrameUniform, light)),
+        ("gi", offset_of!(FrameUniform, gi)),
+        ("boost_min", offset_of!(FrameUniform, boost_min)),
+        ("boost_max", offset_of!(FrameUniform, boost_max)),
+        ("moon", offset_of!(FrameUniform, moon)),
+        ("moon_disc", offset_of!(FrameUniform, moon_disc)),
+        ("night", offset_of!(FrameUniform, night)),
+        ("star_x", stars),
+        ("star_y", stars + 16),
+        ("star_z", stars + 32),
+        ("water", offset_of!(FrameUniform, water)),
+        ("water_wind", offset_of!(FrameUniform, water_wind)),
+        ("water_tier", offset_of!(FrameUniform, water_tier)),
+        ("gi_reach", offset_of!(FrameUniform, gi_reach)),
+    ];
+    (fields, size_of::<FrameUniform>())
+}
+
 /// The period of the water's animation, in seconds, that the water time is wrapped to (docs/water.md,
 /// "The water time", where P was open): the animation's cycles are chosen to divide it (a whole number
 /// of them in P, a power of two of seconds), so the wrap is not seen. An f32 keeps a millisecond to
@@ -2763,10 +2798,14 @@ impl Tracer {
         self.gi_reach_pin = reach;
     }
 
-    /// How far Primary's bounce rays look: the pinned reach, or the machine's.
+    /// How far Primary's bounce rays look: the pinned reach, the process-wide `--gi-reach` pin,
+    /// or else the machine's, keyed on the active backend (the compute setting is the floor).
     pub fn gi_reach(&self) -> GiReach {
         self.gi_reach_pin
-            .unwrap_or_else(|| GiReach::for_machine(&machine::profile(), self.adapter_ray_queries))
+            .or_else(crate::gi::process_gi_reach)
+            .unwrap_or_else(|| {
+                GiReach::for_machine(&machine::profile(), self.backend().is_hardware())
+            })
     }
 
     /// Sets the wind the water's waves are weighted by, in metres a second in the Planet's frame
