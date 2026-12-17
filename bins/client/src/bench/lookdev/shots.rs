@@ -4,7 +4,7 @@
 use super::{CavePalette, Hue, Key, Place, Shot, Stamp};
 
 /// The `GENERATOR_VERSION` the places were found on.
-pub const RECORDED_FOR: u32 = 26;
+pub const RECORDED_FOR: u32 = 24;
 
 /// The seed and radius (Voxels) of the Planet they are on, which a test holds to the client's own.
 pub const RECORDED_SEED: u64 = 0xB4A7A9AC;
@@ -16,13 +16,13 @@ pub const SHOTS: [Shot; 8] = [
         subject: "dappled forest floor at 5 cm: how small a Voxel reads, ferns and leaf litter, soft sun through a canopy",
         keys: &[
             Key {
-                position: [5451501.352170577, -2795897.2306162314, -1854416.0163233182],
-                target: [5451484.3192989575, -2796109.5890573845, -1854076.8795164756],
+                position: [5451501.351066232, -2795897.230049849, -1854416.0159476572],
+                target: [5451484.318194612, -2796109.588491002, -1854076.8791408145],
                 roll: 0.0,
             },
             Key {
-                position: [5451465.32735402, -2795945.08276975, -1854303.7592221338],
-                target: [5451448.294482404, -2796157.4410036653, -1853964.6227277464],
+                position: [5451465.327354012, -2795945.0827697595, -1854303.7592221105],
+                target: [5451448.294482396, -2796157.4410036746, -1853964.622727723],
                 roll: 0.0,
             },
         ],
@@ -96,13 +96,13 @@ pub const SHOTS: [Shot; 8] = [
         subject: "a gully with walls of slope and strata: aerial perspective down a long view, the sky seen as a strip, haze in the valley",
         keys: &[
             Key {
-                position: [5305632.922342937, -3593046.767849068, -102407.45307492878],
-                target: [5304932.077932575, -3593970.3056625053, -101301.87132773992],
+                position: [-6056670.10936327, 1978610.9674516316, -753059.3394595404],
+                target: [-6056387.85035513, 1979662.5103868798, -751884.1785053686],
                 roll: 0.0,
             },
             Key {
-                position: [5304270.866953878, -3592910.758940265, -101766.93808844312],
-                target: [5303570.027000161, -3593834.2899532225, -100661.3640962324],
+                position: [-6056247.076623463, 1979116.1178182808, -752365.4668424773],
+                target: [-6055964.81906546, 1980167.6532050818, -751190.3140649378],
                 roll: 0.1,
             },
         ],
@@ -297,13 +297,13 @@ pub const SHOTS: [Shot; 8] = [
         subject: "a rock face in the low sun: slope shading, smooth against face normals, strata colour, a long cast shadow",
         keys: &[
             Key {
-                position: [-4042893.552601588, 3062462.487933796, -3955601.5354224155],
-                target: [-4042303.3900252217, 3062808.639237224, -3956048.638573141],
+                position: [5034652.421843116, 1549650.451475027, 3737173.628208637],
+                target: [5034726.915167067, 1550430.9356826707, 3736914.5798625224],
                 roll: 0.0,
             },
             Key {
-                position: [-4042736.3784859823, 3062520.02561978, -3955675.8534458755],
-                target: [-4042303.3900252217, 3062808.639237224, -3956048.638573141],
+                position: [5034668.477752929, 1549824.4670632249, 3737115.3900542366],
+                target: [5034726.915167067, 1550430.9356826707, 3736914.5798625224],
                 roll: 0.0,
             },
         ],
@@ -311,43 +311,43 @@ pub const SHOTS: [Shot; 8] = [
         places: &[
             Place {
                 stamp: Stamp::Moss,
-                at: [-4042278, 3062994, -3956289],
-                face: [-1, 0, 0],
+                at: [5034901, 1550678, 3736963],
+                face: [1, 0, 0],
             },
             Place {
                 stamp: Stamp::Moss,
-                at: [-4042262, 3062961, -3956310],
-                face: [-1, 0, 0],
+                at: [5034877, 1550700, 3736989],
+                face: [1, 0, 0],
             },
             Place {
                 stamp: Stamp::Moss,
-                at: [-4042291, 3063026, -3956265],
-                face: [-1, 0, 0],
+                at: [5034918, 1550655, 3736933],
+                face: [1, 0, 0],
             },
             Place {
                 stamp: Stamp::Fern,
-                at: [-4042265, 3063074, -3956326],
-                face: [-1, 0, 0],
+                at: [5034971, 1550736, 3736945],
+                face: [1, 0, 0],
             },
             Place {
                 stamp: Stamp::Fern,
-                at: [-4042262, 3063044, -3956385],
-                face: [-1, 0, 0],
+                at: [5034953, 1550778, 3736995],
+                face: [1, 0, 0],
             },
             Place {
                 stamp: Stamp::Fern,
-                at: [-4042378, 3062598, -3955825],
-                face: [0, 0, -1],
+                at: [5034529, 1550154, 3736900],
+                face: [1, 0, 0],
             },
             Place {
                 stamp: Stamp::Fern,
-                at: [-4042412, 3062650, -3955778],
-                face: [-1, 0, 0],
+                at: [5034549, 1550098, 3736842],
+                face: [1, 0, 0],
             },
             Place {
                 stamp: Stamp::Moss,
-                at: [-4042349, 3062619, -3955804],
-                face: [0, 0, -1],
+                at: [5034544, 1550162, 3736868],
+                face: [1, 0, 0],
             },
         ],
         cave: None,

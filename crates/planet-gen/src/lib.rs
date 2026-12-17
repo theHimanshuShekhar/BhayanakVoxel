@@ -63,18 +63,27 @@ pub use caves::Tube;
 /// them (#302): added Formations of the #297 interface, and the Spawn is clear of them.
 /// 21 gives a coarse exposed sea-surface Voxel the sea's surface Material, ice on a polar sea and
 /// water elsewhere (#392), instead of sparse ice specks where its middle landed within 60 cm of
-/// sea level; level 0 is unchanged.
-/// 25 opened the tree crowns (#403): the broadleaf, jungle and savanna crowns grow forking curved
-/// limbs carrying bush-scale clumps, and the conifer's cones became ragged tiers.
-/// 26 is the limb round of #403: 3D directions turned by drawn down-angles and the golden angle,
+
+/// sea level; level 0 is unchanged. 22 is #413's.
+/// 23 has the river channels' junctions and cliff test of #389 and #334: another channel's floor
+/// is capped against a higher channel's water across its half-width and eased out beyond it at a
+/// slope under 5 (and held across that half-width while the difference exceeds the junction-wall
+/// limit), without raising a channel's own bed above its water away from a fall; the water at a
+/// junction is the higher channel's surface, a junction the cap lets go dry is a fall, and the
+/// fall strength ramps continuously to zero at its range edge; shared-node falls compare
+/// `level_at` at their nearest points; the cut's skirt widens with any levee it cuts through; the
+/// near-sea levee fades at half a metre; a dry lip at a junction step of 2 m or less keeps a
+/// thin wet film so only a real >2 m fall leaves a dry ledge; the river ground and water changed.
+/// 24 is the limb round of #403: 3D directions turned by drawn down-angles and the golden angle,
 /// curving limbs with tropism and droop, decurrent, excurrent and multi-stem habits, leaf clumps
 /// only at the tips of the last two orders and outside 45% of the crown radius, the level-aware
 /// crown (clusters at levels 0 to 5, one mass per limb at 6 and 7, one envelope at 8), per-tree
 /// leaf shades and scale, conifer whorls of needle pads with a notch yaw and count per tier,
-/// bites in each clump at levels 0 to 3, and a packed `Prim` with real-bytes cache accounting.
-/// The trees' bounds, reach and placement are unchanged; the golden hashes, the streaming counts
-/// and the look-dev places were remade.
-pub const GENERATOR_VERSION: u32 = 26;
+/// bites in each clump at levels 0 to 3, a "you"-presence voxel for every tree at levels 6 to 8,
+/// and a packed `Prim` with real-bytes cache accounting. The trees' bounds, reach and placement
+/// are unchanged; the golden hashes, the streaming counts and the look-dev places were remade.
+pub const GENERATOR_VERSION: u32 = 24;
+
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
