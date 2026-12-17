@@ -854,7 +854,7 @@ fn run_streaming(
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
     gpu.set_ground_level(f64::from(planet_gen::world_map::TEST_RADIUS));
-    streamer.set_buffer_limit(gpu.buffer_limit_words());
+    streamer.set_scene_paging(gpu.scene_paging());
     // A frame is drawn every frame in a measurement, and every tenth in a smoke test, where a
     // software driver takes long to draw one.
     let mut sink = stream::GpuSink::new(&mut gpu, if plan.patch { 10 } else { 1 });

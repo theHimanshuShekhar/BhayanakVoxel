@@ -878,8 +878,14 @@ impl Streamer {
 
     /// The most words a buffer of the scene may have on the GPU it is copied to: a growth is cut to
     /// it (see `Scene::set_buffer_limit`). Takes effect with the scene thread's next step.
+    #[allow(dead_code)]
     pub fn set_buffer_limit(&self, words: usize) {
         self.world.set_buffer_limit(words);
+    }
+
+    /// The GPU's paged-brick layout and scene budget (#438).
+    pub fn set_scene_paging(&self, paging: render::ScenePaging) {
+        self.world.set_scene_paging(paging);
     }
 
     /// One frame: the camera is told, the scene thread and the loader do a step, what was made is

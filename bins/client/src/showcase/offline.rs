@@ -299,7 +299,7 @@ fn fly(
     // A kept frame is of the machine's ceiling, not of what the controller made of this run's timings (#337).
     gpu.pin_cloud_tier_to_machine();
     gpu.pin_water_tier(crate::bench_tier());
-    world.set_buffer_limit(gpu.buffer_limit_words());
+    world.set_scene_paging(gpu.scene_paging());
     gpu.take_hardware_updates();
     let fit = SkyFit::at_spawn(latitude_degrees(setup.spawn.position));
     let date = render.date.unwrap_or(PINNED_DATE);

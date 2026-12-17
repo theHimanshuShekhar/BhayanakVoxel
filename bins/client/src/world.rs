@@ -764,9 +764,18 @@ impl World {
 
     /// Tells the scene thread the most words that a buffer of the scene may have, which is what
     /// the device allows a storage buffer to be (`Renderer::buffer_limit_words`).
+    #[allow(dead_code)]
     pub fn set_buffer_limit(&self, words: usize) {
         if let Some(worker) = &self.worker {
             worker.set_buffer_limit(words);
+        }
+    }
+
+    /// Tells the scene thread the device's paged-brick layout and scene budget (#438): it sets the
+    /// scene's growth limits and the budget at which it coarsens the LOD bands.
+    pub fn set_scene_paging(&self, paging: render::ScenePaging) {
+        if let Some(worker) = &self.worker {
+            worker.set_scene_paging(paging);
         }
     }
 

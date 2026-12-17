@@ -247,7 +247,17 @@ pub struct Scene {
     /// Bricks drawn that changed (came or went) in the selections that packed the scene so far,
     /// which a scene made again keeps (see [`Scene::bricks_changed`]).
     changed: u64,
+    /// The word interval at which the bricks' records are laid out not to straddle a page (#438):
+    /// a power of two. None is [`DEFAULT_BRICKS_PAGE_WORDS`], 128 MiB in bytes, which every real
+    /// device's page layout at or above the floor is a multiple of. A test's tiny page sets it
+    /// through [`Scene::new_with_page_words`] or [`Scene::rings_with_page_words`].
+    bricks_page_words: Option<usize>,
 }
+
+/// The word layout the scene's bricks are packed for by default: 128 MiB in bytes, the floor of
+/// the brick page sizes ([`crate::paging::MIN_PAGE_BYTES`]), so every page layout a real device
+/// has is a whole number of these and no brick record crosses a page boundary.
+pub const DEFAULT_BRICKS_PAGE_WORDS: usize = crate::paging::DEFAULT_PAGE_WORDS;
 
 /// Room to leave in a buffer of `len` words for it to grow by: a sixteenth, and some. The GPU
 /// buffers are made this much bigger than the scene, and [`Scene::update`] packs the scene again
@@ -446,6 +456,27 @@ fn encode_view(out: &mut Vec<u32>, view: BrickView<'_>, water: Option<WaterEntry
     }
 }
 
+/// Words of the mixed brick record at `at` in `bricks` (see [`Scene::mixed_words`]).
+fn mixed_words_in(bricks: &[u32], at: usize) -> usize {
+    let header = bricks[at + BRICK_HEADER_WORD];
+    let (bits, palette_len) = (header_bits(header) as usize, header_palette_len(header));
+    // Occupancy and header, the palette, then one index per set Voxel of `bits` bits (none for a
+    // one-entry palette), and the water entry.
+    let index_words = if palette_len == 1 {
+        0
+    } else {
+        let count: usize = bricks[at..at + 16]
+            .iter()
+            .map(|w| w.count_ones() as usize)
+            .sum();
+        (count * bits).div_ceil(32)
+    };
+    BRICK_PALETTE_WORD
+        + palette_len.div_ceil(2)
+        + index_words
+        + usize::from(header_has_water(header))
+}
+
 /// Fills in the bricks of `core` that the store does not hold.
 fn add_core<'a>(by_region: &mut BTreeMap<[i32; 3], Region<'a>>, core: Core) {
     // Regions that can touch the ball: its bounding cube, in regions, rounded out.
@@ -499,6 +530,32 @@ impl Scene {
     /// Packs every brick in `store` and, if given, the `core`. The same input always gives the
     /// same buffers.
     pub fn new(store: &BrickStore, core: Option<Core>) -> Scene {
+        Self::new_with_page_words(store, core, DEFAULT_BRICKS_PAGE_WORDS)
+    }
+
+    /// [`Scene::new`] with the bricks laid out not to straddle pages of `page_words` words (a power
+    /// of two, for tests of paging and for a caller whose device's page is smaller than the
+    /// default layout).
+    pub fn new_with_page_words(store: &BrickStore, core: Option<Core>, page_words: usize) -> Scene {
+        assert!(page_words.is_power_of_two() && page_words >= 1024);
+        let mut scene = Self::pack_flat(store, core);
+        scene.bricks_page_words = Some(page_words);
+        // Repack the bricks of the flat scene so that no record crosses a page boundary of the
+        // requested size. A scene that was built at the default layout and fits in one page is
+        // already in order, and the loop is skipped.
+        if page_words != DEFAULT_BRICKS_PAGE_WORDS {
+            scene.repack_flat_bricks(page_words);
+        }
+        scene
+    }
+
+    /// The word interval the bricks' records do not cross: a power of two.
+    pub fn bricks_page_words(&self) -> usize {
+        self.bricks_page_words.unwrap_or(DEFAULT_BRICKS_PAGE_WORDS)
+    }
+
+    /// The flat scene packed without page padding, at the default layout.
+    fn pack_flat(store: &BrickStore, core: Option<Core>) -> Scene {
         // Group bricks by region. BTreeMap and sorted coordinates keep the output deterministic.
         // A brick is `None` where the core stands in for it.
         let mut by_region: BTreeMap<[i32; 3], Region<'_>> = BTreeMap::new();
@@ -519,6 +576,7 @@ impl Scene {
         let Some(first) = by_region.keys().next() else {
             return Scene {
                 core,
+                bricks_page_words: Some(DEFAULT_BRICKS_PAGE_WORDS),
                 ..Scene::default()
             };
         };
@@ -543,6 +601,7 @@ impl Scene {
             }],
             table: vec![0; slots * 4],
             core,
+            bricks_page_words: Some(DEFAULT_BRICKS_PAGE_WORDS),
             ..Scene::default()
         };
         for (index, (key, region)) in by_region.into_iter().enumerate() {
@@ -584,10 +643,79 @@ impl Scene {
     }
 
     /// Appends `view`'s data, with the word of its water entry if it has one, and returns its
-    /// entry for `brick_refs`.
+    /// entry for `brick_refs`. A mixed record that would cross a page boundary is moved to the
+    /// next page, leaving zeros in the rest of the old page.
     fn pack_brick(&mut self, view: BrickView<'_>, water: Option<WaterEntry>) -> u32 {
-        let offset = self.bricks.len() as u32;
-        encode_view(&mut self.bricks, view, water).unwrap_or(offset)
+        let start = self.bricks.len();
+        if let Some(entry) = encode_view(&mut self.bricks, view, water) {
+            return entry;
+        }
+        let len = self.bricks.len() - start;
+        let page = self.bricks_page_words();
+        let end = start + len;
+        if len > 0 && start / page != (end - 1) / page {
+            let record = self.bricks.split_off(start);
+            let next = (start / page + 1) * page;
+            self.bricks.resize(next, 0);
+            let offset = self.bricks.len() as u32;
+            self.bricks.extend_from_slice(&record);
+            return offset;
+        }
+        start as u32
+    }
+
+    /// Re-lays the bricks of a flat scene at `page_words`, updating every live `brick_refs` entry.
+    /// Used by [`Scene::new_with_page_words`] after packing; the scene has no free ranges or rings.
+    fn repack_flat_bricks(&mut self, page_words: usize) {
+        let old = std::mem::take(&mut self.bricks);
+        let live = self.live_refs();
+        let mut map: BTreeMap<usize, u32> = BTreeMap::new();
+        let mut out: Vec<u32> = Vec::with_capacity(old.len());
+        for index in live {
+            let entry = self.brick_refs[index];
+            if entry & SOLID_FLAG != 0 {
+                continue;
+            }
+            let old_offset = entry as usize;
+            if let Some(&new_offset) = map.get(&old_offset) {
+                self.brick_refs[index] = new_offset;
+                continue;
+            }
+            let len = mixed_words_in(&old, old_offset);
+            let start = out.len();
+            let end = start + len;
+            if len > 0 && start / page_words != (end - 1) / page_words {
+                let next = (start / page_words + 1) * page_words;
+                out.resize(next, 0);
+            }
+            let new_offset = out.len() as u32;
+            out.extend_from_slice(&old[old_offset..old_offset + len]);
+            map.insert(old_offset, new_offset);
+            self.brick_refs[index] = new_offset;
+        }
+        self.bricks = out;
+        self.bricks_page_words = Some(page_words);
+        self.garbage = 0;
+    }
+
+    /// The `brick_refs` indices the region masks refer to, ascending.
+    fn live_refs(&self) -> Vec<usize> {
+        let mut live = BTreeSet::new();
+        for index in 0..self.regions.len() / REGION_WORDS {
+            let base = index * REGION_WORDS;
+            let first_ref = self.regions[base + REGION_FIRST_REF];
+            if first_ref & SOLID_FLAG != 0 {
+                continue;
+            }
+            let count: usize = self.regions[base..base + 16]
+                .iter()
+                .map(|w| w.count_ones() as usize)
+                .sum();
+            for rank in 0..count {
+                live.insert(first_ref as usize + rank);
+            }
+        }
+        live.into_iter().collect()
     }
 
     /// Lists the region at `key` of mip `level`, whose record in `regions` is `index`. Returns
@@ -715,10 +843,9 @@ impl Scene {
         let mut by_region: BTreeMap<usize, Vec<BrickCoord>> = BTreeMap::new();
         for &brick in changed {
             let Some(index) = self.find_region(0, region_of(brick)) else {
-                *self = Scene {
-                    bound: self.bound,
-                    ..Scene::new(store, self.core)
-                };
+                let (bound, page_words) = (self.bound, self.bricks_page_words());
+                *self = Scene::new_with_page_words(store, self.core, page_words);
+                self.bound = bound;
                 return SceneUpdate::Rebuilt;
             };
             by_region.entry(index).or_default().push(brick);
@@ -753,10 +880,9 @@ impl Scene {
         }
         let live = self.brick_refs.len() + self.bricks.len() - self.garbage;
         if self.garbage > spare_words(live) {
-            *self = Scene {
-                bound: self.bound,
-                ..Scene::new(store, self.core)
-            };
+            let (bound, page_words) = (self.bound, self.bricks_page_words());
+            *self = Scene::new_with_page_words(store, self.core, page_words);
+            self.bound = bound;
             return SceneUpdate::Rebuilt;
         }
         SceneUpdate::Patched {
@@ -781,24 +907,7 @@ impl Scene {
         if entry & SOLID_FLAG != 0 {
             return 0;
         }
-        let at = entry as usize;
-        let header = self.bricks[at + BRICK_HEADER_WORD];
-        let (bits, palette_len) = (header_bits(header) as usize, header_palette_len(header));
-        // Occupancy and header, the palette, then one index per set Voxel of `bits` bits (none
-        // for a one-entry palette), and the water entry.
-        let index_words = if palette_len == 1 {
-            0
-        } else {
-            let count: usize = self.bricks[at..at + 16]
-                .iter()
-                .map(|w| w.count_ones() as usize)
-                .sum();
-            (count * bits).div_ceil(32)
-        };
-        BRICK_PALETTE_WORD
-            + palette_len.div_ceil(2)
-            + index_words
-            + usize::from(header_has_water(header))
+        mixed_words_in(&self.bricks, entry as usize)
     }
 
     /// How the scene shows the brick at `coord`: as the store has it, else as the core, else air.
@@ -1523,5 +1632,80 @@ mod tests {
             (a.table, a.regions, a.brick_refs, a.bricks),
             (b.table, b.regions, b.brick_refs, b.bricks)
         );
+    }
+
+    /// A store of `count` mixed bricks, each 26 words (two Materials, 256 set Voxels).
+    fn mixed_store(count: usize) -> BrickStore {
+        let mut store = BrickStore::new();
+        let mut placed = 0;
+        'grid: for x in 0..8 {
+            for y in 0..8 {
+                for z in 0..8 {
+                    if placed >= count {
+                        break 'grid;
+                    }
+                    let mut brick = Brick::AIR;
+                    for vx in 0..8u8 {
+                        for vy in 0..8u8 {
+                            for vz in 0..8u8 {
+                                if (vx + vy + vz) % 2 == 0 {
+                                    let material = if (vx / 3 + vy / 3 + vz / 3) % 2 == 0 {
+                                        Material(1)
+                                    } else {
+                                        Material(2)
+                                    };
+                                    brick.set([vx, vy, vz], Some(material));
+                                }
+                            }
+                        }
+                    }
+                    store.insert(BrickCoord([x, y, z]), brick);
+                    placed += 1;
+                }
+            }
+        }
+        assert_eq!(placed, count);
+        store
+    }
+
+    #[test]
+    fn bricks_never_straddle_a_page_boundary_and_the_page_count_is_the_length_rounded_up() {
+        let page = 1024;
+        let scene = Scene::new_with_page_words(&mixed_store(120), None, page);
+        // Each mixed brick record is 26 words; 120 of them fill 3120 words plus the padding at
+        // page boundaries, so the scene spans 4 pages of 1024 words.
+        assert_eq!(scene.bricks_page_words(), page);
+        assert_eq!(scene.bricks.len(), 3150);
+        assert_eq!(scene.bricks.len().div_ceil(page), 4);
+        let mut records = 0;
+        for index in scene.live_refs() {
+            let entry = scene.brick_refs[index];
+            if entry & SOLID_FLAG != 0 {
+                continue;
+            }
+            let start = entry as usize;
+            let len = mixed_words_in(&scene.bricks, start);
+            assert!(len > 0);
+            assert_eq!(
+                start / page,
+                (start + len - 1) / page,
+                "brick {index} at {start}..{} straddles a page of {page}",
+                start + len
+            );
+            records += 1;
+        }
+        assert_eq!(records, 120);
+        // A brick that would end exactly at a page boundary is kept there, and the next starts at
+        // the next page if it does not fit: check the exact edge with one more brick.
+        let mut one_page_store = mixed_store(39);
+        let at_edge = Scene::new_with_page_words(&one_page_store, None, page);
+        assert_eq!(at_edge.bricks.len(), 39 * 26);
+        assert_eq!(at_edge.bricks.len(), 1014);
+        assert_eq!(at_edge.bricks.len().div_ceil(page), 1);
+        let extra = mixed_store(1).brick(BrickCoord([0, 0, 0])).unwrap().clone();
+        one_page_store.insert(BrickCoord([100, 0, 0]), extra);
+        let past = Scene::new_with_page_words(&one_page_store, None, page);
+        assert_eq!(past.bricks.len(), page + 26);
+        assert_eq!(past.bricks.len().div_ceil(page), 2);
     }
 }
