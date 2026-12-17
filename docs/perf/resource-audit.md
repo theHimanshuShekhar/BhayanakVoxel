@@ -1036,7 +1036,7 @@ What it costs, and what is not cheap. The 4090's `passes[shade]` and `primary` n
 What it costs, and what is not cheap. The 4090's `passes[water]` (the new timed pass) at the floor and the ceiling, with `passes[shade]` and `primary`, are the benchmark job's (`needs-benchmark`, and `needs-stream-bench` for the beds that are unburied); nothing here was measured on a GPU that is not lavapipe.
 
 - **CPU:** none new. D is one more word of the frame uniform, written with the rest; the tier is read once. No thread's work changed.
-- **GPU, `water` pass, per water pixel** (a pixel that is not water returns after two G-buffer reads; the dispatch is one thread a pixel over the traced resolution, 8 x 8 groups, so the machine's whole GPU is used): the straight-on ray, a Voxel walk, at the hit's own level, of at most **76 steps at the floor (2 m, 40 Voxels) and 130 at the ceiling (the falloff's 3.5 m, 70 Voxels) at level 0**, half as many a level up; one `material_at` (a brick-cache read, one palette read in a mixed brick) a step. It ends at the first Voxel that is not water, or at air; water deeper than the falloff, and over the unlisted bricks of a sea, pays the cap, and shallow water is a handful of steps. At the ceiling, one mirror ray (`trace_within` to `GI_REACH`, the bounce's reach), one `cache_incident` read and, where the cell is not there yet or is old (one reader in 16), one `gi_fill` (a sun ray, an emitter sample and a bounce): the cost of one `gi_trace` pixel, for the water's pixels only. The floor casts no ray.
+- **GPU, `water` pass, per water pixel** (a pixel that is not water returns after two G-buffer reads; the dispatch is one thread a pixel over the traced resolution, 8 x 8 groups, so the machine's whole GPU is used): the straight-on ray, a Voxel walk, at the hit's own level, of at most **76 steps at the floor (2 m, 40 Voxels) and 130 at the ceiling (the falloff's 3.5 m, 70 Voxels) at level 0**, half as many a level up; one `material_at` (a brick-cache read, one palette read in a mixed brick) a step. It ends at the first Voxel that is not water, or at air; water deeper than the falloff, and over the unlisted bricks of a sea, pays the cap, and shallow water is a handful of steps. At the ceiling, one mirror ray (`trace_within` to `frame.gi_reach.x`, the machine's bounce reach), one `cache_incident` read and, where the cell is not there yet or is old (one reader in 16), one `gi_fill` (a sun ray, an emitter sample and a bounce): the cost of one `gi_trace` pixel, for the water's pixels only. The floor casts no ray.
 - **GPU, `shade_pass`:** two `textureLoad`s at a water pixel, and the straight-on ray is no longer there (it was not before either); the lit image's pass is not dearer.
 - **GPU, in the Reference:** one straight-on walk of the same length at the first hit of every sample on water (the walk is deterministic, so it could be cached per pixel across samples: not done; up to 130 steps a sample at the ceiling).
 - **Memory:** two `Rgba16Float` render targets at the traced resolution (the albedo and the mirror): 16 bytes a pixel, **14.1 MiB at 1280 x 720 and 31.6 MiB at 1920 x 1080**; render targets, not part of the scene's MiB. The per-brick scene did not grow, and 3b adds no brick: the limit of the scene (704 MiB) is not touched.
@@ -1130,6 +1130,16 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
 - **Coarse levels:** `Kind::seen_at(size)` leaves the standing kinds out of every brick above level 10: a level-15 brick's box is millions of the cliffs' 200 m cubes, and asking was minutes a golden test (`golden_coarse_brick_hashes`); now 0.2 s, the same hashes. The cliffs and the arch fins are asked through level 10 by the volume of the biggest slab or fin (`size³` against its bounding box), keeping the normal 1.5× rule.
 - **Not cheap, on the follow-up list (owner decides):** the arches' cost per brick (16 boxes a band, each a `Shape::value`; a bound per piece before the pieces would cut it); the cliffs' 27 cubes of 200 m a level-0 brick (a lattice of 200 m with an overhang of 200 m: a cube of 400 m would take 8); the Allowed scans are 0.38 to 0.39 s of the Planet's build that could be cut by reading the map's texels in rows once for all four kinds instead of once for each.
 
+## Bounce reach (#406)
+
+- **Follow-ups, not cheap:** a runtime rung on the cloud controller's ladder so a small GPU on a
+  big-CPU machine lowers the reach when its `gi` pass is over budget: today the tier keys on the
+  CPU's `MachineClass` and whether the active backend is the hardware ray-query one (the compute
+  tracer is the 820 m floor), and `window.rs` rebuilds do not lower it at runtime. The 1.6 km,
+  6.6 km and 13 km costs on the 4090 and the `far_landscape` FLIP error against the Reference are
+  not measured here: `client bench --gi-reach` and `client lookdev --gi-reach` run them, and the
+  report's `machine.gi_reach` records the reach that ran; the ADR's 1.42 and 2.73 ms at 3.3 km are
+  projected until that run replaces them.
 
 ## Rivers at the junctions and the cliff test (#389, #334 items 1 and 2)
 
