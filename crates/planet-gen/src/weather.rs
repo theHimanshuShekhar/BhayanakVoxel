@@ -22,6 +22,7 @@ use brick_store::VOXELS_PER_METRE;
 use machine::{Profile, par_chunks};
 
 use crate::noise;
+use crate::world_map::climate::{TRADE_WINDS_END, WESTERLIES_END};
 use crate::world_map::{ClimateCell, ClimateGrid, Family, WorldMap, cube_direction};
 
 /// The seconds of a World clock day used for the Weather's speeds (the default 30-minute day).
@@ -75,8 +76,12 @@ impl Regime {
     }
 }
 
+/// The least precipitation amount that counts as falling: below it the kind is
+/// [`Precipitation::None`] even if the amount is a small nonzero value.
+pub const PRECIPITATION_MIN: f64 = 0.05;
+
 /// What falls from a Cloud, from the ground temperature: rain above 2 °C, sleet or wet snow at
-/// 0 to 16 °C, snow below 0 °C, or nothing.
+/// 0 to 2 °C, snow below 0 °C, or nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Precipitation {
     None,
@@ -145,7 +150,7 @@ pub struct WeatherSample {
     pub cover: f64,
     /// Weights of the regimes, in [`Regime::ALL`] order, summing to 1.
     pub regimes: [f64; 4],
-    /// Precipitation amount, 0 to 1 (above about 0.05 it is falling).
+    /// Precipitation amount, 0 to 1 (at least [`PRECIPITATION_MIN`] it is falling).
     pub precipitation: f64,
     /// Whether it is rain, snow or sleet.
     pub precipitation_kind: Precipitation,
@@ -212,6 +217,7 @@ pub struct WeatherPlan {
     camera_extent_km: f64,
     planet_side: u32,
     update_interval_s: f64,
+    planet_update_interval_s: f64,
 }
 
 impl WeatherPlan {
@@ -227,10 +233,17 @@ impl WeatherPlan {
     /// ground camera (the horizon is about 1.1 km away on the 320 km Planet, and fronts are 50 to
     /// 150 km across); the coarse Planet map covers all 360 degrees.
     pub const CAMERA_EXTENT_KM: f64 = 128.0;
-    /// The refresh intervals: 2 Hz at the floor, 4 Hz ordinary and 10 Hz at the ceiling.
+    /// The camera refresh intervals: 2 Hz at the floor, 4 Hz ordinary and 10 Hz at the ceiling.
     pub const FLOOR_UPDATE_S: f64 = 0.5;
     pub const DEFAULT_UPDATE_S: f64 = 0.25;
     pub const CEILING_UPDATE_S: f64 = 0.1;
+    /// The coarse Planet map for orbit refreshes more slowly: 0.5, 1 and 2 Hz.
+    pub const FLOOR_PLANET_UPDATE_S: f64 = 2.0;
+    pub const DEFAULT_PLANET_UPDATE_S: f64 = 1.0;
+    pub const CEILING_PLANET_UPDATE_S: f64 = 0.5;
+    /// The big-machine class, shared with the cloud plans: 12 threads and 24 GiB free.
+    pub const CEILING_THREADS: usize = 12;
+    pub const CEILING_MEMORY: u64 = 24 * machine::GIB;
 
     pub fn floor() -> Self {
         Self {
@@ -238,6 +251,7 @@ impl WeatherPlan {
             camera_extent_km: Self::CAMERA_EXTENT_KM,
             planet_side: Self::FLOOR_PLANET_SIDE,
             update_interval_s: Self::FLOOR_UPDATE_S,
+            planet_update_interval_s: Self::FLOOR_PLANET_UPDATE_S,
         }
     }
 
@@ -247,15 +261,17 @@ impl WeatherPlan {
             camera_extent_km: Self::CAMERA_EXTENT_KM,
             planet_side: Self::CEILING_PLANET_SIDE,
             update_interval_s: Self::CEILING_UPDATE_S,
+            planet_update_interval_s: Self::CEILING_PLANET_UPDATE_S,
         }
     }
 
-    /// The plan for a machine: the low end gets the floor, a big machine (12 threads and 24 GiB)
-    /// the ceiling, and anything between the default.
+    /// The plan for a machine: the low end gets the floor, a big machine the ceiling, and anything
+    /// between the default. The Climate grid itself is fixed at 2 km on every machine.
     pub fn for_machine(profile: &Profile) -> Self {
         if profile.is_low_end() {
             Self::floor()
-        } else if profile.threads >= 12 && profile.memory >= 24 * machine::GIB {
+        } else if profile.threads >= Self::CEILING_THREADS && profile.memory >= Self::CEILING_MEMORY
+        {
             Self::ceiling()
         } else {
             Self {
@@ -263,11 +279,13 @@ impl WeatherPlan {
                 camera_extent_km: Self::CAMERA_EXTENT_KM,
                 planet_side: Self::DEFAULT_PLANET_SIDE,
                 update_interval_s: Self::DEFAULT_UPDATE_S,
+                planet_update_interval_s: Self::DEFAULT_PLANET_UPDATE_S,
             }
         }
     }
 
-    /// A plan with the sizes and interval a test or a tool pins.
+    /// A plan with the sizes and camera interval a test or a tool pins; the orbit interval is
+    /// four times slower.
     pub fn with_sizes(camera_side: u32, planet_side: u32, update_interval_s: f64) -> Self {
         assert!(camera_side > 0 && planet_side > 0 && update_interval_s > 0.0);
         Self {
@@ -275,6 +293,7 @@ impl WeatherPlan {
             camera_extent_km: Self::CAMERA_EXTENT_KM,
             planet_side,
             update_interval_s,
+            planet_update_interval_s: update_interval_s * 4.0,
         }
     }
 
@@ -290,8 +309,14 @@ impl WeatherPlan {
         self.planet_side
     }
 
+    /// The camera map's refresh interval in seconds.
     pub fn update_interval_s(self) -> f64 {
         self.update_interval_s
+    }
+
+    /// The coarse Planet map's refresh interval in seconds: slower than the camera's.
+    pub fn planet_update_interval_s(self) -> f64 {
+        self.planet_update_interval_s
     }
 }
 
@@ -301,6 +326,7 @@ impl WeatherPlan {
 pub struct Weather {
     seed: u64,
     radius_km: f64,
+    band_scale: f64,
     climate: ClimateGrid,
 }
 
@@ -310,6 +336,7 @@ impl Weather {
         Self {
             seed: map.seed(),
             radius_km: f64::from(map.radius()) / VOXELS_PER_METRE / 1000.0,
+            band_scale: 1.0,
             climate: map.climate_grid().clone(),
         }
     }
@@ -324,8 +351,17 @@ impl Weather {
         Self {
             seed,
             radius_km,
+            band_scale: 1.0,
             climate,
         }
+    }
+
+    /// The Weather with the Climate's latitude bands scaled as #425's smaller and larger Planets
+    /// scale them (`docs/terrain.md`; a scale of 1 is the home Planet's).
+    pub fn with_band_scale(mut self, band_scale: f64) -> Self {
+        assert!(band_scale > 0.0 && band_scale.is_finite());
+        self.band_scale = band_scale;
+        self
     }
 
     pub fn seed(&self) -> u64 {
@@ -390,8 +426,24 @@ impl Weather {
     pub(crate) fn systems(&self, d: [f64; 3], time: WeatherTime) -> (f64, f64) {
         let p = d.map(|c| c * self.radius_km);
         let seconds = time.seconds();
-        let front = system_field(self.seed ^ WEATHER_SALT, SALT_FRONT, p, seconds, FRONT);
-        let cell = system_field(self.seed ^ WEATHER_SALT, SALT_CELL, p, seconds, CELL);
+        // Fronts follow the Planet's radius (the home 320 km Planet's sizes are the spec's 50 to
+        // 150 km); storm cells keep their real 5 to 10 km, as the spec says.
+        let front = system_field(
+            self.seed ^ WEATHER_SALT,
+            SALT_FRONT,
+            p,
+            seconds,
+            FRONT.scaled(self.radius_km / HOME_RADIUS_KM),
+            self.band_scale,
+        );
+        let cell = system_field(
+            self.seed ^ WEATHER_SALT,
+            SALT_CELL,
+            p,
+            seconds,
+            CELL,
+            self.band_scale,
+        );
         (front, cell)
     }
 
@@ -411,7 +463,7 @@ impl Weather {
         // The band wind at the point: the trades and polar easterlies westward, the westerlies
         // eastward, blended smoothly across 30 and 60 degrees (so the two-phase noise sees no
         // jump) and scaled to metres a second.
-        let wind_base = band_wind(d);
+        let wind_base = band_wind_scaled(d, self.band_scale);
         let wind_speed = length(wind_base);
         let wind_unit = if wind_speed > 1e-6 {
             wind_base.map(|c| c / wind_speed)
@@ -447,7 +499,7 @@ impl Weather {
         let dry = 1.0 - wetness;
         let hot = smoothstep(14.0, 24.0, temp);
         let cold = 1.0 - smoothstep(-5.0, 5.0, temp);
-        let lat = d[1].abs();
+        let lat = (d[1].abs() * self.band_scale).clamp(0.0, 1.0);
 
         let tod = time.time_of_day();
         let afternoon = smoothstep(0.30, 0.48, tod) * (1.0 - smoothstep(0.78, 0.92, tod));
@@ -475,7 +527,8 @@ impl Weather {
         };
         // The subtropical ocean (about 15 to 35 degrees) downwind of land is the cold-current
         // proxy of #321: stratocumulus decks and sea fog.
-        let subtropics = smoothstep(0.20, 0.32, lat) * (1.0 - smoothstep(0.52, 0.64, lat));
+        let subtropics = smoothstep(0.40 * TRADE_WINDS_END, 0.64 * TRADE_WINDS_END, lat)
+            * (1.0 - smoothstep(1.04 * TRADE_WINDS_END, 1.28 * TRADE_WINDS_END, lat));
         let cold_ocean_deck =
             ocean * subtropics * smoothstep(5.0, 15.0, temp) * (1.0 - smoothstep(22.0, 28.0, temp));
 
@@ -505,27 +558,27 @@ impl Weather {
         // What the air can rain: nothing in the dry air of deserts and rain shadows, a little in
         // temperate moist air, a lot in the wet tropics and on windward ranges.
         let rain_land = smoothstep(0.30, 0.72, em);
-        let convective = smoothstep(0.30, 0.72, em) * (0.55 + 0.25 * hot + 0.45 * lift).min(1.0);
+        let convective = smoothstep(0.30, 0.72, em) * (0.68 + 0.22 * hot + 0.35 * lift).min(1.0);
         let orographic = 1.0 + 1.2 * lift;
 
         let front_cover = front * 0.55;
         let cell_cover = cell_storm * 0.38 * convective;
         let cover = (base_cover + front_cover + cell_cover).clamp(0.0, 1.0);
 
-        let base_rain = smoothstep(0.58, 0.92, base_cover)
+        let base_rain = smoothstep(0.56, 0.90, base_cover)
             * smoothstep(0.28, 0.70, em)
-            * 0.18
+            * 0.205
             * smoothstep(0.40, 0.82, n_rain);
-        let orographic_rain = 0.080
+        let orographic_rain = 0.050
             * smoothstep(0.45, 0.85, lift)
             * smoothstep(0.50, 0.80, em)
             * smoothstep(0.20, 0.70, n_rain);
         let front_rain = front * (0.26 + 0.34 * em) * orographic;
         let cell_rain =
-            cell_storm * convective * (0.50 + 0.45 * n_rain) * (0.42 + 0.58 * hot + 0.38 * lift);
+            cell_storm * convective * (0.50 + 0.45 * n_rain) * (0.42 + 0.12 * hot + 0.38 * lift);
         let precipitation =
             ((base_rain + orographic_rain + front_rain + cell_rain) * rain_land).clamp(0.0, 1.0);
-        let precipitation_kind = if precipitation <= 0.0 {
+        let precipitation_kind = if precipitation < PRECIPITATION_MIN {
             Precipitation::None
         } else if temp < 0.0 {
             Precipitation::Snow
@@ -619,7 +672,7 @@ impl WeatherMap {
             east,
             north,
             radius_km: weather.radius_km(),
-            extent_km: plan.camera_extent_km(),
+            extent_km: plan.camera_extent_km() * weather.radius_km() / HOME_RADIUS_KM,
             side,
         };
         let mut cells = vec![WeatherSample::CLEAR; (side as usize).pow(2)];
@@ -797,13 +850,21 @@ fn tangent_basis(center: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     (east, north)
 }
 
+/// The home Planet's radius in km, which the spec's front sizes and camera extent are for.
+pub const HOME_RADIUS_KM: f64 = 320.0;
+
+/// The band wind at `d` with the Climate's bands at scale 1, east-positive as metres a second.
+pub fn band_wind(d: [f64; 3]) -> [f64; 3] {
+    band_wind_scaled(d, 1.0)
+}
+
 /// The band wind at `d`, east-positive as metres a second: the trades westward at about 8 m/s,
 /// the westerlies eastward at 12, the polar easterlies westward at 5, smoothly blended across the
-/// band edges.
-pub fn band_wind(d: [f64; 3]) -> [f64; 3] {
-    let lat = d[1].abs().clamp(0.0, 1.0);
-    let westerly = smoothstep(0.45, 0.55, lat);
-    let polar = smoothstep(0.82, 0.90, lat);
+/// Climate's band edges (`TRADE_WINDS_END`, `WESTERLIES_END`).
+fn band_wind_scaled(d: [f64; 3], band_scale: f64) -> [f64; 3] {
+    let lat = (d[1].abs() * band_scale).clamp(0.0, 1.0);
+    let westerly = smoothstep(TRADE_WINDS_END - 0.05, TRADE_WINDS_END + 0.05, lat);
+    let polar = smoothstep(WESTERLIES_END - 0.046, WESTERLIES_END + 0.034, lat);
     let signed = -8.0 + 20.0 * westerly - 17.0 * polar;
     east_tangent(d).map(|c| c * signed)
 }
@@ -823,12 +884,19 @@ fn advected_noise(
     let u = (seconds / PHASE_S).rem_euclid(1.0);
     let weight0 = if u < 0.5 { 2.0 * u } else { 2.0 * (1.0 - u) };
     let u1 = (u + 0.5).rem_euclid(1.0);
-    let drift = |phase: f64| {
+    // Each phase takes a fresh seed for each cycle; it changes while that phase's weight is 0,
+    // so the base clouds do not repeat every hour.
+    let cycle0 = (seconds / PHASE_S).floor() as i64;
+    let cycle1 = (seconds / PHASE_S + 0.5).floor() as i64;
+    let cycle_seed =
+        |cycle: i64, salt: u64| seed ^ salt ^ (cycle as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let drift = |phase: f64, phase_seed: u64| {
         let offset = wind_unit.map(|c| c * wind_speed * phase * PHASE_S / 1000.0);
         let p = std::array::from_fn(|k| (origin_km[k] - offset[k]) / CELL_KM);
-        noise::gradient(seed, p)
+        noise::gradient(phase_seed, p)
     };
-    let n = drift(u) * weight0 + drift(u1) * (1.0 - weight0);
+    let n = drift(u, cycle_seed(cycle0, 0x51a7_3057_0000_0001)) * weight0
+        + drift(u1, cycle_seed(cycle1, 0x51a7_3057_0000_0002)) * (1.0 - weight0);
     (0.5 + 0.55 * n).clamp(0.0, 1.0)
 }
 
@@ -863,6 +931,21 @@ const FRONT: SystemKind = SystemKind {
     speed_max_ms: 15.0,
     presence: 0.90,
 };
+
+impl SystemKind {
+    fn scaled(self, scale: f64) -> SystemKind {
+        SystemKind {
+            cell_km: self.cell_km * scale,
+            slot_s: self.slot_s,
+            min_life_frac: self.min_life_frac,
+            radius_min_km: self.radius_min_km * scale,
+            radius_max_km: self.radius_max_km * scale,
+            speed_min_ms: self.speed_min_ms * scale,
+            speed_max_ms: self.speed_max_ms * scale,
+            presence: self.presence,
+        }
+    }
+}
 
 /// Storm cells: their real 5 to 10 km, 5 to 8 minutes at about 8x, on a fine lattice.
 const CELL: SystemKind = SystemKind {
@@ -922,86 +1005,99 @@ fn mix_hash(seed: u64, salt: u64, cell: [i64; 3], slot: i64) -> u64 {
 /// The greatest contribution of the systems of `kind` at `p` (km from the Planet's centre) and
 /// `seconds`, in 0 to 1: a Worley-like space-time lattice where each cell and slot hashes to a
 /// system that starts, lives, moves with the band wind and fades.
-fn system_field(seed: u64, salt: u64, p: [f64; 3], seconds: f64, kind: SystemKind) -> f64 {
+fn system_field(
+    seed: u64,
+    salt: u64,
+    p: [f64; 3],
+    seconds: f64,
+    kind: SystemKind,
+    band_scale: f64,
+) -> f64 {
     let slot = (seconds / kind.slot_s).floor() as i64;
-    let slot_start = slot as f64 * kind.slot_s;
-    let age = seconds - slot_start;
     let cell = [
         (p[0] / kind.cell_km).floor() as i64,
         (p[1] / kind.cell_km).floor() as i64,
         (p[2] / kind.cell_km).floor() as i64,
     ];
     let mut strongest = 0.0f64;
-    // A system can only have come this far by `age`, so its cell need not be hashed if every
-    // point in it is beyond the greatest radius plus that travel from p.
-    let reach = kind.radius_max_km + kind.speed_max_ms * 0.001 * age;
-    let reach2 = reach * reach;
-    // Each cell and slot holds one system, alive at the start of its slot and for a random share
-    // of it: only the current slot can have one alive, and the 27 cells around the point hold every
-    // one that can reach it (the cell edge is larger than the greatest radius plus travel).
-    for dz in -1..=1 {
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let c = [cell[0] + dx, cell[1] + dy, cell[2] + dz];
-                let mut min2 = 0.0;
-                for k in 0..3 {
-                    let lo = c[k] as f64 * kind.cell_km;
-                    let hi = lo + kind.cell_km;
-                    let gap = if p[k] < lo {
-                        lo - p[k]
-                    } else if p[k] > hi {
-                        p[k] - hi
+    // Each cell and slot hashes to one system with its own birth time in the slot and life up to
+    // the slot's length. Both the current and the previous slot are checked, with a reach bound
+    // for the latest age a system of that slot could have, so the share of the Planet under
+    // weather is steady across slot boundaries.
+    for ds in [slot - 1, slot] {
+        let slot_start = ds as f64 * kind.slot_s;
+        let max_age = (seconds - slot_start).clamp(0.0, kind.slot_s);
+        if max_age <= 0.0 {
+            continue;
+        }
+        let reach = kind.radius_max_km + kind.speed_max_ms * 0.001 * max_age;
+        let reach2 = reach * reach;
+        for dz in -1..=1 {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let c = [cell[0] + dx, cell[1] + dy, cell[2] + dz];
+                    let mut min2 = 0.0;
+                    for k in 0..3 {
+                        let lo = c[k] as f64 * kind.cell_km;
+                        let hi = lo + kind.cell_km;
+                        let gap = if p[k] < lo {
+                            lo - p[k]
+                        } else if p[k] > hi {
+                            p[k] - hi
+                        } else {
+                            0.0
+                        };
+                        min2 += gap * gap;
+                    }
+                    if min2 > reach2 {
+                        continue;
+                    }
+                    let mut draw = Draw::new(mix_hash(seed, salt, c, ds));
+                    if draw.unit() > kind.presence {
+                        continue;
+                    }
+                    let birth = draw.unit() * kind.slot_s;
+                    let life = kind.slot_s
+                        * (kind.min_life_frac + draw.unit() * (1.0 - kind.min_life_frac));
+                    let age = seconds - (slot_start + birth);
+                    if age < 0.0 || age >= life {
+                        continue;
+                    }
+                    let center0 = [
+                        (c[0] as f64 + draw.unit()) * kind.cell_km,
+                        (c[1] as f64 + draw.unit()) * kind.cell_km,
+                        (c[2] as f64 + draw.unit()) * kind.cell_km,
+                    ];
+                    let radius = draw.range(kind.radius_min_km, kind.radius_max_km);
+                    let speed = draw.range(kind.speed_min_ms, kind.speed_max_ms);
+                    // The system drifts along the band wind at its centre, east or west.
+                    let len = length(center0);
+                    let direction = center0.map(|v| v / len);
+                    let lat = (direction[1].abs() * band_scale).clamp(0.0, 1.0);
+                    let sign = if (TRADE_WINDS_END..WESTERLIES_END).contains(&lat) {
+                        1.0
                     } else {
-                        0.0
+                        -1.0
                     };
-                    min2 += gap * gap;
-                }
-                if min2 > reach2 {
-                    continue;
-                }
-                let mut draw = Draw::new(mix_hash(seed, salt, c, slot));
-                if draw.unit() > kind.presence {
-                    continue;
-                }
-                let life =
-                    kind.slot_s * (kind.min_life_frac + draw.unit() * (1.0 - kind.min_life_frac));
-                if age >= life {
-                    continue;
-                }
-                let center0 = [
-                    (c[0] as f64 + draw.unit()) * kind.cell_km,
-                    (c[1] as f64 + draw.unit()) * kind.cell_km,
-                    (c[2] as f64 + draw.unit()) * kind.cell_km,
-                ];
-                let radius = draw.range(kind.radius_min_km, kind.radius_max_km);
-                let speed = draw.range(kind.speed_min_ms, kind.speed_max_ms);
-                // The system drifts along the band wind at its centre, east or west.
-                let len = length(center0);
-                let direction = center0.map(|v| v / len);
-                let lat = direction[1].abs().clamp(0.0, 1.0);
-                let sign = if (0.5..0.866).contains(&lat) {
-                    1.0
-                } else {
-                    -1.0
-                };
-                let east = east_tangent(direction);
-                let step = speed * 0.001 * age * sign;
-                let center: [f64; 3] = std::array::from_fn(|k| center0[k] + east[k] * step);
-                let dx = p[0] - center[0];
-                let dy = p[1] - center[1];
-                let dz = p[2] - center[2];
-                let dist2 = dx * dx + dy * dy + dz * dz;
-                let r2 = radius * radius;
-                if dist2 >= r2 {
-                    continue;
-                }
-                let d = dist2.sqrt() / radius;
-                let u = age / life;
-                let envelope = smoothstep(0.0, 0.15, u) * (1.0 - smoothstep(0.75, 1.0, u));
-                let core = 1.0 - smoothstep(0.0, 1.0, d);
-                let strength = core * envelope;
-                if strength > strongest {
-                    strongest = strength;
+                    let east = east_tangent(direction);
+                    let step = speed * 0.001 * age * sign;
+                    let center: [f64; 3] = std::array::from_fn(|k| center0[k] + east[k] * step);
+                    let dx = p[0] - center[0];
+                    let dy = p[1] - center[1];
+                    let dz = p[2] - center[2];
+                    let dist2 = dx * dx + dy * dy + dz * dz;
+                    let r2 = radius * radius;
+                    if dist2 >= r2 {
+                        continue;
+                    }
+                    let d = dist2.sqrt() / radius;
+                    let u = age / life;
+                    let envelope = smoothstep(0.0, 0.15, u) * (1.0 - smoothstep(0.75, 1.0, u));
+                    let core = 1.0 - smoothstep(0.0, 1.0, d);
+                    let strength = core * envelope;
+                    if strength > strongest {
+                        strongest = strength;
+                    }
                 }
             }
         }
@@ -1100,12 +1196,16 @@ mod tests {
             weather.evaluate(d, cell, time, front, cell_storm)
         };
         let warm = evaluate(12.0);
-        if warm.precipitation > 0.0 {
+        if warm.precipitation >= PRECIPITATION_MIN {
             assert_eq!(warm.precipitation_kind, Precipitation::Rain);
+        } else {
+            assert_eq!(warm.precipitation_kind, Precipitation::None);
         }
         let cold = evaluate(-12.0);
-        if cold.precipitation > 0.0 {
+        if cold.precipitation >= PRECIPITATION_MIN {
             assert_eq!(cold.precipitation_kind, Precipitation::Snow);
+        } else {
+            assert_eq!(cold.precipitation_kind, Precipitation::None);
         }
         // Zero precipitation is no kind at all.
         let mut empty = base;
@@ -1120,6 +1220,74 @@ mod tests {
         let sample = dry_weather.sample(dry_d, time);
         assert_eq!(sample.precipitation, 0.0);
         assert_eq!(sample.precipitation_kind, Precipitation::None);
+    }
+
+    #[test]
+    fn the_share_of_the_planet_under_weather_is_steady_over_slots() {
+        let climate = grid(|_| ClimateCell {
+            temperature: 200,
+            moisture: 160,
+            arriving: 160,
+            uplift: 70,
+            elevation: 0,
+            family: Family::Plains,
+            biome: crate::biomes::BiomeId(0),
+        });
+        let weather = Weather::new(9, 320.0, climate);
+        let side = 16u32;
+        let dirs: Vec<[f64; 3]> = (0..6)
+            .flat_map(|face| {
+                (0..side).flat_map(move |j| {
+                    (0..side).map(move |i| crate::world_map::cube_direction(side, face, i, j))
+                })
+            })
+            .collect();
+        let share = |time: WeatherTime| {
+            let mut front = 0usize;
+            let mut cell = 0usize;
+            for &d in &dirs {
+                let (f, c) = weather.systems(d, time);
+                if f > 0.02 {
+                    front += 1;
+                }
+                if c > 0.02 {
+                    cell += 1;
+                }
+            }
+            (
+                front as f64 / dirs.len() as f64,
+                cell as f64 / dirs.len() as f64,
+            )
+        };
+        // Across three front slots (9 000 s each), including the boundaries, and three cell
+        // slots (480 s): neither share falls to zero at a period's start or end.
+        let mut fronts = Vec::new();
+        for k in 0..15 {
+            let t = WeatherTime::new(3, 0.5);
+            let seconds = t.seconds() + f64::from(k) * 9_000.0 / 14.0;
+            let day = (seconds / DEFAULT_DAY_SECONDS).floor() as u64;
+            let frac = (seconds / DEFAULT_DAY_SECONDS) % 1.0;
+            fronts.push(share(WeatherTime::new(day, frac)).0);
+        }
+        let cells: Vec<f64> = (0..15)
+            .map(|k| {
+                let t = WeatherTime::new(3, 0.5);
+                let seconds = t.seconds() + f64::from(k) * 480.0 / 14.0;
+                let day = (seconds / DEFAULT_DAY_SECONDS).floor() as u64;
+                let frac = (seconds / DEFAULT_DAY_SECONDS) % 1.0;
+                share(WeatherTime::new(day, frac)).1
+            })
+            .collect();
+        for (what, shares) in [("front", &fronts), ("cell", &cells)] {
+            let mean = shares.iter().sum::<f64>() / shares.len() as f64;
+            assert!(mean > 0.0, "{what}: none");
+            for &s in shares.iter() {
+                assert!(
+                    s > 0.15 * mean && s < 2.5 * mean,
+                    "{what}: share {s:.3} against mean {mean:.3}: {shares:?}"
+                );
+            }
+        }
     }
 
     #[test]

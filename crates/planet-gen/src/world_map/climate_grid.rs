@@ -3,15 +3,16 @@
 //! is worked out from. A per-cell record holds the temperature, moisture, elevation, Landform
 //! family, Biome, the moisture arriving on the band wind before rain-out and the uplift.
 //!
-//! **The extent is the machine's, with a floor and a ceiling** (`AGENTS.md`, "Use the whole
-//! machine"): the low-end profile gets 4 km cells (128 a face of the 320 km Planet, 0.8 MiB), an
-//! ordinary machine 2 km (256 a face, 3.0 MiB), and a big one (12 threads and 24 GiB) 1 km (512 a
-//! face, 12.0 MiB). The size is rounded to a power of two a face, and the test Planet's faces
-//! are an eighth of the real Planet's, so its cells are the same physical sizes.
+//! **The grid is one fixed 2 km extent on every machine**, so every client sees the same sky
+//! (`docs/clouds.md`): 256 cells a face on the 320 km Planet (393 216 cells, 3.0 MiB), and 32 a
+//! face on the 40 km test Planet (the same physical cells). The floor and ceiling of the machine
+//! are the weather maps' resolution and refresh rate ([`crate::weather::WeatherPlan`]), which do
+//! not change the values at a place and time.
 //!
-//! The cells are filled in fixed pieces with `machine::par_fill` and the cells are a pure
-//! function of the world map's texels and Climate wind grid, so the grid is bit-identical at 1, 4
-//! and all threads (ADR 0003).
+//! The cells are filled in fixed pieces with `machine::par_fill` and are a pure function of the
+//! world map's texels and Climate wind grid, so the grid is bit-identical at 1, 4 and all
+//! threads (ADR 0003). Each cell averages the world-map texels it covers: temperature, moisture
+//! and elevation are their means, and the Landform family and Biome are their majorities.
 
 use brick_store::VOXELS_PER_METRE;
 use machine::par_fill;
@@ -86,65 +87,21 @@ impl ClimateCell {
             self.biome.0,
         ]
     }
-
-    pub(crate) fn decode(bytes: &[u8; ClimateGrid::CELL_BYTES]) -> Option<ClimateCell> {
-        let family = Family::from_number(bytes[6])?;
-        let biome = BiomeId(bytes[7]);
-        if !biomes::table().contains(biome) {
-            return None;
-        }
-        Some(ClimateCell {
-            temperature: bytes[0],
-            moisture: bytes[1],
-            arriving: bytes[2],
-            uplift: bytes[3],
-            elevation: i16::from_le_bytes([bytes[4], bytes[5]]),
-            family,
-            biome,
-        })
-    }
 }
 
-/// How the Climate grid is sized for a machine and a Planet's radius.
+/// The Climate grid's fixed 2 km extent for a Planet's radius.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClimateGridPlan {
     cells_per_face: u32,
 }
 
 impl ClimateGridPlan {
-    /// The low-end floor's cell size: 4 km.
-    pub const FLOOR_CELL_METRES: f64 = 4_000.0;
-    /// An ordinary machine's cell size: 2 km.
-    pub const DEFAULT_CELL_METRES: f64 = 2_000.0;
-    /// The ceiling's cell size: 1 km.
-    pub const CEILING_CELL_METRES: f64 = 1_000.0;
-    /// The threads and memory that make a machine the ceiling's (as the cloud shadow plan's and
-    /// the cloud controller's classes).
-    pub const CEILING_THREADS: usize = 12;
-    pub const CEILING_MEMORY: u64 = 24 * machine::GIB;
+    /// The Climate grid's cell size on every machine: 2 km.
+    pub const CELL_METRES: f64 = 2_000.0;
 
-    /// The plan for a machine: the floor's 4 km cells on the low end, 2 km on an ordinary
-    /// machine, and 1 km on one with 12 threads and 24 GiB free.
-    pub fn for_machine(profile: &machine::Profile, radius_voxels: i32) -> Self {
-        let cell_m = if profile.is_low_end() {
-            Self::FLOOR_CELL_METRES
-        } else if profile.threads >= Self::CEILING_THREADS && profile.memory >= Self::CEILING_MEMORY
-        {
-            Self::CEILING_CELL_METRES
-        } else {
-            Self::DEFAULT_CELL_METRES
-        };
-        Self::for_cell_metres(radius_voxels, cell_m)
-    }
-
-    /// The floor's extent for a Planet of `radius_voxels`.
-    pub fn floor(radius_voxels: i32) -> Self {
-        Self::for_cell_metres(radius_voxels, Self::FLOOR_CELL_METRES)
-    }
-
-    /// The ceiling's extent for a Planet of `radius_voxels`.
-    pub fn ceiling(radius_voxels: i32) -> Self {
-        Self::for_cell_metres(radius_voxels, Self::CEILING_CELL_METRES)
+    /// The fixed 2 km grid for a Planet of `radius_voxels`.
+    pub fn for_radius(radius_voxels: i32) -> Self {
+        Self::for_cell_metres(radius_voxels, Self::CELL_METRES)
     }
 
     /// A plan with `cells` along each cube face's edge: for tests and for a plan pinned by a
@@ -204,6 +161,7 @@ impl ClimateGrid {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn from_cells(size: u32, cells: Vec<ClimateCell>) -> Self {
         assert_eq!(cells.len(), 6 * (size as usize).pow(2));
         Self { size, cells }
@@ -250,7 +208,7 @@ impl ClimateGrid {
     }
 
     /// Bakes the grid from the world map's `texels` and the Climate wind grid, in fixed pieces
-    /// with [`par_fill`], so the same at any thread count.
+    /// with [`par_fill`], so the same at any thread count. A cell averages the texels it covers.
     pub(crate) fn bake(
         texels: &[Texel],
         map_size: u32,
@@ -260,23 +218,211 @@ impl ClimateGrid {
     ) -> ClimateGrid {
         let mut grid = ClimateGrid::empty(plan);
         let size = grid.size;
+        let exact = map_size.is_multiple_of(size);
+        let scale = if exact { (map_size / size).max(1) } else { 0 };
+        let samples = if exact {
+            scale.min(8)
+        } else {
+            map_size.div_ceil(size).clamp(1, 8)
+        };
         par_fill(&mut grid.cells, PIECE, threads, |index| {
             let (face, i, j) = split(size, index);
+            let mut avg = CellAverage::default();
+            if exact {
+                for sy in 0..samples {
+                    let tj = j * scale + sy * scale / samples;
+                    for sx in 0..samples {
+                        let ti = i * scale + sx * scale / samples;
+                        avg.add(texels[join(map_size, face, ti, tj)]);
+                    }
+                }
+            } else {
+                for sy in 0..samples {
+                    let raw_b = (2.0 * (f64::from(j) + (f64::from(sy) + 0.5) / f64::from(samples))
+                        / f64::from(size))
+                        - 1.0;
+                    for sx in 0..samples {
+                        let raw_a = (2.0
+                            * (f64::from(i) + (f64::from(sx) + 0.5) / f64::from(samples))
+                            / f64::from(size))
+                            - 1.0;
+                        let direction = direction_at_raw(face, raw_a, raw_b);
+                        let (tf, ti, tj) = locate(map_size, direction);
+                        avg.add(texels[join(map_size, tf, ti, tj)]);
+                    }
+                }
+            }
             let direction = centre(size, face, i, j);
-            let (tf, ti, tj) = locate(map_size, direction);
-            let texel = texels[join(map_size, tf, ti, tj)];
             let arriving = biomes::moisture_byte(wind.arriving_at(direction));
             let uplift = (wind.uplift_at(direction).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             ClimateCell {
-                temperature: texel.temperature,
-                moisture: texel.moisture,
+                temperature: avg.temperature(),
+                moisture: avg.moisture(),
                 arriving,
                 uplift,
-                elevation: texel.elevation,
-                family: texel.family,
-                biome: texel.biome,
+                elevation: avg.elevation(),
+                family: avg.family(),
+                biome: avg.biome(),
             }
         });
         grid
+    }
+}
+
+/// The running means and majorities of the world-map texels under one Climate cell.
+struct CellAverage {
+    count: u64,
+    temperature: u64,
+    moisture: u64,
+    elevation: i64,
+    families: [u32; 7],
+    biomes: [BiomeId; 64],
+    biome_counts: [u32; 64],
+    biome_len: usize,
+}
+
+impl Default for CellAverage {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            temperature: 0,
+            moisture: 0,
+            elevation: 0,
+            families: [0; 7],
+            biomes: [BiomeId(0); 64],
+            biome_counts: [0; 64],
+            biome_len: 0,
+        }
+    }
+}
+
+impl CellAverage {
+    fn add(&mut self, texel: Texel) {
+        self.count += 1;
+        self.temperature += u64::from(texel.temperature);
+        self.moisture += u64::from(texel.moisture);
+        self.elevation += i64::from(texel.elevation);
+        self.families[usize::from(texel.family.number())] += 1;
+        for k in 0..self.biome_len {
+            if self.biomes[k] == texel.biome {
+                self.biome_counts[k] += 1;
+                return;
+            }
+        }
+        debug_assert!(self.biome_len < self.biomes.len());
+        self.biomes[self.biome_len] = texel.biome;
+        self.biome_counts[self.biome_len] = 1;
+        self.biome_len += 1;
+    }
+
+    fn round_unsigned(&self, sum: u64) -> u8 {
+        ((sum + self.count / 2) / self.count) as u8
+    }
+
+    fn temperature(&self) -> u8 {
+        self.round_unsigned(self.temperature)
+    }
+
+    fn moisture(&self) -> u8 {
+        self.round_unsigned(self.moisture)
+    }
+
+    fn elevation(&self) -> i16 {
+        let count = self.count as i64;
+        let rounded = if self.elevation >= 0 {
+            (self.elevation + count / 2) / count
+        } else {
+            -((-self.elevation + count / 2) / count)
+        };
+        rounded as i16
+    }
+
+    fn family(&self) -> Family {
+        let mut best = 0usize;
+        for k in 1..self.families.len() {
+            if self.families[k] > self.families[best] {
+                best = k;
+            }
+        }
+        Family::from_number(best as u8).unwrap_or(Family::Plains)
+    }
+
+    fn biome(&self) -> BiomeId {
+        let mut best = 0usize;
+        for k in 1..self.biome_len {
+            if self.biome_counts[k] > self.biome_counts[best]
+                || (self.biome_counts[k] == self.biome_counts[best]
+                    && self.biomes[k].0 < self.biomes[best].0)
+            {
+                best = k;
+            }
+        }
+        self.biomes[best]
+    }
+}
+
+/// The unit direction on `face` from the unwarped cube coordinates `(a, b)` in `[-1, 1]`, the
+/// same mapping the world map's texel centres use.
+fn direction_at_raw(face: usize, a: f64, b: f64) -> [f64; 3] {
+    let [n, u, v] = super::FACES[face].map(|axis| axis.map(f64::from));
+    let (a, b) = (super::warp(a), super::warp(b));
+    let cube: [f64; 3] = std::array::from_fn(|k| n[k] + a * u[k] + b * v[k]);
+    let length = (cube[0] * cube[0] + cube[1] * cube[1] + cube[2] * cube[2]).sqrt();
+    cube.map(|c| c / length)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world_map::climate::Grid;
+    use crate::world_map::{Extra, NO_LAKE, NO_RECEIVER, TEST_RADIUS, Texel};
+
+    fn texel(temperature: u8, moisture: u8, elevation: i16, family: Family, biome: u8) -> Texel {
+        Texel {
+            elevation,
+            erosion: 0,
+            biome: BiomeId(biome),
+            temperature,
+            moisture,
+            extra: Extra::default(),
+            family,
+            variant: 0,
+            rough: 0,
+            drainage: 0,
+            receiver: NO_RECEIVER,
+            flow: 0,
+            lake: NO_LAKE,
+        }
+    }
+
+    #[test]
+    fn a_cell_averages_its_texels_and_takes_the_majority_family_and_biome() {
+        // A 2-texel map with a 1-cell grid: the cell covers the four texels of its face.
+        let map_size = 2u32;
+        let mut texels = vec![texel(0, 0, 0, Family::Plains, 0); 6 * 4];
+        let samples = [
+            texel(10, 100, 100, Family::Range, 1),
+            texel(20, 200, 300, Family::Range, 1),
+            texel(30, 200, 300, Family::Range, 1),
+            texel(20, 100, 100, Family::Plains, 0),
+        ];
+        for (k, t) in samples.into_iter().enumerate() {
+            texels[join(map_size, 0, k as u32 % 2, k as u32 / 2)] = t;
+        }
+        let heights: Vec<i16> = texels.iter().map(|t| t.elevation).collect();
+        let wind = Grid::build(&heights, map_size, TEST_RADIUS, 1);
+        let grid = ClimateGrid::bake(
+            &texels,
+            map_size,
+            &wind,
+            ClimateGridPlan::with_cells_per_face(1),
+            1,
+        );
+        let cell = grid.cell(0, 0, 0);
+        assert_eq!(cell.temperature, 20, "mean of 10, 20, 30, 20");
+        assert_eq!(cell.moisture, 150, "mean of 100, 200, 200, 100");
+        assert_eq!(cell.elevation, 200, "mean of 100, 300, 300, 100");
+        assert_eq!(cell.family, Family::Range, "three of four");
+        assert_eq!(cell.biome, BiomeId(1), "three of four");
     }
 }

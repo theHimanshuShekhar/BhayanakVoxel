@@ -93,12 +93,13 @@ fn main() {
     let thread_counts = [1, 4, all];
     for (name, plan) in plans {
         println!(
-            "{name}: camera {}x{} ({} km), planet {} a face, interval {:.2} s",
+            "{name}: camera {}x{} ({} km), planet {} a face, intervals {:.2} s camera / {:.2} s orbit",
             plan.camera_side(),
             plan.camera_side(),
             plan.camera_extent_km(),
             plan.planet_side(),
-            plan.update_interval_s()
+            plan.update_interval_s(),
+            plan.planet_update_interval_s()
         );
         for threads in thread_counts {
             // Camera map: keep going until the window is long enough for a stable mean and a

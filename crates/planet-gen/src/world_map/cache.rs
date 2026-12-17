@@ -45,8 +45,8 @@ use machine::{par_chunks, par_pieces};
 use super::*;
 use crate::GENERATOR_VERSION;
 
-const MAGIC: [u8; 8] = *b"BVXWMAP6";
-const HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4 + 4;
+const MAGIC: [u8; 8] = *b"BVXWMAP5";
+const HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
 const TEXEL_BYTES: usize = 16;
 /// Bytes read and decoded at a time.
 const CHUNK: usize = 8 << 20;
@@ -61,6 +61,9 @@ pub const MOST_MAPS: usize = 3;
 pub const STALE_TEMPORARY: Duration = Duration::from_secs(5 * 60);
 /// The seed and the size of the tiny map that is in the key ([`build_key`]).
 const PROBE: (u64, u32) = (0x5EED_CAC4_E000, 16);
+/// Cells a face of the probe's Climate grid: the probe only hashes the map's texels, so it does
+/// not need the full 2 km grid at the real radius.
+const PROBE_GRID: u32 = 8;
 
 /// The environment variable that gives the folder to use instead of the operating system's.
 pub const ENV_DIR: &str = "BHAYANAK_CACHE_DIR";
@@ -172,7 +175,16 @@ pub fn build_key(radius: i32) -> u64 {
         return key;
     }
     let key = build_key_of(
-        |radius| WorldMap::with_threads(PROBE.0, PROBE.1, radius, 1).0,
+        |radius| {
+            WorldMap::with_climate_plan(
+                PROBE.0,
+                PROBE.1,
+                radius,
+                1,
+                super::ClimateGridPlan::with_cells_per_face(PROBE_GRID),
+            )
+            .0
+        },
         radius,
     );
     *last = Some((radius, key));
@@ -224,11 +236,10 @@ fn piece_hash(piece: &[u8]) -> u64 {
 }
 
 fn header(seed: u64, size: u32, radius: i32) -> [u8; HEADER] {
-    let grid_size = ClimateGridPlan::for_machine(&machine::profile(), radius).cells_per_face();
-    header_of(seed, size, radius, build_key(radius), grid_size)
+    header_of(seed, size, radius, build_key(radius))
 }
 
-fn header_of(seed: u64, size: u32, radius: i32, build: u64, grid_size: u32) -> [u8; HEADER] {
+fn header_of(seed: u64, size: u32, radius: i32, build: u64) -> [u8; HEADER] {
     let mut h = [0u8; HEADER];
     h[..8].copy_from_slice(&MAGIC);
     h[8..12].copy_from_slice(&GENERATOR_VERSION.to_le_bytes());
@@ -236,7 +247,6 @@ fn header_of(seed: u64, size: u32, radius: i32, build: u64, grid_size: u32) -> [
     h[20..28].copy_from_slice(&seed.to_le_bytes());
     h[28..32].copy_from_slice(&size.to_le_bytes());
     h[32..36].copy_from_slice(&radius.to_le_bytes());
-    h[36..40].copy_from_slice(&grid_size.to_le_bytes());
     h
 }
 
@@ -341,23 +351,18 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
             "another seed"
         } else if field(28..32) != &want[28..32] {
             "another size"
-        } else if field(32..36) != &want[32..36] {
-            "another radius"
         } else {
-            "another climate grid"
+            "another radius"
         };
         return Err(Miss::OtherKey(other.to_string()));
     }
     let count = 6 * (size as usize).pow(2);
-    let grid_size = u32::from_le_bytes(want[36..40].try_into().unwrap());
-    let grid_count = 6 * (grid_size as usize).pow(2);
-    let grid_bytes_len = grid_count * ClimateGrid::CELL_BYTES;
     let expected = (count * TEXEL_BYTES) as u64;
     let length = file
         .metadata()
         .map_err(|e| Miss::Corrupt(format!("has no length: {e}")))?
         .len();
-    if length != HEADER as u64 + expected + grid_bytes_len as u64 + 8 {
+    if length != HEADER as u64 + expected + 8 {
         return Err(corrupt("is not as long as its map"));
     }
     let blank = Texel {
@@ -400,26 +405,6 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         });
         bad |= failed.load(std::sync::atomic::Ordering::Relaxed);
     }
-    let mut grid_bytes = vec![0u8; grid_bytes_len];
-    file.read_exact(&mut grid_bytes)
-        .map_err(|_| corrupt("ends before its Climate grid does"))?;
-    pieces.extend(piece_hashes(threads, &grid_bytes));
-    let mut cells = vec![ClimateCell::BLANK; grid_count];
-    let failed_grid = std::sync::atomic::AtomicBool::new(false);
-    par_chunks(&mut cells, 1 << 15, threads, |from, part| {
-        for (k, slot) in part.iter_mut().enumerate() {
-            let at = (from + k) * ClimateGrid::CELL_BYTES;
-            let bytes: &[u8; ClimateGrid::CELL_BYTES] = grid_bytes
-                [at..at + ClimateGrid::CELL_BYTES]
-                .try_into()
-                .unwrap();
-            match ClimateCell::decode(bytes) {
-                Some(cell) => *slot = cell,
-                None => failed_grid.store(true, std::sync::atomic::Ordering::Relaxed),
-            }
-        }
-    });
-    bad |= failed_grid.load(std::sync::atomic::Ordering::Relaxed);
     let mut tail = [0u8; 8];
     file.read_exact(&mut tail)
         .map_err(|_| corrupt("has no checksum"))?;
@@ -430,8 +415,20 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     if bad {
         return Err(corrupt("has a texel that cannot be"));
     }
-    let climate = ClimateGrid::from_cells(grid_size, cells);
-    let (river, wet) = super::derived_water(size, &texels, machine::threads());
+    // The Climate grid is not stored in the file: it is a cheap, pure function of the texels and
+    // the radius, rebaked here in parallel so a changed grid recipe can never be stale (#340 review;
+    // it also leaves the map's file format alone for #417).
+    let heights: Vec<i16> = texels.iter().map(|texel| texel.elevation).collect();
+    let wind = climate::Grid::build(&heights, size, radius, threads);
+    let climate = ClimateGrid::bake(
+        &texels,
+        size,
+        &wind,
+        super::ClimateGridPlan::for_radius(radius),
+        threads,
+    );
+    drop(wind);
+    let (river, wet) = super::derived_water(size, &texels, threads);
     Ok(WorldMap {
         uid: super::next_uid(),
         seed,
@@ -464,13 +461,7 @@ pub fn store_on(threads: usize, dir: &Path, map: &WorldMap) -> io::Result<()> {
     let temporary = path.with_extension(format!("tmp{}", std::process::id()));
     let written = (|| {
         let mut out = BufWriter::with_capacity(1 << 20, File::create(&temporary)?);
-        out.write_all(&header_of(
-            map.seed,
-            map.size,
-            map.radius,
-            build_key(map.radius),
-            map.climate.size(),
-        ))?;
+        out.write_all(&header(map.seed, map.size, map.radius))?;
         let mut pieces = Vec::new();
         let mut buffer = vec![0u8; CHUNK];
         for texels in map.texels.chunks(CHUNK / TEXEL_BYTES) {
@@ -484,21 +475,6 @@ pub fn store_on(threads: usize, dir: &Path, map: &WorldMap) -> io::Result<()> {
             pieces.extend(piece_hashes(threads, bytes));
             out.write_all(bytes)?;
         }
-        let mut grid_bytes = vec![0u8; map.climate.cells().len() * ClimateGrid::CELL_BYTES];
-        par_chunks(&mut grid_bytes, ENCODE_PIECE, threads, |from, part| {
-            for (k, slot) in part
-                .as_chunks_mut::<{ ClimateGrid::CELL_BYTES }>()
-                .0
-                .iter_mut()
-                .enumerate()
-            {
-                *slot = map.climate.cells()[from / ClimateGrid::CELL_BYTES + k].encode();
-            }
-        });
-        piece_hashes(threads, &grid_bytes)
-            .into_iter()
-            .for_each(|h| pieces.push(h));
-        out.write_all(&grid_bytes)?;
         let sum = pieces.into_iter().fold(0x6a09_e667_f3bc_c908, mix);
         out.write_all(&sum.to_le_bytes())?;
         out.flush()?;

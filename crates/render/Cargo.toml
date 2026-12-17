@@ -8,6 +8,9 @@ publish.workspace = true
 brick-store.workspace = true
 materials.workspace = true
 machine.workspace = true
+# The seeded Weather's `WeatherSample` and `WeatherTime`, for the CPU-to-override interface
+# (`clouds::Weather::seeded` and `WeatherOverride::from_seeded`). CPU only, no GPU, and the
+# server does not depend on `render`.
 planet-gen.workspace = true
 bytemuck = { version = "1.25", features = ["derive"] }
 egui.workspace = true

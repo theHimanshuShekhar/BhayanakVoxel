@@ -79,8 +79,8 @@ const ZONES: [(f64, f64); 8] = [
 /// The band's wind is out of the east (the air goes towards the smaller longitude) where the sine
 /// of the latitude is below the first, the west between the two, the east again from the second:
 /// the trade winds to 30°, the westerlies to 60° (a sine of 0.866), the polar easterlies.
-const TRADE_WINDS_END: f64 = 0.5;
-const WESTERLIES_END: f64 = 0.866;
+pub const TRADE_WINDS_END: f64 = 0.5;
+pub const WESTERLIES_END: f64 = 0.866;
 
 /// How far, in radians of the unit sphere, the air goes over the sea to fill by a share of the way
 /// to what it can hold there, and over land to lose a share by the base rain.

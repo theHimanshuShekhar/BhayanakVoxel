@@ -100,7 +100,7 @@ fn golden_world_map_hash() {
 /// The seeded Weather's own determinism hash (#320, #328): the Weather model over a fixed coarse
 /// Climate grid and a fixed sample of places and times. A change to the Weather changes this and
 /// not every golden.
-const WEATHER_HASH: u64 = 0x1440_16b7_9bce_564a;
+const WEATHER_HASH: u64 = 0x1275_7c70_2eb5_2a0a;
 
 #[test]
 fn golden_weather_hash() {

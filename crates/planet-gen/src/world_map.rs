@@ -684,13 +684,13 @@ impl WorldMap {
             threads,
             ErosionMode::DEFAULT,
             drama::current(),
-            ClimateGridPlan::for_machine(&machine::profile(), radius),
+            ClimateGridPlan::for_radius(radius),
         )
     }
 
     /// [`WorldMap::with_threads`] with the Climate grid's extent pinned to `plan`: for the tests
-    /// and tools that hold the grid to the same physical size on every machine, and for the
-    /// floor and ceiling checks (#320, #321).
+    /// and tools that hold the grid to a fixed size (the 2 km grid is the default for every
+    /// machine, #320, #321).
     pub fn with_climate_plan(
         seed: u64,
         size: u32,
@@ -727,7 +727,7 @@ impl WorldMap {
             threads,
             ErosionMode::DEFAULT,
             strength,
-            ClimateGridPlan::for_machine(&machine::profile(), radius),
+            ClimateGridPlan::for_radius(radius),
         )
     }
 
@@ -747,7 +747,7 @@ impl WorldMap {
             threads,
             mode,
             drama::current(),
-            ClimateGridPlan::for_machine(&machine::profile(), radius),
+            ClimateGridPlan::for_radius(radius),
         )
     }
 
