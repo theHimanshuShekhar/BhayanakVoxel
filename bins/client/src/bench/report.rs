@@ -280,9 +280,11 @@ use super::water::WaterReport;
 /// `finest_texel_m`. Nothing else is changed.
 ///
 /// 45 (#195) replaces the sampled hole looks of the real-time streaming report with exact counts at
-/// every publish: each path and run reports `publishes`, `hole_publishes`, `holes` and
-/// `holes_per_publish` (not `hole_looks`/`holes_per_frame`), the gates report the fewest publishes
-/// rather than looks, and a slow frame no longer says a look overlapped it (`hole_look` is gone).
+/// every publish, cross-checked against one full look at the end of each run: each path and run
+/// reports `publishes`, `hole_publishes`, `holes` and `holes_per_publish` (not
+/// `hole_looks`/`holes_per_frame`), each run reports `holes_cross_check` (`incremental`, `full`,
+/// `look_ms`), the gates report the fewest publishes rather than looks, and a slow frame no longer
+/// says a look overlapped it (`hole_look` is gone).
 ///
 /// 44 (#337) adds the clouds' scaling to the `clouds` report: `tier` is the machine's ceiling, the tier
 /// the gated run is pinned at, and has `cache_levels` (the density cache's levels; `density_cache`, a

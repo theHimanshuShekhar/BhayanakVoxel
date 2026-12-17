@@ -28,12 +28,14 @@
 //! ([`render::Scene::holes`], #195): the selection tracks split bricks whose children are not
 //! resident as nodes are made or unmade split and as arrivals and evictions change residency, so a
 //! publish reads the count with no pass over the nodes. The scene thread does **not** sample looks
-//! for holes here (that full look costs hundreds of milliseconds at full size and holds the store's
-//! read lock): the report says how many publishes there were, how many had a hole, and the holes at
-//! them, per path and per run. The holes gate is on every publish of the **whole run**, from the
-//! moment the measuring began, and fails if a run had no publish at all (a path with none changed
-//! nothing since the publish before it). A hole that opens and fills between two frames is still
-//! seen at its publish.
+//! during the paths (that full look costs hundreds of milliseconds at full size and holds the
+//! store's read lock), but makes **one full look at the end of each run** as a cross-check against
+//! the incremental count, outside the measured frames ([`HolesCrossCheck`]). The report says how
+//! many publishes there were, how many had a hole, and the holes at them, per path and per run.
+//! The holes gate is on every publish of the **whole run**, from the moment the measuring began,
+//! and on the end cross-check agreeing and finding no hole; it fails if a run had no publish at all
+//! (a path with none changed nothing since the publish before it). A hole that opens and fills
+//! between two frames is still seen at its publish.
 
 use std::any::Any;
 use std::error::Error;
@@ -454,9 +456,9 @@ fn over_budget_cause(
 /// run (`Spent`): following the camera (selecting again and packing what changed), packing what the
 /// loader made, publishing (copying what changed out for the frame thread, which copies it to the
 /// GPU: the upload), eviction, remaking the coarse levels over an Edit, sampled looks for holes
-/// (which the real-time mode does not make: 0), and the change of the bands for the camera's speed
-/// (`reband_ms`: looking again at the nodes that a
-/// change of depth listed, which is not part of `follow_ms`).
+/// (the real-time mode makes one full look at the end of each run for the cross-check, and none in
+/// a path), and the change of the bands for the camera's speed (`reband_ms`: looking again at the
+/// nodes that a change of depth listed, which is not part of `follow_ms`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct SceneThread {
     pub follow_ms: f64,
@@ -480,8 +482,8 @@ pub struct SceneThread {
     pub pack_arrive_ms: f64,
     /// The sampled looks for holes' share of the scene thread's **busy** time above (0 to 1): the
     /// sum of the parts, not wall time, so a thread that is idle most of the time can still read
-    /// high. The real-time bench makes no sampled look (holes are counted incrementally at every
-    /// publish), so this is 0 here; the field is kept with the timing parts.
+    /// high. The real-time bench makes one full look at the end of each run for the cross-check:
+    /// 0 in a path's frames, and the end look's share in the run's `scene_thread`.
     pub hole_scan_share: f64,
 }
 
@@ -1258,6 +1260,19 @@ pub struct EditLatency {
     pub call_ms: f64,
 }
 
+/// The end-of-run cross-check of the incremental hole count against the full look (one full look
+/// per run, outside the measured frames). The holes gate fails if the two differ or either is
+/// above 0.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct HolesCrossCheck {
+    /// The scene's incremental count at the last publish.
+    pub incremental: u64,
+    /// The full look's count at the end of the run (`Scene::look_for_holes`).
+    pub full: u64,
+    /// The full look's time in the scene thread, milliseconds.
+    pub look_ms: f64,
+}
+
 /// One run of the paths.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RunReport {
@@ -1274,6 +1289,8 @@ pub struct RunReport {
     pub hole_publishes: u64,
     pub holes: u64,
     pub holes_per_publish: f64,
+    /// The incremental count and the one full look at the end of the run, and the look's time.
+    pub holes_cross_check: HolesCrossCheck,
     /// Null if the dig could not be made: see `edit_not_made`.
     pub edit_latency: Option<EditLatency>,
     /// Why there was no Edit to time: `nothing in reach` (the camera at the Spawn looks at no
@@ -1320,10 +1337,11 @@ pub struct Gates {
     pub frame_cpu_p99_ms: Limit,
     /// Holes at publishes over each whole run, summed over the runs.
     pub holes: Limit,
-    /// The fewest publishes of any run. The holes gate fails on 0: a gate that looked at nothing
-    /// has not passed. A path of a run with no publish is a scene unchanged since the publish
-    /// before it, which was checked.
+    /// The fewest publishes of any run and of any path of any run. The holes gate fails on 0 in
+    /// a run; the fewest in a path is reported (a wedged scene thread that pauses during a path
+    /// shows here and in the summary).
     pub publishes_fewest_in_a_run: u64,
+    pub publishes_fewest_in_a_path: u64,
     /// The memory gate has two measures: the scene's buffers in use (not what the GPU reserves) and
     /// the store.
     pub scene_mib: Limit,
@@ -1378,12 +1396,25 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
         limit: budgets.frame_cpu_p99_ms,
     };
     let holes = Limit {
-        worst: runs.iter().map(|r| r.holes).sum::<u64>() as f64,
+        worst: runs
+            .iter()
+            .map(|r| {
+                r.holes
+                    .max(r.holes_cross_check.incremental)
+                    .max(r.holes_cross_check.full)
+            })
+            .sum::<u64>() as f64,
         limit: budgets.holes as f64,
     };
     let publishes_fewest_in_a_run = runs.iter().map(|r| r.publishes).min().unwrap_or(0);
+    let publishes_fewest_in_a_path = paths().map(|p| p.publishes).min().unwrap_or(0);
     // No run at all (the first failed) is an error of the report, not a pass or a failure of this.
     let checked = runs.is_empty() || publishes_fewest_in_a_run > 0;
+    let cross_checked = runs.is_empty()
+        || runs.iter().all(|r| {
+            r.holes_cross_check.incremental == r.holes_cross_check.full
+                && r.holes_cross_check.incremental == 0
+        });
     let scene_mib = Limit {
         worst: worst(&mut runs.iter().map(|r| r.memory.scene_used_peak_mib)),
         limit: if low_end {
@@ -1466,7 +1497,7 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
     let over = [
         ("frame_time", frame_time_p99_ms.over()),
         ("frame_cpu", frame_cpu_p99_ms.over()),
-        ("holes", holes.over() || !checked),
+        ("holes", holes.over() || !checked || !cross_checked),
         ("memory", scene_mib.over() || store_bricks.over()),
         ("soft_misses", camera_soft_miss_frames.over()),
         ("scene_lag", scene_lag_d0_max.over()),
@@ -1487,6 +1518,7 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
         frame_cpu_p99_ms,
         holes,
         publishes_fewest_in_a_run,
+        publishes_fewest_in_a_path,
         scene_mib,
         store_bricks,
         camera_soft_miss_frames,
@@ -2918,8 +2950,7 @@ impl<'a> Session<'a> {
     ) -> Result<(ColdStart, PathReport), Box<dyn Error>> {
         self.step = "cold start".to_string();
         let began = Instant::now();
-        // A path's first frame follows the end look of the path before (about 0.3 s at full size),
-        // which is not a wait for a wake-up: its `before_ms` is 0.
+        // A path's first frame has no frame before it, so its `before_ms` is 0.
         self.last_ended = None;
         let mut capture = Capture::start("cold start", &self.world, self.limit_ms);
         let mut control = None;
@@ -2998,8 +3029,7 @@ impl<'a> Session<'a> {
         mut done: impl FnMut(&World, f64) -> bool,
     ) -> Result<PathReport, Box<dyn Error>> {
         self.step = name.to_string();
-        // A path's first frame follows the end look of the path before (about 0.3 s at full size),
-        // which is not a wait for a wake-up: its `before_ms` is 0.
+        // A path's first frame has no frame before it, so its `before_ms` is 0.
         self.last_ended = None;
         let mut capture = Capture::start(name, &self.world, self.limit_ms);
         let began = Instant::now();
@@ -3167,8 +3197,7 @@ impl<'a> Session<'a> {
         script: &Script,
     ) -> Result<PathReport, Box<dyn Error>> {
         self.step = "stop after a flight".to_string();
-        // A path's first frame follows the end look of the path before (about 0.3 s at full size),
-        // which is not a wait for a wake-up: its `before_ms` is 0.
+        // A path's first frame has no frame before it, so its `before_ms` is 0.
         self.last_ended = None;
         let mut capture = Capture::start("stop after a flight", &self.world, self.limit_ms);
         let began = Instant::now();
@@ -3432,6 +3461,24 @@ impl<'a> Session<'a> {
             Edit::Taken(latency) => (Some(latency), None),
             Edit::NotMade(why) => (None, Some(why)),
         };
+        // Take the publishes the scene thread made since the last frame was taken, then make one
+        // full look at the end of the run as a cross-check of the incremental count, outside the
+        // measured frames. The sampled look is on only for this one job.
+        self.step = "the last look".to_string();
+        self.look(&spawn, false)?;
+        let holes_found_before = self.world.stats().work.holes_found;
+        let scan_before = self.world.scene_thread_time().hole_scan;
+        self.world.count_holes();
+        self.look(&spawn, true)?;
+        let full_holes = self.world.stats().work.holes_found - holes_found_before;
+        let incremental_holes = self.world.stats().holes as u64;
+        let look_ms = self
+            .world
+            .scene_thread_time()
+            .hole_scan
+            .saturating_sub(scan_before)
+            .as_secs_f64()
+            * 1e3;
         self.look_at_resident_memory();
 
         let work = self.world.stats().work;
@@ -3469,6 +3516,11 @@ impl<'a> Session<'a> {
                 holes as f64 / publishes as f64
             } else {
                 0.0
+            },
+            holes_cross_check: HolesCrossCheck {
+                incremental: incremental_holes,
+                full: full_holes,
+                look_ms,
             },
             edit_latency,
             edit_not_made,
@@ -4236,6 +4288,11 @@ mod tests {
             hole_publishes: 0,
             holes: 0,
             holes_per_publish: 0.0,
+            holes_cross_check: HolesCrossCheck {
+                incremental: 0,
+                full: 0,
+                look_ms: 0.0,
+            },
             edit_latency: Some(EditLatency {
                 frames: 1,
                 ms: 21.0,
@@ -4373,9 +4430,15 @@ mod tests {
             "no hole was found, and the gate is over"
         );
         // A path that published nothing changed nothing: its scene is the one checked at the
-        // publish before it, and the gate does not fail for it.
+        // publish before it, and the gate does not fail for it; the fewest publishes per path is
+        // reported.
         let none_in_a_path = run_with(|r| r.paths[1].publishes = 0);
         assert!(over(std::slice::from_ref(&none_in_a_path)).is_empty());
+        assert_eq!(
+            gates(std::slice::from_ref(&none_in_a_path), &BUDGETS, false)
+                .publishes_fewest_in_a_path,
+            0
+        );
         // One run of three that published nothing is enough.
         assert_eq!(
             over(&[run_with(|_| {}), none_in_a_run, run_with(|_| {})]),
@@ -4385,6 +4448,40 @@ mod tests {
         let passing = RealTimeReport::new("test".into(), 64.0, vec![run_with(|_| {})], &BUDGETS);
         assert!(passing.gates.over.is_empty());
         assert_eq!(passing.gates.publishes_fewest_in_a_run, 12_000);
+        assert_eq!(passing.gates.publishes_fewest_in_a_path, 600);
+    }
+
+    #[test]
+    fn the_holes_gate_fires_when_the_end_cross_check_disagrees_or_finds_a_hole() {
+        let differs = run_with(|r| {
+            r.holes_cross_check = HolesCrossCheck {
+                incremental: 0,
+                full: 1,
+                look_ms: 12.5,
+            };
+        });
+        assert_eq!(over(std::slice::from_ref(&differs)), ["holes"]);
+        let report = RealTimeReport::new("test".into(), 64.0, vec![differs], &BUDGETS);
+        assert_eq!(report.gates.holes.worst, 1.0);
+        assert_eq!(exit_code(&report, false), 2);
+        // Both above 0 is a hole even when they agree.
+        let both = run_with(|r| {
+            r.holes_cross_check = HolesCrossCheck {
+                incremental: 2,
+                full: 2,
+                look_ms: 3.0,
+            };
+        });
+        assert_eq!(over(std::slice::from_ref(&both)), ["holes"]);
+        // Equal and zero passes.
+        let equal = run_with(|r| {
+            r.holes_cross_check = HolesCrossCheck {
+                incremental: 0,
+                full: 0,
+                look_ms: 1.0,
+            };
+        });
+        assert!(over(std::slice::from_ref(&equal)).is_empty());
     }
 
     #[test]
@@ -4809,6 +4906,7 @@ mod tests {
                 "ground",
                 "hole_publishes",
                 "holes",
+                "holes_cross_check",
                 "holes_per_publish",
                 "memory",
                 "paths",
@@ -4822,6 +4920,10 @@ mod tests {
         assert_eq!(
             keys(&json["runs"][0]["edit_latency"]),
             ["call_ms", "frames", "ms"]
+        );
+        assert_eq!(
+            keys(&json["runs"][0]["holes_cross_check"]),
+            ["full", "incremental", "look_ms"]
         );
         assert_eq!(
             keys(&json["runs"][0]["memory"]),
@@ -5052,6 +5154,7 @@ mod tests {
                 "gi_paths_timed",
                 "holes",
                 "over",
+                "publishes_fewest_in_a_path",
                 "publishes_fewest_in_a_run",
                 "scene_lag_d0_max",
                 "scene_mib",
@@ -5754,7 +5857,12 @@ mod tests {
             run.sizing.measured.ring_refs_words,
             run.sizing.measured.ring_bricks
         );
-        // What the looks found is the gate, and each had a look, so that the gate looked.
+        assert_eq!(
+            run.holes_cross_check.incremental, run.holes_cross_check.full,
+            "the end-of-run full look disagrees with the incremental count"
+        );
+        // What the publishes and the end cross-check found is the gate, and each had a publish,
+        // so that the gate looked.
         let report = RealTimeReport::new("test".into(), d0, vec![run], &BUDGETS);
         assert_eq!(report.gates.holes.worst, 0.0, "{:?}", report.gates);
         assert!(report.gates.publishes_fewest_in_a_run >= 1);

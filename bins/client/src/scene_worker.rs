@@ -458,6 +458,10 @@ pub struct Done {
     pub publishes: u64,
     pub hole_publishes: u64,
     pub holes_at_publish: u64,
+    /// In `count_exactly` mode (the stepped bench and its tests): number of publishes whose
+    /// incremental hole count disagreed with the full look. Must be 0; the stepped gate fails on
+    /// any disagreement.
+    pub hole_count_disagreements: u64,
     /// Rounds in which the thread held work back for the upload budget.
     pub budget_cuts: u64,
     /// Times the camera's speed moved the bands to another depth (ADR 0009), and the bricks drawn
@@ -1291,23 +1295,17 @@ impl SceneWorker {
     /// makes a hole.
     #[cfg(test)]
     pub fn evict_children_for_test(&self, level: usize, coord: BrickCoord) -> bool {
-        let mut engine = self
+        let engine = self
             .stepped
             .as_ref()
             .expect("only a stepped thread")
             .lock()
             .expect("the engine is not poisoned");
-        let evicted = {
-            let mut store = engine
-                .store
-                .write()
-                .expect("the store's lock is not poisoned");
-            store.evict_children(level, coord, |_, _| false).is_some()
-        };
-        if evicted {
-            engine.scene.children_evicted(level, coord);
-        }
-        evicted
+        let mut store = engine
+            .store
+            .write()
+            .expect("the store's lock is not poisoned");
+        store.evict_children(level, coord, |_, _| false).is_some()
     }
 
     /// Marks the children of `(level, coord)` resident and tells the scene, as a loader arrival
@@ -1472,7 +1470,8 @@ impl SceneWorker {
     /// not a few times a second by the clock (which a stepped clock that a frame moves on by a
     /// sixtieth of a second would make one in six): for the bench, which wants a count for each
     /// frame. Counting them is turned on too. Holes are always counted at every publish from the
-    /// scene's incremental count, so this does not change them.
+    /// scene's incremental count; in this mode the full look also runs at each publish as a
+    /// cross-check, counted in [`Done::hole_count_disagreements`] (and a debug assert in tests).
     pub fn count_exactly(&self) {
         self.shared.count_soft_misses.store(true, Ordering::Relaxed);
         self.shared.count_exactly.store(true, Ordering::Relaxed);
@@ -3285,7 +3284,6 @@ impl Engine {
     ) -> bool {
         let wanted = wanted(&self.scene, &self.loader, bands, camera);
         let mut done = false;
-        let mut evicted = Vec::new();
         for _ in 0..EVICT_HOLDS {
             let mut store = self
                 .store
@@ -3314,7 +3312,6 @@ impl Engine {
                             *took = true;
                             self.work.evicted_units += 1;
                             self.work.evicted_bricks += bricks as u64;
-                            evicted.push((level, coord));
                         }
                         None => deferred.push((level, coord)),
                     }
@@ -3327,10 +3324,6 @@ impl Engine {
             }
             self.clock.pause(EVICT_PAUSE);
         }
-        drop(wanted);
-        for (level, coord) in evicted {
-            self.scene.children_evicted(level, coord);
-        }
         done
     }
 
@@ -3340,6 +3333,15 @@ impl Engine {
     /// that it takes with, so that it never finds the outbox empty when a job is done; it takes
     /// with a try-lock, except after a job, so the copying costs it nothing.
     fn publish(&mut self, job: Option<u64>) {
+        // Drain what eviction took from the store into the selection before the hole count is
+        // read (and before a forced look): no caller of `evict_children` has to tell the scene.
+        {
+            let mut store = self
+                .store
+                .write()
+                .expect("the store's lock is not poisoned");
+            self.scene.sync_evictions(&mut store);
+        }
         self.scan_for_holes();
         let began = self.began();
         self.publish_changes(job);
@@ -3410,6 +3412,25 @@ impl Engine {
         stats.speed_releasing = self.speed.releasing();
         stats.work = self.work;
         stats.throttled = self.throttled;
+        // In `count_exactly` mode (the stepped bench and the tests that ask for exact counts)
+        // cross-check the incremental count against the full look at every publish, as main did
+        // before the incremental count existed. A disagreement is counted for the stepped gate
+        // and panics in tests, so the new instrument is calibrated against the old one.
+        if exactly {
+            let incremental = self.scene.holes();
+            let store = self.store.read().expect("the store's lock is not poisoned");
+            let full = self.scene.look_for_holes(&store);
+            drop(store);
+            if incremental != full {
+                self.work.hole_count_disagreements += 1;
+                debug_assert_eq!(
+                    incremental, full,
+                    "the incremental hole count disagrees with the full look"
+                );
+            }
+            stats.holes = incremental;
+            stats.work = self.work;
+        }
         #[cfg(test)]
         {
             stats.excess_ops = std::mem::take(&mut self.excess_ops);

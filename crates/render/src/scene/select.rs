@@ -1317,7 +1317,7 @@ impl Selection {
     ///
     /// This is **incremental**: split nodes carry whether their children are resident in `hole`
     /// (from [`Selection::mark_split`]), and arrivals and evictions note the parents whose
-    /// residency changed ([`Selection::arrived`], [`Selection::children_evicted`]), so a publish
+    /// residency changed ([`Selection::arrived`], [`Selection::sync_evictions`]), so a publish
     /// reads the count at once and needs no pass over the nodes. [`Selection::look_for_holes`] is
     /// the full look it agrees with, kept for `--hole-every` diagnostics and tests.
     pub fn holes(&self) -> usize {
@@ -1354,9 +1354,20 @@ impl Selection {
 
     /// Notes that eviction took the bricks under `(level, coord)` from the store: if the selection
     /// splits that brick, it is a hole now (until its children are resident again, via
-    /// [`Selection::arrived`]).
-    pub fn children_evicted(&mut self, level: usize, coord: BrickCoord) {
-        self.set_hole((level, coord), true);
+    /// [`Selection::arrived`]). Private: the store's [`BrickStore::take_evicted`] is drained
+    /// through [`Selection::sync_evictions`] (and [`crate::Scene::sync_evictions`]).
+    fn children_evicted(&mut self, store: &BrickStore, level: usize, coord: BrickCoord) {
+        self.update_hole(store, (level, coord));
+    }
+
+    /// Applies the units that eviction has taken from `store` since they were last drained
+    /// ([`BrickStore::take_evicted`]), updating the hole count for each split node. A unit that
+    /// became resident again before the drain is not a hole: [`Selection::update_hole`] asks the
+    /// store, not the event.
+    pub fn sync_evictions(&mut self, store: &BrickStore, evicted: &[(usize, BrickCoord)]) {
+        for &(level, coord) in evicted {
+            self.children_evicted(store, level, coord);
+        }
     }
 
     /// The full look for holes: every split node is checked against `store`. It agrees with
@@ -2035,27 +2046,21 @@ impl Selection {
         diff.remove(key);
     }
 
-    /// Makes `key` a node that is split, and counts it as a hole if its children are not resident.
+    /// Makes `key` a node that is split. A split node is made only when its children are resident
+    /// ([`decide`] checks, and its callers only split a `Plan::Split`), so it is not a hole.
     fn mark_split(&mut self, store: &BrickStore, key: Key, distance: f64) {
+        debug_assert!(
+            store.children_resident(key.0, key.1),
+            "a split brick's children are resident"
+        );
         self.waiting.remove(&key);
-        if self
-            .nodes
-            .get(&key)
-            .is_some_and(|node| node.state == State::Split && node.hole)
-        {
-            self.holes_count -= 1;
-        }
-        let hole = !store.children_resident(key.0, key.1);
-        if hole {
-            self.holes_count += 1;
-        }
         self.nodes.insert(
             key,
             Node {
                 state: State::Split,
                 draws: false,
                 margin: false,
-                hole,
+                hole: false,
                 stamp: 0,
             },
         );
@@ -5269,14 +5274,98 @@ mod tests {
         // count is there to find.
         assert!(store.evict_children(level, coord, |_, _| false).is_some());
         assert_eq!(selection.look_for_holes(&store), 1);
-        // The incremental count notes the eviction where eviction does (a store that did it
-        // without telling the selection would still be a hole to the full look).
+        // The store lists what eviction took; draining it into the selection is what a publish
+        // does, and the incremental count matches the full look.
         assert_eq!(selection.holes(), 0);
-        selection.children_evicted(level, coord);
+        let evicted = store.take_evicted();
+        assert_eq!(evicted, [(level, coord)]);
+        assert!(store.take_evicted().is_empty(), "take_evicted drains");
+        selection.sync_evictions(&store, &evicted);
         assert_eq!(selection.holes(), 1);
         // And the full look shared among threads counts what one does, whatever the threads.
         for threads in [1, 2, 3, 4, 7] {
             assert_eq!(selection.holes_by(&store, threads), 1, "{threads} threads");
+        }
+    }
+    #[test]
+    fn the_incremental_hole_count_is_the_full_look_over_a_random_streaming_run() {
+        for s0 in 1..=12u64 {
+            let mut seed: u64 = 0x9E37_79B9_7F4A_7C15 ^ (s0 * 0x1234_5678_9ABC);
+            let mut rnd = move |n: u64| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed % n.max(1)
+            };
+            let mut store = streamed(64, 5, 3);
+            let mut camera = [0.5, 20.0, 0.5];
+            let mut selection = select(&store, camera, D0);
+            let mut pending = Vec::new();
+            let mut holes_seen = 0usize;
+            let mut evictions = 0usize;
+            for step in 0..4000 {
+                match rnd(10) {
+                    0..=3 => {
+                        for a in [0, 2] {
+                            camera[a] = (camera[a] + rnd(81) as f64 - 40.0).clamp(-500.0, 500.0);
+                        }
+                        camera[1] = 2.0 + rnd(200) as f64;
+                        selection.update(&store, camera);
+                    }
+                    4..=5 => {
+                        arrive_nearest(
+                            &mut store,
+                            &mut selection,
+                            &mut pending,
+                            camera,
+                            rnd(64) as usize,
+                        );
+                    }
+                    6..=7 => {
+                        let careless = rnd(4) == 0;
+                        let pass = store.begin_eviction_pass();
+                        let mut out = Vec::new();
+                        let sel = &selection;
+                        let pend = pending.clone();
+                        for part in 0..BrickStore::EVICTION_PARTS {
+                            store.eviction_candidates(
+                                part,
+                                pass,
+                                |l, c| !careless && (sel.splits(l, c) || pend.contains(&(l, c))),
+                                |_, _| 0,
+                                &mut out,
+                            );
+                        }
+                        out.sort_unstable_by_key(|c| c.order());
+                        let take = rnd(out.len() as u64 + 1) as usize;
+                        let mut taken = Vec::new();
+                        for c in out.into_iter().take(take) {
+                            let wanted = |l: usize, k: BrickCoord| {
+                                !careless && (selection.splits(l, k) || pending.contains(&(l, k)))
+                            };
+                            if store.evict_children(c.level, c.coord, wanted).is_some() {
+                                taken.push(c.unit());
+                            }
+                        }
+                        evictions += taken.len();
+                        let evicted = store.take_evicted();
+                        selection.sync_evictions(&store, &evicted);
+                    }
+                    8 => {
+                        let d0 = [16.0, 24.0, 32.0, 48.0][rnd(4) as usize];
+                        selection.set_bands(Bands::with_d0(d0));
+                        selection.relook_some(&store, 1 + rnd(400) as usize, 1 + rnd(400) as usize);
+                    }
+                    _ => {
+                        selection.relook_some(&store, 1 + rnd(400) as usize, 1 + rnd(400) as usize);
+                    }
+                }
+                let full = selection.look_for_holes(&store);
+                holes_seen = holes_seen.max(full);
+                assert_eq!(selection.holes(), full, "seed {s0}, step {step}");
+            }
+            eprintln!("seed {s0}: most holes at once {holes_seen}, units evicted {evictions}");
+            assert!(holes_seen > 0, "seed {s0}: the run made no hole");
         }
     }
 }

@@ -1449,6 +1449,12 @@ fn print_real_time(r: &realtime::RealTimeReport) {
                     }
                 ))
             );
+            if p.publishes == 0 {
+                eprintln!(
+                    "      WARNING: {} published 0 times: if its camera moved, the scene thread is wedged",
+                    p.name
+                );
+            }
             // What the mean frame is made of, and the GPU's own time of each pass (means).
             let m = &p.frame_parts;
             eprintln!(
@@ -1537,7 +1543,7 @@ fn print_real_time(r: &realtime::RealTimeReport) {
         }
         let t = &run.scene_thread;
         eprintln!(
-            "    scene thread: follow {:.0}, reband {:.0}, pack {:.0}, upload {:.0}, eviction {:.0}, coarse {:.0} ms; scene used peak {:.0} MiB (reserved {:.0} MiB), store peak {} of {} bricks, resident peak {} MiB (whole process {} MiB); {} publishes ({} with a hole), {} holes in the run; {}",
+            "    scene thread: follow {:.0}, reband {:.0}, pack {:.0}, upload {:.0}, eviction {:.0}, coarse {:.0} ms; scene used peak {:.0} MiB (reserved {:.0} MiB), store peak {} of {} bricks, resident peak {} MiB (whole process {} MiB); {} publishes ({} with a hole), {} holes in the run, end cross-check incremental {} / full {} ({:.0} ms); {}",
             t.follow_ms,
             t.reband_ms,
             t.pack_ms,
@@ -1557,6 +1563,9 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             run.publishes,
             run.hole_publishes,
             run.holes,
+            run.holes_cross_check.incremental,
+            run.holes_cross_check.full,
+            run.holes_cross_check.look_ms,
             run.edit_latency.map_or_else(
                 || format!("no Edit made ({})", run.edit_not_made.unwrap_or("?")),
                 |e| format!(
@@ -1602,6 +1611,10 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             }
         );
     }
+    eprintln!(
+        "  publishes: fewest in a run {}, fewest in a path {}",
+        g.publishes_fewest_in_a_run, g.publishes_fewest_in_a_path
+    );
     if let Some(e) = &r.error {
         eprintln!(
             "  STOPPED in run {} at `{}`: {} (the runs above are those that finished)",
@@ -1640,9 +1653,10 @@ fn print_streaming(s: &stream::StreamReport) {
         );
     }
     eprintln!(
-        "  holes: {} in {} frames. Diverged bricks {}, store {} at the complete set and {} at the end (budget {}), an Edit shows after {} frames",
+        "  holes: {} in {} frames, {} disagreements between the incremental count and the full look. Diverged bricks {}, store {} at the complete set and {} at the end (budget {}), an Edit shows after {} frames",
         s.holes.total,
         s.holes.frames_with,
+        s.hole_count_disagreements,
         s.residency.diverged_bricks,
         s.residency.store_when_complete,
         s.residency.store_at_end,

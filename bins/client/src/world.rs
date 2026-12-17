@@ -793,7 +793,9 @@ impl World {
 
     /// Has the scene thread count the soft misses (by level) and the words by level for every
     /// publish, so that those stats are exact for each frame (see [`SceneWorker::count_exactly`]).
-    /// Holes are always counted at every publish from the scene's incremental count.
+    /// Holes are always counted at every publish from the scene's incremental count; in this mode
+    /// the stepped bench and tests also cross-check that count against the full look at every
+    /// publish, and fail on any disagreement.
     pub fn count_exactly(&self) {
         if let Some(worker) = &self.worker {
             worker.count_exactly();

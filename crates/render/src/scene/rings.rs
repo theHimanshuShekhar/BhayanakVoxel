@@ -1449,18 +1449,24 @@ impl Scene {
     /// scene still draws, which it never does (see [`BrickStore::evict_children`]).
     ///
     /// **Incremental:** the selection keeps the count as nodes are made or unmade split and as
-    /// residency changes ([`Scene::arrived`], [`Scene::children_evicted`]), so a publish reads it
+    /// residency changes ([`Scene::arrived`], [`Scene::sync_evictions`]), so a publish reads it
     /// with no pass over the nodes (which costs hundreds of milliseconds at full size:
     /// [`Scene::look_for_holes`]).
     pub fn holes(&self) -> usize {
         self.rings.as_ref().map_or(0, |r| r.selection.holes())
     }
 
-    /// Notes that eviction took the bricks under `(level, coord)` from the store: if the selection
-    /// splits that brick, it is a hole now. See [`Scene::holes`].
-    pub fn children_evicted(&mut self, level: usize, coord: BrickCoord) {
+    /// Drains the units that eviction has taken from `store` since the last call
+    /// ([`BrickStore::take_evicted`]) into the selection, keeping [`Scene::holes`] exact. Called
+    /// by the scene thread before each publish, so no caller of [`BrickStore::evict_children`] has
+    /// to tell the scene. A unit that became resident again before the drain is not a hole.
+    pub fn sync_evictions(&mut self, store: &mut BrickStore) {
+        let evicted = store.take_evicted();
+        if evicted.is_empty() {
+            return;
+        }
         if let Some(rings) = &mut self.rings {
-            rings.selection.children_evicted(level, coord);
+            rings.selection.sync_evictions(store, &evicted);
         }
     }
 
