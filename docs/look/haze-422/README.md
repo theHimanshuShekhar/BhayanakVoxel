@@ -52,3 +52,11 @@ From the review of PR #423:
 
 `dusk-night/d-fixed/` is the final dusk/night look; `dusk-night/d-as-now/` is the look before
 that fix and `dusk-night/before/` is main before #422.
+
+## Merge re-render (2026-12-18)
+
+Re-rendered the whole board once after merging `origin/main` (#393 clouds 1d, #416 rivers) at
+`2cb86291`, with the same D look (`variants.txt` is unchanged). The cells moved because #416's
+generator 23 changes the world map and river-carved terrain under the Spawn and range views;
+the haze values themselves are unchanged. The cloud pass is off in clear weather, so #393 does
+not change these cells beyond the merged code's shared haze through `hazed()`.
