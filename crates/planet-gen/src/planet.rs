@@ -40,6 +40,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod crystals;
+pub(crate) mod spawn;
 mod surface;
 mod trees;
 mod water;
@@ -49,6 +50,7 @@ pub use crystals::{
     REACH as CRYSTAL_REACH, Room, SITE_CELL, SUN_FACING_MIN, SUN_OPENNESS_MIN, SUN_SLOPE, Sunlit,
     Wall,
 };
+pub use spawn::{SCORE_LANDMARK, SCORE_RANGE, SCORE_WATER, SPAWN_BIOMES, Spawn, SpawnStep, View};
 
 use brick_store::{
     BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VOXELS_PER_METRE, VoxelCoord,
@@ -76,8 +78,7 @@ use crate::detail::{self, Detail};
 use crate::formation::{self, Carver, Effect, Formations, Kind};
 use crate::rivers::{self, Near};
 use crate::world_map::{
-    Blend, ElevationCell, Fields, GroundSet, Relief, SEA_LEVEL, Texel, WORLD_RADIUS, WorldMap,
-    units, voxels,
+    Blend, ElevationCell, Fields, GroundSet, Relief, SEA_LEVEL, WORLD_RADIUS, WorldMap, voxels,
 };
 use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
@@ -88,8 +89,8 @@ pub use trees::{
     COVER_UP_REACH, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TUFT,
     JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
     MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES,
-    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, UP_REACH as PLANT_UP_REACH,
-    WHITE_FLOWERS, WOOD, YELLOW_FLOWERS,
+    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, SiteCacheMemory,
+    UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, site_cache_bytes,
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
@@ -212,31 +213,6 @@ const REACH: f64 = 6.5;
 
 /// Slack, in Voxels, so that rounding in the bounds on a brick's depths cannot flip a decision.
 const SLACK: f64 = 1e-6;
-
-/// Heights above sea level, in the world map's elevation units, a spawn's ground may be at: 20 to
-/// 100 m.
-const SPAWN_ELEVATIONS: std::ops::RangeInclusive<i16> =
-    (units(20.0) as i16)..=(units(100.0) as i16);
-
-/// How many places of the world map, chosen from the seed, the Spawn tries before it goes through
-/// the map's lattice.
-const SPAWN_TRIES: u64 = 4096;
-
-/// The Biomes (by name in `biomes.toml`) that the Spawn's first choice is in: temperate country.
-pub const SPAWN_BIOMES: [&str; 3] = ["Meadow", "Temperate forest", "Lush valley"];
-
-/// How many of the places that pass the Spawn's first choice it weighs, in the order of the tries:
-/// the one of them with the smoothest ground (the least [`Texel::rough`]) is the Spawn, the
-/// earliest of equals. A fixed count, not one per thread or per machine, so that it is the same
-/// everywhere (ADR 0003).
-const SPAWN_CANDIDATES: usize = 12;
-
-/// Salt of the Spawn's tries, so that they are not the world map's own randomness.
-const SPAWN_SALT: u64 = 0x510e_527f_ade6_82d1;
-
-/// Most the ground may rise or fall across a spawn's region, in Voxels: 40 m. More would make
-/// the region a lot of bricks.
-const GENTLE: f64 = voxels(40.0) as f64;
 
 /// Two unit vectors along the ground where `up`, a unit vector away from the centre, points: the
 /// way ahead, which is towards the +x axis (towards +y at the poles of x), and the way across it.
@@ -485,8 +461,9 @@ impl Planet {
     }
 
     /// [`Planet::new`] without the standing Formations (#302), for the fixtures that are about the
-    /// loader or the body and not the ground's Formations: the Spawn is where it was before them.
-    /// The map is not scanned for where they are allowed, which `.with_formations(Vec::new())` on
+    /// loader or the body and not the ground's Formations. The Spawn is the world map's, found
+    /// when the map was built with the standing kinds, so removing them here does not move it; the
+    /// map is not scanned for where they are allowed, which `.with_formations(Vec::new())` on
     /// [`Planet::new`] does first.
     pub fn without_standing_kinds(map: impl Into<Arc<WorldMap>>) -> Planet {
         Planet::made(map.into(), Vec::new())
@@ -518,7 +495,8 @@ impl Planet {
     /// highest ground widens by the greatest reach of an added kind that the world map allows
     /// anywhere ([`Planet::max_radius`]), and a brick widens its own bound by a kind's reach only
     /// where the kind is allowed. This is how tests put other kinds in or replace the standing
-    /// ones with none (`Planet::without_standing_kinds`).
+    /// ones with none (`Planet::without_standing_kinds`). The Spawn is the world map's and does not
+    /// change: it is found when the map is built.
     pub fn with_formations(mut self, kinds: Vec<Arc<dyn Kind>>) -> Planet {
         let tubes: Arc<dyn Kind> = self.caves.clone();
         let all = std::iter::once(tubes).chain(kinds).collect();
@@ -646,6 +624,27 @@ impl Planet {
     /// that the world map allows anywhere (#297, #302).
     pub fn max_radius(&self) -> i32 {
         self.shape.max
+    }
+
+    /// The Biome that the column at `point` (which is not the centre) takes, as a Voxel `size`
+    /// Voxels wide samples it: the Biome whose ground the Material there is made of (#294), the
+    /// border's mixing and all. 1 for the finest level. For tools and tests that look at where the
+    /// Biomes meet.
+    pub fn biome_at(&self, point: [f64; 3], size: f64) -> BiomeId {
+        let mut cache = detail::Cache::default();
+        let (_, blend) = self.map.fields_and_blend_at(point);
+        Column::new(
+            &blend,
+            &self.mixer,
+            point,
+            distance(point),
+            size,
+            0.0,
+            false,
+            None,
+            &mut cache,
+        )
+        .biome()
     }
 
     /// The height of the ground above sea level at `point` (which is not the centre), in Voxels
@@ -1520,126 +1519,21 @@ impl Planet {
     }
 
     /// The Spawn (`CONTEXT.md`): the one place on this Planet where every character starts, chosen
-    /// from the seed, on land, the same on every machine. It is a point on the ground, gentle,
-    /// temperate land if there is any, else gentle land of any kind, else the land that varies
-    /// least, else the highest ground, so that every world map has one.
-    ///
-    /// Gentle, temperate land is the first of a seeded sequence of places on the world map (a
-    /// hash of the seed and the number of the try: see [`SPAWN_TRIES`]) where the ground is 20 to
-    /// 100 m above the sea and varies by 40 m at most, detail and all, within `reach` Voxels (see
-    /// [`Planet::region_around`]). The tries are the same for the same seed, and not the first
-    /// such place of a scan, so that the Spawn is anywhere on a Planet this size and not at its
-    /// first face. No river or lake may reach the ring (a ring with channels costs three times
-    /// the bricks, #293): of the first [`SPAWN_CANDIDATES`] such places the one with the least
-    /// [`Texel::rough`] is the Spawn, the earliest of equals; a Planet with no such dry place
-    /// takes the first one with water in reach. The other choices go through a lattice of the map's texels, as the last one
-    /// always did.
-    ///
-    /// Except for the last two, every choice is clear of the caves: no tube of them is within
-    /// `reach` and a brick or two of the line from the centre through the spawn, at any depth.
-    /// So the character is not set down in a cave or over a mouth that it could fall into, nor in
-    /// the ring around it, and the ring has none of the caves that would be deeper than the
-    /// strata. Where no land is clear, the land that varies least is chosen, caves or not.
-    pub fn spawn(&self, reach: i32) -> [f64; 3] {
-        self.spawn_where(reach, |point| {
-            self.clear_of_caves(*point, reach) && self.clear_of_formations(*point, reach)
-        })
+    /// from the seed and kept on the world map (#262). It is the ground point; [`Planet::spawn_info`]
+    /// gives its facing, view, score and fallback step too.
+    pub fn spawn(&self) -> [f64; 3] {
+        self.map.spawn().point
     }
 
-    /// [`Planet::spawn`], with `clear` to say which points are clear of the caves.
-    fn spawn_where(&self, reach: i32, clear: impl Fn(&[f64; 3]) -> bool) -> [f64; 3] {
-        let size = self.map.size();
-        let stride = (size / 32).max(1) as usize;
-        let seed = self.map.seed() ^ SPAWN_SALT;
-        let area = u64::from(size) * u64::from(size) * 6;
-        let lattice = move || {
-            (0..6).flat_map(move |face| {
-                (stride / 2..size as usize)
-                    .step_by(stride)
-                    .flat_map(move |j| {
-                        (stride / 2..size as usize)
-                            .step_by(stride)
-                            .map(move |i| (face, i as u32, j as u32))
-                    })
-            })
-        };
-        // A texel of the whole map for each try: its index is the hash modulo the number of texels.
-        let seeded = move || {
-            (0..SPAWN_TRIES).map(move |k| {
-                let at = crate::hash(seed, [k as i32, 0, 0]) % area;
-                let (face, rest) = (
-                    at / (u64::from(size) * u64::from(size)),
-                    at % u64::from(size).pow(2),
-                );
-                (
-                    face as usize,
-                    (rest % u64::from(size)) as u32,
-                    (rest / u64::from(size)) as u32,
-                )
-            })
-        };
-        // The Biomes a Spawn is in (#262, until #296 rewrites the Spawn): temperate country.
-        let spawn_biomes = SPAWN_BIOMES.map(|name| {
-            (biomes::table().find(name)).expect("the Biome table has the Spawn's Biomes")
-        });
-        let spots = move || seeded().chain(lattice());
-        let ground = |&(face, i, j): &(usize, u32, u32)| {
-            let texel = self.map.texel(face, i, j);
-            let direction = self.map.texel_direction(face, i, j);
-            (texel, self.ground_point(direction))
-        };
-        let relief = |point: [f64; 3]| {
-            let (low, high) = self.heights_near(point, reach);
-            high - low
-        };
-        let land = |texel: &Texel, point: &[f64; 3]| {
-            texel.elevation >= SEA_LEVEL && self.ground_height(*point) >= f64::from(SEA_LEVEL)
-        };
-        // The first choice: temperate, gentle, clear of the caves, and with no river or lake in
-        // reach of the ring, which the channels make dear (#293). Of the first few such places the
-        // smoothest ground wins, the earliest of equals (`min_by_key` keeps the first).
-        spots()
-            .map(|spot| ground(&spot))
-            .filter(|(texel, point)| {
-                spawn_biomes.contains(&texel.biome)
-                    && SPAWN_ELEVATIONS.contains(&texel.elevation)
-                    && relief(*point) <= GENTLE
-                    && clear(point)
-                    && !self.water_in_reach(*point, reach)
-            })
-            .take(SPAWN_CANDIDATES)
-            .min_by_key(|(texel, _)| texel.rough)
-            .or_else(|| {
-                // The same with water in reach: a Planet whose temperate land is all by water.
-                spots().map(|spot| ground(&spot)).find(|(texel, point)| {
-                    spawn_biomes.contains(&texel.biome)
-                        && SPAWN_ELEVATIONS.contains(&texel.elevation)
-                        && relief(*point) <= GENTLE
-                        && clear(point)
-                })
-            })
-            .or_else(|| {
-                (spots().map(|spot| ground(&spot))).find(|(texel, point)| {
-                    land(texel, point) && relief(*point) <= GENTLE && clear(point)
-                })
-            })
-            .or_else(|| {
-                (lattice().map(|spot| ground(&spot)))
-                    .filter(|(texel, point)| land(texel, point) && clear(point))
-                    .min_by(|a, b| relief(a.1).total_cmp(&relief(b.1)))
-            })
-            .or_else(|| {
-                // Land with the least relief, caves or not: a cave is a better reason to go
-                // elsewhere than to go to a peak.
-                (lattice().map(|spot| ground(&spot)))
-                    .filter(|(texel, point)| land(texel, point))
-                    .min_by(|a, b| relief(a.1).total_cmp(&relief(b.1)))
-            })
-            .or_else(|| {
-                (lattice().map(|spot| ground(&spot))).max_by_key(|(texel, _)| texel.elevation)
-            })
-            .expect("a world map has texels")
-            .1
+    /// The Spawn of this Planet, with its facing, view, score and the fallback step that chose it.
+    pub fn spawn_info(&self) -> &Spawn {
+        self.map.spawn()
+    }
+
+    /// The unit direction along the ground the character starts facing: toward the Spawn's best
+    /// view, or the default way ahead if it has none.
+    pub fn spawn_facing(&self) -> [f64; 3] {
+        self.map.spawn().facing
     }
 
     /// The point of the ground in the direction `direction`: on the ray from the centre, at the
@@ -1688,9 +1582,21 @@ impl Planet {
     /// `ground`, a point on the ground, from the bottom of the caves under the lowest ground
     /// within `reach` to a brick over the highest (the ground rises and falls across the ring,
     /// and a tube is as far under the ground as the ground there is).
+    #[cfg(test)]
     fn clear_of_caves(&self, ground: [f64; 3], reach: i32) -> bool {
-        let up = ground.map(|c| c / distance(ground));
         let (lowest, highest) = self.heights_near(ground, reach);
+        self.clear_of_caves_with_bounds(ground, reach, lowest, highest)
+    }
+
+    /// [`Planet::clear_of_caves`] with the ring's height bounds already found.
+    fn clear_of_caves_with_bounds(
+        &self,
+        ground: [f64; 3],
+        reach: i32,
+        lowest: f64,
+        highest: f64,
+    ) -> bool {
+        let up = ground.map(|c| c / distance(ground));
         let at = |height: f64| -> [f64; 3] { up.map(|u| u * (self.shape.sea + height)) };
         self.caves.clear_of(
             at(lowest - (caves::MAX_DEPTH + 2.0 * caves::MAX_TUBE_RADIUS)),
@@ -1927,13 +1833,13 @@ impl Planet {
 
     /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is air, for
     /// certain: it is wholly above the highest ground that its box is over (from the few texels of
-    /// the world map that the box is over, as [`Planet::solid_below`] has it), and the crystals on
-    /// it where there may be some, and above the sea.
-    /// Water and ice below sea level are solid, so the box must be out of the sea, and caves only
-    /// carve, so they do not matter. `false` means that it is not known, not that there is ground:
-    /// a coarse brick over a slope reads as air where the ground pokes up half a Voxel into it,
-    /// and this is `false` for it. Most bricks are decided by a distance or two: the sky high
-    /// above the ground by one.
+    /// the world map that the box is over, as [`Planet::solid_below`] has it) and the surface of
+    /// any lake or river water over it, and above the crystals on it where there may be some,
+    /// and above the sea. Water and ice below sea level are solid, so the box must be out of the
+    /// sea, and caves only carve, so they do not matter. `false` means that it is not known, not
+    /// that there is ground: a coarse brick over a slope reads as air where the ground pokes up
+    /// half a Voxel into it, and this is `false` for it. Most bricks are decided by a distance or
+    /// two: the sky high above the ground by one.
     pub fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
         let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
         let low = coord.0.map(|c| f64::from(c) * width);
@@ -1964,7 +1870,11 @@ impl Planet {
                     }
                 })
             });
-            let (_, highest) = self.ground_range(&corners, 1.0);
+            let river = Near::build(&self.map, &corners, 1.0);
+            let bounds = self.ground_range_water(&corners, 1.0, river.as_ref());
+            // A lake's or a river's surface can sit above the ground under it, so the highest
+            // surface under the brick is the higher of the ground and the water.
+            let highest = bounds.high.max(bounds.water);
             near >= self.shape.sea + highest + reach + SLACK
         };
         // An added Formation (#297, #302) stands up to the reach of the kinds that the map allows
@@ -2753,17 +2663,9 @@ mod tests {
     }
 
     #[test]
-    fn the_spawn_is_on_gentle_temperate_land_with_air_above_it() {
-        let spawn = planet().spawn(SPAWN_REACH);
-        assert!(planet().ground_height(spawn) >= f64::from(voxels(10.0)));
-        assert!(
-            SPAWN_BIOMES.contains(
-                &biomes::table()
-                    .get(planet().map().sample(spawn).biome)
-                    .name
-                    .as_str()
-            )
-        );
+    fn the_spawn_is_on_land_with_air_above_it() {
+        let spawn = planet().spawn();
+        assert!(planet().ground_height(spawn) >= 0.0);
         let radius = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
         let voxel = |dr| planet().voxel(along(spawn, radius + dr));
         assert!(voxel(-3.0).is_some_and(|m| m != WATER));
@@ -2771,60 +2673,24 @@ mod tests {
     }
 
     #[test]
-    fn the_spawn_has_no_river_or_lake_in_reach_of_its_ring_and_the_smoothest_ground_of_the_first_few()
-     {
-        // The ring of a Spawn with a river in reach has the channels' bricks, which cost three
-        // times the rest (#293): the Spawn is clear of water wherever the map has a place that is.
+    fn a_spawn_that_used_a_safety_keeping_step_is_safe() {
         for seed in [SEED, SEED + 1, SEED + 2, SEED + 3] {
             let planet = Planet::new(WorldMap::with_radius(seed, SIZE, TEST_RADIUS));
-            let spawn = planet.spawn(SPAWN_REACH);
-            assert!(
-                !planet.water_in_reach(spawn, SPAWN_REACH),
-                "the Spawn of seed {seed} has water in reach"
-            );
-            // And it is the least rough of the first few that pass the first choice: none of
-            // them, taken in the same order, is smoother.
-            let rough_of = |direction: [f64; 3]| planet.map().sample(direction).rough;
-            let here = rough_of(spawn);
-            let map = planet.map();
-            let size = map.size();
-            let area = u64::from(size) * u64::from(size) * 6;
-            let salt = map.seed() ^ SPAWN_SALT;
-            let spawn_biomes = SPAWN_BIOMES.map(|n| biomes::table().find(n).expect("a Biome"));
-            let smoother = (0..SPAWN_TRIES)
-                .map(|k| {
-                    let at = crate::hash(salt, [k as i32, 0, 0]) % area;
-                    let (face, rest) = (at / u64::from(size).pow(2), at % u64::from(size).pow(2));
-                    (
-                        face as usize,
-                        (rest % u64::from(size)) as u32,
-                        (rest / u64::from(size)) as u32,
-                    )
-                })
-                .map(|(f, i, j)| {
-                    (
-                        map.texel(f, i, j),
-                        planet.ground_point(map.texel_direction(f, i, j)),
-                    )
-                })
-                .filter(|(texel, point)| {
-                    spawn_biomes.contains(&texel.biome)
-                        && SPAWN_ELEVATIONS.contains(&texel.elevation)
-                        && planet.clear_of_caves(*point, SPAWN_REACH)
-                        && planet.clear_of_formations(*point, SPAWN_REACH)
-                        && !planet.water_in_reach(*point, SPAWN_REACH)
-                        && {
-                            let (low, high) = planet.heights_near(*point, SPAWN_REACH);
-                            high - low <= GENTLE
-                        }
-                })
-                .take(SPAWN_CANDIDATES)
-                .filter(|(texel, _)| texel.rough < here)
-                .count();
-            assert_eq!(
-                smoother, 0,
-                "seed {seed}: a smoother place was one of the first few"
-            );
+            let spawn = planet.spawn_info();
+            if spawn.step.number() < 4 {
+                assert!(
+                    !planet.water_in_reach(spawn.point, SPAWN_REACH),
+                    "the Spawn of seed {seed} has water in reach"
+                );
+                assert!(
+                    planet.clear_of_caves(spawn.point, SPAWN_REACH),
+                    "the Spawn of seed {seed} is over a cave"
+                );
+                assert!(
+                    planet.clear_of_formations(spawn.point, SPAWN_REACH),
+                    "the Spawn of seed {seed} is under a Formation"
+                );
+            }
         }
     }
 
@@ -2835,7 +2701,7 @@ mod tests {
     #[test]
     fn the_rings_height_bounds_hold_the_ground_and_are_near_its_variation() {
         let planet = planet();
-        let mut sites = vec![planet.spawn(SPAWN_REACH)];
+        let mut sites = vec![planet.spawn()];
         // A low, a middling and a high site of the land (the test map's elevations are bytes).
         for from in [SEA_LEVEL + 2, SEA_LEVEL + 30, SEA_LEVEL + 70] {
             let direction = find(|t| (from..from + 25).contains(&t.elevation));
@@ -2953,7 +2819,7 @@ mod tests {
             let radius = crate::world_map::scaling::radius_voxels(km);
             let map = WorldMap::with_radius(SEED, size, radius);
             let planet = Planet::without_standing_kinds(map);
-            let spawn = planet.spawn(SPAWN_REACH);
+            let spawn = planet.spawn();
             let mut first = None;
             for threads in [1, 4, all] {
                 let hash = planet
@@ -2972,30 +2838,17 @@ mod tests {
     fn region() -> &'static BrickStore {
         static REGION: OnceLock<BrickStore> = OnceLock::new();
         REGION.get_or_init(|| {
-            let spawn = planet().spawn(SPAWN_REACH);
+            let spawn = planet().spawn();
             planet().region_around(spawn, SPAWN_REACH)
         })
     }
 
     #[test]
-    fn the_spawn_has_a_fallback_for_a_planet_without_gentle_temperate_land() {
-        // A reach so wide that the ground is no longer over one face of the map says nothing is
-        // gentle, and then the land that varies least is the first of it. The caves are no reason
-        // to go to the highest ground instead: with none clear of them (the clearance of a reach
-        // this wide is the whole Planet), it is the least varied land that the caves ignored.
-        let spawn = planet().spawn(1_000_000);
-        assert_eq!(spawn, planet().spawn_where(1_000_000, |_| true));
-        assert!(!planet().clear_of_caves(spawn, 1_000_000));
-        let elevation = planet().ground_height(spawn);
-        assert!(elevation >= 0.0);
-        let highest = (0..6)
-            .flat_map(|f| {
-                (0..planet().map().size())
-                    .flat_map(move |j| (0..planet().map().size()).map(move |i| (f, i, j)))
-            })
-            .map(|(f, i, j)| planet().map().texel(f, i, j).elevation_voxels())
-            .fold(f64::NEG_INFINITY, f64::max);
-        assert!(elevation < highest / 2.0, "{elevation} of {highest}");
+    fn every_map_has_a_spawn_on_land() {
+        let spawn = planet().spawn();
+        let info = planet().spawn_info();
+        assert_eq!(spawn, info.point);
+        assert!(planet().ground_height(spawn) >= 0.0);
         let radius = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
         let voxel = |dr| planet().voxel(along(spawn, radius + dr));
         assert!(voxel(-3.0).is_some_and(|m| m != WATER));
@@ -3004,7 +2857,7 @@ mod tests {
 
     #[test]
     fn the_region_around_the_spawn_holds_the_ground_and_reads_the_rest_as_the_planet() {
-        let spawn = planet().spawn(SPAWN_REACH);
+        let spawn = planet().spawn();
         let store = region();
         assert!(!store.is_empty());
         for coord in store.sorted_coords() {
@@ -3051,7 +2904,7 @@ mod tests {
     fn reading_bricks_the_region_does_not_hold_generates_nothing() {
         // Walking makes the renderer read hundreds of thousands of them at a time, around the
         // camera, so none may be worked out from the world map.
-        let spawn = planet().spawn(SPAWN_REACH);
+        let spawn = planet().spawn();
         let store = region();
         let at = along(spawn, f64::from(planet().radius())).brick().0;
         let before = BRICKS_MADE.with(|made| made.get());
@@ -3610,7 +3463,7 @@ mod tests {
     fn a_coarse_brick_far_from_the_ground_costs_no_voxels() {
         // The rings read every coarse brick of the regions that they move over, most of them sky
         // or deep rock, so those are decided by their distance from the centre alone.
-        let spawn = planet().spawn(SPAWN_REACH);
+        let spawn = planet().spawn();
         for (radius, level) in [
             (200_000.0, 1),
             (200_000.0, 5),
@@ -3655,7 +3508,7 @@ mod tests {
 
     #[test]
     fn digging_the_region_shows_in_the_coarse_bricks_over_it_and_not_the_ground_generated() {
-        let spawn = planet().spawn(SPAWN_REACH);
+        let spawn = planet().spawn();
         // A little under the ground: a Voxel of level 3 is 40 cm across and a brick at the top of
         // the ground may be air at its middle, with the detail it has at that level.
         let ground = along(spawn, distance(spawn) - 100.0).brick();
@@ -3821,7 +3674,7 @@ mod tests {
     #[test]
     fn solid_below_is_never_claimed_for_a_brick_with_air_under_it_and_holds_a_little_under_the_ground()
      {
-        let spawn = planet().spawn(SPAWN_REACH);
+        let spawn = planet().spawn();
         let ground = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
         let mut proven = 0;
         for direction in [spawn, [0.3, 0.8, 0.5], [-1.0, 0.2, -0.4], [0.1, -0.9, 0.2]] {
@@ -3965,6 +3818,40 @@ mod tests {
         assert!(proven > 100, "{proven}");
     }
 
+    /// [`air_below_is_never_claimed_for_a_brick_with_ground_or_sea_under_it`] near the lakes and
+    /// rivers, where the lines almost never go: every brick `bricks_near_water` gives at levels 0
+    /// to 3 that `air_below` proves air is air all the way down (#382 review). About 95 s on this
+    /// box in release, under two minutes; the sampled sibling below is a quicker guard.
+    #[test]
+    fn air_below_is_never_claimed_for_a_brick_near_water() {
+        let mut proven = 0;
+        for level in 0..=3 {
+            for coord in river_tests::bricks_near_water(level, 4000, 2000 + level as i32) {
+                if planet().air_below(level, coord) {
+                    proven += 1;
+                    assert_air_under(level, coord);
+                }
+            }
+        }
+        assert!(proven > 100, "{proven}");
+    }
+
+    /// The sampled sibling of [`air_below_is_never_claimed_for_a_brick_near_water`]: a few bricks
+    /// near water at every level 0 to 3, a quick guard.
+    #[test]
+    fn air_below_is_never_claimed_for_a_sampled_brick_near_water() {
+        let mut proven = 0;
+        for level in 0..=3 {
+            for coord in river_tests::bricks_near_water(level, 120, 2200 + level as i32) {
+                if planet().air_below(level, coord) {
+                    proven += 1;
+                    assert_air_under(level, coord);
+                }
+            }
+        }
+        assert!(proven > 20, "{proven}");
+    }
+
     /// [`Planet::air_below`] as it was worked out with the reach of the crystals and of the Plants
     /// first, then the ground: the one answer that the faster order must give.
     fn air_below_by_the_reach_first(planet: &Planet, level: usize, coord: BrickCoord) -> bool {
@@ -3991,7 +3878,9 @@ mod tests {
                 }
             })
         });
-        let (_, highest) = planet.ground_range(&corners, 1.0);
+        let river = Near::build(&planet.map, &corners, 1.0);
+        let bounds = planet.ground_range_water(&corners, 1.0, river.as_ref());
+        let highest = bounds.high.max(bounds.water);
         near >= planet.shape.sea + highest + reach + SLACK
     }
 
@@ -4070,7 +3959,7 @@ mod tests {
         // A cave only carves ground, so the air in it is not a reason to prove a brick air, and a
         // brick over a mouth is air below only where it is clear of the ground.
         // Around the Spawn: the caves are made as they are asked for, a few milliseconds a cube.
-        let spawn = planet().spawn(SPAWN_REACH);
+        let spawn = planet().spawn();
         let mouths =
             planet().cave_mouths(spawn.map(|c| c - 100_000.0), spawn.map(|c| c + 100_000.0));
         assert!(mouths.len() > 20, "{} mouths", mouths.len());
@@ -4099,7 +3988,7 @@ mod tests {
 
     #[test]
     fn the_planet_source_and_the_store_say_what_the_planet_does_about_air_below() {
-        let spawn = planet().spawn(SPAWN_REACH);
+        let spawn = planet().spawn();
         let crust = planet().crust_around(spawn, SPAWN_REACH, 3);
         let radius = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
         for (dr, level) in [(4000.0, 0), (4000.0, 2), (-500.0, 0), (20.0, 1)] {
@@ -4119,7 +4008,7 @@ mod tests {
 
     #[test]
     fn the_crust_around_the_spawn_is_the_region_with_the_planet_for_a_source() {
-        let spawn = planet().spawn(SPAWN_REACH);
+        let spawn = planet().spawn();
         let crust = planet().crust_around(spawn, SPAWN_REACH, 3);
         assert_eq!(crust.content_hash(), region().content_hash());
         // Under the ring and beside it, a brick reads as the Planet's own.
@@ -4136,7 +4025,7 @@ mod tests {
     #[test]
     fn the_crust_coords_are_the_bricks_the_ring_asks_for_and_the_ring_keeps_those_that_are_not_air()
     {
-        let spawn = planet().spawn(SPAWN_REACH);
+        let spawn = planet().spawn();
         let coords = planet().crust_coords(spawn, SPAWN_REACH);
         // No brick twice, in the order of the pieces (a column at a time, `z` fastest).
         assert!(coords.windows(2).all(|w| w[0].0 < w[1].0), "x, y, z order");
@@ -4323,7 +4212,7 @@ mod tests {
     #[ignore = "slow: every Voxel of 33,000 bricks"]
     fn a_ball_of_bricks_around_the_spawn_is_its_voxels() {
         let planet = planet();
-        let spawn = planet.spawn(SPAWN_REACH);
+        let spawn = planet.spawn();
         let centre = VoxelCoord(spawn.map(|c| c.floor() as i32)).brick();
         for x in -20..=20 {
             for y in -20..=20 {
@@ -4352,7 +4241,7 @@ mod tests {
     /// out Voxel by Voxel.
     #[test]
     fn the_bounds_on_the_ground_over_a_brick_hold_and_are_tight() {
-        let spawn = planet().spawn(SPAWN_REACH);
+        let spawn = planet().spawn();
         let up = spawn.map(|c| c / distance(spawn));
         let axis = (0..3)
             .max_by(|&a, &b| up[a].abs().total_cmp(&up[b].abs()))

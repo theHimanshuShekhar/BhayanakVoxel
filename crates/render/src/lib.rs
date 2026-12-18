@@ -71,7 +71,8 @@ pub use offscreen::{
 pub use post::{NormalBias, Stages, ToneCurve};
 pub use profiler::Profiler;
 pub use scene::{
-    Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneUpdate, UploadCost,
+    Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneMemory, SceneUpdate,
+    UploadCost,
 };
 pub use sun::Sun;
 pub use timing::Timings;

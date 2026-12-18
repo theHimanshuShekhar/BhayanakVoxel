@@ -14,6 +14,8 @@
 //! * `--seed N`: the world map's seed (default the client's).
 //! * `--stride K`: generate every K-th brick of each set, for a quick look (default 1: the whole
 //!   set, which is the figure that is gated; the count printed is of the bricks made).
+//! * `--sets A,B`: measure only the named sets (e.g. `--sets spawn ring,river,spawn 11,...`),
+//!   in the order given; default all of them.
 //! * `--json PATH`: also write the figures to a file, for a PR to paste.
 //! * `--cover-density D`: the share of the ground cover's candidates that the Planet keeps (default 1,
 //!   all of them; 0 is the Planet as it was before #273, which is the baseline of a ticket's figure).
@@ -48,6 +50,10 @@
 //!    no river or lake: the ring of ground cover, which only a generator with it has in it. A
 //!    meadow has the densest cover (grass, flowers and bushes) and few trees.
 //!
+//! 9. **the Spawn's coarse levels 11 to 17** (#334 item 3): the 27 bricks in the 3 by 3 by 3 block
+//!    round the brick holding the Spawn, at each level (`Planet::coarse_brick`), which is the
+//!    coarse work the client does at start-up around the Spawn.
+//!
 //! The others are fixed by the map and not gated (spec, "Decided with the owner"
 //! 8). A build ticket that makes a cost depend on where the ring is reads them all.
 //!
@@ -58,7 +64,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use brick_store::{BrickCoord, VOXELS_PER_METRE, VoxelCoord};
+use brick_store::{BRICK_SIZE, BrickCoord, VOXELS_PER_METRE, VoxelCoord};
 use planet_gen::planet::Planet;
 use planet_gen::world_map::cache;
 use planet_gen::world_map::{NO_LAKE, Relief, SEA_LEVEL, WorldMap, scaling};
@@ -82,6 +88,7 @@ struct Options {
     radius_km: u32,
     stride: usize,
     json: Option<PathBuf>,
+    sets: Option<Vec<String>>,
     cache: bool,
     cover_density: f64,
 }
@@ -98,6 +105,7 @@ fn parse() -> Options {
         stride: 1,
         json: None,
         cache: true,
+        sets: None,
         cover_density: 1.0,
     };
     let mut args = std::env::args().skip(1);
@@ -120,6 +128,16 @@ fn parse() -> Options {
             }
             "--stride" => options.stride = value("--stride").parse().expect("--stride K"),
             "--json" => options.json = Some(value("--json").into()),
+            "--sets" => {
+                options.sets = Some(
+                    value("--sets")
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                )
+            }
             "--no-cache" => options.cache = false,
             "--cover-density" => {
                 options.cover_density = value("--cover-density")
@@ -223,16 +241,26 @@ fn measure(
     all: Vec<BrickCoord>,
     runs: usize,
     stride: usize,
+    level: usize,
 ) -> Measured {
     let length = at.iter().map(|c| c * c).sum::<f64>().sqrt();
     let height_m = (length - planet.sea_radius()) / VOXELS_PER_METRE;
-    let coords: Vec<_> = all.iter().copied().step_by(stride).collect();
+    // The coarse sets are only 27 bricks: measure all of them, not a stride's sample.
+    let step = if level == 0 { stride } else { 1 };
+    let coords: Vec<_> = all.iter().copied().step_by(step).collect();
+    let make = |coord: BrickCoord| {
+        if level == 0 {
+            planet.brick(coord)
+        } else {
+            planet.coarse_brick(level, coord)
+        }
+    };
     let mut micros = Vec::with_capacity(runs);
     let mut cpu = Vec::new();
     for run in 0..runs {
         let (started, cpu_started) = (Instant::now(), cpu_seconds());
         for &coord in &coords {
-            std::hint::black_box(planet.brick(coord));
+            std::hint::black_box(make(coord));
         }
         let took = started.elapsed().as_secs_f64() * 1e6;
         micros.push(took / coords.len() as f64);
@@ -251,7 +279,7 @@ fn measure(
         .map(|_| {
             let started = Instant::now();
             for &coord in &coords {
-                std::hint::black_box(planet.water_near(0, coord));
+                std::hint::black_box(planet.water_near(level, coord));
             }
             started.elapsed().as_secs_f64() * 1e6 / coords.len() as f64
         })
@@ -260,7 +288,7 @@ fn measure(
     let (wet, dry): (Vec<_>, Vec<_>) = coords
         .iter()
         .copied()
-        .partition(|&coord| planet.water_near(0, coord));
+        .partition(|&coord| planet.water_near(level, coord));
     let each = |set: &[brick_store::BrickCoord]| {
         if set.is_empty() {
             return f64::NAN;
@@ -269,7 +297,7 @@ fn measure(
             .map(|_| {
                 let started = Instant::now();
                 for &coord in set {
-                    std::hint::black_box(planet.brick(coord));
+                    std::hint::black_box(make(coord));
                 }
                 started.elapsed().as_secs_f64() * 1e6 / set.len() as f64
             })
@@ -279,16 +307,16 @@ fn measure(
     };
     let water_micros = (each(&wet), each(&dry));
     // The side table's entry of each brick, over the bricks made once (not timed).
-    let made: Vec<_> = coords.iter().map(|&c| (c, planet.brick(c))).collect();
+    let made: Vec<_> = coords.iter().map(|&c| (c, make(c))).collect();
     let entries = made
         .iter()
-        .filter(|(c, b)| planet.water_entry(0, *c, b).is_some())
+        .filter(|(c, b)| planet.water_entry(level, *c, b).is_some())
         .count();
     let mut entry_times: Vec<f64> = (0..runs)
         .map(|_| {
             let started = Instant::now();
             for (coord, brick) in &made {
-                std::hint::black_box(planet.water_entry(0, *coord, brick));
+                std::hint::black_box(planet.water_entry(level, *coord, brick));
             }
             started.elapsed().as_secs_f64() * 1e6 / made.len() as f64
         })
@@ -297,7 +325,7 @@ fn measure(
     drop(made);
     let before = planet_gen::planet::bricks_worked_out();
     for &coord in &coords {
-        std::hint::black_box(planet.brick(coord));
+        std::hint::black_box(make(coord));
     }
     let worked_out = planet_gen::planet::bricks_worked_out() - before;
     Measured {
@@ -310,7 +338,7 @@ fn measure(
         water_micros,
         near_water: coords
             .iter()
-            .filter(|&&coord| planet.water_near(0, coord))
+            .filter(|&&coord| planet.water_near(level, coord))
             .count(),
         micros,
         entry_micros: entry_times[entry_times.len() / 2],
@@ -481,6 +509,21 @@ fn steep_ground(planet: &Planet) -> ([f64; 3], Vec<BrickCoord>) {
     (first, ring)
 }
 
+/// The 27 bricks in the 3 by 3 by 3 block around the brick holding `spawn` at `level`.
+fn spawn_coarse(spawn: [f64; 3], level: usize) -> Vec<BrickCoord> {
+    let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+    let base = BrickCoord(spawn.map(|c| (c / width).floor() as i32));
+    let mut out = Vec::new();
+    for x in -1..=1 {
+        for y in -1..=1 {
+            for z in -1..=1 {
+                out.push(BrickCoord([base.0[0] + x, base.0[1] + y, base.0[2] + z]));
+            }
+        }
+    }
+    out
+}
+
 fn main() {
     let options = parse();
     let started = Instant::now();
@@ -522,53 +565,72 @@ fn main() {
     );
     let [highest, coast, river, border, forest, meadow] = fixed_places(&map);
     let planet = Planet::new(map).with_cover_density(options.cover_density);
-    let spawn = planet.spawn(options.reach);
+    let spawn = planet.spawn();
     {
         // Where the Spawn is, so that a change of its rule shows in the figures (#293, #397).
         let (face, i, j) = planet.map().locate(spawn);
         let texel = planet.map().texel(face, i, j);
         let length = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let info = planet.spawn_info();
         println!(
-            "spawn: face {face} texel [{i}, {j}], direction ({:.4}, {:.4}, {:.4}), {:.1} m up, {}, rough {}",
+            "spawn: face {face} texel [{i}, {j}], direction ({:.4}, {:.4}, {:.4}), {:.1} m up, {}, rough {}, {}, score {}, view {:?}",
             spawn[0] / length,
             spawn[1] / length,
             spawn[2] / length,
             f64::from(texel.elevation)
                 / f64::from(planet_gen::world_map::ELEVATION_UNITS_PER_METRE),
             planet_gen::biomes::table().get(texel.biome).name,
-            texel.rough
+            texel.rough,
+            info.step,
+            info.score,
+            info.view
         );
     }
     let (steep_at, steep_bricks) = steep_ground(&planet);
     let ring = |at| planet.crust_coords(at, options.reach);
-    let places = [
-        ("spawn ring", spawn, ring(spawn)),
+    let mut places = vec![
+        ("spawn ring", spawn, ring(spawn), 0),
         {
             let at = ground_of(&planet, highest.0, highest.1, highest.2);
-            ("range", at, ring(at))
+            ("range", at, ring(at), 0)
         },
         {
             let at = ground_of(&planet, coast.0, coast.1, coast.2);
-            ("coast", at, ring(at))
+            ("coast", at, ring(at), 0)
         },
         {
             let at = ground_of(&planet, river.0, river.1, river.2);
-            ("river", at, ring(at))
+            ("river", at, ring(at), 0)
         },
         {
             let at = between(&planet, border.0, border.1, border.2);
-            ("border", at, ring(at))
+            ("border", at, ring(at), 0)
         },
         {
             let at = ground_of(&planet, forest.0, forest.1, forest.2);
-            ("forest", at, ring(at))
+            ("forest", at, ring(at), 0)
         },
         {
             let at = ground_of(&planet, meadow.0, meadow.1, meadow.2);
-            ("meadow", at, ring(at))
+            ("meadow", at, ring(at), 0)
         },
-        ("steep", steep_at, steep_bricks),
+        ("steep", steep_at, steep_bricks, 0),
     ];
+    let spawn_names = [
+        "spawn 11", "spawn 12", "spawn 13", "spawn 14", "spawn 15", "spawn 16", "spawn 17",
+    ];
+    for (level, name) in (11..=17).zip(spawn_names) {
+        places.push((name, spawn, spawn_coarse(spawn, level), level));
+    }
+    if let Some(only) = &options.sets {
+        for name in only {
+            assert!(
+                places.iter().any(|(n, ..)| n == name),
+                "`--sets` names an unknown set `{name}`"
+            );
+        }
+        places.retain(|(name, ..)| only.iter().any(|s| s == name));
+    }
     println!(
         "generating on one thread, {} runs of each set, ring of {} m{}",
         options.runs,
@@ -581,7 +643,17 @@ fn main() {
     );
     let measured: Vec<Measured> = places
         .into_iter()
-        .map(|(name, at, coords)| measure(&planet, name, at, coords, options.runs, options.stride))
+        .map(|(name, at, coords, level)| {
+            measure(
+                &planet,
+                name,
+                at,
+                coords,
+                options.runs,
+                options.stride,
+                level,
+            )
+        })
         .collect();
     println!();
     println!(

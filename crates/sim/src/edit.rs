@@ -357,24 +357,23 @@ pub fn write_plan_from(
     let mut undo = Undo::default();
     for change in plan.bricks() {
         let coord = change.coord;
-        match store.brick_mut(coord) {
-            Some(brick) => {
-                let before = brick.clone();
-                write_brick(brick, change);
-                undo.bricks.push((coord, Some(before)));
-            }
-            None => {
-                let mut brick = implied_brick(store, ground, cache.as_deref_mut(), coord);
-                // A brick that is air is held only once something is put in it, so that one that
-                // is dug out of the core stays held as air and a dig of air holds nothing.
-                let holds = !brick.is_air() || !change.filled.is_empty();
-                write_brick(&mut brick, change);
-                if holds {
-                    store.insert(coord, brick);
-                }
-                undo.bricks.push((coord, None));
-            }
+        if let Some(before) = store.change_brick(coord, |brick| {
+            let before = brick.clone();
+            write_brick(brick, change);
+            before
+        }) {
+            undo.bricks.push((coord, Some(before)));
+            continue;
         }
+        let mut brick = implied_brick(store, ground, cache.as_deref_mut(), coord);
+        // A brick that is air is held only once something is put in it, so that one that
+        // is dug out of the core stays held as air and a dig of air holds nothing.
+        let holds = !brick.is_air() || !change.filled.is_empty();
+        write_brick(&mut brick, change);
+        if holds {
+            store.insert(coord, brick);
+        }
+        undo.bricks.push((coord, None));
     }
     undo
 }
@@ -1295,7 +1294,7 @@ mod tests {
         use planet_gen::world_map::WorldMap;
 
         let planet = Planet::new(WorldMap::for_tests(0xB4A7_A9AC));
-        let ground = planet.spawn(100);
+        let ground = planet.spawn();
         let length = ground.iter().map(|c| c * c).sum::<f64>().sqrt();
         let up = ground.map(|c| c / length);
         let (ahead, _) = tangents(up);
@@ -1385,7 +1384,7 @@ mod tests {
         use planet_gen::world_map::WorldMap;
 
         let planet = Planet::new(WorldMap::for_tests(0xB4A7_A9AC));
-        let ground = planet.spawn(100);
+        let ground = planet.spawn();
         let length = ground.iter().map(|c| c * c).sum::<f64>().sqrt();
         let up = ground.map(|c| c / length);
         let (ahead, _) = tangents(up);

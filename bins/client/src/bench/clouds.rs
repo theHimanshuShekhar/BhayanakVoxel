@@ -121,7 +121,7 @@ pub const CASES: [Case; 7] = [
 
 /// The Planet's sea level and the Weather it has, for a case: the Weather is the override with the
 /// time held at 0.
-fn weather_of(case: &Case) -> Weather {
+pub(crate) fn weather_of(case: &Case) -> Weather {
     let w = WeatherOverride::new(case.regime);
     Weather::Override(w.with_cover(case.cover.unwrap_or(case.regime.default_cover())))
 }

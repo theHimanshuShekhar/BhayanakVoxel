@@ -274,6 +274,26 @@ pub const SHOTS: [Shot; 8] = [
                 at: [1755538, -802033, -526823],
                 face: [0, 1, 0],
             },
+            Place {
+                stamp: Stamp::Crystal(Hue::Amber),
+                at: [-400742, 4206672, -4817167],
+                face: [0, 0, -1],
+            },
+            Place {
+                stamp: Stamp::Crystal(Hue::Amber),
+                at: [-400689, 4206658, -4817194],
+                face: [0, 1, 0],
+            },
+            Place {
+                stamp: Stamp::Crystal(Hue::Red),
+                at: [-400806, 4206691, -4817182],
+                face: [0, 0, -1],
+            },
+            Place {
+                stamp: Stamp::Crystal(Hue::Red),
+                at: [-400695, 4206656, -4817279],
+                face: [0, 0, 1],
+            },
         ],
         cave: Some(CavePalette {
             dominant: Hue::Magenta,

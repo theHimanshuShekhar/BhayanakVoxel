@@ -46,7 +46,7 @@ fn main() {
     let steep = slopes.iter().filter(|&&s| s > 0.6).count() as f64 / slopes.len() as f64;
     let hash = map.content_hash();
     let planet = Planet::new(map);
-    let spawn = planet.spawn(100);
+    let spawn = planet.spawn();
     let len = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
     let up = spawn.map(|c| c / len);
     let lat = up[1].clamp(-1.0, 1.0).asin().to_degrees();

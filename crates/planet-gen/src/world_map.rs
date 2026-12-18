@@ -40,6 +40,7 @@
 //! must bump [`GENERATOR_VERSION`](crate::GENERATOR_VERSION), which also keys the map's cache on
 //! disk (with saves), and update the golden hash in `tests/golden.rs`.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use brick_store::VOXELS_PER_METRE;
@@ -47,6 +48,7 @@ use machine::{par_chunks, par_fill};
 
 pub mod cache;
 pub mod climate;
+pub mod climate_grid;
 pub mod drama;
 mod erosion;
 mod grid;
@@ -57,12 +59,15 @@ pub mod scaling;
 pub use scaling::{MAX_RADIUS_KM, MIN_RADIUS_KM, Scaling};
 
 pub use crate::biomes::BiomeId;
+pub use crate::planet::spawn::{Spawn, SpawnStep, View};
+pub use climate_grid::{ClimateCell, ClimateGrid, ClimateGridPlan};
 pub use drama::Strength;
 pub use erosion::{Change, ErosionMode, StreamParts};
 pub use routing::{NO_LAKE, NO_RECEIVER};
 
 use super::value_noise;
 use crate::biomes;
+use crate::planet::Planet;
 
 /// Elevations in the map's texels are whole numbers of this many to the metre: 25 cm, whatever
 /// the size of a Voxel (#287; it was 10 cm). An `i16` holds 8.19 km of them, enough for the 8 km
@@ -612,10 +617,28 @@ pub struct BuildTimes {
     pub climate: Duration,
     /// Climate, Biome, allowances and roughness of every texel.
     pub texels: Duration,
+    /// Baking the coarse Climate grid that the Weather is worked out from (#320, #321).
+    pub climate_grid: Duration,
+    /// The Spawn search (#262): the tries, their scoring and the line-of-sight tests.
+    pub spawn: Duration,
     /// The whole build.
     pub total: Duration,
     /// The threads it was run on at the most.
     pub threads: usize,
+}
+
+/// The memory a [`WorldMap`] takes, in bytes: the texels and the derived water bitmasks it keeps
+/// (its in-memory cache).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MapMemory {
+    pub texels: u64,
+    pub cache: u64,
+}
+
+impl MapMemory {
+    pub fn total(&self) -> u64 {
+        self.texels + self.cache
+    }
 }
 
 /// The world map of one seed. See the module documentation.
@@ -649,6 +672,11 @@ pub struct WorldMap {
     /// The texels a river runs through: every texel that drains enough to start one, and every
     /// texel downstream of one along the receivers to the sea (derived, not stored, not hashed).
     river: Vec<u64>,
+    /// The Climate grid baked with the map (#320, #321): what the Weather is worked out from.
+    climate: ClimateGrid,
+    /// The Spawn (#262): chosen from the seed and the map's texels, kept on the map and in its
+    /// cache file. Not part of [`WorldMap::content_hash`], which is of the texels.
+    spawn: Spawn,
 }
 
 /// A number no other map of this process has had.
@@ -703,6 +731,28 @@ impl WorldMap {
             threads,
             ErosionMode::DEFAULT,
             drama::current(),
+            ClimateGridPlan::for_radius(radius),
+        )
+    }
+
+    /// [`WorldMap::with_threads`] with the Climate grid's extent pinned to `plan`: for the tests
+    /// and tools that hold the grid to a fixed size (the 2 km grid is the default for every
+    /// machine, #320, #321).
+    pub fn with_climate_plan(
+        seed: u64,
+        size: u32,
+        radius: i32,
+        threads: usize,
+        plan: ClimateGridPlan,
+    ) -> (WorldMap, BuildTimes) {
+        Self::generate_on(
+            seed,
+            size,
+            radius,
+            threads,
+            ErosionMode::DEFAULT,
+            drama::current(),
+            plan,
         )
     }
 
@@ -717,7 +767,15 @@ impl WorldMap {
         threads: usize,
         strength: Strength,
     ) -> (WorldMap, BuildTimes) {
-        Self::generate_on(seed, size, radius, threads, ErosionMode::DEFAULT, strength)
+        Self::generate_on(
+            seed,
+            size,
+            radius,
+            threads,
+            ErosionMode::DEFAULT,
+            strength,
+            ClimateGridPlan::for_radius(radius),
+        )
     }
 
     /// [`WorldMap::with_threads`] with another way to run the stream-power erosion (#291): for
@@ -729,7 +787,15 @@ impl WorldMap {
         threads: usize,
         mode: ErosionMode,
     ) -> (WorldMap, BuildTimes) {
-        Self::generate_on(seed, size, radius, threads, mode, drama::current())
+        Self::generate_on(
+            seed,
+            size,
+            radius,
+            threads,
+            mode,
+            drama::current(),
+            ClimateGridPlan::for_radius(radius),
+        )
     }
 
     fn generate_on(
@@ -739,6 +805,7 @@ impl WorldMap {
         threads: usize,
         mode: ErosionMode,
         strength: Strength,
+        climate_plan: ClimateGridPlan,
     ) -> (WorldMap, BuildTimes) {
         assert!(size > 0, "a world map needs at least one texel");
         assert!(
@@ -799,7 +866,7 @@ impl WorldMap {
         lap();
         // The Climate runs once, on the land that is left (#293): the winds' moisture on a grid
         // of the sphere, then every texel's temperature, moisture and Biome.
-        let wind = climate::Grid::build(&eroded, size, threads, scaling_now.climate);
+        let wind = climate::Grid::build(&eroded, size, radius, threads, scaling_now.climate);
         let climate_took = lap();
         let biomes = biomes::table();
         let mut texels = vec![blank; count];
@@ -852,20 +919,10 @@ impl WorldMap {
                 lake: routed.lake[index],
             }
         });
-        let times = BuildTimes {
-            plates: shaped.plates,
-            shape: shaped.shape,
-            normalise: shaped.normalise,
-            stream: stream_took,
-            stream_parts,
-            erode: erode_took,
-            lakes: routed.lakes,
-            drainage: routed.drainage_took,
-            climate: climate_took,
-            texels: lap(),
-            total: started.elapsed(),
-            threads,
-        };
+        let texels_took = lap();
+        let climate_cells = ClimateGrid::bake(&texels, size, &wind, climate_plan, threads);
+        let climate_grid_took = lap();
+        drop(wind);
         let (river, wet) = derived_water(size, radius, &texels, threads);
         let map = WorldMap {
             uid: next_uid(),
@@ -878,6 +935,27 @@ impl WorldMap {
             river,
             wet,
             texels,
+            climate: climate_cells,
+            spawn: Spawn::placeholder(),
+        };
+        let spawn_started = Instant::now();
+        let map = install_spawn(map, threads);
+        let spawn_took = spawn_started.elapsed();
+        let times = BuildTimes {
+            plates: shaped.plates,
+            shape: shaped.shape,
+            normalise: shaped.normalise,
+            stream: stream_took,
+            stream_parts,
+            erode: erode_took,
+            lakes: routed.lakes,
+            drainage: routed.drainage_took,
+            climate: climate_took,
+            texels: texels_took,
+            climate_grid: climate_grid_took,
+            spawn: spawn_took,
+            total: started.elapsed(),
+            threads,
         };
         (map, times)
     }
@@ -908,7 +986,9 @@ impl WorldMap {
             f64::from(relief.peak) / f64::from(PEAK),
             f64::from(relief.trench) / f64::from(TRENCH),
         );
-        self
+        // A stretched map picks its own Spawn from the stretched ground (#242, #262): the Spawn
+        // search reads heights, and the bench's relief hook changes them.
+        install_spawn(self, machine::threads())
     }
 
     /// The preset of the relief's drama this map was built with (#383).
@@ -921,6 +1001,18 @@ impl WorldMap {
         self.relief
     }
 
+    /// The Spawn of this map (#262): where it is, its facing and view, its score and its fallback
+    /// step. Kept in the map's cache file.
+    pub fn spawn(&self) -> &Spawn {
+        &self.spawn
+    }
+
+    /// The directions of the active volcanoes on this map (none until #299), for the Spawn's
+    /// 30 km clearance rule.
+    pub fn active_volcanoes(&self) -> &[[f64; 3]] {
+        &[]
+    }
+
     /// The seed the map was made from, which per-brick generation draws its own randomness from
     /// (it is not part of [`WorldMap::content_hash`]: the texels are).
     pub fn seed(&self) -> u64 {
@@ -930,6 +1022,21 @@ impl WorldMap {
     /// Texels along one face's edge.
     pub fn size(&self) -> u32 {
         self.size
+    }
+
+    /// The memory the map takes: its texels and the bitmasks derived from them (the wet and river
+    /// caches).
+    pub fn memory_bytes(&self) -> MapMemory {
+        MapMemory {
+            texels: (self.texels.capacity() * std::mem::size_of::<Texel>()) as u64,
+            cache: ((self.wet.capacity() + self.river.capacity()) * std::mem::size_of::<u64>())
+                as u64,
+        }
+    }
+
+    /// The coarse Climate grid baked with this map (#320, #321).
+    pub fn climate_grid(&self) -> &ClimateGrid {
+        &self.climate
     }
 
     /// The distance of sea level from the Planet's centre, in Voxels.
@@ -1543,7 +1650,8 @@ impl WorldMap {
             }
     }
 
-    /// FNV-1a hash of the size and every texel, face by face, row by row.
+    /// FNV-1a hash of the size and every texel, face by face, row by row. The Spawn is not in it
+    /// (the cache file keeps it beside the texels, and `golden_spawn` holds it).
     pub fn content_hash(&self) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         let texels = self.texels.iter().flat_map(|texel| {
@@ -1576,6 +1684,23 @@ impl WorldMap {
     }
 }
 
+/// Runs the Spawn search (#262) on `map` and stores the result in it. The search needs a Planet
+/// for its detail and caves; the temporary one is dropped before the map is unwrapped, so the map
+/// keeps its one owner.
+fn install_spawn(mut map: WorldMap, threads: usize) -> WorldMap {
+    map.spawn = Spawn::placeholder();
+    let shared = Arc::new(map);
+    let spawn = {
+        let planet = Planet::from_shared_map(Arc::clone(&shared));
+        crate::planet::spawn::find(&planet, threads)
+    };
+    let mut map = Arc::try_unwrap(shared)
+        .ok()
+        .expect("the temporary Planet was the map's only other owner");
+    map.spawn = spawn;
+    map
+}
+
 /// Splits a texel's index into (face, i, j).
 fn split(size: u32, index: usize) -> (usize, u32, u32) {
     let size = size as usize;
@@ -1604,6 +1729,12 @@ fn unwarp(a: f64) -> f64 {
 /// The cube coordinate in `[-1, 1]` of the centre of texel `k` along an axis.
 fn coordinate(size: u32, k: u32) -> f64 {
     f64::from(2 * k + 1) / f64::from(size) - 1.0
+}
+
+/// The unit direction of the centre of cell `(i, j)` of `face` of a cube-sphere grid of `size`
+/// cells a face: the Weather's coarse Planet map uses the same unwarped grid as the world map.
+pub(crate) fn cube_direction(size: u32, face: usize, i: u32, j: u32) -> [f64; 3] {
+    centre(size, face, i, j)
 }
 
 /// The point of the unit sphere at the centre of a texel.
@@ -2909,7 +3040,7 @@ mod tests {
     fn the_climate_is_the_same_at_1_4_and_all_threads() {
         let heights: Vec<i16> = all_texels(map()).map(|(.., t)| t.elevation).collect();
         let sum = |threads: usize| {
-            let grid = climate::Grid::build(&heights, SIZE, threads, 1.0);
+            let grid = climate::Grid::build(&heights, SIZE, TEST_RADIUS, threads, 1.0);
             let (rows, cols) = grid.shape();
             // Every cell's moisture, bit for bit.
             (0..rows * cols)
@@ -3114,6 +3245,42 @@ mod tests {
         let weights = area_weights(SIZE, 4);
         let (min, max) = (weights.iter().min().unwrap(), weights.iter().max().unwrap());
         assert!(f64::from(*max) / f64::from(*min) < 2.2, "{min} {max}");
+    }
+
+    #[test]
+    fn the_spawn_falls_back_step_by_step_and_always_exists() {
+        // Every land texel forced to the Range family at 100 m: no valley or plains land is
+        // in the height band, so step 2 (no Biome) is used and the Spawn is still on land.
+        let mut map = WorldMap::with_radius(SEED, 64, TEST_RADIUS);
+        for texel in &mut map.texels {
+            if texel.elevation >= SEA_LEVEL {
+                texel.family = Family::Range;
+                texel.elevation = units(100.0) as i16;
+            }
+        }
+        let map = install_spawn(map, 4);
+        assert_eq!(map.spawn().step, SpawnStep::NoBiome);
+        assert!(map.elevation_at(map.spawn().direction) >= 0.0);
+
+        // Every land texel at 500 m, above the height band: step 3 (no height band), on land.
+        let mut map = WorldMap::with_radius(SEED, 64, TEST_RADIUS);
+        for texel in &mut map.texels {
+            if texel.elevation >= SEA_LEVEL {
+                texel.elevation = units(500.0) as i16;
+            }
+        }
+        let map = install_spawn(map, 4);
+        assert_eq!(map.spawn().step, SpawnStep::NoHeight);
+        assert!(map.elevation_at(map.spawn().direction) >= 0.0);
+
+        // A map with no land at all: the highest ground (step 5).
+        let mut map = WorldMap::with_radius(SEED, 64, TEST_RADIUS);
+        for texel in &mut map.texels {
+            texel.elevation = -units(100.0) as i16;
+        }
+        let map = install_spawn(map, 4);
+        assert_eq!(map.spawn().step, SpawnStep::Highest);
+        assert!(map.spawn().direction.iter().all(|c| c.is_finite()));
     }
 
     #[test]

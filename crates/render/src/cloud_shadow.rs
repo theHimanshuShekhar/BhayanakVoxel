@@ -310,6 +310,9 @@ pub struct FillSchedule {
     complete: bool,
     /// Half sides in place of the plan's, for tests (see [`Geometry::with_halves`]).
     halves: Option<[f32; MAX_CASCADES]>,
+    /// The next step fills the whole generation and reads it in the same frame (see
+    /// [`FillSchedule::reset_whole`]).
+    whole: bool,
 }
 
 impl FillSchedule {
@@ -324,6 +327,14 @@ impl FillSchedule {
             halves: self.halves,
             ..Self::default()
         };
+    }
+
+    /// Forgets every generation and has the next frame fill a whole one and read it at once (the
+    /// map is filled before the lit image reads it, in the frame's own commands): a frame after
+    /// this one is of its own time and place, and of no frames before it.
+    pub fn reset_whole(&mut self) {
+        self.reset();
+        self.whole = true;
     }
 
     /// Has the next generations' cascades cover `halves` (metres, half a side) in place of the
@@ -344,7 +355,9 @@ impl FillSchedule {
             .plan
             .is_none_or(|p| (p.size, p.cascades) != (plan.size, plan.cascades))
         {
+            let whole = self.whole;
             self.reset();
+            self.whole = whole;
         }
         self.plan = Some(plan);
         if self.complete {
@@ -357,6 +370,17 @@ impl FillSchedule {
             Some(halves) => Geometry::with_halves(&plan, halves, camera, light),
             None => Geometry::new(&plan, camera, light),
         });
+        if std::mem::take(&mut self.whole) {
+            // The whole generation in this frame, read in it (the fill's pass comes before the reads).
+            self.row = plan.total_rows();
+            self.complete = true;
+            return FillStep {
+                rows: 0..plan.total_rows(),
+                building,
+                build_slot: self.build_slot,
+                live: Some((building, self.build_slot)),
+            };
+        }
         let start = self.row;
         let end = (start + plan.rows_per_frame()).min(plan.total_rows());
         self.row = end;
@@ -527,6 +551,33 @@ mod tests {
             assert!(frames < 100);
         }
         assert_eq!(frames, plan.total_rows().div_ceil(plan.rows_per_frame()));
+    }
+
+    #[test]
+    fn after_a_whole_reset_the_first_step_fills_every_row_and_reads_what_it_filled() {
+        let plan = ShadowPlan::FLOOR;
+        let (at, light) = ([0.0, 320_000.0, 0.0], [0.3, 0.8, 0.5]);
+        let mut schedule = FillSchedule::new();
+        // Some frames of an old generation first.
+        for _ in 0..3 {
+            schedule.step(plan, at, light);
+        }
+        schedule.reset_whole();
+        let first = schedule.step(plan, at, light);
+        assert_eq!(first.rows, 0..plan.total_rows());
+        assert_eq!(first.live, Some((first.building, first.build_slot)));
+        // The next frames go on as ever: the generation just filled is read, the other is begun.
+        let second = schedule.step(plan, at, light);
+        assert_eq!(second.live.map(|(_, slot)| slot), Some(first.build_slot));
+        assert_ne!(second.build_slot, first.build_slot);
+        assert_eq!(second.rows.start, 0);
+        assert!(second.rows.end < plan.total_rows());
+        // And the whole fill is once.
+        let mut again = FillSchedule::new();
+        again.reset_whole();
+        again.step(plan, at, light);
+        again.step(plan, at, light);
+        assert!(again.step(plan, at, light).rows.end < plan.total_rows());
     }
 
     #[test]
