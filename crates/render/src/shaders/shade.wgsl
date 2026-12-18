@@ -340,7 +340,7 @@ fn traced_mirror(ray: Ray, hit: Hit, surface: WaterSurface, uv: vec2<f32>, pixel
     // A water mirror that finds its own staircase step traces past it, so a cliff or a fall behind
     // the step still shows (#386).
     // lighting: Water
-    let traced = trace_past_stairs(start, hit, GI_REACH);
+    let traced = trace_past_stairs(start, hit, frame.gi_reach.x);
     var mirror = traced.ray;
     let landed = traced.hit;
     if !landed.hit {

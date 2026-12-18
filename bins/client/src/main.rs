@@ -6,6 +6,7 @@ mod dig;
 mod editor;
 mod fly;
 mod ghost;
+pub(crate) mod gi_reach;
 mod growth;
 mod loader;
 mod mapbuild;
@@ -2222,6 +2223,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     // `--profile low-end`, `--threads N` and the rest of the machine's overrides (#264), before
     // anything reads the machine.
     let args = machine::take_flags(std::env::args().skip(1).collect())?;
+    // `--gi-reach` pins Primary's bounce reach for any command (#406). Subcommands also parse it
+    // themselves for their own tests and direct use.
+    let (args, gi_reach) = gi_reach::take(args)?;
+    render::set_process_gi_reach(gi_reach);
     // A constrained profile holds the whole process to its threads' processors, so that the frame
     // thread, the scene thread, the simulation and the driver's threads share them too.
     let pinning = machine::pin_to_profile();

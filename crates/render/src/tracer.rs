@@ -19,6 +19,7 @@ use crate::daylight::{MOON_DISC, Night};
 use crate::debug_view::DebugView;
 use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
 use crate::emitters::{Applied, EmitterIndex, Emitters, emissive_materials};
+use crate::gi::GiReach;
 use crate::gpu_materials;
 use crate::look::{Look, LookUniform};
 use crate::paging::ScenePaging;
@@ -363,6 +364,43 @@ struct FrameUniform {
     /// The water tier's number of wave layers, its reflection mode (0 the sky's tables, 1 traced),
     /// its see-through depth D in metres (the bits of an f32), then one unused.
     water_tier: [u32; 4],
+    /// How far Primary's bounce rays look, in Voxels (see [`GiReach`]), then three unused.
+    gi_reach: [f32; 4],
+}
+
+/// The WGSL field names `Frame` has, flattened to one entry each in declaration order, with the
+/// byte offset of each field in [`FrameUniform`]. The test in `shaders.rs` holds the WGSL struct to
+/// this field by field, so the uniform cannot be written in another order (#406).
+#[cfg(test)]
+pub(crate) fn frame_wgsl_layout() -> (Vec<(&'static str, usize)>, usize) {
+    use std::mem::{offset_of, size_of};
+    let look = offset_of!(FrameUniform, look);
+    let stars = offset_of!(FrameUniform, star_rows);
+    let fields = vec![
+        ("sun", offset_of!(FrameUniform, sun)),
+        ("params", offset_of!(FrameUniform, params)),
+        ("jitter", offset_of!(FrameUniform, jitter)),
+        ("look_up", offset_of!(FrameUniform, look_up)),
+        ("sun_radiance", look + offset_of!(LookUniform, sun)),
+        ("zenith", look + offset_of!(LookUniform, zenith)),
+        ("horizon", look + offset_of!(LookUniform, horizon_and_haze)),
+        ("flags", offset_of!(FrameUniform, flags)),
+        ("light", offset_of!(FrameUniform, light)),
+        ("gi", offset_of!(FrameUniform, gi)),
+        ("boost_min", offset_of!(FrameUniform, boost_min)),
+        ("boost_max", offset_of!(FrameUniform, boost_max)),
+        ("moon", offset_of!(FrameUniform, moon)),
+        ("moon_disc", offset_of!(FrameUniform, moon_disc)),
+        ("night", offset_of!(FrameUniform, night)),
+        ("star_x", stars),
+        ("star_y", stars + 16),
+        ("star_z", stars + 32),
+        ("water", offset_of!(FrameUniform, water)),
+        ("water_wind", offset_of!(FrameUniform, water_wind)),
+        ("water_tier", offset_of!(FrameUniform, water_tier)),
+        ("gi_reach", offset_of!(FrameUniform, gi_reach)),
+    ];
+    (fields, size_of::<FrameUniform>())
 }
 
 /// The period of the water's animation, in seconds, that the water time is wrapped to (docs/water.md,
@@ -776,6 +814,9 @@ pub struct Tracer {
     /// A tier that a caller pinned ([`Tracer::set_water_tier`]: goldens and tests); none draws at
     /// the machine's ([`Tracer::water_tier`]).
     water_pin: Option<WaterTier>,
+    /// A bounce reach that a caller pinned ([`Tracer::set_gi_reach`]: goldens and tests); none draws
+    /// at the machine's ([`Tracer::gi_reach`]).
+    gi_reach_pin: Option<GiReach>,
     /// A wind the look-dev set, in metres a second ([`Tracer::set_water_wind`]); none reads the
     /// Weather's.
     water_wind: Option<[f32; 3]>,
@@ -1805,6 +1846,7 @@ impl Tracer {
         // The tier is not copied: it is the machine's again, read from the adapter's answer that
         // the new tracer is told, unless a caller pinned one.
         next.cloud_pin = self.cloud_pin;
+        next.gi_reach_pin = self.gi_reach_pin;
         // The player's cap and the machine's rate are kept; the controller starts again from the
         // top of the new tracer's ladder.
         next.cloud_state = std::sync::Mutex::new(CloudState {
@@ -2256,6 +2298,7 @@ impl Tracer {
             key_is_moon: false,
             water_time: 0.0,
             water_pin: None,
+            gi_reach_pin: None,
             water_wind: None,
             sun_and_sky_only: false,
             shadow_rays: DEFAULT_SHADOW_RAYS,
@@ -3335,6 +3378,27 @@ impl Tracer {
         })
     }
 
+    /// Sets how far Primary's bounce rays look (#406). The default is the machine's
+    /// ([`GiReach::for_machine`]); goldens and tests pin [`GiReach::FLOOR`].
+    pub fn set_gi_reach(&mut self, reach: GiReach) {
+        self.gi_reach_pin = Some(reach);
+    }
+
+    /// Pins the bounce reach, or lets the machine choose it again with `None`.
+    pub fn pin_gi_reach(&mut self, reach: Option<GiReach>) {
+        self.gi_reach_pin = reach;
+    }
+
+    /// How far Primary's bounce rays look: the pinned reach, the process-wide `--gi-reach` pin,
+    /// or else the machine's, keyed on the active backend (the compute setting is the floor).
+    pub fn gi_reach(&self) -> GiReach {
+        self.gi_reach_pin
+            .or_else(crate::gi::process_gi_reach)
+            .unwrap_or_else(|| {
+                GiReach::for_machine(&machine::profile(), self.backend().is_hardware())
+            })
+    }
+
     /// Sets the wind the water's waves are weighted by, in metres a second in the Planet's frame
     /// (the look-dev's wind control); `None` reads the Weather's wind. The wind only weights the
     /// bank's layers, so changing it moves no layer's phase.
@@ -3690,6 +3754,7 @@ impl Tracer {
                     0,
                 ]
             },
+            gi_reach: [self.gi_reach().reach(), 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
     }

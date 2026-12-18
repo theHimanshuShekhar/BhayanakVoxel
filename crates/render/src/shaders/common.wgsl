@@ -79,6 +79,9 @@ struct Frame {
     // tables, 1: one traced mirror ray, `water_pass`), then the see-through depth D in metres as the
     // bits of an f32, and one unused.
     water_tier: vec4<u32>,
+    // How far Primary's bounce rays look, in Voxels (`gi.wgsl`, `shade.wgsl`: the machine's
+    // `GiReach`), then three unused.
+    gi_reach: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> camera: Camera;

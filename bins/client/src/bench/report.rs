@@ -301,7 +301,11 @@ use super::water::WaterReport;
 /// `hole_looks`/`holes_per_frame`), each run reports `holes_cross_check` (`incremental`, `full`,
 /// `look_ms`), the gates report the fewest publishes rather than looks, and a slow frame no longer
 /// says a look overlapped it (`hole_look` is gone).
-pub const SCHEMA_VERSION: u32 = 46;
+///
+/// 47 (#406) adds `machine.gi_reach` (`voxels` and `metres`): the bounce reach that ran, from the
+/// machine's tier for the active backend or the `--gi-reach` pin. Nothing else is changed; a
+/// report with a pinned reach is comparable with the default only where the reaches agree.
+pub const SCHEMA_VERSION: u32 = 47;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -522,6 +526,24 @@ pub fn summarize(
     }
 }
 
+/// How far Primary's bounce rays looked in this run (#406).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct GiReachReport {
+    /// The reach along a bounce ray, in Voxels.
+    pub voxels: u32,
+    /// The same, in metres.
+    pub metres: f64,
+}
+
+impl GiReachReport {
+    pub fn of(reach: render::GiReach) -> Self {
+        Self {
+            voxels: reach.voxels,
+            metres: reach.metres(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Machine {
     pub gpu: String,
@@ -536,6 +558,8 @@ pub struct Machine {
     pub timers_supported: bool,
     /// The CPU side of the machine and what the run was held to (#264).
     pub profile: super::realtime::ProfileReport,
+    /// The bounce reach that ran (#406), from the machine for the active backend or `--gi-reach`.
+    pub gi_reach: GiReachReport,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -768,6 +792,7 @@ mod tests {
                 arch: "x86_64".into(),
                 timers_supported: true,
                 profile: crate::bench::realtime::ProfileReport::now(),
+                gi_reach: GiReachReport::of(render::GiReach::FLOOR),
             },
             config: Config {
                 width: 64,
@@ -844,7 +869,7 @@ mod tests {
                 "water"
             ]
         );
-        assert_eq!(json["schema_version"], 46);
+        assert_eq!(json["schema_version"], 47);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);
@@ -862,6 +887,8 @@ mod tests {
         assert_eq!(json["machine"]["timers_supported"], true);
         assert!(json["machine"]["profile"]["starting_bias"].is_number());
         assert!(json["machine"]["profile"]["pinning"].is_string());
+        assert_eq!(json["machine"]["gi_reach"]["voxels"], 16384);
+        assert_eq!(json["machine"]["gi_reach"]["metres"], 819.2);
         let pass = &json["modes"]["primary"]["passes"][0];
         // Stats are flattened into the entry; a figure that is missing is null, not absent.
         assert_eq!(

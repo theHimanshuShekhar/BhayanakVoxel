@@ -96,6 +96,10 @@ Options:
                    --real-time`, the real-time runs on compute and then on hw:
                    `rt.real_time_hw`). The report's `rt` says which ran and what the acceleration
                    structures cost to update
+  --gi-reach R      Pin Primary's bounce reach (#406): floor (820 m), mid (1.6 km), ceiling
+                   (3.3 km), or a positive number of metres (m), kilometres (km) or Voxels (v or
+                   voxels). The default is the machine's for the active backend: the compute tracer
+                   is the 820 m floor. The report's machine.gi_reach says what ran
   --hw-group-regions G
                    How the hardware backend (--rt-backend hw|both) makes its BLASes (#236): G
                    regions along an edge of each, 4, 8, 16 or 32, or NEAR:FAR@LEVEL (levels below
@@ -214,6 +218,9 @@ pub struct Args {
     pub shadow_rays: Option<u32>,
     /// `--rt-backend` (#50): how rays find the Planet.
     pub rt: RtMode,
+    /// `--gi-reach` (#406): a pinned Primary bounce reach; None is the machine's for the active
+    /// backend.
+    pub gi_reach: Option<render::GiReach>,
     /// `--hw-group-regions` (#236): how the hardware backend's BLASes are made of the cells; None
     /// is the default, `PRODUCTION_GROUPING`.
     pub hw_group: Option<render::hw::Grouping>,
@@ -271,6 +278,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         flip_gamma22: false,
         shadow_rays: None,
         rt: RtMode::default(),
+        gi_reach: None,
         hw_group: None,
         hw_blas_budget: None,
         hw_wait: false,
@@ -319,6 +327,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             "--truth-spp" => parsed.truth_spp = Some(truth_spp(&value("--truth-spp")?)?),
             "--shadow-rays" => parsed.shadow_rays = Some(shadow_rays(&value("--shadow-rays")?)?),
             "--rt-backend" => parsed.rt = RtMode::parse(&value("--rt-backend")?)?,
+            "--gi-reach" => {
+                parsed.gi_reach = Some(crate::gi_reach::parse(&value(
+                    crate::gi_reach::VALUE_HELP,
+                )?)?);
+            }
             "--hw-group-regions" => {
                 parsed.hw_group = Some(render::hw::Grouping::parse(&value("--hw-group-regions")?)?);
             }
@@ -594,6 +607,7 @@ mod tests {
                 flip_gamma22: false,
                 shadow_rays: None,
                 rt: RtMode::Auto,
+                gi_reach: None,
                 hw_group: None,
                 hw_blas_budget: None,
                 hw_wait: false,
@@ -666,6 +680,34 @@ mod tests {
         ] {
             let all = ["--streaming", "--real-time", bad[0], bad[1]];
             assert!(parse_all(&all).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_gi_reach_flag_pins_a_tier_or_a_number() {
+        assert_eq!(run(&[]).gi_reach, None);
+        assert_eq!(
+            run(&["--gi-reach", "floor"]).gi_reach,
+            Some(render::GiReach::FLOOR)
+        );
+        assert_eq!(
+            run(&["--gi-reach", "mid"]).gi_reach,
+            Some(render::GiReach::MID)
+        );
+        assert_eq!(
+            run(&["--gi-reach", "ceiling"]).gi_reach,
+            Some(render::GiReach::CEILING)
+        );
+        assert_eq!(
+            run(&["--gi-reach", "3300"]).gi_reach.unwrap().voxels,
+            66_000
+        );
+        for bad in [
+            &["--gi-reach"][..],
+            &["--gi-reach", "slow"],
+            &["--gi-reach", "0"],
+        ] {
+            assert!(parse_all(bad).is_err(), "{bad:?}");
         }
     }
 

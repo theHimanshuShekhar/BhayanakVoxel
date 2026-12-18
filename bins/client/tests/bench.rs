@@ -335,7 +335,7 @@ fn check_convergence(convergence: &Value, out: &Path) {
 }
 
 fn check_schema(report: &Value, out: &Path) {
-    assert_eq!(report["schema_version"], 46);
+    assert_eq!(report["schema_version"], 47);
     // The default is the game's own choice (#50, Part 2): hardware ray queries where the adapter
     // has them, and compute, with the reason, where it has not.
     assert_eq!(report["rt"]["requested"], "auto");
@@ -395,6 +395,10 @@ fn check_schema(report: &Value, out: &Path) {
     assert!(profile["pinned_cpus"].is_array());
     assert!(profile["starting_bias"].as_f64().is_some_and(|b| b >= 1.0));
     assert_eq!(profile["default_bias"], 1.0);
+    // The bounce reach that ran (#406): a whole number of Voxels and its metres.
+    let reach = &machine["gi_reach"];
+    assert!(reach["voxels"].as_u64().is_some_and(|v| v >= 1));
+    assert!(reach["metres"].as_f64().is_some_and(|m| m > 0.0));
 
     let config = &report["config"];
     assert!(config["width"].is_u64() && config["height"].is_u64());

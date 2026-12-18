@@ -504,7 +504,7 @@ fn occluded(ray: Ray, reach_t: f32) -> bool {
 
 // `trace`, looking no further than `reach` along the ray: what is past it is not found (a miss), and
 // the levels that only have such space to look in are skipped at once. For the rays of Primary's GI,
-// which are the long incoherent ones (gi.wgsl, `GI_REACH`).
+// which are the long incoherent ones (gi.wgsl, `frame.gi_reach.x`).
 fn trace_within(ray: Ray, reach_t: f32) -> Hit {
     var w: Walk;
     w.d = select(ray.dir, vec3<f32>(TINY), abs(ray.dir) < vec3<f32>(TINY));

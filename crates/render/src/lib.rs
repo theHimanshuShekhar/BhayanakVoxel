@@ -32,6 +32,7 @@ mod debug_view;
 pub mod denoise;
 pub mod emitters;
 mod fallback;
+mod gi;
 mod gpu_materials;
 pub mod hw;
 pub mod lod;
@@ -64,6 +65,7 @@ pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride};
 pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, Night};
 pub use debug_view::DebugView;
 pub use denoise::Denoise;
+pub use gi::{GiReach, set_process_gi_reach};
 pub use hw::{HwPhases, HwUpdate};
 pub use look::Look;
 pub use offscreen::{
