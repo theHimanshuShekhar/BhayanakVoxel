@@ -87,6 +87,8 @@ Reference view at sun elevations of -12, -4, 0, 8, 25 and 60 degrees, untinted a
 (on lavapipe: client lookdev --out DIR --atmosphere --size 480x270 --spp 16)\n  \
 --shot: only the shots whose name has NAME in it (e.g. --shot canyon --shot forest), for a quick look\n  \
 --untinted: the other sheets (and the stills) with the physical atmosphere and no hero tint\n  \
+--haze (#422): the haze board: today's extra haze and four candidate looks, each from the ground at the\n  \
+Spawn, from 500 m and from 3 km over a range, at noon and at hero light (8 degrees)\n  \
 --at LAT,LON[,HEIGHT] | --at-brick X,Y,Z[,HEIGHT] [--look BEARING[,PITCH]] [--sun DEGREES] [--from ground|sea] | --shots FILE.toml (#364):\n  \
 instead of all of the above, the Primary image (settled) and the Reference at those places (HEIGHT in metres over the\n  \
 ground, 2 by default; a brick is the place under it, of the client's Planet). --at and --at-brick repeat.\n  \
@@ -224,6 +226,8 @@ pub struct Options {
     pub water_tier: Option<render::WaterTier>,
     /// Shots at given coordinates (#364): `--at`, `--at-brick`, `--shots`: drawn in place of the rest.
     pub at: super::at::Request,
+    /// The haze board (#422): the game's and four candidate extra-haze looks, in the board's views.
+    pub haze: bool,
 }
 
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -248,6 +252,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         water_wind: None,
         water_tier: None,
         at: super::at::Request::default(),
+        haze: false,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
     let (mut have_date, mut have_latitude) = (false, false);
@@ -301,6 +306,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--untinted" => options.untinted = true,
             "--tour" => options.tour = true,
             "--clouds" => options.clouds = true,
+            "--haze" => options.haze = true,
             "--shot" => options.only.push(value("a name")?),
             "--weather" => {
                 let v = value("a regime")?;
@@ -393,6 +399,11 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--tour is a sheet of its own: not with --atmosphere, --day, --gi or --compare\n{USAGE}"
         ));
     }
+    if options.haze && (options.tour || options.at.is_asked()) {
+        return Err(format!(
+            "--haze draws its own board: not with --tour, --at, --at-brick or --shots\n{USAGE}"
+        ));
+    }
     if options.clouds
         && (options.tour
             || options.atmosphere
@@ -452,6 +463,8 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             super::at::run(&options)
         } else if options.tour {
             super::tour::run(&options)
+        } else if options.haze {
+            super::haze::run(&options)
         } else {
             run(&options)
         } {

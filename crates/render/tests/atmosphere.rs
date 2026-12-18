@@ -10,7 +10,10 @@ use brick_store::{BrickCoord, BrickStore, Material, VoxelCoord};
 use common::{PRIMARY, check_golden};
 use materials::MaterialTable;
 use planet_gen::generate_region;
-use render::atmosphere::{Atmosphere, TableId, Tint, TintKey};
+use render::atmosphere::{
+    Atmosphere, HAZE_FAR_BLUE_VIOLET, NightFloor, TableId, Tint, TintKey, haze_added_colour,
+    haze_ground_density, haze_layer_integral,
+};
 use render::sun::DEFAULT_ANGULAR_RADIUS;
 use render::{Camera, Fault, Look, Offscreen, ReferenceOptions, Scene, SkyEstimator, Stages, Sun};
 
@@ -584,7 +587,206 @@ fn the_air_takes_the_contrast_of_a_distant_wall_and_leaves_the_same_light_in_bot
     );
 }
 
-// ---- The hero tint (the owner's decision of 2026-11-18): in the tables, so in both views.
+// ---- The shader's closed-form haze layer and far colour (#422 review): GPU against the CPU twin.
+
+/// A stone wall `distance` Voxels in front of the camera, tall enough for the test's rays (from
+/// below the ground plane to 30 m above it) and 0.8 m wide around the centre ray.
+fn probe_wall(distance: i32) -> Scene {
+    let mut store = BrickStore::new();
+    for x in -8..8 {
+        for y in -600..600 {
+            for z in -distance..-distance + 2 {
+                store.set(VoxelCoord([x, y, z]), Some(STONE));
+            }
+        }
+    }
+    Scene::new(&store, None)
+}
+
+/// A camera at 2 m over a flat ground with its forward direction at cosine `mu` from the up,
+/// looking along -z: the horizontal, down-sloping and grazing rays of the tests.
+fn probe_camera(mu: f64) -> Camera {
+    let position = [0.0, 40.0, 0.5];
+    let direction = [0.0, mu, -(1.0 - mu * mu).sqrt()];
+    let target = std::array::from_fn(|a| position[a] + direction[a] * 1_000.0);
+    let mut camera = Camera::looking_at(position, target);
+    camera.fov_y = 0.1f64.to_radians();
+    camera
+}
+
+/// The centre pixel (linear HDR) of a 1x1 view of `gpu`'s scene under `look`.
+fn probe_pixel(gpu: &mut Offscreen, camera: &Camera, look: Look, sun: Sun) -> [f32; 3] {
+    gpu.set_stages(Stages::NONE);
+    gpu.set_look(look);
+    gpu.set_sun(sun);
+    gpu.render(camera);
+    let ((_, _, hdr), _) = gpu.read_hdr_and_bloom();
+    hdr[0]
+}
+
+/// A 1x1 offscreen of `scene` for [`probe_pixel`].
+fn probe_gpu(scene: &Scene) -> Offscreen {
+    Offscreen::new(1, 1, scene).unwrap()
+}
+
+/// A look with only the extra haze (no physical air): transmittance to a hit is the extra haze's
+/// alone and the sky is black, so the shader's closed-form optical depth can be read off.
+fn haze_only_look(visibility: f32, height: f32, cool: f32, far: [f32; 3]) -> Look {
+    let mut air = Atmosphere::HERO;
+    air.rayleigh = [0.0; 3];
+    air.mie_scattering = [0.0; 3];
+    air.mie_absorption = [0.0; 3];
+    air.ozone = [0.0; 3];
+    air.night_floor = NightFloor::NONE;
+    air.tint = Tint::constant(TintKey {
+        sky_horizon: [1.0; 3],
+        sky_zenith: [1.0; 3],
+        haze_visibility: visibility,
+        pastel: 0.0,
+        haze_height: height,
+        haze_cool: cool,
+        haze_far: far,
+    });
+    Look {
+        atmosphere: Some(air),
+        ..Look::HERO_B
+    }
+}
+
+/// The full hero air with one constant extra-haze tint, for the far-colour GPU test.
+fn probe_look(visibility: f32, height: f32, cool: f32, far: [f32; 3]) -> Look {
+    let base = Look::HERO_B;
+    let mut air = base.atmosphere.expect("hero light B has an atmosphere");
+    let midday = air.tint.keys[4];
+    air.tint = Tint::constant(TintKey {
+        haze_visibility: visibility,
+        haze_height: height,
+        haze_cool: cool,
+        haze_far: far,
+        ..midday
+    });
+    Look {
+        atmosphere: Some(air),
+        ..base
+    }
+}
+
+#[test]
+fn the_gpu_haze_layer_matches_the_closed_form_on_horizontal_down_sloping_and_tangent_rays() {
+    const RADIUS: f64 = 320_000.0;
+    const HEIGHT: f32 = 1_000.0;
+    const VISIBILITY: f32 = 1_000.0;
+    const DISTANCE_VOXELS: i32 = 60_000; // 3000 m
+    let density = haze_ground_density(f64::from(VISIBILITY), f64::from(HEIGHT), RADIUS);
+    let camera_height = 2.0;
+    let r = RADIUS + camera_height;
+    // A tangent ray whose closest approach is 1 m above the ground, inside the air segment.
+    let tangent = -(2.0 * (camera_height - 1.0) / r).sqrt();
+    let sun = Sun::from_angles(0.0, 0.35, DEFAULT_ANGULAR_RADIUS);
+    let scene = probe_wall(DISTANCE_VOXELS);
+    let mut gpu = probe_gpu(&scene);
+    for mu in [0.0, -0.0015, tangent] {
+        let camera = probe_camera(mu);
+        let clear = probe_pixel(
+            &mut gpu,
+            &camera,
+            haze_only_look(0.0, HEIGHT, 0.0, [1.0; 3]),
+            sun,
+        );
+        let hazed = probe_pixel(
+            &mut gpu,
+            &camera,
+            haze_only_look(VISIBILITY, HEIGHT, 0.0, [1.0; 3]),
+            sun,
+        );
+        let sum = |c: [f32; 3]| c[0] + c[1] + c[2];
+        let ratio = f64::from(sum(hazed) / sum(clear));
+        let tau_gpu = -ratio.ln();
+        let hit = ((f64::from(DISTANCE_VOXELS) + 0.5) / (1.0 - mu * mu).sqrt()) / 20.0;
+        let tau_cpu = density * haze_layer_integral(RADIUS, r, mu, 0.0, hit, f64::from(HEIGHT));
+        assert!(
+            tau_cpu > 0.5 && tau_gpu > 0.5,
+            "mu {mu}: tau cpu {tau_cpu}, gpu {tau_gpu}"
+        );
+        assert!(
+            (tau_gpu / tau_cpu - 1.0).abs() < 0.02,
+            "mu {mu}: GPU optical depth {tau_gpu} against the CPU's {tau_cpu}"
+        );
+    }
+}
+
+#[test]
+fn the_gpu_far_haze_is_cooler_at_depth_and_matches_the_cpu_blend() {
+    const RADIUS: f64 = 320_000.0;
+    const HEIGHT: f32 = 1_000.0;
+    const VISIBILITY: f32 = 100.0;
+    const DISTANCE_VOXELS: i32 = 6_000; // 300 m
+    let mu = 0.08; // ~4.6 degrees above the horizon: past the horizon blend
+    let camera = probe_camera(mu);
+    let sun = Sun::from_angles(0.0, 0.35, DEFAULT_ANGULAR_RADIUS);
+    let scene = probe_wall(DISTANCE_VOXELS);
+    let mut wall_gpu = probe_gpu(&scene);
+    let mut sky_gpu = probe_gpu(&Scene::default());
+    let far = HAZE_FAR_BLUE_VIOLET;
+    let clear_far = probe_pixel(
+        &mut wall_gpu,
+        &camera,
+        probe_look(VISIBILITY, HEIGHT, 0.0, far),
+        sun,
+    );
+    let cool_far = probe_pixel(
+        &mut wall_gpu,
+        &camera,
+        probe_look(VISIBILITY, HEIGHT, 0.75, far),
+        sun,
+    );
+    let near = probe_pixel(
+        &mut sky_gpu,
+        &camera,
+        probe_look(VISIBILITY, HEIGHT, 0.75, far),
+        sun,
+    );
+    let density = haze_ground_density(f64::from(VISIBILITY), f64::from(HEIGHT), RADIUS);
+    let hit = ((f64::from(DISTANCE_VOXELS) + 0.5) / (1.0 - mu * mu).sqrt()) / 20.0;
+    let tau = density * haze_layer_integral(RADIUS, RADIUS + 2.0, mu, 0.0, hit, f64::from(HEIGHT));
+    assert!(tau >= 2.0, "tau is only {tau}");
+    let expect = |cool: f32| haze_added_colour(near, cool, far, mu as f32, tau);
+    let (a, b) = (expect(0.0), expect(0.75));
+    for c in 0..3 {
+        let got = cool_far[c] - clear_far[c];
+        let want = b[c] - a[c];
+        assert!(
+            (got - want).abs() < 0.05 * want.abs().max(0.02),
+            "channel {c}: GPU cool change {got} against the CPU twin's {want} (near {near:?}, tau {tau})"
+        );
+    }
+    // And the cool colour really moves the picture away from cool 0.
+    let moved: f32 = (0..3).map(|c| (cool_far[c] - clear_far[c]).abs()).sum();
+    assert!(moved > 0.05, "the cool far colour did not show: {moved}");
+    // At the horizon the far colour is the sky itself, so cool 0 and 0.75 show the same picture
+    // there: no cooler line is left between far ground or clouds and the sky.
+    let horizon_camera = probe_camera(0.0);
+    let h0 = probe_pixel(
+        &mut wall_gpu,
+        &horizon_camera,
+        probe_look(VISIBILITY, HEIGHT, 0.0, far),
+        sun,
+    );
+    let h75 = probe_pixel(
+        &mut wall_gpu,
+        &horizon_camera,
+        probe_look(VISIBILITY, HEIGHT, 0.75, far),
+        sun,
+    );
+    for c in 0..3 {
+        assert!(
+            (h75[c] - h0[c]).abs() < 0.005,
+            "channel {c}: the horizon differs between cool 0 ({h0:?}) and 0.75 ({h75:?})"
+        );
+    }
+}
+
+// ---- The hero tint (your decision of 2026-11-18): in the tables, so in both views.
 
 /// The wall of [`wall_at`] `metres` away, in the colour of its left half in the view of Primary and
 /// of the Reference, linear, under `look`.
@@ -619,17 +821,26 @@ fn level_sky(look: Look) -> [f32; 3] {
 }
 
 #[test]
-fn the_hero_tint_fades_a_far_wall_into_the_sky_behind_it_in_both_views() {
-    // 3 km: the wall's own light is gone, and what is seen is the haze, which is the sky in that
-    // direction (so that no line is left between the ground and the sky), by the same function in
-    // both views.
+fn the_hero_tint_fades_a_far_wall_into_the_sky_at_the_horizon_in_both_views() {
+    // 3 km near the horizon: the wall's own light is mostly gone, and the far haze is blended to
+    // the sky there (#422 review: no cooler line is left between far ground and the sky). Deep
+    // haze's cooler far colour is tested on the GPU by
+    // `the_gpu_far_haze_is_cooler_at_depth_and_matches_the_cpu_blend`. Both views read the same
+    // function, so they show the same thing.
     let sky = level_sky(Look::HERO_B);
     let [primary, reference] = far_wall(3_000, Look::HERO_B);
     for (name, seen) in [("Primary", primary), ("the Reference", reference)] {
         for c in 0..3 {
             let d = (seen[c] - sky[c]).abs() / sky[c];
-            assert!(d < 0.08, "{name}: {seen:?} against the sky {sky:?}");
+            assert!(d < 0.20, "{name}: {seen:?} against the sky {sky:?}");
         }
+    }
+    for c in 0..3 {
+        let d = (primary[c] - reference[c]).abs() / primary[c].max(1e-6);
+        assert!(
+            d < 0.10,
+            "Primary {primary:?} against the Reference {reference:?}"
+        );
     }
     // The untinted sky is another colour, which the tint changes.
     let untinted = level_sky(Look::HERO_B_UNTINTED);
@@ -675,7 +886,7 @@ fn the_tint_warms_the_horizon_and_blues_the_zenith_and_leaves_the_physical_table
     );
 }
 
-// ---- The tint follows the time of day (the owner's direction of 2026-11-18).
+// ---- The tint follows the time of day (your direction of 2026-11-18).
 
 #[test]
 fn the_tint_blends_smoothly_between_its_settings_as_the_sun_moves() {
@@ -685,7 +896,10 @@ fn the_tint_blends_smoothly_between_its_settings_as_the_sun_moves() {
         let mut v = Vec::new();
         v.extend(k.sky_horizon);
         v.extend(k.sky_zenith);
-        v.push(k.haze_per_metre * 300.0);
+        v.push(k.haze_visibility / 24_300.0);
+        v.push(k.haze_height / 1_000.0);
+        v.push(k.haze_cool);
+        v.extend(k.haze_far);
         v.push(k.pastel);
         v
     };
@@ -720,10 +934,11 @@ fn the_tint_blends_smoothly_between_its_settings_as_the_sun_moves() {
     assert!(nb > nr && nr > ng, "violet at night: {:?}", tint.keys[0]);
     let [dr, dg, db] = tint.keys[4].sky_zenith;
     assert!(dr > dg && dg > db, "warm by day: {:?}", tint.keys[4]);
+    let density = |k: TintKey| k.haze_per_metre(Atmosphere::HERO.ground_radius);
     assert!(
-        tint.keys[4].haze_per_metre > tint.keys[3].haze_per_metre
-            && tint.keys[3].haze_per_metre > tint.keys[2].haze_per_metre
-            && tint.keys[2].haze_per_metre > tint.keys[0].haze_per_metre,
+        density(tint.keys[4]) > density(tint.keys[3])
+            && density(tint.keys[3]) > density(tint.keys[2])
+            && density(tint.keys[2]) > density(tint.keys[0]),
         "hazier as the sun climbs"
     );
     // The physical air has none of it, at any height of the sun.

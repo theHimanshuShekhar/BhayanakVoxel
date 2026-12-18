@@ -174,8 +174,10 @@ fn escaped_sky(dir: vec3<f32>) -> vec3<f32> {
 
 // The light of a hit `t` Voxels from the camera as the camera sees it: the surface's own light
 // `light` through the air along the ray `dir` (a unit vector), whose pixel is at `uv` (0 to 1 over
-// the image). With the gradient: the horizon's colour fades in as `1 - exp(-haze * t)`. Only for
-// the first hit of the camera ray; the sky itself is not hazed.
+// the image). The air's own in-scattering and the look's extra haze (an altitude layer since
+// #422, whose far colour leans cooler) are read from the aerial-perspective volume. With the
+// gradient: the horizon's colour fades in as `1 - exp(-haze * t)`. Only for the first hit of the
+// camera ray; the sky itself is not hazed.
 fn hazed(light: vec3<f32>, t: f32, uv: vec2<f32>, dir: vec3<f32>) -> vec3<f32> {
     if !atmosphere_on() {
         return mix(frame.horizon.xyz, light, exp(-frame.horizon.w * t));
