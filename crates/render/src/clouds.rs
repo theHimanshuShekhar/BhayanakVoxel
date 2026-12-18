@@ -751,6 +751,8 @@ pub struct Clouds {
     /// The history image that the last frame wrote.
     which: usize,
     frame: u32,
+    /// The next frame fills whole generations (see [`Clouds::reset`]).
+    whole_generations: bool,
     prev: Option<Basis>,
     /// What the clouds in the caches and the history are of (see [`WeatherKey`]), and the Weather's
     /// time of the frame before.
@@ -1171,6 +1173,7 @@ impl Clouds {
             groups: None,
             which: 0,
             frame: 0,
+            whole_generations: false,
             prev: None,
             last: None,
             last_time: None,
@@ -1181,6 +1184,29 @@ impl Clouds {
     /// Starts the cloud's own history over (a new regime, a jump of the camera).
     pub fn reset_history(&mut self) {
         self.prev = None;
+    }
+
+    /// Starts every frame-to-frame state of the pass over, so that the next frame depends on its own
+    /// Weather, camera and light and on no frame before it: the frame counter (the Bayer block's
+    /// phase and the jitter), the history, the measured fills and the shadow map's and the density
+    /// cache's generations, which the next frame fills whole (and reads in itself) in place of
+    /// over `fill_frames` frames. The offline renders and the look-dev pictures call it for every view.
+    pub fn reset(&mut self) {
+        self.frame = 0;
+        self.which = 0;
+        self.reset_history();
+        self.last = None;
+        self.last_time = None;
+        self.live = None;
+        self.cache_live = None;
+        self.cache_times = [(0.0, 0.0); 2];
+        self.fill_ms = None;
+        self.fill_frames = None;
+        self.last_fill = None;
+        self.cache_fill_ms = None;
+        self.cache_fill_frames = None;
+        self.last_cache = None;
+        self.whole_generations = true;
     }
 
     /// Frees the GPU memory of the pass (the noise, the history and the images) and forgets the
@@ -1194,6 +1220,7 @@ impl Clouds {
         self.last = None;
         self.last_time = None;
         self.which = 0;
+        self.whole_generations = false;
         self.schedule.reset();
         self.maps = None;
         self.live = None;
@@ -1332,6 +1359,10 @@ impl Clouds {
             self.cache_schedule.reset();
             self.cache_live = None;
         }
+        if std::mem::take(&mut self.whole_generations) {
+            self.schedule.reset_whole();
+            self.cache_schedule.reset_whole();
+        }
         let (lay, count_layers) = layers(weather.regime, weather.cover);
         let had_prev = self.prev.is_some();
         let now = basis(&view.camera);
@@ -1455,7 +1486,12 @@ impl Clouds {
                 tier.light_steps.clamp(1, 8),
                 tier.near_steps.max(6),
             ],
-            march: [0.016, 1500.0, 0.0, 0.0],
+            march: [
+                0.016,
+                5000.0,
+                crate::cloud_control::light_reuse_for(tier),
+                0.0,
+            ],
             layer0: lay[0].0,
             layer0b: lay[0].1,
             layer1: lay[1].0,

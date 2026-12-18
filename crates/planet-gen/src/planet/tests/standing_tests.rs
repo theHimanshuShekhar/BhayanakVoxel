@@ -1179,7 +1179,7 @@ fn a_brick_wholly_above_the_ground_with_no_added_shape_does_not_ask_the_carvers(
     let planet = Planet::without_standing_kinds(planet().shared_map())
         .without_plants()
         .with_formations(vec![Arc::new(Probe)]);
-    let spawn = planet.spawn(100);
+    let spawn = planet.spawn();
     let length = distance(spawn);
     let up = spawn.map(|c| c / length);
     let ground = f64::from(planet.radius()) + f64::from(SEA_LEVEL) + planet.ground_height(up);

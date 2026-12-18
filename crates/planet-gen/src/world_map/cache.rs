@@ -17,11 +17,13 @@
 //!   of 16 texels cannot show a change that only reaches texels it has not got, such as a rule for
 //!   a feature smaller than 1/16 of a face: bump the version for that, as for any change.) A file
 //!   with any other key is not used.
-//! * **The file** is a header (magic, the key), the texels (16 bytes each, little-endian) and a
-//!   checksum of them, which is made in fixed pieces of [`CHECKSUM_PIECE`] bytes combined in
-//!   order, so it is the same however many threads made it. A file that is missing, is short or
-//!   long, has another key, a texel that cannot be, or a wrong checksum is **a miss**, and the map
-//!   is built and written over it ([`load_or_build`]). Deleting the folder is always safe.
+//! * **The file** is a header (magic and the key), the texels (16 bytes each, little-endian), the
+//!   Spawn (a fixed [`SPAWN_BYTES`](crate::planet::spawn::SPAWN_BYTES) bytes) and a checksum of
+//!   the texels and the Spawn, which is made in fixed pieces of [`CHECKSUM_PIECE`] bytes combined
+//!   in order, so it is the same however many threads made it. A file that is missing, is short or
+//!   long, has another key, a texel that cannot be, a Spawn that cannot be, or a wrong checksum is
+//!   **a miss**, and the map is built and written over it ([`load_or_build`]). Deleting the folder
+//!   is always safe.
 //! * **A cached map is the map the build makes**, texel for texel: the test
 //!   `a_cached_map_is_bit_identical_to_a_fresh_build` holds it to that.
 //! * **A cached map is never trusted from the network.** The file is local, written by this
@@ -45,8 +47,11 @@ use machine::{par_chunks, par_pieces};
 use super::*;
 use crate::GENERATOR_VERSION;
 
-const MAGIC: [u8; 8] = *b"BVXWMAP5";
-const HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
+const MAGIC: [u8; 8] = *b"BVXWMAP7";
+/// The header: magic, version, build, seed, size and radius.
+const KEY_HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
+/// The Spawn kept after the texels: a fixed record, covered by the checksum with them.
+const SPAWN_BYTES: usize = crate::planet::spawn::SPAWN_BYTES;
 const TEXEL_BYTES: usize = 16;
 /// Bytes read and decoded at a time.
 const CHUNK: usize = 8 << 20;
@@ -135,7 +140,7 @@ pub fn path_in(dir: &Path, seed: u64) -> PathBuf {
 /// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 17] = [
+    let numbers: [u64; 18] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
         landform::OCEAN_SHARE.to_bits(),
@@ -156,6 +161,8 @@ pub fn params_hash() -> u64 {
         crate::biomes::choice_key(),
         // #383: the preset of the relief's drama and every number of it.
         drama::key(),
+        // #262: the Spawn search's rules, constants and tries.
+        crate::planet::spawn::key(),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }
@@ -223,12 +230,12 @@ fn piece_hash(piece: &[u8]) -> u64 {
     hash
 }
 
-fn header(seed: u64, size: u32, radius: i32) -> [u8; HEADER] {
-    header_of(seed, size, radius, build_key(radius))
+fn key_header(seed: u64, size: u32, radius: i32) -> [u8; KEY_HEADER] {
+    key_header_of(seed, size, radius, build_key(radius))
 }
 
-fn header_of(seed: u64, size: u32, radius: i32, build: u64) -> [u8; HEADER] {
-    let mut h = [0u8; HEADER];
+fn key_header_of(seed: u64, size: u32, radius: i32, build: u64) -> [u8; KEY_HEADER] {
+    let mut h = [0u8; KEY_HEADER];
     h[..8].copy_from_slice(&MAGIC);
     h[8..12].copy_from_slice(&GENERATOR_VERSION.to_le_bytes());
     h[12..20].copy_from_slice(&build.to_le_bytes());
@@ -322,13 +329,13 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         Err(e) => return Err(Miss::Corrupt(format!("cannot be opened: {e}"))),
     };
     let corrupt = |what: &str| Miss::Corrupt(what.to_string());
-    let mut head = [0u8; HEADER];
+    let mut head = [0u8; KEY_HEADER];
     file.read_exact(&mut head)
         .map_err(|_| corrupt("shorter than its header"))?;
     if head[..8] != MAGIC {
         return Err(corrupt("not a world map file"));
     }
-    let want = header(seed, size, radius);
+    let want = key_header(seed, size, radius);
     if head != want {
         let field = |range: std::ops::Range<usize>| &head[range];
         let other = if field(8..12) != &want[8..12] {
@@ -350,7 +357,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         .metadata()
         .map_err(|e| Miss::Corrupt(format!("has no length: {e}")))?
         .len();
-    if length != HEADER as u64 + expected + 8 {
+    if length != KEY_HEADER as u64 + expected + SPAWN_BYTES as u64 + 8 {
         return Err(corrupt("is not as long as its map"));
     }
     let blank = Texel {
@@ -372,7 +379,9 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     // The file is read a chunk at a time, and each chunk is checked in pieces and decoded on all
     // the threads, so the memory it takes is the map and one chunk.
     let mut buffer = vec![0u8; CHUNK];
-    let mut pieces: Vec<u64> = Vec::with_capacity((expected as usize).div_ceil(CHECKSUM_PIECE));
+    let mut pieces: Vec<u64> =
+        Vec::with_capacity(((expected as usize) + SPAWN_BYTES).div_ceil(CHECKSUM_PIECE));
+    let mut tail: Vec<u8> = Vec::new();
     let per_chunk = CHUNK / TEXEL_BYTES;
     let mut bad = false;
     for out in texels.chunks_mut(per_chunk) {
@@ -380,7 +389,13 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         file.read_exact(bytes)
             .map_err(|_| corrupt("ends before its map does"))?;
         let bytes: &[u8] = bytes;
-        pieces.extend(piece_hashes(threads, bytes));
+        let whole = bytes.len() / CHECKSUM_PIECE * CHECKSUM_PIECE;
+        if whole > 0 {
+            pieces.extend(piece_hashes(threads, &bytes[..whole]));
+        }
+        if whole < bytes.len() {
+            tail.extend_from_slice(&bytes[whole..]);
+        }
         let failed = std::sync::atomic::AtomicBool::new(false);
         par_chunks(out, 1 << 16, threads, |from, part| {
             for (k, slot) in part.iter_mut().enumerate() {
@@ -393,16 +408,24 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         });
         bad |= failed.load(std::sync::atomic::Ordering::Relaxed);
     }
-    let mut tail = [0u8; 8];
-    file.read_exact(&mut tail)
+    let mut spawn_bytes = [0u8; SPAWN_BYTES];
+    file.read_exact(&mut spawn_bytes)
+        .map_err(|_| corrupt("has no Spawn"))?;
+    tail.extend_from_slice(&spawn_bytes);
+    if !tail.is_empty() {
+        pieces.push(piece_hash(&tail));
+    }
+    let mut sum_bytes = [0u8; 8];
+    file.read_exact(&mut sum_bytes)
         .map_err(|_| corrupt("has no checksum"))?;
     let sum = pieces.into_iter().fold(0x6a09_e667_f3bc_c908, mix);
-    if sum != u64::from_le_bytes(tail) {
+    if sum != u64::from_le_bytes(sum_bytes) {
         return Err(corrupt("its checksum is wrong"));
     }
     if bad {
         return Err(corrupt("has a texel that cannot be"));
     }
+    let spawn = Spawn::decode(&spawn_bytes).ok_or_else(|| corrupt("has a Spawn that cannot be"))?;
     let (river, wet) = super::derived_water(size, &texels, machine::threads());
     Ok(WorldMap {
         uid: super::next_uid(),
@@ -415,6 +438,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         river,
         wet,
         texels,
+        spawn,
     })
 }
 
@@ -435,9 +459,10 @@ pub fn store_on(threads: usize, dir: &Path, map: &WorldMap) -> io::Result<()> {
     let temporary = path.with_extension(format!("tmp{}", std::process::id()));
     let written = (|| {
         let mut out = BufWriter::with_capacity(1 << 20, File::create(&temporary)?);
-        out.write_all(&header(map.seed, map.size, map.radius))?;
+        out.write_all(&key_header(map.seed, map.size, map.radius))?;
         let mut pieces = Vec::new();
         let mut buffer = vec![0u8; CHUNK];
+        let mut tail: Vec<u8> = Vec::new();
         for texels in map.texels.chunks(CHUNK / TEXEL_BYTES) {
             let bytes = &mut buffer[..texels.len() * TEXEL_BYTES];
             par_chunks(bytes, ENCODE_PIECE, threads, |from, part| {
@@ -446,8 +471,20 @@ pub fn store_on(threads: usize, dir: &Path, map: &WorldMap) -> io::Result<()> {
                 }
             });
             let bytes: &[u8] = bytes;
-            pieces.extend(piece_hashes(threads, bytes));
+            let whole = bytes.len() / CHECKSUM_PIECE * CHECKSUM_PIECE;
+            if whole > 0 {
+                pieces.extend(piece_hashes(threads, &bytes[..whole]));
+            }
+            if whole < bytes.len() {
+                tail.extend_from_slice(&bytes[whole..]);
+            }
             out.write_all(bytes)?;
+        }
+        let spawn_bytes = map.spawn().encode();
+        out.write_all(&spawn_bytes)?;
+        tail.extend_from_slice(&spawn_bytes);
+        if !tail.is_empty() {
+            pieces.push(piece_hash(&tail));
         }
         let sum = pieces.into_iter().fold(0x6a09_e667_f3bc_c908, mix);
         out.write_all(&sum.to_le_bytes())?;

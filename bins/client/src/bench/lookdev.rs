@@ -24,6 +24,7 @@
 use super::path::{CameraPath, Keyframe};
 
 mod at;
+mod cloud_pairs;
 #[cfg(test)]
 mod finder;
 mod run;

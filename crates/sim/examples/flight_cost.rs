@@ -143,7 +143,7 @@ fn main() {
         store
     };
     // The spot: the ground 200 m from the spawn, and the way ahead along it.
-    let spawn = planet.spawn(100);
+    let spawn = planet.spawn();
     let length = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
     let up = spawn.map(|c| c / length);
     let (tangent, _) = tangents(up);

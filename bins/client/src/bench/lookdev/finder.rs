@@ -135,7 +135,7 @@ fn everywhere(planet: &Planet, stride: u32) -> Vec<Spot> {
 /// The lattice of the search: the points `STEP_M` apart within `HALF_M` of the Spawn along the
 /// ground, in order.
 fn lattice(planet: &Planet) -> Vec<Spot> {
-    let spawn = planet.spawn(100);
+    let spawn = planet.spawn();
     let (ahead, aside) = tangents(unit(spawn));
     let n = (HALF_M / STEP_M) as i32;
     let mut spots = Vec::new();

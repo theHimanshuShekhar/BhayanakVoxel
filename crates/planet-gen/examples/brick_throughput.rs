@@ -33,7 +33,7 @@ fn main() {
         "world map of {size} texels generated in {:.1?}",
         started.elapsed()
     );
-    let spawn = planet.spawn(640);
+    let spawn = planet.spawn();
     let length = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
     println!(
         "spawn at {spawn:?}, {:.0} Voxels out",

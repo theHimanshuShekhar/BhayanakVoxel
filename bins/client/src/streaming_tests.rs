@@ -48,7 +48,11 @@ fn planet() -> &'static Planet {
 
 fn ground() -> [f64; 3] {
     static GROUND: OnceLock<[f64; 3]> = OnceLock::new();
-    *GROUND.get_or_init(|| planet().spawn(100))
+    *GROUND.get_or_init(|| planet().spawn())
+}
+
+fn spawn_facing() -> [f64; 3] {
+    planet().spawn_facing()
 }
 
 fn bands() -> Bands {
@@ -81,7 +85,7 @@ enum Run {
 /// The world right after the spawn, with a loader that runs as `run` says.
 fn spawned_world(run: Run) -> (World, ServerEnd, Camera) {
     let store = spawned_store();
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let (world, server) = streamed(store, scene, camera.position, run);
     (world, server, camera)
@@ -285,7 +289,7 @@ fn a_scene_that_followed_the_camera_in_steps_that_changed_nothing_says_so_once_t
 #[test]
 fn a_brick_the_camera_has_left_has_its_children_dropped_not_generated() {
     let store = spawned_store();
-    let camera = crate::spawn_camera(ground()).position;
+    let camera = crate::spawn_camera(ground(), spawn_facing()).position;
     let mut loader = Loader::stepped(store.source().unwrap(), camera, bands());
     // A brick of level 5 is split within 64 * 32 = 2048 Voxels; this one is 100 times that away.
     let far = (5, brick_store::BrickCoord([5000, 0, 0]));
@@ -518,15 +522,21 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 15 (the stand's levels 1 to 3 are 1512, 1587 and 1566 and the walk's level 3 is 1538 with the bounds of the lattice box and the expansion, 1513, 1588, 1568 and 1539 before them: the region's extent is from the bounds of the ring's heights, which are tighter, and the Voxels of every non-uniform brick are the same, #295; the gradient octaves and the ridged layer of #295, which move the counts of levels 0 to 9 and leave those from level 10 up; before it generator 14's blended Biomes, #294; of generator 13: the climate and the Biome table of #293 change most levels, and the Spawn is another, clear of water now (its Spawn's counts moved again with it); before it, generator 11's rivers and lakes of #292 change one brick of the stand at level 6, 1636 to 1635, where the coarse tint and the carved gorge move a Voxel's solidity or a bound; the walk's levels 5 and 6, 1574 and 1613, are 1573 and 1612; that was the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
+    // The counts are those of the test Planet's ground of generator 24 (#296's Spawn, the temperate
+    // valley with a range in sight, on the #389 river ground; the Spawn moved, so level 9's count
+    // is 1599 instead of 1598); before
+    // that of generator 15 (the stand's levels 1 to 3 were 1512, 1587 and 1566 and the walk's
+    // level 3 was 1538 with the bounds of the lattice box and the expansion, 1513, 1588, 1568 and
+    // 1539 before them: the region's extent is from the bounds of the ring's heights, which are
+    // tighter, and the Voxels of every non-uniform brick are the same, #295; the gradient octaves and the ridged layer of #295, which move the counts of levels 0 to 9 and leave those from level 10 up; before it generator 14's blended Biomes, #294; of generator 13: the climate and the Biome table of #293 change most levels, and the Spawn is another, clear of water now (its Spawn's counts moved again with it); before it, generator 11's rivers and lakes of #292 change one brick of the stand at level 6, 1636 to 1635, where the coarse tint and the carved gorge move a Voxel's solidity or a bound; the walk's levels 5 and 6, 1574 and 1613, are 1573 and 1612; that was the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1357, 1512, 1587, 1566, 1572, 1532, 1540, 1570, 1552, 1554, 1670, 1568, 1521, 1545, 417, 0,
+        1339, 1593, 1609, 1587, 1619, 1607, 1623, 1621, 1632, 1599, 1664, 1621, 1600, 1551, 413, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1881, 1547, 1492, 1538, 1545, 1575, 1607, 1576, 1549, 1554, 1670, 1568, 1521, 1545, 417, 0,
+        1901, 1542, 1556, 1585, 1606, 1635, 1606, 1628, 1630, 1599, 1664, 1621, 1600, 1551, 413, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -2084,7 +2094,7 @@ fn the_ghost_stays_up_while_the_aim_sweeps_and_is_for_the_aim_when_it_rests() {
 fn budgeted_world(run: Run, budget: brick_store::Budget) -> (World, ServerEnd, Camera) {
     let mut store = spawned_store();
     store.set_budget(budget);
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let (world, server) = streamed(store, scene, camera.position, run);
     (world, server, camera)
@@ -2253,7 +2263,7 @@ fn margined_world_under(
     if let Some(budget) = budget {
         store.set_budget(budget);
     }
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let mut scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     if capped {
         scene.set_horizon(&store, crate::horizon(planet())).unwrap();
@@ -5694,7 +5704,7 @@ const GUARD_MARGIN: f64 = (1u64 << GUARD_FIRST) as f64;
 fn guard_in_part(now: &[BrickCoord], later: &[BrickCoord]) -> (World, Camera) {
     let mut store = planet().crust_around(ground(), RING, GUARD_LEVELS - 1);
     crate::loader::hold_guard_cells(&mut store, planet(), GUARD_FIRST, now, later);
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let source = store.source().unwrap();
     let mut loader = Loader::stepped(source, camera.position, bands());
@@ -5825,7 +5835,7 @@ fn rays_that_see_sky(scene: &Scene, rays: &[Ray]) -> Vec<usize> {
 /// Without the visible cells held the same rays do see sky, so the test would notice.
 #[test]
 fn nothing_seen_from_the_spawn_is_sky_at_any_frame_while_the_rest_of_the_guard_is_made() {
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let (now, later) = crate::loader::plan_guard(
         planet(),
         GUARD_LEVELS,
@@ -6037,7 +6047,7 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
     let (planet, ground) = water_planet(place, metres);
     let mut store = planet.crust_around(ground, RING, LEVELS - 1);
     hold_guard(&mut store, &planet, GUARD_FIRST);
-    let camera = crate::spawn_camera(ground);
+    let camera = crate::spawn_camera(ground, spawn_facing());
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let (mut world, _server) = streamed(store, scene, camera.position, run);
     fill(&mut world, camera.position);

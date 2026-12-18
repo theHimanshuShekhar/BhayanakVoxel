@@ -164,6 +164,23 @@ pub(crate) fn steps_for(block: u32) -> (u32, u32) {
     if block >= 4 { (40, 4) } else { (64, 6) }
 }
 
+/// How far along a ray a lit sample's optical depth towards the light is reused by the samples after it, in
+/// metres (0: none): only the floor's light (quarter resolution, one octave, no cache or extras, and no
+/// shadow map or the floor's own: [`CloudTier::FLOOR`]'s, with the shadow map off for a test, still the
+/// floor's light) lights a run of close samples of a puff's surface (the fine strides there) once;
+/// every rung above it, even one degraded to quarter resolution, lights each sample.
+pub(crate) fn light_reuse_for(tier: &CloudTier) -> f32 {
+    let floor = tier.march_block() >= 4
+        && tier.octaves <= 1
+        && tier.cache_levels == 0
+        && !tier.extras.any()
+        && tier.shadow.is_none_or(|plan| plan == ShadowPlan::FLOOR);
+    if floor { LIGHT_REUSE_M } else { 0.0 }
+}
+
+/// The floor's reach of a lit sample (see [`light_reuse_for`]).
+pub(crate) const LIGHT_REUSE_M: f32 = 120.0;
+
 /// The tier one step of the order of degrading below `tier`, or none at the floor.
 pub fn degrade(tier: CloudTier) -> Option<CloudTier> {
     let mut t = tier;
@@ -607,6 +624,37 @@ mod tests {
         for pair in rungs.windows(2) {
             knob(&pair[0], &pair[1]);
             assert_ne!(pair[0], pair[1]);
+        }
+    }
+
+    #[test]
+    fn only_the_floor_tier_reuses_a_lit_sample_and_the_rungs_above_it_light_every_one() {
+        assert_eq!(light_reuse_for(&CloudTier::FLOOR), LIGHT_REUSE_M);
+        // The shadow map is not a difference of light: a floor tier with it off for a test still has
+        // the floor's light, or the ground lit without a map would not be the floor's.
+        assert_eq!(
+            light_reuse_for(&CloudTier {
+                shadow: None,
+                ..CloudTier::FLOOR
+            }),
+            LIGHT_REUSE_M
+        );
+        // A quarter-resolution rung above the floor is not the low end, even with its cache spent.
+        assert_eq!(
+            light_reuse_for(&CloudTier {
+                block: 4,
+                octaves: 1,
+                cache_levels: 0,
+                extras: CloudTier::FLOOR.extras,
+                shadow: Some(ShadowPlan::CEILING),
+                near_steps: CloudTier::FLOOR.near_steps,
+                light_steps: CloudTier::FLOOR.light_steps,
+            }),
+            0.0
+        );
+        for tier in big_ladder().into_iter().skip(1) {
+            // Quarter-resolution rungs above the floor are not the low end and keep every light sample.
+            assert_eq!(light_reuse_for(&tier), 0.0, "{tier:?}");
         }
     }
 

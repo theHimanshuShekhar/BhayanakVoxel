@@ -91,7 +91,7 @@ fn main() {
 /// The jobs of the ground around the spawn, one after another and in order, as a camera there
 /// would ask for them (warm caches, and what a flight generates), all of them within 150 m.
 fn contiguous(planet: &Planet, source: &PlanetSource) {
-    let spawn = planet.spawn(100);
+    let spawn = planet.spawn();
     let radius = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
     // The model's sphere is the real Planet's 320 km, and a key holds it: the jobs are found over
     // it, at the spawn's direction, and moved as a whole, a level's bricks by the same number of
