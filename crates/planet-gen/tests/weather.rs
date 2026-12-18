@@ -21,8 +21,9 @@ fn map() -> &'static WorldMap {
 }
 
 fn weather() -> Weather {
-    // The test map is the real Planet's surface at an eighth of its radius; the Weather's systems
-    // are the 320 km Planet's sizes, so that the statistics are of the model at its real scale.
+    // The test map samples the height field at the 40 km test radius; the Weather's systems are
+    // scaled to the home Planet's radius (#397, 100 km) and the Climate grid is pinned to 32 cells
+    // a face, so the statistics are of the model at the home Planet's own scale.
     Weather::new(
         SEED,
         f64::from(WORLD_RADIUS) / brick_store::VOXELS_PER_METRE / 1000.0,
@@ -51,15 +52,19 @@ fn the_climate_grid_is_the_same_at_1_4_and_all_threads() {
 
 #[test]
 fn the_climate_grid_is_one_fixed_2km_grid_on_every_machine() {
+    // The grid's extent is the power-of-two cell count nearest 2 km a cell at the Planet's radius
+    // (climate_grid.rs): 128 cells a face at the 100 km home radius (1.23 km cells), 32 at the
+    // 40 km test radius (1.96 km cells). It depends on the radius alone, not the machine.
     let plan = ClimateGridPlan::for_radius(WORLD_RADIUS);
-    assert_eq!(plan.cells_per_face(), 256);
-    assert_eq!(plan.total_cells(), 6 * 256 * 256);
-    assert_eq!(plan.bytes(), 6 * 256 * 256 * 8);
-    assert!((plan.cell_metres(WORLD_RADIUS) - 2_000.0).abs() < 60.0);
+    assert_eq!(plan.cells_per_face(), 128);
+    assert_eq!(plan.total_cells(), 6 * 128 * 128);
+    assert_eq!(plan.bytes(), 6 * 128 * 128 * 8);
+    assert!((plan.cell_metres(WORLD_RADIUS) - 1_227.0).abs() < 2.0);
     assert!(plan.bytes() <= 3 * 1024 * 1024 + 64 * 1024, "about 3 MiB");
     let small = ClimateGridPlan::for_radius(TEST_RADIUS);
     assert_eq!(small.cells_per_face(), 32);
     assert_eq!(small.bytes(), 6 * 32 * 32 * 8);
+    assert!((small.cell_metres(TEST_RADIUS) - 2_000.0).abs() < 60.0);
     // The fixed grid builds within the low-end floor's time and memory: 4 threads and the same
     // grid as 1 thread, within the small fixed footprint.
     let built_one = WorldMap::with_climate_plan(SEED, 64, TEST_RADIUS, 1, small).0;

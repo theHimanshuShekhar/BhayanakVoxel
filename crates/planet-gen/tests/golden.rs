@@ -146,14 +146,14 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([0, 125000, 0], Solid, 0xd97e511494bfdb25),
     // deep rock
     ([0, 235000, 0], Solid, 0xd97e511494bfdb25),
-    // spawn surface (the new Spawn, face 3 texel 107,4)
-    ([102644, -169070, -153498], Air, 0x6ab05ef9aa8b9b25),
-    ([102542, -168901, -153345], Mixed, 0xd80cecb91cac0a65),
-    ([102541, -168900, -153344], Mixed, 0x0457e7cb7bf24db8),
-    ([102540, -168897, -153342], Solid, 0xb3c594f58463b525),
-    ([102532, -168884, -153329], Solid, 0x6fa64afc62031525),
-    ([102480, -168799, -153253], Solid, 0xd97e511494bfdb25),
-    ([102275, -168462, -152946], Solid, 0xd97e511494bfdb25),
+    // spawn surface (the Spawn of #415)
+    ([-19644, -184791, -167772], Air, 0x6ab05ef9aa8b9b25),
+    ([-19625, -184607, -167604], Mixed, 0x765f6563c06413a5),
+    ([-19625, -184606, -167603], Mixed, 0xb1710ad7bfcd3ef8),
+    ([-19624, -184603, -167601], Solid, 0xb3c594f58463b525),
+    ([-19623, -184588, -167587], Solid, 0x6fa64afc62031525),
+    ([-19613, -184496, -167503], Solid, 0xd97e511494bfdb25),
+    ([-19574, -184127, -167168], Solid, 0xd97e511494bfdb25),
     // Meadow surface
     ([166141, -164414, 92267], Air, 0x6ab05ef9aa8b9b25),
     ([165975, -164251, 92176], Mixed, 0x856a9f5ccac7e0ed),
@@ -314,11 +314,10 @@ fn golden_caves_hash() {
     assert_eq!(actual, CAVES_GOLDEN, "actual {hex:?}");
 }
 
-/// Voxels around the ground that the region golden covers, and the ground: the cold steppe (a Meadow
-/// before the choice of #293's review)
-/// above, at the corner of its brick (which is within a brick of the ground).
+/// Voxels around the ground that the region golden covers, and the ground: the Spawn of #415 on
+/// the golden seed's coarse map, which is within a brick of the ground.
 const REGION_REACH: i32 = 80;
-const REGION_GROUND: [f64; 3] = [-156993.49071320554, -1476850.5369445889, -1340829.573794602];
+const REGION_GROUND: [f64; 3] = [-156993.49071320554, -1476850.5369445889, -1340829.5737946022];
 
 /// The hash of the store that `region_around` makes there.
 const REGION_HASH: u64 = 0xa39a3409c2ee8972;
@@ -330,9 +329,9 @@ fn planet() -> &'static Planet {
 
 /// The Spawn of this seed, to the bit (`f64::to_bits`): the same on every machine.
 const SPAWN_BITS: [u64; 3] = [
-    4695293860269623681,
-    13921926220633289535,
-    13921391718165259051,
+    13908006304959105932,
+    13922465873332089689,
+    13921881667743790075,
 ];
 
 #[test]
@@ -396,15 +395,15 @@ fn golden_region_hash() {
 /// surface bricks) moved; level 0 and the rest did not.
 #[rustfmt::skip]
 const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
-    // spawn
-    (2, [102542, -168901, -153345], Mixed, 0xff7a88224373dcf9),
-    (4, [102542, -168901, -153345], Mixed, 0xd568d14bcd09ef4e),
-    (6, [102542, -168901, -153345], Mixed, 0xaf161a797bade595),
-    (9, [102542, -168901, -153345], Mixed, 0xdb0f212429719950),
-    (12, [102542, -168901, -153345], Mixed, 0xa7555049f7470c10),
-    (15, [102542, -168901, -153345], Mixed, 0xaa7017da7d2cf8ca),
-    (20, [102542, -168901, -153345], Mixed, 0x1046f9337e4b25d8),
-    (24, [102542, -168901, -153345], Air, 0x6ab05ef9aa8b9b25),
+    // spawn (#415)
+    (2, [-19625, -184607, -167604], Mixed, 0xb1903459bbe70c7a),
+    (4, [-19625, -184607, -167604], Mixed, 0x9e52fd3a2cd4c551),
+    (6, [-19625, -184607, -167604], Mixed, 0x32ddbd50b2bf83ab),
+    (9, [-19625, -184607, -167604], Mixed, 0x12ba45a25cdaa5b1),
+    (12, [-19625, -184607, -167604], Mixed, 0x7bf94eebde94b0a7),
+    (15, [-19625, -184607, -167604], Mixed, 0x1e840f5a5aceaf2c),
+    (20, [-19625, -184607, -167604], Mixed, 0xefce645930669918),
+    (24, [-19625, -184607, -167604], Air, 0x6ab05ef9aa8b9b25),
     // biome
     (2, [165975, -164251, 92176], Mixed, 0xc1299f5d87d4d5af),
     (4, [165975, -164251, 92176], Mixed, 0x83d5f323c7ae3928),
@@ -784,7 +783,7 @@ const PLANTS_GOLDEN: [(usize, u64); 6] = [
     (5, 0x3e9dd8bc2338d812),
     (119, 0x455f2ac8c2d63e6e),
     (60, 0x0e360c7c049a46ce),
-    (530, 0x7db2ca23fa843fd1),
+    (530, 0xc2fc0315e63f876e),
 ];
 
 #[test]
@@ -942,9 +941,9 @@ const COVER_GOLDEN: [(usize, u64); 8] = [
     (1109, 0x657a076a6a48c721),
     (2061, 0x60f2a11dfcb62f98),
     (2132, 0x0133d07b22ca1f0d),
-    (2182, 0x58468a85da249ae7),
+    (2183, 0x7f0b0e7f7a250621),
     (2348, 0x2052c4be8cdf7181),
-    (2237, 0xdd3b6638bdf632e7),
+    (2237, 0xa32a35dcb19cd242),
 ];
 
 #[test]
