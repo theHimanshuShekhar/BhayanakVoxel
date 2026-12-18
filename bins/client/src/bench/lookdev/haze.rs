@@ -211,7 +211,7 @@ fn half_fade_distance(density: f64, height: f64, ground_radius: f64) -> f64 {
 /// The Spawn seen from 2 m over its ground, looking along the most open of 24 bearings (the one
 /// whose ground, 1 to 20 km away, is lowest relative to the eye).
 fn spawn_view(planet: &Planet, world: &World) -> Found {
-    let ground = planet.spawn(crate::SPAWN_REACH);
+    let ground = planet.spawn();
     let length = ground.iter().map(|c| c * c).sum::<f64>().sqrt();
     let dir: [f64; 3] = std::array::from_fn(|a| ground[a] / length);
     let eye_height = world.height(dir) + 2.0;
