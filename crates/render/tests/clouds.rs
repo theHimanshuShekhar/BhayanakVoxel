@@ -135,6 +135,36 @@ fn steps_bound(tier: CloudTier) -> u32 {
 }
 
 #[test]
+fn the_seeded_weather_enters_the_cloud_pass_through_the_override_interface() {
+    let camera = sky_view();
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    let sample = planet_gen::weather::WeatherSample {
+        cover: 0.8,
+        regimes: [0.0, 0.0, 1.0, 0.0],
+        precipitation: 0.3,
+        precipitation_kind: planet_gen::weather::Precipitation::Rain,
+        wind: [7.0, 0.0, 3.5],
+        fog: 0.0,
+        storm: 0.4,
+    };
+    let time = planet_gen::weather::WeatherTime::new(3, 0.5);
+    let seeded = Weather::seeded(sample, time);
+    gpu.set_weather(Weather::Clear);
+    let clear = frames(&mut gpu, &camera, 3);
+    gpu.set_weather(seeded);
+    let seeded_frame = frames(&mut gpu, &camera, FRAMES);
+    assert!(
+        differing(&seeded_frame, &clear) > (WIDTH * HEIGHT) as usize / 1000,
+        "the seeded Weather draws clouds"
+    );
+    // The pass does not know where its override came from: the conversion is the same values.
+    assert_eq!(
+        seeded,
+        Weather::Override(WeatherOverride::from_seeded(sample, time))
+    );
+}
+
+#[test]
 fn every_regime_draws_and_the_pass_yields_finite_light() {
     let mut gpu = gpu(WIDTH, HEIGHT);
     gpu.set_cloud_counters(true);

@@ -1142,6 +1142,31 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
 - **Coarse levels:** `Kind::seen_at(size)` leaves the standing kinds out of every brick above level 10: a level-15 brick's box is millions of the cliffs' 200 m cubes, and asking was minutes a golden test (`golden_coarse_brick_hashes`); now 0.2 s, the same hashes. The cliffs and the arch fins are asked through level 10 by the volume of the biggest slab or fin (`size³` against its bounding box), keeping the normal 1.5× rule.
 - **Not cheap, on the follow-up list (we decide):** the arches' cost per brick (16 boxes a band, each a `Shape::value`; a bound per piece before the pieces would cut it); the cliffs' 27 cubes of 200 m a level-0 brick (a lattice of 200 m with an overhang of 200 m: a cube of 400 m would take 8); the Allowed scans are 0.38 to 0.39 s of the Planet's build that could be cut by reading the map's texels in rows once for all four kinds instead of once for each.
 
+## Weather on the CPU (#340, clouds slice 3a)
+
+What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB, shared with other work, so the wall times are noisy), release, the 2048² map for the bake and the test Planet's Climate grid at a fixed 32 cells a face for the maps. After the #449 review's fix round, the Climate grid is fixed at 2 km on every machine, is not stored in the map cache, and is rebaked in parallel on a cache load.
+
+- **The Climate grid's bake** is a new stage of the world map's build (`BuildTimes::climate_grid`): **32.7 ms** on 12 threads and **54.1 ms** on `BHAYANAK_PROFILE=low-end` (4 threads), inside full 2048² builds of 40.5 s and 96.5 s on the loaded box, same map hash `0xaba3d0b54270e1e6`; the low-end peak was 800 MiB. Both use the same fixed grid (256 cells a face, 393 216 cells, **3.0 MiB**) and average the 8 x 8 world-map texels each cell covers (48.1 million texel reads in all, integer sums). A cache load rebakes the same grid with the climate wind pass on the load's threads; a 2048² cache hit took 2.3 s in all (the file read was 2.0 s before the fix on a quieter box), and the grid does not grow the map file or change its `BVXWMAP7` format. The fixed grid is inside the low-end floor's time and memory (3.0 MiB against 5 GiB, 54 ms against the 96.5 s build).
+- **No per-brick cost.** No terrain generator code changed (`Planet::brick`, detail, formations, rivers, caves, Plants, cover and the world-map texels are untouched; the map hash and all golden brick hashes pass unchanged). `gen_cost --stride 4 --runs 3` on this shared box (many other agents, so the wall clock was 3 to 4 times the CPU time) read the spawn ring at a median of 13.76 to 19.97 µs a brick of wall time and 8.99 to 9.86 µs of CPU across two runs (against the quiet-box baseline's 5.07 µs, #383): that is the box's contention and cache pressure, not a change in the per-brick path.
+- **The Weather maps** (`cargo run --release -p planet-gen --example weather_cost`, per map; the box was less loaded than the first run and parallel speedup is visible):
+
+  | Plan | Map | Cells | 1 thread | 4 threads | 12 threads | Refresh (camera / orbit) |
+  |---|---|---|---|---|---|---|
+  | floor (low end) | camera | 32 x 32 | 2.4 ms | 2.0 ms | 2.5 ms | 0.5 / 2 s |
+  | floor | Planet | 6 x 32² | 17.8 ms | 8.9 ms | 7.8 ms | 2 s |
+  | default | camera | 64 x 64 | 14.7 ms | 5.5 ms | 9.9 ms | 0.25 / 1 s |
+  | default | Planet | 6 x 64² | 70.5 ms | 37.0 ms | 28.6 ms | 1 s |
+  | ceiling (12 threads, 24 GiB) | camera | 128 x 128 | 46.1 ms | 17.6 ms | 16.2 ms | 0.1 / 0.5 s |
+  | ceiling | Planet | 6 x 128² | 313 ms | 104 ms | 71.5 ms | 0.5 s |
+
+  The wall times move with the shared box's load (the CPU cores shown by the example were 0.6 to 3.6), and the same hash printed for all three thread counts. The work per cell is about 2 to 2.5 µs: four gradient-noise calls, two kinds of system each checking the current and previous slot (with their own birth times) and 27 cells with a reach precheck before each hash, and the climate-to-fields arithmetic. Both maps are filled in fixed pieces of 64 cells with `par_chunks`. The orbit map's own interval is 4 times the camera's, so the ceiling's 71.5 ms map (about 140 ms of CPU) is refreshed twice a second instead of ten times.
+- **Not cheap, on the follow-up list:**
+  - **The weather maps are CPU arrays only.** The cloud pass still reads its uniform `WeatherOverride` (the seeded sample's dominant regime, cover, wind and time); uploading the camera map as a texture and the weather fields into the pass's density function is the next slice's interface, and the orbit stand-in (slice 5) would read the coarse map.
+  - **The seeded Weather is not yet the window's default.** The debug keys still drive the override and `Weather::seeded` is the tested conversion; wiring the client to evaluate the camera map on a background thread and feed it is a follow-up, so nothing on screen moved in this PR.
+  - **Two 3D lattices per sample, now over two slots.** Fronts and storm cells each check 27 cells in the current and previous slot (with the reach precheck); a surface (cube-face) lattice would cut that by about three times, and an incremental update reusing the previous map's systems would cut the camera map's cost again. Not done: the cost is measured above and the floor has no stall.
+  - **#425 overlap.** The Weather reads the Climate's band constants and has `Weather::with_band_scale`, fronts and the camera extent scale with the Planet's radius, and storm cells keep their real size; #425 should pass its `band_scale` and merge `climate::Grid::build`'s signature by hand. The subtropical ocean proxy still uses the home latitude ratios.
+  - **The Weather's constants are a first pass** (cover, the regime weights, front and cell rates, rain thresholds, winds) and wait on look-dev and slice 3b's Landform modifiers, sea, Biome columns, 5 km blends and Seasons.
+
 
 
 ## The Spawn (#296)

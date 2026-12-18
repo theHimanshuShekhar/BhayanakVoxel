@@ -66,6 +66,9 @@ pub const MOST_MAPS: usize = 3;
 pub const STALE_TEMPORARY: Duration = Duration::from_secs(5 * 60);
 /// The seed and the size of the tiny map that is in the key ([`build_key`]).
 const PROBE: (u64, u32) = (0x5EED_CAC4_E000, 16);
+/// Cells a face of the probe's Climate grid: the probe only hashes the map's texels, so it does
+/// not need the full 2 km grid at the real radius.
+const PROBE_GRID: u32 = 8;
 
 /// The environment variable that gives the folder to use instead of the operating system's.
 pub const ENV_DIR: &str = "BHAYANAK_CACHE_DIR";
@@ -179,7 +182,16 @@ pub fn build_key(radius: i32) -> u64 {
         return key;
     }
     let key = build_key_of(
-        |radius| WorldMap::with_threads(PROBE.0, PROBE.1, radius, 1).0,
+        |radius| {
+            WorldMap::with_climate_plan(
+                PROBE.0,
+                PROBE.1,
+                radius,
+                1,
+                super::ClimateGridPlan::with_cells_per_face(PROBE_GRID),
+            )
+            .0
+        },
         radius,
     );
     *last = Some((radius, key));
@@ -425,8 +437,21 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     if bad {
         return Err(corrupt("has a texel that cannot be"));
     }
+    // The Climate grid is not stored in the file: it is a cheap, pure function of the texels and
+    // the radius, rebaked here in parallel so a changed grid recipe can never be stale (#340 review;
+    // it also leaves the map's file format alone for #417).
+    let heights: Vec<i16> = texels.iter().map(|texel| texel.elevation).collect();
+    let wind = climate::Grid::build(&heights, size, radius, threads);
+    let climate = ClimateGrid::bake(
+        &texels,
+        size,
+        &wind,
+        super::ClimateGridPlan::for_radius(radius),
+        threads,
+    );
+    drop(wind);
     let spawn = Spawn::decode(&spawn_bytes).ok_or_else(|| corrupt("has a Spawn that cannot be"))?;
-    let (river, wet) = super::derived_water(size, &texels, machine::threads());
+    let (river, wet) = super::derived_water(size, &texels, threads);
     Ok(WorldMap {
         uid: super::next_uid(),
         seed,
@@ -438,6 +463,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         river,
         wet,
         texels,
+        climate,
         spawn,
     })
 }
