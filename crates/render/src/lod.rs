@@ -912,6 +912,14 @@ impl Placed {
         self.drawn.is_some()
     }
 
+    /// Whether every brick whose box is at most `distance` Voxels from the camera is in what is
+    /// drawn under the horizon cap: the cap reaches at least [`Cap::a`] whatever the brick's top.
+    /// Always true with no cap.
+    #[inline]
+    pub fn cap_covers(&self, distance: f64) -> bool {
+        self.drawn.is_none_or(|cap| distance <= cap.a.max(0.0))
+    }
+
     /// Whether the horizon cap leaves the brick at `coord` of `level` in what is drawn: the camera
     /// raised by the vertical margin could see a part of it. `was` is whether it was in already:
     /// it is held in until the camera is [`HYSTERESIS`] past. Always true with no cap.

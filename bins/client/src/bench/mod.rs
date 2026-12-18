@@ -1426,6 +1426,12 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             c.guard_complete_s,
             c.fill_s
         );
+        let seconds = |v: Option<f64>| v.map_or("never".to_string(), |s| format!("{s:.1} s"));
+        eprintln!(
+            "    far ring (1–5 km): within 1 level {}, within 2 levels {} after control",
+            seconds(c.far_ring_within_1_s),
+            seconds(c.far_ring_within_2_s)
+        );
         for p in run.paths.iter().chain([&run.unpaced_control]) {
             eprintln!(
                 "    {:<20} {:>5} frames: frame p99 {:>6.2} worst {:>7.2} ms, cpu p99 {:>6.2} worst {:>7.2} ms, soft misses {:.2} a frame, holes {} in {} looks ({:.0} ms, {:.0}% of the scene thread's busy time; the end look {:.0} ms), {} frames over the limit{}",
@@ -1545,7 +1551,7 @@ fn print_real_time(r: &realtime::RealTimeReport) {
         }
         let t = &run.scene_thread;
         eprintln!(
-            "    scene thread: follow {:.0}, reband {:.0}, pack {:.0}, upload {:.0}, eviction {:.0}, coarse {:.0}, hole looks {:.0} ms; scene used peak {:.0} MiB (reserved {:.0} MiB), store peak {} of {} bricks, resident peak {} MiB (whole process {} MiB, commit peak {} MiB); {} looks, {} holes in the run; {}",
+            "    scene thread: follow {:.0}, reband {:.0}, pack {:.0}, upload {:.0}, eviction {:.0}, coarse {:.0}, hole looks {:.0}, far ring {:.2} ms; scene used peak {:.0} MiB (reserved {:.0} MiB), store peak {} of {} bricks, resident peak {} MiB (whole process {} MiB, commit peak {} MiB); {} looks, {} holes in the run; {}",
             t.follow_ms,
             t.reband_ms,
             t.pack_ms,
@@ -1553,6 +1559,7 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             t.evict_ms,
             t.coarse_ms,
             t.hole_scan_ms,
+            t.far_ring_ms,
             run.memory.scene_used_peak_mib,
             run.memory.scene_reserved_mib,
             run.memory.store_peak_bricks,

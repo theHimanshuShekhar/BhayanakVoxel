@@ -36,7 +36,7 @@
 //! changes the Voxels (other players' Edits) is still waited for: [`SceneWorker::edit`].
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
@@ -245,6 +245,13 @@ const BARRED_FOR: f64 = 4.0;
 /// How often the soft misses are counted, when a diagnostic asks for them.
 const SOFT_MISSES_EVERY: Duration = Duration::from_millis(100);
 
+/// How often the cold-start far ring (1–5 km) is measured, when the real-time bench asks for it
+/// (#430): the metric is in seconds, and the scan early-exits while the ring is too coarse.
+const FAR_RING_EVERY: Duration = Duration::from_millis(250);
+/// The near and far edges of the cold-start far ring, in metres (#430).
+const FAR_RING_NEAR_M: f64 = 1000.0;
+const FAR_RING_FAR_M: f64 = 5000.0;
+
 /// How often every split brick is looked at for a hole, when the real-time bench asks for it
 /// (#162). The look is one pass over every node of the selection with the store's read lock held:
 /// a third of a second at full size, so it is not done every frame, and the bench reports how much
@@ -385,6 +392,10 @@ pub struct Stats {
     /// both counted with the soft misses, and only when counted exactly (see
     /// [`SceneWorker::count_exactly`]).
     pub soft_misses_by_level: [usize; LEVELS],
+    /// Whether the 1–5 km ring passed the tolerance the real-time bench last asked for (#430):
+    /// `(tolerance, within)`, or `None` when it is not being measured (see
+    /// [`SceneWorker::measure_far_ring`]).
+    pub far_ring_pass: Option<(u8, bool)>,
     pub holes: usize,
     /// What the thread has done, by category, since the start.
     pub work: Done,
@@ -477,6 +488,8 @@ enum Part {
     Coarse,
     /// Looking at every split brick for a hole (see [`HOLES_EVERY`]).
     HoleScan,
+    /// Measuring the cold-start far ring (#430): a diagnostic of the real-time bench.
+    FarRing,
     /// Looking again at the nodes that a change of the speed scale listed, and packing what that
     /// changed (see [`Engine::reband_more`]): charged to no follow step.
     Reband,
@@ -494,7 +507,7 @@ enum Part {
     PackArrive,
 }
 
-const PARTS: usize = 12;
+const PARTS: usize = 13;
 
 /// How long the scene thread spent on each part of its rounds since timing was turned on
 /// ([`SceneWorker::time_work`]): the real-time bench's scene-thread time by category (#162).
@@ -506,6 +519,8 @@ pub struct Spent {
     pub evict: Duration,
     pub coarse: Duration,
     pub hole_scan: Duration,
+    /// Measuring the cold-start far ring (#430), a diagnostic of the real-time bench.
+    pub far_ring: Duration,
     pub reband: Duration,
     /// The scene thread's time making the scene again for a finer depth (the listing that it
     /// would have looked at, and the selection and packing from nothing), not the copy for the
@@ -586,6 +601,7 @@ impl Stats {
     fn same_counts(&self, other: &Stats, exactly: bool) -> bool {
         self.waiting == other.waiting
             && self.soft_misses == other.soft_misses
+            && self.far_ring_pass == other.far_ring_pass
             && (self.rebanding > 0) == (other.rebanding > 0)
             && self.speed_releasing == other.speed_releasing
             && self.coarsening == other.coarsening
@@ -615,6 +631,7 @@ fn stats_of(scene: &Scene, loader: &Loader, slow: &Arc<Slow>, eviction: Eviction
         coarsening: 0,
         soft_misses: 0,
         soft_misses_by_level: [0; LEVELS],
+        far_ring_pass: None,
         holes: 0,
         work: Done::default(),
         throttled: false,
@@ -811,6 +828,9 @@ struct Shared {
     /// Whether [`Stats::soft_misses`] is counted, which looks at every brick that waits (a
     /// diagnostic: see [`SceneWorker::count_soft_misses`]).
     count_soft_misses: AtomicBool,
+    /// The tolerance the cold-start far ring is measured against, 0 when off (a diagnostic: see
+    /// [`SceneWorker::measure_far_ring`], #430).
+    measure_far_ring: AtomicU8,
     /// Whether the soft misses and the holes are counted at every publish, not a few times a second
     /// (see [`SceneWorker::count_exactly`]).
     count_exactly: AtomicBool,
@@ -979,6 +999,7 @@ impl SceneWorker {
             finished: Condvar::new(),
             paused: AtomicBool::new(false),
             count_soft_misses: AtomicBool::new(false),
+            measure_far_ring: AtomicU8::new(0),
             count_exactly: AtomicBool::new(false),
             count_holes: AtomicBool::new(false),
             looking: AtomicBool::new(false),
@@ -1045,6 +1066,9 @@ impl SceneWorker {
             soft_misses_by_level: [0; LEVELS],
             holes: 0,
             soft_misses_at: clock.now(),
+            far_ring_pass: None,
+            far_ring_tolerance: 0,
+            far_ring_at: clock.now(),
             holes_at: clock.now(),
             recount_due: false,
             look_due: false,
@@ -1317,6 +1341,15 @@ impl SceneWorker {
         self.shared.count_soft_misses.store(on, Ordering::Relaxed);
     }
 
+    /// Has the thread measure the cold-start far ring (the 1–5 km ring's levels too coarse, see
+    /// [`Stats::far_ring_pass`]) against `tolerance` levels a few times a second, or stop with
+    /// `None` (#430): a diagnostic of the real-time bench.
+    pub fn measure_far_ring(&self, tolerance: Option<u8>) {
+        self.shared
+            .measure_far_ring
+            .store(tolerance.unwrap_or(0), Ordering::Relaxed);
+    }
+
     /// Has the thread look at every split brick for a hole every [`HOLES_EVERY`] (or not), and add
     /// the holes found to [`Done::holes_found`]: for the real-time bench, which cannot count them at
     /// every publish as [`SceneWorker::count_exactly`] does (that is a pass over every node each
@@ -1350,6 +1383,7 @@ impl SceneWorker {
             evict: part(Part::Evict),
             coarse: part(Part::Coarse),
             hole_scan: part(Part::HoleScan),
+            far_ring: part(Part::FarRing),
             reband: part(Part::Reband),
             release: part(Part::Release),
             pack_request: part(Part::PackRequest),
@@ -1713,6 +1747,11 @@ struct Engine {
     soft_misses_by_level: [usize; LEVELS],
     holes: usize,
     soft_misses_at: Instant,
+    /// The last answer for the far ring, with the tolerance it was for, and when (see
+    /// [`FAR_RING_EVERY`], #430).
+    far_ring_pass: Option<(u8, bool)>,
+    far_ring_tolerance: u8,
+    far_ring_at: Instant,
     /// When every split brick was last looked at for a hole (see [`HOLES_EVERY`]).
     holes_at: Instant,
     /// A [`Job::Look`] is waiting to be done in the next publish: the count of the soft misses, and
@@ -3361,6 +3400,26 @@ impl Engine {
             stats.soft_misses_by_level = self.soft_misses_by_level;
             stats.holes = self.holes;
         }
+        let tolerance = self.shared.measure_far_ring.load(Ordering::Relaxed);
+        if tolerance != self.far_ring_tolerance {
+            self.far_ring_tolerance = tolerance;
+            self.far_ring_pass = None;
+        }
+        if tolerance > 0
+            && (self.far_ring_pass.is_none()
+                || self.clock.since(self.far_ring_at) >= FAR_RING_EVERY)
+        {
+            self.far_ring_at = self.clock.now();
+            let began = self.began();
+            let pass = self.scene.far_ring_within(
+                FAR_RING_NEAR_M * VOXELS_PER_METRE,
+                FAR_RING_FAR_M * VOXELS_PER_METRE,
+                usize::from(tolerance),
+            );
+            self.spend(Part::FarRing, began);
+            self.far_ring_pass = Some((tolerance, pass));
+        }
+        stats.far_ring_pass = self.far_ring_pass;
         let changes = std::mem::replace(&mut self.changes, Changes::None);
         let causes = std::mem::take(&mut self.causes);
         if matches!(changes, Changes::None)

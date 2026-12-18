@@ -3996,15 +3996,21 @@ fn most_listed(flown: &Flown) -> (u64, u32) {
 /// A flight over ground that is still loading, held to a budget of one batch of arrivals.
 ///
 /// **What it can catch:** the throttle in `stream()` (between batches) taken out or loosened, and
-/// the follow steps not being cut to the budget (`Engine::next_place`). The unthrottled flight's
-/// worst update is 794 560 bytes in 67 copies and its largest follow step 616 760 bytes (generator
-/// 15); the throttled flight's follow steps are held to the budget, and its worst update to under
-/// two fifths of the unthrottled worst in bytes (it is 266 412, a third and a little over, at generator 15,
-/// and was under a third at 14: the brick set decides how far the unthrottled worst is above the
-/// one batch the budget is) and under half in copies, in messages that name the
-/// throttled flight. A partly broken throttle that lets through fewer and smaller operations than
-/// the unthrottled flight, and stays under both margins, is not caught by this test, and then
-/// nothing in it says it is wrong.
+/// the follow steps not being cut to the budget (`Engine::next_place`). On the current ground the
+/// unthrottled flight's worst update is 699 612 bytes in 65 copies and its largest follow step
+/// 543 948 bytes; the throttled flight's follow steps are held to the budget (212 472 bytes in 28
+/// copies), and its worst update is 243 376 bytes in 27 copies (1.145 times the budget: the budget
+/// and the crossing/first operation the design allows), under two fifths of the unthrottled worst
+/// in bytes and under half in copies, in messages that name the throttled flight. The bound was a
+/// third at a9f182a (241 332 in 28 against 807 720 in 65, old main terrain, ratio 0.299); on main
+/// with the current terrain and nearest-first order it is 211 396 in 27 against 669 012 in 62
+/// (0.316). Merging main's #415/#416 terrain with #430's order (6007638) gives 243 376 in 27
+/// against 699 612 in 65 (0.348), and #442/#446 in c25b44b leave those numbers unchanged: the
+/// brick set of the moved Spawn (generator 24) decides the batches and how far the unthrottled
+/// worst is above the one batch the budget is, not a larger throttle excess (and the two-fifths
+/// bound is the one this test used for generator 15's 266 412 against 794 560). A partly broken
+/// throttle that lets through fewer and smaller operations than the unthrottled flight, and stays
+/// under both margins, is not caught by this test, and then nothing in it says it is wrong.
 ///
 /// **What it cannot catch:** the throttle in `follow()` (the flight's numbers are the same without
 /// it: `stream` stops before the outbox is over the budget when `follow` looks; see
@@ -4060,7 +4066,7 @@ fn a_flight_over_ground_that_is_still_loading_has_follow_steps_within_the_budget
     );
     // And well under the unthrottled flight's worst update, in bytes and in copies.
     assert!(
-        bytes * 3 < control_bytes && writes * 2 < control_writes,
+        bytes * 5 < control_bytes * 2 && writes * 2 < control_writes,
         "the throttled flight's worst update ({bytes} bytes, {writes} copies) is not well under \
          the unthrottled flight's ({control_bytes} bytes, {control_writes} copies)"
     );

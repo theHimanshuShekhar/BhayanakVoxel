@@ -50,6 +50,19 @@ use brick_store::{Brick, BrickCoord, BrickStore, TableSize, VOXELS_PER_METRE};
 
 use crate::lod::{Bands, HYSTERESIS, Horizon, LEVELS, Margins, Placed, Reach, brick_distance};
 
+/// The distance from `camera` to the farthest point of the box of the brick at `coord` of mip
+/// `level`: the far side of the brick for whether its box overlaps a ring (#430).
+fn brick_far_distance(camera: [f64; 3], level: usize, coord: BrickCoord) -> f64 {
+    let size = (8u64 << level) as f64;
+    let mut sum = 0.0;
+    for (&at, &b) in camera.iter().zip(&coord.0) {
+        let low = f64::from(b) * size;
+        let far = (at - low).abs().max((at - (low + size)).abs());
+        sum += far * far;
+    }
+    sum.sqrt()
+}
+
 /// A fast hash for the small integer keys of the maps here, which SipHash is slow for: the
 /// selection looks nodes up thousands of times a frame. It is not a defence against anything; the
 /// keys are brick coordinates.
@@ -1009,6 +1022,39 @@ impl Selection {
             .iter()
             .filter(|(_, n)| n.state == State::Whole && n.draws)
             .map(|(&key, _)| key)
+    }
+
+    /// Whether every drawn brick that is still waiting for the loader, and whose box intersects
+    /// the ring from `near` to `far` Voxels around the camera, is drawn at most `tolerance` levels
+    /// too coarse against the bands' level at its distance (#430). A box intersects the ring when
+    /// its nearest point is at most `far` from the camera and its farthest point is at least
+    /// `near`. Bricks the horizon cap leaves out are drawn coarse by design and are not counted;
+    /// whole bricks that stay whole for good are not `waiting`, so they are not counted either.
+    ///
+    /// For the real-time bench's cold-start far-ring metric. The caller asks one tolerance at a
+    /// time, and the scan breaks at the first brick that fails it: a full pass happens only on the
+    /// scan that confirms it.
+    pub fn far_ring_within(&self, near: f64, far: f64, tolerance: usize) -> bool {
+        let (camera, bands, top) = (self.camera, self.bands, self.top);
+        for &(level, coord) in &self.waiting {
+            let distance = brick_distance(camera, level, coord);
+            if distance > far || brick_far_distance(camera, level, coord) < near {
+                continue;
+            }
+            let Some(node) = self.nodes.get(&(level, coord)) else {
+                continue;
+            };
+            if node.state != State::Whole || !node.draws {
+                continue;
+            }
+            if !self.placed.in_cap_at(level, coord, distance, false) {
+                continue;
+            }
+            if level.saturating_sub(bands.level_at(distance, top)) > tolerance {
+                return false;
+            }
+        }
+        true
     }
 
     /// For each level, how near the camera the nearest brick drawn at it is, if nearer than the
@@ -2519,6 +2565,78 @@ mod tests {
     }
 
     const D0: f64 = 32.0;
+
+    #[test]
+    fn the_far_ring_within_counts_the_waiting_drawn_bricks_by_overlap_and_the_bands() {
+        let (store, top, roots) = streaming_ball();
+        let camera = [0.0, SEA + 8.0, 0.0];
+        let bands = Bands::with_d0(256.0);
+        let flat_store = flat(8, 4);
+        let flat_top = top_level(&flat_store);
+        let (mut flat_selection, _) = Selection::new(
+            &flat_store,
+            [0.0, 4.0, 0.0],
+            Bands::with_d0(D0),
+            flat_top,
+            top_bricks(&flat_store, flat_top, None),
+        );
+        flat_selection.take_wanted();
+        let (_, capped) = capped_ball(camera, true);
+        let cases = [
+            (
+                Selection::new(&store, camera, bands, top, roots.clone()).0,
+                (0.0, f64::INFINITY),
+            ),
+            (
+                Selection::new(&store, camera, bands.coarsened(1, 2.0), top, roots.clone()).0,
+                (100.0, 500.0),
+            ),
+            (
+                Selection::new(&store, camera, bands.coarsened(1, 1.5), top, roots).0,
+                (0.0, 400.0),
+            ),
+            (flat_selection, (0.0, 300.0)),
+            (capped, (200.0, 450.0)),
+        ];
+        for (selection, ring) in cases {
+            let camera = selection.camera();
+            let far_distance = |level: usize, coord: BrickCoord| {
+                let size = (8u64 << level) as f64;
+                let mut sum = 0.0;
+                for (&at, &b) in camera.iter().zip(&coord.0) {
+                    let low = f64::from(b) * size;
+                    let far = (at - low).abs().max((at - (low + size)).abs());
+                    sum += far * far;
+                }
+                sum.sqrt()
+            };
+            for tolerance in [1, 2] {
+                let direct = selection.waiting.iter().all(|&(level, coord)| {
+                    let Some(node) = selection.nodes.get(&(level, coord)) else {
+                        return true;
+                    };
+                    if node.state != State::Whole || !node.draws {
+                        return true;
+                    }
+                    let distance = brick_distance(camera, level, coord);
+                    if !selection.placed.in_cap_at(level, coord, distance, false) {
+                        return true;
+                    }
+                    if distance > ring.1 || far_distance(level, coord) < ring.0 {
+                        return true;
+                    }
+                    let gap =
+                        level.saturating_sub(selection.bands.level_at(distance, selection.top));
+                    gap <= tolerance
+                });
+                assert_eq!(
+                    selection.far_ring_within(ring.0, ring.1, tolerance),
+                    direct,
+                    "tolerance {tolerance}, ring {ring:?}, camera {camera:?}"
+                );
+            }
+        }
+    }
 
     /// `reserve` is room for that many in all, not that many more (#167): reserving what the
     /// table's room already is, on a selection that holds nodes, makes no new room (`HashMap::reserve`
