@@ -344,9 +344,25 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
         // The look's tint: the air's light by the ray's elevation, and then the extra haze over the
-        // distance travelled in air, which fades what is behind it and what the air added to its colour.
-        let extra = exp(-atmo.tint_horizon.w * min(next, length_in_air));
-        let added = tint_sky(state.l, mu) * extra + fade * (1.0 - extra);
+        // distance travelled in air, whose layer thins with height and whose colour leans from the
+        // warm sky near to the pale blue-violet far (#422).
+        let in_air = min(next, length_in_air);
+        var tau = atmo.tint_horizon.w * in_air;
+        if atmo.haze.x > 0.0 {
+            tau = atmo.tint_horizon.w
+                * haze_layer_integral(atmo.radii.x, r, mu, seg.x, seg.x + in_air, atmo.haze.x);
+        }
+        let extra = exp(-tau);
+        let near = fade;
+        let lum = dot(near, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let far_lum = max(dot(atmo.haze_far.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-6);
+        // At the horizon the far haze is the sky there (no cooler line between far ground or
+        // clouds and the sky); it reaches its full cool chroma by HAZE_HORIZON_SOFT of elevation.
+        let horizon = smoothstep(0.0, HAZE_HORIZON_SOFT, abs(mu));
+        let far = mix(near, atmo.haze_far.xyz * (lum / far_lum), atmo.haze.y * horizon);
+        let added = tint_sky(state.l, mu) * extra
+            + far * (1.0 - extra)
+            + (near - far) * tau * extra;
         textureStore(aerial_scatter_out, vec3<u32>(id.x, id.y, k), vec4<f32>(added, 0.0));
         textureStore(aerial_transmittance_out, vec3<u32>(id.x, id.y, k), vec4<f32>(state.t * extra, 1.0));
         prev = next;

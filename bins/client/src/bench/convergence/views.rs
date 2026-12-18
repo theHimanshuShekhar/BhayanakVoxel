@@ -626,15 +626,13 @@ pub fn pinned_world_views() -> [PinnedWorld; 3] {
     ]
 }
 
-/// The lookdev tour's ground look at a pinned haze share: the game's hero light B with its heavy
-/// low haze thinned so that a range or a forest reads (the tour's 0.3 of the tint's haze and 0.7 of
-/// the air's Mie scattering, as `lookdev::tour::shoot::look` sets them).
+/// The lookdev tour's ground look at a pinned haze share: the game's hero light B with its thick
+/// low Mie layer thinned so that a range or a forest reads (the tour's 0.7 of the air's Mie
+/// scattering, as `lookdev::tour::shoot::look` sets it). The game's picked D extra haze is kept as
+/// it is; only the unused gradient look's haze scales by 0.3 of the share.
 fn tour_look(share: f32) -> Look {
     let base = Look::HERO_B;
     let mut air = base.atmosphere.expect("hero light B has an atmosphere");
-    for key in &mut air.tint.keys {
-        key.haze_per_metre *= share * 0.3;
-    }
     let mie = (share * 0.7).min(1.0);
     air.mie_scattering = air.mie_scattering.map(|c| c * mie);
     air.mie_absorption = air.mie_absorption.map(|c| c * mie);
