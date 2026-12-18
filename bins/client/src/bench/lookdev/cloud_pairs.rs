@@ -174,7 +174,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     };
     let world = World::new(&planet, machine::bulk_threads());
     let places = PlanetPlaces::new(&world, false);
-    let (lat, lon) = script::lat_lon(unit(planet.spawn(crate::SPAWN_REACH)));
+    let (lat, lon) = script::lat_lon(unit(planet.spawn()));
     let bearing = bearing_of(options);
     // `--shot NAME`: only the views with NAME in theirs.
     let fit = SkyFit::at_spawn(lat);

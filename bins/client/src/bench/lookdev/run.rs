@@ -742,11 +742,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         // about it is a column of water 2.7 km tall at a slant, whose bounding box has 32 billion
         // bricks (it took 461 s to make the first shot's, after #290 moved the test Planet's
         // sea), so the short run's ring is the test Planet's Spawn, as every other test's is.
-        let ring_at = if options.short {
-            planet.spawn(RING)
-        } else {
-            site
-        };
+        let ring_at = if options.short { planet.spawn() } else { site };
         let mut store = planet.crust_around(ring_at, RING, crate::RING_LEVELS - 1);
         crate::loader::hold_guard(&mut store, &planet, guard_first);
         let written = place_stamps(&mut store, shot);
