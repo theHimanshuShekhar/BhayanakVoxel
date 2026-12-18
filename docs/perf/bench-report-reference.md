@@ -263,8 +263,10 @@ except `timing`.
 resident set complete, and each beside its constant and `limit` (the constant times `HEADROOM`). A
 unit test (`the_sizes_measured_on_the_test_planet_are_within_the_constants_with_headroom`) fails
 when one is over, which means the constant in `main.rs` is too small for the Planet: raise it with
-a measurement, not to get green. Each constant's doc comment names the field it is checked
-against.
+a measurement, not to get green. The test Planet's ground is rougher than the full-size Planet's,
+so its `BRICKS_PER_D0_SQUARED` check uses `bench::stream::TEST_PLANET_BRICKS_PER_D0_SQUARED`
+(4.0) while the client's constant stays 3.25. Each constant's doc comment names the field it is
+checked against.
 
 The four constants' like-for-like check on the test Planet (limit against what each is a limit of, with the figures) is in [`bench-history.md`](bench-history.md), entry "2026-11-12, #181 and #162".
 

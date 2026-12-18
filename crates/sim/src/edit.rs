@@ -1295,7 +1295,7 @@ mod tests {
         use planet_gen::world_map::WorldMap;
 
         let planet = Planet::new(WorldMap::for_tests(0xB4A7_A9AC));
-        let ground = planet.spawn(100);
+        let ground = planet.spawn();
         let length = ground.iter().map(|c| c * c).sum::<f64>().sqrt();
         let up = ground.map(|c| c / length);
         let (ahead, _) = tangents(up);
@@ -1385,7 +1385,7 @@ mod tests {
         use planet_gen::world_map::WorldMap;
 
         let planet = Planet::new(WorldMap::for_tests(0xB4A7_A9AC));
-        let ground = planet.spawn(100);
+        let ground = planet.spawn();
         let length = ground.iter().map(|c| c * c).sum::<f64>().sqrt();
         let up = ground.map(|c| c / length);
         let (ahead, _) = tangents(up);

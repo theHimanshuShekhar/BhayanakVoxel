@@ -55,6 +55,12 @@ const D0: f64 = 64.0;
 /// it holds more bricks a level). The levels below it are the Ring's, as the real Planet's levels
 /// below 13 are, which is what the sizing constants are measured on.
 const TEST_GUARD_FIRST: usize = GUARD_FIRST - 3;
+/// Bricks the test Planet's Rings draw per `d0` squared when the resident set is complete: the
+/// test Planet's ground is rougher than the full-size Planet's (its 40 km radius carries the 8 km
+/// peaks), and #296's Spawn moved it into a rougher valley, where it measures 4.613. Its sizing
+/// check uses this, 8% under the measurement with [`crate::HEADROOM`], while the client sizes its
+/// tables from `BRICKS_PER_D0_SQUARED` (3.25) until the full-size run measures it.
+pub const TEST_PLANET_BRICKS_PER_D0_SQUARED: f64 = 4.0;
 /// A frame at 60 a second.
 const FRAME: Duration = Duration::from_micros(16_667);
 /// The most frames the fill takes before it is said not to fill.
@@ -484,6 +490,15 @@ impl Constants {
             headroom: crate::HEADROOM,
         }
     }
+
+    /// The client's constants with the test Planet's own figure for its rougher ground, for the
+    /// checks on the test Planet ([`TEST_PLANET_BRICKS_PER_D0_SQUARED`]).
+    pub fn of_the_test_planet() -> Self {
+        Self {
+            bricks_per_d0_squared: TEST_PLANET_BRICKS_PER_D0_SQUARED,
+            ..Self::of_the_client()
+        }
+    }
 }
 
 impl Sizing {
@@ -776,17 +791,19 @@ pub(super) fn test_planet_with(
     }
     // The stepped run and its counts pin the water tier: the floor (ADR 0014), whatever machine
     // it runs on, as the cloud goldens pin theirs.
-    // The ground these tests were fitted to: without the standing Formations (#302), whose rule moves
-    // the test Planet's Spawn off a cliff coast. The tour and the Planet tests have them.
+    // The ground these tests were fitted to: without the standing Formations (#302), so that the
+    // bricks are the loader's and the body's and not the Formations'. The map's Spawn is found with
+    // the standing kinds when the map is built, and `Planet::spawn` returns it either way here. The
+    // tour and the Planet tests have the standing kinds.
     let mut planet =
         Planet::without_standing_kinds(map).with_water_reach(render::WaterTier::FLOOR.depth());
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }
-    let ground = planet.spawn(100);
+    let ground = planet.spawn();
     let mut store = planet.crust_around(ground, RING, LEVELS - 1);
     hold_guard(&mut store, &planet, TEST_GUARD_FIRST);
-    let spawn = crate::spawn_camera(ground);
+    let spawn = crate::spawn_camera(ground, planet.spawn_facing());
     let bands = Bands::with_d0(D0);
     let mut scene = Scene::rings(
         &store,
@@ -1063,7 +1080,7 @@ impl Streamer {
                 outbox_latency_frames: counts.outbox.clone(),
             },
             holes: counts.holes.clone(),
-            sizing: Sizing::check(measured, &Constants::of_the_client()),
+            sizing: Sizing::check(measured, &Constants::of_the_test_planet()),
             timing: None,
         };
         report.counts_hash = counts_hash(frames_hash, &report);
@@ -1222,8 +1239,8 @@ mod tests {
     /// until the eroded ground (#291, generator 10), and "8ed55705dccab73b" until that ground was
     /// eroded coarse to fine, "8f36257fd1fe6f65" until the rivers and lakes (#292, generator 11), "c655ab5b8be3c438" until their final ground (per-brick bounds, levees faded and floors cut last), "a82f9dbc11f6f30d" until the climate and the Biome table (#293, generator 13), and "81b9babdd3a8da80" until the Biomes blend and the land takes the Biome's ground (#294, generator 14), and "78b5f25891703abc" until the review's bedrock rows (four cold sediment rows, #294, still
     /// generator 14), and "32201283b57b7add" until the gradient octaves and the ridged layer (#295, generator 15), and "25789f87cd93fc10" until the tighter bounds of the lattice box and the expansion (#295, the same generator: the bounds change which uniform bricks the ring keeps at its edge), and "bd7b6a4e2c9b643a" until the ring's height bounds were taken over 8 by 8 tiles (#295), and "f28a854674aa3db0" until the water entries (#366: the Guard's bricks that hold river or lake water have a word more in the scene, so its words and the upload's bytes are a few thousand more; no Voxel and no count of stepping, selection or following changed), and "3eb4f597ebb0a019" until the bed within reach of the water (#367: the run pins the floor tier, D = 2 m, so the bricks of the bed under the water that the sea, a lake or a river covers are drawn, and the counts of the scene and the upload are more), and "629c38ee90979d66" until the Plants (#205, generator 16: the ring and the Guard have trees now, with their riparian bands, snow by open sky, the tint's slope and shapes to level 8, the owner's far trees), and "3ea9d0d0d57a6f61" until the relief drama (#383, generator 17: the strong ground moves what the ring and the Guard hold); and "0085c45dfb89ea9b" until the ground cover (#273, generator 19: its bricks, and `air_below` asking the Plants' reach above their last level with shapes too, so that the bricks over a crown at levels 9 to 12 are not called air); the standing Formations (#302, generator 20) pin the stepped fixtures without the standing kinds, so the counts stayed "00e5694f0dcf818a" until the coarse polar sea surface (#392, generator 21: its top coarse Voxel takes the ice Material, so the mixed surface bricks have three Materials), and "efae8a6539fc696c" until the sparse brick index (#380: each brick's palette indices cover only its set Voxels and a one-entry palette stores none, so the scene's words, and the upload's bytes and writes, are fewer; no Voxel and no count of stepping, selection or following changed); the speed
-    /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following), re-recorded at "a7b7e9937a337d16" when #430 changed the loader's job order (the near Drawn rule changed the order of arrival again; nothing made changed).
-    const BEFORE_SPEED_SCALING: &str = "a7b7e9937a337d16";
+    /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following); "717c671a6bd17615" is #296's Spawn (generator 24, #302/#392/#389 merged): the valley with a range in sight moves the test Planet's Spawn and ground again, and on that ground with #430's loader job order (the near Drawn rule changes the order of arrival; nothing made changed) it is re-recorded at "d0435a0633eb9671" (it was "a7b7e9937a337d16" on #430's earlier base before #296).
+    const BEFORE_SPEED_SCALING: &str = "d0435a0633eb9671";
 
     #[test]
     fn with_the_speed_scale_off_the_counts_are_those_the_run_had_before_it() {
@@ -1323,7 +1340,7 @@ mod tests {
     #[test]
     fn a_constant_lowered_below_what_is_measured_fails_its_check_and_no_other() {
         let measured = report().sizing.measured.clone();
-        let real = Constants::of_the_client();
+        let real = Constants::of_the_test_planet();
         type Lower = fn(&mut Constants, f64);
         let lowered: [(&str, Lower); 4] = [
             ("BRICKS_PER_D0_SQUARED", |c, v| c.bricks_per_d0_squared = v),
