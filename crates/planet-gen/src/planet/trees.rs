@@ -1290,6 +1290,24 @@ type Slot = Option<(u64, [i32; 3], Arc<Vec<Tree>>)>;
 /// How many parts the cache is cut into, each behind its own lock.
 const SHARDS: usize = 64;
 
+/// The memory the two site caches take now, in bytes: the trees' (Plants) and the ground cover's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SiteCacheMemory {
+    pub trees: u64,
+    pub cover: u64,
+}
+
+static TREE_SITES: OnceLock<Sites> = OnceLock::new();
+static COVER_SITES: OnceLock<Sites> = OnceLock::new();
+
+/// The memory the process's site caches hold now, in bytes (zero for a cache not made yet).
+pub fn site_cache_bytes() -> SiteCacheMemory {
+    SiteCacheMemory {
+        trees: TREE_SITES.get().map_or(0, Sites::bytes),
+        cover: COVER_SITES.get().map_or(0, Sites::bytes),
+    }
+}
+
 /// The cubes of sites with Plants, and what is known of the blocks, that every thread reads and
 /// makes: only a saving of work, since a cube is the same however it is got. Direct-mapped by
 /// the hash of the Planet and the cube, and the key is compared whole.
@@ -1322,13 +1340,28 @@ impl Sites {
     /// The cache of a layer in this process, sized from the machine's profile when it is first
     /// used.
     fn of(layer: Layer) -> &'static Sites {
-        static TREES: OnceLock<Sites> = OnceLock::new();
-        static COVER: OnceLock<Sites> = OnceLock::new();
         let cell = match layer {
-            Layer::Trees => &TREES,
-            Layer::Undergrowth => &COVER,
+            Layer::Trees => &TREE_SITES,
+            Layer::Undergrowth => &COVER_SITES,
         };
         cell.get_or_init(|| Sites::new(SiteBudget::of_layer(layer, &machine::profile())))
+    }
+
+    /// Bytes this cache holds now: its slots and blocks, and the cubes of sites kept in them.
+    fn bytes(&self) -> u64 {
+        let mut bytes = 0u64;
+        for shard in &self.cubes {
+            let slots = locked(shard);
+            bytes += (slots.len() * std::mem::size_of::<Slot>()) as u64;
+            for slot in slots.iter().flatten() {
+                let cube = &slot.2;
+                bytes += (cube.capacity() * std::mem::size_of::<Tree>()) as u64;
+            }
+        }
+        for shard in &self.blocks {
+            bytes += (locked(shard).len() * std::mem::size_of::<Option<Block>>()) as u64;
+        }
+        bytes
     }
 
     /// The cube's Plants, if the cache has them.

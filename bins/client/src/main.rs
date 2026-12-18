@@ -104,14 +104,28 @@ const DEFAULT_BIAS: f32 = 1.0;
 /// `MEMORY_FIXED + MEMORY_SCALED / b²`. Everything that grows with the draw distance (the
 /// tables, the scene's host buffers, the store) goes with `d0` squared, and `d0` with the bias,
 /// so it is `MEMORY_SCALED` over the square of the bias; the Guard, the spawn ring, the code and
-/// the runtime do not scale and are `MEMORY_FIXED`. Fitted to the 4090 PC's full-size runs of
-/// #264 (the largest `resident_peak_mib` sampled, which is what the estimate is for): 8850 MiB at
-/// a bias of 1.0 (the default profile; the runs measured 8377 to 8850) and 5228 MiB at 1.35 (the
-/// low-end profile, 5 GiB, pinned to 4 CPUs, compute tracer; 4941 to 5228), which gives about
-/// 825 MiB and 8025 MiB; these are a few MiB over that. (The 6.66 GiB of #167 was the resident set
-/// after the fill at 2 m, not the peak of the run, and the estimate built on it was 1.8 GiB short.)
-const MEMORY_FIXED: u64 = 830 * machine::MIB;
-const MEMORY_SCALED: u64 = 8_030 * machine::MIB;
+/// the runtime do not scale and are `MEMORY_FIXED`. The low-end point is #380's 5 455 MiB at bias
+/// 1.5 (`docs/research/pc-hardware-2026-12-16.md` §10). That run differs from the 4090's default
+/// (10 757 MiB at 1.0) in more than the bias: hardware RT against compute, 32 threads against 4
+/// (loader workers and per-thread caches), site caches of 146 against 40/48 MiB, Plant levels 8
+/// against 2 and the cover's density. A two-point fit that charges all of that difference to
+/// `1/bias²` gave 1 213 + 9 544/b², which made a median 16 GB PC (9–11 GiB free) start at bias
+/// 1.05–1.20 instead of 1.0. The corrected fit sets the two ends it must hold:
+///
+/// * **5 455 MiB at bias 1.5** (the measured low-end point), and
+/// * **8 192 MiB at bias 1.0** = 90% of 9 GiB free, so a machine with 9 GiB free or more still
+///   starts at the default bias 1.0 (`8 192 <= 0.9 × 9 GiB`), rather than coarsening the median
+///   16 GB PC.
+///
+/// Solving `F + S / 2.25 = 5 455` and `F + S = 8 192` gives `S = 4 927` and `F = 3 265`, so the
+/// 5 GiB low end needs `sqrt(4 927 / (0.9 × 5 120 − 3 265)) = 1.92` -> **bias 1.95**, whose
+/// estimated peak is `3 265 + 4 927 / 1.95² = 4 561 MiB` (4.45 GiB), under the 4.5 GiB goal. The
+/// 4090's default is unchanged: 18.7 GiB free starts at 1.0, and its measured 10 757 MiB at 1.0
+/// is an upper bound of the 16 GB PC class this fit keeps at 1.0. The next 4090 low-end run at
+/// 1.95 is the third point to refit on. (The 6.66 GiB of #167 was the resident set after the fill
+/// at 2 m, not the peak of the run, and #264's fit to 8850 and 5228 MiB was 1.1 GiB short at 1.5.)
+const MEMORY_FIXED: u64 = 3_265 * machine::MIB;
+const MEMORY_SCALED: u64 = 4_927 * machine::MIB;
 
 /// The share of the memory the machine has to use that the process may hold at its peak: a tenth
 /// is left to the system, the other programs and the estimate's error.
@@ -123,7 +137,7 @@ const MEMORY_USED_AT_MOST: f64 = 0.9;
 const MOST_BIAS: f32 = 3.0;
 
 /// The LOD bias to start with on a machine that has `memory` bytes to use: the default where it
-/// has the memory for the default's peak (about 9.7 GiB to use), and coarser (a larger bias, so the bands are
+/// has the memory for the default's peak (9 GiB free or more: the fit keeps bias 1.0 there), and coarser (a larger bias, so the bands are
 /// nearer in Voxels and fewer bricks are drawn and held) in the square root of the shortfall, up
 /// to [`MOST_BIAS`], so that a machine with little memory draws less far and less fine instead of
 /// running out of it. The floor of what it draws is the Guard (the whole Planet, coarse) and
@@ -349,7 +363,10 @@ fn room_for(bands: Bands) -> Room {
 }
 
 /// What the store may hold (`BrickStore::streamed_len`: the bricks held under the Guard, and an
-/// entry for each unit whose children are resident), per d0 squared. The complete resident set
+/// entry for each unit whose children are resident), per d0 squared. The low end keeps this
+/// budget too: #395 measured 8.53 M bricks at bias 1.5 (18.1 per d0²); at bias 1.95 the scaled
+/// store is about 5.05 M bricks, under the 6.06 M limit (`19.8 × 1.1 × d0²` at bias 1.95), so
+/// cutting it would only coarsen the low end below what the bias has already done. The complete resident set
 /// counted 20.90 million with the margins of ADR 0004 at a `d0` of 1028.2 Voxels (#143: 18.43
 /// million bricks held, 0.68 million of them the Guard's, which are not counted, and 3.15 million
 /// units resident), which is 19.77 per d0 squared. Without the margins it was 16.13 million
@@ -2302,9 +2319,11 @@ mod tests {
     fn the_bias_has_a_floor_at_the_default_and_a_ceiling_and_grows_as_memory_shrinks() {
         let gib = machine::GIB;
         // Memory to spare, up to the 4090 PC's (18.7 GiB to use): the default, never finer (that
-        // is #230's). 10 GiB is about the least that holds the default's 8.7 GiB peak.
+        // is #230's). 9 GiB is the least that holds the corrected fit's default budget.
         for memory in [
+            9 * gib,
             10 * gib,
+            11 * gib,
             16 * gib,
             18 * gib + 700 * machine::MIB,
             64 * gib,
@@ -2313,13 +2332,13 @@ mod tests {
             assert_eq!(bias_for(memory), DEFAULT_BIAS, "{memory} bytes");
         }
         // The low-end reference (8 GB, 5 GiB free): coarser, and its estimated peak is at most 90%
-        // of its memory (the 4090 measured 5228 MiB at 1.35, which was over 5 GiB: the estimate
-        // is fitted to that and to 8850 MiB at 1.0).
+        // of its memory (fitted to the 4090's low-end point 5455 MiB at 1.5, and to bias 1.0 at
+        // 9 GiB free so a median 16 GB PC does not start coarser).
         let low = bias_for(machine::Profile::LOW_END.memory);
-        assert_eq!(low, 1.5);
-        // Every bias holds the estimate under the share of the memory it may use, to the least
-        // memory that does not need the ceiling, and starts coarser the less there is.
-        for memory in (4..=10).map(|g| g * gib) {
+        assert_eq!(low, 1.95);
+        // Every bias holds the estimate under the share of the memory it may use, from the 5 GiB
+        // low-end reference up; starts coarser the less there is.
+        for memory in (5..=10).map(|g| g * gib) {
             let peak =
                 MEMORY_FIXED as f64 + MEMORY_SCALED as f64 / f64::from(bias_for(memory)).powi(2);
             assert!(
@@ -2327,14 +2346,20 @@ mod tests {
                 "{memory}: {peak}"
             );
         }
-        // The estimate reproduces what the 4090 measured, a little over it.
+        // The 4 GiB machine is at the coarsening ceiling, under its memory even if over 90% of it.
+        let four =
+            MEMORY_FIXED as f64 + MEMORY_SCALED as f64 / f64::from(bias_for(4 * gib)).powi(2);
+        assert!(four <= (4 * gib) as f64, "{four}");
+        // The fit reproduces the measured low-end point (#380) and keeps the 9 GiB median at 1.0.
         let at = |bias: f64| {
             (MEMORY_FIXED as f64 + MEMORY_SCALED as f64 / (bias * bias)) / machine::MIB as f64
         };
-        assert!((8850.0..8950.0).contains(&at(1.0)), "{}", at(1.0));
-        assert!((5228.0..5330.0).contains(&at(1.35)), "{}", at(1.35));
-        // A tenth short of the default's memory is already coarser.
-        assert!(bias_for(9 * gib) > DEFAULT_BIAS);
+        assert!((5450.0..5465.0).contains(&at(1.5)), "{}", at(1.5));
+        assert!(at(1.0) <= 9.0 * gib as f64 * MEMORY_USED_AT_MOST / machine::MIB as f64);
+        assert_eq!(bias_for(9 * gib), DEFAULT_BIAS);
+        assert_eq!(bias_for(10 * gib), DEFAULT_BIAS);
+        // The low end's estimated peak is under the 4.5 GiB goal.
+        assert!(at(f64::from(low)) <= 4608.0, "{}", at(f64::from(low)));
         // Less and less memory is coarser and coarser, to a ceiling, and nothing makes it fail.
         let mut last = low;
         for memory in [4 * gib, 3 * gib, 2 * gib, gib, 0] {
@@ -2346,6 +2371,33 @@ mod tests {
             last = bias;
         }
         assert_eq!(bias_for(0), bias_for(gib));
+    }
+
+    #[test]
+    fn the_store_budget_holds_the_low_end_store_at_its_bias() {
+        // The low end keeps 19.8 per d0² (no floor cut): its #395 measurement was 8.53 M bricks
+        // at bias 1.5, which scales by d0² to about 5.05 M at the starting bias 1.95; the limit
+        // (budget × 1.1) is ~6.06 M, so the bias alone is what brings the low end under the floor.
+        let low = f64::from(bias_for(machine::Profile::LOW_END.memory));
+        let bands = Bands::standard(low);
+        let budget = budget_for(bands);
+        let scaled_measured = 8_530_000.0 * (1.5 / low).powi(2);
+        assert!(
+            (budget.limit() as f64) > scaled_measured,
+            "limit {} vs measured {}",
+            budget.limit(),
+            scaled_measured
+        );
+        assert_eq!(
+            budget.bricks,
+            (STREAMED_PER_D0_SQUARED * bands.d0() * bands.d0()) as usize
+        );
+        // The default profile's budget is unchanged: the same 19.8 per d0².
+        let default = Bands::standard(f64::from(DEFAULT_BIAS));
+        assert_eq!(
+            budget_for(default).bricks,
+            (STREAMED_PER_D0_SQUARED * default.d0() * default.d0()) as usize
+        );
     }
 
     #[test]
