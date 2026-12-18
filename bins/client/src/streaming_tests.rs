@@ -6060,12 +6060,14 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 /// of these is a change of what is made and drawn beside water, and is made on purpose (with the
 /// stepped streaming golden, `docs/agents/benchmarking.md`). Remade for generator 21 (#389, #334):
 /// the river ground and its junctions changed the river sets; the lake and sea sets did not move.
+/// Remade on the merge of #416 and #382 (generator 23): the edge water bricks moved the river
+/// sets again; the lake and sea sets did not move.
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
         (Place::Lake, 2) => 4815074429936854025,
         (Place::Lake, 8) => 3965671825389882042,
-        (Place::River, 2) => 17529770235660245081,
-        (Place::River, 8) => 7749559925358149788,
+        (Place::River, 2) => 51201139111122900,
+        (Place::River, 8) => 16324207758576580613,
         (Place::Sea, 2) => 15929596641674832547,
         (Place::Sea, 8) => 279579832074759143,
         _ => unreachable!("{place:?} {metres}"),

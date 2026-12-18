@@ -3684,6 +3684,40 @@ mod tests {
         assert!(proven > 100, "{proven}");
     }
 
+    /// [`air_below_is_never_claimed_for_a_brick_with_ground_or_sea_under_it`] near the lakes and
+    /// rivers, where the lines almost never go: every brick `bricks_near_water` gives at levels 0
+    /// to 3 that `air_below` proves air is air all the way down (#382 review). About 95 s on this
+    /// box in release, under two minutes; the sampled sibling below is a quicker guard.
+    #[test]
+    fn air_below_is_never_claimed_for_a_brick_near_water() {
+        let mut proven = 0;
+        for level in 0..=3 {
+            for coord in river_tests::bricks_near_water(level, 4000, 2000 + level as i32) {
+                if planet().air_below(level, coord) {
+                    proven += 1;
+                    assert_air_under(level, coord);
+                }
+            }
+        }
+        assert!(proven > 100, "{proven}");
+    }
+
+    /// The sampled sibling of [`air_below_is_never_claimed_for_a_brick_near_water`]: a few bricks
+    /// near water at every level 0 to 3, a quick guard.
+    #[test]
+    fn air_below_is_never_claimed_for_a_sampled_brick_near_water() {
+        let mut proven = 0;
+        for level in 0..=3 {
+            for coord in river_tests::bricks_near_water(level, 120, 2200 + level as i32) {
+                if planet().air_below(level, coord) {
+                    proven += 1;
+                    assert_air_under(level, coord);
+                }
+            }
+        }
+        assert!(proven > 20, "{proven}");
+    }
+
     /// [`Planet::air_below`] as it was worked out with the reach of the crystals and of the Plants
     /// first, then the ground: the one answer that the faster order must give.
     fn air_below_by_the_reach_first(planet: &Planet, level: usize, coord: BrickCoord) -> bool {

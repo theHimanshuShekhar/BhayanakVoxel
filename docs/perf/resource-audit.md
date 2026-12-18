@@ -1305,23 +1305,20 @@ air, and the loader (`children_to_generate`) never made them. The water is inclu
 is added, so the bound stays conservative for the Plants, crystals and formations over it.
 
 - **Generator unchanged.** `Planet::brick`, the Voxels and `GENERATOR_VERSION` are untouched: no
-  `planet-gen` golden, map hash or side-table hash moved. `gen_cost` (`--stride 32 --runs 3`, one
-  thread, this dev box at a load of 49 to 85 from other agents) gives identical brick counts in every
-  set, and its CPU microseconds per brick are within that load's spread (base -> head; the gated
-  spawn ring is 7.80 -> 9.51, range 18.47 -> 18.93, coast 10.41 -> 9.70, river 31.54 -> 32.43,
-  border 12.08 -> 11.64, forest 57.98 -> 54.26, meadow 22.12 -> 23.71, steep 63.94 -> 76.73). The
-  sets' brick counts are 2 051 885 (spawn ring), 1 403 441 (range), 4 519 226 (coast), 2 160 918
-  (river), 2 172 684 (border), 2 665 742 (forest), 2 213 113 (meadow) and 25 014 (steep), the same
-  before and after; the ticket adds no generator cost against #247's 25–35 µs.
+  `planet-gen` golden, map hash or side-table hash moved. `gen_cost` never calls `air_below`: the
+  cost is the same call, its `water` read (`Near::build` and `Near::bounds` were already asked by
+  `ground_range`), so it adds nothing against #247's 25–35 µs a generator brick.
 - **Loader counts.** Over 400 sampled test-Planet wet texels (200 lake, 200 river; 2 800 level-1 and
   2 800 level-2 parents around the ground), the before had 36 of 4 556 clear-water bricks proved air
   and kept 13 417 level-1 and 16 926 level-2 children; the head has 0 proved air and keeps 13 466
   (+49, 0.37%) and 16 970 (+44, 0.26%). The stepped streaming run's counts are unchanged: its golden
-  hash (`bins/client/src/bench/streaming-counts.golden`, `ce660095718dc493`) and the speed-scale-off
-  hash both still pass. The pinned drawn set beside a river moved with the edge bricks:
-  `streaming_tests::pinned_drawn_hash` River 2 m 13 342 142 780 175 503 732 -> 4 402 448 314 501 812 793
-  and 8 m 17 309 035 076 208 726 189 -> 17 056 449 054 224 740 548; the lake and sea sets did not
-  move. So the loader's extra bricks are a few water-edge bricks and no `needs-stream-bench` label is
+  hash (`bins/client/src/bench/streaming-counts.golden`, `3f4c45e21b26a201`) and the
+  speed-scale-off hash (`717c671a6bd17615`) both still pass. On the merged head (generator 23,
+  #416) the pinned drawn set beside a river moved with the edge bricks:
+  `streaming_tests::pinned_drawn_hash` River 2 m
+  17 529 770 235 660 245 081 -> 51 201 139 111 122 900 and 8 m
+  7 749 559 925 358 149 788 -> 16 324 207 758 576 580 613; the lake and sea sets did not move. So
+  the loader's extra bricks are a few water-edge bricks and no `needs-stream-bench` label is
   needed.
 - **Determinism.** `air_below` is the same at 1, 4 and all threads near lakes and rivers
   (`reach_tests::air_below_is_the_same_at_1_4_and_all_threads_near_water`), and the
