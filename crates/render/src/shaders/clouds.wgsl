@@ -359,11 +359,16 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool, soft:
     if l.kind < 0.5 {
         // Cumulus: a flat base and rounded puffy body, its sides and top shaped by two scales of
         // billows (broad and cauliflower) whose size grows with the cloud's core (`size`). Both
-        // scales are eroded harder than the lobes bulge (the positive lobes are gated by `gate` near
-        // the weather contour so a peak cannot stand out as a lone ball), the edge threshold has a
+        // scales bulge out less than they erode in (the positive lobes are gated by `gate` near the
+        // weather contour so a peak cannot stand out as a lone ball), the edge threshold has a
         // small floor (-0.03) to suppress tiny peaks, and `thr` closes the top before the layer's
-        // bounds. The weather field's height term above makes the footprint vary in 3D instead of
-        // extruding vertically; the wider soft ramp (`ext_soft`) keeps the light march smooth.
+        // bounds. The broad scale erodes at full gain (the deep bays of the sides); the cauliflower
+        // erodes at a quarter of its lobe gain (`0.375` against `0.9`): its cells are only 130 to
+        // 250 m across, and at full gain they cut narrow tunnels and thin skins through a billow,
+        // which read as dark hollows with holes in them (#452); the lobes still bulge as they did
+        // (the gains are folded into the same multiplies, so no extra arithmetic). The weather
+        // field's height term above makes the footprint vary in 3D instead of extruding vertically;
+        // the wider soft ramp (`ext_soft`) keeps the light march smooth.
         if core_raw <= 0.0 {
             return 0.0;
         }
@@ -372,7 +377,7 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool, soft:
         let fine = puff_raw(pk, cell * 0.34, vec3<f32>(0.13, 0.57, 0.29));
         let gate = smoothstep(0.03, 0.14, core_raw);
         let billow = (select(big, big * gate * 0.8, big > 0.0) * 1.8
-            + select(fine, fine * gate * 0.6, fine > 0.0) * 1.5) * size;
+            + select(fine * 0.375, fine * gate * 0.9, fine > 0.0)) * size;
         let h2 = hf * hf;
         let h3 = h2 * hf;
         let h4 = h2 * h2;
