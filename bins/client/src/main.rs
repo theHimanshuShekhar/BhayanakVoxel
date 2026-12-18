@@ -1279,7 +1279,7 @@ impl App {
                     .with_guard_hold(loaded.camera.position, GUARD_REACH)
                     .with_loader(loaded.loader);
                 if let Some(renderer) = &self.renderer {
-                    world.set_buffer_limit(renderer.buffer_limit_words());
+                    world.set_scene_paging(renderer.scene_paging());
                 }
                 world.spawn(spawn_point)?;
                 // The sky is fitted to the Spawn (#339): its hemisphere's calendar and its golden

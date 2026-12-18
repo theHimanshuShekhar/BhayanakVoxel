@@ -38,6 +38,7 @@ pub mod lod;
 pub mod look;
 mod offscreen;
 pub mod overlay;
+pub mod paging;
 pub mod post;
 mod profiler;
 pub mod reference;
@@ -68,6 +69,7 @@ pub use look::Look;
 pub use offscreen::{
     BACKEND_VARIABLE, DrawTimes, FrameDrawn, GpuInfo, GpuPasses, Image, Offscreen, UpdateTimes,
 };
+pub use paging::ScenePaging;
 pub use post::{NormalBias, Stages, ToneCurve};
 pub use profiler::Profiler;
 pub use scene::{

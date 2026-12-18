@@ -3910,7 +3910,7 @@ fn run_once(
         planet_gen::world_map::TEST_RADIUS
     }));
     // A growth is cut to what a buffer of this GPU may hold (see `Scene::set_buffer_limit`).
-    built.world.set_buffer_limit(gpu.buffer_limit_words());
+    built.world.set_scene_paging(gpu.scene_paging());
     // What the context has, not what the flag said (#236).
     let group_regions = gpu.hardware_grouping().describe();
     let mut gpu = OffscreenGpu::new(&mut gpu);

@@ -132,12 +132,58 @@ const TRACE_HW: &str = include_str!("shaders/trace_hw.wgsl");
 
 /// The pass that makes the hardware backend's boxes on the GPU (`hw::BoxPass`, #236): trace.wgsl's
 /// scene buffers and `find_region`, and `box_main`.
+#[cfg(test)]
 pub fn boxes() -> String {
+    boxes_paged(28, 4)
+}
+
+/// [`boxes`] for a device's brick paging (#438).
+pub fn boxes_paged(page_shift: u32, pages: u32) -> String {
     format!(
         "{}\n{}",
-        include_str!("shaders/trace.wgsl"),
+        paged(include_str!("shaders/trace.wgsl"), page_shift, pages),
         include_str!("shaders/hw_boxes.wgsl")
     )
+}
+
+/// `source` with its brick bindings replaced by `pages` separate storage buffers selected by
+/// `page_shift` (#438) that the high bits of a brick's word offset pick. Every source that has
+/// `trace.wgsl` in it has the block `// BEGIN BRICK PAGES` to `// END BRICK PAGES`.
+pub fn paged(source: &str, page_shift: u32, pages: u32) -> String {
+    assert!(pages >= 1, "a shader needs at least one brick page");
+    assert!((10..=28).contains(&page_shift), "{page_shift} page shift");
+    const BEGIN: &str = "// BEGIN BRICK PAGES";
+    const END: &str = "// END BRICK PAGES";
+    assert_eq!(source.matches(BEGIN).count(), 1, "the brick page block");
+    assert_eq!(source.matches(END).count(), 1, "the brick page block");
+    let start = source.find(BEGIN).expect("begin marker");
+    let stop = source.find(END).expect("end marker") + END.len();
+    let mut block = String::from("// BEGIN BRICK PAGES\n");
+    for i in 0..pages {
+        block.push_str(&format!(
+            "@group(0) @binding({}) var<storage, read> bricks_{}: array<u32>;\n",
+            4 + i,
+            i
+        ));
+    }
+    block.push_str("\nfn brick_word(at: u32) -> u32 {\n");
+    if pages == 1 {
+        // The low page count is compiled apart: one page needs no shift, mask or compare.
+        block.push_str("    return bricks_0[at];\n");
+    } else {
+        let mask = (1u64 << page_shift) - 1;
+        block.push_str(&format!(
+            "    let page = at >> {page_shift}u;\n    let index = at & {mask}u;\n"
+        ));
+        for i in 0..pages {
+            block.push_str(&format!(
+                "    if page == {i}u {{\n        return bricks_{i}[index];\n    }}\n"
+            ));
+        }
+        block.push_str("    return 0u;\n");
+    }
+    block.push_str("}\n// END BRICK PAGES");
+    format!("{}{}{}", &source[..start], block, &source[stop..])
 }
 
 /// `source` (a module with `trace.wgsl` in it) with `trace_within`, the one function that walks the
@@ -213,6 +259,8 @@ mod tests {
             "trace(",
             "scene.",
             "bricks[",
+            "brick_word(",
+            "bricks_",
             "ray_query",
             "rayQuery",
             "frame.sun",
@@ -287,7 +335,15 @@ mod tests {
                 "tone"
             ]
         );
-        for storage in ["trace(", "scene.", "bricks[", "accum", "frame."] {
+        for storage in [
+            "trace(",
+            "scene.",
+            "bricks[",
+            "brick_word(",
+            "bricks_",
+            "accum",
+            "frame.",
+        ] {
             assert!(!POST.contains(storage), "post.wgsl reads {storage}");
         }
     }
@@ -300,7 +356,15 @@ mod tests {
         assert!(kernel.matches("trace(").count() >= 2);
         // Nothing of how the Planet is stored, so a hardware ray tracing backend can replace
         // trace() without touching the lighting.
-        for storage in ["scene.", "table[", "regions[", "brick_refs", "bricks["] {
+        for storage in [
+            "scene.",
+            "table[",
+            "regions[",
+            "brick_refs",
+            "bricks[",
+            "brick_word(",
+            "bricks_",
+        ] {
             assert!(!kernel.contains(storage), "pathtrace.wgsl reads {storage}");
         }
     }
@@ -318,7 +382,15 @@ mod tests {
                 "aerial_kernel"
             ]
         );
-        for view in ["trace(", "scene.", "bricks[", "accum[", "frame."] {
+        for view in [
+            "trace(",
+            "scene.",
+            "bricks[",
+            "brick_word(",
+            "bricks_",
+            "accum[",
+            "frame.",
+        ] {
             assert!(!ATMOSPHERE.contains(view), "atmosphere.wgsl reads {view}");
         }
     }
@@ -339,6 +411,8 @@ mod tests {
             "trace(",
             "scene.",
             "bricks[",
+            "brick_word(",
+            "bricks_",
             "frame.",
             "sky(",
             "emission(",
@@ -460,12 +534,16 @@ mod tests {
 
     /// The bindings the shaders have, none of which is a source of light that has no row. A new
     /// one fails the check until it is added here with a decision.
-    const BINDINGS: [&str; 57] = [
+    const BINDINGS: [&str; 61] = [
         "scene",
         "table",
         "regions",
         "brick_refs",
         "bricks",
+        "bricks_0",
+        "bricks_1",
+        "bricks_2",
+        "bricks_3",
         "camera",
         "output",
         "frame",
@@ -1131,6 +1209,59 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{name}: {e}"));
             }
         }
+    }
+
+    #[test]
+    fn the_paged_modules_are_valid_for_every_page_count_and_shift() {
+        for (shift, pages) in [(10, 2), (20, 8), (27, 4), (28, 1), (25, 32)] {
+            for source in [PRIMARY, PATHTRACE, SHADE, PROBE] {
+                let paged_source = paged(source, shift, pages);
+                entry_points(&paged_source);
+                let hw = hardware(&paged_source, false);
+                let module = naga::front::wgsl::parse_str(&hw)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&hw)));
+                Validator::new(ValidationFlags::all(), Capabilities::RAY_QUERY)
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&hw)));
+            }
+            let boxes = boxes_paged(shift, pages);
+            assert_eq!(entry_points(&boxes), vec!["box_main".to_string()]);
+        }
+        // The default block is the 1 GiB, four-page layout; one page reads directly.
+        assert!(PRIMARY.contains("let page = at >> 28u;"));
+        assert!(PRIMARY.contains("var<storage, read> bricks_3"));
+        let one = paged(PRIMARY, 28, 1);
+        assert!(one.contains("return bricks_0[at];"));
+        assert!(!one.contains("let page = at"));
+        assert!(!one.contains("let index = at"));
+    }
+
+    #[test]
+    fn other_storage_bindings_is_the_heaviest_shader_reflections_count() {
+        let storage = |source: &str| {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            module
+                .global_variables
+                .iter()
+                .filter(|(_, v)| {
+                    matches!(v.space, naga::AddressSpace::Storage { .. })
+                        && v.binding.is_some()
+                        && !v
+                            .name
+                            .as_deref()
+                            .is_some_and(|name| name.starts_with("bricks_"))
+                })
+                .count() as u32
+        };
+        let mut worst = 0;
+        for source in [PRIMARY, SHADE, PATHTRACE, PROBE] {
+            worst = worst.max(storage(source));
+            worst = worst.max(storage(&hardware(source, false)));
+            worst = worst.max(storage(&hardware(source, true)));
+        }
+        worst = worst.max(storage(&boxes()));
+        assert_eq!(worst, crate::paging::OTHER_STORAGE_BINDINGS);
     }
 
     #[test]

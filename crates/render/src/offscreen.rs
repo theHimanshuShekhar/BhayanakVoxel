@@ -4,6 +4,7 @@ use crate::camera::Camera;
 use crate::composite::Composite;
 use crate::daylight::{DaySky, LocalFrame, Night};
 use crate::debug_view::DebugView;
+use crate::paging::ScenePaging;
 use crate::profiler::Profiler;
 use crate::reference::{Hit, Ray};
 use crate::scene::{Scene, SceneUpdate};
@@ -228,6 +229,28 @@ impl Offscreen {
         Self::build_with(resolution, scene, true, None, false, backend, false)
     }
 
+    /// [`Offscreen::with_backend`] with a forced brick page layout, for tests that force a tiny
+    /// page size to make a small scene span several pages (#438). The scene must be laid out for
+    /// the same or a smaller page (see [`Scene::new_with_page_words`]).
+    #[doc(hidden)]
+    pub fn with_paging(
+        resolution: Resolution,
+        scene: &Scene,
+        backend: RtBackend,
+        paging: ScenePaging,
+    ) -> Result<Self> {
+        Self::build_with_paging(
+            resolution,
+            scene,
+            true,
+            None,
+            false,
+            backend,
+            false,
+            Some(paging),
+        )
+    }
+
     /// [`Offscreen::with_backend`] on a device made as if the adapter had no ray queries, as on one
     /// that lacks them: a hardware `backend` falls back to compute. For testing that path, through
     /// the real device request, wherever the driver has them.
@@ -407,6 +430,29 @@ impl Offscreen {
         backend: RtBackend,
         hide_ray_queries: bool,
     ) -> Result<Self> {
+        Self::build_with_paging(
+            resolution,
+            scene,
+            timers,
+            table,
+            full_reference,
+            backend,
+            hide_ray_queries,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_with_paging(
+        resolution: Resolution,
+        scene: &Scene,
+        timers: bool,
+        table: Option<&materials::MaterialTable>,
+        full_reference: bool,
+        backend: RtBackend,
+        hide_ray_queries: bool,
+        paging: Option<ScenePaging>,
+    ) -> Result<Self> {
         let (adapter, device, queue, rt, rt_device) =
             request_gpu_for(shared_instance(), None, timers, backend, hide_ray_queries)?;
         // A device that was made with fewer demands (the ray queries dropped, or the fewest, #271)
@@ -423,8 +469,25 @@ impl Offscreen {
             driver_info: info.driver_info,
             backend: format!("{:?}", info.backend),
         };
-        let mut tracer = match (rt.active, table) {
-            (backend, table) if backend.is_hardware() => Tracer::hardware(
+        let mut tracer = match (rt.active, table, paging) {
+            (backend, _table, Some(paging)) if backend.is_hardware() => Tracer::on_backend_paged(
+                &device,
+                &queue,
+                scene,
+                scene_centre(scene),
+                backend,
+                paging,
+            )?,
+            (_, Some(table), Some(paging)) => {
+                Tracer::with_materials_paged(&device, scene, table, paging)?
+            }
+            (_, None, Some(paging)) => Tracer::with_materials_paged(
+                &device,
+                scene,
+                materials::MaterialTable::built_in(),
+                paging,
+            )?,
+            (backend, table, None) if backend.is_hardware() => Tracer::hardware(
                 &device,
                 &queue,
                 scene,
@@ -432,8 +495,8 @@ impl Offscreen {
                 scene_centre(scene),
                 backend == RtBackend::Hardware,
             )?,
-            (_, Some(table)) => Tracer::with_materials(&device, scene, table)?,
-            (_, None) => Tracer::new(&device, scene)?,
+            (_, Some(table), None) => Tracer::with_materials(&device, scene, table)?,
+            (_, None, None) => Tracer::new(&device, scene)?,
         };
         // The flat ambient, not Primary's GI (#54), until a caller asks for GI: most of what
         // renders here is a test of geometry, colours or the sun, whose frames must be a function of
@@ -956,10 +1019,15 @@ impl Offscreen {
         self.tracer.peak_rebuild_bytes()
     }
 
-    /// The most words a buffer of the scene may have on this device (see
+    /// The device's brick page layout and scene budget (#438).
+    pub fn scene_paging(&self) -> ScenePaging {
+        self.tracer.paging()
+    }
+
+    /// The most words an unpaged buffer of the scene may have on this device (see
     /// [`Scene::set_buffer_limit`]).
     pub fn buffer_limit_words(&self) -> usize {
-        (self.device.limits().max_storage_buffer_binding_size / 4) as usize
+        self.tracer.paging().single_buffer_words
     }
 
     /// The GPU that this renders on.

@@ -870,8 +870,14 @@ struct Shared {
     /// Whether the speed scale takes the depth of the speed it is told at each look, as for a camera
     /// that was put (see [`SceneWorker::speed_settles`]).
     speed_settles: AtomicBool,
-    /// The most words a buffer of the scene may have (see [`SceneWorker::set_buffer_limit`]).
+    /// The most words an unpaged buffer of the scene may have (see
+    /// [`SceneWorker::set_scene_limits`]).
     buffer_limit: AtomicUsize,
+    /// The most words the paged bricks buffer may address (see [`SceneWorker::set_scene_limits`]).
+    bricks_limit: AtomicUsize,
+    /// The scene's budget in words of its buffers in use, after growth room: at it the farthest
+    /// bands are coarsened (#438). `usize::MAX` when no device cap was given.
+    scene_limit: AtomicUsize,
     /// [`BACKED_UP_SLICE`], in microseconds, or what the bench was told (see
     /// [`SceneWorker::set_backed_up_slice`]).
     backed_up_slice_us: AtomicU64,
@@ -1014,6 +1020,8 @@ impl SceneWorker {
             no_speed_scale: AtomicBool::new(false),
             speed_settles: AtomicBool::new(false),
             buffer_limit: AtomicUsize::new(usize::MAX),
+            bricks_limit: AtomicUsize::new(usize::MAX),
+            scene_limit: AtomicUsize::new(usize::MAX),
             backed_up_slice_us: AtomicU64::new(BACKED_UP_SLICE.as_micros() as u64),
             release_rebuild_over: AtomicUsize::new(RELEASE_REBUILD_OVER),
         });
@@ -1102,9 +1110,37 @@ impl SceneWorker {
     /// Tells the thread the most words that a buffer of the scene may have, which is what the
     /// device allows a storage buffer to be: a buffer that is full grows by no more than that
     /// leaves, and a scene that needs more stops with [`RingsFull::BufferLimit`]. The thread has
-    /// it from its next round.
+    /// it from its next round. Kept for tests and callers of the old single-buffer limit; a device
+    /// with paged bricks calls [`SceneWorker::set_scene_paging`].
+    #[allow(dead_code)]
     pub fn set_buffer_limit(&self, words: usize) {
         self.shared.buffer_limit.store(words, Ordering::Relaxed);
+        self.shared.bricks_limit.store(words, Ordering::Relaxed);
+    }
+
+    /// Tells the thread the device's scene limits (#438): the most words one unpaged buffer may
+    /// have, the most words the paged bricks may address, and the scene's budget in words in use.
+    /// At the budget the scene thread coarsens the LOD bands, as it does at the RAM store's
+    /// budget; the buffers cannot grow past their limits before that.
+    pub fn set_scene_limits(&self, single_words: usize, bricks_words: usize, scene_words: usize) {
+        self.shared
+            .buffer_limit
+            .store(single_words, Ordering::Relaxed);
+        self.shared
+            .bricks_limit
+            .store(bricks_words, Ordering::Relaxed);
+        self.shared
+            .scene_limit
+            .store(scene_words, Ordering::Relaxed);
+    }
+
+    /// [`SceneWorker::set_scene_limits`] for a device's paging layout.
+    pub fn set_scene_paging(&self, paging: render::ScenePaging) {
+        self.set_scene_limits(
+            paging.single_buffer_words,
+            paging.bricks_words,
+            paging.budget_words,
+        );
     }
 
     /// Changes the time that taking in what the loader made goes on for while its workers are as
@@ -2131,13 +2167,16 @@ impl Engine {
         self.paused = self.shared.paused.load(Ordering::Acquire);
         let rescaled = match self.rescale(camera) {
             Ok(rescaled) => rescaled,
+            Err(RingsFull::BufferLimit { .. }) if self.recover_size_limit(camera) => true,
             Err(full) => {
                 self.fail(full);
                 return false;
             }
         };
-        self.scene
-            .set_buffer_limit(self.shared.buffer_limit.load(Ordering::Relaxed));
+        self.scene.set_limits(
+            self.shared.buffer_limit.load(Ordering::Relaxed),
+            self.shared.bricks_limit.load(Ordering::Relaxed),
+        );
         self.throttled = false;
         #[cfg(test)]
         if self.shared.forget_largest.swap(false, Ordering::AcqRel) {
@@ -2176,6 +2215,11 @@ impl Engine {
                 _ => {}
             }
             if let Err(full) = self.run_job(job) {
+                if matches!(full, RingsFull::BufferLimit { .. }) && self.recover_size_limit(camera)
+                {
+                    self.publish(Some(ticket));
+                    continue;
+                }
                 self.fail(full);
                 return false;
             }
@@ -2225,6 +2269,9 @@ impl Engine {
             });
         match outcome {
             Ok(took) => worked |= took,
+            Err(RingsFull::BufferLimit { .. }) if self.recover_size_limit(camera) => {
+                worked = true;
+            }
             Err(full) => {
                 self.fail(full);
                 return false;
@@ -2347,6 +2394,37 @@ impl Engine {
             let nanos = u64::try_from(self.clock.since(began).as_nanos()).unwrap_or(u64::MAX);
             self.shared.spent[part as usize].fetch_add(nanos, Ordering::Relaxed);
         }
+    }
+
+    /// Whether the scene's buffers in use are over the device's scene budget (#438).
+    fn scene_over_device_cap(&self) -> bool {
+        let limit = self.shared.scene_limit.load(Ordering::Relaxed);
+        limit != usize::MAX && (self.scene.used_bytes() as usize / 4) > limit
+    }
+
+    /// The scene ran out of buffer room: tries the next coarser LOD bands (as far as they go)
+    /// from the store, instead of failing the device with a size error (#438). Whether a coarser
+    /// scene was made. A size error leaves the scene invalid, so this replaces it whole.
+    fn recover_size_limit(&mut self, camera: [f64; 3]) -> bool {
+        if self.user_bands.is_none() {
+            return false;
+        }
+        let start = self.coarsening + 1;
+        for step in start..=COARSENING.len() {
+            let bands = self.bands_at(step);
+            let store = self.store.read().expect("the store's lock is not poisoned");
+            let rebuilt = self.scene.rebuild_after_limit(&store, camera, bands);
+            drop(store);
+            if let Ok(update) = rebuilt {
+                self.coarsening = step;
+                self.coarsened_at = self.clock.now();
+                self.over_the_cap = false;
+                self.evict_from = 0;
+                self.note(Cause::Coarsen, Some(update));
+                return true;
+            }
+        }
+        false
     }
 
     /// The scene ran out of room: the frame thread is told, and waiting jobs end.
@@ -3088,10 +3166,15 @@ impl Engine {
     /// At the memory cap, takes the next step of [`COARSENING`] once the last has stood for
     /// [`COARSEN_HOLD`], and has eviction look again.
     fn coarsen_more(&mut self) {
-        if !self.over_the_cap
-            || self.scene.rebanding() > 0
-            || self.clock.since(self.coarsened_at) < COARSEN_HOLD
-        {
+        // The RAM cap's rule (ADR 0004) is `over_the_cap`, set by eviction once everything left is
+        // wanted; the device's scene cap is added here. At the device cap the buffers have finite
+        // headroom, so a step is taken at once rather than after the RAM cap's hold; the hold
+        // still spaces the steps taken back.
+        let device_cap = self.scene_over_device_cap() && self.coarsening < COARSENING.len();
+        if (!self.over_the_cap && !device_cap) || self.scene.rebanding() > 0 {
+            return;
+        }
+        if !device_cap && self.clock.since(self.coarsened_at) < COARSEN_HOLD {
             return;
         }
         // What the store holds for each node, while all it holds is wanted: taken before the
@@ -3117,7 +3200,9 @@ impl Engine {
     /// [`COARSEN_HOLD`]: the scene is selected and packed again, and the units that the coarser
     /// bands do not want are for eviction to take. Whether it did.
     fn coarsen(&mut self, step: usize) -> bool {
-        if self.user_bands.is_none() || self.clock.since(self.coarsened_at) < COARSEN_HOLD {
+        if self.user_bands.is_none()
+            || (!self.scene_over_device_cap() && self.clock.since(self.coarsened_at) < COARSEN_HOLD)
+        {
             return false;
         }
         let store = self.store.read().expect("the store's lock is not poisoned");
@@ -3177,6 +3262,14 @@ impl Engine {
             store.budget().is_some_and(|budget| {
                 would_want * (RELAX_BELOW.1 as f64) < (budget.bricks * RELAX_BELOW.0) as f64
             })
+        } && {
+            let limit = self.shared.scene_limit.load(Ordering::Relaxed);
+            limit == usize::MAX || {
+                let words = self.scene.used_bytes() as f64 / 4.0;
+                let nodes = self.scene.nodes().max(1) as f64;
+                let would_use = words / nodes * (before / now) * (self.scene.nodes() as f64);
+                would_use * (RELAX_BELOW.1 as f64) < limit as f64 * (RELAX_BELOW.0 as f64)
+            }
         };
         if fits && self.coarsen(self.coarsening - 1) {
             self.relaxed = true;
