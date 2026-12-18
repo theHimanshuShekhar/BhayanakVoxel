@@ -632,6 +632,11 @@ pub struct StreamReport {
     /// Bricks split with the bricks under them not resident, a frame at a time. The gate: any is a
     /// failure of the run (exit status 2).
     pub holes: Series,
+    /// In `count_exactly` mode, the publishes whose incremental hole count disagreed with the
+    /// full look. Not serialized (the counts hash is of what the run reports; the cross-check is
+    /// a gate that must be 0): any disagreement is a failure of the run (exit status 2).
+    #[serde(skip_serializing)]
+    pub hole_count_disagreements: u64,
     pub sizing: Sizing,
     pub timing: Option<Timing>,
     /// What the resident memory was made of at its peak (#439). Set after the counts hash, like
@@ -641,9 +646,10 @@ pub struct StreamReport {
 }
 
 impl StreamReport {
-    /// Whether the run holds: no frame had a hole.
+    /// Whether the run holds: no frame had a hole and every publish's incremental count agreed
+    /// with the full look.
     pub fn gate_holds(&self) -> bool {
-        self.holes.total == 0
+        self.holes.total == 0 && self.hole_count_disagreements == 0
     }
 }
 
@@ -1121,6 +1127,7 @@ impl Streamer {
                 outbox_latency_frames: counts.outbox.clone(),
             },
             holes: counts.holes.clone(),
+            hole_count_disagreements: done.hole_count_disagreements,
             sizing: Sizing::check(measured, &Constants::of_the_test_planet()),
             timing: None,
             memory: None,
@@ -1357,6 +1364,22 @@ mod tests {
         assert_eq!(super::super::budget::EXIT_OVER_BUDGET, 2);
         // `--no-fail` ignores it, as it does a pass over its budget.
         assert_eq!(exit_code(&failing, true), 0);
+    }
+
+    #[test]
+    fn a_disagreement_in_the_hole_count_fails_the_streaming_gate_with_status_2() {
+        let disagreeing = StreamReport {
+            hole_count_disagreements: 1,
+            ..report().clone()
+        };
+        assert!(!disagreeing.gate_holds());
+        assert_eq!(exit_code(&disagreeing, false), 2);
+        assert_eq!(exit_code(&disagreeing, true), 0, "--no-fail");
+        assert_eq!(
+            serde_json::to_value(&disagreeing).unwrap()["hole_count_disagreements"],
+            serde_json::Value::Null,
+            "the cross-check is not a counted field of the report"
+        );
     }
 
     #[test]

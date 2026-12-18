@@ -294,7 +294,14 @@ use super::water::WaterReport;
 /// hash), and the low-end process-RAM gate `low_end_process_ram_mib` (`process_ram` in
 /// `streaming_real_time.gates.over`, checked against `whole_process_peak_mib` on
 /// `Profile::is_low_end` runs only). Nothing else is changed.
-pub const SCHEMA_VERSION: u32 = 45;
+///
+/// 46 (#195) replaces the sampled hole looks of the real-time streaming report with exact counts at
+/// every publish, cross-checked against one full look at the end of each run: each path and run
+/// reports `publishes`, `hole_publishes`, `holes` and `holes_per_publish` (not
+/// `hole_looks`/`holes_per_frame`), each run reports `holes_cross_check` (`incremental`, `full`,
+/// `look_ms`), the gates report the fewest publishes rather than looks, and a slow frame no longer
+/// says a look overlapped it (`hole_look` is gone).
+pub const SCHEMA_VERSION: u32 = 46;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -837,7 +844,7 @@ mod tests {
                 "water"
             ]
         );
-        assert_eq!(json["schema_version"], 45);
+        assert_eq!(json["schema_version"], 46);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);

@@ -2350,6 +2350,97 @@ fn flying_with_margins_evicts_the_trail_and_keeps_the_margin_the_camera_is_in() 
 }
 
 #[test]
+fn a_hole_made_and_filled_between_two_sampled_looks_is_counted_at_the_publish() {
+    // The real-time bench's sampled look is every 5 s and at the end of a path: a hole that opens
+    // and fills between two looks is missed by it. The scene's own count is at every publish.
+    let (mut world, _server, camera) = spawned_world(Run::Stepped);
+    world.count_soft_misses();
+    world.measure_scene_thread();
+    fill(&mut world, camera.position);
+    stream(&mut world, camera.position);
+    let (level, coord) = world
+        .worker()
+        .split_near_for_test(camera.position)
+        .expect("the spawn's scene splits a brick");
+    let scans = world.stats().work.hole_scans;
+    let found = world.stats().work.holes_found;
+    assert_eq!(world.stats().holes, 0);
+    // Make a hole: the children of a split brick are gone from the store, as eviction would leave
+    // them if it took what the scene draws.
+    assert!(
+        world.worker().evict_children_for_test(level, coord),
+        "eviction took the children of the split brick ({level}, {coord:?})"
+    );
+    stream(&mut world, camera.position);
+    assert_eq!(
+        world.stats().work.hole_scans,
+        scans,
+        "no sampled look was due"
+    );
+    assert_eq!(
+        world.stats().work.holes_found,
+        found,
+        "the sampled look did not see it"
+    );
+    assert_eq!(world.stats().holes, 1, "the publish counted the hole");
+    // Fill it before the next sampled look: its children are resident again.
+    world
+        .worker()
+        .arrive_children_for_test(level, coord)
+        .unwrap();
+    stream(&mut world, camera.position);
+    assert_eq!(
+        world.stats().holes,
+        0,
+        "the publish counted the hole filled"
+    );
+    assert_eq!(
+        world.stats().work.hole_scans,
+        scans,
+        "still no sampled look"
+    );
+}
+
+#[test]
+fn the_incremental_hole_count_and_publish_counts_are_the_same_at_1_4_and_all_threads() {
+    // A stepped run's counts are a function of its steps, whatever threads the machine gives the
+    // selection and the guard (ADR 0003): the per-publish hole check is part of that.
+    let all = machine::threads();
+    let run = || {
+        let (mut world, _server, camera) = spawned_world(Run::Stepped);
+        world.count_soft_misses();
+        world.measure_scene_thread();
+        fill(&mut world, camera.position);
+        let (ahead, _) = tangents(camera.horizon_up);
+        let mut at = camera.position;
+        let mut seen = Vec::new();
+        for _ in 0..30 {
+            at = std::array::from_fn(|a| at[a] + ahead[a] * 2.0 * VOXELS_PER_METRE);
+            stream(&mut world, at);
+            pace(&world, FRAME);
+            let work = world.stats().work;
+            seen.push((
+                world.stats().holes,
+                work.publishes,
+                work.hole_publishes,
+                work.holes_at_publish,
+            ));
+        }
+        seen
+    };
+    let first = machine::with_cores(1, run);
+    for cores in [4, all] {
+        assert_eq!(machine::with_cores(cores, run), first, "{cores} threads");
+    }
+    assert!(
+        first
+            .last()
+            .is_some_and(|&(_, publishes, _, _)| publishes > 0),
+        "the run published"
+    );
+}
+
+#[test]
 fn a_look_now_counts_the_soft_misses_and_looks_for_holes_whatever_the_clock_says() {
     // The look for holes is due every 5 s of the world's clock, which steps do not move by that
     // much: only a look that is asked for happens.
@@ -5898,7 +5989,11 @@ fn nothing_seen_from_the_spawn_is_sky_at_any_frame_while_the_rest_of_the_guard_i
         at_control.len(),
         rays.len()
     );
-    assert_eq!(world.scene().holes(&world.store()), 0, "at control: a hole");
+    assert_eq!(
+        world.scene().look_for_holes(&world.store()),
+        0,
+        "at control: a hole"
+    );
     let looks = world.stats().work.hole_scans;
     let mut patience = Patience::new(Duration::from_secs(60));
     let mut frames = 0;
