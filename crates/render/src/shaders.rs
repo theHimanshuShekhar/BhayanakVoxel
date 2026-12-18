@@ -188,18 +188,19 @@ pub fn paged(source: &str, page_shift: u32, pages: u32) -> String {
 
 /// `source` (a module with `trace.wgsl` in it) with `trace_within`, the one function that walks the
 /// Planet, replaced by the ray-query one: the compute walk is kept as `trace_within_compute`. The
-/// shadow rays' `occluded` is the ray-query one that ends at the first hit with `any_hit_shadows`
-/// and else the nearest-hit one like every other ray's. The module needs the device's
-/// `EXPERIMENTAL_RAY_QUERY` (see [`crate::hw`]) and a bind group 2 made by `hw::HwScene`.
+/// shadow rays' `occluded` is the ray-query one (`occluded_any_hit`) with `any_hit_shadows` and
+/// else the compute walk's pass-through over the ray-query nearest hit: both cross foliage the
+/// same way (#402). The module needs the device's `EXPERIMENTAL_RAY_QUERY` (see [`crate::hw`])
+/// and a bind group 2 made by `hw::HwScene`.
 pub fn hardware(source: &str, any_hit_shadows: bool) -> String {
     const WALK: &str = "fn trace_within(ray: Ray, reach_t: f32) -> Hit {";
-    const OCCLUDED: &str = "fn occluded(ray: Ray, reach_t: f32) -> bool {";
+    const OCCLUDED: &str = "fn occluded(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {";
     assert_eq!(source.matches(WALK).count(), 1, "trace.wgsl's trace_within");
     assert_eq!(source.matches(OCCLUDED).count(), 1, "trace.wgsl's occluded");
     let occluded = if any_hit_shadows {
-        "fn occluded(ray: Ray, reach_t: f32) -> bool { return occluded_any_hit(ray, reach_t); }"
+        "fn occluded(ray: Ray, reach_t: f32, max_depth: u32) -> f32 { return occluded_any_hit(ray, reach_t, max_depth); }"
     } else {
-        "fn occluded(ray: Ray, reach_t: f32) -> bool { return trace_within(ray, reach_t).hit; }"
+        "fn occluded(ray: Ray, reach_t: f32, max_depth: u32) -> f32 { return occluded_compute(ray, reach_t, max_depth); }"
     };
     format!(
         "enable wgpu_ray_query;\n{}\n{}\n{occluded}\n",
@@ -210,7 +211,7 @@ pub fn hardware(source: &str, any_hit_shadows: bool) -> String {
             )
             .replace(
                 OCCLUDED,
-                "fn occluded_compute(ray: Ray, reach_t: f32) -> bool {"
+                "fn occluded_compute(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {"
             ),
         TRACE_HW
     )
@@ -303,10 +304,10 @@ mod tests {
         );
         // The smooth normal reads the Planet through `solid_at` of trace.wgsl, and the light is
         // drawn from what primary visibility found: the only rays of `shade.wgsl` are the sun's
-        // shadow rays, in `shadows`, one call of occluded() (trace()'s question of whether anything is
-        // in the way, which the hardware backend answers with a ray query that ends at the first
-        // hit) in a loop over `frame.light.w` rays, and nothing else there casts one (the bounce's
-        // and the emitters' are `gi.wgsl`'s).
+        // shadow rays, in `shadows`, one call of occluded() (trace()'s question of how much light
+        // gets through anything in the way, foliage included, which the hardware backend answers
+        // with ray queries) in a loop over `frame.light.w` rays, and nothing else there casts one
+        // (the bounce's and the emitters' are `gi.wgsl`'s).
         let kernel = include_str!("shaders/shade.wgsl");
         let calls = kernel
             .lines()
@@ -1049,17 +1050,17 @@ mod tests {
                 "{name} does not light the water's body from the shared normal"
             );
             // A water mirror or shadow ray that finds a step of its own staircase traces past it
-            // (#386), in both views.
+            // (#386), and a shadow ray from water also passes through foliage (#402), in both
+            // views (`occluded_past_stairs` combines the two in water.wgsl).
+            assert!(water.contains("fn occluded_past_stairs("));
             if name == "shade.wgsl" {
                 assert!(source.contains("trace_past_stairs(start, hit, frame.gi_reach.x)"));
-                assert!(
-                    source.contains(
-                        "trace_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38).hit.hit"
-                    )
-                );
+                assert!(source.contains(
+                    "occluded_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38, frame.gi.w)"
+                ));
             } else {
                 assert!(source.contains("trace_past_stairs(ray, mirror_origin, 3.4e38)"));
-                assert!(source.contains("trace_past_stairs(shadow, hit, 3.4e38).hit.hit"));
+                assert!(source.contains("occluded_past_stairs(shadow, hit, 3.4e38, frame.gi.w)"));
             }
             // The water's colour is the straight-on ray's, from the one function, in both: Primary's
             // `water_pass` and the Reference's first hit.
@@ -1213,7 +1214,7 @@ mod tests {
             );
             let hw = hardware(source, any_hit);
             assert_eq!(
-                hw.contains("return occluded_any_hit(ray, reach_t);"),
+                hw.contains("return occluded_any_hit(ray, reach_t, max_depth);"),
                 any_hit,
                 "{name}"
             );

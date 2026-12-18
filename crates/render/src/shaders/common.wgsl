@@ -48,7 +48,8 @@ struct Frame {
     // Primary, from 1, whatever the upscaler's history does), then 1 for the frames after an Edit
     // or a new sun, when the cells of the box below forget faster, then how `shadows` weighs each
     // ray of the sun (0: the cosine at the disc's centre; 1: the ray's own cosine, as the
-    // Reference's samples are), then one unused.
+    // Reference's samples are), then the most foliage Voxels a shadow ray crosses before a foliage
+    // surface blocks it (`leaf_transmission_depth`, #402; both views read the same number).
     gi: vec4<u32>,
     // The first Voxel of that box and one past its last (level 0 coordinates), then one unused each.
     boost_min: vec4<i32>,
@@ -94,11 +95,10 @@ struct Frame {
 // with gpu_materials.rs, which documents them:
 //   0: base colour, roughness
 //   1: noise scale (Voxels), hue jitter (radians), value jitter, metalness
-//   2: emitted light (colour times intensity)
+//   2: emitted light (colour times intensity), transmission (#402)
 //   3: transparency, IOR, 1 if the table defines the id, 1 if hits are shaded with smooth normals
-@group(1) @binding(4) var<storage, read> materials: array<vec4<f32>>;
-
-const RECORD_VEC4S = 4u;
+// The binding and `RECORD_VEC4S` are declared in trace.wgsl (joined before this file), because the
+// walk's shadow transmittance reads the table too.
 const UNKNOWN = vec3<f32>(1.0, 0.0, 1.0);
 
 // Whether the table defines `material`. An id past its end, or in a gap in it, is unknown.

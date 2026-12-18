@@ -86,42 +86,66 @@ fn gi_bounce(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec2<f32>) -> Ray {
 
 // The light of the emitter that one sample of the cell's list found from `hit`, as incident light:
 // its emission times the bounce's density of the direction over the density it was chosen with, if
-// the first thing the ray finds is that emitter.
+// the first opaque thing the ray finds is that emitter through any foliage on the way (#402).
 fn gi_emitters(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec4<f32>) -> vec3<f32> {
     if frame.light.z == 0u {
         return vec3<f32>(0.0);
     }
     let lamp = sample_emitter(leave(ray, hit, hit.normal), hit.voxel, u);
-    let toward = bounce_pdf(normal, hit.normal, lamp.dir);
+    // lighting: Leaf translucency
+    let leaf = transmission(hit.material) > 0.0;
+    var toward = 0.0;
+    if dot(lamp.dir, hit.normal) > 0.0 {
+        toward = bounce_pdf(normal, hit.normal, lamp.dir);
+    } else if leaf {
+        // The diffuse transmission lobe: the far side's cosine over pi, as the Reference's sample.
+        // lighting: Leaf translucency
+        toward = leaf_lobe(normal, hit.normal, lamp.dir, leaf) / PI;
+    }
     if lamp.pdf <= 0.0 || toward <= 0.0 {
         return vec3<f32>(0.0);
     }
     let shadow = leave(ray, hit, lamp.dir);
-    // lighting: Emissive Voxels
-    let seen = trace(shadow);
-    if seen.hit && hit_in_box(shadow, seen, emitter_box(lamp.box)) {
+    // lighting: Leaf translucency
+    let seen = trace_through(shadow, 3.4e38, frame.gi.w);
+    if seen.hit.hit && hit_in_box(shadow, seen.hit, emitter_box(lamp.box)) {
         // lighting: Emissive Voxels
-        return emission(lamp.material) * (toward / lamp.pdf);
+        return emission(lamp.material) * (toward / lamp.pdf) * seen.transmittance;
     }
     return vec3<f32>(0.0);
 }
 
-// The sun's light at `hit` as one shadow ray towards a point of its disc: as `shadows` weighs it.
+// The sun's light at `hit` as one shadow ray towards a point of its disc: as `shadows` weighs it,
+// with a foliage Material's diffuse transmission lobe and foliage pass-through (#402). The leaf's
+// side is chosen for the sampled sun direction, as `shadows` and the Reference do.
 fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
     // lighting: Sun and shadows
-    let diffuse = max(dot(hit.normal, normalize(frame.sun.xyz)), 0.0);
-    if diffuse <= 0.0 {
-        return vec3<f32>(0.0);
-    }
+    let sun_dir = normalize(frame.sun.xyz);
+    // lighting: Leaf translucency
+    let leaf = transmission(hit.material) > 0.0;
     // lighting: Sun and shadows
     let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, u);
+    // The opaque path keeps its centre cosine (what the GI goldens and FLIP were measured with);
+    // a leaf uses the diffuse transmission lobe's side for this sampled direction.
+    // lighting: Leaf translucency
     // lighting: Sun and shadows
-    if dot(hit.normal, to_sun) > 0.0 && !occluded(leave(ray, hit, to_sun), GI_SUN_REACH) {
+    let lobe = select(
+        max(dot(hit.normal, sun_dir), 0.0),
+        leaf_lobe(hit.normal, hit.normal, to_sun, true),
+        leaf,
+    );
+    // The opaque path also requires the sampled direction to be in front of the face, as before.
+    if lobe <= 0.0 || (!leaf && dot(hit.normal, to_sun) <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    // lighting: Leaf translucency
+    let vis = occluded(leave(ray, hit, to_sun), GI_SUN_REACH, frame.gi.w);
+    if vis > 0.0 {
         // The clouds over the landing take their share of the sun, as they do at the pixels.
         // lighting: Clouds
         let through = cloud_shadow_at(cloud_shadow_landing(ray, hit)).x;
         // lighting: Sun and shadows
-        return frame.sun_radiance.xyz * diffuse * through;
+        return frame.sun_radiance.xyz * lobe * through * vis;
     }
     return vec3<f32>(0.0);
 }

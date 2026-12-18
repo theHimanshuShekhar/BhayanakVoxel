@@ -75,6 +75,12 @@ fn brick_word(at: u32) -> u32 {
 }
 // END BRICK PAGES
 
+// The Material table (materials.toml), one record per id: four vec4s each. It lives here because
+// the walk's shadow transmittance reads a Material's `transmission` from it (#402); the layout is
+// documented in `common.wgsl` and `gpu_materials.rs`. Keep `RECORD_VEC4S` in step with both.
+const RECORD_VEC4S = 4u;
+@group(1) @binding(4) var<storage, read> materials: array<vec4<f32>>;
+
 const REGION_WORDS = 17u;
 const SOLID_FLAG = 0x80000000u;
 // A ray crosses at most 3 * 8 - 2 = 22 cells of an 8 x 8 x 8 block.
@@ -105,8 +111,9 @@ struct Hit {
     // inside it that the hit is in: on the face the ray entered through.
     voxel: vec3<i32>,
     material: u32,
-    // The level of the walk that found the hit (0 for level 0's Voxels, and for a miss). The smooth
-    // normal reads the window of Voxels round the hit at this level (ADR 0005).
+    // The LOD level of the Voxel that was hit (0 for level 0's Voxels, and for a miss): the smooth
+    // normal reads the window of Voxels round the hit at this level (ADR 0005), and the shadow-ray
+    // pass-through rebuilds the Voxel's box from it (`hit_exit_t`, #402).
     level: u32,
     // The water entry of the brick the hit is in (`water_entry`, #366): the four bytes that
     // `WaterEntry::pack` makes, or NO_WATER for a brick without one (or a hit in a region or a brick of
@@ -500,11 +507,134 @@ fn trace(ray: Ray) -> Hit {
     return trace_within(ray, 3.4e38);
 }
 
-// Whether anything solid is in the ray's way within `reach_t`: the shadow rays' question, which does
-// not need the nearest hit. The hardware backend answers it with a ray query that ends at the first
-// hit it finds (trace_hw.wgsl).
-fn occluded(ray: Ray, reach_t: f32) -> bool {
-    return trace_within(ray, reach_t).hit;
+// The transmission of a Material (#402): the share of direct light that passes through one Voxel
+// of it, 0 if the table does not define it or it is opaque.
+fn transmission(material: u32) -> f32 {
+    let at = material * RECORD_VEC4S;
+    if at + 3u >= arrayLength(&materials) || materials[at + 3u].z == 0.0 {
+        return 0.0;
+    }
+    return clamp(materials[at + 2u].w, 0.0, 1.0);
+}
+
+// How far a shadow ray that passes through a foliage Voxel steps past its exit face, in Voxels.
+const TRANSMISSION_NUDGE = 1e-3;
+
+// The distance along `ray` at which it leaves the Voxel it hit at `hit`, for the pass-through of a
+// foliage Voxel (#402). The coarse Voxel's box is rebuilt from the level-0 Voxel on the entry face
+// and the level's size, so it works at every level.
+fn hit_exit_t(ray: Ray, hit: Hit) -> f32 {
+    let size_i = 1i << hit.level;
+    let mask = size_i - 1i;
+    let op = hit.voxel - vec3<i32>(mask);
+    let aligned = hit.voxel & vec3<i32>(~mask);
+    let low = select(
+        select(aligned, hit.voxel, hit.normal < vec3<f32>(0.0)),
+        op,
+        hit.normal > vec3<f32>(0.0),
+    );
+    let high = low + vec3<i32>(size_i);
+    let inv = 1.0 / select(ray.dir, vec3<f32>(TINY), abs(ray.dir) < vec3<f32>(TINY));
+    let moving = abs(ray.dir) >= vec3<f32>(TINY);
+    let plane = select(low, high, ray.dir > vec3<f32>(0.0));
+    let tc = (vec3<f32>(plane - ray.cell) - ray.origin) * inv;
+    var t_exit = 1.0e30;
+    for (var a = 0u; a < 3u; a++) {
+        if moving[a] {
+            t_exit = min(t_exit, max(tc[a], hit.t));
+        }
+    }
+    return t_exit;
+}
+
+// `ray` moved `distance` Voxels forward along its direction, with its cell and origin kept small
+// (origin in 0..1) so the next walk stays exact far from the origin.
+fn advance_ray(ray: Ray, distance: f32) -> Ray {
+    var next: Ray;
+    next.dir = ray.dir;
+    let p = ray.origin + ray.dir * distance;
+    let whole = vec3<i32>(floor(p));
+    next.cell = ray.cell + whole;
+    next.origin = p - vec3<f32>(whole);
+    return next;
+}
+
+// What a shadow ray found along its way: the first opaque hit (if any), and the share of the light
+// that got through the foliage Voxels before it. `crossed` counts those foliage Voxels: the
+// emitter estimators use it to tell a path that the bounce sampling could not have found from one
+// it could.
+struct Through {
+    hit: Hit,
+    transmittance: f32,
+    crossed: u32,
+}
+
+// A shadow ray's walk through foliage (#402): a Voxel whose Material transmits goes on through it,
+// losing its `transmission` share per level-0 Voxel crossed (a level-L Voxel is 2^L of them, so
+// share^(2^L)), up to `max_depth` level-0 Voxels; an opaque Voxel, or foliage that would pass the
+// bound, stops it. Both backends use this walk (`trace_within` is the hardware one on ray-query
+// adapters), so both views agree exactly.
+fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
+    var r = ray;
+    var remaining = reach_t;
+    var trans = 1.0;
+    var passed = 0u;
+    var moved = 0.0;
+    loop {
+        let found = trace_within(r, remaining);
+        if !found.hit {
+            var out: Through;
+            out.hit = found;
+            out.transmittance = trans;
+            out.crossed = passed;
+            return out;
+        }
+        let share = transmission(found.material);
+        // A level-L Voxel is 2^L level-0 Voxels across: it loses the share of each, and the depth
+        // cap counts level-0 Voxels, so far foliage does not get lighter at the coarse levels.
+        let voxels = 1u << found.level;
+        if share <= 0.0 || passed + voxels > max_depth {
+            // The first opaque hit: the transmittance is what got through the foliage before it
+            // (for an emitter that the hit is), while `occluded` treats any hit as blocked. Return
+            // it relative to the original ray's cell and start, so `hit_in_box` reads its place
+            // correctly after the ray has been moved past foliage.
+            var h = found;
+            h.t += moved;
+            h.position += vec3<f32>(r.cell - ray.cell);
+            var blocked: Through;
+            blocked.hit = h;
+            blocked.transmittance = trans;
+            blocked.crossed = passed;
+            return blocked;
+        }
+        trans *= pow(share, f32(voxels));
+        passed += voxels;
+        let advance = hit_exit_t(r, found) + TRANSMISSION_NUDGE;
+        if advance >= remaining {
+            var ended: Through;
+            ended.hit = miss();
+            ended.transmittance = trans;
+            ended.crossed = passed;
+            return ended;
+        }
+        moved += advance;
+        remaining -= advance;
+        r = advance_ray(r, advance);
+    }
+    var none: Through;
+    none.hit = miss();
+    none.transmittance = 0.0;
+    none.crossed = passed;
+    return none;
+}
+
+// Whether anything solid is in the ray's way within `reach_t`, and the share of the light that gets
+// through foliage on the way (#402): 1 clear, 0 blocked, a foliage Material's share per Voxel
+// crossed up to `max_depth`. The hardware backend answers the same question with ray queries
+// (`occluded_any_hit` in trace_hw.wgsl).
+fn occluded(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {
+    let through = trace_through(ray, reach_t, max_depth);
+    return select(through.transmittance, 0.0, through.hit.hit);
 }
 
 // `trace`, looking no further than `reach` along the ray: what is past it is not found (a miss), and
