@@ -52,7 +52,7 @@ fn world() -> &'static World {
     static WORLD: OnceLock<World> = OnceLock::new();
     WORLD.get_or_init(|| {
         let planet = Planet::new(WorldMap::for_tests(SEED));
-        let ground = planet.spawn(100);
+        let ground = planet.spawn();
         let bare = Planet::new(WorldMap::for_tests(SEED)).without_plants();
         World {
             planet,
@@ -784,10 +784,10 @@ fn flying_at_20_m_per_s_leaves_no_hole_in_the_ground_ahead_of_the_camera() {
             checked += not_deeper_than_the_planet(&scene, &rays, &format!("frame {frame}"));
         }
     }
-    // (901 on the 40 km Planet's eroded ground (#291), 1 111 on generator 9's: the terrain around
-    // the Spawn has fewer rays reaching it than the smooth sphere's 1 500+. The bound is the count
-    // less a ninth.)
-    assert!(checked > 800, "{checked} rays compared with the Planet");
+    // (758 on #296's Spawn, 901 on the 40 km Planet's eroded ground (#291),
+    // 1 111 on generator 9's: the terrain around the Spawn has fewer rays reaching it than the
+    // smooth sphere's 1 500+. The bound is the count less about a twelfth.)
+    assert!(checked > 700, "{checked} rays compared with the Planet");
 }
 
 #[test]

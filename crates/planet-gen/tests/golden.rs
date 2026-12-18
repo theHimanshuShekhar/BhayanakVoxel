@@ -6,7 +6,8 @@
 
 use brick_store::{Brick, BrickCoord};
 use planet_gen::planet::Planet;
-use planet_gen::world_map::WorldMap;
+use planet_gen::weather::{Weather, WeatherTime};
+use planet_gen::world_map::{ClimateGridPlan, TEST_RADIUS, WorldMap};
 use planet_gen::{GENERATOR_VERSION, generate_brick};
 use std::sync::OnceLock;
 
@@ -56,7 +57,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 23);
+    assert_eq!(GENERATOR_VERSION, 24);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -94,6 +95,38 @@ const WORLD_MAP_HASH: u64 = 0xdfab4cf80f463a38;
 fn golden_world_map_hash() {
     let actual = WorldMap::generate(SEED, WORLD_MAP_SIZE).content_hash();
     assert_eq!(actual, WORLD_MAP_HASH, "actual {actual:#018x}");
+}
+
+/// The seeded Weather's own determinism hash (#320, #328): the Weather model over a fixed coarse
+/// Climate grid and a fixed sample of places and times. A change to the Weather changes this and
+/// not every golden.
+const WEATHER_HASH: u64 = 0x1275_7c70_2eb5_2a0a;
+
+#[test]
+fn golden_weather_hash() {
+    let map = WorldMap::with_climate_plan(
+        SEED,
+        64,
+        TEST_RADIUS,
+        1,
+        ClimateGridPlan::with_cells_per_face(16),
+    )
+    .0;
+    let weather = Weather::from_map(&map);
+    let dirs: Vec<[f64; 3]> = (0..32i32)
+        .map(|k| {
+            [
+                f64::from((k * 7) % 13 - 6),
+                f64::from((k * 5) % 11 - 5),
+                f64::from((k * 3) % 7 - 3) + 0.5,
+            ]
+        })
+        .collect();
+    let times: Vec<WeatherTime> = (0..8u64)
+        .map(|k| WeatherTime::new(3 + 2 * k, (k % 4) as f64 / 4.0 + 0.0625))
+        .collect();
+    let actual = weather.sample_hash(&dirs, &times);
+    assert_eq!(actual, WEATHER_HASH, "actual {actual:#018x}");
 }
 
 /// Bricks of the real Planet (320 km, `WORLD_RADIUS`) on the coarse world map above, with a sample
@@ -256,16 +289,33 @@ fn planet() -> &'static Planet {
 
 /// The Spawn of this seed, to the bit (`f64::to_bits`): the same on every machine.
 const SPAWN_BITS: [u64; 3] = [
-    4702890625017469915,
-    13929771835542953432,
-    13929054987293575759,
+    13930395120500821213,
+    4705375040400309798,
+    4699767909306077473,
 ];
 
 #[test]
 fn golden_spawn() {
-    let spawn = planet().spawn(100);
-    let actual = spawn.map(f64::to_bits);
+    let spawn = *planet().spawn_info();
+    assert_eq!(
+        spawn.step,
+        planet_gen::world_map::SpawnStep::Full,
+        "the golden seed's Spawn passes every rule at step 0"
+    );
+    let actual = spawn.point.map(f64::to_bits);
     assert_eq!(actual, SPAWN_BITS, "actual {actual:?}, {spawn:?}");
+    // The search is the same at 1, 4 and all threads (ADR 0003).
+    let all = machine::threads().max(8);
+    for threads in [1, 4, all] {
+        let map = WorldMap::with_threads(
+            SEED,
+            WORLD_MAP_SIZE,
+            planet_gen::world_map::WORLD_RADIUS,
+            threads,
+        )
+        .0;
+        assert_eq!(map.spawn(), &spawn, "{threads} threads");
+    }
 }
 
 #[test]
