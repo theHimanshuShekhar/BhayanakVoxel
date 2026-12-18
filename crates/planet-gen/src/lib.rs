@@ -74,7 +74,9 @@ pub use caves::Tube;
 /// `level_at` at their nearest points; the cut's skirt widens with any levee it cuts through; the
 /// near-sea levee fades at half a metre; a dry lip at a junction step of 2 m or less keeps a
 /// thin wet film so only a real >2 m fall leaves a dry ledge; the river ground and water changed.
-pub const GENERATOR_VERSION: u32 = 23;
+/// 24 is the Spawn search (#262): the Spawn is a temperate valley with a range in sight, with
+/// safety rules and a fallback report, kept in the world map and its cache file.
+pub const GENERATOR_VERSION: u32 = 24;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

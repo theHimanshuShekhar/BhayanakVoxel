@@ -154,7 +154,7 @@ fn sea_plus(height: f64) -> f64 {
 
 #[test]
 fn caves_are_under_land_within_300_m_of_the_ground_and_a_few_metres_across() {
-    let spawn = planet().spawn(100);
+    let spawn = planet().spawn();
     // The box goes 12 km (240,000 Voxels) each way from the Spawn. A tube opens to the surface
     // where the ground comes down to it, and the 8 km relief puts the ground well above most of
     // them: 2 km each way (40,000, what this had at the 2 km relief) finds 3 mouths, and so do
@@ -168,22 +168,50 @@ fn caves_are_under_land_within_300_m_of_the_ground_and_a_few_metres_across() {
         let up = mouth.map(|c| c / mouth.iter().map(|c| c * c).sum::<f64>().sqrt());
         let top = mouth.iter().map(|c| c * c).sum::<f64>().sqrt();
         // Down from the ground, in steps of a Voxel, to 310 m: the runs of air.
-        let (mut run, mut deepest) = (0, 0.0);
+        let (mut run, mut deepest, mut longest, mut longest_end) = (0, 0.0, 0, 0);
         for k in 0..6_200 {
             let depth = f64::from(k);
             let air = planet().voxel(along(up, top - depth)).is_none();
             if air && k > 0 {
                 run += 1;
                 deepest = depth;
-                widest = widest.max(run);
+                if run > longest {
+                    longest = run;
+                    longest_end = k;
+                }
             } else {
                 run = 0;
             }
         }
         assert!(deepest <= 300.0 * VOXELS_PER_METRE + 2.0, "{deepest}");
+        // A vertical line through a tube of up to 3.6 m radius is at most about 7.2 m of it, and
+        // a few tubes that overlap make a little more. A tube that runs steeply down (a walk
+        // can turn back inward off its cube's boundary radially) can hold a vertical line for
+        // longer than its width; for such a run, measure the width across it at the middle of
+        // the run, along the two horizontal axes.
+        let mut width = longest;
+        if longest > (2.0 * 3.6 * VOXELS_PER_METRE) as i32 {
+            let middle = along(up, top - f64::from(longest_end - longest / 2));
+            let across = |axis: [i32; 3]| {
+                let mut n = 1;
+                for sign in [-1, 1] {
+                    for step in 1..1_500 {
+                        let at = VoxelCoord(std::array::from_fn(|a| {
+                            middle.0[a] + sign * step * axis[a]
+                        }));
+                        if planet().voxel(at).is_none() {
+                            n += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                n
+            };
+            width = across([1, 0, 0]).max(across([0, 0, 1]));
+        }
+        widest = widest.max(width);
     }
-    // A vertical line through a tube of up to 3.6 m radius is at most 7.2 m of it, and a few
-    // tubes that overlap make a little more.
     assert!(widest >= VOXELS_PER_METRE as i32, "{widest}");
     assert!(widest <= (4.0 * 3.6 * VOXELS_PER_METRE) as i32, "{widest}");
 }
@@ -494,11 +522,11 @@ fn the_snowline_holds_on_a_real_map_123456789() {
 
 #[test]
 fn the_spawn_is_on_land_above_the_sea_and_the_same_every_time() {
-    let spawn = planet().spawn(100);
-    assert_eq!(spawn, planet().spawn(100));
+    let spawn = planet().spawn();
+    assert_eq!(spawn, planet().spawn());
     assert_eq!(
         spawn,
-        Planet::new(WorldMap::generate(SEED, MAP_SIZE)).spawn(100)
+        Planet::new(WorldMap::generate(SEED, MAP_SIZE)).spawn()
     );
     let height = planet().ground_height(spawn);
     assert!(height > 0.0, "{height}");
@@ -508,7 +536,7 @@ fn the_spawn_is_on_land_above_the_sea_and_the_same_every_time() {
     assert!(at(height - 3.0).is_some_and(|m| m != WATER));
     assert_eq!(at(height + 3.0), None);
     // Another seed has another Spawn.
-    let other = Planet::new(WorldMap::generate(SEED + 1, 64)).spawn(100);
+    let other = Planet::new(WorldMap::generate(SEED + 1, 64)).spawn();
     assert_ne!(spawn, other);
 }
 
@@ -535,9 +563,10 @@ fn two_planets_of_different_radii_are_made_in_one_process() {
     );
     // The same seed has the same map at both, and Planet of each has ground at its own radius.
     for planet in [&small, &big] {
-        let spawn = planet.spawn(100);
+        let spawn = planet.spawn();
         let r = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
-        assert!((r - planet.sea_radius()).abs() < 3_000.0, "{r}");
+        // The Spawn is 20 to 300 m above the sea, and the detail reaches 62.8 m more.
+        assert!((r - planet.sea_radius()).abs() < 8_000.0, "{r}");
         assert!(planet.ground_height(spawn) > 0.0);
     }
     // Where the small Planet has sky, the big one has ground.

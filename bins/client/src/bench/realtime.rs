@@ -1906,7 +1906,7 @@ fn build_test_as(hooks: &GenHooks, stepped: bool) -> Result<Built, Box<dyn Error
             start,
             store_limit: budget.limit(),
             sea,
-            constants: Constants::of_the_client(),
+            constants: Constants::of_the_test_planet(),
             world_map_s: None,
             load: began.elapsed(),
             ring: Duration::ZERO,
