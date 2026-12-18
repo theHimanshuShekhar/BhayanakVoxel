@@ -139,7 +139,7 @@ One travelling front, low or storm cell that arrives, lives and leaves.
 _Avoid_: Storm, for the general case
 
 **Climate grid**:
-The Climate at a coarser step than the world map, about 2 km, made when the world map is built, with what the Weather is worked out from. A different thing from the world map's texels.
+The Climate at a coarser step than the world map, at most 2 km a cell (1.23 km at the 100 km home radius), made when the world map is built, with what the Weather is worked out from. A different thing from the world map's texels.
 _Avoid_: World map (alone), climate map
 
 **Weather map**:

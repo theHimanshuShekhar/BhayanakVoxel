@@ -738,33 +738,33 @@ The 512² map is the radius-table size; its content hashes with the chosen varia
 `0xdfc6828f4be34580`, 100 km `0xdb6570f67e352849` and 200 km `0x90d05f85d7fae959`. The 2048² maps
 are made by `client map-build` and read from the cache at launch, each keyed by seed and radius.
 
-**The Spawn** is main's search until #415 (#296, the Spawn valley) merges, as the #397 review
-asked; #415 owns the scored preferences and caches the Spawn. The pinned seed and radius still
-give a Spawn on every map. `gen_cost` reports the Spawn's place, height, Biome and roughness (no
-score, since the search is main's); the 4090's quiet-box run re-records it.
+**The Spawn** is #415's (#296, the Spawn valley), merged into main: its scored search, cached
+`Spawn` and cache format (`BVXWMAP7`) sit beside the radius curves, and `golden_spawn` holds it at
+1, 4 and all threads. The pinned seed and radius still give a Spawn on every map. `gen_cost`
+reports the Spawn's place, height, Biome, roughness, score and view; the 4090's quiet-box run
+re-records it.
 
 **The generator's cost** (`gen_cost --seed 3030886828 --stride 32 --runs 3 --json`, one thread,
-2048² map, the same shared box at a load of 25 to 35; every 32nd brick of each set, wall and CPU
-medians in µs a brick; the brick counts are of the whole set). Measured before the review's
-metric-river map change; recorded, not gated until after the showcase. The 4090's quiet-box run
-is the orchestrator's, and the load makes the absolute figure (and even the CPU figure through the
-shared cores) higher than a quiet one:
+2048² map of generator 25 at the 100 km home radius; every 32nd brick of each set, wall and CPU
+medians in µs a brick; the brick counts are of the whole set). Recorded, not gated until after
+the showcase; the 4090's quiet-box run is the orchestrator's. The shared dev box's load was 6 to
+16 during this run, so the absolute figures are not a quiet-box baseline:
 
 | set | bricks | wall µs | CPU µs | bounds-decided |
 |---|---|---|---|---|
-| spawn ring (gated) | 2 129 741 | 23.97 | 20.28 | 95.4% |
-| range | 5 903 754 | 27.09 | 20.43 | 96.7% |
-| coast | 4 983 801 | 17.84 | 13.36 | 94.2% |
-| river | 2 253 132 | 45.93 | 36.78 | 93.3% |
-| border | 2 061 715 | 37.53 | 30.58 | 91.6% |
-| forest | 2 693 721 | 40.07 | 26.61 | 87.4% |
-| meadow | 2 407 473 | 49.79 | 30.04 | 92.4% |
-| steep | 25 014 | 118.99 | 89.51 | 52.3% |
+| spawn ring (gated) | 2 076 738 | 18.37 | 18.34 | 95.7% |
+| range | 5 895 292 | 16.14 | 16.18 | 97.2% |
+| coast | 4 418 413 | 7.87 | 7.89 | 98.3% |
+| river | 2 288 206 | 20.59 | 20.56 | 93.0% |
+| border | 6 983 136 | 17.48 | 17.41 | 96.2% |
+| forest | 2 836 550 | 21.81 | 21.77 | 91.4% |
+| meadow | 5 660 565 | 21.91 | 21.88 | 97.6% |
+| steep | 25 014 | 47.31 | 51.15 | 48.7% |
 
-The sets' heights are 465 m (spawn ring), 7 996 m (range), 24 m (coast), 176 m (river), 218 m
-(border), 895 m (forest), 547 m (meadow) and 415 m (steep). All four of the spawn ring, range,
+The sets' heights are 273 m (spawn ring), 4 522 m (range), −2 m (coast), 34 m (river), 1 026 m
+(border), 301 m (forest), 972 m (meadow) and 371 m (steep). All four of the spawn ring, range,
 coast and border have 0.0% of their bricks near river or lake water; the river set is 100.0%,
-its 706 water entries (of 70 411 bricks sampled by `--stride 32`) costing 0.023 µs a brick.
+its 780 water entries (of 71 507 bricks sampled by `--stride 32`) costing 0.020 µs a brick.
 
 ### What still has to be filled by the 4090 run
 

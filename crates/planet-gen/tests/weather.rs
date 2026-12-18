@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use machine::{GIB, Profile};
 use planet_gen::weather::{PRECIPITATION_MIN, Precipitation, Weather, WeatherPlan, WeatherTime};
-use planet_gen::world_map::{ClimateGridPlan, TEST_RADIUS, WORLD_RADIUS, WorldMap};
+use planet_gen::world_map::{ClimateGridPlan, Scaling, TEST_RADIUS, WORLD_RADIUS, WorldMap};
 
 const SEED: u64 = 0xB4A7_A9AC;
 const MAP_SIZE: u32 = 256;
@@ -51,7 +51,7 @@ fn the_climate_grid_is_the_same_at_1_4_and_all_threads() {
 }
 
 #[test]
-fn the_climate_grid_is_one_fixed_2km_grid_on_every_machine() {
+fn the_climate_grid_is_one_fixed_power_of_two_grid_on_every_machine() {
     // The grid's extent is the power-of-two cell count nearest 2 km a cell at the Planet's radius
     // (climate_grid.rs): 128 cells a face at the 100 km home radius (1.23 km cells), 32 at the
     // 40 km test radius (1.96 km cells). It depends on the radius alone, not the machine.
@@ -60,7 +60,7 @@ fn the_climate_grid_is_one_fixed_2km_grid_on_every_machine() {
     assert_eq!(plan.total_cells(), 6 * 128 * 128);
     assert_eq!(plan.bytes(), 6 * 128 * 128 * 8);
     assert!((plan.cell_metres(WORLD_RADIUS) - 1_227.0).abs() < 2.0);
-    assert!(plan.bytes() <= 3 * 1024 * 1024 + 64 * 1024, "about 3 MiB");
+    assert!(plan.bytes() <= 1024 * 1024, "under 1 MiB");
     let small = ClimateGridPlan::for_radius(TEST_RADIUS);
     assert_eq!(small.cells_per_face(), 32);
     assert_eq!(small.bytes(), 6 * 32 * 32 * 8);
@@ -115,6 +115,21 @@ fn the_climate_grid_is_one_fixed_2km_grid_on_every_machine() {
             planet.cell(0, 0, 0),
             weather.sample(planet.direction_at(0, 0, 0), time)
         );
+    }
+}
+
+#[test]
+fn the_weather_takes_the_climates_band_scale_from_the_maps_radius() {
+    let plan = fixed_plan();
+    for km in [50u32, 200] {
+        let radius = planet_gen::world_map::scaling::radius_voxels(km);
+        let map = WorldMap::with_climate_plan(SEED, 64, radius, 4, plan).0;
+        let scale = Scaling::of(radius).climate;
+        assert_ne!(scale, 1.0, "{km} km");
+        let from_map = Weather::from_map(&map);
+        let expected =
+            Weather::new(SEED, f64::from(km), map.climate_grid().clone()).with_band_scale(scale);
+        assert_eq!(from_map, expected, "{km} km");
     }
 }
 

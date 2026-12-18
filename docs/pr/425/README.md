@@ -2,13 +2,15 @@
 
 `board.png` compares the terrain look variants at the home 100 km radius against main's 320 km
 reference, on the same pinned seed `0xB4A7A9AC`. The board was rendered with the temporary
-dev-only `BHAYANAK_TERRAIN_LOOK` switch; **variant C was chosen and is now the only shipped look**
-(the switch has been removed), and the C column is the shipped terrain. The singles beside it are:
+dev-only `BHAYANAK_TERRAIN_LOOK` switch; **variant C was chosen on 2026-12-17 and is now the only
+shipped look** (the switch has been removed), and the C column is the shipped terrain. The singles
+beside it are:
 
 - `a-100-{orbit,spawn,range}.png`: variant A, the first cut (heights unchanged).
 - `b-100-{orbit,spawn,range}.png`: heights scaled by 0.3007 so the median slope matches main's
   320 km tuning.
-- `c-100-{orbit,spawn,range}.png`: heights × `sqrt(r / 320 km)`.
+- `c-100-{orbit,spawn,range}.png`: heights × `sqrt(r / 320 km)` (the shipped height curve is
+  `clamp(u^0.75, 0.60, 1.15) * sqrt(r / 320 km)` with `u = r / 100 km`; at 100 km the clamp is 1).
 - `d-100-{orbit,spawn,range}.png`: heights unchanged, relief features run at the Planet's own
   radius so their widths stay metric.
 - `main-320-{orbit,spawn,range}.png`: main's 320 km reference (the board's REF320 variant).

@@ -200,7 +200,7 @@ The table is a plan. The tickets may move a field if a measurement says so, and 
 - **Erosion time and the steady state** (the owner accepted 17 + 3, 2026-12-02; **decided on #292, 2026-12-04: `KDT` stays 0.03 and 17 + 3 steps, a real steady state is a ticket of its own**). The brief was "steady state at 512², then a few steps at 2048²". At this `KDT` and uplift, there is no steady state that keeps the ranges: the land outside the collision belts has no uplift and goes on lowering. Measured on the full map (mean land height, mean change a step): 17 coarse steps 1 146 m to 1 041 m, **7.0 m a step still**; 60 steps 703 m; 100 steps 404 m; **200 steps 114 m, 0.8 m a step, summit 2.9 km**. So the default is the erosion time of amplify's 20 (the owner's own numbers, 17 + 3), which is not a steady state; one in which the change a step goes to 0 flattens every range. Reaching one and keeping the ranges needs the uplift to cover the land (or a lower `KDT`), which is #292's call; the code reports the change of each step (`StreamParts::change`, `CHANGE=1 map_build`) for it.
 - **Lakes** (Cordonnier's basin graph). The pits are basins; the passes between them make a graph whose minimum spanning tree is rooted at the sea; each basin's level is the greatest of its own pass and its parent's. A basin whose level is above its pit is under water. A **lake is a body**: the basins that rise to one level are one lake, and it counts if it covers more than 6 texels and is 1 m or more deep somewhere. The levels are integers; ties go to the texel index.
 - **MFD routing** (Holmgren, slope to the fourth power) replaces the D4 `drainage`. Stored per texel: `receiver` (the dominant one, a slot of 8), `flow` (the mean flow direction, quantised by pseudo-angle), `drainage` (16 x log2 of the area in texels, as `u8`) and `lake` (the level, or none). The area is summed in rounds of Kahn's order with integer shares of 65 536, so it is the same at every thread count; the map's test hashes the exact integer areas (`Stats::area_hash`) at 1, 4 and all threads.
-- **What it finds** (the full map, seed 3030886828, `world_map` example, default mode): **943 lake bodies** (bodies are lakes of one level, joined by their eight neighbours: 1 419 pieces of 4-connected texels; the 2 643 of round 1 were pieces of amplify's map), 52 103 texels under them, the biggest 5 043, 2 677, 2 468 texels; size 1 / 9 / 12 / 24 / 61 / 871 / 5 043 texels and depth 0.2 / 12.5 / 29.2 / 54.5 / 83.8 / 214.5 / 786.5 m at 0 / 25 / 50 / 75 / 90 / 99 / 100%. **Rivers** of drainage 96 or more (64 texels): 695 280 texels and **57 028 heads**; big rivers (160, 1 000 texels): 108 116 texels and 4 336 heads. The prototype (#206) had 208 lakes and about 21 700 heads: its lakes were basins of the unfilled map and its heads were counted at another threshold, so the counts are not the same measure. Every land texel drains to the sea or to a lake: 0 land texels with no receiver. Ocean 55.5%, summit 7 990 m; range / plateau / canyon / valley / plains / coast 34.0 / 10.6 / **0.3** / 1.4 / 46.9 / 6.8% of the land. The family is read again from the carved land (a valley is 60 m of wall and a drainage of 96, a canyon 120 m (250 m at generators 9 to 11) and 112, the walls being the rise at exactly `WALL_REACH` = 10 texels, 2.5 km, on both sides along each of four axes (the greatest of the four lesser rises, not the greatest rise within 10 texels): the thermal pass limits a slope to 0.2, 49 m a texel at 2048², so a wall of 250 m cannot be found 4 texels from a river that runs along the grid's axes, and round 1's reach of 4 found none in some directions). **The canyon family was thin** (0.3% at 250 m against #290's about 2%, measured with the old reach; 0.8% at the 120 m of generator 12, and the table under #292 has the walls): the greatest wall at 10 texels from a river is 1 476 m, the tour's canyon rim 1 078 m deep within 2.5 km (floor 1 301 m, wall 2 434 m). The thresholds or `KDT` are #292's call. A test finds a canyon in every direction (`a_canyon_is_found_in_every_direction_at_the_steepest_slope_the_thermal_pass_leaves`).
+- **What it finds** (the full map, seed 3030886828, `world_map` example, default mode): **943 lake bodies** (bodies are lakes of one level, joined by their eight neighbours: 1 419 pieces of 4-connected texels; the 2 643 of round 1 were pieces of amplify's map), 52 103 texels under them, the biggest 5 043, 2 677, 2 468 texels; size 1 / 9 / 12 / 24 / 61 / 871 / 5 043 texels and depth 0.2 / 12.5 / 29.2 / 54.5 / 83.8 / 214.5 / 786.5 m at 0 / 25 / 50 / 75 / 90 / 99 / 100%. **Rivers** of drainage 96 or more (64 texels): 695 280 texels and **57 028 heads**; big rivers (160, 1 000 texels): 108 116 texels and 4 336 heads. The prototype (#206) had 208 lakes and about 21 700 heads: its lakes were basins of the unfilled map and its heads were counted at another threshold, so the counts are not the same measure. Every land texel drains to the sea or to a lake: 0 land texels with no receiver. Ocean 55.5%, summit 7 990 m; range / plateau / canyon / valley / plains / coast 34.0 / 10.6 / **0.3** / 1.4 / 46.9 / 6.8% of the land. The family is read again from the carved land (a valley is 60 m of wall and a drainage of 96, a canyon 120 m (250 m at generators 9 to 11) and 112, the walls being the rise at exactly `WALL_REACH` (10 texels, 2.5 km at this map's texel; now `WALL_REACH_M` = 2 454.4 m converted to texels of each map) on both sides along each of four axes (the greatest of the four lesser rises, not the greatest rise within 10 texels): the thermal pass limits a slope to 0.2, 49 m a texel at 2048², so a wall of 250 m cannot be found 4 texels from a river that runs along the grid's axes, and round 1's reach of 4 found none in some directions). **The canyon family was thin** (0.3% at 250 m against #290's about 2%, measured with the old reach; 0.8% at the 120 m of generator 12, and the table under #292 has the walls): the greatest wall at 10 texels from a river is 1 476 m, the tour's canyon rim 1 078 m deep within 2.5 km (floor 1 301 m, wall 2 434 m). The thresholds or `KDT` are #292's call. A test finds a canyon in every direction (`a_canyon_is_found_in_every_direction_at_the_steepest_slope_the_thermal_pass_leaves`).
 - **#292's measures and the owner's decisions** (2026-12-04; the erosion's defaults stay as #291 left them, `KDT` 0.03 and 17 + 3 steps; the canyon's walls changed, below). The tools: `EROSION=coarse:200:3:kdt=0.015:floor=0.3 cargo run --release -p planet-gen --example world_map` runs `ErosionMode::Tuned` (a `KDT` and a floor of uplift on all land, for measuring only), and `example canyon_share` counts canyons for other thresholds on the finished map. The seed is the client's, 2048², the dev box at a load of 12 to 20 (the shares and heights do not depend on it; the times do).
   - **A true steady state is not near.** Mean land height after the last step, and what the step ten before the last moved it net (a coarse step; negative is lowering), summit, massifs over 6 km, median cut, canyon / valley share of the land, stream stage:
 
@@ -445,7 +445,7 @@ With the new continents the three seeds have 3, 2 and 3 massifs over 6 km and su
   - **Cover** (the share of the ground that has a crown over it, from above, measured on the test Planet): about 80% in the Temperate forest and the Jungle, 60% in the Boreal valley, about 8% in the Savanna, a few per cent in the Meadows.
   - **Ground cover and undergrowth (#273, `planet/trees/cover.rs`; its module text is the spec of the build).** Open ground stays the grassy Materials, with no carpet of grass Voxels: the cover is **clumps** grown from the seed on top of it, so the bricks over the ground stay mostly air. A Biome lists them in `cover` (`{ kind, density }`, shares of the cover's candidate places laid end to end, at most 1, `biomes.toml`): `grass` (7 to 14 tufts of cones 16 to 40 cm tall), `dry_grass` (half as tall again), `flowers` (3 to 7 stems with a head of pink, yellow, white or blue, in drifts of a noise 26 m across with a few strays outside), `fern` (4 to 8 arched fronds), `bush` (solid twigs forked from the foot to walk-through leaf clumps, 0.9 to 1.5 m), `shrub` (a low bush, 0.5 to 0.85 m, with dry or needled leaves) and `mushroom` (2 to 6 under red or brown caps, in patches 13 m across). Moss stays a ground Material; the glowing kinds are #207.
     - **Same machinery as the trees, a second layer of it (`Layer`).** A clump is a `Tree` of small parts of its own, so it is placed, cached, bounded and sampled by the code the trees use: the lattice of 6.4 m cubes with 8 candidates a cube (a candidate is kept where the ground is the row's own surface, not snow, a bank or steep bare rock, and under the kind's slope), its own cache of sites (a 128th of the memory to use, from a floor of 48 MiB to a ceiling of 512 MiB: 64 MiB on 8 GB, and the floor on the low-end reference's 5 GiB free), its own reach (2.8 m up, 3 m to the side, 0.9 m down: `COVER_UP_REACH`, `COVER_SIDE_REACH`, `COVER_DOWN_REACH`) and the same rule for a part at a level (there while it is at least 1/8 of a Voxel wide, and then half a Voxel in radius). It is made after the trees and fills only the air that no tree has (`plant_layer`, `plant_in`); `air_below`, `region_top` and the proven per-brick bounds (`plant_reach`) know its reach, and only the bricks in the few metres of air over the ground ask where its clumps are. The clump follows the ground: where the map says the slope is over 5% two probes 1.5 m away give the way it rises, and the tufts stand on that plane with their bases 12 cm under it.
-    - **Scene memory (the hard floor, 704 MiB).** The shapes are in the levels 0 to 2 only (`COVER_MAX_LEVEL`, 20 cm Voxels): above them a tuft is under a Voxel, and a brick over the ground would be a brick of air kept for a hand's height of grass. A tuft is under a brick's height (40 cm) of the ground's own brick, so the cover adds few bricks and mostly words to the ground bricks (a palette of more Materials): see `docs/perf/resource-audit.md`, "Ground cover (#273)", for the estimate of what it adds to the scene.
+    - **Scene memory (the hard floor: 4 GiB on the default profile and 512 MiB on the low-end profile; 704 MiB when this was written).** The shapes are in the levels 0 to 2 only (`COVER_MAX_LEVEL`, 20 cm Voxels): above them a tuft is under a Voxel, and a brick over the ground would be a brick of air kept for a hand's height of grass. A tuft is under a brick's height (40 cm) of the ground's own brick, so the cover adds few bricks and mostly words to the ground bricks (a palette of more Materials): see `docs/perf/resource-audit.md`, "Ground cover (#273)", for the estimate of what it adds to the scene.
     - **A small machine thins it (owner, 2026-12-12: the low end may thin the cover, as it has fewer levels of trees).** `Planet::cover_density_for(machine::profile())` is the share of the candidates kept: 0.35 on the low-end reference (4 threads and under) and up in steps to all of them from 12 threads (the 4090's PC), set where the client makes its Planet. A candidate's rank is drawn at the same place of its stream whatever the share and the candidate is dropped if the rank is over it, so a thin Planet's clumps are a subset of the full one's, bit for bit; the cache of cover cubes is keyed by the share, so two Planets of one process do not read each other's. A Planet that a test makes has all of them whatever machine it runs on. Twigs are the only solid part of the cover, so a thin machine has fewer of those and a character may meet one the other does not: collision reads the store each side holds.
     - **Generator cost** (`gen_cost`, one thread, against the same tree with the cover off): within the machine's noise on every set (spawn ring 5.34 to 5.09 µs a brick, a Meadow ring 6.37 to 6.39, a forest 10.67 to 10.63); see the audit's "Ground cover".
     - **Measured on the test Planet** (`planet/trees/cover.rs` tests, clumps a hectare): about 1 300 in a Meadow (grass, flowers and bushes), 900 in a Temperate forest (ferns, grass, mushrooms and bushes), 1 300 in the Savanna (dry grass and shrubs) and the Jungle (ferns), 750 in the Wetlands, 440 in a Lush valley and 360 in a Boreal valley (their walls are bare rock since the relief drama, #383) and 50 in the dry Biomes of the desert, and none on snow or in the sea.
@@ -680,9 +680,9 @@ Ore is ordinary Voxels of ore Materials, placed by the generator from the seed, 
 
 ### The Spawn (#262)
 
-> **Amended by ADR 0015 / #397 (2026-12-16):** #415 (#296, the Spawn valley) owns the scored
-> Spawn preferences and merges before this one; this branch keeps main's Spawn search until it
-> does, with the radius curves around it. The text below is the original decision.
+> **Amended by ADR 0015 / #397 (2026-12-16):** #415 (#296, the Spawn valley) is merged, and this
+> branch keeps both its scored Spawn search and the radius curves around it. The text below is the
+> original decision.
 
 The Spawn moves when this lands, so the bench paths that start there and the goldens are remade with its `GENERATOR_VERSION` bump.
 
@@ -747,7 +747,7 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   - **peaks and trenches** `height = clamp(u^0.75, 0.60, 1.15) * sqrt(r / 320 km)` (`sqrt * fourth
     root`, then the square root of the radius over the 320 km model sphere): 0.237 at 50 km,
     0.559 at 100 km and 0.909 at 200 km. This is the #397 review's **variant C**, chosen on
-    2026-12-18: the board's slope and peak numbers below make it the halfway look that keeps
+    2026-12-17: the board's slope and peak numbers below make it the halfway look that keeps
     relief while bringing the home ground close to the 320 km tuning; the A/B/D/REF320 switch was
     removed and C is the only shipped look.
   - **Climate latitude bands** `climate = clamp(u^0.25, 0.90, 1.10)` (the fourth root): the sine
@@ -777,14 +777,16 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   200 km. The world map's texel is about 38 m at 50 km, 77 m at 100 km and 153 m at 200 km at 2048²
   a face.
 - **The scene's sizing constants.** `BRICKS_PER_D0_SQUARED` stays 3.25 (limit 4.06) for the real
-  Planet; with the 40 km test fixture back on main's ground the stepped bench measures its old
-  value again and passes under that limit. `WORDS_PER_BRICK` stays 30 and the refs and streamed
-  checks pass. The 4090's full-size run sets the real Planet's constant from
+  Planet; the 40 km test fixture's sizing check uses its own
+  `TEST_PLANET_BRICKS_PER_D0_SQUARED` (4.0), since #296's Spawn puts the test Planet in a rougher
+  valley (4.613 bricks per `d0` squared), while the client still sizes from 3.25 until the
+  full-size run measures it. `WORDS_PER_BRICK` stays 30 and the refs and streamed checks pass.
+  The 4090's full-size run sets the real Planet's constant from
   `streaming.sizing.measured.bricks_per_d0_squared`.
-- **The Spawn search is #415's.** Per the #397 review, this branch keeps main's Spawn search and
-  the radius curves; #415 (#296, the Spawn valley) owns the scored preferences and merges before
-  this one, and this branch keeps its search when merged. The pinned seed and radius still give a
-  Spawn on every map, and the radius-dependent terrain features are ours.
+- **The Spawn search is #415's.** #415 (#296, the Spawn valley) is merged; this branch keeps its
+  scored Spawn search, cached `Spawn` and goldens beside the radius curves. `Planet::spawn()` takes
+  no argument and `WorldMap` holds the `Spawn`; `golden_spawn` checks it at 1, 4 and all threads.
+  The pinned seed and radius still give a Spawn on every map.
 - **Budgets at 200 km.** The Guard stays at level 13 through 17 (`GUARD_FIRST` 13): measured with
   `guard_size` on a 512² map, level 13 at 200 km is 158 398 bricks, 17.7 MiB payload (20.1 MiB
   with handles) and 5.2 s on the loaded 12-thread dev box; at 100 km it is 38 657 bricks, 4.5 MiB
@@ -804,26 +806,27 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   dev-only `BHAYANAK_TERRAIN_LOOK` switch rendered variants A–D and main's 320 km reference; it has
   been removed and **variant C is the generator's only look**. On the pinned seed's 512² map:
   A (heights unchanged) median slope 0.1817, 11.89% steeper than 0.6, peak 7 284 m; B (×0.3007)
-  0.0538 / 0.92% / 2 265 m; C (×sqrt(r / 320 km)) 0.0994 / 3.76% / 4 119 m; D (heights unchanged,
-  relief widths metric) 0.1793 / 14.19% / 6 455 m; main 320 km 0.0535 / 2.01% / 7 284 m. C is
-  halfway between the first cut and the 320 km tuning: it keeps peaks above 4 km without B's
-  flattening, and its slopes are near main's. The board and its singles are under `docs/pr/425/`
-  (rendered before the switch was removed; its C column is the shipped look).
+  0.0538 / 0.92% / 2 265 m; C (`clamp(u^0.75, 0.60, 1.15) * sqrt(r / 320 km)`, ×sqrt(100 / 320)
+  at 100 km) 0.0994 / 3.76% / 4 119 m; D (heights unchanged, relief widths metric) 0.1793 /
+  14.19% / 6 455 m; main 320 km 0.0535 / 2.01% / 7 284 m. C is halfway between the first cut and
+  the 320 km tuning: it keeps peaks above 4 km without B's flattening, and its slopes are near
+  main's. The board and its singles are under `docs/pr/425/` (rendered before the switch was
+  removed; its C column is the shipped look).
 - **The world-map cache file is keyed by seed and radius** (`world-map-{seed}-{radius}.bin`), so a
   200 km run cannot overwrite the pinned 100 km map; the header's build key also includes the
   generator, map size and build params.
-- **Generator version 25 (provisional; the generator PRs open beside it are #413, #415, #416 and
-  #426, which renumber it if they merge first).** Goldens and determinism hashes were re-recorded
-  for variant C: `world_map.rs`'s `HASHES` at home 100 km, 50 km and 200 km (the 40 km test
-  entries are unchanged); `tests/golden.rs`'s `WORLD_MAP_HASH`, `SPAWN_BITS`, `REGION_GROUND` and
-  `REGION_HASH`, `PLANET_GOLDEN`, `COARSE_GOLDEN`, `CAVES_BOXES`/`CAVES_GOLDEN`,
-  `CRYSTAL_BOXES`/`CRYSTALS_GOLDEN`/`CRYSTAL_BRICKS`,
-  `PLANT_BOXES`/`PLANTS_GOLDEN`/`PLANT_BRICKS` and
-  `COVER_BOXES`/`COVER_GOLDEN`/`COVER_BRICKS`, with `golden_generator_version` 25; the look-dev
-  `shots.rs` and `lookdev-sites.toml` places; and the 512² content hashes in
-  `docs/measurements.md`. The 50/100/200 km radius-table bounds in `tests/landscape.rs` and the
-  snowline map-wide share are updated for C. The 40 km test fixture's goldens and the render and
-  client image goldens did not change (identity below 50 km).
+- **Generator version 25 (main is 24: #415's Spawn, #449's Climate grid, #393's clouds, #416's
+  river junctions and #442/#446's low-end and water changes are merged; variant C bumps it to
+  25).** Goldens and determinism hashes were re-recorded for variant C and the merged generator:
+  `world_map.rs`'s `HASHES` at home 100 km, 50 km and 200 km (the 40 km test entries are
+  unchanged); `tests/golden.rs`'s `WORLD_MAP_HASH`, `SPAWN_BITS`, `REGION_GROUND` and
+  `REGION_HASH`, `PLANET_GOLDEN` (its spawn samples moved to #415's Spawn), `COARSE_GOLDEN`,
+  `CAVES_GOLDEN`, `CRYSTALS_GOLDEN`/`CRYSTAL_BRICKS`, `PLANTS_GOLDEN`/`PLANT_BRICKS` and
+  `COVER_GOLDEN`/`COVER_BRICKS`, with `golden_generator_version` 25; the look-dev `shots.rs`
+  (`RECORDED_FOR` 25) and `lookdev-sites.toml` places; and the 512² content hashes in
+  `docs/measurements.md`. The look-dev sites are re-found for generator 25 (summit 4 522 m, biome
+  border 104 m). The 40 km test fixture's goldens are unchanged (the curves are the identity
+  below 50 km), as are `GOLDEN`, `WEATHER_HASH` and `BIOME_TABLE_HASH`.
 
 ## The terrain wave: a finer map, Provinces, strata, ice and gullies (2026-12-16, ADR 0016)
 

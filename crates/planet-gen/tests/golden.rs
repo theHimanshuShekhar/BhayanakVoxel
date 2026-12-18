@@ -317,7 +317,11 @@ fn golden_caves_hash() {
 /// Voxels around the ground that the region golden covers, and the ground: the Spawn of #415 on
 /// the golden seed's coarse map, which is within a brick of the ground.
 const REGION_REACH: i32 = 80;
-const REGION_GROUND: [f64; 3] = [-156993.49071320554, -1476850.5369445889, -1340829.5737946022];
+const REGION_GROUND: [f64; 3] = [
+    -156993.49071320554,
+    -1476850.5369445889,
+    -1340829.5737946022,
+];
 
 /// The hash of the store that `region_around` makes there.
 const REGION_HASH: u64 = 0xa39a3409c2ee8972;

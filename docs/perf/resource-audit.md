@@ -1239,9 +1239,9 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
 
 ## Weather on the CPU (#340, clouds slice 3a)
 
-What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB, shared with other work, so the wall times are noisy), release, the 2048² map for the bake and the test Planet's Climate grid at a fixed 32 cells a face for the maps. After the #449 review's fix round, the Climate grid is fixed at 2 km on every machine, is not stored in the map cache, and is rebaked in parallel on a cache load.
+What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB, shared with other work, so the wall times are noisy), release, the 2048² map for the bake and the test Planet's Climate grid at a fixed 32 cells a face for the maps. After the #449 review's fix round, the Climate grid is one fixed power-of-two grid for the Planet's radius (each cell at most 2 km), is not stored in the map cache, and is rebaked in parallel on a cache load.
 
-- **The Climate grid's bake** is a new stage of the world map's build (`BuildTimes::climate_grid`): **32.7 ms** on 12 threads and **54.1 ms** on `BHAYANAK_PROFILE=low-end` (4 threads), inside full 2048² builds of 40.5 s and 96.5 s on the loaded box, same map hash `0xaba3d0b54270e1e6`; the low-end peak was 800 MiB. Both use the same fixed grid (256 cells a face, 393 216 cells, **3.0 MiB**) and average the 8 x 8 world-map texels each cell covers (48.1 million texel reads in all, integer sums). A cache load rebakes the same grid with the climate wind pass on the load's threads; a 2048² cache hit took 2.3 s in all (the file read was 2.0 s before the fix on a quieter box), and the grid does not grow the map file or change its `BVXWMAP7` format. The fixed grid is inside the low-end floor's time and memory (3.0 MiB against 5 GiB, 54 ms against the 96.5 s build).
+- **The Climate grid's bake** is a new stage of the world map's build (`BuildTimes::climate_grid`): **32.7 ms** on 12 threads and **54.1 ms** on `BHAYANAK_PROFILE=low-end` (4 threads), inside full 2048² builds of 40.5 s and 96.5 s on the loaded box, same map hash `0xaba3d0b54270e1e6`; the low-end peak was 800 MiB. Both use the same fixed grid for the radius: at 320 km 256 cells a face (393 216 cells, **3.0 MiB**), averaging the 8 x 8 world-map texels each cell covers (48.1 million texel reads in all, integer sums); at the 100 km home radius #397's map uses 128 cells a face (98 304 cells, **768 KiB**, 1.23 km cells), sampling up to 8 x 8 texels of each cell. The measurement here is the 320 km grid. A cache load rebakes the same grid with the climate wind pass on the load's threads; a 2048² cache hit took 2.3 s in all (the file read was 2.0 s before the fix on a quieter box), and the grid does not grow the map file or change its `BVXWMAP7` format. The fixed grid is inside the low-end floor's time and memory (3.0 MiB against 5 GiB, 54 ms against the 96.5 s build).
 - **No per-brick cost.** No terrain generator code changed (`Planet::brick`, detail, formations, rivers, caves, Plants, cover and the world-map texels are untouched; the map hash and all golden brick hashes pass unchanged). `gen_cost --stride 4 --runs 3` on this shared box (many other agents, so the wall clock was 3 to 4 times the CPU time) read the spawn ring at a median of 13.76 to 19.97 µs a brick of wall time and 8.99 to 9.86 µs of CPU across two runs (against the quiet-box baseline's 5.07 µs, #383): that is the box's contention and cache pressure, not a change in the per-brick path.
 - **The Weather maps** (`cargo run --release -p planet-gen --example weather_cost`, per map; the box was less loaded than the first run and parallel speedup is visible):
 
@@ -1259,7 +1259,7 @@ What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB
   - **The weather maps are CPU arrays only.** The cloud pass still reads its uniform `WeatherOverride` (the seeded sample's dominant regime, cover, wind and time); uploading the camera map as a texture and the weather fields into the pass's density function is the next slice's interface, and the orbit stand-in (slice 5) would read the coarse map.
   - **The seeded Weather is not yet the window's default.** The debug keys still drive the override and `Weather::seeded` is the tested conversion; wiring the client to evaluate the camera map on a background thread and feed it is a follow-up, so nothing on screen moved in this PR.
   - **Two 3D lattices per sample, now over two slots.** Fronts and storm cells each check 27 cells in the current and previous slot (with the reach precheck); a surface (cube-face) lattice would cut that by about three times, and an incremental update reusing the previous map's systems would cut the camera map's cost again. Not done: the cost is measured above and the floor has no stall.
-  - **#425 overlap.** The Weather reads the Climate's band constants and has `Weather::with_band_scale`, fronts and the camera extent scale with the Planet's radius, and storm cells keep their real size; #425 should pass its `band_scale` and merge `climate::Grid::build`'s signature by hand. The subtropical ocean proxy still uses the home latitude ratios.
+  - **#425 overlap.** The Weather reads the Climate's band constants and has `Weather::with_band_scale`, fronts and the camera extent scale with the Planet's radius, and storm cells keep their real size; #425 now passes the Climate's `band_scale` through `Weather::from_map` and merged `climate::Grid::build`'s signature. The subtropical ocean proxy still uses the home latitude ratios.
   - **The Weather's constants are a first pass** (cover, the regime weights, front and cell rates, rain thresholds, winds) and wait on look-dev and slice 3b's Landform modifiers, sea, Biome columns, 5 km blends and Seasons.
 
 
@@ -1335,14 +1335,15 @@ other worktrees running, load 25 to 35 unless said); the 4090's runs are the orc
   1.53, shape 1.30, erosion 2.60, 79 MiB peak RSS), 100 km 6.62 s (2.18, 0.90, 1.97, 73 MiB) and
   200 km 6.99 s (2.69, 0.77, 1.61, 74 MiB). The map's size in texels is the same and the layout
   curves keep the stages about equal; the content hashes are in `docs/measurements.md`.
-- **The generator's cost** (`gen_cost --stride 32 --runs 3`, one thread, 2048² map, the shared box):
-  spawn ring **23.97 µs wall / 20.28 µs CPU a brick**, 2 129 741 bricks (95.4% decided by bounds);
-  range 27.09 / 20.43 (5 903 754 bricks), coast 17.84 / 13.36, river 45.93 / 36.78, border 37.53 /
-  30.58, forest 40.07 / 26.61, meadow 49.79 / 30.04 and steep 118.99 / 89.51. The whole table is
-  in `docs/measurements.md`. This is recorded, not gated until after the showcase; the load's CPU
-  contention is in the figures.
+- **The generator's cost** (`gen_cost --stride 32 --runs 3`, one thread, the 2048² map of generator
+  25 at 100 km, the shared box at load 6 to 16): spawn ring **18.37 µs wall / 18.34 µs CPU a brick**,
+  2 076 738 bricks (95.7% decided by bounds); range 16.14 / 16.18 (5 895 292 bricks), coast 7.87 /
+  7.89, river 20.59 / 20.56, border 17.48 / 17.41, forest 21.81 / 21.77, meadow 21.91 / 21.88 and
+  steep 47.31 / 51.15. The whole table is in `docs/measurements.md`. This is recorded, not gated
+  until after the showcase; the load's CPU contention is in the figures.
 - **Scene sizing constants:** `BRICKS_PER_D0_SQUARED` stays 3.25 (limit 4.06) for the real Planet;
-  with the 40 km test fixture restored to main's ground the stepped test is back under the limit.
+  the test Planet's sizing check uses its own `TEST_PLANET_BRICKS_PER_D0_SQUARED` (4.0), as
+  #296's Spawn puts its 40 km ground in a rougher valley (4.613 bricks per `d0` squared).
   `REFS_PER_BRICK` 1.0, `WORDS_PER_BRICK` 30 and `STREAMED_PER_D0_SQUARED` 19.8 pass. The 4090's
   `streaming.sizing.measured.bricks_per_d0_squared` at 100 and 200 km sets the real constant.
 - **Metric rivers and wall reach:** the river threshold is 6.5449847 km² of catchment, computed
@@ -1359,14 +1360,14 @@ other worktrees running, load 25 to 35 unless said); the 4090's runs are the orc
 - **World-map cache:** files are named by seed and radius (`world-map-{seed}-{radius}.bin`) and the
   header's build key includes the generator, size and build parameters, so a 200 km run cannot
   overwrite the pinned 100 km map. `MOST_MAPS` still keeps the three most recently used files.
-- **The Spawn search** is main's until #415 (#296) merges; this branch cuts its own Spawn changes
-  back to the radius curves and will keep #415's search when merged, as the review asked.
+- **The Spawn search** is #415's (#296), merged into main: this branch keeps its scored search,
+  cached `Spawn`, cache format (`BVXWMAP7`) and `golden_spawn` checks beside the radius curves.
 - **Not cheap, on the follow-up list (owner decides):**
   - **Face-seam fallback:** a ring whose square crosses a cube-face seam still makes `ground_range`
     return the whole 12 km relief. For a face-corner site the region's axis-aligned box has ~10^11
     candidates; `Region::z_span` cuts enumeration to the 259 M-brick cylinder in **8.5 s on one
-    thread**, and at the measured spawn-ring 23.97 µs a brick generating it is about **1.7 core-hours**
-    (still ~9 minutes on 12 threads, with the memory of 259 M held/streamed bricks), so a later
+    thread**, and at the measured spawn-ring 18.37 µs a brick generating it is about **1.3 core-hours**
+    (still ~7 minutes on 12 threads, with the memory of 259 M held/streamed bricks), so a later
     change that asks `region_around` near a seam must sample across the seam instead.
   - **Erosion's 17 + 3 passes** are still in map texels; the river threshold and wall reach are
     metric now. The passes' metric footprint is the remaining texel-tuned constant.
