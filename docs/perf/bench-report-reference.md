@@ -1122,10 +1122,14 @@ It writes `bench-out/report.json`
 (the `convergence` block), `bench-out/convergence.csv` and `bench-out/convergence/golden/` and
 `convergence/pit/` (about 0.2 GB of truths at 8192 or 1024 alike: they are the image, not the samples).
 
-**The views.** Both are on the patch of the *test* Planet (the small sphere of 1500 Voxels that the
-golden image tests use: `planet_gen::generate_region`), not on the 320 km Planet that the flight, the
-sweep and the cave stills draw. The patch takes a fraction of a second to make, and the views are
-fixed Voxel for Voxel. `golden` is the reference golden's camera and sun
+**The views.** The first views are on the patch of the *test* Planet (the small sphere of 1500 Voxels
+that the golden image tests use: `planet_gen::generate_region`), not on the 320 km Planet that the
+flight, the sweep and the cave stills draw. The patch takes a fraction of a second to make, and the
+views are fixed Voxel for Voxel. Since #399 (schema 48) the full phase also runs three views on the
+**home Planet** at `seed 0xB4A7A9AC` and `WORLD_RADIUS` (see "The full-planet views and the motion
+score" below): `forest_floor`, `far_landscape` and `night_emitters`. Each has `views[].gated` true
+for the patch views and false for these; the scene is built with the landscape golden's 360p LOD
+bands while the Reference still traces at the output resolution. `golden` is the reference golden's camera and sun
 (`render_reference` in `crates/render/tests/golden.rs`); `pit` is a pit dug into the same hillside
 (41 by 61 Voxels, 40 deep: 2 by 3 m and 2 m deep at 5 cm Voxels, which #99 measured as 4 by 6 m and
 4 m at 10 cm), looked into from its rim with the sun behind the far wall, so that its far wall and
@@ -1170,7 +1174,14 @@ own: with the same seed the first samples would be the truth's and every error w
 reads the pit's converged brightness off it: the estimator's bounce light shows as a brighter pit,
 and a truth from before #188 is compared by the same mean of its `truth-a.f32`.
 
-`floor` is truth B against truth A in the same three: the metric's noise in this view. `lines` has,
+`floor` is truth B against truth A in the same three: the metric's noise in this view.
+
+`views[].gated` says whether the view's `primary-flip:VIEW` and `no-further:VIEW` gates are held
+(true for the five patch views and the sun-and-sky view; false for the three full-planet views of
+#399, which are recorded until the optimisation pass with #342). The full-planet views add optional
+description fields: `time_of_day` (the world clock fraction), `weather` (`"clear"`), `moon_elevation`
+(degrees), `planet_seed` and `planet_radius_voxels`; they are omitted on the patch views. Their
+`what` and `camera_from`/`camera_to` pin the place. `truth-a.json` has the same description. `lines` has,
 for FLIP 0.05 and 0.02, the samples at which the curve gets there (`samples`; null if it never does),
 how that was found (`how`: `at-first-checkpoint`; `interpolated` on a log-log line between two
 checkpoints; `extrapolated` along the last two, which is an estimate, not a measurement;
@@ -1197,10 +1208,73 @@ against its own truths.
 `curve[].flip_mean` per checkpoint, view by view, from two reports made with the same `--truth-spp`.
 Truth sample counts matter: the error against a truth of M samples carries the truth's own `1/M`.
 
+**The full-planet views and the motion score (#399, `report.convergence.views[]` and
+`report.convergence.motion`).** The three full-planet views are pinned on main's 320 km home Planet
+(seed `0xB4A7A9AC`) and move when the 100 km shrink (#397) lands:
+
+- `forest_floor`: a temperate forest floor at eye height, 12 m from a 17 m tree, midday, with the
+  generated canopy and ground cover (#205, #273);
+- `far_landscape`: the greatest range from 5 km above sea level (3.4 km above the terrain) and 20 km out, midday, so the far levels, haze
+  and distant trees are scored;
+- `night_emitters`: a valley floor at midnight, lit by the pinned emissive Voxels (crystal clusters,
+  warm light blocks, glowing moss and mushrooms) and the Moon light.
+
+They are drawn with the game's sky, look and stages (the lookdev tour's thinned haze so far ground
+reads) and the clear-sky Weather override; the descriptions carry `time_of_day`, `weather`,
+`moon_elevation`, `planet_seed` and `planet_radius_voxels`. They are **recorded, not gating**:
+`views[].gated` is false and `convergence.gi.gates.over` does not name them; they gate from the
+optimisation pass after the showcase, together with the clouds in the Reference view (#342). Their
+scenes are built with the landscape golden's 360p LOD bands (d0 257 Voxels) and only in the full
+phase; `--short` leaves them out and does not build the 320 km world map. `build_world_view` checks each camera's height above `planet.ground_height` against its pinned spec (1.7 m for the two ground views, 3.388 km for `far_landscape`), so a moved Planet (#397) fails loudly.
+
+`convergence.motion` is the pinned moving paths' temporal-stability (ghosting) score on a
+synthetic close-object scene (grassy ground, trunks, crowns, a 1.8 m bush, and a textured rock-and-
+bark wall 54 m behind them against the sky). Two paths run, each 12 frames after 16 warm-up frames
+with the legacy light, GI and denoiser full and the upscaler on: `close_object_sweep` (two keys
+sweep right across the close objects while moving 1 m sideways and 0.75 m forward, 70° vertical
+field of view) and `strafe_past_trunk` (a 0.7 Voxel a frame pure strafe to the right past a trunk
+2.5 m ahead, 30° field of view; at 160×90 the trunk moves about 2.4 output pixels a frame and the
+wall about 0.11, at 2560×1440 about 38 and 1.7). Each moving Primary frame is scored by FLIP (mean
+and p99) against the **same camera's settled Primary** — history reset, then `settle_frames` (32)
+frames of the still camera with the exposure set at once — so the difference is the temporal error
+(trails, smearing, disocclusion noise) without per-frame Reference truths. `motion` has `backend`
+(the ray backend that ran: `compute`, `hw` or `hw-nearest`), `scene`, `width`, `height`, `method`
+and `paths[]`; each path has `name`, `what`, `frames`, `warm_frames`, `settle_frames`,
+`fov_y_deg`, `camera_from`, `camera_to` (first and last camera positions), `flip_floor` (frame 0's
+FLIP mean: the still start against the settled camera, a noise floor), `flip_mean` (mean over
+frames 1..), `flip_max`, `flip_p99_max`, `worst_frame` (the frame whose images are written),
+`per_frame[]` (`frame`, `camera_position`, `camera_target`, `flip_mean`, `flip_p99`) and `files`
+(`motion/<path>/moving.png`, `motion/<path>/settled.png`). The motion thresholds are in output
+pixels a frame, so numbers compare only at the same recorded `width`/`height`; `convergence.motion`
+is null with `--short` or without FLIP, and recorded and not gated until the same time.
+
+**The upscaler's history and the ghosting fix (#399).** `upscale.wgsl` writes an output-resolution
+`R32Float` history depth beside the history (two textures, ping-ponged, 8 bytes an output pixel:
+29.5 MiB at 2560×1440, 63.3 MiB at 4K) and keeps the previous frame's jitter to reconstruct each
+history texel's exact hit point. When the camera translates or turns more than 1 output pixel a
+frame, it tests a **5×5 history-depth footprint** around the reprojected pixel (covering Catmull-
+Rom's 4×4 colour support and the jittered samples on both sides): the current depth must lie in
+the range of the history depths around it plus `0.75 + 0.02·|z|` Voxels (so a grazing slope's large
+depth gradient keeps its history), and each history texel's point must lie within
+`0.75 + 0.75·footprint` Voxels of the current face plane; when the footprint straddles a silhouette
+the colour read takes the nearest matching texel rather than mixing across the colour edge. A still
+camera or a pure turn under 1 output pixel a frame (the panning golden) takes the original code
+path unchanged. The history cap is shortened to 4 frames and the clamp slack tightened to 0.25
+from the camera's turn plus its translation at the nearest history depth (so a background pixel
+beside a fast close object is shortened too), and a camera jump over 50 m between frames resets
+the history (a teleport). The local lavapipe 160×90 motion probe after this round gives `close_object_sweep` mean FLIP
+0.1717 (worst 0.1969, floor 0.0413) and `strafe_past_trunk` mean 0.1582 (worst 0.1691, floor
+0.0619); the strafe regression test in `gi.rs` scores 104.80 on main and 52.76 here, the
+far-ground yaw test in `upscale.rs` has 720 of 720 far pixels at one-frame history before this
+round and 12 of 720 after, and the still and panning goldens' MSE are unchanged (1.6175 and
+1.4475). The 4090's first
+numbers are the orchestrator's.
+
 **In CI** (`--short`): the phase runs at half of the traced size with three checkpoints (1, 4, 16),
 truths of 16 samples and **no FLIP** (`convergence.flip` is null, and so are every FLIP number and
 `lines`), to see that it runs and that the report and the files have the right shape: the bench smoke
-test checks them. FLIP is never run in CI: `flip-rs` is compiled in (the Windows artifact needs it)
+test checks them. `--short` leaves out the three full-planet views and the motion score (#399), so
+CI runs only the five patch views and never builds the 320 km map. FLIP is never run in CI: `flip-rs` is compiled in (the Windows artifact needs it)
 and nothing calls it. Two ignored tests do, by hand: `cargo test -p client --bin client -- --ignored
 flip_of` (the wrapper) and `-- --ignored the_phase_with_flip` (the whole phase at 96x54, or at
 `CONVERGENCE_TEST_SIZE=WxH`). `crates/render/tests/convergence.rs` holds, on lavapipe at 32x32, that the
@@ -1763,7 +1837,7 @@ rays; those that need ray queries skip themselves, printing why, where there are
 
 ```
 {
-  "schema_version": 47,
+  "schema_version": 48,
   "build":   { "version", "commit" },          // commit: CI builds only, else null; on a PR
                                                // build it is GitHub's merge commit, not the head
   "machine": { "gpu", "device_type", "driver", "driver_info", "backend", "os", "arch",

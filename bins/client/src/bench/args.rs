@@ -19,7 +19,7 @@ Options:
   --size WxH       Resolution of the traced image [default: 1280x720]; the upscaled image
                    is twice as big in each direction
   --short          A tiny run on a patch of the Planet at low resolution: for a smoke test,
-                   not for timings
+                   not for timings (it leaves out the full-planet convergence views and the motion score)
   --bias F         LOD bias: output pixels one Voxel may cover [default: 1]. Every switch
                    distance between levels of detail scales with it; 2 does a quarter of the
                    work for up to a pixel more of error
@@ -62,13 +62,16 @@ Options:
                    bounds' extents following. The report's `relief` says what ran. Either alone
                    changes only that side
   --no-convergence Leave out the convergence phase (ADR 0005), which otherwise runs last of the
-                   timed phases: the Reference view on two still views (the reference golden's,
-                   and a pit lit by bounce light) at the output resolution, scored with FLIP and
-                   squared error against a truth (the same view, another seed) after 1, 4, 16,
-                   64, 256 and 1024 samples. It adds a `convergence` block to report.json,
-                   convergence.csv and a convergence/ folder of pictures and truths. It takes
-                   about 45 s at the default 1024 on the 4090, and says so in the block as
-                   `wall_s`. With --short it is a tiny run with no FLIP
+                   timed phases: the Reference view on the still views (the reference golden's,
+                   the pit, the room, the two water views, and in the full phase the three
+                   full-planet views of #399, with the pinned motion score) at the output
+                   resolution, scored with FLIP and squared error against a truth (the same view,
+                   another seed) after 1, 4, 16, 64, 256 and 1024 samples. It adds a `convergence`
+                   block to report.json, convergence.csv and a convergence/ folder of pictures and
+                   truths. It takes about 45 s at the default 1024 on the 4090 for the patch views,
+                   and says so in the block as `wall_s`; the full-planet views build the 320 km
+                   world map and their scenes, adding time. With --short it is a tiny run with no
+                   FLIP and leaves out the full-planet views and the motion score
   --flip-gamma-2-2 With the convergence phase's FLIP, also score every image as the old gamma-2.2
                    curve would have drawn it (#188), from the same samples: the report's
                    `flip_mean_gamma22` columns. They separate what the true sRGB curve moved from

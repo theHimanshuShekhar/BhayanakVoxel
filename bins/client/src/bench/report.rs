@@ -305,7 +305,16 @@ use super::water::WaterReport;
 /// 47 (#406) adds `machine.gi_reach` (`voxels` and `metres`): the bounce reach that ran, from the
 /// machine's tier for the active backend or the `--gi-reach` pin. Nothing else is changed; a
 /// report with a pinned reach is comparable with the default only where the reaches agree.
-pub const SCHEMA_VERSION: u32 = 47;
+///
+/// 48 (#399) adds the three full-planet convergence views (`forest_floor`, `far_landscape`,
+/// `night_emitters`: `views[]` has `gated` false for them and true for the five patch views, and
+/// their descriptions add the optional `time_of_day`, `weather`, `moon_elevation`, `planet_seed`
+/// and `planet_radius_voxels`) and the pinned moving paths' temporal-stability score
+/// (`convergence.motion`: `backend`, `scene`, `width`, `height`, `method` and `paths[]`, each
+/// path with `name`, `what`, frames/warm/settle counts, `fov_y_deg`, start/end cameras,
+/// `flip_floor` from the still start, per-frame FLIP against the same camera's settled Primary,
+/// mean/worst/p99/worst frame and files; null with `--short`). Nothing else is changed.
+pub const SCHEMA_VERSION: u32 = 48;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -869,7 +878,7 @@ mod tests {
                 "water"
             ]
         );
-        assert_eq!(json["schema_version"], 47);
+        assert_eq!(json["schema_version"], 48);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);

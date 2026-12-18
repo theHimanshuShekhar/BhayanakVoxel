@@ -846,6 +846,32 @@ impl Scene {
         )
     }
 
+    /// [`Scene::rings_reserving`] under a horizon cap (`horizon`, see [`Scene::set_horizon`]):
+    /// only what the camera over the Planet can see is selected from the start, so a still view
+    /// that has no loader behind it does not look at the whole shell first. For the bench's
+    /// full-planet convergence views (#399).
+    pub fn rings_reserving_capped(
+        store: &BrickStore,
+        camera: [f64; 3],
+        bands: Bands,
+        bound: Bound,
+        refs: usize,
+        words: usize,
+        horizon: Option<Horizon>,
+    ) -> Result<Scene, RingsFull> {
+        Scene::rings_sized(
+            store,
+            camera,
+            bands,
+            bound,
+            Sizing::Fitted(2.0, (refs, words)),
+            horizon,
+            Reach::NONE,
+            DEFAULT_BRICKS_PAGE_WORDS,
+            (usize::MAX, usize::MAX),
+        )
+    }
+
     /// [`Scene::rings`] with buffers of the size `room` says. That is all the room there will
     /// be: a scene that needs more is an error ([`RingsFull`]).
     pub fn rings_in(
