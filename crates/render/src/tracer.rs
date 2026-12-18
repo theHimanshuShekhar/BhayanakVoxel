@@ -1864,7 +1864,7 @@ impl Tracer {
                 backend == crate::RtBackend::Hardware,
             )
         } else {
-            Self::new(device, scene)
+            Self::with_materials_on_queue(device, queue, scene, MaterialTable::built_in())
         }
     }
 
@@ -1935,6 +1935,7 @@ impl Tracer {
     ) -> Result<Self> {
         Self::build(
             device,
+            Some(queue),
             scene,
             table.unwrap_or(MaterialTable::built_in()),
             Some((queue, camera, any_hit_shadows)),
@@ -1948,17 +1949,29 @@ impl Tracer {
         scene: &Scene,
         table: &MaterialTable,
     ) -> Result<Self> {
-        Self::build(device, scene, table, None)
+        Self::build(device, None, scene, table, None)
+    }
+
+    /// [`Tracer::with_materials`] with a queue to upload the scene's initial buffers through,
+    /// rather than wgpu's mapped-at-creation staging copy of the whole buffer.
+    pub(crate) fn with_materials_on_queue(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        table: &MaterialTable,
+    ) -> Result<Self> {
+        Self::build(device, Some(queue), scene, table, None)
     }
 
     /// [`Tracer::with_materials`] with a forced page layout (tests of paging, #438).
     pub(crate) fn with_materials_paged(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         scene: &Scene,
         table: &MaterialTable,
         paging: ScenePaging,
     ) -> Result<Self> {
-        Self::build_paged(device, scene, table, None, Some(paging))
+        Self::build_paged(device, Some(queue), scene, table, None, Some(paging))
     }
 
     /// [`Tracer::on_backend`] with a forced page layout (for tests that force a tiny page size,
@@ -1978,6 +1991,7 @@ impl Tracer {
                 .then_some((queue, camera, backend == crate::RtBackend::Hardware));
         Self::build_paged(
             device,
+            Some(queue),
             scene,
             MaterialTable::built_in(),
             hardware,
@@ -1989,15 +2003,17 @@ impl Tracer {
     /// backend.
     fn build(
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         scene: &Scene,
         table: &MaterialTable,
         hardware: Option<(&wgpu::Queue, [f64; 3], bool)>,
     ) -> Result<Self> {
-        Self::build_paged(device, scene, table, hardware, None)
+        Self::build_paged(device, queue, scene, table, hardware, None)
     }
 
     fn build_paged(
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         scene: &Scene,
         table: &MaterialTable,
         hardware: Option<(&wgpu::Queue, [f64; 3], bool)>,
@@ -2022,7 +2038,7 @@ impl Tracer {
             label: Some("scene"),
             entries: &scene_entries,
         });
-        let scene_buffers = SceneBuffers::new(device, None, &scene_layout, scene, paging)?;
+        let scene_buffers = SceneBuffers::new(device, queue, &scene_layout, scene, paging)?;
         // The hardware backend makes its boxes on the GPU, from the scene's buffers.
         let hw = match (hardware, &hw_layout) {
             (Some((queue, camera, _)), Some(hw)) => Some(Hardware {

@@ -479,10 +479,11 @@ impl Offscreen {
                 paging,
             )?,
             (_, Some(table), Some(paging)) => {
-                Tracer::with_materials_paged(&device, scene, table, paging)?
+                Tracer::with_materials_paged(&device, &queue, scene, table, paging)?
             }
             (_, None, Some(paging)) => Tracer::with_materials_paged(
                 &device,
+                &queue,
                 scene,
                 materials::MaterialTable::built_in(),
                 paging,
@@ -495,8 +496,15 @@ impl Offscreen {
                 scene_centre(scene),
                 backend == RtBackend::Hardware,
             )?,
-            (_, Some(table), None) => Tracer::with_materials(&device, scene, table)?,
-            (_, None, None) => Tracer::new(&device, scene)?,
+            (_, Some(table), None) => {
+                Tracer::with_materials_on_queue(&device, &queue, scene, table)?
+            }
+            (_, None, None) => Tracer::with_materials_on_queue(
+                &device,
+                &queue,
+                scene,
+                materials::MaterialTable::built_in(),
+            )?,
         };
         // The flat ambient, not Primary's GI (#54), until a caller asks for GI: most of what
         // renders here is a test of geometry, colours or the sun, whose frames must be a function of
