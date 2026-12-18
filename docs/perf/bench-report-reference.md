@@ -455,6 +455,11 @@ incremental count, see below), which must be 0. Reported, not gated.
   (`load`: the spawn ring, the Guard, the first scene), **`time_to_level_0_under_camera_s`** (from
   the start of the load to the first frame in which one ray from the camera straight down hits the
   ground at level 0) and `fill_s` (from the start of the load to the resident set being complete).
+  `far_ring_within_1_s` and `far_ring_within_2_s` (#430, schema 49) are the seconds after control
+  until every drawn brick still waiting for the loader whose box intersects the 1–5 km ring around
+  the camera is drawn within 1 and within 2 levels of the level the bands use at its distance
+  (null if it never fires): recorded, not gated. Each `scene_thread` also has `far_ring_ms`, the
+  scene thread's time measuring the ring.
   `time_to_level_0_under_camera_s` is not gated, and **is not the spec's "time to control"**: the
   field is named for the ray that it uses, and the window opens at the end of the load, so it reads
   the load time. **`spawn_ring_s`, `guard_s` and `time_to_control_s`** (#168, #220) are the parts of the
@@ -1837,7 +1842,7 @@ rays; those that need ray queries skip themselves, printing why, where there are
 
 ```
 {
-  "schema_version": 48,
+  "schema_version": 49,
   "build":   { "version", "commit" },          // commit: CI builds only, else null; on a PR
                                                // build it is GitHub's merge commit, not the head
   "machine": { "gpu", "device_type", "driver", "driver_info", "backend", "os", "arch",

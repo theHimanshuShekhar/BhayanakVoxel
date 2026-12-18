@@ -286,6 +286,7 @@ use super::water::WaterReport;
 /// and otherwise `no_cache`, `quarter` and `half` (each a `tier`, `clouds_pass` and `frame_p99_ms`),
 /// `cache_gain`, `half_over_quarter` and `auto` (the controller's run: `rung`, `rungs`, `budget_ms`,
 /// `settled_after_s`, `tier`, `clouds_pass`, `frame_p99_ms` and its status). Nothing else is changed.
+///
 /// 45 (#439) adds the process-RAM breakdown: `streaming_real_time.runs[].memory.breakdown` (the
 /// brick store's index and mixed-brick heap, the trees' and cover's site caches, the World map and
 /// its derived cache, the loader's queue and tables, the frame thread's scene copy and its growth
@@ -314,7 +315,13 @@ use super::water::WaterReport;
 /// path with `name`, `what`, frames/warm/settle counts, `fov_y_deg`, start/end cameras,
 /// `flip_floor` from the still start, per-frame FLIP against the same camera's settled Primary,
 /// mean/worst/p99/worst frame and files; null with `--short`). Nothing else is changed.
-pub const SCHEMA_VERSION: u32 = 48;
+///
+/// 49 (#430, #440) adds to the real-time report's cold start `far_ring_within_1_s` and
+/// `far_ring_within_2_s`: the seconds after control until every drawn brick still waiting for the
+/// loader whose box intersects the 1–5 km ring around the camera is drawn within 1 (and 2) levels
+/// of its band's level (null if it never fires). Recorded, not gated. Each scene thread block has
+/// `far_ring_ms`, the scene thread's time measuring it.
+pub const SCHEMA_VERSION: u32 = 49;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -878,7 +885,7 @@ mod tests {
                 "water"
             ]
         );
-        assert_eq!(json["schema_version"], 48);
+        assert_eq!(json["schema_version"], 49);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);

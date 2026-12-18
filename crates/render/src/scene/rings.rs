@@ -1480,6 +1480,15 @@ impl Scene {
             .map_or(0, |rings| rings.selection.count(level))
     }
 
+    /// Whether every drawn brick still waiting for the loader whose box intersects the ring from
+    /// `near` to `far` Voxels around the camera is drawn at most `tolerance` levels too coarse (see
+    /// [`Selection::far_ring_within`]; #430). True for a scene that is not rings.
+    pub fn far_ring_within(&self, near: f64, far: f64, tolerance: usize) -> bool {
+        self.rings
+            .as_ref()
+            .is_none_or(|rings| rings.selection.far_ring_within(near, far, tolerance))
+    }
+
     /// The level of the brick that is drawn where the Voxel of level 0 at `voxel` is, if one is.
     /// A copy of a scene of rings ([`Scene::mirror`]) finds it in the regions it lists.
     pub fn level_at(&self, voxel: [i32; 3]) -> Option<usize> {
