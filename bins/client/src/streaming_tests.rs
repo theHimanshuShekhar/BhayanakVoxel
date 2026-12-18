@@ -522,9 +522,10 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 24 (#296's Spawn, the temperate
+    // The counts are those of the test Planet's ground of generator 25 (#296's Spawn, the temperate
     // valley with a range in sight, on the #389 river ground; the Spawn moved, so level 9's count
-    // is 1599 instead of 1598); before
+    // is 1599 instead of 1598; #362's warped Biomes leave these counts unchanged from generator
+    // 24); before
     // that of generator 15 (the stand's levels 1 to 3 were 1512, 1587 and 1566 and the walk's
     // level 3 was 1538 with the bounds of the lattice box and the expansion, 1513, 1588, 1568 and
     // 1539 before them: the region's extent is from the bounds of the ring's heights, which are
@@ -3243,6 +3244,10 @@ struct Uploaded {
     cost: render::UploadCost,
     listed: u64,
     gaps: u64,
+    /// The most bytes joining ranges into copies may put between them: each join of two
+    /// consecutive ranges is a gap of [`render::scene::COPY_GAP`] words or less, and there is one
+    /// join for every range beyond the first of its copy.
+    max_gaps: u64,
 }
 
 impl Uploaded {
@@ -3254,10 +3259,18 @@ impl Uploaded {
         let copied: u64 = patch.copies().iter().map(|(_, r)| r.len() as u64 * 4).sum();
         let header = cost.bytes - copied;
         let listed = patch.words() as u64 * 4 + header;
+        let nonempty =
+            |ranges: &[std::ops::Range<usize>]| ranges.iter().filter(|r| !r.is_empty()).count();
+        let ranges = nonempty(&patch.bricks)
+            + nonempty(&patch.brick_refs)
+            + patch.regions.len()
+            + patch.table.len();
+        let joins = ranges.saturating_sub(patch.copies().len()) as u64;
         Self {
             cost,
             listed,
             gaps: cost.bytes - listed,
+            max_gaps: joins * render::scene::COPY_GAP as u64 * 4,
         }
     }
 }
@@ -3315,7 +3328,12 @@ fn fill_checked(budget: render::UploadCost) -> Filled {
             };
             grew = patch.sizes.is_some();
             // What the patch lists, once each: the bytes before words are put between copies.
-            let Uploaded { cost, listed, gaps } = Uploaded::of(world.scene(), update);
+            let Uploaded {
+                cost,
+                listed,
+                gaps,
+                max_gaps,
+            } = Uploaded::of(world.scene(), update);
             let excess = world.stats().excess_ops;
             assert!(
                 listed <= budget.bytes + excess.bytes,
@@ -3333,8 +3351,8 @@ fn fill_checked(budget: render::UploadCost) -> Filled {
                 excess.writes
             );
             assert!(
-                gaps <= u64::from(cost.writes) * render::scene::COPY_GAP as u64 * 4,
-                "frame {frame}: {gaps} bytes between copies"
+                gaps <= max_gaps,
+                "frame {frame}: {gaps} bytes between copies, over the {max_gaps} the joins may put"
             );
             if cost.bytes > budget.bytes || cost.writes > budget.writes {
                 filled.frames_over += 1;
@@ -3486,7 +3504,7 @@ fn an_edit_made_while_a_backlog_waits_is_taken_as_soon_as_one_made_without_a_bac
 /// What each update of a flight cost: what the patch lists (bytes), its copies, and the bytes
 /// between joined ranges. Printed as a count.
 #[derive(Default)]
-struct Uploads(Vec<(u64, u32, u64)>);
+struct Uploads(Vec<(u64, u32, u64, u64)>);
 
 impl std::fmt::Debug for Uploads {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -3599,10 +3617,15 @@ fn fly_counting_world(
         match &update {
             Some(SceneUpdate::Rebuilt) => flown.rebuilds += 1,
             Some(update) => {
-                let Uploaded { cost, listed, gaps } = Uploaded::of(world.scene(), update);
+                let Uploaded {
+                    cost,
+                    listed,
+                    gaps,
+                    max_gaps,
+                } = Uploaded::of(world.scene(), update);
                 flown.worst.bytes = flown.worst.bytes.max(cost.bytes);
                 flown.worst.writes = flown.worst.writes.max(cost.writes);
-                flown.uploads.0.push((listed, cost.writes, gaps));
+                flown.uploads.0.push((listed, cost.writes, gaps, max_gaps));
             }
             None => {}
         }
@@ -4074,15 +4097,16 @@ fn a_flight_over_ground_that_is_still_loading_has_follow_steps_within_the_budget
         budget.bytes + crossing.bytes + first.bytes,
         budget.writes + crossing.writes + first.writes,
     );
-    for (frame, &(listed, writes, gaps)) in flown.uploads.0.iter().enumerate() {
+    for (frame, &(listed, writes, gaps, max_gaps)) in flown.uploads.0.iter().enumerate() {
         assert!(
             listed <= bound.0 && writes <= bound.1,
             "the throttled flight's update {frame}: {listed} bytes, {writes} copies, over {bound:?} \
              (the budget {budget:?}, and the operations {crossing:?}, {first:?})"
         );
         assert!(
-            gaps <= u64::from(writes) * render::scene::COPY_GAP as u64 * 4,
-            "the throttled flight's update {frame}: {gaps} bytes between copies"
+            gaps <= max_gaps,
+            "the throttled flight's update {frame}: {gaps} bytes between copies, over the {max_gaps} \
+             the joins may put"
         );
     }
 }
@@ -4128,7 +4152,7 @@ fn a_reband_in_a_flight_at_fifty_metres_a_second_has_no_hole_and_uploads_inside_
         budget.bytes + 2 * on.largest_batch.bytes.max(budget.bytes / 4),
         budget.writes + 2 * on.largest_batch.writes.max(budget.writes / 4),
     );
-    for (frame, &(listed, writes, _)) in on.uploads.0.iter().enumerate() {
+    for (frame, &(listed, writes, _, _)) in on.uploads.0.iter().enumerate() {
         assert!(
             listed <= bound.0 && writes <= bound.1,
             "update {frame}: {listed} bytes, {writes} copies, over {bound:?}"
@@ -4560,6 +4584,15 @@ fn a_follow_step_is_within_the_budget_after_a_run_of_quiet_steps_and_after_telep
     }
 }
 
+/// The upload budget of `the_selection_travels_as_far_as_the_scene_walks_when_the_camera_goes_faster`:
+/// under what a 40 Voxel move over generator 25's ground costs (about 96 KB when the steps are
+/// cut a share of [`STEP_BUDGET`]), so that the scene cannot keep up here: with [`STEP_BUDGET`] the
+/// whole 40 Voxels fit in one update of about 96 KB and the scene walked with the camera.
+const SELECTION_BUDGET: render::UploadCost = render::UploadCost {
+    bytes: 128 << 10,
+    writes: 32,
+};
+
 /// What it costs the scene thread to follow a camera that it cannot keep up with is in
 /// proportion to how far it walked the scene, not to how far the camera went. The selection looks
 /// at the nodes that the camera's travel (and that of the places it looks ahead to) can have changed;
@@ -4567,8 +4600,8 @@ fn a_follow_step_is_within_the_budget_after_a_run_of_quiet_steps_and_after_telep
 /// Voxels counted 24 more travel, however far the round walked the scene: every call looked at what
 /// 1 300 Voxels at full size (about 3 million nodes, 0.75 s) had made due, for a step of 64.
 /// Now the places are the scene's own plus the lead. The test is the model of that: the selection's
-/// travel (see [`render::Scene::travelled`]) is at most 2.5 times what the scene walked (2.0
-/// times, against 3.5 with the places from the camera: the camera goes 2.4 times as far as the
+/// travel (see [`render::Scene::travelled`]) is at most 2.5 times what the scene walked (2.1
+/// times, against 3.5 with the places from the camera: the camera goes about 4 times as far as the
 /// scene walks here, and about 8 times at full size, where the difference is the 3 million nodes
 /// of each call); it cannot show the time, since the stepped clock does not measure the work.
 #[test]
@@ -4576,7 +4609,7 @@ fn the_selection_travels_as_far_as_the_scene_walks_when_the_camera_goes_faster()
     let (mut world, _server, camera) = spawned_world(Run::Stepped);
     world.count_exactly();
     fill(&mut world, camera.position);
-    world.worker().set_upload_budget(STEP_BUDGET);
+    world.worker().set_upload_budget(SELECTION_BUDGET);
     let (ahead, _) = tangents(camera.horizon_up);
     let along = |world: &World, voxels: f64| {
         let moved = std::array::from_fn(|a| camera.position[a] + ahead[a] * voxels);

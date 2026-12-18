@@ -5643,7 +5643,10 @@ mod tests {
         let mut gpu = NoGpu;
         let mut session = Session::new(world, &mut gpu, BUDGETS.frame_time_p99_ms);
         let spawn = setup.spawn;
-        let cap = Duration::from_secs(120);
+        // A completion check, not a performance bound: the test Planet's ground after #362 has
+        // more bricks near the Spawn, and loaded CI runners took over 120 s on the cold settle
+        // (both Linux and Windows); 300 s leaves them room while an endless catch-up still fails.
+        let cap = Duration::from_secs(300);
         session.settle(&spawn, cap, "the start").expect("settles");
         // The camera goes up and the scene follows it there and goes idle.
         let mut away = spawn;

@@ -368,16 +368,31 @@ impl GroundBounds {
         {
             return Some(material);
         }
-        let (fields, blend) = self
-            .cell
-            .and_then(|cell| cell.fields_and_blend_at(point))
-            .unwrap_or_else(|| planet.map.fields_and_blend_at(point));
-        // Where one Biome can weigh over the whole brick, every column of it is that one's.
+        // Where one Biome can weigh over the whole brick, every column of it is that one's: the
+        // warp of the borders (#362) is not worked out for it.
         let only = self
             .layers
             .as_ref()
             .and_then(|(set, _)| <[BiomeId; 1]>::try_from(set.biomes()).ok())
             .map(|[id]| id);
+        let kept = if only.is_some() {
+            None
+        } else {
+            Some(&mut cache.warp)
+        };
+        let (fields, blend) = match self.cell {
+            Some(cell) => cell.fields_and_blend_sized(&planet.map, point, size, kept),
+            None => None,
+        }
+        .unwrap_or_else(|| {
+            if only.is_some() {
+                planet.map.fields_and_blend_unwarped(point)
+            } else {
+                planet
+                    .map
+                    .fields_and_blend_sized(point, size, &mut cache.warp)
+            }
+        });
         planet.ground_below(point, radius, fields, &blend, only, size, &self.adds, cache)
     }
 }
@@ -628,11 +643,13 @@ impl Planet {
 
     /// The Biome that the column at `point` (which is not the centre) takes, as a Voxel `size`
     /// Voxels wide samples it: the Biome whose ground the Material there is made of (#294), the
-    /// border's mixing and all. 1 for the finest level. For tools and tests that look at where the
-    /// Biomes meet.
+    /// border's warp and mixing and all. 1 for the finest level. For tools and tests that look at
+    /// where the Biomes meet.
     pub fn biome_at(&self, point: [f64; 3], size: f64) -> BiomeId {
         let mut cache = detail::Cache::default();
-        let (_, blend) = self.map.fields_and_blend_at(point);
+        let (_, blend) = self
+            .map
+            .fields_and_blend_sized(point, size, &mut cache.warp);
         Column::new(
             &blend,
             &self.mixer,
@@ -842,7 +859,9 @@ impl Planet {
         if let Some(material) = self.shape.interior(radius) {
             return Some(material);
         }
-        let (fields, blend) = self.map.fields_and_blend_at(point);
+        let (fields, blend) = self
+            .map
+            .fields_and_blend_sized(point, size, &mut cache.warp);
         // An added Formation is a lookup of the one point, which only a Planet with kinds that
         // add pays for (and where the map allows them: `Formations::adds_near`).
         let adds = if self.formations.adds() {
@@ -1062,11 +1081,14 @@ impl Planet {
                 let margin = samples.size - 1.0;
                 if far < sea
                     && (far + margin < sea - ICE_THICKNESS
-                        || self.map.ground_over(&corners).is_some_and(|set| {
-                            set.biomes()
-                                .iter()
-                                .all(|&id| !biomes::table().get(id).sea_ice)
-                        }))
+                        || self
+                            .map
+                            .ground_over_sized(&corners, samples.size)
+                            .is_some_and(|set| {
+                                set.biomes()
+                                    .iter()
+                                    .all(|&id| !biomes::table().get(id).sea_ice)
+                            }))
                 {
                     return Brick::solid(WATER);
                 }
@@ -1257,7 +1279,7 @@ impl Planet {
     /// (`CellBox::picked`). In the band where Biomes mix that is mostly one, and the brick is
     /// decided like any other.
     fn layers_over(&self, corners: &[[f64; 3]; 8], size: f64) -> Option<GroundSet> {
-        let set = self.map.ground_over(corners)?;
+        let set = self.map.ground_over_sized(corners, size)?;
         Some(match set.cell {
             Some(cell) if size == 1.0 && set.biomes().len() >= 2 => {
                 let (low, high) = self.mixer.mixing_range(corners, size);
@@ -2191,18 +2213,47 @@ mod tests {
         VoxelCoord(direction.map(|d| (d / length * radius).round() as i32))
     }
 
+    /// Whether the texel `(i, j)` of `face` has its Biome for `reach` texels in every direction,
+    /// inside its face: where the Biome of a column is that one's, whatever the border's warp
+    /// (#362) does (it moves the place that the Biomes are weighed at by up to three texels).
+    pub(in crate::planet) fn biome_holds_round(face: usize, i: u32, j: u32, reach: i32) -> bool {
+        let map = planet().map();
+        let (i, j, last) = (i as i32, j as i32, map.size() as i32 - 1);
+        if i < reach || j < reach || i + reach > last || j + reach > last {
+            return false;
+        }
+        let here = map.texel(face, i as u32, j as u32).biome;
+        (-reach..=reach).all(|dj| {
+            (-reach..=reach)
+                .all(|di| map.texel(face, (i + di) as u32, (j + dj) as u32).biome == here)
+        })
+    }
+
     /// The direction of the middle of the first texel for which `pick` holds, with no river or
     /// lake near it (a bank is its Biome's bank Material, and the tests of the strata want the Biome's own surface).
+    /// A texel whose Biome holds for four texels round it is taken before one whose holds for
+    /// three, and so down to one that is a border's own.
     fn find(pick: impl Fn(&Texel) -> bool) -> [f64; 3] {
         let map = planet().map();
-        (0..6)
-            .flat_map(|f| {
+        let all = || {
+            (0..6).flat_map(|f| {
                 (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
             })
-            .filter(|&(f, i, j)| pick(&map.texel(f, i, j)))
-            .map(|(f, i, j)| map.texel_direction(f, i, j))
-            .find(|&d| Near::build(map, &[d], 1.0).is_none())
-            .expect("the test map has such a texel")
+        };
+        let dry = |&(f, i, j): &(usize, u32, u32)| {
+            pick(&map.texel(f, i, j))
+                && Near::build(map, &[map.texel_direction(f, i, j)], 1.0).is_none()
+        };
+        let (f, i, j) = [4, 3, 2, 1]
+            .into_iter()
+            .find_map(|reach| {
+                all()
+                    .filter(dry)
+                    .find(|&(f, i, j)| biome_holds_round(f, i, j, reach))
+            })
+            .or_else(|| all().find(dry))
+            .expect("the test map has such a texel");
+        map.texel_direction(f, i, j)
     }
 
     /// The Voxels of a column along `direction`, from `from` to `to` Voxels above sea level, as
@@ -2374,6 +2425,7 @@ mod tests {
                     let t = map.texel(f, i, j);
                     t.biome == biome && t.elevation >= 40
                 })
+                .filter(|&(f, i, j)| biome_holds_round(f, i, j, 4))
                 .find_map(|(f, i, j)| {
                     let d = map.texel_direction(f, i, j);
                     let surface = planet().ground_height(d);
@@ -3025,7 +3077,12 @@ mod tests {
     /// the orbit levels, where the bricks under one are too many to make from the Planet, so this
     /// is the agreement that can be checked there. It is one step, not the whole way down: each
     /// finer brick is already a sample and not the Planet's majority.
-    const ORBIT_TOLERANCE: [f64; 7] = [0.032, 0.034, 0.033, 0.025, 0.026, 0.024, 0.031];
+    ///
+    /// Level 9 is 3.6% (3.4% measured, 3.2% before the Biomes' borders were warped, #362): the
+    /// warp keeps all its octaves at levels 8 and 9 alike, but the mixing noise's 512-point
+    /// octave is kept at level 8 and not at level 9, so the two levels draw the mixed band across
+    /// a border a little differently.
+    const ORBIT_TOLERANCE: [f64; 7] = [0.036, 0.034, 0.033, 0.025, 0.026, 0.024, 0.031];
 
     /// The brick at `coord` of mip `level` as the pyramid's downsampling makes it from the eight
     /// bricks one level finer that [`Planet::coarse_brick`] generates, by the pyramid's own rule.
@@ -3406,11 +3463,13 @@ mod tests {
     #[test]
     fn a_polar_sea_surface_level_zero_brick_is_byte_identical() {
         // The coarse sea-surface rule (#392) is only for levels above 0: a level-0 polar sea
-        // surface brick keeps the hash it had on main before the change.
+        // surface brick takes the ground's own Material. Its hash changed from 0xc0dc476b5a1d1ee9
+        // when #362's warped Biomes moved on generator 25 (the texel this picks is at a Biome
+        // border), not with #392; it is the same at every thread count.
         let d = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
         let coord = along(d, planet().sea_radius()).brick();
         let brick = planet().brick(coord);
-        assert_eq!(brick.content_hash(), 0xc0dc_476b_5a1d_1ee9);
+        assert_eq!(brick.content_hash(), 0xf09f_645f_aa6b_aced);
     }
 
     /// The Material of the topmost solid Voxel around sea level along `direction`, at `level`.

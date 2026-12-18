@@ -523,8 +523,33 @@ fn an_edit_beside_a_rivers_bed_within_reach_reads_through_the_neighbour_at_both_
 /// count this brick as water within reach once the water is seen through.
 #[test]
 fn a_brick_across_the_edge_of_a_polar_seas_ice_is_solid_and_in_reach_and_not_clear_water() {
-    let d = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
     let sea = planet().sea_radius();
+    // A column that only Biomes with sea ice can be picked in, over the bricks of the ice's band: the
+    // border's warp (#362) puts other Biomes in the set of a brick near a border of the sea, and
+    // then the proof does not know a brick of water to be clear, as the generator does by its Voxels.
+    let map = planet().map();
+    let frozen = biomes::table().find("Frozen sea").unwrap();
+    let d = (0..6)
+        .flat_map(|f| (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j))))
+        .filter(|&(f, i, j)| {
+            let t = map.texel(f, i, j);
+            t.biome == frozen && t.elevation < -120 && biome_holds_round(f, i, j, 1)
+        })
+        .map(|(f, i, j)| map.texel_direction(f, i, j))
+        .find(|&d| {
+            (0..400).all(|step| {
+                let coord = brick_at(d, sea - 40.0 + f64::from(step) * 0.25, 0);
+                let samples = Samples::new(0, coord);
+                let corners: [[f64; 3]; 8] =
+                    std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
+                map.ground_over_sized(&corners, 1.0).is_some_and(|set| {
+                    set.biomes()
+                        .iter()
+                        .all(|&id| biomes::table().get(id).sea_ice)
+                })
+            })
+        })
+        .expect("the test map has a polar sea that is all of one Biome");
     let planet_with_reach = at_reach(2.0);
     let (mut edge, mut clear) = (0, 0);
     for step in 0..400 {
