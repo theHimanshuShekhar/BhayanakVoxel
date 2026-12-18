@@ -1109,7 +1109,7 @@ What the reach adds, `docs/water.md` "The bed within reach is drawn". The dev bo
 - **`gen_cost`**: `Planet::brick` and the generator's version are untouched, so the brick's cost is as before (the reach is asked by the loader's burial test and the renderer's classify, not by the generator). Not re-measured.
 - **The queries are memoised** (`Memoized`, 16 bits a slot now: solid, air, clear water, water within reach). The reach is asked **of every solid neighbour of every solid child** in the loader (`brick-store` `lod.rs`, `children_to_generate`: the neighbour's `water_in_reach` first, its `clear_water` only if that says yes) and of **all six faces** of every full brick in the selection (`render` `select.rs`, `classify`: `is_clear_water_in_reach`), not only of a full brick beside water. Per answer: a brick under the sea's surface band answers from the radii alone; a land brick runs `Near::build`, which for a brick far smaller than a texel over a texel the map's bit says has no lake or river near it (`wet_near`) returns `None` from one lookup. The memo keeps each answer for the next ask. The per-thread CPU below is the measure.
 - **Per-thread CPU** (`/proc/PID/task/*/stat`, sampled each second, the full-size no-GPU run `a_full_size_run_with_no_gpu`, release, 12 threads, memory pinned to 5300 MiB (`RUN 1` said 5.2 GiB to use both times), `BHAYANAK_WATER_TIER=none` against `ceiling`, one run each on a shared box): the ring loader's ten workers 839 s -> 822 s of CPU, the scene thread's `par_map` threads 261 s -> 217 s, total 1 112 s -> 1 047 s; load 2.1 s -> 1.9 s, level 0 under the camera 2.9 s -> 2.6 s, fill 125 s -> 81 s. **So the reach's cost is below this box's run-to-run spread** (the first `none` run, on a box with a load average of 60, got 3.9 GiB to use and 623 s / 213 s, so it is not comparable). The sampler misses threads that live under a second (the scoped threads of a `par_map`), so the scene figure is a floor for both runs; read the loader's, which is ten long-lived threads, and the totals.
-- **Not cheap, on the follow-up list (we decide):** the tier is read once at the Planet's build (a runtime change needs a restart; measured: nothing, it is a restart); the client waits for the renderer's own adapter flag (`Tracer::set_adapter_ray_queries`'s, `Renderer::rt_unavailable`) after the world map is made, so the wait is at most what the window takes beyond the map (0.8 s cached, 25 s built); I could not measure it here (no window or GPU on this box), the 4090's `load` line is the figure; the coarse mixed rock-and-water neighbour and the polar sea's ice edge are buried by the loader and the selection until 3b makes water see-through (`docs/water.md`); `reach_tests.rs`'s `air_below` filter on lake and river edge bricks hides bricks that `air_below` proves air but that read as water (an existing defect, not new); the 4090 numbers are the orchestrator's.
+- **Not cheap, on the follow-up list (we decide):** the tier is read once at the Planet's build (a runtime change needs a restart; measured: nothing, it is a restart); the client waits for the renderer's own adapter flag (`Tracer::set_adapter_ray_queries`'s, `Renderer::rt_unavailable`) after the world map is made, so the wait is at most what the window takes beyond the map (0.8 s cached, 25 s built); I could not measure it here (no window or GPU on this box), the 4090's `load` line is the figure; the coarse mixed rock-and-water neighbour and the polar sea's ice edge are buried by the loader and the selection until 3b makes water see-through (`docs/water.md`); the 4090 numbers are the orchestrator's.
 
 ## The moving surface (#368, water ticket 2)
 
@@ -1295,3 +1295,31 @@ One thread, `gen_cost --stride 4 --runs 3`, release, the 2048² map of the clien
 - **The cost** is the wider bounds interval and the second pass over the channels in `Near::shape` for the floor cap, the lake rim and the water surface, plus the fall ramp, cover and widened cut skirt; no budget is changed (the river set is read, not gated). The spawn ring (the gated figure) stays within #247's budget.
 
 - **Follow-up (not cheap):** the floor-cap loop in `Near::shape` is quadratic in the channels that reach a point (each channel's floor checks every other channel; the stack holds 12 and `spill` the rest; the reviewer counted at most 4 channels a sample). The widened core and cover add a `smoothstep` per channel in the ground loop and per cap; a cull of channels that do not overlap or a precomputed order would take it linear, and is not done here. #334 item 4 (the river-sampling bricks' per-column evaluation, cull and `wet` bit) remains for later. The cliff test and the bounds proofs were run (12 295 profiles, 0 cliffs, 0 steps, 0 walls, 0 deep, no fall exemptions; bounds hold at levels 0 to 8 and over the hashed boxes); the hashes are the same at 1, 4 and all threads.
+
+## Edge lake and river water in `air_below` (#382)
+
+`Planet::air_below` takes its height from `ground_range_water` now and includes the lake's or
+river's water surface as well as the ground. A water surface can sit above the ground under it (and
+less than a Voxel above it at the edge), so the old ground-only bound proved some edge water bricks
+air, and the loader (`children_to_generate`) never made them. The water is included before any reach
+is added, so the bound stays conservative for the Plants, crystals and formations over it.
+
+- **Generator unchanged.** `Planet::brick`, the Voxels and `GENERATOR_VERSION` are untouched: no
+  `planet-gen` golden, map hash or side-table hash moved. `gen_cost` never calls `air_below`: the
+  cost is the same call, its `water` read (`Near::build` and `Near::bounds` were already asked by
+  `ground_range`), so it adds nothing against #247's 25–35 µs a generator brick.
+- **Loader counts.** Over 400 sampled test-Planet wet texels (200 lake, 200 river; 2 800 level-1 and
+  2 800 level-2 parents around the ground), the before had 36 of 4 556 clear-water bricks proved air
+  and kept 13 417 level-1 and 16 926 level-2 children; the head has 0 proved air and keeps 13 466
+  (+49, 0.37%) and 16 970 (+44, 0.26%). The stepped streaming run's counts are unchanged: its golden
+  hash (`bins/client/src/bench/streaming-counts.golden`, `3f4c45e21b26a201`) and the
+  speed-scale-off hash (`717c671a6bd17615`) both still pass. On the merged head (generator 23,
+  #416) the pinned drawn set beside a river moved with the edge bricks:
+  `streaming_tests::pinned_drawn_hash` River 2 m
+  17 529 770 235 660 245 081 -> 51 201 139 111 122 900 and 8 m
+  7 749 559 925 358 149 788 -> 16 324 207 758 576 580 613; the lake and sea sets did not move. So
+  the loader's extra bricks are a few water-edge bricks and no `needs-stream-bench` label is
+  needed.
+- **Determinism.** `air_below` is the same at 1, 4 and all threads near lakes and rivers
+  (`reach_tests::air_below_is_the_same_at_1_4_and_all_threads_near_water`), and the
+  world-map/generator thread-count tests are unchanged and green.
