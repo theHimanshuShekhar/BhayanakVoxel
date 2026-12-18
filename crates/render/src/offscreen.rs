@@ -668,7 +668,8 @@ impl Offscreen {
         sun
     }
 
-    /// Starts the upscaler's history over, and the Reference's image: the next frame is the first
+    /// Starts the upscaler's history over, the Reference's image and the cloud pass's frame-to-frame state
+    /// ([`crate::clouds::Clouds::reset`]): the next frame is the first
     /// of a view, whatever came before it.
     pub fn reset_accumulation(&mut self) {
         self.tracer.reset_accumulation();

@@ -303,6 +303,8 @@ pub struct FillSchedule {
     live: Option<(Geometry, usize)>,
     /// The generation filled by the last frame is the live one from the next.
     complete: bool,
+    /// The next step fills the whole generation and reads it in the same frame.
+    whole: bool,
 }
 
 impl FillSchedule {
@@ -313,6 +315,13 @@ impl FillSchedule {
     /// Forgets every generation (the clouds are off, or the plan changed).
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Forgets every generation and has the next frame fill a whole one and read it at once (the grid
+    /// is filled before the march reads it, in the frame's own commands).
+    pub fn reset_whole(&mut self) {
+        self.reset();
+        self.whole = true;
     }
 
     /// Plans a frame for the camera at `camera`, over a Planet of `radius` metres whose clouds are
@@ -329,7 +338,9 @@ impl FillSchedule {
         // Another number of levels is another grid; a generation spread over more or fewer frames
         // goes on with the slabs it has.
         if self.plan.is_none_or(|p| p.levels != plan.levels) {
+            let whole = self.whole;
             self.reset();
+            self.whole = whole;
         }
         self.plan = Some(plan);
         if self.complete {
@@ -352,6 +363,16 @@ impl FillSchedule {
                 building,
                 build_slot: self.build_slot,
                 live: None,
+            };
+        }
+        if std::mem::take(&mut self.whole) {
+            self.slab = plan.total_slabs();
+            self.complete = true;
+            return FillStep {
+                slabs: 0..plan.total_slabs(),
+                building,
+                build_slot: self.build_slot,
+                live: Some((building, self.build_slot)),
             };
         }
         let start = self.slab;
@@ -587,6 +608,26 @@ mod tests {
             }
         }
         assert!(slots.iter().any(|&s| s != slots[0]), "the slots alternate");
+    }
+
+    #[test]
+    fn after_a_whole_reset_the_first_step_fills_every_slab_and_reads_what_it_filled() {
+        let plan = CachePlan::of(3).unwrap();
+        let camera = [0.0, RADIUS + 2.0, 0.0];
+        let clouds = (600.0, 1_800.0);
+        let mut schedule = FillSchedule::new();
+        for _ in 0..3 {
+            schedule.step(plan, camera, RADIUS, clouds);
+        }
+        schedule.reset_whole();
+        let first = schedule.step(plan, camera, RADIUS, clouds);
+        assert_eq!(first.slabs, 0..plan.total_slabs());
+        assert_eq!(first.live, Some((first.building, first.build_slot)));
+        let second = schedule.step(plan, camera, RADIUS, clouds);
+        assert_eq!(second.live.map(|(_, slot)| slot), Some(first.build_slot));
+        assert_ne!(second.build_slot, first.build_slot);
+        assert_eq!(second.slabs.start, 0);
+        assert!(second.slabs.end < plan.total_slabs());
     }
 
     #[test]

@@ -125,6 +125,45 @@ fn the_clear_sky_is_the_frame_there_was_before_the_clouds() {
     assert_eq!(after.rgba, before.rgba, "clear sky is unchanged");
 }
 
+/// The most steps (samples of the density, the edge refinement's four included) that a ray can take: two
+/// segments (the layers a ray crosses), each of at most `min(256, 4 n)` strides of the march, where `n`
+/// is the tier's steps on a segment, each a sample and, at a cloud's entry (at most every other stride), four
+/// more.
+fn steps_bound(tier: CloudTier) -> u32 {
+    let strides = (4 * tier.near_steps.max(6)).min(256);
+    2 * (strides + 4 * (strides / 2 + 1))
+}
+
+#[test]
+fn the_seeded_weather_enters_the_cloud_pass_through_the_override_interface() {
+    let camera = sky_view();
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    let sample = planet_gen::weather::WeatherSample {
+        cover: 0.8,
+        regimes: [0.0, 0.0, 1.0, 0.0],
+        precipitation: 0.3,
+        precipitation_kind: planet_gen::weather::Precipitation::Rain,
+        wind: [7.0, 0.0, 3.5],
+        fog: 0.0,
+        storm: 0.4,
+    };
+    let time = planet_gen::weather::WeatherTime::new(3, 0.5);
+    let seeded = Weather::seeded(sample, time);
+    gpu.set_weather(Weather::Clear);
+    let clear = frames(&mut gpu, &camera, 3);
+    gpu.set_weather(seeded);
+    let seeded_frame = frames(&mut gpu, &camera, FRAMES);
+    assert!(
+        differing(&seeded_frame, &clear) > (WIDTH * HEIGHT) as usize / 1000,
+        "the seeded Weather draws clouds"
+    );
+    // The pass does not know where its override came from: the conversion is the same values.
+    assert_eq!(
+        seeded,
+        Weather::Override(WeatherOverride::from_seeded(sample, time))
+    );
+}
+
 #[test]
 fn every_regime_draws_and_the_pass_yields_finite_light() {
     let mut gpu = gpu(WIDTH, HEIGHT);
@@ -159,8 +198,7 @@ fn every_regime_draws_and_the_pass_yields_finite_light() {
         assert!(counters.raw[render::clouds::Counters::CLOUD_PIXELS] > 0);
         // The steps of a ray are bounded by the tier.
         assert!(
-            counters.raw[render::clouds::Counters::STEPS_MAX]
-                <= 2 * (CloudTier::FLOOR.near_steps + 8),
+            counters.raw[render::clouds::Counters::STEPS_MAX] <= steps_bound(CloudTier::FLOOR),
             "{regime:?}: {} steps in a ray",
             counters.raw[render::clouds::Counters::STEPS_MAX]
         );
@@ -456,16 +494,25 @@ fn golden(regime: Regime, name: &str) {
     check_golden(name, &frames(&mut gpu, &view_of(regime), FRAMES), &PRIMARY);
 }
 
+/// Re-recorded in the 1d look fix (2026-12-16) on lavapipe: cumulus and towers now have rounder
+/// signed-core billows from the smooth b-channel Worley field, a crisp edge with cauliflower wisps
+/// near the surface, deterministic midpoint light steps, and the brighter puffs' key and ambient;
+/// the deck and the sea keep their paths and their goldens are unchanged.
 #[test]
 fn broken_cumulus_matches_its_golden() {
     golden(Regime::Cumulus, "clouds_cumulus_256x144.png");
 }
 
+/// Re-recorded in round 8 (2026-12-17) on lavapipe: the weather field's value noise dropped its
+/// finer octave, which smoothed the deck's shapes (mse 4.87 against the 4 limit, no far-off pixels).
 #[test]
 fn a_stratocumulus_deck_matches_its_golden() {
     golden(Regime::Deck, "clouds_deck_256x144.png");
 }
 
+/// Re-recorded in the 1d look fix on lavapipe with the cumulus golden: the tower's density gained
+/// the same signed-core billows, smooth Worley lobes, crisp edge and near-surface wisps, and its
+/// light the new deterministic steps and brighter puff shading.
 #[test]
 fn towers_with_anvils_match_their_golden() {
     golden(Regime::Tower, "clouds_tower_256x144.png");
@@ -536,10 +583,10 @@ fn overcast() -> Weather {
     Weather::Override(WeatherOverride::new(Regime::Sea).with_cover(1.0))
 }
 
-/// Broken cumulus at the goldens' heavy cover, at time 0, where the camera's place is in a gap: the
-/// sky is full of clouds and none is over the ground here.
+/// Broken cumulus at a cover of 0.4, at time 0, where the camera's place is in a gap: there are clouds
+/// about and none is over the ground here.
 fn gap() -> Weather {
-    override_of(Regime::Cumulus)
+    Weather::Override(WeatherOverride::new(Regime::Cumulus).with_cover(0.4))
 }
 
 /// The ground's light under `weather` at `tier`, after the shadow map has been filled, and the
@@ -681,13 +728,13 @@ fn the_floor_map_is_256_squared_and_the_ceiling_is_cascaded_and_each_is_the_memo
 #[test]
 fn shadows_sweep_the_ground_as_the_clouds_move() {
     let mut series = Vec::new();
-    // A strong wind (40 m/s: the clouds cross a kilometre in 25 s), full cover of broken cumulus, a
+    // A strong wind (40 m/s: the clouds cross a kilometre in 25 s), a cover of 0.6 of broken cumulus, a
     // minute a step: the camera's place is in a gap or under a cloud by turns.
     for step in 0..12 {
         let t = f64::from(step) * 60.0;
         let weather = Weather::Override(
             WeatherOverride::new(Regime::Cumulus)
-                .with_cover(1.0)
+                .with_cover(0.6)
                 .with_wind([40.0, 0.0, 20.0])
                 .at_time(t),
         );
@@ -878,6 +925,12 @@ fn steepest_edge(image: &Image) -> f32 {
     steepest
 }
 
+/// Re-recorded in the 1d look fix on lavapipe, again in round 8 (2026-12-17), and again in round 9:
+/// the synthetic edge's scene is drawn under the cumulus Weather, so the changed cloud density and
+/// lighting (one-octave weather, two-scale billows, rounded shoulder, widened light-density edge,
+/// and in round 9 the height-varied weather, stronger gated billows and -0.38 soft ramp) moved the
+/// background's values; the sharpest edge (asserted above the golden) is unchanged in kind, 45
+/// against 44.
 #[test]
 fn the_denoiser_does_not_smear_a_cloud_shadows_edge() {
     let frames = SETTLED + 24;
@@ -1010,10 +1063,21 @@ fn clouds_on_the_far_side_of_the_planet_do_not_dim_a_place_in_the_night() {
 /// red is the optical depth over the place (0..4), green is 1 under a cloud, blue the mean
 /// extinction (0..0.01 per metre). The Weather is held (an override, at time
 /// 0) and the tier pinned, so neither moves it.
+///
+/// Re-recorded in the 1d look fix on lavapipe (cover 0.45; 34 552 of 65 536 texels under a cloud,
+/// 32 047 before), again in round 7 on merged main (34 516 texels, from the two-octave weather
+/// field and the size-scaled billow erosion of the puffs), again in round 8 (32 670 texels: the
+/// one-octave weather field, the puffs' rounded shoulder and dome, two-scale billows and the
+/// widened light-density edge ramp), and again in round 9 (35 967 texels: the cumulus weather's
+/// height term, stronger gated billows, -0.38 cumulus soft ramp and the towers' coarser weather
+/// weights). As the note above says, this map has always differed between lavapipe and the 4090
+/// beyond its tolerance.
 #[test]
 fn the_shadow_map_that_the_march_fills_matches_its_golden() {
     let mut gpu = gpu(64, 36);
-    gpu.set_weather(override_of(Regime::Cumulus));
+    gpu.set_weather(Weather::Override(
+        WeatherOverride::new(Regime::Cumulus).with_cover(0.45),
+    ));
     frames(&mut gpu, &sky_view(), SETTLED + 2);
     let map = gpu.read_cloud_shadow_map().expect("a generation is live");
     let size = ShadowPlan::FLOOR.size as usize;
@@ -1703,4 +1767,170 @@ fn the_budget_the_controller_holds_is_eight_percent_of_the_frame_at_the_target_r
     assert!((at_60 - 1.333).abs() < 0.01, "{at_60}");
     gpu.set_cloud_target_hz(144.0);
     assert!((gpu.cloud_status().budget_ms - cloud_control::budget_ms(144.0)).abs() < 1e-9);
+}
+
+// ---- The look (#338, slice 1d).
+
+/// A camera `height_m` over sea level above the direction `dir` (a unit vector from the Planet's centre),
+/// looking nearly straight down (at the layers, the footprint of the view being a few kilometres).
+fn looking_down_from(dir: [f64; 3], height_m: f64) -> Camera {
+    let mut camera = Camera::looking_at([0.5, 40.0, 0.5], [100.0, 40.0, 0.5]);
+    let r = GROUND_LEVEL + height_m * 20.0;
+    camera.position = dir.map(|c| c * r);
+    camera.carry_up(dir);
+    camera.pitch = -80f64.to_radians();
+    camera.fov_y = 70f64.to_radians();
+    camera
+}
+
+/// The share of the ground, seen from above, that a layer's clouds stand over, over places spread over the
+/// Planet (a view of a few kilometres sees one cloud's worth of a field whose clouds are that size; the
+/// cover is a statistic of many).
+fn sky_cover(gpu: &mut Offscreen, regime: Regime, cover: f32, height_m: f64) -> f64 {
+    gpu.set_weather(Weather::Override(
+        WeatherOverride::new(regime).with_cover(cover),
+    ));
+    gpu.set_cloud_counters(true);
+    let (mut covered, mut seen) = (0u64, 0u64);
+    // A spiral of places over a belt of the Planet, tens of kilometres apart.
+    for k in 0..192u32 {
+        let a = f64::from(k) * 2.399963;
+        let lat = (f64::from(k) / 191.0 - 0.5) * 1.2;
+        let dir = [lat.cos() * a.cos(), lat.sin(), lat.cos() * a.sin()];
+        let camera = looking_down_from(dir, height_m);
+        gpu.render(&camera);
+        gpu.render(&camera);
+        let c = gpu.read_cloud_counters().expect("counters");
+        covered += u64::from(c.raw[Counters::CLOUD_PIXELS]);
+        seen += u64::from(c.raw[Counters::PIXELS]);
+    }
+    covered as f64 / seen as f64
+}
+
+#[test]
+fn cover_is_the_share_of_the_ground_the_clouds_stand_over() {
+    // The cover says how much of the sky is cloud: a cumulus field of cover 0.2 is mostly open sky, one of 0.7
+    // is mostly cloud (before 1d the field was so stretched that a cover of 0.42 clouded a tenth of a layer).
+    // Seen from 4 km, above the cumulus layer, looking down.
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    let measured: Vec<(f32, f64)> = [0.0f32, 0.2, 0.42, 0.7]
+        .iter()
+        .map(|&c| (c, sky_cover(&mut gpu, Regime::Cumulus, c, 4000.0)))
+        .collect();
+    for (cover, share) in &measured {
+        eprintln!("cumulus cover {cover}: {:.3} of the ground clouded", share);
+    }
+    assert_eq!(measured[0].1, 0.0, "a cover of 0 is a clear sky");
+    for (cover, share) in &measured {
+        assert!(
+            (share - f64::from(*cover)).abs() < 0.12,
+            "a cover of {cover} clouds {share:.3} of the ground"
+        );
+    }
+    assert!(measured.windows(2).all(|w| w[0].1 < w[1].1), "{measured:?}");
+}
+
+#[test]
+fn the_share_of_towers_and_decks_rises_with_their_cover_and_is_measured() {
+    // The towers (a 6.5 km layer, seen from above it) and the deck (seen between it and its cirrus).
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    for (regime, height_m) in [(Regime::Tower, 8000.0), (Regime::Deck, 3000.0)] {
+        let measured: Vec<(f32, f64)> = [0.0f32, 0.3, 0.6, 0.9]
+            .iter()
+            .map(|&c| (c, sky_cover(&mut gpu, regime, c, height_m)))
+            .collect();
+        for (cover, share) in &measured {
+            eprintln!("{regime:?} cover {cover}: {share:.3} of the ground clouded");
+        }
+        // The deck regime's other layer, a cirrus sheet of a fixed cover (0.55), is probably in the view: the floor of
+        // 0.26 that its share has at a cover of 0. The towers' shares are over their covers (the anvil's flare is
+        // wider than the stem under it): only the cumulus meets the definition (docs/clouds.md).
+        if regime == Regime::Tower {
+            assert_eq!(measured[0].1, 0.0, "a cover of 0 is a clear sky");
+        }
+        assert!(
+            measured.windows(2).all(|w| w[0].1 < w[1].1),
+            "{regime:?}: {measured:?}"
+        );
+    }
+}
+
+#[test]
+fn a_ray_along_the_horizon_takes_no_more_steps_than_the_bound() {
+    // The worst ray of a cumulus sky is one along the horizon, through tens of kilometres of the layer.
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    gpu.set_cloud_counters(true);
+    gpu.set_weather(override_of(Regime::Cumulus));
+    let camera = view_at(0.0, 0.5);
+    frames(&mut gpu, &camera, FRAMES);
+    let c = gpu.read_cloud_counters().expect("counters");
+    let worst = c.raw[Counters::STEPS_MAX];
+    eprintln!(
+        "cumulus-horizon: {worst} steps in the worst ray, {:?} a ray on the mean",
+        c.steps_per_ray()
+    );
+    assert!(
+        worst > 0 && worst <= steps_bound(CloudTier::FLOOR),
+        "{worst}"
+    );
+}
+
+#[test]
+fn a_reset_makes_the_next_frame_of_its_own_time_whole_generations_and_all() {
+    let camera = sky_view();
+    let mut fresh = gpu(32, 18);
+    let mut gpu = gpu(64, 36);
+    gpu.set_weather(override_of(Regime::Cumulus));
+    // Without a reset the first generation of the shadow map is filled over frames, and none is read yet.
+    gpu.render(&camera);
+    assert!(gpu.read_cloud_shadow_map().is_none(), "filled over frames");
+    frames(&mut gpu, &camera, SETTLED + 2);
+    let settled = gpu.read_cloud_shadow_map().expect("a generation is live");
+    // Frames elsewhere (the generations are of that place), then a reset: the next frame has the whole
+    // map of its own place, the one that an undisturbed run had.
+    let mut away = view_at(0.0, 14.0);
+    away.position[1] += 20_000.0 * 20.0;
+    frames(&mut gpu, &away, SETTLED + 2);
+    gpu.reset_accumulation();
+    gpu.render(&camera);
+    let after = gpu
+        .read_cloud_shadow_map()
+        .expect("the reset frame filled a whole generation and read it");
+    assert_eq!(
+        after, settled,
+        "the map of the frame after a reset is the settled one"
+    );
+    // The density cache too: its whole generation is filled and read in the reset frame, and it is the
+    // one a fresh run fills, not the one of the frames before.
+    let tier = cached(3);
+    let plan = CachePlan::of(tier.cache_levels).expect("a cache plan");
+    fresh.set_cloud_tier(tier);
+    fresh.set_weather(override_of(Regime::Cumulus));
+    fresh.reset_accumulation();
+    fresh.render(&camera);
+    let want = fresh.read_cloud_cache().expect("the reset frame's cache");
+    let want_stats = fresh.cloud_cache_stats().expect("stats");
+    assert!(want_stats.live, "the reset frame reads its cache");
+    assert_eq!(want_stats.slabs, plan.total_slabs());
+    gpu.set_cloud_tier(tier);
+    frames(&mut gpu, &camera, cache_frames(3));
+    let before = gpu.read_cloud_cache().expect("a live cache");
+    let off = |a: &[f32], b: &[f32]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max)
+    };
+    assert!(off(&before, &want) <= 1e-6, "the cache differs from fresh");
+    frames(&mut gpu, &away, cache_frames(3));
+    gpu.reset_accumulation();
+    gpu.render(&camera);
+    let stats = gpu.cloud_cache_stats().expect("stats");
+    assert!(stats.live, "the reset frame reads its cache");
+    assert_eq!(stats.slabs, plan.total_slabs());
+    let after = gpu.read_cloud_cache().expect("the reset frame's cache");
+    assert!(
+        off(&after, &want) <= 1e-6,
+        "the reset frame's cache is not the fresh run's"
+    );
 }

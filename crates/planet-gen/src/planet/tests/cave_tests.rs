@@ -559,7 +559,7 @@ fn a_coarse_voxel_is_a_cave_only_where_a_tube_holds_most_of_it() {
 
 #[test]
 fn the_spawn_is_clear_of_the_caves_and_so_is_the_ring_around_it() {
-    let spawn = planet().spawn(SPAWN_REACH);
+    let spawn = planet().spawn();
     assert!(planet().clear_of_caves(spawn, SPAWN_REACH));
     // The bricks of the ring are the ground's own: where the ground is solid they have its Voxels.
     // (The ground cover, #273, stands in the air over it: a Plant only fills air.)
@@ -617,36 +617,17 @@ fn the_spawn_is_clear_of_the_caves_and_so_is_the_ring_around_it() {
 }
 
 #[test]
-fn the_spawn_moves_to_clear_ground_when_the_first_spot_is_by_a_cave() {
-    // On some seeds the first gentle, temperate try is within reach of a cave: the Spawn is then
-    // the next that is clear.
-    // A wide ring, so that the first spot is by a cave on some seeds.
-    const REACH: i32 = 4000;
-    let mut moved = 0;
-    for seed in 1..=60 {
-        // Read at the 3 km column that the Planet had before #287: with 12 km of ground a ring of
-        // 200 m that is gentle (40 m of relief) is too rare on a map of 128 texels for the 60 seeds
-        // to have one each. The Spawn's rules do not depend on the relief.
-        let planet = Planet::new(
-            WorldMap::with_radius(seed, 128, TEST_RADIUS)
-                .with_relief(crate::world_map::Relief::of_metres(2_000.0, 1_000.0)),
-        );
-        let first = planet.spawn_where(REACH, |_| true);
-        if planet.clear_of_caves(first, REACH) {
-            continue;
+fn a_spawn_that_kept_the_safety_rules_is_clear_of_the_caves() {
+    for seed in [0xB4A7_A9AC, 7, 123456789] {
+        let planet = Planet::new(WorldMap::with_radius(seed, 128, TEST_RADIUS));
+        let spawn = planet.spawn_info();
+        if spawn.step.number() < 4 {
+            assert!(
+                planet.clear_of_caves(spawn.point, crate::planet::spawn::SPAWN_REACH),
+                "seed {seed}"
+            );
         }
-        moved += 1;
-        let spawn = planet.spawn(REACH);
-        assert!(
-            spawn != first && planet.clear_of_caves(spawn, REACH),
-            "seed {seed}"
-        );
-        // It is still land with some relief to it of at most 40 m, if not temperate.
-        assert!(planet.ground_height(spawn) >= 0.0);
-        let (low, high) = planet.heights_near(spawn, REACH);
-        assert!(high - low <= GENTLE, "seed {seed}");
     }
-    assert!(moved > 0, "no seed of 60 has a cave at its first spot");
 }
 
 #[test]

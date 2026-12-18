@@ -91,6 +91,12 @@ Reference view at sun elevations of -12, -4, 0, 8, 25 and 60 degrees, untinted a
 instead of all of the above, the Primary image (settled) and the Reference at those places (HEIGHT in metres over the\n  \
 ground, 2 by default; a brick is the place under it, of the client's Planet). --at and --at-brick repeat.\n  \
 The three sites (a Biome border, the steepest face, the highest summit) are in lookdev-sites.toml: client lookdev --out DIR --shots lookdev-sites.toml. See docs/showcase.md\n  \
+--clouds (#338): instead of all of the above, the clouds' look pictures: the Primary view of the bench's cloud cases and a few\n  \
+more, from the ground and at altitude, at the machine's ceiling at the hero light, at noon and at night (the moon), one PNG each and an index.html;\n  \
+with --compare BEFORE_DIR (the folder of an earlier run) each is shown beside its before. Over the real Planet at the Spawn (the\n  \
+320 km world map is made first, about 25 s), so there is land under the sky.\n  \
+(--look BEARING, default 270: west; --size, default 1280x720; --shot NAME: only the views with NAME in theirs; --untinted;\n  \
+on lavapipe: --clouds --size 480x270)\n  \
 --tour (#288): instead of all of the above, the tour of shots that every terrain step is judged by: each shot\n  \
 searches the world map for its feature (orbit, a range, a valley floor, a canyon rim, a crystal cave...) and\n  \
 frames it; a shot whose feature is not there is reported and the tour goes on. Writes tour.png (a sheet), a PNG of\n  \
@@ -202,6 +208,8 @@ pub struct Options {
     /// The look-dev tour (#288), in place of everything else: `lookdev::tour` searches the world map
     /// for each shot's feature and renders what it finds.
     pub tour: bool,
+    /// The clouds' look pictures (#338), in place of everything else: `cloud_pairs`.
+    pub clouds: bool,
     /// A smoke test: the test Planet (the shots' places are not there: the images are of nothing
     /// in particular), two shots, tiny.
     pub short: bool,
@@ -233,6 +241,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         untinted: false,
         only: Vec::new(),
         tour: false,
+        clouds: false,
         short: false,
         weather: render::Weather::Clear,
         water_time: 0.0,
@@ -291,6 +300,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--gi" => options.gi = true,
             "--untinted" => options.untinted = true,
             "--tour" => options.tour = true,
+            "--clouds" => options.clouds = true,
             "--shot" => options.only.push(value("a name")?),
             "--weather" => {
                 let v = value("a regime")?;
@@ -383,6 +393,17 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--tour is a sheet of its own: not with --atmosphere, --day, --gi or --compare\n{USAGE}"
         ));
     }
+    if options.clouds
+        && (options.tour
+            || options.atmosphere
+            || options.day
+            || options.gi
+            || options.at.is_asked())
+    {
+        return Err(format!(
+            "--clouds is a sheet of its own: not with --tour, --atmosphere, --day, --gi, --at or --shots\n{USAGE}"
+        ));
+    }
     if options.tour && options.at.is_asked() {
         return Err(format!(
             "--at, --at-brick and --shots draw shots of their own: not with --tour\n{USAGE}"
@@ -425,7 +446,9 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
 /// Runs `client lookdev` with the arguments after `lookdev`.
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     match parse(args) {
-        Ok(options) => match if options.at.is_asked() {
+        Ok(options) => match if options.clouds {
+            super::cloud_pairs::run(&options).map(|()| options.out.join("index.html"))
+        } else if options.at.is_asked() {
             super::at::run(&options)
         } else if options.tour {
             super::tour::run(&options)
@@ -719,11 +742,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         // about it is a column of water 2.7 km tall at a slant, whose bounding box has 32 billion
         // bricks (it took 461 s to make the first shot's, after #290 moved the test Planet's
         // sea), so the short run's ring is the test Planet's Spawn, as every other test's is.
-        let ring_at = if options.short {
-            planet.spawn(RING)
-        } else {
-            site
-        };
+        let ring_at = if options.short { planet.spawn() } else { site };
         let mut store = planet.crust_around(ring_at, RING, crate::RING_LEVELS - 1);
         crate::loader::hold_guard(&mut store, &planet, guard_first);
         let written = place_stamps(&mut store, shot);
@@ -1087,7 +1106,7 @@ fn day_camera(shot: &Shot) -> Camera {
 /// light B's. At night, `face_moon` turns the frame about the up so that the moon is 25 degrees to the
 /// side of forward, in view: the day's turn is where the stars are and not where the camera looks, so
 /// the night is shown the way the player would turn to the moon.
-fn sky_frame(camera: &Camera, sky: &DaySky, face_moon: bool) -> LocalFrame {
+pub(super) fn sky_frame(camera: &Camera, sky: &DaySky, face_moon: bool) -> LocalFrame {
     let up = camera.horizon_up;
     let forward = camera.forward();
     let tilt = dot(forward, up);

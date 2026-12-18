@@ -806,6 +806,9 @@ pub struct Tracer {
     /// A hard edge for the cloud shadow map's fill to draw in place of the clouds (tests only).
     cloud_test_edge: Option<(f32, f32)>,
     clouds: std::sync::Mutex<Option<Box<Clouds>>>,
+    /// A reset of the accumulation came before the cloud pass was made: it starts as a reset one
+    /// ([`Clouds::reset`]).
+    clouds_reset: std::sync::atomic::AtomicBool,
     /// What the lit image's kernels bind for the cloud shadow map when there is none this frame: a
     /// uniform of zeros (no map: a place is lit) and a texel (#336).
     unshadowed: (wgpu::Buffer, wgpu::TextureView),
@@ -1858,6 +1861,7 @@ impl Tracer {
             cloud_view: None,
             cloud_test_edge: None,
             clouds: std::sync::Mutex::new(None),
+            clouds_reset: std::sync::atomic::AtomicBool::new(false),
             unshadowed: crate::clouds::unshadowed(device),
             look: Look::default(),
             stages: Stages::default(),
@@ -2660,11 +2664,15 @@ impl Tracer {
         self.uploaded
     }
 
-    /// Starts the reference image and the upscaler's history over, for what the `View` cannot see:
+    /// Starts the reference image, the upscaler's history and the cloud pass's state over, for what the `View` cannot see:
     /// a new `Target`, whose buffer and history are empty whatever the count says.
     pub fn reset_accumulation(&mut self) {
         self.restart_reference();
         self.history.reset();
+        match self.clouds.get_mut().unwrap().as_mut() {
+            Some(clouds) => clouds.reset(),
+            None => *self.clouds_reset.get_mut() = true,
+        }
     }
 
     pub fn debug_view(&self) -> DebugView {
@@ -3506,7 +3514,15 @@ impl Tracer {
             return false;
         };
         let mut guard = self.clouds.lock().unwrap();
+        let made = guard.is_none();
         let clouds = guard.get_or_insert_with(|| Box::new(Clouds::new(device)));
+        if made
+            && self
+                .clouds_reset
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            clouds.reset();
+        }
         clouds.set_test_edge(self.cloud_test_edge);
         // The time the last frames' fill took, which sets how many frames a generation is spread
         // over (unless a test pinned the tier).

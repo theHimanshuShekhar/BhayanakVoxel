@@ -131,6 +131,27 @@ impl WeatherOverride {
         self.time_s = time_s;
         self
     }
+
+    /// The override a seeded [`planet_gen::weather::WeatherSample`] at `time` gives: the
+    /// dominant regime weight, the cover, the wind vector and the Weather's time. The cloud pass
+    /// does not know where its override values came from.
+    pub fn from_seeded(
+        sample: planet_gen::weather::WeatherSample,
+        time: planet_gen::weather::WeatherTime,
+    ) -> Self {
+        let regime = match sample.dominant_regime() {
+            planet_gen::weather::Regime::Cumulus => Regime::Cumulus,
+            planet_gen::weather::Regime::Deck => Regime::Deck,
+            planet_gen::weather::Regime::Tower => Regime::Tower,
+            planet_gen::weather::Regime::Sea => Regime::Sea,
+        };
+        Self {
+            regime,
+            cover: sample.cover.clamp(0.0, 1.0) as f32,
+            wind: sample.wind.map(|v| v as f32),
+            time_s: time.seconds(),
+        }
+    }
 }
 
 /// The sky the Primary view draws clouds of.
@@ -147,6 +168,16 @@ pub enum Weather {
 impl Weather {
     pub fn is_clear(&self) -> bool {
         matches!(self, Weather::Clear)
+    }
+
+    /// The seeded Weather of `docs/clouds.md`, slice 3a, fed through the override's interface:
+    /// the cloud pass reads the same [`WeatherOverride`] values whether they came from a debug
+    /// key, a golden or the seeded Weather.
+    pub fn seeded(
+        sample: planet_gen::weather::WeatherSample,
+        time: planet_gen::weather::WeatherTime,
+    ) -> Self {
+        Weather::Override(WeatherOverride::from_seeded(sample, time))
     }
 }
 
@@ -751,6 +782,8 @@ pub struct Clouds {
     /// The history image that the last frame wrote.
     which: usize,
     frame: u32,
+    /// The next frame fills whole generations (see [`Clouds::reset`]).
+    whole_generations: bool,
     prev: Option<Basis>,
     /// What the clouds in the caches and the history are of (see [`WeatherKey`]), and the Weather's
     /// time of the frame before.
@@ -1171,6 +1204,7 @@ impl Clouds {
             groups: None,
             which: 0,
             frame: 0,
+            whole_generations: false,
             prev: None,
             last: None,
             last_time: None,
@@ -1181,6 +1215,29 @@ impl Clouds {
     /// Starts the cloud's own history over (a new regime, a jump of the camera).
     pub fn reset_history(&mut self) {
         self.prev = None;
+    }
+
+    /// Starts every frame-to-frame state of the pass over, so that the next frame depends on its own
+    /// Weather, camera and light and on no frame before it: the frame counter (the Bayer block's
+    /// phase and the jitter), the history, the measured fills and the shadow map's and the density
+    /// cache's generations, which the next frame fills whole (and reads in itself) in place of
+    /// over `fill_frames` frames. The offline renders and the look-dev pictures call it for every view.
+    pub fn reset(&mut self) {
+        self.frame = 0;
+        self.which = 0;
+        self.reset_history();
+        self.last = None;
+        self.last_time = None;
+        self.live = None;
+        self.cache_live = None;
+        self.cache_times = [(0.0, 0.0); 2];
+        self.fill_ms = None;
+        self.fill_frames = None;
+        self.last_fill = None;
+        self.cache_fill_ms = None;
+        self.cache_fill_frames = None;
+        self.last_cache = None;
+        self.whole_generations = true;
     }
 
     /// Frees the GPU memory of the pass (the noise, the history and the images) and forgets the
@@ -1194,6 +1251,7 @@ impl Clouds {
         self.last = None;
         self.last_time = None;
         self.which = 0;
+        self.whole_generations = false;
         self.schedule.reset();
         self.maps = None;
         self.live = None;
@@ -1332,6 +1390,10 @@ impl Clouds {
             self.cache_schedule.reset();
             self.cache_live = None;
         }
+        if std::mem::take(&mut self.whole_generations) {
+            self.schedule.reset_whole();
+            self.cache_schedule.reset_whole();
+        }
         let (lay, count_layers) = layers(weather.regime, weather.cover);
         let had_prev = self.prev.is_some();
         let now = basis(&view.camera);
@@ -1455,7 +1517,12 @@ impl Clouds {
                 tier.light_steps.clamp(1, 8),
                 tier.near_steps.max(6),
             ],
-            march: [0.016, 1500.0, 0.0, 0.0],
+            march: [
+                0.016,
+                5000.0,
+                crate::cloud_control::light_reuse_for(tier),
+                0.0,
+            ],
             layer0: lay[0].0,
             layer0b: lay[0].1,
             layer1: lay[1].0,
@@ -2299,6 +2366,33 @@ mod tests {
         assert_eq!(drift_since([0.0; 3], 99.0, (1.0, 2.0)), [0.0; 4]);
         assert_eq!(drift_since([7.0, 0.0, 3.5], 5.0, (4.0, 6.0)), [0.0; 4]);
         assert_eq!(drift_since([10.0, 0.0, 0.0], 0.0, (4.0, 6.0))[0], -50.0);
+    }
+
+    #[test]
+    fn a_seeded_weather_sample_feeds_the_cloud_pass_through_the_override_interface() {
+        let sample = planet_gen::weather::WeatherSample {
+            cover: 0.63,
+            regimes: [0.1, 0.2, 0.6, 0.1],
+            precipitation: 0.4,
+            precipitation_kind: planet_gen::weather::Precipitation::Rain,
+            wind: [4.0, 0.0, -3.0],
+            fog: 0.2,
+            storm: 0.5,
+        };
+        let time = planet_gen::weather::WeatherTime::new(3, 0.5);
+        let weather = Weather::seeded(sample, time);
+        let Weather::Override(over) = weather else {
+            panic!("the seeded Weather is an override");
+        };
+        assert_eq!(over.regime, Regime::Tower);
+        assert_eq!(over.cover, 0.63);
+        assert_eq!(over.wind, [4.0, 0.0, -3.0]);
+        assert_eq!(over.time_s, time.seconds());
+        assert_eq!(
+            weather,
+            Weather::Override(WeatherOverride::from_seeded(sample, time)),
+            "the pass sees the same interface as any override"
+        );
     }
 
     #[test]

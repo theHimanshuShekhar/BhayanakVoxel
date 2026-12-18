@@ -33,7 +33,7 @@ fn pole() -> Scene {
 /// server has it.
 fn spawn() -> Scene {
     let planet = Planet::new(WorldMap::for_tests(SEED));
-    let at = planet.spawn(100).map(|c| c as i32);
+    let at = planet.spawn().map(|c| c as i32);
     let mut store = BrickStore::new();
     store.set_source(PlanetSource::new(planet));
     (store, VoxelCoord(at), Alignment::Local)

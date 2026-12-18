@@ -227,6 +227,11 @@ const HEADROOM: f64 = 1.25;
 /// 4% under what the test Planet measures; the limit is 4.06. It is an estimate for the 320 km
 /// Planet, whose ground is not as steep a share of its bricks, until the full-size run measures
 /// it there (`streaming.sizing.measured.bricks_per_d0_squared` of the 4090's real-time run).
+///
+/// #296's Spawn moves the test Planet into a rougher valley and it measures 4.613 there, over
+/// the limit of 4.06. The test Planet is rougher than the 320 km Planet, so its check uses its
+/// own constant (`bench::stream::TEST_PLANET_BRICKS_PER_D0_SQUARED`, 4.0); this one stays 3.25
+/// for the client until the full-size run measures it (`needs-stream-bench`, low-end run).
 const BRICKS_PER_D0_SQUARED: f64 = 3.25;
 /// Words of `brick_refs` and of `bricks` per brick drawn when the resident set was complete: 3.44
 /// million and 117.6 million words of them. The scene's first reservation, 28 words a brick and a
@@ -670,7 +675,8 @@ fn generate_ground(
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }
-    let ground = planet.spawn(reach);
+    let ground = planet.spawn();
+    let facing = planet.spawn_facing();
     let started = Instant::now();
     let store = planet.crust_around(ground, reach, levels - 1);
     eprintln!(
@@ -690,7 +696,7 @@ fn generate_ground(
         planet,
         store,
         server_store,
-        camera: spawn_camera(ground),
+        camera: spawn_camera(ground, facing),
         ground,
         took,
     }
@@ -1018,7 +1024,7 @@ struct App {
 /// The latitude, in degrees, of `planet`'s Spawn as the client finds it ([`SPAWN_REACH`]): the one
 /// place that says where the sky is fitted, for the game and for look-dev's day sheet.
 fn spawn_latitude(planet: &Planet) -> f64 {
-    latitude_degrees(planet.spawn(SPAWN_REACH))
+    latitude_degrees(planet.spawn())
 }
 
 /// The Planet's sky as fitted to its Spawn at `ground` (#339): a deterministic function of the
@@ -1029,16 +1035,29 @@ fn sky_fit(ground: Option<[f64; 3]>) -> SkyFit {
 }
 
 /// A camera [`SPAWN_HEIGHT`] above `ground`, a point on the Planet's ground, with the horizon
-/// level to the Planet's radial up, heading along the ground the way
-/// [`planet_gen::planet::tangents`] says, and pitched down to [`SPAWN_PITCH`].
-fn spawn_camera(ground: [f64; 3]) -> Camera {
+/// level to the Planet's radial up, facing the Spawn's view along the ground (`facing`), and
+/// pitched down to [`SPAWN_PITCH`].
+fn spawn_camera(ground: [f64; 3], facing: [f64; 3]) -> Camera {
     let length = ground.iter().map(|c| c * c).sum::<f64>().sqrt();
     let up = ground.map(|c| c / length);
     let position: [f64; 3] = std::array::from_fn(|a| ground[a] + up[a] * SPAWN_HEIGHT);
-    let (heading, _) = planet_gen::planet::tangents(up);
-    let ahead: [f64; 3] = std::array::from_fn(|a| position[a] + heading[a]);
+    let ahead: [f64; 3] = std::array::from_fn(|a| position[a] + facing[a]);
     let mut camera = Camera::looking_at(position, ahead);
     camera.carry_up(position);
+    // `looking_at` sets a yaw in the world frame; after `carry_up` the heading is the one of the
+    // tangent frame at the Spawn's ground, so set the yaw that looks along `facing` there.
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
+    let side = cross(camera.horizon_up, camera.back);
+    camera.yaw = (-dot(facing, side))
+        .atan2(-dot(facing, camera.back))
+        .rem_euclid(std::f64::consts::TAU);
     camera.turn(0.0, SPAWN_PITCH.to_radians() - camera.pitch);
     camera
 }
@@ -1136,7 +1155,7 @@ impl App {
             cloud_hz: None,
             weather: weather::Controls::default(),
             water: weather::WaterControls::starting_at(WaterPin::of_the_run()),
-            camera: spawn_camera([0.0, 0.0, f64::from(WORLD_RADIUS)]),
+            camera: spawn_camera([0.0, 0.0, f64::from(WORLD_RADIUS)], [1.0, 0.0, 0.0]),
             fly: Fly::default(),
             flight_run,
             flying: None,
@@ -2388,7 +2407,9 @@ mod tests {
             [-93_000.0, 90_000.0, 94_000.0],
             [160_400.0, 0.0, 0.0],
         ] {
-            let camera = spawn_camera(ground);
+            let up = ground.map(|c| c / dot(ground, ground).sqrt());
+            let (facing, _) = planet_gen::planet::tangents(up);
+            let camera = spawn_camera(ground, facing);
             let length = dot(ground, ground).sqrt();
             let radial = ground.map(|c| c / length);
             // Four metres up.
@@ -2400,6 +2421,24 @@ mod tests {
             let pitch = dot(camera.forward(), radial).asin().to_degrees();
             assert!((pitch - SPAWN_PITCH).abs() < 1e-6, "{pitch}");
         }
+    }
+
+    #[test]
+    fn the_client_faces_the_spawns_view() {
+        let planet = Planet::new(WorldMap::for_tests(SEED));
+        let ground = planet.spawn();
+        let facing = planet.spawn_facing();
+        assert!(planet.spawn_info().has_range_in_sight());
+        let up = ground.map(|c| c / dot(ground, ground).sqrt());
+        let camera = spawn_camera(ground, facing);
+        let forward = camera.forward();
+        let along = dot(forward, up);
+        let flat: [f64; 3] = std::array::from_fn(|a| forward[a] - up[a] * along);
+        let flat = flat.map(|c| c / dot(flat, flat).sqrt());
+        assert!(
+            dot(flat, facing) > 1.0 - 1e-9,
+            "{flat:?} against {facing:?}"
+        );
     }
 
     #[test]
