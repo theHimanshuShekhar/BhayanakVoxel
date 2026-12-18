@@ -1359,6 +1359,34 @@ impl Offscreen {
         gbuffer
     }
 
+    /// The smooth normals that the `normals` pass wrote for the last Primary frame, at the traced
+    /// resolution, rows from the top: xyz is the unit normal (zero where no hit), w is 1 where
+    /// there was a hit. Reads the shipped G-buffer → level word → normals path (#433).
+    pub fn read_shading_normals(&mut self) -> Vec<[f32; 4]> {
+        let (width, height) = self.target.resolution().internal;
+        let encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let bytes = read_texture(
+            &self.device,
+            &self.queue,
+            encoder,
+            &self.target.shading_normals().texture,
+            (width, height),
+            8,
+        );
+        bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|texel| {
+                std::array::from_fn(|c| {
+                    half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]]))
+                })
+            })
+            .collect()
+    }
+
     /// Adds `samples` samples of the reference path tracer to the image of `camera` and reads
     /// back the mean so far. The image starts over if `camera` or the sun is not the one of the
     /// previous call. With zero samples it just reads the image again.

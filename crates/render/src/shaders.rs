@@ -1110,6 +1110,38 @@ mod tests {
     }
 
     #[test]
+    fn primary_and_the_reference_shade_their_first_hit_with_the_one_smooth_normal() {
+        // The smooth normal is defined once, in the code both views share, and both views reach it
+        // through `water_lighting_normal`: the Primary's `normals` pass and the Reference's first
+        // hit call the very same function, so a coarse level's slope is shaded alike in both
+        // (ADR 0005, #433).
+        let common = include_str!("shaders/common.wgsl");
+        assert_eq!(common.matches("fn smooth_normal(").count(), 1);
+        assert_eq!(common.matches("fn shading_normal(").count(), 1);
+        let trace_wgsl = include_str!("shaders/trace.wgsl");
+        assert_eq!(trace_wgsl.matches("fn solid_at_drawn(").count(), 1);
+        assert_eq!(common.matches("solid_at_drawn(").count(), 1);
+        let water = include_str!("shaders/water.wgsl");
+        assert_eq!(common.matches("fn water_lighting_normal(").count(), 0);
+        assert_eq!(water.matches("fn water_lighting_normal(").count(), 1);
+        assert_eq!(water.matches("shading_normal(hit)").count(), 1);
+        for (name, source) in [
+            ("shade.wgsl", include_str!("shaders/shade.wgsl")),
+            ("pathtrace.wgsl", include_str!("shaders/pathtrace.wgsl")),
+        ] {
+            assert!(
+                source.contains("water_lighting_normal("),
+                "{name} does not shade its first hit with the shared normal"
+            );
+            assert!(
+                !source.contains("fn water_lighting_normal("),
+                "{name} has its own"
+            );
+            assert!(!source.contains("fn smooth_normal("), "{name} has its own");
+        }
+    }
+
+    #[test]
     fn primary_and_the_reference_take_their_colours_from_the_one_function() {
         // Neither view has a colour function of its own: both call `surface_albedo`, which is
         // defined once, in the code they share, and which is the only caller of `varied_albedo`.

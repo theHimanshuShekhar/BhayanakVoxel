@@ -110,7 +110,8 @@ Planet's frame, a light breeze if not given) and --weather-time S (seconds, held
 --water-time S (#366): the water's time in seconds, held for every image (default 0)\n  \
 --water-wind X,Z (#368): the wind the water's waves are weighted by, metres a second in the Planet's frame (the\n  \
 Weather's, a light breeze under a clear sky, if not given); --water-tier floor|ceiling: the tier the water is\n  \
-drawn at (the machine's if not given)";
+drawn at (the machine's if not given)\n  \
+--d0-shift LEVELS: test only, draw every level LEVELS coarser (d0 / 2^LEVELS; 0 to 10, default 0)";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,6 +228,9 @@ pub struct Options {
     pub gi_reach: Option<render::GiReach>,
     /// Shots at given coordinates (#364): `--at`, `--at-brick`, `--shots`: drawn in place of the rest.
     pub at: super::at::Request,
+    /// Test-only: divide `d0` by 2^this many levels, so every level is drawn that many levels
+    /// coarser (look-dev's view of the coarse fill, #433).
+    pub d0_shift: u32,
 }
 
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -252,6 +256,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         water_tier: None,
         gi_reach: None,
         at: super::at::Request::default(),
+        d0_shift: 0,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
     let (mut have_date, mut have_latitude) = (false, false);
@@ -382,6 +387,13 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                 options.gi_reach = Some(crate::gi_reach::parse(&value(
                     crate::gi_reach::VALUE_HELP,
                 )?)?);
+            }
+            "--d0-shift" => {
+                options.d0_shift = value("levels")?
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|k| *k <= 10)
+                    .ok_or(format!("--d0-shift is levels, 0 to 10\n{USAGE}"))?;
             }
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -744,7 +756,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         .latitude
         .unwrap_or_else(|| crate::spawn_latitude(&planet));
     let (w, h) = options.size;
-    let d0 = f64::from(h) / (2.0 * 35f64.to_radians().tan());
+    let d0 = f64::from(h) / (2.0 * 35f64.to_radians().tan()) / f64::from(1u32 << options.d0_shift);
     let mut sections = Vec::new();
     for n in shots {
         let shot = &SHOTS[n];
@@ -1611,6 +1623,20 @@ mod tests {
                 parse(args(&["--out", "d", bad[0], bad[1]])).is_err(),
                 "{bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_d0_shift_is_a_test_only_count_of_levels_from_zero_to_ten() {
+        assert_eq!(parse(args(&["--out", "d"])).unwrap().d0_shift, 0);
+        assert_eq!(
+            parse(args(&["--out", "d", "--d0-shift", "5"]))
+                .unwrap()
+                .d0_shift,
+            5
+        );
+        for bad in ["11", "-1", "x"] {
+            assert!(parse(args(&["--out", "d", "--d0-shift", bad])).is_err());
         }
     }
 
