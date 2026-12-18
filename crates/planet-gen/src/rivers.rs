@@ -282,7 +282,9 @@ pub(crate) struct Bounds {
     pub low: f64,
     /// The highest the ground can be there (the base's if none can be reached).
     pub high: f64,
-    /// The highest the water can be there (negative infinity if there is none).
+    /// The highest the water can be there (negative infinity if there is none), the channels' and
+    /// lakes' surfaces and the wet film of a junction step under [`LEDGE`] (0.12 m over the lip's
+    /// ground).
     pub water: f64,
     /// The lowest the water can be there (positive infinity if there is none): a brick over a fall
     /// has the upper pool's surface and the lower one's, and the bed under the lower one is within
@@ -568,6 +570,9 @@ impl Near {
         let mut reaching: Vec<(f64, f64, f64, f64)> = Vec::new();
         let (mut mask_lo, mut mask_hi) = (0.0_f64, 0.0_f64);
         let (mut core_floor, mut cap) = (f64::INFINITY, f64::INFINITY);
+        // The level ranges of the channels that can be in the fall range over some point of the
+        // hull: where two are within `LEDGE` of each other, a dry lip can get the wet film.
+        let mut fall_levels: Vec<(f64, f64)> = Vec::new();
         for e in &self.edges {
             if chord(centre, e.centre) > e.radius + rho + REACH / metres {
                 continue;
@@ -581,12 +586,15 @@ impl Near {
                 e.hw[0] + (e.hw[1] - e.hw[0]) * t_hi,
             );
             let (hw_min, hw_max) = (hw_a.min(hw_b), hw_a.max(hw_b));
+            let (w_hi, w_lo) = (e.level_at(t_lo) / VPM, e.level_at(t_hi) / VPM);
+            if s_lo < 3.0 * hw_max + 10.0 {
+                fall_levels.push((w_lo, w_hi));
+            }
             // Narrower than this level's cutoff all along the stretch: it fills in.
             if 2.0 * hw_max < size_m * CUTOFF {
                 continue;
             }
             let hw_e = hw_max.max(0.5 * size_m).min(THICK_MAX.max(hw_max));
-            let (w_hi, w_lo) = (e.level_at(t_lo) / VPM, e.level_at(t_hi) / VPM);
             // The greatest `rise` the shape can see for this edge over the hull: the Relief
             // (elevation and the positive part of the detail, in their ranges) above the water.
             let rise_hi = (elev_hi + detail_hi.max(0.0) - w_lo).max(0.0);
@@ -679,10 +687,23 @@ impl Near {
             pull = pull.min(fade_hi * (floor_lo - base_hi).min(0.0));
             carved = carved.min(base_hi + fade_lo * (floor_hi - base_lo).min(0.0));
         }
+        let high = carved.max(lip).min(cap);
+        // At a junction step of two channels within `LEDGE` of each other, `shape` wets a dry lip
+        // with a film 0.12 m over the ground (0.09 m over the lip's original ground), which is
+        // above every channel's own level: the water bound covers it wherever such a pair of
+        // channels can be in fall range over the hull.
+        let film = fall_levels.iter().enumerate().any(|(i, &(lo, hi))| {
+            fall_levels[i + 1..].iter().any(|&(other_lo, other_hi)| {
+                (hi > other_lo || other_hi > lo) && lo <= other_hi + LEDGE && other_lo <= hi + LEDGE
+            })
+        });
+        if water.is_finite() && film {
+            water = water.max((lip + 0.12) * VPM);
+        }
         Bounds {
             reached,
             low: (base_lo + pull).min(core_floor) * VPM,
-            high: carved.max(lip).min(cap) * VPM,
+            high: high * VPM,
             water,
             water_low,
         }
@@ -2618,5 +2639,119 @@ mod tests {
             "dry at a junction step under 2 m"
         );
         assert!(dry_real_fall > 200, "{dry_real_fall}");
+    }
+
+    /// At a junction step under [`LEDGE`] a dry lip gets a wet film 0.12 m over the lowered ground
+    /// (0.09 m over the lip's original ground, above every channel's level), so `Near::bounds`'
+    /// water must cover it and `air_below` must never prove a brick over it air (#382 review).
+    /// Walk the river centrelines as `no_channel_is_dry_across_its_full_width_at_a_step_under_two_metres`
+    /// does and sample the wet points at junction steps under `LEDGE`.
+    #[test]
+    fn the_film_at_a_junction_step_under_two_metres_is_in_the_water_bound_and_never_proven_air() {
+        use crate::planet::Planet;
+        use brick_store::VoxelCoord;
+        let m = map();
+        let planet = Planet::new(WorldMap::with_radius(
+            0xB4A7_A9AC,
+            TEST_MAP_SIZE,
+            TEST_RADIUS,
+        ));
+        let radius = f64::from(m.radius());
+        let sea = planet.sea_radius();
+        let reach = REACH * VPM / radius;
+        let edge_of = |f: usize, i: u32, j: u32| -> Option<Edge> {
+            let (jx, jy) = jitter_of(m.seed(), f, i, j, 0);
+            let node = m.node_of(f, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER);
+            let near = Near::build(m, &[node], 1.0)?;
+            near.edges
+                .iter()
+                .find(|e| chord(e.pts[0], node) < 1e-9)
+                .cloned()
+        };
+        let (mut steps, mut film, mut proven_air) = (0usize, 0usize, 0usize);
+        for (f, i, j) in river_texels(THRESHOLD).into_iter().step_by(11) {
+            let Some(edge) = edge_of(f, i, j) else {
+                continue;
+            };
+            let Some(near) = Near::build(m, &edge.pts, 1.0) else {
+                continue;
+            };
+            for seg in edge.pts.windows(2) {
+                let seg_m = chord(seg[0], seg[1]) * radius / VPM;
+                let n = (seg_m / 0.5).ceil().max(1.0) as usize;
+                for k in 0..n {
+                    let t = k as f64 / n as f64;
+                    let dir = norm(add(seg[0], mul(sub(seg[1], seg[0]), t)));
+                    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for e in &near.edges {
+                        if chord(dir, e.centre) > e.radius + reach {
+                            continue;
+                        }
+                        let (s, at) = e.nearest(dir, radius);
+                        let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * at;
+                        if s < 3.0 * hw + 10.0 {
+                            let w = e.level_at(at) / VPM;
+                            low = low.min(w);
+                            high = high.max(w);
+                        }
+                    }
+                    let span = high - low;
+                    if !(span > 0.0 && span <= LEDGE) {
+                        continue;
+                    }
+                    let elev = m.fields_at(dir).elevation;
+                    let relief = near.shape(dir, elev, 0.0, 1.0);
+                    if !relief.water.is_finite() {
+                        continue;
+                    }
+                    steps += 1;
+                    let bounds = near.bounds(std::slice::from_ref(&dir), (elev, elev), (0.0, 0.0));
+                    assert!(
+                        relief.water <= bounds.water + 1e-6,
+                        "{f} {i} {j}: relief water {} over the bound {} (ground {}, elev {elev}, offset {}, bounds high {} low {}; levels {low}..{high})",
+                        relief.water,
+                        bounds.water,
+                        elev + relief.offset,
+                        relief.offset,
+                        bounds.high,
+                        bounds.low,
+                    );
+                    if (relief.water - (elev + relief.offset) - 0.12 * VPM).abs() < 1e-6 {
+                        film += 1;
+                    }
+                    // Every Voxel from the ground to the surface at the lip, at every level's
+                    // brick over it: a brick `air_below` proves air must be air all the way down.
+                    let ground = elev + relief.offset;
+                    let lo = (sea + ground).floor() as i32 - 1;
+                    let hi = (sea + relief.water).ceil() as i32 + 1;
+                    for r in lo..=hi {
+                        let rad = f64::from(r);
+                        let v = VoxelCoord(std::array::from_fn(|a| (dir[a] * rad).round() as i32));
+                        let mut coord = v.brick();
+                        for level in 0..=3 {
+                            if planet.air_below(level, coord) {
+                                proven_air += 1;
+                                assert!(
+                                    planet.voxel(v).is_none(),
+                                    "{f} {i} {j}: level {level} {coord:?} is proven air over \
+                                     Voxel {v:?} ({:?}) at a junction lip (relief water {})",
+                                    planet.voxel(v),
+                                    relief.water
+                                );
+                            }
+                            coord = coord.parent();
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "junction steps under LEDGE: {steps} wet points, {film} films, {proven_air} air-below checks"
+        );
+        assert!(steps > 0, "no wet junction step under LEDGE");
+        assert!(
+            film > 0,
+            "no junction lip film in the walk ({steps} wet points)"
+        );
     }
 }

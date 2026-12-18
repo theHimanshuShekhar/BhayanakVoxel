@@ -34,6 +34,7 @@ use render::{Camera, Offscreen, Scene, SceneUpdate};
 use serde::Serialize;
 use sim::Predictor;
 
+use super::memory::MemoryBreakdown;
 use super::path::{CameraPath, Keyframe};
 use super::stats::Stats;
 use crate::loader::{GUARD_FIRST, Loader, hold_guard};
@@ -87,6 +88,11 @@ pub trait Sink {
         scene: &Scene,
         update: Option<&SceneUpdate>,
     ) -> Result<(), Box<dyn Error>>;
+
+    /// Bytes the upload staging belt holds now (zero with no GPU).
+    fn staging_bytes(&self) -> u64 {
+        0
+    }
 }
 
 /// A run with no GPU: only the counts.
@@ -147,6 +153,10 @@ impl<'a> GpuSink<'a> {
 }
 
 impl Sink for GpuSink<'_> {
+    fn staging_bytes(&self) -> u64 {
+        self.gpu.staging_bytes()
+    }
+
     fn frame(
         &mut self,
         index: u32,
@@ -624,6 +634,10 @@ pub struct StreamReport {
     pub holes: Series,
     pub sizing: Sizing,
     pub timing: Option<Timing>,
+    /// What the resident memory was made of at its peak (#439). Set after the counts hash, like
+    /// `timing`, so that it is not part of the deterministic golden.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemoryBreakdown>,
 }
 
 impl StreamReport {
@@ -721,6 +735,11 @@ pub struct Streamer {
     frame: u32,
     counts: Tally,
     bands: Bands,
+    /// The World map (its memory is part of the breakdown).
+    map: std::sync::Arc<WorldMap>,
+    /// The largest resident set seen, and what it was made of then (#439).
+    resident_peak: Option<u64>,
+    breakdown: MemoryBreakdown,
 }
 
 /// The point 4 m above the ground, along the radial through `point`, as `store` reads the Planet.
@@ -850,6 +869,7 @@ impl Streamer {
             spawn,
             bands,
             start,
+            map,
             ..
         } = test_planet_with(relief, extra);
         let (ahead, _) = tangents(spawn.horizon_up);
@@ -885,6 +905,9 @@ impl Streamer {
             frame: 0,
             counts: Tally::default(),
             bands,
+            map,
+            resident_peak: None,
+            breakdown: MemoryBreakdown::default(),
         }
     }
 
@@ -945,12 +968,30 @@ impl Streamer {
             self.counts.first_drawn = Some(self.world.stats().level_bricks);
         }
         sink.frame(self.frame, camera, self.world.scene(), update.as_ref())?;
+        if (self.frame.is_multiple_of(5) || self.breakdown.parts_total_mib == 0.0)
+            && let Some(resident) = super::process::resident()
+        {
+            let before = self.resident_peak;
+            self.resident_peak = self.resident_peak.max(Some(resident.now));
+            if self.resident_peak != before || self.breakdown.parts_total_mib == 0.0 {
+                self.breakdown = MemoryBreakdown::measure(
+                    &self.world,
+                    self.map.memory_bytes(),
+                    sink.staging_bytes(),
+                    self.resident_peak,
+                    0,
+                );
+            }
+        }
         self.frame += 1;
         Ok(counts)
     }
 
     /// Runs the whole schedule, and reports.
-    pub fn run(mut self, sink: &mut dyn Sink) -> Result<StreamReport, Box<dyn Error>> {
+    pub fn run(
+        mut self,
+        sink: &mut dyn Sink,
+    ) -> Result<(StreamReport, MemoryBreakdown), Box<dyn Error>> {
         let first = self.path.camera_at(0, WALK_FRAMES);
         // The fill: still at the spawn, until nothing waits and the loader has nothing out.
         let mut fill_frames = 0;
@@ -1082,9 +1123,10 @@ impl Streamer {
             holes: counts.holes.clone(),
             sizing: Sizing::check(measured, &Constants::of_the_test_planet()),
             timing: None,
+            memory: None,
         };
         report.counts_hash = counts_hash(frames_hash, &report);
-        Ok(report)
+        Ok((report, self.breakdown))
     }
 }
 
@@ -1173,6 +1215,7 @@ pub fn counts() -> StreamReport {
     Streamer::new()
         .run(&mut NoGpu)
         .expect("the stepped run completes")
+        .0
 }
 
 /// [`counts`] with the bands' speed scale (ADR 0009, #168) off: the run as it was before it.
@@ -1180,7 +1223,10 @@ pub fn counts() -> StreamReport {
 pub fn counts_without_speed_scale() -> StreamReport {
     let streamer = Streamer::new();
     streamer.world.worker().speed_scale(false);
-    streamer.run(&mut NoGpu).expect("the stepped run completes")
+    streamer
+        .run(&mut NoGpu)
+        .expect("the stepped run completes")
+        .0
 }
 
 #[cfg(test)]
@@ -1260,7 +1306,8 @@ mod tests {
             let extra = planet_gen::cost::ExtraCost::new(micros);
             let report = Streamer::with_hooks(None, Some(extra.clone()))
                 .run(&mut NoGpu)
-                .expect("the stepped run completes");
+                .expect("the stepped run completes")
+                .0;
             assert_eq!(&report, self::report(), "{micros} µs a brick");
             assert_eq!(report.counts_hash, GOLDEN.trim());
             let stats = extra.stats();

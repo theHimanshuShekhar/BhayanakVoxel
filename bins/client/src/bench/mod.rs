@@ -22,6 +22,7 @@ mod ground;
 #[cfg(test)]
 mod landscape;
 pub(crate) mod lookdev;
+mod memory;
 pub(crate) mod path;
 mod process;
 pub(crate) mod realtime;
@@ -858,8 +859,9 @@ fn run_streaming(
     // A frame is drawn every frame in a measurement, and every tenth in a smoke test, where a
     // software driver takes long to draw one.
     let mut sink = stream::GpuSink::new(&mut gpu, if plan.patch { 10 } else { 1 });
-    let mut report = streamer.run(&mut sink)?;
+    let (mut report, memory) = streamer.run(&mut sink)?;
     report.timing = Some(sink.timing());
+    report.memory = Some(memory);
     Ok(report)
 }
 
@@ -1549,7 +1551,7 @@ fn print_real_time(r: &realtime::RealTimeReport) {
         }
         let t = &run.scene_thread;
         eprintln!(
-            "    scene thread: follow {:.0}, reband {:.0}, pack {:.0}, upload {:.0}, eviction {:.0}, coarse {:.0}, hole looks {:.0}, far ring {:.2} ms; scene used peak {:.0} MiB (reserved {:.0} MiB), store peak {} of {} bricks, resident peak {} MiB (whole process {} MiB); {} looks, {} holes in the run; {}",
+            "    scene thread: follow {:.0}, reband {:.0}, pack {:.0}, upload {:.0}, eviction {:.0}, coarse {:.0}, hole looks {:.0}, far ring {:.2} ms; scene used peak {:.0} MiB (reserved {:.0} MiB), store peak {} of {} bricks, resident peak {} MiB (whole process {} MiB, commit peak {} MiB); {} looks, {} holes in the run; {}",
             t.follow_ms,
             t.reband_ms,
             t.pack_ms,
@@ -1567,6 +1569,9 @@ fn print_real_time(r: &realtime::RealTimeReport) {
                 .map_or("n/a".to_string(), |m| format!("{m:.0}")),
             run.memory
                 .whole_process_peak_mib
+                .map_or("n/a".to_string(), |m| format!("{m:.0}")),
+            run.memory
+                .whole_process_commit_peak_mib
                 .map_or("n/a".to_string(), |m| format!("{m:.0}")),
             run.hole_looks,
             run.holes,
@@ -1596,6 +1601,7 @@ fn print_real_time(r: &realtime::RealTimeReport) {
         ("holes", g.holes),
         ("scene (MiB)", g.scene_mib),
         ("store (bricks)", g.store_bricks),
+        ("process RAM, low end (MiB)", g.process_ram_mib),
         ("soft-miss frames, flights", g.camera_soft_miss_frames),
         ("scene lag, flights (d0)", g.scene_lag_d0_max),
         ("spawn ring (s)", g.spawn_ring_s),
@@ -1613,6 +1619,12 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             } else {
                 ""
             }
+        );
+    }
+    if g.process_ram_target_mib.over() {
+        eprintln!(
+            "  warning: low-end process RAM peak {:.0} MiB is over the {:.0} MiB target (the gate is {:.0} MiB)",
+            g.process_ram_target_mib.worst, g.process_ram_target_mib.limit, g.process_ram_mib.limit
         );
     }
     if let Some(e) = &r.error {

@@ -64,7 +64,7 @@ prints the profile it runs with on its first line (`machine: ...`).
 | 6 | `loader::workers_for`, `GUARD_WORKERS` | `cores − 2`; the Guard's background share 2 workers whatever the workers | `workers_for` is `machine::loader_workers_for`, so a constrained profile gets 2 workers on 4 threads; the Guard's share is `max(2, workers / 3)` (`guard_share`) | 2 workers; the Guard has all but one when the queue is empty, one beside it | 30 workers on a 32-thread machine, 10 on the Guard beside the queue (was 2) |
 | 7 | **Not fixed:** `Selection::arrived` and `Scene::arrive`, the scene thread's tree update (`select.rs`, `rings.rs`) | 43 to 54 s of the shot fill's 92 to 131 s, on one core: `decide` for each brick that arrived and its children was 43 s of the 131 s of the full-size fill (2.8 million decisions, 15 µs) | **A parallel plan was tried (#269) and reverted: it did not help on the 4090 and cost the frame thread** (follow-up 1). #309: the source's answers are shared by every thread (`brick_store::Memoized`, below), 43% of the scene thread's source queries hit it and `decide` fell from 12.6 to 9.3 µs a call on the dev box | | follow-up 1 below |
 | 10 | The start of the load (`load`, `crust_around`, `Scene::pack_rings`' buffers, `BrickStore::build_lod`) | 1.77 to 1.88 s to control on the dev box (the spawn ring 0.85 to 0.93 s and 0.92 to 1.00 s of setup, on one thread): the ring's table grew a dozen times over its 1.1 million bricks, `build_lod(0)` collected 1.1 million keys to remake no level, and the scene's two buffers (813 MiB at full size) were written on one thread | **1.41 to 1.53 s** (the ring 0.81 to 0.90 s, the setup 0.60 to 0.63 s): the ring's store reserves room for what it found before inserting (about 0.1 s), `build_lod(0)` returns at once (80 ms), and the buffers are made in pieces of 1 MiB on `bulk_threads()` (`rings::extended`, 0.3 s; the threads run `worker_start`, so they stay under the frame thread; `make_room` uses it, and the frame thread's copy, `mirror`, is the code it was; **a buffer that grows now keeps the old one beside the new until it is copied, where `resize` could move it in place on Linux: about 400 MiB more at the peak of the load at full size**). The same words | the same pieces on 3 threads | the load's remaining serial setup is listed in follow-up 8 |
-| 8 | The LOD bias the client starts at, `bias_for` in `bins/client/src/main.rs` | 1.0 whatever the memory | 1.0 where the machine has the room (the peak is estimated as `MEMORY_FIXED` 830 MiB + `MEMORY_SCALED` 8030 MiB / bias², fitted to the 4090's measurements, and may be 90% of the memory: **9.7 GiB free**; the 4090's 18.7 GiB has the room); coarser in the square root of the shortfall, up to 3.0, below that. The tables (`room_for`, `budget_for`, `expected_words`) scale with `d0²`, so a larger bias is a smaller resident set. A multiple of 0.05. **The report says it** (`machine.profile.starting_bias`) and a full-size real-time run of the default profile that did not start at 1.0 has `starting_bias` in `gates.over`: the gates are budgeted for 1.0 | the low-end reference (5 GiB) gets **1.5** (estimated peak 4.3 GiB, 86% of it; it was 1.35 and peaked at 5228 MiB, over the 5 GiB, before the 4090 run recalibrated the estimate); never fails, never below the Guard and the ring | the ceiling is the default 1.0: spending spare memory and GPU on quality is #230's |
+| 8 | The LOD bias the client starts at, `bias_for` in `bins/client/src/main.rs` | 1.0 whatever the memory | 1.0 where the machine has the room (the peak is estimated as `MEMORY_FIXED` 3265 MiB + `MEMORY_SCALED` 4927 MiB / bias², and may be 90% of the memory; the fit holds 8192 MiB at bias 1.0, 90% of **9 GiB free**, so a median 16 GB PC with 9–11 GiB free starts at 1.0; the 4090's 18.7 GiB has the room). The two runs it is fitted to differ in more than the bias (hardware RT vs compute, 32 vs 4 threads, Plant levels 8 vs 2, cover density, site caches 146 vs 40/48 MiB), so the fit is an approximation: it keeps the measured low-end point (5455 MiB at 1.5) and the default's 9 GiB threshold rather than charging all of that difference to `1/bias²`. Coarser in the square root of the shortfall, up to 3.0, below that. The tables (`room_for`, `budget_for`, `expected_words`) scale with `d0²`, so a larger bias is a smaller resident set. A multiple of 0.05. **The report says it** (`machine.profile.starting_bias`) and a full-size real-time run of the default profile that did not start at 1.0 has `starting_bias` in `gates.over`: the gates are budgeted for 1.0. The store's budget keeps its measured 19.8 per `d0²` on every profile (#439): the low end's 8.53 M bricks at bias 1.5 scale to about 5.05 M at bias 1.95, under the 6.06 M limit (`19.8 × 1.1 × d0²`), so cutting it is not needed and would only coarsen. The site caches are a 128th of memory with floors and ceilings (`SiteBudget`); the loader queue cap was taken out of #439 (follow-up below) | the low-end reference (5 GiB) gets **1.95** (estimated peak 4561 MiB, 89% of its 5 GiB); never fails, never below the Guard and the ring | the ceiling is the default 1.0: spending spare memory and GPU on quality is #230's |
 | 9 | The constrained profile's ray queries, `request_gpu_for` in `crates/render/src/lib.rs` | the adapter's | `ray_queries = false` removes `EXPERIMENTAL_RAY_QUERY` from the requested features and the experimental opt-in from the device, as the compute setting does (#260), so the compute tracer runs on any machine. A hardware tracer that fails to build at start, or a device request that fails, falls back to compute or to fewer demands (#271) | the compute tracer | the adapter's |
 | 11 | The world map's plates and shape stages (#290), `world_map/plates.rs`, `landform.rs` | the old shape stage: **12.5 to 14 s in all** at 2048² on 8 threads (75 s of CPU, 540% of a core), **365 MiB** peak; 21 s, 70 s of CPU and 347 MiB on 4 pinned processors | **plates 10.7 s and shape 5.5 s, 25 to 27 s in all** on the shared dev box (136 to 165 s of CPU, 440 to 540% of a core; **788 MiB** peak: the stage's `Cell`s of 16-bit fields for 25 million texels). Every stage is in fixed pieces on `machine::par_*`, reduced in piece order; the same hash at 1, 4 and 8 threads. The sea early-outs to the sea-floor terms (the same heights). CPU adds up: 130 s of CPU over 4 processors is 33 s, and the low end took 36 to 37 s at 350% | **36 to 37 s, 350% of the 4 pinned processors, 787 MiB** (plates 16.6 to 17.3 s, shape 5.7 to 5.8 s): in the 5 GiB, and under the 2 minutes. Never fails | all threads, to the pieces |
 | 12 | The world map's stream-power erosion, lakes and routing (#291), `world_map/erosion.rs`, `routing.rs` | no such stage: **20.1 s** in all at 2048² on 8 threads (base `ac9a2c5`, generator 9), 788 MiB; 35.1 s on 4 pinned processors | **stream 2.4 s, lakes 0.3 s, drainage 0.7 s: 22.6 s in all** on 8 threads (167 s of CPU, 2 s of it system, 847 MiB; owner's coarse to fine, 17 + 3 steps, 2026-12-02), 37.8 s on 4 threads, 141.6 s on 1; amplify 20 on equal terms 30.6 s (stream 10.3 s, 224 s of CPU, 787 MiB). Every phase is in fixed pieces on `machine::par_*` or a `machine::Crew` that stays for the stage (the rounds of the levels), reduced in order, with integer heights and areas; the same hash at 1, 4 and 8 threads, and the map at 1, 2 and 64 threads with every round shared. **The stream stage scales 4.1 to 4.3 times** from 1 thread to 8 (round 1: 2.8; its 16.9 s of system time is 2.0 s now) and runs at 545 to 745% of 8 cores (round 1: 340 to 370%). Not cheap: area and solve scale 3.6 and 3.9 times (memory-bound rounds), follow-up 10 below | **56.6 s, 4 processors, never fails** | all threads, to the pieces |
@@ -965,14 +965,16 @@ Windows artifact: `client.exe --profile low-end bench --streaming --real-time`):
   the first frame (how many threads were at 100%, not Task Manager's total). Before this change the
   map's erosion and drainage ran at about one core for 16 s of the 24 on the dev box.
 - **`resident_peak_mib` on the low-end profile:** it must be at most 90% of the profile's 5 GiB
-  (4608 MiB). The 4090's first run of this PR (56a26fb) measured the memory model wrong: the
-  estimate was 7 GiB at bias 1.0 (the 6.66 GiB after the fill, #167, which is not the run's peak),
-  but the 4090 peaks at 8377 to 8850 MiB at 1.0 and the low-end run, at the 1.35 that the estimate
-  chose, peaked at 4941 to 5228 MiB, over its 5 GiB (the estimate said 3.9 GiB). The model is now
-  `MEMORY_FIXED` 830 MiB + `MEMORY_SCALED` 8030 MiB / bias², fitted to those two peaks (8850 at 1.0,
-  5228 at 1.35), and the starting bias is the least multiple of 0.05 that puts the estimate under
-  90% of the memory: **1.5 at 5 GiB, an estimated 4399 MiB (86%)**; 1.0 from about 9.7 GiB free (the
-  4090's 18.7 GiB). This run, at 1.5, checks it again. The report's `machine.profile` says the profile, the
+  (4608 MiB), and the #439 gate holds the whole process's peak (`whole_process_peak_mib`,
+  `process_ram`) to 5120 MiB (warning above 4608; a missing reading is over). The memory model is
+  `MEMORY_FIXED` 3265 MiB + `MEMORY_SCALED` 4927 MiB / bias²: it reproduces #380's low-end
+  5455 MiB at bias 1.5 (`3265 + 4927/2.25 = 5455`) and holds 8192 MiB at bias 1.0, 90% of 9 GiB
+  free, so a median 16 GB PC (9–11 GiB free) does not start coarser. The low-end reference
+  (5 GiB) gets **1.95**, estimated `3265 + 4927/1.95² = 4561 MiB` (89% of 5 GiB). The confound:
+  the two fitted runs differ in hardware RT vs compute, threads, Plant levels, cover density and
+  site caches; the 4090's next low-end run at 1.95 is the third point to refit on. The store keeps
+  its 19.8-per-d0² budget (the low end's 8.53 M bricks at 1.5 scale to about 5.05 M at 1.95,
+  under the 6.06 M limit). The report's `machine.profile` says the profile, the
   processors the run was pinned to, the memory found and the starting bias; the Windows memory read
   (`GlobalMemoryStatusEx`) is run by CI's `windows-tests` (the `machine` crate's, since #268's fix
   added `-p machine` to them) and by this run, and `machine: ...` on its first line says what it
@@ -985,6 +987,99 @@ Windows artifact: `client.exe --profile low-end bench --streaming --real-time`):
   workers, starting at 4 096. It should be faster on the 4090 (more threads) and is not measured
   there: the run compares it with `main`'s, and a rise is this change's.
 - **The ground cover (#273):** `scene_used_peak_mib` against the estimate in "Ground cover" (646 MiB with the trees; about 652 expected and 666 at the most, the limit 704), the bricks by level 0 to 2 against the trees-only run, and on `--profile low-end` (density 0.35) the cold fill and the stop after a flight against the figures above.
+
+## Process RAM breakdown (#439)
+
+The low-end profile's process peak was **5.45 GiB** on the 4090 run of #380's head (69bc874),
+against about 5 GiB free on the 8 GB reference (`docs/research/pc-hardware-2026-12-16.md` §10).
+The default profile peaked at 10.5 GiB. The real-time report's `memory.breakdown` now records what
+the **sampled** resident peak (`resident_peak_mib`, with the step in `resident_peak_in`) was made
+of, and the stepped mode's `streaming.memory` has the same block. `whole_process_commit_peak_mib`
+records committed memory (`PeakPagefileUsage` on Windows, `VmPeak` on Linux), and the OS peak has
+its step in `whole_process_peak_in`.
+
+**Local measurement** (dev box, shared with other jobs, release, lavapipe, `client --short
+--size 64x36 bench --streaming --no-convergence --no-fail`, under each profile; the stepped
+run is the test Planet, so the absolute figures are much smaller than the 4090's full-size run and
+does not exercise the full-size store bias or eviction; the "after" column is the same stepped
+test Planet with the gate/breakdown changes in; the box's free memory moved between runs):
+
+| Part (MiB) | Low end, before | Low end, after | Default, before | Default, after |
+|---|---|---|---|---|
+| brick store (index + mixed-brick heap) | 200.5 (117.9 + 82.5) | 200.5 (117.9 + 82.5) | 200.4 (118.0 + 82.4) | 200.5 (117.9 + 82.5) |
+| site cache: trees | 8.0 | 6.4 | 9.1 | 6.4 |
+| site cache: cover | 6.8 | 6.8 | 6.8 | 6.8 |
+| World map (texels + derived cache) | 6.0 + 0.1 | 6.0 + 0.1 | 6.0 + 0.1 | 6.0 + 0.1 |
+| loader queue + tables (peak jobs × 80 B) | 1.7 (7 835 × 80 B = 0.6) | 1.7 (7 835 × 80 B = 0.6) | 1.7 (7 835 × 80 B = 0.6) | 1.7 (7 835 × 80 B = 0.6) |
+| scene host copy (growth peak) | 8.5 (0.0) | 8.5 (0.0) | 8.5 (0.0) | 8.5 (0.0) |
+| scene thread (buffers + selection) | 12.1 (8.5 + 3.6) | 12.1 (8.5 + 3.6) | 12.2 (8.5 + 3.6) | 12.1 (8.5 + 3.6) |
+| upload staging | 12.0 | 12.0 | 12.0 | 12.0 |
+| parts total | 255.7 | 254.1 | 256.9 | 254.1 |
+| allocator, runtime, driver and rest (sampled resident peak less parts) | 413.9 | 396.6 | 426.2 | 406.5 |
+| sampled resident peak (`/proc/PID/status`) | 669.7 | 650.8 | 683.2 | 660.8 |
+
+The box is shared with other jobs, so its free memory moved between the runs; the stepped test
+Planet (a 256-texel map, a 64-Voxel `d0`) is far below the full-size store budget, and its loader
+queue peaked at 7 835 jobs. The stepped before/after table therefore shows the breakdown
+instrumentation and noise, not the full-size bias effect: that is the model's 5455 -> 4561 MiB at
+the low end (bias 1.95), and the 4090's `needs-stream-bench` run reports the measured full-size
+breakdown after. `#380`'s totals (5 455 MiB low end, 10 757 MiB default) are the "before" for the
+4090 run, since main's head did not have `memory.breakdown`.
+
+The `allocator_mib` share is the sampled resident peak minus the listed parts (the glibc/Windows
+allocator that retains freed pages, the runtime, the Vulkan driver's host mappings and, on
+lavapipe here, the render targets and device allocations, which count in the process on Linux: a
+lavapipe low-end read is about 1.1 to 1.5 GiB higher than a discrete GPU on Windows, which is what
+the 5120 gate is calibrated for). On the 4090's full-size run the same parts scale with the bias;
+the model's low-end point 5455 MiB at 1.5 includes this residual, and bias 1.95 brings the model
+to 4561 MiB while leaving the store budget at 19.8 and the default profile unchanged.
+
+**Budgets, all from `machine::profile()` with a floor and a ceiling, tested at both:**
+
+- **The brick store's budget** stays **19.8 per `d0²`** (the ceiling and the floor; #395 measured
+  8.53 M bricks at bias 1.5 = 18.1 per d0², and at bias 1.95 that scales to about 5.05 M, under
+  the limit `19.8 × 1.1 × d0² = 6.06 M`). Cutting it to 12.0 was below the low end's held store
+  and was removed in review.
+- **The site caches** (`SiteBudget::of`, `SiteBudget::of_layer`): a 128th of the memory, trees
+  from 32 to 512 MiB and cover from 48 to 512 MiB (existing; low end 40 + 48 MiB).
+- **The World map**: its texels (2048² now, 16 bytes a texel) and derived wet/river masks are fixed
+  by the generator and its hash (ADR 0003); there is no profile-derived budget to change the map
+  itself, and #417 will memory-map the 4096² cache. Its memory is reported (`world_map_mib`,
+  `world_map_cache_mib`) and is not gated.
+- **The scene tables and host copies** scale with `d0²` (through `bias_for`, itself from the
+  profile's memory; the low end now starts at 1.95).
+- **The loader queue** is reported (`loader_queue_peak_jobs × loader_job_bytes`) but has no cap in
+  this PR: a cap that dropped jobs caused a re-request loop on the serial scene thread and a serial
+  prune under the lock. The 4090's 1.13 M-job peak is 80 B × 1.13 M = **90.4 MiB** of jobs alone
+  (plus the queue's capacity and requested table the breakdown reports). **Follow-up:** admission
+  control in `Loader::request` (the rest stay wanted, no `unwant`/re-decide, prune off-lock in the
+  worker's `reordered` with fresh classes, ceiling above the default's 1.13 M), reconciled with
+  #440's new job order; recorded in the report as a dropped-jobs counter.
+
+**The gate:** `low_end_process_ram_mib = 5120.0` blocks a low-end run (`Profile::is_low_end`) when
+`whole_process_peak_mib` is over it; over 4608 MiB warns (`process_ram_target_mib`); a run whose
+system reports no peak counts as over; the sampled `resident_peak_mib` is reported beside it with
+`resident_peak_in` and `whole_process_peak_in`. Whether it blocks a merge is your call; this PR
+treats it as a blocking hard floor (graceful low end / no out-of-memory) and recommends yes.
+
+**Follow-ups (not cheap, with what is known):**
+
+- **Loader queue admission** (above): 1.13 M jobs peak, 80 B a job = 90.4 MiB raw, plus queue
+  capacity and requested table; no cap here; coordinate with #440's job order.
+- **World map memory**: 268 MiB (2048²) now; #417's memory-mapped 4096² cache is the fix for its
+  1.6 GB on disk/partial residency, not something this change can alter without changing the map
+  hash.
+- **Allocator residual**: the sampled resident peak less the parts is the largest share in the
+  local breakdown (~397–426 MiB on lavapipe, where render targets and device allocations are host
+  memory; the 4090's share is included in the refitted model). The report's `memory.breakdown` now
+  makes the 4090's exact share visible.
+- **Site-cache accounting**: `MemoryBreakdown::measure` takes the 64 site-cache shard locks and
+  walks their slot tables only when the sampled resident peak advances (at most every 30 frames);
+  it was not timed separately on the 4090. If it shows, move it to the scene thread's 250 ms
+  `Slow` sample.
+- **Refit the model on the 4090's bias-1.95 low-end run**: the current fit is between two
+  confounded runs; the third point (plus the default's 10 757 MiB at bias 1.0) will separate
+  the hardware/profile terms from `1/bias²`.
 
 ## Rules this file keeps
 
@@ -1014,7 +1109,7 @@ What the reach adds, `docs/water.md` "The bed within reach is drawn". The dev bo
 - **`gen_cost`**: `Planet::brick` and the generator's version are untouched, so the brick's cost is as before (the reach is asked by the loader's burial test and the renderer's classify, not by the generator). Not re-measured.
 - **The queries are memoised** (`Memoized`, 16 bits a slot now: solid, air, clear water, water within reach). The reach is asked **of every solid neighbour of every solid child** in the loader (`brick-store` `lod.rs`, `children_to_generate`: the neighbour's `water_in_reach` first, its `clear_water` only if that says yes) and of **all six faces** of every full brick in the selection (`render` `select.rs`, `classify`: `is_clear_water_in_reach`), not only of a full brick beside water. Per answer: a brick under the sea's surface band answers from the radii alone; a land brick runs `Near::build`, which for a brick far smaller than a texel over a texel the map's bit says has no lake or river near it (`wet_near`) returns `None` from one lookup. The memo keeps each answer for the next ask. The per-thread CPU below is the measure.
 - **Per-thread CPU** (`/proc/PID/task/*/stat`, sampled each second, the full-size no-GPU run `a_full_size_run_with_no_gpu`, release, 12 threads, memory pinned to 5300 MiB (`RUN 1` said 5.2 GiB to use both times), `BHAYANAK_WATER_TIER=none` against `ceiling`, one run each on a shared box): the ring loader's ten workers 839 s -> 822 s of CPU, the scene thread's `par_map` threads 261 s -> 217 s, total 1 112 s -> 1 047 s; load 2.1 s -> 1.9 s, level 0 under the camera 2.9 s -> 2.6 s, fill 125 s -> 81 s. **So the reach's cost is below this box's run-to-run spread** (the first `none` run, on a box with a load average of 60, got 3.9 GiB to use and 623 s / 213 s, so it is not comparable). The sampler misses threads that live under a second (the scoped threads of a `par_map`), so the scene figure is a floor for both runs; read the loader's, which is ten long-lived threads, and the totals.
-- **Not cheap, on the follow-up list (we decide):** the tier is read once at the Planet's build (a runtime change needs a restart; measured: nothing, it is a restart); the client waits for the renderer's own adapter flag (`Tracer::set_adapter_ray_queries`'s, `Renderer::rt_unavailable`) after the world map is made, so the wait is at most what the window takes beyond the map (0.8 s cached, 25 s built); I could not measure it here (no window or GPU on this box), the 4090's `load` line is the figure; the coarse mixed rock-and-water neighbour and the polar sea's ice edge are buried by the loader and the selection until 3b makes water see-through (`docs/water.md`); `reach_tests.rs`'s `air_below` filter on lake and river edge bricks hides bricks that `air_below` proves air but that read as water (an existing defect, not new); the 4090 numbers are the orchestrator's.
+- **Not cheap, on the follow-up list (we decide):** the tier is read once at the Planet's build (a runtime change needs a restart; measured: nothing, it is a restart); the client waits for the renderer's own adapter flag (`Tracer::set_adapter_ray_queries`'s, `Renderer::rt_unavailable`) after the world map is made, so the wait is at most what the window takes beyond the map (0.8 s cached, 25 s built); I could not measure it here (no window or GPU on this box), the 4090's `load` line is the figure; the coarse mixed rock-and-water neighbour and the polar sea's ice edge are buried by the loader and the selection until 3b makes water see-through (`docs/water.md`); the 4090 numbers are the orchestrator's.
 
 ## The moving surface (#368, water ticket 2)
 
@@ -1201,3 +1296,30 @@ One thread, `gen_cost --stride 4 --runs 3`, release, the 2048² map of the clien
 
 - **Follow-up (not cheap):** the floor-cap loop in `Near::shape` is quadratic in the channels that reach a point (each channel's floor checks every other channel; the stack holds 12 and `spill` the rest; the reviewer counted at most 4 channels a sample). The widened core and cover add a `smoothstep` per channel in the ground loop and per cap; a cull of channels that do not overlap or a precomputed order would take it linear, and is not done here. #334 item 4 (the river-sampling bricks' per-column evaluation, cull and `wet` bit) remains for later. The cliff test and the bounds proofs were run (12 295 profiles, 0 cliffs, 0 steps, 0 walls, 0 deep, no fall exemptions; bounds hold at levels 0 to 8 and over the hashed boxes); the hashes are the same at 1, 4 and all threads.
 
+## Edge lake and river water in `air_below` (#382)
+
+`Planet::air_below` takes its height from `ground_range_water` now and includes the lake's or
+river's water surface as well as the ground. A water surface can sit above the ground under it (and
+less than a Voxel above it at the edge), so the old ground-only bound proved some edge water bricks
+air, and the loader (`children_to_generate`) never made them. The water is included before any reach
+is added, so the bound stays conservative for the Plants, crystals and formations over it.
+
+- **Generator unchanged.** `Planet::brick`, the Voxels and `GENERATOR_VERSION` are untouched: no
+  `planet-gen` golden, map hash or side-table hash moved. `gen_cost` never calls `air_below`: the
+  cost is the same call, its `water` read (`Near::build` and `Near::bounds` were already asked by
+  `ground_range`), so it adds nothing against #247's 25–35 µs a generator brick.
+- **Loader counts.** Over 400 sampled test-Planet wet texels (200 lake, 200 river; 2 800 level-1 and
+  2 800 level-2 parents around the ground), the before had 36 of 4 556 clear-water bricks proved air
+  and kept 13 417 level-1 and 16 926 level-2 children; the head has 0 proved air and keeps 13 466
+  (+49, 0.37%) and 16 970 (+44, 0.26%). The stepped streaming run's counts are unchanged: its golden
+  hash (`bins/client/src/bench/streaming-counts.golden`, `3f4c45e21b26a201`) and the
+  speed-scale-off hash (`717c671a6bd17615`) both still pass. On the merged head (generator 23,
+  #416) the pinned drawn set beside a river moved with the edge bricks:
+  `streaming_tests::pinned_drawn_hash` River 2 m
+  17 529 770 235 660 245 081 -> 51 201 139 111 122 900 and 8 m
+  7 749 559 925 358 149 788 -> 16 324 207 758 576 580 613; the lake and sea sets did not move. So
+  the loader's extra bricks are a few water-edge bricks and no `needs-stream-bench` label is
+  needed.
+- **Determinism.** `air_below` is the same at 1, 4 and all threads near lakes and rivers
+  (`reach_tests::air_below_is_the_same_at_1_4_and_all_threads_near_water`), and the
+  world-map/generator thread-count tests are unchanged and green.

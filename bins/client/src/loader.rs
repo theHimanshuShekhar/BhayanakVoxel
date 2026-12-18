@@ -302,6 +302,24 @@ struct State {
     guard: VecDeque<GuardJob>,
     /// Jobs of the queue taken since the last cell of the Guard ([`GUARD_EVERY`]).
     since_guard: usize,
+    /// The most jobs the queue has held at once, with those in the outbox about to join it.
+    peak_queue: usize,
+}
+
+/// How much memory a loader's queue and tables take now, in bytes and counts. The queue is the
+/// biggest part: a [`Job`] is `job_bytes`, and `queue_peak_jobs` jobs were queued at the most.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LoaderMemory {
+    pub queue_jobs: usize,
+    pub queue_bytes: u64,
+    pub queue_peak_jobs: usize,
+    pub queue_peak_bytes: u64,
+    pub job_bytes: u64,
+    pub outbox_bytes: u64,
+    pub requested_bytes: u64,
+    pub cancelled_bytes: u64,
+    pub guard_bytes: u64,
+    pub total_bytes: u64,
 }
 
 /// One cell of the Guard to generate (#220).
@@ -634,6 +652,7 @@ impl Loader {
                 shutdown: false,
                 guard: VecDeque::new(),
                 since_guard: 0,
+                peak_queue: 0,
             }),
             workers,
             wake: Condvar::new(),
@@ -709,6 +728,54 @@ impl Loader {
             ),
             TableSize::list::<Job>("loader queue", state.queue.len(), state.queue.capacity()),
         ]
+    }
+
+    /// How much memory the loader's queue and tables take now, and the most jobs ever queued.
+    pub fn memory_bytes(&self) -> LoaderMemory {
+        let state = self.shared.lock();
+        let job_bytes = std::mem::size_of::<Job>() as u64;
+        let guard_job_bytes = std::mem::size_of::<GuardJob>() as u64;
+        let queue_bytes = state.queue.capacity() as u64 * job_bytes;
+        let outbox_bytes = self.outbox.capacity() as u64 * job_bytes;
+        let requested_bytes = TableSize::hash::<(Key, u64)>(
+            "loader requested",
+            self.requested.len(),
+            self.requested.capacity(),
+        )
+        .bytes as u64;
+        let cancelled_bytes = TableSize::hash::<u64>(
+            "loader cancelled",
+            state.cancelled.len(),
+            state.cancelled.capacity(),
+        )
+        .bytes as u64;
+        let guard_bytes = (state.guard.capacity() + self.guard_outbox.capacity()) as u64
+            * guard_job_bytes
+            + TableSize::hash::<BrickCoord>(
+                "loader guard asked",
+                self.guard_asked.len(),
+                self.guard_asked.capacity(),
+            )
+            .bytes as u64;
+        let total_bytes = queue_bytes
+            + outbox_bytes
+            + requested_bytes
+            + cancelled_bytes
+            + guard_bytes
+            + self.cancels.capacity() as u64 * std::mem::size_of::<u64>() as u64;
+        let peak_jobs = state.peak_queue;
+        LoaderMemory {
+            queue_jobs: state.queue.len(),
+            queue_bytes,
+            queue_peak_jobs: peak_jobs,
+            queue_peak_bytes: peak_jobs as u64 * job_bytes,
+            job_bytes,
+            outbox_bytes,
+            requested_bytes,
+            cancelled_bytes,
+            guard_bytes,
+            total_bytes,
+        }
     }
 
     /// Asks for the children of `keys`, the bricks that [`render::Scene::take_wanted`] says wait
@@ -841,11 +908,13 @@ impl Loader {
             cancelled.clear();
         }
         let pushed = !self.outbox.is_empty() || !self.guard_outbox.is_empty();
+        let queued_before = state.queue.len() + self.outbox.len();
         let synced = Instant::now();
         state
             .queue
             .extend(self.outbox.drain(..).map(|job| Job { synced, ..job }));
         state.guard.extend(self.guard_outbox.drain(..));
+        state.peak_queue = state.peak_queue.max(queued_before.max(state.queue.len()));
         drop(state);
         if pushed {
             self.shared.wake.notify_all();
@@ -1254,6 +1323,7 @@ mod tests {
             shutdown: false,
             guard: VecDeque::new(),
             since_guard: 0,
+            peak_queue: 0,
         };
         let order: Vec<i32> = state
             .queue

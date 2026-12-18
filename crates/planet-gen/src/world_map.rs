@@ -602,6 +602,20 @@ pub struct BuildTimes {
     pub threads: usize,
 }
 
+/// The memory a [`WorldMap`] takes, in bytes: the texels and the derived water bitmasks it keeps
+/// (its in-memory cache).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MapMemory {
+    pub texels: u64,
+    pub cache: u64,
+}
+
+impl MapMemory {
+    pub fn total(&self) -> u64 {
+        self.texels + self.cache
+    }
+}
+
 /// The world map of one seed. See the module documentation.
 pub struct WorldMap {
     /// Which map this is in the process (made when it is, and again when it is stretched), so
@@ -980,6 +994,16 @@ impl WorldMap {
     /// Texels along one face's edge.
     pub fn size(&self) -> u32 {
         self.size
+    }
+
+    /// The memory the map takes: its texels and the bitmasks derived from them (the wet and river
+    /// caches).
+    pub fn memory_bytes(&self) -> MapMemory {
+        MapMemory {
+            texels: (self.texels.capacity() * std::mem::size_of::<Texel>()) as u64,
+            cache: ((self.wet.capacity() + self.river.capacity()) * std::mem::size_of::<u64>())
+                as u64,
+        }
     }
 
     /// The coarse Climate grid baked with this map (#320, #321).

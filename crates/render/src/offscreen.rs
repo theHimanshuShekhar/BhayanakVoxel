@@ -911,6 +911,11 @@ impl Offscreen {
         self.tracer.scene_bytes()
     }
 
+    /// Bytes of staging memory the scene upload belt's chunks take now.
+    pub fn staging_bytes(&self) -> u64 {
+        self.tracer.staging_bytes()
+    }
+
     /// Bytes of the Planet written to the GPU so far, at the start and by each update.
     pub fn uploaded_bytes(&self) -> u64 {
         self.tracer.uploaded_bytes()

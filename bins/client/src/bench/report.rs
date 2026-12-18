@@ -242,7 +242,7 @@ use super::water::WaterReport;
 /// `constrained`), what pinning the process to its processors did (`pinning`, `pinned_cpus`), and
 /// the LOD bias the client started at (`starting_bias`, with the default's in `default_bias`). A
 /// full-size real-time run of the default profile that started at another bias (a machine with under
-/// 9.7 GiB free starts coarser) has `starting_bias` in `streaming_real_time.gates.over`. Nothing else is
+/// 9 GiB free starts coarser) has `starting_bias` in `streaming_real_time.gates.over`. Nothing else is
 /// changed.
 ///
 /// 39 (#309) adds `streaming_real_time.runs[].ground`: the Spawn's direction, face, texel, height,
@@ -287,12 +287,21 @@ use super::water::WaterReport;
 /// `cache_gain`, `half_over_quarter` and `auto` (the controller's run: `rung`, `rungs`, `budget_ms`,
 /// `settled_after_s`, `tier`, `clouds_pass`, `frame_p99_ms` and its status). Nothing else is changed.
 ///
-/// 45 (#430) adds to the real-time report's cold start `far_ring_within_1_s` and
+/// 45 (#439) adds the process-RAM breakdown: `streaming_real_time.runs[].memory.breakdown` (the
+/// brick store's index and mixed-brick heap, the trees' and cover's site caches, the World map and
+/// its derived cache, the loader's queue and tables, the frame thread's scene copy and its growth
+/// peak, the scene thread's buffers and selection, upload staging, the parts' total and what the
+/// allocator and rest hold beyond them), the stepped mode's `streaming.memory` (not in its counts
+/// hash), and the low-end process-RAM gate `low_end_process_ram_mib` (`process_ram` in
+/// `streaming_real_time.gates.over`, checked against `whole_process_peak_mib` on
+/// `Profile::is_low_end` runs only). Nothing else is changed.
+///
+/// 46 (#430) adds to the real-time report's cold start `far_ring_within_1_s` and
 /// `far_ring_within_2_s`: the seconds after control until every drawn brick still waiting for the
 /// loader whose box intersects the 1–5 km ring around the camera is drawn within 1 (and 2) levels
 /// of its band's level (null if it never fires). Recorded, not gated. Each scene thread block has
 /// `far_ring_ms`, the scene thread's time measuring it.
-pub const SCHEMA_VERSION: u32 = 45;
+pub const SCHEMA_VERSION: u32 = 46;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -835,7 +844,7 @@ mod tests {
                 "water"
             ]
         );
-        assert_eq!(json["schema_version"], 45);
+        assert_eq!(json["schema_version"], 46);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);

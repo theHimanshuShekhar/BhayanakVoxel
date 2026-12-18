@@ -44,11 +44,11 @@ use std::time::{Duration, Instant};
 
 use brick_store::{BrickCoord, BrickStore, Candidate, LodWork, TableSize, VOXELS_PER_METRE};
 use render::lod::{AHEAD, Bands, Class, LEVELS, SpeedScale, brick_distance};
-use render::{PatchCopy, RingPatch, RingsFull, Scene, SceneUpdate, UploadCost};
+use render::{PatchCopy, RingPatch, RingsFull, Scene, SceneMemory, SceneUpdate, UploadCost};
 use sim::SharedStore;
 
 use crate::clock::Clock;
-use crate::loader::{Arrival, Loader};
+use crate::loader::{Arrival, Loader, LoaderMemory};
 
 /// The time this thread spends taking in bricks before it looks at what the frame thread has
 /// asked of it (a new camera, an Edit) and publishes what it has done.
@@ -580,6 +580,12 @@ pub struct Slow {
     pub tables: Vec<TableSize>,
     /// Bytes of the scene's buffers that hold something (see [`Scene::used_bytes`]).
     pub used_bytes: u64,
+    /// Bytes the scene thread's scene holds on the host: its packed buffers and the selection.
+    pub scene_memory: SceneMemory,
+    /// Bytes the loader's queue and tables hold now, and the most jobs ever queued.
+    pub loader_memory: LoaderMemory,
+    /// Bytes the trees' and cover's site caches hold now.
+    pub site_memory: planet_gen::planet::SiteCacheMemory,
     /// The words of `brick_refs` and of `bricks` that the bricks drawn at each level take (see
     /// [`Scene::words_by_level`]), worked out only when the counts are asked for exactly (see
     /// [`SceneWorker::count_exactly`]), and then at every publish, so that they are of the scene
@@ -654,6 +660,9 @@ fn slow_of(scene: &Scene, loader: &Loader, exactly: bool) -> Arc<Slow> {
     Arc::new(Slow {
         tables,
         used_bytes: scene.used_bytes(),
+        scene_memory: scene.memory_bytes(),
+        loader_memory: loader.memory_bytes(),
+        site_memory: planet_gen::planet::site_cache_bytes(),
         words_by_level: if exactly {
             scene.words_by_level()
         } else {
@@ -3340,6 +3349,9 @@ impl Engine {
             self.slow = Arc::new(Slow {
                 tables: self.slow.tables.clone(),
                 used_bytes: self.slow.used_bytes,
+                scene_memory: self.slow.scene_memory,
+                loader_memory: self.slow.loader_memory,
+                site_memory: self.slow.site_memory,
                 words_by_level: self.scene.words_by_level(),
             });
         }

@@ -89,8 +89,8 @@ pub use trees::{
     COVER_UP_REACH, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TUFT,
     JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
     MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES,
-    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, UP_REACH as PLANT_UP_REACH,
-    WHITE_FLOWERS, WOOD, YELLOW_FLOWERS,
+    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, SiteCacheMemory,
+    UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, site_cache_bytes,
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
@@ -1792,13 +1792,13 @@ impl Planet {
 
     /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is air, for
     /// certain: it is wholly above the highest ground that its box is over (from the few texels of
-    /// the world map that the box is over, as [`Planet::solid_below`] has it), and the crystals on
-    /// it where there may be some, and above the sea.
-    /// Water and ice below sea level are solid, so the box must be out of the sea, and caves only
-    /// carve, so they do not matter. `false` means that it is not known, not that there is ground:
-    /// a coarse brick over a slope reads as air where the ground pokes up half a Voxel into it,
-    /// and this is `false` for it. Most bricks are decided by a distance or two: the sky high
-    /// above the ground by one.
+    /// the world map that the box is over, as [`Planet::solid_below`] has it) and the surface of
+    /// any lake or river water over it, and above the crystals on it where there may be some,
+    /// and above the sea. Water and ice below sea level are solid, so the box must be out of the
+    /// sea, and caves only carve, so they do not matter. `false` means that it is not known, not
+    /// that there is ground: a coarse brick over a slope reads as air where the ground pokes up
+    /// half a Voxel into it, and this is `false` for it. Most bricks are decided by a distance or
+    /// two: the sky high above the ground by one.
     pub fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
         let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
         let low = coord.0.map(|c| f64::from(c) * width);
@@ -1829,7 +1829,11 @@ impl Planet {
                     }
                 })
             });
-            let (_, highest) = self.ground_range(&corners, 1.0);
+            let river = Near::build(&self.map, &corners, 1.0);
+            let bounds = self.ground_range_water(&corners, 1.0, river.as_ref());
+            // A lake's or a river's surface can sit above the ground under it, so the highest
+            // surface under the brick is the higher of the ground and the water.
+            let highest = bounds.high.max(bounds.water);
             near >= self.shape.sea + highest + reach + SLACK
         };
         // An added Formation (#297, #302) stands up to the reach of the kinds that the map allows
@@ -3680,6 +3684,40 @@ mod tests {
         assert!(proven > 100, "{proven}");
     }
 
+    /// [`air_below_is_never_claimed_for_a_brick_with_ground_or_sea_under_it`] near the lakes and
+    /// rivers, where the lines almost never go: every brick `bricks_near_water` gives at levels 0
+    /// to 3 that `air_below` proves air is air all the way down (#382 review). About 95 s on this
+    /// box in release, under two minutes; the sampled sibling below is a quicker guard.
+    #[test]
+    fn air_below_is_never_claimed_for_a_brick_near_water() {
+        let mut proven = 0;
+        for level in 0..=3 {
+            for coord in river_tests::bricks_near_water(level, 4000, 2000 + level as i32) {
+                if planet().air_below(level, coord) {
+                    proven += 1;
+                    assert_air_under(level, coord);
+                }
+            }
+        }
+        assert!(proven > 100, "{proven}");
+    }
+
+    /// The sampled sibling of [`air_below_is_never_claimed_for_a_brick_near_water`]: a few bricks
+    /// near water at every level 0 to 3, a quick guard.
+    #[test]
+    fn air_below_is_never_claimed_for_a_sampled_brick_near_water() {
+        let mut proven = 0;
+        for level in 0..=3 {
+            for coord in river_tests::bricks_near_water(level, 120, 2200 + level as i32) {
+                if planet().air_below(level, coord) {
+                    proven += 1;
+                    assert_air_under(level, coord);
+                }
+            }
+        }
+        assert!(proven > 20, "{proven}");
+    }
+
     /// [`Planet::air_below`] as it was worked out with the reach of the crystals and of the Plants
     /// first, then the ground: the one answer that the faster order must give.
     fn air_below_by_the_reach_first(planet: &Planet, level: usize, coord: BrickCoord) -> bool {
@@ -3706,7 +3744,9 @@ mod tests {
                 }
             })
         });
-        let (_, highest) = planet.ground_range(&corners, 1.0);
+        let river = Near::build(&planet.map, &corners, 1.0);
+        let bounds = planet.ground_range_water(&corners, 1.0, river.as_ref());
+        let highest = bounds.high.max(bounds.water);
         near >= planet.shape.sea + highest + reach + SLACK
     }
 
