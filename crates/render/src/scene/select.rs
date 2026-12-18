@@ -1256,6 +1256,30 @@ impl Selection {
         ]
     }
 
+    /// Bytes the selection's tables and lists hold now: the reserved hash tables, the queue, and
+    /// the lists of hot, relook, backlog and fresh nodes.
+    pub fn memory_bytes(&self) -> u64 {
+        let tables: u64 = self
+            .table_sizes()
+            .into_iter()
+            .map(|table| table.bytes as u64)
+            .sum();
+        let queued: u64 = self
+            .queue
+            .values()
+            .map(|bucket| bucket.capacity() as u64 * std::mem::size_of::<(u64, Key)>() as u64)
+            .sum();
+        let lists = self.hot.capacity() * std::mem::size_of::<Hot>()
+            + self.relook.capacity() * std::mem::size_of::<Key>()
+            + self.backlog.capacity() * std::mem::size_of::<(u64, Key)>()
+            + self.fresh.capacity() * std::mem::size_of::<Key>()
+            + self.cancelled.capacity() * std::mem::size_of::<Key>()
+            + self.roots.capacity() * std::mem::size_of::<BrickCoord>()
+            + self.sweep.capacity() * std::mem::size_of::<Key>()
+            + self.since.capacity() * std::mem::size_of::<Key>();
+        tables + queued + lists as u64
+    }
+
     /// The bricks of [`Selection::take_wanted`] that are not wanted any more since this was last
     /// called, because the node was removed (merged into its parent, or buried) before its
     /// children arrived. Whatever is generating them can stop. A brick that is waiting again

@@ -668,7 +668,8 @@ impl Offscreen {
         sun
     }
 
-    /// Starts the upscaler's history over, and the Reference's image: the next frame is the first
+    /// Starts the upscaler's history over, the Reference's image and the cloud pass's frame-to-frame state
+    /// ([`crate::clouds::Clouds::reset`]): the next frame is the first
     /// of a view, whatever came before it.
     pub fn reset_accumulation(&mut self) {
         self.tracer.reset_accumulation();
@@ -908,6 +909,11 @@ impl Offscreen {
     /// Bytes of GPU memory that the Planet's bricks take.
     pub fn scene_bytes(&self) -> u64 {
         self.tracer.scene_bytes()
+    }
+
+    /// Bytes of staging memory the scene upload belt's chunks take now.
+    pub fn staging_bytes(&self) -> u64 {
+        self.tracer.staging_bytes()
     }
 
     /// Bytes of the Planet written to the GPU so far, at the start and by each update.

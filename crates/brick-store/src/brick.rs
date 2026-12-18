@@ -444,6 +444,19 @@ impl Brick {
         Brick(Repr::Solid(material))
     }
 
+    /// Bytes this brick holds on the heap, beyond its value in the store's table: a mixed brick's
+    /// `Box<Mixed>` and its palette and packed indices. A flag (`Air`, `Solid`) holds none.
+    pub fn heap_bytes(&self) -> u64 {
+        match &self.0 {
+            Repr::Air | Repr::Solid(_) => 0,
+            Repr::Mixed(mixed) => {
+                std::mem::size_of::<Mixed>() as u64
+                    + (mixed.palette.capacity() * std::mem::size_of::<Material>()) as u64
+                    + mixed.indices.capacity() as u64
+            }
+        }
+    }
+
     /// Makes a brick whose Voxels are the union of `masks`, each `material` for its mask, in one
     /// pass (the generator's occupied Voxels are collected as a mask per Material). Materials are
     /// kept in first-use order.
