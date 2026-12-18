@@ -1354,9 +1354,10 @@ other worktrees running, load 25 to 35 unless said); the 4090's runs are the orc
   formula's channel width at 50 and 200 km and a real stratum, Cave and Formation.
 - **The air scales with the radius** (`Atmosphere::at_radius` and `Tracer::set_planet_radius`):
   shell top, scale heights and ozone lengths scale with `r`, scattering and absorption inversely,
-  and the hero tint's haze by the inverse square root, so 50, 100 and 200 km keep the approved 320 km
-  sunset, halo and horizon haze. The tables are CPU-built per Planet (one-off when the scene is
-  set); `set_ground_level` remains for local test patches.
+  so sunset and halo keep their approved shape at 50, 100 and 200 km. The extra haze's density is
+  derived from its visibility, 1 km layer height and the ground radius (#422), so its horizon
+  half-fade is the same at every radius. The tables are CPU-built per Planet (one-off when the
+  scene is set); `set_ground_level` remains for local test patches.
 - **World-map cache:** files are named by seed and radius (`world-map-{seed}-{radius}.bin`) and the
   header's build key includes the generator, size and build parameters, so a 200 km run cannot
   overwrite the pinned 100 km map. `MOST_MAPS` still keeps the three most recently used files.

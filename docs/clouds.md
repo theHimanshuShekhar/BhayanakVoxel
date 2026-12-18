@@ -3,7 +3,7 @@
 This is where the wayfinder map "Clouds and Weather" ([#316](https://github.com/theHimanshuShekhar/BhayanakVoxel/issues/316)) ends. It gathers the owner's decisions from #316's children into one buildable spec. The rendering decision is also [ADR 0013](adr/0013-clouds-are-a-shared-model-both-views-read.md). The ordered build slices are in "The build slices" below. It changes only by PR.
 
 - **Vocabulary:** [`CONTEXT.md`](../CONTEXT.md). Weather, Cloud, Weather system, Weather map, Climate grid, Season, Year and Weather override are defined there (#326), and the World clock and Climate entries changed with them. "World" and "map" are on the Avoid list: this spec says Planet, and "world map" only for the 245 m texel map.
-- **Architecture decisions:** ADR 0003 (determinism), ADR 0005 (the Reference view's contract, which has a Clouds row in its features table and in its ledger), ADR 0008 (the 320 km Planet and its world map) and ADR 0013 (clouds).
+- **Architecture decisions:** ADR 0003 (determinism), ADR 0005 (the Reference view's contract, which has a Clouds row in its features table and in its ledger), ADR 0008 (the 320 km Planet and its world map), ADR 0015 (the 100 km home Planet and the 50–200 km radii, #397) and ADR 0013 (clouds).
 - **Whole-machine rules:** `AGENTS.md`, "Use the whole machine" (#264), and [`perf/resource-audit.md`](perf/resource-audit.md).
 - **Where each decision came from:** every number below names its ticket. Where a later ticket changed an earlier one, the later one wins, and "Where the tickets disagree" lists those places. The research (#317, #318), the cloud board (#319) and the cost spike (#323) live on throwaway branches that never merge: `research/clouds-rendering` (549058d), `research/weather-from-climate` (00eb2f4), `prototype/cloud-board` (3a9e6c0) and `spike/clouds-323` (3789ac9, draft PR #327).
 
@@ -44,11 +44,11 @@ The Planet gets a sky that changes: soft, lit Clouds you can fly through, rain, 
 
 ### Size and time
 
-The Planet is 2,011 km around, and an Earth cyclone is 1,000–3,000 km, so the systems are shrunk (#318, #320). The 30-minute day is 48× Earth's, so the time is compressed too.
+The home Planet is 628 km around (2,011 km before #397; scaled with the radius), and an Earth cyclone is 1,000–3,000 km, so the systems are shrunk (#318, #320). The 30-minute day is 48× Earth's, so the time is compressed too.
 
 | System | Speed-up | Size | Life |
 |---|---|---|---|
-| Fronts and lows | 48× | about 50–150 km (shrunk by the radius ratio); rain bands at least a few km wide | an Earth front of 3–5 days lasts 90–150 minutes at 48× (#318); it crosses a place in about an hour (#320) |
+| Fronts and lows | 48× | about 50–150 km at 320 km (16–47 km at home, shrunk by the radius ratio); rain bands at least a few km wide | an Earth front of 3–5 days lasts 90–150 minutes at 48× (#318); it crosses a place in about an hour (#320) |
 | Storm cells | about 8× | their real 5–10 km | about 5–8 minutes |
 
 - **Sun-driven Weather** (afternoon cumulus, dawn fog) follows the time of day, so it compresses for free.
@@ -221,7 +221,7 @@ The sea's Weather follows the Climate, like the land:
 
 ### Cloud shadows and sky light
 
-- **A Beer shadow map** from the key light (the sun or the Moon, following `KEY_FADE`). It stores front depth, mean extinction and maximum optical depth, in **cascades** that widen toward the horizon of the 320 km Planet. Both views read it, and plateaus get their sweeping shadows (#321).
+- **A Beer shadow map** from the key light (the sun or the Moon, following `KEY_FADE`). It stores front depth, mean extinction and maximum optical depth, in **cascades** that widen toward the horizon of the Planet (sized at 320 km, scaled with the radius since #397). Both views read it, and plateaus get their sweeping shadows (#321).
 - **Its fill scrolls with the camera and is spread over frames on every machine,** never filled at once (#324). The worst full fill was 0.44 ms on the 4090 and about 5 ms on a GTX 1650 (estimated).
 - **Sky light under clouds:**
   - Clouds are rendered **over black into the sun-free sky table** (Frostbite's recipe). Overcast days are soft, and the Reference's sky sampling picks the clouds up with no new code.
@@ -240,7 +240,7 @@ The sea's Weather follows the Climate, like the land:
 
 ### Orbit and Zoom
 
-- **The 3D march** uses steps that grow with distance and skips the cloud layer below the horizon. The spike's steps were 12 m plus 0.016 × the distance, never over 300 m. On the 320 km Planet a limb ray crosses 36–72 km of the cloud layer (#317).
+- **The 3D march** uses steps that grow with distance and skips the cloud layer below the horizon. The spike's steps were 12 m plus 0.016 × the distance, never over 300 m. On the 320 km Planet a limb ray crosses 36–72 km of the cloud layer (#317; the layer scales with the radius).
 - **The stand-in:** beyond a distance, the march fades into a **column-integrated impostor**. Its optical depth through the layer comes from the Weather fields, lit like cloud tops with the key light. The cloud layer sits inside the limb glow.
 - **Where it sits:** it takes over from **16 km, moving down to 8 km** when the machine is short of time (#324, #331). Every distance from 8 km stayed within 0.004 mean absolute error of the dense march at the six keyframes, and the 8 km stand-in cut the cloud passes by 34% on the default profile and 60% on the low-end (#323). Zoom crosses the fade smoothly.
 - **Tests on the orbit path** use a fixed exposure and no bloom, because auto-exposure adapts over seconds and made each configuration inherit the last one's exposure in the spike (#323, #324).

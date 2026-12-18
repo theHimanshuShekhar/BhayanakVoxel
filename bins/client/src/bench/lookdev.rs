@@ -30,6 +30,7 @@ mod finder;
 mod run;
 // The record of which generator and Planet the places are for is read by the tests that say when
 // they have moved, and by nothing else.
+mod haze;
 #[cfg_attr(not(test), allow(dead_code))]
 mod shots;
 mod stamps;

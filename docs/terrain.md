@@ -796,12 +796,14 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   are needed, no more. A smaller Planet uses the same levels or fewer; the 512² map build at 50, 100
   and 200 km takes 7.36, 6.62 and 6.99 s on 12 threads (table in `docs/measurements.md`).
 - **The air scales with the Planet.** `Atmosphere::at_radius` scales the shell's top and scale
-  heights, the ozone layer and the scattering coefficients inversely, and the tint's haze by the
-  inverse root of the radius, so the halo from orbit, sunset reddening and horizon haze stay the
-  approved 320 km look from 50 to 200 km. `Tracer::set_planet_radius` (used by the client,
-  benches, look-dev and the frame flythrough) sets the air's ground sphere with the Planet's;
-  `set_ground_level` remains the local ground height for test patches. Atmosphere goldens were
-  regenerated; the sunset reddening tests are back to the 2.0× and 1.5× bounds.
+  heights, the ozone layer and the scattering coefficients inversely, so the halo from orbit and
+  sunset reddening stay the approved look from 50 to 200 km. The extra haze is #422's picked D
+  layer, whose density is derived from its ground visibility, 1 km layer height and the Planet's
+  radius, so its 18 km midday ground half-fade is the same at every radius. `Tracer::set_planet_radius`
+  (used by the client, benches, look-dev and the frame flythrough) sets the air's ground sphere
+  with the Planet's; `set_ground_level` remains the local ground height for test patches.
+  Atmosphere goldens were regenerated; the sunset reddening tests are back to the 2.0× and 1.5×
+  bounds.
 - **The terrain look board (#397 review) and the chosen scaling.** Before the choice the
   dev-only `BHAYANAK_TERRAIN_LOOK` switch rendered variants A–D and main's 320 km reference; it has
   been removed and **variant C is the generator's only look**. On the pinned seed's 512² map:
