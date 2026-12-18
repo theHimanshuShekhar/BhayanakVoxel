@@ -8,19 +8,23 @@
 //!   and the giants). It is `sqrt(r / 100 km)` clamped to `[0.75, 1.35]`, so a 50 km Planet's
 //!   continents are 0.75 times the 100 km ones (and the feature sphere and its plate count fall
 //!   until the clamp), and a 200 km Planet's are 1.35 times (and it has more plates).
-//! * **`height`** scales the relief the shape model makes, in metres: peaks and trenches. It is the
-//!   three-quarter power of `r / 100 km` (`sqrt * root4`), clamped to `[0.60, 1.15]`: a 50 km
-//!   Planet's summit is about 6.5 km and its trench about 3 km, while a 200 km one's reaches the
-//!   map's 8 km peak and 4 km trench sooner. The clamps keep the 12 km column the rest of the
-//!   generator is built around.
+//! * **`height`** scales the relief the shape model makes, in metres: peaks and trenches. It is
+//!   `clamp((r / 100 km)^0.75, 0.60, 1.15) * sqrt(r / 320 km)`: the old three-quarter-power curve
+//!   times the square root of the radius relative to the 320 km model the landform was tuned on.
+//!   This is the #397 review's board variant C, picked so the home 100 km terrain sits halfway
+//!   between the first cut and the 320 km tuning: on the pinned 512² map its median slope is 0.099,
+//!   3.8% of the land is steeper than 0.6 and the highest peak is 4.1 km, against the first cut's
+//!   0.182 / 11.9% / 7.3 km and the 320 km reference's 0.054 / 2.0% / 7.3 km. The clamps keep the
+//!   12 km column the rest of the generator is built around.
 //! * **`climate`** scales the latitude of the Climate's bands (the temperature, the wind bands and
 //!   the rain zones), as `sine * climate` clamped to the sphere: the fourth root of `r / 100 km`,
 //!   clamped to `[0.90, 1.10]`. A 50 km Planet's bands reach less far poleward (milder poles, wider
 //!   tropics in latitude), and a 200 km one's reach further.
 //!
 //! Everything that is not here stays metric: trees, caves, strata, river widths, Formations and
-//! the detail are in metres at every radius (ADR 0015). At the home radius 100 km all three scales
-//! are exactly 1, so the home Planet is the generator's reference layout.
+//! the detail are in metres at every radius (ADR 0015). At the home radius 100 km `horizontal`
+//! and `climate` are exactly 1 and `height` is `sqrt(100 / 320) = 0.559`; the landform model itself
+//! still runs on the tuned 320 km sphere, as it did before ADR 0015, while the relief is lower.
 //!
 //! The landform model's constants are tuned on a sphere of [`MODEL_RADIUS_KM`] (the old 320 km
 //! Planet): the model is run at a feature radius `MODEL_RADIUS_KM * (r / 100 km) / horizontal`,
@@ -54,49 +58,6 @@ pub const HEIGHT_CLAMP: (f64, f64) = (0.60, 1.15);
 /// The clamp on [`Scaling::climate`].
 pub const CLIMATE_CLAMP: (f64, f64) = (0.90, 1.10);
 
-/// The environment variable that selects a development terrain look (#397 review's A-D board):
-/// unset or `A` is the shipping look, `B` scales the heights to the 320 km median slope, `C`
-/// scales them by `sqrt(r / 320 km)`, `D` keeps the relief features' widths in metres and `REF320`
-/// is main's 320 km reference model. Not a shipped setting and not a default.
-pub const LOOK_ENV: &str = "BHAYANAK_TERRAIN_LOOK";
-
-/// The terrain look variants the board compares (`LOOK_ENV`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TerrainLook {
-    A,
-    B,
-    C,
-    D,
-    Ref320,
-}
-
-impl TerrainLook {
-    pub fn key(self) -> u8 {
-        match self {
-            TerrainLook::A => 0,
-            TerrainLook::B => 1,
-            TerrainLook::C => 2,
-            TerrainLook::D => 3,
-            TerrainLook::Ref320 => 4,
-        }
-    }
-}
-
-/// The dev-only terrain look selected by [`LOOK_ENV`] (A when unset).
-pub fn terrain_look() -> TerrainLook {
-    match std::env::var(LOOK_ENV).ok().as_deref() {
-        Some("B") | Some("b") => TerrainLook::B,
-        Some("C") | Some("c") => TerrainLook::C,
-        Some("D") | Some("d") => TerrainLook::D,
-        Some("REF320") | Some("ref320") => TerrainLook::Ref320,
-        _ => TerrainLook::A,
-    }
-}
-
-/// The height multiplier variant B uses at the home radius, tuned so the 100 km map's median
-/// slope matches the 320 km tuning's (see the PR's board).
-pub const B_HEIGHT_MULTIPLIER: f64 = 0.3007;
-
 /// The radius's scales for the three big features. See the module documentation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scaling {
@@ -126,23 +87,11 @@ impl Scaling {
                 climate: 1.0,
             };
         }
-        let look = terrain_look();
-        if look == TerrainLook::Ref320 {
-            return Scaling {
-                horizontal: 1.0,
-                height: 1.0,
-                climate: 1.0,
-            };
-        }
         let ratio = radius_km / HOME_RADIUS_KM;
         let root2 = ratio.max(0.0).sqrt();
         let root4 = root2.sqrt();
-        let mut height = (root2 * root4).clamp(HEIGHT_CLAMP.0, HEIGHT_CLAMP.1);
-        match look {
-            TerrainLook::B => height *= B_HEIGHT_MULTIPLIER,
-            TerrainLook::C => height *= (radius_km / MODEL_RADIUS_KM).max(0.0).sqrt(),
-            _ => {}
-        }
+        let height = (root2 * root4).clamp(HEIGHT_CLAMP.0, HEIGHT_CLAMP.1)
+            * (radius_km / MODEL_RADIUS_KM).max(0.0).sqrt();
         Scaling {
             horizontal: root2.clamp(HORIZONTAL_CLAMP.0, HORIZONTAL_CLAMP.1),
             height,
@@ -159,21 +108,7 @@ impl Scaling {
         if radius_km < f64::from(MIN_RADIUS_KM) {
             return radius_km;
         }
-        if terrain_look() == TerrainLook::Ref320 {
-            return radius_km;
-        }
         MODEL_RADIUS_KM * (radius_km / HOME_RADIUS_KM) / self.horizontal
-    }
-
-    /// The radius in km the relief features (ranges, hills, canyons, valleys, plateaus and the
-    /// giants) work in: [`Scaling::feature_radius_km`], but variant D keeps their widths in
-    /// metres by running them on the Planet's own radius (#397 review).
-    pub fn relief_radius_km(&self, radius_km: f64) -> f64 {
-        if terrain_look() == TerrainLook::D {
-            radius_km
-        } else {
-            self.feature_radius_km(radius_km)
-        }
     }
 }
 

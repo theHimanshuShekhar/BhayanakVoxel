@@ -1,7 +1,7 @@
 //! Finds a ground-level view of the highest range on the dev board's map: prints
 //! `lat lon bearing pitch` for `client lookdev --at ... --look ...`.
 //!
-//! `BHAYANAK_TERRAIN_LOOK=A|B|C|D|REF320 RADIUS_KM=100 cargo run --release -p planet-gen --example range_view`
+//! `RADIUS_KM=100 cargo run --release -p planet-gen --example range_view`
 
 // The board's viewing direction is a development coordinate, not generator output.
 #![allow(clippy::disallowed_methods)]

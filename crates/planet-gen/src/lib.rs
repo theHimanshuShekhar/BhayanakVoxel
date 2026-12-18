@@ -64,12 +64,13 @@ pub use caves::Tube;
 /// 21 gives a coarse exposed sea-surface Voxel the sea's surface Material, ice on a polar sea and
 /// water elsewhere (#392), instead of sparse ice specks where its middle landed within 60 cm of
 /// sea level; level 0 is unchanged.
-/// 24 shrinks the home Planet to 100 km in radius and draws a radius of 50 to 200 km with the seed
+/// 25 shrinks the home Planet to 100 km in radius and draws a radius of 50 to 200 km with the seed
 /// (#397): continents, peak height and the Climate's latitude bands scale gently with the radius,
-/// clamped, while trees, Caves, strata, river widths and Formations stay metric. 24 is
-/// provisional: the generator PRs open beside it (#413's Biome warp, #415's Spawn rule and #416's
-/// rivers) are renumbered past it when they merge first.
-pub const GENERATOR_VERSION: u32 = 24;
+/// and the relief height takes the #397 review's chosen look C (`sqrt(r / 320 km)` on the height
+/// curve), while trees, Caves, strata, river widths and Formations stay metric. 25 is
+/// provisional: the generator PRs open beside it (#413's Biome warp, #415's Spawn rule, #416's
+/// rivers and #426's crown gaps) are renumbered past it when they merge first.
+pub const GENERATOR_VERSION: u32 = 25;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

@@ -685,19 +685,21 @@ dev box, Ryzen 7 5700G, 16 GB, unless the row says low-end; the 4090's own numbe
 
 `world_map::scaling::Scaling`: at radius `u = r_km / 100`,
 `horizontal = clamp(sqrt(u), 0.75, 1.35)` (the landform model's km sizes; feature sphere 320 km at
-100 km), `height = clamp(u^0.75, 0.60, 1.15)` (peaks and trenches), `climate = clamp(u^0.25, 0.90,
-1.10)` (the sine of latitude the Climate's bands read). All three are 1 at the home 100 km radius and the identity below 50 km (the 40 km
-test fixture is main's ground). The curves and clamps are drawn in
-`docs/perf/397/radius-curves.png`.
+100 km), `height = clamp(u^0.75, 0.60, 1.15) * sqrt(r / 320 km)` (peaks and trenches; the chosen
+variant C) and `climate = clamp(u^0.25, 0.90, 1.10)` (the sine of latitude the Climate's bands
+read). At the home 100 km radius `horizontal` and `climate` are 1 and `height` is 0.559; all three
+are the identity below 50 km (the 40 km test fixture is main's ground). The board's slope numbers
+for C are median 0.0994, 3.76% steeper than 0.6 and peak 4 119 m on the pinned 512² map; the
+curves and clamps in `docs/perf/397/radius-curves.png` predate the C height multiplier (the formula above is the shipped height curve).
 
 Measured on the pinned seed `3030886828` on 512² maps (land masses of at least 1.5% of the Planet's
 area; climate band means of sea-level temperature):
 
 | radius | ocean | continents | largest mass | summit | trench | pole band (0.9–1.0) | 0.65 band |
 |---|---|---|---|---|---|---|---|
-| 50 km | 56.0% | 3 | 40.8% | 5 690 m | −2 242 m | −7.5 °C | 14.5 °C |
-| 100 km | 56.7% | 6 | 29.0% | 7 284 m | −3 944 m | −22.3 °C | 11.1 °C |
-| 200 km | 57.6% | 8 | 19.2% | 7 794 m | −3 955 m | −30.1 °C | 7.8 °C |
+| 50 km | 55.7% | 3 | 40.6% | 2 310 m | −886 m | −7.5 °C | 14.5 °C |
+| 100 km | 56.4% | 6 | 28.9% | 4 119 m | −2 204 m | −22.3 °C | 11.1 °C |
+| 200 km | 57.3% | 8 | 19.2% | 7 760 m | −3 408 m | −30.1 °C | 7.8 °C |
 
 At 100 km the three seeds the continent tests hold (`3030886828`, `7`, `123456789`, 1024² maps)
 have 4–8 continents of at least 1.5% of the area and the largest at most 44% of the land; the
@@ -732,8 +734,8 @@ another on the shared box (load about 30), same seed `0xB4A7A9AC`:
 | 100 km | 6.62 s | 2.18 s | 0.90 s | 1.97 s | 73 MiB |
 | 200 km | 6.99 s | 2.69 s | 0.77 s | 1.61 s | 74 MiB |
 
-The 512² map is the radius-table size; its content hashes after the review round are 50 km
-`0xeac7ef2bb2d743bc`, 100 km `0xb0ec98f310636959` and 200 km `0x6bfdf8770c383dee`. The 2048² maps
+The 512² map is the radius-table size; its content hashes with the chosen variant C are 50 km
+`0xdfc6828f4be34580`, 100 km `0xdb6570f67e352849` and 200 km `0x90d05f85d7fae959`. The 2048² maps
 are made by `client map-build` and read from the cache at launch, each keyed by seed and radius.
 
 **The Spawn** is main's search until #415 (#296, the Spawn valley) merges, as the #397 review

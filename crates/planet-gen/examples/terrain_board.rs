@@ -1,8 +1,8 @@
-//! The dev-only terrain look board's numbers (#397 review): builds the pinned seed's 512² map at
-//! the radius and look variant in the environment and prints the land slope distribution, the
-//! highest peak and the Spawn's latitude and longitude, for the board's images.
+//! The terrain look board's numbers (#397 review): builds the pinned seed's 512² map at the
+//! shipped scaling for a radius and prints the land slope distribution, the highest peak and the
+//! Spawn's latitude and longitude.
 //!
-//! `BHAYANAK_TERRAIN_LOOK=A|B|C|D|REF320 cargo run --release -p planet-gen --example terrain_board -- [RADIUS_KM]`
+//! `cargo run --release -p planet-gen --example terrain_board -- [RADIUS_KM] [MAP_SIZE]`
 
 // The board's lat/lon readout is a development coordinate, not generator output.
 #![allow(clippy::disallowed_methods)]
@@ -44,6 +44,7 @@ fn main() {
     slopes.sort_by(f64::total_cmp);
     let median = slopes[slopes.len() / 2];
     let steep = slopes.iter().filter(|&&s| s > 0.6).count() as f64 / slopes.len() as f64;
+    let hash = map.content_hash();
     let planet = Planet::new(map);
     let spawn = planet.spawn(100);
     let len = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
@@ -52,8 +53,7 @@ fn main() {
     let lon = up[2].atan2(up[0]).to_degrees();
     let peak_m = f64::from(peak) / f64::from(ELEVATION_UNITS_PER_METRE);
     println!(
-        "look {:?} radius {km} km size {size}: median slope {median:.4}, over 0.6 {:.2}%, peak {peak_m:.0} m, spawn lat {lat:.6}, lon {lon:.6}",
-        scaling::terrain_look(),
+        "radius {km} km size {size}: hash {hash:#018x}, median slope {median:.4}, over 0.6 {:.2}%, peak {peak_m:.0} m, spawn lat {lat:.6}, lon {lon:.6}",
         100.0 * steep
     );
 }

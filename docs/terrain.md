@@ -713,17 +713,21 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   client, before or after a tool subcommand) set either alone, and the in-game Planet panel shows
   the drawn pair and makes another Planet from entered values. The seed and radius are printed on
   launch (`planet: seed 0x…, radius … km`) so a fresh draw can be repeated with the flags.
-- **The three radius curves and clamps** (`world_map/scaling.rs`). At the 100 km home radius all
-  three are exactly 1, so the home layout is the tuned one; below 50 km they are the identity and
-  the landform model runs on the Planet's own radius, so the 40 km test fixture is main's ground
-  untouched. Let `u = radius_km / 100`:
+- **The three radius curves and clamps** (`world_map/scaling.rs`). Below 50 km they are the
+  identity and the landform model runs on the Planet's own radius, so the 40 km test fixture is
+  main's ground untouched. At the home 100 km radius `horizontal` and `climate` are exactly 1 and
+  `height` is `sqrt(100 / 320) = 0.559`. Let `u = radius_km / 100`:
   - **continents** `horizontal = clamp(sqrt(u), 0.75, 1.35)`: the landform model runs on the old
     320 km model sphere scaled by `u / horizontal` (`feature_radius_km`), so every km in its plates,
     noises, coasts and giants becomes `(100/320) * horizontal` km on the real sphere. 50 km runs
     the model on a 213 km sphere (16 plates, ~4 continents); 200 km on a 474 km sphere (79 plates,
     ~18 continents).
-  - **peaks and trenches** `height = clamp(u^0.75, 0.60, 1.15)` (`sqrt * fourth root`), scaling the
-    shape model's relief in metres before normalise.
+  - **peaks and trenches** `height = clamp(u^0.75, 0.60, 1.15) * sqrt(r / 320 km)` (`sqrt * fourth
+    root`, then the square root of the radius over the 320 km model sphere): 0.237 at 50 km,
+    0.559 at 100 km and 0.909 at 200 km. This is the #397 review's **variant C**, chosen on
+    2026-12-18: the board's slope and peak numbers below make it the halfway look that keeps
+    relief while bringing the home ground close to the 320 km tuning; the A/B/D/REF320 switch was
+    removed and C is the only shipped look.
   - **Climate latitude bands** `climate = clamp(u^0.25, 0.90, 1.10)` (the fourth root): the sine
     of latitude read by the temperature, wind and rain zones is multiplied by it and clamped to the
     sphere.
@@ -733,12 +737,12 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
 
   | radius | ocean | continents | largest mass | summit | trench | pole band | 0.65 band |
   |---|---|---|---|---|---|---|---|
-  | 50 km | 56.0% | 3 | 40.8% | 5 690 m | −2 242 m | −7.5 °C | 14.5 °C |
-  | 100 km | 56.7% | 6 | 29.0% | 7 284 m | −3 944 m | −22.3 °C | 11.1 °C |
-  | 200 km | 57.6% | 8 | 19.2% | 7 794 m | −3 955 m | −30.1 °C | 7.8 °C |
+  | 50 km | 55.7% | 3 | 40.6% | 2 310 m | −886 m | −7.5 °C | 14.5 °C |
+  | 100 km | 56.4% | 6 | 28.9% | 4 119 m | −2 204 m | −22.3 °C | 11.1 °C |
+  | 200 km | 57.3% | 8 | 19.2% | 7 760 m | −3 408 m | −30.1 °C | 7.8 °C |
 
   The continents, the largest mass's share, the summit and trench and the climate bands all move
-  with the radius inside the clamps. (At 50 km the largest mass is 40.8% of the land; the 100 km
+  with the radius inside the clamps. (At 50 km the largest mass is 40.6% of the land; the 100 km
   three-seed tests below hold 4..=8 continents and the largest at most 44%.)
 - **Small features stay metric.** Trees (at most 42 m high, 12.5 m wide), Caves (tubes at most
   3.6 m in radius, 300 m deep), strata (48 m thick), river widths and Formations keep their metres
@@ -774,22 +778,30 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   benches, look-dev and the frame flythrough) sets the air's ground sphere with the Planet's;
   `set_ground_level` remains the local ground height for test patches. Atmosphere goldens were
   regenerated; the sunset reddening tests are back to the 2.0× and 1.5× bounds.
-- **The terrain look board (#397 review):** behind the dev-only `BHAYANAK_TERRAIN_LOOK`
-  environment variable (default A; the cache key includes it) the landform has variants A (as now,
-  heights unchanged), B (heights scaled by 0.3007 to match the 320 km median slope), C (heights ×
-  sqrt(r/320 km)), D (heights unchanged and relief features run at the Planet's own radius, so
-  their widths stay metric) and REF320 (main's 320 km reference). The board, its singles and the
-  slope numbers are under `docs/pr/425/`.
+- **The terrain look board (#397 review) and the chosen scaling.** Before the choice the
+  dev-only `BHAYANAK_TERRAIN_LOOK` switch rendered variants A–D and main's 320 km reference; it has
+  been removed and **variant C is the generator's only look**. On the pinned seed's 512² map:
+  A (heights unchanged) median slope 0.1817, 11.89% steeper than 0.6, peak 7 284 m; B (×0.3007)
+  0.0538 / 0.92% / 2 265 m; C (×sqrt(r / 320 km)) 0.0994 / 3.76% / 4 119 m; D (heights unchanged,
+  relief widths metric) 0.1793 / 14.19% / 6 455 m; main 320 km 0.0535 / 2.01% / 7 284 m. C is
+  halfway between the first cut and the 320 km tuning: it keeps peaks above 4 km without B's
+  flattening, and its slopes are near main's. The board and its singles are under `docs/pr/425/`
+  (rendered before the switch was removed; its C column is the shipped look).
 - **The world-map cache file is keyed by seed and radius** (`world-map-{seed}-{radius}.bin`), so a
   200 km run cannot overwrite the pinned 100 km map; the header's build key also includes the
   generator, map size and build params.
-- **Generator version 24 (provisional; the generator PRs open beside it are #413, #415 and #416,
-  which renumber it if they merge first).** Goldens were regenerated on purpose: the world map
-  hashes at the test radius (now main's), home 100 km, 50 and 200 km; the Planet, coarse and
-  region goldens now include the core edge, coast, deep sea floor, cave chambers, Biome border
-  and coarse river and lake water; the plant and cover goldens follow the metric river rule; the
-  look-dev shots and sites; the client landscape goldens and render goldens. `docs/terrain.md` and
-  `docs/measurements.md` record the numbers.
+- **Generator version 25 (provisional; the generator PRs open beside it are #413, #415, #416 and
+  #426, which renumber it if they merge first).** Goldens and determinism hashes were re-recorded
+  for variant C: `world_map.rs`'s `HASHES` at home 100 km, 50 km and 200 km (the 40 km test
+  entries are unchanged); `tests/golden.rs`'s `WORLD_MAP_HASH`, `SPAWN_BITS`, `REGION_GROUND` and
+  `REGION_HASH`, `PLANET_GOLDEN`, `COARSE_GOLDEN`, `CAVES_BOXES`/`CAVES_GOLDEN`,
+  `CRYSTAL_BOXES`/`CRYSTALS_GOLDEN`/`CRYSTAL_BRICKS`,
+  `PLANT_BOXES`/`PLANTS_GOLDEN`/`PLANT_BRICKS` and
+  `COVER_BOXES`/`COVER_GOLDEN`/`COVER_BRICKS`, with `golden_generator_version` 25; the look-dev
+  `shots.rs` and `lookdev-sites.toml` places; and the 512² content hashes in
+  `docs/measurements.md`. The 50/100/200 km radius-table bounds in `tests/landscape.rs` and the
+  snowline map-wide share are updated for C. The 40 km test fixture's goldens and the render and
+  client image goldens did not change (identity below 50 km).
 
 ## The terrain wave: a finer map, Provinces, strata, ice and gullies (2026-12-16, ADR 0016)
 

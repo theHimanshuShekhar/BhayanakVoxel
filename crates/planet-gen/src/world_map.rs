@@ -1943,9 +1943,6 @@ pub const WALL_REACH_M: f64 = 2_454.369_019_289_480_5;
 /// The wall reach in texels on a map of `radius_voxels` and `size` (#397): [`WALL_REACH_M`]
 /// over the map's nominal texel chord, rounded, at least one.
 pub fn wall_reach(radius_voxels: i32, size: u32) -> usize {
-    if scaling::terrain_look() == scaling::TerrainLook::Ref320 {
-        return 10;
-    }
     let chord_m = f64::from(radius_voxels) / brick_store::VOXELS_PER_METRE
         * std::f64::consts::FRAC_PI_2
         / f64::from(size);
@@ -2162,9 +2159,9 @@ mod tests {
         (SEED, 128, TEST_RADIUS, 0x3f29_3e7b_cf84_612c),
         (SEED, 256, TEST_RADIUS, 0xfa51_a459_2f50_9a77),
         (7, 100, TEST_RADIUS, 0xf858_c4a0_6ec6_2c30),
-        (SEED, 100, WORLD_RADIUS, 0x737e_b1ec_c9e1_688e),
-        (7, 64, WORLD_RADIUS / 2, 0xc4ae_e6bd_e564_a103),
-        (SEED, 64, 2 * WORLD_RADIUS, 0x8587_b664_c9cd_c459),
+        (SEED, 100, WORLD_RADIUS, 0x6eb9_fd3a_f6c9_3f65),
+        (7, 64, WORLD_RADIUS / 2, 0x8c5b_331d_34dd_793f),
+        (SEED, 64, 2 * WORLD_RADIUS, 0x8cad_a6e1_8b9d_baea),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are

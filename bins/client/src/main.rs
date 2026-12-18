@@ -108,13 +108,9 @@ impl PlanetFlags {
                         planet_gen::world_map::MAX_RADIUS_KM,
                     );
                     if !(lo..=hi).contains(&km) {
-                        let reference = std::env::var(planet_gen::world_map::scaling::LOOK_ENV)
-                            .is_ok_and(|v| v.eq_ignore_ascii_case("REF320"));
-                        if !(reference && km == 320) {
-                            return Err(format!(
-                                "--radius-km {km} is outside the 50 to 200 km a Planet can be"
-                            ));
-                        }
+                        return Err(format!(
+                            "--radius-km {km} is outside the 50 to 200 km a Planet can be"
+                        ));
                     }
                     flags.radius_km = Some(km);
                 }

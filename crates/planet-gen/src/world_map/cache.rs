@@ -135,7 +135,7 @@ pub fn path_in(dir: &Path, seed: u64, radius: i32) -> PathBuf {
 /// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 18] = [
+    let numbers: [u64; 17] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
         landform::OCEAN_SHARE.to_bits(),
@@ -156,8 +156,6 @@ pub fn params_hash() -> u64 {
         crate::biomes::choice_key(),
         // #383: the preset of the relief's drama and every number of it.
         drama::key(),
-        // #397 review: the dev-only terrain look variant, so its maps do not use the shipping keys.
-        u64::from(scaling::terrain_look().key()),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }

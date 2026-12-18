@@ -140,30 +140,14 @@ pub(crate) fn width(d: u8, area_km2: f64) -> f64 {
     WIDTH_PER_SQRT_KM2 * area_km2.sqrt() * whole * ROOT[usize::from(d % 32)]
 }
 
-/// The reference 320 km model's own texel threshold and width, for the dev board's REF320
-/// reference (not the shipping metric rule).
-const REFERENCE_THRESHOLD: u8 = 112;
-const REFERENCE_WIDTH: f64 = 0.45;
-
-/// [`threshold_code`] for a map of `radius_voxels` and `size`, or the reference's fixed texel
-/// threshold for the dev-only REF320 model.
+/// [`threshold_code`] for a map of `radius_voxels` and `size`.
 pub(crate) fn threshold_for(radius_voxels: i32, size: u32) -> u8 {
-    if crate::world_map::scaling::terrain_look() == crate::world_map::scaling::TerrainLook::Ref320 {
-        REFERENCE_THRESHOLD
-    } else {
-        threshold_code(mean_texel_area_km2(radius_voxels, size))
-    }
+    threshold_code(mean_texel_area_km2(radius_voxels, size))
 }
 
-/// [`width`] for a map of `radius_voxels` and `size`, or the reference's texel width for the
-/// dev-only REF320 model.
+/// [`width`] for a map of `radius_voxels` and `size`.
 pub(crate) fn width_for(radius_voxels: i32, size: u32, d: u8) -> f64 {
-    if crate::world_map::scaling::terrain_look() == crate::world_map::scaling::TerrainLook::Ref320 {
-        let whole = f64::from(1u32 << (d / 32));
-        REFERENCE_WIDTH * whole * ROOT[usize::from(d % 32)]
-    } else {
-        width(d, mean_texel_area_km2(radius_voxels, size))
-    }
+    width(d, mean_texel_area_km2(radius_voxels, size))
 }
 
 /// How deep the water is in the middle of a river of half-width `hw` metres: about twice the

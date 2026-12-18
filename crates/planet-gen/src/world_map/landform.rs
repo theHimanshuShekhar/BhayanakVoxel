@@ -353,10 +353,6 @@ struct Model {
     /// The feature radius: the physical radius divided by [`super::Scaling::horizontal`], so the
     /// model's km sizes scale gently with the Planet's radius (#397).
     radius_km: f64,
-    /// The radius the relief features (ranges, hills, canyons, valleys, plateaus and giants) work
-    /// in: the feature radius, except variant D puts it on the Planet's own radius so their
-    /// widths stay metric (#397 review).
-    relief_radius_km: f64,
     /// The relief's scale ([`super::Scaling::height`]): peaks and trenches in metres.
     height_scale: f64,
     threads: usize,
@@ -372,14 +368,9 @@ impl Model {
         (scale(up, self.radius_km), up)
     }
 
-    fn relief_point(&self, up: [f64; 3]) -> [f64; 3] {
-        scale(up, self.relief_radius_km)
-    }
-
     fn cell(&self, index: usize) -> Cell {
         let n = &self.noises;
         let (p, up) = self.place(index);
-        let rp = self.relief_point(up);
         let out: PlateOut = self.plates.at(n.plates.apply(p, up));
         let q = n.coast.apply(p, up);
         let wander = n.coast_noise.at(q);
@@ -389,7 +380,7 @@ impl Model {
                 .min(1.0);
         let chains = smoothstep(0.78, 0.93, line) * smoothstep(-0.25, 0.08, n.arc_mask.at(p));
         let patch = smoothstep(-0.12, 0.2, n.arc_patch.at(p));
-        let u = n.upland.apply(rp, up);
+        let u = n.upland.apply(p, up);
         Cell {
             coast: (f64::from(out.coast) * COAST_SCALE).round() as i16,
             wander: signed16(wander),
@@ -556,7 +547,7 @@ fn shape(model: &Model, giants: &Giants, f: &Fields, p: [f64; 3], up: [f64; 3]) 
     let ridge_value = n.ridges.value(p, up);
     let rid = pow_1_25(((ridge_value + 1.2) / 1.4).clamp(0.0, 1.0));
     let amp = n.amplitude.eval(&[e]).min(CREST_CAP);
-    let giant_weight = giants.near(up, model.relief_radius_km) * f.range.sqrt().min(1.0);
+    let giant_weight = giants.near(up, model.radius_km) * f.range.sqrt().min(1.0);
     let giant = GIANT_HEIGHT * giant_weight * (0.15 + 0.85 * rid) * smoothstep(0.0, 0.08, c);
     let crest = mt * amp * (0.06 + 0.94 * rid) + giant;
     // A plateau: a raised tableland with a steep rim and terraces.
@@ -630,14 +621,12 @@ pub fn build(seed: u64, size: u32, radius_voxels: i32, threads: usize) -> (Landf
     let radius_km = f64::from(radius_voxels) / brick_store::VOXELS_PER_METRE / 1000.0;
     let scaling = super::Scaling::for_radius_km(radius_km);
     let feature_radius = scaling.feature_radius_km(radius_km);
-    let relief_radius = scaling.relief_radius_km(radius_km);
     let started = Instant::now();
     let noises = Noises::new(seed);
     let plates = Plates::new(seed, feature_radius, &noises.plates, threads);
     let model = Model {
         size,
         radius_km: feature_radius,
-        relief_radius_km: relief_radius,
         height_scale: scaling.height,
         threads,
         noises,
@@ -692,9 +681,8 @@ pub fn build(seed: u64, size: u32, radius_voxels: i32, threads: usize) -> (Landf
     let giants = find_giants(&model, &cells, &ranks);
     let mut shaped = vec![Shaped::default(); count];
     par_fill(&mut shaped, PIECE, threads, |index| {
-        let (_, up) = model.place(index);
-        let rp = model.relief_point(up);
-        shape(&model, &giants, &ranks.fields(&cells[index]), rp, up)
+        let (p, up) = model.place(index);
+        shape(&model, &giants, &ranks.fields(&cells[index]), p, up)
     });
     drop(cells);
     let shape_took = shape_started.elapsed();
