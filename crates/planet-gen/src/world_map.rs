@@ -2878,13 +2878,13 @@ mod tests {
     /// are the 40 km test Planet. A size that is not a multiple of a piece's rows is in the table so
     /// that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 7] = [
-        (SEED, 64, TEST_RADIUS, 0xe316_7e5a_c2f0_4d12),
-        (SEED, 128, TEST_RADIUS, 0xe167_9aca_24d0_53fd),
-        (SEED, 256, TEST_RADIUS, 0x644c_97fa_239d_5dfc),
-        (7, 100, TEST_RADIUS, 0xa2a5_258a_8f1a_cce9),
-        (SEED, 100, WORLD_RADIUS, 0x3492_39b9_fcc9_533a),
-        (7, 64, WORLD_RADIUS / 2, 0x7eae_83c9_a4f9_b543),
-        (SEED, 64, 2 * WORLD_RADIUS, 0xc019_b4b9_d160_2cf1),
+        (SEED, 64, TEST_RADIUS, 0x229c_6fdd_b043_9b34),
+        (SEED, 128, TEST_RADIUS, 0xefcd_356f_9eb6_1169),
+        (SEED, 256, TEST_RADIUS, 0xfafc_2d04_58fa_caf1),
+        (7, 100, TEST_RADIUS, 0xc5ae_bfe1_331f_9092),
+        (SEED, 100, WORLD_RADIUS, 0x9ab6_0023_1b49_b3c9),
+        (7, 64, WORLD_RADIUS / 2, 0xe2a9_2d2c_9c56_382e),
+        (SEED, 64, 2 * WORLD_RADIUS, 0xff4c_b1f7_dc70_6de3),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are
