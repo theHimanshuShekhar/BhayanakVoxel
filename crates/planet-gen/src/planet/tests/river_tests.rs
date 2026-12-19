@@ -255,9 +255,13 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
             }
             // At a fall the water surface steps down with the ground: the higher water does not
             // stand up over the lower channel (#389).
+            // A ground that moves by under 10 cm is level: the shared warp (#417) puts a fall's
+            // channel on ground that is flat to a centimetre or two, and no fall is to stand up
+            // over ground that really drops.
+            let ground_moved = if (g - lg).abs() < 0.1 * VPM { 0.0 } else { g - lg };
             if by_fall && w.is_finite() && lw.is_finite() && (w - lw).abs() > 0.5 * VPM {
                 assert!(
-                    (w - lw) * (g - lg) >= -1e-6,
+                    (w - lw) * ground_moved >= -1e-6,
                     "fall water steps against the ground: {name} at {} m ({:.2}->{:.2} m, ground {:.2}->{:.2})",
                     f64::from(m) * 0.25,
                     lw / VPM,

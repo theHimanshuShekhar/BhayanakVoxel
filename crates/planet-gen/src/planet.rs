@@ -3435,7 +3435,8 @@ mod tests {
         // Voxels are wider than the country that the line goes down: beyond it, the Voxel at
         // the top is another biome's (the first Meadow and the first Snowy plains of the test map, where the choice
         // weighs the moisture at 0.3 and has a snowline, #293's review, are in smaller country:
-        // 8 and 6 levels, they were 9 and 9).
+        // 5 and 6 levels; they were 9 and 9, and the Meadow's 8 before #417's Provinces moved the first Meadow
+        // texel into smaller country).
         let flat = |t: &Texel| t.rough < 100;
         let temperate =
             find(|t| t.biome == named("Meadow") && (120..240).contains(&t.elevation) && flat(t));
@@ -3449,7 +3450,7 @@ mod tests {
         let desert = find(|t| low(t, "Desert dunes"));
         let savanna = find(|t| low(t, "Savanna"));
         for (direction, top, levels) in [
-            (temperate, GRASSY_SOIL, 8),
+            (temperate, GRASSY_SOIL, 5),
             (snow, SNOW, 6),
             (desert, SAND, 7),
             (savanna, Material(21), 6),
@@ -3571,7 +3572,7 @@ mod tests {
         let d = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
         let coord = along(d, planet().sea_radius()).brick();
         let brick = planet().brick(coord);
-        assert_eq!(brick.content_hash(), 0x2bd1_4dd7_24cc_c13d);
+        assert_eq!(brick.content_hash(), 0xc0dc_476b_5a1d_1ee9);
     }
 
     /// The Material of the topmost solid Voxel around sea level along `direction`, at `level`.
