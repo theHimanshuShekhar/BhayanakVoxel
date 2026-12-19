@@ -310,6 +310,9 @@ pub(super) struct Rings {
     reported: Lengths,
     /// The most words a buffer may have (see [`Scene::set_buffer_limit`]).
     limit_words: usize,
+    /// Whether the last update packed only the records of drawn bricks whose levels too coarse
+    /// changed with their waiting membership.
+    last_only_recounted: bool,
 }
 
 /// The room [`Scene::reserve`] was asked to make in the selection, and the bands' `d0` it was for.
@@ -892,6 +895,7 @@ impl Scene {
                 rebuilt: None,
                 reported: Lengths::default(),
                 limit_words: usize::MAX,
+                last_only_recounted: false,
             }),
             ..Scene::default()
         }
@@ -1322,6 +1326,7 @@ impl Scene {
         };
         // A camera that has gone far has most of the bricks to change, which patching does
         // slower than making the scene again: past about two d0 (measured on the test Planet).
+        rings.last_only_recounted = false;
         let bands = rings.selection.bands();
         let from = rings.selection.camera();
         let jumped = (0..3)
@@ -1347,9 +1352,10 @@ impl Scene {
         camera: [f64; 3],
         bands: Bands,
     ) -> Result<Option<SceneUpdate>, RingsFull> {
-        if self.rings.is_none() {
+        let Some(rings) = &mut self.rings else {
             return Ok(None);
-        }
+        };
+        rings.last_only_recounted = false;
         self.rebuilt_at(store, camera, bands, Rebuild::Jump)
             .map(Some)
     }
@@ -1382,13 +1388,18 @@ impl Scene {
                         .iter()
                         .chain(&diff.removed)
                         .copied()
-                        .chain(recounted),
+                        .chain(recounted.iter().copied()),
                 ),
             )
             .map(|patch| {
                 let nothing = patch.words() == 0 && !patch.levels;
                 (!nothing).then_some(patch)
             });
+        let packed = matches!(&attempt, Ok(Some(_)));
+        if let Some(rings) = self.rings.as_mut() {
+            rings.last_only_recounted =
+                packed && diff.added.is_empty() && diff.removed.is_empty() && !recounted.is_empty();
+        }
         attempt.map(|patch| patch.map(SceneUpdate::Rings))
     }
 
@@ -1431,6 +1442,13 @@ impl Scene {
         self.rings
             .as_ref()
             .map_or(0, |r| r.selection.waiting() + r.selection.relooking())
+    }
+
+    /// Whether the last update this scene returned changed only the levels too coarse recorded
+    /// for drawn bricks whose waiting membership changed (#432), not which bricks are drawn.
+    #[doc(hidden)]
+    pub fn last_update_only_recounted(&self) -> bool {
+        self.rings.as_ref().is_some_and(|r| r.last_only_recounted)
     }
 
     /// Whether the selection has a brick to look at again that no camera move will bring (see
