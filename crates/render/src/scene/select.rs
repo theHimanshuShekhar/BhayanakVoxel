@@ -4862,6 +4862,49 @@ mod tests {
             })
             .expect("the test map has the water");
         let d = map.texel_direction(texel.0, texel.1, texel.2);
+        // The shared map warp (#417) moves the ground up to 403 m from where the texel is: a
+        // direction near `d`, in steps of 20 m, whose warped place has the water.
+        let wet = |dir: [f64; 3]| {
+            let t = map.warped_texel(dir);
+            match water {
+                Water::Lake => t.lake != NO_LAKE && t.elevation >= 0,
+                Water::River => t.drainage >= 112 && t.receiver != NO_RECEIVER,
+            }
+        };
+        let d = {
+            let helper = if d[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+            let cross = |a: [f64; 3], b: [f64; 3]| {
+                [
+                    a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0],
+                ]
+            };
+            let norm = |v: [f64; 3]| {
+                let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                v.map(|c| c / n)
+            };
+            let ahead = norm(cross(d, helper));
+            let aside = cross(d, ahead);
+            let step = 20.0 * f64::from(brick_store::VOXELS_PER_METRE) / planet.sea_radius();
+            // The lowest ground of the direction that the warp puts in this texel: the channel's.
+            let mut found: Option<(f64, [f64; 3])> = None;
+            for i in -30i32..=30 {
+                for j in -30i32..=30 {
+                    let dir = norm(std::array::from_fn(|a| {
+                        d[a] + (ahead[a] * f64::from(i) + aside[a] * f64::from(j)) * step
+                    }));
+                    if map.warped_locate(dir) != texel || !wet(dir) {
+                        continue;
+                    }
+                    let ground = planet.ground_height(dir);
+                    if found.is_none_or(|(low, _)| ground < low) {
+                        found = Some((ground, dir));
+                    }
+                }
+            }
+            found.expect("the warped map has the water near its texel").1
+        };
         let radius = planet.sea_radius() + planet.ground_height(d) + 40.0;
         let camera = d.map(|c| c * radius);
         let mut store = BrickStore::new();

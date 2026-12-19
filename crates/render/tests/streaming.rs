@@ -676,12 +676,13 @@ fn with_the_camera_still_the_loader_fills_the_bands_and_then_has_nothing_to_do()
     assert!(generated > 1000, "{generated}");
     // The bands that filled in draw about what a scene made whole draws: a few more, where the
     // hysteresis keeps a brick as it was, and where a brick's neighbours were not all there when
-    // it was looked at.
+    // it was looked at. (Up to 14 in 10 since #417: the ground is more broken, and the far levels
+    // keep 30% over at level 10 and 10% over at level 9, against 5% at the middle levels.)
     let fresh = Scene::rings(&oracle_store(), camera.position, bands(), bound()).unwrap();
     for l in 0..13 {
         let (got, whole) = (scene.level_bricks(l), fresh.level_bricks(l));
         assert!(
-            got * 10 <= whole * 12 + 20 && got * 10 + 200 >= whole * 8,
+            got * 10 <= whole * 14 + 20 && got * 10 + 200 >= whole * 8,
             "level {l}: {got} bricks drawn, {whole} in a scene made whole"
         );
     }
