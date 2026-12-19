@@ -118,6 +118,8 @@ struct CloudU {
 
 const PI = 3.14159265358979;
 const NO_DEPTH = 1.0e9;
+// The depth at which a cumulus's cauliflower erosion saturates (see `layer_ext`).
+const FINE_BITE = 0.50;
 
 // Counters (see clouds.rs `Counters`): kept only when the flag says, for the bench's diagnostic
 // frames, which are not timed.
@@ -359,16 +361,14 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool, soft:
     if l.kind < 0.5 {
         // Cumulus: a flat base and rounded puffy body, its sides and top shaped by two scales of
         // billows (broad and cauliflower) whose size grows with the cloud's core (`size`). Both
-        // scales bulge out less than they erode in (the positive lobes are gated by `gate` near the
-        // weather contour so a peak cannot stand out as a lone ball), the edge threshold has a
+        // scales are eroded harder than the lobes bulge (the positive lobes are gated by `gate` near
+        // the weather contour so a peak cannot stand out as a lone ball), the edge threshold has a
         // small floor (-0.03) to suppress tiny peaks, and `thr` closes the top before the layer's
-        // bounds. The broad scale erodes at full gain (the deep bays of the sides); the cauliflower
-        // erodes at a quarter of its lobe gain (`0.375` against `0.9`): its cells are only 130 to
-        // 250 m across, and at full gain they cut narrow tunnels and thin skins through a billow,
-        // which read as dark hollows with holes in them (#452); the lobes still bulge as they did
-        // (the gains are folded into the same multiplies, so no extra arithmetic). The weather
-        // field's height term above makes the footprint vary in 3D instead of extruding vertically;
-        // the wider soft ramp (`ext_soft`) keeps the light march smooth.
+        // bounds. The cauliflower's erosion saturates (`FINE_BITE`): its cells are only 130 to 250 m
+        // across, and a deep bay of one cut a pit with a thin skin over it, which read as a dark hollow
+        // inside a lit billow (#452); a shallow crease is cut as deep as ever, so the silhouette stays
+        // crisp. The weather field's height term above makes the footprint vary in 3D instead of
+        // extruding vertically; the wider soft ramp (`ext_soft`) keeps the light march smooth.
         if core_raw <= 0.0 {
             return 0.0;
         }
@@ -376,12 +376,16 @@ fn layer_ext(p: vec3<f32>, r: f32, dir: vec3<f32>, l: Layer, detail: bool, soft:
         let big = puff_raw(pk, cell * 1.50, vec3<f32>(0.0));
         let fine = puff_raw(pk, cell * 0.34, vec3<f32>(0.13, 0.57, 0.29));
         let gate = smoothstep(0.03, 0.14, core_raw);
-        let billow = (select(big, big * gate * 0.8, big > 0.0) * 1.8
-            + select(fine * 0.375, fine * gate * 0.9, fine > 0.0)) * size;
         let h2 = hf * hf;
         let h3 = h2 * hf;
         let h4 = h2 * h2;
         let thr = 0.03 + 0.35 * hf + 1.32 * h3 + 0.66 * h4;
+        // The cauliflower erodes at full gain but saturates: a shallow crease is cut as deep as it is,
+        // a deep one stops at `FINE_BITE` so it cannot become a pit.
+        let fine_v = min(fine, 0.0) * 1.5 * size;
+        let fine_lo = fine_v / (1.0 - fine_v / FINE_BITE);
+        let billow = select(big, big * gate * 0.8, big > 0.0) * 1.8 * size
+            + select(fine_lo, fine * gate * 0.9 * size, fine > 0.0);
         let edge = core_raw * 1.25 + billow - thr - 0.03;
         let base_f = smoothstep(0.0, 0.075, hf);
         d = smoothstep(select(0.0, -0.38, soft), 0.008, edge) * base_f;
