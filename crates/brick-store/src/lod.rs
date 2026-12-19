@@ -28,6 +28,34 @@ pub trait BrickSource: Debug + Send + Sync {
     /// The brick at `coord` of mip `level`, where none is held.
     fn brick(&self, level: usize, coord: BrickCoord) -> Brick;
 
+    /// Whether the bricks at `level` are made in two passes (#431): their ground first
+    /// ([`Self::ground_brick`]), which the loader holds and draws, and then their Plants
+    /// ([`Self::plant_brick`]) as a second job which rewrites the brick. Must be a pure function
+    /// of the level, and false where the brick has no Plants. The final brick must be what
+    /// [`Self::brick`] gives, bit for bit.
+    fn two_pass(&self, _level: usize) -> bool {
+        false
+    }
+
+    /// The brick at `coord` of mip `level` without its Plants, for a level where [`Self::two_pass`]
+    /// is true. The default is the whole brick.
+    fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.brick(level, coord)
+    }
+
+    /// The brick at `coord` of mip `level` with its Plants, for the second pass of a level where
+    /// [`Self::two_pass`] is true: what [`Self::brick`] gives, bit for bit.
+    fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.brick(level, coord)
+    }
+
+    /// Whether the brick at `coord` of mip `level`, whose ground is `ground`, has Plants to add
+    /// in a second pass: false for a source without [`Self::two_pass`], or a level that is not
+    /// two-pass. The default is false.
+    fn has_plants(&self, _level: usize, _coord: BrickCoord, _ground: &Brick) -> bool {
+        false
+    }
+
     /// Whether every Voxel of level 0 under the brick at `coord` of `level` is solid, which the
     /// source knows without reading them: an answer of `true` must be exact, and `false` means
     /// "not known". A coarse brick that reads as full may still have air under it (a coarse Voxel
@@ -210,6 +238,83 @@ pub fn children_generated(
         })
         .collect();
     (bricks, generated)
+}
+
+/// [`children_generated`] for the source's two-pass levels (#431): the ground bricks of the
+/// children that are not air, the children that have a Plant pass to come (which may include
+/// ones whose ground is air), and how many ground bricks were generated for it. The children
+/// that need a Plant pass are in [`BrickCoord::children`] order, like the bricks.
+pub fn children_generated_plants(
+    source: &dyn BrickSource,
+    level: usize,
+    coord: BrickCoord,
+    skip: impl Fn(BrickCoord) -> bool,
+) -> (Vec<(BrickCoord, Brick, bool)>, Vec<BrickCoord>, usize) {
+    let below = level - 1;
+    let children = coord.children();
+    let two_pass = source.two_pass(below);
+    // Whether each of the eight is solid below, asked at most once (as `children_to_generate`).
+    let mut solid: [Option<bool>; 8] = [None; 8];
+    let mut solid_at =
+        |i: usize| *solid[i].get_or_insert_with(|| source.solid_below(below, children[i]));
+    let mut bricks = Vec::with_capacity(8);
+    let mut plants = Vec::new();
+    let mut generated = 0;
+    for (i, &child) in children.iter().enumerate() {
+        if skip(child) {
+            continue;
+        }
+        let air = source.air_below(below, child);
+        // The air shortcut is only for one-pass: at a two-pass level an air-ground brick can
+        // still have Plants in it, so it must be asked (`has_plants`) and queued for its Plant
+        // pass.
+        if air && !two_pass {
+            continue;
+        }
+        let buried = !air && solid_at(i) && {
+            let mut itself: Option<bool> = None;
+            (0..6).all(|face| {
+                let mut at = [i & 1, i >> 1 & 1, i >> 2].map(|bit| bit as i32);
+                at[face / 2] += if face % 2 == 0 { -1 } else { 1 };
+                let (neighbour, solid) = if at.iter().all(|a| (0..2).contains(a)) {
+                    let j = (at[0] | at[1] << 1 | at[2] << 2) as usize;
+                    (children[j], solid_at(j))
+                } else {
+                    let mut next = child.0;
+                    next[face / 2] += if face % 2 == 0 { -1 } else { 1 };
+                    (
+                        BrickCoord(next),
+                        source.solid_below(below, BrickCoord(next)),
+                    )
+                };
+                solid
+                    && (!(source.water_in_reach(below, neighbour)
+                        && source.clear_water(below, neighbour))
+                        || *itself.get_or_insert_with(|| source.clear_water(below, child)))
+            })
+        };
+        if buried {
+            continue;
+        }
+        generated += 1;
+        if two_pass {
+            let ground = source.ground_brick(below, child);
+            if source.has_plants(below, child, &ground) {
+                plants.push(child);
+            }
+            if !ground.is_air() {
+                let solid = below > 0 && source.solid_below(below, child);
+                bricks.push((child, ground, solid));
+            }
+        } else {
+            let brick = source.brick(below, child);
+            if !brick.is_air() {
+                let solid = below > 0 && source.solid_below(below, child);
+                bricks.push((child, brick, solid));
+            }
+        }
+    }
+    (bricks, plants, generated)
 }
 
 /// The water entries of `bricks`, the children of the brick of level `level` + 1 as

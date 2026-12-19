@@ -5671,6 +5671,12 @@ mod tests {
     /// learnt that the camera is back until a frame has run at it, so stats from the path before
     /// say "idle" while the scene is still where that path left it (the 180 degree turn was left
     /// about 300 m up).
+    ///
+    /// The cap is a completion check, not a bound. The coarse Plants' second pass and coarse
+    /// cache (#431) add Plant-pass arrivals and uploads to the cold fill: pinned to four cores the
+    /// fill took 1117 paced frames and 18.7 s against 903 and 15.1 s before it, and the loaded
+    /// Windows real-thread job stopped reaching the camera within the old 120 s cap. 240 s is the
+    /// other long completion caps' room ([`HELD_HOLD_CAP`]).
     #[test]
     fn the_catch_up_between_paths_ends_with_the_scene_at_the_camera() {
         let built = build_test(&GenHooks::default()).expect("the test Planet builds");
@@ -5678,7 +5684,7 @@ mod tests {
         let mut gpu = NoGpu;
         let mut session = Session::new(world, &mut gpu, BUDGETS.frame_time_p99_ms);
         let spawn = setup.spawn;
-        let cap = Duration::from_secs(120);
+        let cap = Duration::from_secs(240);
         session.settle(&spawn, cap, "the start").expect("settles");
         // The camera goes up and the scene follows it there and goes idle.
         let mut away = spawn;

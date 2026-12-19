@@ -4074,6 +4074,7 @@ impl Tracer {
                     material: c[2][3] as u16,
                     // A real entry's top byte has its three reserved bits clear, NO_WATER's does not.
                     water: (c[3][0] != u32::MAX).then(|| WaterEntry::unpack(c[3][0])),
+                    too_coarse: c[3][2],
                 });
                 (hit, read)
             })
