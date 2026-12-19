@@ -460,6 +460,7 @@ impl Warp {
                     let p = grid[a][i];
                     let c = p >> shift;
                     let mut index = axis_count[a];
+                    #[allow(clippy::needless_range_loop)]
                     for j in 0..axis_count[a] {
                         if axis_cells[a][j] == c {
                             index = j;
@@ -476,6 +477,7 @@ impl Warp {
             }
             let (cx, cy, cz) = (axis_count[0], axis_count[1], axis_count[2]);
             let mut values = [[0.0f64; 8]; 125];
+            #[allow(clippy::needless_range_loop)]
             for part in 0..3 {
                 let salt = self.salt(part, k);
                 let mut slot = 0;
@@ -620,6 +622,7 @@ impl Warp {
             let fy: Vec<f64> = (0..ny).map(|iy| fade(lo[1] + iy as i32)).collect();
             let fz: Vec<f64> = (0..nz).map(|iz| fade(lo[2] + iz as i32)).collect();
             let lattice = lo.map(|p| p >> shift);
+            #[allow(clippy::needless_range_loop)]
             for part in 0..3 {
                 let salt = self.salt(part, k);
                 let c: [f64; 8] = std::array::from_fn(|i| {

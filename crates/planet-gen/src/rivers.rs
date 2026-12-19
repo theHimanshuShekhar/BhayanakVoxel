@@ -44,8 +44,8 @@
 //!
 //! The floats are `+ - * /` and `sqrt` only (ADR 0003), so the same on every machine.
 
-use std::rc::Rc;
 use brick_store::VOXELS_PER_METRE as VPM;
+use std::rc::Rc;
 
 use crate::hash;
 use crate::world_map::{NO_LAKE, NO_RECEIVER, WarpCache, WorldMap, wet_reach};

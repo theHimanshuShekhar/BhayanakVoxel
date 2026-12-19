@@ -2168,12 +2168,7 @@ impl Planet {
                 const { std::cell::RefCell::new((Vec::new(), 0)) };
         }
         let cell = point.map(|c| (c / POINT_CELL).floor() as i64);
-        let key = (
-            self.map.uid(),
-            layer == Layer::Trees,
-            size.to_bits(),
-            cell,
-        );
+        let key = (self.map.uid(), layer == Layer::Trees, size.to_bits(), cell);
         if let Some(hit) = MEMO.with(|m| m.borrow().0.iter().find(|(k, _)| *k == key).map(|e| e.1))
         {
             return hit;

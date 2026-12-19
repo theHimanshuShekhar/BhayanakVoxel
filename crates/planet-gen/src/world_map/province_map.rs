@@ -418,6 +418,8 @@ mod tests {
         let raw: [f64; 3] = std::array::from_fn(|i| seed[i] - dot * a[i]);
         let len = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]).sqrt();
         let side = raw.map(|c| c / len);
+        // A test's own probe line, not the map: no hash depends on these.
+        #[allow(clippy::disallowed_methods)]
         let at = |angle: f64| -> [f64; 3] {
             let (s, c) = angle.sin_cos();
             let up: [f64; 3] = std::array::from_fn(|i| a[i] * c + side[i] * s);

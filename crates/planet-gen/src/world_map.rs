@@ -993,6 +993,7 @@ impl WorldMap {
         )
     }
 
+    #[allow(clippy::too_many_arguments)] // the stages and what they read, one flat list
     fn generate_on_with_progress(
         seed: u64,
         size: u32,
@@ -3754,7 +3755,7 @@ mod tests {
                     for &b in &steps {
                         let direction = at(a, b);
                         let mut cache = WarpCache::default();
-                        if let Some(fields) = cell.fields_at(&map, direction, 1.0, &mut cache) {
+                        if let Some(fields) = cell.fields_at(map, direction, 1.0, &mut cache) {
                             inside += 1;
                             assert_eq!(fields, map.fields_at_sized(direction, 1.0, &mut cache));
                             assert_eq!(

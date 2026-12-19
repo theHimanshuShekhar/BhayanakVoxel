@@ -4872,7 +4872,11 @@ mod tests {
             }
         };
         let d = {
-            let helper = if d[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+            let helper = if d[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
             let cross = |a: [f64; 3], b: [f64; 3]| {
                 [
                     a[1] * b[2] - a[2] * b[1],
@@ -4886,7 +4890,7 @@ mod tests {
             };
             let ahead = norm(cross(d, helper));
             let aside = cross(d, ahead);
-            let step = 20.0 * f64::from(brick_store::VOXELS_PER_METRE) / planet.sea_radius();
+            let step = 20.0 * brick_store::VOXELS_PER_METRE / planet.sea_radius();
             // The lowest ground of the direction that the warp puts in this texel: the channel's.
             let mut found: Option<(f64, [f64; 3])> = None;
             for i in -30i32..=30 {
@@ -4903,7 +4907,9 @@ mod tests {
                     }
                 }
             }
-            found.expect("the warped map has the water near its texel").1
+            found
+                .expect("the warped map has the water near its texel")
+                .1
         };
         let radius = planet.sea_radius() + planet.ground_height(d) + 40.0;
         let camera = d.map(|c| c * radius);

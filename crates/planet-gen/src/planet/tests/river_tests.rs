@@ -258,7 +258,11 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
             // A ground that moves by under 10 cm is level: the shared warp (#417) puts a fall's
             // channel on ground that is flat to a centimetre or two, and no fall is to stand up
             // over ground that really drops.
-            let ground_moved = if (g - lg).abs() < 0.1 * VPM { 0.0 } else { g - lg };
+            let ground_moved = if (g - lg).abs() < 0.1 * VPM {
+                0.0
+            } else {
+                g - lg
+            };
             if by_fall && w.is_finite() && lw.is_finite() && (w - lw).abs() > 0.5 * VPM {
                 assert!(
                     (w - lw) * ground_moved >= -1e-6,

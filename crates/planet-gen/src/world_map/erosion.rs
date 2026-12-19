@@ -225,6 +225,7 @@ impl Work {
 /// The map's heights after `mode`'s erosion. `uplift` is the plates' collision belts, a byte a
 /// texel, and `weights` the texels' areas of a face (`area_weights`).
 #[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)] // the stages and what they read, one flat list
 pub(super) fn run(
     base: &[i16],
     uplift: &[u8],
@@ -251,6 +252,7 @@ pub(super) fn run(
 
 /// [`run`], calling `progress` with the fraction of the erosion's steps done after each step
 /// (#417): the client's progress screen while a new map builds.
+#[allow(clippy::too_many_arguments)] // the stages and what they read, one flat list
 pub(super) fn run_with_progress(
     base: &[i16],
     uplift: &[u8],
@@ -271,6 +273,7 @@ pub(super) fn run_with_progress(
 /// [`run`] with the rounds of the river trees shared as `share` says (the tests make it small, so
 /// that a small map takes the shared path).
 #[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)] // the stages and what they read, one flat list
 pub(super) fn run_with(
     base: &[i16],
     uplift: &[u8],
@@ -287,6 +290,7 @@ pub(super) fn run_with(
     )
 }
 
+#[allow(clippy::too_many_arguments)] // the stages and what they read, one flat list
 fn run_inner(
     base: &[i16],
     uplift: &[u8],
