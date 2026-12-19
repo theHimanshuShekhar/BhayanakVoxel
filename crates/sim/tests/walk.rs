@@ -1237,7 +1237,11 @@ fn the_client_and_the_server_agree_on_every_bit_of_hanging_on_until_the_stamina_
     let spot = Spot::new();
     let mut pair = spot_pair(spot.at(0.0, 4.0));
     pair.run(60, 1000, |_, _| MoveInput::default());
-    pair.dig(spot.cube(Material(35), 40, 90.0 + 40.0, 20.0), true);
+    // Turned one step like the wall of the test above: the ground the Spawn moved to (#417) has the
+    // spot's heading meet an unturned block at its corner.
+    let mut block = spot.cube(Material(35), 40, 90.0 + 40.0, 20.0);
+    block.rotation = 1;
+    pair.dig(block, true);
     pair.run(60, 1000, |_, _| MoveInput::default());
 
     let mut modes = Modes::default();
@@ -1478,7 +1482,10 @@ fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_an
 /// pinned ([`PINNED_CEILING`]), so that the run does not depend on the machine's threads.
 /// Remade again for #295's ground (generator 15: it was `0xe1bf_2d9c_c7b4_5479` on generator 14's),
 /// and for #296's Spawn (generator 24: it was `0x664f_344d_5318_2894` through generators 15 to 23).
-const GOLDEN_MODES: u64 = 0xa2fb_4eac_8408_e575;
+/// Remade for #417's ground (generator 26: it was `0xa2fb_4eac_8408_e575` through generators 24 and
+/// 25): the wall is turned a step now, as the climbing test's, because the spot's heading met the
+/// unturned one at its corner and the run no longer climbed.
+const GOLDEN_MODES: u64 = 0x49a6_6fe5_2b2a_7bd4;
 
 /// FNV-1a over the bits of the state: the position, the velocity and the stamina, the mode and the
 /// two flags.
@@ -1506,7 +1513,9 @@ fn the_run_through_every_mode() -> (u64, Modes) {
     let mut pair = spot_pair(spot.at(0.0, 4.0));
     pair.run(60, 1000, |_, _| MoveInput::default());
     // The Edits wait for each other: the server allows only so many Voxels a second.
-    pair.dig(spot.cube(Material(35), 40, 130.0, 20.0), true);
+    let mut wall = spot.cube(Material(35), 40, 130.0, 20.0);
+    wall.rotation = 1; // turned a step, as the wall of the climbing test (#417)
+    pair.dig(wall, true);
     for _ in 0..600 {
         pair.tick(MoveInput::default());
     }
