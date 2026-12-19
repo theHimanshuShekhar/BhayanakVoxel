@@ -419,7 +419,7 @@ mod tests {
             panic!("a missing row must be an error");
         };
         assert!(
-            matches!(error, LoadError::NoRow(name) if name == "highland moor"),
+            matches!(error, LoadError::NoRow(ref name) if name == "highland moor"),
             "{error:?}"
         );
     }

@@ -44,6 +44,7 @@
 //!
 //! The floats are `+ - * /` and `sqrt` only (ADR 0003), so the same on every machine.
 
+use std::rc::Rc;
 use brick_store::VOXELS_PER_METRE as VPM;
 
 use crate::hash;
@@ -833,6 +834,44 @@ impl Near {
             map.node_of(f, hi_i, hi_j),
         ];
         Near::build(map, &corners, size)
+    }
+
+    /// [`Near::for_texel`], shared: this thread keeps the last few texels' sets, so that points
+    /// of one texel asked for from different caches (a Voxel's own, one after the other) make it
+    /// once. A texel's set depends only on the map, the texel and `size`, so this is the same as
+    /// making it each time (#417: the shared warp's range over a texel is dear).
+    pub fn for_texel_shared(map: &WorldMap, point: [f64; 3], size: f64) -> Option<Rc<Near>> {
+        const KEPT: usize = 24;
+        type Entry = ((u64, usize, i32, i32, u64), Option<Rc<Near>>);
+        thread_local! {
+            static MEMO: std::cell::RefCell<(Vec<Entry>, usize)> =
+                const { std::cell::RefCell::new((Vec::new(), 0)) };
+        }
+        let n = map.size() as i32;
+        let (f, x, y) = map.position_of(point);
+        let (i, j) = ((x as i32).clamp(0, n - 1), (y as i32).clamp(0, n - 1));
+        let key = (map.uid(), f, i, j, size.to_bits());
+        if let Some(hit) = MEMO.with(|m| {
+            m.borrow()
+                .0
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, near)| near.clone())
+        }) {
+            return hit;
+        }
+        let made = Near::for_texel(map, point, size).map(Rc::new);
+        MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.0.len() < KEPT {
+                m.0.push((key, made.clone()));
+            } else {
+                let at = m.1 % KEPT;
+                m.0[at] = (key, made.clone());
+                m.1 += 1;
+            }
+        });
+        made
     }
 
     /// Whether this holds every channel and lake that can reach the point that `direction` is

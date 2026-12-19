@@ -219,7 +219,7 @@ impl Cache {
         if !self.for_brick {
             let covered = matches!(&self.near, Some(Some(n)) if n.covers(map, point, size));
             if !covered {
-                self.near = Some(Near::for_texel(map, point, size).map(Rc::new));
+                self.near = Some(Near::for_texel_shared(map, point, size));
             }
         }
         self.near.as_ref().and_then(|n| n.as_deref())
@@ -231,7 +231,7 @@ impl Cache {
         if !self.for_brick {
             let covered = matches!(&self.near, Some(Some(n)) if n.covers(map, point, size));
             if !covered {
-                self.near = Some(Near::for_texel(map, point, size).map(Rc::new));
+                self.near = Some(Near::for_texel_shared(map, point, size));
             }
         }
         self.near.as_ref().and_then(|n| n.clone())
