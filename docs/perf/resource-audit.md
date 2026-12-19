@@ -1323,3 +1323,62 @@ is added, so the bound stays conservative for the Plants, crystals and formation
 - **Determinism.** `air_below` is the same at 1, 4 and all threads near lakes and rivers
   (`reach_tests::air_below_is_the_same_at_1_4_and_all_threads_near_water`), and the
   world-map/generator thread-count tests are unchanged and green.
+
+## Falls: curtains and streaks (#370)
+
+The generator's part is the curtain in `Near::shape` and its Voxels for a junction drop at or
+over `LEDGE` 2 m, a steep stretch over `STEEP` 0.3, and the face that the lower channel's
+ground-step shows; the render's part is `water_fall_streak` in the shared pure
+`water_waves.wgsl`, called by both views through `water_surface` (`water.wgsl`), with no new
+pass, texture or buffer.
+
+- **`gen_cost`**, one thread, release, the client seed's 2048² map, `--sets "spawn ring,river"
+  --runs 5 --stride 4`, back to back on the dev box (14 threads, load average 2.2, both map
+  builds 19.0 s), median µs a brick with the range of the five runs:
+
+  | set | base (`e735348`, generator 24) | head (generator 25) |
+  |---|---|---|
+  | spawn ring (level 0, gated) | 10.31 (10.19–10.52) | 10.29 (10.22–10.40) |
+  | river | 23.86 (23.78–24.29) | 24.19 (23.89–24.34) |
+
+  The spawn ring is unchanged within the run noise and stays well inside #247's 25–35 µs. The
+  river set adds **0.33 µs a brick (+1.4%)** for the curtain's column pass at a fall; the side
+  table's sample is the same 20,829 entries of 540,230 bricks on both sides (entry cost 0.038 µs
+  a brick), since the curtain changes the bricks' Voxels, not the number of water entries.
+  Recorded, not gating.
+- **Client-seed counts** (2048² map): 42,869 junction drops of 2 m or more (43,498 at any level),
+  64,797 steep edges (slope over 0.3) and 449,464 river edges/texels in all. `GENERATOR_VERSION`
+  is 25; the pinned brick, region, coarse and side-table hashes did not move because their golden
+  boxes hold no junction drop. The curtain and fall entries are equal at 1, 4 and all threads
+  (`planet/water.rs::fall_bricks_and_their_entries_are_the_same_at_1_4_and_all_threads`).
+- **Not measured here:** the 4090 tour sheet with the `fall` shot, the GPU cost of the streak and
+  foot foam, and `gen_cost` on the 4090; the `needs-benchmark` run covers them. The streak is a
+  branch and a few noise evaluations on a fall-flagged water face, fading out past 100 m, and flat
+  water is bit-for-bit unchanged; no GPU timing gate is added.
+
+## Mist at the foot of falls (#371)
+
+The list (`BrickStore::fall_feet` over `gather_fall_feet`) scans level 0's water entries each
+frame the client hands it to the renderer, gathers fall feet within `FALLS_NEAR_M` 256 m, sorts
+them by distance then coordinate, and truncates to `FALLS_FLOOR` 8 on the low-end profile or
+`FALLS_CEILING` 24 otherwise. The cloud uniform carries 24 feet (384 bytes) and `cfg.w` is the
+count. The cloud pass runs the mist as its own march (`march_mist`, 0.5 m target steps, at most
+128, spans merged from up to 24 bounding spheres of radius 7 m) beside the clouds, or as a
+mist-only pass under a clear sky (`Weather::Clear` with a fall near: no cloud layers, no shadow
+map, no density cache; no fall near runs no pass and holds no cloud bytes). `ext_lit` adds the
+mist to the light march, while the density cache's fill remains cloud-only.
+
+- **Dev box tests** (lavapipe, release): the clear-sky mist test at 256×144 on the floor tier
+  changes 20,199 of 36,864 pixels, max channel difference 12, counters 2,304 rays, 17,051 steps,
+  max 12 steps a ray, 0 bad, with the `clouds` pass recorded; the low-end and big profiles both
+  record the pass with 0 bad (`tests/clouds.rs`). A clear sky with no fall has no pass, no timing
+  entry and `cloud_bytes() == 0`, and after the fall is removed the frame is bit-for-bit the clear
+  sky. The same held water time gives the same image; water time 0 vs 5 s and wind `None` vs
+  `Some([-17, 0, 11])` both change pixels. `cargo fmt` and the shader lighting check pass.
+- **Open for the 4090** (`needs-benchmark`): real-time costs with a fall near and away on both
+  cloud tiers, `passes[clouds]` recorded on both profiles in the real-time timing, the mist while
+  Reference accumulates in a tour sheet, and the list-gathering CPU cost in the client frame loop
+  (it is a scan of resident level-0 water entries, bounded by 24 after sorting; no claim made
+  here). The mist-only clear-sky pass adds a cloud pass where there was none; its wall cost on the
+  4090 is unmeasured from this environment. Stream bench not expected to move (the loader and
+  culling are unchanged): the `needs-stream-bench` run records it.

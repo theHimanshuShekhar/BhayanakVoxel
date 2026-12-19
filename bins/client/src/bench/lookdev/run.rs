@@ -789,6 +789,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         gpu.pin_cloud_tier_to_machine();
         // The Primary images are drawn under the Weather the flags say (#335); clear by default.
         gpu.set_weather(options.weather);
+        gpu.set_falls(&store.fall_feet(still_camera(shot).position, &machine::profile()));
         gpu.set_water_time(options.water_time);
         gpu.set_water_wind(options.water_wind);
         gpu.pin_water_tier(options.water_tier);

@@ -76,7 +76,12 @@ pub use caves::Tube;
 /// thin wet film so only a real >2 m fall leaves a dry ledge; the river ground and water changed.
 /// 24 is the Spawn search (#262): the Spawn is a temperate valley with a range in sight, with
 /// safety rules and a fallback report, kept in the world map and its cache file.
-pub const GENERATOR_VERSION: u32 = 24;
+/// 25 is the falls' curtains (#370): a junction ledge at or over 2 m, with a lower channel's
+/// ground held up by a higher channel's cap, carries a curtain of two Voxels of water over its
+/// face, as wide as the river at the lip, from the upper water down to the lower water or the
+/// ground; the face is water to both tracers and its bricks are in the side table with the fall
+/// flag.
+pub const GENERATOR_VERSION: u32 = 25;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

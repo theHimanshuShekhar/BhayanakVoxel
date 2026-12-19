@@ -118,9 +118,9 @@ struct Shot {
     search: fn(&Tour) -> Result<Found, String>,
 }
 
-/// The shots of #239 in order (the range twice: at noon and at dusk), with #206's lake shot and
-/// the four of the Plants (#205).
-const SHOTS: [Shot; 18] = [
+/// The shots of #239 in order (the range twice: at noon and at dusk), with #206's lake shot,
+/// ticket 4's fall (#370) and the four of the Plants (#205).
+const SHOTS: [Shot; 19] = [
     Shot {
         name: "orbit",
         subject: "the whole Planet from 2.3 radii, the biggest continent facing the camera",
@@ -190,6 +190,11 @@ const SHOTS: [Shot; 18] = [
         name: "lake",
         subject: "the biggest lake from 500 m above its shore, looking across it (#206, #291)",
         search: lake,
+    },
+    Shot {
+        name: "fall",
+        subject: "a waterfall with its curtain and streaks, from 50 m north and 15 m up, its mist at the foot (#370, #371)",
+        search: fall,
     },
     Shot {
         name: "forest floor",
@@ -963,8 +968,8 @@ const FALL_HEIGHTS_M: [f64; 4] = [0.0, 1.0, 2.0, 4.0];
 
 /// A fall: a river's texel whose water has the entry's fall flag (a stretch steeper than 0.3, or
 /// a ledge, as `water.rs` of `planet-gen` makes it), the biggest river first (the lowest texel
-/// breaks a tie), from 50 m north of it and 15 m up. Not a fall of ticket 4's curtain (none exists
-/// yet): the drops that the generator has today.
+/// breaks a tie), from 50 m north of it and 15 m up. Its curtain is the generator's (#370), and
+/// the mist at its foot is drawn by the cloud pass when one is near (#371).
 fn fall(t: &Tour) -> Result<Found, String> {
     let (w, map) = (t.world, t.world.map);
     let size = map.size() as usize;
@@ -998,7 +1003,7 @@ fn fall(t: &Tour) -> Result<Found, String> {
         if let Some((drainage, d)) = found.into_iter().flatten().next() {
             return Ok(Found {
                 note: format!(
-                    "a river of drainage {drainage} at {} with the fall flag in its water's entry; from 50 m north, 15 m up",
+                    "a river of drainage {drainage} at {} with the fall flag and curtain in its water's entry; from 50 m north, 15 m up",
                     degrees(d)
                 ),
                 camera: Spot::Eye(w.walk(d, 0.0, 0.05), 15.0),
@@ -1011,7 +1016,7 @@ fn fall(t: &Tour) -> Result<Found, String> {
         }
     }
     Err(format!(
-        "no fall among the {looked} biggest river texels (drainage of {RIVER:.0} or more): the generator has no drop there until ticket 4"
+        "no fall among the {looked} biggest river texels (drainage of {RIVER:.0} or more): the generator has no drop there"
     ))
 }
 

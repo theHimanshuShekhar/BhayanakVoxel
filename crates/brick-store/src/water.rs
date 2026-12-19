@@ -17,7 +17,7 @@
 //! trip on: every direction has a longest axis.
 
 use crate::brick::Material;
-use crate::coord::BrickCoord;
+use crate::coord::{BRICK_SIZE, BrickCoord, VOXELS_PER_METRE};
 
 /// The Material of water (`materials.toml`, 27): a brick of it alone is clear water to the
 /// store's readers (ADR 0014, ticket 3a).
@@ -161,6 +161,91 @@ impl WaterEntry {
     }
 }
 
+/// The most fall bricks whose feet the client hands the cloud pass on the low end (`docs/water.md`,
+/// "Falls"): a few, nearest first.
+pub const FALLS_FLOOR: usize = 8;
+
+/// The most fall bricks whose feet the client hands the cloud pass on a bigger machine: the ceiling
+/// of the falls' list.
+pub const FALLS_CEILING: usize = 24;
+
+/// The most feet the cloud pass's uniform holds: the ceiling of the falls' list (`MAX_FALLS` in
+/// `clouds.wgsl`).
+pub const MAX_FALLS: usize = FALLS_CEILING;
+
+/// How near the camera, in metres, a fall brick's foot is for the client to gather it: a fall
+/// further off is not in the list, so the cloud pass does not run under a clear sky for it.
+pub const FALLS_NEAR_M: f64 = 256.0;
+
+/// How many feet the falls' list holds on `profile`: the floor on the low-end profile, the ceiling
+/// on a bigger machine.
+pub fn falls_limit(profile: &machine::Profile) -> usize {
+    if profile.is_low_end() {
+        FALLS_FLOOR
+    } else {
+        FALLS_CEILING
+    }
+}
+
+/// The foot of one resident fall brick: the bottom centre of the brick (its middle, moved down
+/// the Planet's radial direction to the lowest point of the brick's box), in Voxels in the
+/// Planet's frame, and the brick's coordinate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FallFoot {
+    /// The foot in the Planet's frame, in Voxels.
+    pub at: [f64; 3],
+    /// The fall brick's coordinate.
+    pub coord: BrickCoord,
+}
+
+/// The foot of a brick at `coord` of `level` (the bricks the client gathers are level 0's).
+fn foot_of(coord: BrickCoord, level: usize) -> [f64; 3] {
+    let size = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+    let centre: [f64; 3] = std::array::from_fn(|a| (f64::from(coord.0[a]) + 0.5) * size);
+    let r = (centre[0] * centre[0] + centre[1] * centre[1] + centre[2] * centre[2]).sqrt();
+    if r <= 0.0 {
+        return centre;
+    }
+    let up: [f64; 3] = centre.map(|c| c / r);
+    // The box's lowest point along the radial up is half a side's L1 norm below the middle.
+    let l1 = up.iter().map(|u| u.abs()).sum::<f64>();
+    let low = (r - 0.5 * size * l1).max(0.0);
+    up.map(|u| u * low)
+}
+
+/// The feet of the resident fall bricks near `camera` (in Voxels, the Planet's frame), nearest
+/// first with ties broken by the brick's coordinate, held to the profile's limit: the list the
+/// client hands the cloud pass. `entries` are the level 0 water entries; any order gives the same
+/// list.
+pub fn gather_fall_feet(
+    camera: [f64; 3],
+    entries: impl IntoIterator<Item = (BrickCoord, WaterEntry)>,
+    profile: &machine::Profile,
+) -> Vec<FallFoot> {
+    let near = FALLS_NEAR_M * VOXELS_PER_METRE;
+    let near2 = near * near;
+    let dist2 = |p: [f64; 3]| {
+        (0..3)
+            .map(|a| (p[a] - camera[a]) * (p[a] - camera[a]))
+            .sum::<f64>()
+    };
+    let mut feet: Vec<FallFoot> = entries
+        .into_iter()
+        .filter(|(_, entry)| entry.is_fall())
+        .filter_map(|(coord, _)| {
+            let at = foot_of(coord, 0);
+            (dist2(at) <= near2).then_some(FallFoot { at, coord })
+        })
+        .collect();
+    feet.sort_by(|a, b| {
+        dist2(a.at)
+            .total_cmp(&dist2(b.at))
+            .then_with(|| a.coord.0.cmp(&b.coord.0))
+    });
+    feet.truncate(falls_limit(profile));
+    feet
+}
+
 /// The water entries of a set of bricks, in coordinate order: for a hash that pins the generator's
 /// side table, and for tests.
 pub fn water_hash(entries: impl IntoIterator<Item = (usize, BrickCoord, WaterEntry)>) -> u64 {
@@ -261,6 +346,122 @@ mod tests {
             assert_eq!(v[(a + 1) % 3], 2.0);
             assert_eq!(v[(a + 2) % 3], -1.0);
         }
+    }
+
+    fn fall_entry() -> WaterEntry {
+        WaterEntry::new([0.0, 1.0, 0.0], [0, 0], 10, WaterEntry::FALL)
+    }
+
+    fn big_profile() -> machine::Profile {
+        machine::Profile {
+            threads: 16,
+            memory: 32 * machine::GIB,
+            video_memory: None,
+            ray_queries: true,
+        }
+    }
+
+    #[test]
+    fn the_falls_list_has_a_floor_and_a_ceiling_from_the_profile() {
+        let low = machine::Profile::LOW_END;
+        let big = big_profile();
+        assert_eq!(falls_limit(&low), FALLS_FLOOR);
+        assert_eq!(falls_limit(&big), FALLS_CEILING);
+        assert_eq!(MAX_FALLS, FALLS_CEILING);
+        const {
+            assert!(FALLS_FLOOR > 0 && FALLS_FLOOR < FALLS_CEILING);
+        }
+        // Forty fall bricks on a ray from the camera, nearest first.
+        let entries: Vec<_> = (1..=40)
+            .map(|x| (BrickCoord([x, 0, 0]), fall_entry()))
+            .collect();
+        let camera = [0.0; 3];
+        let a = gather_fall_feet(camera, entries.clone(), &low);
+        let b = gather_fall_feet(camera, entries, &big);
+        assert_eq!(a.len(), FALLS_FLOOR);
+        assert_eq!(b.len(), FALLS_CEILING);
+        assert_eq!(
+            &b[..FALLS_FLOOR],
+            &a[..],
+            "the ceiling starts with the floor's list"
+        );
+        for w in b.windows(2) {
+            let d = |f: &FallFoot| {
+                (0..3)
+                    .map(|i| {
+                        let e = f.at[i] - camera[i];
+                        e * e
+                    })
+                    .sum::<f64>()
+            };
+            assert!(d(&w[0]) <= d(&w[1]), "nearest first: {:?}", w);
+        }
+        assert_eq!(b[0].coord, BrickCoord([1, 0, 0]));
+    }
+
+    #[test]
+    fn the_falls_list_is_the_same_however_it_was_gathered_and_ties_break_by_coordinate() {
+        // Two bricks equally near the origin from the camera, and a few others: only the fall
+        // entries count.
+        let coords = [
+            BrickCoord([10, 0, 0]),
+            BrickCoord([0, 10, 0]),
+            BrickCoord([-5, 3, 0]),
+            BrickCoord([2, -4, 1]),
+            BrickCoord([7, 7, 1]),
+        ];
+        let entries: Vec<_> = coords
+            .iter()
+            .map(|&c| (c, fall_entry()))
+            .chain(std::iter::once((
+                BrickCoord([0, 0, 3]),
+                WaterEntry::new([0.0, 1.0, 0.0], [1, 1], 10, WaterEntry::RIVER),
+            )))
+            .collect();
+        let camera = [0.0; 3];
+        let big = big_profile();
+        let want = gather_fall_feet(camera, entries.clone(), &big);
+        assert_eq!(want.len(), coords.len());
+        assert!(!want.iter().any(|f| f.coord == BrickCoord([0, 0, 3])));
+        // The tie `[10, 0, 0]` and `[0, 10, 0]` go by coordinate.
+        let pos = |c: BrickCoord| want.iter().position(|f| f.coord == c).unwrap();
+        let d = |c: BrickCoord| {
+            let f = want.iter().find(|f| f.coord == c).unwrap();
+            (0..3).map(|i| f.at[i] * f.at[i]).sum::<f64>()
+        };
+        let (a, b) = (d(BrickCoord([0, 10, 0])), d(BrickCoord([10, 0, 0])));
+        assert!((a - b).abs() < 1e-9, "the tie is a tie: {a} {b}");
+        assert!(pos(BrickCoord([0, 10, 0])) < pos(BrickCoord([10, 0, 0])));
+        // Any order gathered gives the same list.
+        let mut reversed = entries.clone();
+        reversed.reverse();
+        assert_eq!(gather_fall_feet(camera, reversed, &big), want);
+        let mut rotated = entries.clone();
+        rotated.rotate_left(2);
+        assert_eq!(gather_fall_feet(camera, rotated, &big), want);
+        // Through the store, filled in two orders.
+        let mut one = crate::BrickStore::new();
+        for (coord, entry) in &entries {
+            one.hold_water(0, *coord, *entry);
+        }
+        let mut two = crate::BrickStore::new();
+        for (coord, entry) in entries.iter().rev() {
+            two.hold_water(0, *coord, *entry);
+        }
+        assert_eq!(one.fall_feet(camera, &big), want);
+        assert_eq!(two.fall_feet(camera, &big), want);
+    }
+
+    #[test]
+    fn a_fall_further_than_near_is_not_gathered() {
+        let near = (FALLS_NEAR_M * crate::VOXELS_PER_METRE / 8.0) as i32;
+        let entries = vec![
+            (BrickCoord([1, 0, 0]), fall_entry()),
+            (BrickCoord([near + 10, 0, 0]), fall_entry()),
+        ];
+        let got = gather_fall_feet([0.0; 3], entries, &big_profile());
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].coord, BrickCoord([1, 0, 0]));
     }
 
     #[test]
