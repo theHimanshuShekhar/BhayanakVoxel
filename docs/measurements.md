@@ -773,3 +773,73 @@ its 780 water entries (of 71 507 bricks sampled by `--stride 32`) costing 0.020 
   low-end gates, and Primary's FLIP (≤ 0.05 hard floor); perf numbers recorded, not gated.
 - The map build on the low-end profile and on the 4090, and the look-dev / showcase sheets at the
   new radius.
+
+## Terrain wave 1: the 4096² map, Provinces, hardness, one shared warp (#417, 2026-12-20)
+
+Dev box (14 threads), release build, seed `0xB4A7_A9AC`, generator 26, stacked on #425 (generator
+25, a 2048² map). Hashes below are the same at all threads and on the low-end profile.
+
+### The map build (`map_build`, 4096 texels a face)
+
+| | all threads (14) | low-end (`BHAYANAK_PROFILE=low-end`, `taskset -c 0-3`, 3 threads) |
+|---|---|---|
+| 100 km: build | 125.7 s (132.3 s in `world_map`) | 328.1 s |
+| 100 km: CPU / peak resident | 1 500.7 s / 3 727 MiB | 962.2 s / 3 477 MiB |
+| 100 km: hash | `0x1a51_8d06_6f99_a2ba` | the same |
+| 200 km: build | 132.7 s | 349.2 s |
+| 200 km: CPU / peak resident | 1 665.1 s / 3 728 MiB | 1 031.8 s / 3 501 MiB |
+| 200 km: hash | `0xa34e_8a50_b9a4_9215` | the same |
+
+The stages at 100 km on all threads (`world_map`): plates 31.8 s, shape 19.0 s, stream 13.6 s,
+erode 28.7 s, lakes 0.9 s, drainage 2.6 s, texels 4.2 s, Spawn 30.5 s, total 132.3 s. On the low-end
+profile: plates 96.4 s, shape 59.3 s, stream 26.4 s, erode 66.8 s, Spawn 58.8 s. **Before (#425,
+2048², 100 km, 14 threads): 19.7 s**, so 4× the texels cost 6.7× the time (the Provinces' warped
+Voronoi and the shared warp are in plates, shape and the Spawn search). The 4090's build time is
+pending (its run).
+
+### Resident map memory (the map from the cache file)
+
+The cache file is 1 610 612 899 bytes (16 bytes a texel, 6 × 4096² texels) and is memory-mapped.
+Measured on a cache hit, 100 km:
+
+| | all threads | low-end |
+|---|---|---|
+| time to load (checks the file) | 1.4 s | 1.8 s |
+| resident after load / peak during it | 41 MiB / 1 576 MiB | 29 MiB / 1 565 MiB |
+| after `Planet::new` (its scan for where each Formation is allowed reads every texel once) | 1 628 MiB | 1 627 MiB |
+| after the Guard (levels 11–13, 1.44 million bricks) / peak | 1 913 MiB / 1 958 MiB | 1 884 MiB / 1 930 MiB |
+
+So the low-end resident map is **about 1.6 GiB, all of it file-backed pages that the operating
+system can drop**; with the Guard the process is at 1.9 GiB, inside the low-end reference's 5 GiB
+free. The pages are resident because `Planet::new` and the Guard read every texel; a build (a new
+save, no cache yet) peaks at 3.5 GiB on the low-end profile (the fields and the erosion's work
+arrays, before the file is written and the map re-opened from it).
+
+### Land steeper than 30° and 45° (`world_map` example, `relief strong`)
+
+| | land over 30° | land over 45° | summit | ocean |
+|---|---|---|---|---|
+| before (#425, 2048², texel 77 m) | 7.77% | 2.08% | 4 513 m | 55.6% |
+| after (4096², texel 38 m) | 6.88% | 2.31% | 4 603 m | 55.3% |
+
+The share over 30° did not rise with the hardness (a slope is read at half the texel, so the two
+maps are not the same measure); the thermal pass is #383's decision.
+
+### Brick throughput on one core (`brick_throughput`, 2048² map, near the Spawn)
+
+| | before (#425) | after |
+|---|---|---|
+| air | 15.7 µs | 30.8 µs |
+| uniform (strata, deep rock, water) | 5.5 µs | 12.8 µs |
+| mixed (ground, boundaries) | 48.3 µs | 66.1 µs |
+
+The cost is the shared warp's lookups (the warp's 5 octaves, 403 m) on every map read of the
+ground, in `terrain_sized`, `coarse_brick` and the Plants' reach; the single-slot box memo and the
+per-point-cell memo of the Plants' reach (`trees.rs`) are what is kept. Tests that walk the ground
+are slower by the same cost: the formation walk render test 1 381 s against 229 s, `a_spawn_is_never_clear…`
+3.5× slower, the flying-away streaming test 1 417 s alone. They are an open issue of #417.
+
+### Pending (the 4090's runs, not run here)
+
+`needs-benchmark` and `needs-stream-bench`: the real-time and streaming runs on both profiles, the
+look-dev sheets, and the 4090's map build and peak memory at 100 and 200 km.
