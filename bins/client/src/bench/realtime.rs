@@ -474,6 +474,8 @@ pub struct SceneThread {
     pub evict_ms: f64,
     pub coarse_ms: f64,
     pub hole_scan_ms: f64,
+    /// Measuring the cold-start far ring (#430): a diagnostic of the real-time bench.
+    pub far_ring_ms: f64,
     pub reband_ms: f64,
     /// Making the scene again for a finer depth, at a flight's end (#168, `Rebuild::Release`): the
     /// scene thread's time in the rebuild, which the frame thread does not wait for, against
@@ -505,6 +507,7 @@ impl SceneThread {
             evict_ms: ms(now.evict, then.evict),
             coarse_ms: ms(now.coarse, then.coarse),
             hole_scan_ms: ms(now.hole_scan, then.hole_scan),
+            far_ring_ms: ms(now.far_ring, then.far_ring),
             reband_ms: ms(now.reband, then.reband),
             release_ms: ms(now.release, then.release),
             pack_request_ms: ms(now.pack_request, then.pack_request),
@@ -519,6 +522,7 @@ impl SceneThread {
             + parts.evict_ms
             + parts.coarse_ms
             + parts.hole_scan_ms
+            + parts.far_ring_ms
             + parts.reband_ms
             + parts.release_ms;
         Self {
@@ -1179,6 +1183,12 @@ pub struct ColdStart {
     pub guard_complete_s: f64,
     /// From the start of the load to the resident set being complete.
     pub fill_s: f64,
+    /// Seconds after control until every drawn brick still waiting for the loader whose box
+    /// intersects the 1–5 km ring around the camera is drawn within 1 level (and within 2 levels)
+    /// of its band's level (#430); `None` if it never fires. Recorded, not gated: the cold-start
+    /// far-ring metric.
+    pub far_ring_within_1_s: Option<f64>,
+    pub far_ring_within_2_s: Option<f64>,
     /// An Edit made at the Spawn while the loader was filling the resident set (#168: a long
     /// slice of taking in is on the scene thread at the time, and the Edit waits for the round to
     /// end or for the slice to give way), timed as the one after the paths is. Null if the fill
@@ -3028,6 +3038,8 @@ impl<'a> Session<'a> {
         let mut capture = Capture::start("cold start", &self.world, self.limit_ms);
         let mut control = None;
         let mut guard_complete = None;
+        let mut far_ring_within_1 = None;
+        let mut far_ring_within_2 = None;
         let mut edit_during_fill = None;
         let mut edit_pending = 0;
         while !self.idle() || control.is_none() {
@@ -3035,9 +3047,24 @@ impl<'a> Session<'a> {
             capture.add(&frame);
             if control.is_none() && level_0_under(self.world.scene(), &setup.spawn) {
                 control = Some(setup.load + began.elapsed());
+                self.world.measure_far_ring(Some(2));
             }
             if guard_complete.is_none() && self.world.guard_complete() {
                 guard_complete = Some(setup.load + began.elapsed());
+            }
+            if let Some(control) = control {
+                let after = (setup.load + began.elapsed()).saturating_sub(control);
+                if far_ring_within_2.is_none()
+                    && let Some((2, true)) = self.world.stats().far_ring_pass
+                {
+                    far_ring_within_2 = Some(after.as_secs_f64());
+                    self.world.measure_far_ring(Some(1));
+                } else if far_ring_within_1.is_none()
+                    && let Some((1, true)) = self.world.stats().far_ring_pass
+                {
+                    far_ring_within_1 = Some(after.as_secs_f64());
+                    self.world.measure_far_ring(None);
+                }
             }
             // One Edit, in the fill, once the loader has a queue (its workers are ahead, and the
             // scene thread takes in for a long slice): its time is not the next frame's wait.
@@ -3062,6 +3089,9 @@ impl<'a> Session<'a> {
                 .into());
             }
         }
+        self.world.measure_far_ring(None);
+        let control = control.expect("the loop ends with control");
+        let fill = setup.load + began.elapsed();
         let cold = ColdStart {
             world_map_s: setup.world_map_s,
             load_s: setup.load.as_secs_f64(),
@@ -3070,13 +3100,13 @@ impl<'a> Session<'a> {
             guard_cells: setup.guard_cells.0 as u32,
             guard_cells_at_control: setup.guard_cells.1 as u32,
             time_to_control_s: setup.load.as_secs_f64(),
-            time_to_level_0_under_camera_s: control
-                .expect("the loop ends with control")
-                .as_secs_f64(),
+            time_to_level_0_under_camera_s: control.as_secs_f64(),
             guard_complete_s: guard_complete
                 .expect("the loop ends with the Guard complete")
                 .as_secs_f64(),
-            fill_s: (setup.load + began.elapsed()).as_secs_f64(),
+            fill_s: fill.as_secs_f64(),
+            far_ring_within_1_s: far_ring_within_1,
+            far_ring_within_2_s: far_ring_within_2,
             edit_during_fill,
             edit_during_fill_pending: edit_pending,
         };
@@ -4333,6 +4363,8 @@ mod tests {
                 time_to_level_0_under_camera_s: 61.0,
                 guard_complete_s: 20.0,
                 fill_s: 200.0,
+                far_ring_within_1_s: Some(40.0),
+                far_ring_within_2_s: Some(20.0),
                 edit_during_fill: None,
                 edit_during_fill_pending: 0,
             },
@@ -5158,6 +5190,7 @@ mod tests {
             [
                 "coarse_ms",
                 "evict_ms",
+                "far_ring_ms",
                 "follow_ms",
                 "hole_scan_ms",
                 "hole_scan_share",
@@ -5176,6 +5209,8 @@ mod tests {
             [
                 "edit_during_fill",
                 "edit_during_fill_pending",
+                "far_ring_within_1_s",
+                "far_ring_within_2_s",
                 "fill_s",
                 "guard_cells",
                 "guard_cells_at_control",
@@ -5951,13 +5986,15 @@ mod tests {
                     panic!("the run stopped at {}: {}", stopped.step, stopped.error)
                 });
             eprintln!(
-                "RUN {run}: machine {}, speed ramp ends at {} levels, stream slice {:?}, load {:.1} s, level 0 under the camera {:.1} s, fill {:.0} s, holes {}, edit {:?}, edit in the fill {:?} with {} asked for, scene thread in the release rebuild {:.0} ms",
+                "RUN {run}: machine {}, speed ramp ends at {} levels, stream slice {:?}, load {:.1} s, level 0 under the camera {:.1} s, fill {:.0} s, far ring within 1 level {:?} and 2 levels {:?} after control, holes {}, edit {:?}, edit in the fill {:?} with {} asked for, scene thread in the release rebuild {:.0} ms",
                 machine::profile().describe(),
                 render::lod::most_depth(),
                 script.stream_slice,
                 report.cold_start.load_s,
                 report.cold_start.time_to_level_0_under_camera_s,
                 report.cold_start.fill_s,
+                report.cold_start.far_ring_within_1_s,
+                report.cold_start.far_ring_within_2_s,
                 report.holes,
                 report.edit_latency,
                 report.cold_start.edit_during_fill,
@@ -6378,7 +6415,7 @@ mod tests {
             );
             let t = &path.scene_thread;
             eprintln!(
-                "  scene thread: follow {:.0} ms, pack {:.0} (request {:.0}, receive {:.0}, hold {:.0}, arrive {:.0}), reband {:.0}, upload {:.0}, evict {:.0}, coarse {:.0}, hole scan {:.0}",
+                "  scene thread: follow {:.0} ms, pack {:.0} (request {:.0}, receive {:.0}, hold {:.0}, arrive {:.0}), reband {:.0}, upload {:.0}, evict {:.0}, coarse {:.0}, hole scan {:.0}, far ring {:.2}",
                 t.follow_ms,
                 t.pack_ms,
                 t.pack_request_ms,
@@ -6389,7 +6426,8 @@ mod tests {
                 t.upload_ms,
                 t.evict_ms,
                 t.coarse_ms,
-                t.hole_scan_ms
+                t.hole_scan_ms,
+                t.far_ring_ms
             );
             eprintln!(
                 "  CPU by thread name over the path (seconds; busiest thread; threads; cores of wall; run delay: all of the name's threads, and the busiest's):"
