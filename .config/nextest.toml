@@ -11,6 +11,9 @@ filter = '''
 test(~streaming_tests::flying_away_and_back_keeps_the_store_within_its_budget)
 | test(~the_day_cycle_reports_a_sped_up_day_with_its_frames_exposure_and_cache)
 | test(~the_hardware_follows_the_rings_as_they_move_with_no_group_stale_and_no_hole)
+# 209 s before #417, over 10 minutes on one thread after (the ring's 100 tiles each bound the
+# ground through the shared warp): the first test to start.
+| test(~a_spawn_is_never_clear_when_a_cave_is_carved_within_the_reach_whatever_the_ground_does)
 '''
 priority = 100
 

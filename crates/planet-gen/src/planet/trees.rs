@@ -1498,6 +1498,8 @@ const STRAY: f64 = 0.08;
 /// rise over a run), and the distance at which the probes are taken, in metres.
 const FLAT: f64 = 0.05;
 const PROBE: f64 = 1.5;
+/// How wide the cells of [`Planet::layer_may_reach_point`] are, in Voxels (51 m).
+const POINT_CELL: f64 = 512.0;
 /// How wide a copse noise's patches are, in Voxels: a power of two, 102 m.
 const COPSE_CELL: i32 = 2048;
 /// A copse's patches are where the noise is above this; elsewhere only lone trees.
@@ -2152,6 +2154,46 @@ impl Planet {
         self.country(layer, &Self::box_points(wide_low, wide_high), size)
     }
 
+    /// [`Planet::layer_may_reach`] for one point, answered for the cell of [`POINT_CELL`] Voxels
+    /// that the point is in: a superset of what the point alone reaches, so a `false` is as sure
+    /// and a `true` only sends the caller to look for a Plant that is not there (the answer of
+    /// [`Planet::plant_in`] is the same). A Voxel's own ask is dear (the shared warp's range over
+    /// a box of tens of metres) and its neighbours' are the same, so this thread keeps the last
+    /// few cells' answers.
+    fn layer_may_reach_point(&self, layer: Layer, point: [f64; 3], size: f64) -> bool {
+        const KEPT: usize = 32;
+        type Key = (u64, bool, u64, [i64; 3]);
+        thread_local! {
+            static MEMO: std::cell::RefCell<(Vec<(Key, bool)>, usize)> =
+                const { std::cell::RefCell::new((Vec::new(), 0)) };
+        }
+        let cell = point.map(|c| (c / POINT_CELL).floor() as i64);
+        let key = (
+            self.map.uid(),
+            layer == Layer::Trees,
+            size.to_bits(),
+            cell,
+        );
+        if let Some(hit) = MEMO.with(|m| m.borrow().0.iter().find(|(k, _)| *k == key).map(|e| e.1))
+        {
+            return hit;
+        }
+        let low = cell.map(|c| c as f64 * POINT_CELL);
+        let high = low.map(|c| c + POINT_CELL);
+        let reaches = self.layer_may_reach(layer, low, high, size);
+        MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.0.len() < KEPT {
+                m.0.push((key, reaches));
+            } else {
+                let at = m.1 % KEPT;
+                m.0[at] = (key, reaches);
+                m.1 += 1;
+            }
+        });
+        reaches
+    }
+
     /// The last level with the shapes of a `layer`'s Plants on this Planet.
     fn layer_levels(&self, layer: Layer) -> usize {
         match layer {
@@ -2405,7 +2447,7 @@ impl Planet {
         if !self.plants || !(1.0..=f64::from(1u32 << self.layer_levels(layer))).contains(&size) {
             return None;
         }
-        if !self.layer_may_reach(layer, point, point, size) {
+        if !self.layer_may_reach_point(layer, point, size) {
             return None;
         }
         let (box_low, box_high) = Self::plant_box(layer, point, point, size);
