@@ -933,6 +933,14 @@ mod tests {
         let scene = Scene::new(&BrickStore::new(), None);
         assert!(scene.levels.is_empty());
         assert_eq!(scene.find_region(0, [0, 0, 0]), None);
+        // A scene that is not rings has no rings to pack again (#431).
+        let mut store = BrickStore::new();
+        store.insert(BrickCoord([0, 0, 0]), Brick::solid(ROCK));
+        let mut scene = Scene::new(&store, None);
+        assert!(matches!(
+            scene.rewrite(&store, &[(0, BrickCoord([0, 0, 0]))]),
+            Ok(None)
+        ));
     }
 
     #[test]

@@ -53,7 +53,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brick_store::{
-    Brick, BrickCoord, BrickSource, BrickStore, TableSize, WaterEntry, children_generated,
+    Brick, BrickCoord, BrickSource, BrickStore, TableSize, WaterEntry, children_generated_plants,
     children_water, guard_water,
 };
 use render::lod::{Bands, Class, LEVELS, Reach, brick_distance};
@@ -229,6 +229,10 @@ struct Job {
     /// How many whole levels coarser than the bands ask `key`'s brick is drawn at `distance`, at
     /// least 0 (#430). A whole number, so that ties fall through to [`Job::distance`].
     too_coarse: u8,
+    /// Whether this is the Plant pass of `key` (#431), which runs after the ground jobs of the
+    /// same class and levels too coarse. Its class, distance and `too_coarse` are its parent's,
+    /// the brick whose ground pass asked for it (see [`order_key`]).
+    plant: bool,
     key: Key,
     /// Which request this is: a brick can be asked for again after it was given up on.
     ticket: u64,
@@ -257,15 +261,27 @@ impl PartialOrd for Job {
 
 /// The most urgent class, and in it the most levels too coarse, then the nearest, is greatest,
 /// for the max-heap that [`BinaryHeap`] is (#430). The view's direction is not in it: it would
-/// order refinement, and the loader is not told it.
+/// order refinement, and the loader is not told it. A Plant pass (#431) comes after the ground
+/// jobs of the same class and levels too coarse, whatever their distance.
 impl Ord for Job {
     fn cmp(&self, other: &Self) -> Ordering {
         self.class
             .cmp(&other.class)
             .then_with(|| self.near.cmp(&other.near))
             .then_with(|| self.too_coarse.cmp(&other.too_coarse))
+            .then_with(|| self.plant.cmp(&other.plant).reverse())
             .then_with(|| other.distance.total_cmp(&self.distance))
             .then_with(|| other.key.cmp(&self.key))
+    }
+}
+
+/// The brick whose distance and class order `job`: the brick itself for a ground job, and the
+/// brick over it for a Plant pass of one of its children (#431).
+fn order_key(job: &Job) -> Key {
+    if job.plant {
+        (job.key.0 + 1, job.key.1.parent())
+    } else {
+        job.key
     }
 }
 
@@ -317,6 +333,7 @@ pub struct LoaderMemory {
     pub job_bytes: u64,
     pub outbox_bytes: u64,
     pub requested_bytes: u64,
+    pub plant_requested_bytes: u64,
     pub cancelled_bytes: u64,
     pub guard_bytes: u64,
     pub total_bytes: u64,
@@ -494,7 +511,15 @@ pub enum Arrival {
         /// ([`brick_store::children_water`]): for [`brick_store::BrickStore::hold_water`] at the level
         /// below `key`'s.
         water: Vec<(BrickCoord, WaterEntry)>,
+        /// The children whose ground is held (or air) and that have a Plant pass to come (#431),
+        /// in [`BrickCoord::children`] order: [`brick_store::BrickStore::hold_ground_children_with_water`]
+        /// holds their ground and marks them pending.
+        plants: Vec<BrickCoord>,
     },
+    /// The Plant pass of the brick at `key` (#431), rewritten with its Plants: what
+    /// [`brick_store::BrickStore::apply_plant`] takes. Never dropped for the reach: a ground-only
+    /// brick is still drawn, and the brick is made full from the source.
+    Plant { key: Key, brick: Brick, solid: bool },
     /// The camera went before the children of `key` were generated: they were not.
     Dropped(Key),
     /// The Guard under `cell`, a brick of the top level, as
@@ -530,6 +555,9 @@ pub struct Loader {
     cancels: Vec<u64>,
     /// Bricks asked for whose children have not been received, and the request.
     requested: HashMap<Key, u64>,
+    /// Coarse bricks asked for whose Plant pass (#431) has not been received: the ground pass
+    /// came, the Plants are still to come. A Plant pass is never given up on.
+    plant_requested: HashMap<Key, u64>,
     /// Cells of the Guard not handed to the workers yet.
     guard_outbox: Vec<GuardJob>,
     /// Cells of the Guard asked for whose bricks have not been received (#220).
@@ -682,6 +710,7 @@ impl Loader {
             outbox: Vec::new(),
             cancels: Vec::new(),
             requested: HashMap::new(),
+            plant_requested: HashMap::new(),
             guard_outbox: Vec::new(),
             guard_asked: HashSet::new(),
             next_ticket: 0,
@@ -712,6 +741,7 @@ impl Loader {
     /// not double in the middle of a frame.
     pub fn reserve(&mut self, n: usize) {
         self.requested.reserve(n);
+        self.plant_requested.reserve(n / 8);
         self.outbox.reserve(n.min(1 << 16));
         self.shared.lock().queue.reserve(n);
     }
@@ -725,6 +755,11 @@ impl Loader {
                 "loader requested",
                 self.requested.len(),
                 self.requested.capacity(),
+            ),
+            TableSize::hash::<(Key, u64)>(
+                "loader plant requested",
+                self.plant_requested.len(),
+                self.plant_requested.capacity(),
             ),
             TableSize::list::<Job>("loader queue", state.queue.len(), state.queue.capacity()),
         ]
@@ -741,6 +776,12 @@ impl Loader {
             "loader requested",
             self.requested.len(),
             self.requested.capacity(),
+        )
+        .bytes as u64;
+        let plant_requested_bytes = TableSize::hash::<(Key, u64)>(
+            "loader plant requested",
+            self.plant_requested.len(),
+            self.plant_requested.capacity(),
         )
         .bytes as u64;
         let cancelled_bytes = TableSize::hash::<u64>(
@@ -760,6 +801,7 @@ impl Loader {
         let total_bytes = queue_bytes
             + outbox_bytes
             + requested_bytes
+            + plant_requested_bytes
             + cancelled_bytes
             + guard_bytes
             + self.cancels.capacity() as u64 * std::mem::size_of::<u64>() as u64;
@@ -772,6 +814,7 @@ impl Loader {
             job_bytes,
             outbox_bytes,
             requested_bytes,
+            plant_requested_bytes,
             cancelled_bytes,
             guard_bytes,
             total_bytes,
@@ -815,9 +858,46 @@ impl Loader {
                 distance,
                 near: near(self.bands, class, distance),
                 too_coarse: too_coarse(self.bands, level, distance),
+                plant: false,
                 key,
                 ticket,
                 held,
+                asked,
+                synced: asked,
+            });
+        }
+    }
+
+    /// Asks for the Plant passes (#431) of the bricks at `keys`, the children of bricks whose
+    /// ground passes came in ([`brick_store::BrickStore::hold_ground_children_with_water`]
+    /// returned them). A child's Plant pass is ordered by its parent's class, distance and
+    /// levels too coarse (`Job::cmp` puts it after the ground jobs of its class and levels too
+    /// coarse), and is never cancelled: a ground-only brick is a valid drawn brick, and the pass
+    /// rewrites it when it comes. One already asked for is not asked for again.
+    pub fn request_plants(&mut self, keys: impl IntoIterator<Item = Key>, camera: [f64; 3]) {
+        let asked = Instant::now();
+        for key in keys {
+            if self.plant_requested.contains_key(&key) {
+                continue;
+            }
+            let ticket = self.next_ticket;
+            self.next_ticket += 1;
+            self.plant_requested.insert(key, ticket);
+            let (level, coord) = (key.0 + 1, key.1.parent());
+            let class = self
+                .reach
+                .class(self.bands, camera, level, coord)
+                .unwrap_or(Class::Drawn);
+            let distance = brick_distance(camera, level, coord);
+            self.outbox.push(Job {
+                class,
+                distance,
+                near: near(self.bands, class, distance),
+                too_coarse: too_coarse(self.bands, level, distance),
+                plant: true,
+                key,
+                ticket,
+                held: 0,
                 asked,
                 synced: asked,
             });
@@ -940,13 +1020,30 @@ impl Loader {
                         self.latency.add(&stamps, Instant::now());
                     }
                     match arrival {
-                        Arrival::Children { key, bricks, water } => {
+                        Arrival::Children {
+                            key,
+                            bricks,
+                            water,
+                            plants,
+                        } => {
                             counted += 1;
                             if self.requested.get(&key) == Some(&ticket) {
                                 self.requested.remove(&key);
                             }
                             // Held either way: the children are what the generator makes.
-                            out.push(Arrival::Children { key, bricks, water });
+                            out.push(Arrival::Children {
+                                key,
+                                bricks,
+                                water,
+                                plants,
+                            });
+                        }
+                        Arrival::Plant { key, brick, solid } => {
+                            counted += 1;
+                            if self.plant_requested.get(&key) == Some(&ticket) {
+                                self.plant_requested.remove(&key);
+                                out.push(Arrival::Plant { key, brick, solid });
+                            }
                         }
                         Arrival::Dropped(key) => {
                             // A brick asked for again since is not given up on by the old
@@ -993,7 +1090,7 @@ impl Loader {
     /// whose bricks have not: queued, being generated, or waiting to be taken in. Nothing is queued
     /// once it is zero and the scene waits for nothing.
     pub fn pending(&self) -> usize {
-        self.requested.len() + self.guard_asked.len()
+        self.requested.len() + self.plant_requested.len() + self.guard_asked.len()
     }
 
     /// Cells of the Guard asked for whose bricks have not been received (#220): part of
@@ -1002,9 +1099,10 @@ impl Loader {
         self.guard_asked.len()
     }
 
-    /// Whether the children of `key` are asked for and not received (see [`Loader::pending`]).
+    /// Whether the children of `key` are asked for and not received, or its Plant pass is
+    /// (#431): what eviction keeps a unit for (see [`Loader::pending`]).
     pub fn is_requested(&self, key: Key) -> bool {
-        self.requested.contains_key(&key)
+        self.requested.contains_key(&key) || self.plant_requested.contains_key(&key)
     }
 
     /// Bricks the workers have asked the generator for, since the start.
@@ -1081,10 +1179,11 @@ impl Drop for Loader {
 fn reordered(mut jobs: Vec<Job>, camera: [f64; 3], bands: Bands, reach: Reach) -> BinaryHeap<Job> {
     let at = reach.from(camera);
     for job in &mut jobs {
-        job.distance = brick_distance(camera, job.key.0, job.key.1);
-        job.too_coarse = too_coarse(bands, job.key.0, job.distance);
+        let (level, coord) = order_key(job);
+        job.distance = brick_distance(camera, level, coord);
+        job.too_coarse = too_coarse(bands, level, job.distance);
         // One that nothing wants now keeps the class it had: a worker drops it.
-        job.class = at.class(bands, job.key.0, job.key.1).unwrap_or(job.class);
+        job.class = at.class(bands, level, coord).unwrap_or(job.class);
         job.near = near(bands, job.class, job.distance);
     }
     BinaryHeap::from(jobs)
@@ -1175,6 +1274,18 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
 /// from it. Runs with no lock held.
 fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: Reach) -> Arrival {
     let (level, coord) = job.key;
+    if job.plant {
+        // A Plant pass is never dropped: the brick is ground-only and drawn until it comes,
+        // and it is made from the source, whatever the camera has done since.
+        let brick = shared.source.plant_brick(level, coord);
+        let solid = level > 0 && shared.source.solid_below(level, coord);
+        shared.generated.fetch_add(1, Atomic::Relaxed);
+        return Arrival::Plant {
+            key: job.key,
+            brick,
+            solid,
+        };
+    }
     // The bands split a brick nearer than its level is used from, and the margin and the lead
     // want its children before; with the hysteresis that a brick that is split keeps (see
     // `Bands::split`), so that a job is only dropped for a brick that the camera has really
@@ -1186,7 +1297,8 @@ fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: R
                 .position(|&k| k == c)
                 .is_some_and(|i| job.held >> i & 1 == 1)
         };
-        let (bricks, generated) = children_generated(&*shared.source, level, coord, held);
+        let (bricks, plants, generated) =
+            children_generated_plants(&*shared.source, level, coord, held);
         shared
             .generated
             .fetch_add(generated as u64, Atomic::Relaxed);
@@ -1195,6 +1307,7 @@ fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: R
             key: job.key,
             bricks,
             water,
+            plants,
         }
     } else {
         Arrival::Dropped(job.key)
@@ -1301,6 +1414,7 @@ mod tests {
             distance,
             near: false,
             too_coarse: 0,
+            plant: false,
             key: (3, BrickCoord([x, 0, 0])),
             ticket: 0,
             held: 0,
@@ -1548,6 +1662,7 @@ mod tests {
                 Arrival::Children { key, .. } => key,
                 Arrival::Dropped(key) => panic!("{key:?} was dropped"),
                 Arrival::Guard { .. } => panic!("no Guard was asked for"),
+                Arrival::Plant { .. } => panic!("no Plant was asked for"),
             })
             .collect();
         assert_eq!(got, keys[..100]);
@@ -1781,6 +1896,7 @@ mod tests {
                 }
                 Arrival::Guard { cell, water, .. } => cells.push((cell, water.len())),
                 Arrival::Dropped(key) => panic!("{key:?} was dropped"),
+                Arrival::Plant { .. } => panic!("no Plant was asked for"),
             }
         }
         assert_eq!(children, 1);
@@ -2082,6 +2198,7 @@ mod tests {
                     Arrival::Dropped(_) => dropped += 1,
                     Arrival::Children { .. } => children += 1,
                     Arrival::Guard { .. } => panic!("no Guard was asked for"),
+                    Arrival::Plant { .. } => panic!("no Plant was asked for"),
                 }
             }
             steps += 1;
@@ -2089,6 +2206,130 @@ mod tests {
         }
         assert_eq!(dropped, 0, "the old request's drop was not reported");
         assert_eq!(loader.pending(), 0);
+    }
+
+    /// A source whose level-7 bricks are made in two passes (#431): their ground is air, and one
+    /// child of every level-8 brick has Plants.
+    #[derive(Debug, Default)]
+    struct PlantSource {
+        ground: AtomicUsize,
+        planted: AtomicUsize,
+    }
+
+    impl BrickSource for PlantSource {
+        fn brick(&self, _: usize, _: BrickCoord) -> Brick {
+            Brick::solid(brick_store::Material(3))
+        }
+        fn two_pass(&self, level: usize) -> bool {
+            level == 7
+        }
+        fn ground_brick(&self, _: usize, _: BrickCoord) -> Brick {
+            self.ground.fetch_add(1, Atomic::Relaxed);
+            Brick::AIR
+        }
+        fn has_plants(&self, level: usize, coord: BrickCoord, _: &Brick) -> bool {
+            level == 7 && coord == BrickCoord([0, 0, 0])
+        }
+        fn plant_brick(&self, _: usize, _: BrickCoord) -> Brick {
+            self.planted.fetch_add(1, Atomic::Relaxed);
+            Brick::solid(brick_store::Material(3))
+        }
+    }
+
+    #[test]
+    fn a_plant_job_ranks_after_the_ground_jobs_of_its_class_and_levels_too_coarse() {
+        let ground = Job {
+            too_coarse: 4,
+            ..job(100.0, 0)
+        };
+        let plant = Job {
+            too_coarse: 4,
+            plant: true,
+            distance: 1.0,
+            key: (2, BrickCoord([1, 0, 0])),
+            ..job(100.0, 0)
+        };
+        assert_eq!(order_key(&ground), (3, BrickCoord([0, 0, 0])));
+        assert_eq!(order_key(&plant), (3, BrickCoord([0, 0, 0])));
+        assert!(
+            ground > plant,
+            "a nearer Plant pass still ranks after the ground job of the same class and too_coarse"
+        );
+
+        let camera = [0.0; 3];
+        let mut loader = Loader::stepped(Arc::new(Counting::default()), camera, bands());
+        loader.request(&BrickStore::new(), [(8, BrickCoord([0, 0, 0]))], camera);
+        loader.request_plants([(7, BrickCoord([0, 0, 0]))], camera);
+        assert_eq!(loader.outbox.len(), 2);
+        let (g, p) = (&loader.outbox[0], &loader.outbox[1]);
+        assert_eq!(
+            (p.class, p.near, p.too_coarse, p.distance),
+            (g.class, g.near, g.too_coarse, g.distance),
+            "the Plant pass is ordered as its parent's ground job"
+        );
+        assert!(!g.plant && p.plant);
+        assert!(g > p);
+    }
+
+    #[test]
+    fn a_plant_pass_is_asked_for_after_the_ground_arrives_never_cancelled_and_received_apart() {
+        let camera = [0.0; 3];
+        let source = Arc::new(PlantSource::default());
+        let mut loader = Loader::stepped(source.clone(), camera, bands());
+        let parent = (8, BrickCoord([0, 0, 0]));
+        let child = (7, BrickCoord([0, 0, 0]));
+        loader.request(&BrickStore::new(), [parent], camera);
+        loader.sync(camera, bands());
+        assert_eq!(loader.pending(), 1);
+        assert_eq!(loader.step(1), 1);
+        let arrivals = loader.receive(10);
+        let Arrival::Children {
+            key,
+            bricks,
+            water,
+            plants,
+        } = &arrivals[0]
+        else {
+            panic!("the ground pass was not a Children arrival");
+        };
+        assert_eq!(*key, parent);
+        assert!(bricks.is_empty() && water.is_empty());
+        assert_eq!(plants, &vec![child.1]);
+        assert_eq!(source.ground.load(Atomic::Relaxed), 8);
+
+        let mut store = BrickStore::new();
+        store.build_lod(8);
+        let jobs =
+            store.hold_ground_children_with_water(8, parent.1, bricks.clone(), water, plants);
+        assert_eq!(jobs, vec![child.1]);
+        assert!(store.plant_pending(7, child.1));
+        loader.request_plants([child], camera);
+        assert_eq!(loader.pending(), 1);
+        assert!(loader.is_requested(child));
+        // A Plant pass is never given up on: cancel leaves it asked for.
+        loader.cancel([child]);
+        loader.sync(camera, bands());
+        assert_eq!(loader.pending(), 1);
+        assert_eq!(loader.step(10), 1);
+        let arrivals = loader.receive(10);
+        assert_eq!(arrivals.len(), 1);
+        let Arrival::Plant { key, brick, solid } = &arrivals[0] else {
+            panic!("the Plant pass was not a Plant arrival");
+        };
+        assert_eq!(*key, child);
+        assert_eq!(*brick, Brick::solid(brick_store::Material(3)));
+        assert!(store.apply_plant(key.0, key.1, brick.clone(), *solid));
+        assert_eq!(store.plant_pending_len(), 0);
+        assert_eq!(loader.pending(), 0);
+        assert_eq!(source.planted.load(Atomic::Relaxed), 1);
+        // The table of the Plant passes is reported and reserved with the loader's own.
+        assert!(
+            loader
+                .table_sizes()
+                .iter()
+                .any(|s| s.name == "loader plant requested")
+        );
+        assert!(loader.memory_bytes().plant_requested_bytes >= 1);
     }
 
     #[derive(Debug)]

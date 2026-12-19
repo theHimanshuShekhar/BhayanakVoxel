@@ -1323,3 +1323,55 @@ is added, so the bound stays conservative for the Plants, crystals and formation
 - **Determinism.** `air_below` is the same at 1, 4 and all threads near lakes and rivers
   (`reach_tests::air_below_is_the_same_at_1_4_and_all_threads_near_water`), and the
   world-map/generator thread-count tests are unchanged and green.
+
+## Fast fill: coarse Plants as a second pass, and a coarse cache (#431)
+
+Measured locally on the dev box (Ryzen 7 5800X, 16 logical CPUs, 32 GiB RAM), release. The 4090
+real-time run (`client bench --streaming --real-time` on the default and low-end profiles) and
+per-thread CPU samples of a full cold fill are not run here and are left for the user; this section
+records the generator and cache measurements that were run.
+
+- **Which levels take the second pass.** Warm `plant_level_cost --levels 5..8 --half 1 --runs 3
+  --biomes "Temperate forest"`, mean µs a brick with/without Plants: level 5 **645/569** (1.13×),
+  level 6 **560/405** (1.38×), level 7 **999/418** (2.39×), level 8 **3050/340** (8.97×). The
+  Plants dominate from level 7, so `PLANT_PASS_FROM = 7`: levels 7 and 8 are made in two passes
+  when the Planet has Plants at that level (`Planet::two_pass`), and the low-end profile
+  (`plant_levels = 2`) makes none of them. The ground pass (`Planet::terrain`) is held and drawn
+  as a valid ground-only brick, then the Plant pass (`Planet::plant_layer`) rewrites it and it is
+  uploaded again. The final brick is bit-identical to the one-pass brick: `GENERATOR_VERSION` (24)
+  and the generator goldens are unchanged; `PLANT_PASS_FROM` is above `CRYSTAL_MAX_LEVEL` and
+  `COVER_MAX_LEVEL`, and the Guard (level 13 and up) is above `PLANT_MAX_LEVEL`, so no Guard brick
+  takes two passes.
+- **Loader order and counts.** In #430's key a Plant job ranks after ground jobs of the same
+  class and levels too coarse, before distance. The `Arrival` and upload counts of the stepped
+  streaming run change (more ground arrivals and re-uploads, same final scene; the air-ground
+  bricks with Plants are queued for their Plant pass): the test Planet's re-recorded stepped hash
+  is `4e6891e451f0b12d` (`streaming-counts.golden`) and the speed-scale-off hash is
+  `0bdf0a3c1c768d32`; the final scene's words and brick counts are unchanged.
+- **Coarse-level cache.** The cache in `crates/planet-gen/src/planet/trees.rs` holds, for each
+  `4×4×4`-cube block, the non-empty cubes' Plants in cube order, in 64 shards shared by every
+  brick and thread (a lossless cache; `the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_count`
+  checks the same boxes at 1, 4 and all threads with the cache off, at its floor and at its
+  ceiling). `CoarseBudget::of` is `profile.memory / 128` clamped to `COARSE_CACHE_MEMORY = (16 MiB,
+  256 MiB)`: **16 MiB floor, 40 MiB on the low-end reference (5 GiB), 256 MiB ceiling**. On the
+  test boxes the retained coarse bytes were **4 021 984 bytes (3 981 024 entry bytes) at the
+  low-end floor and 4 388 976 bytes (4 126 832 entry bytes) at the ceiling**; the entry bytes stay
+  within each budget, and `site_cache_bytes()` includes it (the bench's site breakdown reports it
+  under `sites_trees_mib` / `sites_cover_mib`). The cache saves work only; output is the same with
+  it off, at the floor and at the ceiling.
+- **Generator cost (`gen_cost --json`, seed 3030886828, generator 24, one thread, 5 runs, stride 1,
+  median µs a brick and run range):** spawn ring **9.884** (8.703–10.546, 2 262 598 bricks), range
+  **8.431** (7.990–10.190, 1 403 441), coast **7.994** (7.124–10.035, 4 519 226), river **25.324**
+  (25.245–25.584, 2 160 918, 83 237 water entries), border **8.219** (8.124–8.348, 2 172 684),
+  forest **38.995** (30.682–43.487, 2 665 742), meadow **14.045** (9.860–15.209, 2 213 113),
+  steep **51.371** (50.944–79.540, 25 014). Spawn coarse levels 11 to 17 (27 bricks each): 121.752,
+  109.611, 93.781, 124.226, 214.644, 416.133 and 1 119.452. Recorded, not gating; the forest set is
+  38.995 µs a brick (30.682 least).
+- **Not measured here / follow-ups for the 4090 run (not cheap, owner decides):** per-thread CPU
+  samples of a full cold fill split by level and ground vs Plants before/after, the re-check of
+  whether the single scene thread still bounds the fill (#269), the `fill_s` reached on the 4090
+  default and low end, `far_ring_within_*`, soft misses and upload MiB/s. The scene thread's serial
+  `follow` / `reband` remains the known candidate if those samples show it bound; the coarse cache
+  is one 64-shard lock per block and could be sharded or leaf-sized differently if profiling shows
+  its lock or eviction cost. Existing `streaming-counts` test covers the loader order and arrivals;
+  the timed shots and bench are the user's run.
