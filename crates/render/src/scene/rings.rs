@@ -1362,10 +1362,28 @@ impl Scene {
         diff: &select::Diff,
     ) -> Result<Option<SceneUpdate>, RingsFull> {
         self.changed += (diff.added.len() + diff.removed.len()) as u64;
+        // Bricks whose drawn record may have changed its levels-too-coarse (#432) without
+        // coming or going (a soft miss that began or ended as the camera or bands moved).
+        let recounted: Vec<_> = match &mut self.rings {
+            Some(rings) => {
+                let levels = self.levels.len();
+                let keys = rings.selection.take_recounted();
+                keys.into_iter()
+                    .filter(|&(level, coord)| level < levels && rings.selection.draws(level, coord))
+                    .collect()
+            }
+            None => Vec::new(),
+        };
         let attempt = self
             .apply(
                 store,
-                group(diff.added.iter().chain(&diff.removed).copied()),
+                group(
+                    diff.added
+                        .iter()
+                        .chain(&diff.removed)
+                        .copied()
+                        .chain(recounted),
+                ),
             )
             .map(|patch| {
                 let nothing = patch.words() == 0 && !patch.levels;
@@ -1608,7 +1626,22 @@ impl Scene {
     ) -> Result<SceneUpdate, RingsFull> {
         let rings = self.rings.as_mut().expect("a scene of rings");
         let diff = rings.selection.refresh(store, changed);
-        let mut touched = group(diff.added.iter().chain(&diff.removed).copied());
+        // Bricks whose waiting changed with the refresh (#432): their stored levels-too-coarse
+        // changed too.
+        let levels = self.levels.len();
+        let recounted: Vec<_> = rings
+            .selection
+            .take_recounted()
+            .into_iter()
+            .filter(|&(level, coord)| level < levels && rings.selection.draws(level, coord))
+            .collect();
+        let mut touched = group(
+            diff.added
+                .iter()
+                .chain(&diff.removed)
+                .copied()
+                .chain(recounted),
+        );
         // The bricks over the changed ones, and over the ones beside them, which read the
         // Voxels across their border (ADR 0002), that are drawn.
         let mut around: BTreeSet<BrickCoord> = BTreeSet::new();
@@ -1686,7 +1719,11 @@ impl Scene {
                     BrickView::Air => Want::Absent,
                     view => {
                         let from = words.len();
-                        match encode_view(&mut words, view, water) {
+                        let too_coarse = self
+                            .rings
+                            .as_ref()
+                            .map_or(0, |r| r.selection.levels_too_coarse(level, coord));
+                        match encode_view(&mut words, view, water, too_coarse) {
                             Some(entry) => Want::Solid(entry),
                             None => Want::Mixed(from..words.len()),
                         }
@@ -3453,6 +3490,169 @@ mod tests {
             "the scene after the Plant pass is what a fresh one packs"
         );
         assert_ne!(shown(&scene), before, "the brick reads as its Plant brick");
+    }
+
+    /// How many levels too coarse the drawn brick at `coord` of `level` is marked in the scene's
+    /// own record (#432), and whether its region records it at all.
+    fn recorded_too_coarse(scene: &Scene, level: usize, coord: BrickCoord) -> u32 {
+        let key = region_of(coord);
+        let region = scene
+            .find_region(level, key)
+            .expect("the brick's region is listed");
+        let record = &scene.regions[region * REGION_WORDS..][..REGION_WORDS];
+        let bit = bit_of(coord);
+        assert!(
+            (record[bit / 32] >> (bit % 32)) & 1 == 1,
+            "the brick is listed at level {level}"
+        );
+        let first_ref = record[REGION_FIRST_REF];
+        let entry = if first_ref & SOLID_FLAG != 0 {
+            first_ref
+        } else {
+            let rank: u32 = record[..bit / 32]
+                .iter()
+                .map(|w| w.count_ones())
+                .sum::<u32>()
+                + (record[bit / 32] & ((1u32 << (bit % 32)) - 1)).count_ones();
+            scene.brick_refs[(first_ref + rank) as usize]
+        };
+        if entry & SOLID_FLAG != 0 {
+            (entry >> 16) & 7
+        } else {
+            crate::scene::header_too_coarse(
+                scene.bricks[entry as usize + crate::scene::BRICK_HEADER_WORD],
+            )
+        }
+    }
+
+    #[test]
+    fn a_soft_miss_records_the_levels_it_is_too_coarse_and_an_arrival_clears_it() {
+        let parent = BrickCoord([0, 0, 0]);
+        let mut store = BrickStore::new();
+        store.build_lod(2);
+        store.hold(2, parent, Brick::solid(ROCK), true);
+        store.stream_from(2);
+        let bands = Bands::with_d0(64.0);
+        let bound = Bound {
+            centre: [8; 3],
+            radius: 64,
+        };
+        // 168 Voxels from the parent's box (0..32 on y): level 2 is split and the bands want 1.
+        let camera = [0.0, 200.0, 0.0];
+        let mut scene = Scene::rings(&store, camera, bands, bound).unwrap();
+        let selection = &scene.rings.as_ref().unwrap().selection;
+        assert!(selection.draws(2, parent));
+        assert_eq!(selection.waiting(), 1);
+        assert_eq!(scene.soft_misses(), 1);
+        assert_eq!(selection.levels_too_coarse(2, parent), 1);
+        assert_eq!(recorded_too_coarse(&scene, 2, parent), 1);
+        let ray = crate::reference::Ray {
+            cell: [8, 0, 8],
+            origin: [0.5; 3],
+            dir: [0.0, -1.0, 0.0],
+        };
+        let hit = crate::reference::trace(&scene, &ray).expect("inside the solid brick");
+        assert_eq!((hit.material, hit.too_coarse), (ROCK.0, 1));
+
+        // The children arrive: the parent splits into eight bricks of level 1, none too coarse.
+        for child in parent.children() {
+            store.hold(1, child, Brick::solid(ROCK), true);
+        }
+        store.set_children_resident(2, parent);
+        assert!(matches!(
+            scene.arrive(&store, &[(2, parent)]),
+            Ok(Some(SceneUpdate::Rings(_)))
+        ));
+        let selection = &scene.rings.as_ref().unwrap().selection;
+        assert!(!selection.draws(2, parent));
+        assert_eq!(selection.waiting(), 0);
+        assert_eq!(scene.soft_misses(), 0);
+        for child in parent.children() {
+            assert!(selection.draws(1, child), "{child:?}");
+            assert_eq!(selection.levels_too_coarse(1, child), 0);
+            assert_eq!(recorded_too_coarse(&scene, 1, child), 0);
+        }
+        let hit = crate::reference::trace(&scene, &ray).expect("inside a child brick");
+        assert_eq!((hit.material, hit.too_coarse), (ROCK.0, 0));
+    }
+
+    #[test]
+    fn a_camera_move_creates_a_soft_miss_with_its_levels_too_coarse_and_unwanting_it_clears_them() {
+        let parent = BrickCoord([0, 0, 0]);
+        let mut store = BrickStore::new();
+        store.build_lod(2);
+        store.hold(2, parent, Brick::solid(ROCK), true);
+        store.stream_from(2);
+        let bands = Bands::with_d0(64.0);
+        let bound = Bound {
+            centre: [8; 3],
+            radius: 64,
+        };
+        // 268 Voxels from the brick's box: whole, not split, so not waiting.
+        let far = [0.0, 300.0, 0.0];
+        let mut scene = Scene::rings(&store, far, bands, bound).unwrap();
+        assert!(scene.rings.as_ref().unwrap().selection.draws(2, parent));
+        assert_eq!(scene.rings.as_ref().unwrap().selection.waiting(), 0);
+        assert_eq!(recorded_too_coarse(&scene, 2, parent), 0);
+        // A move nearer, within a jump, makes it wait: a soft miss drawn at count 1, and its
+        // record is packed again with the count.
+        let near = [0.0, 200.0, 0.0];
+        let patch = patch_of(scene.recentre(&store, near).unwrap());
+        assert!(patch.words() > 0, "the brick's record was packed again");
+        let selection = &scene.rings.as_ref().unwrap().selection;
+        assert!(selection.draws(2, parent));
+        assert_eq!(selection.waiting(), 1);
+        assert_eq!(selection.levels_too_coarse(2, parent), 1);
+        assert_eq!(recorded_too_coarse(&scene, 2, parent), 1);
+        // The loader gives the brick up: it stops waiting, and the next patch repacks it with 0.
+        scene.unwant((2, parent));
+        let selection = &scene.rings.as_ref().unwrap().selection;
+        assert_eq!(selection.waiting(), 0);
+        assert_eq!(selection.levels_too_coarse(2, parent), 0);
+        let patch = patch_of(scene.recentre(&store, near).unwrap());
+        assert!(patch.words() > 0, "the count was cleared");
+        assert_eq!(recorded_too_coarse(&scene, 2, parent), 0);
+    }
+
+    #[test]
+    fn a_settled_ring_scene_draws_no_brick_too_coarse() {
+        let scene = rings_at(ABOVE);
+        assert_eq!(scene.soft_misses(), 0);
+        let mut checked = 0;
+        for (level, level_info) in scene.levels.iter().enumerate() {
+            for slot in level_info.table_base..=level_info.table_base + level_info.table_mask {
+                let entry = &scene.table[slot as usize * 4..][..4];
+                if entry[3] == 0 {
+                    continue;
+                }
+                let index = entry[3] as usize - 1;
+                let record = &scene.regions[index * REGION_WORDS..][..REGION_WORDS];
+                let first_ref = record[REGION_FIRST_REF];
+                if first_ref & SOLID_FLAG != 0 {
+                    assert_eq!((first_ref >> 16) & 7, 0, "level {level} region {entry:?}");
+                    checked += 512;
+                    continue;
+                }
+                let mut rank = 0;
+                for bit in 0..512usize {
+                    if (record[bit / 32] >> (bit % 32)) & 1 == 0 {
+                        continue;
+                    }
+                    let entry = scene.brick_refs[first_ref as usize + rank];
+                    rank += 1;
+                    let count = if entry & SOLID_FLAG != 0 {
+                        (entry >> 16) & 7
+                    } else {
+                        crate::scene::header_too_coarse(
+                            scene.bricks[entry as usize + crate::scene::BRICK_HEADER_WORD],
+                        )
+                    };
+                    assert_eq!(count, 0, "level {level} brick bit {bit}");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0);
     }
 
     #[test]

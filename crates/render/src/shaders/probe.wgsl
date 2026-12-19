@@ -6,7 +6,8 @@
 @group(1) @binding(0) var<storage, read> probe_rays: array<vec4<f32>>;
 // Four vec4s per ray, as raw bits: position and t; normal and 1 for a hit (0 for a miss);
 // Voxel and Material; the hit's water entry (`Hit.water`, NO_WATER for none), the entry that a
-// water face there reads (`water_read`) and two unused.
+// water face there reads (`water_read`), the levels too coarse the hit's brick was drawn
+// (`Hit.too_coarse`, #432) and one unused.
 @group(1) @binding(1) var<storage, read_write> probe_hits: array<vec4<u32>>;
 
 @compute @workgroup_size(64)
@@ -26,5 +27,5 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     probe_hits[id.x * 4u] = vec4<u32>(p, bitcast<u32>(h.t));
     probe_hits[id.x * 4u + 1u] = vec4<u32>(n, select(0u, 1u, h.hit));
     probe_hits[id.x * 4u + 2u] = vec4<u32>(v, h.material);
-    probe_hits[id.x * 4u + 3u] = vec4<u32>(h.water, water_read(h.water, probe_rays[id.x * 3u + 2u].w), 0u, 0u);
+    probe_hits[id.x * 4u + 3u] = vec4<u32>(h.water, water_read(h.water, probe_rays[id.x * 3u + 2u].w), h.too_coarse, 0u);
 }
