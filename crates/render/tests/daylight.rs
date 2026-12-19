@@ -17,8 +17,8 @@ const STONE: Material = Material(1);
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 144;
 
-/// The Planet's sea level, 320 km, in Voxels.
-const GROUND: f64 = 320_000.0 * 20.0;
+/// The Planet's sea level, 100 km home Planet, in Voxels.
+const GROUND: f64 = 100_000.0 * 20.0;
 
 /// A patch of the test Planet near the +y pole (the same as `atmosphere.rs`'s).
 fn planet_patch() -> Scene {

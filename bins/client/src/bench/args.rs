@@ -13,6 +13,11 @@ Flies a fixed camera path over the Planet in primary and then reference mode, of
 GPU, and writes report.json and screenshots to the output folder. Exits with status 2 if a pass
 is over its budget.
 
+Global options (before or after `bench`, #397):
+  --seed N         The Planet's seed (decimal or 0x hex) [default: the pinned 0xB4A7A9AC]
+  --radius-km R    The Planet's radius, 50 to 200 km [default: the pinned 100 km; a seed alone
+                   draws its radius from the seed]
+
 Options:
   --out DIR        Output folder, created if need be [default: bench-out]
   --budgets FILE   Budgets (TOML) to use instead of the ones built into the executable
@@ -146,7 +151,7 @@ Options:
                    Run it on both profiles. The flight, the other phases and the convergence phase
                    run under the clear sky and are unchanged
   --water          Also run the water cases (#366): the Primary frame from a river, a lake shore, a
-                   sea shore and a fall (places the look-dev tour's searches find on the 320 km
+                   sea shore and a fall (places the look-dev tour's searches find on the home 100 km
                    Planet, about 25 s for the map and a few seconds for each place), 60 frames each
                    at the output resolution, the water time held. The report's `water` block has
                    each case's whole-frame GPU time, every pass's time (the `water` pass of ticket

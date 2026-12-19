@@ -244,7 +244,9 @@ mod tests {
             for j in 0..map.size() {
                 for i in 0..map.size() {
                     let t = map.texel(f, i, j);
-                    if t.lake != NO_LAKE || (t.drainage >= 112 && t.receiver != NO_RECEIVER) {
+                    if t.lake != NO_LAKE
+                        || (t.drainage >= map.river_threshold() && t.receiver != NO_RECEIVER)
+                    {
                         texels.push((f, i, j));
                     }
                 }

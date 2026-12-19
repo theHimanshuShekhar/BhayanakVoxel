@@ -92,7 +92,7 @@ fn the_sky_follows_the_local_up_not_world_y() {
     // camera carried 6.4 million Voxels out along it): the camera's frame and the sun, which
     // follows the local up (`set_local_sun`), make the two images the same, though the sky's
     // gradient runs along y in one and along x in the other.
-    const GROUND: f64 = 320_000.0 * 20.0;
+    const GROUND: f64 = 100_000.0 * 20.0;
     let mut top = Camera::looking_at([0.5, 40.0, 0.5], [100.0, 90.0, 0.5]);
     top.fov_y = 80f64.to_radians();
     let mut side = top;
@@ -176,7 +176,8 @@ fn the_sunset_is_redder_at_the_horizon_than_the_noon_sky() {
         let (_, c) = column[0];
         c[0] / c[2]
     };
-    // The sun is behind the camera, which looks along +x. The air's own reddening:
+    // The sun is behind the camera, which looks along +x. The air's own reddening: with the air
+    // scaled to the Planet (see `Atmosphere::at_radius`, #397) it is the approved sky's.
     let noon = ratio(&mut gpu, Look::HERO_B_UNTINTED, 60.0, 270.0);
     let sunset = ratio(&mut gpu, Look::HERO_B_UNTINTED, 4.0, 270.0);
     assert!(sunset > noon * 1.5, "reddening: {sunset} against {noon}");
@@ -315,8 +316,8 @@ fn the_transmittance_table_is_the_cpu_twin() {
 
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 144;
-/// The Planet's sea level, 320 km, in Voxels.
-const GROUND: f64 = 320_000.0 * 20.0;
+/// The Planet's sea level, 100 km home Planet, in Voxels.
+const GROUND: f64 = 100_000.0 * 20.0;
 
 /// The view of `camera` as the game draws a still view: the display transform's stages on.
 fn shown(gpu: &mut Offscreen, camera: &Camera) -> render::Image {
@@ -393,10 +394,10 @@ fn a_sunset_from_the_ground_reddens_the_sky_towards_the_sun() {
 
 #[test]
 fn from_orbit_the_atmosphere_is_a_bright_rim_round_the_planet() {
-    // 1.8 Planet radii from the centre, above the lit side, looking down at the limb (the edge of the
-    // Planet, 34 degrees from straight down). The scene has no ground in it: what is drawn is the
-    // air alone, the sky's light along rays that miss every brick, so a ray that grazes the Planet
-    // passes through the most air and is brightest, and a ray that misses the air is black.
+    // 1.8 Planet radii from the centre, above the lit side, looking down at the limb (the edge of
+    // the Planet, 34 degrees from straight down). The scene has no ground in it: what is drawn is
+    // the air alone, the sky's light along rays that miss every brick, so a ray that grazes the
+    // Planet passes through the most air and is brightest, and a ray that misses the air is black.
     let mut camera = Camera::looking_at([0.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
     camera.position = [1.8 * GROUND, 0.0, 0.0];
     camera.carry_up([1.0, 0.0, 0.0]);
@@ -673,7 +674,7 @@ fn probe_look(visibility: f32, height: f32, cool: f32, far: [f32; 3]) -> Look {
 
 #[test]
 fn the_gpu_haze_layer_matches_the_closed_form_on_horizontal_down_sloping_and_tangent_rays() {
-    const RADIUS: f64 = 320_000.0;
+    const RADIUS: f64 = render::atmosphere::PLANET_RADIUS_M as f64;
     const HEIGHT: f32 = 1_000.0;
     const VISIBILITY: f32 = 1_000.0;
     const DISTANCE_VOXELS: i32 = 60_000; // 3000 m
@@ -717,7 +718,7 @@ fn the_gpu_haze_layer_matches_the_closed_form_on_horizontal_down_sloping_and_tan
 
 #[test]
 fn the_gpu_far_haze_is_cooler_at_depth_and_matches_the_cpu_blend() {
-    const RADIUS: f64 = 320_000.0;
+    const RADIUS: f64 = render::atmosphere::PLANET_RADIUS_M as f64;
     const HEIGHT: f32 = 1_000.0;
     const VISIBILITY: f32 = 100.0;
     const DISTANCE_VOXELS: i32 = 6_000; // 300 m

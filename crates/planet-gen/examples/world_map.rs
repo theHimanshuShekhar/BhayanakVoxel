@@ -902,12 +902,13 @@ fn erosion_report(map: &WorldMap) {
         }
         println!("{name}: {total} texels, {heads} heads");
     }
-    // The walls of the channels: the rise to both sides at `WALL_REACH` texels, along four axes, for the texels where
-    // enough drains (what the family's canyons and valleys are judged by).
-    for threshold in [96u8, 112] {
+    // The walls of the channels: the rise to both sides at the wall reach, along four axes, for
+    // the texels where enough drains (what the family's canyons and valleys are judged by).
+    let s = size as usize;
+    let r = planet_gen::world_map::wall_reach(map.radius(), map.size());
+    let threshold = map.river_threshold();
+    for threshold in [threshold.saturating_sub(16), threshold] {
         let mut walls: Vec<i32> = Vec::new();
-        let s = size as usize;
-        let r = planet_gen::world_map::WALL_REACH;
         for k in 0..count {
             let (_, i, j) = split(size, k);
             let (i, j) = (i as usize, j as usize);
@@ -1047,6 +1048,9 @@ fn main() {
     let seed: u64 = args
         .next()
         .map_or(0xB4A7_A9AC, |s| s.parse().expect("SEED"));
+    let radius: i32 = args.next().map_or(WORLD_RADIUS, |s| {
+        planet_gen::world_map::scaling::radius_voxels(s.parse().expect("RADIUS_KM"))
+    });
 
     let started = Instant::now();
     // `EROSION=amplify:20` or `EROSION=coarse:60:3` runs the other modes (#291).
@@ -1054,7 +1058,7 @@ fn main() {
     let (map, stages) = WorldMap::with_erosion(
         seed,
         size,
-        WORLD_RADIUS,
+        radius,
         machine::threads(),
         mode.unwrap_or(ErosionMode::DEFAULT),
     );

@@ -55,6 +55,178 @@ use world::{SceneWork, Stillness, World};
 
 const SEED: u64 = 0xB4A7_A9AC;
 
+/// The pinned seed's radius and the home Planet's: 100 km (ADR 0015). Tools, benches, look-dev,
+/// the showcase and tests use this pinned seed and radius unless a flag says otherwise; the game
+/// with no flags draws a random seed and the radius the seed draws (50 to 200 km).
+const HOME_RADIUS_KM: u32 = 100;
+
+/// The `--seed` and `--radius-km` flags (#397), before they are resolved against a default. Each
+/// may be given alone: a seed alone draws its radius from the seed, a radius alone keeps the
+/// default seed (for a tool) or draws a random one (for a launch).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlanetFlags {
+    pub seed: Option<u64>,
+    pub radius_km: Option<u32>,
+}
+
+impl PlanetFlags {
+    /// Removes `--seed` and `--radius-km` (with a space or `=`) from `args`, leaving the rest for
+    /// the command parser.
+    pub(crate) fn take(args: &mut Vec<String>) -> Result<PlanetFlags, String> {
+        let mut flags = PlanetFlags::default();
+        let mut kept = Vec::with_capacity(args.len());
+        let mut i = 0;
+        while i < args.len() {
+            let arg = args[i].clone();
+            let (name, inline) = match arg.split_once('=') {
+                Some((name, value)) if name == "--seed" || name == "--radius-km" => {
+                    (name.to_string(), Some(value.to_string()))
+                }
+                _ => (arg.clone(), None),
+            };
+            let value = |i: &mut usize| -> Result<String, String> {
+                if let Some(v) = inline.clone() {
+                    return Ok(v);
+                }
+                *i += 1;
+                args.get(*i)
+                    .cloned()
+                    .ok_or_else(|| format!("{name} needs a value"))
+            };
+            match name.as_str() {
+                "--seed" => {
+                    let v = value(&mut i)?;
+                    flags.seed = Some(parse_seed(&v)?);
+                }
+                "--radius-km" => {
+                    let v = value(&mut i)?;
+                    let km: u32 = v
+                        .parse()
+                        .map_err(|_| format!("--radius-km {v:?} is not a whole number of km"))?;
+                    let (lo, hi) = (
+                        planet_gen::world_map::MIN_RADIUS_KM,
+                        planet_gen::world_map::MAX_RADIUS_KM,
+                    );
+                    if !(lo..=hi).contains(&km) {
+                        return Err(format!(
+                            "--radius-km {km} is outside the 50 to 200 km a Planet can be"
+                        ));
+                    }
+                    flags.radius_km = Some(km);
+                }
+                _ => kept.push(arg),
+            }
+            i += 1;
+        }
+        *args = kept;
+        Ok(flags)
+    }
+
+    /// Resolves the flags for a tool that compares (bench, look-dev, map-build, flythrough): the
+    /// pinned seed and home 100 km radius unless given. A seed alone draws its radius from the
+    /// seed; a radius alone keeps the pinned seed, so the tool never draws a random one.
+    pub(crate) fn resolve_pinned(self) -> PlanetConfig {
+        let seed = self.seed.unwrap_or(SEED);
+        let radius_km = self.radius_km.unwrap_or_else(|| {
+            if self.seed.is_some() {
+                planet_gen::world_map::radius_km_from_seed(seed)
+            } else {
+                HOME_RADIUS_KM
+            }
+        });
+        PlanetConfig::from_km(seed, radius_km)
+    }
+
+    /// Resolves the flags for a launch of the game: no flag draws a random seed and the radius
+    /// the seed draws; each may be given alone.
+    pub(crate) fn resolve_launch(self) -> PlanetConfig {
+        let seed = self.seed.unwrap_or_else(random_seed);
+        let radius_km = self
+            .radius_km
+            .unwrap_or_else(|| planet_gen::world_map::radius_km_from_seed(seed));
+        PlanetConfig::from_km(seed, radius_km)
+    }
+}
+
+fn parse_seed(text: &str) -> Result<u64, String> {
+    let trimmed = text.trim();
+    let parsed = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16)
+    } else {
+        trimmed.parse()
+    };
+    parsed.map_err(|_| format!("--seed {text:?} is not a number (decimal or 0x hex)"))
+}
+
+/// A fresh random seed for a launch with neither seed nor radius (#397): the clock's nanoseconds
+/// mixed with the process id and a per-process counter. Nothing is kept between launches until
+/// saves exist (#62).
+fn random_seed() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut z = nanos
+        ^ (u64::from(std::process::id()) << 32)
+        ^ CALLS
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// The seed and radius a launch, a tool or a saved Planet is made with (#397).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlanetConfig {
+    pub seed: u64,
+    /// Sea level's distance from the centre, in Voxels.
+    pub radius: i32,
+}
+
+impl PlanetConfig {
+    pub fn from_km(seed: u64, radius_km: u32) -> PlanetConfig {
+        PlanetConfig {
+            seed,
+            radius: planet_gen::world_map::scaling::radius_voxels(radius_km),
+        }
+    }
+
+    /// The pinned seed at the home 100 km radius: what every tool, benchmark, golden and look-dev
+    /// shot compares on unless told otherwise.
+    pub fn pinned() -> PlanetConfig {
+        PlanetConfig {
+            seed: SEED,
+            radius: WORLD_RADIUS,
+        }
+    }
+
+    /// The radius in whole kilometres, as the chooser and the log say it.
+    pub fn radius_km(self) -> u32 {
+        (f64::from(self.radius) / VOXELS_PER_METRE / 1000.0).round() as u32
+    }
+}
+
+/// The Planet the tools of this process run on: set once from `--seed`/`--radius-km` (or the
+/// pinned default) before a tool runs. Tests leave it unset and get the pinned default.
+static TOOL_PLANET: std::sync::OnceLock<PlanetConfig> = std::sync::OnceLock::new();
+
+pub(crate) fn set_tool_planet(config: PlanetConfig) {
+    let _ = TOOL_PLANET.set(config);
+}
+
+/// The Planet the running tool compares on ([`PlanetConfig::pinned`] unless the flags set it).
+pub(crate) fn tool_planet() -> PlanetConfig {
+    TOOL_PLANET
+        .get()
+        .copied()
+        .unwrap_or_else(PlanetConfig::pinned)
+}
+
 /// Longest time step the camera takes, so that a long stall (such as uploading the Planet)
 /// does not make it jump.
 const MAX_FRAME_TIME: f64 = 0.1;
@@ -887,12 +1059,17 @@ fn load(
 /// the window is already up.
 #[cfg(test)]
 fn load_planet() -> Loaded {
-    load_planet_for(None)
+    load_planet_for(None, PlanetConfig::pinned())
 }
 
-/// [`load_planet`], with a flythrough script's places to find on it (#364).
-fn load_planet_for(script: Option<std::path::PathBuf>) -> Loaded {
-    let (map, _) = world_map();
+/// [`load_planet`] for `planet`, with a flythrough script's places to find on it (#364).
+fn load_planet_for(script: Option<std::path::PathBuf>, planet: PlanetConfig) -> Loaded {
+    eprintln!(
+        "planet: seed {:#x}, radius {} km",
+        planet.seed,
+        planet.radius_km()
+    );
+    let (map, _) = world_map_for(planet.seed, planet.radius);
     let water = game_tier();
     eprintln!("water tier: {water:?}");
     let mut loaded = load(map, SPAWN_REACH, None, water)
@@ -903,18 +1080,18 @@ fn load_planet_for(script: Option<std::path::PathBuf>) -> Loaded {
     loaded
 }
 
-/// The full-size world map of the client's seed: read from the cache folder if it was made there
-/// before, built (on the machine's threads) and written there if not (#264, see
+/// The full-size world map of `seed` and `radius` (Voxels): read from the cache folder if it was
+/// made there before, built (on the machine's threads) and written there if not (#264, see
 /// `planet_gen::world_map::cache`). Says which, and how long it took, on stderr. The cache is
 /// the client's: a server builds its own map.
-fn world_map() -> (WorldMap, Duration) {
+pub(crate) fn world_map_for(seed: u64, radius: i32) -> (WorldMap, Duration) {
     use planet_gen::world_map::cache;
     let dir = cache::default_dir();
     let made = cache::load_or_build(
         dir.as_deref(),
-        SEED,
+        seed,
         WORLD_MAP_SIZE,
-        WORLD_RADIUS,
+        radius,
         machine::threads(),
     );
     match (&made.outcome, &made.stages) {
@@ -935,12 +1112,59 @@ fn world_map() -> (WorldMap, Duration) {
     (made.map, took)
 }
 
+/// The full-size world map of the pinned seed and home 100 km radius: what the tools and the
+/// tests compare on (#397). A launch of the game uses [`world_map_for`] with the seed and radius
+/// it drew.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn world_map() -> (WorldMap, Duration) {
+    let config = tool_planet();
+    world_map_for(config.seed, config.radius)
+}
+
 /// The overlay's egui state. The hotbar is always shown, so it runs every frame; F1 only hides
 /// the debug panel.
 struct Gui {
     ctx: egui::Context,
     state: egui_winit::State,
     visible: bool,
+}
+
+/// The in-game control that sets the seed and radius before another Planet is made (#397): the
+/// fields hold its text, and `requested` asks the frame loop to make it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PlanetPanel {
+    seed: String,
+    radius_km: String,
+    error: Option<String>,
+    requested: bool,
+}
+
+impl PlanetPanel {
+    fn of(planet: PlanetConfig) -> Self {
+        Self {
+            seed: format!("{:#x}", planet.seed),
+            radius_km: planet.radius_km().to_string(),
+            error: None,
+            requested: false,
+        }
+    }
+
+    fn parse(&self) -> Result<PlanetConfig, String> {
+        let seed = parse_seed(&self.seed)?;
+        let km: u32 = self
+            .radius_km
+            .trim()
+            .parse()
+            .map_err(|_| "the radius is not a whole number of km".to_string())?;
+        let (lo, hi) = (
+            planet_gen::world_map::MIN_RADIUS_KM,
+            planet_gen::world_map::MAX_RADIUS_KM,
+        );
+        if !(lo..=hi).contains(&km) {
+            return Err(format!("the radius must be {lo} to {hi} km"));
+        }
+        Ok(PlanetConfig::from_km(seed, km))
+    }
 }
 
 struct App {
@@ -953,6 +1177,10 @@ struct App {
     settings: Settings,
     settings_path: Option<std::path::PathBuf>,
     gui: Option<Gui>,
+    /// The seed and radius of the Planet this launch is on, and the in-game chooser for another
+    /// (#397).
+    planet: PlanetConfig,
+    planet_panel: PlanetPanel,
     /// The Planet, while it is still being generated.
     loading: Option<Receiver<Loaded>>,
     /// The Planet and the link to the server, once loaded.
@@ -1117,12 +1345,19 @@ impl App {
         }
     }
 
-    fn new(flight_run: Option<showcase::WindowRun>) -> Self {
+    fn new(flight_run: Option<showcase::WindowRun>, planet: PlanetConfig) -> Self {
         let (sender, receiver) = mpsc::channel();
         let script = flight_run.as_ref().map(|run| run.script.clone());
+        eprintln!(
+            "planet: seed {:#x}, radius {} km (repeat with --seed {:#x} --radius-km {})",
+            planet.seed,
+            planet.radius_km(),
+            planet.seed,
+            planet.radius_km()
+        );
         std::thread::spawn(move || {
             // The window may be gone before the Planet is ready; that is fine.
-            let _ = sender.send(load_planet_for(script));
+            let _ = sender.send(load_planet_for(script, planet));
         });
         let settings_path = settings::path();
         let settings = settings_path
@@ -1144,6 +1379,8 @@ impl App {
             settings,
             settings_path,
             gui: None,
+            planet,
+            planet_panel: PlanetPanel::of(planet),
             loading: Some(receiver),
             world: None,
             server: None,
@@ -1155,7 +1392,7 @@ impl App {
             cloud_hz: None,
             weather: weather::Controls::default(),
             water: weather::WaterControls::starting_at(WaterPin::of_the_run()),
-            camera: spawn_camera([0.0, 0.0, f64::from(WORLD_RADIUS)], [1.0, 0.0, 0.0]),
+            camera: spawn_camera([0.0, 0.0, f64::from(planet.radius)], [1.0, 0.0, 0.0]),
             fly: Fly::default(),
             flight_run,
             flying: None,
@@ -1226,7 +1463,7 @@ impl App {
         }
         if let Some(renderer) = &mut self.renderer {
             // The atmosphere measures the camera's height from the Planet's sea level.
-            renderer.set_ground_level(f64::from(WORLD_RADIUS));
+            renderer.set_planet_radius(f64::from(self.planet.radius));
             // The clouds take about 8% of a frame at the display's rate, under the player's cap.
             renderer.set_cloud_quality(self.settings.cloud_quality.quality());
         }
@@ -1261,6 +1498,8 @@ impl App {
                 self.camera = loaded.camera;
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_scene(&loaded.scene)?;
+                    // The atmosphere measures the camera's height from this Planet's sea level.
+                    renderer.set_planet_radius(loaded.sea);
                     // The Planet's first hardware build can fall back too (#271).
                     if let Some(note) = renderer.rt_note() {
                         eprintln!("ray tracing: {note}");
@@ -1313,6 +1552,33 @@ impl App {
             Err(TryRecvError::Disconnected) => return Err("the Planet failed to generate".into()),
         }
         Ok(())
+    }
+
+    /// Drops the Planet that is loaded and starts making another of `planet`, chosen by the
+    /// in-game control (#397): nothing is kept between launches until saves exist (#62).
+    fn start_planet(&mut self, planet: PlanetConfig) {
+        eprintln!(
+            "planet: making seed {:#x}, radius {} km (repeat with --seed {:#x} --radius-km {})",
+            planet.seed,
+            planet.radius_km(),
+            planet.seed,
+            planet.radius_km()
+        );
+        self.planet = planet;
+        self.planet_panel = PlanetPanel::of(planet);
+        self.world = None;
+        self.server = None;
+        self.flying = None;
+        self.flight_run = None;
+        self.finished = false;
+        self.spawn = None;
+        self.eyes = None;
+        self.filling_since = None;
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(load_planet_for(None, planet));
+        });
+        self.loading = Some(receiver);
     }
 
     /// Takes in the server's answers to our Edits.
@@ -1638,12 +1904,17 @@ impl App {
     /// state (mode, sample count, timings) is in the overlay.
     fn update_title(&mut self) {
         let Some(window) = &self.window else { return };
+        let planet = format!(
+            "seed {:#x}, {} km",
+            self.planet.seed,
+            self.planet.radius_km()
+        );
         let title = if self.loading.is_some() {
-            format!("{TITLE} (generating the Planet...)")
+            format!("{TITLE} (generating {planet}...)")
         } else if !self.walking {
-            format!("{TITLE} (noclip)")
+            format!("{TITLE} (noclip, {planet})")
         } else {
-            format!("{TITLE} [{}]", self.editor.tool.describe())
+            format!("{TITLE} [{planet}] [{}]", self.editor.tool.describe())
         };
         if title != self.title {
             window.set_title(&title);
@@ -1777,9 +2048,44 @@ impl App {
             .and_then(|(mode, stamina)| stamina_bar(mode, stamina));
         let mut palette = self.editor.palette_open.then_some(&mut self.editor.query);
         let mut events = Vec::new();
+        let mut panel = self.planet_panel.clone();
+        let current_planet = self.planet;
+        let loading = self.loading.is_some();
         let mut output = gui.ctx.run_pass(input, |ctx| {
             if gui.visible {
                 overlay::show(ctx, &info, &mut controls);
+                egui::Window::new("Planet")
+                    .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
+                    .collapsible(true)
+                    .show(ctx, |ui| {
+                        ui.label(format!(
+                            "now: seed {:#x}, {} km",
+                            current_planet.seed,
+                            current_planet.radius_km()
+                        ));
+                        ui.horizontal(|ui| {
+                            ui.label("seed");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut panel.seed).desired_width(110.0),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("radius km");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut panel.radius_km)
+                                    .desired_width(60.0),
+                            );
+                        });
+                        if let Some(error) = &panel.error {
+                            ui.colored_label(egui::Color32::LIGHT_RED, error);
+                        }
+                        if ui
+                            .add_enabled(!loading, egui::Button::new("Make this Planet"))
+                            .clicked()
+                        {
+                            panel.requested = true;
+                        }
+                    });
             }
             if let Some(ghost) = ghost {
                 ghost.paint(ctx, camera);
@@ -1838,6 +2144,18 @@ impl App {
         {
             self.error = Some(err);
         }
+        if panel.requested {
+            panel.requested = false;
+            match panel.parse() {
+                Ok(planet) => self.start_planet(planet),
+                Err(error) => panel.error = Some(error),
+            }
+        } else if panel.seed != self.planet_panel.seed
+            || panel.radius_km != self.planet_panel.radius_km
+        {
+            panel.error = None;
+        }
+        self.planet_panel = panel;
         Some(output)
     }
 
@@ -2221,7 +2539,15 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     machine::set_worker_start(priority::lower_current_thread);
     // `--profile low-end`, `--threads N` and the rest of the machine's overrides (#264), before
     // anything reads the machine.
-    let args = machine::take_flags(std::env::args().skip(1).collect())?;
+    let mut args = machine::take_flags(std::env::args().skip(1).collect())?;
+    // `--seed` and `--radius-km` (#397), before any subcommand parses its own arguments.
+    let planet_flags = match PlanetFlags::take(&mut args) {
+        Ok(flags) => flags,
+        Err(message) => {
+            eprintln!("{message}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
     // A constrained profile holds the whole process to its threads' processors, so that the frame
     // thread, the scene thread, the simulation and the driver's threads share them too.
     let pinning = machine::pin_to_profile();
@@ -2233,23 +2559,41 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     );
     let mut args = args.into_iter();
     let mut flight_run = None;
+    let mut flying_planet = None;
     match args.next().as_deref() {
-        Some("bench") => return Ok(bench::main(args)),
-        Some("lookdev") => return Ok(bench::lookdev::main(args)),
-        Some("map-build") => return Ok(mapbuild::main(args)),
-        Some("flythrough") => match showcase::parse(args) {
-            Ok(showcase::Command::Offline(run)) => return Ok(showcase::main_offline(&run)),
-            Ok(showcase::Command::Window(run)) => flight_run = Some(run),
-            Err(message) => {
-                eprintln!("{message}");
-                return Ok(ExitCode::FAILURE);
+        Some("bench") => {
+            set_tool_planet(planet_flags.resolve_pinned());
+            return Ok(bench::main(args));
+        }
+        Some("lookdev") => {
+            set_tool_planet(planet_flags.resolve_pinned());
+            return Ok(bench::lookdev::main(args));
+        }
+        Some("map-build") => {
+            set_tool_planet(planet_flags.resolve_pinned());
+            return Ok(mapbuild::main(args));
+        }
+        Some("flythrough") => {
+            let config = planet_flags.resolve_pinned();
+            set_tool_planet(config);
+            match showcase::parse(args) {
+                Ok(showcase::Command::Offline(run)) => return Ok(showcase::main_offline(&run)),
+                Ok(showcase::Command::Window(run)) => {
+                    flying_planet = Some(config);
+                    flight_run = Some(run);
+                }
+                Err(message) => {
+                    eprintln!("{message}");
+                    return Ok(ExitCode::FAILURE);
+                }
             }
-        },
+        }
         _ => {}
     }
+    let planet = flying_planet.unwrap_or_else(|| planet_flags.resolve_launch());
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(flight_run);
+    let mut app = App::new(flight_run, planet);
     event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(ExitCode::SUCCESS), Err)
 }
@@ -2259,6 +2603,84 @@ mod tests {
     use brick_store::VoxelCoord;
 
     use super::*;
+
+    #[test]
+    fn the_seed_and_radius_flags_parse_and_resolve_and_the_launch_draws_both_randomly() {
+        let mut args: Vec<String> = [
+            "bench",
+            "--out",
+            "d",
+            "--seed=0xB4A7A9AC",
+            "--radius-km",
+            "200",
+        ]
+        .map(str::to_string)
+        .into();
+        let flags = PlanetFlags::take(&mut args).unwrap();
+        assert_eq!(args, ["bench", "--out", "d"]);
+        assert_eq!(flags.seed, Some(0xB4A7_A9AC));
+        assert_eq!(flags.radius_km, Some(200));
+        assert_eq!(
+            flags.resolve_pinned(),
+            PlanetConfig {
+                seed: 0xB4A7_A9AC,
+                radius: planet_gen::world_map::scaling::radius_voxels(200)
+            }
+        );
+        // A seed alone draws its radius from the seed (the pinned seed draws 100 km); a radius
+        // alone keeps a tool's pinned seed.
+        let mut args = vec!["--seed".to_string(), "7".to_string()];
+        let flags = PlanetFlags::take(&mut args).unwrap();
+        assert!(args.is_empty());
+        let c = flags.resolve_pinned();
+        assert_eq!(c.seed, 7);
+        assert_eq!(c.radius_km(), planet_gen::world_map::radius_km_from_seed(7));
+        let mut args = vec!["--radius-km".to_string(), "50".to_string()];
+        let flags = PlanetFlags::take(&mut args).unwrap();
+        let c = flags.resolve_pinned();
+        assert_eq!(c.seed, SEED);
+        assert_eq!(c.radius_km(), 50);
+        // A launch with neither draws a random seed (not the pinned one) and its radius; each
+        // flag alone works, and the radius alone draws a random seed.
+        let launch = PlanetFlags::default().resolve_launch();
+        assert!((50..=200).contains(&launch.radius_km()));
+        assert_eq!(
+            launch.radius_km(),
+            planet_gen::world_map::radius_km_from_seed(launch.seed)
+        );
+        let only_seed = PlanetFlags {
+            seed: Some(7),
+            radius_km: None,
+        }
+        .resolve_launch();
+        assert_eq!(only_seed.seed, 7);
+        assert_eq!(
+            only_seed.radius_km(),
+            planet_gen::world_map::radius_km_from_seed(7)
+        );
+        let only_radius = PlanetFlags {
+            seed: None,
+            radius_km: Some(50),
+        }
+        .resolve_launch();
+        assert_eq!(only_radius.radius_km(), 50);
+        assert!(
+            (50..=200).contains(&planet_gen::world_map::radius_km_from_seed(
+                only_radius.seed
+            ))
+        );
+        // Bad values are errors.
+        for bad in [
+            vec!["--radius-km", "49"],
+            vec!["--radius-km", "201"],
+            vec!["--radius-km", "abc"],
+            vec!["--seed", "nope"],
+            vec!["--seed"],
+        ] {
+            let mut args: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
+            assert!(PlanetFlags::take(&mut args).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn a_pin_is_one_of_four_words_and_the_machine_is_asked_only_when_it_decides() {

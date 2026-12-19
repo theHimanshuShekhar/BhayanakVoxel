@@ -3,7 +3,7 @@
 This is where the wayfinder map "Clouds and Weather" ([#316](https://github.com/theHimanshuShekhar/BhayanakVoxel/issues/316)) ends. It gathers the owner's decisions from #316's children into one buildable spec. The rendering decision is also [ADR 0013](adr/0013-clouds-are-a-shared-model-both-views-read.md). The ordered build slices are in "The build slices" below. It changes only by PR.
 
 - **Vocabulary:** [`CONTEXT.md`](../CONTEXT.md). Weather, Cloud, Weather system, Weather map, Climate grid, Season, Year and Weather override are defined there (#326), and the World clock and Climate entries changed with them. "World" and "map" are on the Avoid list: this spec says Planet, and "world map" only for the 245 m texel map.
-- **Architecture decisions:** ADR 0003 (determinism), ADR 0005 (the Reference view's contract, which has a Clouds row in its features table and in its ledger), ADR 0008 (the 320 km Planet and its world map) and ADR 0013 (clouds).
+- **Architecture decisions:** ADR 0003 (determinism), ADR 0005 (the Reference view's contract, which has a Clouds row in its features table and in its ledger), ADR 0008 (the 320 km Planet and its world map), ADR 0015 (the 100 km home Planet and the 50–200 km radii, #397) and ADR 0013 (clouds).
 - **Whole-machine rules:** `AGENTS.md`, "Use the whole machine" (#264), and [`perf/resource-audit.md`](perf/resource-audit.md).
 - **Where each decision came from:** every number below names its ticket. Where a later ticket changed an earlier one, the later one wins, and "Where the tickets disagree" lists those places. The research (#317, #318), the cloud board (#319) and the cost spike (#323) live on throwaway branches that never merge: `research/clouds-rendering` (549058d), `research/weather-from-climate` (00eb2f4), `prototype/cloud-board` (3a9e6c0) and `spike/clouds-323` (3789ac9, draft PR #327).
 
@@ -13,7 +13,7 @@ The Planet gets a sky that changes: soft, lit Clouds you can fly through, rain, 
 
 - **What it is** (owner, 2026-12-02). A Cloud is a separate sky layer, not Voxels and not Edits. Weather is look and feel only: cover and kinds, rain and snow falling, storms, lightning, fog and mist, wind in the Plants, and wet and seasonal shading. It has no gameplay effect and never changes a Voxel.
 - **The look** (#319). Soft, lit volumes in the style of Horizon's Nubis and the Elements reveal. Four regimes: pastel cumulus, a low deck with cirrus, sparse towers with anvils, and a sea of clouds in the valleys. About 40% cover over the Planet. The layers are lower than Earth's: cumulus 0.6–1.8 km, towers to 6.5 km.
-- **The model** (#320, #321). A Climate weather map, plus travelling Weather systems hashed from a space-time lattice, on the CPU, from a 2 km Climate grid baked when the world map is built. The Climate picks the regime, the Landform adds modifiers, and the Biome adds biases and mist as data.
+- **The model** (#320, #321). A Climate weather map, plus travelling Weather systems hashed from a space-time lattice, on the CPU, from a Climate grid baked when the world map is built (at most 2 km a cell: 1.23 km at the 100 km home radius). The Climate picks the regime, the Landform adds modifiers, and the Biome adds biases and mist as data.
 - **Seasons** (#320). A Year of 16 days of the World clock with a 23° axial tilt, half Earth's swing. Seasons change Weather and ground shading only. Biomes and Voxels never change.
 - **The rendering** (#322, #323, ADR 0013). Procedural density on the GPU with a camera-following grid cache. The Primary view has its own cloud pass and history. The Reference integrates the same model without bias. A cascaded Beer shadow map and a local dimming of the sky light carry the clouds' light to the ground. An orbit stand-in takes over from 16 km down to 8 km.
 - **The cost** (#324). About 8% of the frame, adaptive, between a floor (quarter resolution, one octave, no cache) and a ceiling (up to full resolution, three octaves, the full cache, cascades). The cloud passes took 0.15–0.29 ms at quarter resolution on the 4090 in the spike.
@@ -44,11 +44,11 @@ The Planet gets a sky that changes: soft, lit Clouds you can fly through, rain, 
 
 ### Size and time
 
-The Planet is 2,011 km around, and an Earth cyclone is 1,000–3,000 km, so the systems are shrunk (#318, #320). The 30-minute day is 48× Earth's, so the time is compressed too.
+The home Planet is 628 km around (2,011 km before #397; scaled with the radius), and an Earth cyclone is 1,000–3,000 km, so the systems are shrunk (#318, #320). The 30-minute day is 48× Earth's, so the time is compressed too.
 
 | System | Speed-up | Size | Life |
 |---|---|---|---|
-| Fronts and lows | 48× | about 50–150 km (shrunk by the radius ratio); rain bands at least a few km wide | an Earth front of 3–5 days lasts 90–150 minutes at 48× (#318); it crosses a place in about an hour (#320) |
+| Fronts and lows | 48× | about 50–150 km at 320 km (16–47 km at home, shrunk by the radius ratio); rain bands at least a few km wide | an Earth front of 3–5 days lasts 90–150 minutes at 48× (#318); it crosses a place in about an hour (#320) |
 | Storm cells | about 8× | their real 5–10 km | about 5–8 minutes |
 
 - **Sun-driven Weather** (afternoon cumulus, dawn fog) follows the time of day, so it compresses for free.
@@ -77,9 +77,9 @@ The Planet is 2,011 km around, and an Earth cyclone is 1,000–3,000 km, so the 
 - **The Climate is the yearly average** and still picks each Biome once, so **Biomes and Voxels never change** (`docs/terrain.md`, "Climate").
 - **Look-dev and goldens pin a date** as well as a time of day: late spring, day 3, at the hero time (#329, owner 2026-12-04).
 
-### The 2 km Climate grid and the weather map (#320, #321)
+### The Climate grid and the weather map (#320, #321)
 
-- **Source:** a **2 km Climate grid baked when the world map is built**. Per cell it holds:
+- **Source:** a **Climate grid baked when the world map is built** (each cell at most 2 km). Per cell it holds:
   - temperature, moisture and elevation;
   - the Landform family and the Biome;
   - the **moisture arriving on the band wind before rain-out**, and the **uplift** (#321).
@@ -99,13 +99,13 @@ The Planet is 2,011 km around, and an Earth cyclone is 1,000–3,000 km, so the 
 
 ### As built (slice 3a, #340)
 
-- **The Climate grid** (`crates/planet-gen/src/world_map/climate_grid.rs`). Baked at the end of the world map's build (`BuildTimes::climate_grid`) and rebaked in parallel on a cache load, never stored in the cache file (the map format stays `BVXWMAP5`; the map's content hash is unchanged). A cell is 8 bytes: temperature, moisture, arriving moisture before rain-out, uplift, elevation and the Landform family and Biome, averaged from the world-map texels the cell covers (temperature, moisture and elevation are means; the family and Biome are majorities). The wind pass (`world_map/climate.rs`) keeps the arriving relative humidity and the along-wind rise as side outputs of the same sweep, so the grid has them for a windward range. **The extent is fixed at 2 km on every machine** (256 cells a face at 320 km, 3.0 MiB; 32 a face on the test Planet), so every client sees the same sky: the ticket's floor and ceiling for the grid's extent gave way to that shared-sky rule, and the machine's floor and ceiling are the weather maps' resolution and refresh rate in `WeatherPlan`.
-- **The Weather** (`crates/planet-gen/src/weather.rs`). `WeatherTime` is the World clock's whole day count and day fraction; its seconds are at the default 30-minute day, so a changed day length rescales the Weather's pace as it does the sun's. The base map's cover, regime weights, rain, fog and wind follow the Climate cell (temperature, moisture, arriving moisture, uplift and Landform), with gradient noise under Weather salts advected by the band wind in two phases (a triangle-weighted pair half a phase apart, so the offset stays bounded; each phase takes a fresh seed for each cycle, so the base clouds do not repeat every hour). The wind bands are the Climate's (`TRADE_WINDS_END` and `WESTERLIES_END`), with `Weather::with_band_scale` for #425's smaller Planets. Travelling systems are a space-time lattice hashed under Weather salts distinct from the terrain's: fronts and lows 50-150 km across on the 320 km Planet (scaled with the radius), living 90-150 minutes at 48x, and storm cells 5-10 km across, living 5-8 minutes. Each system has its own birth time within its slot and the current and previous slots are checked, so the share of the Planet under weather is steady rather than born and dying in unison. The exposed fields are cover, the four regime weights, precipitation amount and kind (rain above 2 °C, sleet 0-2 °C, snow below 0 °C; none below 0.05), the wind vector, fog density and storm strength.
+- **The Climate grid** (`crates/planet-gen/src/world_map/climate_grid.rs`). Baked at the end of the world map's build (`BuildTimes::climate_grid`) and rebaked in parallel on a cache load, never stored in the cache file (the map format stays `BVXWMAP7`; the map's content hash is unchanged). A cell is 8 bytes: temperature, moisture, arriving moisture before rain-out, uplift, elevation and the Landform family and Biome, averaged from the world-map texels the cell covers (temperature, moisture and elevation are means; the family and Biome are majorities). The wind pass (`world_map/climate.rs`) keeps the arriving relative humidity and the along-wind rise as side outputs of the same sweep, so the grid has them for a windward range. **The extent is one fixed power-of-two cell count for a Planet's radius, the same on every machine** (each cell at most 2 km): 128 cells a face at the 100 km home radius (98 304 cells, 768 KiB, 1.23 km cells), 256 at 320 km (393 216 cells, 3.0 MiB), and 32 a face on the 40 km test Planet. Every client sees the same sky for the same Planet: the ticket's floor and ceiling for the grid's extent gave way to that shared-sky rule, and the machine's floor and ceiling are the weather maps' resolution and refresh rate in `WeatherPlan`.
+- **The Weather** (`crates/planet-gen/src/weather.rs`). `WeatherTime` is the World clock's whole day count and day fraction; its seconds are at the default 30-minute day, so a changed day length rescales the Weather's pace as it does the sun's. The base map's cover, regime weights, rain, fog and wind follow the Climate cell (temperature, moisture, arriving moisture, uplift and Landform), with gradient noise under Weather salts advected by the band wind in two phases (a triangle-weighted pair half a phase apart, so the offset stays bounded; each phase takes a fresh seed for each cycle, so the base clouds do not repeat every hour). The wind bands are the Climate's (`TRADE_WINDS_END` and `WESTERLIES_END`), scaled with the Planet's radius through `Weather::with_band_scale` (`Weather::from_map` takes the Climate's `Scaling::climate`). Travelling systems are a space-time lattice hashed under Weather salts distinct from the terrain's: fronts and lows 50-150 km across on the 320 km Planet (scaled with the radius), living 90-150 minutes at 48x, and storm cells 5-10 km across, living 5-8 minutes. Each system has its own birth time within its slot and the current and previous slots are checked, so the share of the Planet under weather is steady rather than born and dying in unison. The exposed fields are cover, the four regime weights, precipitation amount and kind (rain above 2 °C, sleet 0-2 °C, snow below 0 °C; none below 0.05), the wind vector, fog density and storm strength.
 - **The maps and their plans** (`WeatherPlan`): the camera map is a 128 km square on the tangent plane (scaled with the Planet's radius), side 32, 64 or 128 cells for the floor, default and big machine, refreshed every 0.5, 0.25 or 0.1 s; the coarse Planet map is the cube-sphere at 32, 64 or 128 cells a face, refreshed more slowly at 2, 1 or 0.5 s. Both are filled in fixed pieces of 64 cells with `machine::par_chunks`, so the map is the same at 1, 4 and all threads, and the same sample however it is evaluated (per place, in a camera map or in the Planet map).
 - **The interface to the cloud pass.** `render::Weather::seeded` and `WeatherOverride::from_seeded` take a `WeatherSample` and its `WeatherTime` into the same `WeatherOverride` values the debug keys and goldens set (the dominant regime, cover, wind and time); the pass does not know where they came from. That is why `render` depends on `planet-gen` (the CPU-only Weather sample types; the server does not depend on `render`).
 - **Determinism.** The Climate grid is one fixed grid, the same at 1, 4 and all threads and under the low-end, default and ceiling profiles; the Weather is the same at a place and time however evaluated and at 1, 4 and all threads; and `golden_weather_hash` pins the seeded Weather's own determinism hash over a fixed grid, places and times.
 - **Still for slice 3b:** Landform modifiers (cap clouds, lenticular lines, valley/coast/canyon fog, plateau shadows), the sea's own rules (beyond the subtropical ocean deck proxy), Biome bias and mist columns, the 5 km blends and Seasons; the base Weather here has the Landform's part in the regime and fog weights and the coldest places already snow.
-- **Follow-ups:** wire the seeded Weather into the window's default (the debug override stays); the camera and Planet maps are CPU arrays until the cloud pass reads a texture of them; the Weather's constants are the first pass and wait on look-dev; #425 should pass its Climate `band_scale` to `Weather::with_band_scale` and merge `climate::Grid::build`'s signature by hand; the subtropical ocean proxy still uses the home latitude ratios and can follow #425's scale.
+- **Follow-ups:** wire the seeded Weather into the window's default (the debug override stays); the camera and Planet maps are CPU arrays until the cloud pass reads a texture of them; the Weather's constants are the first pass and wait on look-dev; the subtropical ocean proxy still uses the home latitude ratios and can follow #425's scale. (#425 passed its Climate `band_scale` through `Weather::from_map` and merged `climate::Grid::build`'s signature.)
 
 ## Weather by Climate, Landform and Biome (#321)
 
@@ -182,7 +182,7 @@ The sea's Weather follows the Climate, like the land:
 
 ### Blending and Seasons
 
-- **About 5 km** across Biome and Landform borders, read from the 2 km grid and smoothed, so the sky never steps, from the ground or from orbit.
+- **About 5 km** across Biome and Landform borders, read from the Climate grid and smoothed, so the sky never steps, from the ground or from orbit.
 - **Seasons move all of it:** the tropical rain band follows the sun, and winters bring more decks and snow.
 
 ## Rendering (#322, #323, #324; ADR 0013)
@@ -221,7 +221,7 @@ The sea's Weather follows the Climate, like the land:
 
 ### Cloud shadows and sky light
 
-- **A Beer shadow map** from the key light (the sun or the Moon, following `KEY_FADE`). It stores front depth, mean extinction and maximum optical depth, in **cascades** that widen toward the horizon of the 320 km Planet. Both views read it, and plateaus get their sweeping shadows (#321).
+- **A Beer shadow map** from the key light (the sun or the Moon, following `KEY_FADE`). It stores front depth, mean extinction and maximum optical depth, in **cascades** that widen toward the horizon of the Planet (sized at 320 km, scaled with the radius since #397). Both views read it, and plateaus get their sweeping shadows (#321).
 - **Its fill scrolls with the camera and is spread over frames on every machine,** never filled at once (#324). The worst full fill was 0.44 ms on the 4090 and about 5 ms on a GTX 1650 (estimated).
 - **Sky light under clouds:**
   - Clouds are rendered **over black into the sun-free sky table** (Frostbite's recipe). Overcast days are soft, and the Reference's sky sampling picks the clouds up with no new code.
@@ -240,7 +240,7 @@ The sea's Weather follows the Climate, like the land:
 
 ### Orbit and Zoom
 
-- **The 3D march** uses steps that grow with distance and skips the cloud layer below the horizon. The spike's steps were 12 m plus 0.016 × the distance, never over 300 m. On the 320 km Planet a limb ray crosses 36–72 km of the cloud layer (#317).
+- **The 3D march** uses steps that grow with distance and skips the cloud layer below the horizon. The spike's steps were 12 m plus 0.016 × the distance, never over 300 m. On the 320 km Planet a limb ray crosses 36–72 km of the cloud layer (#317; the layer scales with the radius).
 - **The stand-in:** beyond a distance, the march fades into a **column-integrated impostor**. Its optical depth through the layer comes from the Weather fields, lit like cloud tops with the key light. The cloud layer sits inside the limb glow.
 - **Where it sits:** it takes over from **16 km, moving down to 8 km** when the machine is short of time (#324, #331). Every distance from 8 km stayed within 0.004 mean absolute error of the dense march at the six keyframes, and the 8 km stand-in cut the cloud passes by 34% on the default profile and 60% on the low-end (#323). Zoom crosses the fade smoothly.
 - **Tests on the orbit path** use a fixed exposure and no bloom, because auto-exposure adapts over seconds and made each configuration inherit the last one's exposure in the spike (#323, #324).
@@ -460,7 +460,7 @@ This wayfinder map writes what Weather sounds like. The engine has no audio stac
 | `crates/render/src/atmosphere.rs` and the sky tables | clear-air tables, both views | the sun-free table is rendered with the clouds over black; the tables follow the sun as now and are not rebuilt per date |
 | a new cloud pass in `crates/render` | none | the Primary's pass between `shade` and `post`, its history, the Beer shadow map and the density cache; the same pass draws rain and snow shafts and ground fog (#325) |
 | the Reference estimator | no medium | delta and ratio tracking, the majorant grid, bounce rays by ratio tracking, and the look-dev truth mode |
-| `world_map` build | Climate: temperature and moisture, 8 bits each per texel | also bakes the 2 km Climate grid, with the arriving moisture and the uplift |
+| `world_map` build | Climate: temperature and moisture, 8 bits each per texel | also bakes the Climate grid (at most 2 km), with the arriving moisture and the uplift |
 | `crates/planet-gen/biomes.toml` (planned in `docs/terrain.md`, #293) | not on main yet | the terrain build's table gains regime biases, a rain scale and ground mist, as data |
 | a new Weather module on the CPU | none | the weather map around the camera, the coarse Planet map, the systems, and the Landform and Biome effects |
 | vegetation wind (`docs/research/vegetation-wind.md`) | a client-only wind clock; no sway is built yet (M1b-2, #152) | the Weather's wind field, on the shown World clock time, provided by slice 6d for M1b-2's sway ticket to read |

@@ -45,7 +45,7 @@ use brick_store::{Budget, VOXELS_PER_METRE};
 use net::{ServerEnd, loopback};
 use planet_gen::cost::{ExtraCost, ExtraCostStats};
 use planet_gen::planet::{interior_radius_for, max_radius_for, tangents};
-use planet_gen::world_map::{Relief, TEST_RADIUS, WORLD_RADIUS, WorldMap};
+use planet_gen::world_map::{Relief, TEST_RADIUS, WorldMap};
 use render::reference::{Ray, trace};
 use render::{
     Camera, GpuPasses, Mode, Offscreen, Rebuild, Resolution, RtBackend, RtChoice, Scene,
@@ -1744,7 +1744,7 @@ impl RealTimeReport {
             gen_extra_us_asked: 0,
             gen_extra_us_measured: None,
             gen_extra_bricks: None,
-            relief: GenHooks::default().report(WORLD_RADIUS),
+            relief: GenHooks::default().report(crate::tool_planet().radius),
             profile: ProfileReport::now(),
         }
     }
@@ -3884,10 +3884,10 @@ fn run_once(
         render::Denoise::Full
     });
     // The atmosphere measures the camera's height from the Planet's sea level.
-    gpu.set_ground_level(f64::from(if full {
-        planet_gen::world_map::WORLD_RADIUS
+    gpu.set_planet_radius(f64::from(if full {
+        crate::tool_planet().radius
     } else {
-        planet_gen::world_map::TEST_RADIUS
+        TEST_RADIUS
     }));
     // A growth is cut to what a buffer of this GPU may hold (see `Scene::set_buffer_limit`).
     built.world.set_buffer_limit(gpu.buffer_limit_words());
@@ -3978,9 +3978,11 @@ pub fn run(
     if let Some(us) = asked.hooks.extra_us {
         planet.push_str(&format!(", +{us} µs a brick"));
     }
-    let relief = asked
-        .hooks
-        .report(if full { WORLD_RADIUS } else { TEST_RADIUS });
+    let relief = asked.hooks.report(if full {
+        crate::tool_planet().radius
+    } else {
+        TEST_RADIUS
+    });
     if relief.stretched {
         planet.push_str(&format!(
             ", relief {} m peaks and {} m trenches",
@@ -5699,7 +5701,7 @@ mod tests {
 
     #[test]
     fn the_relief_report_is_the_planets_extent_and_says_whether_it_was_stretched() {
-        let own = GenHooks::default().report(WORLD_RADIUS);
+        let own = GenHooks::default().report(planet_gen::world_map::WORLD_RADIUS);
         assert!(!own.stretched);
         assert_eq!(
             (own.peak_m, own.trench_m, own.column_m),
@@ -5710,12 +5712,12 @@ mod tests {
             extra_us: None,
             relief_m: Some((8000.0, 4000.0)),
         };
-        assert_eq!(same.report(WORLD_RADIUS), own);
+        assert_eq!(same.report(planet_gen::world_map::WORLD_RADIUS), own);
         let short = GenHooks {
             extra_us: Some(100),
             relief_m: Some((2000.0, 1000.0)),
         }
-        .report(WORLD_RADIUS);
+        .report(planet_gen::world_map::WORLD_RADIUS);
         assert!(short.stretched);
         assert_eq!(
             (short.peak_m, short.trench_m, short.column_m),
@@ -6098,6 +6100,12 @@ mod tests {
         use std::collections::HashMap;
         use std::sync::atomic::{AtomicBool, Ordering};
         let env = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok());
+        if let Ok(km) = std::env::var("PLANET_RADIUS_KM") {
+            crate::set_tool_planet(crate::PlanetConfig::from_km(
+                0xB4A7_A9AC,
+                km.parse().expect("PLANET_RADIUS_KM"),
+            ));
+        }
         let hooks = GenHooks {
             extra_us: env("GEN_EXTRA_US").map(|v| v as u32),
             relief_m: match (env("PEAK_M"), env("TRENCH_M")) {

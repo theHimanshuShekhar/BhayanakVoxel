@@ -1,4 +1,4 @@
-//! The look-dev shot list (#148, from #137): the places on the 320 km Planet that the look-dev
+//! The look-dev shot list (#148, from #137): the places on the home 100 km Planet (#397) that the look-dev
 //! flythrough visits, as a recorded bench camera path, one [`Shot`] each, modelled on Crystal
 //! Islands' shot list: a forest floor, a canyon with haze, a dark descent, two crystal caves of
 //! different dominant hue, a sunlit cliff, a meadow, and a pull-out to the Planet.
@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shots_are_on_the_320_km_planet() {
+    fn the_shots_are_on_the_100_km_planet() {
         let radius = f64::from(WORLD_RADIUS);
         // The shots keep to the 2 km (and a hundred metres of sky) that the ground was before the
         // 12 km column (#287): a bound of the ground's own height, 8 km, would be four times
@@ -268,7 +268,9 @@ mod tests {
         assert!(heights.windows(2).all(|h| h[0] < h[1]), "{heights:?}");
         assert!(heights[0] < 5.0 * VOXELS_PER_METRE + relief);
         let last = heights[heights.len() - 1];
-        assert!((500_000.0..6_400_000.0).contains(&(last / VOXELS_PER_METRE)));
+        assert!(
+            (500_000.0..=20.0 * radius / VOXELS_PER_METRE).contains(&(last / VOXELS_PER_METRE))
+        );
         // It ends looking at the Planet.
         assert_eq!(pull.keys.last().map(|k| k.target), Some([0.0; 3]));
     }
