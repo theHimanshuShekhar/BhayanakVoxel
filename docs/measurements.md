@@ -812,8 +812,8 @@ Measured on a cache hit, 100 km:
 So the low-end resident map is **about 1.6 GiB, all of it file-backed pages that the operating
 system can drop**; with the Guard the process is at 1.9 GiB, inside the low-end reference's 5 GiB
 free. The pages are resident because `Planet::new` and the Guard read every texel; a build (a new
-save, no cache yet) peaks at 3.5 GiB on the low-end profile (the fields and the erosion's work
-arrays, before the file is written and the map re-opened from it).
+save, no cache yet) peaks at 3.5 GiB on the low-end profile (the build holds the whole map and its
+work arrays in memory; the figure is measured, the split is not).
 
 ### Land steeper than 30° and 45° (`world_map` example, `relief strong`)
 
