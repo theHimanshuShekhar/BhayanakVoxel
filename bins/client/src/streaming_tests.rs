@@ -522,7 +522,9 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 24 (#296's Spawn, the temperate
+    // The counts are those of the test Planet's ground of generator 26 (the terrain wave, #417: the
+    // 4096² map, the Provinces, hardness and the one shared warp move every level's count); before
+    // it generator 24 (#296's Spawn, the temperate
     // valley with a range in sight, on the #389 river ground; the Spawn moved, so level 9's count
     // is 1599 instead of 1598); before
     // that of generator 15 (the stand's levels 1 to 3 were 1512, 1587 and 1566 and the walk's
@@ -532,11 +534,11 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1339, 1593, 1609, 1587, 1619, 1607, 1623, 1621, 1632, 1599, 1664, 1621, 1600, 1551, 413, 0,
+        1362, 1622, 1683, 1633, 1649, 1638, 1886, 1644, 1680, 1763, 2107, 1624, 1593, 1542, 416, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1901, 1542, 1556, 1585, 1606, 1635, 1606, 1628, 1630, 1599, 1664, 1621, 1600, 1551, 413, 0,
+        1899, 1568, 1593, 1604, 1612, 1653, 1908, 1643, 1679, 1763, 2107, 1624, 1593, 1542, 416, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -6068,14 +6070,17 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 /// the river ground and its junctions changed the river sets; the lake and sea sets did not move.
 /// Remade on the merge of #416 and #382 (generator 23): the edge water bricks moved the river
 /// sets again; the lake and sea sets did not move.
+/// Remade for the terrain wave (#417, generator 26: the 4096² map, the Provinces and the one shared
+/// warp move the whole ground, so every set moved); the first lake of the map is a shallow one, so
+/// its set at 8 m is the one at 2 m (the bed is within the floor's reach).
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
-        (Place::Lake, 2) => 4815074429936854025,
-        (Place::Lake, 8) => 3965671825389882042,
-        (Place::River, 2) => 51201139111122900,
-        (Place::River, 8) => 16324207758576580613,
-        (Place::Sea, 2) => 15929596641674832547,
-        (Place::Sea, 8) => 279579832074759143,
+        (Place::Lake, 2) => 10923566789276313807,
+        (Place::Lake, 8) => 10923566789276313807,
+        (Place::River, 2) => 14102603445508307120,
+        (Place::River, 8) => 3473909241354756544,
+        (Place::Sea, 2) => 10144974157319015538,
+        (Place::Sea, 8) => 12798239429337285197,
         _ => unreachable!("{place:?} {metres}"),
     }
 }

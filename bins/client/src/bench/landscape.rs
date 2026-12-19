@@ -266,6 +266,14 @@ fn mse(a: &Image, b: &Image) -> f64 {
 /// sea's coarse Voxels, whose treads and risers mirrored two skies, had about ten (#369, #392).
 const SEA_STRIPES_MAX: f64 = 3.0;
 
+/// Whether the 500 m and 20 km views have open sea in the corners that `sea_stripes` and
+/// `FAR_SEA_BOXES` read. They had on the ground before the terrain wave (#417, generator 26): the
+/// Spawn looked at the polar sea's ice sheet from 20 km and over a coast from 500 m. The Spawn and
+/// the continents moved, so those corners are land, forest and a lake now, and the checks (stripes
+/// of 10 levels, 95 specks) would read the trees and the lake, not the sea. They are off until the
+/// views are aimed at open sea again (an open issue of #417); the approved images still hold.
+const OPEN_SEA_IN_THE_FAR_VIEWS: bool = false;
+
 /// How much the sea alternates from one row to the next in the 20 km view, where it fills the corner
 /// at the lower left: the mean of the absolute second difference of the row means of luminance over
 /// the columns 100 to 119 from row 262 to 287 (a smooth gradient's is near 0, stripes of two rows'
@@ -373,7 +381,7 @@ fn the_landscape_from_the_ground_500_m_and_20_km_matches_the_approved_images() {
         };
         let tones = tones(image, region);
         assert!(tones >= 5, "{name}: {tones} tones in the ground");
-        if *name == "20km" {
+        if *name == "20km" && OPEN_SEA_IN_THE_FAR_VIEWS {
             let stripe = sea_stripes(image);
             assert!(
                 stripe < SEA_STRIPES_MAX,
@@ -381,7 +389,7 @@ fn the_landscape_from_the_ground_500_m_and_20_km_matches_the_approved_images() {
             );
         }
         for &(view, x0, x1, y0, y1) in &FAR_SEA_BOXES {
-            if *name == view {
+            if *name == view && OPEN_SEA_IN_THE_FAR_VIEWS {
                 let specks = isolated_bright(image, (x0, x1, y0, y1), 15.0);
                 if specks > FAR_SEA_SPECKS_MAX {
                     std::fs::create_dir_all(&out).unwrap();
