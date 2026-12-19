@@ -26,6 +26,7 @@ mod detail;
 pub mod formation;
 pub mod noise;
 pub mod planet;
+pub mod provinces;
 mod rivers;
 pub mod weather;
 pub mod world_map;
@@ -80,7 +81,10 @@ pub use caves::Tube;
 /// (#397): continents, peak height and the Climate's latitude bands scale gently with the radius,
 /// and the relief height takes the #397 review's chosen look C (`sqrt(r / 320 km)` on the height
 /// curve), while trees, Caves, strata, river widths and Formations stay metric.
-pub const GENERATOR_VERSION: u32 = 25;
+/// 26 is the terrain wave's first ticket (#417): the world map is 4096 texels a face and
+/// memory-mapped, Provinces shape the land and its hardness, hillslope diffusion joins the
+/// stream-power pass, and one shared warp moves every map lookup.
+pub const GENERATOR_VERSION: u32 = 26;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

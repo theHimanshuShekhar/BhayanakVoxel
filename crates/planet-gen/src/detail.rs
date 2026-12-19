@@ -181,9 +181,12 @@ fn has(o: Octave, size: f64) -> bool {
 #[derive(Default)]
 pub(crate) struct Cache {
     corners: [GradientCache; OCTAVES.len()],
-    /// The corners of the octaves of the Biomes' mixing noise and the reef's patches
-    /// (`planet::surface`, #294).
-    pub(crate) mix: [Option<Corners>; 5],
+    /// The corners of the octaves of the Biomes' mixing noise (4) and the reef's patches (2)
+    /// (`planet::surface`, #294, #362).
+    pub(crate) mix: [Option<Corners>; 6],
+    /// The lattice cells and, for a level-0 brick, the lattice points of the shared map warp
+    /// (#417).
+    pub(crate) warp: crate::world_map::WarpCache,
     /// The octaves' sum and, when it has been asked for, the ridged layer's, at a lattice point.
     sums: Vec<Option<Sum>>,
     ridged: ridged::Cache,
@@ -222,6 +225,18 @@ impl Cache {
         self.near.as_ref().and_then(|n| n.as_deref())
     }
 
+    /// [`Cache::near`] with a handle to the rivers and lakes, so that the cache's warp too can be
+    /// borrowed while it is used.
+    pub fn near_rc(&mut self, map: &WorldMap, point: [f64; 3], size: f64) -> Option<Rc<Near>> {
+        if !self.for_brick {
+            let covered = matches!(&self.near, Some(Some(n)) if n.covers(map, point, size));
+            if !covered {
+                self.near = Some(Near::for_texel(map, point, size).map(Rc::new));
+            }
+        }
+        self.near.as_ref().and_then(|n| n.clone())
+    }
+
     /// Forgets the rivers and lakes of the last point, so that what is asked next is worked out
     /// from its own point and not from where this cache was last: the set that [`Near::build`]
     /// keeps depends on the point it was built for (a channel at the edge of its reach has a
@@ -247,6 +262,7 @@ impl Cache {
             } else {
                 Vec::new()
             },
+            warp: crate::world_map::WarpCache::for_brick(size),
             ..Cache::default()
         }
     }
@@ -565,7 +581,10 @@ impl Detail {
             // A box in one cell of an octave of big cells is a small share of it: its noise is its
             // value and gradient at the centre and a small remainder, one evaluation, which the
             // sum over the octaves adds up exactly; the ranges below are two to ten times its own
-            // variation and cost two passes of interval arithmetic.
+            // variation and cost two passes of interval arithmetic. The expansion is off since
+            // #417 (`EXPAND_FROM` is above every octave's cell): on the 4096-texel map it made
+            // the brick's ground bounds 6.20 Voxels loose in all (4.92 with none), over the
+            // bounds test's 6.0, and more bricks had to be worked out Voxel by Voxel near rivers.
             let expansion = if o.cell >= EXPAND_FROM && small {
                 with_kept(k, |cache| lattice_expansion(seed, low, high, o.cell, cache))
             } else {
@@ -734,7 +753,12 @@ fn with_kept<T>(k: usize, f: impl FnOnce(&mut GradientCache) -> T) -> T {
 /// the spawn ring, with the expansion from 128, 256, 512 and never, 4.55, 4.36, 4.64 and 5.39 us a
 /// brick (one thread, about 5% of noise between runs), and the bounds' tightness (the joint over
 /// boxes 4 to 9 points wide, against what their points hold) 4.07, 3.55, 3.27 and 2.78 times (#295).
-const EXPAND_FROM: i32 = 256;
+/// Since #417 the expansion is off: on the 4096-texel map, bounds from `None` keep the spawn's
+/// brick bounds at 4.92 Voxels loose against the test's 6.0 (6.20 with the expansion from 256),
+/// and fewer bricks near rivers need working out Voxel by Voxel. The constant is above every
+/// octave's cell, so the expansion branch is not taken; `noise::lattice_expansion` keeps its own
+/// tests.
+const EXPAND_FROM: i32 = 999_999;
 
 /// The widest box, in lattice points, that has the shortcuts of an expansion and a linear form:
 /// a brick's is 5 to 8 points wide at level 0 (a ring's or a region's is hundreds).
@@ -994,9 +1018,9 @@ mod tests {
             }
         }
         assert!(checked > 50_000, "{checked}");
-        // The boxes of a brick's width (to 9 points) are within 3.55 times what they hold with the
-        // expansion from the cells of 256 (see `EXPAND_FROM`; 2.78 times with none), where the
-        // octaves' own bounds summed are four to five times.
+        // The boxes of a brick's width (to 9 points) are within 2.78 times what they hold with the
+        // expansion off (see `EXPAND_FROM`; 3.55 times with it from the cells of 256), where the
+        // octaves' own bounds summed are four to five times. The test keeps the old 3.7 margin.
         assert!(width < 3.7 * held, "{width} {held}");
     }
 

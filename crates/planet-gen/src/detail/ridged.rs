@@ -102,14 +102,14 @@ pub(super) struct Cell {
 }
 
 /// The vector of the corner at the lattice point `corner`: see the module documentation.
-fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap) -> [f64; 3] {
+fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap, size: f64) -> [f64; 3] {
     let look = map.drama().look();
     let direction = corner.map(f64::from);
     let length = distance(direction);
     if length < 1.0 {
         return [0.0; 3];
     }
-    let grain = map.grain_at(direction);
+    let grain = map.grain_at_sized(direction, size);
     let steepness = distance(grain.slope);
     let strength = smooth(look.ridged_slope.0, look.ridged_slope.1, steepness)
         * smooth(
@@ -132,11 +132,11 @@ fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap) -> [f64; 3] {
     axis.map(|c| c * scale)
 }
 
-fn make_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap) -> Cell {
+fn make_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap, size: f64) -> Cell {
     let cell = RIDGED_CELLS[k];
     let v: [[f64; 3]; 8] = std::array::from_fn(|i| {
         let corner = std::array::from_fn(|a| (idx[a] + ((i >> a) & 1) as i32).wrapping_mul(cell));
-        corner_vector(seed ^ (k as u64 + 1), corner, map)
+        corner_vector(seed ^ (k as u64 + 1), corner, map, size)
     });
     // A corner vector is within 1 up to rounding: allow for it in the bounds.
     let m = v.iter().map(|&c| distance(c)).fold(0.0, f64::max) * (1.0 + 1e-12);
@@ -148,30 +148,34 @@ fn make_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap) -> Cell {
 /// and the cell.
 const KEPT: usize = 64;
 
-type Kept = [Vec<Option<(u64, u64, [i32; 3], Cell)>>; RIDGED_CELLS.len()];
+type Kept = [Vec<Option<(u64, u64, u64, [i32; 3], Cell)>>; RIDGED_CELLS.len()];
 
 thread_local! {
     static CELLS: RefCell<Kept> = RefCell::new(std::array::from_fn(|_| vec![None; KEPT]));
 }
 
-/// The cell `idx` of octave `k`, from this thread's table or made.
-fn kept_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap) -> Cell {
+/// The cell `idx` of octave `k`, from this thread's table or made, for Voxels `size` wide: the
+/// warp of the shared map (`WorldMap::grain_at_sized`) depends on the Voxels' size, so the size
+/// is part of the table's key.
+fn kept_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap, size: f64) -> Cell {
     let slot = (idx[0].wrapping_mul(73_856_093)
         ^ idx[1].wrapping_mul(19_349_663)
         ^ idx[2].wrapping_mul(83_492_791)) as u32 as usize
         % KEPT;
     let uid = map.uid();
+    let bits = size.to_bits();
     CELLS.with(|cells| {
         let mut cells = cells.borrow_mut();
-        if let Some((u, sd, i, cell)) = cells[k][slot]
+        if let Some((u, sd, sz, i, cell)) = cells[k][slot]
             && u == uid
             && sd == seed
+            && sz == bits
             && i == idx
         {
             return cell;
         }
-        let cell = make_cell(seed, k, idx, map);
-        cells[k][slot] = Some((uid, seed, idx, cell));
+        let cell = make_cell(seed, k, idx, map, size);
+        cells[k][slot] = Some((uid, seed, bits, idx, cell));
         cell
     })
 }
@@ -206,7 +210,7 @@ impl Ridged {
             let cell = match &cache.0[k] {
                 Some((kept, cell)) if *kept == idx => *cell,
                 _ => {
-                    let cell = kept_cell(self.seed, k, idx, map);
+                    let cell = kept_cell(self.seed, k, idx, map, size);
                     cache.0[k] = Some((idx, cell));
                     cell
                 }
@@ -229,7 +233,7 @@ impl Ridged {
             if !has(o, size) {
                 continue;
             }
-            let (a, b) = self.octave_bounds(k, low, high, map);
+            let (a, b) = self.octave_bounds(k, low, high, map, size);
             lo += o.amp * a;
             hi += o.amp * b;
         }
@@ -239,7 +243,14 @@ impl Ridged {
     /// Bounds on octave `k`'s [`shape`], in `[0, 1]`, over the box: a box across the face between
     /// two cells along an axis is cut there into up to eight, each in one cell, and the bounds
     /// joined (the points are lattice points, so each is in one of the pieces).
-    fn octave_bounds(&self, k: usize, low: [i32; 3], high: [i32; 3], map: &WorldMap) -> (f64, f64) {
+    fn octave_bounds(
+        &self,
+        k: usize,
+        low: [i32; 3],
+        high: [i32; 3],
+        map: &WorldMap,
+        size: f64,
+    ) -> (f64, f64) {
         let o = octaves(map.drama().look())[k];
         let shift = o.cell.trailing_zeros();
         let (first, last) = (low.map(|p| p >> shift), high.map(|p| p >> shift));
@@ -259,7 +270,7 @@ impl Ridged {
         for x in xs.into_iter().flatten() {
             for y in ys.into_iter().flatten() {
                 for z in zs.into_iter().flatten() {
-                    let (a, b) = self.piece_bounds(k, [x.0, y.0, z.0], [x.1, y.1, z.1], map);
+                    let (a, b) = self.piece_bounds(k, [x.0, y.0, z.0], [x.1, y.1, z.1], map, size);
                     lo = lo.min(a);
                     hi = hi.max(b);
                 }
@@ -271,11 +282,18 @@ impl Ridged {
     /// Bounds on octave `k`'s [`shape`] over a box in one cell: the interval arithmetic of the
     /// cell's blend ([`blend_cell_range`]) and the second-order bound from the noise and its
     /// gradient at the centre, each the tighter where it is, and the value bound of the cell.
-    fn piece_bounds(&self, k: usize, low: [i32; 3], high: [i32; 3], map: &WorldMap) -> (f64, f64) {
+    fn piece_bounds(
+        &self,
+        k: usize,
+        low: [i32; 3],
+        high: [i32; 3],
+        map: &WorldMap,
+        size: f64,
+    ) -> (f64, f64) {
         let o = octaves(map.drama().look())[k];
         let shift = o.cell.trailing_zeros();
         let idx = low.map(|p| p >> shift);
-        let cell = kept_cell(self.seed, k, idx, map);
+        let cell = kept_cell(self.seed, k, idx, map, size);
         if cell.m == 0.0 {
             return (0.0, 0.0);
         }

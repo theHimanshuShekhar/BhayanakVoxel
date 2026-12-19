@@ -1513,9 +1513,9 @@ impl Planet {
     /// to a texel and a half from its centre, not the nearest texel's only
     /// ([`WorldMap::ground_over`](crate::world_map::WorldMap::ground_over), which reads the texels'
     /// weights). A box over more than three cells, or over two faces, may.
-    fn country(&self, layer: Layer, points: &[[f64; 3]]) -> bool {
+    fn country(&self, layer: Layer, points: &[[f64; 3]], size: f64) -> bool {
         let table = biomes::table();
-        self.map.ground_over(points).is_none_or(|set| {
+        self.map.ground_over_sized(points, size).is_none_or(|set| {
             set.biomes()
                 .iter()
                 .any(|&b| layer_entries(layer, table.get(b)).next().is_some())
@@ -1527,8 +1527,9 @@ impl Planet {
     /// `None` where it is under water or bare rock that steep ground shows.
     #[cfg(test)]
     fn plant_spot(&self, up: [f64; 3]) -> Option<Spot> {
-        let (fields, blend) = self.map.fields_and_blend_at(up);
-        self.plant_spot_with(up, fields, &blend, None, &mut detail::Cache::default())
+        let mut cache = detail::Cache::default();
+        let (fields, blend) = self.map.fields_and_blend_sized(up, 1.0, &mut cache.warp);
+        self.plant_spot_with(up, fields, &blend, None, &mut cache)
     }
 
     /// [`Planet::plant_spot`] with the map's fields and blend at `up` already read, and, if `cube`
@@ -1573,7 +1574,7 @@ impl Planet {
         if top == row.bedrock && row.surface != row.bedrock {
             return None;
         }
-        let moisture = biomes::moisture_share(self.map.sample(up).moisture);
+        let moisture = biomes::moisture_share(self.map.warped_texel(up).moisture);
         Some(Spot {
             up,
             anchor,
@@ -1943,7 +1944,7 @@ impl Planet {
         if rank.is_some_and(|rank| rank >= self.cover_density) {
             return None;
         }
-        let fields = self.map.fields_at(up);
+        let fields = self.map.fields_at_sized(up, 1.0, &mut cache.warp);
         let ground = self.shape.sea + fields.elevation;
         let slack = f64::from(DETAIL_REACH) + 2.0;
         if far < ground - slack
@@ -1971,7 +1972,7 @@ impl Planet {
         if far < under || near > over || over < self.shape.sea + LAND_MIN {
             return None;
         }
-        let (fields, blend) = self.map.fields_and_blend_at(up);
+        let (fields, blend) = self.map.fields_and_blend_sized(up, 1.0, &mut cache.warp);
         let table = biomes::table();
         let most = blend
             .biomes
@@ -2140,15 +2141,15 @@ impl Planet {
     /// most that a Plant is high, is over a country that has Plants (`plant_country`).
     #[cfg(test)]
     fn plants_may_reach(&self, low: [f64; 3], high: [f64; 3]) -> bool {
-        self.layer_may_reach(Layer::Trees, low, high)
+        self.layer_may_reach(Layer::Trees, low, high, 1.0)
     }
 
     /// [`Planet::plants_may_reach`] for the Plants of a `layer`: the box widened by the layer's
     /// own reach, over a country that has any.
-    fn layer_may_reach(&self, layer: Layer, low: [f64; 3], high: [f64; 3]) -> bool {
+    fn layer_may_reach(&self, layer: Layer, low: [f64; 3], high: [f64; 3], size: f64) -> bool {
         let up = layer.reach().up;
         let (wide_low, wide_high) = (low.map(|c| c - up), high.map(|c| c + up));
-        self.country(layer, &Self::box_points(wide_low, wide_high))
+        self.country(layer, &Self::box_points(wide_low, wide_high), size)
     }
 
     /// The last level with the shapes of a `layer`'s Plants on this Planet.
@@ -2238,7 +2239,7 @@ impl Planet {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
-        if !self.layer_may_reach(layer, low, high) {
+        if !self.layer_may_reach(layer, low, high, size) {
             return 0.0;
         }
         let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
@@ -2309,10 +2310,10 @@ impl Planet {
         if near >= f64::from(self.shape.max) || far < f64::from(self.shape.interior) {
             return;
         }
-        if !self.layer_may_reach(layer, low, high) {
+        let size = samples.size;
+        if !self.layer_may_reach(layer, low, high, size) {
             return;
         }
-        let size = samples.size;
         let (reach_low, reach_high) = (low.map(|c| c - size), high.map(|c| c + size));
         let cubes = self.plants_reaching(layer, level, low, high);
         let near: Vec<&Tree> = cubes
@@ -2404,7 +2405,7 @@ impl Planet {
         if !self.plants || !(1.0..=f64::from(1u32 << self.layer_levels(layer))).contains(&size) {
             return None;
         }
-        if !self.layer_may_reach(layer, point, point) {
+        if !self.layer_may_reach(layer, point, point, size) {
             return None;
         }
         let (box_low, box_high) = Self::plant_box(layer, point, point, size);
@@ -2455,7 +2456,9 @@ impl Planet {
         if !self.plants || size <= f64::from(1u32 << self.plant_levels) {
             return None;
         }
-        let (_, blend) = self.map.fields_and_blend_at(point);
+        let (_, blend) = self
+            .map
+            .fields_and_blend_sized(point, size, &mut cache.warp);
         let mut column = Column::new(
             &blend,
             &self.mixer,
@@ -2549,17 +2552,41 @@ pub(super) mod tests {
     pub(in crate::planet) fn texels_of(name: &str, n: usize) -> Vec<[f64; 3]> {
         let map = planet().map();
         let id = biomes::table().find(name).expect(name);
-        let mut found = Vec::new();
-        for face in 0..6 {
-            for j in 0..map.size() {
-                for i in 0..map.size() {
-                    let t = map.texel(face, i, j);
-                    if t.biome == id && t.elevation > 8 {
-                        found.push(map.texel_direction(face, i, j));
-                    }
-                }
-            }
-        }
+        let land: Vec<(usize, u32, u32)> = (0..6)
+            .flat_map(|f| {
+                (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
+            })
+            .filter(|&(f, i, j)| {
+                let t = map.texel(f, i, j);
+                t.biome == id && t.elevation > 8
+            })
+            .collect();
+        // Texels whose Biome holds for some texels round them: the Biomes of a column are weighed
+        // at a place that the shared warp moves (#417, #362), so a texel at a border is not its
+        // Biome's. As far in as the map has enough of them, and a Biome too narrow for that has
+        // its own.
+        let found: Vec<[f64; 3]> = [3, 2, 1, 0]
+            .into_iter()
+            .map(|reach| {
+                (land.iter())
+                    .filter(|&&(f, i, j)| {
+                        reach == 0 || crate::planet::tests::biome_holds_round(f, i, j, reach)
+                    })
+                    .map(|&(f, i, j)| map.texel_direction(f, i, j))
+                    // And a place whose own column is the Biome's, which in a strip of one texel the
+                    // warp makes of the neighbour's about as often.
+                    .filter(|&d| {
+                        let at = d.map(|c| c * planet().sea_radius());
+                        planet().biome_at(at, 1.0) == id
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .find(|found| found.len() >= 6)
+            .unwrap_or_else(|| {
+                land.iter()
+                    .map(|&(f, i, j)| map.texel_direction(f, i, j))
+                    .collect()
+            });
         let step = (found.len() / n.max(1)).max(1);
         found.into_iter().step_by(step).take(n).collect()
     }
@@ -2569,6 +2596,20 @@ pub(super) mod tests {
         let planet = planet();
         let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
         (at.map(|c| c - half), at.map(|c| c + half))
+    }
+
+    /// Whether the whole box of `half` Voxels round the ground at `up` is in the Biome `id` as
+    /// the warped Biomes see it (#417, #362): the corners and the middle. Tests that measure a
+    /// Biome's own Plants sample sites whose box is away from a border, rather than at a border
+    /// where a neighbour's Biome can win part of the box.
+    pub(in crate::planet) fn box_is_biome(up: [f64; 3], half: f64, id: BiomeId) -> bool {
+        let (low, high) = box_at(up, half);
+        let sample = |x: usize, y: usize, z: usize| {
+            let idx = [x, y, z];
+            [0, 1, 2].map(|a| low[a] + (high[a] - low[a]) * idx[a] as f64 / 2.0)
+        };
+        (0..3)
+            .all(|z| (0..3).all(|y| (0..3).all(|x| planet().biome_at(sample(x, y, z), 1.0) == id)))
     }
 
     /// The Biomes the tests look in: forests, the dry ones with their riparian trees and cacti,
@@ -3346,10 +3387,17 @@ pub(super) mod tests {
     /// shares are the Biomes' own, for the ground that they grow on.
     fn covers(name: &str, texels: usize, wet: bool) -> Vec<f64> {
         let rock_from = planet().map().drama().look().rock.0;
+        let id = biomes::table().find(name).expect(name);
+        let half = if wet { 6.0 * 60.0 } else { 12.0 * 60.0 };
         let places: Vec<[f64; 3]> = texels_of(name, 200)
             .into_iter()
             .filter(|&up| planet().by_water(up) == wet)
-            .filter(|&up| planet().map().fields_and_blend_at(up).1.slope < rock_from)
+            // Away from water, only ground under the slope where the Biome's bedrock begins to
+            // show, where its own Plants grow; in the band by water the band is the subject even
+            // on the steep ground of the dry peaks (its patches of bare rock still give zero
+            // cover, which is filtered below).
+            .filter(|&up| wet || planet().map().fields_and_blend_at(up).1.slope < rock_from)
+            .filter(|&up| box_is_biome(up, half, id))
             .collect();
         let step = (places.len() / (texels + 2)).max(1);
         places
@@ -3728,10 +3776,21 @@ pub(super) mod tests {
                         let p: [f64; 3] = std::array::from_fn(|a| {
                             spawn[a] + ((n / 5usize.pow(a as u32) % 5) as f64 - 2.0) * across
                         });
-                        let row = table.get(map.sample(p).biome);
+                        let row = table.get(planet.biome_at(p, 1.0));
                         entries(row).next().is_some()
                             || layer_entries(Layer::Undergrowth, row).next().is_some()
                     });
+                    // The Biomes of a column are weighed at a place the shared warp moves (#417):
+                    // a Biome with Plants within a few texels may be the region's.
+                    let near = near
+                        || (-3..=3).any(|dj: i32| {
+                            (-3..=3).any(|di: i32| {
+                                let (f, a, b) = map.resolve(face, i as i32 + di, j as i32 + dj);
+                                let row = table.get(map.texel(f, a, b).biome);
+                                entries(row).next().is_some()
+                                    || layer_entries(Layer::Undergrowth, row).next().is_some()
+                            })
+                        });
                     if !near {
                         clear += 1;
                         assert!(

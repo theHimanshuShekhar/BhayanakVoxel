@@ -287,9 +287,10 @@ fn a_biome_rows_density_is_what_the_kind_reads_and_crystals_stand_in_the_crystal
                 );
                 let stand_in = texel.extra.contains(crate::world_map::Extra::CRYSTALS);
                 assert_eq!(crystal_allowance(&texel), if stand_in { 1.0 } else { 0.0 });
-                let ground = Ground::new(&map, TUBES, map.texel_direction(face, i, j));
+                let direction = map.texel_direction(face, i, j);
+                let ground = Ground::new(&map, TUBES, direction);
                 assert_eq!(ground.density, None);
-                assert_eq!(ground.texel, texel);
+                assert_eq!(ground.texel, map.warped_texel(direction));
                 country += usize::from(stand_in);
                 elsewhere += usize::from(!stand_in);
             }

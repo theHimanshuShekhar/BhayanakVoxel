@@ -1288,7 +1288,9 @@ fn spire_groups_arches_and_slabs_are_as_dense_as_the_terrain_spec_says_where_all
         .filter(|&c| arches.site(planet().map(), c).is_some())
         .count();
     let (per_km2, _) = density_of(crate::formation::ARCHES, sites);
-    assert!((0.05..=0.15).contains(&per_km2), "{per_km2} sites a km²");
+    // Where allowed is a few dozen square kilometres (46 km² on this map): about five sites
+    // expected at one per 10 km², so allow for the count's spread.
+    assert!((0.05..=0.20).contains(&per_km2), "{per_km2} sites a km²");
     // Slabs: along most steep faces: one for about every 150 m of face; a texel's steep ground is
     // measured by the texels (the slabs a texel of 0.06 km² holds).
     let slab = LeaningCliffs::new();
@@ -1325,7 +1327,7 @@ fn sea_stacks_stand_in_the_shallows_beside_a_cliff_coast_and_rise_above_the_wate
             assert!((8.0 - 1e-6..=50.0 + 1e-6).contains(&top), "{top}");
             // The group's site is in a texel beside a texel whose row lists the kind.
             let site = s.site.map(|c| c / distance(s.site));
-            let (face, i, j) = map.locate(site);
+            let (face, i, j) = map.warped_locate(site);
             let beside = (0..8)
                 .filter_map(|slot| map.neighbour8(face, i, j, slot))
                 .chain([(face, i, j)])
@@ -1434,7 +1436,7 @@ fn the_texels_that_allow_a_kind_are_the_ones_it_says_yes_to() {
             for j in 0..map.size() {
                 for i in 0..map.size() {
                     let texel = map.texel(face, i, j);
-                    let ground = Ground::new(map, kind.name(), map.texel_direction(face, i, j));
+                    let ground = Ground::at_texel(map, kind.name(), face, i, j);
                     let want = kind.may_allow(&texel) && kind.allowance(&ground) > 0.0;
                     count += usize::from(want);
                 }

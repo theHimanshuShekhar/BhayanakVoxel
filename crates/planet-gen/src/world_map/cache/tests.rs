@@ -76,10 +76,56 @@ fn the_second_launch_reads_the_map_and_the_first_builds_and_writes_it() {
     assert_eq!(first.outcome, Outcome::Built(Miss::Missing));
     assert!(first.stages.is_some());
     assert!(matches!(first.wrote, Some(Ok(_))));
+    // The build wrote the file and mapped it back: the first launch holds no second copy of
+    // the texels (its own vector is dropped), and neither does the second (#417).
+    assert!(first.map.texels_are_mapped());
+    assert_eq!(first.map.memory_bytes().texels, 0);
     let second = load_or_build(Some(&dir.0), SEED, SIZE, TEST_RADIUS, 4);
     assert_eq!(second.outcome, Outcome::Hit);
     assert!(second.stages.is_none(), "a hit builds nothing");
+    assert!(second.map.texels_are_mapped());
+    assert_eq!(second.map.memory_bytes().texels, 0);
     same(&first.map, &second.map);
+}
+
+#[test]
+fn a_build_reports_stages_with_non_decreasing_fractions_and_ends_at_1() {
+    use std::sync::{Arc, Mutex};
+    let dir = Dir::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let progress = move |p: crate::world_map::BuildProgress| {
+        record.lock().unwrap().push(p);
+    };
+    let loaded = load_or_build_progress(Some(&dir.0), SEED, SIZE, TEST_RADIUS, 4, &progress);
+    assert_eq!(loaded.outcome, Outcome::Built(Miss::Missing));
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() > 5, "{} updates", seen.len());
+    for pair in seen.windows(2) {
+        assert!(
+            pair[0].fraction <= pair[1].fraction + 1e-12,
+            "progress went back: {:?} -> {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+    assert!((seen.last().unwrap().fraction - 1.0).abs() < 1e-12);
+    for stage in [
+        "Starting the world map",
+        "Raising the plates",
+        "Shaping the land",
+        "Eroding the land",
+        "Draining the rivers",
+        "Modelling the climate",
+        "Finding the Spawn",
+        "Writing the world map to the cache",
+    ] {
+        assert!(
+            seen.iter().any(|p| p.stage == stage),
+            "{stage} was not reported: {:?}",
+            seen.iter().map(|p| p.stage).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]
@@ -327,8 +373,8 @@ fn the_key_follows_the_build_and_not_only_the_version() {
         build_key_of(
             |radius| {
                 let mut map = real(radius);
-                let middle = map.texels.len() / 2;
-                change(&mut map.texels[middle]);
+                let middle = map.texels_len() / 2;
+                change(&mut map.owned_texels_mut()[middle]);
                 map
             },
             TEST_RADIUS,

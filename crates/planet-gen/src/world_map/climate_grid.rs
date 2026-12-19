@@ -211,7 +211,7 @@ impl ClimateGrid {
     /// Bakes the grid from the world map's `texels` and the Climate wind grid, in fixed pieces
     /// with [`par_fill`], so the same at any thread count. A cell averages the texels it covers.
     pub(crate) fn bake(
-        texels: &[Texel],
+        texels: &(dyn Fn(usize) -> Texel + Sync),
         map_size: u32,
         wind: &WindGrid,
         plan: ClimateGridPlan,
@@ -234,7 +234,7 @@ impl ClimateGrid {
                     let tj = j * scale + sy * scale / samples;
                     for sx in 0..samples {
                         let ti = i * scale + sx * scale / samples;
-                        avg.add(texels[join(map_size, face, ti, tj)]);
+                        avg.add(texels(join(map_size, face, ti, tj)));
                     }
                 }
             } else {
@@ -249,7 +249,7 @@ impl ClimateGrid {
                             - 1.0;
                         let direction = direction_at_raw(face, raw_a, raw_b);
                         let (tf, ti, tj) = locate(map_size, direction);
-                        avg.add(texels[join(map_size, tf, ti, tj)]);
+                        avg.add(texels(join(map_size, tf, ti, tj)));
                     }
                 }
             }
@@ -412,14 +412,14 @@ mod tests {
         }
         let heights: Vec<i16> = texels.iter().map(|t| t.elevation).collect();
         let wind = Grid::build(
-            &heights,
+            &|i| heights[i],
             map_size,
             TEST_RADIUS,
             1,
             crate::world_map::scaling::Scaling::of(TEST_RADIUS).climate,
         );
         let grid = ClimateGrid::bake(
-            &texels,
+            &|i| texels[i],
             map_size,
             &wind,
             ClimateGridPlan::with_cells_per_face(1),

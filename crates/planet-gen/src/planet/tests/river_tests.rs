@@ -188,7 +188,7 @@ fn the_bricks_by_rivers_and_lakes_are_the_same_at_1_4_and_all_threads() {
 /// `dir`, detail and all, for Voxels `size` apart.
 fn ground_and_water(dir: [f64; 3], size: f64, cache: &mut detail::Cache) -> (f64, f64) {
     let point = dir.map(|c| c * planet().sea_radius());
-    let fields = planet().map().fields_at(point);
+    let fields = planet().map().fields_at_sized(point, size, &mut cache.warp);
     let relief = planet().relief_at(point, distance(point), fields, size, cache);
     (fields.elevation + relief.offset, relief.water)
 }
@@ -430,7 +430,7 @@ fn the_bricks_around_a_river_are_decided_by_bounds_and_not_worked_out() {
     for &(f, i, j) in rivers.iter().step_by(rivers.len() / 6) {
         let up = map.texel_direction(f, i, j);
         let length = up.iter().map(|c| c * c).sum::<f64>().sqrt();
-        let up = up.map(|c| c / length);
+        let up = map.warp().inverse_direction(up.map(|c| c / length), 1.0);
         let at = up.map(|c| c * (planet().sea_radius() + planet().ground_height(up)));
         let before = EVALUATED.with(|made| made.get());
         let coords = planet().crust_coords(at, 160);

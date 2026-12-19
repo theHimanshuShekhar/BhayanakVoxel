@@ -1748,6 +1748,7 @@ dependencies = [
  "brick-store",
  "machine",
  "materials",
+ "memmap2",
  "png",
  "serde",
  "toml",

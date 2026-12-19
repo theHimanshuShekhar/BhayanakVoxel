@@ -21,8 +21,8 @@ mod world;
 
 use std::error::Error;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bindings::{Action, Bindings, Mods};
@@ -1054,29 +1054,83 @@ fn load(
     })
 }
 
+/// The progress of the loading thread's work for the progress screen (#417): the stage it is at,
+/// the fraction of the world map build done (0 to 1, then the packing of the Planet's bricks),
+/// and when this load started.
+#[derive(Clone, Debug)]
+struct LoadProgress {
+    label: String,
+    fraction: f64,
+    started: Instant,
+}
+
+impl LoadProgress {
+    fn new() -> Self {
+        Self {
+            label: "Preparing the planet".to_string(),
+            fraction: 0.0,
+            started: Instant::now(),
+        }
+    }
+}
+
+type ProgressHandle = Arc<Mutex<LoadProgress>>;
+
+/// Publishes a loading stage to the progress screen.
+fn publish_progress(progress: Option<&ProgressHandle>, label: &str, fraction: f64) {
+    if let Some(progress) = progress
+        && let Ok(mut p) = progress.lock()
+    {
+        p.label = label.to_string();
+        p.fraction = fraction.clamp(0.0, 1.0);
+    }
+}
+
 /// Generates the Planet and packs it for the GPU. The world map takes about 25 seconds on eight
 /// cores in a release build (several times that in debug), so this runs on its own threads while
 /// the window is already up.
 #[cfg(test)]
 fn load_planet() -> Loaded {
-    load_planet_for(None, PlanetConfig::pinned())
+    load_planet_for(None, PlanetConfig::pinned(), None)
 }
 
-/// [`load_planet`] for `planet`, with a flythrough script's places to find on it (#364).
-fn load_planet_for(script: Option<std::path::PathBuf>, planet: PlanetConfig) -> Loaded {
+/// [`load_planet`] for `planet`, with a flythrough script's places to find on it (#364), and an
+/// optional progress handle for the loading screen (#417).
+fn load_planet_for(
+    script: Option<std::path::PathBuf>,
+    planet: PlanetConfig,
+    progress: Option<ProgressHandle>,
+) -> Loaded {
     eprintln!(
         "planet: seed {:#x}, radius {} km",
         planet.seed,
         planet.radius_km()
     );
-    let (map, _) = world_map_for(planet.seed, planet.radius);
+    publish_progress(progress.as_ref(), "Starting the planet", 0.0);
+    let map_reporter = |bp: planet_gen::world_map::BuildProgress| {
+        publish_progress(progress.as_ref(), bp.stage, bp.fraction * 0.85);
+    };
+    let reported: Option<&(dyn Fn(planet_gen::world_map::BuildProgress) + Send + Sync)> =
+        if progress.is_some() {
+            Some(&map_reporter)
+        } else {
+            None
+        };
+    let (map, _) = world_map_for_reported(planet.seed, planet.radius, reported);
+    publish_progress(
+        progress.as_ref(),
+        "Packing the Planet's ring of bricks",
+        0.86,
+    );
     let water = game_tier();
     eprintln!("water tier: {water:?}");
     let mut loaded = load(map, SPAWN_REACH, None, water)
         .expect("the ground around the spawn fits the rings' buffers");
     // The flight's places are found here, on the loading thread, once the map is made: the tour's
     // searches take a few seconds and the window is not waiting on them.
+    publish_progress(progress.as_ref(), "Finding the flight's places", 0.96);
     loaded.flight = script.map(|path| showcase::window::flight_of(&path, loaded.map.clone()));
+    publish_progress(progress.as_ref(), "Ready", 1.0);
     loaded
 }
 
@@ -1085,15 +1139,34 @@ fn load_planet_for(script: Option<std::path::PathBuf>, planet: PlanetConfig) -> 
 /// `planet_gen::world_map::cache`). Says which, and how long it took, on stderr. The cache is
 /// the client's: a server builds its own map.
 pub(crate) fn world_map_for(seed: u64, radius: i32) -> (WorldMap, Duration) {
+    world_map_for_reported(seed, radius, None)
+}
+
+/// [`world_map_for`], calling `progress` with each build stage for the loading screen (#417).
+fn world_map_for_reported(
+    seed: u64,
+    radius: i32,
+    progress: Option<&(dyn Fn(planet_gen::world_map::BuildProgress) + Send + Sync)>,
+) -> (WorldMap, Duration) {
     use planet_gen::world_map::cache;
     let dir = cache::default_dir();
-    let made = cache::load_or_build(
-        dir.as_deref(),
-        seed,
-        WORLD_MAP_SIZE,
-        radius,
-        machine::threads(),
-    );
+    let made = match progress {
+        Some(progress) => cache::load_or_build_progress(
+            dir.as_deref(),
+            seed,
+            WORLD_MAP_SIZE,
+            radius,
+            machine::threads(),
+            progress,
+        ),
+        None => cache::load_or_build(
+            dir.as_deref(),
+            seed,
+            WORLD_MAP_SIZE,
+            radius,
+            machine::threads(),
+        ),
+    };
     match (&made.outcome, &made.stages) {
         (cache::Outcome::Hit, _) => eprintln!("world map read from the cache in {:.2?}", made.took),
         (cache::Outcome::Built(why), stages) => {
@@ -1167,6 +1240,50 @@ impl PlanetPanel {
     }
 }
 
+/// Draws the loading screen while a new save's world map is built and its bricks are packed
+/// (#417): a dimmed window, the seed and radius, the current stage, a progress bar and the time
+/// since the load began. It is painted over the sky rather than blocking the frame loop, so the
+/// window keeps redrawing and stays responsive while the map builds on the loading thread.
+fn loading_screen(ctx: &egui::Context, progress: &LoadProgress, planet: PlanetConfig) {
+    let screen = ctx.content_rect();
+    ctx.layer_painter(egui::LayerId::background()).rect_filled(
+        screen,
+        0.0,
+        egui::Color32::from_black_alpha(185),
+    );
+    egui::Area::new(egui::Id::unique("loading-screen"))
+        .order(egui::Order::Middle)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(430.0);
+                ui.heading("Generating the Planet");
+                ui.add_space(6.0);
+                ui.label(format!(
+                    "seed {:#x}, {} km radius",
+                    planet.seed,
+                    planet.radius_km()
+                ));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new());
+                    ui.label(&progress.label);
+                });
+                ui.add_space(4.0);
+                ui.add(
+                    egui::ProgressBar::new(progress.fraction as f32)
+                        .desired_width(410.0)
+                        .show_percentage(),
+                );
+                ui.add_space(4.0);
+                ui.label(format!(
+                    "{:.0} s elapsed. The window stays responsive while the world map builds on the loading thread.",
+                    progress.started.elapsed().as_secs_f64()
+                ));
+            });
+        });
+}
+
 struct App {
     window: Option<Arc<Window>>,
     /// The display's refresh rate that the clouds' budget is aimed at, as the window's monitor last said.
@@ -1183,6 +1300,8 @@ struct App {
     planet_panel: PlanetPanel,
     /// The Planet, while it is still being generated.
     loading: Option<Receiver<Loaded>>,
+    /// What the loading thread is doing, for the progress screen (#417).
+    loading_progress: ProgressHandle,
     /// The Planet and the link to the server, once loaded.
     world: Option<World>,
     /// The in-process server, which runs the same simulation as the dedicated one.
@@ -1355,9 +1474,11 @@ impl App {
             planet.seed,
             planet.radius_km()
         );
+        let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
+        let progress = loading_progress.clone();
         std::thread::spawn(move || {
             // The window may be gone before the Planet is ready; that is fine.
-            let _ = sender.send(load_planet_for(script, planet));
+            let _ = sender.send(load_planet_for(script, planet, Some(progress)));
         });
         let settings_path = settings::path();
         let settings = settings_path
@@ -1382,6 +1503,7 @@ impl App {
             planet,
             planet_panel: PlanetPanel::of(planet),
             loading: Some(receiver),
+            loading_progress,
             world: None,
             server: None,
             filling_since: None,
@@ -1575,9 +1697,12 @@ impl App {
         self.eyes = None;
         self.filling_since = None;
         let (sender, receiver) = mpsc::channel();
+        let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
+        let progress = loading_progress.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(load_planet_for(None, planet));
+            let _ = sender.send(load_planet_for(None, planet, Some(progress)));
         });
+        self.loading_progress = loading_progress;
         self.loading = Some(receiver);
     }
 
@@ -2051,57 +2176,68 @@ impl App {
         let mut panel = self.planet_panel.clone();
         let current_planet = self.planet;
         let loading = self.loading.is_some();
+        let progress = loading.then(|| {
+            self.loading_progress
+                .lock()
+                .map(|p| p.clone())
+                .unwrap_or_else(|e| e.into_inner().clone())
+        });
         let mut output = gui.ctx.run_pass(input, |ctx| {
-            if gui.visible {
-                overlay::show(ctx, &info, &mut controls);
-                egui::Window::new("Planet")
-                    .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
-                    .collapsible(true)
-                    .show(ctx, |ui| {
-                        ui.label(format!(
-                            "now: seed {:#x}, {} km",
-                            current_planet.seed,
-                            current_planet.radius_km()
-                        ));
-                        ui.horizontal(|ui| {
-                            ui.label("seed");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut panel.seed).desired_width(110.0),
-                            );
+            if let Some(progress) = &progress {
+                loading_screen(ctx, progress, current_planet);
+            } else {
+                if gui.visible {
+                    overlay::show(ctx, &info, &mut controls);
+                    egui::Window::new("Planet")
+                        .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
+                        .collapsible(true)
+                        .show(ctx, |ui| {
+                            ui.label(format!(
+                                "now: seed {:#x}, {} km",
+                                current_planet.seed,
+                                current_planet.radius_km()
+                            ));
+                            ui.horizontal(|ui| {
+                                ui.label("seed");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut panel.seed)
+                                        .desired_width(110.0),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("radius km");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut panel.radius_km)
+                                        .desired_width(60.0),
+                                );
+                            });
+                            if let Some(error) = &panel.error {
+                                ui.colored_label(egui::Color32::LIGHT_RED, error);
+                            }
+                            if ui
+                                .add_enabled(!loading, egui::Button::new("Make this Planet"))
+                                .clicked()
+                            {
+                                panel.requested = true;
+                            }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("radius km");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut panel.radius_km)
-                                    .desired_width(60.0),
-                            );
-                        });
-                        if let Some(error) = &panel.error {
-                            ui.colored_label(egui::Color32::LIGHT_RED, error);
-                        }
-                        if ui
-                            .add_enabled(!loading, egui::Button::new("Make this Planet"))
-                            .clicked()
-                        {
-                            panel.requested = true;
-                        }
-                    });
+                }
+                if let Some(ghost) = ghost {
+                    ghost.paint(ctx, camera);
+                }
+                events = overlay::hud(
+                    ctx,
+                    Hud {
+                        slots: &slots,
+                        selected,
+                        status: &status,
+                        material,
+                        dig,
+                        stamina,
+                        palette: palette.as_deref_mut(),
+                    },
+                );
             }
-            if let Some(ghost) = ghost {
-                ghost.paint(ctx, camera);
-            }
-            events = overlay::hud(
-                ctx,
-                Hud {
-                    slots: &slots,
-                    selected,
-                    status: &status,
-                    material,
-                    dig,
-                    stamina,
-                    palette: palette.as_deref_mut(),
-                },
-            );
         });
         gui.state
             .handle_platform_output(window, std::mem::take(&mut output.platform_output));
