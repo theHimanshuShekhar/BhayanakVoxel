@@ -32,12 +32,14 @@ mod debug_view;
 pub mod denoise;
 pub mod emitters;
 mod fallback;
+mod gi;
 mod gpu_materials;
 pub mod hw;
 pub mod lod;
 pub mod look;
 mod offscreen;
 pub mod overlay;
+pub mod paging;
 pub mod post;
 mod profiler;
 pub mod reference;
@@ -63,11 +65,13 @@ pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride};
 pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, Night};
 pub use debug_view::DebugView;
 pub use denoise::Denoise;
+pub use gi::{GiReach, set_process_gi_reach};
 pub use hw::{HwPhases, HwUpdate};
 pub use look::Look;
 pub use offscreen::{
     BACKEND_VARIABLE, DrawTimes, FrameDrawn, GpuInfo, GpuPasses, Image, Offscreen, UpdateTimes,
 };
+pub use paging::ScenePaging;
 pub use post::{NormalBias, Stages, ToneCurve};
 pub use profiler::Profiler;
 pub use scene::{

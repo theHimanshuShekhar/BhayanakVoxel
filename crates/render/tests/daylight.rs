@@ -48,6 +48,7 @@ fn orbit_camera() -> Camera {
 fn ground_gpu() -> Offscreen {
     let mut gpu = Offscreen::new(WIDTH, HEIGHT, &planet_patch()).unwrap();
     gpu.set_ground_level(1535.0);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
     gpu
 }
 
@@ -237,6 +238,7 @@ fn pillar_scene() -> Scene {
 fn shadow_direction(time_of_day: f64) -> [f64; 2] {
     let mut gpu = Offscreen::new(200, 200, &pillar_scene()).unwrap();
     gpu.set_flat_ambient(false);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
     gpu.set_day_sky(DaySky::at(time_of_day), true);
     let camera = Camera::looking_at([4.0, 100.0, 4.4], [4.0, 0.0, 4.0]);
     let (w, h, light) = hdr(&mut gpu, &camera);
@@ -375,6 +377,7 @@ fn dump_the_day() {
 fn small_gpu() -> Offscreen {
     let mut gpu = Offscreen::new(16, 9, &pillar_scene()).unwrap();
     gpu.set_flat_ambient(false);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
     gpu
 }
 

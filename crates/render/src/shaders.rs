@@ -132,28 +132,75 @@ const TRACE_HW: &str = include_str!("shaders/trace_hw.wgsl");
 
 /// The pass that makes the hardware backend's boxes on the GPU (`hw::BoxPass`, #236): trace.wgsl's
 /// scene buffers and `find_region`, and `box_main`.
+#[cfg(test)]
 pub fn boxes() -> String {
+    boxes_paged(28, 4)
+}
+
+/// [`boxes`] for a device's brick paging (#438).
+pub fn boxes_paged(page_shift: u32, pages: u32) -> String {
     format!(
         "{}\n{}",
-        include_str!("shaders/trace.wgsl"),
+        paged(include_str!("shaders/trace.wgsl"), page_shift, pages),
         include_str!("shaders/hw_boxes.wgsl")
     )
 }
 
+/// `source` with its brick bindings replaced by `pages` separate storage buffers selected by
+/// `page_shift` (#438) that the high bits of a brick's word offset pick. Every source that has
+/// `trace.wgsl` in it has the block `// BEGIN BRICK PAGES` to `// END BRICK PAGES`.
+pub fn paged(source: &str, page_shift: u32, pages: u32) -> String {
+    assert!(pages >= 1, "a shader needs at least one brick page");
+    assert!((10..=28).contains(&page_shift), "{page_shift} page shift");
+    const BEGIN: &str = "// BEGIN BRICK PAGES";
+    const END: &str = "// END BRICK PAGES";
+    assert_eq!(source.matches(BEGIN).count(), 1, "the brick page block");
+    assert_eq!(source.matches(END).count(), 1, "the brick page block");
+    let start = source.find(BEGIN).expect("begin marker");
+    let stop = source.find(END).expect("end marker") + END.len();
+    let mut block = String::from("// BEGIN BRICK PAGES\n");
+    for i in 0..pages {
+        block.push_str(&format!(
+            "@group(0) @binding({}) var<storage, read> bricks_{}: array<u32>;\n",
+            4 + i,
+            i
+        ));
+    }
+    block.push_str("\nfn brick_word(at: u32) -> u32 {\n");
+    if pages == 1 {
+        // The low page count is compiled apart: one page needs no shift, mask or compare.
+        block.push_str("    return bricks_0[at];\n");
+    } else {
+        let mask = (1u64 << page_shift) - 1;
+        block.push_str(&format!(
+            "    let page = at >> {page_shift}u;\n    let index = at & {mask}u;\n"
+        ));
+        for i in 0..pages {
+            block.push_str(&format!(
+                "    if page == {i}u {{\n        return bricks_{i}[index];\n    }}\n"
+            ));
+        }
+        block.push_str("    return 0u;\n");
+    }
+    block.push_str("}\n// END BRICK PAGES");
+    format!("{}{}{}", &source[..start], block, &source[stop..])
+}
+
 /// `source` (a module with `trace.wgsl` in it) with `trace_within`, the one function that walks the
 /// Planet, replaced by the ray-query one: the compute walk is kept as `trace_within_compute`. The
-/// shadow rays' `occluded` is the ray-query one that ends at the first hit with `any_hit_shadows`
-/// and else the nearest-hit one like every other ray's. The module needs the device's
-/// `EXPERIMENTAL_RAY_QUERY` (see [`crate::hw`]) and a bind group 2 made by `hw::HwScene`.
+/// shadow rays' `occluded` is the ray-query one (`occluded_any_hit`) with `any_hit_shadows` and
+/// else the compute walk's pass-through over the ray-query nearest hit: both cross foliage the
+/// same way (#402). The module needs the device's `EXPERIMENTAL_RAY_QUERY` (see [`crate::hw`])
+/// and a bind group 2 made by `hw::HwScene`.
 pub fn hardware(source: &str, any_hit_shadows: bool) -> String {
     const WALK: &str = "fn trace_within(ray: Ray, reach_t: f32) -> Hit {";
-    const OCCLUDED: &str = "fn occluded(ray: Ray, reach_t: f32) -> bool {";
+    const OCCLUDED: &str = "fn occluded(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {";
     assert_eq!(source.matches(WALK).count(), 1, "trace.wgsl's trace_within");
     assert_eq!(source.matches(OCCLUDED).count(), 1, "trace.wgsl's occluded");
     let occluded = if any_hit_shadows {
-        "fn occluded(ray: Ray, reach_t: f32) -> bool { return occluded_any_hit(ray, reach_t); }"
+        "fn occluded(ray: Ray, reach_t: f32, max_depth: u32) -> f32 { return occluded_any_hit(ray, reach_t, max_depth); }"
     } else {
-        "fn occluded(ray: Ray, reach_t: f32) -> bool { return trace_within(ray, reach_t).hit; }"
+        "fn occluded(ray: Ray, reach_t: f32, max_depth: u32) -> f32 { return occluded_compute(ray, reach_t, max_depth); }"
     };
     format!(
         "enable wgpu_ray_query;\n{}\n{}\n{occluded}\n",
@@ -164,7 +211,7 @@ pub fn hardware(source: &str, any_hit_shadows: bool) -> String {
             )
             .replace(
                 OCCLUDED,
-                "fn occluded_compute(ray: Ray, reach_t: f32) -> bool {"
+                "fn occluded_compute(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {"
             ),
         TRACE_HW
     )
@@ -213,6 +260,8 @@ mod tests {
             "trace(",
             "scene.",
             "bricks[",
+            "brick_word(",
+            "bricks_",
             "ray_query",
             "rayQuery",
             "frame.sun",
@@ -255,10 +304,10 @@ mod tests {
         );
         // The smooth normal reads the Planet through `solid_at` of trace.wgsl, and the light is
         // drawn from what primary visibility found: the only rays of `shade.wgsl` are the sun's
-        // shadow rays, in `shadows`, one call of occluded() (trace()'s question of whether anything is
-        // in the way, which the hardware backend answers with a ray query that ends at the first
-        // hit) in a loop over `frame.light.w` rays, and nothing else there casts one (the bounce's
-        // and the emitters' are `gi.wgsl`'s).
+        // shadow rays, in `shadows`, one call of occluded() (trace()'s question of how much light
+        // gets through anything in the way, foliage included, which the hardware backend answers
+        // with ray queries) in a loop over `frame.light.w` rays, and nothing else there casts one
+        // (the bounce's and the emitters' are `gi.wgsl`'s).
         let kernel = include_str!("shaders/shade.wgsl");
         let calls = kernel
             .lines()
@@ -287,7 +336,15 @@ mod tests {
                 "tone"
             ]
         );
-        for storage in ["trace(", "scene.", "bricks[", "accum", "frame."] {
+        for storage in [
+            "trace(",
+            "scene.",
+            "bricks[",
+            "brick_word(",
+            "bricks_",
+            "accum",
+            "frame.",
+        ] {
             assert!(!POST.contains(storage), "post.wgsl reads {storage}");
         }
     }
@@ -300,7 +357,15 @@ mod tests {
         assert!(kernel.matches("trace(").count() >= 2);
         // Nothing of how the Planet is stored, so a hardware ray tracing backend can replace
         // trace() without touching the lighting.
-        for storage in ["scene.", "table[", "regions[", "brick_refs", "bricks["] {
+        for storage in [
+            "scene.",
+            "table[",
+            "regions[",
+            "brick_refs",
+            "bricks[",
+            "brick_word(",
+            "bricks_",
+        ] {
             assert!(!kernel.contains(storage), "pathtrace.wgsl reads {storage}");
         }
     }
@@ -318,7 +383,15 @@ mod tests {
                 "aerial_kernel"
             ]
         );
-        for view in ["trace(", "scene.", "bricks[", "accum[", "frame."] {
+        for view in [
+            "trace(",
+            "scene.",
+            "bricks[",
+            "brick_word(",
+            "bricks_",
+            "accum[",
+            "frame.",
+        ] {
             assert!(!ATMOSPHERE.contains(view), "atmosphere.wgsl reads {view}");
         }
     }
@@ -339,6 +412,8 @@ mod tests {
             "trace(",
             "scene.",
             "bricks[",
+            "brick_word(",
+            "bricks_",
             "frame.",
             "sky(",
             "emission(",
@@ -460,12 +535,16 @@ mod tests {
 
     /// The bindings the shaders have, none of which is a source of light that has no row. A new
     /// one fails the check until it is added here with a decision.
-    const BINDINGS: [&str; 57] = [
+    const BINDINGS: [&str; 61] = [
         "scene",
         "table",
         "regions",
         "brick_refs",
         "bricks",
+        "bricks_0",
+        "bricks_1",
+        "bricks_2",
+        "bricks_3",
         "camera",
         "output",
         "frame",
@@ -971,17 +1050,17 @@ mod tests {
                 "{name} does not light the water's body from the shared normal"
             );
             // A water mirror or shadow ray that finds a step of its own staircase traces past it
-            // (#386), in both views.
+            // (#386), and a shadow ray from water also passes through foliage (#402), in both
+            // views (`occluded_past_stairs` combines the two in water.wgsl).
+            assert!(water.contains("fn occluded_past_stairs("));
             if name == "shade.wgsl" {
-                assert!(source.contains("trace_past_stairs(start, hit, GI_REACH)"));
-                assert!(
-                    source.contains(
-                        "trace_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38).hit.hit"
-                    )
-                );
+                assert!(source.contains("trace_past_stairs(start, hit, frame.gi_reach.x)"));
+                assert!(source.contains(
+                    "occluded_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38, frame.gi.w)"
+                ));
             } else {
                 assert!(source.contains("trace_past_stairs(ray, mirror_origin, 3.4e38)"));
-                assert!(source.contains("trace_past_stairs(shadow, hit, 3.4e38).hit.hit"));
+                assert!(source.contains("occluded_past_stairs(shadow, hit, 3.4e38, frame.gi.w)"));
             }
             // The water's colour is the straight-on ray's, from the one function, in both: Primary's
             // `water_pass` and the Reference's first hit.
@@ -1029,6 +1108,38 @@ mod tests {
         let pathtrace = include_str!("shaders/pathtrace.wgsl");
         assert!(pathtrace.contains("leave(ray, hit, water.reflected)"));
         assert!(!pathtrace.contains("var away"));
+    }
+
+    #[test]
+    fn primary_and_the_reference_shade_their_first_hit_with_the_one_smooth_normal() {
+        // The smooth normal is defined once, in the code both views share, and both views reach it
+        // through `water_lighting_normal`: the Primary's `normals` pass and the Reference's first
+        // hit call the very same function, so a coarse level's slope is shaded alike in both
+        // (ADR 0005, #433).
+        let common = include_str!("shaders/common.wgsl");
+        assert_eq!(common.matches("fn smooth_normal(").count(), 1);
+        assert_eq!(common.matches("fn shading_normal(").count(), 1);
+        let trace_wgsl = include_str!("shaders/trace.wgsl");
+        assert_eq!(trace_wgsl.matches("fn solid_at_drawn(").count(), 1);
+        assert_eq!(common.matches("solid_at_drawn(").count(), 1);
+        let water = include_str!("shaders/water.wgsl");
+        assert_eq!(common.matches("fn water_lighting_normal(").count(), 0);
+        assert_eq!(water.matches("fn water_lighting_normal(").count(), 1);
+        assert_eq!(water.matches("shading_normal(hit)").count(), 1);
+        for (name, source) in [
+            ("shade.wgsl", include_str!("shaders/shade.wgsl")),
+            ("pathtrace.wgsl", include_str!("shaders/pathtrace.wgsl")),
+        ] {
+            assert!(
+                source.contains("water_lighting_normal("),
+                "{name} does not shade its first hit with the shared normal"
+            );
+            assert!(
+                !source.contains("fn water_lighting_normal("),
+                "{name} has its own"
+            );
+            assert!(!source.contains("fn smooth_normal("), "{name} has its own");
+        }
     }
 
     #[test]
@@ -1103,7 +1214,7 @@ mod tests {
             );
             let hw = hardware(source, any_hit);
             assert_eq!(
-                hw.contains("return occluded_any_hit(ray, reach_t);"),
+                hw.contains("return occluded_any_hit(ray, reach_t, max_depth);"),
                 any_hit,
                 "{name}"
             );
@@ -1134,6 +1245,59 @@ mod tests {
     }
 
     #[test]
+    fn the_paged_modules_are_valid_for_every_page_count_and_shift() {
+        for (shift, pages) in [(10, 2), (20, 8), (27, 4), (28, 1), (25, 32)] {
+            for source in [PRIMARY, PATHTRACE, SHADE, PROBE] {
+                let paged_source = paged(source, shift, pages);
+                entry_points(&paged_source);
+                let hw = hardware(&paged_source, false);
+                let module = naga::front::wgsl::parse_str(&hw)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&hw)));
+                Validator::new(ValidationFlags::all(), Capabilities::RAY_QUERY)
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&hw)));
+            }
+            let boxes = boxes_paged(shift, pages);
+            assert_eq!(entry_points(&boxes), vec!["box_main".to_string()]);
+        }
+        // The default block is the 1 GiB, four-page layout; one page reads directly.
+        assert!(PRIMARY.contains("let page = at >> 28u;"));
+        assert!(PRIMARY.contains("var<storage, read> bricks_3"));
+        let one = paged(PRIMARY, 28, 1);
+        assert!(one.contains("return bricks_0[at];"));
+        assert!(!one.contains("let page = at"));
+        assert!(!one.contains("let index = at"));
+    }
+
+    #[test]
+    fn other_storage_bindings_is_the_heaviest_shader_reflections_count() {
+        let storage = |source: &str| {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            module
+                .global_variables
+                .iter()
+                .filter(|(_, v)| {
+                    matches!(v.space, naga::AddressSpace::Storage { .. })
+                        && v.binding.is_some()
+                        && !v
+                            .name
+                            .as_deref()
+                            .is_some_and(|name| name.starts_with("bricks_"))
+                })
+                .count() as u32
+        };
+        let mut worst = 0;
+        for source in [PRIMARY, SHADE, PATHTRACE, PROBE] {
+            worst = worst.max(storage(source));
+            worst = worst.max(storage(&hardware(source, false)));
+            worst = worst.max(storage(&hardware(source, true)));
+        }
+        worst = worst.max(storage(&boxes()));
+        assert_eq!(worst, crate::paging::OTHER_STORAGE_BINDINGS);
+    }
+
+    #[test]
     fn the_box_pass_is_valid_wgsl_that_needs_no_ray_queries_and_has_its_one_entry() {
         let source = boxes();
         assert!(!source.contains("ray_query") && !source.contains("rayQuery"));
@@ -1143,5 +1307,85 @@ mod tests {
         Validator::new(ValidationFlags::all(), Capabilities::empty())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    }
+    #[test]
+    fn no_shader_names_gi_reach_and_the_sun_reach_equals_the_bounce_ceiling() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
+        let mut seen = 0usize;
+        for entry in std::fs::read_dir(&dir).expect("the shaders folder") {
+            let path = entry.expect("a shader entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("wgsl") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("a shader source");
+            seen += 1;
+            assert!(
+                !source.contains("GI_REACH"),
+                "{} names GI_REACH; a bounce or mirror ray reads frame.gi_reach.x (#406)",
+                path.display()
+            );
+        }
+        assert!(seen >= 20, "only {seen} shader files were read");
+        let gi = include_str!("shaders/gi.wgsl");
+        let at = gi
+            .find("const GI_SUN_REACH =")
+            .expect("gi.wgsl's GI_SUN_REACH");
+        let rest = gi[at + "const GI_SUN_REACH =".len()..].trim_start();
+        let value: f64 = rest
+            .split(';')
+            .next()
+            .expect("GI_SUN_REACH's value")
+            .trim()
+            .trim_end_matches('f')
+            .parse()
+            .expect("GI_SUN_REACH is a number");
+        assert_eq!(
+            value,
+            f64::from(crate::GiReach::CEILING.voxels),
+            "GI_SUN_REACH must equal the bounce ceiling {} (#406)",
+            crate::GiReach::CEILING.voxels
+        );
+    }
+
+    #[test]
+    fn the_frame_struct_and_its_rust_uniform_have_the_same_fields_in_the_same_order() {
+        let common = include_str!("shaders/common.wgsl");
+        let at = common.find("struct Frame {").expect("common.wgsl's Frame");
+        let body = &common[at + "struct Frame {".len()..];
+        let end = body.find("\n}").expect("Frame's end");
+        let mut wgsl: Vec<(String, usize)> = Vec::new();
+        let mut offset = 0usize;
+        for line in body[..end].lines() {
+            let line = line.split("//").next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let (name, ty) = line.split_once(':').expect("a field of Frame");
+            let ty = ty.trim().trim_end_matches(',').trim();
+            assert!(
+                ty.starts_with("vec4<"),
+                "Frame.{} is {ty}; the layout check expects vec4 fields",
+                name.trim()
+            );
+            offset = offset.next_multiple_of(16);
+            wgsl.push((name.trim().to_string(), offset));
+            offset += 16;
+        }
+        let wgsl_size = offset.next_multiple_of(16);
+        let (rust, rust_size) = crate::tracer::frame_wgsl_layout();
+        assert_eq!(
+            wgsl.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            rust.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            "Frame's field names or order differ from FrameUniform"
+        );
+        assert_eq!(
+            wgsl.iter().map(|(_, o)| *o).collect::<Vec<_>>(),
+            rust.iter().map(|(_, o)| *o).collect::<Vec<_>>(),
+            "Frame's field offsets differ from FrameUniform"
+        );
+        assert_eq!(
+            wgsl_size, rust_size,
+            "Frame's size differs from FrameUniform"
+        );
     }
 }

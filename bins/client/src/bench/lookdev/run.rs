@@ -112,7 +112,8 @@ Planet's frame, a light breeze if not given) and --weather-time S (seconds, held
 --water-time S (#366): the water's time in seconds, held for every image (default 0)\n  \
 --water-wind X,Z (#368): the wind the water's waves are weighted by, metres a second in the Planet's frame (the\n  \
 Weather's, a light breeze under a clear sky, if not given); --water-tier floor|ceiling: the tier the water is\n  \
-drawn at (the machine's if not given)";
+drawn at (the machine's if not given)\n  \
+--d0-shift LEVELS: test only, draw every level LEVELS coarser (d0 / 2^LEVELS; 0 to 10, default 0)";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,8 +225,14 @@ pub struct Options {
     pub water_wind: Option<[f32; 3]>,
     /// The tier the water is drawn at (`--water-tier`, #368): the machine's if none.
     pub water_tier: Option<render::WaterTier>,
+    /// A pinned Primary bounce reach (`--gi-reach`, #406): the machine's for the active backend
+    /// if none.
+    pub gi_reach: Option<render::GiReach>,
     /// Shots at given coordinates (#364): `--at`, `--at-brick`, `--shots`: drawn in place of the rest.
     pub at: super::at::Request,
+    /// Test-only: divide `d0` by 2^this many levels, so every level is drawn that many levels
+    /// coarser (look-dev's view of the coarse fill, #433).
+    pub d0_shift: u32,
     /// The haze board (#422): the game's and four candidate extra-haze looks, in the board's views.
     pub haze: bool,
 }
@@ -251,7 +258,9 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         water_time: 0.0,
         water_wind: None,
         water_tier: None,
+        gi_reach: None,
         at: super::at::Request::default(),
+        d0_shift: 0,
         haze: false,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
@@ -380,6 +389,18 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                     }
                 });
             }
+            "--gi-reach" => {
+                options.gi_reach = Some(crate::gi_reach::parse(&value(
+                    crate::gi_reach::VALUE_HELP,
+                )?)?);
+            }
+            "--d0-shift" => {
+                options.d0_shift = value("levels")?
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|k| *k <= 10)
+                    .ok_or(format!("--d0-shift is levels, 0 to 10\n{USAGE}"))?;
+            }
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -457,23 +478,28 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
 /// Runs `client lookdev` with the arguments after `lookdev`.
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     match parse(args) {
-        Ok(options) => match if options.clouds {
-            super::cloud_pairs::run(&options).map(|()| options.out.join("index.html"))
-        } else if options.at.is_asked() {
-            super::at::run(&options)
-        } else if options.tour {
-            super::tour::run(&options)
-        } else if options.haze {
-            super::haze::run(&options)
-        } else {
-            run(&options)
-        } {
-            Ok(_) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("lookdev: {e}");
-                ExitCode::FAILURE
+        Ok(options) => {
+            if let Some(reach) = options.gi_reach {
+                render::set_process_gi_reach(Some(reach));
             }
-        },
+            match if options.clouds {
+                super::cloud_pairs::run(&options).map(|()| options.out.join("index.html"))
+            } else if options.at.is_asked() {
+                super::at::run(&options)
+            } else if options.tour {
+                super::tour::run(&options)
+            } else if options.haze {
+                super::haze::run(&options)
+            } else {
+                run(&options)
+            } {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("lookdev: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Err(message) => {
             eprintln!("{message}");
             ExitCode::FAILURE
@@ -743,7 +769,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         .latitude
         .unwrap_or_else(|| crate::spawn_latitude(&planet));
     let (w, h) = options.size;
-    let d0 = f64::from(h) / (2.0 * 35f64.to_radians().tan());
+    let d0 = f64::from(h) / (2.0 * 35f64.to_radians().tan()) / f64::from(1u32 << options.d0_shift);
     let mut sections = Vec::new();
     for n in shots {
         let shot = &SHOTS[n];
@@ -1595,6 +1621,35 @@ mod tests {
         assert_eq!(o.water_time, 12.5);
         for bad in ["-1", "x", "inf"] {
             assert!(parse(args(&["--out", "d", "--water-time", bad])).is_err());
+        }
+    }
+
+    #[test]
+    fn the_gi_reach_flag_pins_the_tier_or_a_reach_and_defaults_to_none() {
+        assert_eq!(parse(args(&["--out", "d"])).unwrap().gi_reach, None);
+        let o = parse(args(&["--out", "d", "--gi-reach", "ceiling"])).unwrap();
+        assert_eq!(o.gi_reach, Some(render::GiReach::CEILING));
+        let o = parse(args(&["--out", "d", "--gi-reach", "3.3km"])).unwrap();
+        assert_eq!(o.gi_reach.unwrap().voxels, 66_000);
+        for bad in [["--gi-reach", "x"], ["--gi-reach", "-1"]] {
+            assert!(
+                parse(args(&["--out", "d", bad[0], bad[1]])).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_d0_shift_is_a_test_only_count_of_levels_from_zero_to_ten() {
+        assert_eq!(parse(args(&["--out", "d"])).unwrap().d0_shift, 0);
+        assert_eq!(
+            parse(args(&["--out", "d", "--d0-shift", "5"]))
+                .unwrap()
+                .d0_shift,
+            5
+        );
+        for bad in ["11", "-1", "x"] {
+            assert!(parse(args(&["--out", "d", "--d0-shift", bad])).is_err());
         }
     }
 

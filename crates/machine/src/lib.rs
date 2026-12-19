@@ -42,8 +42,8 @@ pub struct Profile {
     pub memory: u64,
     /// Video memory, in bytes: only what a flag or the environment says (`--video-memory-mib`) or
     /// [`Profile::LOW_END`]'s 4 GiB, since no adapter's figure is read yet (`wgpu` does not give
-    /// one: `docs/perf/resource-audit.md`). **Nothing sizes a budget from it yet.** `None` is not
-    /// known.
+    /// one: `docs/perf/resource-audit.md`). [`Profile::scene_budget`] and the clouds' budget use
+    /// it where it is known; `None` is not known.
     pub video_memory: Option<u64>,
     /// Whether the adapter has the ray queries that the hardware backend needs. Read by the
     /// renderer, which only ever turns it off here.
@@ -55,6 +55,13 @@ pub const MIB: u64 = 1 << 20;
 
 /// One gibibyte.
 pub const GIB: u64 = 1 << 30;
+
+/// The least scene budget, in bytes, a profile is given: 512 MiB, for the low-end reference
+/// (4 threads, 8 GB RAM, 4 GB VRAM, the compute tracer) and any machine at or below it (#438).
+pub const SCENE_FLOOR: u64 = 512 * MIB;
+/// The most scene budget, in bytes, a profile is given: 4 GiB, for the default profile and every
+/// bigger machine (#438; the owner's decision of 2026-12-16).
+pub const SCENE_CEILING: u64 = 4 * GIB;
 
 impl Profile {
     /// The low-end machine that the game is sized to run on (the owner's, #264): a GTX 1650 or
@@ -88,6 +95,43 @@ impl Profile {
     /// end's own start-up limit (#247).
     pub fn is_low_end(&self) -> bool {
         self.threads <= Self::LOW_END.threads
+    }
+
+    /// The scene's memory budget in bytes: the bytes the scene's GPU buffers may hold in use
+    /// (`scene_used_peak_mib`), before the device's own limits cap it (#438). The low end gets
+    /// [`SCENE_FLOOR`] (512 MiB) and the default profile [`SCENE_CEILING`] (4 GiB): the floor is
+    /// enough for the low-end reference's measured 216 MiB plus room for plants, and its 4 GB of
+    /// VRAM cannot hold a bigger scene beside its other buffers; the ceiling is what the 4090's
+    /// 24 GB VRAM and the RAM model allow while the visual scope comes first.
+    ///
+    /// Where the profile knows the card's video memory, the budget is also held to the scene
+    /// that card can carry, by the hardware research's arithmetic (section 11): the card's VRAM
+    /// less the Windows/driver share (512 MiB on a 4 GB card, 1 GiB on a bigger one) and the other
+    /// buffers (about 1.1 GiB on the compute path and 1.9 GiB on the hardware path), half of what
+    /// is left being the scene in use when the allocator reserves about twice that. It is held
+    /// between [`SCENE_FLOOR`] and [`SCENE_CEILING`]. The low end's own budget stays the floor;
+    /// the adapter's VRAM is not read yet (follow-up 4), so a default profile gets this cap only
+    /// when a flag or the environment gives its video memory.
+    pub fn scene_budget(&self) -> u64 {
+        let tier = if self.is_low_end() {
+            SCENE_FLOOR
+        } else {
+            SCENE_CEILING
+        };
+        let Some(vram) = self.video_memory else {
+            return tier;
+        };
+        // The Windows and driver share of the card, from the research's 4 GB and bigger cards.
+        let driver = if vram <= 4 * GIB { 512 * MIB } else { GIB };
+        // The measured non-scene memory of the two paths (about 1.1 GiB compute, 1.9 GiB hardware).
+        let non_scene = if self.ray_queries {
+            1900 * MIB
+        } else {
+            1100 * MIB
+        };
+        let available = vram.saturating_sub(driver).saturating_sub(non_scene);
+        let by_vram = available / 2;
+        tier.min(by_vram.max(SCENE_FLOOR))
     }
 
     /// This profile in one line, for the log and the benchmark's notes.

@@ -8,7 +8,7 @@
 //! |------|---------------------------------|------------------|
 //! | 0    | base colour (linear RGB)        | roughness        |
 //! | 1    | noise scale (Voxels), hue jitter (radians), value jitter | metalness |
-//! | 2    | emitted light: colour times intensity | unused     |
+//! | 2    | emitted light: colour times intensity | transmission (#402) |
 //! | 3    | transparency, IOR, `defined` (1 if the table has the id) | `smooth` (1 if the surface is shaded with smooth computed normals: every Natural Material, #202; Building and Light ones keep their face normals) |
 //!
 //! The ids are 16 bits, so the table is at most 64 Ki records of 64 bytes. Hardness, density and
@@ -35,7 +35,7 @@ pub fn pack(table: &MaterialTable) -> Vec<[f32; 4]> {
                 d.value_jitter,
                 d.metalness,
             ],
-            [er, eg, eb, 0.0],
+            [er, eg, eb, d.transmission],
             [
                 d.transparency,
                 d.ior,
@@ -79,10 +79,26 @@ mod tests {
         assert_eq!(r[1][0], lava.noise_scale);
         assert!((r[1][1] - lava.hue_jitter.to_radians()).abs() < 1e-6);
         assert_eq!(r[1][2], lava.value_jitter);
-        // Emitted light is colour times intensity.
+        // Emitted light is colour times intensity; transmission is record 2's w.
         assert_eq!(r[2][0], lava.emissive[0] * lava.emissive_intensity);
+        assert_eq!(r[2][3], lava.transmission);
         // Lava is Natural, so smooth.
         assert_eq!(r[3], [lava.transparency, lava.ior, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn every_material_packs_its_transmission_into_record_two_w() {
+        let table = MaterialTable::built_in();
+        let packed = pack(table);
+        for d in table.defs() {
+            let r = record(&packed, d.id);
+            assert_eq!(r.len(), RECORD_VEC4S);
+            assert_eq!(r[2][3], d.transmission, "{}", d.name);
+        }
+        let leaves = table.by_name("leaves").unwrap();
+        assert!(record(&packed, leaves.id)[2][3] > 0.0);
+        let rock = table.by_name("rock").unwrap();
+        assert_eq!(record(&packed, rock.id)[2][3], 0.0);
     }
 
     #[test]

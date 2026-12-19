@@ -116,6 +116,7 @@ pub struct Settings {
     pub water_wind: Option<[f32; 3]>,
     pub water_tier: Option<render::WaterTier>,
     pub untinted: bool,
+    pub d0_shift: u32,
 }
 
 impl Settings {
@@ -127,6 +128,7 @@ impl Settings {
             water_wind: options.water_wind,
             water_tier: options.water_tier,
             untinted: options.untinted,
+            d0_shift: options.d0_shift,
         }
     }
 }
@@ -152,9 +154,11 @@ pub fn build(
     world: &World,
     found: &Found,
     guard_first: usize,
-    size: (u32, u32),
+    settings: &Settings,
 ) -> Result<(brick_store::BrickStore, render::Scene), Box<dyn Error>> {
-    let d0 = f64::from(size.1) / (2.0 * 35f64.to_radians().tan());
+    let size = settings.size;
+    let d0 =
+        f64::from(size.1) / (2.0 * 35f64.to_radians().tan()) / f64::from(1u32 << settings.d0_shift);
     let site = found.site.resolve(world);
     let mut store = planet.crust_around(site, RING, crate::RING_LEVELS - 1);
     crate::loader::hold_guard(&mut store, planet, guard_first);
@@ -174,7 +178,7 @@ pub fn place(
 ) -> Result<Placed, Box<dyn Error>> {
     let (w, h) = settings.size;
     let (position, target) = (found.camera.resolve(world), found.target.resolve(world));
-    let (store, scene) = build(planet, world, found, guard_first, settings.size)?;
+    let (store, scene) = build(planet, world, found, guard_first, settings)?;
     let (water_entries, water_bytes) = (store.water_len(), store.water_bytes());
     let drawn_bricks = (0..render::lod::LEVELS)
         .map(|l| scene.level_bricks(l))
