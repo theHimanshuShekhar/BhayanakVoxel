@@ -1070,8 +1070,9 @@ fn clouds_on_the_far_side_of_the_planet_do_not_dim_a_place_in_the_night() {
 /// one-octave weather field, the puffs' rounded shoulder and dome, two-scale billows and the
 /// widened light-density edge ramp), and again in round 9 (35 967 texels: the cumulus weather's
 /// height term, stronger gated billows, -0.38 cumulus soft ramp and the towers' coarser weather
-/// weights). As the note above says, this map has always differed between lavapipe and the 4090
-/// beyond its tolerance.
+/// weights), and again in round 10 (#452: the cauliflower's erosion saturates, so no pit is deep
+/// enough to be a hollow; recorded from the lavapipe run of CI). As the note above says, this map has always differed between lavapipe and
+/// the 4090 beyond its tolerance.
 #[test]
 fn the_shadow_map_that_the_march_fills_matches_its_golden() {
     let mut gpu = gpu(64, 36);
