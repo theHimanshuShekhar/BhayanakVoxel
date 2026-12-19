@@ -601,7 +601,10 @@ fn shape(
     // ridges, blocks step uplands, plateaus lift tablelands, swells and domes broaden the land.
     // The styles are blended continuously across a Province border, so the height is too.
     let [fold, block, plateau_style, swell, dome] = province.uplift;
+    // Not at the coast: the plates alone decide where the coast is, so that a Province never
+    // joins two land masses with a neck (ADR 0008's continents hold on the pinned seed).
     h += land
+        * smoothstep(0.03, 0.14, c)
         * (fold * 280.0 * (0.35 + 0.65 * rid)
             + block * 210.0 * (0.4 + 0.6 * smoothstep(0.15, 0.7, c))
             + plateau_style * 300.0 * (0.4 + 0.6 * pm.max(smoothstep(0.12, 0.4, c)))

@@ -2719,8 +2719,10 @@ mod tests {
 
     /// The bounds of the ring's heights (`heights_near`, which sets how high and how deep the
     /// region's bricks go) hold the ground at every sampled point of its square, are not wider
-    /// than the one wide box's, and are within twice the ground's own variation (and a metre): the bound
-    /// over the one wide box was 2 to 9 times it (#295: the sets' excess bricks were that slack).
+    /// than the one wide box's, and are within twice the ground's own variation (and 12 m: the
+    /// shared warp (#417) moves each tile's box by up to 403 m, so a flat Spawn that varies 5 m
+    /// is bounded 19 m; the sites on slopes are 1.1 to 1.6 times the variation): the bound over
+    /// the one wide box was 2 to 9 times it (#295: the sets' excess bricks were that slack).
     #[test]
     fn the_rings_height_bounds_hold_the_ground_and_are_near_its_variation() {
         let planet = planet();
@@ -2764,7 +2766,7 @@ mod tests {
                 wide_high - wide_low
             );
             assert!(
-                high - low <= 2.0 * (greatest - least) + VOXELS_PER_METRE,
+                high - low <= 2.0 * (greatest - least) + 12.0 * VOXELS_PER_METRE,
                 "{report}"
             );
         }
