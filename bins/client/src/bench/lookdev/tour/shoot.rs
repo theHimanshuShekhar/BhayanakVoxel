@@ -188,6 +188,7 @@ pub fn place(
     gpu.pin_cloud_tier_to_machine();
     // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
     gpu.set_weather(settings.weather);
+    gpu.set_falls(&store.fall_feet(position, &machine::profile()));
     gpu.set_water_time(settings.water_time);
     gpu.set_water_wind(settings.water_wind);
     gpu.pin_water_tier(settings.water_tier);

@@ -957,6 +957,7 @@ mod tests {
             "fn water_transparency(",
             "fn water_look(",
             "fn water_tint(",
+            "fn water_fall_streak(",
         ] {
             assert_eq!(waves.matches(definition).count(), 1, "{definition}");
         }

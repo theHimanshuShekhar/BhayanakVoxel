@@ -190,6 +190,46 @@ fn foam(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = water_tile_point(voxel, offset, 1u);
     out[id.x * 4u] = bitcast<u32>(water_foam_scale(size, p, bitcast<f32>(inp[w + 10u])));
 }
+
+// The fall's look (#370): voxel/offset/up/word/time from the case, the face's normal in the case's
+// wind, the distance in `dist_m`. out is (face, streak, foam, 0).
+@compute @workgroup_size(64)
+fn fall(@builtin(global_invocation_id) id: vec3<u32>) {
+    let count = arrayLength(&inp) / 16u;
+    if id.x >= count {
+        return;
+    }
+    let w = id.x * 16u;
+    let voxel = vec3<i32>(bitcast<i32>(inp[w]), bitcast<i32>(inp[w + 1u]), bitcast<i32>(inp[w + 2u]));
+    let offset = vec3<f32>(bitcast<f32>(inp[w + 3u]), bitcast<f32>(inp[w + 4u]), bitcast<f32>(inp[w + 5u]));
+    let up = vec3<f32>(bitcast<f32>(inp[w + 6u]), bitcast<f32>(inp[w + 7u]), bitcast<f32>(inp[w + 8u]));
+    let normal = vec3<f32>(bitcast<f32>(inp[w + 11u]), bitcast<f32>(inp[w + 12u]), bitcast<f32>(inp[w + 13u]));
+    let f = water_fall_streak(voxel, offset, up, normal, inp[w + 9u], bitcast<f32>(inp[w + 10u]), bitcast<f32>(inp[w + 15u]));
+    out[id.x * 4u] = bitcast<u32>(f.face);
+    out[id.x * 4u + 1u] = bitcast<u32>(f.streak);
+    out[id.x * 4u + 2u] = bitcast<u32>(f.foam);
+    out[id.x * 4u + 3u] = bitcast<u32>(0.0);
+}
+
+// The fall's detail tilt (#370): the same inputs as `fall`; out is (tilt.x, tilt.y, tilt.z,
+// dot(tilt, normal)).
+@compute @workgroup_size(64)
+fn fall_tilt(@builtin(global_invocation_id) id: vec3<u32>) {
+    let count = arrayLength(&inp) / 16u;
+    if id.x >= count {
+        return;
+    }
+    let w = id.x * 16u;
+    let voxel = vec3<i32>(bitcast<i32>(inp[w]), bitcast<i32>(inp[w + 1u]), bitcast<i32>(inp[w + 2u]));
+    let offset = vec3<f32>(bitcast<f32>(inp[w + 3u]), bitcast<f32>(inp[w + 4u]), bitcast<f32>(inp[w + 5u]));
+    let up = vec3<f32>(bitcast<f32>(inp[w + 6u]), bitcast<f32>(inp[w + 7u]), bitcast<f32>(inp[w + 8u]));
+    let normal = vec3<f32>(bitcast<f32>(inp[w + 11u]), bitcast<f32>(inp[w + 12u]), bitcast<f32>(inp[w + 13u]));
+    let f = water_fall_streak(voxel, offset, up, normal, inp[w + 9u], bitcast<f32>(inp[w + 10u]), bitcast<f32>(inp[w + 15u]));
+    out[id.x * 4u] = bitcast<u32>(f.tilt.x);
+    out[id.x * 4u + 1u] = bitcast<u32>(f.tilt.y);
+    out[id.x * 4u + 2u] = bitcast<u32>(f.tilt.z);
+    out[id.x * 4u + 3u] = bitcast<u32>(dot(f.tilt, normal));
+}
 "#;
 
 /// The normals of `cases`, and the Fresnel term for a view at 45 degrees onto each.
@@ -952,4 +992,176 @@ fn a_coarse_seas_faces_read_as_sea_at_their_voxel_level() {
         assert_eq!(kind_of(river, river, 10.0, level), RIVER);
         assert_eq!(kind_of(lake, lake, 10.0, level), LAKE);
     }
+}
+
+/// A case on a vertical fall face at `voxel` (up +y, normal +x): the entry word, time and distance.
+fn fall_case(voxel: [i32; 3], word: u32, time: f32) -> Case {
+    Case {
+        voxel,
+        offset: [0.3, 0.4, 0.2],
+        up: [0.0, 1.0, 0.0],
+        word,
+        time,
+        wind: [1.0, 0.0, 0.0],
+        layers: 0,
+        dist_m: 5.0,
+    }
+}
+
+fn run_fall(cases: &[Case]) -> Vec<(f32, f32, f32)> {
+    run_entry(cases, "fall")
+        .into_iter()
+        .map(|(v, _)| (v[0], v[1], v[2]))
+        .collect()
+}
+
+fn run_fall_tilt(cases: &[Case]) -> Vec<([f32; 3], f32)> {
+    run_entry(cases, "fall_tilt")
+}
+
+#[test]
+fn a_fall_streaks_a_horizontal_normal_face_and_leaves_flat_water_unchanged() {
+    let fall = WaterEntry::new(
+        [0.0, 1.0, 0.0],
+        [0, 0],
+        128,
+        WaterEntry::FALL | WaterEntry::RIVER,
+    )
+    .pack();
+    let river = WaterEntry::new([0.0, 1.0, 0.0], [0, 0], 128, WaterEntry::RIVER).pack();
+    let at = |normal: [f32; 3], word: u32, time: f32| {
+        let case = Case {
+            wind: normal,
+            word,
+            time,
+            ..fall_case([300, 200, 400], word, time)
+        };
+        run_fall(&[case])[0]
+    };
+    // The side of a fall curtain has the streak; flat and other water have none, exactly.
+    let side = at([1.0, 0.0, 0.0], fall, 3.25);
+    assert!((side.0 - 1.0).abs() < 1e-4, "{side:?}");
+    assert!(side.1 > 0.2 && side.1 <= 1.0, "{side:?}");
+    assert_eq!(side.2, 0.0);
+    for (normal, word, why) in [
+        ([1.0, 0.0, 0.0], river, "not a fall"),
+        ([1.0, 0.0, 0.0], WaterEntry::SEA.pack(), "the sea"),
+        ([0.0, -1.0, 0.0], fall, "the underside"),
+    ] {
+        let got = at(normal, word, 3.25);
+        assert_eq!(got.0, 0.0, "{why}: {got:?}");
+        assert_eq!(got.1, 0.0, "{why}: {got:?}");
+        assert_eq!(got.2, 0.0, "{why}: {got:?}");
+    }
+    // A sloped face that is not horizontal has no streak (it may still be the foot's top).
+    let sloped = at([0.5, 0.8, 0.3], fall, 3.25);
+    assert_eq!((sloped.0, sloped.1), (0.0, 0.0), "{sloped:?}");
+    // The top face in a fall brick is the foot: no streak, but foam.
+    let foot = at([0.0, 1.0, 0.0], fall, 3.25);
+    assert_eq!((foot.0, foot.1), (0.0, 0.0), "{foot:?}");
+    // The streak pattern is the same at the same place and time, and varies across the face.
+    assert_eq!(side, at([1.0, 0.0, 0.0], fall, 3.25));
+    let mut min = f32::MAX;
+    let mut max = f32::MIN;
+    for i in 0..32 {
+        let case = fall_case([300 + i * 7, 200 + i * 11, 400], fall, 3.25);
+        let streak = run_fall(&[case])[0].1;
+        min = min.min(streak);
+        max = max.max(streak);
+    }
+    assert!(max - min > 0.1, "the streak is flat: {min} to {max}");
+    // The detail is a tilt about the face's normal, not along it, and the curve is 0 off a fall.
+    let case = fall_case([300, 200, 400], fall, 3.25);
+    let (tilt, normal_dot) = run_fall_tilt(&[case])[0];
+    assert!(
+        tilt.iter().map(|v| v * v).sum::<f32>().sqrt() > 1e-3,
+        "{tilt:?}"
+    );
+    assert!(
+        normal_dot.abs() < 1e-5,
+        "tilt along the normal: {normal_dot}"
+    );
+    let flat = Case {
+        word: river,
+        ..case
+    };
+    let (zero_tilt, _) = run_fall_tilt(&[flat])[0];
+    assert_eq!(zero_tilt, [0.0; 3]);
+}
+
+#[test]
+fn the_fall_streak_scrolls_downward_stretched_along_the_fall_and_foams_at_the_foot() {
+    let fall = WaterEntry::new(
+        [0.0, 1.0, 0.0],
+        [0, 0],
+        128,
+        WaterEntry::FALL | WaterEntry::RIVER,
+    )
+    .pack();
+    // Downward 6.4 m/s is 128 Voxels a second: a quarter of a second is 32 Voxels of fall. The
+    // streak at t + dt at a height is the streak at t 32 Voxels higher (the pattern moved down).
+    let dt = 0.25f32;
+    let mut worst = 0.0f32;
+    let mut moved = 0.0f32;
+    for i in 0..16 {
+        let x = 30 + i * 41;
+        let z = 70 + i * 29;
+        let y = 100 + i * 3;
+        let now = fall_case([x, y, z], fall, 10.0 + dt);
+        let shifted = fall_case([x, y + 32, z], fall, 10.0);
+        let still = fall_case([x, y, z], fall, 10.0);
+        let (a, b, c) = (
+            run_fall(&[now])[0].1,
+            run_fall(&[shifted])[0].1,
+            run_fall(&[still])[0].1,
+        );
+        worst = worst.max((a - b).abs());
+        moved = moved.max((a - c).abs());
+    }
+    assert!(moved > 0.05, "the streak does not move ({moved})");
+    assert!(
+        worst < 1e-4,
+        "the streak does not scroll downward ({worst} vs moved {moved})"
+    );
+    // Stretched along the fall: a shift across the face changes the streak far more than the same
+    // shift along its height.
+    let mut across_change = 0.0f32;
+    let mut along_change = 0.0f32;
+    for i in 0..32 {
+        let base = [100 + i * 13, 300 + i * 17, 200];
+        let across = [base[0] + 5, base[1], base[2]]; // 0.25 m across
+        let along = [base[0], base[1] + 5, base[2]]; // 0.25 m along
+        let s = |v: [i32; 3]| run_fall(&[fall_case(v, fall, 20.0)])[0].1;
+        across_change += (s(base) - s(across)).abs();
+        along_change += (s(base) - s(along)).abs();
+    }
+    assert!(
+        across_change > 4.0 * along_change,
+        "not stretched along the fall: across {across_change}, along {along_change}"
+    );
+    // Foam at the foot: the top of water in a fall brick (normal up) is foamy near the camera, and
+    // gone beyond its reach; the same water without the fall flag is not.
+    let foot_cases: Vec<Case> = (0..64)
+        .map(|i| {
+            let mut c = fall_case([i * 23, 0, i * 37], fall, 1.5 + 0.1 * i as f32);
+            c.wind = [0.0, 1.0, 0.0];
+            c
+        })
+        .collect();
+    let foam = run_fall(&foot_cases);
+    let max = foam.iter().map(|f| f.2).fold(0.0f32, f32::max);
+    assert!(max > 0.2 && max <= 0.55 + 1e-5, "foot foam {max}");
+    let far: Vec<Case> = foot_cases
+        .iter()
+        .map(|c| Case { dist_m: 45.0, ..*c })
+        .collect();
+    assert!(run_fall(&far).iter().all(|f| f.2 == 0.0), "far foam");
+    let river: Vec<Case> = foot_cases
+        .iter()
+        .map(|c| Case {
+            word: WaterEntry::new([0.0, 1.0, 0.0], [0, 0], 128, WaterEntry::RIVER).pack(),
+            ..*c
+        })
+        .collect();
+    assert!(run_fall(&river).iter().all(|f| f.2 == 0.0), "river foam");
 }

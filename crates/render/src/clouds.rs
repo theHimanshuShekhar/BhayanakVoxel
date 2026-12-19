@@ -451,6 +451,9 @@ pub(crate) struct CloudUniform {
     cb_fill: [u32; 4],
     /// Where the clouds of the generation that is read have drifted to since it was filled, in metres.
     cl_shift: [f32; 4],
+    /// The feet of the falls near the camera (#371), in metres from the Planet's centre: the mist
+    /// at each, up to `MAX_FALLS` of them (`cfg.w` says how many hold a foot).
+    falls: [[f32; 4]; brick_store::MAX_FALLS],
 }
 
 /// What the lit image's kernels read of the shadow map (`cloud_shadow.wgsl`'s `CloudShadowU`).
@@ -785,9 +788,10 @@ pub struct Clouds {
     /// The next frame fills whole generations (see [`Clouds::reset`]).
     whole_generations: bool,
     prev: Option<Basis>,
-    /// What the clouds in the caches and the history are of (see [`WeatherKey`]), and the Weather's
-    /// time of the frame before.
-    last: Option<WeatherKey>,
+    /// What the clouds in the caches and the history are of (see [`WeatherKey`]): `Some(None)` is
+    /// the mist-only pass of a clear sky with falls near, `None` is no frame yet. And the time of
+    /// the frame before.
+    last: Option<Option<WeatherKey>>,
     last_time: Option<f64>,
     /// The Weather's time of each cache generation's first and last slab, by slot: the clouds it
     /// holds are the density function at about the mean of the two.
@@ -1037,6 +1041,7 @@ impl Clouds {
             &module,
             "shadow_fill",
             &[
+                uni(2),
                 uni(24),
                 tex3(21),
                 sampler_entry,
@@ -1318,7 +1323,11 @@ impl Clouds {
     }
 
     /// The frame's work that comes **before** the lit image is drawn, for a frame of `view` under
-    /// `weather` at `tier`: the uniform, the noise, the images, then two timed passes. `cloud_shadow`
+    /// `weather` at `tier`, with `falls` the feet of the falls near the camera (in metres from the
+    /// Planet's centre) that the mist sits at. `weather` none is the mist-only pass of a clear sky
+    /// with a fall near (#371): no cloud layers, no shadow map and no density cache, only the
+    /// mist in the cloud march and the clear sky table. The uniform, the noise, the images, then
+    /// two timed passes. `cloud_shadow`
     /// fills the next rows of the shadow map's generation being filled (see [`FillSchedule`]), and
     /// `cloud_sky` composites the clouds over black into the sun-free sky table that the views read
     /// and makes its sampling distribution again. After this, [`Clouds::shadow_binding`] says what
@@ -1336,7 +1345,9 @@ impl Clouds {
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
         view: &CloudView,
-        weather: &WeatherOverride,
+        weather: Option<&WeatherOverride>,
+        falls: &[[f32; 3]],
+        water_time: f32,
         tier: &CloudTier,
         count: bool,
         adapt: bool,
@@ -1377,13 +1388,29 @@ impl Clouds {
         // until then). (A size of the march that changes
         // makes the images again, which starts the history over; the octaves, the extras and the
         // cache's levels are the same clouds lit differently, and the history goes on.)
-        let key = WeatherKey::of(weather);
+        // Under a clear sky with a fall near (`weather` none, #371) the pass draws only the mist:
+        // no layers, no shadow map and no density cache, and the time that moves it is the water
+        // time, so a scrub of that starts its history over too.
+        let none_layer = ([0.0f32; 4], [0.0f32; 4]);
+        let (lay, count_layers, wind, time_s, weather_key) = match weather {
+            Some(w) => {
+                let (lay, count) = layers(w.regime, w.cover);
+                (lay, count, w.wind, w.time_s, Some(WeatherKey::of(w)))
+            }
+            None => (
+                [none_layer, none_layer],
+                0,
+                [0.0; 3],
+                f64::from(water_time),
+                None,
+            ),
+        };
         let jumped = self
             .last_time
-            .is_some_and(|t| (weather.time_s - t).abs() > TIME_JUMP_S);
-        self.last_time = Some(weather.time_s);
-        if self.last != Some(key) || jumped {
-            self.last = Some(key);
+            .is_some_and(|t| (time_s - t).abs() > TIME_JUMP_S);
+        self.last_time = Some(time_s);
+        if self.last != Some(weather_key) || jumped {
+            self.last = Some(weather_key);
             self.prev = None;
             self.schedule.reset();
             self.live = None;
@@ -1394,7 +1421,7 @@ impl Clouds {
             self.schedule.reset_whole();
             self.cache_schedule.reset_whole();
         }
-        let (lay, count_layers) = layers(weather.regime, weather.cover);
+        let mist_only = weather.is_none();
         let had_prev = self.prev.is_some();
         let now = basis(&view.camera);
         let prev = self.prev.unwrap_or(now);
@@ -1402,7 +1429,11 @@ impl Clouds {
 
         // The shadow map: the plan (the tier's, with the frames a generation takes following the
         // measured fill), the rows of this frame and the generation that is read.
-        let plan = tier.shadow.map(|plan| self.adapted(plan, adapt));
+        let plan = if mist_only {
+            None
+        } else {
+            tier.shadow.map(|plan| self.adapted(plan, adapt))
+        };
         let camera_m = view
             .camera
             .position
@@ -1454,8 +1485,11 @@ impl Clouds {
         // The density cache: the plan (the tier's levels, with the frames a generation takes
         // following the measured fill), the slabs of this frame and the generation that is read.
         let radius_m = view.planet_radius_m;
-        let cache_plan =
-            CachePlan::of(tier.cache_levels).map(|plan| self.cache_adapted(plan, adapt));
+        let cache_plan = if mist_only {
+            None
+        } else {
+            CachePlan::of(tier.cache_levels).map(|plan| self.cache_adapted(plan, adapt))
+        };
         let heights = layer_heights(&lay, count_layers);
         let cache_step =
             cache_plan.map(|plan| self.cache_schedule.step(plan, camera_m, radius_m, heights));
@@ -1477,9 +1511,9 @@ impl Clouds {
         if let Some(s) = cache_step.as_ref().filter(|s| !s.slabs.is_empty()) {
             let times = &mut self.cache_times[s.build_slot];
             if s.slabs.start == 0 {
-                times.0 = weather.time_s;
+                times.0 = time_s;
             }
-            times.1 = weather.time_s;
+            times.1 = time_s;
         }
         let cache_live = cache_step.as_ref().and_then(|s| s.live);
         self.cache_live = cache_live.map(|(_, slot)| slot);
@@ -1487,7 +1521,7 @@ impl Clouds {
         // generation holds at `p` moved by the drift since (`ext_at` reads the field at `p + wind *
         // time`), at the mean time of its fill. The shift is zero in a still sky and on the floor.
         let cache_shift = cache_live.map_or([0.0; 4], |(_, slot)| {
-            drift_since(weather.wind, weather.time_s, self.cache_times[slot])
+            drift_since(wind, time_s, self.cache_times[slot])
         });
         let (cb, cb_slabs) = match (&cache_step, &cache_plan) {
             (Some(s), Some(_)) => (s.building, s.slabs.clone()),
@@ -1505,12 +1539,22 @@ impl Clouds {
         let (cl_up, cl_east, cl_north, cl_floor) = cl.as_ref().map_or_else(Default::default, pack);
         let (cb_up, cb_east, cb_north, cb_floor) = pack(&cb);
 
+        let mut fall_array = [[0.0f32; 4]; brick_store::MAX_FALLS];
+        let fall_count = falls.len().min(brick_store::MAX_FALLS);
+        for (slot, at) in fall_array.iter_mut().zip(falls.iter().take(fall_count)) {
+            *slot = [at[0], at[1], at[2], 1.0];
+        }
         let uniform = CloudUniform {
-            cam: [now.cam[0], now.cam[1], now.cam[2], weather.time_s as f32],
+            cam: [now.cam[0], now.cam[1], now.cam[2], time_s as f32],
             key_dir: f4(view.key_dir, view.planet_radius_m as f32),
             key_rad: f4(view.key_radiance, f32::from(view.key_is_moon)),
             sizes: [low.0, low.1, full.0, full.1],
-            cfg: [tier.octaves.clamp(1, 4), count_layers, flags, 0],
+            cfg: [
+                tier.octaves.clamp(1, 4),
+                count_layers,
+                flags,
+                fall_count as u32,
+            ],
             run: [
                 self.frame,
                 block,
@@ -1527,7 +1571,7 @@ impl Clouds {
             layer0b: lay[0].1,
             layer1: lay[1].0,
             layer1b: lay[1].1,
-            wind: f4(weather.wind, 0.0),
+            wind: f4(wind, 0.0),
             prev_cam: prev.cam,
             prev_right: prev.right,
             prev_up: prev.up,
@@ -1547,7 +1591,7 @@ impl Clouds {
                 rows.start,
                 rows.end - rows.start,
                 building.size,
-                building.cascades | edge_flag,
+                building.cascades | edge_flag | u32::from(count_layers == 0) << 17,
             ],
             cache: [
                 cl.map_or(0, |g| g.levels),
@@ -1565,6 +1609,7 @@ impl Clouds {
             cb_floor,
             cb_fill: [cb_slabs.start, cb_slabs.end - cb_slabs.start, cb.levels, 0],
             cl_shift: cache_shift,
+            falls: fall_array,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.prev = Some(now);
@@ -1643,6 +1688,7 @@ impl Clouds {
                 label: Some("cloud shadow fill"),
                 layout: &self.shadow_kernel.layout,
                 entries: &[
+                    buffer_entry(2, frame_buffer),
                     buffer_entry(24, &self.uniform),
                     view_entry(21, noise),
                     sampler.clone(),
@@ -1671,7 +1717,9 @@ impl Clouds {
             cache_view,
             frame_buffer,
         );
-        self.sky_clouded = true;
+        // The sky table has clouds in it only when there were layers; the mist-only pass wrote the
+        // clear table as it is (the flag in `sm_fill`).
+        self.sky_clouded = count_layers > 0;
 
         if let Some(plan) = plan {
             self.last_fill = Some(ShadowStats {

@@ -1537,6 +1537,8 @@ impl App {
             renderer.set_day_sky(drive.sky, drive.jumped);
             renderer.set_water_time(t);
             renderer.set_weather(weather);
+            let falls = world.store().fall_feet(position, &machine::profile());
+            renderer.set_falls(&falls);
         }
         if flying.advance(dt, streaming) {
             eprintln!("flythrough: finished");
@@ -2165,6 +2167,18 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let Some(renderer) = &mut self.renderer {
+                    // The falls' feet near the camera, from the resident fall bricks: the mist at
+                    // each foot, which runs the cloud pass under a clear sky when one is near (#371).
+                    let falls = self
+                        .world
+                        .as_ref()
+                        .map(|world| {
+                            world
+                                .store()
+                                .fall_feet(self.camera.position, &machine::profile())
+                        })
+                        .unwrap_or_default();
+                    renderer.set_falls(&falls);
                     renderer.render(&self.camera, overlay.zip(ctx.as_ref()).map(|(o, c)| (c, o)));
                     let drawn = renderer.last_cpu();
                     self.cpu.add(Row::Acquire, drawn.acquire_ms);
