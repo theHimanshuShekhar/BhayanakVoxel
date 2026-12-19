@@ -789,6 +789,10 @@ pub struct Tracer {
     ground_level: f64,
     /// The Weather the clouds draw (#335): clear until something sets it, and then no pass runs.
     weather: Weather,
+    /// The feet of the falls near the camera (#371), in metres from the Planet's centre, nearest
+    /// first: the mist the cloud pass draws at each foot, which also runs the pass under a clear
+    /// sky. Empty when no fall is near.
+    falls: Vec<[f32; 3]>,
     /// A tier that a caller pinned ([`Tracer::set_cloud_tier`]: goldens and tests); none draws at
     /// the machine's ([`Tracer::cloud_tier`]).
     cloud_pin: Option<CloudTier>,
@@ -1453,6 +1457,7 @@ impl Tracer {
         next.debug_view = self.debug_view;
         next.ground_level = self.ground_level;
         next.weather = self.weather;
+        next.falls = self.falls.clone();
         // The tier is not copied: it is the machine's again, read from the adapter's answer that
         // the new tracer is told, unless a caller pinned one.
         next.cloud_pin = self.cloud_pin;
@@ -1854,6 +1859,7 @@ impl Tracer {
             atmosphere: AtmosphereTables::new(device),
             ground_level: 0.0,
             weather: Weather::Clear,
+            falls: Vec::new(),
             cloud_pin: None,
             cloud_state: std::sync::Mutex::new(CloudState::default()),
             adapter_ray_queries: false,
@@ -3255,16 +3261,43 @@ impl Tracer {
     /// A clear sky holds no memory of the pass: going back to clear frees it (the kernels stay, so
     /// that turning the clouds on again builds no pipeline).
     pub fn set_weather(&mut self, weather: Weather) {
-        if weather.is_clear()
-            && let Some(clouds) = self.clouds.get_mut().unwrap().as_mut()
-        {
-            clouds.release();
-        }
         self.weather = weather;
+        self.release_clouds_if_clear();
     }
 
     pub fn weather(&self) -> Weather {
         self.weather
+    }
+
+    /// Sets the feet of the falls near the camera (#371), gathered by the client from its resident
+    /// fall bricks ([`brick_store::BrickStore::fall_feet`]): at most [`brick_store::MAX_FALLS`],
+    /// nearest first, in Voxels in the Planet's frame. The cloud pass draws a light mist at each
+    /// foot and runs for them even under a clear sky; an empty list under a clear sky lets the
+    /// pass release its memory.
+    pub fn set_falls(&mut self, feet: &[brick_store::FallFoot]) {
+        self.falls.clear();
+        self.falls.extend(
+            feet.iter()
+                .take(brick_store::MAX_FALLS)
+                .map(|f| f.at.map(|v| (v / brick_store::VOXELS_PER_METRE) as f32)),
+        );
+        self.release_clouds_if_clear();
+    }
+
+    /// The falls' feet the cloud pass has, in metres from the Planet's centre (tests).
+    pub fn falls(&self) -> &[[f32; 3]] {
+        &self.falls
+    }
+
+    /// Releases the cloud pass's memory when neither clouds nor mist are drawn: a clear sky with no
+    /// fall near.
+    fn release_clouds_if_clear(&mut self) {
+        if self.weather.is_clear()
+            && self.falls.is_empty()
+            && let Some(clouds) = self.clouds.get_mut().unwrap().as_mut()
+        {
+            clouds.release();
+        }
     }
 
     /// Sets what the cloud pass does. The default is the machine's ([`CloudTier::for_machine`]);
@@ -3487,7 +3520,7 @@ impl Tracer {
     /// Notes the view of a frame for the cloud pass: it draws only under a Weather, over a Planet.
     fn note_clouds(&mut self, camera: &Camera, key: &KeyLight, internal: (u32, u32)) {
         self.set_cloud_internal(internal);
-        let on = !self.weather.is_clear() && self.ground_level > 0.0;
+        let on = (!self.weather.is_clear() || !self.falls.is_empty()) && self.ground_level > 0.0;
         self.cloud_view = on.then(|| CloudView {
             camera: *camera,
             key_dir: key.light.direction(),
@@ -3509,9 +3542,13 @@ impl Tracer {
         encoder: &mut wgpu::CommandEncoder,
         target: &Target,
     ) -> bool {
-        let (Some(view), Weather::Override(weather)) = (&self.cloud_view, &self.weather) else {
+        let Some(view) = &self.cloud_view else {
             self.restore_clear_sky(device, queue, profiler, encoder);
             return false;
+        };
+        let weather = match &self.weather {
+            Weather::Override(weather) => Some(weather),
+            Weather::Clear => None,
         };
         let mut guard = self.clouds.lock().unwrap();
         let made = guard.is_none();
@@ -3552,6 +3589,8 @@ impl Tracer {
             encoder,
             view,
             weather,
+            &self.falls,
+            self.water_time,
             &tier,
             self.cloud_counters,
             self.cloud_pin.is_none(),

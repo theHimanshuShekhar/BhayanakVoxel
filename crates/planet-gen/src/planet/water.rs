@@ -519,6 +519,47 @@ mod tests {
         );
     }
 
+    /// The curtain's Voxels and the entries of fall bricks are the same at 1, 4 and all
+    /// threads, level by level: each fall-flagged brick's content hash (its Voxels, the curtain
+    /// among them) and its entry.
+    #[test]
+    fn fall_bricks_and_their_entries_are_the_same_at_1_4_and_all_threads() {
+        let hash = |threads: usize| -> u64 {
+            let mut found: Vec<(usize, BrickCoord, u64)> = Vec::new();
+            for level in [0usize, 1, 2, 4] {
+                let coords = bricks_near_water(level, 900, 5000 + level as i32);
+                let made = machine::par_map(&coords, 4, threads, |&coord| {
+                    let brick = planet().generate(level, coord);
+                    let entry = planet().water_entry(level, coord, &brick);
+                    (brick.content_hash(), entry)
+                });
+                for (&coord, (brick_hash, entry)) in coords.iter().zip(made) {
+                    if entry.is_some_and(|e| e.is_fall()) {
+                        found.push((level, coord, brick_hash));
+                    }
+                }
+            }
+            assert!(found.len() > 5, "{} fall bricks", found.len());
+            found.sort_by_key(|&(level, coord, _)| (level, coord.0));
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for (level, coord, brick_hash) in found {
+                let bytes = (level as u32)
+                    .to_le_bytes()
+                    .into_iter()
+                    .chain(coord.0.into_iter().flat_map(i32::to_le_bytes))
+                    .chain(brick_hash.to_le_bytes());
+                for byte in bytes {
+                    hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+            hash
+        };
+        let alone = hash(1);
+        for threads in [4, machine::threads()] {
+            assert_eq!(hash(threads), alone, "{threads} threads");
+        }
+    }
+
     /// The hash of the entries of the bricks that the test above makes. It changes when the side
     /// table does, which is on purpose and says so; the terrain's goldens do not. Generator 23
     /// (#389, #334) moved the river's ground and junction water, so the entries of the bricks

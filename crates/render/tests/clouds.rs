@@ -11,7 +11,7 @@
 
 mod common;
 
-use brick_store::{BrickStore, Material, VoxelCoord};
+use brick_store::{BrickCoord, BrickStore, FallFoot, Material, VoxelCoord};
 use common::{PRIMARY, check_golden, hardware_runs};
 use render::cloud_shadow::ShadowPlan;
 use render::sun::DEFAULT_ANGULAR_RADIUS;
@@ -1934,5 +1934,131 @@ fn a_reset_makes_the_next_frame_of_its_own_time_whole_generations_and_all() {
     assert!(
         off(&after, &want) <= 1e-6,
         "the reset frame's cache is not the fresh run's"
+    );
+}
+
+// ---- The falls' mist (#371, docs/water.md "Falls").
+
+/// A fall brick's foot on the floor ahead of `look_at_the_floor`, as the client gathers it: in
+/// Voxels in the Planet's frame (the floor's top face is at x = GROUND_LEVEL).
+fn foot_ahead() -> FallFoot {
+    FallFoot {
+        at: [GROUND_LEVEL, 40.0, 0.0],
+        coord: BrickCoord([0, 0, 0]),
+    }
+}
+
+/// Looking down at the floor from 2 m up, at the place `foot_ahead` is.
+fn floor_view() -> Camera {
+    view_at(0.0, -45.0)
+}
+
+#[test]
+fn a_clear_sky_with_no_fall_near_runs_no_pass_and_a_fall_adds_mist() {
+    let camera = floor_view();
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    let clear = frames(&mut gpu, &camera, 4);
+    assert_eq!(gpu.weather(), Weather::Clear);
+    assert_eq!(
+        gpu.cloud_bytes(),
+        0,
+        "a clear sky with no fall holds no pass"
+    );
+    assert!(
+        gpu.timings().pass("clouds").is_none(),
+        "the cloud pass ran with no fall near and a clear sky"
+    );
+    // A fall at the foot: the pass runs under the clear sky with only the mist in it.
+    gpu.set_falls(&[foot_ahead()]);
+    gpu.set_cloud_counters(true);
+    let mist = frames(&mut gpu, &camera, FRAMES);
+    let changed = differing(&mist, &clear);
+    let counters = gpu.read_cloud_counters().expect("counters");
+    let maxd = mist
+        .rgba
+        .iter()
+        .zip(&clear.rgba)
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap();
+    eprintln!(
+        "mist under a clear sky: {changed} of {} pixels differ, max {maxd}; counters {:?}",
+        WIDTH * HEIGHT,
+        counters.raw
+    );
+    assert!(
+        changed > (WIDTH * HEIGHT) as usize / 100,
+        "the mist moved only {changed} pixels"
+    );
+    assert!(counters.raw[render::clouds::Counters::PIXELS] > 0);
+    assert_eq!(counters.raw[render::clouds::Counters::BAD], 0);
+    assert!(
+        gpu.timings().pass("clouds").is_some(),
+        "no clouds pass recorded"
+    );
+    assert!(gpu.cloud_bytes() > 0, "the mist pass holds its images");
+    // Away again: the pass does not run and the frame is the clear sky's, bit for bit.
+    gpu.set_falls(&[]);
+    let after = frames(&mut gpu, &camera, 4);
+    assert_eq!(
+        after.rgba, clear.rgba,
+        "no fall near is the clear sky again"
+    );
+    assert_eq!(gpu.cloud_bytes(), 0);
+}
+
+#[test]
+fn the_mist_only_pass_is_recorded_on_both_profiles() {
+    for (name, profile, tier) in [
+        ("low-end", machine::Profile::LOW_END, CloudTier::FLOOR),
+        ("big", big_machine(), CloudTier::CEILING),
+    ] {
+        let mut gpu = gpu(64, 36);
+        gpu.set_cloud_profile(Some(profile));
+        gpu.set_cloud_tier(tier);
+        gpu.set_falls(&[foot_ahead()]);
+        gpu.set_cloud_counters(true);
+        frames(&mut gpu, &floor_view(), 4);
+        let counters = gpu.read_cloud_counters().expect("counters");
+        let pass = gpu
+            .timings()
+            .pass("clouds")
+            .unwrap_or_else(|| panic!("{name}: no clouds pass recorded"));
+        eprintln!("{name}: clouds pass recorded; counters {:?}", counters.raw);
+        assert!(!pass.name.is_empty(), "{name}: an empty pass name");
+        assert!(counters.raw[render::clouds::Counters::PIXELS] > 0, "{name}");
+        assert_eq!(counters.raw[render::clouds::Counters::BAD], 0, "{name}");
+    }
+}
+
+#[test]
+fn the_mist_is_the_same_at_a_held_water_time_and_moves_with_the_time_and_wind() {
+    let camera = floor_view();
+    let draw = |water_time: f64, wind: Option<[f32; 3]>| {
+        let mut gpu = gpu(96, 54);
+        gpu.set_water_time(water_time);
+        gpu.set_water_wind(wind);
+        gpu.set_falls(&[foot_ahead()]);
+        frames(&mut gpu, &camera, 4)
+    };
+    let a = draw(0.0, None);
+    let b = draw(0.0, None);
+    assert_eq!(a.rgba, b.rgba, "the same held water time is the same mist");
+    let later = draw(5.0, None);
+    let windy = draw(5.0, Some([-17.0, 0.0, 11.0]));
+    let raw = |x: &Image, y: &Image| {
+        x.rgba
+            .chunks(4)
+            .zip(y.rgba.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count()
+    };
+    assert!(
+        raw(&a, &later) > 0,
+        "the mist does not move with the water time"
+    );
+    assert!(
+        raw(&later, &windy) > 0,
+        "the mist does not move with the wind"
     );
 }

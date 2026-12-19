@@ -697,6 +697,14 @@ impl Offscreen {
         self.tracer.weather()
     }
 
+    /// Sets the feet of the falls near the camera (#371, `docs/water.md` "Falls"), gathered from the
+    /// resident fall bricks ([`brick_store::BrickStore::fall_feet`]): the cloud pass draws a light
+    /// mist at each foot and runs for them even under a clear sky. An empty list under a clear sky
+    /// lets the pass release its memory and not run.
+    pub fn set_falls(&mut self, feet: &[brick_store::FallFoot]) {
+        self.tracer.set_falls(feet);
+    }
+
     /// Sets what the cloud pass does; goldens and tests pin [`CloudTier::FLOOR`](crate::CloudTier::FLOOR).
     pub fn set_cloud_tier(&mut self, tier: crate::clouds::CloudTier) {
         self.tracer.set_cloud_tier(tier);
