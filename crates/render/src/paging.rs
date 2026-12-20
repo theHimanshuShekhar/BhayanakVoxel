@@ -54,6 +54,13 @@ pub const DEFAULT_PAGE_WORDS: usize = (MIN_PAGE_BYTES / 4) as usize;
 /// MiB: a power of two from 128 to 1024, no bigger than the device can bind. Anything else is
 /// warned about and ignored.
 pub const ENV_BRICK_PAGE_MIB: &str = "BHAYANAK_BRICK_PAGE_MIB";
+/// The environment variable that caps the number of brick pages the shaders declare, for A/B runs
+/// of what the page chain in `brick_word` costs on a device (the hardware backend's candidates
+/// read bricks through it): `BHAYANAK_BRICK_PAGES=1` compiles the one-page shaders, with no shift,
+/// mask or compare, and the scene's budget follows the smaller address space. A diagnostic: a
+/// scene that needs more pages than this fails to load rather than coarsening past the budget.
+/// Anything but a whole number from 1 up is warned about and ignored.
+pub const ENV_BRICK_PAGES: &str = "BHAYANAK_BRICK_PAGES";
 
 /// The device's brick page layout and the scene budget that fits it (#438).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,18 +84,27 @@ pub struct ScenePaging {
 impl ScenePaging {
     /// The paging for `profile` on a device with `limits`.
     pub fn new(profile: &Profile, limits: &wgpu::Limits) -> Self {
-        Self::compute(profile, limits, None)
+        Self::compute(profile, limits, None, None)
     }
 
-    /// [`ScenePaging::new`], with the `BHAYANAK_BRICK_PAGE_MIB` debug override read.
+    /// [`ScenePaging::new`], with the `BHAYANAK_BRICK_PAGE_MIB` and `BHAYANAK_BRICK_PAGES` debug
+    /// overrides read.
     pub fn for_device(profile: &Profile, limits: &wgpu::Limits) -> Self {
         let requested = std::env::var(ENV_BRICK_PAGE_MIB)
             .ok()
             .and_then(|text| parse_page_override(&text, limits));
-        Self::compute(profile, limits, requested)
+        let cap = std::env::var(ENV_BRICK_PAGES)
+            .ok()
+            .and_then(|text| parse_pages_cap(&text));
+        Self::compute(profile, limits, requested, cap)
     }
 
-    fn compute(profile: &Profile, limits: &wgpu::Limits, page_bytes_override: Option<u64>) -> Self {
+    fn compute(
+        profile: &Profile,
+        limits: &wgpu::Limits,
+        page_bytes_override: Option<u64>,
+        pages_cap: Option<usize>,
+    ) -> Self {
         // A page is at most the override, 1 GiB, the device's binding range and its allocation size,
         // and a power of two words so the shader's page is the word offset's high bits.
         let page_bytes = page_bytes_override.unwrap_or_else(|| {
@@ -110,7 +126,11 @@ impl ScenePaging {
         let address_pages = (ADDRESS_LIMIT_WORDS / page_words).max(1);
         let profile_words = (profile.scene_budget() / 4) as usize;
         let wanted_pages = profile_words.div_ceil(page_words).max(1);
-        let pages = wanted_pages.min(bind_room).min(address_pages).max(1);
+        let pages = wanted_pages
+            .min(bind_room)
+            .min(address_pages)
+            .min(pages_cap.unwrap_or(usize::MAX))
+            .max(1);
         let bricks_words = page_words.saturating_mul(pages);
         assert!(
             bricks_words <= ADDRESS_LIMIT_WORDS,
@@ -201,6 +221,17 @@ fn parse_page_override(text: &str, limits: &wgpu::Limits) -> Option<u64> {
                 "warning: {ENV_BRICK_PAGE_MIB}={text:?} is not a power-of-two number of MiB; \
                  ignored"
             );
+            None
+        }
+    }
+}
+
+/// The page cap that `BHAYANAK_BRICK_PAGES` asks for: a whole number from 1 up.
+fn parse_pages_cap(text: &str) -> Option<usize> {
+    match text.trim().parse::<usize>() {
+        Ok(pages) if pages >= 1 => Some(pages),
+        _ => {
+            eprintln!("warning: {ENV_BRICK_PAGES}={text:?} is not a whole number from 1; ignored");
             None
         }
     }
@@ -365,12 +396,30 @@ mod tests {
     }
 
     #[test]
+    fn the_page_count_cap_lowers_the_shaders_pages_and_the_budget_with_them() {
+        let limits = limits_with(0x7fff_ffff, 4 * machine::GIB - 2 * machine::MIB, 48);
+        for (text, pages) in [("1", 1), (" 2 ", 2), ("3", 3), ("4", 4), ("9", 4)] {
+            let cap = parse_pages_cap(text);
+            assert!(cap.is_some(), "{text:?}");
+            let paging = ScenePaging::compute(&big(), &limits, None, cap);
+            assert_eq!(paging.pages, pages, "{text:?}");
+            assert_eq!(paging.bricks_words, pages as usize * paging.page_words);
+            assert!(paging.budget_words < paging.bricks_words);
+        }
+        for text in ["0", "-1", "two", "1.5", ""] {
+            assert_eq!(parse_pages_cap(text), None, "{text:?}");
+        }
+        // No cap leaves the default's four pages.
+        assert_eq!(ScenePaging::compute(&big(), &limits, None, None).pages, 4);
+    }
+
+    #[test]
     fn the_page_override_takes_a_power_of_two_mib_the_device_can_bind() {
         let limits = limits_with(0x7fff_ffff, 4 * machine::GIB - 2 * machine::MIB, 48);
         for mib in [128, 256, 512, 1024] {
             let bytes = parse_page_override(&mib.to_string(), &limits);
             assert_eq!(bytes, Some(mib * machine::MIB), "{mib}");
-            let paging = ScenePaging::compute(&big(), &limits, bytes);
+            let paging = ScenePaging::compute(&big(), &limits, bytes, None);
             assert_eq!(paging.page_bytes(), mib * machine::MIB);
             assert_eq!(u64::from(paging.pages), 4096 / mib);
             assert_eq!(paging.bricks_words, profile_words(&big()));
