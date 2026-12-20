@@ -424,11 +424,42 @@ pub const LEAF_TRANSMISSION_DEPTH_CEILING: u32 = 8;
 /// or no ray queries at the floor, a mid machine between, and the biggest with the active
 /// ray-query backend at the ceiling.
 pub fn leaf_transmission_depth(profile: &machine::Profile, active_ray_queries: bool) -> u32 {
+    if let Some(depth) = leaf_depth_override() {
+        return depth;
+    }
     match crate::cloud_cache::MachineClass::of(profile, active_ray_queries) {
         crate::cloud_cache::MachineClass::Floor => LEAF_TRANSMISSION_DEPTH_FLOOR,
         crate::cloud_cache::MachineClass::Mid => LEAF_TRANSMISSION_DEPTH_MID,
         crate::cloud_cache::MachineClass::Big => LEAF_TRANSMISSION_DEPTH_CEILING,
     }
+}
+
+/// The environment variable that pins the foliage shadow-ray depth for A/B runs of what the
+/// bound costs on a device (each Voxel a hardware shadow ray crosses is one more nearest-hit ray
+/// query): a whole number of level-0 Voxels from 1 to [`LEAF_TRANSMISSION_DEPTH_CEILING`].
+/// Anything else is warned about and ignored.
+pub const ENV_LEAF_DEPTH: &str = "BHAYANAK_LEAF_DEPTH";
+
+/// The depth `BHAYANAK_LEAF_DEPTH` pins, read once.
+fn leaf_depth_override() -> Option<u32> {
+    static DEPTH: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *DEPTH.get_or_init(|| {
+        let text = std::env::var(ENV_LEAF_DEPTH).ok()?;
+        let parsed = parse_leaf_depth(&text);
+        if parsed.is_none() {
+            eprintln!(
+                "warning: {ENV_LEAF_DEPTH}={text:?} is not a whole number from 1 to {LEAF_TRANSMISSION_DEPTH_CEILING}; ignored"
+            );
+        }
+        parsed
+    })
+}
+
+fn parse_leaf_depth(text: &str) -> Option<u32> {
+    text.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|depth| (1..=LEAF_TRANSMISSION_DEPTH_CEILING).contains(depth))
 }
 
 /// The period of the water's animation, in seconds, that the water time is wrapped to (docs/water.md,
@@ -4816,6 +4847,17 @@ fn merged_boost_box(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_leaf_depth_override_takes_a_whole_number_up_to_the_ceiling() {
+        use super::{LEAF_TRANSMISSION_DEPTH_CEILING, parse_leaf_depth};
+        for depth in 1..=LEAF_TRANSMISSION_DEPTH_CEILING {
+            assert_eq!(parse_leaf_depth(&format!(" {depth} ")), Some(depth));
+        }
+        for text in ["0", "9", "-4", "four", "4.0", ""] {
+            assert_eq!(parse_leaf_depth(text), None, "{text:?}");
+        }
+    }
+
     #[test]
     fn the_water_time_wraps_in_f64_to_the_period_and_keeps_a_millisecond_after_a_day() {
         use super::{WATER_PERIOD, wrapped_water_time};
