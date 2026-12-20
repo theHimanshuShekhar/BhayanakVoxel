@@ -40,8 +40,9 @@ pub const SKY_CDF_WORDS: u64 =
 /// The least height above the ground that the tables are made for, in metres.
 const MIN_CAMERA_HEIGHT: f64 = 0.5;
 
-/// The Planet's radius at sea level, ADR 0008: 320 km.
-pub const PLANET_RADIUS_M: f32 = 320_000.0;
+/// The home Planet's radius at sea level, ADR 0015: 100 km (it was 320 km, ADR 0008). A run of
+/// another radius sets it with `set_planet_radius`.
+pub const PLANET_RADIUS_M: f32 = 100_000.0;
 
 /// One setting of the art direction's tint on the physical tables (#53, your decision of
 /// 2026-11-18): the air is Hillaire's, and this is what the look adds to the light of the sky and
@@ -311,25 +312,29 @@ pub struct Atmosphere {
 }
 
 impl Atmosphere {
-    /// The Planet's air, as the model makes it with no tint, tuned towards hero light B's look: the horizon-to-zenith colours, the
-    /// warmth of the sun on the ground and the depth of the haze of the gradient it replaces (the
-    /// look-dev sheet shows the two side by side). A white sun above the air; Earth's Rayleigh
-    /// colours to within 40 % (blue-ish, a little redder than Earth's), a scale height of 20 km
-    /// (the Planet is 320 km: its sky is a thick, low shell), and almost no ozone; and, in place
-    /// of Mie's thin high haze, a dense layer 35 m thick whose extinction is the gradient's
+    /// The Planet's air at the home 100 km, as the model makes it with no tint, tuned towards
+    /// hero light B's look: the horizon-to-zenith colours, the warmth of the sun on the ground and
+    /// the depth of the haze of the gradient it replaces (the look-dev sheet shows the two side
+    /// by side). It is the approved 320 km air scaled to the home radius (#397): every length in
+    /// the air is scaled by `r / 320 km` and every scattering coefficient by its inverse, so the
+    /// optical depths, the halo's thickness relative to the Planet and the sunset's reddening stay
+    /// the same at every radius from 50 to 200 km. A white sun above the air; Earth's Rayleigh
+    /// colours to within 40 % (blue-ish, a little redder than Earth's), a scale height of 19.7 km
+    /// at 320 km (6 156 m at home), and almost no ozone; and, in place of Mie's thin high haze, a
+    /// dense layer 35 m thick at 320 km (10.94 m at home) whose extinction is the gradient's
     /// 1/300 per metre at the ground. Found by `tune` in `tests/atmosphere.rs`.
     pub const PHYSICAL: Atmosphere = Atmosphere {
         ground_radius: PLANET_RADIUS_M,
-        top_height: 100_000.0,
-        rayleigh: [8.5e-6, 15.0e-6, 26.0e-6],
-        rayleigh_height: 19_700.0,
-        mie_scattering: [2.8e-3, 2.8e-3, 2.8e-3],
-        mie_absorption: [0.3e-3, 0.3e-3, 0.3e-3],
-        mie_height: 35.0,
+        top_height: 31_250.0,
+        rayleigh: [27.2e-6, 48.0e-6, 83.2e-6],
+        rayleigh_height: 6_156.25,
+        mie_scattering: [8.96e-3, 8.96e-3, 8.96e-3],
+        mie_absorption: [0.96e-3, 0.96e-3, 0.96e-3],
+        mie_height: 10.9375,
         mie_g: 0.0,
-        ozone: [0.057e-6, 0.164e-6, 0.0074e-6],
-        ozone_height: 25_000.0,
-        ozone_half_width: 15_000.0,
+        ozone: [0.1824e-6, 0.5248e-6, 0.02368e-6],
+        ozone_height: 7_812.5,
+        ozone_half_width: 4_687.5,
         sun_light: [4.87, 4.87, 4.87],
         ground_albedo: [0.5, 0.5, 0.5],
         observer_height: 2.0,
@@ -345,6 +350,32 @@ impl Atmosphere {
         night_floor: HERO_NIGHT_FLOOR,
         ..Self::PHYSICAL
     };
+
+    /// The same air on a Planet of `radius_m` radius (metres at sea level, #397): every length
+    /// that is a property of the air scales with the radius and every scattering and absorption
+    /// coefficient with its inverse, so the optical depths and the air's thickness relative to the
+    /// Planet are the same at every radius. The extra haze's visibility is already derived from
+    /// the ground radius (`TintKey::haze_per_metre`), so the tint stays as it is.
+    pub fn at_radius(&self, radius_m: f32) -> Atmosphere {
+        if radius_m == self.ground_radius || radius_m <= 0.0 {
+            return *self;
+        }
+        let k = radius_m / self.ground_radius;
+        let inv = 1.0 / k;
+        Atmosphere {
+            ground_radius: radius_m,
+            top_height: self.top_height * k,
+            rayleigh: self.rayleigh.map(|c| c * inv),
+            rayleigh_height: self.rayleigh_height * k,
+            mie_scattering: self.mie_scattering.map(|c| c * inv),
+            mie_absorption: self.mie_absorption.map(|c| c * inv),
+            mie_height: self.mie_height * k,
+            ozone: self.ozone.map(|c| c * inv),
+            ozone_height: self.ozone_height * k,
+            ozone_half_width: self.ozone_half_width * k,
+            ..*self
+        }
+    }
 
     /// The air's extinction (scattering and absorption) at height `h` metres, per colour channel.
     pub fn extinction(&self, h: f64) -> [f64; 3] {
@@ -1327,6 +1358,51 @@ mod tests {
             "{low:?} {noon:?}"
         );
         assert_eq!(night, [0.0; 3]);
+    }
+
+    #[test]
+    fn the_air_scales_with_the_radius_so_the_same_sky_holds_at_50_100_and_200_km() {
+        let home = Atmosphere::HERO;
+        for radius in [50_000.0f32, 100_000.0, 200_000.0] {
+            let air = home.at_radius(radius);
+            let k = radius / PLANET_RADIUS_M;
+            assert_eq!(air.ground_radius, radius);
+            // The air's thickness relative to the Planet is the approved sky's at every radius,
+            // and its optical depth at a corresponding height is the same.
+            assert!((air.top_height / radius - home.top_height / PLANET_RADIUS_M).abs() < 1e-6);
+            assert!(
+                (air.rayleigh_height / radius - home.rayleigh_height / PLANET_RADIUS_M).abs()
+                    < 1e-6
+            );
+            for height in [0.0, 2_000.0, 20_000.0] {
+                let here = home.extinction(height);
+                let there = air.extinction(height * f64::from(k));
+                for c in 0..3 {
+                    // The extinction per metre scales by 1/k, and the path by k, so the optical
+                    // depth over the same fraction of the air is the same.
+                    let scaled = there[c] * f64::from(k);
+                    assert!(
+                        (scaled - here[c]).abs() <= 1e-12 + here[c].abs() * 1e-9,
+                        "{radius} m at {height} m, channel {c}: {} against {}",
+                        scaled,
+                        here[c]
+                    );
+                }
+            }
+            // The sun's transmittance at corresponding heights matches, and the reddening at a low
+            // sun is the same.
+            let noon = air.sun_transmittance(2.0 * k, 1.0);
+            let low = air.sun_transmittance(2.0 * k, 0.139);
+            let home_noon = home.sun_transmittance(2.0, 1.0);
+            assert!(
+                (haze_luminance(noon) - haze_luminance(home_noon)).abs() < 1e-3,
+                "{radius} m: {noon:?} against {home_noon:?}"
+            );
+            assert!(
+                low[0] / low[2] > 1.9 * noon[0] / noon[2],
+                "{radius} m: {low:?} {noon:?}"
+            );
+        }
     }
 
     #[test]

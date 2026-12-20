@@ -2,7 +2,7 @@
 //! Primary frame timed from a river, a lake shore, a sea shore and a fall, so that the tickets
 //! that draw the water (3a, 2, 3b) have their before-numbers.
 //!
-//! Each case is a place that the look-dev tour's searches find on the 320 km Planet (the river
+//! Each case is a place that the look-dev tour's searches find on the home 100 km Planet (the river
 //! mouth, the lake and the cliff coast; the fall is a river texel whose water has the entry's fall
 //! flag), built as the tour builds it (the level 0 ring, the Guard, the rings' bricks) and drawn as
 //! the player's frame is (the upscaled Primary with the denoiser) from one still camera, the water
@@ -125,7 +125,7 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
         let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
         (crate::planet_of(map), crate::loader::GUARD_FIRST + 2)
     } else {
-        eprintln!("water: making the 320 km world map (about 25 s)...");
+        eprintln!("water: making the world map (about 25 s)...");
         let (map, _) = crate::world_map();
         (crate::planet_of(map), crate::loader::GUARD_FIRST)
     };

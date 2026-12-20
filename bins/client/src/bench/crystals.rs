@@ -206,6 +206,7 @@ fn render(planet: &Planet, views: [(&'static str, Keyframe); 2]) -> Vec<(&'stati
             fill(&mut scene, &mut store, key.position).unwrap();
             let camera = CameraPath::new(vec![key, key]).radial().camera_at(0, 1);
             let mut gpu = Offscreen::new(WIDTH, HEIGHT, &scene).unwrap();
+            gpu.set_planet_radius(planet.sea_radius());
             (name, gpu.render(&camera))
         })
         .collect()
@@ -498,6 +499,7 @@ fn crystal_hue_sheet() {
         fill(&mut scene, &mut store, key.position).unwrap();
         let camera = CameraPath::new(vec![key, key]).radial().camera_at(0, 1);
         let mut gpu = Offscreen::new(WIDTH * 2, HEIGHT * 2, &scene).unwrap();
+        gpu.set_planet_radius(planet.sea_radius());
         let image = gpu.render(&camera);
         let path = out.join(format!("{name}.png"));
         write_png(&path, &image).unwrap();

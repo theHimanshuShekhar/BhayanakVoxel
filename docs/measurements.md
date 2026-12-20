@@ -674,3 +674,102 @@ The spike's code and full tables are on the throwaway branch `spike/clouds-323` 
 - **Orbit and a full Zoom descent:** every impostor distance from 8 km stays within 0.004 mean absolute of the dense march at the six keyframes; the impostor at 8 km cuts the cloud passes by 34% (0.194 to 0.128 ms) on the default profile and 60% (0.089 to 0.036 ms) on the low-end profile.
 - **Low-end floor** (quarter resolution, one octave, no grid, no shadow map), `--profile low-end` on the 4090: 0.13–0.18 ms of cloud passes. This caps threads, memory and ray queries and not the GPU's speed, so it is the floor's work on a 4090. A GTX 1650 has about 1/12 of the 4090's shader throughput, so about 1.6–2.2 ms there: **an estimate, not a measurement.** The shadow map's worst fill, about 5 ms on a 1650, is the same kind of estimate.
 - **Not measured:** the majorant grid, the look-dev truth mode, and a haze-free orbit sweep. The spike's clouds read brown and murky and broken cumulus read as overcast: a tuning job against the board (#319) that changes no cost above.
+
+## The 100 km Planet and the 50–200 km radii (#397, 2026-12-16)
+
+ADR 0015 shrinks the home Planet from 320 km to 100 km and draws every launch's radius between 50
+and 200 km from its seed. This entry records what was measured again (the numbers are on the 12-thread
+dev box, Ryzen 7 5700G, 16 GB, unless the row says low-end; the 4090's own numbers come with its run).
+
+### The radius curves, clamps and the three radii
+
+`world_map::scaling::Scaling`: at radius `u = r_km / 100`,
+`horizontal = clamp(sqrt(u), 0.75, 1.35)` (the landform model's km sizes; feature sphere 320 km at
+100 km), `height = clamp(u^0.75, 0.60, 1.15) * sqrt(r / 320 km)` (peaks and trenches; the chosen
+variant C) and `climate = clamp(u^0.25, 0.90, 1.10)` (the sine of latitude the Climate's bands
+read). At the home 100 km radius `horizontal` and `climate` are 1 and `height` is 0.559; all three
+are the identity below 50 km (the 40 km test fixture is main's ground). The board's slope numbers
+for C are median 0.0994, 3.76% steeper than 0.6 and peak 4 119 m on the pinned 512² map; the
+curves and clamps in `docs/perf/397/radius-curves.png` predate the C height multiplier (the formula above is the shipped height curve).
+
+Measured on the pinned seed `3030886828` on 512² maps (land masses of at least 1.5% of the Planet's
+area; climate band means of sea-level temperature):
+
+| radius | ocean | continents | largest mass | summit | trench | pole band (0.9–1.0) | 0.65 band |
+|---|---|---|---|---|---|---|---|
+| 50 km | 55.7% | 3 | 40.6% | 2 310 m | −886 m | −7.5 °C | 14.5 °C |
+| 100 km | 56.4% | 6 | 28.9% | 4 119 m | −2 204 m | −22.3 °C | 11.1 °C |
+| 200 km | 57.3% | 8 | 19.2% | 7 760 m | −3 408 m | −30.1 °C | 7.8 °C |
+
+At 100 km the three seeds the continent tests hold (`3030886828`, `7`, `123456789`, 1024² maps)
+have 4–8 continents of at least 1.5% of the area and the largest at most 44% of the land; the
+three-radius scaling test holds the table above, and the climate-band test holds the means within
+6 °C of the scaled table.
+
+### The Guard and the Zoom at 200 km
+
+`guard_size` on a 512² map of the pinned seed (levels 10 to 17), 12 threads with the machine at a
+load of 20 to 40 from other work; the 4090's Guard run is in its report:
+
+| first level | 100 km bricks / payload MiB / seconds | 200 km bricks / payload MiB / seconds |
+|---|---|---|
+| 12 | 226 103 / 19.4 / 5.5 s | 925 668 / 76.9 / 22.1 s |
+| 13 (kept) | 38 657 / 4.5 / 1.3 s | 158 398 / 17.7 / 5.2 s |
+| 14 | 7 451 / 1.1 / 0.5 s | 30 660 / 4.2 / 1.1 s |
+
+`GUARD_FIRST` stays 13: 200 km's level 13 is the level that stays near the old Guard's 45 MiB and
+~5 s, while level 12 is four times the old budget. `LEVELS` stays 18: at 200 km the Zoom's far
+side (20 R and across = 4 200 km) needs level 16's floor (3 368 km) and not level 17's (6 736 km),
+so 18 levels are the count that reaches it; a smaller Planet uses the same levels or fewer
+(`lod.rs`'s test holds the bounds against 200 km).
+
+### The map build, the Spawn and the generator's cost on the shared dev box
+
+`map_build` on 12 threads, a 512² map (a quarter of the face's texels each way), one build after
+another on the shared box (load about 30), same seed `0xB4A7A9AC`:
+
+| radius | build | plates | shape | erosion | peak RSS |
+|---|---|---|---|---|---|
+| 50 km | 7.36 s | 1.53 s | 1.30 s | 2.60 s | 79 MiB |
+| 100 km | 6.62 s | 2.18 s | 0.90 s | 1.97 s | 73 MiB |
+| 200 km | 6.99 s | 2.69 s | 0.77 s | 1.61 s | 74 MiB |
+
+The 512² map is the radius-table size; its content hashes with the chosen variant C are 50 km
+`0xdfc6828f4be34580`, 100 km `0xdb6570f67e352849` and 200 km `0x90d05f85d7fae959`. The 2048² maps
+are made by `client map-build` and read from the cache at launch, each keyed by seed and radius.
+
+**The Spawn** is #415's (#296, the Spawn valley), merged into main: its scored search, cached
+`Spawn` and cache format (`BVXWMAP7`) sit beside the radius curves, and `golden_spawn` holds it at
+1, 4 and all threads. The pinned seed and radius still give a Spawn on every map. `gen_cost`
+reports the Spawn's place, height, Biome, roughness, score and view; the 4090's quiet-box run
+re-records it.
+
+**The generator's cost** (`gen_cost --seed 3030886828 --stride 32 --runs 3 --json`, one thread,
+2048² map of generator 25 at the 100 km home radius; every 32nd brick of each set, wall and CPU
+medians in µs a brick; the brick counts are of the whole set). Recorded, not gated until after
+the showcase; the 4090's quiet-box run is the orchestrator's. The shared dev box's load was 6 to
+16 during this run, so the absolute figures are not a quiet-box baseline:
+
+| set | bricks | wall µs | CPU µs | bounds-decided |
+|---|---|---|---|---|
+| spawn ring (gated) | 2 076 738 | 18.37 | 18.34 | 95.7% |
+| range | 5 895 292 | 16.14 | 16.18 | 97.2% |
+| coast | 4 418 413 | 7.87 | 7.89 | 98.3% |
+| river | 2 288 206 | 20.59 | 20.56 | 93.0% |
+| border | 6 983 136 | 17.48 | 17.41 | 96.2% |
+| forest | 2 836 550 | 21.81 | 21.77 | 91.4% |
+| meadow | 5 660 565 | 21.91 | 21.88 | 97.6% |
+| steep | 25 014 | 47.31 | 51.15 | 48.7% |
+
+The sets' heights are 273 m (spawn ring), 4 522 m (range), −2 m (coast), 34 m (river), 1 026 m
+(border), 301 m (forest), 972 m (meadow) and 371 m (steep). All four of the spawn ring, range,
+coast and border have 0.0% of their bricks near river or lake water; the river set is 100.0%,
+its 780 water entries (of 71 507 bricks sampled by `--stride 32`) costing 0.020 µs a brick.
+
+### What still has to be filled by the 4090 run
+
+- `client bench` and `client bench --streaming --real-time` on both profiles, and `client bench
+  --radius-km 200 --streaming --real-time`: the scene's MiB at 200 km and 100 km, holes, the
+  low-end gates, and Primary's FLIP (≤ 0.05 hard floor); perf numbers recorded, not gated.
+- The map build on the low-end profile and on the 4090, and the look-dev / showcase sheets at the
+  new radius.

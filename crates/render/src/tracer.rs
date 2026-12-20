@@ -911,6 +911,9 @@ pub struct Tracer {
     /// up), the Planet's radius over the Planet ([`Tracer::set_ground_level`]).
     atmosphere: AtmosphereTables,
     ground_level: f64,
+    /// The Planet's radius in metres for the air's scaling ([`Tracer::set_planet_radius`]), if it
+    /// was set: the air's own ground radius is the home 100 km otherwise.
+    air_radius_m: Option<f64>,
     /// The Weather the clouds draw (#335): clear until something sets it, and then no pass runs.
     weather: Weather,
     /// A foliage shadow-ray depth a caller pinned ([`Tracer::set_leaf_transmission_depth`]: tests);
@@ -1923,6 +1926,7 @@ impl Tracer {
         let mut next = Self::on_backend(device, queue, scene, camera, backend)?;
         next.debug_view = self.debug_view;
         next.ground_level = self.ground_level;
+        next.air_radius_m = self.air_radius_m;
         next.weather = self.weather;
         // The tier is not copied: it is the machine's again, read from the adapter's answer that
         // the new tracer is told, unless a caller pinned one.
@@ -2404,6 +2408,7 @@ impl Tracer {
             shadow_weight: ShadowWeight::default(),
             atmosphere: AtmosphereTables::new(device),
             ground_level: 0.0,
+            air_radius_m: None,
             weather: Weather::Clear,
             leaf_transmission_depth_pin: None,
             cloud_pin: None,
@@ -3364,6 +3369,31 @@ impl Tracer {
         }
     }
 
+    /// Sets the Planet's sea radius to `voxels` Voxels and scales the atmosphere's air with it
+    /// (#397): [`Tracer::set_ground_level`] as well, so the camera's height and the air agree.
+    /// The air's top and scale heights and its scattering follow the radius, so 50, 100 and
+    /// 200 km look like the approved sky (see [`crate::atmosphere::Atmosphere::at_radius`]).
+    pub fn set_planet_radius(&mut self, voxels: f64) {
+        let metres = voxels / brick_store::VOXELS_PER_METRE;
+        let air_changed = self.air_radius_m != Some(metres);
+        self.air_radius_m = Some(metres);
+        let ground_changed = voxels != self.ground_level;
+        self.ground_level = voxels;
+        if air_changed || ground_changed {
+            self.restart_reference();
+            self.history.reset();
+        }
+    }
+
+    /// The air the look has, scaled to the Planet's radius if one was set.
+    fn air(&self) -> Option<crate::atmosphere::Atmosphere> {
+        let air = self.look.atmosphere?;
+        Some(match self.air_radius_m {
+            Some(radius) => air.at_radius(radius as f32),
+            None => air,
+        })
+    }
+
     /// The atmosphere's view of `camera` and `sun` on an image of `size` pixels.
     fn atmosphere_view(
         &self,
@@ -3395,7 +3425,7 @@ impl Tracer {
         sun: &Sun,
         size: (u32, u32),
     ) {
-        if let Some(air) = self.look.atmosphere {
+        if let Some(air) = self.air() {
             let view = self.atmosphere_view(camera, sun, size);
             self.atmosphere.encode(
                 device,
@@ -3519,7 +3549,7 @@ impl Tracer {
     /// [`KeyLight`]).
     pub fn key_light(&self, camera: &Camera, sun: &Sun) -> KeyLight {
         let view = self.atmosphere_view(camera, sun, (1, 1));
-        let sun_radiance = match self.look.atmosphere {
+        let sun_radiance = match self.air() {
             Some(air) => air.sun_light_on_ground(view.mu_s()),
             None => self.look.sun,
         };
@@ -3535,7 +3565,7 @@ impl Tracer {
             .map(|a| view.up[a] * moon.direction[a])
             .sum::<f32>()
             .clamp(-1.0, 1.0);
-        let moon_radiance = match self.look.atmosphere {
+        let moon_radiance = match self.air() {
             Some(air) => {
                 let through = air.sun_transmittance(air.observer_height, mu_moon);
                 std::array::from_fn(|c| moon.light[c] * through[c])

@@ -194,7 +194,7 @@ fn render(planet: &Planet) -> Vec<(&'static str, Image)> {
         // The water in the view is drawn at a pinned time, wind and tier (docs/water.md): the golden is
         // the same on every machine and does not move with the clock.
         // The water's up is the Planet's, which the sea's radius says.
-        gpu.set_ground_level(planet.sea_radius());
+        gpu.set_planet_radius(planet.sea_radius());
         gpu.set_water_tier(render::WaterTier::FLOOR);
         gpu.set_water_wind(Some([6.0, 0.0, 2.0]));
         gpu.set_water_time(0.0);
@@ -292,7 +292,7 @@ fn sea_stripes(image: &Image) -> f64 {
 /// the polar sea's coarse voxels showed as isolated bright ice specks (20 km) and dotted arcs along
 /// the coarse sea terraces (500 m) (#392).
 const FAR_SEA_BOXES: [(&str, u32, u32, u32, u32); 2] =
-    [("500m", 180, 330, 155, 175), ("20km", 180, 340, 210, 260)];
+    [("500m", 180, 330, 155, 175), ("20km", 180, 340, 234, 284)];
 
 /// How many pixels in the box stand `contrast` levels of luminance above every one of their eight
 /// neighbours: isolated bright specks, not smooth shading or a ridge.

@@ -549,6 +549,24 @@ fn the_exposure_moves_one_minus_e_to_the_minus_dt_over_tau_of_the_way_in_stops()
 }
 
 #[test]
+fn render_sets_the_exposure_exactly_to_the_frame_it_shows() {
+    // `render` is a function of the frame alone: nothing carries over from the frame before,
+    // the exposure included. Rate 1 has to set it exactly (not through old + (target - old),
+    // whose rounding can differ by an ulp from a fresh frame's).
+    let mut gpu = exposure_only(BRIGHT_SUN);
+    gpu.render(&overhead());
+    for sun in [NO_SUN, [0.0, 1.0, 1.0], BRIGHT_SUN, NO_SUN] {
+        gpu.set_sun(Sun::new(sun, 0.02).unwrap());
+        gpu.render(&overhead());
+        let after = gpu.exposure_stops(false).unwrap();
+        let mut fresh = exposure_only(sun);
+        fresh.render(&overhead());
+        let target = fresh.exposure_stops(false).unwrap();
+        assert_eq!(after, target, "sun {sun:?}");
+    }
+}
+
+#[test]
 fn primary_keeps_its_own_exposure_through_a_still_view_of_the_reference() {
     use std::time::Duration;
     let mut gpu = exposure_only(BRIGHT_SUN);

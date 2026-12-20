@@ -564,6 +564,13 @@ impl Renderer {
         self.tracer.set_ground_level(voxels);
     }
 
+    /// Sets the Planet's sea radius to `voxels` Voxels and scales the atmosphere's air with it
+    /// (#397): the ground level and the air's top, scale heights and scattering all follow the
+    /// Planet's radius.
+    pub fn set_planet_radius(&mut self, voxels: f64) {
+        self.tracer.set_planet_radius(voxels);
+    }
+
     /// Sets the Weather that Primary's clouds draw (#335); the Reference view has none until slice
     /// 4 of `docs/clouds.md`. [`Weather::Clear`] draws none.
     pub fn set_weather(&mut self, weather: crate::clouds::Weather) {
