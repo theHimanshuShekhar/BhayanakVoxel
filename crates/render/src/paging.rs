@@ -28,7 +28,7 @@
 //! index in the page (`brick_word` in `trace.wgsl`). A shader compiled for one page reads the
 //! buffer directly, with no shift, mask or compare, and the tracing shaders are compiled for the
 //! pages the scene has *made*, not the pages the device could hold ([`ScenePaging::shader_pages`],
-//! #459): a scene under 1 GiB reads page 0 with no page branch on every device, and the pipelines
+//! #460): a scene under 1 GiB reads page 0 with no page branch on every device, and the pipelines
 //! are made again when the scene grows into another page (the bind group layout always has every
 //! page's binding). The scene's CPU packer lays bricks out so that
 //! no brick crosses a page boundary; its layout is padded at [`DEFAULT_PAGE_WORDS`] (128 MiB) so

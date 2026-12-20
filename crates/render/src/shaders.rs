@@ -1269,7 +1269,7 @@ mod tests {
         assert!(!one.contains("let index = at"));
     }
 
-    /// A shader for one page has no page branch at all (#459): no shift, mask, compare or
+    /// A shader for one page has no page branch at all (#460): no shift, mask, compare or
     /// fallback in `brick_word`, and one binding. Several pages have a branch for each.
     #[test]
     fn a_one_page_shader_has_no_page_branch() {
