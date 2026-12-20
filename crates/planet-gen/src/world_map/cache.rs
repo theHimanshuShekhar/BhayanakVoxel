@@ -571,6 +571,38 @@ fn map_stored(map: &mut WorldMap, dir: &Path) -> bool {
     true
 }
 
+/// The folder of the temporary files of maps that are not cached, in the temp directory.
+const TEMPORARY_FOLDER: &str = "bhayanak-map-temp";
+
+/// Writes `map` to a file of its own in the temp directory and maps that in place of its owned
+/// vector. On Unix the file is unlinked at once, so it goes when the process does; on Windows a
+/// mapped file cannot be deleted, so it stays until the process ends and a later launch sweeps
+/// what is left ([`STALE_TEMPORARY`] old or older). Whether the map is mapped now.
+fn map_from_temporary(threads: usize, map: &mut WorldMap) -> bool {
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let root = std::env::temp_dir().join(TEMPORARY_FOLDER);
+    if let Ok(entries) = fs::read_dir(&root) {
+        let now = std::time::SystemTime::now();
+        for entry in entries.flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age >= STALE_TEMPORARY));
+            if old {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = root.join(format!("{}-{made}", std::process::id()));
+    let kept = fs::create_dir_all(&temp).is_ok()
+        && store_on(threads, &temp, map).is_ok()
+        && map_stored(map, &temp);
+    let _ = fs::remove_file(path_in(&temp, map.seed, map.radius));
+    let _ = fs::remove_dir(&temp);
+    kept
+}
+
 /// The map of `seed`, `size` and `radius`: from `dir` if the file there is its own and whole, else
 /// built on `threads` threads and written over it. `dir` is `None` if there is no cache (see
 /// [`default_dir`]). The map is the same either way.
@@ -637,17 +669,9 @@ pub fn load_or_build_progress(
     if !map.texels.is_mapped() && map.texels.len() * TEXEL_BYTES >= OWNED_LIMIT {
         // No cache directory, or the cache could not be written: the built map is one owned
         // vector of 1.6 GB at 100 km that would stay for the whole session. Write it to a file of
-        // its own in the temp directory and map that (the file is unlinked at once on Unix, so
-        // it goes when the process does), so that the pages near the player are all that stays
-        // resident. If that fails too, the owned map stays, and the log says so.
-        static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temp = std::env::temp_dir().join(format!("bhayanak-map-{}-{made}", std::process::id()));
-        let kept = fs::create_dir_all(&temp).is_ok()
-            && store_on(threads, &temp, &map).is_ok()
-            && map_stored(&mut map, &temp);
-        let _ = fs::remove_file(path_in(&temp, map.seed, map.radius));
-        let _ = fs::remove_dir(&temp);
+        // its own in the temp directory and map that, so that the pages near the player are all
+        // that stays resident. If that fails too, the owned map stays, and the log says so.
+        let kept = map_from_temporary(threads, &mut map);
         if kept {
             eprintln!(
                 "world map: not cached ({}); mapped from a temporary file instead",
