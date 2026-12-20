@@ -411,11 +411,11 @@ For the owner. None is filed (the ticket said to list them).
    the calls reached 2 048 bricks. A round of 4 000 instead of 400 took the fill from 110 s to
    92.65 s (the part of `arrive` that grows with the number of rounds falls) but it changes the
    order the bricks are loaded in, which the look-dev's stills depend on, so it is not done.
-2. **Video memory is not read.** `wgpu` does not expose it. `Profile::video_memory` is only what
-   `--video-memory-mib` or the low-end profile's 4 GiB says, and **no budget reads it**: the scene's buffers and the
-   resident set are sized from the system memory and `d0²`. A read through the adapter's raw handle
-   (Vulkan's memory heaps, DXGI's `QueryVideoMemoryInfo`) is a ticket; the 4 GB low-end figure is
-   what the compute tracer's budgets should then be checked against on a GTX 1650.
+2. **The adapter's video memory is not read.** `wgpu` does not expose it. `Profile::video_memory`
+   is only what `--video-memory-mib` or the low-end profile's 4 GiB says; `Profile::scene_budget`
+   and the clouds' budget use it when it is known, but the default profile has `None` until a read
+   through the adapter's raw handle (Vulkan's memory heaps, DXGI's `QueryVideoMemoryInfo`) is
+   added. The low-end profile's 4 GB figure is now the scene budget's floor when it is known.
 3. **The frame-time budgets are fixed and were measured on the 4090 only:** `UPLOAD_BUDGET` (8 MiB
    and 2 048 writes a frame, `scene_worker.rs:113`), `hw::BUILD_BUDGET` (1 << 18 boxes of BLASes a
    frame, `hw.rs:102`) and `batch::BATCH_BUDGET_MS` (12 ms of the 16.7, `batch.rs:39`). They bound a
@@ -1131,7 +1131,7 @@ What it costs, and what is not cheap. The 4090's `passes[shade]` and `primary` n
 What it costs, and what is not cheap. The 4090's `passes[water]` (the new timed pass) at the floor and the ceiling, with `passes[shade]` and `primary`, are the benchmark job's (`needs-benchmark`, and `needs-stream-bench` for the beds that are unburied); nothing here was measured on a GPU that is not lavapipe.
 
 - **CPU:** none new. D is one more word of the frame uniform, written with the rest; the tier is read once. No thread's work changed.
-- **GPU, `water` pass, per water pixel** (a pixel that is not water returns after two G-buffer reads; the dispatch is one thread a pixel over the traced resolution, 8 x 8 groups, so the machine's whole GPU is used): the straight-on ray, a Voxel walk, at the hit's own level, of at most **76 steps at the floor (2 m, 40 Voxels) and 130 at the ceiling (the falloff's 3.5 m, 70 Voxels) at level 0**, half as many a level up; one `material_at` (a brick-cache read, one palette read in a mixed brick) a step. It ends at the first Voxel that is not water, or at air; water deeper than the falloff, and over the unlisted bricks of a sea, pays the cap, and shallow water is a handful of steps. At the ceiling, one mirror ray (`trace_within` to `GI_REACH`, the bounce's reach), one `cache_incident` read and, where the cell is not there yet or is old (one reader in 16), one `gi_fill` (a sun ray, an emitter sample and a bounce): the cost of one `gi_trace` pixel, for the water's pixels only. The floor casts no ray.
+- **GPU, `water` pass, per water pixel** (a pixel that is not water returns after two G-buffer reads; the dispatch is one thread a pixel over the traced resolution, 8 x 8 groups, so the machine's whole GPU is used): the straight-on ray, a Voxel walk, at the hit's own level, of at most **76 steps at the floor (2 m, 40 Voxels) and 130 at the ceiling (the falloff's 3.5 m, 70 Voxels) at level 0**, half as many a level up; one `material_at` (a brick-cache read, one palette read in a mixed brick) a step. It ends at the first Voxel that is not water, or at air; water deeper than the falloff, and over the unlisted bricks of a sea, pays the cap, and shallow water is a handful of steps. At the ceiling, one mirror ray (`trace_within` to `frame.gi_reach.x`, the machine's bounce reach), one `cache_incident` read and, where the cell is not there yet or is old (one reader in 16), one `gi_fill` (a sun ray, an emitter sample and a bounce): the cost of one `gi_trace` pixel, for the water's pixels only. The floor casts no ray.
 - **GPU, `shade_pass`:** two `textureLoad`s at a water pixel, and the straight-on ray is no longer there (it was not before either); the lit image's pass is not dearer.
 - **GPU, in the Reference:** one straight-on walk of the same length at the first hit of every sample on water (the walk is deterministic, so it could be cached per pixel across samples: not done; up to 130 steps a sample at the ceiling).
 - **Memory:** two `Rgba16Float` render targets at the traced resolution (the albedo and the mirror): 16 bytes a pixel, **14.1 MiB at 1280 x 720 and 31.6 MiB at 1920 x 1080**; render targets, not part of the scene's MiB. The per-brick scene did not grow, and 3b adds no brick: the limit of the scene (704 MiB) is not touched.
@@ -1189,6 +1189,49 @@ The look changed constants and the shape of the puffs' density (round 7: one bro
   - **A look picture depends a little on the views before it** through the renderer's world-space radiance cache (up to 15 levels of 255 by day and 50 at night between a view drawn alone and the same view in a whole run, with the sky clear as well): a reset of the radiance cache would make them independent. The cloud pass's own state is reset for every picture.
   - **The pictures are of the machine's own ceiling** (cascades 2 or 3 by the free memory), so a run on another machine or at another free memory differs a little.
 
+## Leaf translucency (#402)
+
+What it costs, and what is not cheap. This is a Materials and renderer change only: the generator's
+output, `GENERATOR_VERSION`, the goldens and the determinism hashes do not move. The 4090's
+`passes[shadows]`, `passes[gi]` and `passes[primary]` on both profiles are the benchmark job's
+(`needs-benchmark`); nothing here was measured on a GPU that is not lavapipe.
+
+- **CPU:** none new. The shadow-ray depth is one word of the frame uniform (`frame.gi.w`), read
+  from `machine::profile()` with the clouds' `MachineClass` pattern (`leaf_transmission_depth`)
+  and the **active backend**: 4 at the floor (the low-end profile and the compute tracer, whichever
+  the adapter), 6 in the middle, 8 at the ceiling (12 threads and 24 GiB with the hardware
+  ray-query backend active). Offscreen pins the floor so goldens do not depend on the machine. The
+  worst-case error of the bound is `T_max^D` of the direct light behind more foliage than the
+  bound, where `T_max = 0.30` is the largest foliage transmission: 0.81% at the floor and 0.0066%
+  at the ceiling, inside ADR 0005's 1% rule and in its bias ledger. Both views read the same word,
+  so they agree at every machine; the table-load check holds `max(colour) * (1 + T) + T <= 1` for
+  every Material (the seven bright foliage transmissions were retuned).
+- **GPU, each shadow ray through foliage:** a foliage Voxel is crossed by finding its exit face
+  (`hit_exit_t`, the level-0 box rebuilt from the hit's level) and starting the next walk just past
+  it (`advance_ray`), losing the Material's `transmission` per level-0 Voxel (a level-L Voxel loses
+  `share^(2^L)` and counts 2^L toward the cap). A shadow ray that hits no foliage is the old single
+  walk plus one table read (`materials[2].w`); a ray through `k` foliage level-0 Voxels pays `k + 1`
+  walks on the compute tracer, up to the machine's bound (so up to 5 walks under a canopy at depth
+  4, and 9 at depth 8). On the hardware backend `occluded_any_hit` runs an any-hit ray query first:
+  no candidate box is 1, an opaque hit is 0, and only a ray that met a box runs the nearest-hit
+  `trace_through` walk; emitters and the Reference's next-event samples use the same
+  `trace_through` walk, so no new pass or buffer exists. The leaf lobe itself is a cosine and two
+  `max`es.
+- **Memory:** none. The Material record stays four `vec4`s (the transmission lives in record 2's
+  unused `w`), the frame uniform is unchanged in size, and no scene buffer or texture grew.
+- **Follow-ups (not cheap), with what is known:**
+  - **A shadow ray through foliage restarts the walk per leaf Voxel: the compute tracer pays up
+    to 5 walks under a canopy at depth 4** (and up to 9 at depth 8 on hardware), and every
+    `shadows`/`gi` landing ray that meets a crown pays it. On the 4090 the compute tracer's
+    `passes[shadows]` and `passes[gi]` p95 against main are what record whether it matters; a
+    continuation walk that skips the per-level clipping and region search between leaves would take
+    the cost down to one walk, not done here to keep the sparse-brick work (#380) and the
+    brick-fetch functions untouched.
+  - **Indirect transmission and sky transmission through leaves are not in the shared model.**
+    Both views sample direct sun and emitters through a leaf, and both stop bounce and sky rays at
+    the first leaf; the shared model is exact for that (ADR 0005's "Leaf translucency" row). A
+    full thin-leaf BSDF for indirect paths is a later extension; it would double the bounce work
+    in a forest and needs its own depth bound.
 ## Sparse brick index (#380)
 
 What it costs, and what is not cheap. The `Scene` mixed-brick record keeps palette indices only for set Voxels, in occupancy-mask order (a Voxel's slot is the popcount of the mask bits before it), and a brick whose palette has one entry (one Material plus air, or a one-Material brick carrying a water entry) stores no index words at all. The CPU `BrickStore`/`BrickView` and the tracer's CPU reference use the same sparse layout; the compute and hardware ray-query shaders rank the hit Voxel by popcount and skip the index read for a one-entry palette (`trace.wgsl` `mixed_material`, `water_entry`). The generator's Voxels, Materials and `GENERATOR_VERSION` are untouched: `planet-gen`'s golden hashes pass unchanged.
@@ -1262,6 +1305,126 @@ What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB
   - **#425 overlap.** The Weather reads the Climate's band constants and has `Weather::with_band_scale`, fronts and the camera extent scale with the Planet's radius, and storm cells keep their real size; #425 now passes the Climate's `band_scale` through `Weather::from_map` and merged `climate::Grid::build`'s signature. The subtropical ocean proxy still uses the home latitude ratios.
   - **The Weather's constants are a first pass** (cover, the regime weights, front and cell rates, rain thresholds, winds) and wait on look-dev and slice 3b's Landform modifiers, sea, Biome columns, 5 km blends and Seasons.
 
+## Paging the bricks (#438)
+
+What it costs, and what is not cheap. Measured on the dev box (12 threads, 16 GB, no GPU,
+lavapipe; a shared box, so the bench's timings mean nothing; the memory figures are the scene's
+bytes); the 4090's pass times, streaming peaks and the past-2-GiB run are the orchestrator's
+(`needs-benchmark` and `needs-stream-bench`).
+
+- **The layout.** `ScenePaging` (`crates/render/src/paging.rs`) picks a page of a power-of-two
+  number of words, at most `min(1 GiB, max_storage_buffer_binding_size, max_buffer_size)` and at
+  least 128 MiB where the device allows it; it is not capped by the profile's scene budget. The
+  number of pages is `ceil(profile budget / page)`, clamped to the storage bindings left after the
+  nine other storage buffers (`OTHER_STORAGE_BINDINGS`, counted from Naga's reflection of the
+  shaders by a test) and to the 2^31-word address ceiling (bit 31 of a `brick_refs` word is
+  `SOLID_FLAG`). Pages are plain separate storage bindings, bindings 4 onwards, allocated lazily
+  on the GPU. The scene's in-use budget (`budget_words`) is the profile's budget
+  (`machine::Profile::scene_budget`: 4 GiB default, 512 MiB low end), capped by `page * pages`,
+  less a fifth of it for the growth a quarter-length growth step needs. The CPU packer keeps every
+  mixed-brick record inside one page (`DEFAULT_BRICKS_PAGE_WORDS`, 128 MiB of bytes, so a larger
+  device page is a whole number of layout units and no brick crosses it); `trace.wgsl`'s
+  `brick_word` selects the page from the high bits of the word offset and the word's index in the
+  page. One page is compiled apart as `bricks_0[at]` with no shift, mask or compare. The hardware
+  backend's boxes (`hw_boxes.wgsl`) and the Reference use the same function; no other reader of the
+  bricks exists.
+
+  | Device limits | Page | Pages | Address space | Scene budget (gate) |
+  | --- | --- | --- | --- | --- |
+  | 4090 / NVIDIA (binding 2 GiB − 1, allocation 4 GiB − 2 MiB) | 1 GiB | 4 | 4 GiB | 3.2 GiB |
+  | AMD (binding 2 GiB − 1, allocation 2 GiB) | 1 GiB | 4 | 4 GiB | 3.2 GiB |
+  | Intel Arc (binding 1 GiB − 4, allocation 4 GiB − 64 KiB) | 512 MiB | 8 | 4 GiB | 3.2 GiB |
+  | Low-end profile (512 MiB budget, binding ≥ 1 GiB) | 1 GiB | 1 | 1 GiB | 409.6 MiB |
+  | Old 128 MiB binding (binding room for 32 pages) | 128 MiB | 32 | 4 GiB | 3.2 GiB |
+
+  `max_buffer_size` caps one page and each unpaged buffer, not the sum of pages: AMD gets four
+  1 GiB pages, not 2 GiB of scene. The low-end profile's one 1 GiB page leaves address room for the
+  rings' ~2× reserve past its 409.6 MiB gate. Where the profile knows the card's VRAM,
+  `Profile::scene_budget` also caps the budget at the research's section 11 arithmetic: half of
+  VRAM less the Windows/driver share (512 MiB on a 4 GB card, 1 GiB above) and the non-scene
+  buffers (1.1 GiB compute, 1.9 GiB hardware), held between the 512 MiB floor and 4 GiB ceiling.
+  A 4 GB 8-thread hardware card gets 842 MiB (674 MiB after growth reserve), a 4 GB compute card
+  1.2 GiB (floored to 512 MiB only at or under 4 threads); the adapter's own VRAM is still not
+  read (`video_memory: None` on the default profile), so that cap applies when a flag or the
+  environment gives it.
+
+- **Memory on this box.** `client --profile low-end bench --short --no-convergence` on lavapipe
+  (binding 128 MiB): "the Planet takes **2.2 MiB** of GPU memory" before and **2.2 MiB** after.
+  The `--streaming --real-time --short` low-end smoke run on the test Planet reported
+  `scene_used_peak_mib` **2.85 MiB**, `scene_reserved_mib` **5.58 MiB**,
+  `scene_gpu_peak_growth_mib` **8.4 MiB** and `scene_gpu_peak_rebuild_mib` **11.4 MiB**, holes 0.
+  A ring scene's pages are allocated at the device page size, so a page that fills is followed by
+  a new page with no old page copied; a flat scene (the patch bench and its tests) allocates pages
+  to the scene's reserved extent, so small scenes keep their small buffers, and a page whose
+  reserve grows before it is full grows and copies only itself (`SceneBuffers::ensure_pages`). A
+  ring rebuild reuses the fixed-size page buffers and writes the new words into them, so it does
+  not hold two sets of pages. On the 4090 the full-size 491 MiB scene's 1 GiB page replaces the old
+  ~971 MiB reserved single buffer; the streaming run's `scene_used_peak_mib` and
+  `scene_gpu_peak_growth_mib` are the orchestrator's figures.
+
+- **GPU cost of the page read.** Measured on lavapipe with a `ScenePaging` whose only difference
+  is the declared page count, on the reference-golden patch view at 96×54 (release):
+  **1 page (the direct `bricks_0[at]` read, as `main`): median 17.4 ms** over 6 frames (14.4 to
+  21.8); **4 pages: median 12.0 ms** (11.4 to 12.0); both images had the same hash. The difference
+  is software-driver noise on a shared box, not a slowdown from paging. No GPU timing was run
+  here: the 4090's `needs-benchmark` run decides the hot-loop cost, and if it shows the page
+  branch, the next step is one compare for page 0 before the chain (already first) or recompiling
+  the shader for fewer declared pages when a page is added.
+
+- **Per-thread CPU samples.** `client bench --streaming --real-time --short --size 1x1 --runs 1
+  --no-convergence` under `BHAYANAK_PROFILE=low-end` (pinned to 4 CPUs), sampled from
+  `/proc/PID/task/*/stat` every 100 ms. Before (`origin/main`) and after (this branch): wall 118.9
+  s vs 124.5 s, process worker CPU 310.97 s vs 327.00 s, `scene` thread CPU 7.09 s vs 8.46 s,
+  `ring loader 0`/`1` CPU 5.28/5.31 s vs 6.41/6.45 s, llvmpipe threads 0.68–0.72 s each both.
+  The scene and loader threads moved by the same ~19–21% (shared-box drift); the scene share of
+  process CPU is 2.3% vs 2.6%. The new per-round work is one device-cap check; the rare
+  `recover_size_limit` path is not hit in this smoke run. `scene_thread` reports pack 239 ms
+  (arrive 158 ms) and coarse 72 ms on the branch.
+
+- **No new serial hot path.** The page layout is computed once per device; the scene packer's extra
+  check is one division and a copy only when a record would cross a page boundary. The packing is
+  the same at 1, 4 and all threads: the goldens and determinism hashes pass unchanged.
+
+- **Tests.** `crates/render/tests/paging.rs`: the flat 1024-word 4-page scene is bit-identical to
+  one page on compute and the Reference, and on the hardware backend where it runs; a scene that
+  needs more pages than it has is a hard `Err` (not cut off); the multi-page streaming ring test
+  streams 256 bricks through two 4096-word pages, adds the second page mid-stream, checks the GPU
+  made that page once, checks `holes = 0` at every update, steps the camera out and back so one
+  uploaded copy crosses the page boundary (the tracer splits it at the page), and compares the
+  compute render, Reference and the hardware box pass with the same ring scene at the default
+  layout (`crates/render/src/scene/rings.rs` checks pack and `rebuild_after_limit` return
+  `BufferLimit` over the limit). `crates/render/src/paging.rs`: floor/ceiling, 4090-class 4×1 GiB,
+  Arc 8×512 MiB, AMD 4×1 GiB, low-end one 1 GiB page with room for the reserve, binding-room cap,
+  VRAM floor/ceiling, and the `BHAYANAK_BRICK_PAGE_MIB` override (power-of-two MiB the device can
+  bind, else warned and ignored). `bins/client/src/streaming_tests.rs`: the device-cap test
+  asserts the tight budget and holes = 0, and a new test forces `recover_size_limit` from a
+  `BufferLimit` with a budget above the scene and asserts coarsening, no fail, holes = 0 and
+  `bricks.len() <= bricks_words`.
+
+- **Not cheap, on the follow-up list (owner decides):**
+  - **A page grow copies the page.** A flat scene page whose reserved extent grows beyond its
+    current capacity copies that one page on the GPU (up to its device page size; ring pages add
+    a new fixed page without copying, and a ring rebuild reuses its pages). On the test Planet the
+    short run's `scene_gpu_peak_growth_mib` was 8.4 MiB; the 4090's `scene_gpu_peak_growth_mib`
+    measures it at full size.
+  - **The adapter's VRAM is still not read**, so the 4 GB card cap only applies when a flag or the
+    environment gives `video_memory`; the default profile's budget stays the 4 GiB ceiling until
+    follow-up 4 of the hardware research.
+  - **The 4090's pass times, streaming peaks and the run past 2 GiB** are not measured here
+    (lavapipe, no GPU): the orchestrator's report answers the acceptance. The past-2-GiB command is
+    `client.exe bench --streaming --real-time --bias 0.7 --no-fail`, and `scene_reserved_mib` >
+    2048 is the line showing the old 2 GiB wall is gone.
+
+## Bounce reach (#406)
+
+- **Follow-ups, not cheap:** a runtime rung on the cloud controller's ladder so a small GPU on a
+  big-CPU machine lowers the reach when its `gi` pass is over budget: today the tier keys on the
+  CPU's `MachineClass` and whether the active backend is the hardware ray-query one (the compute
+  tracer is the 820 m floor), and `window.rs` rebuilds do not lower it at runtime. The 1.6 km,
+  6.6 km and 13 km costs on the 4090 and the `far_landscape` FLIP error against the Reference are
+  not measured here: `client bench --gi-reach` and `client lookdev --gi-reach` run them, and the
+  report's `machine.gi_reach` records the reach that ran; the ADR's 1.42 and 2.73 ms at 3.3 km are
+  projected until that run replaces them.
 
 
 ## The Spawn (#296)
@@ -1271,6 +1434,19 @@ The Spawn search runs in the world map's build, on the machine's threads (`plane
 - **Not cheap, on the follow-up list (we decide):** `best_view` checks its ~1.5 million range targets for every candidate, and the target list is rebuilt by scanning every texel for each scoring stage and held as 1.5 million directions (about 60 MiB); a per-face spatial index would cut both the per-candidate checks and the list's memory, and a smaller rank+texel target (with the direction computed only for targets within 30 km) would shrink the build's memory and scan time too. The stage's 0.66 to 0.70 s is about 3% of the build and the memory is under the build's 943 MiB peak, so it does not block.
 - **The test Planet's sizing check:** #296's Spawn moves the test Planet into a rougher valley and it measures 4.613 bricks per `d0` squared, over `BRICKS_PER_D0_SQUARED` 3.25 times `HEADROOM` (4.06). The production constant stays 3.25 for the 320 km Planet; the test Planet's check uses its own `TEST_PLANET_BRICKS_PER_D0_SQUARED` (4.0) until the full-size run measures it (`needs-stream-bench`, low-end run).
 - **The generator's cost** moved with the Spawn (`gen_cost --stride 8 --runs 3`, one thread, back to back with `origin/main` at the pre-Spawn base, load 4 to 5, medians): the old spawn ring (face 1 [1849, 61], 36.5 m, rough 59) **2 051 885 bricks, 6.29 µs a brick**; the new one (face 5 [1181, 2012], 229.2 m, rough 131) **2 262 598 bricks, 11.38 µs a brick** (+10.3% bricks, +5.09 µs a brick, the higher rougher ground of the new site). Against the version 8 baseline of 3.28 µs the new ring adds 8.1 µs, inside #247's 25–35 µs. Recorded, not gating (visuals first).
+## Upscaler history and the ghosting measure (#399)
+
+What it costs, and what is not cheap. The ghosting fix measured on the dev box's lavapipe and the synthetic two-path motion probe (160×90 output, 80×45 traced: `close_object_sweep` and `strafe_past_trunk`, 12 moving frames against 32 settled frames each); nothing here is a 4090 number (the benchmark job records `passes[upscale]`, `motion`, `wall_s` and the frame pairs).
+
+- **GPU memory:** two `R32Float` history-depth textures at the output resolution, ping-ponged with the history: 4 bytes an output pixel each, **8 bytes an output pixel** — 7.4 MiB at 1280×720, 16.6 MiB at 1920×1080, 29.5 MiB at 2560×1440, **63.3 MiB at 3840×2160** (66.4 MB). They are render targets, not part of the scene's memory.
+- **GPU, `upscale` pass:** a still camera only writes the current depth (one 4-byte store a pixel), with the original colour path bit-identical (still and panning golden MSE unchanged). A translating camera, or a turn over 1 output pixel a frame, reads the **5×5 history-depth footprint** around the reprojected pixel — 25 `R32Float` loads, 100 bytes a pixel — for the range test and the per-texel plane match (the footprint covers Catmull-Rom's 4×4 colour taps and the jittered sample either side), plus the footprint's forward-depth write (one 4-byte store) and the plane/range arithmetic. That is 104 bytes read and written an output pixel on moving frames: 383 MB a frame at 1440p (55 GB/s at 144 fps) and 863 MB at 4K (104 GB/s at 120 fps), a few percent of the 4090's bandwidth and about 13 GB/s (under 7% of a GTX 1650's) at 1080p 60 Hz — not measured on the 4090; `passes[upscale]` reports it. The shader is shared by the hardware and compute backends. The missing per-object motion vectors remain.
+- **Motion measure cost (full phase only):** the synthetic scene now has a textured 130×81-brick far wall as well as the close trees (cheap), but there are **two paths**, each 16 warm-up + 12 moving + 12×32 settled frames at the report's output resolution (2560×1440 by default): 824 frames of Primary in the full convergence phase, about twice the first PR's one path. `--short` skips it. The 4090's `wall_s` will say what it adds.
+- **Follow-ups (not cheap / owner decides):**
+  - **Pack the history depth** with the history or store it at half precision: an `R16Float` would halve the memory, but half overflows past 65 504 Voxels (3.3 km), so it needs `1/z` or a log encoding (relative precision about 0.05% is plenty against the 2% tolerance); not done.
+  - **Cut the 25 depth loads** if `passes[upscale]` moves: a 3×3 range plus the 4×4 colour footprint's plane taps, or an R16 packed texture, are the candidates; the 5×5 footprint is what brackets the subpixel jitter on a grazing slope.
+  - **The motion score's settled references are 32 frames per moving frame per path** (768 settled frames at 1440p for both paths): a shared settle or a coarser settle could cut it, at the cost of matching the still-view settling definition.
+  - **The upscaler still has no per-object motion vectors** (spec/TAAU): camera reprojection only; the fix rejects changed surfaces and speeds the history down, not animated Voxels (the Plant sway, #152/#51, would need motion vectors).
+
 ## Rivers at the junctions and the cliff test (#389, #334 items 1 and 2)
 
 What the river junction cap and the slope-limited skirts cost. The final code holds a channel `r`'s floor cap against each other channel `q`'s higher water across `q`'s true half-width (`raw_half`; `near` eases outside it over `max(0.4 * drop, 2) m` at a slope under 5), keeps the cap held across that half-width while the level gap exceeds the junction-wall limit and eases it out over 30% of the drop beyond it, and eases the remaining cap inside `r`'s own half-width over only the inner 36% (`smoothstep(0, 0.36 hw, s)`), so a lower bed keeps its depth away from a fall; away from a fall channels within the 0.5 m junction-wall limit are not capped. It takes the higher channel's water surface at overlaps (no blend), keeps the near-sea levee fade at `smoothstep(0.3, 0.5, w)` so mouth junctions stay within the wall cap, and splits `rise` (cut and fade only above water) from `levee_rise` (the levee's lift). A shared-node fall compares `level_at(t)` at each edge's nearest point (`meet_fall_strength`), and the fall strength ramps to zero over `0.5 * fall_span` of the distance to the `3 hw + 10 m` range edge, so the cap cannot step at the range boundary. At a junction step of 2 m or less a dry lip gets a thin wet film (ground lowered 0.03 or 0.25 m by dry depth, surface 0.12 m over it), so the river continues and only a real >2 m fall leaves a dry ledge. A point in a channel's half-width where two channels within that range differ by more than the 0.5 m wall limit is treated as a fall (`edges_overlap_in_fall`), since the cap may let the junction go dry; those fall flags stay on the side table (wet points 1.65 M against main's 0.80 M), intended for #370's curtain. The cut's core also widens with `r.rise + lift.max(0)`, the material lifted here by any levee, so a lower channel cutting through a perched levee stays under the slope limit (the `face 1, texel 140, 243` secondary cliff). The fall and deep checks no longer excuse `by_fall`; at a fall the tests require the water to step down with the ground rather than stand up over the lower channel. The Biome-border continuity test no longer skips water walks (`steepest 7.62 over 1126 borders, 7.21 inside Biomes`). The river cliff test passes **12 295 profiles: 0 cliffs, 0 steps, 0 walls, 0 deep** (274 lake profiles: 0, 0, 0); the centreline test passes **615 edges / 321 801 samples, 330 dry (all at real >2 m falls), 0 dry away from a fall, 0 shallow away from a fall**, and the dry-lip test has **0 dry under 2 m and 0 dry across the full width** (round 4: 496 dry, 155 under-2 m runs, 39 full-width); the continuity test passes **312 690 pairs, 314 seams, 0 small downward ledges**; the junction-wall test passes with **238** away-from-fall junction walls of `[53, 70, 115, 0]` against main's **1 983** `[1 483, 377, 123, 0]` (old head `42cb2d0f`: **5 806**, `[3 198, 2 271, 337, 0]`, 4 246 new walls at 749 nodes), and the exposed-face gate (away from real >2 m falls) passes with **391** `[207, 70, 114, 0]` against the previous head's 395 and main's 1 688. On the grid's 0.5 m ground steps, >2.25 m falls from main's 9 960 to 475, and the worst step is 4.10 m against main's 4.42 m (old head 7.55 m). The secondary `(140, 243)` climb is 1 136.8 → 1 152.0 m over 5.5 m (slope 2.8; main's probe 5.5), not the old 1 136 → 1 157 m over 1.5 m. The water side table's sampled river bricks are **20 621 entries of 540 230** on this head, the same as main's 20 621 (`55810370` had 14 491; `42cb2d0f` had 20 829); the pinned side-table hash changed from `0xcfd28b1f41d13302` to `0x7937fb8049d2ae11` (main `0xa681391b8a7a34ae`).
@@ -1376,3 +1552,16 @@ other worktrees running, load 25 to 35 unless said); the 4090's runs are the orc
     profiles at 100 km, both profiles at 200 km with prebuilt maps, cold `client map-build` at both
     radii and profiles, the look-dev sheet at 100 km beside main's 320 km sheet, orbit shots at 50
     and 200 km, and recorded `gen_cost`, cloud cases, soft misses, settle and spawn ring.
+
+## Coarse smooth normals (#433)
+
+What it costs, and what is not cheap. Nothing here is measured on a GPU that is not lavapipe; the 4090's `passes[normals]`, `passes[reference]` and `passes[shade]` (and the compute tracer's `--profile low-end` frame time) are the benchmark job's (`needs-benchmark`).
+
+- **GPU, `normals` pass, per hit:** the same 5 x 5 x 5 window (125 occupancy samples, one weighted sum) is now read at the hit's own level through `solid_at_drawn`. A sample in the hit's level's listed brick is unchanged (one mask read). A sample in an unlisted brick of that level is classified once for the brick: a coarser level that holds the brick whole is looked up (any coarser level, up to the scene's top, because streaming leaves bricks whole until their children are resident and the horizon cap leaves them whole too; only the box/hole tests of the levels between are paid), and whether any finer level can reach the brick is tested against the level boxes once; the per-sample finer loop then only checks levels whose boxes could contain the sample. `fine` and `coarse` caches are separate, so moving between a finer and a coarser candidate no longer resets the cache. An adjacent finer neighbour (L - 1) is read by the coarse half-solid rule (the 8 children, 4 or more solid); a deeper finer neighbour at the sample's centre. A coarse level's window is not smaller than a near one. The research note's estimate was +0.3 to 1.0 ms at 1440p for the 125 reads; the border check adds the per-brick classification and the box/hole tests/probes above. No hardware GPU was available here.
+- **Measured on this box (software llvmpipe, not a GPU; `client bench --short --no-convergence --no-fail`, 160 x 90 patch scene, pass mean over 6 frames, alternating main and this branch under a shared box at load ~37, so the spread is large):** default profile (`12` threads): main `passes[normals]` median **27.7 ms** (range 22.7 to 35.9, 5 runs), branch median **46.5 ms** (range 20.8 to 55.9, 5 runs); `--profile low-end` (4 threads pinned): main median **23.8 ms** (range 19.3 to 29.1, 3 runs), branch median **25.8 ms** (range 22.3 to 37.9, 3 runs). The short patch is one level and its absolute timings mean nothing; they show the 125-read pass is not free on the software tracer, so the 4090 run must read `passes[normals]` (and the compute tracer's low-end frame time). The per-brick answer and separate finer/coarser caches above are already in this branch; the 3 x 3 x 3 window at coarse levels is the next cut if the 4090's `normals` is dear.
+- **No new pass, binding, texture or GPU memory (0 MiB):** the G-buffer's unused fourth word carries the hit's level (`primary.wgsl` writes it, `shade.wgsl` reads it); `Hit.level` is in `trace.wgsl` and the CPU `reference.rs`, and the probe returns it (agreement tests now compare it too).
+- **Determinism:** no new threads, ordering, RNG or atomics: the same integer window and level lookup every run. Probe/trace agreement and the tests hold at 1, 4 and all threads; the determinism hashes are unchanged.
+- **Follow-ups (not cheap), with what is known:**
+  - Measure `passes[normals]` and the Reference's `reference` on the 4090. If the pass is dear, a 3 x 3 x 3 window at coarse levels (27 samples against 125) is the first thing to give up, then re-check the slope angle in the look-dev sheets.
+  - If the per-brick level classification shows in the profile, cache the drawn level for every hit-level brick the 5 x 5 x 5 window touches (the current `SampleBrick` keeps the last brick's answer, so revisiting a brick across a window row classifies it again), or store per-level outer radii so the coarser scan is skipped by distance; not measured on a GPU here.
+  - The border rule reads the neighbour's own level; falling back to the face normal near a border would save the lookups but leaves a flat-shaded ring at every LOD boundary.

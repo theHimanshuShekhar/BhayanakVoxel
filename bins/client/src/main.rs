@@ -6,6 +6,7 @@ mod dig;
 mod editor;
 mod fly;
 mod ghost;
+pub(crate) mod gi_reach;
 mod growth;
 mod loader;
 mod mapbuild;
@@ -1518,7 +1519,7 @@ impl App {
                     .with_guard_hold(loaded.camera.position, GUARD_REACH)
                     .with_loader(loaded.loader);
                 if let Some(renderer) = &self.renderer {
-                    world.set_buffer_limit(renderer.buffer_limit_words());
+                    world.set_scene_paging(renderer.scene_paging());
                 }
                 world.spawn(spawn_point)?;
                 // The sky is fitted to the Spawn (#339): its hemisphere's calendar and its golden
@@ -2548,6 +2549,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
             return Ok(ExitCode::FAILURE);
         }
     };
+    // `--gi-reach` pins Primary's bounce reach for any command (#406). Subcommands also parse it
+    // themselves for their own tests and direct use.
+    let (args, gi_reach) = gi_reach::take(args)?;
+    render::set_process_gi_reach(gi_reach);
     // A constrained profile holds the whole process to its threads' processors, so that the frame
     // thread, the scene thread, the simulation and the driver's threads share them too.
     let pinning = machine::pin_to_profile();

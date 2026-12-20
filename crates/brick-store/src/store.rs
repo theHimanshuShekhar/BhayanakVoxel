@@ -59,6 +59,10 @@ pub struct BrickStore {
     /// The cells of a Guard that is not held yet (see [`Self::defer_guard`]): bricks of the top
     /// level of the pyramid, each the root of the bricks of the Guard's levels under it.
     guard_pending: HashSet<BrickCoord>,
+    /// Units whose children [`Self::evict_children`] took since [`Self::take_evicted`] was last
+    /// called, in the order they were taken: what a scene drains to keep its hole count exact
+    /// without every caller having to tell it.
+    evicted_units: Vec<(usize, BrickCoord)>,
 }
 
 /// How much a store that streams may hold, counted as [`BrickStore::streamed_len`] does. Eviction
@@ -1076,7 +1080,15 @@ impl BrickStore {
         let s = self.streaming.as_mut().expect("it was streaming");
         s.resident.remove(&(level, coord));
         s.evicted += removed as u64;
+        self.evicted_units.push((level, coord));
         Some(removed)
+    }
+
+    /// The units whose children [`Self::evict_children`] has taken since this was last called,
+    /// in the order they were taken, and forgets them. Small: a few entries between eviction and
+    /// the next scene publish.
+    pub fn take_evicted(&mut self) -> Vec<(usize, BrickCoord)> {
+        std::mem::take(&mut self.evicted_units)
     }
 
     /// Holds the bricks of `bricks` as the bricks under the brick at `coord` of `level` (at least
