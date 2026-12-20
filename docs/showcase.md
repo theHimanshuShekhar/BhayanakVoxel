@@ -84,6 +84,7 @@ client.exe lookdev --out sites-out --shots lookdev-sites.toml
 - `--look BEARING[,PITCH]`: default north, level under 300 m, 25° down above.
 - `--sun DEGREES`: the sun's elevation (default 60, the tour's noon).
 - `--shots FILE`: a list of `[[shot]]` with `name`, `at` and `look` as above, and optionally `sun` and `haze`. `--at` and `--shots` may be mixed; each place is a shot. The usual `--size`, `--spp` and `--out` of `lookdev` apply (1280×720, 64 spp on the 4090).
+- `--d0-shift LEVELS`: test-only (0 to 10, default 0), divides the bands' `d0` by `2^LEVELS`, drawing every level that many levels coarser: the fill's coarse look in a look-dev image (#433).
 
 It writes, as the tour does, `NN-name/primary-settled.png` and `reference.png` for each shot and `shots.png`, the contact sheet. `lookdev-sites.toml` is three sites of the kinds that #294's goldens name, **found on the client's own map** (`record_the_showcase_sites`, an ignored test of `bench/lookdev/tour/sites.rs`; `the_recorded_sites_are_land_of_the_kind_they_name` holds them to it): a Biome border with another Biome within 150 m, the steepest face of the land (a slope over 30° on the Planet's own ground, 40 m run) and the highest summit (no point within 500 m higher), each at eye height and from 500 m. (The golden bricks themselves are of the golden test's seed and were open sea here; the file once held them.)
 

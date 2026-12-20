@@ -130,8 +130,8 @@ fn box_main(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: 
         if (entry & SOLID_FLAG) == 0u {
             // The tight box that the scene packed into the brick's header (scene.rs, `pack_header`),
             // so that this backend and the compute walk enter the brick through the same one.
-            lo = vec3<u32>(header_box_low(bricks[entry + 16u]));
-            hi = vec3<u32>(header_box_high(bricks[entry + 16u]));
+            lo = vec3<u32>(header_box_low(brick_word(entry + 16u)));
+            hi = vec3<u32>(header_box_high(brick_word(entry + 16u)));
         }
         let brick = corner + vec3<u32>(bit & 7u, (bit >> 3u) & 7u, bit >> 6u);
         let at = brick * 8u;
