@@ -1787,12 +1787,12 @@ pub(super) mod tests {
         // at a fifth of the height (a 1.5 km peak, on a seed that has some: the landform model's
         // crystal country (#290) is high ground, and only so squashed, on a few seeds, does any
         // of it lie lit within 2 m of the sea; with the relief drama of #383 (the default preset,
-        // `strong`) seed + 292 squashed to 1200 m has 7 such texels (#417 moved the relief and
+        // `strong`) seed + 345 squashed to 1200 m has 5 such texels (it had 7 at + 292 until the erosion's receivers were jittered (#417); #417 moved the relief and
         // the map's thresholds; at 1500 m it had 1, at 1000 m 6; the seeds moved with the map,
         // and with the gradient-noise detail of #295 it was + 139).
         let squashed = Planet::new(
             WorldMap::with_radius(
-                planet().map().seed() + 292,
+                planet().map().seed() + 345,
                 planet().map().size(),
                 planet().map().radius(),
             )

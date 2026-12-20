@@ -545,5 +545,5 @@ mod tests {
     /// (#389, #334) moved the river's ground and junction water, so the entries of the bricks
     /// near them changed; the reused junction cap and fall edges of the round-3 review moved
     /// them again.
-    const PINNED_ENTRY_HASH: u64 = 0x3f35_4f81_0eb5_7260;
+    const PINNED_ENTRY_HASH: u64 = 0xb2a1_47ad_a616_de27;
 }

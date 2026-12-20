@@ -1746,12 +1746,14 @@ name = "planet-gen"
 version = "0.1.0"
 dependencies = [
  "brick-store",
+ "libc",
  "machine",
  "materials",
  "memmap2",
  "png",
  "serde",
  "toml",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

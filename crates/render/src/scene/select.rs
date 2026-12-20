@@ -1008,6 +1008,14 @@ impl Selection {
             .is_some_and(|n| n.state == State::Whole && n.draws)
     }
 
+    /// Whether the brick at `coord` of `level` is held whole, drawn or air (an air brick is
+    /// not drawn, but it stands in for what is under it all the same).
+    pub fn is_whole(&self, level: usize, coord: BrickCoord) -> bool {
+        self.nodes
+            .get(&(level, coord))
+            .is_some_and(|n| n.state == State::Whole)
+    }
+
     /// Whether the brick at `coord` of `level` is split into the bricks under it, which are then
     /// in use: they, and so what is resident under it, are not to be evicted.
     pub fn splits(&self, level: usize, coord: BrickCoord) -> bool {

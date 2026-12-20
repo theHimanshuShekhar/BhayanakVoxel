@@ -277,12 +277,17 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
             // The water ends against a bank: the ground where it stops is not far under it, above
             // the sea, which fills what is under it. At a channel junction its surface is capped
             // at half a metre (#334); elsewhere a ledge is 4 m at most.
-            let ledge = if lakes || lake_now || llake || junction || ljunction {
+            let ledge: f64 = if lakes || lake_now || llake || junction || ljunction {
                 0.5
             } else {
                 4.0
             };
-            for (a, b, ground) in [(lw, w, g), (w, lw, lg)] {
+            // The ground that the wall is measured from is the higher of the two samples (the
+            // wet one's and the dry one's): on a bank steeper than 1 (over a quarter of a metre
+            // the ground rises more than that) the dry sample is lower by the bank's own drop,
+            // which the cliff checks above bound (a slope of at most 5), and not water.
+            let bank = g.max(lg);
+            for (a, b, ground) in [(lw, w, bank), (w, lw, bank)] {
                 let wall = (a - ground.max(0.0)) / VPM;
                 if a > 0.0 && b == f64::NEG_INFINITY && wall > ledge {
                     walk.walls += 1;

@@ -1,76 +1,61 @@
-//! Measures how long `Planet::coarse_brick` takes to generate every coarse brick of the whole
-//! Planet, level by level from the top, on all cores: the target is the whole Planet's coarse
-//! levels within about 5 seconds of zooming out to orbit.
+//! Measures the CPU time of `Planet::coarse_brick` per mip level, on one core, in a block of
+//! bricks around the spawn of the 40 km test Planet (the loader's fill spends most of its time
+//! at the coarse levels).
 //!
-//! `cargo run --release -p planet-gen --example coarse_throughput -- [LOWEST] [SIZE] [SEED]`
-//!
-//! LOWEST is the finest level timed (default 8), SIZE the texels along a face of the world map
-//! (default 2048, the real Planet). Every brick of the box that holds the Planet is generated,
-//! the sky and the interior included, as the renderer's rings read them; a level takes about
-//! four times as long as the one above it, from the ground, and eight times for the box.
+//! `cargo run --release -p planet-gen --example coarse_throughput -- [SEED]`
 
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brick_store::{BRICK_SIZE, BrickCoord};
 use planet_gen::planet::Planet;
-use planet_gen::world_map::WorldMap;
+use planet_gen::world_map::{TEST_RADIUS, WorldMap};
 
-/// The coarsest level worth generating: one Voxel there is wider than the Planet.
-const TOP: usize = 19;
+/// This thread's CPU time so far.
+fn cpu_now() -> Duration {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `t` is a valid timespec.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let lowest: usize = args.next().map_or(8, |s| s.parse().expect("LOWEST"));
-    let size = args.next().map_or(2048, |s| s.parse().expect("SIZE"));
-    let seed = args
-        .next()
+    let seed = std::env::args()
+        .nth(1)
         .map_or(0xB4A7_A9AC, |s| s.parse().expect("SEED"));
-    let started = Instant::now();
-    let planet = Planet::new(WorldMap::generate(seed, size));
-    let threads = machine::threads();
-    println!(
-        "world map of {size} texels generated in {:.1?}; {threads} threads",
-        started.elapsed()
-    );
-    println!("level  bricks in the box   not air      mixed       time   from the top");
+    let planet = Planet::new(WorldMap::with_radius(seed, 256, TEST_RADIUS));
+    let spawn = planet.spawn();
     let mut total = Duration::ZERO;
-    for level in (lowest..=TOP).rev() {
-        // Bricks from -extent to extent - 1 along each axis hold every Voxel within the Planet.
-        let width = i64::from(BRICK_SIZE) << level;
-        let extent = i32::try_from((i64::from(planet.max_radius()) + width - 1) / width).unwrap();
-        let (not_air, mixed) = (AtomicU64::new(0), AtomicU64::new(0));
-        let next_x = AtomicI32::new(-extent);
-        let started = Instant::now();
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(|| {
-                    loop {
-                        let x = next_x.fetch_add(1, Ordering::Relaxed);
-                        if x >= extent {
-                            return;
-                        }
-                        let (mut some, mut many) = (0, 0);
-                        for y in -extent..extent {
-                            for z in -extent..extent {
-                                let brick = planet.coarse_brick(level, BrickCoord([x, y, z]));
-                                some += u64::from(!brick.is_air());
-                                many += u64::from(!brick.is_uniform());
-                            }
-                        }
-                        not_air.fetch_add(some, Ordering::Relaxed);
-                        mixed.fetch_add(many, Ordering::Relaxed);
-                    }
-                });
+    for level in 0..=13usize {
+        let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+        let centre = spawn.map(|c| (c / width).floor() as i32);
+        let reach = 12;
+        let (mut bricks, mut time) = (0u64, Duration::ZERO);
+        let mut solid = 0u64;
+        for dx in -reach..=reach {
+            for dy in -reach..=reach {
+                for dz in -reach..=reach {
+                    let coord = BrickCoord([centre[0] + dx, centre[1] + dy, centre[2] + dz]);
+                    let t = cpu_now();
+                    let brick = if level == 0 {
+                        planet.brick(coord)
+                    } else {
+                        planet.coarse_brick(level, coord)
+                    };
+                    time += cpu_now() - t;
+                    bricks += 1;
+                    solid += u64::from(!brick.is_uniform());
+                }
             }
-        });
-        let took = started.elapsed();
-        total += took;
+        }
+        total += time;
         println!(
-            "{level:>5}  {:>17}  {:>8}  {:>9}  {took:>9.2?}  {total:>9.2?}",
-            (2 * u64::from(extent.unsigned_abs())).pow(3),
-            not_air.into_inner(),
-            mixed.into_inner(),
+            "level {level:>2}: {bricks:>7} bricks, {solid:>6} mixed, {:>8.1} us each, {:>7.2?} total",
+            time.as_secs_f64() * 1e6 / bricks as f64,
+            time
         );
     }
+    println!("all levels {total:.2?}");
 }

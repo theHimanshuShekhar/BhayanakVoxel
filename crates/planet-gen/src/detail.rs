@@ -35,9 +35,9 @@ use brick_store::VOXELS_PER_METRE;
 use crate::Corners;
 use crate::detail::ridged::Ridged;
 use crate::noise::{
-    Expansion, GRADIENT_BOUND, GradientCache, HESSIAN_BOUND, Linear, VALUE_BOUND,
-    centre_gradient_hessian, centre_plus_gradient, gradient_d, lattice_expansion, lattice_gradient,
-    lattice_linear, lattice_range, lattice_taylor,
+    GRADIENT_BOUND, GradientCache, HESSIAN_BOUND, Linear, VALUE_BOUND, centre_gradient_hessian,
+    centre_plus_gradient, gradient_d, lattice_gradient, lattice_linear, lattice_range,
+    lattice_taylor,
 };
 use crate::rivers::Near;
 use crate::world_map::{FieldRange, Fields, VOXELS_PER_POINT, WorldMap};
@@ -570,47 +570,30 @@ impl Detail {
         let (mut sum_lo, mut sum_hi) = (0.0, 0.0);
         let mut joint = Joint::default();
         // A brick's box, a few points wide: the shortcuts below are for it. A wide box (a ring's,
-        // hundreds of points) has the ranges, which are tighter there (the remainder of the
-        // expansion and the linear form's grows with the square of the box, the ranges' by less).
+        // hundreds of points) has the ranges, which are tighter there (the linear form's remainder
+        // grows with the square of the box, the ranges' by less).
         let small = (0..3).all(|a| high[a] - low[a] <= SMALL_BOX);
         for (k, o) in OCTAVES.into_iter().enumerate() {
             if !has(o, size) {
                 continue;
             }
             let seed = salt(self.seed, k);
-            // A box in one cell of an octave of big cells is a small share of it: its noise is its
-            // value and gradient at the centre and a small remainder, one evaluation, which the
-            // sum over the octaves adds up exactly; the ranges below are two to ten times its own
-            // variation and cost two passes of interval arithmetic. The expansion is off since
-            // #417 (`EXPAND_FROM` is above every octave's cell): on the 4096-texel map it made
-            // the brick's ground bounds 6.20 Voxels loose in all (4.92 with none), over the
-            // bounds test's 6.0, and more bricks had to be worked out Voxel by Voxel near rivers.
-            let expansion = if o.cell >= EXPAND_FROM && small {
-                with_kept(k, |cache| lattice_expansion(seed, low, high, o.cell, cache))
-            } else {
-                None
-            };
             // A plain octave in one cell has its linear form for the joint, whose own bounds
             // (the value at the centre and the gradient's greatest times the half-extents) are
             // the octave's, so the range of its blend (a pass of interval arithmetic more) is
             // not made: the joint is the bound that counts.
             let mut linear = None;
-            let (n_lo, n_hi) = match &expansion {
-                Some(expansion) => {
-                    let (lo, hi) = expansion.bounds();
-                    ((lo * UNIT).max(-LIFT), (hi * UNIT).min(LIFT))
-                }
-                None if !o.ridged && small => {
-                    linear = with_kept(k, |cache| lattice_linear(seed, low, high, o.cell, cache));
-                    match &linear {
-                        Some(linear) => {
-                            let (lo, hi) = linear.bounds();
-                            ((lo * UNIT).max(-LIFT), (hi * UNIT).min(LIFT))
-                        }
-                        None => noise_range(seed, k, low, high, o.cell),
+            let (n_lo, n_hi) = if !o.ridged && small {
+                linear = with_kept(k, |cache| lattice_linear(seed, low, high, o.cell, cache));
+                match &linear {
+                    Some(linear) => {
+                        let (lo, hi) = linear.bounds();
+                        ((lo * UNIT).max(-LIFT), (hi * UNIT).min(LIFT))
                     }
+                    None => noise_range(seed, k, low, high, o.cell),
                 }
-                None => noise_range(seed, k, low, high, o.cell),
+            } else {
+                noise_range(seed, k, low, high, o.cell)
             };
             let (s_lo, s_hi) = shape_bounds(o, n_lo, n_hi);
             sum_lo += amplitude(o) * s_lo;
@@ -626,11 +609,8 @@ impl Detail {
                 None
             };
             let scale = amplitude(o) * UNIT;
-            match (slope, expansion) {
-                (Some(slope), Some(expansion)) => {
-                    joint.add_expansion(scale, slope, o.ridged, &expansion)
-                }
-                (Some(slope), None) => {
+            match slope {
+                Some(slope) => {
                     let linear = linear.or_else(|| {
                         with_kept(k, |cache| lattice_linear(seed, low, high, o.cell, cache))
                     });
@@ -642,7 +622,7 @@ impl Detail {
                         }
                     }
                 }
-                (None, _) => {
+                None => {
                     joint.other.0 += amplitude(o) * s_lo;
                     joint.other.1 += amplitude(o) * s_hi;
                 }
@@ -675,8 +655,6 @@ struct Joint {
     /// Per axis, the range of the sum of `c ∂ₐ n`.
     gradient: [(f64, f64); 3],
     half: [f64; 3],
-    /// The sum of the expansions' remainders (times the octaves' scales).
-    remainder: f64,
     /// The bounds of the octaves that are not in it, summed.
     other: (f64, f64),
 }
@@ -700,24 +678,6 @@ impl Joint {
         self.half = linear.half;
     }
 
-    /// [`Joint::add`] for an octave whose noise over the box is the expansion `expansion`: its
-    /// gradient is exact, and its remainder is added to the margin.
-    fn add_expansion(&mut self, scale: f64, slope: f64, folded: bool, expansion: &Expansion) {
-        let c = scale * slope;
-        self.any = true;
-        self.centre += c * expansion.value;
-        self.size += (c * expansion.value).abs();
-        if folded {
-            self.centre -= scale / UNIT;
-        }
-        for a in 0..3 {
-            let x = c * expansion.gradient[a];
-            self.gradient[a] = (self.gradient[a].0 + x, self.gradient[a].1 + x);
-        }
-        self.remainder += c.abs() * expansion.remainder;
-        self.half = expansion.half;
-    }
-
     fn bounds(&self) -> (f64, f64) {
         if !self.any {
             return (f64::NEG_INFINITY, f64::INFINITY);
@@ -726,7 +686,6 @@ impl Joint {
             .map(|a| self.gradient[a].0.abs().max(self.gradient[a].1.abs()) * self.half[a])
             .sum::<f64>()
             * (1.0 + 1e-9)
-            + self.remainder
             + 1e-9 * (1.0 + self.size);
         (
             self.centre - margin + self.other.0,
@@ -745,22 +704,7 @@ fn with_kept<T>(k: usize, f: impl FnOnce(&mut GradientCache) -> T) -> T {
     KEPT.with(|kept| f(&mut kept.borrow_mut()[k]))
 }
 
-/// The cells from which the noise over a box is its expansion at the centre ([`lattice_expansion`]),
-/// not the range of its gradient over the box (`lattice_linear`, two passes of interval
-/// arithmetic): a brick's box is 5 lattice points, 0.008 of a cell of 256, where the remainder
-/// (the worst Hessian, the same for every cell) is 0.4 Voxel of ground at the most and falls with
-/// the square of the cell. Below 256 it is more, and more bricks are worked out: measured over
-/// the spawn ring, with the expansion from 128, 256, 512 and never, 4.55, 4.36, 4.64 and 5.39 us a
-/// brick (one thread, about 5% of noise between runs), and the bounds' tightness (the joint over
-/// boxes 4 to 9 points wide, against what their points hold) 4.07, 3.55, 3.27 and 2.78 times (#295).
-/// Since #417 the expansion is off: on the 4096-texel map, bounds from `None` keep the spawn's
-/// brick bounds at 4.92 Voxels loose against the test's 6.0 (6.20 with the expansion from 256),
-/// and fewer bricks near rivers need working out Voxel by Voxel. The constant is above every
-/// octave's cell, so the expansion branch is not taken; `noise::lattice_expansion` keeps its own
-/// tests.
-const EXPAND_FROM: i32 = 999_999;
-
-/// The widest box, in lattice points, that has the shortcuts of an expansion and a linear form:
+/// The widest box, in lattice points, that has the shortcut of a linear form:
 /// a brick's is 5 to 8 points wide at level 0 (a ring's or a region's is hundreds).
 const SMALL_BOX: i32 = 16;
 
@@ -1019,7 +963,7 @@ mod tests {
         }
         assert!(checked > 50_000, "{checked}");
         // The boxes of a brick's width (to 9 points) are within 2.78 times what they hold with the
-        // expansion off (see `EXPAND_FROM`; 3.55 times with it from the cells of 256), where the
+        // expansion off (3.55 times with the noise's expansion from the cells of 256, #295), where the
         // octaves' own bounds summed are four to five times. The test keeps the old 3.7 margin.
         assert!(width < 3.7 * held, "{width} {held}");
     }

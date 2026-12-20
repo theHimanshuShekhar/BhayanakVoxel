@@ -3426,7 +3426,9 @@ pub(super) mod tests {
         let rock_from = planet().map().drama().look().rock.0;
         let id = biomes::table().find(name).expect(name);
         let half = if wet { 6.0 * 60.0 } else { 12.0 * 60.0 };
-        let places: Vec<[f64; 3]> = texels_of(name, 200)
+        // The band by water is a small share of a Biome's ground, so more sites are looked at
+        // for it than for the ground away from water.
+        let places: Vec<[f64; 3]> = texels_of(name, if wet { 3000 } else { 200 })
             .into_iter()
             .filter(|&up| planet().by_water(up) == wet)
             // Away from water, only ground under the slope where the Biome's bedrock begins to

@@ -35,10 +35,10 @@ strata = { thickness_m = [20.0, 70.0], hard = [0.65, 0.88], soft = [0.28, 0.50],
 
 [[kind]]
 name = "canyon country"
-hardness = [0.55, 0.85]
-valley_spacing_km = [6.0, 12.0]
+hardness = [0.62, 0.92]
+valley_spacing_km = [9.0, 16.0]
 past_ice = [0.05, 0.25]
-uplift = { style = "plateau", strength = [0.45, 0.75] }
+uplift = { style = "plateau", strength = [0.70, 1.05] }
 strata = { thickness_m = [12.0, 45.0], hard = [0.72, 0.95], soft = [0.22, 0.42], dip_degrees = [2.0, 12.0] }
 
 [[kind]]

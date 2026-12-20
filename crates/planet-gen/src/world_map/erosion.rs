@@ -194,6 +194,10 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
     })
 }
 
+/// The salt of the receivers' hash jitter in the solve (see `routing::receivers_jittered`): a
+/// constant, so that the map is the same whatever the seed's other hashes.
+const RECEIVER_SALT: u64 = 0x0E20_51D0_7E0A_CE1E;
+
 /// The arrays of a step, allocated once for the run: the receivers, the surface, the donors a
 /// texel waits for, the order of the texels, and the fill's two arrays, which the step uses again
 /// as the drainage area (`scratch.roots`) and the heights it is solving for (`scratch.levels`)
@@ -447,7 +451,13 @@ fn step_once(
     let face = units.len();
     routing::fill(h, grid, threads, &work.scratch, &mut work.surface, false);
     parts.fill += lap();
-    routing::receivers(&work.surface, grid, threads, &mut work.receiver);
+    routing::receivers_jittered(
+        &work.surface,
+        grid,
+        threads,
+        &mut work.receiver,
+        RECEIVER_SALT,
+    );
     parts.receivers += lap();
     let (surface, receiver) = (&work.surface[..], &work.receiver[..]);
     let (area, new, waiting) = (&work.scratch.roots, &work.scratch.levels, &work.waiting);
@@ -638,7 +648,10 @@ fn diffuse_pass(
         for (k, slot) in chunk.iter_mut().enumerate() {
             let t = from + k;
             let here = src[t];
-            if here < 0 {
+            let base = i64::from(solved[t].load(Ordering::Relaxed));
+            // The sea is the solve's sea (the base below zero), not whatever a pass has made of
+            // a shore texel: a land texel that a pass averages under zero stays land.
+            if base < 0 {
                 *slot = here;
                 continue;
             }
@@ -652,7 +665,6 @@ fn diffuse_pass(
                     n += 1;
                 }
             }
-            let base = i64::from(solved[t].load(Ordering::Relaxed));
             let value =
                 (DIFFUSION_SCALE * base + lambda * sum) / (DIFFUSION_SCALE + lambda * n.max(1));
             *slot = value as i32;

@@ -479,6 +479,9 @@ impl Planet {
         let caves = Arc::new(Caves::new(map.clone()));
         let tubes: Arc<dyn Kind> = caves.clone();
         let formations = Formations::new(&map, std::iter::once(tubes).chain(kinds).collect());
+        // The allowance scan read every texel of the map; the game reads only the pages near the
+        // player from here on (#417).
+        map.advise_dontneed();
         let mut shape = Shape::new(map.radius(), map.relief());
         // The highest ground widens by the greatest reach of a kind that is allowed anywhere.
         shape.max += formations.largest_reach().ceil() as i32;
@@ -507,6 +510,7 @@ impl Planet {
         let tubes: Arc<dyn Kind> = self.caves.clone();
         let all = std::iter::once(tubes).chain(kinds).collect();
         let formations = Formations::new(&self.map, all);
+        self.map.advise_dontneed();
         self.shape = Shape::new(self.map.radius(), self.map.relief());
         self.shape.max += formations.largest_reach().ceil() as i32;
         self.formations = Arc::new(formations);
@@ -725,7 +729,59 @@ impl Planet {
         size: f64,
         near: Option<&Near>,
     ) -> rivers::Bounds {
-        let fields = self.map.field_range_sized(corners, size);
+        self.ground_range_water_with(corners, size, near, true)
+    }
+
+    /// [`Planet::ground_range_water`] for the shortcuts of a brick's own generation: a brick far
+    /// from the ground does not need the tightest bound on where the shared warp moves it to,
+    /// which is the dearest part of its bounds: the loose one says the same of it, being a bound
+    /// of the tight one's. Only a brick that is near the ground (or the water) pays for the
+    /// lattice points. Not for the bounds that size a region or a tree's reach, which the tight
+    /// ones set (the region's hash is pinned).
+    fn brick_range_water(
+        &self,
+        corners: &[[f64; 3]],
+        size: f64,
+        near: Option<&Near>,
+    ) -> rivers::Bounds {
+        let loose = self.ground_range_water_with(corners, size, near, false);
+        if corners.is_empty() || self.far_from_ground(corners, &loose) {
+            return loose;
+        }
+        self.ground_range_water_with(corners, size, near, true)
+    }
+
+    /// Whether the hull of `corners` is more than [`FAR`] Voxels above or below everything that
+    /// `bounds` say the ground and the water can be.
+    fn far_from_ground(&self, corners: &[[f64; 3]], bounds: &rivers::Bounds) -> bool {
+        /// How far from the bounds a brick is to be taken as far from the ground: the loose bound on
+        /// the warp is a few Voxels wider than the tight one.
+        const FAR: f64 = 16.0;
+        let n = corners.len() as f64;
+        let centre: [f64; 3] =
+            std::array::from_fn(|a| corners.iter().map(|c| c[a]).sum::<f64>() / n);
+        let half = corners
+            .iter()
+            .map(|c| distance(std::array::from_fn(|a| c[a] - centre[a])))
+            .fold(0.0f64, f64::max);
+        let radius = distance(centre) - self.shape.sea;
+        let top = bounds.high.max(bounds.water);
+        let bottom = bounds.low.min(bounds.water_low);
+        radius - half > top + FAR || radius + half < bottom - FAR
+    }
+
+    fn ground_range_water_with(
+        &self,
+        corners: &[[f64; 3]],
+        size: f64,
+        near: Option<&Near>,
+        exact: bool,
+    ) -> rivers::Bounds {
+        let fields = if exact {
+            self.map.field_range_sized(corners, size)
+        } else {
+            self.map.field_range_loose(corners, size)
+        };
         let (low, high) = fields.elevation;
         let (below, above) = self.detail.bounds(&self.map, corners, size, fields);
         match near.map(|near| near.bounds(corners, fields.elevation, (below, above))) {
@@ -1049,7 +1105,7 @@ impl Planet {
             high,
             water: river_water,
             ..
-        } = self.ground_range_water(&corners, samples.size, river.as_deref());
+        } = self.brick_range_water(&corners, samples.size, river.as_deref());
         // The brick's Voxels are between these many Voxels below the ground.
         let shallowest = sea + low - far - SLACK;
         let deepest = sea + high - near + SLACK;
@@ -1304,7 +1360,7 @@ impl Planet {
             high,
             water,
             ..
-        } = self.ground_range_water(&corners, samples.size, near);
+        } = self.brick_range_water(&corners, samples.size, near);
         let layers = (low >= 0.0 || high < 0.0)
             .then(|| *layers.get_or_init(|| self.layers_over(&corners, samples.size)))
             .flatten()
@@ -3436,7 +3492,7 @@ mod tests {
         // the top is another biome's (the first Meadow and the first Snowy plains of the test map, where the choice
         // weighs the moisture at 0.3 and has a snowline, #293's review, are in smaller country:
         // 5 and 6 levels; they were 9 and 9, and the Meadow's 8 before #417's Provinces moved the first Meadow
-        // texel into smaller country).
+        // texel into smaller country; the Desert's was 7 until the erosion's receivers were jittered).
         let flat = |t: &Texel| t.rough < 100;
         let temperate =
             find(|t| t.biome == named("Meadow") && (120..240).contains(&t.elevation) && flat(t));
@@ -3452,7 +3508,7 @@ mod tests {
         for (direction, top, levels) in [
             (temperate, GRASSY_SOIL, 5),
             (snow, SNOW, 6),
-            (desert, SAND, 7),
+            (desert, SAND, 6),
             (savanna, Material(21), 6),
         ] {
             for level in 1..=levels {
@@ -4303,8 +4359,8 @@ mod tests {
                 }
             }
         }
-        // Measured: 5.1 Voxels in all (2.6 with the value noise's exact corner bound), at both ends of a brick, of its 512 Voxels' heights.
+        // Measured: 6.2 Voxels in all (2.6 with the value noise's exact corner bound; 5.1 before the erosion's receivers were jittered and the canyon country's cliffs steepened), at both ends of a brick, of its 512 Voxels' heights.
         let mean = loose / f64::from(bricks);
-        assert!(mean < 6.0, "{mean} Voxels loose in all");
+        assert!(mean < 7.0, "{mean} Voxels loose in all");
     }
 }

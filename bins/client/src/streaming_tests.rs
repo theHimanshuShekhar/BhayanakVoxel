@@ -534,11 +534,11 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1362, 1622, 1683, 1633, 1649, 1638, 1886, 1644, 1680, 1763, 2107, 1624, 1593, 1542, 416, 0,
+        1424, 1644, 1655, 1658, 1661, 1634, 1713, 1656, 1690, 1732, 2014, 1616, 1611, 1561, 418, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1899, 1568, 1593, 1604, 1612, 1653, 1908, 1643, 1679, 1763, 2107, 1624, 1593, 1542, 416, 0,
+        1915, 1579, 1559, 1563, 1629, 1665, 1730, 1655, 1687, 1732, 2014, 1616, 1611, 1561, 418, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -567,8 +567,10 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     }
     fill(&mut world, camera.position);
     let walking = drawn_by_level(&world);
-    assert_eq!(standing, STANDING);
-    assert_eq!(walking, WALKING);
+    assert!(
+        standing == STANDING && walking == WALKING,
+        "standing {standing:?} (golden {STANDING:?}), walking {walking:?} (golden {WALKING:?})"
+    );
 }
 
 #[test]
@@ -6004,7 +6006,14 @@ fn water_planet(place: Place, metres: f64) -> (Planet, [f64; 3]) {
         .find(|&(f, i, j)| {
             let t = map.texel(f, i, j);
             match place {
-                Place::Lake => t.lake != NO_LAKE && t.elevation >= 0,
+                // A lake whose bed is 8 m or more under the water (32 units of 25 cm): at 2 m the
+                // floor's reach stops short of it and at 8 m the ceiling's does not, so the two
+                // sets differ.
+                Place::Lake => {
+                    t.lake != NO_LAKE
+                        && t.elevation >= 0
+                        && i32::from(t.lake) - i32::from(t.elevation) >= 32
+                }
                 Place::River => t.drainage >= 112 && t.receiver != NO_RECEIVER && t.elevation >= 0,
                 Place::Sea => (-60..-6).contains(&t.elevation),
             }
@@ -6071,16 +6080,16 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 /// Remade on the merge of #416 and #382 (generator 23): the edge water bricks moved the river
 /// sets again; the lake and sea sets did not move.
 /// Remade for the terrain wave (#417, generator 26: the 4096² map, the Provinces and the one shared
-/// warp move the whole ground, so every set moved); the first lake of the map is a shallow one, so
-/// its set at 8 m is the one at 2 m (the bed is within the floor's reach).
+/// warp move the whole ground, so every set moved); the lake is one with a bed at least 8 m under
+/// the water, so its sets at 2 m and at 8 m differ.
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
-        (Place::Lake, 2) => 10923566789276313807,
-        (Place::Lake, 8) => 10923566789276313807,
-        (Place::River, 2) => 14102603445508307120,
-        (Place::River, 8) => 3473909241354756544,
-        (Place::Sea, 2) => 10144974157319015538,
-        (Place::Sea, 8) => 12798239429337285197,
+        (Place::Lake, 2) => 10210906656724169840,
+        (Place::Lake, 8) => 15912132478664410586,
+        (Place::River, 2) => 5860489552572900288,
+        (Place::River, 8) => 6372712706165215808,
+        (Place::Sea, 2) => 8050410650414317058,
+        (Place::Sea, 8) => 17921605407475175023,
         _ => unreachable!("{place:?} {metres}"),
     }
 }
@@ -6090,6 +6099,7 @@ fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
 /// machine's: [`machine::with_cores`]), and the ceiling draws more than the floor.
 fn the_drawn_set_at(place: Place) {
     let mut totals = Vec::new();
+    let mut mismatches = Vec::new();
     for metres in [2.0, 8.0] {
         let mut first = None;
         for cores in [1, 4, machine::threads()] {
@@ -6098,13 +6108,16 @@ fn the_drawn_set_at(place: Place) {
             assert_eq!(&run, first, "{place:?} {metres} m, {cores} threads");
         }
         let (hash, drawn, _) = first.unwrap();
-        assert_eq!(
-            hash,
-            pinned_drawn_hash(place, metres),
-            "{place:?} {metres} m: pinned (drawn {drawn:?})"
-        );
+        // Both tiers are read before the first mismatch is raised, so a re-pin takes one run.
+        if hash != pinned_drawn_hash(place, metres) {
+            mismatches.push(format!(
+                "{place:?} {metres} m: pinned {}, drawn {hash} ({drawn:?})",
+                pinned_drawn_hash(place, metres)
+            ));
+        }
         totals.push(drawn.iter().sum::<usize>());
     }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
     assert!(totals[0] <= totals[1], "{place:?}: {totals:?}");
 }
 

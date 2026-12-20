@@ -164,6 +164,13 @@ fn value_noise(seed: u64, point: [i32; 3], cell: i32, cache: &mut Option<Corners
     let inverse = 1.0 / f64::from(cell);
     let frac = point.map(|p| f64::from(p & (cell - 1)) * inverse);
     let fade = frac.map(|t| t * t * (3.0 - 2.0 * t));
+    lattice_noise(seed, lattice, fade, cache)
+}
+
+/// [`value_noise`] from the lattice cell and the faded fractions in it, which the noises of one
+/// point at the same cell size (the warp's three parts) share.
+#[inline]
+fn lattice_noise(seed: u64, lattice: [i32; 3], fade: [f64; 3], cache: &mut Option<Corners>) -> f64 {
     let corners = match cache {
         Some(corners) if corners.lattice == lattice => *corners,
         _ => {

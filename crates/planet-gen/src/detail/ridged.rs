@@ -132,11 +132,48 @@ fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap, size: f64) -> [f64
     axis.map(|c| c * scale)
 }
 
+/// The corner vectors that a thread made last: a cell shares each of its corners with seven
+/// others, so the cells of the bricks swept one after another find most of theirs here. Direct
+/// mapped by the corner's hash; each entry has the map's `uid`, the seed (of the layer and the
+/// octave), the Voxels' size, the corner and its vector.
+const KEPT_CORNERS: usize = 8192;
+
+type KeptCorner = Option<(u64, u64, u64, [i32; 3], [f64; 3])>;
+
+thread_local! {
+    static CORNERS: RefCell<Vec<KeptCorner>> = RefCell::new(vec![None; KEPT_CORNERS]);
+}
+
+/// [`corner_vector`] from this thread's table, or made.
+fn kept_corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap, size: f64) -> [f64; 3] {
+    let slot = (corner[0].wrapping_mul(73_856_093)
+        ^ corner[1].wrapping_mul(19_349_663)
+        ^ corner[2].wrapping_mul(83_492_791)
+        ^ (seed as i32).wrapping_mul(40_503)) as u32 as usize
+        % KEPT_CORNERS;
+    let uid = map.uid();
+    let bits = size.to_bits();
+    CORNERS.with(|corners| {
+        let mut corners = corners.borrow_mut();
+        if let Some((u, sd, sz, c, vector)) = corners[slot]
+            && u == uid
+            && sd == seed
+            && sz == bits
+            && c == corner
+        {
+            return vector;
+        }
+        let vector = corner_vector(seed, corner, map, size);
+        corners[slot] = Some((uid, seed, bits, corner, vector));
+        vector
+    })
+}
+
 fn make_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap, size: f64) -> Cell {
     let cell = RIDGED_CELLS[k];
     let v: [[f64; 3]; 8] = std::array::from_fn(|i| {
         let corner = std::array::from_fn(|a| (idx[a] + ((i >> a) & 1) as i32).wrapping_mul(cell));
-        corner_vector(seed ^ (k as u64 + 1), corner, map, size)
+        kept_corner_vector(seed ^ (k as u64 + 1), corner, map, size)
     });
     // A corner vector is within 1 up to rounding: allow for it in the bounds.
     let m = v.iter().map(|&c| distance(c)).fold(0.0, f64::max) * (1.0 + 1e-12);

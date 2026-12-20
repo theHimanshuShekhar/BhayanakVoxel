@@ -74,7 +74,7 @@ fn golden_biome_table_hash() {
 /// The hash of the Province table's parsed content (`provinces::ProvinceTable::content_hash`,
 /// #417): every row and every property, pinned beside `GENERATOR_VERSION` like the Biome table's.
 /// It is part of the cache key too.
-const PROVINCE_TABLE_HASH: u64 = 0x1a8582e12c0294d5;
+const PROVINCE_TABLE_HASH: u64 = 0x906615c84bd1134e;
 
 #[test]
 fn golden_province_table_hash() {
@@ -100,7 +100,7 @@ fn golden_brick_hashes() {
 /// map's algorithm is the same at every size.
 const WORLD_MAP_SIZE: u32 = 128;
 
-const WORLD_MAP_HASH: u64 = 0x58571d0220825661;
+const WORLD_MAP_HASH: u64 = 0xc221d50ca34177a5;
 
 #[test]
 fn golden_world_map_hash() {
@@ -111,7 +111,7 @@ fn golden_world_map_hash() {
 /// The seeded Weather's own determinism hash (#320, #328): the Weather model over a fixed coarse
 /// Climate grid and a fixed sample of places and times. A change to the Weather changes this and
 /// not every golden.
-const WEATHER_HASH: u64 = 0xce8a2c644718f099;
+const WEATHER_HASH: u64 = 0x6cab530956989da5;
 
 #[test]
 fn golden_weather_hash() {
@@ -190,7 +190,7 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([160391, -148856, -120662], Solid, 0xd97e511494bfdb25),
     ([160070, -148558, -120421], Solid, 0xd97e511494bfdb25),
     // Snowy plains surface
-    ([-71857, 206482, 125358], Mixed, 0x81631a90f9948c0d),
+    ([-71857, 206482, 125358], Air, 0x6ab05ef9aa8b9b25),
     ([-71785, 206277, 125234], Solid, 0xd97e511494bfdb25),
     ([-71785, 206276, 125234], Solid, 0xd97e511494bfdb25),
     ([-71784, 206273, 125232], Solid, 0xd97e511494bfdb25),
@@ -206,7 +206,7 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([155511, -153896, 122888], Solid, 0xd97e511494bfdb25),
     ([155202, -153589, 122644], Solid, 0xd97e511494bfdb25),
     // Jungle surface
-    ([176763, -101189, -146501], Solid, 0x6fa64afc62031525),
+    ([176763, -101189, -146501], Air, 0x6ab05ef9aa8b9b25),
     ([176587, -101088, -146356], Solid, 0xd97e511494bfdb25),
     ([176586, -101087, -146355], Solid, 0xd97e511494bfdb25),
     ([176584, -101086, -146353], Solid, 0xd97e511494bfdb25),
@@ -335,7 +335,7 @@ const REGION_GROUND: [f64; 3] = [
 ];
 
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0xe150983721c3cfa6;
+const REGION_HASH: u64 = 0x1c23f504844a23c2;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -344,9 +344,9 @@ fn planet() -> &'static Planet {
 
 /// The Spawn of this seed, to the bit (`f64::to_bits`): the same on every machine.
 const SPAWN_BITS: [u64; 3] = [
-    13911287772276943364,
-    13921720998968901616,
-    13922572169755408716,
+    13911287727027537826,
+    13921720969770990435,
+    13922572136118101078,
 ];
 
 #[test]
@@ -411,10 +411,10 @@ fn golden_region_hash() {
 #[rustfmt::skip]
 const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // spawn (#415)
-    (2, [-19625, -184607, -167604], Mixed, 0xc319d6fd1c03a439),
-    (4, [-19625, -184607, -167604], Mixed, 0x060ae4ee4186993d),
-    (6, [-19625, -184607, -167604], Mixed, 0x5ab3eafe1f63233e),
-    (9, [-19625, -184607, -167604], Mixed, 0x54359838fce86f23),
+    (2, [-19625, -184607, -167604], Mixed, 0xe929f8ec6bb58bfd),
+    (4, [-19625, -184607, -167604], Mixed, 0x64db4e1c3babc1f1),
+    (6, [-19625, -184607, -167604], Mixed, 0x330c85b08a03aa70),
+    (9, [-19625, -184607, -167604], Mixed, 0xc04dcf1e0718e792),
     (12, [-19625, -184607, -167604], Mixed, 0xe95fba6e3ad5cd5b),
     (15, [-19625, -184607, -167604], Mixed, 0x71ecaddfc148cee5),
     (20, [-19625, -184607, -167604], Mixed, 0xefce645930669918),
@@ -442,8 +442,8 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (4, [-7614, 203267, 145341], Mixed, 0x65e445cb98b6811d),
     (6, [-7614, 203267, 145341], Mixed, 0x1bae7b438a6c62fd),
     (9, [-7614, 203267, 145341], Mixed, 0x6014d1877a4abe1d),
-    (12, [-7614, 203267, 145341], Mixed, 0xba3597065aa5ce78),
-    (15, [-7614, 203267, 145341], Mixed, 0x308ef767bce77dc7),
+    (12, [-7614, 203267, 145341], Mixed, 0x3b3184d366948c3b),
+    (15, [-7614, 203267, 145341], Mixed, 0xac6d9ee4dca5a7d9),
     (20, [-7614, 203267, 145341], Mixed, 0xd8cc7ee72e692bea),
     (24, [-7614, 203267, 145341], Air, 0x6ab05ef9aa8b9b25),
     // summit
@@ -467,9 +467,9 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // channel crosses takes the water Material, and at up to level 9 a 5 m-wide river is over an
     // eighth of the Voxel wide (level 3 and 6 here).
     (3, [178439, -165608, -56847], Solid, 0xe0e4f56507851525),
-    (6, [178439, -165608, -56847], Mixed, 0x3bb472d6f4a66464),
+    (6, [178439, -165608, -56847], Mixed, 0x29ebb2e245223ef9),
     (3, [181036, -171704, -23646], Solid, 0xe0e4f56507851525),
-    (6, [181036, -171704, -23646], Mixed, 0x226280295f0b6d25),
+    (6, [181036, -171704, -23646], Mixed, 0xcb3bee684da9438d),
 ];
 
 #[test]
@@ -517,7 +517,7 @@ const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [
 const CRYSTALS_GOLDEN: [(usize, u64); 4] = [
     (33, 0xeb66678162edf3cf),
     (9, 0x28871eaf46efc7e1),
-    (20, 0x80e253bf37a6dbec),
+    (19, 0x22c1421b46f243cc),
     (0, 0xcbf29ce484222325),
 ];
 
@@ -761,31 +761,33 @@ mod noise_golden {
 
 /// Boxes of Voxels from the centre, (low, high), whose Plants (#205) [`PLANTS_GOLDEN`] hashes bit
 /// for bit, anchors, shapes and Materials: a temperate forest, two cold steppes (one on a
-/// plateau), a jungle and two savannas.
+/// plateau), a jungle and two savannas. #417 moved the second cold steppe, the jungle and the
+/// second savanna, which held 7, 25 and 3 Plants, to the richest ground of their Biomes that
+/// `print_plant_rich_boxes` finds (542, 150 and 512), so that the hashes pin Plants.
 const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
     (
         [1436608.0, -1335757.0, -417886.0],
         [1439168.0, -1333197.0, -415326.0],
     ),
     (
-        [688206.0, 1458411.0, 1180234.0],
-        [690766.0, 1460971.0, 1182794.0],
+        [-65143.0, -1706340.0, 1063862.0],
+        [-62583.0, -1703780.0, 1066422.0],
     ),
     (
         [-1052985.0, 1635778.0, -475592.0],
         [-1050425.0, 1638338.0, -473032.0],
     ),
     (
-        [1415866.0, -740560.0, -1203485.0],
-        [1418426.0, -738000.0, -1200925.0],
+        [1340765.0, -288094.0, -1479469.0],
+        [1343325.0, -285534.0, -1476909.0],
     ),
     (
         [1697287.0, -10162.0, -1062367.0],
         [1699847.0, -7602.0, -1059807.0],
     ),
     (
-        [1955521.0, 404197.0, 137939.0],
-        [1958081.0, 406757.0, 140499.0],
+        [-1594943.0, 415585.0, 1138232.0],
+        [-1592383.0, 418145.0, 1140792.0],
     ),
 ];
 
@@ -793,12 +795,12 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// them (the lattice, the Biome's chances, the slope, the water), the dice that grow them and the
 /// floats under all of it, before they are in any brick.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (580, 0x4f4d8a0b5d559377),
-    (7, 0x70ef73d0dc2c432e),
-    (277, 0x6e7655aa34894f58),
-    (25, 0xcd1146dcc7125fce),
-    (537, 0x7f39b17e08715a5a),
-    (3, 0x896a6b999a9e297b),
+    (572, 0xf9ee361929b0a6d6),
+    (542, 0x9c2d064e1cda0e5d),
+    (276, 0xfed7ff1863b08ed6),
+    (150, 0x522755ee6742f05d),
+    (538, 0x267d941effcee096),
+    (512, 0x15f016ce6f7208f8),
 ];
 
 #[test]
@@ -830,30 +832,30 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [179906, -166759, -52123], 512, 0x2634a0aa02baa725),
-    (2, [44976, -41690, -13031], 512, 0x6290c6da8c624111),
-    (4, [11244, -10423, -3258], 163, 0x4c7981234ec28c5d),
-    (7, [1405, -1303, -408], 149, 0xdedbe206b7eadf95),
-    (0, [86072, 182605, 147719], 512, 0x6cb29503e875b033),
-    (2, [21518, 45651, 36929], 483, 0x24a0ff874524a747),
-    (4, [5379, 11412, 9232], 167, 0xa09369c17c789efb),
-    (7, [672, 1426, 1154], 3, 0x4fae881fe68397c9),
-    (0, [-131491, 204764, -59146], 512, 0x363f5865e19eb525),
-    (2, [-32873, 51191, -14787], 512, 0x363f5865e19eb525),
-    (4, [-8219, 12797, -3697], 274, 0x283de422dda36931),
-    (7, [-1028, 1599, -463], 87, 0x1c0b8c1daecd1897),
-    (0, [177126, -92361, -150428], 0, 0x6ab05ef9aa8b9b25),
-    (2, [44281, -23091, -37607], 139, 0x7b262209b35e959c),
-    (4, [11070, -5773, -9402], 329, 0xcc358aa16ca8775e),
-    (7, [1383, -722, -1176], 130, 0xd21af1a5e296ad21),
+    (0, [179716, -166983, -52104], 512, 0xa580e30854177852),
+    (2, [44929, -41746, -13026], 511, 0x9969fdec5ce96a19),
+    (4, [11232, -10437, -3257], 204, 0x0e6a21e8bc563f0d),
+    (7, [1404, -1305, -408], 17, 0xa3bbbb6ef4a05377),
+    (0, [-7952, -213124, 133259], 512, 0x363f5865e19eb525),
+    (2, [-1988, -53281, 33314], 512, 0x363f5865e19eb525),
+    (4, [-497, -13321, 8328], 118, 0x0d9a3675fedfbcad),
+    (7, [-63, -1666, 1041], 2, 0xb66f0007a289ee03),
+    (0, [-131491, 204763, -59146], 512, 0x363f5865e19eb525),
+    (2, [-32873, 51190, -14787], 512, 0x363f5865e19eb525),
+    (4, [-8219, 12797, -3697], 251, 0x5e02930ff1128497),
+    (7, [-1028, 1599, -463], 92, 0xec3db6de3a44cbef),
+    (0, [167709, -35765, -184903], 512, 0x07545f71e0e31525),
+    (2, [41927, -8942, -46226], 512, 0x07545f71e0e31525),
+    (4, [10481, -2236, -11557], 405, 0x6ea003bed3714ab3),
+    (7, [1310, -280, -1445], 133, 0xefbe4ac26f0c7261),
     (0, [212441, -1222, -132550], 512, 0x363f5865e19eb525),
     (2, [53110, -306, -33138], 512, 0x363f5865e19eb525),
     (4, [13277, -77, -8285], 506, 0x9513db1063938e1e),
     (7, [1659, -10, -1036], 136, 0x59b616283fa6d299),
-    (0, [244765, 50649, 17302], 0, 0x6ab05ef9aa8b9b25),
-    (2, [61191, 12662, 4325], 8, 0x382ecf92932230fd),
-    (4, [15297, 3165, 1081], 14, 0x2a8c7a6ab195ccf2),
-    (7, [1912, 395, 135], 6, 0x9dbd780d6712aee0),
+    (0, [-199171, 52256, 142512], 512, 0x0119824827df05c5),
+    (2, [-49793, 13064, 35628], 512, 0xa4252a58a509a752),
+    (4, [-12449, 3266, 8907], 512, 0x1a3f2382342a47d7),
+    (7, [-1557, 408, 1113], 33, 0x5baa496c8921121a),
 ];
 
 #[test]
@@ -924,6 +926,44 @@ fn print_plant_goldens() {
     println!("PLANTS_GOLDEN {hashes:?}");
 }
 
+/// Finds the plant-rich ground of a Biome for [`PLANT_BOXES`] (#417: a box that holds a handful of
+/// Plants pins little): of about 300 texels of the Biome spread over the map, the box of the
+/// size the goldens use round the ground with the most Plants, printed as a `PLANT_BOXES` row.
+#[test]
+#[ignore = "prints the plant-rich boxes of some Biomes"]
+fn print_plant_rich_boxes() {
+    let planet = planet();
+    let map = planet.map();
+    for name in ["Cold steppe", "Jungle", "Savanna", "Temperate forest"] {
+        let id = planet_gen::biomes::table().find(name).expect(name);
+        let mut texels = Vec::new();
+        for face in 0..6 {
+            for j in 0..map.size() {
+                for i in 0..map.size() {
+                    let t = map.texel(face, i, j);
+                    if t.biome == id && t.elevation > 8 {
+                        texels.push(map.texel_direction(face, i, j));
+                    }
+                }
+            }
+        }
+        let step = (texels.len() / 300).max(1);
+        let mut best = (0, [0.0; 3], [0.0; 3]);
+        for up in texels.into_iter().step_by(step) {
+            let at = up.map(|u| (u * (planet.sea_radius() + planet.ground_height(up))).round());
+            let (low, high) = (at.map(|c| c - 1280.0), at.map(|c| c + 1280.0));
+            let n = planet.plant_sites(low, high).len();
+            if n > best.0 {
+                best = (n, low, high);
+            }
+        }
+        println!(
+            "{name}: {} plants\n    ({:?}, {:?}),",
+            best.0, best.1, best.2
+        );
+    }
+}
+
 /// Boxes of Voxels from the centre, (low, high), whose ground cover (#273) [`COVER_GOLDEN`] hashes
 /// bit for bit, clump by clump: the six of [`PLANT_BOXES`] (a temperate forest, two cold steppes,
 /// a jungle and two savannas) and, found by `print_cover_goldens`, a meadow and a lush valley.
@@ -939,26 +979,26 @@ const COVER_BOXES: [([f64; 3], [f64; 3]); 8] = [
 ];
 
 const MEADOW_BOX: ([f64; 3], [f64; 3]) = (
-    [-1409380.0, -1195811.0, -783281.0],
-    [-1406820.0, -1193251.0, -780721.0],
+    [-1408052.0, -1194683.0, 779982.0],
+    [-1405492.0, -1192123.0, 782542.0],
 );
 const LUSH_BOX: ([f64; 3], [f64; 3]) = (
-    [1749553.0, 971061.0, 83675.0],
-    [1752113.0, 973621.0, 86235.0],
+    [1639396.0, 909884.0, 695186.0],
+    [1641956.0, 912444.0, 697746.0],
 );
 
 /// The hash of the clumps in each of the boxes above, and how many there are: the rules that place
 /// them (the lattice, the Biome's cover, the slope and the ground's own surface), the dice that
 /// grow them and the floats under all of it, before they are in any brick.
 const COVER_GOLDEN: [(usize, u64); 8] = [
-    (1962, 0x3c67d0a27d4c7325),
-    (1342, 0x8fb6dc77e676baf5),
-    (1200, 0xe9c4f9c276648b1c),
-    (491, 0x0eb3231393a27a22),
-    (2167, 0xa9399eddf1d0cd43),
-    (1876, 0xe4707c9b9d92ec17),
-    (2220, 0xe37f9a2cc4c84edd),
-    (1857, 0xe4fac48eb055c910),
+    (1932, 0xcd24cdddf0143f56),
+    (1494, 0x4aebd0a456b76bb8),
+    (1206, 0xffaac389d8cb5572),
+    (2562, 0xbd0db340a283a700),
+    (2166, 0xd84cb2c36fa670d7),
+    (2042, 0xa3e8f8a300c854b1),
+    (2159, 0x579d4cd4bd722256),
+    (1901, 0xd8dcfa38393e34d8),
 ];
 
 #[test]
@@ -989,30 +1029,30 @@ fn is_cover(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are the cover's Materials, hash).
 #[rustfmt::skip]
 const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [179722, -166887, -52083], 11, 0x94b98174416479ad),
-    (1, [89861, -83444, -26042], 2, 0x6856c32384804371),
-    (2, [44930, -41722, -13021], 2, 0xe33fde4acbe0de50),
-    (0, [86127, 182523, 147708], 17, 0x0d696300f66fefbc),
-    (1, [43063, 91261, 73854], 4, 0xc88aaef286df3e55),
-    (2, [21531, 45630, 36927], 4, 0x43f4bd2e13c00be7),
-    (0, [-131562, 204612, -59289], 32, 0x5760f9301909e6e7),
-    (1, [-65781, 102306, -29645], 3, 0xd680df89b6169dee),
-    (2, [-32891, 51153, -14823], 1, 0x3542ccc5724233c0),
-    (0, [177076, -92350, -150400], 10, 0xefd23694caaf3a7b),
-    (1, [88538, -46175, -75200], 1, 0x4eb06d4e5f61badd),
-    (2, [44269, -23088, -37600], 1, 0x856511ef57568aaa),
-    (0, [212345, -1169, -132629], 13, 0x717b3e98a06b68e2),
-    (1, [106172, -585, -66315], 1, 0xbac4ad6c720e8d8c),
-    (2, [53086, -293, -33158], 0, 0x407d33f8c9d2a452),
-    (0, [244749, 50597, 17413], 20, 0xdc3c20dacc4bd1eb),
-    (1, [122374, 25298, 8706], 3, 0x60c26e2dcfbbadb0),
-    (2, [61187, 12649, 4353], 7, 0x6f267bfb4880cdc5),
-    (0, [-176008, -149317, -97759], 40, 0xbf0a5d3a467470c5),
-    (1, [-88004, -74659, -48880], 12, 0x67ef9b4348d00755),
-    (2, [-44002, -37330, -24440], 5, 0x6358b3ed293aa2fb),
-    (0, [218858, 121536, 10620], 30, 0x7befd2813528ac1d),
-    (1, [109429, 60768, 5310], 8, 0xead224134c78e469),
-    (2, [54714, 30384, 2655], 4, 0x0153391fb5a55c85),
+    (0, [179699, -166912, -52092], 3, 0x4db8f938a1d87b61),
+    (1, [89849, -83456, -26046], 2, 0xc27fc74648d565e2),
+    (2, [44924, -41728, -13023], 1, 0xff3a94237b7bb5cd),
+    (0, [-8000, -213132, 133142], 61, 0x2f523239c712a314),
+    (1, [-4000, -106566, 66571], 12, 0xbd40023bca21735c),
+    (2, [-2000, -53283, 33285], 5, 0x23a250dfba1ec699),
+    (0, [-131596, 204585, -59293], 24, 0x731655a29f663633),
+    (1, [-65798, 102292, -29647], 6, 0xb603c14e7da09eb7),
+    (2, [-32899, 51146, -14824], 2, 0x29334b173c794942),
+    (0, [167747, -36011, -184754], 0, 0x1aeb4595b7ece645),
+    (1, [83873, -18006, -92377], 0, 0xa2e915e12b429768),
+    (2, [41936, -9003, -46189], 0, 0xe17302d7bc780f12),
+    (0, [212345, -1169, -132629], 14, 0x8d2d8ff8c2e648b3),
+    (1, [106172, -585, -66315], 1, 0x612428ca9a006b12),
+    (2, [53086, -293, -33158], 0, 0x4ec9b19a656e7e81),
+    (0, [-199174, 52233, 142435], 14, 0x8ef622e666378949),
+    (1, [-99587, 26116, 71217], 11, 0xc55074fbd9630439),
+    (2, [-49794, 13058, 35608], 2, 0xb95f28c947dce287),
+    (0, [-175786, -149252, 97649], 8, 0x1ba581f281246aad),
+    (1, [-87893, -74626, 48824], 1, 0x9df2a871a179f3bf),
+    (2, [-43947, -37313, 24412], 1, 0x921a1166e5243e42),
+    (0, [205003, 114019, 87045], 0, 0xd4f0338f078c90e1),
+    (1, [102501, 57009, 43522], 0, 0xbdee4573e1f7e467),
+    (2, [51250, 28504, 21761], 2, 0x1ae4738cf07303ef),
 ];
 
 #[test]

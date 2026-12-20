@@ -18,6 +18,15 @@ use crate::world_map::VOXELS_PER_POINT;
 use crate::{Corners, distance, value_noise};
 use brick_store::VOXELS_PER_METRE;
 
+/// How tight [`Warp::warped_box`] bounds the displacement over a box.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoxMode {
+    /// The tightest: every lattice point of a small box.
+    Exact,
+    /// Octaves with one cell over the box at its corners, the rest by the grid: cheap and valid.
+    Quick,
+}
+
 /// The last box [`Warp::warped_box`] worked out on this thread: a brick's height bounds and
 /// its channels ask for the same box one after the other.
 #[derive(Clone, Copy, PartialEq)]
@@ -37,6 +46,13 @@ struct BoxCache {
 
 thread_local! {
     static LAST_BOX: std::cell::Cell<Option<BoxCache>> = const { std::cell::Cell::new(None) };
+    /// The last box [`Warp::warped_box_quick`] worked out on this thread (a brick's ground
+    /// bounds, its range views and its water asks all use the same unit box).
+    /// The corner values of the last cell of each octave and part that [`Warp::octave_range`]
+    /// read on this thread.
+    static CORNERS: std::cell::RefCell<[Option<(u64, [i32; 3], [f64; 8])>; SLOTS]> =
+        const { std::cell::RefCell::new([None; SLOTS]) };
+    static LAST_QUICK: std::cell::Cell<Option<BoxCache>> = const { std::cell::Cell::new(None) };
 }
 
 /// The octaves of the warp: (cell in lattice points, amplitude in metres). A cell of 65 536
@@ -123,16 +139,24 @@ impl Cache {
 /// The displacement at lattice point `at` straight from the octaves, with the last corners in
 /// `kept`.
 fn warped(warp: &Warp, at: [i32; 3], size: f64, kept: &mut [Option<Corners>; SLOTS]) -> [f64; 3] {
-    std::array::from_fn(|part| {
-        let mut total = 0.0;
-        for (k, &(cell, amplitude)) in OCTAVES.iter().enumerate() {
-            if Warp::has(cell, size) {
+    let mut total = [0.0f64; 3];
+    for (k, &(cell, amplitude)) in OCTAVES.iter().enumerate() {
+        if Warp::has(cell, size) {
+            // The cell, the fraction in it and the fade are the same for the three parts: found
+            // once (the same operations as `value_noise`, so the same bits).
+            let shift = cell.trailing_zeros();
+            let lattice = at.map(|p| p >> shift);
+            let inverse = 1.0 / f64::from(cell);
+            let fade = at
+                .map(|p| f64::from(p & (cell - 1)) * inverse)
+                .map(|t| t * t * (3.0 - 2.0 * t));
+            for (part, total) in total.iter_mut().enumerate() {
                 let slot = &mut kept[part * OCTAVES.len() + k];
-                total += amplitude * value_noise(warp.salt(part, k), at, cell, slot);
+                *total += amplitude * crate::lattice_noise(warp.salt(part, k), lattice, fade, slot);
             }
         }
-        total * warp.inv_radius
-    })
+    }
+    total.map(|t| t * warp.inv_radius)
 }
 
 /// The cell of lattice points that the point `point`, `radius` from the centre, is in, as the
@@ -160,8 +184,10 @@ pub(crate) fn noise_range(
 ) -> (f64, f64) {
     // The box of lattice points: each corner's projected to sea level and rounded. The projection
     // bends a box by about its width squared over the radius (1e-5 of a lattice point for a
-    // brick), so 0.01 covers that and the rounding at a lattice point's edge.
-    let margin = 0.01;
+    // brick of Voxels 1 wide), so 0.01 covers that and the rounding at a lattice point's edge.
+    // (The bend grows with the square of the box's width, which a coarse brick's width does with
+    // its Voxels' size.)
+    let margin = 0.01 * size.max(1.0).powi(2);
     let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for c in corners {
         let scale = sea / distance(*c);
@@ -374,19 +400,31 @@ impl Warp {
         unit_high: [f64; 3],
         size: f64,
     ) -> ([f64; 3], [f64; 3]) {
-        self.warped_box_with(unit_low, unit_high, size, true)
+        self.warped_box_with(unit_low, unit_high, size, BoxMode::Exact)
     }
 
-    /// [`Warp::warped_box`] without the thread's last-box cache, for a box used only to find
-    /// map texels (not a tight bound): always the grid's Lipschitz bound, which is cheaper for
-    /// a box of a brick's corner and its neighbours.
-    pub(crate) fn warped_box_loose(
+    /// [`Warp::warped_box`] for a bound that only has to hold (not to find texels with), with a
+    /// thread's last-box cache of its own, and without reading the lattice points of a small box: each
+    /// octave with one cell over the box is bounded at the box's corners, the rest by the grid.
+    pub(crate) fn warped_box_quick(
         &self,
         unit_low: [f64; 3],
         unit_high: [f64; 3],
         size: f64,
     ) -> ([f64; 3], [f64; 3]) {
-        self.warped_box_with(unit_low, unit_high, size, false)
+        let key = BoxKey {
+            seed: self.seed,
+            sea: self.sea.to_bits(),
+            size: size.to_bits(),
+            low: unit_low.map(f64::to_bits),
+            high: unit_high.map(f64::to_bits),
+        };
+        if let Some(hit) = LAST_QUICK.with(|last| last.get().filter(|l| l.key == key)) {
+            return hit.result;
+        }
+        let result = self.warped_box_with(unit_low, unit_high, size, BoxMode::Quick);
+        LAST_QUICK.with(|last| last.set(Some(BoxCache { key, result })));
+        result
     }
 
     fn warped_box_with(
@@ -394,8 +432,9 @@ impl Warp {
         unit_low: [f64; 3],
         unit_high: [f64; 3],
         size: f64,
-        exact: bool,
+        mode: BoxMode,
     ) -> ([f64; 3], [f64; 3]) {
+        let exact = mode == BoxMode::Exact;
         let margin = 0.001;
         let lo = unit_low.map(|v| (v * self.sea - margin).round() as i32);
         let hi = unit_high.map(|v| (v * self.sea + margin).round() as i32);
@@ -414,9 +453,36 @@ impl Warp {
         let count = (0..3).fold(1i64, |n, a| {
             n.saturating_mul(i64::from(hi[a]) - i64::from(lo[a]) + 1)
         });
+        // A small box reads every lattice point it touches: the tightest bound, which the
+        // bricks near the ground rest on.
         if exact && count <= 1024 && (0..3).all(|a| hi[a] - lo[a] <= 11) {
             return self.warped_box_exact(unit_low, unit_high, &lo, &hi, active);
         }
+        // The octaves with one cell over the whole box are bounded at its corners, exactly; the
+        // rest (a box over a boundary of a cell, or a big one) by the grid below.
+        let mut grid_buf = [(0usize, 0i32, 0.0f64); OCTAVES.len()];
+        let mut n_grid = 0;
+        let mut corner_least = [0.0f64; 3];
+        let mut corner_most = [0.0f64; 3];
+        for &(k, cell, amplitude) in active {
+            let shift = cell.trailing_zeros();
+            if (0..3).all(|a| lo[a] >> shift == hi[a] >> shift) {
+                let (least, most) = self.octave_range(k, cell, amplitude, &lo, &hi);
+                for a in 0..3 {
+                    corner_least[a] += least[a];
+                    corner_most[a] += most[a];
+                }
+            } else {
+                grid_buf[n_grid] = (k, cell, amplitude);
+                n_grid += 1;
+            }
+        }
+        if n_grid == 0 {
+            let raw_low = std::array::from_fn(|a| unit_low[a] + corner_least[a] * self.inv_radius);
+            let raw_high = std::array::from_fn(|a| unit_high[a] + corner_most[a] * self.inv_radius);
+            return Self::normalized_box(raw_low, raw_high);
+        }
+        let active = &grid_buf[..n_grid];
         // A grid of integer lattice points covering the box: up to five points along each axis.
         let mut grid = [[0i32; 5]; 3];
         let mut lengths = [0usize; 3];
@@ -529,8 +595,12 @@ impl Warp {
             .map(|&(_, cell, amplitude)| amplitude * 3.0 / f64::from(cell))
             .sum();
         let slack = rate * half_steps.iter().sum::<f64>() * self.inv_radius;
-        let raw_low: [f64; 3] = std::array::from_fn(|a| unit_low[a] + least[a] - slack);
-        let raw_high: [f64; 3] = std::array::from_fn(|a| unit_high[a] + most[a] + slack);
+        let raw_low: [f64; 3] = std::array::from_fn(|a| {
+            unit_low[a] + least[a] + corner_least[a] * self.inv_radius - slack
+        });
+        let raw_high: [f64; 3] = std::array::from_fn(|a| {
+            unit_high[a] + most[a] + corner_most[a] * self.inv_radius + slack
+        });
         Self::normalized_box(raw_low, raw_high)
     }
 
@@ -571,6 +641,72 @@ impl Warp {
             }
         });
         (low, high)
+    }
+
+    /// The least and the greatest displacement (in metres, before the division by the radius) of
+    /// the octave `k` over the lattice points `lo..=hi`, when they are all in one cell of it:
+    /// the value noise is trilinear in the fades of the coordinates, so over a box its extremes
+    /// are at the box's eight corners, and no Lipschitz slack is needed.
+    fn octave_range(
+        &self,
+        k: usize,
+        cell: i32,
+        amplitude: f64,
+        lo: &[i32; 3],
+        hi: &[i32; 3],
+    ) -> ([f64; 3], [f64; 3]) {
+        let shift = cell.trailing_zeros();
+        let inv_cell = 1.0 / f64::from(cell);
+        let fade = |p: i32| {
+            let t = f64::from(p & (cell - 1)) * inv_cell;
+            t * t * (3.0 - 2.0 * t)
+        };
+        let f = [0, 1, 2].map(|a| [fade(lo[a]), fade(hi[a])]);
+        let lattice = lo.map(|p| p >> shift);
+        let mut least = [0.0f64; 3];
+        let mut most = [0.0f64; 3];
+        for part in 0..3 {
+            let salt = self.salt(part, k);
+            // The cell of a long octave is the same over thousands of bricks: its eight corners
+            // are kept per thread, per octave and part.
+            let c: [f64; 8] = CORNERS.with(|kept| {
+                let slot = &mut kept.borrow_mut()[part * OCTAVES.len() + k];
+                if let Some((s, at, c)) = slot
+                    && *s == salt
+                    && *at == lattice
+                {
+                    return *c;
+                }
+                let c: [f64; 8] = std::array::from_fn(|i| {
+                    crate::corner_value(
+                        salt,
+                        [
+                            lattice[0] + (i & 1) as i32,
+                            lattice[1] + (i >> 1 & 1) as i32,
+                            lattice[2] + (i >> 2 & 1) as i32,
+                        ],
+                    )
+                });
+                *slot = Some((salt, lattice, c));
+                c
+            });
+            let mut low = f64::INFINITY;
+            let mut high = f64::NEG_INFINITY;
+            for v in 0..8 {
+                let (tx, ty, tz) = (f[0][v & 1], f[1][v >> 1 & 1], f[2][v >> 2 & 1]);
+                let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+                let x00 = lerp(c[0], c[1], tx);
+                let x10 = lerp(c[2], c[3], tx);
+                let x01 = lerp(c[4], c[5], tx);
+                let x11 = lerp(c[6], c[7], tx);
+                let value = lerp(lerp(x00, x10, ty), lerp(x01, x11, ty), tz);
+                low = low.min(value);
+                high = high.max(value);
+            }
+            least[part] = amplitude * (low * 2.0 - 1.0);
+            most[part] = amplitude * (high * 2.0 - 1.0);
+        }
+        (least, most)
     }
 
     /// The exact [`Warp::warped_box`] for a small box: every lattice point in the box is read,

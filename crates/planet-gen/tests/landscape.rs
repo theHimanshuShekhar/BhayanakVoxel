@@ -881,7 +881,16 @@ fn measure_river_width(
     let geometry = planet.river_width_at(found_dir)?;
     let (tf, ti, tj) = map.locate(found_dir);
     let located = map.texel(tf, ti, tj);
-    (voxel_width > 0.0).then_some((voxel_width, geometry, located.drainage, tf, ti, tj))
+    // The water found is a river's: a probe under the sea, at a river's mouth, finds the sea
+    // (or a lake) first, in a texel that is no river.
+    (voxel_width > 0.0 && located.drainage >= map.river_threshold()).then_some((
+        voxel_width,
+        geometry,
+        located.drainage,
+        tf,
+        ti,
+        tj,
+    ))
 }
 
 /// Finds a land spire on `planet` and measures its real height along its axis and its width across

@@ -547,6 +547,30 @@ pub fn tidy(dir: &Path) {
     }
 }
 
+/// A built map under this many bytes (the test planets, the low sizes) stays an owned vector when
+/// it is not cached: not worth a file.
+const OWNED_LIMIT: usize = 64 << 20;
+
+/// Maps the file that [`store_on`] wrote in `dir` for `map` and puts the mapping where the map's
+/// own texels were, so the owned vector is dropped. Whether it did.
+fn map_stored(map: &mut WorldMap, dir: &Path) -> bool {
+    let path = path_in(dir, map.seed, map.radius);
+    let Ok(file) = File::open(&path) else {
+        return false;
+    };
+    let count = map.texels.len();
+    let Ok(mmap) = (unsafe { memmap2::MmapOptions::new().map(&file) }) else {
+        return false;
+    };
+    map.texels = MapTexels::Mapped {
+        mmap,
+        offset: KEY_HEADER,
+        count,
+    };
+    map.texels.advise_dontneed();
+    true
+}
+
 /// The map of `seed`, `size` and `radius`: from `dir` if the file there is its own and whole, else
 /// built on `threads` threads and written over it. `dir` is `None` if there is no cache (see
 /// [`default_dir`]). The map is the same either way.
@@ -606,21 +630,40 @@ pub fn load_or_build_progress(
         if result.is_ok() {
             // Hand the built map to the mapping of the file just written and drop the vector:
             // the process holds no second copy of the fields (#417).
-            let path = path_in(dir, map.seed, map.radius);
-            if let Ok(file) = File::open(&path) {
-                let count = map.texels.len();
-                if let Ok(mmap) = unsafe { memmap2::MmapOptions::new().map(&file) } {
-                    map.texels = MapTexels::Mapped {
-                        mmap,
-                        offset: KEY_HEADER,
-                        count,
-                    };
-                    map.texels.advise_dontneed();
-                }
-            }
+            map_stored(&mut map, dir);
         }
         result
     });
+    if !map.texels.is_mapped() && map.texels.len() * TEXEL_BYTES >= OWNED_LIMIT {
+        // No cache directory, or the cache could not be written: the built map is one owned
+        // vector of 1.6 GB at 100 km that would stay for the whole session. Write it to a file of
+        // its own in the temp directory and map that (the file is unlinked at once on Unix, so
+        // it goes when the process does), so that the pages near the player are all that stays
+        // resident. If that fails too, the owned map stays, and the log says so.
+        static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = std::env::temp_dir().join(format!("bhayanak-map-{}-{made}", std::process::id()));
+        let kept = fs::create_dir_all(&temp).is_ok()
+            && store_on(threads, &temp, &map).is_ok()
+            && map_stored(&mut map, &temp);
+        let _ = fs::remove_file(path_in(&temp, map.seed, map.radius));
+        let _ = fs::remove_dir(&temp);
+        if kept {
+            eprintln!(
+                "world map: not cached ({}); mapped from a temporary file instead",
+                if dir.is_none() {
+                    "no cache directory"
+                } else {
+                    "the cache could not be written"
+                }
+            );
+        } else {
+            eprintln!(
+                "world map: WARNING: the map is not mapped from a file ({} MiB stays in memory)",
+                map.texels.len() * TEXEL_BYTES / (1 << 20)
+            );
+        }
+    }
     report("The world map is ready", 1.0);
     Loaded {
         map,

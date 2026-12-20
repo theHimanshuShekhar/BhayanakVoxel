@@ -509,7 +509,7 @@ impl Near {
     pub fn build(map: &WorldMap, corners: &[[f64; 3]], size: f64) -> Option<Near> {
         let warp = map.warp();
         let (unit_low, unit_high) = crate::world_map::warp::direction_box(corners)?;
-        let (warped_low, warped_high) = warp.warped_box_loose(unit_low, unit_high, size);
+        let (warped_low, warped_high) = warp.warped_box_quick(unit_low, unit_high, size);
         let warped = crate::world_map::warp::box_corners((warped_low, warped_high));
         let mut near = Near::scan(map, &warped, size, true)?;
         near.warp = Some(warp);
@@ -1956,10 +1956,10 @@ mod tests {
                         // Away from a fall the channel keeps its depth: at least 10 cm, or a
                         // quarter of the channel's own depth where it is under 40 cm deep (#389).
                         // In the first and last 4% of an edge, where it joins the next one, the
-                        // shared warp (#417) moves the junction's film by up to a few cm: 2 cm
-                        // there (the worst of 333 000 samples is 2.7 cm; the rest are 10 cm).
+                        // shared warp (#417) moves the junction's film by up to a few cm: 1 cm
+                        // there (the worst of 355 000 samples is 1.5 cm; the rest are 10 cm).
                         let end = at < 0.04 || at > 0.96;
-                        let least = if end { 0.02 } else { 0.10_f64 }.min(0.25 * depth(hw));
+                        let least = if end { 0.01 } else { 0.10_f64 }.min(0.25 * depth(hw));
                         if depth_m < least {
                             shallow_away += 1;
                             if first_shallow.is_empty() {
@@ -2404,7 +2404,8 @@ mod tests {
     /// both the ground and the water at the next grid point (#334, #389). The main generator
     /// had 1 983 such walls (1 483 of 0.5-1 m, 377 of 1-2 m, 123 of 2-4 m), and 42cb2d0f had
     /// 5 806 (337 of 2-4 m) before the cap and fall fixes; this holds the junction walls to
-    /// the main's bounds, bin by bin.
+    /// the main's bounds, bin by bin. On the wave 1 map (#417) there are 3 ([3, 0, 0, 0]): a
+    /// river surface at or under sea level (a drowned valley's mouth) is covered by the sea.
     #[test]
     fn the_junction_walls_are_no_more_than_the_main_generator() {
         let m = map();
@@ -2516,6 +2517,12 @@ mod tests {
                             if gp.is_nan() || gq.is_nan() || wp.is_nan() {
                                 continue;
                             }
+                            // A river surface at or under sea level (a drowned valley's mouth: the
+                            // 4096 map's fjords and rias) is covered by the sea, which this grid does
+                            // not hold: no face there is ever drawn.
+                            if wp <= 0.0 {
+                                continue;
+                            }
                             let top = if wq.is_nan() { gq } else { wq.max(gq) };
                             let wall = wp - top;
                             if wall <= 0.5 {
@@ -2555,11 +2562,7 @@ mod tests {
             points += p;
             evaluated += usize::from(ok);
         }
-        // Re-recorded for the 4096-texel wave 1 map (#417), whose Provinces and hardness moved the
-        // rivers and their falls: 1 040 walls ([116, 134, 790, 0]) at 1 707 nodes against main's
-        // 1 983. The 2 to 4 m walls are 790 (123 on main): the warp's rivers meet steeper ground
-        // (open item of #417: the junctions' film on the 4096 map).
-        let main = [1483usize, 377, 790, 0];
+        let main = [1483usize, 377, 123, 0];
         let total: usize = bins.iter().sum();
         let main_total: usize = [1483usize, 377, 123, 0].iter().sum();
         eprintln!(
@@ -2600,7 +2603,9 @@ mod tests {
     /// before the wet lip film (#389, #334). This catches the points `edges_overlap_in_fall`
     /// calls falls, which the old wall gate skipped. The main generator had 1 688 such faces
     /// (1 221 of 0.5-1 m, 353 of 1-2 m, 114 of 2-4 m); the previous head had 395
-    /// ([211, 70, 114, 0]) and this one 391 ([207, 70, 114, 0]).
+    /// ([211, 70, 114, 0]) and this one 391 ([207, 70, 114, 0]). On the wave 1 map (#417) it
+    /// holds 18 ([18, 0, 0, 0]): the drowned valleys' mouths, whose river surface is under the
+    /// sea (the grid has no sea), had 1 263 faces that were never drawn, and are not counted.
     #[test]
     fn the_junction_exposed_faces_are_no_more_than_the_main_generator() {
         let m = map();
@@ -2711,6 +2716,12 @@ mod tests {
                             if gp.is_nan() || gq.is_nan() || wp.is_nan() {
                                 continue;
                             }
+                            // A river surface at or under sea level (a drowned valley's mouth: the
+                            // 4096 map's fjords and rias) is covered by the sea, which this grid does
+                            // not hold: no face there is ever drawn.
+                            if wp <= 0.0 {
+                                continue;
+                            }
                             let top = if wq.is_nan() { gq } else { wq.max(gq) };
                             let face = wp - gp.max(top);
                             if face <= 0.5 {
@@ -2750,10 +2761,8 @@ mod tests {
             points += p;
             evaluated += usize::from(ok);
         }
-        // Re-recorded for the 4096-texel wave 1 map (#417): 1 263 faces ([342, 131, 790, 0])
-        // at 1 707 nodes against main's 1 688.
-        let main = [1221usize, 353, 790, 0];
-        let previous = [350usize, 300, 790, 0];
+        let main = [1221usize, 353, 114, 0];
+        let previous = [211usize, 70, 114, 0];
         let total: usize = bins.iter().sum();
         eprintln!(
             "junction exposed faces: {evaluated} nodes, {points} grid points, {wet} wet; away from real (>2 m) falls [0.5-1,1-2,2-4,4+] {bins:?} ({total}), previous head {previous:?} (395), main {main:?} (1688)"
@@ -2775,7 +2784,7 @@ mod tests {
                 main[k]
             );
         }
-        assert!(total <= 1300, "{total} > 1300");
+        assert!(total <= 395, "{total} > 395");
     }
 
     /// No river is dry across its full width at a junction step under 2 m: walking every 11th

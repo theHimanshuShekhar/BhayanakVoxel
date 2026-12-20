@@ -575,7 +575,10 @@ fn shape(
     let plat = pm * (1050.0 + 450.0 * terrace + 120.0 * n.plateau_top.at(p));
     // Canyons: narrow cuts along the zero line of a warped noise, inside tablelands and uplands.
     let cg = n.canyon_line.at(n.canyon_warp.apply(p, up));
-    let gate = smoothstep(-0.3, -0.05, n.canyon_gate.at(p));
+    // A plateau Province (canyon country, badlands) opens the gate: its tablelands are cut by the
+    // canyons wherever the cut noise runs, not only where the gate noise allows them (#417).
+    let plateau_province = province.uplift[2].clamp(0.0, 1.2);
+    let gate = (smoothstep(-0.3, -0.05, n.canyon_gate.at(p)) + 0.9 * plateau_province).min(1.0);
     let cmask = smoothstep(
         0.25,
         0.6,

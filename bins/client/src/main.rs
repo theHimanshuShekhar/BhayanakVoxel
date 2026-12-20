@@ -575,7 +575,13 @@ fn room_for(bands: Bands) -> Room {
 /// climb or flight goes on from there). Reserving for the whole budget would be tables for a
 /// store that no path of the benches fills, so they are left to grow beyond what was measured; a
 /// lower budget would make eviction start where the paths go and is for a run that measures it.
-const STREAMED_PER_D0_SQUARED: f64 = 19.8;
+///
+/// The terrain wave (#417, generator 26) raised it to 20.5: its ground has more bricks with ground in
+/// them (the canyon country's cliffs, the ridged Provinces), and the test Planet's measure is
+/// 16.55 against a limit of 16.49 at 19.8 (13.09 before the wave); at 20.5 the limit is
+/// (20.5 - 5.33 - 1.29) x 1.25 = 17.35. The full-size Planet's count (12.73 at 2 m, 14.11 after
+/// the 5 km flight) is the 4090's to re-measure; the budget is 3.5% more bricks.
+const STREAMED_PER_D0_SQUARED: f64 = 20.5;
 /// The spawn ring's share of what the store counted at full size: 5.63 million of the 20.90 million
 /// (level 0's bricks round the spawn, held before the fill starts), at the `d0` of 1028.2 Voxels
 /// that the constant was measured at. It does not scale with `d0`.
@@ -1156,7 +1162,8 @@ fn world_map_for_reported(
             seed,
             WORLD_MAP_SIZE,
             radius,
-            machine::threads(),
+            // The frame thread draws the progress while the map builds: it keeps a core.
+            machine::bulk_threads(),
             progress,
         ),
         None => cache::load_or_build(
@@ -2933,7 +2940,7 @@ mod tests {
 
     #[test]
     fn the_store_budget_holds_the_low_end_store_at_its_bias() {
-        // The low end keeps 19.8 per d0² (no floor cut): its #395 measurement was 8.53 M bricks
+        // The low end keeps 20.5 per d0² (19.8 before #417) (no floor cut): its #395 measurement was 8.53 M bricks
         // at bias 1.5, which scales by d0² to about 5.05 M at the starting bias 1.95; the limit
         // (budget × 1.1) is ~6.06 M, so the bias alone is what brings the low end under the floor.
         let low = f64::from(bias_for(machine::Profile::LOW_END.memory));
@@ -2950,7 +2957,7 @@ mod tests {
             budget.bricks,
             (STREAMED_PER_D0_SQUARED * bands.d0() * bands.d0()) as usize
         );
-        // The default profile's budget is unchanged: the same 19.8 per d0².
+        // The default profile's budget is unchanged: the same 20.5 per d0² (19.8 before #417).
         let default = Bands::standard(f64::from(DEFAULT_BIAS));
         assert_eq!(
             budget_for(default).bricks,
