@@ -26,7 +26,11 @@
 //!
 //! The shaders pick a page from the high bits of the brick's word offset and the rest is the word's
 //! index in the page (`brick_word` in `trace.wgsl`). A shader compiled for one page reads the
-//! buffer directly, with no shift, mask or compare. The scene's CPU packer lays bricks out so that
+//! buffer directly, with no shift, mask or compare, and the tracing shaders are compiled for the
+//! pages the scene has *made*, not the pages the device could hold ([`ScenePaging::shader_pages`],
+//! #459): a scene under 1 GiB reads page 0 with no page branch on every device, and the pipelines
+//! are made again when the scene grows into another page (the bind group layout always has every
+//! page's binding). The scene's CPU packer lays bricks out so that
 //! no brick crosses a page boundary; its layout is padded at [`DEFAULT_PAGE_WORDS`] (128 MiB) so
 //! every page layout at or above the floor is aligned with it. A test can force a tiny page layout
 //! through [`ScenePaging::for_test`] to exercise several pages on a small scene, and
@@ -150,6 +154,16 @@ impl ScenePaging {
         }
     }
 
+    /// What the tracing shaders are made for when `active` pages of the scene exist: no more than
+    /// the device's pages, and at least one. The bind group layout always has every page's
+    /// binding, whatever the shaders declare.
+    pub fn shader_pages(&self, active: u32) -> ShaderPages {
+        ShaderPages {
+            page_shift: self.page_shift,
+            pages: active.clamp(1, self.pages),
+        }
+    }
+
     /// A forced layout for a test of paging: `page_words` is a power of two, at least 1024 words
     /// (4 KiB, larger than the longest brick record); `pages` is at least 1 and the total address
     /// space is at most [`ADDRESS_LIMIT_WORDS`]. The budget is the whole addressable bricks space
@@ -190,6 +204,17 @@ impl ScenePaging {
     pub fn bricks_limit_words(&self) -> usize {
         self.bricks_words
     }
+}
+
+/// The pages a shader module is made for: [`ScenePaging::shader_pages`]. A shader of one page reads
+/// the brick buffer directly, with no shift, mask or compare; one of more picks the page of each
+/// read from the high bits of the word offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShaderPages {
+    /// log2 of the words in a page.
+    pub page_shift: u32,
+    /// How many pages the shader declares, from 1.
+    pub pages: u32,
 }
 
 /// The page size in bytes that `BHAYANAK_BRICK_PAGE_MIB` asks for, if it is a power-of-two
@@ -411,6 +436,25 @@ mod tests {
         }
         // No cap leaves the default's four pages.
         assert_eq!(ScenePaging::compute(&big(), &limits, None, None).pages, 4);
+    }
+
+    #[test]
+    fn the_shaders_pages_follow_the_scene_between_one_and_the_devices() {
+        // Floor: no scene (0 pages made) or one page is a one-page shader on any device.
+        let low = limits_with(256 * machine::MIB, 512 * machine::MIB, 16);
+        let paging = ScenePaging::compute(&Profile::LOW_END, &low, None, None);
+        assert!(paging.pages >= 1);
+        assert_eq!(paging.shader_pages(0).pages, 1);
+        assert_eq!(paging.shader_pages(1).pages, 1);
+        // Ceiling: never more than the device's pages, which the bind group layout has.
+        let big_limits = limits_with(0x7fff_ffff, 4 * machine::GIB - 2 * machine::MIB, 48);
+        let paging = ScenePaging::compute(&big(), &big_limits, None, None);
+        assert_eq!(paging.pages, 4);
+        for (active, shaders) in [(0, 1), (1, 1), (2, 2), (4, 4), (9, 4)] {
+            let pages = paging.shader_pages(active);
+            assert_eq!(pages.pages, shaders, "{active} active pages");
+            assert_eq!(pages.page_shift, paging.page_shift);
+        }
     }
 
     #[test]
