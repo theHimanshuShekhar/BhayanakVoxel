@@ -44,14 +44,17 @@ struct BoxCache {
     result: ([f64; 3], [f64; 3]),
 }
 
+/// One cached lattice cell: (map uid, cell, its eight corner values).
+type CornerSlot = (u64, [i32; 3], [f64; 8]);
+
 thread_local! {
     static LAST_BOX: std::cell::Cell<Option<BoxCache>> = const { std::cell::Cell::new(None) };
-    /// The last box [`Warp::warped_box_quick`] worked out on this thread (a brick's ground
-    /// bounds, its range views and its water asks all use the same unit box).
     /// The corner values of the last cell of each octave and part that [`Warp::octave_range`]
     /// read on this thread.
-    static CORNERS: std::cell::RefCell<[Option<(u64, [i32; 3], [f64; 8])>; SLOTS]> =
+    static CORNERS: std::cell::RefCell<[Option<CornerSlot>; SLOTS]> =
         const { std::cell::RefCell::new([None; SLOTS]) };
+    /// The last box [`Warp::warped_box_quick`] worked out on this thread (a brick's ground
+    /// bounds, its range views and its water asks all use the same unit box).
     static LAST_QUICK: std::cell::Cell<Option<BoxCache>> = const { std::cell::Cell::new(None) };
 }
 
@@ -187,7 +190,8 @@ pub(crate) fn noise_range(
     // brick of Voxels 1 wide), so 0.01 covers that and the rounding at a lattice point's edge.
     // (The bend grows with the square of the box's width, which a coarse brick's width does with
     // its Voxels' size.)
-    let margin = 0.01 * size.max(1.0).powi(2);
+    let width = size.max(1.0);
+    let margin = 0.01 * (width * width);
     let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for c in corners {
         let scale = sea / distance(*c);

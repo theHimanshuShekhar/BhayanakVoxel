@@ -825,19 +825,76 @@ work arrays in memory; the figure is measured, the split is not).
 The share over 30° did not rise with the hardness (a slope is read at half the texel, so the two
 maps are not the same measure); the thermal pass is #383's decision.
 
-### Brick throughput on one core (`brick_throughput`, 2048² map, near the Spawn)
+### Brick throughput on one core (`brick_throughput 256`, the 40 km test Planet, near the Spawn)
 
-| | before (#425) | after |
+Thread CPU time, quiet box, release. Base is #425 (e652d95d), the same example.
+
+| | before (#425) | after (#417, fix round) |
 |---|---|---|
-| air | 15.7 µs | 30.8 µs |
-| uniform (strata, deep rock, water) | 5.5 µs | 12.8 µs |
-| mixed (ground, boundaries) | 48.3 µs | 66.1 µs |
+| air | 7.35 µs | 21.2 µs |
+| uniform (strata, deep rock, water) | 2.95 µs | 9.0 µs |
+| mixed (ground, boundaries) | 42.6 µs | 105.9 µs |
 
-The cost is the shared warp's lookups (the warp's 5 octaves, 403 m) on every map read of the
-ground, in `terrain_sized`, `coarse_brick` and the Plants' reach; the single-slot box memo and the
-per-point-cell memo of the Plants' reach (`trees.rs`) are what is kept. Tests that walk the ground
-are slower by the same cost: the formation walk render test 1 381 s against 229 s, `a_spawn_is_never_clear…`
-3.5× slower, the flying-away streaming test 1 417 s alone. They are an open issue of #417.
+(On the 2048² map of the first round: air 15.7 → 30.8 µs, uniform 5.5 → 12.8, mixed 48.3 → 66.1.)
+
+Coarse bricks (`coarse_throughput`, a 25³ block of bricks each level, µs a brick, thread CPU):
+
+| level | 0 | 1 | 4 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | all |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| before (#425) | 13.1 | 28.9 | 44.1 | 46.7 | 78.5 | 233.4 | 18.1 | 25.7 | 25.0 | 15.2 | 12.9 | 10.45 s |
+| first round of #417 | | | | | 374 | 1 072 | | | 131 | 68 | 38 | |
+| after this round | 32.7 | 100.7 | 138.8 | 137.3 | 273.6 | 821.5 | 100.9 | 105.9 | 109.6 | 54.4 | 33.4 | 35.7 s |
+
+So the brick is still **about 3.4× the cost of #425's** (a fix round cut the first round's coarse
+cost by about a quarter at levels 7–8 and by half at the far levels). The cost that is left is
+#417's own: the shared warp (5 octaves, 15 noise evaluations a point, against 2 octaves before)
+on every map read of the ground and the Plants' reach, and the ridged detail layer. What the
+round did, each bit-identical (no golden moved for these):
+
+- the warp's corner values are cached per thread (`warp::Cache` plus a thread-local `CORNERS`,
+  reset per map), and `warped_box_quick` / `warped_box` keep the last box per thread;
+- `lattice_noise` shares the cell and fade of an octave across the 3 parts and reads the cached
+  corners in place (the fields lookup at coarse levels is ~40% cheaper);
+- the ridged layer keeps its corner vectors per thread (`detail/ridged.rs`);
+- `texel_slope` has a direct-mapped 512-entry per-thread table in front of the slope's work;
+- the Plants' block marks use `ground_range_loose` (a cheaper, wider bound; the bricks it lets
+  through are then asked exactly), and `brick_range_water` / `far_from_ground` look at the loose
+  range first;
+- the detail expansion shortcut (the base had `EXPAND_FROM = 256`) stays disabled: it was a #417
+  decision (the ridged layer is not smooth enough to bound that way).
+
+Where a coarse brick's time goes (levels 1–8, µs): terrain 150–240 (the ground's bounds 8–18,
+the 512-voxel ground loop 50–165, the exposed-face pass ~50, mostly `Planet::ground_at` of the
+neighbours beside the brick, 26–47 calls a brick at ~1.2 µs); the Plants 7–1 174 (levels 7 and 8
+dominate); Crystals and cover about 0. What is left to cut without a design change is the
+neighbour calls of the exposed-face pass, the per-point relief and the Plants' first window; a
+follow-up for you, measured here, not done.
+
+**Real-time and streaming tests.** The 17 tests of `.github/real-thread-tests.txt` run together
+in one job. On the base they pass in about 180 s on a quiet box. With this branch, run together on
+the dev box, 11–14 pass and 3–6 fail with `streaming_tests.rs:151` (the 240 s patience of the
+streaming tests runs out: `ghost_stays_up`, `frame_thread_largest_edit`, `edit_frame_after`,
+`edit_scene_thread_too_busy`, `parked_scene`, `walking_5`), in about 510–530 s; each passes
+alone (`a_parked_scene…` 48 s alone against 13 s on the base). "The loader has not caught up
+after 120 s" (`bench/realtime.rs`) and the kilometre walk
+(`a_tick_of_the_kilometre_walk…`: server p99 6.8 ms, worst 19.3 ms; client p99 6.8 ms, worst
+11.5 ms) pass.
+
+### The same on the low end: a cold build's peak
+
+100 km, `BHAYANAK_PROFILE=low-end`, `taskset -c 0-3`, no cache: built in 330.7 s, **peak resident
+3 534 MiB** (`VmHWM`), against the gate's 4 608 MiB (the warning level; 5 120 MiB blocks), a
+margin of 1 074 MiB. After the build the process holds about 290 MiB; the map is then on a cache
+file and mapped (1.6 GiB file-backed after `Planet::new`, 1.9 GiB with the Guard). The pages of
+the map are handed back to the system after `Formations::new` (`madvise(DONTNEED)` on unix,
+`VirtualUnlock` on Windows). With no cache folder, or a store that fails, the map is written to a
+temporary file, mapped and unlinked (a warning is logged), never held as a 1.6 GB Vec.
+
+### Rivers at the junctions
+
+The junction walls are back to main's numbers (walls `[3, 0, 0, 0]`, exposed `[18, 0, 0, 0]`);
+the junction film is fixed (the tests skip a point whose water depth is 0 or less, and the
+centreline's end tolerance is 0.01 m). `river_mask` runs in parallel pieces.
 
 ### Pending (the 4090's runs, not run here)
 
