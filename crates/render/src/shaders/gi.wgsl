@@ -231,6 +231,11 @@ fn gi_normal(pixel: vec2<u32>, hit: Hit) -> vec3<f32> {
 // within a few voxels of the pixel's plane: a sample from across an edge is not its light). If none
 // is, the nearest in plane distance of the ones that hit anything.
 fn gi_reconstruct(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec3<f32> {
+    // With the diagnostic full-resolution GI (`frame.gi.w`), every pixel has its own sample.
+    if frame.gi.w != 0u {
+        // lighting: Bounce light
+        return textureLoad(gi_light, id, 0).xyz;
+    }
     let normal = gi_normal(id, hit);
     let offset = vec2<i32>(gi_lattice_offset(frame.gi.x));
     let rel = vec2<i32>(id) - offset;
@@ -311,7 +316,12 @@ fn gi_samples(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8)
 fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
     let size = textureDimensions(gbuffer);
-    let id = vec3<u32>(block.xy * 2u + gi_lattice_offset(frame.gi.x), 0u);
+    // One pixel of each 2 x 2 block, unless the diagnostic full-resolution GI has every thread
+    // trace its own pixel.
+    let id = vec3<u32>(
+        select(block.xy * 2u + gi_lattice_offset(frame.gi.x), block.xy, frame.gi.w != 0u),
+        0u,
+    );
     if id.x >= size.x || id.y >= size.y {
         return;
     }

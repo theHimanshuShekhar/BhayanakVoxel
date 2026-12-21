@@ -66,7 +66,8 @@ pub use denoise::Denoise;
 pub use hw::{HwPhases, HwUpdate};
 pub use look::Look;
 pub use offscreen::{
-    BACKEND_VARIABLE, DrawTimes, FrameDrawn, GpuInfo, GpuPasses, Image, Offscreen, UpdateTimes,
+    BACKEND_VARIABLE, DrawTimes, FrameDrawn, GBuffer, GpuInfo, GpuPasses, Image, Offscreen,
+    UpdateTimes,
 };
 pub use post::{NormalBias, Stages, ToneCurve};
 pub use profiler::Profiler;

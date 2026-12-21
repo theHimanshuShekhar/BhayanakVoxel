@@ -285,6 +285,9 @@ struct PostUniform {
     params: [f32; 4],
     sigmas: [f32; 4],
     counts: [u32; 4],
+    /// x is 1 when a fixed exposure is set (diagnostic, look-dev sweep), then its value in stops
+    /// (log2 of the exposure); z and w unused.
+    fixed: [f32; 4],
 }
 
 /// The images of the passes at one size, which a view of that size owns: the exposure's partial
@@ -496,7 +499,9 @@ impl Post {
     ///
     /// `passthrough` says that `hdr` holds a debug view's colours (already encoded): they are
     /// copied as they are. `view` says whose exposure it is. `exposure` is what the exposure does
-    /// this frame ([`Metering`]). The uniforms are written when this is called.
+    /// this frame ([`Metering`]). `fixed_stops` is a diagnostic fixed exposure in stops (log2 of
+    /// the exposure; the look-dev glow sweep), overriding auto-exposure while set. The uniforms
+    /// are written when this is called.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &self,
@@ -511,6 +516,7 @@ impl Post {
         passthrough: bool,
         view: Exposed,
         exposure: Metering,
+        fixed_stops: Option<f32>,
     ) {
         let (width, height) = scratch.size;
         let sigmas = bloom_sigmas(width).map(|s| s / BLOOM_DOWN as f32);
@@ -548,6 +554,10 @@ impl Post {
                     0,
                     0,
                 ],
+                fixed: match fixed_stops {
+                    Some(stops) => [1.0, stops, 0.0, 0.0],
+                    None => [0.0; 4],
+                },
             }),
         );
         let group = |pipeline: &Pipeline, entries: &[wgpu::BindGroupEntry<'_>]| {

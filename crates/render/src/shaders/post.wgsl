@@ -34,6 +34,9 @@ struct Post {
     // The number of partial sums (the workgroups of `exposure`); 1 if the exposure is metered on
     // 4 x 4 boxes of pixels (the Reference view's), 0 if on pixels; then two unused.
     counts: vec4<u32>,
+    // Diagnostic (not for art): x is 1 when a fixed exposure is set (the look-dev sweep), then
+    // its value in stops (log2 of the exposure), overriding auto-exposure; z and w unused.
+    fixed: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> post: Post;
@@ -150,6 +153,10 @@ fn exposure_adapt(@builtin(local_invocation_index) local: u32) {
             if post.params.z != 0.0 {
                 stops = exposure_state[0];
             }
+        }
+        // The diagnostic fixed exposure overrides auto-exposure and its adaptation.
+        if post.fixed.x != 0.0 {
+            stops = post.fixed.y;
         }
         exposure_state[0] = stops;
         exposure_state[1] = exp2(stops);

@@ -29,6 +29,7 @@ use render::sun::DEFAULT_ANGULAR_RADIUS;
 use render::{Camera, DaySky, Look, NormalBias, Offscreen, Resolution, Stages, Sun, ToneCurve};
 
 use super::stamps;
+use super::sweep::Sweep;
 use super::{Hue, Place, SHOTS, Shot, Stamp};
 use crate::bench::write_png;
 
@@ -104,7 +105,11 @@ Planet's frame, a light breeze if not given) and --weather-time S (seconds, held
 --water-time S (#366): the water's time in seconds, held for every image (default 0)\n  \
 --water-wind X,Z (#368): the wind the water's waves are weighted by, metres a second in the Planet's frame (the\n  \
 Weather's, a light breeze under a clear sky, if not given); --water-tier floor|ceiling: the tier the water is\n  \
-drawn at (the machine's if not given)";
+drawn at (the machine's if not given)\n  \
+--sweep grain|glow|all (#463, #464): instead of the sheets, the look-dev diagnosis sweep: close shots (and two\n  \
+wide shots for glow) at every grain/glow variant, with sweep.csv and sweep.html in --out. --truth-spp N sets\n  \
+the converged Reference's samples for the grain sweep's FLIP (default 1024). On the 4090:\n  \
+client.exe lookdev --out DIR --sweep all --size 2560x1440";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +221,12 @@ pub struct Options {
     pub water_tier: Option<render::WaterTier>,
     /// Shots at given coordinates (#364): `--at`, `--at-brick`, `--shots`: drawn in place of the rest.
     pub at: super::at::Request,
+    /// The look-dev diagnosis sweep (#463, #464): `grain`, `glow` or `all`, in place of the rest.
+    /// None is the existing look-dev behaviour.
+    pub sweep: Option<Sweep>,
+    /// Samples of the converged Reference truth for the grain sweep's FLIP (`--truth-spp`):
+    /// [`crate::bench::convergence::DEFAULT_TRUTH_SPP`] if not given.
+    pub truth_spp: Option<u32>,
 }
 
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -239,6 +250,8 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         water_wind: None,
         water_tier: None,
         at: super::at::Request::default(),
+        sweep: None,
+        truth_spp: None,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
     let (mut have_date, mut have_latitude) = (false, false);
@@ -364,6 +377,22 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                     }
                 });
             }
+            "--sweep" => {
+                let v = value("grain, glow or all")?;
+                options.sweep =
+                    Some(Sweep::parse(&v).ok_or_else(|| {
+                        format!("--sweep is grain, glow or all, not {v}\n{USAGE}")
+                    })?);
+            }
+            "--truth-spp" => {
+                let v: u32 = value("a count")?
+                    .parse()
+                    .map_err(|_| format!("--truth-spp is a positive count\n{USAGE}"))?;
+                if v == 0 {
+                    return Err(format!("--truth-spp is a positive count\n{USAGE}"));
+                }
+                options.truth_spp = Some(v);
+            }
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -386,6 +415,26 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
     if options.tour && options.at.is_asked() {
         return Err(format!(
             "--at, --at-brick and --shots draw shots of their own: not with --tour\n{USAGE}"
+        ));
+    }
+    if options.sweep.is_some()
+        && (options.atmosphere
+            || options.day
+            || options.gi
+            || options.tour
+            || options.at.is_asked()
+            || options.compare.is_some())
+    {
+        return Err(format!(
+            "--sweep is a sheet of its own: not with --atmosphere, --day, --gi, --tour, \
+             --compare, --at, --at-brick or --shots\n{USAGE}"
+        ));
+    }
+    if options.truth_spp.is_some()
+        && !matches!(options.sweep, Some(Sweep::Grain) | Some(Sweep::All))
+    {
+        return Err(format!(
+            "--truth-spp is for --sweep grain or --sweep all\n{USAGE}"
         ));
     }
     match regime {
@@ -425,7 +474,9 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
 /// Runs `client lookdev` with the arguments after `lookdev`.
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     match parse(args) {
-        Ok(options) => match if options.at.is_asked() {
+        Ok(options) => match if let Some(sweep) = options.sweep {
+            super::sweep::run(&options, sweep)
+        } else if options.at.is_asked() {
             super::at::run(&options)
         } else if options.tour {
             super::tour::run(&options)
@@ -451,7 +502,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
 /// "Up" is the camera's `horizon_up`, which is the Planet's radial up where the shot is, so the
 /// sun is as high above the ground in every shot. (`Sun::local` measures from the frame's zero-yaw
 /// heading, which is not where a shot looks.)
-fn sun_for(camera: &Camera) -> Sun {
+pub(super) fn sun_for(camera: &Camera) -> Sun {
     sun_at(camera, SUN_ELEVATION)
 }
 
@@ -487,7 +538,7 @@ fn unit(a: [f64; 3]) -> [f64; 3] {
 }
 
 /// Writes the shot's stamps into the ring; how many Voxels were set.
-fn place_stamps(store: &mut BrickStore, shot: &Shot) -> usize {
+pub(super) fn place_stamps(store: &mut BrickStore, shot: &Shot) -> usize {
     let bed = shot.cave.map(|c| c.bed);
     let mut written = 0;
     // The daylight crystals: the meadow gets two clusters, so that the dev sees a crystal in the
@@ -534,7 +585,7 @@ struct Section {
     strip: Vec<Figure>,
 }
 
-fn slug(name: &str) -> String {
+pub(super) fn slug(name: &str) -> String {
     name.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
@@ -1336,7 +1387,7 @@ fn write_atmosphere_sheet(
 }
 
 /// The camera of a shot's stills: its second keyframe, or its first if it has one frame.
-fn still_camera(shot: &Shot) -> Camera {
+pub(super) fn still_camera(shot: &Shot) -> Camera {
     let path = shot.path();
     let frames = path.keyframe_frames(shot.frames);
     let still = *frames.get(1).unwrap_or(&frames[0]);

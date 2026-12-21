@@ -337,7 +337,8 @@ struct FrameUniform {
     light: [u32; 4],
     /// Primary's radiance cache: the frame's number, 1 if an Edit or the sun changed lately (in the
     /// cells of the box below), then how `shadows` weighs each ray (0: the cosine at the disc's
-    /// centre, 1: the ray's own cosine, [`ShadowWeight`]), and one unused.
+    /// centre, 1: the ray's own cosine, [`ShadowWeight`]), then 1 if GI traces every pixel
+    /// (diagnostic, [`Tracer::set_gi_full_res`]).
     gi: [u32; 4],
     /// The first Voxel of the box that the cache forgets faster in, and one past its last (the
     /// fourth word of each is unused).
@@ -360,6 +361,9 @@ struct FrameUniform {
     /// The water tier's number of wave layers, its reflection mode (0 the sky's tables, 1 traced),
     /// its see-through depth D in metres (the bits of an f32), then one unused.
     water_tier: [u32; 4],
+    /// Diagnostic frame uniforms (not for art): x multiplies every surface albedo (1.0 is the
+    /// game's; the look-dev glow sweep's albedo-half frame), then three unused.
+    diag: [f32; 4],
 }
 
 /// The period of the water's animation, in seconds, that the water time is wrapped to (docs/water.md,
@@ -739,6 +743,15 @@ pub struct Tracer {
     /// Whether Primary's light has the flat ambient of before #54 in place of its GI (see
     /// [`Tracer::set_flat_ambient`]).
     flat_ambient: bool,
+    /// Diagnostic (not for art): a multiplier on every surface albedo, 1.0 the game's (see
+    /// [`Tracer::set_albedo_scale`]).
+    albedo_scale: f32,
+    /// Diagnostic (not for art): whether Primary's GI traces one ray a pixel instead of one in
+    /// each 2 x 2 block (see [`Tracer::set_gi_full_res`]).
+    gi_full_res: bool,
+    /// Diagnostic (not for art): a fixed exposure in stops for the display transform, `None` for
+    /// auto-exposure (see [`Tracer::set_fixed_exposure_stops`]).
+    fixed_exposure_stops: Option<f32>,
     /// The frame's samples of the two noisy signals at every pixel (`gi_samples`), and the denoiser
     /// that works on them (`denoise.rs`).
     samples_layout: wgpu::BindGroupLayout,
@@ -1399,6 +1412,9 @@ impl Tracer {
         next.stages = self.stages;
         next.sun_and_sky_only = self.sun_and_sky_only;
         next.flat_ambient = self.flat_ambient;
+        next.albedo_scale = self.albedo_scale;
+        next.gi_full_res = self.gi_full_res;
+        next.fixed_exposure_stops = self.fixed_exposure_stops;
         next.shadow_rays = self.shadow_rays;
         next.seed = self.seed;
         next.set_night(self.night);
@@ -1762,6 +1778,9 @@ impl Tracer {
             camera_position: [0.0; 3],
             emitter_index,
             flat_ambient: false,
+            albedo_scale: 1.0,
+            gi_full_res: false,
+            fixed_exposure_stops: None,
             samples_layout,
             samples,
             denoise_pass: denoise::Pass::new(device),
@@ -2114,6 +2133,7 @@ impl Tracer {
             !matches!(self.debug_view, DebugView::Lit | DebugView::CacheCells),
             Exposed::Reference,
             metering,
+            self.fixed_exposure_stops,
         );
     }
 
@@ -2900,6 +2920,38 @@ impl Tracer {
         }
     }
 
+    /// Diagnostic (not for art): multiplies every surface albedo in both views by `scale` (1.0 is
+    /// the game's), for the look-dev glow sweep's albedo-half frame. The Reference starts over,
+    /// and the upscaler's history with it.
+    pub fn set_albedo_scale(&mut self, scale: f32) {
+        if scale != self.albedo_scale {
+            self.albedo_scale = scale;
+            self.restart_reference();
+            self.history.reset();
+        }
+    }
+
+    /// Diagnostic (not for art): traces Primary's GI at every pixel instead of at one pixel of
+    /// each 2 x 2 block (`gi.wgsl`'s `gi_lattice_offset`), for the look-dev grain sweep's
+    /// one-ray-per-pixel variant. The upscaler's history starts over.
+    pub fn set_gi_full_res(&mut self, full: bool) {
+        if full != self.gi_full_res {
+            self.gi_full_res = full;
+            self.history.reset();
+        }
+    }
+
+    /// Diagnostic (not for art): fixes the display transform's exposure at `stops` (log2 of the
+    /// exposure) in place of auto-exposure, or with `None` returns it to the stages'
+    /// auto-exposure, for the look-dev glow sweep's fixed-exposure frames. The upscaler's history
+    /// starts over.
+    pub fn set_fixed_exposure_stops(&mut self, stops: Option<f32>) {
+        if stops != self.fixed_exposure_stops {
+            self.fixed_exposure_stops = stops;
+            self.history.reset();
+        }
+    }
+
     /// Sets how many shadow rays a pixel casts towards the sun's disc (the default is
     /// [`DEFAULT_SHADOW_RAYS`]), from 1 to [`MAX_SHADOW_RAYS`]; more are cut to that. The rays of a
     /// pixel are consecutive samples of one sequence, so more rays are a finer penumbra and a
@@ -3052,7 +3104,7 @@ impl Tracer {
                 self.gi_frame,
                 u32::from(self.gi_boost > 0),
                 self.shadow_weight as u32,
-                0,
+                u32::from(self.gi_full_res),
             ],
             boost_min: [
                 self.gi_boost_box.0[0],
@@ -3098,6 +3150,7 @@ impl Tracer {
                     0,
                 ]
             },
+            diag: [self.albedo_scale, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
     }
@@ -3165,6 +3218,7 @@ impl Tracer {
             debug,
             Exposed::Primary,
             Metering::Adapt(rate),
+            self.fixed_exposure_stops,
         );
     }
 
@@ -3632,12 +3686,17 @@ impl Tracer {
         pass.set_bind_group(0, &self.scene.group, &[]);
         self.bind_hw(&mut pass);
         pass.set_bind_group(1, &group, &[]);
-        // One pixel of each 2 x 2 block (`gi_lattice_offset`): a quarter of the threads.
-        pass.dispatch_workgroups(
-            width.div_ceil(2).div_ceil(8),
-            height.div_ceil(2).div_ceil(8),
-            1,
-        );
+        // One pixel of each 2 x 2 block (`gi_lattice_offset`): a quarter of the threads, unless
+        // the diagnostic full-resolution GI is on.
+        if self.gi_full_res {
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        } else {
+            pass.dispatch_workgroups(
+                width.div_ceil(2).div_ceil(8),
+                height.div_ceil(2).div_ceil(8),
+                1,
+            );
+        }
         pass.set_pipeline(&self.gi_resolve);
         pass.set_bind_group(0, &self.scene.group, &[]);
         self.bind_hw(&mut pass);
