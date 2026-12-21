@@ -97,6 +97,85 @@ impl Default for Stages {
     }
 }
 
+/// Look-dev-only display chain (#469), not for the game. `None` (no look-dev) leaves every path
+/// of the game and the other sheets exactly as it was; when set it replaces the game's exposure
+/// and/or display chain with a candidate look set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LookDev {
+    /// Light-driven EV100 (after the +0.5 EV compensation and the [-1, 15.6] clamp), replacing
+    /// the pixel-metered exposure. Pixel metering is then only a trim of at most
+    /// [`LOOKDEV_TRIM_STOPS`] stops around the light exposure.
+    pub light_ev100: Option<f32>,
+    /// Blend the scene and the bloom with `mix(scene, bloom, LOOKDEV_BLOOM_MIX)` instead of
+    /// adding [`BLOOM_STRENGTH`] of the bloom.
+    pub bloom_mix: bool,
+    /// The tone curve and grade after exposure.
+    pub chain: LookChain,
+}
+
+/// The tone/grade chains the look-dev sheet compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookChain {
+    /// The game's [`Stages`] path, unchanged.
+    Plain,
+    /// AgX, then the Punchy-like CDL (`power` 1.2, `saturation` 1.2), then [`grade_out`], then
+    /// [`vignette`].
+    AgxCdl,
+    /// Photon's Lottes curve in place of AgX + CDL, then the same [`grade_out`] and [`vignette`],
+    /// then the sRGB encode that Photon's framebuffer applies (both Lottes and `grade_out` work
+    /// in linear display space, while this renderer's `shown` image is display-encoded).
+    Lottes,
+}
+
+/// How far the pixel metering may trim the light-driven exposure, in stops.
+pub const LOOKDEV_TRIM_STOPS: f32 = 1.0;
+/// The bloom's weight when it is mixed into the scene rather than added: `mix(scene, bloom, 0.03)`.
+pub const LOOKDEV_BLOOM_MIX: f32 = 0.03;
+/// The CDL's power (Punchy-like, the lower end of Sobotka's 1.2 to 1.35).
+pub const LOOKDEV_CDL_POWER: f32 = 1.2;
+/// The CDL's saturation (Punchy-like, the lower end of Sobotka's 1.2 to 1.4).
+pub const LOOKDEV_CDL_SATURATION: f32 = 1.2;
+/// Photon's output grade: teal saturation boost around hue 210 degrees, half width 20 degrees.
+pub const LOOKDEV_GRADE_TEAL: f32 = 0.10;
+/// Photon's output grade: the S-curve gain in sqrt space.
+pub const LOOKDEV_GRADE_GAIN: f32 = 1.05;
+/// Photon's vignette intensity (0.08 in Photon; the look sheet starts at 0.05).
+pub const LOOKDEV_VIGNETTE: f32 = 0.05;
+/// One U of the renderer's light in cd/m2: a sunlit white surface facing the sun at noon is
+/// `sun_light` 4.87 U = 35,000 cd/m2 (110,000 lux / pi), from research #465 section 4.1.
+pub const LOOKDEV_UNIT_CD_PER_M2: f32 = 7200.0;
+/// The light-driven exposure's EV100 clamp: the night floor and midday ceiling (research #465).
+pub const LOOKDEV_EV100_MIN: f32 = -1.0;
+pub const LOOKDEV_EV100_MAX: f32 = 15.6;
+/// The +0.5 EV compensation of the light-driven exposure.
+pub const LOOKDEV_EV_COMPENSATION: f32 = 0.5;
+
+/// The raw EV100 from the sun's and the sky's illuminance on a horizontal surface (research
+/// #465, Frostbite's three lines): `L_ref = 0.18 * (E_sun * max(sin(elevation), 0) + E_sky) / pi`,
+/// `EV100 = log2(L_ref * 100 / 12.5)`. `E_sun` and `E_sky / pi` are in U (the renderer's
+/// radiance unit, where 1 U = 7200 cd/m2): `E_sun / pi` is `sun_light_on_ground`'s luminance and
+/// `E_sky / pi` is the sky's horizontal irradiance over pi. Compensation and clamping are
+/// [`compensate_ev100`].
+pub fn ev100_from_light(sun_light_u: f32, sky_over_pi_u: f32, sin_elevation: f32) -> f32 {
+    let l_ref_u = MIDDLE_GREY * (sun_light_u * sin_elevation.max(0.0) + sky_over_pi_u).max(0.0);
+    let l_ref_cd = l_ref_u * LOOKDEV_UNIT_CD_PER_M2;
+    (l_ref_cd * 100.0 / 12.5).max(1e-9).log2()
+}
+
+/// The light EV100 after the +0.5 EV compensation and the `[-1, 15.6]` clamp.
+pub fn compensate_ev100(raw_ev100: f32) -> f32 {
+    (raw_ev100 - LOOKDEV_EV_COMPENSATION).clamp(LOOKDEV_EV100_MIN, LOOKDEV_EV100_MAX)
+}
+
+/// The exposure in stops (log2 in U space) for an EV100: the physical exposure
+/// `1 / (1.2 * 2^EV100)` in cd/m2, converted to U space where 1 U = 7200 cd/m2:
+/// `exposure_U = 7200 / (1.2 * 2^EV100) = 6000 / 2^EV100`, so `stops = log2(6000) - EV100`.
+/// (The old sweep set `stops = -(EV100 + log2(1.2))`, which is the cd-space exposure applied to
+/// U-space radiance and was 7200 times too small.)
+pub fn exposure_stops_for_ev100(ev100: f32) -> f32 {
+    (LOOKDEV_UNIT_CD_PER_M2 / 1.2).log2() - ev100
+}
+
 /// The tone curves the look-dev sheet compares. The game's is [`ToneCurve::Agx`]; the others are
 /// for look-dev.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,6 +333,120 @@ pub fn neutral(colour: [f32; 3]) -> [f32; 3] {
     c.map(|x| x + (new_peak - x) * g)
 }
 
+/// The Punchy-like CDL on a display-encoded colour, clamped to 0..1: power then saturation in
+/// Rec.709 luminance (the CPU twin of `cdl` in `post.wgsl`).
+pub fn cdl(colour: [f32; 3]) -> [f32; 3] {
+    let p = colour.map(|x| x.clamp(0.0, 1.0).powf(LOOKDEV_CDL_POWER));
+    let luminance = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    p.map(|x| (luminance + (x - luminance) * LOOKDEV_CDL_SATURATION).clamp(0.0, 1.0))
+}
+
+/// Timothy Lottes' 2016 filmic curve with Photon's constants, per channel, clamped to 0..1 on
+/// output (the CPU twin of `lottes` in `post.wgsl`).
+pub fn lottes(colour: [f32; 3]) -> [f32; 3] {
+    const A: f32 = 1.5;
+    const D: f32 = 0.91;
+    const HDR_MAX: f32 = 8.0;
+    const MID_IN: f32 = 0.26;
+    const MID_OUT: f32 = 0.32;
+    let ad = A * D;
+    let b = (-MID_IN.powf(A) + HDR_MAX.powf(A) * MID_OUT)
+        / ((HDR_MAX.powf(ad) - MID_IN.powf(ad)) * MID_OUT);
+    let c = (HDR_MAX.powf(ad) * MID_IN.powf(A) - HDR_MAX.powf(A) * MID_IN.powf(ad) * MID_OUT)
+        / ((HDR_MAX.powf(ad) - MID_IN.powf(ad)) * MID_OUT);
+    colour.map(|v| {
+        let x = v.max(0.0);
+        (x.powf(A) / (x.powf(ad) * b + c)).clamp(0.0, 1.0)
+    })
+}
+
+/// `pulse` of Photon's `global.glsl`: a smooth bump of full width `width` around `center`
+/// (periodic with `period`), 1 at the centre and 0 at `center +/- width`.
+fn pulse(x: f32, center: f32, width: f32, period: f32) -> f32 {
+    let t = (x - center + 0.5 * period) / period;
+    let wrapped = t.fract() * period - 0.5 * period;
+    let d = wrapped.abs() / width;
+    if d > 1.0 {
+        0.0
+    } else {
+        1.0 - d * d * (3.0 - 2.0 * d)
+    }
+}
+
+/// Photon's `isolate_hue`: 0 for greys and blacks, else the periodic pulse around `center` on the
+/// hue wheel in degrees.
+fn isolate_hue(hsl: [f32; 3], center: f32, width: f32) -> f32 {
+    if hsl[1] < 1e-2 || hsl[2] < 1e-2 {
+        return 0.0;
+    }
+    pulse(hsl[0] * 360.0, center, width, 360.0)
+}
+
+/// RGB to HSL, the exact port of Photon's `rgb_to_hsl`.
+fn rgb_to_hsl(c: [f32; 3]) -> [f32; 3] {
+    let (r, g, b) = (c[0], c[1], c[2]);
+    let p = if g >= b {
+        [g, b, 0.0, -1.0 / 3.0]
+    } else {
+        [b, g, -1.0, 2.0 / 3.0]
+    };
+    let q = if r >= p[0] {
+        [r, p[1], p[2], p[0]]
+    } else {
+        [p[0], p[1], p[3], r]
+    };
+    let d = q[0] - q[1].min(q[3]);
+    let e = 1e-6;
+    [
+        (q[2] + (q[3] - q[1]) / (6.0 * d + e)).abs(),
+        d / (q[0] + e),
+        q[0],
+    ]
+}
+
+/// HSL to RGB, the exact port of Photon's `hsl_to_rgb`.
+fn hsl_to_rgb(c: [f32; 3]) -> [f32; 3] {
+    let k = [1.0f32, 2.0 / 3.0, 1.0 / 3.0, 3.0];
+    let sat = c[1].clamp(0.0, 1.0);
+    let light = c[2].clamp(0.0, 1.0);
+    std::array::from_fn(|i| {
+        let p = ((c[0] + k[i]).fract() * 6.0 - k[3]).abs();
+        light * (k[0] * (1.0 - sat) + (p - k[0]).clamp(0.0, 1.0) * sat)
+    })
+}
+
+/// Photon's symmetric S-curve `gain(x, k)`.
+fn photon_gain(x: f32, k: f32) -> f32 {
+    if x < 0.5 {
+        0.5 * (2.0 * x).powf(k)
+    } else {
+        1.0 - 0.5 * (2.0 * (1.0 - x)).powf(k)
+    }
+}
+
+/// Photon's `grade_output`: the input [0,1] is taken to sqrt space, the teal hues (center 210
+/// degrees, half width 20 degrees) are saturated by `+10%`, the S-curve `gain(1.05)` is applied,
+/// then squared (the CPU twin of `grade_out` in `post.wgsl`). The orange and green boosts are 0
+/// and the green hue shift is 0, as the sheet's chain asks.
+pub fn grade_out(colour: [f32; 3]) -> [f32; 3] {
+    let rgb = colour.map(|x| x.clamp(0.0, 1.0).sqrt());
+    let mut hsl = rgb_to_hsl(rgb);
+    let teal = isolate_hue(hsl, 210.0, 20.0);
+    hsl[1] *= 1.0 + LOOKDEV_GRADE_TEAL * teal;
+    let rgb = hsl_to_rgb(hsl);
+    let rgb = rgb.map(|x| photon_gain(x, LOOKDEV_GRADE_GAIN));
+    rgb.map(|x| (x * x).clamp(0.0, 1.0))
+}
+
+/// Photon's vignette at a uv in 0..1: `(16 * (u*v - u) * (u*v - v)) ^ intensity`, 1 at the centre
+/// and darker toward the edges. The look-dev chain applies it after [`grade_out`], with
+/// [`LOOKDEV_VIGNETTE`].
+pub fn vignette(uv: [f32; 2], intensity: f32) -> f32 {
+    let (u, v) = (uv[0], uv[1]);
+    let x = 16.0 * (u * v - u) * (u * v - v);
+    x.max(0.0).powf(intensity)
+}
+
 /// The time between frames that have no clock of their own (the bench's flight, the tests): a
 /// 60 Hz frame, so that what they draw does not depend on how fast the machine is.
 pub const NOMINAL_FRAME: f32 = 1.0 / 60.0;
@@ -288,6 +481,16 @@ struct PostUniform {
     /// x is 1 when a fixed exposure is set (diagnostic, look-dev sweep), then its value in stops
     /// (log2 of the exposure); z and w unused.
     fixed: [f32; 4],
+    /// Look-dev (#469): x is 1 when the light-driven exposure is on, y its base exposure in
+    /// stops (log2 in U space), z the pixel trim limit in stops, w unused. All zero by default.
+    look: [f32; 4],
+    /// Look-dev: x is 1 when the bloom is mixed (not added), y the mix strength, z the chain
+    /// (0 plain, 1 AgX + CDL + grade_out, 2 Lottes + grade_out), w the CDL power. All zero by
+    /// default.
+    look2: [f32; 4],
+    /// Look-dev: x the CDL saturation, y the grade_out teal boost, z the grade_out gain, w the
+    /// vignette intensity. All zero by default.
+    look3: [f32; 4],
 }
 
 /// The images of the passes at one size, which a view of that size owns: the exposure's partial
@@ -517,9 +720,40 @@ impl Post {
         view: Exposed,
         exposure: Metering,
         fixed_stops: Option<f32>,
+        look_dev: Option<LookDev>,
     ) {
         let (width, height) = scratch.size;
         let sigmas = bloom_sigmas(width).map(|s| s / BLOOM_DOWN as f32);
+        let (look, look2, look3) = match look_dev {
+            Some(dev) => {
+                let chain = match dev.chain {
+                    LookChain::Plain => 0.0,
+                    LookChain::AgxCdl => 1.0,
+                    LookChain::Lottes => 2.0,
+                };
+                (
+                    [
+                        f32::from(dev.light_ev100.is_some()),
+                        dev.light_ev100.map(exposure_stops_for_ev100).unwrap_or(0.0),
+                        LOOKDEV_TRIM_STOPS,
+                        0.0,
+                    ],
+                    [
+                        f32::from(dev.bloom_mix),
+                        LOOKDEV_BLOOM_MIX,
+                        chain,
+                        LOOKDEV_CDL_POWER,
+                    ],
+                    [
+                        LOOKDEV_CDL_SATURATION,
+                        LOOKDEV_GRADE_TEAL,
+                        LOOKDEV_GRADE_GAIN,
+                        LOOKDEV_VIGNETTE,
+                    ],
+                )
+            }
+            None => ([0.0; 4], [0.0; 4], [0.0; 4]),
+        };
         queue.write_buffer(
             &self.uniform,
             0,
@@ -558,6 +792,9 @@ impl Post {
                     Some(stops) => [1.0, stops, 0.0, 0.0],
                     None => [0.0; 4],
                 },
+                look,
+                look2,
+                look3,
             }),
         );
         let group = |pipeline: &Pipeline, entries: &[wgpu::BindGroupEntry<'_>]| {
@@ -815,5 +1052,137 @@ mod tests {
         for curve in ToneCurve::ALL {
             assert_eq!(ToneCurve::from_slug(curve.slug()), Some(curve));
         }
+    }
+
+    #[test]
+    fn the_light_ev100_is_about_15_6_at_noon_and_clamps_night_and_midday() {
+        // Full white sun overhead with no sky: L_ref = 0.18 * 4.87 U * 7200 cd/m2 = 6311 cd/m2,
+        // EV100 = log2(6311 * 100 / 12.5) = 15.62.
+        let raw = ev100_from_light(4.87, 0.0, 1.0);
+        assert!((raw - 15.62).abs() < 0.02, "{raw}");
+        // At noon 60 degrees elevation with a sky of 0.9 U (about 18% of the sun), ~15.7.
+        let raw = ev100_from_light(4.87, 0.9, 60f32.to_radians().sin());
+        assert!((raw - 15.70).abs() < 0.03, "{raw}");
+        // The +0.5 EV compensation is a decrease of EV100 (more exposure).
+        assert!((compensate_ev100(raw) - (raw - 0.5)).abs() < 1e-6);
+        assert_eq!(compensate_ev100(-10.0), LOOKDEV_EV100_MIN);
+        assert_eq!(compensate_ev100(30.0), LOOKDEV_EV100_MAX);
+        // A sun below the horizon contributes nothing; only the sky does.
+        assert!(ev100_from_light(4.87, 0.0, -0.2) < -20.0);
+        assert!(ev100_from_light(4.87, 0.5, -0.2) > ev100_from_light(4.87, 0.0, -0.2));
+    }
+
+    #[test]
+    fn the_ev100_unit_conversion_exposes_the_noon_scene_at_physical_scale() {
+        // Fixed EV100 15: exposure = 1 / (1.2 * 2^15) in cd-space; in U-space (1 U = 7200 cd/m2)
+        // exposure_U = 7200 / (1.2 * 2^15) = 0.1831, stops = -2.449.
+        let stops = exposure_stops_for_ev100(15.0);
+        assert!((stops - (-2.449_254)).abs() < 1e-4, "{stops}");
+        let exposure = stops.exp2();
+        assert!((exposure - 0.183_105).abs() < 1e-4, "{exposure}");
+        // The sunlit white at noon is 4.87 U, and a sunlit 18% grey card facing the sun is 0.18
+        // of that: 0.89 white and 0.16 grey before the tone curve, near middle grey 0.18.
+        let white = 4.87 * exposure;
+        let grey = 0.18 * white;
+        assert!((white - 0.891_7).abs() < 0.005, "{white}");
+        assert!((grey - 0.160_5).abs() < 0.005, "{grey}");
+        assert!(grey > 0.14 && grey < 0.19);
+        // The old cd-space formula applied to U-space light gave 1.24e-4, about 1475x too dark.
+        let old_exposure = -(15.0f32 + 1.2f32.log2());
+        let old_grey = 0.18 * 4.87 * old_exposure.exp2();
+        assert!(old_grey < 0.001 && grey / old_grey > 1000.0);
+    }
+
+    #[test]
+    fn lottes_puts_the_midpoint_at_mid_out_and_hits_white_at_hdr_max() {
+        let mid = lottes([0.26; 3]);
+        for x in mid {
+            assert!((x - 0.32).abs() < 1e-5, "{mid:?}");
+        }
+        let white = lottes([8.0; 3]);
+        for x in white {
+            assert!((x - 1.0).abs() < 1e-5, "{white:?}");
+        }
+        assert_eq!(lottes([0.0; 3]), [0.0; 3]);
+        let mut last = 0.0;
+        for i in 0..200 {
+            let v = lottes([i as f32 * 0.1; 3])[0];
+            assert!(v >= last && v <= 1.0, "{i}: {v}");
+            last = v;
+        }
+        // The C chain: Lottes and grade_out in linear display space, then the sRGB encode of
+        // Photon's framebuffer (the renderer's `shown` is display-encoded), at mid-grey 0.18.
+        let graded = grade_out(lottes([0.18; 3]));
+        let shown = crate::srgb_encode(graded[0] * vignette([0.5, 0.5], LOOKDEV_VIGNETTE));
+        assert!((shown - 0.516).abs() < 0.01, "{shown}");
+    }
+
+    #[test]
+    fn the_cdl_takes_power_then_saturation_about_luminance() {
+        // Grey only sees the power: 0.5^1.2 = 0.435275.
+        let grey = cdl([0.5; 3]);
+        let want = 0.5f32.powf(LOOKDEV_CDL_POWER);
+        for x in grey {
+            assert!((x - want).abs() < 1e-6, "{grey:?}");
+        }
+        // Saturation scales the distance from Rec.709 luminance of the powered colour.
+        let c = [0.6f32, 0.4, 0.4];
+        let p = c.map(|x| x.powf(LOOKDEV_CDL_POWER));
+        let l = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+        let got = cdl(c);
+        for i in 0..3 {
+            let want = l + (p[i] - l) * LOOKDEV_CDL_SATURATION;
+            assert!((got[i] - want).abs() < 1e-6, "{got:?}");
+        }
+        // Clamped to 0..1.
+        assert!(
+            cdl([1.0, 0.0, 0.0])
+                .iter()
+                .all(|&x| (0.0..=1.0).contains(&x))
+        );
+    }
+
+    #[test]
+    fn grade_out_keeps_grey_at_the_fixed_point_and_boosts_teal_in_sqrt_space() {
+        // 0.25 is fixed: sqrt(0.25) = 0.5, where Photon's symmetric gain is 0.5, and grey has no
+        // hue to boost, so squaring returns 0.25.
+        let grey = grade_out([0.25; 3]);
+        for x in grey {
+            assert!((x - 0.25).abs() < 1e-5, "{grey:?}");
+        }
+        // A teal at hue 210 degrees in sqrt space: [0.0625, 0.25, 0.5625] has sqrt [0.25, 0.5,
+        // 0.75], hue 210, S 0.5, L 0.5. Evaluated apart in double precision.
+        let teal = grade_out([0.0625, 0.25, 0.5625]);
+        let want = [0.036_498, 0.224_471, 0.575_346];
+        for i in 0..3 {
+            assert!((teal[i] - want[i]).abs() < 2e-4, "{teal:?} is not {want:?}");
+        }
+        // More saturated than the unboosted hue (its red dropped from 0.0583 to 0.0365).
+        assert!(teal[0] < 0.05);
+        // Warm colours outside the teal range are toned by the gain only: orange at ~26 degrees.
+        let warm = grade_out([0.5, 0.2, 0.1]);
+        let want = [0.510_989, 0.197_781, 0.095_522];
+        for i in 0..3 {
+            assert!((warm[i] - want[i]).abs() < 2e-4, "{warm:?} is not {want:?}");
+        }
+        // A grey above the fixed point gets the S-curve gain: 0.9 -> 0.9105.
+        let bright = grade_out([0.9; 3]);
+        for x in bright {
+            assert!((x - 0.910_506).abs() < 2e-4, "{bright:?}");
+        }
+        // Everything stays in 0..1.
+        for c in [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [1.0, 0.0, 1.0]] {
+            assert!(grade_out(c).iter().all(|&x| (0.0..=1.0).contains(&x)));
+        }
+    }
+
+    #[test]
+    fn the_vignette_is_one_at_the_centre_and_falls_toward_the_edges() {
+        let centre = vignette([0.5, 0.5], LOOKDEV_VIGNETTE);
+        assert!((centre - 1.0).abs() < 1e-6, "{centre}");
+        let near = vignette([0.45, 0.45], LOOKDEV_VIGNETTE);
+        let edge = vignette([0.05, 0.05], LOOKDEV_VIGNETTE);
+        assert!(near < 1.0 && near > edge && edge > 0.0, "{near}, {edge}");
+        assert_eq!(vignette([0.0, 0.5], LOOKDEV_VIGNETTE), 0.0);
     }
 }

@@ -37,6 +37,16 @@ struct Post {
     // Diagnostic (not for art): x is 1 when a fixed exposure is set (the look-dev sweep), then
     // its value in stops (log2 of the exposure), overriding auto-exposure; z and w unused.
     fixed: vec4<f32>,
+    // Look-dev (#469): x is 1 when the light-driven exposure is on, y its base exposure in stops
+    // (log2 in U space), z the pixel trim limit in stops, w unused. All zero by default.
+    look: vec4<f32>,
+    // Look-dev: x is 1 when the bloom is mixed (not added), y the mix strength, z the chain
+    // (0 plain, 1 AgX + CDL + grade_out, 2 Lottes + grade_out), w the CDL power. All zero by
+    // default.
+    look2: vec4<f32>,
+    // Look-dev: x the CDL saturation, y the grade_out teal boost, z the grade_out gain, w the
+    // vignette intensity. All zero by default.
+    look3: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> post: Post;
@@ -142,7 +152,14 @@ fn exposure_adapt(@builtin(local_invocation_index) local: u32) {
         if post.counts.y != 0u {
             pixels = f32(post.sizes.z) * f32(post.sizes.w);
         }
-        let target_stops = log2(settled_exposure(sums[0] / pixels, post.sigmas.w));
+        let mean = sums[0] / pixels;
+        var target_stops = log2(settled_exposure(mean, post.sigmas.w));
+        // Look-dev (#469): the exposure is driven by the light's EV100 and the pixel metering is
+        // only a trim within +/- look.z stops of it.
+        if post.look.x != 0.0 {
+            let pixel_stops = log2(MIDDLE_GREY) - mean / 0.6931471805599453;
+            target_stops = clamp(pixel_stops, post.look.y - post.look.z, post.look.y + post.look.z);
+        }
         // The eye adapts in stops, so a step of N stops takes the same time to cross whether the
         // image went brighter or darker. The first frame has nothing to adapt from.
         var stops = target_stops;
@@ -276,6 +293,105 @@ fn encode_srgb(linear: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, 12.92 * c, c <= vec3<f32>(0.0031308));
 }
 
+// ---- Look-dev chains (#469), only reached when post.look2.z is non-zero.
+
+// The Punchy-like CDL on the AgX output: power, then saturation about Rec.709 luminance.
+fn cdl(colour: vec3<f32>) -> vec3<f32> {
+    let p = pow(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(post.look2.w));
+    let luminance = dot(p, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return clamp(vec3<f32>(luminance) + (p - vec3<f32>(luminance)) * post.look3.x,
+        vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Timothy Lottes' 2016 filmic curve with Photon's constants, per channel.
+fn lottes(colour: vec3<f32>) -> vec3<f32> {
+    let a = vec3<f32>(1.5);
+    let d = vec3<f32>(0.91);
+    let hdr_max = vec3<f32>(8.0);
+    let mid_in = vec3<f32>(0.26);
+    let mid_out = vec3<f32>(0.32);
+    let ad = a * d;
+    let b = (-pow(mid_in, a) + pow(hdr_max, a) * mid_out)
+        / ((pow(hdr_max, ad) - pow(mid_in, ad)) * mid_out);
+    let c = (pow(hdr_max, ad) * pow(mid_in, a)
+        - pow(hdr_max, a) * pow(mid_in, ad) * mid_out)
+        / ((pow(hdr_max, ad) - pow(mid_in, ad)) * mid_out);
+    let x = max(colour, vec3<f32>(0.0));
+    return clamp(pow(x, a) / (pow(x, ad) * b + c), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Photon's periodic smooth bump and hue isolation, for the output grade.
+fn pulse_hue(x: f32, center: f32, width: f32, period: f32) -> f32 {
+    let t = (x - center + 0.5 * period) / period;
+    let wrapped = fract(t) * period - 0.5 * period;
+    let d = abs(wrapped) / width;
+    if d > 1.0 {
+        return 0.0;
+    }
+    return 1.0 - d * d * (3.0 - 2.0 * d);
+}
+
+fn isolate_hue(hsl: vec3<f32>, center: f32, width: f32) -> f32 {
+    if hsl.y < 1e-2 || hsl.z < 1e-2 {
+        return 0.0;
+    }
+    return pulse_hue(hsl.x * 360.0, center, width, 360.0);
+}
+
+fn rgb_to_hsl(c: vec3<f32>) -> vec3<f32> {
+    let k = vec4<f32>(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    let s1 = step(c.b, c.g);
+    let p = mix(vec4<f32>(c.b, c.g, k.w, k.z), vec4<f32>(c.g, c.b, k.x, k.y),
+        vec4<f32>(s1, s1, s1, s1));
+    let s2 = step(p.x, c.r);
+    let q = mix(vec4<f32>(p.x, p.y, p.w, c.r), vec4<f32>(c.r, p.y, p.z, p.x),
+        vec4<f32>(s2, s2, s2, s2));
+    let d = q.x - min(q.w, q.y);
+    let e = 1e-6;
+    return vec3<f32>(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+fn hsl_to_rgb(c: vec3<f32>) -> vec3<f32> {
+    let k = vec4<f32>(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+    let sat = clamp(c.y, 0.0, 1.0);
+    let light = clamp(c.z, 0.0, 1.0);
+    let p = abs(fract(vec3<f32>(c.x) + k.xyz) * 6.0 - vec3<f32>(k.w));
+    let mixed = mix(vec3<f32>(k.x),
+        clamp(p - vec3<f32>(k.x), vec3<f32>(0.0), vec3<f32>(1.0)),
+        vec3<f32>(sat, sat, sat));
+    return vec3<f32>(light) * mixed;
+}
+
+fn photon_gain(x: vec3<f32>, k: f32) -> vec3<f32> {
+    var out = vec3<f32>(0.0);
+    for (var i = 0; i < 3; i++) {
+        let v = x[i];
+        if v < 0.5 {
+            out[i] = 0.5 * pow(2.0 * v, k);
+        } else {
+            out[i] = 1.0 - 0.5 * pow(2.0 * (1.0 - v), k);
+        }
+    }
+    return out;
+}
+
+// Photon's grade_output: sqrt space, teal saturation boost, S-curve gain, then squared.
+fn grade_out(colour: vec3<f32>) -> vec3<f32> {
+    let rgb = sqrt(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0)));
+    var hsl = rgb_to_hsl(rgb);
+    let teal = isolate_hue(hsl, 210.0, 20.0);
+    hsl.y = hsl.y * (1.0 + post.look3.y * teal);
+    let graded = hsl_to_rgb(hsl);
+    let gained = photon_gain(graded, post.look3.z);
+    return clamp(gained * gained, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Photon's vignette: 1 at the centre, falling toward the edges.
+fn vignette(uv: vec2<f32>) -> f32 {
+    let x = 16.0 * (uv.x * uv.y - uv.x) * (uv.x * uv.y - uv.y);
+    return pow(max(x, 0.0), post.look3.w);
+}
+
 @compute @workgroup_size(8, 8)
 fn tone(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= post.sizes.x || id.y >= post.sizes.y {
@@ -290,10 +406,31 @@ fn tone(@builtin(global_invocation_id) id: vec3<u32>) {
     var colour = c;
     if post.stages.z != 0u {
         let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(post.sizes.xy);
-        colour += post.params.x * textureSampleLevel(bloom_in, bloom_sampler, uv, 0.0).rgb;
+        let bloomed = textureSampleLevel(bloom_in, bloom_sampler, uv, 0.0).rgb;
+        if post.look2.x != 0.0 {
+            colour = mix(c, bloomed, post.look2.y);
+        } else {
+            colour += post.params.x * bloomed;
+        }
     }
     if post.stages.y != 0u {
         colour *= exposure_state[1];
+    }
+    if post.look2.z == 1.0 {
+        var graded = cdl(agx(max(colour, vec3<f32>(0.0))));
+        graded = grade_out(graded);
+        let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(post.sizes.xy);
+        textureStore(shown, id.xy, vec4<f32>(graded * vignette(uv), 1.0));
+        return;
+    }
+    if post.look2.z == 2.0 {
+        // Photon's Lottes and grade_output are in linear display space and its sRGB framebuffer
+        // encodes the result; `shown` is display-encoded, so encode here.
+        var graded = lottes(max(colour, vec3<f32>(0.0)));
+        graded = grade_out(graded);
+        let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(post.sizes.xy);
+        textureStore(shown, id.xy, vec4<f32>(encode_srgb(graded * vignette(uv)), 1.0));
+        return;
     }
     if post.stages.x == 2u {
         textureStore(shown, id.xy, vec4<f32>(agx(max(colour, vec3<f32>(0.0))), 1.0));

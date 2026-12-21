@@ -985,6 +985,11 @@ impl Offscreen {
         self.tracer.set_fixed_exposure_stops(stops);
     }
 
+    /// Look-dev only (#469): see [`Tracer::set_look_dev`].
+    pub fn set_look_dev(&mut self, look_dev: Option<crate::post::LookDev>) {
+        self.tracer.set_look_dev(look_dev);
+    }
+
     /// Chooses how much of Primary's denoiser runs (see [`Tracer::set_denoise`]). **An `Offscreen`
     /// starts with it off**, like the flat ambient and for the same reason: a caller that draws
     /// Primary as the game does (the bench, the look-dev sheet) calls

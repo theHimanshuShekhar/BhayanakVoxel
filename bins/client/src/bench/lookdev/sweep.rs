@@ -245,7 +245,7 @@ fn unit(a: [f64; 3]) -> [f64; 3] {
     a.map(|c| c / len)
 }
 
-fn shot_index(name: &str) -> usize {
+pub(super) fn shot_index(name: &str) -> usize {
     SHOTS
         .iter()
         .position(|s| s.name == name)
@@ -253,7 +253,7 @@ fn shot_index(name: &str) -> usize {
 }
 
 /// The still camera of `shot` moved along its view direction to `metres` from its still target.
-fn close_camera(shot: &Shot, metres: f64) -> Camera {
+pub(super) fn close_camera(shot: &Shot, metres: f64) -> Camera {
     let base = still_camera(shot);
     let target = shot.keys[1].target;
     let dist = sub(target, base.position)
@@ -287,7 +287,7 @@ fn close_tree_camera(shot: &Shot) -> Camera {
 /// The close flat-ground view from the canyon's still camera: 2.5 m before the still target along
 /// the view direction, kept at least 0.75 m above the Planet's ground, and aimed at the ground under
 /// the still target (the canyon's gaze target is 4 m below its 2 m eye, 2 m underground).
-fn close_ground_shade_sun(planet: &Planet, shot: &Shot) -> Camera {
+pub(super) fn close_ground_shade_sun(planet: &Planet, shot: &Shot) -> Camera {
     let base = still_camera(shot);
     let target = shot.keys[1].target;
     let forward = base.forward();
@@ -369,7 +369,7 @@ fn make_views(planet: &Planet) -> Vec<View> {
     vec![rock, cover, tree, ground, wide_forest, wide_meadow]
 }
 
-fn build_scene(
+pub(super) fn build_scene(
     planet: &Planet,
     shot: &Shot,
     options: &Options,
@@ -392,7 +392,7 @@ fn build_scene(
     Ok(scene)
 }
 
-fn apply_common(gpu: &mut Offscreen, options: &Options, ground_level: f64, sun: Sun) {
+pub(super) fn apply_common(gpu: &mut Offscreen, options: &Options, ground_level: f64, sun: Sun) {
     gpu.set_planet_radius(ground_level);
     gpu.pin_cloud_tier_to_machine();
     gpu.set_weather(options.weather);
@@ -406,13 +406,13 @@ fn apply_common(gpu: &mut Offscreen, options: &Options, ground_level: f64, sun: 
     gpu.set_sun(sun);
 }
 
-fn frame_ms(gpu: &Offscreen) -> Option<f64> {
+pub(super) fn frame_ms(gpu: &Offscreen) -> Option<f64> {
     gpu.timers_supported()
         .then(|| gpu.timings().total().last())
         .flatten()
 }
 
-fn mean(values: &[f64]) -> Option<f64> {
+pub(super) fn mean(values: &[f64]) -> Option<f64> {
     (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
 }
 
@@ -472,7 +472,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 }
 
 /// Displayed luma percentiles (p5, p50, p95) and mean HSV saturation over the whole image.
-fn image_lum_sat(image: &Image) -> (f64, f64, f64, f64) {
+pub(super) fn image_lum_sat(image: &Image) -> (f64, f64, f64, f64) {
     let mut lumas = Vec::with_capacity((image.width * image.height) as usize);
     let mut sat = 0.0;
     let mut count = 0usize;
@@ -503,7 +503,7 @@ fn image_lum_sat(image: &Image) -> (f64, f64, f64, f64) {
 /// Mean displayed luma of shade/sunlit surface pixels and their counts. Shadowed is sun weight
 /// `w <= 0.02`, sunlit is `w >= 0.2`; sky (G-buffer depth < 0) is skipped, and internal pixels are
 /// mapped to output pixels by floor proportional coordinates.
-fn shade_sunlit_luma(
+pub(super) fn shade_sunlit_luma(
     image: &Image,
     signals: &[[f32; 4]],
     gbuffer: &render::GBuffer,
@@ -834,9 +834,11 @@ fn render_glow_view(
                 gpu.set_fixed_exposure_stops(Some(stops));
             }
             GlowChange::FixedEv10015 => {
-                // exposure = 1 / (1.2 * 2^15), stops = log2(exposure).
-                let stops = -(15.0f32 + 1.2f32.log2());
-                gpu.set_fixed_exposure_stops(Some(stops));
+                // exposure = 1 / (1.2 * 2^15) in physical cd/m2, converted to the renderer's
+                // U-space (1 U = 7200 cd/m2): exposure_U = 7200 / (1.2 * 2^15), stops =
+                // log2(6000) - 15 = -2.4493. The old -(15 + log2(1.2)) applied the cd-space
+                // exposure to U-space radiance and was 7200x too dark (black frames).
+                gpu.set_fixed_exposure_stops(Some(render::exposure_stops_for_ev100(15.0)));
             }
             GlowChange::FlatAmbientOff => gpu.set_flat_ambient(false),
             GlowChange::FlatAmbientOn => gpu.set_flat_ambient(true),
@@ -909,11 +911,11 @@ struct MetricRow {
     notes: String,
 }
 
-fn num(v: Option<f64>) -> String {
+pub(super) fn num(v: Option<f64>) -> String {
     v.map_or_else(String::new, |v| format!("{v:.6}"))
 }
 
-fn csv_field(text: &str) -> String {
+pub(super) fn csv_field(text: &str) -> String {
     if text.chars().any(|c| matches!(c, ',' | '"' | '\n' | '\r')) {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
@@ -1555,5 +1557,17 @@ mod tests {
         assert_eq!(cells[9], "0.100000");
         assert_eq!(cells[14], "-2.5000");
         assert_eq!(cells[15], "a b");
+    }
+
+    #[test]
+    fn the_fixed_ev100_15_variant_exposes_in_physical_u_space_not_cd_space() {
+        // Old: -(15 + log2(1.2)) = -15.263 (1475x too dark). New: log2(7200 / (1.2 * 2^15))
+        // = -2.4493, so the noon sunlit white 4.87 U is about 0.89 and an 18% card about 0.16.
+        let fixed = render::exposure_stops_for_ev100(15.0);
+        let old = -(15.0f32 + 1.2f32.log2());
+        assert!((fixed - (-2.449_254)).abs() < 1e-4, "{fixed}");
+        assert!(fixed - old > 12.8);
+        assert!((4.87 * fixed.exp2() - 0.891_7).abs() < 0.005);
+        assert!((0.18 * 4.87 * fixed.exp2() - 0.160_5).abs() < 0.005);
     }
 }

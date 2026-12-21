@@ -73,7 +73,10 @@ pub use offscreen::{
     UpdateTimes,
 };
 pub use paging::ScenePaging;
-pub use post::{NormalBias, Stages, ToneCurve};
+pub use post::{
+    LookChain, LookDev, NormalBias, Stages, ToneCurve, compensate_ev100, ev100_from_light,
+    exposure_stops_for_ev100,
+};
 pub use profiler::Profiler;
 pub use scene::{
     Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneMemory, SceneUpdate,

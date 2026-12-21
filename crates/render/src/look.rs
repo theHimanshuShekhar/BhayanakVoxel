@@ -56,6 +56,21 @@ impl Look {
         ..Self::HERO_B
     };
 
+    /// Look-dev only (#469): the look sheet's research air (`Atmosphere::RESEARCH_B`) with the
+    /// white sun and no hero tint or night floor. The gradient fields are unused while the
+    /// atmosphere is present.
+    pub const RESEARCH_B: Look = Look {
+        atmosphere: Some(Atmosphere::RESEARCH_B),
+        ..Self::HERO_B
+    };
+
+    /// Look-dev only (#469): the research air with today's 1 km tinted haze at 50% strength
+    /// (`Atmosphere::RESEARCH_D`).
+    pub const RESEARCH_D: Look = Look {
+        atmosphere: Some(Atmosphere::RESEARCH_D),
+        ..Self::HERO_B
+    };
+
     /// Hero light B as it was before the atmosphere: the owner's gradient and haze, which the
     /// look-dev sheet shows beside it.
     pub const HERO_B_GRADIENT: Look = Look {

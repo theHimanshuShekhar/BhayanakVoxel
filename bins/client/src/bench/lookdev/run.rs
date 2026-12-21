@@ -128,7 +128,12 @@ drawn at (the machine's if not given)\n  \
 --sweep grain|glow|all (#463, #464): instead of the sheets, the look-dev diagnosis sweep: close shots (and two\n  \
 wide shots for glow) at every grain/glow variant, with sweep.csv and sweep.html in --out. --truth-spp N sets\n  \
 the converged Reference's samples for the grain sweep's FLIP (default 1024). On the 4090:\n  \
-client.exe lookdev --out DIR --sweep all --size 2560x1440";
+client.exe lookdev --out DIR --sweep all --size 2560x1440\n  \
+--look-sheet (#469, prototype): the look sheet: six look variants (A today, B research chain, B with today's\n  \
+albedos, B with the 0.12 rad sun, C Lottes punch, D warm haze kept) over seven views at noon (60 deg), golden\n  \
+(6 deg) and dusk (-2 deg), with Reference-A and Reference-B at --truth-spp (default 256), looksheet.csv and the\n  \
+self-contained looksheet.html with an optional board.js panel. --short: one view, three times, all six variants,\n  \
+2 warm-up + 4 captured frames. On the 4090: lookdev-pr.sh <PR> --look-sheet --size 2560x1440";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,8 +258,12 @@ pub struct Options {
     /// The look-dev diagnosis sweep (#463, #464): `grain`, `glow` or `all`, in place of the rest.
     /// None is the existing look-dev behaviour.
     pub sweep: Option<Sweep>,
-    /// Samples of the converged Reference truth for the grain sweep's FLIP (`--truth-spp`):
-    /// [`crate::bench::convergence::DEFAULT_TRUTH_SPP`] if not given.
+    /// The look sheet (#469, throwaway prototype): six look variants over seven views at three sun
+    /// elevations, with two References, looksheet.csv and looksheet.html.
+    pub look_sheet: bool,
+    /// Samples of the converged Reference truth for the grain sweep's FLIP (`--truth-spp`), or of
+    /// each look-sheet Reference: [`crate::bench::convergence::DEFAULT_TRUTH_SPP`] (1024) for the
+    /// sweep, 256 for the look sheet, if not given.
     pub truth_spp: Option<u32>,
 }
 
@@ -284,6 +293,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         d0_shift: 0,
         haze: false,
         sweep: None,
+        look_sheet: false,
         truth_spp: None,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
@@ -440,6 +450,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                 }
                 options.truth_spp = Some(v);
             }
+            "--look-sheet" => options.look_sheet = true,
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -496,11 +507,28 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
              --clouds, --haze, --untinted, --compare, --at, --at-brick or --shots\n{USAGE}"
         ));
     }
-    if options.truth_spp.is_some()
-        && !matches!(options.sweep, Some(Sweep::Grain) | Some(Sweep::All))
+    if options.look_sheet
+        && (options.sweep.is_some()
+            || options.atmosphere
+            || options.day
+            || options.gi
+            || options.tour
+            || options.clouds
+            || options.haze
+            || options.untinted
+            || options.at.is_asked()
+            || options.compare.is_some())
     {
         return Err(format!(
-            "--truth-spp is for --sweep grain or --sweep all\n{USAGE}"
+            "--look-sheet is a sheet of its own: not with --sweep, --atmosphere, --day, --gi, \
+             --tour, --clouds, --haze, --untinted, --compare, --at, --at-brick or --shots\n{USAGE}"
+        ));
+    }
+    if options.truth_spp.is_some()
+        && !(matches!(options.sweep, Some(Sweep::Grain) | Some(Sweep::All)) || options.look_sheet)
+    {
+        return Err(format!(
+            "--truth-spp is for --sweep grain, --sweep all or --look-sheet\n{USAGE}"
         ));
     }
     match regime {
@@ -546,6 +574,8 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             }
             match if let Some(sweep) = options.sweep {
                 super::sweep::run(&options, sweep)
+            } else if options.look_sheet {
+                super::look_sheet::run(&options)
             } else if options.clouds {
                 super::cloud_pairs::run(&options).map(|()| options.out.join("index.html"))
             } else if options.at.is_asked() {
@@ -581,8 +611,14 @@ pub(super) fn sun_for(camera: &Camera) -> Sun {
     sun_at(camera, SUN_ELEVATION)
 }
 
-/// [`sun_for`] at another elevation (degrees), under the same rules.
+/// [`sun_for`] at another elevation (degrees), under the same rules and the default angular radius.
 pub(super) fn sun_at(camera: &Camera, elevation: f64) -> Sun {
+    sun_at_with_radius(camera, elevation, DEFAULT_ANGULAR_RADIUS)
+}
+
+/// [`sun_at`] with another angular radius (radians): the look sheet's research variants use a
+/// smaller 0.03 rad disc (#469) while the today variants keep the default 0.12.
+pub(super) fn sun_at_with_radius(camera: &Camera, elevation: f64, radius: f32) -> Sun {
     let up = camera.horizon_up;
     let forward = camera.forward();
     let tilt = dot(forward, up);
@@ -592,7 +628,7 @@ pub(super) fn sun_at(camera: &Camera, elevation: f64) -> Sun {
     let direction: [f32; 3] = std::array::from_fn(|a| {
         (up[a] * el.sin() + (flat[a] * az.cos() + side[a] * az.sin()) * el.cos()) as f32
     });
-    Sun::new(direction, DEFAULT_ANGULAR_RADIUS).expect("a camera has a direction")
+    Sun::new(direction, radius).expect("a camera has a direction")
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {

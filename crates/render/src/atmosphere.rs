@@ -278,6 +278,43 @@ const HERO_NIGHT_FLOOR: NightFloor = NightFloor {
     zenith: [0.012, 0.007, 0.030],
 };
 
+/// One key of the look sheet's 50% warm haze (#469): the hero tint's sky multipliers halfway to
+/// identity (`[1, 1, 1]`), the pastel factor halved, the haze density halved by doubling the
+/// visibility (the haze's ground density scales as `1 / visibility`; the 100 km Planet's
+/// curvature makes the exact density differ slightly from half), and its height (1 km), cool blend
+/// and far chroma as today's.
+const fn half_hero_key(key: TintKey) -> TintKey {
+    TintKey {
+        sky_horizon: [
+            (1.0 + key.sky_horizon[0]) * 0.5,
+            (1.0 + key.sky_horizon[1]) * 0.5,
+            (1.0 + key.sky_horizon[2]) * 0.5,
+        ],
+        sky_zenith: [
+            (1.0 + key.sky_zenith[0]) * 0.5,
+            (1.0 + key.sky_zenith[1]) * 0.5,
+            (1.0 + key.sky_zenith[2]) * 0.5,
+        ],
+        haze_visibility: key.haze_visibility * 2.0,
+        pastel: key.pastel * 0.5,
+        haze_height: key.haze_height,
+        haze_cool: key.haze_cool,
+        haze_far: key.haze_far,
+    }
+}
+
+/// The look sheet's "warm haze kept" tint (#469): the hero tint at 50% strength at every time of
+/// day (see [`half_hero_key`]), with no night floor (that stays off in the research light).
+const RESEARCH_D_TINT: Tint = Tint {
+    keys: [
+        half_hero_key(HERO_TINT.keys[0]),
+        half_hero_key(HERO_TINT.keys[1]),
+        half_hero_key(HERO_TINT.keys[2]),
+        half_hero_key(HERO_TINT.keys[3]),
+        half_hero_key(HERO_TINT.keys[4]),
+    ],
+};
+
 /// The air, as the model reads it. Rates are per metre.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Atmosphere {
@@ -349,6 +386,33 @@ impl Atmosphere {
         tint: HERO_TINT,
         night_floor: HERO_NIGHT_FLOOR,
         ..Self::PHYSICAL
+    };
+
+    /// The look sheet's research air (#469, research #465): [`Atmosphere::PHYSICAL`] without the
+    /// hero tint or night floor, with Hillaire's Earth Rayleigh coefficients (per metre:
+    /// `5.802e-6, 13.558e-6, 33.1e-6`, scale height 8 km; the ratio 1 : 2.34 : 5.7), one thin Mie
+    /// haze layer (scattering `3.996e-6`, absorption `4.4e-6`, scale height 1.2 km, `mie_g = 0.77`)
+    /// in place of the dense 10.9 m isotropic Mie layer, and the white sun at 4.87 U. The ozone and
+    /// top height stay those of the home 100 km planet in [`Atmosphere::PHYSICAL`]; `at_radius`
+    /// still scales every length and coefficient for another radius. **Look-dev only** (#469).
+    pub const RESEARCH_B: Atmosphere = Atmosphere {
+        rayleigh: [5.802e-6, 13.558e-6, 33.1e-6],
+        rayleigh_height: 8_000.0,
+        mie_scattering: [3.996e-6, 3.996e-6, 3.996e-6],
+        mie_absorption: [4.4e-6, 4.4e-6, 4.4e-6],
+        mie_height: 1_200.0,
+        mie_g: 0.77,
+        tint: Tint::NONE,
+        night_floor: NightFloor::NONE,
+        ..Self::PHYSICAL
+    };
+
+    /// The look sheet's "warm haze kept" air (#469): [`Atmosphere::RESEARCH_B`] plus today's 1 km
+    /// tinted haze layer at 50% strength and the hero sky tint halfway to identity (`RESEARCH_D_TINT`).
+    /// **Look-dev only**.
+    pub const RESEARCH_D: Atmosphere = Atmosphere {
+        tint: RESEARCH_D_TINT,
+        ..Self::RESEARCH_B
     };
 
     /// The same air on a Planet of `radius_m` radius (metres at sea level, #397): every length
@@ -454,6 +518,29 @@ impl AtmosphereView {
         let [sx, sy, sz] = self.sun_direction;
         (ux * sx + uy * sy + uz * sz).clamp(-1.0, 1.0)
     }
+}
+
+/// The sky's horizontal irradiance over pi, per colour channel, in U (the units of the sky's
+/// radiance), from the 64 x 32 sun-free table rows (`TableId::SunFreeSkyClear`, row-major from
+/// the horizon row j = 0 at mu = 0.5/32 to the zenith row j = 31 at mu = 31.5/32). Each row has
+/// 64 equal azimuth steps over pi, mirrored, so a texel's solid-angle share is `pi / 1024` and
+/// `E / pi = (1 / 1024) * sum(luma * mu)`; a uniform sky of radiance 1 gives 1. Pure, for the
+/// light-driven exposure of the look sheet (#469).
+pub fn sky_horizontal_illuminance_over_pi(rows: &[[f32; 3]]) -> [f32; 3] {
+    const W: usize = GROUND_SKY_SIZE.0 as usize;
+    const H: usize = GROUND_SKY_SIZE.1 as usize;
+    let mut sum = [0.0f64; 3];
+    if rows.len() == W * H {
+        for j in 0..H {
+            let mu = (j as f64 + 0.5) / H as f64;
+            for row in &rows[j * W..(j + 1) * W] {
+                for c in 0..3 {
+                    sum[c] += f64::from(row[c]) * mu;
+                }
+            }
+        }
+    }
+    sum.map(|v| (v / 1024.0) as f32)
 }
 
 /// The pale blue-violet the day keys' far haze leans to (#422), scaled to a luminance of 1 so
@@ -1412,5 +1499,84 @@ mod tests {
         let below = air.sun_transmittance(2.0, -0.01);
         assert!(above[0] > 0.0, "{above:?}");
         assert_eq!(below, [0.0; 3]);
+    }
+
+    #[test]
+    fn the_research_air_is_earths_rayleigh_and_one_thin_haze_with_no_tint() {
+        let air = Atmosphere::RESEARCH_B;
+        assert_eq!(air.rayleigh, [5.802e-6, 13.558e-6, 33.1e-6]);
+        assert_eq!(air.rayleigh_height, 8_000.0);
+        assert_eq!(air.mie_scattering, [3.996e-6; 3]);
+        assert_eq!(air.mie_absorption, [4.4e-6; 3]);
+        assert_eq!(air.mie_height, 1_200.0);
+        assert_eq!(air.mie_g, 0.77);
+        assert_eq!(air.sun_light, [4.87; 3]);
+        assert_eq!(air.tint, Tint::NONE);
+        assert_eq!(air.night_floor, NightFloor::NONE);
+        // The home planet's ozone and top stay, and the dense isotropic Mie layer is gone.
+        assert_eq!(air.ozone, Atmosphere::PHYSICAL.ozone);
+        assert_eq!(air.top_height, Atmosphere::PHYSICAL.top_height);
+        assert_ne!(air.mie_g, Atmosphere::PHYSICAL.mie_g);
+        // Rayleigh's Earth ratio is 1 : 2.34 : 5.7.
+        assert!((air.rayleigh[1] / air.rayleigh[0] - 2.336_78).abs() < 1e-4);
+        assert!((air.rayleigh[2] / air.rayleigh[0] - 5.704_93).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_warm_haze_variant_is_half_of_todays_tint_and_haze() {
+        let d = Atmosphere::RESEARCH_D;
+        let b = Atmosphere::RESEARCH_B;
+        let hero = Atmosphere::HERO;
+        assert_eq!(d.night_floor, NightFloor::NONE);
+        assert_eq!(d.rayleigh, b.rayleigh);
+        assert_eq!(d.mie_g, b.mie_g);
+        assert_eq!(d.mie_height, b.mie_height);
+        for i in 0..5 {
+            let hk = hero.tint.keys[i];
+            let dk = d.tint.keys[i];
+            for c in 0..3 {
+                assert!(
+                    (dk.sky_horizon[c] - (1.0 + hk.sky_horizon[c]) * 0.5).abs() < 1e-6,
+                    "key {i} horizon channel {c}"
+                );
+                assert!(
+                    (dk.sky_zenith[c] - (1.0 + hk.sky_zenith[c]) * 0.5).abs() < 1e-6,
+                    "key {i} zenith channel {c}"
+                );
+            }
+            assert!((dk.pastel - hk.pastel * 0.5).abs() < 1e-6);
+            assert!((dk.haze_visibility - hk.haze_visibility * 2.0).abs() < 1e-3);
+            assert_eq!(dk.haze_height, 1_000.0);
+            assert_eq!(dk.haze_cool, 0.75);
+            assert_eq!(dk.haze_far, hk.haze_far);
+        }
+        // At noon the tint is halfway between identity and today's, so not identity and not today.
+        assert_ne!(d.tint.keys[4].sky_horizon, [1.0; 3]);
+        assert_ne!(d.tint.keys[4].sky_horizon, hero.tint.keys[4].sky_horizon);
+    }
+
+    #[test]
+    fn the_sky_illuminance_integrates_a_uniform_sky_to_one_over_pi() {
+        let rows = vec![[1.0f32, 1.0, 1.0]; 64 * 32];
+        let got = sky_horizontal_illuminance_over_pi(&rows);
+        for c in got {
+            assert!((c - 1.0).abs() < 1e-5, "{got:?}");
+        }
+        // A red-only sky stays red; scaling the sky scales the illuminance.
+        let red = vec![[2.0f32, 0.0, 0.0]; 64 * 32];
+        let got = sky_horizontal_illuminance_over_pi(&red);
+        assert!((got[0] - 2.0).abs() < 1e-5 && got[1] == 0.0 && got[2] == 0.0);
+        // A wrong-size table gives zero rather than reading past the rows.
+        assert_eq!(
+            sky_horizontal_illuminance_over_pi(&[[1.0; 3]; 10]),
+            [0.0; 3]
+        );
+        // Only the horizon row lit: its mu is 0.5/32, and 64 texels / 1024 = 1/16, so 1/1024.
+        let mut low = vec![[0.0f32; 3]; 64 * 32];
+        for row in &mut low[..64] {
+            *row = [8.0, 0.0, 0.0];
+        }
+        let got = sky_horizontal_illuminance_over_pi(&low);
+        assert!((got[0] - 8.0 * 0.5 / 32.0 / 16.0).abs() < 1e-6, "{got:?}");
     }
 }

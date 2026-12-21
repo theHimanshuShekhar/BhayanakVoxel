@@ -23,7 +23,7 @@ use crate::gi::GiReach;
 use crate::gpu_materials;
 use crate::look::{Look, LookUniform};
 use crate::paging::{ScenePaging, ShaderPages};
-use crate::post::{self, Exposed, HDR_FORMAT, Metering, Post, Scratch, Stages};
+use crate::post::{self, Exposed, HDR_FORMAT, LookDev, Metering, Post, Scratch, Stages};
 use crate::profiler::Profiler;
 use crate::reference::{Hit, Ray};
 use crate::scene::{MAX_LEVELS, Part, REGION_WORDS, Scene, SceneUpdate, UploadCost, spare_words};
@@ -883,6 +883,9 @@ pub struct Tracer {
     /// Diagnostic (not for art): a fixed exposure in stops for the display transform, `None` for
     /// auto-exposure (see [`Tracer::set_fixed_exposure_stops`]).
     fixed_exposure_stops: Option<f32>,
+    /// Look-dev only (#469): the candidate exposure/tone/grade chain, `None` for every game and
+    /// other-sheet path (see [`Tracer::set_look_dev`]).
+    look_dev: Option<LookDev>,
     /// The frame's samples of the two noisy signals at every pixel (`gi_samples`), and the denoiser
     /// that works on them (`denoise.rs`).
     samples_layout: wgpu::BindGroupLayout,
@@ -2057,6 +2060,7 @@ impl Tracer {
         next.albedo_scale = self.albedo_scale;
         next.gi_full_res = self.gi_full_res;
         next.fixed_exposure_stops = self.fixed_exposure_stops;
+        next.look_dev = self.look_dev;
         next.shadow_rays = self.shadow_rays;
         next.seed = self.seed;
         next.set_night(self.night);
@@ -2422,6 +2426,7 @@ impl Tracer {
             albedo_scale: 1.0,
             gi_full_res: false,
             fixed_exposure_stops: None,
+            look_dev: None,
             samples_layout,
             samples: pipelines.samples,
             denoise_pass: denoise::Pass::new(device),
@@ -2778,6 +2783,7 @@ impl Tracer {
             Exposed::Reference,
             metering,
             self.fixed_exposure_stops,
+            self.look_dev,
         );
     }
 
@@ -3798,6 +3804,16 @@ impl Tracer {
         }
     }
 
+    /// Look-dev only (#469): sets the candidate display chain (`None` restores the game's stages
+    /// and auto-exposure). It changes how the views are shown, not what they accumulate, so the
+    /// reference image is not restarted; the upscaler's history starts over.
+    pub fn set_look_dev(&mut self, look_dev: Option<LookDev>) {
+        if look_dev != self.look_dev {
+            self.look_dev = look_dev;
+            self.history.reset();
+        }
+    }
+
     /// Sets how many shadow rays a pixel casts towards the sun's disc (the default is
     /// [`DEFAULT_SHADOW_RAYS`]), from 1 to [`MAX_SHADOW_RAYS`]; more are cut to that. The rays of a
     /// pixel are consecutive samples of one sequence, so more rays are a finer penumbra and a
@@ -4075,6 +4091,7 @@ impl Tracer {
             Exposed::Primary,
             Metering::Adapt(rate),
             self.fixed_exposure_stops,
+            self.look_dev,
         );
     }
 
