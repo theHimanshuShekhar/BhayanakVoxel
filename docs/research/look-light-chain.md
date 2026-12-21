@@ -62,8 +62,8 @@ All paths below are under `shaders/`.
 - Range `AUTO_EXPOSURE_MIN -1.0`, `AUTO_EXPOSURE_MAX 0.0` EV, i.e. **one stop** of metering.
 - Adaptation rates (`blend = exp(-rate * frameTime)`): `RATE_DIM_TO_BRIGHT 2.0` (time constant 0.5 s,
   used when the exposure falls, going outdoors) and `RATE_BRIGHT_TO_DIM 1.0` (1 s).
-- The exposure is applied at the start of the grade, before bloom is mixed out of the picture chain:
-  `scene_color *= exposure` in `program/c19_color_grading.fsh`.
+- The exposure is applied right after the bloom mix: `scene_color *= exposure` in
+  `program/c19_color_grading.fsh`.
 
 **Tone and grade** (`program/c19_color_grading.fsh`, `include/post_processing/tonemap_operators.glsl`)
 
