@@ -4857,18 +4857,36 @@ mod tests {
         use planet_gen::world_map::{NO_LAKE, NO_RECEIVER, WorldMap};
         let planet = Planet::new(WorldMap::for_tests(0xB4A7_A9AC)).with_water_reach(metres);
         let map = planet.map();
-        let texel = (0..6)
-            .flat_map(|f| {
-                (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
-            })
-            .find(|&(f, i, j)| {
-                let t = map.texel(f, i, j);
-                match water {
-                    Water::Lake => t.lake != NO_LAKE && t.elevation >= 0,
-                    Water::River => t.drainage >= 112 && t.receiver != NO_RECEIVER,
-                }
-            })
-            .expect("the test map has the water");
+        // The lake: the first texel with one. The river: the one that drains the most among the
+        // land texels (not on a face's edge, whose neighbours are on another face), the widest
+        // water on the test map, so that the choice does not hang on which thin channel the
+        // erosion happened to cut first.
+        let size = map.size();
+        let all = |f: usize| (0..size).flat_map(move |j| (0..size).map(move |i| (f, i, j)));
+        let texel = match water {
+            Water::Lake => (0..6)
+                .flat_map(all)
+                .find(|&(f, i, j)| {
+                    let t = map.texel(f, i, j);
+                    t.lake != NO_LAKE && t.elevation >= 0
+                })
+                .expect("the test map has the water"),
+            Water::River => (0..6)
+                .flat_map(all)
+                .filter(|&(f, i, j)| {
+                    let t = map.texel(f, i, j);
+                    let inner = |c: u32| (8..size - 8).contains(&c);
+                    inner(i)
+                        && inner(j)
+                        && t.drainage >= 112
+                        && t.receiver != NO_RECEIVER
+                        && t.elevation >= 0
+                })
+                .max_by_key(|&(f, i, j)| {
+                    (map.texel(f, i, j).drainage, std::cmp::Reverse((f, j, i)))
+                })
+                .expect("the test map has the water"),
+        };
         let d = map.texel_direction(texel.0, texel.1, texel.2);
         // The shared map warp (#417) moves the ground up to 403 m from where the texel is: a
         // direction near `d`, in steps of 20 m, whose warped place has the water.
