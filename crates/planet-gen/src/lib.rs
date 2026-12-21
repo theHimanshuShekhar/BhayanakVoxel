@@ -171,21 +171,21 @@ fn value_noise(seed: u64, point: [i32; 3], cell: i32, cache: &mut Option<Corners
 /// point at the same cell size (the warp's three parts) share.
 #[inline]
 fn lattice_noise(seed: u64, lattice: [i32; 3], fade: [f64; 3], cache: &mut Option<Corners>) -> f64 {
-    let corners = match cache {
-        Some(corners) if corners.lattice == lattice => *corners,
-        _ => {
-            let values = std::array::from_fn(|i| {
-                let [dx, dy, dz] = [i & 1, i >> 1 & 1, i >> 2].map(|d| d as i32);
-                corner_value(seed, [lattice[0] + dx, lattice[1] + dy, lattice[2] + dz])
-            });
-            *cache.insert(Corners { lattice, values })
-        }
+    if !matches!(cache, Some(corners) if corners.lattice == lattice) {
+        let values = std::array::from_fn(|i| {
+            let [dx, dy, dz] = [i & 1, i >> 1 & 1, i >> 2].map(|d| d as i32);
+            corner_value(seed, [lattice[0] + dx, lattice[1] + dy, lattice[2] + dz])
+        });
+        *cache = Some(Corners { lattice, values });
+    }
+    let Some(corners) = cache.as_ref() else {
+        unreachable!("filled above")
     };
-    let corner = |dx: usize, dy: usize, dz: usize| corners.values[dx | dy << 1 | dz << 2];
+    let v = &corners.values;
     let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-    let x = |dy, dz| lerp(corner(0, dy, dz), corner(1, dy, dz), fade[0]);
-    let y = |dz| lerp(x(0, dz), x(1, dz), fade[1]);
-    lerp(y(0), y(1), fade[2]) * 2.0 - 1.0
+    let x = |i: usize| lerp(v[i], v[i + 1], fade[0]);
+    let y = |i: usize| lerp(x(i), x(i + 2), fade[1]);
+    lerp(y(0), y(4), fade[2]) * 2.0 - 1.0
 }
 
 /// How far the surface at `point` is from the mean radius, in Voxels.
