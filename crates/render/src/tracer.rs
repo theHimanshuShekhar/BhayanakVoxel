@@ -22,7 +22,7 @@ use crate::emitters::{Applied, EmitterIndex, Emitters, emissive_materials};
 use crate::gi::GiReach;
 use crate::gpu_materials;
 use crate::look::{Look, LookUniform};
-use crate::paging::ScenePaging;
+use crate::paging::{ScenePaging, ShaderPages};
 use crate::post::{self, Exposed, HDR_FORMAT, Metering, Post, Scratch, Stages};
 use crate::profiler::Profiler;
 use crate::reference::{Hit, Ray};
@@ -821,6 +821,13 @@ pub struct Tracer {
     scene_layout: wgpu::BindGroupLayout,
     /// The device's brick page layout and scene budget (#438).
     paging: ScenePaging,
+    /// How many brick pages the tracing shaders declare and branch over: the pages the scene has
+    /// made, never fewer than 1 and never more than `paging.pages` (the bind group layout always
+    /// has every page's binding). A scene in one page reads the brick buffer directly. The
+    /// pipelines are made again when the scene grows into a new page ([`Tracer::follow_pages`]).
+    shader_pages: u32,
+    /// The Reference's pipeline constants, kept for the pipelines to be made again.
+    reference_options: ReferenceOptions,
     camera_buffer: wgpu::Buffer,
     frame_buffer: wgpu::Buffer,
     /// The Material table (see [`gpu_materials`]), which nothing changes after the upload.
@@ -1140,6 +1147,85 @@ pub(crate) const STORAGE_READ: wgpu::BufferBindingType =
 const STORAGE_WRITE: wgpu::BufferBindingType =
     wgpu::BufferBindingType::Storage { read_only: false };
 
+/// The bind group layouts of the passes that trace the Planet.
+struct PassLayouts<'a> {
+    camera: &'a wgpu::BindGroupLayout,
+    scene: &'a wgpu::BindGroupLayout,
+    normals: &'a wgpu::BindGroupLayout,
+    shadows: &'a wgpu::BindGroupLayout,
+    gi: &'a wgpu::BindGroupLayout,
+    gi_resolve: &'a wgpu::BindGroupLayout,
+    samples: &'a wgpu::BindGroupLayout,
+    shade: &'a wgpu::BindGroupLayout,
+    water: &'a wgpu::BindGroupLayout,
+}
+
+/// The pipelines that read the Planet's bricks, made for `pages` of brick pages in the shaders.
+struct PassPipelines {
+    primary: wgpu::ComputePipeline,
+    reference: wgpu::ComputePipeline,
+    normals: wgpu::ComputePipeline,
+    shadows: wgpu::ComputePipeline,
+    gi: wgpu::ComputePipeline,
+    gi_resolve: wgpu::ComputePipeline,
+    samples: wgpu::ComputePipeline,
+    shade: wgpu::ComputePipeline,
+    water: wgpu::ComputePipeline,
+}
+
+impl PassPipelines {
+    fn build(
+        device: &wgpu::Device,
+        layouts: &PassLayouts,
+        hw: Option<&HwLayout>,
+        reference: ReferenceOptions,
+        pages: &ShaderPages,
+    ) -> Self {
+        let make = |label, source, entry, group_1, constants: &[(&str, f64)]| {
+            compute_pipeline(
+                device,
+                label,
+                source,
+                entry,
+                group_1,
+                layouts.scene,
+                hw,
+                constants,
+                pages,
+            )
+        };
+        Self {
+            primary: make("primary", shaders::PRIMARY, "primary", layouts.camera, &[]),
+            reference: make(
+                "reference",
+                shaders::PATHTRACE,
+                "reference",
+                layouts.camera,
+                &reference.constants(),
+            ),
+            normals: make("normals", shaders::SHADE, "normals", layouts.normals, &[]),
+            shadows: make("shadows", shaders::SHADE, "shadows", layouts.shadows, &[]),
+            gi: make("gi", shaders::SHADE, "gi_trace", layouts.gi, &[]),
+            gi_resolve: make(
+                "gi resolve",
+                shaders::SHADE,
+                "gi_resolve",
+                layouts.gi_resolve,
+                &[],
+            ),
+            samples: make(
+                "denoise samples",
+                shaders::SHADE,
+                "gi_samples",
+                layouts.samples,
+                &[],
+            ),
+            shade: make("shade", shaders::SHADE, "shade_pass", layouts.shade, &[]),
+            water: make("water", shaders::SHADE, "water_pass", layouts.water, &[]),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compute_pipeline(
     device: &wgpu::Device,
@@ -1150,9 +1236,9 @@ fn compute_pipeline(
     group_0: &wgpu::BindGroupLayout,
     hw: Option<&HwLayout>,
     constants: &[(&str, f64)],
-    paging: &ScenePaging,
+    pages: &ShaderPages,
 ) -> wgpu::ComputePipeline {
-    let source = shaders::paged(source, paging.page_shift, paging.pages);
+    let source = shaders::paged(source, pages.page_shift, pages.pages);
     // The hardware backend replaces the module's walk of the Planet with ray queries (group 2).
     let source = match hw {
         Some(hw) => shaders::hardware(&source, hw.any_hit_shadows),
@@ -1600,6 +1686,15 @@ impl SceneBuffers {
             &self.dummy,
             self.paging.pages,
         );
+    }
+
+    /// How many pages from the first the scene has made (1 at least): the pages the shaders must
+    /// choose between. Pages are made in order, so this is one past the last one made.
+    fn pages_made(&self) -> u32 {
+        self.pages
+            .iter()
+            .rposition(|page| page.is_some())
+            .map_or(1, |last| last as u32 + 1)
     }
 
     fn measure(&self) -> u64 {
@@ -2245,72 +2340,6 @@ impl Tracer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let primary = compute_pipeline(
-            device,
-            "primary",
-            shaders::PRIMARY,
-            "primary",
-            &camera_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
-        let reference = compute_pipeline(
-            device,
-            "reference",
-            shaders::PATHTRACE,
-            "reference",
-            &camera_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &ReferenceOptions::default().constants(),
-            &paging,
-        );
-        let normals = compute_pipeline(
-            device,
-            "normals",
-            shaders::SHADE,
-            "normals",
-            &normals_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
-        let shadows = compute_pipeline(
-            device,
-            "shadows",
-            shaders::SHADE,
-            "shadows",
-            &shadows_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
-        let gi = compute_pipeline(
-            device,
-            "gi",
-            shaders::SHADE,
-            "gi_trace",
-            &gi_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
-        let gi_resolve = compute_pipeline(
-            device,
-            "gi resolve",
-            shaders::SHADE,
-            "gi_resolve",
-            &gi_resolve_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
         let gi_cache = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("radiance cache"),
             size: GI_CACHE_SLOTS * GI_SLOT_WORDS * 4,
@@ -2319,39 +2348,25 @@ impl Tracer {
                 | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let samples = compute_pipeline(
+        let shader_pages = scene_buffers.pages_made();
+        let pipelines = PassPipelines::build(
             device,
-            "denoise samples",
-            shaders::SHADE,
-            "gi_samples",
-            &samples_layout,
-            &scene_layout,
+            &PassLayouts {
+                camera: &camera_layout,
+                scene: &scene_layout,
+                normals: &normals_layout,
+                shadows: &shadows_layout,
+                gi: &gi_layout,
+                gi_resolve: &gi_resolve_layout,
+                samples: &samples_layout,
+                shade: &shade_layout,
+                water: &water_layout,
+            },
             hw_layout.as_ref(),
-            &[],
-            &paging,
+            ReferenceOptions::default(),
+            &paging.shader_pages(shader_pages),
         );
-        let shade = compute_pipeline(
-            device,
-            "shade",
-            shaders::SHADE,
-            "shade_pass",
-            &shade_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
-        let water = compute_pipeline(
-            device,
-            "water",
-            shaders::SHADE,
-            "water_pass",
-            &water_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
+
         let emissive = emissive_materials(table);
         let emitter_index = EmitterIndex::scan(scene, &emissive);
         let emitters = emitter_index.emitters();
@@ -2366,17 +2381,19 @@ impl Tracer {
             emissive,
             emitters,
             emitter_buffer,
+            shader_pages,
+            reference_options: ReferenceOptions::default(),
             camera_layout,
-            primary,
-            reference,
+            primary: pipelines.primary,
+            reference: pipelines.reference,
             normals_layout,
-            normals,
+            normals: pipelines.normals,
             shadows_layout,
-            shadows,
+            shadows: pipelines.shadows,
             gi_layout,
-            gi,
+            gi: pipelines.gi,
             gi_resolve_layout,
-            gi_resolve,
+            gi_resolve: pipelines.gi_resolve,
             gi_cache,
             gi_frame: 0,
             gi_boost: 0,
@@ -2386,14 +2403,14 @@ impl Tracer {
             emitter_index,
             flat_ambient: false,
             samples_layout,
-            samples,
+            samples: pipelines.samples,
             denoise_pass: denoise::Pass::new(device),
             denoise: Denoise::default(),
             denoise_written: None,
             shade_layout,
-            shade,
+            shade: pipelines.shade,
             water_layout,
-            water,
+            water: pipelines.water,
             post: Post::new(device),
             sun_epoch: 0,
             history_sun_epoch: 0,
@@ -2822,6 +2839,50 @@ impl Tracer {
         plan
     }
 
+    /// Makes the pipelines again when the scene has grown into a page the shaders do not declare:
+    /// a scene in the first page is read with no page branch (`brick_word` of one page is a plain
+    /// index), and each page the scene reaches into adds a branch. It never goes back down, so a
+    /// scene that shrinks and grows does not make them again and again. Called after every change
+    /// of the scene's buffers and before any pass is recorded.
+    fn follow_pages(&mut self, device: &wgpu::Device) {
+        let made = self.scene.pages_made();
+        if made <= self.shader_pages {
+            return;
+        }
+        self.shader_pages = made;
+        let pipelines = PassPipelines::build(
+            device,
+            &PassLayouts {
+                camera: &self.camera_layout,
+                scene: &self.scene_layout,
+                normals: &self.normals_layout,
+                shadows: &self.shadows_layout,
+                gi: &self.gi_layout,
+                gi_resolve: &self.gi_resolve_layout,
+                samples: &self.samples_layout,
+                shade: &self.shade_layout,
+                water: &self.water_layout,
+            },
+            self.hw.as_ref().map(|h| &h.layout),
+            self.reference_options,
+            &self.paging.shader_pages(made),
+        );
+        self.primary = pipelines.primary;
+        self.reference = pipelines.reference;
+        self.normals = pipelines.normals;
+        self.shadows = pipelines.shadows;
+        self.gi = pipelines.gi;
+        self.gi_resolve = pipelines.gi_resolve;
+        self.samples = pipelines.samples;
+        self.shade = pipelines.shade;
+        self.water = pipelines.water;
+    }
+
+    /// How many brick pages the tracing shaders declare (see [`Tracer::follow_pages`]).
+    pub fn shader_pages(&self) -> u32 {
+        self.shader_pages
+    }
+
     /// Brings the GPU copy of the Planet up to date with `scene`, which `update` describes the
     /// change to, and starts the reference image over. Only what changed is written, unless it
     /// no longer fits in the buffers, when all of `scene` is uploaded again.
@@ -2833,6 +2894,7 @@ impl Tracer {
         update: &SceneUpdate,
     ) -> Result<()> {
         self.update_scene_buffers(device, queue, scene, update)?;
+        self.follow_pages(device);
         if let Some(hw) = &mut self.hw {
             hw.scene
                 .update(device, queue, &self.scene.group, scene, update);
@@ -3748,6 +3810,7 @@ impl Tracer {
     /// Builds the reference pipeline with `options` (see [`ReferenceOptions`]) and starts its
     /// image over. For tests.
     pub fn set_reference_options(&mut self, device: &wgpu::Device, options: ReferenceOptions) {
+        self.reference_options = options;
         self.reference = compute_pipeline(
             device,
             "reference",
@@ -3757,7 +3820,7 @@ impl Tracer {
             &self.scene_layout,
             self.hw.as_ref().map(|h| &h.layout),
             &options.constants(),
-            &self.paging,
+            &self.paging.shader_pages(self.shader_pages),
         );
         self.restart_reference();
     }
@@ -4762,7 +4825,7 @@ impl Tracer {
             &self.scene_layout,
             self.hw.as_ref().map(|h| &h.layout),
             &[],
-            &self.paging,
+            &self.paging.shader_pages(self.shader_pages),
         );
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {

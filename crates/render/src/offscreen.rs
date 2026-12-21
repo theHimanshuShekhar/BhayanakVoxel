@@ -1016,6 +1016,12 @@ impl Offscreen {
         self.tracer.scene_bytes()
     }
 
+    /// How many brick pages the tracing shaders declare: the pages the scene has made, from 1 (a
+    /// scene in one page is read with no page branch).
+    pub fn shader_pages(&self) -> u32 {
+        self.tracer.shader_pages()
+    }
+
     /// Bytes of staging memory the scene upload belt's chunks take now.
     pub fn staging_bytes(&self) -> u64 {
         self.tracer.staging_bytes()

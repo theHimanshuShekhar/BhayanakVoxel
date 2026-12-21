@@ -1269,6 +1269,30 @@ mod tests {
         assert!(!one.contains("let index = at"));
     }
 
+    /// A shader for one page has no page branch at all (#460): no shift, mask, compare or
+    /// fallback in `brick_word`, and one binding. Several pages have a branch for each.
+    #[test]
+    fn a_one_page_shader_has_no_page_branch() {
+        for source in [PRIMARY, PATHTRACE, SHADE, PROBE] {
+            let one = paged(source, 28, 1);
+            let start = one.find("// BEGIN BRICK PAGES").unwrap();
+            let stop = one.find("// END BRICK PAGES").unwrap();
+            let block = &one[start..stop];
+            assert!(!block.contains("page"), "{block}");
+            assert!(!block.contains(" if "), "{block}");
+            assert!(!block.contains(">>"), "{block}");
+            assert!(!block.contains("return 0u"), "{block}");
+            assert_eq!(block.matches("var<storage, read> bricks_").count(), 1);
+            assert!(block.contains("bricks_0[at]"));
+            // The same module is the hardware one's too.
+            assert!(!hardware(&one, false).contains("let page = at"));
+            // Two pages have a branch each.
+            let two = paged(source, 28, 2);
+            assert_eq!(two.matches("if page == ").count(), 2);
+            assert_eq!(two.matches("var<storage, read> bricks_").count(), 2);
+        }
+    }
+
     #[test]
     fn other_storage_bindings_is_the_heaviest_shader_reflections_count() {
         let storage = |source: &str| {
