@@ -1815,7 +1815,7 @@ impl Planet {
             return;
         }
         if blocks > 1 && near >= self.sea_radius() / 2.0 {
-            let (under, over) = self.ground_range(&Self::box_points(low, high), 1.0);
+            let (under, over) = self.ground_range_loose(&Self::box_points(low, high), 1.0);
             let slack = 2.0;
             if far < self.shape.sea + under - slack
                 || near > self.shape.sea + over + slack
@@ -1879,7 +1879,7 @@ impl Planet {
             return true;
         }
         let corners = Self::box_points(low, high);
-        let (under, over) = self.ground_range(&corners, 1.0);
+        let (under, over) = self.ground_range_loose(&corners, 1.0);
         let slack = 2.0;
         !(far < self.shape.sea + under - slack
             || near > self.shape.sea + over + slack

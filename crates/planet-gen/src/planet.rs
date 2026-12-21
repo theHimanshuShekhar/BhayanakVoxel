@@ -705,6 +705,15 @@ impl Planet {
         self.ground_range_near(corners, size, near.as_ref())
     }
 
+    /// [`Planet::ground_range`] with the loose bound on the shared warp (a few Voxels wider than
+    /// the tight one, and much cheaper): for what only prunes work, as the Plants' blocks that the
+    /// ground cannot be in, which a looser bound only sends to be looked at and found empty.
+    pub(crate) fn ground_range_loose(&self, corners: &[[f64; 3]], size: f64) -> (f64, f64) {
+        let near = Near::build(&self.map, corners, size);
+        let b = self.ground_range_water_with(corners, size, near.as_ref(), false);
+        (b.low, b.high)
+    }
+
     /// [`Planet::ground_range`] with the rivers and lakes `near` that can reach the box already
     /// found. A river damps the detail towards its channel, which moves the ground to the map's
     /// elevation from where the detail put it, and cuts the channel below, and a lip raises it

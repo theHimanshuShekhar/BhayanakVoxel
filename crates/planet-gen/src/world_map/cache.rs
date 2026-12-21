@@ -584,10 +584,10 @@ fn map_from_temporary(threads: usize, map: &mut WorldMap) -> bool {
     if let Ok(entries) = fs::read_dir(&root) {
         let now = std::time::SystemTime::now();
         for entry in entries.flatten() {
-            let old = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age >= STALE_TEMPORARY));
+            let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
+                now.duration_since(t)
+                    .is_ok_and(|age| age >= STALE_TEMPORARY)
+            });
             if old {
                 let _ = fs::remove_dir_all(entry.path());
             }

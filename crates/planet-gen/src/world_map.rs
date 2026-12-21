@@ -1425,9 +1425,22 @@ impl WorldMap {
     }
 
     /// [`WorldMap::warped_direction`] with a fresh cache, for a lookup of the finest level.
+    ///
+    /// The lattice cells of the octaves are kept per thread (for this map: a cache only saves
+    /// work, and the cells are the same whatever the Voxels' size), because the lookups of a
+    /// ridged corner vector are made a few lattice points from the last one, in the same cells.
     fn warped_direction_uncached(&self, direction: [f64; 3], size: f64) -> [f64; 3] {
-        let mut cache = WarpCache::default();
-        self.warped_direction(direction, size, &mut cache)
+        thread_local! {
+            static KEPT: std::cell::RefCell<(u64, WarpCache)> =
+                std::cell::RefCell::new((0, WarpCache::default()));
+        }
+        KEPT.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            if kept.0 != self.uid {
+                *kept = (self.uid, WarpCache::default());
+            }
+            self.warped_direction(direction, size, &mut kept.1)
+        })
     }
 
     /// The elevation in Voxels of the ray from the Planet's centre along `direction`, bilinearly
@@ -1529,6 +1542,35 @@ impl WorldMap {
     /// mapping at the centre (the tangents are central differences too). It is made in the texel's
     /// own face, so it is the same from every face that reads the texel.
     fn texel_slope(&self, face: usize, i: u32, j: u32) -> [f64; 3] {
+        /// The slopes of the texels this thread read last (direct-mapped): the lookups of the
+        /// ridged corners are made a few texels from each other, and each reads the slopes of the
+        /// four texels around it. A cache only saves work.
+        const KEPT: usize = 512;
+        type Entry = Option<(u64, u8, u32, u32, [f64; 3])>;
+        thread_local! {
+            static SLOPES: std::cell::RefCell<Vec<Entry>> =
+                std::cell::RefCell::new(vec![None; KEPT]);
+        }
+        let slot =
+            (i.wrapping_mul(73_856_093) ^ j.wrapping_mul(19_349_663) ^ face as u32) as usize % KEPT;
+        let uid = self.uid;
+        SLOPES.with(|slopes| {
+            let mut slopes = slopes.borrow_mut();
+            if let Some((u, f, a, b, slope)) = slopes[slot]
+                && u == uid
+                && usize::from(f) == face
+                && (a, b) == (i, j)
+            {
+                return slope;
+            }
+            let slope = self.texel_slope_made(face, i, j);
+            slopes[slot] = Some((uid, face as u8, i, j, slope));
+            slope
+        })
+    }
+
+    /// [`WorldMap::texel_slope`] worked out.
+    fn texel_slope_made(&self, face: usize, i: u32, j: u32) -> [f64; 3] {
         let (fi, fj) = (f64::from(i), f64::from(j));
         let at = |di: i32, dj: i32| self.elevation_beyond(face, i as i32 + di, j as i32 + dj);
         let (dx, dy) = ((at(1, 0) - at(-1, 0)) * 0.5, (at(0, 1) - at(0, -1)) * 0.5);

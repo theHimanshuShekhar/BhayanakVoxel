@@ -512,7 +512,10 @@ fn a_map_with_no_cache_folder_is_mapped_from_a_temporary_file_and_is_the_same() 
     let built = fresh();
     let mut map = fresh();
     assert!(!map.texels.is_mapped());
-    assert!(map_from_temporary(4, &mut map), "the temp directory takes the file");
+    assert!(
+        map_from_temporary(4, &mut map),
+        "the temp directory takes the file"
+    );
     assert!(map.texels.is_mapped(), "the owned vector is gone");
     same(&built, &map);
 }
