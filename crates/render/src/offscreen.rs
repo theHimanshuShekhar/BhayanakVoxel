@@ -399,6 +399,25 @@ impl Offscreen {
         Self::build(resolution, scene, true, Some(table), false)
     }
 
+    /// Like [`Offscreen::with_materials`], with the Reference view traced at the **output**
+    /// resolution whatever Primary's scale is, as a window does (ADR 0005): for the look-dev
+    /// sweep's grain Reference at the full size beside Primary at its scale.
+    pub fn with_materials_full_reference(
+        resolution: Resolution,
+        scene: &Scene,
+        table: &materials::MaterialTable,
+    ) -> Result<Self> {
+        Self::build_with(
+            resolution,
+            scene,
+            true,
+            Some(table),
+            true,
+            default_backend(),
+            false,
+        )
+    }
+
     fn create(resolution: Resolution, scene: &Scene, timers: bool) -> Result<Self> {
         Self::build(resolution, scene, timers, None, false)
     }
@@ -949,6 +968,21 @@ impl Offscreen {
     /// [`Tracer::set_shadow_rays`]). The bench's `--shadow-rays` uses it (#52).
     pub fn set_shadow_rays(&mut self, rays: u32) {
         self.tracer.set_shadow_rays(rays);
+    }
+
+    /// Diagnostic (not for art): see [`Tracer::set_albedo_scale`].
+    pub fn set_albedo_scale(&mut self, scale: f32) {
+        self.tracer.set_albedo_scale(scale);
+    }
+
+    /// Diagnostic (not for art): see [`Tracer::set_gi_full_res`].
+    pub fn set_gi_full_res(&mut self, full: bool) {
+        self.tracer.set_gi_full_res(full);
+    }
+
+    /// Diagnostic (not for art): see [`Tracer::set_fixed_exposure_stops`].
+    pub fn set_fixed_exposure_stops(&mut self, stops: Option<f32>) {
+        self.tracer.set_fixed_exposure_stops(stops);
     }
 
     /// Chooses how much of Primary's denoiser runs (see [`Tracer::set_denoise`]). **An `Offscreen`
