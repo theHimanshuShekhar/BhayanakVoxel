@@ -13,7 +13,7 @@ mod args;
 mod budget;
 mod caves;
 mod clouds;
-mod convergence;
+pub(crate) mod convergence;
 #[cfg(test)]
 mod crystals;
 mod daycycle;

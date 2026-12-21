@@ -82,6 +82,10 @@ struct Frame {
     // How far Primary's bounce rays look, in Voxels (`gi.wgsl`, `shade.wgsl`: the machine's
     // `GiReach`), then three unused.
     gi_reach: vec4<f32>,
+    // Diagnostic frame uniforms (not for art): x multiplies every surface albedo (1.0 is the game's;
+    // the look-dev glow sweep's albedo-half frame), y is 1 when Primary's GI traces every pixel
+    // (diagnostic, `Tracer::set_gi_full_res`), then two unused.
+    diag: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> camera: Camera;
@@ -160,10 +164,10 @@ fn varied_albedo(material: u32, voxel: vec3<i32>) -> vec3<f32> {
 // view's FLAT_COLOURS): the Material's base colour, with no variation. Primary passes false.
 fn surface_albedo(hit: Hit, flat_colours: bool) -> vec3<f32> {
     if flat_colours {
-        return albedo(hit.material);
+        return albedo(hit.material) * frame.diag.x;
     }
     // lighting: Per-Voxel colour variation
-    return varied_albedo(hit.material, hit.voxel);
+    return varied_albedo(hit.material, hit.voxel) * frame.diag.x;
 }
 
 // Whether a hit of `material` is shaded with smooth computed normals: every Natural Material (see
