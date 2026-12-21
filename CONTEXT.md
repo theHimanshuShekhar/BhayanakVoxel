@@ -330,8 +330,11 @@ The always-resident coarse copy of the whole Planet, kept so a late fine brick i
 _Avoid_: Fallback LOD, backup
 
 **Soft miss**:
-A frame where a brick inside the resident set is drawn at a coarser level than the LOD band asks for at the camera's speed. A coarser level that the band itself selects for a fast camera is not a soft miss. Not a hole, but a visible pop; a soft miss inside the resident set is a bug.
+A frame where a brick inside the resident set is drawn at a coarser level than the LOD band asks for at the camera's speed. A coarser level that the band itself selects for a fast camera is not a soft miss. The cold fill is not exempt: ground near the camera drawn too coarse while the world fills is still a soft miss. Not a hole, but a visible pop; a soft miss inside the resident set is a bug.
 _Avoid_: LOD miss, pop
+
+**Levels too coarse**:
+How many levels coarser a drawn brick is than the level its band wants at its distance; 0 if it is not coarser.
 
 **Diverged brick**:
 A brick whose content differs from what the generator would produce for its coordinate — an Edit, settled Fluid, or merged Debris. The only bricks that must be persisted, and the only ones eviction never drops (with the units over them and beside them).
