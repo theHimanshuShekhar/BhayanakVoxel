@@ -536,6 +536,9 @@ fn follow(day_seconds: f64, start: f64) -> (f64, f64, f64) {
         gpu.draw_upscaled(&camera);
     }
     let drifted = gpu.primary_image();
+    // Each renderer is let go once its image is taken: three of them at once hold the scene, the
+    // traced buffers and the caches three times over (#476).
+    drop(gpu);
     // Settled: the end time put there (a jump) and left for 60 frames, and a few more for the floor.
     let mut settled_gpu = new_gpu();
     warm(&mut settled_gpu, end);
@@ -544,6 +547,7 @@ fn follow(day_seconds: f64, start: f64) -> (f64, f64, f64) {
         settled_gpu.draw_upscaled(&camera);
     }
     let again = settled_gpu.primary_image();
+    drop(settled_gpu);
     // Stale: warmed at the start, then one frame at the end, with nothing to say the sun moved.
     let mut stale_gpu = new_gpu();
     warm(&mut stale_gpu, start);

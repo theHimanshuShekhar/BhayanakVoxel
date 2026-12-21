@@ -54,9 +54,13 @@ and in every run, local or CI. The `priority` overrides still set the order; a t
 and the two settings combine. The group changes how many run together, never what a test checks.
 
 It is there for memory. These tests are large: `bench::crystals` about 3.2 GB resident,
-`bench::landscape` about 1.6 GB, `prefetch-sim::suite` 6.5 GB and
-`the_cache_keeps_up_with_a_drifting_sun` 4.7 GB (both measured on the 14-CPU dev box), the streaming
-runs 0.1 to 0.7 GB each plus the `client bench` child's 0.7 GB. A broad filter such as
+`bench::landscape` about 1.6 GB, the `prefetch-sim::suite` tests 0.7 to 1.5 GB each (one a path:
+the suite was one test that ran the nine paths at once and held 6.3 GB, #476), the streaming
+runs 0.1 to 0.7 GB each plus the `client bench` child's 0.7 GB (all measured on the 14-CPU dev
+box). `the_cache_keeps_up_with_a_drifting_sun` is not in the group any more: it holds 0.4 GB
+(0.8 GB before #476 let each renderer go once its image was taken), not the 4.7 GB the
+first measurement of #461 gave, which does not reproduce alone, in a process of its own, with or
+without CI's opt-levels. A broad filter such as
 `-E 'test(~bench::)'` used to start one per CPU: on the 14-CPU, 23.6 GB dev box that reached about
 18 GB and the machine thrashed (2026-12-21, #461). With the group, a run of the whole bench set with
 `NEXTEST_TEST_THREADS=8` never had more than two of them going (sampled every 2 s), the whole nextest tree peaked at 15.5 GB and the machine never fell under 5.5 GB available; all 250 tests passed, in 2295 s.
