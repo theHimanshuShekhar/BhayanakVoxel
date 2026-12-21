@@ -139,6 +139,7 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
         water_wind: None,
         water_tier: None,
         untinted: false,
+        d0_shift: 0,
     };
     let mut cases = Vec::new();
     let mut gpu_timestamps = false;
@@ -285,12 +286,21 @@ mod tests {
                 .into_iter()
                 .map(|(name, found)| {
                     let drawn = found.ok().map(|found| {
+                        let env = Settings {
+                            size: (64, 36),
+                            weather: render::Weather::Clear,
+                            water_time: WATER_TIME,
+                            water_wind: None,
+                            water_tier: None,
+                            untinted: false,
+                            d0_shift: 0,
+                        };
                         let (_, scene) = build(
                             &planet,
                             &world,
                             &found,
                             crate::loader::GUARD_FIRST + 2,
-                            (64, 36),
+                            &env,
                         )
                         .unwrap();
                         let bricks = (0..render::lod::LEVELS)

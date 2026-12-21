@@ -24,7 +24,7 @@ Options:
   --size WxH       Resolution of the traced image [default: 1280x720]; the upscaled image
                    is twice as big in each direction
   --short          A tiny run on a patch of the Planet at low resolution: for a smoke test,
-                   not for timings
+                   not for timings (it leaves out the full-planet convergence views and the motion score)
   --bias F         LOD bias: output pixels one Voxel may cover [default: 1]. Every switch
                    distance between levels of detail scales with it; 2 does a quarter of the
                    work for up to a pixel more of error
@@ -67,13 +67,16 @@ Options:
                    bounds' extents following. The report's `relief` says what ran. Either alone
                    changes only that side
   --no-convergence Leave out the convergence phase (ADR 0005), which otherwise runs last of the
-                   timed phases: the Reference view on two still views (the reference golden's,
-                   and a pit lit by bounce light) at the output resolution, scored with FLIP and
-                   squared error against a truth (the same view, another seed) after 1, 4, 16,
-                   64, 256 and 1024 samples. It adds a `convergence` block to report.json,
-                   convergence.csv and a convergence/ folder of pictures and truths. It takes
-                   about 45 s at the default 1024 on the 4090, and says so in the block as
-                   `wall_s`. With --short it is a tiny run with no FLIP
+                   timed phases: the Reference view on the still views (the reference golden's,
+                   the pit, the room, the two water views, and in the full phase the three
+                   full-planet views of #399, with the pinned motion score) at the output
+                   resolution, scored with FLIP and squared error against a truth (the same view,
+                   another seed) after 1, 4, 16, 64, 256 and 1024 samples. It adds a `convergence`
+                   block to report.json, convergence.csv and a convergence/ folder of pictures and
+                   truths. It takes about 45 s at the default 1024 on the 4090 for the patch views,
+                   and says so in the block as `wall_s`; the full-planet views build the 320 km
+                   world map and their scenes, adding time. With --short it is a tiny run with no
+                   FLIP and leaves out the full-planet views and the motion score
   --flip-gamma-2-2 With the convergence phase's FLIP, also score every image as the old gamma-2.2
                    curve would have drawn it (#188), from the same samples: the report's
                    `flip_mean_gamma22` columns. They separate what the true sRGB curve moved from
@@ -101,6 +104,10 @@ Options:
                    --real-time`, the real-time runs on compute and then on hw:
                    `rt.real_time_hw`). The report's `rt` says which ran and what the acceleration
                    structures cost to update
+  --gi-reach R      Pin Primary's bounce reach (#406): floor (820 m), mid (1.6 km), ceiling
+                   (3.3 km), or a positive number of metres (m), kilometres (km) or Voxels (v or
+                   voxels). The default is the machine's for the active backend: the compute tracer
+                   is the 820 m floor. The report's machine.gi_reach says what ran
   --hw-group-regions G
                    How the hardware backend (--rt-backend hw|both) makes its BLASes (#236): G
                    regions along an edge of each, 4, 8, 16 or 32, or NEAR:FAR@LEVEL (levels below
@@ -219,6 +226,9 @@ pub struct Args {
     pub shadow_rays: Option<u32>,
     /// `--rt-backend` (#50): how rays find the Planet.
     pub rt: RtMode,
+    /// `--gi-reach` (#406): a pinned Primary bounce reach; None is the machine's for the active
+    /// backend.
+    pub gi_reach: Option<render::GiReach>,
     /// `--hw-group-regions` (#236): how the hardware backend's BLASes are made of the cells; None
     /// is the default, `PRODUCTION_GROUPING`.
     pub hw_group: Option<render::hw::Grouping>,
@@ -276,6 +286,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         flip_gamma22: false,
         shadow_rays: None,
         rt: RtMode::default(),
+        gi_reach: None,
         hw_group: None,
         hw_blas_budget: None,
         hw_wait: false,
@@ -324,6 +335,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             "--truth-spp" => parsed.truth_spp = Some(truth_spp(&value("--truth-spp")?)?),
             "--shadow-rays" => parsed.shadow_rays = Some(shadow_rays(&value("--shadow-rays")?)?),
             "--rt-backend" => parsed.rt = RtMode::parse(&value("--rt-backend")?)?,
+            "--gi-reach" => {
+                parsed.gi_reach = Some(crate::gi_reach::parse(&value(
+                    crate::gi_reach::VALUE_HELP,
+                )?)?);
+            }
             "--hw-group-regions" => {
                 parsed.hw_group = Some(render::hw::Grouping::parse(&value("--hw-group-regions")?)?);
             }
@@ -599,6 +615,7 @@ mod tests {
                 flip_gamma22: false,
                 shadow_rays: None,
                 rt: RtMode::Auto,
+                gi_reach: None,
                 hw_group: None,
                 hw_blas_budget: None,
                 hw_wait: false,
@@ -671,6 +688,34 @@ mod tests {
         ] {
             let all = ["--streaming", "--real-time", bad[0], bad[1]];
             assert!(parse_all(&all).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_gi_reach_flag_pins_a_tier_or_a_number() {
+        assert_eq!(run(&[]).gi_reach, None);
+        assert_eq!(
+            run(&["--gi-reach", "floor"]).gi_reach,
+            Some(render::GiReach::FLOOR)
+        );
+        assert_eq!(
+            run(&["--gi-reach", "mid"]).gi_reach,
+            Some(render::GiReach::MID)
+        );
+        assert_eq!(
+            run(&["--gi-reach", "ceiling"]).gi_reach,
+            Some(render::GiReach::CEILING)
+        );
+        assert_eq!(
+            run(&["--gi-reach", "3300"]).gi_reach.unwrap().voxels,
+            66_000
+        );
+        for bad in [
+            &["--gi-reach"][..],
+            &["--gi-reach", "slow"],
+            &["--gi-reach", "0"],
+        ] {
+            assert!(parse_all(bad).is_err(), "{bad:?}");
         }
     }
 

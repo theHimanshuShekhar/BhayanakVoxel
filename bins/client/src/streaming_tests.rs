@@ -21,7 +21,7 @@ use planet_gen::world_map::WorldMap;
 use render::lod::{Bands, LEVELS};
 use render::reference::{Ray, trace};
 use render::scene::{Bound, REGION_WORDS, Rebuild};
-use render::{Camera, Mode, RingsFull, Scene, SceneUpdate, camera};
+use render::{Camera, Mode, RingsFull, Scene, ScenePaging, SceneUpdate, camera};
 use sim::Predictor;
 
 use crate::loader::{Arrival, Loader, hold_guard};
@@ -2354,6 +2354,97 @@ fn flying_with_margins_evicts_the_trail_and_keeps_the_margin_the_camera_is_in() 
 }
 
 #[test]
+fn a_hole_made_and_filled_between_two_sampled_looks_is_counted_at_the_publish() {
+    // The real-time bench's sampled look is every 5 s and at the end of a path: a hole that opens
+    // and fills between two looks is missed by it. The scene's own count is at every publish.
+    let (mut world, _server, camera) = spawned_world(Run::Stepped);
+    world.count_soft_misses();
+    world.measure_scene_thread();
+    fill(&mut world, camera.position);
+    stream(&mut world, camera.position);
+    let (level, coord) = world
+        .worker()
+        .split_near_for_test(camera.position)
+        .expect("the spawn's scene splits a brick");
+    let scans = world.stats().work.hole_scans;
+    let found = world.stats().work.holes_found;
+    assert_eq!(world.stats().holes, 0);
+    // Make a hole: the children of a split brick are gone from the store, as eviction would leave
+    // them if it took what the scene draws.
+    assert!(
+        world.worker().evict_children_for_test(level, coord),
+        "eviction took the children of the split brick ({level}, {coord:?})"
+    );
+    stream(&mut world, camera.position);
+    assert_eq!(
+        world.stats().work.hole_scans,
+        scans,
+        "no sampled look was due"
+    );
+    assert_eq!(
+        world.stats().work.holes_found,
+        found,
+        "the sampled look did not see it"
+    );
+    assert_eq!(world.stats().holes, 1, "the publish counted the hole");
+    // Fill it before the next sampled look: its children are resident again.
+    world
+        .worker()
+        .arrive_children_for_test(level, coord)
+        .unwrap();
+    stream(&mut world, camera.position);
+    assert_eq!(
+        world.stats().holes,
+        0,
+        "the publish counted the hole filled"
+    );
+    assert_eq!(
+        world.stats().work.hole_scans,
+        scans,
+        "still no sampled look"
+    );
+}
+
+#[test]
+fn the_incremental_hole_count_and_publish_counts_are_the_same_at_1_4_and_all_threads() {
+    // A stepped run's counts are a function of its steps, whatever threads the machine gives the
+    // selection and the guard (ADR 0003): the per-publish hole check is part of that.
+    let all = machine::threads();
+    let run = || {
+        let (mut world, _server, camera) = spawned_world(Run::Stepped);
+        world.count_soft_misses();
+        world.measure_scene_thread();
+        fill(&mut world, camera.position);
+        let (ahead, _) = tangents(camera.horizon_up);
+        let mut at = camera.position;
+        let mut seen = Vec::new();
+        for _ in 0..30 {
+            at = std::array::from_fn(|a| at[a] + ahead[a] * 2.0 * VOXELS_PER_METRE);
+            stream(&mut world, at);
+            pace(&world, FRAME);
+            let work = world.stats().work;
+            seen.push((
+                world.stats().holes,
+                work.publishes,
+                work.hole_publishes,
+                work.holes_at_publish,
+            ));
+        }
+        seen
+    };
+    let first = machine::with_cores(1, run);
+    for cores in [4, all] {
+        assert_eq!(machine::with_cores(cores, run), first, "{cores} threads");
+    }
+    assert!(
+        first
+            .last()
+            .is_some_and(|&(_, publishes, _, _)| publishes > 0),
+        "the run published"
+    );
+}
+
+#[test]
 fn a_look_now_counts_the_soft_misses_and_looks_for_holes_whatever_the_clock_says() {
     // The look for holes is due every 5 s of the world's clock, which steps do not move by that
     // much: only a look that is asked for happens.
@@ -2598,6 +2689,125 @@ fn coarsening_stands_while_what_is_wanted_does_not_fit_and_is_taken_back_when_it
     world.sync().unwrap();
     assert_eq!(world.stats().coarsening, 0);
     assert!(!world.store().over_limit());
+}
+
+/// A device whose scene cap is below the complete resident set lowers the LOD bands instead of
+/// returning a size error (#438): the farthest bands are coarsened, the scene stays within the
+/// cap, and there are no holes.
+#[test]
+fn a_device_scene_cap_coarsens_the_farthest_bands_instead_of_a_size_error() {
+    let (mut full, _s, camera) = margined_world(Run::Stepped, None);
+    fill(&mut full, camera.position);
+    full.sync().unwrap();
+    let complete_words = (full.used_bytes() / 4) as usize;
+    let drawn: usize = (0..LEVELS).map(|l| full.level_bricks(l)).sum();
+    drop(full);
+    let budget_words = complete_words * 80 / 100;
+    let paging = ScenePaging {
+        page_words: 1 << 25,
+        page_shift: 25,
+        pages: 4,
+        single_buffer_words: complete_words,
+        bricks_words: complete_words,
+        budget_words,
+    };
+    let (mut world, _server, camera) = margined_world(Run::Stepped, None);
+    world.set_scene_paging(paging);
+    world.count_holes();
+    let mut patience = Patience::new(Duration::from_secs(240));
+    loop {
+        stream(&mut world, camera.position);
+        world.sync().unwrap();
+        if idle(&world) && world.stats().coarsening > 0 && world.stats().soft_misses == 0 {
+            break;
+        }
+        patience.wait(&world, || {
+            format!(
+                "does not coarsen at the device cap: {} words of {budget_words}, coarsening {}",
+                world.used_bytes() / 4,
+                world.stats().coarsening
+            )
+        });
+    }
+    let now: usize = (0..LEVELS).map(|l| world.level_bricks(l)).sum();
+    assert!(world.stats().coarsening > 0);
+    assert!(now < drawn, "the scene is coarser: {now} of {drawn}");
+    assert!(
+        (world.used_bytes() / 4) as usize <= budget_words,
+        "the scene stayed within its device cap: {} words of {budget_words}",
+        world.used_bytes() / 4
+    );
+    assert_eq!(world.stats().work.holes_found, 0, "holes at the device cap");
+    world.look_now(true).unwrap();
+    assert_eq!(world.stats().work.holes_found, 0, "holes at the cap's look");
+    let down = ray_through(
+        camera.position,
+        std::array::from_fn(|a| camera.position[a] - camera.horizon_up[a]),
+    );
+    let hit = trace(world.scene(), &down).expect("ground under the camera");
+    assert_eq!(world.scene().level_at(hit.voxel), Some(0));
+}
+
+/// A scene whose bricks grow into the limit of the pages' address space recovers by making the
+/// scene again with coarser bands until it fits, instead of failing with a buffer-size error
+/// (#438). The scene budget is above the scene's size, so the device cap of the previous test is
+/// not what coarsens it: the `BufferLimit` is.
+#[test]
+fn a_buffer_limit_recovers_by_coarsening_and_keeps_the_pages_inside_their_limit() {
+    let (mut full, _s, camera) = margined_world(Run::Stepped, None);
+    fill(&mut full, camera.position);
+    full.sync().unwrap();
+    let complete_words = (full.used_bytes() / 4) as usize;
+    let drawn: usize = (0..LEVELS).map(|l| full.level_bricks(l)).sum();
+    drop(full);
+    let bricks_words = complete_words * 60 / 100;
+    let paging = ScenePaging {
+        page_words: 1 << 25,
+        page_shift: 25,
+        pages: 4,
+        single_buffer_words: complete_words * 2,
+        bricks_words,
+        budget_words: complete_words * 2,
+    };
+    let (mut world, _server, camera) = margined_world(Run::Stepped, None);
+    world.set_scene_paging(paging);
+    world.count_holes();
+    let mut patience = Patience::new(Duration::from_secs(240));
+    loop {
+        stream(&mut world, camera.position);
+        world.sync().unwrap();
+        if idle(&world) && world.stats().coarsening > 0 {
+            break;
+        }
+        patience.wait(&world, || {
+            format!(
+                "does not recover at the bricks limit: {} bricks words of {bricks_words}, \
+                 coarsening {}",
+                world.scene().bricks.len(),
+                world.stats().coarsening
+            )
+        });
+    }
+    let now: usize = (0..LEVELS).map(|l| world.level_bricks(l)).sum();
+    assert!(world.stats().coarsening > 0);
+    assert!(now < drawn, "the scene is coarser: {now} of {drawn}");
+    assert!(
+        world.scene().bricks.len() <= bricks_words,
+        "the recovered scene is inside the pages' limit: {} of {bricks_words}",
+        world.scene().bricks.len()
+    );
+    world.look_now(true).unwrap();
+    assert_eq!(
+        world.stats().work.holes_found,
+        0,
+        "holes after the recovery"
+    );
+    let down = ray_through(
+        camera.position,
+        std::array::from_fn(|a| camera.position[a] - camera.horizon_up[a]),
+    );
+    let hit = trace(world.scene(), &down).expect("ground under the camera");
+    assert_eq!(world.scene().level_at(hit.voxel), Some(0));
 }
 
 /// The steps of coarsening are held back while the view is Still, like following the camera (#217):
@@ -5908,7 +6118,11 @@ fn nothing_seen_from_the_spawn_is_sky_at_any_frame_while_the_rest_of_the_guard_i
         at_control.len(),
         rays.len()
     );
-    assert_eq!(world.scene().holes(&world.store()), 0, "at control: a hole");
+    assert_eq!(
+        world.scene().look_for_holes(&world.store()),
+        0,
+        "at control: a hole"
+    );
     let looks = world.stats().work.hole_scans;
     let mut patience = Patience::new(Duration::from_secs(60));
     let mut frames = 0;
