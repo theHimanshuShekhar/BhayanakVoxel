@@ -77,7 +77,7 @@ The Biome of a Cave, chosen by the surface Biome's moisture and rock above it an
 _Avoid_: Cave type, underground biome
 
 **Relief**:
-The height of the Planet's solid surface at each place, the sea floor included: one height per place, so it has no overhangs. Most of the terrain is the Relief alone.
+The height of the Planet's solid surface at each place, the sea floor included: one height per place, so it has no overhangs. Most of the terrain is the Relief alone. It follows the Planet's radius (ADR 0015): the chosen look at 100 km is variant C, `clamp(u^0.75, 0.60, 1.15) * sqrt(r / 320 km)`, with median slope 0.099 and peaks about 4.1 km on the pinned seed (`docs/terrain.md`).
 _Avoid_: Heightfield, ground (the Ground is what is generated around a character), elevation (the world map's coarse share of it)
 
 **Formation**:
@@ -139,7 +139,7 @@ One travelling front, low or storm cell that arrives, lives and leaves.
 _Avoid_: Storm, for the general case
 
 **Climate grid**:
-The Climate at a coarser step than the world map, about 2 km, made when the world map is built, with what the Weather is worked out from. A different thing from the world map's texels.
+The Climate at a coarser step than the world map, at most 2 km a cell (1.23 km at the 100 km home radius), made when the world map is built, with what the Weather is worked out from. A different thing from the world map's texels.
 _Avoid_: World map (alone), climate map
 
 **Weather map**:

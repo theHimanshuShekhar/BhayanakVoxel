@@ -286,6 +286,7 @@ use super::water::WaterReport;
 /// and otherwise `no_cache`, `quarter` and `half` (each a `tier`, `clouds_pass` and `frame_p99_ms`),
 /// `cache_gain`, `half_over_quarter` and `auto` (the controller's run: `rung`, `rungs`, `budget_ms`,
 /// `settled_after_s`, `tier`, `clouds_pass`, `frame_p99_ms` and its status). Nothing else is changed.
+///
 /// 45 (#439) adds the process-RAM breakdown: `streaming_real_time.runs[].memory.breakdown` (the
 /// brick store's index and mixed-brick heap, the trees' and cover's site caches, the World map and
 /// its derived cache, the loader's queue and tables, the frame thread's scene copy and its growth
@@ -294,7 +295,33 @@ use super::water::WaterReport;
 /// hash), and the low-end process-RAM gate `low_end_process_ram_mib` (`process_ram` in
 /// `streaming_real_time.gates.over`, checked against `whole_process_peak_mib` on
 /// `Profile::is_low_end` runs only). Nothing else is changed.
-pub const SCHEMA_VERSION: u32 = 45;
+///
+/// 46 (#195) replaces the sampled hole looks of the real-time streaming report with exact counts at
+/// every publish, cross-checked against one full look at the end of each run: each path and run
+/// reports `publishes`, `hole_publishes`, `holes` and `holes_per_publish` (not
+/// `hole_looks`/`holes_per_frame`), each run reports `holes_cross_check` (`incremental`, `full`,
+/// `look_ms`), the gates report the fewest publishes rather than looks, and a slow frame no longer
+/// says a look overlapped it (`hole_look` is gone).
+///
+/// 47 (#406) adds `machine.gi_reach` (`voxels` and `metres`): the bounce reach that ran, from the
+/// machine's tier for the active backend or the `--gi-reach` pin. Nothing else is changed; a
+/// report with a pinned reach is comparable with the default only where the reaches agree.
+///
+/// 48 (#399) adds the three full-planet convergence views (`forest_floor`, `far_landscape`,
+/// `night_emitters`: `views[]` has `gated` false for them and true for the five patch views, and
+/// their descriptions add the optional `time_of_day`, `weather`, `moon_elevation`, `planet_seed`
+/// and `planet_radius_voxels`) and the pinned moving paths' temporal-stability score
+/// (`convergence.motion`: `backend`, `scene`, `width`, `height`, `method` and `paths[]`, each
+/// path with `name`, `what`, frames/warm/settle counts, `fov_y_deg`, start/end cameras,
+/// `flip_floor` from the still start, per-frame FLIP against the same camera's settled Primary,
+/// mean/worst/p99/worst frame and files; null with `--short`). Nothing else is changed.
+///
+/// 49 (#430, #440) adds to the real-time report's cold start `far_ring_within_1_s` and
+/// `far_ring_within_2_s`: the seconds after control until every drawn brick still waiting for the
+/// loader whose box intersects the 1–5 km ring around the camera is drawn within 1 (and 2) levels
+/// of its band's level (null if it never fires). Recorded, not gated. Each scene thread block has
+/// `far_ring_ms`, the scene thread's time measuring it.
+pub const SCHEMA_VERSION: u32 = 49;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -515,6 +542,24 @@ pub fn summarize(
     }
 }
 
+/// How far Primary's bounce rays looked in this run (#406).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct GiReachReport {
+    /// The reach along a bounce ray, in Voxels.
+    pub voxels: u32,
+    /// The same, in metres.
+    pub metres: f64,
+}
+
+impl GiReachReport {
+    pub fn of(reach: render::GiReach) -> Self {
+        Self {
+            voxels: reach.voxels,
+            metres: reach.metres(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Machine {
     pub gpu: String,
@@ -529,6 +574,8 @@ pub struct Machine {
     pub timers_supported: bool,
     /// The CPU side of the machine and what the run was held to (#264).
     pub profile: super::realtime::ProfileReport,
+    /// The bounce reach that ran (#406), from the machine for the active backend or `--gi-reach`.
+    pub gi_reach: GiReachReport,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -761,6 +808,7 @@ mod tests {
                 arch: "x86_64".into(),
                 timers_supported: true,
                 profile: crate::bench::realtime::ProfileReport::now(),
+                gi_reach: GiReachReport::of(render::GiReach::FLOOR),
             },
             config: Config {
                 width: 64,
@@ -837,7 +885,7 @@ mod tests {
                 "water"
             ]
         );
-        assert_eq!(json["schema_version"], 45);
+        assert_eq!(json["schema_version"], 49);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);
@@ -855,6 +903,8 @@ mod tests {
         assert_eq!(json["machine"]["timers_supported"], true);
         assert!(json["machine"]["profile"]["starting_bias"].is_number());
         assert!(json["machine"]["profile"]["pinning"].is_string());
+        assert_eq!(json["machine"]["gi_reach"]["voxels"], 16384);
+        assert_eq!(json["machine"]["gi_reach"]["metres"], 819.2);
         let pass = &json["modes"]["primary"]["passes"][0];
         // Stats are flattened into the entry; a figure that is missing is null, not absent.
         assert_eq!(

@@ -308,7 +308,8 @@ fn the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river() {
         for j in 0..planet().map().size() {
             for i in 0..planet().map().size() {
                 let t = planet().map().texel(f, i, j);
-                if t.drainage >= 112 && t.receiver != NO_RECEIVER && t.lake == NO_LAKE {
+                let threshold = planet().map().river_threshold();
+                if t.drainage >= threshold && t.receiver != NO_RECEIVER && t.lake == NO_LAKE {
                     texels.push((f, i, j));
                 }
             }

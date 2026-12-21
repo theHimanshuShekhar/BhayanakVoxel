@@ -7,7 +7,7 @@
 //! prints `shots.rs`; `the_recorded_places_are_the_ones_the_finder_picks` checks that it is
 //! current, and `the_recorded_shots_are_where_they_say` that every camera is in the open, the caves and the
 //! descent are underground, and the caves are roofed (all three are `#[ignore]`: they make the
-//! 320 km world map, 25 s).
+//! real world map, 25 s).
 
 use brick_store::VOXELS_PER_METRE as VPM;
 use planet_gen::Tube;
@@ -413,7 +413,7 @@ fn canyon(planet: &Planet, spots: &[Spot]) -> Found {
         .filter(|s| {
             !is_snowy(&s.texel)
                 && s.metres() > 100.0
-                // Under the 2 km that the shots keep to (`the_shots_are_on_the_320_km_planet`):
+                // Under the 2 km that the shots keep to (`the_shots_are_on_the_100_km_planet`):
                 // the canyon family (walls 120 m, generator 12) reaches the tall mountains.
                 && s.metres() < 1_800.0
                 && s.fields.rough > 0.4
@@ -941,7 +941,7 @@ fn crystal_caves(planet: &Planet, spots: &[Spot]) -> [Found; 2] {
         .filter(|s| {
             crystal_allowance(&s.texel) > 0.0
                 && s.metres() > 40.0
-                // Under the 2 km that the shots keep to (`the_shots_are_on_the_320_km_planet`):
+                // Under the 2 km that the shots keep to (`the_shots_are_on_the_100_km_planet`):
                 // the ground of generator 9 has crystal country on mountains of 3 km and more.
                 && s.metres() < 1_800.0
                 && !is_snowy(&s.texel)
@@ -1080,8 +1080,8 @@ pub fn source(planet: &Planet, found: &[Found]) -> String {
     let _ = planet;
     out.push_str(&format!(
         "/// The seed and radius (Voxels) of the Planet they are on, which a test holds to the client's own.\npub const RECORDED_SEED: u64 = {:#X};\npub const RECORDED_RADIUS: i32 = {};\n\n",
-        crate::SEED,
-        planet_gen::world_map::WORLD_RADIUS
+        planet.map().seed(),
+        planet.map().radius()
     ));
     out.push_str("pub const SHOTS: [Shot; ");
     out.push_str(&format!("{}] = [\n", found.len()));
@@ -1135,7 +1135,7 @@ pub fn full_planet() -> Planet {
 }
 
 #[test]
-#[ignore = "makes the 320 km world map: 25 s"]
+#[ignore = "makes the real world map: 25 s"]
 fn record_the_look_dev_sites() {
     let planet = full_planet();
     let found = find(&planet);
@@ -1157,7 +1157,7 @@ fn same(found: &Found, shot: &Shot) -> bool {
 }
 
 #[test]
-#[ignore = "makes the 320 km world map and searches it: a minute"]
+#[ignore = "makes the real world map and searches it: a minute"]
 fn the_recorded_places_are_the_ones_the_finder_picks() {
     let found = find(&full_planet());
     assert_eq!(found.len(), SHOTS.len());
@@ -1172,7 +1172,7 @@ fn the_recorded_places_are_the_ones_the_finder_picks() {
 }
 
 #[test]
-#[ignore = "makes the 320 km world map: 25 s"]
+#[ignore = "makes the real world map: 25 s"]
 fn the_recorded_shots_are_where_they_say() {
     let planet = full_planet();
     let solid = |v: [i32; 3]| planet.voxel(brick_store::VoxelCoord(v)).is_some();

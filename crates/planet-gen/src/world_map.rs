@@ -56,6 +56,8 @@ mod grid;
 mod landform;
 mod plates;
 pub mod routing;
+pub mod scaling;
+pub use scaling::{MAX_RADIUS_KM, MIN_RADIUS_KM, Scaling};
 
 pub use crate::biomes::BiomeId;
 pub use crate::planet::spawn::{Spawn, SpawnStep, View};
@@ -98,18 +100,41 @@ pub(crate) const fn units(metres: f64) -> i32 {
 /// Texels along one face's edge for the real Planet.
 pub const WORLD_MAP_SIZE: u32 = 2048;
 
-/// Distance of sea level from the Planet's centre, in Voxels: 320 km (ADR 0008). The default
-/// radius of a [`WorldMap`], and the only radius constant in this crate: everything else derives
-/// from it, or from the radius a map is made with.
-pub const WORLD_RADIUS: i32 = voxels(320_000.0);
+/// Distance of sea level from the Planet's centre, in Voxels: the home Planet's 100 km on the
+/// pinned seed (ADR 0015; it was 320 km, ADR 0008). The default radius of a [`WorldMap`]. The
+/// radius is a value passed to the generator ([`WorldMap::with_radius`]): a launch draws one
+/// between 50 and 200 km, or the pinned seed's [`radius_from_seed`].
+pub const WORLD_RADIUS: i32 = voxels(100_000.0);
 
-/// The radius of a test Planet: an eighth of [`WORLD_RADIUS`] (40 km, a sixty-fourth of its area),
-/// which is a value derived from it and not a second radius. Tests of this and the other crates
-/// that need a Planet's ground but not its size use it with a world map of [`TEST_MAP_SIZE`]
-/// texels a face (an eighth of the real map's), so that a texel is the same 245 m as the real
-/// Planet's: the same detail at the same sizes in metres, the same erosion limit, and a map made
-/// in a fraction of a second. At 320 km the Guard alone (levels 9 to 13) is millions of bricks.
-pub const TEST_RADIUS: i32 = WORLD_RADIUS / 8;
+/// The radius of the test Planet: 40 km, its own constant and not a fraction of the home radius
+/// (ADR 0015's note, #397), so that a change to the home Planet does not silently move every
+/// test-planet golden. Tests of this and the other crates that need a Planet's ground but not its
+/// size use it with a world map of [`TEST_MAP_SIZE`] texels a face (an eighth of the real map's),
+/// so that a texel is about 245 m as the old 320 km map's was: the same detail at the same sizes
+/// in metres, the same erosion limit, and a map made in a fraction of a second. At 200 km the
+/// Guard alone (levels 9 to 13) is millions of bricks.
+pub const TEST_RADIUS: i32 = voxels(40_000.0);
+
+/// The salt of [`radius_from_seed`]: chosen so that the pinned seed (`0xB4A7A9AC`) draws the home
+/// Planet's 100 km, and so that the draw is otherwise the splitmix64 hash of the seed.
+const RADIUS_SALT: u64 = 0x9e37_79b9_7f4a_7c43;
+
+/// The radius in whole kilometres that `seed` draws, between [`MIN_RADIUS_KM`] and
+/// [`MAX_RADIUS_KM`] (ADR 0015): a launch with a seed and no radius, or a save, draws it this
+/// way. Splitmix64's finaliser of the seed and [`RADIUS_SALT`], then the range, so it is the same
+/// everywhere and the pinned seed draws 100 km.
+pub fn radius_km_from_seed(seed: u64) -> u32 {
+    let mut z = seed ^ RADIUS_SALT;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    MIN_RADIUS_KM + (z % u64::from(MAX_RADIUS_KM - MIN_RADIUS_KM + 1)) as u32
+}
+
+/// The radius in Voxels that `seed` draws ([`radius_km_from_seed`]).
+pub fn radius_from_seed(seed: u64) -> i32 {
+    scaling::radius_voxels(radius_km_from_seed(seed))
+}
 
 /// Texels along a face of a test Planet's world map: an eighth of [`WORLD_MAP_SIZE`].
 pub const TEST_MAP_SIZE: u32 = WORLD_MAP_SIZE / 8;
@@ -877,6 +902,8 @@ impl WorldMap {
                 took
             }
         };
+        let scaling_now = Scaling::of(radius);
+        let wall_reach = wall_reach(radius, size);
         let noise = lattice_radius(radius);
         let units = unit_radius(radius);
         let count = 6 * (size as usize).pow(2);
@@ -919,7 +946,7 @@ impl WorldMap {
         lap();
         // The Climate runs once, on the land that is left (#293): the winds' moisture on a grid
         // of the sphere, then every texel's temperature, moisture and Biome.
-        let wind = climate::Grid::build(&eroded, size, radius, threads);
+        let wind = climate::Grid::build(&eroded, size, radius, threads, scaling_now.climate);
         let climate_took = lap();
         let biomes = biomes::table();
         let mut texels = vec![blank; count];
@@ -936,12 +963,13 @@ impl WorldMap {
                     index,
                     Family::from_number(family[index]).unwrap_or(Family::Plains),
                     routed.drainage[index],
+                    wall_reach,
                 )
             };
             let patch = |tag: u64| fractal(seed ^ tag, noise, direction, CLIMATE_CELL, 3);
             let metres = f64::from(elevation) / f64::from(ELEVATION_UNITS_PER_METRE);
             let temperature = biomes::temperature_byte(
-                climate::temperature(direction[1], metres)
+                climate::temperature_scaled(direction[1], metres, scaling_now.climate)
                     + climate::TEMPERATURE_NOISE * patch(WARMTH),
             );
             let moisture = if elevation < SEA_LEVEL {
@@ -975,7 +1003,7 @@ impl WorldMap {
         let climate_cells = ClimateGrid::bake(&texels, size, &wind, climate_plan, threads);
         let climate_grid_took = lap();
         drop(wind);
-        let (river, wet) = derived_water(size, &texels, threads);
+        let (river, wet) = derived_water(size, radius, &texels, threads);
         let map = WorldMap {
             uid: next_uid(),
             seed,
@@ -1772,6 +1800,26 @@ impl WorldMap {
         slope(ti) * slope(tj) / (r * r.sqrt())
     }
 
+    /// The mean area of a texel of this map, in square kilometres: the sphere's area over six
+    /// faces of `size` texels a side. Drainage counts texels, so this is what turns a drainage
+    /// area into km² at any radius or map size (#397).
+    pub fn texel_area_km2(&self) -> f64 {
+        crate::rivers::mean_texel_area_km2(self.radius, self.size)
+    }
+
+    /// The drainage code at or above which a texel's catchment starts a river
+    /// ([`crate::rivers::THRESHOLD_KM2`]), in this map's texels (#397).
+    pub fn river_threshold(&self) -> u8 {
+        crate::rivers::threshold_for(self.radius, self.size)
+    }
+
+    /// The width in metres of the river at a texel of drainage code `drainage` on this map (#397):
+    /// the physical catchment's square root times [`crate::rivers::WIDTH_PER_SQRT_KM2`], at least a
+    /// starting river's width.
+    pub fn river_width_metres(&self, drainage: u8) -> f64 {
+        crate::rivers::width(drainage.max(self.river_threshold()), self.texel_area_km2())
+    }
+
     /// The plate of every texel (face by face, row by row) and whether it is continental, as the
     /// landform model finds them for `seed` on a Planet of `radius` Voxels: for the debug images
     /// (#290).
@@ -1911,8 +1959,8 @@ impl WorldMap {
     }
 
     /// Whether a river runs through the texel `(face, i, j)`: it drains enough to start one
-    /// ([`crate::rivers::THRESHOLD`]), or is downstream of a texel that does along the receivers
-    /// (where the dominant receiver of a river's texel drains less, the river goes on).
+    /// (see [`WorldMap::river_threshold`]), or is downstream of a texel that does along the
+    /// receivers (where the dominant receiver of a river's texel drains less, the river goes on).
     pub(crate) fn is_river(&self, face: usize, i: u32, j: u32) -> bool {
         let at = join(self.size, face, i, j);
         self.river[at / 64] >> (at % 64) & 1 != 0
@@ -2138,8 +2186,8 @@ pub(crate) const WET_REACH: i32 = 3;
 /// The river bits and the wet bits of the texels (see [`WorldMap::is_river`] and
 /// [`WorldMap::wet_near`]), one bit each, in the order of [`join`]. Both are the same at any
 /// thread count.
-fn derived_water(size: u32, texels: &[Texel], threads: usize) -> (Vec<u64>, Vec<u64>) {
-    let river = river_mask(size, texels);
+fn derived_water(size: u32, radius: i32, texels: &[Texel], threads: usize) -> (Vec<u64>, Vec<u64>) {
+    let river = river_mask(size, radius, texels);
     let wet = wet_mask(size, texels, &river, threads);
     (river, wet)
 }
@@ -2148,11 +2196,12 @@ fn derived_water(size: u32, texels: &[Texel], threads: usize) -> (Vec<u64>, Vec<
 /// downstream of it along the receivers, to the sea. Walked from the starts in the map's order,
 /// each texel once (a walk stops at one already marked), so it is a few milliseconds over the
 /// 2048-texel map's half a million river texels: not a thing worth threads.
-fn river_mask(size: u32, texels: &[Texel]) -> Vec<u64> {
+fn river_mask(size: u32, radius: i32, texels: &[Texel]) -> Vec<u64> {
     let mut bits = vec![0u64; texels.len().div_ceil(64)];
     let grid = grid::Grid::new(size);
+    let threshold = crate::rivers::threshold_for(radius, size);
     for (start, texel) in texels.iter().enumerate() {
-        if texel.drainage < crate::rivers::THRESHOLD || texel.receiver == NO_RECEIVER {
+        if texel.drainage < threshold || texel.receiver == NO_RECEIVER {
             continue;
         }
         let mut at = start;
@@ -2408,24 +2457,29 @@ fn roughness(slope: f64, biome: f64, family: Family, drainage: u8) -> u8 {
     ((0.3 + 0.7 * steep) * biome * valley * family * 255.0 + 0.5) as u8
 }
 
-/// How far a texel is looked at from either side to find the walls of a channel, in texels: 10 is
-/// 2.5 km at 2048. A wall is the ground's rise at exactly this many texels from the channel, on
-/// both sides, along one of four axes (the two of the grid and its two diagonals), the greatest of
-/// the four lesser rises: not the greatest rise within the reach. The thermal pass before the
-/// classification keeps the slope under 0.2 on the old ground, which is 49 m a texel along an
-/// axis, so a wall of [`CANYON_WALLS`] along an axis is at least 3 texels away there and the
-/// diagonals' are farther, a wider cut than the first reach of 4 (#291 review: only the diagonals
-/// could ever qualify, and the canyon family was 0.04% of the land). The young ground's talus is
-/// the preset's (#383: up to 1.0, 245 m a texel at 2048, in `drama::Look::talus_milli`), so a
-/// wall can be nearer than that in a range, which the reach of 10 still sees.
-pub const WALL_REACH: usize = 10;
+/// How far a texel is looked at from either side to find the walls of a channel, in metres:
+/// 2.454 km, which was 10 texels of the old 320 km, 2048-texel map (#397). A wall is the ground's
+/// rise at exactly this distance from the channel, on both sides, along one of four axes (the two
+/// of the grid and its two diagonals), the greatest of the four lesser rises: not the greatest
+/// rise within the reach. In metres the same channel is looked at the same distance across the
+/// Planet, rather than a distance in texels that halves with the radius and resolution.
+pub const WALL_REACH_M: f64 = 2_454.369_019_289_480_5;
+
+/// The wall reach in texels on a map of `radius_voxels` and `size` (#397): [`WALL_REACH_M`]
+/// over the map's nominal texel chord, rounded, at least one.
+pub fn wall_reach(radius_voxels: i32, size: u32) -> usize {
+    let chord_m = f64::from(radius_voxels) / brick_store::VOXELS_PER_METRE
+        * std::f64::consts::FRAC_PI_2
+        / f64::from(size);
+    (WALL_REACH_M / chord_m).round().max(1.0) as usize
+}
 /// The drainage (16 x log2 of the texels) at which a texel is in a channel that a valley or a canyon
 /// can be: 96 is 64 texels and 112 is 128.
 const VALLEY_DRAINAGE: u8 = 96;
 const CANYON_DRAINAGE: u8 = 112;
-/// How far the ground rises on both sides of a channel at [`WALL_REACH`] texels: 60 m for a
-/// valley, 120 m for a canyon (twice a valley's: the owner's decision on #292, 2026-12-04; 250 m
-/// made the canyon family 0.30% of the land, 120 m makes it 0.78% and leaves the valleys 0.84%).
+/// How far the ground rises on both sides of a channel at the wall reach: 60 m for a valley,
+/// 120 m for a canyon (twice a valley's: the owner's decision on #292, 2026-12-04; 250 m made the
+/// canyon family 0.30% of the land, 120 m makes it 0.78% and leaves the valleys 0.84%).
 const VALLEY_WALLS: i32 = units(60.0);
 const CANYON_WALLS: i32 = units(120.0);
 
@@ -2435,14 +2489,21 @@ const CANYON_WALLS: i32 = units(120.0);
 /// other families are the landform model's, but for the model's own canyons and valleys that the
 /// eroded land does not bear out, which are what their height says: a range high up, a coast at the
 /// sea, plains between. Texels near a face's edge keep the model's family.
-fn reclassify(heights: &[i16], size: u32, index: usize, model: Family, drainage: u8) -> Family {
+fn reclassify(
+    heights: &[i16],
+    size: u32,
+    index: usize,
+    model: Family,
+    drainage: u8,
+    wall_reach: usize,
+) -> Family {
     let (_, i, j) = split(size, index);
     let (i, j, s) = (i as usize, j as usize, size as usize);
     let here = i32::from(heights[index]);
     let carved = matches!(model, Family::Canyon | Family::Valley);
-    if i >= WALL_REACH && j >= WALL_REACH && i + WALL_REACH < s && j + WALL_REACH < s {
+    if i >= wall_reach && j >= wall_reach && i + wall_reach < s && j + wall_reach < s {
         // The rise on both sides, along the axes and the diagonals: the greatest of the lesser.
-        let reach = WALL_REACH as isize;
+        let reach = wall_reach as isize;
         let at = |di: isize, dj: isize| {
             i32::from(heights[(index as isize + dj * s as isize + di) as usize])
         };
@@ -2614,16 +2675,18 @@ mod tests {
     /// continents). Version 8's (#287: the 12 km column and
     /// 25 cm elevation units) were the hashes of the build before its stages were parallel (#264),
     /// until the column changed every height: the parallel build is the serial one's, bit for
-    /// bit, and these are what both make now. The last two are at the reference radius, where the
-    /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
-    /// multiple of a piece's rows, so that pieces start inside a face.
-    const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0x97f6_9b47_9114_c27d),
-        (SEED, 128, TEST_RADIUS, 0x3732_2c76_488c_e835),
+    /// bit, and these are what both make now. The last three are at #397's 100 km home radius, 50
+    /// and 200 km, where the radius scales the continents, relief and Climate bands; the first four
+    /// are the 40 km test Planet. A size that is not a multiple of a piece's rows is in the table so
+    /// that pieces start inside a face.
+    const HASHES: [(u64, u32, i32, u64); 7] = [
+        (SEED, 64, TEST_RADIUS, 0xf949_b9af_08e7_4eb9),
+        (SEED, 128, TEST_RADIUS, 0x3f29_3e7b_cf84_612c),
         (SEED, 256, TEST_RADIUS, 0xfa51_a459_2f50_9a77),
-        (7, 100, TEST_RADIUS, 0x0c36_1aa0_162b_83bc),
-        (SEED, 100, WORLD_RADIUS, 0x6fc3_55d0_73d7_7a50),
-        (7, 64, WORLD_RADIUS / 2, 0xdf37_ee02_9d26_3b0b),
+        (7, 100, TEST_RADIUS, 0xf858_c4a0_6ec6_2c30),
+        (SEED, 100, WORLD_RADIUS, 0x6eb9_fd3a_f6c9_3f65),
+        (7, 64, WORLD_RADIUS / 2, 0x8c5b_331d_34dd_793f),
+        (SEED, 64, 2 * WORLD_RADIUS, 0x8cad_a6e1_8b9d_baea),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are
@@ -2631,10 +2694,10 @@ mod tests {
     #[test]
     fn the_wet_bits_are_the_same_at_1_4_and_all_threads_and_are_where_the_water_is() {
         let m = map();
-        let (river, alone) = derived_water(m.size, &m.texels, 1);
+        let (river, alone) = derived_water(m.size, m.radius, &m.texels, 1);
         for threads in [4, machine::threads(), 3 * machine::threads()] {
             assert_eq!(
-                derived_water(m.size, &m.texels, threads),
+                derived_water(m.size, m.radius, &m.texels, threads),
                 (river.clone(), alone.clone()),
                 "{threads} threads"
             );
@@ -2678,7 +2741,7 @@ mod tests {
                 for i in 0..m.size {
                     let t = m.texel(f, i, j);
                     let river = m.is_river(f, i, j);
-                    let start = t.drainage >= crate::rivers::THRESHOLD
+                    let start = t.drainage >= m.river_threshold()
                         && t.receiver != NO_RECEIVER
                         && !t.is_ocean();
                     assert!(!start || river, "{f} {i} {j} starts a river and is not one");
@@ -2879,17 +2942,29 @@ mod tests {
     #[test]
     fn the_map_is_the_same_at_1_4_and_all_threads_and_as_the_hashes_hold() {
         let all = machine::threads().max(8);
+        let mut report = String::new();
+        let mut failed = false;
         for (seed, size, radius, expected) in HASHES {
+            let mut alone = None;
             for threads in [1, 4, all] {
                 let (map, times) = WorldMap::with_threads(seed, size, radius, threads);
-                assert_eq!(
-                    map.content_hash(),
-                    expected,
-                    "seed {seed:#x}, {size} texels, radius {radius}, {threads} threads"
-                );
+                let actual = map.content_hash();
+                if let Some(want) = alone {
+                    assert_eq!(actual, want, "threads changed the map at {threads}");
+                }
+                alone = Some(actual);
                 assert_eq!(times.threads, threads);
             }
+            let actual = alone.expect("threads ran");
+            let mark = if actual == expected {
+                ""
+            } else {
+                " (mismatch)"
+            };
+            report += &format!("        (0x{seed:x}, {size}, {radius}, {actual:#018x}),{mark}\n");
+            failed |= expected != actual;
         }
+        assert!(!failed, "map hashes:\n{report}");
     }
 
     /// What the routing promises of `map` (#291), checked from its texels alone: every land texel's
@@ -3157,17 +3232,17 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                reclassify(&heights, size, at, Family::Plains, CANYON_DRAINAGE),
+                reclassify(&heights, size, at, Family::Plains, CANYON_DRAINAGE, 10),
                 Family::Canyon,
                 "a channel {name}"
             );
             assert_eq!(
-                reclassify(&heights, size, at, Family::Plains, VALLEY_DRAINAGE),
+                reclassify(&heights, size, at, Family::Plains, VALLEY_DRAINAGE, 10),
                 Family::Valley,
                 "a channel {name}, with less drained"
             );
             assert_eq!(
-                reclassify(&heights, size, at, Family::Plains, 0),
+                reclassify(&heights, size, at, Family::Plains, 0, 10),
                 Family::Plains,
                 "a channel {name}, with nothing drained"
             );
@@ -3175,7 +3250,7 @@ mod tests {
         // Walls of 2 texels (98 m), at the steepest slope, are not a canyon.
         let shallow = channel(&|di, _| di.abs().min(2));
         assert_ne!(
-            reclassify(&shallow, size, at, Family::Plains, CANYON_DRAINAGE),
+            reclassify(&shallow, size, at, Family::Plains, CANYON_DRAINAGE, 10),
             Family::Canyon
         );
     }
@@ -3359,7 +3434,7 @@ mod tests {
     fn the_climate_is_the_same_at_1_4_and_all_threads() {
         let heights: Vec<i16> = all_texels(map()).map(|(.., t)| t.elevation).collect();
         let sum = |threads: usize| {
-            let grid = climate::Grid::build(&heights, SIZE, TEST_RADIUS, threads);
+            let grid = climate::Grid::build(&heights, SIZE, TEST_RADIUS, threads, 1.0);
             let (rows, cols) = grid.shape();
             // Every cell's moisture, bit for bit.
             (0..rows * cols)

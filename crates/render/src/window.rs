@@ -430,10 +430,15 @@ impl Renderer {
         self.tracer.uploaded_bytes()
     }
 
-    /// The most words a buffer of the scene may have on this device (see
+    /// The device's brick page layout and scene budget (#438).
+    pub fn scene_paging(&self) -> crate::paging::ScenePaging {
+        self.tracer.paging()
+    }
+
+    /// The most words an unpaged buffer of the scene may have on this device (see
     /// [`Scene::set_buffer_limit`](crate::Scene::set_buffer_limit)).
     pub fn buffer_limit_words(&self) -> usize {
-        (self.device.limits().max_storage_buffer_binding_size / 4) as usize
+        self.tracer.paging().single_buffer_words
     }
 
     /// The most bytes of GPU memory the scene's buffers have taken at once while a buffer grew
@@ -557,6 +562,13 @@ impl Renderer {
     /// [`Tracer::set_ground_level`]).
     pub fn set_ground_level(&mut self, voxels: f64) {
         self.tracer.set_ground_level(voxels);
+    }
+
+    /// Sets the Planet's sea radius to `voxels` Voxels and scales the atmosphere's air with it
+    /// (#397): the ground level and the air's top, scale heights and scattering all follow the
+    /// Planet's radius.
+    pub fn set_planet_radius(&mut self, voxels: f64) {
+        self.tracer.set_planet_radius(voxels);
     }
 
     /// Sets the Weather that Primary's clouds draw (#335); the Reference view has none until slice

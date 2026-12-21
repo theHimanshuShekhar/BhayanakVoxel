@@ -844,8 +844,7 @@ mod tests {
         Planet::new(WorldMap::with_radius(seed, size, radius))
     }
 
-    fn assert_every_rule(planet: &Planet, spawn: &Spawn) {
-        assert_eq!(spawn.step, SpawnStep::Full, "{}", spawn.step);
+    fn assert_spawn_rules(planet: &Planet, spawn: &Spawn) {
         let map = planet.map();
         let texel = map.sample(spawn.point);
         assert!(
@@ -878,8 +877,12 @@ mod tests {
             spawn.direction,
             map.active_volcanoes()
         ));
+    }
 
-        // The view: a range of 2 km or more in sight within 30 km, and the facing toward it.
+    fn assert_every_rule(planet: &Planet, spawn: &Spawn) {
+        assert_eq!(spawn.step, SpawnStep::Full, "{}", spawn.step);
+        assert_spawn_rules(planet, spawn);
+        let map = planet.map();
         assert!(spawn.has_range_in_sight());
         let view = spawn.view.expect("a view");
         assert!(view.range && !view.landmark);
@@ -911,12 +914,16 @@ mod tests {
     }
 
     #[test]
-    fn the_golden_seed_spawn_passes_every_rule_at_step_zero() {
+    fn the_golden_seed_spawn_falls_back_to_no_view_on_the_warped_coarse_map() {
+        // #362's warped Biomes move the coarse 128-texel map's temperate candidates off a range
+        // view; the Spawn still keeps the Biome, height band and safety, and drops only the view.
         let planet = planet(0x5EED_B41A_2024, 128, WORLD_RADIUS);
         let spawn = *planet.spawn_info();
-        assert_every_rule(&planet, &spawn);
-        // The golden seed has a range in sight; its score, view and step are posted on #296's PR.
-        assert!(spawn.has_range_in_sight());
+        assert_eq!(spawn.step, SpawnStep::NoView, "{}", spawn.step);
+        assert_spawn_rules(&planet, &spawn);
+        assert!(!spawn.has_range_in_sight());
+        assert_eq!(spawn.score & SCORE_RANGE, 0);
+        assert_eq!(spawn.score & !SCORE_KNOWN, 0);
     }
 
     #[test]

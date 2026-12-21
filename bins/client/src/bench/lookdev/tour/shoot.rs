@@ -22,7 +22,7 @@ use super::sheet::{Row, Tone, contact_sheet};
 use super::world::{World, norm};
 use super::{Found, Report, Sun, find};
 use crate::bench::caves;
-use crate::bench::lookdev::run::{CAVE_SPP_FACTOR, Options, RING, settle_frames, sun_at};
+use crate::bench::lookdev::run::{CAVE_SPP_FACTOR, Options, ring, settle_frames, sun_at};
 use crate::bench::path::{CameraPath, Keyframe};
 use crate::bench::write_png;
 
@@ -116,6 +116,7 @@ pub struct Settings {
     pub water_wind: Option<[f32; 3]>,
     pub water_tier: Option<render::WaterTier>,
     pub untinted: bool,
+    pub d0_shift: u32,
 }
 
 impl Settings {
@@ -127,6 +128,7 @@ impl Settings {
             water_wind: options.water_wind,
             water_tier: options.water_tier,
             untinted: options.untinted,
+            d0_shift: options.d0_shift,
         }
     }
 }
@@ -152,11 +154,13 @@ pub fn build(
     world: &World,
     found: &Found,
     guard_first: usize,
-    size: (u32, u32),
+    settings: &Settings,
 ) -> Result<(brick_store::BrickStore, render::Scene), Box<dyn Error>> {
-    let d0 = f64::from(size.1) / (2.0 * 35f64.to_radians().tan());
+    let size = settings.size;
+    let d0 =
+        f64::from(size.1) / (2.0 * 35f64.to_radians().tan()) / f64::from(1u32 << settings.d0_shift);
     let site = found.site.resolve(world);
-    let mut store = planet.crust_around(site, RING, crate::RING_LEVELS - 1);
+    let mut store = planet.crust_around(site, ring(), crate::RING_LEVELS - 1);
     crate::loader::hold_guard(&mut store, planet, guard_first);
     let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
     caves::fill(&mut scene, &mut store, site)?;
@@ -174,7 +178,7 @@ pub fn place(
 ) -> Result<Placed, Box<dyn Error>> {
     let (w, h) = settings.size;
     let (position, target) = (found.camera.resolve(world), found.target.resolve(world));
-    let (store, scene) = build(planet, world, found, guard_first, settings.size)?;
+    let (store, scene) = build(planet, world, found, guard_first, settings)?;
     let (water_entries, water_bytes) = (store.water_len(), store.water_bytes());
     let drawn_bricks = (0..render::lod::LEVELS)
         .map(|l| scene.level_bricks(l))
@@ -183,7 +187,7 @@ pub fn place(
     let mut gpu = Offscreen::with_resolution(Resolution::native(w, h), &scene)?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
-    gpu.set_ground_level(planet.sea_radius());
+    gpu.set_planet_radius(planet.sea_radius());
     // Kept pictures are of the machine's ceiling, not of what the controller made of this run's timings (#337).
     gpu.pin_cloud_tier_to_machine();
     // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
@@ -263,7 +267,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
         (Planet::new(map), crate::loader::GUARD_FIRST + 2, 0.0)
     } else {
-        eprintln!("making the 320 km world map (about 25 s)...");
+        eprintln!("making the world map (about 25 s)...");
         let (map, took) = crate::world_map();
         (
             crate::planet_of(map),

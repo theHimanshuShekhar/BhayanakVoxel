@@ -5,7 +5,7 @@
 //! goldens of the four regimes at the floor tier.
 //!
 //! The goldens set a Weather override and pin `CloudTier::FLOOR`, so neither the adaptive quality
-//! nor the seeded Weather can move a hash (ADR 0013). They look up from the side of the 320 km
+//! nor the seeded Weather can move a hash (ADR 0013). They look up from the side of the 100 km
 //! Planet (like `atmosphere.rs`'s), where the clouds' sizes in metres are the game's; the look is
 //! slice 1d's, and what they hold is that the pass is deterministic and its composite is where it is.
 
@@ -22,9 +22,9 @@ use render::{
 
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 144;
-/// The Planet's sea level, 320 km, in Voxels: the weather and the clouds' sizes are in metres over
+/// The Planet's sea level, 100 km home Planet, in Voxels: the weather and the clouds' sizes are in metres over
 /// a Planet of this size, so a view of the sky is from the side of one (as `atmosphere.rs`'s are).
-const GROUND_LEVEL: f64 = 320_000.0 * 20.0;
+const GROUND_LEVEL: f64 = 100_000.0 * 20.0;
 /// The frames each golden is of: the history has been fed for a whole period of the march's
 /// jitter (a 4 x 4 block).
 const FRAMES: usize = 16;
@@ -578,9 +578,15 @@ fn od_over_the_camera(gpu: &Offscreen) -> f32 {
     map[0][(size / 2) * size + size / 2][2]
 }
 
-/// A sea of cloud over the camera at its full cover: the sky is closed and thick over it.
+/// A sea of cloud over the camera at its full cover: the sky is closed and thick over it. The
+/// Weather is held at a time whose drift puts the 100 km home Planet's weather field's thick part
+/// over the test's +x floor (at time 0 the same field has a gap there, as `gap()` has).
 fn overcast() -> Weather {
-    Weather::Override(WeatherOverride::new(Regime::Sea).with_cover(1.0))
+    Weather::Override(
+        WeatherOverride::new(Regime::Sea)
+            .with_cover(1.0)
+            .at_time(3_000.0),
+    )
 }
 
 /// Broken cumulus at a cover of 0.4, at time 0, where the camera's place is in a gap: there are clouds
@@ -683,7 +689,8 @@ fn the_shadow_map_is_filled_over_frames_and_read_when_a_generation_is_whole() {
 }
 
 /// The floor's map is 256² of one cascade; the ceiling's is cascaded and finer; what each holds in
-/// GPU memory is what the plan says and well inside the scene's budget (704 MiB).
+/// GPU memory is what the plan says and well inside the scene's budget (4 GiB on the default
+/// profile and 512 MiB on the low-end profile; 704 MiB when this was written).
 #[test]
 fn the_floor_map_is_256_squared_and_the_ceiling_is_cascaded_and_each_is_the_memory_it_says() {
     let mut bytes = Vec::new();
@@ -1070,8 +1077,9 @@ fn clouds_on_the_far_side_of_the_planet_do_not_dim_a_place_in_the_night() {
 /// one-octave weather field, the puffs' rounded shoulder and dome, two-scale billows and the
 /// widened light-density edge ramp), and again in round 9 (35 967 texels: the cumulus weather's
 /// height term, stronger gated billows, -0.38 cumulus soft ramp and the towers' coarser weather
-/// weights). As the note above says, this map has always differed between lavapipe and the 4090
-/// beyond its tolerance.
+/// weights), and again in round 10 (#452: the cauliflower's erosion saturates, so no pit is deep
+/// enough to be a hollow; recorded from the lavapipe run of CI). As the note above says, this map has always differed between lavapipe and
+/// the 4090 beyond its tolerance.
 #[test]
 fn the_shadow_map_that_the_march_fills_matches_its_golden() {
     let mut gpu = gpu(64, 36);

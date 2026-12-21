@@ -144,7 +144,11 @@ fn exposure_adapt(@builtin(local_invocation_index) local: u32) {
         // image went brighter or darker. The first frame has nothing to adapt from.
         var stops = target_stops;
         if exposure_state[2] != 0.0 {
-            stops = exposure_state[0] + (target_stops - exposure_state[0]) * post.params.y;
+            // A rate of 1 sets the exposure at once: exactly, not through
+            // `old + (target - old)`, whose rounding can differ from `target` by an ulp.
+            if post.params.y < 1.0 {
+                stops = exposure_state[0] + (target_stops - exposure_state[0]) * post.params.y;
+            }
             // A held exposure is the one already metered (the Reference view's, once it has enough
             // samples to meter): it is kept as it is.
             if post.params.z != 0.0 {

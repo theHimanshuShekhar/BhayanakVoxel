@@ -76,12 +76,16 @@ pub use caves::Tube;
 /// thin wet film so only a real >2 m fall leaves a dry ledge; the river ground and water changed.
 /// 24 is the Spawn search (#262): the Spawn is a temperate valley with a range in sight, with
 /// safety rules and a fallback report, kept in the world map and its cache file.
-/// 25 warps the Biomes' borders (#362): a column's Biome is picked at a place that a noise of five
-/// octaves, from 6.5 km cells down to 100 m (amplitudes 2.5/1.2/0.8/0.6/0.15 texels), moves the
-/// point to, with a wider 196 m mixing band and coarse mixing octaves kept at level 11, so that a
-/// border is an irregular, banded line and not the stair of the world map's texels
-/// (`world_map::border`).
-pub const GENERATOR_VERSION: u32 = 25;
+/// 25 shrinks the home Planet to 100 km in radius and draws a radius of 50 to 200 km with the seed
+/// (#397): continents, peak height and the Climate's latitude bands scale gently with the radius,
+/// and the relief height takes the #397 review's chosen look C (`sqrt(r / 320 km)` on the height
+/// curve), while trees, Caves, strata, river widths and Formations stay metric.
+/// 26 warps the Biomes' borders (#362) on top of 25: a column's Biome is picked at a place that a
+/// noise of five octaves, from 6.5 km cells down to 100 m (amplitudes 2.5/1.2/0.8/0.6/0.15
+/// texels), moves the point to, with a wider 196 m mixing band and coarse mixing octaves kept at
+/// level 11, so that a border is an irregular, banded line and not the stair of the world map's
+/// texels (`world_map::border`).
+pub const GENERATOR_VERSION: u32 = 26;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

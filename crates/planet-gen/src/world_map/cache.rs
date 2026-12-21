@@ -133,10 +133,10 @@ fn folder(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     base.map(|b| b.join("bhayanakvoxel"))
 }
 
-/// The file of the map of `seed` in `dir`: one file for each seed, overwritten when its key
-/// changes.
-pub fn path_in(dir: &Path, seed: u64) -> PathBuf {
-    dir.join(format!("world-map-{seed:016x}.bin"))
+/// The file of the map of `seed` at `radius` in `dir`: one file for each seed and radius, so a
+/// 200 km run cannot overwrite a 100 km map of the same seed.
+pub fn path_in(dir: &Path, seed: u64, radius: i32) -> PathBuf {
+    dir.join(format!("world-map-{seed:016x}-{radius:08x}.bin"))
 }
 
 /// A hash of the main numbers the build is made from (the noise's cells, the share of the ocean,
@@ -323,7 +323,7 @@ pub fn load_on(
     size: u32,
     radius: i32,
 ) -> Result<WorldMap, Miss> {
-    let path = path_in(dir, seed);
+    let path = path_in(dir, seed, radius);
     let map = read(threads, &path, seed, size, radius)?;
     // A hit is a use: the folder keeps the maps used last ([`MOST_MAPS`]). It costs nothing if the
     // file cannot be touched.
@@ -441,7 +441,13 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     // the radius, rebaked here in parallel so a changed grid recipe can never be stale (#340 review;
     // it also leaves the map's file format alone for #417).
     let heights: Vec<i16> = texels.iter().map(|texel| texel.elevation).collect();
-    let wind = climate::Grid::build(&heights, size, radius, threads);
+    let wind = climate::Grid::build(
+        &heights,
+        size,
+        radius,
+        threads,
+        super::Scaling::of(radius).climate,
+    );
     let climate = ClimateGrid::bake(
         &texels,
         size,
@@ -451,7 +457,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     );
     drop(wind);
     let spawn = Spawn::decode(&spawn_bytes).ok_or_else(|| corrupt("has a Spawn that cannot be"))?;
-    let (river, wet) = super::derived_water(size, &texels, threads);
+    let (river, wet) = super::derived_water(size, radius, &texels, threads);
     Ok(WorldMap {
         uid: super::next_uid(),
         seed,
@@ -481,7 +487,7 @@ pub fn store_on(threads: usize, dir: &Path, map: &WorldMap) -> io::Result<()> {
     // (`WorldMap::with_drama`) would be filed under the wrong key.
     debug_assert_eq!(map.drama(), drama::current());
     fs::create_dir_all(dir)?;
-    let path = path_in(dir, map.seed);
+    let path = path_in(dir, map.seed, map.radius);
     let temporary = path.with_extension(format!("tmp{}", std::process::id()));
     let written = (|| {
         let mut out = BufWriter::with_capacity(1 << 20, File::create(&temporary)?);

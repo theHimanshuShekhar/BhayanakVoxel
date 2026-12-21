@@ -58,9 +58,10 @@ const D0: f64 = 64.0;
 const TEST_GUARD_FIRST: usize = GUARD_FIRST - 3;
 /// Bricks the test Planet's Rings draw per `d0` squared when the resident set is complete: the
 /// test Planet's ground is rougher than the full-size Planet's (its 40 km radius carries the 8 km
-/// peaks), and #296's Spawn moved it into a rougher valley, where it measures 4.613. Its sizing
-/// check uses this, 8% under the measurement with [`crate::HEADROOM`], while the client sizes its
-/// tables from `BRICKS_PER_D0_SQUARED` (3.25) until the full-size run measures it.
+/// peaks), and it measures 4.612 on the merged generator 26 (#296's Spawn, #362's warped Biomes
+/// and #397's 100 km home Planet; #362 alone measured 4.939 on generator 24). Its sizing check
+/// uses this, 8% under the 5.0 limit with [`crate::HEADROOM`], while the client sizes its tables
+/// from `BRICKS_PER_D0_SQUARED` (3.25) until the full-size run measures it.
 pub const TEST_PLANET_BRICKS_PER_D0_SQUARED: f64 = 4.0;
 /// A frame at 60 a second.
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -632,6 +633,11 @@ pub struct StreamReport {
     /// Bricks split with the bricks under them not resident, a frame at a time. The gate: any is a
     /// failure of the run (exit status 2).
     pub holes: Series,
+    /// In `count_exactly` mode, the publishes whose incremental hole count disagreed with the
+    /// full look. Not serialized (the counts hash is of what the run reports; the cross-check is
+    /// a gate that must be 0): any disagreement is a failure of the run (exit status 2).
+    #[serde(skip_serializing)]
+    pub hole_count_disagreements: u64,
     pub sizing: Sizing,
     pub timing: Option<Timing>,
     /// What the resident memory was made of at its peak (#439). Set after the counts hash, like
@@ -641,9 +647,10 @@ pub struct StreamReport {
 }
 
 impl StreamReport {
-    /// Whether the run holds: no frame had a hole.
+    /// Whether the run holds: no frame had a hole and every publish's incremental count agreed
+    /// with the full look.
     pub fn gate_holds(&self) -> bool {
-        self.holes.total == 0
+        self.holes.total == 0 && self.hole_count_disagreements == 0
     }
 }
 
@@ -918,8 +925,14 @@ impl Streamer {
 
     /// The most words a buffer of the scene may have on the GPU it is copied to: a growth is cut to
     /// it (see `Scene::set_buffer_limit`). Takes effect with the scene thread's next step.
+    #[allow(dead_code)]
     pub fn set_buffer_limit(&self, words: usize) {
         self.world.set_buffer_limit(words);
+    }
+
+    /// The GPU's paged-brick layout and scene budget (#438).
+    pub fn set_scene_paging(&self, paging: render::ScenePaging) {
+        self.world.set_scene_paging(paging);
     }
 
     /// One frame: the camera is told, the scene thread and the loader do a step, what was made is
@@ -1121,6 +1134,7 @@ impl Streamer {
                 outbox_latency_frames: counts.outbox.clone(),
             },
             holes: counts.holes.clone(),
+            hole_count_disagreements: done.hole_count_disagreements,
             sizing: Sizing::check(measured, &Constants::of_the_test_planet()),
             timing: None,
             memory: None,
@@ -1267,6 +1281,14 @@ mod tests {
         assert!(first.timing.is_none(), "a run with no GPU has no timing");
     }
 
+    #[test]
+    fn the_stepped_run_gives_the_golden_counts_at_1_and_4_threads() {
+        for cores in [1, 4] {
+            let hash = machine::with_cores(cores, || counts().counts_hash);
+            assert_eq!(hash, GOLDEN.trim(), "{cores} threads");
+        }
+    }
+
     /// The counts' hash of the run as it was on `main` before the speed scale (#168), which the
     /// scale off must still give: stepping, selection and following are those, bit for bit. It is
     /// the hash of the counts on the ground of the generator that is current: it was
@@ -1277,8 +1299,8 @@ mod tests {
     /// until the eroded ground (#291, generator 10), and "8ed55705dccab73b" until that ground was
     /// eroded coarse to fine, "8f36257fd1fe6f65" until the rivers and lakes (#292, generator 11), "c655ab5b8be3c438" until their final ground (per-brick bounds, levees faded and floors cut last), "a82f9dbc11f6f30d" until the climate and the Biome table (#293, generator 13), and "81b9babdd3a8da80" until the Biomes blend and the land takes the Biome's ground (#294, generator 14), and "78b5f25891703abc" until the review's bedrock rows (four cold sediment rows, #294, still
     /// generator 14), and "32201283b57b7add" until the gradient octaves and the ridged layer (#295, generator 15), and "25789f87cd93fc10" until the tighter bounds of the lattice box and the expansion (#295, the same generator: the bounds change which uniform bricks the ring keeps at its edge), and "bd7b6a4e2c9b643a" until the ring's height bounds were taken over 8 by 8 tiles (#295), and "f28a854674aa3db0" until the water entries (#366: the Guard's bricks that hold river or lake water have a word more in the scene, so its words and the upload's bytes are a few thousand more; no Voxel and no count of stepping, selection or following changed), and "3eb4f597ebb0a019" until the bed within reach of the water (#367: the run pins the floor tier, D = 2 m, so the bricks of the bed under the water that the sea, a lake or a river covers are drawn, and the counts of the scene and the upload are more), and "629c38ee90979d66" until the Plants (#205, generator 16: the ring and the Guard have trees now, with their riparian bands, snow by open sky, the tint's slope and shapes to level 8, the owner's far trees), and "3ea9d0d0d57a6f61" until the relief drama (#383, generator 17: the strong ground moves what the ring and the Guard hold); and "0085c45dfb89ea9b" until the ground cover (#273, generator 19: its bricks, and `air_below` asking the Plants' reach above their last level with shapes too, so that the bricks over a crown at levels 9 to 12 are not called air); the standing Formations (#302, generator 20) pin the stepped fixtures without the standing kinds, so the counts stayed "00e5694f0dcf818a" until the coarse polar sea surface (#392, generator 21: its top coarse Voxel takes the ice Material, so the mixed surface bricks have three Materials), and "efae8a6539fc696c" until the sparse brick index (#380: each brick's palette indices cover only its set Voxels and a one-entry palette stores none, so the scene's words, and the upload's bytes and writes, are fewer; no Voxel and no count of stepping, selection or following changed); the speed
-    /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following); "717c671a6bd17615" is #296's Spawn (generator 24, #302/#392/#389 merged): the valley with a range in sight moves the test Planet's Spawn and ground again; and "6ab0a3d38cc6aacc" is #362's warped Biomes' borders (generator 24: a column's Biome is picked at a place the border's noise moves it to, with a stronger texel-scale warp and a wider mixing band; the standing Formations of #302 are off in this run, so the counts are the ground's). On the merged generator 25 (both the Spawn and the warped borders) it is "3b925e349c30ba74".
-    const BEFORE_SPEED_SCALING: &str = "3b925e349c30ba74";
+    /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following); "717c671a6bd17615" is #296's Spawn (generator 24, #302/#392/#389 merged): the valley with a range in sight moves the test Planet's Spawn and ground again, and on that ground with #430's loader job order (the near Drawn rule changes the order of arrival; nothing made changed) it is re-recorded at "d0435a0633eb9671" (it was "a7b7e9937a337d16" on #430's earlier base before #296); and "cde67f3ef079ddfd" is the merged generator 26 (#397's 100 km home Planet and #362's warped Biomes' borders: a column's Biome is picked at a place the border's noise moves it to, with a stronger texel-scale warp and a wider mixing band; the standing Formations of #302 are off in this run, so the counts are the ground's).
+    const BEFORE_SPEED_SCALING: &str = "cde67f3ef079ddfd";
 
     #[test]
     fn with_the_speed_scale_off_the_counts_are_those_the_run_had_before_it() {
@@ -1357,6 +1379,22 @@ mod tests {
         assert_eq!(super::super::budget::EXIT_OVER_BUDGET, 2);
         // `--no-fail` ignores it, as it does a pass over its budget.
         assert_eq!(exit_code(&failing, true), 0);
+    }
+
+    #[test]
+    fn a_disagreement_in_the_hole_count_fails_the_streaming_gate_with_status_2() {
+        let disagreeing = StreamReport {
+            hole_count_disagreements: 1,
+            ..report().clone()
+        };
+        assert!(!disagreeing.gate_holds());
+        assert_eq!(exit_code(&disagreeing, false), 2);
+        assert_eq!(exit_code(&disagreeing, true), 0, "--no-fail");
+        assert_eq!(
+            serde_json::to_value(&disagreeing).unwrap()["hole_count_disagreements"],
+            serde_json::Value::Null,
+            "the cross-check is not a counted field of the report"
+        );
     }
 
     #[test]

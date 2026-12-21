@@ -14,8 +14,8 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
+use planet_gen::world_map::WORLD_MAP_SIZE;
 use planet_gen::world_map::cache;
-use planet_gen::world_map::{WORLD_MAP_SIZE, WORLD_RADIUS};
 
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     let mut write = true;
@@ -39,11 +39,18 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
                 .display()
                 .to_string())
     );
+    let planet = crate::tool_planet();
+    println!(
+        "planet: seed {:#x}, radius {} km ({})",
+        planet.seed,
+        planet.radius_km(),
+        planet.radius
+    );
     let cold = Instant::now();
     let (map, stages) = planet_gen::world_map::WorldMap::with_threads(
-        crate::SEED,
+        planet.seed,
         WORLD_MAP_SIZE,
-        WORLD_RADIUS,
+        planet.radius,
         threads,
     );
     let cold = cold.elapsed();
@@ -72,7 +79,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     }
     println!("written to the cache in {:.2?}", wrote.elapsed());
     let read = Instant::now();
-    match cache::load(&dir, crate::SEED, WORLD_MAP_SIZE, WORLD_RADIUS) {
+    match cache::load(&dir, planet.seed, WORLD_MAP_SIZE, planet.radius) {
         Ok(cached) => {
             let read = read.elapsed();
             let same = cached.content_hash() == hash;

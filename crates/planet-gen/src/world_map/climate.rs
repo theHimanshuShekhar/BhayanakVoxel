@@ -25,7 +25,7 @@
 //! the row, and the texels read it back with a bilinear sample. **The rows are the pieces**: every
 //! row is a ring of cells that the air goes round twice (the second time with the moisture it had
 //! left from the first), in a fixed order, and no row reads another, so the rows are made in
-//! parallel by [`par_chunks`] in pieces of [`ROWS`] rows and the grid is the same at every thread
+//! parallel by [`par_pieces`] in pieces of [`ROWS`] rows and the grid is the same at every thread
 //! count. Only `+ - * /`, `sqrt` and comparisons are used (the longitude is a pseudo-angle on the
 //! diamond `|x| + |z| = 1`, normalised with a `sqrt`).
 
@@ -130,7 +130,15 @@ pub fn sea_level_temperature(sine: f64) -> f64 {
 /// The temperature at `sine` of the latitude and `metres` above the sea (the sea's own is the
 /// surface's: below sea level the air is not warmer or colder), before noise.
 pub fn temperature(sine: f64, metres: f64) -> f64 {
-    sea_level_temperature(sine) - LAPSE_RATE * metres.max(0.0) / 1000.0
+    temperature_scaled(sine, metres, 1.0)
+}
+
+/// [`temperature`] with the Climate's latitude bands scaled by `band_scale` (ADR 0015, #397): the
+/// sine of latitude the bands read is multiplied by the scale, clamped to the sphere. A scale of 1
+/// is the home Planet's own.
+pub fn temperature_scaled(sine: f64, metres: f64, band_scale: f64) -> f64 {
+    let banded = (sine * band_scale).clamp(-1.0, 1.0);
+    sea_level_temperature(banded) - LAPSE_RATE * metres.max(0.0) / 1000.0
 }
 
 /// A hash of every number of the climate, for the world map's cache key: the grid's size and the
@@ -216,8 +224,9 @@ pub struct Grid {
 
 impl Grid {
     /// The grid for the eroded `heights` of a map of `size` texels a face at `radius` Voxels from
-    /// the centre to sea level, on at most `threads` threads.
-    pub fn build(heights: &[i16], size: u32, radius: i32, threads: usize) -> Grid {
+    /// the centre to sea level, on at most `threads` threads, with the latitude bands scaled by
+    /// `band_scale` ([`temperature_scaled`], #397).
+    pub fn build(heights: &[i16], size: u32, radius: i32, threads: usize, band_scale: f64) -> Grid {
         let rows = rows_for(size);
         let cols = 2 * rows;
         let radius_m = f64::from(radius) / brick_store::VOXELS_PER_METRE;
@@ -240,6 +249,7 @@ impl Grid {
                     cols,
                     r,
                     radius_m,
+                    band_scale,
                     Row {
                         moisture: &mut moisture[at..at + cols],
                         arriving: &mut arriving[at..at + cols],
@@ -315,6 +325,7 @@ struct Row<'a> {
 
 /// One row of the grid: the air goes twice round the ring of its cells along the band's wind, and
 /// the rain that it makes on the second lap is the row's moisture.
+#[allow(clippy::too_many_arguments)]
 fn sweep(
     heights: &[i16],
     size: u32,
@@ -322,6 +333,7 @@ fn sweep(
     cols: usize,
     r: usize,
     radius_m: f64,
+    band_scale: f64,
     out: Row<'_>,
 ) {
     let sine = -1.0 + (r as f64 + 0.5) * 2.0 / rows as f64;
@@ -351,6 +363,7 @@ fn sweep(
         &step,
         sine,
         radius_m,
+        band_scale,
         out.moisture,
         out.arriving,
         out.uplift,
@@ -358,22 +371,26 @@ fn sweep(
 }
 
 /// The wind pass over one ring of cells at the sine of latitude `sine`, with the cells' heights in
-/// `metres` and `step[c]` the distance on the unit sphere from cell `c` to cell `c + 1` (and round).
-/// The air goes twice round, and `out` is the moisture that the second lap makes.
+/// `metres`, `step[c]` the distance on the unit sphere from cell `c` to cell `c + 1` (and round),
+/// and the latitude bands scaled by `band_scale` ([`temperature_scaled`], #397). The air goes twice
+/// round, and `out` is the moisture that the second lap makes.
+#[allow(clippy::too_many_arguments)]
 fn march(
     metres: &[f64],
     step: &[f64],
     sine: f64,
     radius_m: f64,
+    band_scale: f64,
     out: &mut [f64],
     arriving: &mut [f64],
     uplift: &mut [f64],
 ) {
     let cols = metres.len();
-    let sea_temperature = sea_level_temperature(sine);
-    let zone = linear(&ZONES, sine.abs());
+    let banded = (sine * band_scale).clamp(-1.0, 1.0);
+    let sea_temperature = sea_level_temperature(banded);
+    let zone = linear(&ZONES, banded.abs());
     // The wind goes east (to the larger column) in the westerlies and west elsewhere.
-    let east = sine.abs() >= TRADE_WINDS_END && sine.abs() < WESTERLIES_END;
+    let east = banded.abs() >= TRADE_WINDS_END && banded.abs() < WESTERLIES_END;
     let mut held = 0.0f64;
     for lap in 0..2 {
         for k in 0..cols {
@@ -490,6 +507,7 @@ mod tests {
             &vec![0.0245; cols],
             0.6,
             40_000.0,
+            1.0,
             &mut out,
             &mut arriving,
             &mut uplift,

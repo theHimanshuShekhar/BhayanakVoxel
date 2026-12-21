@@ -956,6 +956,17 @@ impl Planet {
         Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).is_some()
     }
 
+    /// The width in metres of the river channel at `direction` (a unit direction on the surface),
+    /// from the generator's own channels (#397): `None` where there is no river there. For the
+    /// metric checks and the look-dev, not the game's frame path.
+    pub fn river_width_at(&self, direction: [f64; 3]) -> Option<f64> {
+        let near = Near::build(&self.map, &[direction], 1.0)?;
+        match near.water_at(direction, 1.0)? {
+            rivers::WaterAt::River { width, .. } => Some(width),
+            rivers::WaterAt::Lake { .. } => None,
+        }
+    }
+
     /// Generates the brick at `coord`, from nothing but the world map and the coordinate.
     ///
     /// Most bricks are decided without looking at their Voxels: those in the interior by their
@@ -1638,7 +1649,13 @@ impl Planet {
     /// time (see [`RegionSource`]): so the deep rock under the region costs a flag, not memory,
     /// and the ground just outside it is not there until it is streamed (#49).
     pub fn region_around(&self, spawn: [f64; 3], reach: i32) -> BrickStore {
-        let (source, found) = self.region_bricks(spawn, reach);
+        self.region_around_on(machine::threads(), spawn, reach)
+    }
+
+    /// [`Planet::region_around`] on `threads` threads (the tests make the region on 1, 4 and more
+    /// than the machine has, #397).
+    pub fn region_around_on(&self, threads: usize, spawn: [f64; 3], reach: i32) -> BrickStore {
+        let (source, found) = self.region_bricks_on(threads, spawn, reach);
         let mut store = BrickStore::new();
         store.set_source(source);
         for (coord, brick) in found {
@@ -1694,18 +1711,39 @@ impl Planet {
     }
 
     /// The bricks of [`Planet::region_around`] and what that store reads where it holds none.
-    fn region_bricks(
+    fn region_bricks_on(
         &self,
+        threads: usize,
         spawn: [f64; 3],
         reach: i32,
     ) -> (RegionSource, Vec<(BrickCoord, Brick)>) {
         let region = self.region(spawn, reach);
-        let found = par_bricks(region.min, region.max, |coord| {
-            if !region.contains(coord) {
-                return None;
+        // The cylinder's axis-aligned box can be huge at a face corner where all three of its
+        // directions are large, so each column of constant x and y is cut to the z range that can
+        // be inside the cylinder before its bricks are tested (#397).
+        let (min, max) = (region.min.0, region.max.0);
+        let rows = (max[1] - min[1] + 1).max(0) as usize;
+        let columns = (max[0] - min[0] + 1).max(0) as usize * rows;
+        let found = machine::par_pieces(columns, threads, |n| {
+            let x = min[0] + (n / rows) as i32;
+            let y = min[1] + (n % rows) as i32;
+            let mut kept = Vec::new();
+            if let Some((lo, hi)) = region.z_span(x, y) {
+                for z in lo..=hi {
+                    let coord = BrickCoord([x, y, z]);
+                    if region.contains(coord) {
+                        let brick = self.brick(coord);
+                        if !brick.is_air() {
+                            kept.push((coord, brick));
+                        }
+                    }
+                }
             }
-            Some(self.brick(coord)).filter(|brick| !brick.is_air())
-        });
+            kept
+        })
+        .into_iter()
+        .flatten()
+        .collect();
         (region.source, found)
     }
 
@@ -1720,7 +1758,10 @@ impl Planet {
         let mut coords = Vec::new();
         for x in min[0]..=max[0] {
             for y in min[1]..=max[1] {
-                for z in min[2]..=max[2] {
+                let Some((lo, hi)) = region.z_span(x, y) else {
+                    continue;
+                };
+                for z in lo..=hi {
                     let coord = BrickCoord([x, y, z]);
                     if region.contains(coord) {
                         coords.push(coord);
@@ -1738,7 +1779,7 @@ impl Planet {
     /// already generated, and a brick outside the ring costs a generation to read. It has a
     /// pyramid of `levels` levels above level 0 that holds no brick yet.
     pub fn crust_around(&self, spawn: [f64; 3], reach: i32, levels: usize) -> BrickStore {
-        let (_, found) = self.region_bricks(spawn, reach);
+        let (_, found) = self.region_bricks_on(machine::threads(), spawn, reach);
         let mut store = BrickStore::new();
         store.set_source(PlanetSource::new(self.clone()));
         // The pyramid is made of nothing: its bricks are generated and held as they are wanted.
@@ -2100,6 +2141,76 @@ impl Region {
             || along > self.top
             || sideways > self.source.across * self.source.across)
     }
+
+    /// The brick z coordinates at `(x, y)` that can be in the region's cylinder: a conservative
+    /// superset of the column's bricks in the box, so that the caller tests each with
+    /// [`Region::contains`]. It solves the two inequalities of [`RegionSource::place`] for the
+    /// z coordinate of the brick's centre directly, instead of scanning the box's whole z extent.
+    fn z_span(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let source = &self.source;
+        let up = source.up;
+        let half = 3.5;
+        let (cx, cy) = (
+            f64::from(x) * f64::from(BRICK_SIZE) + half,
+            f64::from(y) * f64::from(BRICK_SIZE) + half,
+        );
+        let along_xy = up[0] * cx + up[1] * cy;
+        // The along-axis interval for cz = 8 z + 3.5.
+        let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+        if up[2].abs() > 1e-12 {
+            let a = (source.bottom - along_xy) / up[2];
+            let b = (self.top - along_xy) / up[2];
+            lo = lo.max(a.min(b));
+            hi = hi.min(a.max(b));
+        } else if along_xy < source.bottom || along_xy > self.top {
+            return None;
+        }
+        // The sideways distance is |v + cz w| with v = (cx, cy, 0) - along_xy * up and
+        // w = +z - up[2] * up. Its square is a quadratic in cz, and the cylinder needs it at
+        // most `across`.
+        let v = [
+            cx - along_xy * up[0],
+            cy - along_xy * up[1],
+            -along_xy * up[2],
+        ];
+        let w = [-up[2] * up[0], -up[2] * up[1], 1.0 - up[2] * up[2]];
+        let qa = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+        let qb = 2.0 * (v[0] * w[0] + v[1] * w[1] + v[2] * w[2]);
+        let qc = v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - source.across * source.across;
+        if qa <= 1e-15 {
+            if qc > 0.0 {
+                return None;
+            }
+        } else {
+            let disc = qb * qb - 4.0 * qa * qc;
+            if disc < 0.0 {
+                return None;
+            }
+            let root = disc.max(0.0).sqrt();
+            let r0 = (-qb - root) / (2.0 * qa);
+            let r1 = (-qb + root) / (2.0 * qa);
+            lo = lo.max(r0);
+            hi = hi.min(r1);
+            if lo > hi {
+                return None;
+            }
+        }
+        let (zmin, zmax) = (self.min.0[2], self.max.0[2]);
+        let (zmin_f, zmax_f) = (f64::from(zmin), f64::from(zmax));
+        let to_lo = ((lo - half) / f64::from(BRICK_SIZE)).floor() - 1.0;
+        let to_hi = ((hi - half) / f64::from(BRICK_SIZE)).ceil() + 1.0;
+        let lo = if lo.is_finite() {
+            to_lo.clamp(zmin_f, zmax_f) as i32
+        } else {
+            zmin
+        };
+        let hi = if hi.is_finite() {
+            to_hi.clamp(zmin_f, zmax_f) as i32
+        } else {
+            zmax
+        };
+        (lo <= hi).then_some((lo, hi))
+    }
 }
 
 /// What the store of [`Planet::region_around`] reads where it holds no brick. The store holds
@@ -2337,7 +2448,7 @@ mod tests {
         assert_eq!(planet().interior_radius(), 800_000 - 80_000 - 500 - 960);
         assert_eq!(
             interior_radius(WORLD_RADIUS),
-            6_400_000 - 80_000 - 500 - 960
+            2_000_000 - 80_000 - 500 - 960
         );
         assert_eq!(planet().molten_radius(), 160_000);
         assert!(planet().molten_radius() < planet().interior_radius());
@@ -2751,6 +2862,29 @@ mod tests {
             }
         }
         assert!(checked > 0);
+    }
+
+    #[test]
+    fn the_region_around_the_spawn_is_the_same_at_1_4_and_all_threads_at_50_100_and_200_km() {
+        let all = 3 * machine::threads();
+        for (km, size) in [(50u32, 64u32), (100, 128), (200, 64)] {
+            let radius = crate::world_map::scaling::radius_voxels(km);
+            let map = WorldMap::with_radius(SEED, size, radius);
+            let planet = Planet::without_standing_kinds(map);
+            let spawn = planet.spawn();
+            let mut first = None;
+            for threads in [1, 4, all] {
+                let hash = planet
+                    .region_around_on(threads, spawn, SPAWN_REACH)
+                    .content_hash();
+                if let Some(want) = first {
+                    assert_eq!(hash, want, "{km} km, {threads} threads");
+                } else {
+                    first = Some(hash);
+                }
+                eprintln!("{km} km, {threads} threads: region 0x{hash:016x}");
+            }
+        }
     }
 
     fn region() -> &'static BrickStore {
@@ -3464,7 +3598,7 @@ mod tests {
     fn a_polar_sea_surface_level_zero_brick_is_byte_identical() {
         // The coarse sea-surface rule (#392) is only for levels above 0: a level-0 polar sea
         // surface brick takes the ground's own Material. Its hash changed from 0xc0dc476b5a1d1ee9
-        // when #362's warped Biomes moved on generator 25 (the texel this picks is at a Biome
+        // when #362's warped Biomes moved on generator 26 (the texel this picks is at a Biome
         // border), not with #392; it is the same at every thread count.
         let d = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
         let coord = along(d, planet().sea_radius()).brick();
