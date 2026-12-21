@@ -18,6 +18,7 @@ use planet_gen::world_map::cache;
 use planet_gen::world_map::{TEST_RADIUS, WorldMap};
 
 /// This thread's CPU time so far (not stretched by other processes on a loaded machine).
+#[cfg(unix)]
 fn cpu_now() -> Duration {
     let mut t = libc::timespec {
         tv_sec: 0,
@@ -26,6 +27,13 @@ fn cpu_now() -> Duration {
     // SAFETY: `t` is a valid timespec.
     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
     Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+
+/// Elsewhere (Windows), wall time since the first call: run it on an idle machine.
+#[cfg(not(unix))]
+fn cpu_now() -> Duration {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
 }
 
 #[derive(Default)]
