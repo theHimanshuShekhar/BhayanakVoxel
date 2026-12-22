@@ -1116,7 +1116,8 @@ fn the_tone_curve_shows_the_light_the_way_its_cpu_twin_says_from_the_toe_to_the_
     // A dim sun, and one so bright that the floor's light is far past 1, where the curve rolls off.
     let mut brightest = 0.0f32;
     let at = (16.5 / SIZE as f32, 16.5 / SIZE as f32);
-    for sun in [[0.5, 0.3, 0.1], [60.0, 20.0, 8.0]] {
+    // The bright sun allows for grassy soil's halfway albedo (#486): 0.13 red, so it takes 100.
+    for sun in [[0.5, 0.3, 0.1], [100.0, 33.0, 13.0]] {
         let (got, light) = floor_through_the_display(sun);
         brightest = brightest.max(light[0]);
         let want = render::post::display(light, 0.0, at);
