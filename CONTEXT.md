@@ -191,6 +191,7 @@ _Avoid_: Backpack, bag, inventory
 
 **Container**:
 A placed chest or crate that holds a Ledger and stacks of crafted Pieces: one of the few placed things the Planet remembers, with Graves and Waystones. Digging into it breaks it and spills what it held as Materials. A player can pick it up whole, with what it holds, and set it down elsewhere, moving slower and with no Tool in hand while they carry it.
+_Avoid_: Storage block, inventory
 
 **Grave**:
 What a player leaves where they die in Survival: everything their Ledger and slots held, at the nearest safe open spot, marked by a Pin. Their Pack stays on them. It lasts until it is emptied. At first only its owner and their Guild can open it; after a while, anyone can.
@@ -198,8 +199,8 @@ _Avoid_: Corpse, death chest, tombstone
 
 **Exposure**:
 The harm a Survival player takes from cold, heat or a lack of air where they stand. It comes from the Climate, the Biome and the Planet, and clothing, suits and shelter keep it off. It matters only in harsh places: snow and peaks, deserts, and hostile Planets.
-_Avoid_: Temperature (the Climate's), environment meter, oxygen
-_Avoid_: Storage block, inventory
+_Avoid_: Temperature (the Climate's), environment meter, oxygen, Camera exposure (the camera's brightness)
+
 
 **Clipboard**:
 The region of Voxels a player has copied in Creative and not saved, ready to Paste.
@@ -240,7 +241,7 @@ The sun and the Planets of a Save, 4 to 7 of them with their Moons, each spinnin
 _Avoid_: Star system, galaxy, universe
 
 **Moon**:
-A Planet that orbits another Planet, made by the same generator and rules as any Planet and near 50 km in radius. The home Planet has one that a Rocket can reach. Seen from the ground it is the night's Moon light: a dim, cool directional light and a soft disc in the sky at night, opposite the sun. It is the one shadowed **key light** when it is stronger than the sun at the camera, and each light fades to nothing before the other takes over, so the shadows turn while there is no key light. Not physical: the hero look over physical blue (#203).
+A Planet that orbits another Planet, made by the same generator and rules as any Planet and near 50 km in radius. The home Planet has one that a Rocket can reach. Seen from the ground it is the night's Moon light: a dim, cool directional light and a soft disc in the sky at night, opposite the sun. It is the one shadowed **key light** when it is stronger than the sun at the camera, and each light fades to nothing before the other takes over, so the shadows turn while there is no key light. Its light has real strength. Its disc is larger than life until its orbit sets the size, and the violet of the night comes from the Grade. A faint glow in the night sky is the one light that is not real (ADR 0017).
 _Avoid_: Satellite
 
 **Save**:
@@ -289,6 +290,18 @@ _Avoid_: Real-time view, game view
 The unbiased view of the same Planet that the Primary view is measured against. It is shown when the view is Still and the scene has caught up with the camera (or the catch-up cap has passed, ADR 0005), and gets cleaner the longer it stays so.
 _Avoid_: Ground truth, path-traced mode, reference mode
 
+**Camera exposure**:
+How bright the camera shows a scene. It is set from the light of the sun and sky, or in a cave from the light that reaches it, and shifts a little as the eye adapts. It has a night limit, so night stays dark (`docs/look.md`).
+_Avoid_: Exposure (the Survival harm), auto-exposure
+
+**Grade**:
+The last colour step before the screen, the same in the Primary view and the Reference view. It gives a time of day its mood, gold when the sun is low and violet at night, and changes only how the image is shown, never the light in the world (ADR 0017).
+_Avoid_: Tint, filter, hero light
+
+**Golden hour**:
+The time when the sun is less than about 10° up and the Grade turns warm. There is one after sunrise and one before sunset; look-dev and golden images pin the evening's, in late spring.
+_Avoid_: Hero light, hero time
+
 **World clock**:
 The time of the Planet: a day count and a fraction of the day, how long the day is (30 minutes by default) and whether it is paused. The day count gives the date in the Year, counted from the spring equinox of the Spawn's hemisphere. There is one time of day for the whole Planet, while the sun's path is tilted by the date and the latitude of the point under the camera. It moves the sun and the Moon and sets the Weather, and in M2 the server holds it and sends it. It always runs, whatever the camera does; what is shown is held only while the Reference view is accumulating a Still view, and catches up with the clock when the view moves again.
 _Avoid_: Game time, sun position
@@ -330,8 +343,11 @@ The always-resident coarse copy of the whole Planet, kept so a late fine brick i
 _Avoid_: Fallback LOD, backup
 
 **Soft miss**:
-A frame where a brick inside the resident set is drawn at a coarser level than the LOD band asks for at the camera's speed. A coarser level that the band itself selects for a fast camera is not a soft miss. Not a hole, but a visible pop; a soft miss inside the resident set is a bug.
+A frame where a brick inside the resident set is drawn at a coarser level than the LOD band asks for at the camera's speed. A coarser level that the band itself selects for a fast camera is not a soft miss. The cold fill is not exempt: ground near the camera drawn too coarse while the world fills is still a soft miss. Not a hole, but a visible pop; a soft miss inside the resident set is a bug.
 _Avoid_: LOD miss, pop
+
+**Levels too coarse**:
+How many levels coarser a drawn brick is than the level its band wants at its distance; 0 if it is not coarser.
 
 **Diverged brick**:
 A brick whose content differs from what the generator would produce for its coordinate — an Edit, settled Fluid, or merged Debris. The only bricks that must be persisted, and the only ones eviction never drops (with the units over them and beside them).

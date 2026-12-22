@@ -18,7 +18,7 @@ Rivers flow downstream, the sea and lakes move, falls pour, and mist hangs at th
 - **Falls** (owner, 2026-12-10). A thin curtain of water Voxels down each drop, marked in the side table. The shader streaks it downward, and a light mist sits at its foot.
 - **See-through** (owner, 2026-12-10). In the Primary view the bed shows through shallow water, to the tier's depth D: 2 m on the low-end floor and 8 m on the 4090. The colour fades to opaque with depth. The bed is drawn to the same D, and the deep sea stays sealed. The tint hides where the bed stops.
 - **Reflections** (owner, 2026-12-10). One traced reflection ray per water pixel where the machine has ray queries, and the sky alone on the floor. Clouds show in reflections from the sky table, where #336 puts them (merged in #372, 2026-12-11). Ticket 3b marches no clouds.
-- **Style** (owner, 2026-12-10). Stylised clear: turquoise shallows into deep teal, crisp white foam, glinting sun. The hero look over physical accuracy.
+- **Style** (owner, 2026-12-10). Stylised clear: deep, cool teal with turquoise only at shallow edges, crisp white foam, glinting sun. Its light, haze and Grade are [`look.md`](look.md)'s.
 - **Cost** (owner, 2026-12-10, "visuals first, guardrails"). Perf is recorded, not gated. The hard floors still gate: no holes, no stalls or out-of-memory, determinism, a graceful low end, and the scene's memory under 704 MiB (raised from 512 on 2026-12-11 for the trees of #205; #380 aims to win it back). Primary's FLIP at most 0.05 against the Reference is a hard floor too (owner, 2026-12-11; `docs/agents/benchmarking.md`).
 
 ## What it is and is not
@@ -154,7 +154,11 @@ L       = F * reflected radiance  +  (1 - F) * albedo * (the light that reaches 
 ### The colour
 
 - **The body tint** runs from turquoise in the shallows to deep teal at depth D, as a function of d. Where the ray meets no bed within D (the deep sea, or a deep lake) the water is the deep teal. So the deep sea shows its tint, and the depth where the bed is no longer drawn never shows as an edge.
-- **Style** (owner, 2026-12-10): stylised clear. Saturated but soft, so that it sits with the hazy pastel sky (`clouds.md`, "The look"). Foam is a crisp white, and the sun's glints are bright. The owner judges it by eye.
+- **Style** (owner, 2026-12-10): stylised clear. Foam is a crisp white. The owner judges it by eye. **Decided 2026-12-22, not built yet** ([Clouds and water retuned to the new light](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/487)), so that it sits under the clear sky of [`look.md`](look.md):
+  - Variant D stays the base: deep, cool teal. Its deep colour goes back from `#224857` to `#062f45`, because the lift was made for the old brown sky.
+  - The shallows, and the leans toward A and C, are calmed until noon water is not neon. Turquoise stays only at shallow edges.
+  - The sun's glint has its real strength, scale 1.0 for every body of water. If it is too busy, the small ripples are calmed, not the sun.
+  - Clouds reflected in water read a larger sky table than 64 × 32 on strong machines, sized from `machine::profile()`. The low end keeps 64 × 32.
 - **The numbers** (the two tints, the falloff's shape, the foam's white) start from the five style targets ("The look reference board"). Ticket 2 sets its starting numbers from them, and 3b sets the tints' from them. A look pass after 3b retunes the tints, the foam and the glints to the owner's picks from the board (owner, 2026-12-11).
 
 ### The bed within reach is drawn; the deep sea stays sealed (ADR 0007 amended)
@@ -207,7 +211,7 @@ The Reference describes the same world as Primary, without bias. Each part:
 
 Each of these is a dated note or row in ADR 0005, written by this spec as a note and filled in by the ticket named:
 
-- **A "Water" row, "approximate, shared model"** (orchestrator, 2026-12-10). The precedent is the Sky row's hero tint, a non-physical look both views read as "approximate, shared model" (the Clouds row is "primary only" today), with the `// lighting: Water` markers, in ticket 2, the first ticket that shades water differently. The "Glass and transparency" row's "must enter as exact" gets a dated note: it holds for glass and for M1b-2's full water transport, and the showcase water is its own row.
+- **A "Water" row, "approximate, shared model"** (orchestrator, 2026-12-10). The precedent was the Sky row's hero tint (retired by ADR 0017), a non-physical look both views read as "approximate, shared model" (the Clouds row is "primary only" today), with the `// lighting: Water` markers, in ticket 2, the first ticket that shades water differently. The "Glass and transparency" row's "must enter as exact" gets a dated note: it holds for glass and for M1b-2's full water transport, and the showcase water is its own row.
 - **"Glossy reflections"** gets a dated note: water's mirror reflection enters with the Water row. The row stays absent for the glossy reflections of other Materials.
 - **The first-hit rule** extends the ledger row "Smooth computed normals at the first hit only": the animated normal and the foam apply only at a camera path's first hit, and face normals with no foam at every later hit, in both views. Ticket 2 adds its test.
 - **The hazed mirror segment departs from "No haze on bounce rays".** Both views haze the mirror segment, so it is not a bias between them. That row still holds for every other bounce. A dated note in it says so.
@@ -310,13 +314,12 @@ The owner judges the look by eye against a board. The style targets (owner, 2026
 - turquoise shallows into deep teal;
 - crisp white foam lines;
 - glinting sun highlights;
-- saturated but soft, so it sits with the hazy pastel sky;
-- the hero look over physical accuracy.
+- a colour that sits with the clear sky of [`look.md`](look.md) (2026-12-22; the board was picked under the older hazy pastel sky).
 
 **The board is #374** (owner, 2026-12-11). It is the water counterpart of the cloud board (#319). It is one private claude.ai page in two halves:
 
 - **Outside stills:** 12 to 20, from Sea of Thieves, Breath of the Wild and Tears of the Kingdom, Genshin Impact, Teardown, John Lin's voxel engine, the Elements engine, Ghibli backgrounds, and real Caribbean or alpine shallows. Each is credited with its title and source link. They cover each body at least once, and each light where a source has it.
-- **In-engine variants:** an HTML and WebGL prototype, like #319's. It ray-marches a stand-in river, lake shore, sea shore and fall, with mist at the fall's foot, under our sky's colours. Each body is shown at the hero light, at sunset and at night, from eye height and from about 50 m: about 24 cells. Each cell shows four variants:
+- **In-engine variants:** an HTML and WebGL prototype, like #319's. It ray-marches a stand-in river, lake shore, sea shore and fall, with mist at the fall's foot, under our sky's colours. Each body is shown at golden hour, at sunset and at night, from eye height and from about 50 m: about 24 cells. Each cell shows four variants:
   - A: the targets taken literally;
   - B: softer and more pastel;
   - C: more saturated, tropical turquoise;

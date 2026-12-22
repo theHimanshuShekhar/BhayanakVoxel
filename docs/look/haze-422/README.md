@@ -1,5 +1,7 @@
 # Haze look board (#422)
 
+> **Note, 2026-12-22:** the look changed on 2026-12-21. The haze picked here (variant D) is replaced by the clear air and dawn haze of [`docs/look.md`](../../look.md). This board stays as a record.
+
 Rendered on lavapipe (software Vulkan) from the branch's client:
 
 ```
