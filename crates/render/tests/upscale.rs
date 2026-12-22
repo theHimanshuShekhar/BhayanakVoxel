@@ -9,7 +9,7 @@ use render::{Camera, DebugView, Image, Offscreen, Resolution, Scene, SceneUpdate
 
 const STONE: Material = Material(1);
 /// Rock in `materials.toml`.
-const STONE_ALBEDO: [f64; 3] = [0.45, 0.43, 0.40];
+const STONE_ALBEDO: [f64; 3] = [0.315, 0.3, 0.276];
 
 const INTERNAL: (u32, u32) = (48, 27);
 const OUTPUT: (u32, u32) = (96, 54);
@@ -335,7 +335,7 @@ fn history_that_no_longer_matches_is_thrown_away_and_the_new_colour_wins_at_once
     // colour: nothing of the old shows through.
     let soil = frame_after_the_change(DebugView::Lit);
     let encoded = |c: [f64; 3]| c.map(|c| f64::from(render::srgb_encode(c as f32)) * 255.0);
-    let (new, old) = (encoded([0.3, 0.5, 0.2]), encoded(STONE_ALBEDO));
+    let (new, old) = (encoded([0.226, 0.245, 0.126]), encoded(STONE_ALBEDO));
     let off =
         |p: [u8; 3], to: [f64; 3]| (0..3).map(|c| (f64::from(p[c]) - to[c]).abs()).sum::<f64>();
     assert!(off(soil, new) < off(soil, old) / 3.0, "{soil:?}");

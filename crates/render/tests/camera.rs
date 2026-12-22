@@ -254,9 +254,10 @@ fn a_far_wall_seen_out_of_a_cave_keeps_its_haze() {
     for c in 0..3 {
         // The wall's pixel, not the sky's.
         assert!(open[c] < 0.3, "{open:?}");
-        // The near air is 2 to 3% of this; all of the air faded by the share would be 7 to 10%.
+        // The near air is 3 to 4.5% of this (the same light as before the halfway albedos of
+        // #486, on a wall 0.72 as bright); all of the air faded by the share would be 10 to 14%.
         assert!(
-            (inside[c] - open[c]).abs() < 0.04 * open[c],
+            (inside[c] - open[c]).abs() < 0.06 * open[c],
             "from the tunnel {inside:?}, in the open {open:?}"
         );
     }
