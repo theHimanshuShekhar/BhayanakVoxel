@@ -2368,7 +2368,8 @@ impl Planet {
             return;
         }
         let size = samples.size;
-        if !self.layer_may_reach(layer, low, high, size) {
+        // Plants only fill air. A brick of two strata is mixed, so it is asked, and has none.
+        if brick.solid_mask() == [u64::MAX; 8] {
             return;
         }
         let (reach_low, reach_high) = (low.map(|c| c - size), high.map(|c| c + size));
@@ -2378,11 +2379,24 @@ impl Planet {
             .flat_map(|cube| cube.iter())
             .filter(|t| t.reaches(reach_low, reach_high, size))
             .collect();
+        // The country after the Plants: it is a range of the warped map over a box tens of metres
+        // high, dearer than the look-up of kept cubes, and only a brick that a Plant reaches has a
+        // use for it.
+        if near.is_empty() || !self.layer_may_reach(layer, low, high, size) {
+            return;
+        }
+        Self::put_plants(&near, &samples, brick);
+    }
+
+    /// Makes plant of the air Voxels of `brick`, sampled by `samples`, that one of `near` has.
+    fn put_plants(near: &[&Tree], samples: &Samples, brick: &mut Brick) {
+        let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
+        let size = samples.size;
         let mut live = Vec::new();
         let mut claimed = [None; 512];
         let mut occupied = brick.solid_mask();
         let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
-        for &tree in &near {
+        for &tree in near {
             tree.shapes_in(low, high, size, &mut live);
             if live.is_empty() {
                 continue;
@@ -2431,7 +2445,7 @@ impl Planet {
             for (at, claim) in claimed.iter().enumerate() {
                 let Some(claim) = *claim else { continue };
                 let local = [(at & 7) as u8, (at >> 3 & 7) as u8, (at >> 6) as u8];
-                let covered = |above| covered_by_other(&near, tree, above, size);
+                let covered = |above| covered_by_other(near, tree, above, size);
                 let material = tree.with_snow(&live, samples.at(local), size, claim, &covered);
                 add_mask(&mut masks, at, material);
                 occupied[at / 64] |= 1 << (at % 64);
@@ -2818,6 +2832,78 @@ pub(super) mod tests {
                 }
             }
         }
+    }
+
+    /// [`Planet::plant_layer`] in the plain order: the country first, and every brick asked.
+    fn plant_layer_plain(layer: Layer, level: usize, coord: BrickCoord, brick: &mut Brick) {
+        let planet = planet();
+        if level > planet.layer_levels(layer) {
+            return;
+        }
+        let samples = Samples::new(level, coord);
+        let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
+        let (near, far) = samples.radii();
+        if near >= f64::from(planet.shape.max) || far < f64::from(planet.shape.interior) {
+            return;
+        }
+        let size = samples.size;
+        if !planet.layer_may_reach(layer, low, high, size) {
+            return;
+        }
+        let (reach_low, reach_high) = (low.map(|c| c - size), high.map(|c| c + size));
+        let cubes = planet.plants_reaching(layer, level, low, high);
+        let near: Vec<&Tree> = cubes
+            .iter()
+            .flat_map(|cube| cube.iter())
+            .filter(|t| t.reaches(reach_low, reach_high, size))
+            .collect();
+        Planet::put_plants(&near, &samples, brick);
+    }
+
+    #[test]
+    fn a_brick_has_the_plants_it_has_when_its_country_is_asked_first() {
+        let planet = planet();
+        let map = planet.map();
+        // Places spread over the Planet, land, water and coasts, and places with Plants.
+        let step = (map.size() / 5).max(1);
+        let spread = (0..6).flat_map(|f| {
+            (0..map.size()).step_by(step as usize).flat_map(move |j| {
+                (0..map.size())
+                    .step_by(step as usize)
+                    .map(move |i| map.texel_direction(f, i, j))
+            })
+        });
+        let places: Vec<[f64; 3]> = spread
+            .map(|up| {
+                let at = planet.sea_radius() + planet.ground_height(up).max(0.0);
+                up.map(|u| u * at)
+            })
+            .chain(scan().sites.iter().step_by(150).map(|s| s.anchor))
+            .collect();
+        let (mut plants, mut full) = (0, 0);
+        for (n, &place) in places.iter().enumerate() {
+            let up = unit(place).unwrap();
+            let level = n % 5;
+            for height in [-2.0 * M, 0.5 * M, 3.0 * M, 20.0 * M] {
+                let coord = brick_of(plus(place, up, height), level);
+                let terrain = planet.terrain(level, coord);
+                full += usize::from(terrain.solid_mask() == [u64::MAX; 8]);
+                let (mut made, mut plain) = (terrain.clone(), terrain.clone());
+                for layer in [Layer::Trees, Layer::Undergrowth] {
+                    planet.plant_layer(layer, level, coord, &mut made);
+                    plant_layer_plain(layer, level, coord, &mut plain);
+                }
+                assert_eq!(made, plain, "level {level} {coord:?}");
+                let (new, old) = (made.solid_mask(), terrain.solid_mask());
+                plants += (0..8)
+                    .map(|w| (new[w] & !old[w]).count_ones() as usize)
+                    .sum::<usize>();
+            }
+        }
+        assert!(
+            plants > 500 && full > 100,
+            "{plants} Voxels, {full} full bricks"
+        );
     }
 
     #[test]
