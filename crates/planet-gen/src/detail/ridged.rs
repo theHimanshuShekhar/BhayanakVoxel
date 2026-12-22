@@ -218,9 +218,11 @@ fn kept_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap, size: f64) -> C
     })
 }
 
-/// A brick's own last cell of each octave, so that its Voxels do not look in the table.
+/// A brick's own last cell of each octave, so that its Voxels do not look in the table. A cache
+/// may outlive a Planet (the Plants' is a thread's), so each cell is kept with its map's
+/// [`WorldMap::uid`].
 #[derive(Default)]
-pub(super) struct Cache([Option<([i32; 3], Cell)>; RIDGED_CELLS.len()]);
+pub(super) struct Cache([Option<(u64, [i32; 3], Cell)>; RIDGED_CELLS.len()]);
 
 /// The ridged layer of one Planet.
 #[derive(Clone, Copy, Debug)]
@@ -246,10 +248,10 @@ impl Ridged {
             let shift = o.cell.trailing_zeros();
             let idx = at.map(|p| p >> shift);
             let cell = match &cache.0[k] {
-                Some((kept, cell)) if *kept == idx => *cell,
+                Some((uid, kept, cell)) if *uid == map.uid() && *kept == idx => *cell,
                 _ => {
                     let cell = kept_cell(self.seed, k, idx, map, size);
-                    cache.0[k] = Some((idx, cell));
+                    cache.0[k] = Some((map.uid(), idx, cell));
                     cell
                 }
             };
@@ -537,6 +539,27 @@ mod tests {
             .sum();
         assert!(worst <= limit, "{strength:?} {worst} {limit}");
         assert!(seen > 20 && flat > 20, "{strength:?} {seen} {flat}");
+    }
+
+    /// A cache that served another map answers as a fresh one: a thread's Plant cache outlives a
+    /// Planet, and the next Planet asks for the same cells.
+    #[test]
+    fn a_cache_that_served_another_map_gives_the_same_heights() {
+        let maps = maps();
+        let ridged = Ridged::new(11);
+        let mut shared = Cache::default();
+        let mut differ = 0;
+        for at in points(300) {
+            let mut heights = Vec::new();
+            for (strength, map) in maps {
+                let fresh = ridged.height(at, 1.0, map, &mut Cache::default());
+                let got = ridged.height(at, 1.0, map, &mut shared);
+                assert_eq!(got.to_bits(), fresh.to_bits(), "{strength:?} {at:?}");
+                heights.push(fresh);
+            }
+            differ += i32::from(heights.windows(2).any(|w| w[0] != w[1]));
+        }
+        assert!(differ > 100, "{differ}");
     }
 
     /// The layer is the same whatever the brick's cache holds and whatever thread asks.
