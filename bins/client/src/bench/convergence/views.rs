@@ -1243,7 +1243,7 @@ mod tests {
         for view in pinned_world_views() {
             let height = camera_height(&planet, view.from);
             assert!(
-                (height - view.height_metres).abs() <= 1.0 && height >= 1.0 && height < 10_000.0,
+                (height - view.height_metres).abs() <= 1.0 && (1.0..10_000.0).contains(&height),
                 "{}: {height} m over the ground, pinned {} m",
                 view.name,
                 view.height_metres
