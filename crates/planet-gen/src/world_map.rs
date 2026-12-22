@@ -1330,8 +1330,10 @@ impl WorldMap {
     /// The owned vector of texels, for tests that edit a map before it is cached.
     #[cfg(test)]
     pub(crate) fn owned_texels_mut(&mut self) -> &mut Vec<Texel> {
-        // What the blocks say of the texels is of the texels before the edit.
+        // What the blocks say of the texels, and what a thread keeps of them, is of the texels
+        // before the edit.
         self.blocks = OnceLock::new();
+        self.uid = next_uid();
         match &mut self.texels {
             MapTexels::Owned(texels) => texels,
             MapTexels::Mapped { .. } => panic!("a mapped map's texels cannot be edited"),
@@ -1938,8 +1940,44 @@ impl WorldMap {
         let (x, y) = (x - 0.5, y - 0.5);
         let (i, j) = (x.floor() as i32, y.floor() as i32);
         let (fx, fy) = (x - f64::from(i), y - f64::from(j));
+        Self::blended(self.cell_corners(face, i, j), fx, fy)
+    }
+
+    /// The four corners of the cell `(i, j)` of `face`: at `(i, j)`, `(i + 1, j)`, `(i, j + 1)`
+    /// and `(i + 1, j + 1)`. A thread keeps the cells it read last, because the points of a brick
+    /// are in a few cells and a corner's slope alone reads four texels. It only saves work.
+    fn cell_corners(&self, face: usize, i: i32, j: i32) -> [Corner; 4] {
+        /// A power of 2: the cells of a square 16 a side each have their own slot, 45 KiB a
+        /// thread.
+        const KEPT: usize = 256;
+        type Entry = Option<(u64, usize, i32, i32, [Corner; 4])>;
+        thread_local! {
+            static CELLS: std::cell::RefCell<Vec<Entry>> =
+                std::cell::RefCell::new(vec![None; KEPT]);
+        }
+        let slot = ((i as usize & 15) | (j as usize & 15) << 4) ^ (face << 2);
+        let uid = self.uid;
+        CELLS.with(|cells| {
+            let mut cells = cells.borrow_mut();
+            if let Some((u, f, a, b, corners)) = &cells[slot]
+                && (*u, *f, *a, *b) == (uid, face, i, j)
+            {
+                return *corners;
+            }
+            let corners = self.cell_corners_made(face, i, j);
+            cells[slot] = Some((uid, face, i, j, corners));
+            corners
+        })
+    }
+
+    /// [`WorldMap::cell_corners`] read from the texels.
+    fn cell_corners_made(&self, face: usize, i: i32, j: i32) -> [Corner; 4] {
         let at = |di, dj| self.corner_beyond(face, i + di, j + dj);
-        let corners = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
+        [at(0, 0), at(1, 0), at(0, 1), at(1, 1)]
+    }
+
+    /// The fields and blend at `(fx, fy)` in the cell of the corners `corners`.
+    fn blended(corners: [Corner; 4], fx: f64, fy: f64) -> (Fields, Blend) {
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
         let [a00, a10, a01, a11] = corners.map(|c| c.0);
         let [elevation, rough, drainage] =
@@ -3015,6 +3053,64 @@ mod tests {
     fn map() -> &'static WorldMap {
         static MAP: OnceLock<WorldMap> = OnceLock::new();
         MAP.get_or_init(|| WorldMap::with_radius(SEED, SIZE, TEST_RADIUS))
+    }
+
+    /// The cells a thread keeps give what reading the texels gives, bit for bit: over walks
+    /// that stay in a few cells and jump away, over the faces' edges and corners, and with three
+    /// maps read in turn, which share the slots.
+    #[test]
+    fn a_kept_cell_of_corners_is_the_cell_read_from_the_texels() {
+        let small = WorldMap::with_radius(SEED + 1, 64, TEST_RADIUS);
+        let taller = Relief {
+            peak: Relief::DEFAULT.peak * 2,
+            trench: Relief::DEFAULT.trench,
+        };
+        let stretched = WorldMap::with_radius(SEED, 64, TEST_RADIUS).with_relief(taller);
+        let maps = [map(), &small, &stretched];
+        let plain = |map: &WorldMap, direction: [f64; 3]| {
+            let (face, x, y) = position(map.size, direction);
+            let (x, y) = (x - 0.5, y - 0.5);
+            let (i, j) = (x.floor() as i32, y.floor() as i32);
+            let (fx, fy) = (x - f64::from(i), y - f64::from(j));
+            WorldMap::blended(map.cell_corners_made(face, i, j), fx, fy)
+        };
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut unit = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let mut starts: Vec<[f64; 3]> = (0..600).map(|_| [unit(), unit(), unit()]).collect();
+        for x in [-1.0, 0.0, 1.0] {
+            for y in [-1.0, 0.0, 1.0] {
+                for z in [-1.0, 1.0] {
+                    starts.extend([[x, y, z], [z, x, y], [y, z, x]]);
+                }
+            }
+        }
+        for start in starts {
+            for step in 0..40 {
+                let near = start.map(|c| c + unit() * 0.02);
+                let direction = if step == 0 { start } else { near };
+                let map = maps[step % 7 % 3];
+                let (fields, blend) = map.fields_and_blend_on_map(direction);
+                let (want_fields, want_blend) = plain(map, direction);
+                let bits = |f: Fields, b: Blend| {
+                    let numbers = [f.elevation, f.rough, f.drainage, b.temperature, b.slope];
+                    (
+                        numbers.map(f64::to_bits),
+                        b.weights.map(f64::to_bits),
+                        b.biomes,
+                    )
+                };
+                assert_eq!(
+                    bits(fields, blend),
+                    bits(want_fields, want_blend),
+                    "at {direction:?}"
+                );
+            }
+        }
     }
 
     fn all_texels(map: &WorldMap) -> impl Iterator<Item = (usize, u32, u32, Texel)> + '_ {
