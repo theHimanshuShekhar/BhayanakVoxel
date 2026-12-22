@@ -61,6 +61,25 @@ thread_local! {
     static LAST_QUICK: std::cell::Cell<Option<BoxCache>> = const { std::cell::Cell::new(None) };
 }
 
+/// The corner values of lattice cell `first` of the noise salted `salt`, x slowest (corner
+/// `(x, y, z)` at `4x + 2y + z`), kept in the thread's `slot` of [`CORNERS`].
+fn cell_corners(slot: usize, salt: u64, first: [i32; 3]) -> [f64; 8] {
+    CORNERS.with(|kept| {
+        let slot = &mut kept.borrow_mut()[slot];
+        match slot {
+            Some((s, at, c)) if *s == salt && *at == first => *c,
+            _ => {
+                let c = std::array::from_fn(|i| {
+                    let d = [i >> 2 & 1, i >> 1 & 1, i & 1].map(|d| d as i32);
+                    crate::corner_value(salt, std::array::from_fn(|a| first[a] + d[a]))
+                });
+                *slot = Some((salt, first, c));
+                c
+            }
+        }
+    })
+}
+
 /// The octaves of the warp: (cell in lattice points, amplitude in metres). A cell of 65 536
 /// points is 6.5 km (a lattice point is 10 cm). The long octave wanders by 192 m (2.5 texels of
 /// the old 77 m map at 100 km), and the 819 m and 410 m octaves (61 m and 46 m) are kept at
@@ -730,7 +749,11 @@ impl Warp {
             // The lattice values over the box, x slowest.
             let mut values = [0.0f64; (RANGE_CELLS + 1) * (RANGE_CELLS + 1) * (RANGE_CELLS + 1)];
             let (ny, nz) = (points[1], points[2]);
-            let read = |values: &mut [f64]| {
+            if cells == [1; 3] {
+                // The cell of a long octave is the same over thousands of bricks: its eight
+                // corners are kept per thread, per octave and part.
+                values[..8].copy_from_slice(&cell_corners(part * OCTAVES.len() + k, salt, first));
+            } else {
                 for x in 0..points[0] {
                     for y in 0..ny {
                         for z in 0..nz {
@@ -745,26 +768,6 @@ impl Warp {
                         }
                     }
                 }
-            };
-            if cells == [1; 3] {
-                // The cell of a long octave is the same over thousands of bricks: its eight
-                // corners are kept per thread, per octave and part.
-                CORNERS.with(|kept| {
-                    let slot = &mut kept.borrow_mut()[part * OCTAVES.len() + k];
-                    match slot {
-                        Some((s, at, c)) if *s == salt && *at == first => {
-                            values[..8].copy_from_slice(c);
-                        }
-                        _ => {
-                            read(&mut values);
-                            let mut c = [0.0; 8];
-                            c.copy_from_slice(&values[..8]);
-                            *slot = Some((salt, first, c));
-                        }
-                    }
-                });
-            } else {
-                read(&mut values);
             }
             let mut low = f64::INFINITY;
             let mut high = f64::NEG_INFINITY;
@@ -843,13 +846,11 @@ impl Warp {
             #[allow(clippy::needless_range_loop)]
             for part in 0..3 {
                 let salt = self.salt(part, k);
-                let c: [f64; 8] = std::array::from_fn(|i| {
-                    let d = [i & 1, i >> 1 & 1, i >> 2 & 1].map(|d| d as i32);
-                    crate::corner_value(
-                        salt,
-                        [lattice[0] + d[0], lattice[1] + d[1], lattice[2] + d[2]],
-                    )
-                });
+                // A single point's box is asked for brick after brick of the same cell.
+                let kept = cell_corners(part * OCTAVES.len() + k, salt, lattice);
+                // x fastest here: corner `(x, y, z)` at `x + 2y + 4z`.
+                let c: [f64; 8] =
+                    std::array::from_fn(|i| kept[(i & 1) << 2 | (i & 2) | (i >> 2 & 1)]);
                 for ix in 0..nx {
                     let t = fx[ix];
                     xv[ix] = [
@@ -1007,13 +1008,15 @@ impl Warp {
                     let num = l * dot(axis, moved);
                     for a in [lo, hi] {
                         let at = (a + num) / den;
-                        let coord = (super::unwarp(at) + 1.0) / 2.0 * map_size;
-                        least = least.min(coord);
-                        most = most.max(coord);
+                        least = least.min(at);
+                        most = most.max(at);
                     }
                 }
             }
-            (least, most)
+            // `unwarp` and what follows only ever rise (rounding does not change that), so the
+            // ends of `at` are the ends of the coordinate: two square roots, not one a corner.
+            let coord = |at: f64| (super::unwarp(at) + 1.0) / 2.0 * map_size;
+            (coord(least), coord(most))
         };
         let (xs, ys) = (extent(a0, a1, u), extent(b0, b1, v));
         (
