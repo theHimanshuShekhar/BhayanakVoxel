@@ -195,6 +195,18 @@ pub(crate) struct Cache {
     /// made as it is asked.
     near: Option<Option<Rc<Near>>>,
     for_brick: bool,
+    /// The box that holds the points beside and above the brick's Voxels, which are asked one at
+    /// a time (`Planet::expose`), if it has been given.
+    pub(crate) around: Option<Around>,
+}
+
+/// A box round a brick's Voxels, for Voxels `size` apart, and whether any added Formation is
+/// allowed in reach of it, once a point in it has asked (`Planet::adds_at`).
+pub(crate) struct Around {
+    pub low: [f64; 3],
+    pub high: [f64; 3],
+    pub size: f64,
+    pub bare: Option<bool>,
 }
 
 /// The octaves' sum at a lattice point, and the ridged layer's there if it has been asked for.

@@ -290,6 +290,17 @@ impl Samples {
         radii_of_box(self.corner([0; 3]), self.corner([1; 3]))
     }
 
+    /// A box that holds the points beside the brick's Voxels and the tops of them, with a Voxel
+    /// to spare: two Voxels' width round the points sampled.
+    fn around(&self) -> detail::Around {
+        detail::Around {
+            low: self.first.map(|f| f - 2.0 * self.size),
+            high: self.first.map(|f| f + 9.0 * self.size),
+            size: self.size,
+            bare: None,
+        }
+    }
+
     /// The corners of the box that holds the points sampled and the ones beside them, which are
     /// one Voxel further out along an axis: those of the Voxels around the brick, and the ones
     /// in it.
@@ -900,15 +911,35 @@ impl Planet {
         let (fields, blend) = self
             .map
             .fields_and_blend_sized(point, size, &mut cache.warp);
-        // An added Formation is a lookup of the one point, which only a Planet with kinds that
-        // add pays for (and where the map allows them: `Formations::adds_near`).
-        let adds = if self.formations.adds() {
-            self.formations
-                .adds_near(&self.map, point, point, size.max(1.0))
-        } else {
-            Vec::new()
-        };
+        let adds = self.adds_at(point, size, cache);
         self.ground_below(point, radius, fields, &blend, None, size, &adds, cache)
+    }
+
+    /// The added shapes that may cover the one Voxel sampled at `point`, which only a Planet with
+    /// kinds that add pays for. A brick's cache may hold a box round the brick
+    /// ([`detail::Around`]): where no added kind is allowed in reach of that, which is asked once
+    /// for the brick, there is none at any point in it, and the point is not asked for itself.
+    fn adds_at(
+        &self,
+        point: [f64; 3],
+        size: f64,
+        cache: &mut detail::Cache,
+    ) -> Vec<Arc<dyn formation::Shape>> {
+        if !self.formations.adds() {
+            return Vec::new();
+        }
+        let margin = size.max(1.0);
+        if let Some(around) = &mut cache.around
+            && around.size == size
+            && (0..3).all(|k| point[k] >= around.low[k] && point[k] <= around.high[k])
+            && *around.bare.get_or_insert_with(|| {
+                self.formations
+                    .none_added_near(&self.map, around.low, around.high, margin)
+            })
+        {
+            return Vec::new();
+        }
+        self.formations.adds_near(&self.map, point, point, margin)
     }
 
     /// Whether the Voxel sampled at `point` is inside one of the added shapes `adds`, which are
@@ -1405,6 +1436,8 @@ impl Planet {
         sea_ice: bool,
     ) {
         let size = samples.size;
+        // The points asked below are a Voxel out from the brick's, or up to a Voxel above them.
+        cache.around = Some(samples.around());
         // Solidity as sampled, which the Materials set below leave as it is.
         let solid = brick.solid_mask();
         let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
@@ -4402,5 +4435,103 @@ mod tests {
         // Measured: 6.2 Voxels in all (2.6 with the value noise's exact corner bound; 5.1 before the erosion's receivers were jittered and the canyon country's cliffs steepened), at both ends of a brick, of its 512 Voxels' heights.
         let mean = loose / f64::from(bricks);
         assert!(mean < 7.0, "{mean} Voxels loose in all");
+    }
+
+    /// `Planet::adds_at` through a brick's box finds what each point finds alone, in that box
+    /// and out of it, so the ground is the same: where added kinds are allowed and where none are.
+    #[test]
+    fn a_point_asked_through_its_bricks_box_has_the_ground_it_has_alone() {
+        let planet = terrain_planet();
+        let map = planet.map();
+        // A shape of each added kind of the map, the Spawn and a corner of the cube.
+        let mut sites = Vec::new();
+        for name in ["arches", "leaning cliffs", "sea stacks"] {
+            let allowed = planet.formations().allowed(name).expect("a standing kind");
+            let texels = (0..6).flat_map(|f| {
+                (0..SIZE).flat_map(move |j| (0..SIZE).map(move |i| map.texel_direction(f, i, j)))
+            });
+            // Up the field of a shape near one of them, to a point that it covers, so that the
+            // test has sites with shapes and not only ground that allows them.
+            let shape_at = texels
+                .filter(|&up| allowed.near(map, &[up], 0.0))
+                .find_map(|up| {
+                    let radius = planet.sea_radius() + planet.ground_height(up);
+                    let at = up.map(|c| c * radius);
+                    let (low, high) = (at.map(|c| c - 4000.0), at.map(|c| c + 4000.0));
+                    let shapes = planet.formations.adds_near(map, low, high, 1.0);
+                    shapes.iter().find_map(|shape| {
+                        let mut point = at;
+                        for _ in 0..64 {
+                            if shape.covers_sized(map.seed(), point, 1.0, &mut None) {
+                                return Some(point);
+                            }
+                            let value = shape.value(point);
+                            let rise: [f64; 3] = std::array::from_fn(|a| {
+                                let mut beside = point;
+                                beside[a] += 1.0;
+                                shape.value(beside) - value
+                            });
+                            let length = distance(rise);
+                            let step = (1.0 - value).max(4.0);
+                            point = std::array::from_fn(|a| point[a] + rise[a] / length * step);
+                        }
+                        None
+                    })
+                });
+            sites.push(shape_at.unwrap_or_else(|| panic!("no {name}")));
+        }
+        let spawn = planet.spawn();
+        let corner = [1.0f64, 1.0, -1.0].map(|c| c / 3.0f64.sqrt());
+        sites.push(spawn);
+        sites.push(corner.map(|c| c * (planet.sea_radius() + planet.ground_height(corner))));
+        let (mut bare, mut near, mut with_shapes) = (0, 0, 0);
+        for (site, at) in sites.into_iter().enumerate() {
+            for level in 0..=13usize {
+                let edge = f64::from(8u32 << level);
+                let coord = BrickCoord(at.map(|c| (c / edge).floor() as i32));
+                let samples = Samples::new(level, coord);
+                let size = samples.size;
+                let (mut through, mut alone) = (
+                    detail::Cache::for_brick(size),
+                    detail::Cache::for_brick(size),
+                );
+                through.around = Some(samples.around());
+                let detail::Around { low, high, .. } = samples.around();
+                for k in 0..48 {
+                    // The box's corners, points all over it, and some a little out of it.
+                    let point: [f64; 3] = std::array::from_fn(|a| {
+                        let t = if k < 8 {
+                            f64::from(k >> a & 1)
+                        } else {
+                            let at = [k, level as i32, (site * 3 + a) as i32];
+                            let draw = (crate::hash(SEED, at) >> 11) as f64;
+                            let t = draw / 9_007_199_254_740_992.0;
+                            if k < 40 { t } else { t * 1.6 - 0.3 }
+                        };
+                        low[a] + (high[a] - low[a]) * t
+                    });
+                    let each = planet
+                        .formations
+                        .adds_near(map, point, point, size.max(1.0));
+                    let got = planet.adds_at(point, size, &mut through);
+                    assert_eq!(got.len(), each.len(), "level {level} at {point:?}");
+                    with_shapes += usize::from(!got.is_empty());
+                    assert_eq!(
+                        planet.ground_at(point, size, &mut through),
+                        planet.ground_at(point, size, &mut alone),
+                        "level {level} at {point:?}"
+                    );
+                }
+                match through.around.and_then(|a| a.bare) {
+                    Some(true) => bare += 1,
+                    Some(false) => near += 1,
+                    None => {}
+                }
+            }
+        }
+        assert!(
+            bare > 20 && near > 20 && with_shapes > 0,
+            "{bare} bare, {near} near, {with_shapes} points with shapes"
+        );
     }
 }

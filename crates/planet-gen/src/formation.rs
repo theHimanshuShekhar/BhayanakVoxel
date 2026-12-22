@@ -768,22 +768,47 @@ impl Formations {
         margin: f64,
     ) -> Vec<Arc<dyn Shape>> {
         let mut found = Vec::new();
-        for (at, entry) in self.entries.iter().enumerate() {
-            let kind = entry.kind.as_ref();
-            if kind.effect() != Effect::Add
-                || !kind.seen_at(margin)
-                || !entry
-                    .allowed
-                    .near_box(map, low, high, kind.reach_aside() + margin)
-            {
-                continue;
-            }
+        for (at, kind) in self.added_near(map, low, high, margin) {
             kind.near(self.context(map, at), low, high, margin, &mut |shape| {
                 found.push(shape.clone());
                 false
             });
         }
         found
+    }
+
+    /// The added kinds, with their numbers, that are seen at Voxels `margin` apart and allowed
+    /// within reach of the box from `low` to `high`: those [`Formations::adds_near`] looks in.
+    fn added_near<'a>(
+        &'a self,
+        map: &'a WorldMap,
+        low: [f64; 3],
+        high: [f64; 3],
+        margin: f64,
+    ) -> impl Iterator<Item = (usize, &'a dyn Kind)> {
+        (self.entries.iter().enumerate())
+            .map(|(at, entry)| (at, entry, entry.kind.as_ref()))
+            .filter(move |&(_, entry, kind)| {
+                kind.effect() == Effect::Add
+                    && kind.seen_at(margin)
+                    && entry
+                        .allowed
+                        .near_box(map, low, high, kind.reach_aside() + margin)
+            })
+            .map(|(at, _, kind)| (at, kind))
+    }
+
+    /// Whether no added kind is allowed within reach of the box from `low` to `high`:
+    /// [`Formations::adds_near`] then finds nothing for it, nor for any box or point inside it,
+    /// whose texels, cubes and reach are all within this box's. No cube is looked up.
+    pub(crate) fn none_added_near(
+        &self,
+        map: &WorldMap,
+        low: [f64; 3],
+        high: [f64; 3],
+        margin: f64,
+    ) -> bool {
+        self.added_near(map, low, high, margin).next().is_none()
     }
 
     /// The carving shapes that may cover a Voxel sampled in the box from `low` to `high` or
