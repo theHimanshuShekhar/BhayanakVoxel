@@ -3634,6 +3634,11 @@ impl Tracer {
         }
     }
 
+    /// The buffer the sky share's pass writes, the share in its first word.
+    pub(crate) fn sky_share(&self) -> &wgpu::Buffer {
+        self.post.sky_share()
+    }
+
     /// Records the sky share's pass (`sky_probe.wgsl`): the camera's uniform must have been written.
     fn encode_sky_probe(
         &self,
@@ -3655,7 +3660,7 @@ impl Tracer {
                 buffer_entry(4, &self.materials),
             ],
         });
-        let mut pass = profiler.compute_pass(encoder, "sky probe");
+        let mut pass = profiler.compute_pass(encoder, "sky_probe");
         pass.set_pipeline(&self.sky_probe);
         pass.set_bind_group(0, &self.scene.group, &[]);
         self.bind_hw(&mut pass);

@@ -156,7 +156,10 @@ fn day_follows_the_sun_and_night_is_dark() {
         noon > low && low > dusk && dusk > night,
         "{noon} {low} {dusk} {night}"
     );
-    assert!(night < noon * 0.01, "night is dark: {night} against {noon}");
+    // Under 2 % of noon's: the air is the 100 km Planet's, untinted (#486), and still scatters
+    // about 1.4 % of noon's light 30 degrees after sunset. It was under 1 % with the old look's
+    // tint on it.
+    assert!(night < noon * 0.02, "night is dark: {night} against {noon}");
     // The sun's own light is gone with it.
     let air = Atmosphere::PHYSICAL;
     assert!(air.sun_light_on_ground(0.5)[0] > 1.0);

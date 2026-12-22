@@ -1116,6 +1116,22 @@ impl Offscreen {
         (word(2) != 0.0).then(|| word(0))
     }
 
+    /// How much of the sky the camera of the last lit frame saw, 0 to 1 (`sky_probe.wgsl`), which
+    /// the game never reads back: for tests of the camera's exposure.
+    pub fn sky_share(&mut self) -> f32 {
+        let encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let bytes = crate::read_buffer(
+            &self.device,
+            &self.queue,
+            encoder,
+            self.tracer.sky_share(),
+            16,
+        );
+        f32::from_le_bytes(bytes[..4].try_into().unwrap())
+    }
+
     /// Primary's last frame as linear light before the display transform, and the bloom the
     /// transform made of it at a quarter of the size: both as RGB, rows from the top, with their
     /// sizes. For tests of the bloom, which the 8-bit image shows only coarsely.

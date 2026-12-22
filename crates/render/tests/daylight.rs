@@ -589,8 +589,9 @@ fn the_cache_keeps_up_with_a_drifting_sun_at_the_games_pace_and_at_a_sped_up_one
 #[test]
 fn the_exposure_aims_lower_when_the_sky_is_dark_so_a_night_stays_dark() {
     // The same lit floor under the legacy look (no atmosphere, so nothing but the night level
-    // differs): the metered exposure settles lower by the log2 of the grey's share (0.65 at half night: 0.62 stops; 1.74 at full
-    // night, which this scene's bright floor would take under the range's -3 stops).
+    // differs): the metered exposure settles lower by the log2 of the grey's share. The night's share is 0.55
+    // since the camera of #486 (it was 0.3: the camera's night limit now does part of that work), so
+    // at half night the share is 0.775: 0.37 stops (0.86 at full night).
     let camera = Camera::looking_at([4.0, 60.0, 40.0], [4.0, 0.0, 4.0]);
     let stops = |night: f32| {
         let mut gpu = small_gpu();
@@ -606,7 +607,7 @@ fn the_exposure_aims_lower_when_the_sky_is_dark_so_a_night_stays_dark() {
         f64::from(gpu.exposure_stops(false).expect("metered"))
     };
     let (day, night) = (stops(0.0), stops(0.5));
-    let want = 0.65f64.log2();
+    let want = 0.775f64.log2();
     assert!(
         (night - day - want).abs() < 0.02,
         "day {day}, night {night}: {} stops, wanted {want}",

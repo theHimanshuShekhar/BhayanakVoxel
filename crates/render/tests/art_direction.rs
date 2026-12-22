@@ -192,12 +192,11 @@ fn the_display_chain_is_lottes_the_grade_and_one_srgb_encode_as_its_cpu_twin_say
     for (x, y) in [(16, 16), (2, 2), (29, 5)] {
         let want = at(x, y);
         let shown = ((y * curved.width + x) * 4) as usize;
-        for c in 0..3 {
+        for (c, &want) in want.iter().enumerate() {
             let got = f32::from(curved.rgba[shown + c]) / 255.0;
             assert!(
-                (got - want[c]).abs() < 0.012,
-                "{x},{y} channel {c}: {got} is not {}",
-                want[c]
+                (got - want).abs() < 0.012,
+                "{x},{y} channel {c}: {got} is not {want}"
             );
         }
     }
