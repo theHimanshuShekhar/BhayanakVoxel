@@ -3662,7 +3662,10 @@ impl Tracer {
     pub fn key_light(&self, camera: &Camera, sun: &Sun) -> KeyLight {
         let view = self.atmosphere_view(camera, sun, (1, 1));
         let sun_radiance = match self.air() {
-            Some(air) => air.sun_light_on_ground(view.mu_s()),
+            Some(air) => {
+                let up = air.disc_up(view.mu_s(), sun.angular_radius());
+                air.sun_light_on_ground(view.mu_s()).map(|c| c * up)
+            }
             None => self.look.sun,
         };
         let by_the_sun = KeyLight {
@@ -3680,7 +3683,8 @@ impl Tracer {
         let moon_radiance = match self.air() {
             Some(air) => {
                 let through = air.sun_transmittance(air.observer_height, mu_moon);
-                std::array::from_fn(|c| moon.light[c] * through[c])
+                let up = air.disc_up(mu_moon, moon.angular_radius);
+                std::array::from_fn(|c| moon.light[c] * through[c] * up)
             }
             None if mu_moon > 0.0 => moon.light,
             None => [0.0; 3],

@@ -249,6 +249,18 @@ impl Atmosphere {
         let t = self.sun_transmittance(self.observer_height, mu_s);
         std::array::from_fn(|c| self.sun_light[c] * t[c])
     }
+
+    /// How much of a sun's or a moon's light reaches the ground as it sets, from 1 with its whole
+    /// disc over the horizon to 0 with its centre on it, where [`Atmosphere::sun_transmittance`]
+    /// cuts it off. Clear air takes little of a low body's light on a small Planet, so without this
+    /// the light and its shadows would go out in one step.
+    pub fn disc_up(&self, mu: f32, angular_radius: f32) -> f32 {
+        let dip = (self.ground_radius / (self.ground_radius + self.observer_height))
+            .clamp(-1.0, 1.0)
+            .acos();
+        let x = ((mu.clamp(-1.0, 1.0).asin() + dip) / angular_radius).clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    }
 }
 
 /// What changes with the view: where the camera is in the air, and where the sun is.

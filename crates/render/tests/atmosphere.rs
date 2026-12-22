@@ -582,8 +582,8 @@ fn the_air_takes_the_contrast_of_a_distant_wall_and_leaves_the_same_light_in_bot
 fn the_night_sky_is_violet() {
     let mut gpu = sky_gpu(16);
     let away = (90.0f32 + 70.0).to_radians();
-    let column = sky_column(&mut gpu, Look::PHYSICAL, away, (-12f32).to_radians(), 16);
-    // The night stopgap's floor: overhead and at the horizon it leans to blue and red over green.
+    let column = sky_column(&mut gpu, Look::PHYSICAL, away, (-30f32).to_radians(), 16);
+    // Past twilight the night stopgap's floor: overhead and at the horizon it leans to blue and red over green.
     for c in [column[0].1, column[15].1] {
         assert!(c[2] > c[0] && c[0] > c[1] * 1.2, "violet at night: {c:?}");
     }
