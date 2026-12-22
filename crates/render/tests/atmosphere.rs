@@ -10,7 +10,7 @@ use brick_store::{BrickCoord, BrickStore, Material, VoxelCoord};
 use common::{PRIMARY, check_golden};
 use materials::MaterialTable;
 use planet_gen::generate_region;
-use render::atmosphere::{Atmosphere, DAWN_HAZE, TableId};
+use render::atmosphere::{AERIAL_SIZE, Atmosphere, DAWN_HAZE, SKY_VIEW_SIZE, TableId};
 use render::sun::DEFAULT_ANGULAR_RADIUS;
 use render::{Camera, Fault, Look, Offscreen, ReferenceOptions, Scene, SkyEstimator, Stages, Sun};
 
@@ -129,6 +129,72 @@ fn the_sky_follows_the_local_up_not_world_y() {
     assert!(
         top_px[2] / top_px[0] > bottom_px[2] / bottom_px[0],
         "{top_px:?} {bottom_px:?}"
+    );
+}
+
+/// A table's texels that stand out from the two beside them in their row by more than `limit` of
+/// their own light (a second difference), and the greatest such share: what a step between two
+/// columns of a sky shows as.
+fn column_steps(table: &[[f32; 3]], width: usize, limit: f32) -> (usize, f32) {
+    let (mut over, mut greatest) = (0, 0.0f32);
+    for row in table.chunks(width) {
+        for three in row.windows(3) {
+            let [a, b, c] = [three[0], three[1], three[2]].map(luminance);
+            // Not the near black, where the night's last bit of light is all noise of the format.
+            if b > 2e-3 {
+                let step = (a - 2.0 * b + c).abs() / b;
+                over += usize::from(step > limit);
+                greatest = greatest.max(step);
+            }
+        }
+    }
+    (over, greatest)
+}
+
+/// Twilight's sky has no bands (#486): the Planet's shadow lies across the air there, and a march
+/// that lit each of its steps as a whole, or not at all, moved the shadow's edge by a whole step
+/// from one column of a table to the next. The march splits the step the edge crosses. Before that
+/// 97 texels of the sky at -2 degrees stood out from their neighbours by over 4% (the worst by
+/// 29%), and 4.8% of the aerial perspective volume by over 2% (0.7% now).
+#[test]
+fn neighbouring_columns_of_a_twilight_sky_change_smoothly() {
+    let mut gpu = Offscreen::new(64, 36, &floor()).unwrap();
+    gpu.set_stages(Stages::NONE);
+    gpu.set_look(Look::PHYSICAL);
+    // Level and across the sun's azimuth, so that the columns of the aerial volume run along it.
+    let camera = Camera::looking_at([0.5, 40.0, 0.5], [0.5, 60.0, -100.0]);
+    let (mut aerial_over, mut aerial_texels) = (0, 0);
+    for elevation in [-2.0f32, -6.0, -10.0, -15.0] {
+        for azimuth in [0.0f32, 90.0] {
+            let sun = Sun::from_angles(
+                azimuth.to_radians(),
+                elevation.to_radians(),
+                DEFAULT_ANGULAR_RADIUS,
+            );
+            gpu.set_sun(sun);
+            gpu.render(&camera);
+            let sky = gpu.read_atmosphere_table(TableId::SkyView);
+            // The rows of the sky: the ones below the horizon repeat one row for a camera on the
+            // ground.
+            let width = SKY_VIEW_SIZE.0 as usize;
+            let (over, greatest) = column_steps(&sky[..49 * width], width, 0.04);
+            // At -2 degrees the shadow's own edge is sharp over a few texels near the horizon
+            // away from the sun, as it is with a thousand steps.
+            assert!(
+                over < 40 && greatest < 0.2,
+                "sun at {elevation} degrees: {over} texels of the sky step by over 4%, \
+                 the worst by {greatest}"
+            );
+            let aerial = gpu.read_atmosphere_table(TableId::AerialScatter);
+            aerial_over += column_steps(&aerial, AERIAL_SIZE as usize, 0.02).0;
+            aerial_texels += aerial.len();
+        }
+    }
+    // The volume's rays are some degrees apart, so more of it curves by 2% than the sky's table.
+    let share = aerial_over as f64 / aerial_texels as f64;
+    assert!(
+        share < 0.02,
+        "{aerial_over} of {aerial_texels} texels of the aerial volume step by over 2%"
     );
 }
 

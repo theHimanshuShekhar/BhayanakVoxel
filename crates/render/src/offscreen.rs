@@ -39,9 +39,11 @@ pub(crate) fn read_texture(
     (width, height): (u32, u32),
     bytes: u32,
 ) -> Vec<u8> {
+    // All the slices of a 3D texture, one after another; a 2D texture has one.
+    let layers = texture.depth_or_array_layers();
     // Rows in a texture-to-buffer copy start at multiples of 256 bytes.
     let row = (width * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let size = u64::from(row) * u64::from(height);
+    let size = u64::from(row) * u64::from(height) * u64::from(layers);
     let staging = staging_buffer(device, size);
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
@@ -56,7 +58,7 @@ pub(crate) fn read_texture(
         wgpu::Extent3d {
             width,
             height,
-            depth_or_array_layers: 1,
+            depth_or_array_layers: layers,
         },
     );
     let padded = finish_and_read(device, queue, encoder, &staging, size);
@@ -64,7 +66,7 @@ pub(crate) fn read_texture(
     if tight == row as usize {
         return padded;
     }
-    let mut rows = Vec::with_capacity(tight * height as usize);
+    let mut rows = Vec::with_capacity(tight * height as usize * layers as usize);
     for r in padded.chunks(row as usize) {
         rows.extend_from_slice(&r[..tight]);
     }

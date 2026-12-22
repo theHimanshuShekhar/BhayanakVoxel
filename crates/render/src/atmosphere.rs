@@ -368,6 +368,9 @@ pub enum TableId {
     SunFreeSky,
     /// The sun-free sky with no clouds in it (#336): what the air made, the clouds' own ambient.
     SunFreeSkyClear,
+    /// The light the air adds along the camera's rays: all the aerial perspective volume's slices,
+    /// near to far, each [`AERIAL_SIZE`] rows of as many rays.
+    AerialScatter,
 }
 
 struct Kernel {
@@ -793,6 +796,7 @@ impl AtmosphereTables {
             TableId::SkyView => (&self.sky_view.texture, SKY_VIEW_SIZE),
             TableId::SunFreeSky => (&self.ground_sky.texture, GROUND_SKY_SIZE),
             TableId::SunFreeSkyClear => (&self.ground_sky_clear.texture, GROUND_SKY_SIZE),
+            TableId::AerialScatter => (&self.aerial_scatter.texture, (AERIAL_SIZE, AERIAL_SIZE)),
         }
     }
 

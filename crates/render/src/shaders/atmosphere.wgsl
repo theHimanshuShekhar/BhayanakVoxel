@@ -112,18 +112,58 @@ struct Integral {
     t: vec3<f32>,
 }
 
+// The part of the ray (r, mu) that lies in the Planet's shadow, as distances [from, to] along it
+// (nothing if to <= from): the shadow is a cylinder of the ground's radius behind the Planet, away
+// from the sun, so the ray crosses it once at most. The march splits its steps here: a step that
+// was lit or not as a whole, by its one sample, put the shadow's edge in the sky in jumps of a step,
+// broad bands across a twilight sky (#486).
+fn shadow_span(r: f32, mu: f32, mu_s: f32, nu: f32) -> vec2<f32> {
+    let nowhere = vec2<f32>(0.0, 0.0);
+    // Inside the cylinder: qa t^2 + 2 qb t + qc < 0.
+    let off_axis = r * sqrt(max(1.0 - mu_s * mu_s, 0.0));
+    let qa = 1.0 - nu * nu;
+    let qb = r * (mu - mu_s * nu);
+    let qc = (off_axis - atmo.radii.x) * (off_axis + atmo.radii.x);
+    var span = vec2<f32>(-1e9, 1e9);
+    if qa > 1e-6 {
+        let disc = qb * qb - qa * qc;
+        if disc <= 0.0 {
+            return nowhere;
+        }
+        span = (vec2<f32>(-qb) + vec2<f32>(-1.0, 1.0) * sqrt(disc)) / qa;
+    } else if qc >= 0.0 {
+        return nowhere;
+    }
+    // And behind the Planet: the point's height towards the sun, r mu_s + t nu, is below zero.
+    let towards = r * mu_s;
+    if nu > 1e-6 {
+        span.y = min(span.y, -towards / nu);
+    } else if nu < -1e-6 {
+        span.x = max(span.x, -towards / nu);
+    } else if towards >= 0.0 {
+        return nowhere;
+    }
+    return span;
+}
+
 // One piece [a, b] of a ray (r, mu) whose sun is at zenith cosine mu_s and angle nu from the ray,
 // added to `state`: the sun's single scattering, whose light the air has taken some of on the way
-// in, and the multiple scattering's.
-fn accumulate(state: Integral, r: f32, mu: f32, mu_s: f32, nu: f32, a: f32, b: f32) -> Integral {
+// in (none where the piece is in the Planet's shadow, `lit` false), and the multiple scattering's.
+fn add_piece(state: Integral, r: f32, mu: f32, mu_s: f32, nu: f32, a: f32, b: f32, lit: bool) -> Integral {
     let dt = b - a;
+    if dt <= 0.0 {
+        return state;
+    }
     let tm = 0.5 * (a + b);
     let rt = max(radius_at(r, mu, tm), atmo.radii.x);
     let h = altitude(rt);
     let m = medium_at(h);
     let step_t = exp(-m.extinction * dt);
     let mu_s_t = clamp((r * mu_s + tm * nu) / rt, -1.0, 1.0);
-    let sun = sun_transmittance(rt, mu_s_t);
+    var sun = vec3<f32>(0.0);
+    if lit {
+        sun = sun_transmittance(rt, mu_s_t);
+    }
     let phase = m.rayleigh * rayleigh_phase(nu) + m.mie * mie_phase(nu, atmo.mie_absorption.w);
     let e = ATMO_PI * atmo.sun_light.xyz;
     let source = e * (sun * phase + multiscatter_light(h, mu_s_t) * m.scattering);
@@ -131,6 +171,17 @@ fn accumulate(state: Integral, r: f32, mu: f32, mu_s: f32, nu: f32, a: f32, b: f
     out.l = state.l + state.t * source * step_gain(m.extinction, dt, step_t);
     out.t = state.t * step_t;
     return out;
+}
+
+// One step [a, b] of the march, cut where it crosses into or out of the shadow (`shadow_span`):
+// one sample in sunlight, one in shadow and one in sunlight again at most, so a ray takes at most
+// two samples more than its steps.
+fn accumulate(state: Integral, r: f32, mu: f32, mu_s: f32, nu: f32, shadow: vec2<f32>, a: f32, b: f32) -> Integral {
+    let into = clamp(shadow.x, a, b);
+    let out_of = clamp(shadow.y, into, b);
+    var next = add_piece(state, r, mu, mu_s, nu, a, into, true);
+    next = add_piece(next, r, mu, mu_s, nu, into, out_of, false);
+    return add_piece(next, r, mu, mu_s, nu, out_of, b, true);
 }
 
 // The light along the ray (r, mu) through all of its air.
@@ -143,9 +194,10 @@ fn integrate_ray(r: f32, mu: f32, mu_s: f32, nu: f32, steps: u32) -> vec3<f32> {
         return state.l;
     }
     let reverse = radius_at(r, mu, seg.y) < radius_at(r, mu, seg.x);
+    let shadow = shadow_span(r, mu, mu_s, nu);
     for (var k = 0u; k < steps; k++) {
         let range = step_range(k, steps, seg.x, seg.y, reverse);
-        state = accumulate(state, r, mu, mu_s, nu, range.x, range.y);
+        state = accumulate(state, r, mu, mu_s, nu, shadow, range.x, range.y);
     }
     return state.l;
 }
@@ -340,6 +392,7 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     var state: Integral;
     state.l = vec3<f32>(0.0);
     state.t = vec3<f32>(1.0);
+    let shadow = shadow_span(r, mu, mu_s, nu);
     let indoors = 1.0 - smoothstep(0.0, OPEN_SKY_SHARE, camera_sky_share[0]);
     // At night the far ground also dissolves into the floor of the sky: as much of it as the air
     // has taken of the surface's own light (nothing by day, when the level is 0).
@@ -355,7 +408,7 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
                 let lo = a + (b - a) * f32(s) / f32(AERIAL_STEPS_PER_SLICE);
                 let hi = a + (b - a) * f32(s + 1u) / f32(AERIAL_STEPS_PER_SLICE);
                 let before = state.l - floor_light * state.t;
-                state = accumulate(state, r, mu, mu_s, nu, seg.x + lo, seg.x + hi);
+                state = accumulate(state, r, mu, mu_s, nu, shadow, seg.x + lo, seg.x + hi);
                 let near = 1.0 - smoothstep(0.5 * INDOOR_AIR_METRES, INDOOR_AIR_METRES, seg.x + 0.5 * (lo + hi));
                 unlit += (state.l - floor_light * state.t - before) * (indoors * near);
             }
