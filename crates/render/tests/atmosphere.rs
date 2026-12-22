@@ -530,8 +530,12 @@ fn wall_at(distance: i32) -> Scene {
 /// The wall's left half's luminance and how different the two halves look (the difference of their
 /// luminances), in the view of Primary and of the Reference. Whatever the air adds is the same on
 /// both halves, so what is left of the difference is what the air lets through.
-fn the_wall(distance: i32) -> [(f32, f32); 2] {
+fn the_wall(distance: i32, air: Option<render::atmosphere::Atmosphere>) -> [(f32, f32); 2] {
     let mut gpu = Offscreen::new(WALL_COLUMNS, WALL_ROWS, &wall_at(distance)).unwrap();
+    gpu.set_look(render::Look {
+        atmosphere: air,
+        ..render::Look::PHYSICAL
+    });
     gpu.set_stages(Stages::NONE);
     gpu.set_sun(Sun::from_angles(0.0, 0.35, DEFAULT_ANGULAR_RADIUS));
     // On the line between the two halves, so that the columns at either side of the middle see one each.
@@ -557,8 +561,39 @@ fn the_wall(distance: i32) -> [(f32, f32); 2] {
 
 #[test]
 fn the_air_takes_the_contrast_of_a_distant_wall_and_leaves_the_same_light_in_both_views() {
-    // 20 m, 400 m and 6 km.
-    let walls = [400, 8_000, 120_000].map(the_wall);
+    // 20 m, 400 m and 6 km. A wall's contrast also falls with its distance in pixels (a pixel is
+    // 20 Voxels across at 6 km), so the game's clear air is held to what it adds to that: its
+    // contrast against the same wall's with no air, against that at 20 m. It must let through what
+    // its own extinction says.
+    let air = render::atmosphere::Atmosphere::PHYSICAL;
+    let per_metre: f32 = (0..3)
+        .map(|c| {
+            [0.2126, 0.7152, 0.0722][c]
+                * (air.rayleigh[c] + air.mie_scattering[c] + air.mie_absorption[c])
+        })
+        .sum();
+    let [with, without] =
+        [Some(air), None].map(|air| [400, 8_000, 120_000].map(|d| the_wall(d, air)));
+    for (view, name) in [(0, "Primary"), (1, "the Reference")] {
+        for (i, metres) in [(1, 400.0f32), (2, 6_000.0)] {
+            let kept = |i: usize| with[i][view].1 / without[i][view].1;
+            let (through, expected) = (kept(i) / kept(0), (-per_metre * metres).exp());
+            println!(
+                "{name}: clear air lets {through:.4} through {metres} m, {expected:.4} expected"
+            );
+            assert!(
+                (through - expected).abs() < 0.04,
+                "{name}: clear air lets {through} through {metres} m, its extinction {expected}"
+            );
+        }
+    }
+    // In air thick enough to take a wall 6 km off altogether: a layer along the ground, low enough
+    // to leave the sun on the wall.
+    let mut thick = air;
+    thick.mie_height = 100.0;
+    thick.mie_scattering = [1.0e-3; 3];
+    thick.mie_absorption = [1.0e-3; 3];
+    let walls = [400, 8_000, 120_000].map(|d| the_wall(d, Some(thick)));
     for (view, name) in [(0, "Primary"), (1, "the Reference")] {
         let [near, middle, far] = walls.map(|w| w[view].1);
         println!("{name}: contrast {near:.4} at 20 m, {middle:.4} at 400 m, {far:.6} at 6 km");
