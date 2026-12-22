@@ -1,6 +1,6 @@
 # Real light, and a Grade for the mood
 
-Status: accepted, 2026-12-22 (the look map, [#462](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/462)). Not built yet: `docs/look.md` marks what has landed. Amends ADR 0005, ADR 0013 and ADR 0014 where they lean on the hero light, its tint, or an exposure measured from the picture. The rest of each stands.
+Status: accepted, 2026-12-22 (the look map, [#462](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/462)). `docs/look.md` marks what is not built yet. Amends ADR 0005, ADR 0013 and ADR 0014 where they lean on the hero light, its tint, or an exposure measured from the picture. The rest of each stands.
 
 The sun, the sky, the Moon and the emitters have real strengths relative to each other, and the camera sets its exposure from that light. Mood (gold at golden hour, violet at night) comes only from the **Grade**, the last colour step before the screen, which both views share. It replaces hero light B, its haze and night tints, and the pastel setting. The numbers are in `docs/look.md`.
 

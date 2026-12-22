@@ -2011,14 +2011,15 @@ they run in a Primary frame:
 | --- | --- | --- |
 | `primary` | primary visibility and the G-buffer (it no longer lights) | 1.0 (existing) |
 | `normals` | the smooth normal of every hit (the cost of the smooth normals, alone) | none yet |
-| `atmosphere` | the tables of the atmosphere (#53): the sky-view table and the aerial-perspective volumes every frame, and the transmittance, multiple-scattering and sun-free tables only when the air or the sun's height changes. It runs first, in both views, and is a pass of its own, so it adds a line to `passes[]` and no field (no schema bump). The 0.3 ms budget is the issue's, **for the 4090**: the orchestrator measures it | 0.3 |
+| `sky_probe` | the share of the sky the camera sees (#486): 256 rays from the camera, for the exposure indoors and the near air. It runs before `atmosphere`, in both views | none yet |
+| `atmosphere` | the tables of the atmosphere (#53): the sky-view table and the aerial-perspective volumes every frame, and the transmittance, multiple-scattering and sun-free tables only when the air or the sun's height changes. It runs after `sky_probe`, before the views' own passes, and is a pass of its own, so it adds a line to `passes[]` and no field (no schema bump). The 0.3 ms budget is the issue's, **for the 4090**: the orchestrator measures it | 0.3 |
 | `shadows` | the sun's shadow: two shadow rays a pixel from the G-buffer (#52, **schema 24**; `--shadow-rays N` in the bench) | 0.4 |
 | `gi` | Primary's global illumination (#54, **schema 29**): one bounce and an emitter sample for **one pixel of every 2 x 2 block** (a different one each frame; the rest of the block is reconstructed in `shade_pass`) from the G-buffer, the world-space radiance cache that supplies the bounces after it, and the cache's per-frame resolve | 1.5 |
 | `denoise` | Primary's denoiser (#55, **schema 33**): the frame's samples of the sun's weight and the bounce light from the lattice (`gi_samples`, which `shade_pass` read from `gi`'s output before), the temporal accumulation with clamping, and four iterations of the variance-guided a-trous filter (A-SVGF), at the traced size and before the upscaler. **Always timed**, with the denoiser off too (then only `gi_samples` runs) | 1.0 |
 | `shade` | the lit image, as linear light, from the G-buffer, the shadows and the denoised light | none yet |
-| `exposure`, `exposure_adapt` | the log-average luminance and the adapted exposure | none yet |
+| `exposure`, `exposure_adapt` | the log-average luminance and the adapted exposure: the pixels' trim of the setting that comes from the light (#486) | none yet |
 | `bloom_down`, `bloom_h`, `bloom_v` | the bloom, at a quarter of the size | none yet |
-| `tone` | exposure, bloom and tone curve into the encoded image | none yet |
+| `tone` | exposure, bloom, tone curve and Grade into the encoded image | none yet |
 | `upscale` | the TAAU pass | 0.5 (existing) |
 
 The Reference view runs the same passes after `reference` (not `normals` or `shade`: it smooths and
@@ -2073,18 +2074,15 @@ game's settings and writes them side by side to `DIR/index.html` and
 (the truth), Primary as it was before the radiance cache (the flat ambient of 0.25: today's look), and
 Primary with the cache's GI, both settled over 32 frames of a still camera. The crystal caves and the
 forest floor are shots of the list; the room is the bench's. It is for the owner's eye: the
-cache's image is held to the Reference, and the art direction (hazy, soft, pastel, a time-of-day tint,
-a warm hero light, #53) must be where it was. On lavapipe:
+cache's image is held to the Reference, and the look (`docs/look.md`) must be where it was. On lavapipe:
 `client lookdev --out DIR --gi --size 480x270 --spp 16`; `--shot NAME` narrows it.
 
 ### The atmosphere sheet (#53)
 
-`client lookdev --out DIR --atmosphere` renders every shot in both views under **three looks** and
+`client lookdev --out DIR --atmosphere` renders every shot in both views under **two looks** and
 writes them side by side to `DIR/index.html` and
-`DIR/<shot>/{primary,reference}-{gradient,untinted,tinted}.png`: hero light B's **gradient and haze as
-they were before #53**, **the physical atmosphere with no tint**, and **the atmosphere with the hero tint**
-(the game's look, `Look::HERO_B`; the owner's decision of 2026-11-18: see ADR 0005's sky row). It is the
-sheet for the owner to judge by eye that the atmosphere keeps the hero look (#148, #202). It needs the
+`DIR/<shot>/{primary,reference}-{gradient,atmosphere}.png`: the old **gradient and haze as
+they were before #53**, and **the game's atmosphere** (physical and untinted since #486). It needs the
 real Planet, so it makes the world map (25 s) per shot. On lavapipe (the dev box) a sheet at
 480x270 with 16 samples takes about 10 minutes:
 
@@ -2094,23 +2092,15 @@ cargo run --release -p client -- lookdev --out /tmp/lookdev-atmo --atmosphere --
 
 On the 4090 the same command at the default size and samples is the sheet. Each shot's camera sets
 the Planet's ground level (`set_ground_level`), which the atmosphere counts the camera's height from.
-`--untinted` makes the other sheets (the combinations, the stills) use the physical atmosphere with no
-tint (`Look::HERO_B_UNTINTED`), so that the tint can be compared on any of them.
 
-The sheet ends with **the tint by the time of day**: the forest floor and the canyon with haze, in the
-Reference view, at sun elevations of -12 (night), -4 (dusk), 0, 8 (the hero sun), 25 and 60 degrees (midday),
-the untinted atmosphere over the tinted one, in `DIR/<shot>/strip-<elevation>-{untinted,tinted}.png`. The
-tint is violet, mauve and purple when the sun is low or under the horizon and hazier and more orange when it
-is up, blended by the sun's elevation (ADR 0005's sky row). The display's auto-exposure settles on each
-image, so the night's brightness is evened out and what the strip shows is the colour. The sun is the same
-70 degrees from each shot's forward; only its height changes.
-
-The tint's five settings (`HERO_TINT` in `atmosphere.rs`) were set by eye on the strip: change them, rerun
-`client lookdev --out DIR --atmosphere --shot canyon --shot forest` (about 3 minutes at 480x270 and 8 samples on
-lavapipe: `--shot` picks the shots whose names contain it), and look at the strip. `cargo test -p render
---test atmosphere sky_by_sun_elevation -- --ignored --nocapture` prints the sky's linear colour at the horizon,
-half way up and overhead for sun elevations from -12 to 60 degrees, untinted and tinted, and `horizon_profile`
-prints the rows of a level view through the horizon.
+The sheet ends with **a strip by the time of day**: the forest floor and the canyon with haze, in the
+Reference view, at sun elevations of -12 (night), -4 (dusk), 0, 8, 25 and 60 degrees (midday), in
+`DIR/<shot>/strip-<elevation>-atmosphere.png`. The display's exposure settles on each image, so read
+the strip for colour, not for brightness. The sun is the same 70 degrees from each shot's forward;
+only its height changes. `cargo test -p render --test atmosphere sky_by_sun_elevation -- --ignored
+--nocapture` prints the sky's linear colour at the horizon, half way up and overhead for sun
+elevations from -12 to 60 degrees, and `horizon_profile` prints the rows of a level view through the
+horizon.
 
 ### The day (#203): the cycle bench and the day sheet
 
