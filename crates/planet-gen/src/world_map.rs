@@ -1762,33 +1762,34 @@ impl WorldMap {
         wide: Option<u8>,
         f: &mut impl FnMut(u32, u32),
     ) {
-        self.blocks().visit(face, i, j, &mut |block, is, js, _, leaf| {
-            let lake = lakes && block.has_lake();
-            let river = block.has_river() && wide.is_some_and(|d| block.reach >= d);
-            if leaf && (lake || river) {
-                for j in js.0..=js.1 {
-                    if lake {
-                        for i in is.0..=is.1 {
-                            f(i, j);
+        self.blocks()
+            .visit(face, i, j, &mut |block, is, js, _, leaf| {
+                let lake = lakes && block.has_lake();
+                let river = block.has_river() && wide.is_some_and(|d| block.reach >= d);
+                if leaf && (lake || river) {
+                    for j in js.0..=js.1 {
+                        if lake {
+                            for i in is.0..=is.1 {
+                                f(i, j);
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-                    // The row's river bits, a block's row at most: in two words or one.
-                    let at = join(self.size, face, is.0, j);
-                    let count = is.1 - is.0 + 1;
-                    let mut bits = self.river[at / 64] >> (at % 64);
-                    if at % 64 + count as usize > 64 {
-                        bits |= self.river[at / 64 + 1] << (64 - at % 64);
-                    }
-                    bits &= u64::MAX >> (64 - count);
-                    while bits != 0 {
-                        f(is.0 + bits.trailing_zeros(), j);
-                        bits &= bits - 1;
+                        // The row's river bits, a block's row at most: in two words or one.
+                        let at = join(self.size, face, is.0, j);
+                        let count = is.1 - is.0 + 1;
+                        let mut bits = self.river[at / 64] >> (at % 64);
+                        if at % 64 + count as usize > 64 {
+                            bits |= self.river[at / 64 + 1] << (64 - at % 64);
+                        }
+                        bits &= u64::MAX >> (64 - count);
+                        while bits != 0 {
+                            f(is.0 + bits.trailing_zeros(), j);
+                            bits &= bits - 1;
+                        }
                     }
                 }
-            }
-            lake || river
-        });
+                lake || river
+            });
     }
 
     /// The fields at the ray from the Planet's centre along `direction`, at the finest detail:
@@ -3432,6 +3433,68 @@ mod tests {
             failed |= expected != actual;
         }
         assert!(!failed, "map hashes:\n{report}");
+    }
+
+    /// The blocks give a rectangle of texels the extremes that reading every texel of it gives,
+    /// bit for bit: on a face, over its edges and corners, on the blocks' borders, and as wide as
+    /// a Guard brick's, which is over a whole face and beyond it.
+    #[test]
+    fn the_blocks_give_the_extremes_of_every_texel_of_a_rectangle() {
+        let map = map();
+        let n = map.size() as i32;
+        let block = blocks::BLOCK as i32;
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = |below: i32| {
+            state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+            ((state >> 33) % below as u64) as i32
+        };
+        for case in 0..1200 {
+            let face = next(6) as usize;
+            let mut span = || {
+                let (a, b) = match case % 5 {
+                    // Anywhere, the edges crossed or not.
+                    0 => (next(n + 40) - 20, next(n + 40) - 20),
+                    // Small, often across an edge or about a corner.
+                    1 => {
+                        let a = [-6, n - 6, next(n)][next(3) as usize] + next(8);
+                        (a, a + next(12))
+                    }
+                    // On the blocks' borders, and a texel to each side of them.
+                    2 => {
+                        let a = next(n / block) * block + next(3) - 1;
+                        let b = (next(n / block) + 1) * block + next(3) - 2;
+                        (a, b)
+                    }
+                    // The whole face and its rim.
+                    3 => (-next(4), n - 1 + next(4)),
+                    // Entirely beyond an edge.
+                    _ => {
+                        let a = [-9, n + 1][next(2) as usize];
+                        (a, a + next(5))
+                    }
+                };
+                (a.min(b), a.max(b))
+            };
+            let (i, j) = (span(), span());
+            let bits = |(low, high): ([f64; 3], [f64; 3])| [low, high].map(|e| e.map(f64::to_bits));
+            assert_eq!(
+                bits(map.fields_extremes(face, i, j)),
+                bits(map.fields_extremes_walked(face, i, j)),
+                "face {face}, {i:?} by {j:?}"
+            );
+        }
+    }
+
+    /// The blocks are the same whatever the threads that make them.
+    #[test]
+    fn the_blocks_are_the_same_at_1_4_and_all_threads() {
+        let map = map();
+        for threads in [1, 4, machine::threads().max(8)] {
+            let mut built = blocks::Blocks::build(map.size(), &|i| Some(map.texel_at(i)), threads)
+                .expect("every texel of a map is one");
+            built.mark_rivers(&map.river, &|i| map.texel_at(i), threads);
+            assert_eq!(&built, map.blocks(), "{threads} threads");
+        }
     }
 
     /// What the routing promises of `map` (#291), checked from its texels alone: every land texel's

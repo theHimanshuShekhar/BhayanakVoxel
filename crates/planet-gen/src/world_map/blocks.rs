@@ -299,3 +299,105 @@ impl Blocks {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::biomes::BiomeId;
+    use crate::world_map::{Extra, Family};
+
+    /// SplitMix64, for made-up fields that are the same on every run.
+    struct Draws(u64);
+
+    impl Draws {
+        fn below(&mut self, n: u32) -> u32 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % u64::from(n)) as u32
+        }
+    }
+
+    /// A texel of made-up fields, mostly calm so that a rectangle's extremes are often its own.
+    fn texel(index: usize) -> Texel {
+        let mut draws = Draws(index as u64 * 0x1000);
+        let rare = draws.below(97) == 0;
+        let spread = if rare { 20_000 } else { 200 };
+        Texel {
+            elevation: (draws.below(2 * spread) as i32 - spread as i32) as i16,
+            erosion: 0,
+            biome: BiomeId(0),
+            temperature: 0,
+            moisture: 0,
+            extra: Extra::default(),
+            family: Family::Ocean,
+            variant: 0,
+            rough: draws.below(if rare { 256 } else { 40 }) as u8,
+            drainage: draws.below(if rare { 256 } else { 90 }) as u8,
+            lake: if draws.below(500) == 0 { 1 } else { NO_LAKE },
+            receiver: NO_RECEIVER,
+            flow: 0,
+        }
+    }
+
+    /// A face of several wide blocks, not a whole number of blocks a side: every rectangle's
+    /// ranges are those of its texels, and the blocks are the same whatever the threads.
+    #[test]
+    fn a_rectangles_range_is_that_of_its_texels() {
+        const SIZE: u32 = 600;
+        let side = SIZE as usize;
+        let texels: Vec<Texel> = (0..6 * side * side).map(texel).collect();
+        let build = |threads| {
+            Blocks::build(SIZE, &|i| Some(texels[i]), threads).expect("every texel is one")
+        };
+        let blocks = build(1);
+        for threads in [4, machine::threads().max(8)] {
+            assert_eq!(blocks, build(threads), "{threads} threads");
+        }
+        let mut draws = Draws(17);
+        for n in 0..600 {
+            let face = draws.below(6) as usize;
+            let mut span = || {
+                // Any rectangle, a small one, one on the blocks' borders, or the whole face.
+                let (a, b) = match n % 4 {
+                    0 => (draws.below(SIZE), draws.below(SIZE)),
+                    1 => {
+                        let a = draws.below(SIZE - 40);
+                        (a, a + draws.below(40))
+                    }
+                    2 => {
+                        let a = draws.below(SIZE / BLOCK) * BLOCK;
+                        let b = (draws.below(SIZE / BLOCK) + 1) * BLOCK - 1;
+                        (a + draws.below(3), b - draws.below(3))
+                    }
+                    _ => (0, SIZE - 1),
+                };
+                (a.min(b), a.max(b))
+            };
+            let (i, j) = (span(), span());
+            let at = |i: u32, j: u32| texels[(face * side + j as usize) * side + i as usize];
+            let mut walked = Block::EMPTY;
+            let mut lake = false;
+            for y in j.0..=j.1 {
+                for x in i.0..=i.1 {
+                    walked.add(&at(x, y));
+                    lake |= at(x, y).lake != NO_LAKE;
+                }
+            }
+            let found = blocks.range(face, i, j, at);
+            assert_eq!(found.elevation, walked.elevation, "{face} {i:?} {j:?}");
+            assert_eq!(found.rough, walked.rough, "{face} {i:?} {j:?}");
+            assert_eq!(found.drainage, walked.drainage, "{face} {i:?} {j:?}");
+            // The lakes of the blocks visited cover every lake's texel of the rectangle.
+            let mut seen = false;
+            blocks.visit(face, i, j, &mut |block, is, js, _, leaf| {
+                if leaf && block.has_lake() {
+                    seen |= (js.0..=js.1).any(|y| (is.0..=is.1).any(|x| at(x, y).lake != NO_LAKE));
+                }
+                block.has_lake()
+            });
+            assert_eq!(seen, lake, "{face} {i:?} {j:?}");
+        }
+    }
+}

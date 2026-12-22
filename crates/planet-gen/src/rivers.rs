@@ -452,7 +452,15 @@ impl Scanned {
             .fold(0.0, f64::max)
             + 0.1 * texel_chord;
         let (starts, lake_texels) = Scanned::gather(map, boxes, cutoff);
-        Scanned::make(map, boxes, size, cutoff, (centre, around), starts, lake_texels)
+        Scanned::make(
+            map,
+            boxes,
+            size,
+            cutoff,
+            (centre, around),
+            starts,
+            lake_texels,
+        )
     }
 
     /// The texels that start an edge and the lake texels, over the boxes and two texels more:
@@ -1841,6 +1849,76 @@ mod tests {
                 width(code, a)
             );
         }
+    }
+
+    /// The scan that passes over the squares of texels with no water, and the rivers too narrow
+    /// for the level, makes the edges and lakes of reading every texel, in the same order: from
+    /// fine levels to coarse, over boxes at wide rivers, at lakes, across the faces' edges and as
+    /// wide as a whole face.
+    #[test]
+    fn the_scan_of_the_blocks_makes_the_edges_and_lakes_of_every_texel() {
+        let map = map();
+        let n = map.size() as i32;
+        let box_at = |f: usize, i: u32, j: u32, r: i32| {
+            let (i, j) = (i as i32, j as i32);
+            let on = |k: i32| k.clamp(0, n - 1);
+            (f, on(i - r), on(i + r), on(j - r), on(j + r))
+        };
+        // The widest rivers, lakes, the faces' edges and corners, and whole faces.
+        let mut boxes = Vec::new();
+        let least = threshold_code(area());
+        let mut wide = river_texels(least);
+        wide.sort_by_key(|&(f, i, j)| std::cmp::Reverse(map.texel(f, i, j).drainage));
+        for &(f, i, j) in wide.iter().step_by(1).take(6) {
+            boxes.push(vec![box_at(f, i, j, 3)]);
+        }
+        let lakes = (0..6)
+            .flat_map(|f| {
+                (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
+            })
+            .filter(|&(f, i, j)| map.texel(f, i, j).lake != NO_LAKE);
+        for (f, i, j) in lakes.step_by(53).take(8) {
+            boxes.push(vec![box_at(f, i, j, 2)]);
+        }
+        for f in 0..6 {
+            let m = n - 1;
+            boxes.push(vec![(f, 0, 2, n / 2 - 9, n / 2 + 9)]);
+            boxes.push(vec![(f, m - 1, m, m - 1, m)]);
+            boxes.push(vec![(f, n / 3, m, 0, 1), ((f + 1) % 6, 0, n / 4, 5, 40)]);
+            boxes.push(vec![(f, 0, m, 0, m)]);
+            boxes.push(vec![(f, 17, 94, 33, 140)]);
+        }
+        let (mut edges, mut lake_count, mut dropped) = (0, 0, 0);
+        for level in [0, 4, 8, 10, 11, 12, 13, 14, 15, 17] {
+            let size = f64::from(1u32 << level);
+            let cutoff = size / VPM * CUTOFF;
+            for boxes in &boxes {
+                let around = ([1.0, 0.0, 0.0], 4.0);
+                let made = |(starts, lakes): (Texels, Texels)| {
+                    Scanned::make(map, boxes, size, cutoff, around, starts, lakes)
+                };
+                let walked = Scanned::gather_walked(map, boxes);
+                let found = Scanned::gather(map, boxes, cutoff);
+                dropped += usize::from(found.0.len() < walked.0.len());
+                let (walked, found) = (made(walked), made(found));
+                assert_eq!(
+                    format!("{:?}", found.edges),
+                    format!("{:?}", walked.edges),
+                    "level {level}, {boxes:?}"
+                );
+                assert_eq!(
+                    format!("{:?}", found.lakes),
+                    format!("{:?}", walked.lakes),
+                    "level {level}, {boxes:?}"
+                );
+                edges += found.edges.len();
+                lake_count += found.lakes.len();
+            }
+        }
+        assert!(
+            edges > 1000 && lake_count > 100 && dropped > 100,
+            "{edges} edges, {lake_count} lakes, {dropped} scans that passed over texels"
+        );
     }
 
     /// The bricks that the map's bits skip have nothing near them: over hashed bricks of every

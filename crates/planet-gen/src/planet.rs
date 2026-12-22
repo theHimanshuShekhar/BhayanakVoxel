@@ -2334,7 +2334,7 @@ impl BrickSource for RegionSource {
 mod tests {
     use super::*;
     use crate::biomes::BiomeId;
-    use crate::world_map::{PEAK, SEA_LEVEL, TEST_MAP_SIZE, TEST_RADIUS, Texel};
+    use crate::world_map::{NO_LAKE, PEAK, SEA_LEVEL, TEST_MAP_SIZE, TEST_RADIUS, Texel};
     use brick_store::VOXELS_PER_METRE;
     use std::sync::OnceLock;
     use surface::strata;
@@ -3754,6 +3754,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// [`Planet::solid_below`] answers "no" early, before the rivers are found, from a height
+    /// that the range's low end is not above: over rivers and lakes too, at every level.
+    #[test]
+    fn solid_belows_early_answer_is_the_full_ones() {
+        let planet = planet();
+        let map = planet.map();
+        let size = map.size();
+        let water: Vec<[f64; 3]> = (0..6)
+            .flat_map(|f| (0..size).flat_map(move |j| (0..size).map(move |i| (f, i, j))))
+            .filter(|&(f, i, j)| {
+                let t = map.texel(f, i, j);
+                t.lake != NO_LAKE || (t.drainage >= 112 && t.elevation >= 0)
+            })
+            .step_by(97)
+            .map(|(f, i, j)| map.texel_direction(f, i, j))
+            .collect();
+        assert!(water.len() > 50);
+        let mut watered = 0;
+        for &direction in &water {
+            let radius = planet.sea_radius() + planet.ground_height(direction);
+            for level in 0..=17usize {
+                let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+                let low = direction.map(|c| (c * radius / width).floor() * width);
+                let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+                    std::array::from_fn(|a| low[a] + if i >> a & 1 == 0 { 0.0 } else { width })
+                });
+                let near = Near::build(&planet.map, &corners, 1.0);
+                watered += usize::from(near.is_some());
+                let (lowest, _) = planet.ground_range_near(&corners, 1.0, near.as_ref());
+                let bound = planet.lowest_at_most(&corners);
+                assert!(
+                    lowest <= bound,
+                    "level {level} at {direction:?}: {lowest} above {bound}"
+                );
+            }
+        }
+        assert!(watered > 500, "{watered}");
     }
 
     #[test]

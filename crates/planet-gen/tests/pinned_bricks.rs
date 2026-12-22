@@ -10,7 +10,7 @@
 
 use brick_store::{BrickCoord, BrickSource, LocalCoord};
 use planet_gen::planet::{Planet, PlanetSource};
-use planet_gen::world_map::{NO_RECEIVER, Texel, WorldMap};
+use planet_gen::world_map::{NO_LAKE, NO_RECEIVER, Texel, WorldMap};
 
 const SEED: u64 = 0xB4A7_A9AC;
 /// Bricks to each side of the site's brick, so a level's cube is 13 bricks a side.
@@ -241,6 +241,104 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
             6822844394825742786,
             4449358866834941153,
             13528520361573202448,
+        ],
+    ),
+];
+
+#[test]
+fn the_coarsest_bricks_are_the_pinned_ones() {
+    // Levels 10 to 17, to the Guard's coarsest: their ranges and rivers come from the map's
+    // blocks (#417), which may only save work.
+    let planet = Planet::new(WorldMap::for_tests(SEED)).without_plants();
+    let ridged = first_texel(&planet, |t| t.elevation >= 1_600);
+    let river = first_texel(&planet, is_river);
+    let lake = first_texel(&planet, |t| t.lake != NO_LAKE);
+    let sea = first_texel(&planet, |t| (-60..-6).contains(&t.elevation));
+    // A cube's corner, where three faces meet.
+    let corner = [1.0f64, 1.0, 1.0].map(|c| c / 3.0f64.sqrt());
+    let source = PlanetSource::new(planet.clone());
+    let got: Vec<(&str, [u64; 8])> = [
+        ("ridged", ridged),
+        ("river", river),
+        ("lake", lake),
+        ("sea", sea),
+        ("corner", corner),
+    ]
+    .iter()
+    .map(|&(name, up)| {
+        let at = on_the_ground(&planet, up);
+        let levels = std::array::from_fn(|k| cube_hash(&source, at, 10 + k, 1));
+        (name, levels)
+    })
+    .collect();
+    assert_eq!(got, PINNED_COARSEST, "per site, levels 10 to 17");
+}
+
+/// Pinned from e4599baf, before the blocks.
+const PINNED_COARSEST: [(&str, [u64; 8]); 5] = [
+    (
+        "ridged",
+        [
+            14519912502410327060,
+            2683987829214454335,
+            11893182305157451236,
+            11184878421028254713,
+            6406891035107487186,
+            15290746792184855330,
+            13794276318666396036,
+            6942768731474960301,
+        ],
+    ),
+    (
+        "river",
+        [
+            2159928764988096124,
+            13810797168550138886,
+            18429346449345986056,
+            8155547345956303672,
+            6406891035107487186,
+            15290746792184855330,
+            13794276318666396036,
+            6942768731474960301,
+        ],
+    ),
+    (
+        "lake",
+        [
+            2686142810808058900,
+            7996141421265915179,
+            6779068790207841904,
+            7918840073382196159,
+            7122965088140447958,
+            13003066941630773303,
+            18285348458294188476,
+            16622947922048685037,
+        ],
+    ),
+    (
+        "sea",
+        [
+            4487634264146508697,
+            17747228763651323370,
+            12408032033625926466,
+            11184878421028254713,
+            6406891035107487186,
+            15290746792184855330,
+            13794276318666396036,
+            6942768731474960301,
+        ],
+    ),
+    (
+        "corner",
+        [
+            3762244446713719005,
+            9231155273077558439,
+            8897295808334794500,
+            12052890909676666782,
+            272536349218594791,
+            10000559492749704958,
+            1131800283301338453,
+            4474201001050506925,
         ],
     ),
 ];
