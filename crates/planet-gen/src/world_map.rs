@@ -40,12 +40,13 @@
 //! must bump [`GENERATOR_VERSION`](crate::GENERATOR_VERSION), which also keys the map's cache on
 //! disk (with saves), and update the golden hash in `tests/golden.rs`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use brick_store::VOXELS_PER_METRE;
 use machine::{par_chunks, par_fill};
 
+mod blocks;
 pub mod cache;
 pub mod climate;
 pub mod climate_grid;
@@ -840,6 +841,9 @@ pub struct WorldMap {
     /// The texels a river runs through: every texel that drains enough to start one, and every
     /// texel downstream of one along the receivers to the sea (derived, not stored, not hashed).
     river: Vec<u64>,
+    /// What each square of texels holds (derived, not stored, not hashed): made with the map,
+    /// and made again on first use where a test edited the texels.
+    blocks: OnceLock<blocks::Blocks>,
     /// The Climate grid baked with the map (#320, #321): what the Weather is worked out from.
     climate: ClimateGrid,
     /// The Spawn (#262): chosen from the seed and the map's texels, kept on the map and in its
@@ -1176,6 +1180,9 @@ impl WorldMap {
         report("Running the rivers", 0.96);
         drop(wind);
         let (river, wet) = derived_water(size, radius, &|i| texels[i], threads);
+        let mut blocks = blocks::Blocks::build(size, &|i| Some(texels[i]), threads)
+            .expect("every texel of a fresh map is one");
+        blocks.mark_rivers(&river, &|i| texels[i], threads);
         let map = WorldMap {
             uid: next_uid(),
             seed,
@@ -1185,6 +1192,7 @@ impl WorldMap {
             stretch: (1.0, 1.0),
             drama: strength,
             river,
+            blocks: OnceLock::from(blocks),
             wet,
             texels: MapTexels::Owned(texels),
             climate: climate_cells,
@@ -1279,8 +1287,8 @@ impl WorldMap {
         self.size
     }
 
-    /// The memory the map takes: its texels and the bitmasks derived from them (the wet and river
-    /// caches).
+    /// The memory the map takes: its texels and what is derived from them (the wet and river
+    /// bitmasks and the blocks).
     pub fn memory_bytes(&self) -> MapMemory {
         MapMemory {
             // A mapped map owns no Texel vector: its pages belong to the operating system's page
@@ -1291,7 +1299,8 @@ impl WorldMap {
                 }
                 MapTexels::Mapped { .. } => 0,
             },
-            cache: ((self.wet.capacity() + self.river.capacity()) * std::mem::size_of::<u64>())
+            cache: ((self.wet.capacity() + self.river.capacity()) * std::mem::size_of::<u64>()
+                + self.blocks.get().map_or(0, blocks::Blocks::memory_bytes))
                 as u64,
         }
     }
@@ -1321,6 +1330,8 @@ impl WorldMap {
     /// The owned vector of texels, for tests that edit a map before it is cached.
     #[cfg(test)]
     pub(crate) fn owned_texels_mut(&mut self) -> &mut Vec<Texel> {
+        // What the blocks say of the texels is of the texels before the edit.
+        self.blocks = OnceLock::new();
         match &mut self.texels {
             MapTexels::Owned(texels) => texels,
             MapTexels::Mapped { .. } => panic!("a mapped map's texels cannot be edited"),
@@ -1613,17 +1624,7 @@ impl WorldMap {
         let (inner_i, inner_j) = (i.clamp(0, last), j.clamp(0, last));
         let read = |(face, i, j): (usize, u32, u32)| {
             let texel = self.texel(face, i, j);
-            let elevation = texel.elevation_voxels();
-            [
-                elevation
-                    * if elevation >= 0.0 {
-                        self.stretch.0
-                    } else {
-                        self.stretch.1
-                    },
-                f64::from(texel.rough) / 255.0,
-                f64::from(texel.drainage) / 255.0,
-            ]
+            self.sampled(texel.elevation, texel.rough, texel.drainage)
         };
         let (ci, cj) = (inner_i as u32, inner_j as u32);
         let inner = read((face, ci, cj));
@@ -1638,6 +1639,156 @@ impl WorldMap {
                 std::array::from_fn(|k| (inner[k] + a[k] + b[k]) / 3.0)
             }
         }
+    }
+
+    /// A texel's fields as they are sampled: the elevation in Voxels, stretched by the Relief,
+    /// and the roughness and drainage in `[0, 1]`. Each keeps the order of its own integers (the
+    /// stretches are not negative), which is what lets [`blocks`] keep the integers' extremes.
+    fn sampled(&self, elevation: i16, rough: u8, drainage: u8) -> [f64; 3] {
+        let elevation = f64::from(elevation) * VOXELS_PER_UNIT;
+        [
+            elevation
+                * if elevation >= 0.0 {
+                    self.stretch.0
+                } else {
+                    self.stretch.1
+                },
+            f64::from(rough) / 255.0,
+            f64::from(drainage) / 255.0,
+        ]
+    }
+
+    fn blocks(&self) -> &blocks::Blocks {
+        self.blocks.get_or_init(|| {
+            let threads = machine::threads();
+            let mut blocks = blocks::Blocks::build(self.size, &|i| Some(self.texel_at(i)), threads)
+                .expect("every texel of a map is one");
+            blocks.mark_rivers(&self.river, &|i| self.texel_at(i), threads);
+            blocks
+        })
+    }
+
+    /// The least and greatest of [`WorldMap::fields_beyond`] over the texels `i0..=i1` by
+    /// `j0..=j1` of `face`, which may reach beyond its edges: the part on the face from the
+    /// [`blocks`], and what is beyond an edge once for each value it has.
+    fn fields_extremes(
+        &self,
+        face: usize,
+        (i0, i1): (i32, i32),
+        (j0, j1): (i32, i32),
+    ) -> ([f64; 3], [f64; 3]) {
+        let n = self.size as i32;
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        let mut take = |e: [f64; 3]| {
+            for k in 0..3 {
+                low[k] = low[k].min(e[k]);
+                high[k] = high[k].max(e[k]);
+            }
+        };
+        let on_face = |a: i32, b: i32| {
+            let (a, b) = (a.max(0), b.min(n - 1));
+            (a <= b).then_some((a as u32, b as u32))
+        };
+        let (inner_i, inner_j) = (on_face(i0, i1), on_face(j0, j1));
+        if let (Some(i), Some(j)) = (inner_i, inner_j) {
+            let out = self
+                .blocks()
+                .range(face, i, j, |i, j| self.texel(face, i, j));
+            for k in 0..2 {
+                take(self.sampled(out.elevation[k], out.rough[k], out.drainage[k]));
+            }
+        }
+        // Beyond one edge a texel is the one a single step across it, however far beyond, and
+        // beyond two it is the corner's: one place beyond each side gives them all.
+        let beyond_i = [(i0 < 0, -1), (i1 >= n, n)];
+        let beyond_j = [(j0 < 0, -1), (j1 >= n, n)];
+        for (beyond, i) in beyond_i {
+            if let (true, Some((a, b))) = (beyond, inner_j) {
+                for j in a..=b {
+                    take(self.fields_beyond(face, i, j as i32));
+                }
+            }
+        }
+        for (beyond, j) in beyond_j {
+            if let (true, Some((a, b))) = (beyond, inner_i) {
+                for i in a..=b {
+                    take(self.fields_beyond(face, i as i32, j));
+                }
+            }
+        }
+        for (beyond_i, i) in beyond_i {
+            for (beyond_j, j) in beyond_j {
+                if beyond_i && beyond_j {
+                    take(self.fields_beyond(face, i, j));
+                }
+            }
+        }
+        (low, high)
+    }
+
+    /// [`WorldMap::fields_extremes`] texel by texel: what the blocks are held to.
+    #[cfg(test)]
+    fn fields_extremes_walked(
+        &self,
+        face: usize,
+        (i0, i1): (i32, i32),
+        (j0, j1): (i32, i32),
+    ) -> ([f64; 3], [f64; 3]) {
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let e = self.fields_beyond(face, i, j);
+                for k in 0..3 {
+                    low[k] = low[k].min(e[k]);
+                    high[k] = high[k].max(e[k]);
+                }
+            }
+        }
+        (low, high)
+    }
+
+    /// Calls `f` with each texel `(i, j)` of `face` among `i` by `j` (both ends included, on the
+    /// face) that may be a lake's (if `lakes`) or start a river's edge whose drainage, or whose
+    /// receiver's, is at least `wide` (`None`: none is wide enough): every such texel, and some
+    /// others, which the caller checks as it would every texel.
+    pub(crate) fn water_texels(
+        &self,
+        face: usize,
+        i: (u32, u32),
+        j: (u32, u32),
+        lakes: bool,
+        wide: Option<u8>,
+        f: &mut impl FnMut(u32, u32),
+    ) {
+        self.blocks().visit(face, i, j, &mut |block, is, js, _, leaf| {
+            let lake = lakes && block.has_lake();
+            let river = block.has_river() && wide.is_some_and(|d| block.reach >= d);
+            if leaf && (lake || river) {
+                for j in js.0..=js.1 {
+                    if lake {
+                        for i in is.0..=is.1 {
+                            f(i, j);
+                        }
+                        continue;
+                    }
+                    // The row's river bits, a block's row at most: in two words or one.
+                    let at = join(self.size, face, is.0, j);
+                    let count = is.1 - is.0 + 1;
+                    let mut bits = self.river[at / 64] >> (at % 64);
+                    if at % 64 + count as usize > 64 {
+                        bits |= self.river[at / 64 + 1] << (64 - at % 64);
+                    }
+                    bits &= u64::MAX >> (64 - count);
+                    while bits != 0 {
+                        f(is.0 + bits.trailing_zeros(), j);
+                        bits &= bits - 1;
+                    }
+                }
+            }
+            lake || river
+        });
     }
 
     /// The fields at the ray from the Planet's centre along `direction`, at the finest detail:
@@ -2140,11 +2291,9 @@ impl WorldMap {
                 }
             }
         } else {
-            for j in j0..=j1 {
-                for i in i0..=i1 {
-                    take(texel(i, j));
-                }
-            }
+            let (least, most) = self.fields_extremes(face, (i0, i1), (j0, j1));
+            take(least);
+            take(most);
         }
         FieldRange {
             elevation: (low[0], high[0]),

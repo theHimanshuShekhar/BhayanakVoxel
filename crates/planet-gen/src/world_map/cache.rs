@@ -395,18 +395,15 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     if sum != u64::from_le_bytes(sum_bytes) {
         return Err(corrupt("its checksum is wrong"));
     }
-    // Every texel must decode: checked in fixed pieces, in parallel.
-    let piece = 1 << 14;
-    let valid = par_pieces(count.div_ceil(piece), threads, |p| {
-        let from = p * piece;
-        let to = ((p + 1) * piece).min(count);
-        (from..to).all(|k| decode(&texel_bytes[k * TEXEL_BYTES..(k + 1) * TEXEL_BYTES]).is_some())
-    })
-    .into_iter()
-    .all(|ok| ok);
-    if !valid {
+    // Every texel must decode: checked as the blocks are made of them, in fixed pieces, in
+    // parallel.
+    let Some(mut blocks) = super::blocks::Blocks::build(
+        size,
+        &|k| decode(&texel_bytes[k * TEXEL_BYTES..(k + 1) * TEXEL_BYTES]),
+        threads,
+    ) else {
         return Err(corrupt("has a texel that cannot be"));
-    }
+    };
     let texels = MapTexels::Mapped {
         mmap,
         offset: KEY_HEADER,
@@ -432,6 +429,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     drop(wind);
     let spawn = Spawn::decode(&spawn_bytes).ok_or_else(|| corrupt("has a Spawn that cannot be"))?;
     let (river, wet) = super::derived_water(size, radius, &|index| texels.get(index), threads);
+    blocks.mark_rivers(&river, &|index| texels.get(index), threads);
     // Loading read the whole map once to check and bake it; the process will read only the pages
     // near the player from here, so let the kernel drop them now on the low-end profile.
     texels.advise_dontneed();
@@ -444,6 +442,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         stretch: (1.0, 1.0),
         drama: drama::current(),
         river,
+        blocks: std::sync::OnceLock::from(blocks),
         wet,
         texels,
         climate,

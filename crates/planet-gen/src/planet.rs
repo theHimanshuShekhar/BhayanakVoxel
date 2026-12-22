@@ -705,6 +705,16 @@ impl Planet {
         self.ground_range_near(corners, size, near.as_ref())
     }
 
+    /// A height that the lower bound of [`Planet::ground_range`] at Voxels 1 wide is not above,
+    /// whatever rivers and lakes are there. A river only cuts the ground down, except that it
+    /// damps the detail towards the map's own elevation, which lifts no more than to that: so the
+    /// lowest elevation with the detail's rise and none of its dip (and a Voxel for rounding).
+    fn lowest_at_most(&self, corners: &[[f64; 3]]) -> f64 {
+        let fields = self.map.field_range_sized(corners, 1.0);
+        let (below, _) = self.detail.bounds(&self.map, corners, 1.0, fields);
+        fields.elevation.0 + below.max(0.0) + 1.0
+    }
+
     /// [`Planet::ground_range`] with the loose bound on the shared warp (a few Voxels wider than
     /// the tight one, and much cheaper): for what only prunes work, as the Plants' blocks that the
     /// ground cannot be in, which a looser bound only sends to be looked at and found empty.
@@ -1856,8 +1866,14 @@ impl Planet {
         let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
             std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] })
         });
-        let (lowest, highest) = self.ground_range(&corners, 1.0);
         let sea = self.shape.sea;
+        // A box that reaches above the sea is not solid where the lowest ground is under its top,
+        // as for most bricks of the Guard. That can be told without finding the rivers and lakes
+        // over the box, which for a box kilometres wide is most of the work.
+        if far >= sea && sea + self.lowest_at_most(&corners) - far - SLACK <= 0.0 {
+            return false;
+        }
+        let (lowest, highest) = self.ground_range(&corners, 1.0);
         // Wholly above the ground and below the sea: water, or ice on a polar sea, which are
         // solid, and no cave is there (the deep sea is most of the bricks that no ground proves).
         if far < sea && sea + highest - near + SLACK <= 0.0 {

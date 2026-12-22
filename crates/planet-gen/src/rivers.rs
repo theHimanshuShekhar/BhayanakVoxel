@@ -363,6 +363,17 @@ pub(crate) struct Shaped {
     pub bank: bool,
 }
 
+/// Texels as (face, i, j).
+type Texels = Vec<(usize, u32, u32)>;
+
+/// Whether the lakes are water to a level whose cutoff is `cutoff` metres: a lake is, as the
+/// rivers are, while its texel is at least [`CUTOFF`] of the Voxel wide: beyond that it is no more
+/// than the flat floor its basin has in the Relief.
+fn lakes_seen(map: &WorldMap, cutoff: f64) -> bool {
+    let texel_chord = std::f64::consts::FRAC_PI_2 / f64::from(map.size());
+    texel_chord * f64::from(map.radius()) / VPM >= cutoff
+}
+
 /// The edges and lakes that the texels of some boxes make (see [`Near::scan`]), for any brick
 /// over them: found once, and kept by the thread for the next brick over the same boxes.
 struct Scanned {
@@ -418,8 +429,6 @@ impl Scanned {
         size: f64,
         cutoff: f64,
     ) -> Scanned {
-        let planet = f64::from(map.radius());
-        let reach = REACH * VPM / planet;
         let texel_chord = std::f64::consts::FRAC_PI_2 / f64::from(map.size());
         // The boxes' own extent: a cap about the corners of their texels, that holds every point
         // over them.
@@ -442,9 +451,73 @@ impl Scanned {
             .map(|&c| chord(c, centre))
             .fold(0.0, f64::max)
             + 0.1 * texel_chord;
-        // The texels that start an edge and the lake texels, over the boxes and two texels more.
-        let mut starts: Vec<(usize, u32, u32)> = Vec::new();
-        let mut lake_texels: Vec<(usize, u32, u32)> = Vec::new();
+        let (starts, lake_texels) = Scanned::gather(map, boxes, cutoff);
+        Scanned::make(map, boxes, size, cutoff, (centre, around), starts, lake_texels)
+    }
+
+    /// The texels that start an edge and the lake texels, over the boxes and two texels more:
+    /// those that can make an edge or a lake at `cutoff`, in any order and perhaps twice. On a
+    /// face, only the squares of texels that hold one are walked (see [`WorldMap::water_texels`]);
+    /// beyond its edges every texel is.
+    fn gather(
+        map: &WorldMap,
+        boxes: &[(usize, i32, i32, i32, i32)],
+        cutoff: f64,
+    ) -> (Texels, Texels) {
+        let (radius, size) = (map.radius(), map.size());
+        let n = size as i32;
+        let lakes = lakes_seen(map, cutoff);
+        // An edge is made of its two texels' drainage: it is no wider than [`FLARE`] of the width
+        // of the greater (at least the smallest river's), so below this code none is as wide as
+        // the cutoff, and [`Edge::make`] would drop it.
+        let least = threshold_for(radius, size);
+        let wide = (0..=u8::MAX).find(|&d| FLARE * width_for(radius, size, d.max(least)) >= cutoff);
+        let mut starts: Texels = Vec::new();
+        let mut lake_texels: Texels = Vec::new();
+        let mut look = |f: usize, ti: u32, tj: u32| {
+            let texel = map.texel(f, ti, tj);
+            if lakes && texel.lake != NO_LAKE {
+                lake_texels.push((f, ti, tj));
+            }
+            // A river's texel starts an edge to its receiver: where the river leaves a lake
+            // too, and where its dominant receiver drains less than the texel itself.
+            if map.is_river(f, ti, tj) && texel.receiver != NO_RECEIVER {
+                starts.push((f, ti, tj));
+            }
+        };
+        let pad = (wet_reach(radius, size) - 1).max(0);
+        for &(face, i0, i1, j0, j1) in boxes {
+            let (a0, a1, b0, b1) = (i0 - pad, i1 + pad, j0 - pad, j1 + pad);
+            for j in b0..=b1 {
+                // A row on the face has only its ends beyond the edges.
+                let runs = if (0..n).contains(&j) {
+                    [(a0, a1.min(-1)), (a0.max(n), a1)]
+                } else {
+                    [(a0, a1), (1, 0)]
+                };
+                for (from, to) in runs {
+                    for i in from..=to {
+                        let (f, ti, tj) = map.resolve(face, i, j);
+                        look(f, ti, tj);
+                    }
+                }
+            }
+            let on_face = |a: i32, b: i32| {
+                let (a, b) = (a.max(0), b.min(n - 1));
+                (a <= b).then_some((a as u32, b as u32))
+            };
+            if let (Some(i), Some(j)) = (on_face(a0, a1), on_face(b0, b1)) {
+                map.water_texels(face, i, j, lakes, wide, &mut |i, j| look(face, i, j));
+            }
+        }
+        (starts, lake_texels)
+    }
+
+    /// [`Scanned::gather`] texel by texel, every one: what it is held to.
+    #[cfg(test)]
+    fn gather_walked(map: &WorldMap, boxes: &[(usize, i32, i32, i32, i32)]) -> (Texels, Texels) {
+        let mut starts: Texels = Vec::new();
+        let mut lake_texels: Texels = Vec::new();
         let pad = (wet_reach(map.radius(), map.size()) - 1).max(0);
         for &(face, i0, i1, j0, j1) in boxes {
             for j in j0 - pad..=j1 + pad {
@@ -454,14 +527,28 @@ impl Scanned {
                     if texel.lake != NO_LAKE {
                         lake_texels.push((f, ti, tj));
                     }
-                    // A river's texel starts an edge to its receiver: where the river leaves a lake
-                    // too, and where its dominant receiver drains less than the texel itself.
                     if map.is_river(f, ti, tj) && texel.receiver != NO_RECEIVER {
                         starts.push((f, ti, tj));
                     }
                 }
             }
         }
+        (starts, lake_texels)
+    }
+
+    /// The edges and lakes of the gathered texels, for a cap of `around` about `centre` that
+    /// holds every point over the boxes.
+    fn make(
+        map: &WorldMap,
+        boxes: &[(usize, i32, i32, i32, i32)],
+        size: f64,
+        cutoff: f64,
+        (centre, around): ([f64; 3], f64),
+        mut starts: Texels,
+        mut lake_texels: Texels,
+    ) -> Scanned {
+        let reach = REACH * VPM / f64::from(map.radius());
+        let texel_chord = std::f64::consts::FRAC_PI_2 / f64::from(map.size());
         starts.sort_unstable();
         starts.dedup();
         lake_texels.sort_unstable();
@@ -470,9 +557,7 @@ impl Scanned {
             .into_iter()
             .filter_map(|start| Edge::make(map, start, cutoff, centre, around + reach))
             .collect();
-        // A lake is water as the rivers are, while its texel is at least [`CUTOFF`] of the Voxel
-        // wide: beyond that it is no more than the flat floor its basin has in the Relief.
-        let lake_texels = if texel_chord * planet / VPM >= cutoff {
+        let lake_texels = if lakes_seen(map, cutoff) {
             lake_texels
         } else {
             Vec::new()
