@@ -28,3 +28,12 @@ pub const NIGHT_FLOOR: NightFloor = NightFloor {
     horizon: [0.040, 0.026, 0.062],
     zenith: [0.012, 0.007, 0.030],
 };
+
+/// How many times over the camera counts the night's light (`camera_exposure.rs`): the values
+/// above are far brighter for the sun's than a real night's, and the camera would open on them
+/// until night looked like day.
+pub const CAMERA_WEIGHT: f32 = 15.0;
+
+/// What the grey of the auto-exposure is at full night, and where no sky reaches, as a share of
+/// middle grey: a night's dim scene shown as bright as a day's would look like day (#203).
+pub const GREY_SHARE: f32 = 0.55;

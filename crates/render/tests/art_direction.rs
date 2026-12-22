@@ -176,31 +176,44 @@ fn auto_exposure_puts_a_uniform_scene_at_middle_grey() {
 }
 
 #[test]
-fn the_tone_curve_is_khronos_pbr_neutral_then_the_srgb_curve() {
+fn the_display_chain_is_lottes_the_grade_and_one_srgb_encode_as_its_cpu_twin_says() {
+    // Bit 0 of the display transform: Lottes, then the Grade (noon here: no golden hour), then one
+    // sRGB encode. The twin's curve takes the pixel's place for the vignette.
     let curved = lit_floor(Stages { tone: true, ..OFF });
     let plain = lit_floor(OFF);
-    let want = render::post::neutral(linear(&plain, 16, 16).map(|c| c as f32));
-    let got = linear(&curved, 16, 16);
-    for c in 0..3 {
-        assert!(
-            (got[c] - f64::from(want[c])).abs() < 0.004,
-            "channel {c}: {} is not {}",
-            got[c],
-            want[c]
+    let at = |x: u32, y: u32| {
+        let uv = (
+            (x as f32 + 0.5) / SIZE as f32,
+            (y as f32 + 0.5) / SIZE as f32,
         );
+        let light = linear(&plain, x, y).map(|c| c as f32);
+        render::post::display(light, 0.0, uv)
+    };
+    for (x, y) in [(16, 16), (2, 2), (29, 5)] {
+        let want = at(x, y);
+        let shown = ((y * curved.width + x) * 4) as usize;
+        for c in 0..3 {
+            let got = f32::from(curved.rgba[shown + c]) / 255.0;
+            assert!(
+                (got - want[c]).abs() < 0.012,
+                "{x},{y} channel {c}: {got} is not {}",
+                want[c]
+            );
+        }
     }
 }
 
 #[test]
-fn bloom_adds_five_per_cent_of_the_blur_and_spreads_light_past_an_edge() {
-    // A uniform scene blurs to itself: bloom adds 0.05 of it everywhere.
+fn bloom_mixes_three_per_cent_of_the_blur_in_and_spreads_light_past_an_edge() {
+    // A uniform scene blurs to itself, and the mix of a thing with itself is the thing: bloom adds
+    // no light (#486: `mix(scene, bloom, 0.03)`, where it added 0.05 of the blur before).
     let bloomed = lit_floor(Stages { bloom: true, ..OFF });
     let plain = lit_floor(OFF);
     for (x, y) in [(2, 2), (16, 16), (29, 5)] {
         let (b, p) = (linear(&bloomed, x, y), linear(&plain, x, y));
         for c in 0..3 {
             assert!(
-                (b[c] / p[c] - 1.05).abs() < 0.02,
+                (b[c] / p[c] - 1.0).abs() < 0.02,
                 "{x},{y}: {} against {}",
                 b[c],
                 p[c]
@@ -221,10 +234,10 @@ fn bloom_adds_five_per_cent_of_the_blur_and_spreads_light_past_an_edge() {
     // The horizon is at the middle row. Just under it, and near the bottom.
     let (near, far) = (gain(40), gain(70));
     assert!(
-        near > far + 0.03,
+        near > far + 0.01,
         "near the edge x{near:.3}, far from it x{far:.3}"
     );
-    assert!((far - 1.05).abs() < 0.02, "far from the edge x{far:.3}");
+    assert!((far - 1.0).abs() < 0.02, "far from the edge x{far:.3}");
 }
 
 #[test]
@@ -1080,10 +1093,10 @@ fn the_reference_view_meters_afresh_after_a_debug_view_instead_of_holding_a_stal
     );
 }
 
-/// The floor under hero light B with its sun's radiance as `sun`, shown under each tone curve with
-/// the exposure off: for each curve, the pixel at the middle of the image, and the linear light
-/// that the pixel was shown from (read from the lit image before the transform).
-fn floor_under_each_curve(sun: [f32; 3]) -> Vec<(render::ToneCurve, [f32; 3], [f32; 3])> {
+/// The floor under hero light B with its sun's radiance as `sun`, shown through the display
+/// transform with the exposure off: the pixel at the middle of the image, and the linear light that
+/// it was shown from (read from the lit image before the transform).
+fn floor_through_the_display(sun: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     let mut gpu = Offscreen::new(SIZE, SIZE, &floor_of(material("grassy soil"))).unwrap();
     // Hero light B's gradient with this sun (the atmosphere would make the sun's light itself).
     gpu.set_look(Look {
@@ -1091,55 +1104,31 @@ fn floor_under_each_curve(sun: [f32; 3]) -> Vec<(render::ToneCurve, [f32; 3], [f
         ..Look::HERO_B_GRADIENT
     });
     gpu.set_sun(Sun::new([0.3, 0.8, 0.5], 0.12).unwrap());
-    render::ToneCurve::ALL
-        .into_iter()
-        .map(|curve| {
-            gpu.set_stages(Stages {
-                tone: true,
-                curve,
-                ..OFF
-            });
-            let image = gpu.render(&overhead());
-            let at = ((16 * image.width + 16) * 4) as usize;
-            let shown = [0, 1, 2].map(|c| f32::from(image.rgba[at + c]) / 255.0);
-            let ((width, _, light), _) = gpu.read_hdr_and_bloom();
-            (curve, shown, light[(16 * width + 16) as usize])
-        })
-        .collect()
+    gpu.set_stages(Stages { tone: true, ..OFF });
+    let image = gpu.render(&overhead());
+    let at = ((16 * image.width + 16) * 4) as usize;
+    let shown = [0, 1, 2].map(|c| f32::from(image.rgba[at + c]) / 255.0);
+    let ((width, _, light), _) = gpu.read_hdr_and_bloom();
+    (shown, light[(16 * width + 16) as usize])
 }
 
 #[test]
-fn each_tone_curve_shows_the_light_the_way_its_cpu_twin_says_from_the_toe_to_the_shoulder() {
-    // A dim sun, and one so bright that the floor's light is far past 1, where the curves roll off.
+fn the_tone_curve_shows_the_light_the_way_its_cpu_twin_says_from_the_toe_to_the_shoulder() {
+    // A dim sun, and one so bright that the floor's light is far past 1, where the curve rolls off.
     let mut brightest = 0.0f32;
+    let at = (16.5 / SIZE as f32, 16.5 / SIZE as f32);
     for sun in [[0.5, 0.3, 0.1], [60.0, 20.0, 8.0]] {
-        let shown = floor_under_each_curve(sun);
-        for &(curve, got, light) in &shown {
-            brightest = brightest.max(light[0]);
-            let want = curve.apply(light);
-            for c in 0..3 {
-                assert!(
-                    (got[c] - want[c]).abs() < 0.012,
-                    "{curve:?} channel {c}: {} is not {} (light {light:?})",
-                    got[c],
-                    want[c]
-                );
-            }
+        let (got, light) = floor_through_the_display(sun);
+        brightest = brightest.max(light[0]);
+        let want = render::post::display(light, 0.0, at);
+        for c in 0..3 {
+            assert!(
+                (got[c] - want[c]).abs() < 0.012,
+                "channel {c}: {} is not {} (light {light:?})",
+                got[c],
+                want[c]
+            );
         }
-        // The three are three different pictures: AgX is not Neutral, and the desaturated one is
-        // less colourful than Neutral.
-        let spread = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
-        let by = |curve| shown.iter().find(|s| s.0 == curve).unwrap().1;
-        let (neutral, agx, desat) = (
-            by(render::ToneCurve::Neutral),
-            by(render::ToneCurve::Agx),
-            by(render::ToneCurve::NeutralDesat),
-        );
-        let apart = (0..3)
-            .map(|c| (neutral[c] - agx[c]).abs())
-            .fold(0.0, f32::max);
-        assert!(apart > 0.02, "{shown:?}");
-        assert!(spread(desat) < spread(neutral), "{shown:?}");
     }
     assert!(
         brightest > 8.0,
@@ -1183,13 +1172,13 @@ fn without_the_face_bias_the_smooth_normal_is_the_smooth_one_alone_and_the_image
     assert!(a[0] < b[0] - 0.05, "{a:?} against {b:?}");
 
     // The bias is part of what is lit: the Reference image starts over when it changes (and does
-    // not when only the tone curve does).
+    // not when only the display transform does).
     let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
     let camera = over_the_stairs(60.0);
     gpu.reference_batch(&camera, 4);
     assert_eq!(gpu.reference_samples(), 4);
     gpu.set_stages(Stages {
-        curve: render::ToneCurve::Neutral,
+        tone: false,
         ..Stages::default()
     });
     assert_eq!(gpu.reference_samples(), 4);
@@ -1198,17 +1187,17 @@ fn without_the_face_bias_the_smooth_normal_is_the_smooth_one_alone_and_the_image
 }
 
 #[test]
-fn the_reference_mean_can_be_shown_again_under_another_curve_without_taking_a_sample() {
+fn the_reference_mean_can_be_shown_again_without_the_tone_curve_without_taking_a_sample() {
     let mut gpu = Offscreen::new(SIZE, SIZE, &floor_of(material("grassy soil"))).unwrap();
     let camera = overhead();
     let first = gpu.render_reference(&camera, 4);
     gpu.set_stages(Stages {
-        curve: render::ToneCurve::Neutral,
+        tone: false,
         ..Stages::default()
     });
-    let neutral = gpu.reshow_reference().unwrap();
+    let plain = gpu.reshow_reference().unwrap();
     assert_eq!(gpu.reference_samples(), 4);
-    assert_ne!(first.rgba, neutral.rgba);
+    assert_ne!(first.rgba, plain.rgba);
     gpu.set_stages(Stages::default());
     let again = gpu.reshow_reference().unwrap();
     assert_eq!(

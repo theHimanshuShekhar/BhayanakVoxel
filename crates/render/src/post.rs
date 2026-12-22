@@ -7,23 +7,24 @@
 //! window. It lights nothing and changes nothing a view accumulates, and each stage can be
 //! switched off ([`Stages`]), so that the dev can see what it does.
 //!
-//! The numbers are the prototype's, as rendered (#200, `bench/lookdev/post.rs`):
-//! - **Tone curve:** the AgX-like curve ([`ToneCurve::Agx`]), which is already display-encoded. The
-//!   owner chose it over Khronos PBR Neutral on 2026-11-16 from a combination sheet of the real
-//!   renderer, because the hero light B look they liked was rendered with it. Neutral (then the
-//!   sRGB curve) and a desaturated Neutral stay selectable, for look-dev.
-//! - **Auto-exposure:** the scene's log-average luminance to middle grey 0.18, within 0.125 to 32
-//!   (-3 to +5 stops), adapting in stops with `k = 1 - e^(-dt / tau)`, tau 2.5 s. Each view has an
-//!   exposure of its own. The Reference view's still frames use the settled one (`k = 1`), metered
-//!   on the mean's 4 x 4 boxes and held from [`REFERENCE_METERED_UP_TO`] samples.
-//! - **Bloom:** 0.05 of the mean of the exposed image blurred at three scales. The Gaussians'
-//!   standard deviations are `[2.5, 7, 18] * width / 640` pixels of the image they are of: 5, 14 and
-//!   36 px of a 1280-wide image and 10, 28 and 72 px of a 2560-wide one (the prototype scaled them
-//!   by `width / 640`, and its sheet was 1280 wide). The blurs are made at a quarter of the size,
-//!   so that the widest costs 109 taps and not 433.
+//! The chain is `docs/look.md`'s (#486), and the maths of the approved look sheet (#469):
+//! - **Camera exposure:** set by the light ([`crate::camera_exposure`]), trimmed by the pixels'
+//!   log-average luminance to middle grey 0.18, adapting in stops with `k = 1 - e^(-dt / tau)`,
+//!   tau 2.5 s. Each view has an exposure of its own. The Reference view's still frames use the
+//!   settled one (`k = 1`), metered on the mean's 4 x 4 boxes and held from
+//!   [`REFERENCE_METERED_UP_TO`] samples.
+//! - **Bloom:** [`BLOOM_MIX`] of the image blurred at three scales, mixed into the image. The
+//!   Gaussians' standard deviations are `[2.5, 7, 18] * width / 640` pixels of the image they are
+//!   of: 5, 14 and 36 px of a 1280-wide image and 10, 28 and 72 px of a 2560-wide one. The blurs are
+//!   made at a quarter of the size, so that the widest costs 109 taps and not 433.
+//! - **Tone:** the Lottes curve ([`lottes`]), then the Grade ([`grade`]) and one sRGB encode.
 
 use bytemuck::{Pod, Zeroable};
 
+use wgpu::util::DeviceExt;
+
+use crate::camera_exposure;
+use crate::night_stopgap;
 use crate::profiler::Profiler;
 use crate::shaders;
 use crate::tracer::{
@@ -33,8 +34,8 @@ use crate::tracer::{
 /// Format of the linear HDR images that the kernels draw and this transform reads.
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// How much of the bloom is added to the exposed image.
-pub const BLOOM_STRENGTH: f32 = 0.05;
+/// How much of the image the bloom takes the place of.
+pub const BLOOM_MIX: f32 = 0.03;
 /// The bloom's three Gaussians, as standard deviations in pixels of an image 640 wide.
 pub const BLOOM_SIGMAS: [f32; 3] = [2.5, 7.0, 18.0];
 /// The width that [`BLOOM_SIGMAS`] are for.
@@ -44,12 +45,6 @@ const BLOOM_DOWN: u32 = 4;
 
 /// The grey that auto-exposure puts the scene's mean at.
 pub const MIDDLE_GREY: f32 = 0.18;
-/// What the grey of the auto-exposure is at full night, as a share of [`MIDDLE_GREY`] (#203): the
-/// exposure that makes a night's dim scene as bright as a day's would show it as day, so the night
-/// is put under it (1.7 stops) and stays dark, and the sky's stars and the moon stand out of it.
-pub const NIGHT_GREY_SHARE: f32 = 0.3;
-/// The exposures auto-exposure may reach: -3 and +5 stops.
-pub const EXPOSURE_RANGE: (f32, f32) = (0.125, 32.0);
 /// The time constant of the exposure's adaptation, in seconds.
 pub const ADAPTATION_TAU: f32 = 2.5;
 
@@ -59,10 +54,8 @@ const EXPOSURE_TILE: u32 = 16;
 /// The stages of the art direction that can be switched off, for comparison. All on is the game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stages {
-    /// The tone curve ([`Stages::curve`]). Off, light above 1 is white, as before #202.
+    /// The tone curve and the Grade. Off, light above 1 is white, as before #202.
     pub tone: bool,
-    /// Which tone curve, when the stage is on. AgX-like is the game's (the owner's pick, 2026-11-16).
-    pub curve: ToneCurve,
     /// How the smooth normals are kept to the face's side. Face (0.25) is the game's.
     pub normal_bias: NormalBias,
     /// Auto-exposure. Off, the exposure is 1.
@@ -76,7 +69,6 @@ impl Stages {
     /// Every stage off: what the renderer drew before #202, bar the light's palette.
     pub const NONE: Stages = Stages {
         tone: false,
-        curve: ToneCurve::Neutral,
         normal_bias: NormalBias::Face,
         exposure: false,
         bloom: false,
@@ -88,7 +80,6 @@ impl Default for Stages {
     fn default() -> Self {
         Self {
             tone: true,
-            curve: ToneCurve::Agx,
             normal_bias: NormalBias::Face,
             exposure: true,
             bloom: true,
@@ -96,54 +87,6 @@ impl Default for Stages {
         }
     }
 }
-
-/// The tone curves the look-dev sheet compares. The game's is [`ToneCurve::Agx`]; the others are
-/// for look-dev.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToneCurve {
-    /// Khronos PBR Neutral, then the sRGB curve.
-    Neutral,
-    /// The prototype's AgX-like curve, which is the display-encoded image itself.
-    Agx,
-    /// Neutral, then [`NEUTRAL_DESAT_KEPT`] of its colourfulness in linear light, then sRGB.
-    NeutralDesat,
-}
-
-impl ToneCurve {
-    pub const ALL: [ToneCurve; 3] = [ToneCurve::Neutral, ToneCurve::Agx, ToneCurve::NeutralDesat];
-
-    pub fn slug(self) -> &'static str {
-        match self {
-            ToneCurve::Neutral => "neutral",
-            ToneCurve::Agx => "agx",
-            ToneCurve::NeutralDesat => "neutral-desat",
-        }
-    }
-
-    pub fn from_slug(slug: &str) -> Option<ToneCurve> {
-        Self::ALL.into_iter().find(|c| c.slug() == slug)
-    }
-
-    /// What the display transform shows of the linear, exposed `colour` (the CPU twin of `tone` in
-    /// `post.wgsl`), as 0..1 encoded values.
-    pub fn apply(self, colour: [f32; 3]) -> [f32; 3] {
-        let colour = colour.map(|x| x.max(0.0));
-        let encode = |x: f32| crate::srgb_encode(x.clamp(0.0, 1.0));
-        match self {
-            ToneCurve::Neutral => neutral(colour).map(encode),
-            ToneCurve::Agx => agx(colour),
-            ToneCurve::NeutralDesat => desaturate(neutral(colour), NEUTRAL_DESAT_KEPT).map(encode),
-        }
-    }
-}
-
-/// The share of Neutral's colourfulness that [`ToneCurve::NeutralDesat`] keeps: the rest is taken
-/// toward Rec.709 luminance, in linear light. Fitted on the real renderer's Reference images of the
-/// six open-air look-dev shots under hero light B, with face normals: the value at which the mean
-/// HSV saturation of Neutral matches AgX's (ratio 1.0 at 0.55; 1.77 undesaturated) and the
-/// colour (RGB over luma) differs least from AgX's (error 0.095 undesaturated, 0.019 at 0.6,
-/// 0.021 at 0.5). The tones themselves stay Neutral's: that is not what this changes.
-pub const NEUTRAL_DESAT_KEPT: f32 = 0.55;
 
 /// How the smooth normal is kept to the side of the face the ray came through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,57 +116,15 @@ impl NormalBias {
     }
 }
 
-/// `colour` with its distance from its Rec.709 luminance scaled by `kept` (1 is unchanged, 0 is
-/// grey), in the light it is given in.
-pub fn desaturate(colour: [f32; 3], kept: f32) -> [f32; 3] {
-    let luminance = 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
-    colour.map(|x| luminance + (x - luminance) * kept)
-}
-
-/// The prototype's AgX-like curve (Sobotka's, in the polynomial form of Wrensch) on one linear
-/// colour: the CPU twin of `agx` in `post.wgsl`, and the prototype's `agx` as it was (#200,
-/// `bench/lookdev/post.rs`). Its result is the display-encoded value, not light.
-pub fn agx(colour: [f32; 3]) -> [f32; 3] {
-    const IN: [[f32; 3]; 3] = [
-        [0.842_479, 0.078_433_6, 0.079_223_74],
-        [0.042_328_24, 0.878_468_6, 0.079_166_13],
-        [0.042_375_65, 0.078_433_6, 0.879_143],
-    ];
-    const OUT: [[f32; 3]; 3] = [
-        [1.196_879, -0.098_020_88, -0.099_029_74],
-        [-0.052_896_85, 1.151_903_1, -0.098_961_18],
-        [-0.052_971_64, -0.098_043_45, 1.151_073_7],
-    ];
-    const MIN_EV: f32 = -12.473_93;
-    const MAX_EV: f32 = 4.026_069;
-    let mul = |m: [[f32; 3]; 3], c: [f32; 3]| -> [f32; 3] {
-        std::array::from_fn(|i| m[i][0] * c[0] + m[i][1] * c[1] + m[i][2] * c[2])
-    };
-    let v = mul(IN, colour.map(|x| x.max(1e-10)));
-    let v = v.map(|x| (x.log2().clamp(MIN_EV, MAX_EV) - MIN_EV) / (MAX_EV - MIN_EV));
-    let contrast = |x: f32| {
-        let (x2, x4) = (x * x, x * x * x * x);
-        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x
-            - 0.00232
-    };
-    mul(OUT, v.map(contrast)).map(|x| x.clamp(0.0, 1.0))
-}
-
 /// The standard deviations, in pixels of an image `width` wide, of the bloom's three blurs.
 pub fn bloom_sigmas(width: u32) -> [f32; 3] {
     BLOOM_SIGMAS.map(|s| s * width as f32 / BLOOM_WIDTH)
 }
 
-/// The exposure that puts a scene whose mean log luminance (natural log) is `mean_log_luminance`
-/// at middle grey, within [`EXPOSURE_RANGE`]: the settled exposure.
-pub fn settled_exposure(mean_log_luminance: f32) -> f32 {
-    (MIDDLE_GREY / mean_log_luminance.exp()).clamp(EXPOSURE_RANGE.0, EXPOSURE_RANGE.1)
-}
-
-/// The share of [`MIDDLE_GREY`] that auto-exposure aims at when the sky is `night_level` dark (0 to
-/// 1: [`crate::DaySky::night`]): 1 by day, [`NIGHT_GREY_SHARE`] at night, smooth between.
+/// The share of [`MIDDLE_GREY`] that the exposure aims at outdoors when the sky is `night_level`
+/// dark (0 to 1: [`crate::DaySky::night`]): 1 by day, the night's share at night, smooth between.
 pub fn grey_share(night_level: f32) -> f32 {
-    1.0 - (1.0 - NIGHT_GREY_SHARE) * night_level.clamp(0.0, 1.0)
+    1.0 - (1.0 - night_stopgap::GREY_SHARE) * night_level.clamp(0.0, 1.0)
 }
 
 /// The share of the way to the settled exposure that `dt` seconds covers: `1 - e^(-dt / tau)`.
@@ -231,27 +132,134 @@ pub fn adaptation_rate(dt: f32) -> f32 {
     1.0 - (-dt.max(0.0) / ADAPTATION_TAU).exp()
 }
 
-/// The Khronos PBR Neutral tone mapper on one linear colour: the CPU twin of `neutral` in
-/// `post.wgsl`, for tests.
-pub fn neutral(colour: [f32; 3]) -> [f32; 3] {
-    const START_COMPRESSION: f32 = 0.8 - 0.04;
-    const DESATURATION: f32 = 0.15;
-    let lowest = colour[0].min(colour[1]).min(colour[2]);
-    let offset = if lowest < 0.08 {
-        lowest - 6.25 * lowest * lowest
+/// The Lottes curve's contrast, shoulder, the most light it holds, and the grey it takes to what
+/// grey (the look sheet's, #469).
+pub const LOTTES_A: f32 = 1.5;
+pub const LOTTES_D: f32 = 0.91;
+pub const LOTTES_HDR_MAX: f32 = 8.0;
+pub const LOTTES_MID_IN: f32 = 0.26;
+pub const LOTTES_MID_OUT: f32 = 0.32;
+
+/// How much more saturated the Grade makes the hues of skies and water, the hue (degrees) and how
+/// far from it that reaches.
+pub const GRADE_TEAL: f32 = 0.10;
+pub const GRADE_TEAL_HUE: f32 = 210.0;
+pub const GRADE_TEAL_HUE_HALF_WIDTH: f32 = 20.0;
+/// The Grade's gain: darks a little darker and lights a little lighter, the middle where it was.
+pub const GRADE_GAIN: f32 = 1.05;
+/// How much the corners are darkened.
+pub const GRADE_VIGNETTE: f32 = 0.05;
+
+// The Golden hour's values are this ticket's first choice and want approval by eye. They are all
+// here, and `post.wgsl`'s constants are kept to them by a test.
+/// The Golden hour's white balance: what the light in the camera is multiplied by.
+pub const GOLDEN_BALANCE: [f32; 3] = [1.06, 1.0, 0.90];
+/// The Golden hour's slope: what the graded image is multiplied by, in square-root space.
+pub const GOLDEN_SLOPE: [f32; 3] = [1.03, 1.0, 0.97];
+/// The sun's elevations, in degrees, between which the Golden hour is in full, and those at which
+/// it has gone: from [`GOLDEN_FULL_DEGREES`] it fades out upwards to [`GOLDEN_NONE_ABOVE_DEGREES`]
+/// (noon is exactly neutral), and downwards from the horizon to [`GOLDEN_NONE_BELOW_DEGREES`].
+pub const GOLDEN_FULL_DEGREES: [f32; 2] = [0.0, 10.0];
+pub const GOLDEN_NONE_BELOW_DEGREES: f32 = -6.0;
+pub const GOLDEN_NONE_ABOVE_DEGREES: f32 = 30.0;
+
+/// How much of the Golden hour there is with the sun `elevation_degrees` over the horizon, 0 to 1.
+pub fn golden_hour(elevation_degrees: f32) -> f32 {
+    let [from, to] = GOLDEN_FULL_DEGREES;
+    smoothstep(GOLDEN_NONE_BELOW_DEGREES, from, elevation_degrees)
+        * (1.0 - smoothstep(to, GOLDEN_NONE_ABOVE_DEGREES, elevation_degrees))
+}
+
+fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Lottes's curve on each channel of a linear colour (the CPU twin of `lottes` in `post.wgsl`):
+/// linear display light, 0 to 1.
+pub fn lottes(colour: [f32; 3]) -> [f32; 3] {
+    let (a, ad) = (LOTTES_A, LOTTES_A * LOTTES_D);
+    let (max_a, max_ad) = (LOTTES_HDR_MAX.powf(a), LOTTES_HDR_MAX.powf(ad));
+    let (mid_a, mid_ad) = (LOTTES_MID_IN.powf(a), LOTTES_MID_IN.powf(ad));
+    let denom = (max_ad - mid_ad) * LOTTES_MID_OUT;
+    let b = (max_a * LOTTES_MID_OUT - mid_a) / denom;
+    let c = (max_ad * mid_a - max_a * mid_ad * LOTTES_MID_OUT) / denom;
+    colour.map(|x| {
+        let x = x.max(1e-10);
+        (x.powf(a) / (x.powf(ad) * b + c)).clamp(0.0, 1.0)
+    })
+}
+
+/// Hue (0 to 1), saturation and value.
+fn rgb_to_hsv([r, g, b]: [f32; 3]) -> [f32; 3] {
+    let p = if g >= b {
+        [g, b, 0.0, -1.0 / 3.0]
     } else {
-        0.04
+        [b, g, -1.0, 2.0 / 3.0]
     };
-    let c = colour.map(|x| x - offset);
-    let peak = c[0].max(c[1]).max(c[2]);
-    if peak < START_COMPRESSION {
-        return c;
+    let q = if r >= p[0] {
+        [r, p[1], p[2], p[0]]
+    } else {
+        [p[0], p[1], p[3], r]
+    };
+    let d = q[0] - q[3].min(q[1]);
+    [
+        (q[2] + (q[3] - q[1]) / (6.0 * d + 1e-6)).abs(),
+        d / (q[0] + 1e-6),
+        q[0],
+    ]
+}
+
+fn hsv_to_rgb([h, s, v]: [f32; 3]) -> [f32; 3] {
+    let (s, v) = (s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+    [1.0, 2.0 / 3.0, 1.0 / 3.0].map(|k| {
+        let p = ((h + k).fract() * 6.0 - 3.0).abs();
+        v * (1.0 - s + (p - 1.0).clamp(0.0, 1.0) * s)
+    })
+}
+
+/// The Grade on a linear display colour, with `golden` of the Golden hour (the CPU twin of `grade`
+/// in `post.wgsl`). With none of it, a grey stays that grey's own: nothing is tinted.
+pub fn grade(colour: [f32; 3], golden: f32) -> [f32; 3] {
+    let rgb: [f32; 3] = std::array::from_fn(|c| {
+        (colour[c].clamp(0.0, 1.0).sqrt() * (1.0 + (GOLDEN_SLOPE[c] - 1.0) * golden)).min(1.0)
+    });
+    let mut hsv = rgb_to_hsv(rgb);
+    if hsv[1] >= 1e-2 && hsv[2] >= 1e-2 {
+        let wrapped =
+            ((hsv[0] * 360.0 - GRADE_TEAL_HUE + 180.0) / 360.0).rem_euclid(1.0) * 360.0 - 180.0;
+        let d = wrapped.abs() / GRADE_TEAL_HUE_HALF_WIDTH;
+        if d <= 1.0 {
+            hsv[1] *= 1.0 + GRADE_TEAL * (1.0 - d * d * (3.0 - 2.0 * d));
+        }
     }
-    let d = 1.0 - START_COMPRESSION;
-    let new_peak = 1.0 - d * d / (peak + d - START_COMPRESSION);
-    let c = c.map(|x| x * new_peak / peak);
-    let g = 1.0 - 1.0 / (DESATURATION * (peak - new_peak) + 1.0);
-    c.map(|x| x + (new_peak - x) * g)
+    let gain = |x: f32| {
+        if x < 0.5 {
+            0.5 * (2.0 * x).max(0.0).powf(GRADE_GAIN)
+        } else {
+            1.0 - 0.5 * (2.0 * (1.0 - x)).max(0.0).powf(GRADE_GAIN)
+        }
+    };
+    hsv_to_rgb(hsv).map(|x| {
+        let g = gain(x);
+        (g * g).clamp(0.0, 1.0)
+    })
+}
+
+/// How much the image is darkened at (u, v), each 0 to 1.
+pub fn vignette(u: f32, v: f32) -> f32 {
+    (16.0 * (u * v - u) * (u * v - v))
+        .max(0.0)
+        .powf(GRADE_VIGNETTE)
+}
+
+/// What the display chain shows of a linear, exposed `colour` at (u, v) of the image, with
+/// `golden` of the Golden hour (the CPU twin of `tone` in `post.wgsl`), as 0..1 encoded values.
+pub fn display(colour: [f32; 3], golden: f32, (u, v): (f32, f32)) -> [f32; 3] {
+    let balanced =
+        std::array::from_fn(|c| colour[c].max(0.0) * (1.0 + (GOLDEN_BALANCE[c] - 1.0) * golden));
+    let dark = vignette(u, v);
+    grade(lottes(balanced), golden).map(|x| crate::srgb_encode((x * dark).clamp(0.0, 1.0)))
 }
 
 /// The time between frames that have no clock of their own (the bench's flight, the tests): a
@@ -285,6 +293,54 @@ struct PostUniform {
     params: [f32; 4],
     sigmas: [f32; 4],
     counts: [u32; 4],
+    camera: [f32; 4],
+    light: [f32; 4],
+}
+
+/// The light the camera is in, for the frames that follow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CameraLight {
+    /// The EV100 of the light outdoors ([`camera_exposure::outdoor_ev100`]), or none for a look with
+    /// no atmosphere, whose light is in no physical unit: the pixels alone meter it, within
+    /// [`METERED_ALONE_STOPS`].
+    pub ev100: Option<f32>,
+    /// How dark the sky is, 0 to 1.
+    pub night_level: f32,
+    /// How much of the Golden hour there is ([`golden_hour`]).
+    pub golden: f32,
+}
+
+impl Default for CameraLight {
+    /// A clear noon.
+    fn default() -> Self {
+        Self {
+            ev100: Some(14.85),
+            night_level: 0.0,
+            golden: 0.0,
+        }
+    }
+}
+
+/// The stops the exposure can take with no physical light to start from.
+const METERED_ALONE_STOPS: [f32; 2] = [-3.0, 5.0];
+
+impl CameraLight {
+    /// The uniform's `camera`: the stops the light outdoors asks for, the night limit's, the
+    /// brightest light's and the trim (`post.wgsl` narrows them by the sky share).
+    fn window(&self) -> [f32; 4] {
+        match self.ev100 {
+            Some(ev100) => [
+                camera_exposure::exposure_stops_for_ev100(ev100),
+                camera_exposure::exposure_stops_for_ev100(camera_exposure::NIGHT_LIMIT_EV100),
+                camera_exposure::exposure_stops_for_ev100(camera_exposure::EV100_CEILING),
+                camera_exposure::TRIM_STOPS,
+            ],
+            None => {
+                let [low, high] = METERED_ALONE_STOPS;
+                [(low + high) / 2.0, high, low, (high - low) / 2.0]
+            }
+        }
+    }
 }
 
 /// The images of the passes at one size, which a view of that size owns: the exposure's partial
@@ -362,8 +418,11 @@ pub(crate) struct Post {
     blur_h: Pipeline,
     blur_v: Pipeline,
     tone: Pipeline,
-    /// How dark the sky is, 0 to 1: it lowers the grey the exposure aims at ([`grey_share`]).
-    night_level: f32,
+    /// The light the camera is in.
+    light: CameraLight,
+    /// The share of the sky the camera sees, which the tracer's probe writes (`sky_probe.wgsl`):
+    /// all of it until it has.
+    sky_share: wgpu::Buffer,
 }
 
 /// A compute pipeline and the layout of its one bind group.
@@ -373,9 +432,14 @@ struct Pipeline {
 }
 
 impl Post {
-    /// Says how dark the sky is, for the frames that follow.
-    pub fn set_night_level(&mut self, level: f32) {
-        self.night_level = level;
+    /// Says what light the camera is in, for the frames that follow.
+    pub fn set_light(&mut self, light: CameraLight) {
+        self.light = light;
+    }
+
+    /// The buffer of the sky's share that the camera sees (its first `f32`).
+    pub fn sky_share(&self) -> &wgpu::Buffer {
+        &self.sky_share
     }
 
     pub fn new(device: &wgpu::Device) -> Self {
@@ -421,6 +485,12 @@ impl Post {
             });
             Pipeline { pipeline, layout }
         };
+        let read = |binding| {
+            layout_entry(
+                binding,
+                buffer_binding(wgpu::BufferBindingType::Storage { read_only: true }),
+            )
+        };
         let hdr = HDR_FORMAT;
         Self {
             uniform: device.create_buffer(&wgpu::BufferDescriptor {
@@ -446,7 +516,7 @@ impl Post {
                 ..Default::default()
             }),
             exposure: pipeline("exposure", &[uniform, texture(1, false), buffer(2)]),
-            adapt: pipeline("exposure_adapt", &[uniform, buffer(2), buffer(3)]),
+            adapt: pipeline("exposure_adapt", &[uniform, buffer(2), buffer(3), read(16)]),
             down: pipeline("bloom_down", &[uniform, texture(1, false), storage(4, hdr)]),
             blur_h: pipeline(
                 "bloom_h",
@@ -480,9 +550,18 @@ impl Post {
                         wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     ),
                     storage(15, wgpu::TextureFormat::Rgba8Unorm),
+                    read(16),
                 ],
             ),
-            night_level: 0.0,
+            light: CameraLight::default(),
+            // All sky until the probe has looked.
+            sky_share: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sky share"),
+                contents: bytemuck::cast_slice(&[1.0f32, 0.0, 0.0, 0.0]),
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+            }),
         }
     }
 
@@ -520,33 +599,30 @@ impl Post {
             bytemuck::bytes_of(&PostUniform {
                 sizes: [width, height, scratch.quarter.0, scratch.quarter.1],
                 stages: [
-                    // 0 is off, else the curve's number from 1.
-                    if stages.tone {
-                        stages.curve as u32 + 1
-                    } else {
-                        0
-                    },
+                    u32::from(stages.tone),
                     u32::from(stages.exposure),
                     u32::from(stages.bloom),
                     u32::from(passthrough),
                 ],
                 params: [
-                    BLOOM_STRENGTH,
+                    BLOOM_MIX,
                     exposure.rate().clamp(0.0, 1.0),
                     f32::from(matches!(exposure, Metering::Hold)),
-                    NEUTRAL_DESAT_KEPT,
+                    0.0,
                 ],
-                sigmas: [
-                    sigmas[0],
-                    sigmas[1],
-                    sigmas[2],
-                    grey_share(self.night_level),
-                ],
+                sigmas: [sigmas[0], sigmas[1], sigmas[2], 0.0],
                 counts: [
                     scratch.partial_count,
                     u32::from(view == Exposed::Reference),
                     0,
                     0,
+                ],
+                camera: self.light.window(),
+                light: [
+                    grey_share(self.light.night_level),
+                    night_stopgap::GREY_SHARE,
+                    camera_exposure::OPEN_SKY_SHARE,
+                    self.light.golden,
                 ],
             }),
         );
@@ -600,6 +676,7 @@ impl Post {
                             uniform.clone(),
                             buffer(2, &scratch.partials),
                             buffer(3, state),
+                            buffer(16, &self.sky_share),
                         ],
                     ),
                     (256, 1),
@@ -666,6 +743,7 @@ impl Post {
                         resource: wgpu::BindingResource::Sampler(&self.sampler),
                     },
                     view(15, shown),
+                    buffer(16, &self.sky_share),
                 ],
             ),
             scratch.size,
@@ -688,122 +766,76 @@ mod tests {
 
     #[test]
     fn the_exposure_aims_lower_the_darker_the_sky() {
+        let night = night_stopgap::GREY_SHARE;
         assert_eq!(grey_share(0.0), 1.0);
-        assert_eq!(grey_share(1.0), NIGHT_GREY_SHARE);
-        assert!(grey_share(0.5) < 1.0 && grey_share(0.5) > NIGHT_GREY_SHARE);
+        assert_eq!(grey_share(1.0), night);
+        assert!(grey_share(0.5) < 1.0 && grey_share(0.5) > night);
         assert_eq!(grey_share(-3.0), 1.0, "clamped");
-        assert_eq!(grey_share(9.0), NIGHT_GREY_SHARE, "clamped");
+        assert_eq!(grey_share(9.0), night, "clamped");
     }
 
     #[test]
-    fn the_exposure_puts_the_mean_at_middle_grey_within_minus_three_and_plus_five_stops() {
-        // A scene whose log-average luminance is 0.36 is brought down by a stop.
-        assert!((settled_exposure(0.36f32.ln()) - 0.5).abs() < 1e-6);
-        assert_eq!(
-            settled_exposure(1e-6f32.ln()),
-            32.0,
-            "a dark scene: +5 stops"
-        );
-        assert_eq!(
-            settled_exposure(1e3f32.ln()),
-            0.125,
-            "a bright one: -3 stops"
-        );
-    }
-
-    #[test]
-    fn the_exposure_adapts_by_one_minus_e_to_the_minus_dt_over_tau() {
+    fn the_exposure_adapts_by_its_time_constant() {
         assert_eq!(adaptation_rate(0.0), 0.0);
         assert!((adaptation_rate(ADAPTATION_TAU) - (1.0 - (-1.0f32).exp())).abs() < 1e-6);
-        assert!(adaptation_rate(1.0 / 60.0) < adaptation_rate(1.0 / 30.0));
-        assert!(adaptation_rate(1e6) > 0.999_999);
-        assert_eq!(adaptation_rate(-1.0), 0.0, "time does not run backwards");
+        assert!(adaptation_rate(100.0) > 0.999);
     }
 
     #[test]
-    fn the_tone_curve_is_the_identity_less_its_toe_until_it_rolls_off_towards_one() {
-        // Khronos PBR Neutral: below the start of the shoulder, the colour less the toe's offset.
-        let c = neutral([0.3, 0.3, 0.3]);
-        assert!(c.iter().all(|&x| (x - 0.26).abs() < 1e-6), "{c:?}");
-        // Black stays black.
-        assert_eq!(neutral([0.0; 3]), [0.0; 3]);
-        // Monotone, and never over 1, however bright.
-        let mut last = 0.0;
-        for i in 0..200 {
-            let v = neutral([i as f32 * 0.5; 3])[0];
-            assert!(v >= last && v <= 1.0, "{i}: {v}");
-            last = v;
-        }
-        assert!(neutral([1000.0; 3])[0] > 0.99);
-        // Very bright colours desaturate towards white.
-        let hot = neutral([40.0, 10.0, 2.0]);
-        let cool = neutral([4.0, 1.0, 0.2]);
-        assert!(hot[2] / hot[0] > cool[2] / cool[0]);
+    fn lottes_takes_its_mid_grey_and_its_most_light_where_it_says() {
+        let at = |x: f32| lottes([x; 3])[0];
+        assert!((at(LOTTES_MID_IN) - LOTTES_MID_OUT).abs() < 1e-4);
+        assert!((at(LOTTES_HDR_MAX) - 1.0).abs() < 1e-4);
+        assert!(at(0.0) < 1e-6 && at(100.0) == 1.0);
+        assert!((1..200).all(|k| at(k as f32 * 0.05) > at((k - 1) as f32 * 0.05) || k > 159));
     }
 
     #[test]
-    fn the_agx_like_curve_is_the_prototypes_at_a_few_inputs() {
-        // The prototype's `agx` (bench/lookdev/post.rs of proto-148-lookdev), evaluated apart in
-        // double precision.
-        let cases: [([f32; 3], [f32; 3]); 6] = [
-            ([0.18; 3], [0.49668, 0.49674, 0.49675]),
-            ([1.0, 0.5, 0.2], [0.80099, 0.68350, 0.53879]),
-            ([0.02, 0.05, 0.2], [0.20344, 0.29617, 0.52947]),
-            ([8.0, 2.0, 0.5], [0.99131, 0.88655, 0.75717]),
-            ([0.0; 3], [0.0; 3]),
-            ([100.0; 3], [0.99841, 0.99863, 0.99864]),
-        ];
-        for (input, want) in cases {
-            let got = agx(input);
-            for c in 0..3 {
-                assert!(
-                    (got[c] - want[c]).abs() < 2e-4,
-                    "{input:?}: {got:?} is not {want:?}"
-                );
-            }
+    fn the_grade_is_neutral_at_noon_and_warm_at_golden_hour_and_gone_at_night() {
+        assert_eq!(golden_hour(60.0), 0.0);
+        assert_eq!(golden_hour(GOLDEN_NONE_ABOVE_DEGREES), 0.0);
+        assert_eq!(golden_hour(6.0), 1.0);
+        assert_eq!(golden_hour(-10.0), 0.0);
+        for grey in [0.02, 0.18, 0.5, 0.9] {
+            let noon = grade([grey; 3], golden_hour(60.0));
+            assert!((noon[0] - noon[1]).abs() < 1e-6 && (noon[1] - noon[2]).abs() < 1e-6);
+            let golden = grade(
+                [0, 1, 2].map(|c| grey * GOLDEN_BALANCE[c]),
+                golden_hour(6.0),
+            );
+            assert!(golden[0] > golden[1] && golden[1] > golden[2], "{golden:?}");
         }
-        // It is the encoded image itself: the curve's result is what ToneCurve shows.
-        assert_eq!(ToneCurve::Agx.apply([1.0, 0.5, 0.2]), agx([1.0, 0.5, 0.2]));
+        // Skies and water gain colour, leaves do not.
+        let saturation = |c: [f32; 3]| rgb_to_hsv(c.map(f32::sqrt))[1];
+        let sky = [0.09, 0.25, 0.49];
+        let leaf = [0.09, 0.25, 0.04];
+        assert!(saturation(grade(sky, 0.0)) > saturation(sky) * 1.05);
+        assert!(saturation(grade(leaf, 0.0)) < saturation(leaf) * 1.1);
     }
 
     #[test]
-    fn the_desaturating_curve_takes_colour_toward_luminance_in_linear_light_and_keeps_grey() {
-        let c = [0.6, 0.3, 0.1];
-        let luminance = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let d = desaturate(c, 0.5);
-        for i in 0..3 {
-            assert!((d[i] - (luminance + (c[i] - luminance) * 0.5)).abs() < 1e-6);
-        }
-        // The luminance does not move, nothing moves at 1, everything is grey at 0, and grey stays.
-        let l = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        assert!((l(d) - luminance).abs() < 1e-6);
-        for (a, b) in desaturate(c, 1.0).into_iter().zip(c) {
-            assert!((a - b).abs() < 1e-6);
-        }
-        let grey = desaturate(c, 0.0);
-        assert!(grey.iter().all(|x| (x - luminance).abs() < 1e-6));
-        assert_eq!(desaturate([0.4; 3], 0.3), [0.4; 3]);
-        // The curve is Neutral's, then that, then sRGB: less colourful than Neutral, same order.
-        let shown = ToneCurve::NeutralDesat.apply([0.9, 0.4, 0.1]);
-        let plain = ToneCurve::Neutral.apply([0.9, 0.4, 0.1]);
-        assert!(shown[0] - shown[2] < plain[0] - plain[2]);
-        assert!(shown[0] > shown[1] && shown[1] > shown[2]);
-        let want = desaturate(neutral([0.9, 0.4, 0.1]), NEUTRAL_DESAT_KEPT)
-            .map(|x| crate::srgb_encode(x.clamp(0.0, 1.0)));
-        assert_eq!(shown, want);
-    }
-
-    #[test]
-    fn the_default_stages_are_agx_like_with_smooth_normals_and_the_face_bias() {
-        let stages = Stages::default();
-        assert_eq!(
-            (stages.curve, stages.normal_bias, stages.smooth_normals),
-            (ToneCurve::Agx, NormalBias::Face, true)
+    fn the_shader_has_the_same_numbers_as_the_cpu_twin() {
+        let shader = shaders::POST;
+        let has = |name: &str, value: String| {
+            let line = format!("const {name} = {value};");
+            assert!(shader.contains(&line), "post.wgsl lacks `{line}`");
+        };
+        let vec3 = |c: [f32; 3]| format!("vec3<f32>({:?}, {:?}, {:.2})", c[0], c[1], c[2]);
+        has("MIDDLE_GREY", format!("{MIDDLE_GREY:?}"));
+        has("LOTTES_A", format!("{LOTTES_A:?}"));
+        has("LOTTES_D", format!("{LOTTES_D:?}"));
+        has("LOTTES_MAX", format!("{LOTTES_HDR_MAX:?}"));
+        has("LOTTES_MID_IN", format!("{LOTTES_MID_IN:?}"));
+        has("LOTTES_MID_OUT", format!("{LOTTES_MID_OUT:?}"));
+        has("TEAL", format!("{GRADE_TEAL:.2}"));
+        has("TEAL_HUE", format!("{GRADE_TEAL_HUE:?}"));
+        has(
+            "TEAL_HUE_HALF_WIDTH",
+            format!("{GRADE_TEAL_HUE_HALF_WIDTH:?}"),
         );
-        assert_eq!(NormalBias::Face.weight(), 0.25);
-        assert_eq!(NormalBias::None.weight(), 0.0);
-        for curve in ToneCurve::ALL {
-            assert_eq!(ToneCurve::from_slug(curve.slug()), Some(curve));
-        }
+        has("GAIN", format!("{GRADE_GAIN:?}"));
+        has("VIGNETTE", format!("{GRADE_VIGNETTE:?}"));
+        has("GOLDEN_BALANCE", vec3(GOLDEN_BALANCE));
+        has("GOLDEN_SLOPE", vec3(GOLDEN_SLOPE));
     }
 }

@@ -21,6 +21,7 @@ pub mod accumulation;
 pub mod atmosphere;
 pub mod batch;
 pub mod camera;
+pub mod camera_exposure;
 pub mod cloud_cache;
 pub mod cloud_control;
 pub mod cloud_shadow;
@@ -73,7 +74,7 @@ pub use offscreen::{
     BACKEND_VARIABLE, DrawTimes, FrameDrawn, GpuInfo, GpuPasses, Image, Offscreen, UpdateTimes,
 };
 pub use paging::ScenePaging;
-pub use post::{NormalBias, Stages, ToneCurve};
+pub use post::{NormalBias, Stages};
 pub use profiler::Profiler;
 pub use scene::{
     Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneMemory, SceneUpdate,

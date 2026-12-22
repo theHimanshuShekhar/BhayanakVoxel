@@ -1,13 +1,13 @@
 //! `client lookdev --out DIR`: renders the eight look-dev shots (#148) with the real pipeline, as
 //! the game draws them: the default Look. For each shot, a Primary image at the
 //! game's settings (with the sun's shadows, #52: one frame, and the same view settled over frames of
-//! a still camera), a **combination sheet** of Reference images (the tone curves against the
-//! smooth-normal settings, for the owner to pick from, #202), and for the dark descent a Primary
+//! a still camera), a **combination sheet** of Reference images (the smooth-normal settings, to
+//! pick from, #202), and for the dark descent a Primary
 //! frame sequence on a 60 Hz clock, so that the exposure's adaptation (tau 2.5 s) shows. Written
 //! as PNGs, a folder for each shot, and an `index.html` contact sheet.
 //!
 //! The Reference image is accumulated once for each normal setting (the normals change what is
-//! lit), and shown through each tone curve, which only changes how the mean is shown.
+//! lit), and shown through the game's one tone curve and Grade (#486).
 //!
 //! The scene of a shot is set up as the prototype's was (`proto-148-lookdev`): the level 0 ring
 //! round the place, the Guard, the hand-placed stamps ([`stamps`]), and every brick the bands ask
@@ -26,7 +26,7 @@ use render::LocalFrame;
 use render::daylight::{PINNED_DATE, SkyFit, YEAR_DAYS};
 use render::lod::Bands;
 use render::sun::DEFAULT_ANGULAR_RADIUS;
-use render::{Camera, DaySky, Look, NormalBias, Offscreen, Resolution, Stages, Sun, ToneCurve};
+use render::{Camera, DaySky, Look, NormalBias, Offscreen, Resolution, Stages, Sun};
 
 use super::stamps;
 use super::{Hue, Place, SHOTS, Shot, Stamp};
@@ -133,9 +133,6 @@ enum Normals {
 }
 
 const NORMALS: [Normals; 3] = [Normals::Faces, Normals::Biased, Normals::Smooth];
-/// The tone curves of the sheet, AgX-like first: the curve of the frames the owner liked.
-const CURVES: [ToneCurve; 3] = [ToneCurve::Agx, ToneCurve::Neutral, ToneCurve::NeutralDesat];
-
 impl Normals {
     fn slug(self) -> &'static str {
         match self {
@@ -153,10 +150,9 @@ impl Normals {
         }
     }
 
-    /// Every stage on, with this normal setting and `curve`.
-    fn stages(self, curve: ToneCurve) -> Stages {
+    /// Every stage on, with this normal setting.
+    fn stages(self) -> Stages {
         Stages {
-            curve,
             smooth_normals: self != Normals::Faces,
             normal_bias: if self == Normals::Smooth {
                 NormalBias::None
@@ -165,17 +161,6 @@ impl Normals {
             },
             ..Stages::default()
         }
-    }
-}
-
-fn curve_label(curve: ToneCurve) -> String {
-    match curve {
-        ToneCurve::Agx => "AgX-like".to_string(),
-        ToneCurve::Neutral => "Neutral".to_string(),
-        ToneCurve::NeutralDesat => format!(
-            "Neutral, desaturated (keeps {:.0}% of the colour)",
-            render::post::NEUTRAL_DESAT_KEPT * 100.0
-        ),
     }
 }
 
@@ -593,19 +578,16 @@ fn slug(name: &str) -> String {
 }
 
 /// The columns of the combination sheet, left to right (after the shot's name): the old frame if
-/// there is one, the nine Reference combinations, the Primary still.
+/// there is one, the three Reference combinations, the Primary still.
 fn columns() -> Vec<String> {
-    let mut columns = Vec::new();
-    for normals in NORMALS {
-        for curve in CURVES {
-            let mut label = format!("{} + {}", curve_label(curve), normals.label());
-            if normals == Normals::Faces && curve == CURVES[0] {
-                label.push_str("<br><b>as the #148 hero B frames</b>");
-            }
-            columns.push(label);
+    let column = |normals: Normals| {
+        let mut label = normals.label().to_string();
+        if normals == Normals::Faces {
+            label.push_str("<br><b>face normals, as the #148 hero B frames</b>");
         }
-    }
-    columns
+        label
+    };
+    NORMALS.into_iter().map(column).collect()
 }
 
 fn write_sheet(
@@ -631,12 +613,11 @@ fn write_sheet(
         html,
         "<h1>Look-dev combinations (#202), by the renderer's own pipeline</h1>\
          <p class=d>Rendered at {w}&times;{h}: hero light B, the sun {SUN_FROM_FORWARD}&deg; from each shot's forward \
-         ({SUN_ELEVATION}&deg; up, radius 0.03), auto-exposure and bloom on. Each row is a shot; the nine Reference images \
-         are three tone curves (the prototype's AgX-like, Khronos Neutral, and Neutral with its colour reduced in linear \
-         light) against three normal settings (face normals, as the prototype's hero frames; smooth normals with the game's \
-         0.25 face bias; smooth normals with none). A Reference image takes {} samples a pixel ({}&times; that in the \
-         caves), accumulated once for each normal setting and shown through each curve. The last column is Primary at the \
-         game's settings (AgX-like, smooth normals with the bias), one frame, exposure settled at once, with the sun's \
+         ({SUN_ELEVATION}&deg; up, radius 0.03), auto-exposure and bloom on. Each row is a shot; the three Reference images \
+         are three normal settings (face normals, as the prototype's hero frames; smooth normals with the game's \
+         0.25 face bias; smooth normals with none) through the game's tone curve and Grade. A Reference image takes {} samples a pixel ({}&times; that in the \
+         caves), accumulated once for each normal setting. The last column is Primary at the \
+         game's settings (smooth normals with the bias), one frame, exposure settled at once, with the sun's \
          shadows (two shadow rays a pixel, each towards a point of the sun's disc, #52), so its penumbra is noisy; the one after \
          it is the same view after {} frames of a still camera, as the window shows a view that has stopped, \
          with the upscaler's history having smoothed that noise. Took {:.0} s.{}</p>",
@@ -659,7 +640,7 @@ fn write_sheet(
         let _ = write!(html, "<th>{column}</th>");
     }
     html.push_str("<th>Primary, the game's settings, one frame</th><th>Primary, settled</th></tr>");
-    let width = 1 + usize::from(compare) + NORMALS.len() * CURVES.len() + 2;
+    let width = 1 + usize::from(compare) + NORMALS.len() + 2;
     for section in sections {
         let _ = write!(
             html,
@@ -981,7 +962,7 @@ fn write_gi_sheet(
     let _ = write!(
         html,
         "<h1>Look-dev: GI and emissive Voxels (#54)</h1>\
-         <p class=d>Rendered at {w}&times;{h} at the game's settings (AgX-like, smooth normals with the face bias, \
+         <p class=d>Rendered at {w}&times;{h} at the game's settings (smooth normals with the face bias, \
          auto-exposure and bloom, the game's look). Left to right: the Reference ({} samples a \
          pixel, {}&times; that in the caves), Primary as it was before the radiance cache (a flat ambient of 0.25 of \
          the surface's colour), and Primary with the cache's GI, both after {} frames of a still camera as the \
@@ -1032,7 +1013,7 @@ const VERSUS: [(&str, &str, Look); 2] = [
     ("atmosphere", "the game's atmosphere", Look::PHYSICAL),
 ];
 
-/// The shot at the game's settings (AgX-like, smooth normals with the face bias, auto-exposure and
+/// The shot at the game's settings (smooth normals with the face bias, auto-exposure and
 /// bloom) under each of [`VERSUS`]: the Reference image, then Primary settled (the window's view
 /// of a camera that has stopped). The sun, the camera and everything but the look are the same.
 fn versus(
@@ -1287,7 +1268,7 @@ fn write_atmosphere_sheet(
         html,
         "<h1>The atmosphere against today's gradient (#53)</h1>\
          <p class=d>Rendered at {w}&times;{h} by the renderer's own pipeline: the game's look, the sun {SUN_FROM_FORWARD}&deg; \
-         from each shot's forward ({SUN_ELEVATION}&deg; up), the game's settings (AgX-like, smooth normals with the face \
+         from each shot's forward ({SUN_ELEVATION}&deg; up), the game's settings (smooth normals with the face \
          bias, auto-exposure and bloom). Each row is a shot. The first two columns are the Reference view ({} samples a \
          pixel, {}&times; in the caves) under the old gradient sky and 1/300 per metre haze, then under the game's atmosphere; the \
          last two are Primary, settled after {} frames of a still camera, under each. Only the look changes between a \
@@ -1418,8 +1399,7 @@ fn primary_still(
     Ok(())
 }
 
-/// The shot's Reference image under every combination of normals and tone curve: one
-/// accumulation for each normal setting, shown through each curve. The old frame of the shot
+/// The shot's Reference image under every normal setting. The old frame of the shot
 /// (`--compare`) goes in first, if the folder has it.
 fn combinations(
     gpu: &mut Offscreen,
@@ -1450,23 +1430,15 @@ fn combinations(
     };
     for normals in NORMALS {
         let t = Instant::now();
-        gpu.set_stages(normals.stages(CURVES[0]));
+        gpu.set_stages(normals.stages());
         // The accumulation starts over here: the normals are part of what is lit.
-        let mut image = gpu.render_reference(&camera, spp);
-        for (n, curve) in CURVES.into_iter().enumerate() {
-            if n > 0 {
-                gpu.set_stages(normals.stages(curve));
-                image = gpu
-                    .reshow_reference()
-                    .expect("the accumulation has its samples");
-            }
-            let file = format!("{dir}/reference-{}-{}.png", curve.slug(), normals.slug());
-            write_png(&options.out.join(&file), &image)?;
-            section.combinations.push(Figure {
-                path: file,
-                label: String::new(),
-            });
-        }
+        let image = gpu.render_reference(&camera, spp);
+        let file = format!("{dir}/reference-{}.png", normals.slug());
+        write_png(&options.out.join(&file), &image)?;
+        section.combinations.push(Figure {
+            path: file,
+            label: String::new(),
+        });
         eprintln!("    {}: {:.0} s", normals.slug(), t.elapsed().as_secs_f64());
     }
     Ok(())
@@ -1765,7 +1737,7 @@ mod tests {
     /// The shot list's places are those of the home 100 km Planet, which a test does not build (25 s):
     /// the smoke test draws them on the test Planet, where they are empty space, which is enough
     /// to run every step. What it holds is that every file the sheet names is a PNG of the size
-    /// asked for, in a folder for each shot, nine Reference combinations and a Primary for each,
+    /// asked for, in a folder for each shot, three Reference combinations and a Primary for each,
     /// the descent's frames, and the old sheet's frame (`--compare`) where the folder has one.
     #[test]
     fn a_short_run_writes_a_folder_for_each_shot_and_a_sheet_that_names_every_image() {
@@ -1796,9 +1768,9 @@ mod tests {
             .skip(1)
             .map(|s| s.split('"').next().unwrap())
             .collect();
-        // Two shots, nine combinations and two Primary stills each, the descent's three frames, and the
+        // Two shots, three combinations and two Primary stills each, the descent's three frames, and the
         // one old frame.
-        assert_eq!(images.len(), 2 * (9 + 2) + 3 + 1, "{images:?}");
+        assert_eq!(images.len(), 2 * (3 + 2) + 3 + 1, "{images:?}");
         for image in &images {
             let bytes = std::fs::read(new.join(image)).unwrap();
             let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -1806,11 +1778,8 @@ mod tests {
             let info = reader.info();
             assert_eq!((info.width, info.height), (64, 36), "{image}");
         }
-        // The first combination is AgX-like with face normals, the frames the owner liked.
-        let first = format!(
-            "00-forest-floor/reference-agx-{}.png",
-            Normals::Faces.slug()
-        );
+        // The first combination is the face normals, the frames the owner liked.
+        let first = format!("00-forest-floor/reference-{}.png", Normals::Faces.slug());
         assert!(images.contains(&first.as_str()), "{images:?}");
         assert!(images.contains(&"00-forest-floor/old-hero-b.png"));
         assert!(html.contains("as the #148 hero B frames"));
@@ -1884,13 +1853,11 @@ mod tests {
     }
 
     #[test]
-    fn the_combinations_are_three_curves_against_three_normal_settings() {
-        assert_eq!(columns().len(), 9);
-        let game = Normals::Biased.stages(ToneCurve::Agx);
-        assert_eq!(game, Stages::default());
-        let faces = Normals::Faces.stages(ToneCurve::Agx);
-        assert!(!faces.smooth_normals && faces.curve == ToneCurve::Agx);
-        let smooth = Normals::Smooth.stages(ToneCurve::Agx);
+    fn the_combinations_are_the_three_normal_settings() {
+        assert_eq!(columns().len(), 3);
+        assert_eq!(Normals::Biased.stages(), Stages::default());
+        assert!(!Normals::Faces.stages().smooth_normals);
+        let smooth = Normals::Smooth.stages();
         assert!(smooth.smooth_normals && smooth.normal_bias == NormalBias::None);
     }
 }
