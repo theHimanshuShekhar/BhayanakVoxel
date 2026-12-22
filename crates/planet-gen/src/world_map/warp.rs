@@ -23,12 +23,9 @@ use brick_store::VOXELS_PER_METRE;
 enum BoxMode {
     /// The tightest: every lattice point of a small box.
     Exact,
-    /// Each octave's own range over the box ([`Warp::octave_range`]): cheap and valid.
+    /// Octaves with one cell over the box at its corners, the rest by the grid: cheap and valid.
     Quick,
 }
-
-/// The most lattice cells along an axis that [`Warp::octave_range`] reads; past it, the amplitude.
-const RANGE_CELLS: usize = 3;
 
 /// The last box [`Warp::warped_box`] worked out on this thread: a brick's height bounds and
 /// its channels ask for the same box one after the other.
@@ -449,8 +446,8 @@ impl Warp {
     }
 
     /// [`Warp::warped_box`] for a bound that only has to hold (not to find texels with), with a
-    /// thread's last-box cache of its own, and without reading the lattice points of a small box:
-    /// each octave is bounded by its own range over the box.
+    /// thread's last-box cache of its own, and without reading the lattice points of a small box: each
+    /// octave with one cell over the box is bounded at the box's corners, the rest by the grid.
     pub(crate) fn warped_box_quick(
         &self,
         unit_low: [f64; 3],
@@ -495,27 +492,12 @@ impl Warp {
             return (unit_low, unit_high);
         }
         let active = &active_buf[..n_active];
-        // A pruning bound takes each octave's own range over the box, cells crossed or not: no
-        // grid, and no lattice points.
-        if !exact {
-            let (mut least, mut most) = ([0.0f64; 3], [0.0f64; 3]);
-            for &(k, cell, amplitude) in active {
-                let (low, high) = self.octave_range(k, cell, amplitude, &lo, &hi);
-                for a in 0..3 {
-                    least[a] += low[a];
-                    most[a] += high[a];
-                }
-            }
-            let raw_low = std::array::from_fn(|a| unit_low[a] + least[a] * self.inv_radius);
-            let raw_high = std::array::from_fn(|a| unit_high[a] + most[a] * self.inv_radius);
-            return Self::normalized_box(raw_low, raw_high);
-        }
         let count = (0..3).fold(1i64, |n, a| {
             n.saturating_mul(i64::from(hi[a]) - i64::from(lo[a]) + 1)
         });
         // A small box reads every lattice point it touches: the tightest bound, which the
         // bricks near the ground rest on.
-        if count <= 1024 && (0..3).all(|a| hi[a] - lo[a] <= 11) {
+        if exact && count <= 1024 && (0..3).all(|a| hi[a] - lo[a] <= 11) {
             return self.warped_box_exact(unit_low, unit_high, &lo, &hi, active);
         }
         // The octaves with one cell over the whole box are bounded at its corners, exactly; the
@@ -703,12 +685,10 @@ impl Warp {
         (low, high)
     }
 
-    /// The least and the greatest of octave `k` (a lattice `cell`, `amplitude` metres) of each of
-    /// the three parts over the lattice points from `lo` to `hi`: exact. In one lattice cell the
-    /// noise is linear in each axis' faded fraction alone, and the fade is monotone, so over a box
-    /// cut at the lattice planes it has its extremes at the corners of the pieces; only those are
-    /// read. A box over more than [`RANGE_CELLS`] cells along an axis is bounded by the
-    /// amplitude.
+    /// The least and the greatest displacement (in metres, before the division by the radius) of
+    /// the octave `k` over the lattice points `lo..=hi`, when they are all in one cell of it:
+    /// the value noise is trilinear in the fades of the coordinates, so over a box its extremes
+    /// are at the box's eight corners, and no Lipschitz slack is needed.
     fn octave_range(
         &self,
         k: usize,
@@ -718,75 +698,34 @@ impl Warp {
         hi: &[i32; 3],
     ) -> ([f64; 3], [f64; 3]) {
         let shift = cell.trailing_zeros();
-        let first = lo.map(|p| p >> shift);
-        let cells: [usize; 3] = std::array::from_fn(|a| ((hi[a] >> shift) - first[a] + 1) as usize);
-        if cells.iter().any(|&n| n > RANGE_CELLS) {
-            return ([-amplitude; 3], [amplitude; 3]);
-        }
-        // Each axis' cuts: the box's ends and the lattice planes between them, each as the lattice
-        // step it is past and the faded fraction after that step.
         let inv_cell = 1.0 / f64::from(cell);
         let fade = |p: i32| {
             let t = f64::from(p & (cell - 1)) * inv_cell;
             t * t * (3.0 - 2.0 * t)
         };
-        let mut cuts = [[(0usize, 0.0f64); RANGE_CELLS + 1]; 3];
-        let mut count = [0usize; 3];
-        for a in 0..3 {
-            cuts[a][0] = (0, fade(lo[a]));
-            for (i, cut) in cuts[a].iter_mut().enumerate().take(cells[a]).skip(1) {
-                *cut = (i, 0.0);
-            }
-            cuts[a][cells[a]] = (cells[a] - 1, fade(hi[a]));
-            count[a] = cells[a] + 1;
-        }
-        let points: [usize; 3] = std::array::from_fn(|a| cells[a] + 1);
-        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        let f = [0, 1, 2].map(|a| [fade(lo[a]), fade(hi[a])]);
+        let lattice = lo.map(|p| p >> shift);
         let mut least = [0.0f64; 3];
         let mut most = [0.0f64; 3];
         for part in 0..3 {
             let salt = self.salt(part, k);
-            // The lattice values over the box, x slowest.
-            let mut values = [0.0f64; (RANGE_CELLS + 1) * (RANGE_CELLS + 1) * (RANGE_CELLS + 1)];
-            let (ny, nz) = (points[1], points[2]);
-            if cells == [1; 3] {
-                // The cell of a long octave is the same over thousands of bricks: its eight
-                // corners are kept per thread, per octave and part.
-                values[..8].copy_from_slice(&cell_corners(part * OCTAVES.len() + k, salt, first));
-            } else {
-                for x in 0..points[0] {
-                    for y in 0..ny {
-                        for z in 0..nz {
-                            values[(x * ny + y) * nz + z] = crate::corner_value(
-                                salt,
-                                [
-                                    first[0] + x as i32,
-                                    first[1] + y as i32,
-                                    first[2] + z as i32,
-                                ],
-                            );
-                        }
-                    }
-                }
-            }
+            // The cell of a long octave is the same over thousands of bricks: its eight corners
+            // are kept per thread, per octave and part.
+            let kept = cell_corners(part * OCTAVES.len() + k, salt, lattice);
+            // x fastest here: corner `(x, y, z)` at `x + 2y + 4z`.
+            let c: [f64; 8] = std::array::from_fn(|i| kept[(i & 1) << 2 | (i & 2) | (i >> 2 & 1)]);
             let mut low = f64::INFINITY;
             let mut high = f64::NEG_INFINITY;
-            for &(x, tx) in &cuts[0][..count[0]] {
-                for &(y, ty) in &cuts[1][..count[1]] {
-                    let along_z = |x: usize, y: usize, z: usize, t: f64| {
-                        let at = (x * ny + y) * nz + z;
-                        lerp(values[at], values[at + 1], t)
-                    };
-                    for &(z, tz) in &cuts[2][..count[2]] {
-                        let value = lerp(
-                            lerp(along_z(x, y, z, tz), along_z(x, y + 1, z, tz), ty),
-                            lerp(along_z(x + 1, y, z, tz), along_z(x + 1, y + 1, z, tz), ty),
-                            tx,
-                        );
-                        low = low.min(value);
-                        high = high.max(value);
-                    }
-                }
+            for v in 0..8 {
+                let (tx, ty, tz) = (f[0][v & 1], f[1][v >> 1 & 1], f[2][v >> 2 & 1]);
+                let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+                let x00 = lerp(c[0], c[1], tx);
+                let x10 = lerp(c[2], c[3], tx);
+                let x01 = lerp(c[4], c[5], tx);
+                let x11 = lerp(c[6], c[7], tx);
+                let value = lerp(lerp(x00, x10, ty), lerp(x01, x11, ty), tz);
+                low = low.min(value);
+                high = high.max(value);
             }
             least[part] = amplitude * (low * 2.0 - 1.0);
             most[part] = amplitude * (high * 2.0 - 1.0);
