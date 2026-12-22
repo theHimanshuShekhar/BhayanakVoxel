@@ -124,7 +124,8 @@ pub fn bloom_sigmas(width: u32) -> [f32; 3] {
 /// The share of [`MIDDLE_GREY`] that the exposure aims at outdoors when the sky is `night_level`
 /// dark (0 to 1: [`crate::DaySky::night`]): 1 by day, the night's share at night, smooth between.
 pub fn grey_share(night_level: f32) -> f32 {
-    1.0 - (1.0 - night_stopgap::GREY_SHARE) * night_level.clamp(0.0, 1.0)
+    let night = night_level.clamp(0.0, 1.0);
+    (1.0 - night) + night_stopgap::GREY_SHARE * night
 }
 
 /// The share of the way to the settled exposure that `dt` seconds covers: `1 - e^(-dt / tau)`.
