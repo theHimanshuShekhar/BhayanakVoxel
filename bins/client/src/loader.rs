@@ -16,7 +16,7 @@
 //! split yet, the margin about the camera and, at the lowest priority, the places it is going. A job
 //! is of the class of what wants it ([`render::lod::Class`]): the bricks the bands split first,
 //! then the margin, then prefetch. Within a class the bricks in the near bubble (where the bands
-//! want levels 0 to 2, so the ground under the camera) come first, nearest first (#459); the rest
+//! want levels 0 and 1, so the ground under the camera) come first, nearest first (#459); the rest
 //! come coarsest first, by how many whole levels too coarse the brick is drawn against the bands at
 //! its distance, and then the nearest, so that a fill is coarse to fine everywhere (#430). A steady
 //! walk or flight keeps the nearest first order it had, because its drawn bricks are all about one
@@ -225,7 +225,7 @@ struct Job {
     class: Class,
     /// How far `key` was from the camera when this was queued or last ordered.
     distance: f64,
-    /// Whether this job is in the near bubble: where the bands want levels 0 to 2 at
+    /// Whether this job is in the near bubble: where the bands want levels 0 and 1 at
     /// [`Job::distance`], so the ground near the camera, which comes before every other job of
     /// its class by distance (#459). A whole-number test of the bands, so it follows the camera's
     /// speed and the machine's profile.
@@ -286,11 +286,17 @@ fn too_coarse(bands: Bands, level: usize, distance: f64) -> u8 {
     u8::try_from(level.saturating_sub(bands.level_at(distance, LEVELS - 1))).unwrap_or(u8::MAX)
 }
 
-/// Whether a job at `distance` is in the near bubble: where the bands want levels 0 to 2, so the
+/// Whether a job at `distance` is in the near bubble: where the bands want levels 0 and 1, so the
 /// ground under the camera (#459). A whole-number test of the bands (`Bands::level_at`), not a
 /// fixed radius, so it follows the speed and the machine's profile.
+///
+/// **How far it reaches is what the far ring waits for.** Every drawn job of the bubble comes
+/// before every one outside it. The bubble ends at `floor(2)`, as the near set of #430 did, so a
+/// cold fill's far ring comes at the same place in the queue as before #459, and only the order
+/// inside the bubble differs. With the level-2 band in it too (to `floor(3)`), the low end's far
+/// ring came 100 000 jobs later.
 fn near(bands: Bands, distance: f64) -> bool {
-    bands.level_at(distance, LEVELS - 1) <= 2
+    bands.level_at(distance, LEVELS - 1) <= 1
 }
 
 struct State {
@@ -1449,6 +1455,28 @@ mod tests {
     }
 
     #[test]
+    fn the_far_ring_does_not_wait_behind_the_level_two_band() {
+        // The low end's bands (bias 1.95): `floor(2)` is 105 m, `floor(3)` 211 m. A level-3 brick
+        // at 150 m is 1 level too coarse, in the level-2 band; a level-8 brick of the far ring at
+        // 2 km is 2 levels too coarse, and comes before it. Ground in the level-1 band (90 m)
+        // comes before both (#459).
+        let bands = Bands::standard(1.95);
+        let ground = job_for(bands, Class::Drawn, 2, 90.0 * 20.0, 1);
+        let middle = job_for(bands, Class::Drawn, 3, 150.0 * 20.0, 2);
+        let far = job_for(bands, Class::Drawn, 8, 2_000.0 * 20.0, 3);
+        assert_eq!(bands.level_at(ground.distance, LEVELS - 1), 1);
+        assert_eq!(bands.level_at(middle.distance, LEVELS - 1), 2);
+        assert_eq!(middle.too_coarse, 1);
+        assert_eq!(far.too_coarse, 2);
+        assert!(ground.near && !middle.near && !far.near);
+        let mut queue = BinaryHeap::from([middle, far, ground]);
+        let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
+            .map(|j| j.key.1.0[0])
+            .collect();
+        assert_eq!(order, [1, 3, 2]);
+    }
+
+    #[test]
     fn near_bubble_jobs_come_before_coarser_far_jobs_and_by_distance_in_each_class() {
         let with = |too_coarse, near, distance, x| Job {
             too_coarse,
@@ -1470,21 +1498,20 @@ mod tests {
     }
 
     #[test]
-    fn the_near_bubble_is_where_the_bands_want_levels_zero_to_two() {
+    fn the_near_bubble_is_where_the_bands_want_levels_zero_and_one() {
         // d0 = 64 Voxels: level 0 owns [0, 128), level 1 [128, 256), level 2 [256, 512), and
         // level 3 starts at 512.
         let bands = bands();
-        assert_eq!(bands.floor(3), 512.0);
+        assert_eq!(bands.floor(2), 256.0);
         assert!(near(bands, 0.0));
         assert!(near(bands, 127.0));
         assert!(near(bands, 128.0));
         assert!(near(bands, 255.0));
-        assert!(near(bands, 511.0));
-        assert!(!near(bands, 512.0));
-        for distance in [0.0, 127.0, 128.0, 255.0, 511.0] {
-            assert!(bands.level_at(distance, LEVELS - 1) <= 2, "{distance}");
+        assert!(!near(bands, 256.0));
+        for distance in [0.0, 127.0, 128.0, 255.0] {
+            assert!(bands.level_at(distance, LEVELS - 1) <= 1, "{distance}");
         }
-        assert_eq!(bands.level_at(512.0, LEVELS - 1), 3);
+        assert_eq!(bands.level_at(256.0, LEVELS - 1), 2);
     }
 
     #[test]
@@ -1492,24 +1519,24 @@ mod tests {
         let rest = Bands::standard(1.0);
         let fast = rest.speed_scaled(1.0);
         let low_end = Bands::standard(3.0);
-        // The edge of levels 0 to 2 is `floor(3)`, a whole-number test of the bands: it halves at
+        // The edge of levels 0 and 1 is `floor(2)`, a whole-number test of the bands: it halves at
         // one level of speed (a fast camera asks for coarser levels sooner) and shrinks with the
         // profile's bias too.
-        assert_eq!(rest.floor(3), 8.0 * rest.d0());
-        assert_eq!(fast.floor(3), 4.0 * rest.d0());
+        assert_eq!(rest.floor(2), 4.0 * rest.d0());
+        assert_eq!(fast.floor(2), 2.0 * rest.d0());
         assert!(low_end.d0() < rest.d0());
-        assert_eq!(low_end.floor(3), 8.0 * low_end.d0());
-        assert!(near(rest, rest.floor(3) - 1.0));
-        assert!(!near(rest, rest.floor(3)));
-        assert!(near(fast, fast.floor(3) - 1.0));
-        assert!(!near(fast, fast.floor(3)));
-        // Between the two edges the bands decide: a distance in level 2 at rest is level 3 at
+        assert_eq!(low_end.floor(2), 4.0 * low_end.d0());
+        assert!(near(rest, rest.floor(2) - 1.0));
+        assert!(!near(rest, rest.floor(2)));
+        assert!(near(fast, fast.floor(2) - 1.0));
+        assert!(!near(fast, fast.floor(2)));
+        // Between the two edges the bands decide: a distance in level 1 at rest is level 2 at
         // speed, so it is in the rest bubble and outside the fast one.
-        let between = 1.5 * fast.floor(3);
-        assert!(between < rest.floor(3) && between > fast.floor(3));
-        assert_eq!(rest.level_at(between, LEVELS - 1), 2);
+        let between = 1.5 * fast.floor(2);
+        assert!(between < rest.floor(2) && between > fast.floor(2));
+        assert_eq!(rest.level_at(between, LEVELS - 1), 1);
         assert!(near(rest, between));
-        assert_eq!(fast.level_at(between, LEVELS - 1), 3);
+        assert_eq!(fast.level_at(between, LEVELS - 1), 2);
         assert!(!near(fast, between));
     }
 
