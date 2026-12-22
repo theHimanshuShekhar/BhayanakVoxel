@@ -1802,7 +1802,7 @@ impl Planet {
     /// Adds to `found` the blocks from `b0` to `b1` that the ground can be in, found a part of the
     /// box at a time: a part that the ground cannot be in, by the bounds on the ground over the
     /// whole of it, has none, and a part of a few blocks is left to each block's own test
-    /// ([`Planet::block_may_hold`], which these bounds only spare asking).
+    /// ([`Planet::empty_cubes`], which these bounds only spare asking).
     fn mark_blocks(&self, b0: [i32; 3], b1: [i32; 3], found: &mut Vec<[i32; 3]>) {
         let cell = f64::from(SITE_CELL);
         let low = b0.map(|b| f64::from(b * BLOCK) * cell);
@@ -1844,8 +1844,8 @@ impl Planet {
         self.mark_blocks(second_lo, b1, found);
     }
 
-    /// What is known of the block at `at`, from the cache or made: a block that the ground cannot
-    /// be in, by the bounds that a brick is decided by, has every cube known to be empty.
+    /// What is known of the block at `at`, from the cache or made: the cubes that the ground
+    /// cannot be in, by the bounds that a brick is decided by, are known to be empty.
     fn block_state(&self, sites: &Sites, id: u64, at: [i32; 3]) -> State {
         if let Some(block) = sites.block(id, at) {
             return State {
@@ -1853,37 +1853,52 @@ impl Planet {
                 dirty: false,
             };
         }
-        let none = !self.block_may_hold(at);
+        let none = self.empty_cubes(at);
         let block = Block {
             planet: id,
             at,
-            known: if none { !0 } else { 0 },
-            empty: if none { !0 } else { 0 },
+            known: none,
+            empty: none,
         };
         State { block, dirty: true }
     }
 
-    /// Whether a Plant may be anchored in the block of cubes at `at` (in blocks): the ground over
-    /// it, by the bounds on the Planet's ground (the detail's, the map's and the channels'), is
-    /// within a cube's reach (the slack of a candidate's own test) of the block's radii.
-    fn block_may_hold(&self, at: [i32; 3]) -> bool {
+    /// The cubes of the block at `at` (in blocks) that no Plant can be anchored in, a bit each
+    /// ([`bit_of`]): the ground over the block, by the bounds on the Planet's ground (the
+    /// detail's, the map's and the channels'), is not within reach (the slack of a candidate's own
+    /// test) of the cube's radii.
+    fn empty_cubes(&self, at: [i32; 3]) -> u64 {
         let cell = f64::from(SITE_CELL);
         let low = at.map(|b| f64::from(b * BLOCK) * cell);
         let high = low.map(|c| c + f64::from(BLOCK) * cell);
         let (near, far) = radii_of_box(low, high);
         // Nothing grows at the origin (see `make_trees`), and the bounds are of directions.
         if far < cell * 2.0 {
-            return false;
+            return !0;
         }
         if near < self.sea_radius() / 2.0 {
-            return true;
+            return 0;
         }
         let corners = Self::box_points(low, high);
         let (under, over) = self.ground_range_loose(&corners, 1.0);
         let slack = 2.0;
-        !(far < self.shape.sea + under - slack
-            || near > self.shape.sea + over + slack
-            || self.shape.sea + over + slack < self.shape.sea + LAND_MIN)
+        let outside = |near: f64, far: f64| {
+            far < self.shape.sea + under - slack || near > self.shape.sea + over + slack
+        };
+        if outside(near, far) || self.shape.sea + over + slack < self.shape.sea + LAND_MIN {
+            return !0;
+        }
+        // A Plant's anchor is in its own cube, on the ground: a cube off the ground's range has none.
+        let mut empty = 0;
+        for i in 0..64i32 {
+            let cube = [i % BLOCK, i / BLOCK % BLOCK, i / (BLOCK * BLOCK)];
+            let l: [f64; 3] = std::array::from_fn(|a| low[a] + f64::from(cube[a]) * cell);
+            let (near, far) = radii_of_box(l, l.map(|c| c + cell));
+            if outside(near, far) {
+                empty |= 1u64 << i;
+            }
+        }
+        empty
     }
 
     /// Makes the Plants anchored in the cube: nothing in it depends on the order it is asked in,
@@ -1946,7 +1961,8 @@ impl Planet {
         if rank.is_some_and(|rank| rank >= self.cover_density) {
             return None;
         }
-        let fields = self.map.fields_at_sized(up, 1.0, &mut cache.warp);
+        let moved = self.map.warped_direction(up, 1.0, &mut cache.warp);
+        let fields = self.map.fields_at_map(moved);
         let ground = self.shape.sea + fields.elevation;
         let slack = f64::from(DETAIL_REACH) + 2.0;
         if far < ground - slack
@@ -1961,10 +1977,13 @@ impl Planet {
         // the detail. A cube that the ground cannot be in is left out here, before its height is
         // worked out (the dearest part of a candidate).
         let window = |(down, above): (f64, f64), cache: &mut detail::Cache| {
-            let (under, over) = match cache
-                .near(&self.map, up, 1.0)
-                .map(|near| near.bounds(&[up], (fields.elevation, fields.elevation), (down, above)))
-            {
+            let (under, over) = match cache.near(&self.map, up, 1.0).map(|near| {
+                near.bounds_moved(
+                    &[moved],
+                    (fields.elevation, fields.elevation),
+                    (down, above),
+                )
+            }) {
                 Some(b) if b.reached => (b.low, b.high),
                 _ => (fields.elevation + down, fields.elevation + above),
             };
@@ -1974,7 +1993,7 @@ impl Planet {
         if far < under || near > over || over < self.shape.sea + LAND_MIN {
             return None;
         }
-        let (fields, blend) = self.map.fields_and_blend_sized(up, 1.0, &mut cache.warp);
+        let (fields, blend) = self.map.fields_and_blend_on_map(moved);
         let table = biomes::table();
         let most = blend
             .biomes
@@ -1992,7 +2011,8 @@ impl Planet {
         // Closer still: the coarse octaves of the detail as they are at `up`, and only the fine
         // ones as their bounds, a few metres, before the whole height is worked out.
         let (under, over) = window(
-            self.detail.height_bounds_near(up, 1.0, fields, cache),
+            self.detail
+                .height_bounds_near(up, 1.0, fields, &self.map, cache),
             cache,
         );
         if far < under || near > over || over < self.shape.sea + LAND_MIN {

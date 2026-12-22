@@ -265,6 +265,38 @@ impl Ridged {
         total
     }
 
+    /// Bounds on [`Ridged::height`] at `at` for Voxels 1 wide: the long octaves as they are,
+    /// whose cells neighbouring points share, and the short ones as their extremes.
+    pub fn bounds_near(&self, at: [i32; 3], map: &WorldMap, cache: &mut Cache) -> (f64, f64) {
+        let (mut total, mut fine) = (0.0, 0.0);
+        for (k, o) in octaves(map.drama().look()).into_iter().enumerate() {
+            if !has(o, 1.0) {
+                continue;
+            }
+            if k >= 2 {
+                fine += o.amp;
+                continue;
+            }
+            let shift = o.cell.trailing_zeros();
+            let idx = at.map(|p| p >> shift);
+            let cell = match &cache.0[k] {
+                Some((uid, kept, cell)) if *uid == map.uid() && *kept == idx => *cell,
+                _ => {
+                    let cell = kept_cell(self.seed, k, idx, map, 1.0);
+                    cache.0[k] = Some((map.uid(), idx, cell));
+                    cell
+                }
+            };
+            if cell.m == 0.0 {
+                continue;
+            }
+            let inverse = 1.0 / f64::from(o.cell);
+            let f = at.map(|p| f64::from(p & (o.cell - 1)) * inverse);
+            total += o.amp * shape(blend_cell(&cell.v, f));
+        }
+        (total, total + fine)
+    }
+
     /// Bounds `(lowest, highest)` on [`Ridged::height`] at every lattice point of the box from
     /// `low` to `high`, for a brick sampled `size` Voxels apart.
     pub fn bounds(&self, low: [i32; 3], high: [i32; 3], size: f64, map: &WorldMap) -> (f64, f64) {
@@ -478,6 +510,51 @@ mod tests {
             decided > 100,
             "{strength:?} {decided} boxes decided of 1 500"
         );
+    }
+
+    /// [`Ridged::bounds_near`] holds the height at the point it is asked for, for every preset of
+    /// the relief's drama: at points across the Planet and at both sides of the faces of every
+    /// octave's cells, with one cache shared with the heights (as a Plant's candidates share it),
+    /// in ridged country and out of it.
+    #[test]
+    fn the_bounds_near_a_point_hold_its_height_across_cell_faces_and_in_ridged_country() {
+        for (strength, map) in maps() {
+            let ridged = Ridged::new(11);
+            let (mut cache, mut mountains, mut checked) = (Cache::default(), 0, 0);
+            for (n, at) in points(3_000).enumerate() {
+                let cell = RIDGED_CELLS[n % RIDGED_CELLS.len()];
+                // The point as it is, and at the two sides of a face of a cell, one axis at a time.
+                let face = at.map(|p| p.div_euclid(cell) * cell);
+                let mut near = vec![at, face, face.map(|p| p - 1)];
+                for a in 0..3 {
+                    let mut p = at;
+                    p[a] = face[a];
+                    near.push(p);
+                    p[a] -= 1;
+                    near.push(p);
+                }
+                // A run of near points, so that the cache answers for some.
+                near.extend((1..6).map(|k| at.map(|p| p + 3 * k)));
+                for p in near {
+                    let (lo, hi) = ridged.bounds_near(p, map, &mut cache);
+                    let h = ridged.height(p, 1.0, map, &mut cache);
+                    assert!(
+                        0.0 <= lo && lo - 1e-6 <= h && h <= hi + 1e-6,
+                        "{strength:?} {p:?}: {lo} {h} {hi}"
+                    );
+                    assert!(
+                        hi <= whole(1.0, strength.look()) + 1e-6,
+                        "{strength:?} {hi}"
+                    );
+                    mountains += i32::from(h > 0.5 * whole(1.0, strength.look()));
+                    checked += 1;
+                }
+            }
+            assert!(
+                mountains > 100 && checked > 30_000,
+                "{strength:?} {mountains} {checked}"
+            );
+        }
     }
 
     /// The declared reach is the strongest preset's sum, each preset's own is under it, and a

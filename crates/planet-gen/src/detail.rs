@@ -402,15 +402,16 @@ impl Detail {
     /// Bounds `(lowest, highest)` on [`Detail::height`] at `point`, `radius` from the centre, where
     /// the map's fields are `fields`, for a brick sampled one Voxel apart (the finest, with every
     /// octave): the first [`COARSE`] octaves as they are there, which the cells of neighbouring
-    /// points share (the cache has them), and the rest, the fine ones, as their extremes, with the
-    /// ridged layer as its extremes. A few metres where [`Detail::height_bounds_at`]'s are tens,
-    /// for the price of a few octaves, which is what a candidate site of a Plant is first judged
+    /// points share (the cache has them), and the rest, the fine ones, as their extremes, and the
+    /// ridged layer the same way ([`ridged::Ridged::bounds_near`]). A few metres where
+    /// [`Detail::height_bounds_at`]'s are tens, for the price of a few octaves, which is what a candidate site of a Plant is first judged
     /// by before its height is worked out (#205).
     pub fn height_bounds_near(
         &self,
         point: [f64; 3],
         radius: f64,
         fields: Fields,
+        map: &WorldMap,
         cache: &mut Cache,
     ) -> (f64, f64) {
         let at = self.lattice(point, radius);
@@ -426,10 +427,16 @@ impl Detail {
             }
         }
         let kept = scale(fields.elevation, fields.rough);
-        let ridge = ridged::REACH * ridged_share(fields.elevation) * ridge_scale(fields.rough);
+        let share = ridged_share(fields.elevation) * ridge_scale(fields.rough);
+        let ridge = if share > 0.0 {
+            let (lo, hi) = self.ridged.bounds_near(at, map, &mut cache.ridged);
+            (lo * share, hi * share)
+        } else {
+            (0.0, 0.0)
+        };
         (
-            (total + below) * kept - SLACK,
-            (total + above) * kept + ridge + SLACK,
+            (total + below) * kept + ridge.0 - SLACK,
+            (total + above) * kept + ridge.1 + SLACK,
         )
     }
 
@@ -1064,7 +1071,8 @@ mod tests {
                         drainage: 0.0,
                     };
                     let mut cache = Cache::default();
-                    let (low, high) = detail.height_bounds_near(at, radius, fields, &mut cache);
+                    let (low, high) =
+                        detail.height_bounds_near(at, radius, fields, &map, &mut cache);
                     let (low_at, high_at) = Detail::height_bounds_at(fields);
                     let h = detail.height(&map, at, radius, fields, 1.0, &mut Cache::default());
                     assert!(

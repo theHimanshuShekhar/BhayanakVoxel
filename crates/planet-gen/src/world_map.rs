@@ -1781,7 +1781,7 @@ impl WorldMap {
         self.fields_and_blend_on_map(direction)
     }
 
-    fn fields_and_blend_on_map(&self, direction: [f64; 3]) -> (Fields, Blend) {
+    pub(crate) fn fields_and_blend_on_map(&self, direction: [f64; 3]) -> (Fields, Blend) {
         let (face, x, y) = position(self.size, direction);
         let (x, y) = (x - 0.5, y - 0.5);
         let (i, j) = (x.floor() as i32, y.floor() as i32);

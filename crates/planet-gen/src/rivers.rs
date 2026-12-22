@@ -635,6 +635,16 @@ impl Near {
             .and_then(|warp| warp.warped_unit_box(corners, self.size))
             .map(crate::world_map::warp::box_corners);
         let corners: &[[f64; 3]] = warped.as_ref().map_or(corners, |boxed| &boxed[..]);
+        self.bounds_moved(corners, elevation, detail)
+    }
+
+    /// [`Near::bounds`] for points that the warp has moved already.
+    pub fn bounds_moved(
+        &self,
+        corners: &[[f64; 3]],
+        elevation: (f64, f64),
+        detail: (f64, f64),
+    ) -> Bounds {
         let mut centre = [0.0; 3];
         for &c in corners {
             centre = add(centre, norm(c));
