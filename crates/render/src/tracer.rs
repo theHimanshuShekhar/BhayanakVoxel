@@ -3575,6 +3575,9 @@ impl Tracer {
         sun: &Sun,
         size: (u32, u32),
     ) {
+        self.post.set_light(self.camera_light(camera, sun));
+        // Before the air: the aerial perspective reads how much sky the camera sees.
+        self.encode_sky_probe(device, queue, profiler, encoder, camera);
         if let Some(air) = self.air() {
             let view = self.atmosphere_view(camera, sun, size);
             self.atmosphere.encode(
@@ -3583,12 +3586,11 @@ impl Tracer {
                 profiler,
                 encoder,
                 &self.camera_buffer,
+                self.post.sky_share(),
                 &air,
                 &view,
             );
         }
-        self.post.set_light(self.camera_light(camera, sun));
-        self.encode_sky_probe(device, queue, profiler, encoder, camera);
     }
 
     /// The light the camera of `camera` and `sun` is exposed for (#486): of the open air at its

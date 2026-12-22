@@ -41,6 +41,8 @@ struct CameraBasis {
 // The sun-free table as the atmosphere made it, kept apart from `ground_sky_out` (which the cloud
 // pass writes the clouds over black into, #336): the clouds take their ambient light from this one.
 @group(0) @binding(13) var ground_sky_clear_out: texture_storage_2d<rgba16float, write>;
+// x is the share of the sky that the camera sees, 0 to 1 (sky_probe.wgsl, which runs before this).
+@group(0) @binding(14) var<storage, read> camera_sky_share: array<f32>;
 @group(0) @binding(11) var ground_sky_in: texture_2d<f32>;
 @group(0) @binding(12) var<storage, read_write> sky_cdf_out: array<f32>;
 
@@ -48,6 +50,13 @@ const TRANSMITTANCE_STEPS = 64u;
 const SKY_STEPS = 48u;
 const MULTISCATTER_STEPS = 20u;
 const AERIAL_STEPS_PER_SLICE = 4u;
+// The sky share at which the camera is fully outdoors: camera_exposure.rs `OPEN_SKY_SHARE`.
+const OPEN_SKY_SHARE = 0.25;
+// The metres of air round a camera with no sky that neither sun nor sky lights: a cave's. All of it
+// out to half of this, none of it past this, so a landscape seen from a cave's mouth keeps its
+// haze: what it loses is the light of the first stretch of air, 3% of a shaded wall 500 m off
+// against a low sun and less of anything brighter (tests/camera.rs).
+const INDOOR_AIR_METRES = 100.0;
 // How much finer the steps are near the end of a ray that the air is thickest at than at the other
 // end: the k-th step ends at (exp(STEP_CURVE * k / steps) - 1) / (exp(STEP_CURVE) - 1) of the way.
 // The haze is a layer some tens of metres thick, which equal steps along a ray of 100 km miss.
@@ -306,6 +315,12 @@ fn cdf_kernel(@builtin(local_invocation_id) lid: vec3<u32>) {
 // ray to that depth, and the share of the light behind it that gets through, for the lookup to
 // apply as `behind * transmittance + added`. A ray that never meets the air has nothing added and
 // lets everything through.
+//
+// The air does not know what is solid, so the sun and the sky would light the air of a cave as they
+// light the open air, and at the night limit that is a grey veil over an unlit cave. The camera's
+// sky share says how far indoors it is: with less sky, less light is added by the air near it, by
+// the same weight that moves its exposure to the night limit (camera_exposure.rs
+// `daylight_weight`). Only the near air: what lies beyond keeps its haze.
 @compute @workgroup_size(8, 8)
 fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = u32(AERIAL_SLICES);
@@ -325,6 +340,11 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     var state: Integral;
     state.l = vec3<f32>(0.0);
     state.t = vec3<f32>(1.0);
+    let indoors = 1.0 - smoothstep(0.0, OPEN_SKY_SHARE, camera_sky_share[0]);
+    // At night the far ground also dissolves into the floor of the sky: as much of it as the air
+    // has taken of the surface's own light (nothing by day, when the level is 0).
+    let floor_light = night_floor_colour(mu) * atmo.night_horizon.w;
+    var unlit = vec3<f32>(0.0);
     var prev = 0.0;
     for (var k = 0u; k < size; k++) {
         let next = aerial_distance(f32(k + 1u) / AERIAL_SLICES);
@@ -334,12 +354,13 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
             for (var s = 0u; s < AERIAL_STEPS_PER_SLICE; s++) {
                 let lo = a + (b - a) * f32(s) / f32(AERIAL_STEPS_PER_SLICE);
                 let hi = a + (b - a) * f32(s + 1u) / f32(AERIAL_STEPS_PER_SLICE);
+                let before = state.l - floor_light * state.t;
                 state = accumulate(state, r, mu, mu_s, nu, seg.x + lo, seg.x + hi);
+                let near = 1.0 - smoothstep(0.5 * INDOOR_AIR_METRES, INDOOR_AIR_METRES, seg.x + 0.5 * (lo + hi));
+                unlit += (state.l - floor_light * state.t - before) * (indoors * near);
             }
         }
-        // At night the far ground also dissolves into the floor of the sky: as much of it as the
-        // air has taken of the surface's own light (nothing by day, when the level is 0).
-        let added = state.l + night_floor_colour(mu) * (atmo.night_horizon.w * (vec3<f32>(1.0) - state.t));
+        let added = state.l + floor_light * (vec3<f32>(1.0) - state.t) - unlit;
         textureStore(aerial_scatter_out, vec3<u32>(id.x, id.y, k), vec4<f32>(added, 0.0));
         textureStore(aerial_transmittance_out, vec3<u32>(id.x, id.y, k), vec4<f32>(state.t, 1.0));
         prev = next;

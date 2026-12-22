@@ -576,6 +576,7 @@ impl AtmosphereTables {
                     sampled(4, D2),
                     written(9, D3),
                     written(10, D3),
+                    layout_entry(14, buffer_binding(STORAGE_READ)),
                 ],
             ),
         };
@@ -648,7 +649,8 @@ impl AtmosphereTables {
     /// multi-scattering tables only when the air changed, the sun-free sky when the air or the
     /// sun's height did, and the sky-view and aerial perspective tables every time (the camera
     /// moves). `camera` is the buffer of the camera's uniform, whose rays the aerial perspective
-    /// volume is of. The uniform is written now, so the pass must be submitted before the next
+    /// volume is of, and `sky_share` the buffer of its sky share (`sky_probe.wgsl`), written before
+    /// this pass in the same submit. The uniform is written now, so the pass must be submitted before the next
     /// call.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
@@ -658,6 +660,7 @@ impl AtmosphereTables {
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
         camera: &wgpu::Buffer,
+        sky_share: &wgpu::Buffer,
         air: &Atmosphere,
         view: &AtmosphereView,
     ) {
@@ -734,6 +737,7 @@ impl AtmosphereTables {
                 entry(4, tex(&self.multiscatter.view)),
                 entry(9, tex(&self.aerial_scatter.view)),
                 entry(10, tex(&self.aerial_transmittance.view)),
+                entry(14, sky_share.as_entire_binding()),
             ],
         );
 

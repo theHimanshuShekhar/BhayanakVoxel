@@ -543,6 +543,12 @@ mod tests {
     }
 
     #[test]
+    fn the_air_takes_the_same_share_of_sky_for_open_as_the_camera() {
+        let line = format!("const OPEN_SKY_SHARE = {OPEN_SKY_SHARE:?};");
+        assert!(crate::shaders::ATMOSPHERE.contains(&line), "{line}");
+    }
+
+    #[test]
     fn a_thicker_haze_takes_the_low_suns_light_and_the_tables_ends_hold() {
         let low = 3.0_f32.to_radians().sin();
         assert!(sky_light(low, 1.0).is_finite() && sky_light(low, 100.0) > 0.0);
