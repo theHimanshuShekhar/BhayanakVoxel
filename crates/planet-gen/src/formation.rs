@@ -438,6 +438,23 @@ pub fn cache_cells(profile: &machine::Profile) -> usize {
 struct Kept {
     next: usize,
     entries: Vec<Cube>,
+    /// Where a cube was last seen in `entries`, by [`hint_of`] it: looked at first, so that a
+    /// lookup does not read the whole ring (near a cliff a point asks for dozens of cubes). A
+    /// hint that is stale, or another cube's, costs the search it would have saved.
+    hints: [u16; HINTS],
+}
+
+/// The hints of [`Kept`]: a power of 2, several times the most cubes kept, 2 KiB a thread.
+const HINTS: usize = 1024;
+
+/// The slot of the hint for the cube `cell` of the kind `kind` of the Planet `planet`.
+fn hint_of(planet: u64, kind: u8, cell: [i32; 3]) -> usize {
+    let [x, y, z] = cell.map(|c| c as u32);
+    let mixed = x.wrapping_mul(0x9E37_79B1)
+        ^ y.wrapping_mul(0x85EB_CA77)
+        ^ z.wrapping_mul(0xC2B2_AE3D)
+        ^ (u32::from(kind) ^ (planet as u32) << 8).wrapping_mul(0x27D4_EB2F);
+    (mixed >> (u32::BITS - HINTS.ilog2())) as usize
 }
 
 /// One kept cube. See [`Kept`].
@@ -445,15 +462,20 @@ type Cube = (u64, u8, [i32; 3], TypeId, Arc<dyn Any + Send + Sync>);
 
 impl Kept {
     fn find<T: Send + Sync + 'static>(
-        &self,
+        &mut self,
         planet: u64,
         kind: u8,
         cell: [i32; 3],
     ) -> Option<Arc<T>> {
         let id = TypeId::of::<T>();
-        let found = (self.entries.iter())
-            .find(|e| e.0 == planet && e.1 == kind && e.2 == cell && e.3 == id)?;
-        found.4.clone().downcast::<T>().ok()
+        let is = |e: &Cube| e.2 == cell && e.1 == kind && e.0 == planet && e.3 == id;
+        let slot = hint_of(planet, kind, cell);
+        let mut at = usize::from(self.hints[slot]);
+        if !self.entries.get(at).is_some_and(is) {
+            at = self.entries.iter().position(is)?;
+            self.hints[slot] = at as u16;
+        }
+        self.entries[at].4.clone().downcast::<T>().ok()
     }
 
     /// Keeps `made`, the oldest entry replaced first once there are `capacity` in all.
@@ -466,20 +488,29 @@ impl Kept {
         made: Arc<T>,
     ) {
         let entry = (planet, kind, cell, TypeId::of::<T>(), made as Arc<_>);
-        if self.entries.len() < capacity {
+        let at = if self.entries.len() < capacity {
             self.entries.push(entry);
+            self.entries.len() - 1
         } else {
             let at = self.next % self.entries.len();
             self.entries[at] = entry;
             self.next = (at + 1) % self.entries.len();
-        }
+            at
+        };
+        self.hints[hint_of(planet, kind, cell)] = at as u16;
     }
 }
 
 thread_local! {
     /// The cubes this thread made or asked for last, of every kind. It only saves work: a cube is
     /// the same however it is got.
-    static KEPT: RefCell<Kept> = const { RefCell::new(Kept { next: 0, entries: Vec::new() }) };
+    static KEPT: RefCell<Kept> = const {
+        RefCell::new(Kept {
+            next: 0,
+            entries: Vec::new(),
+            hints: [0; HINTS],
+        })
+    };
 }
 
 /// The most cubes a thread keeps, in all: [`cache_cells`] of this machine's profile, read once.
@@ -498,7 +529,7 @@ pub fn cached<T: Send + Sync + 'static>(
     cell: [i32; 3],
     make: impl FnOnce() -> T,
 ) -> Arc<T> {
-    if let Some(kept) = KEPT.with(|k| k.borrow().find::<T>(planet, kind, cell)) {
+    if let Some(kept) = KEPT.with(|k| k.borrow_mut().find::<T>(planet, kind, cell)) {
         return kept;
     }
     // `make` may itself ask for a cube: the borrow is not held across it.

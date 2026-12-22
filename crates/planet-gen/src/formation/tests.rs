@@ -335,6 +335,7 @@ fn the_one_budget_holds_at_the_floor_and_at_the_ceiling() {
         let mut kept = Kept {
             next: 0,
             entries: Vec::new(),
+            hints: [0; HINTS],
         };
         for x in 0..3 * budget as i32 {
             kept.keep(budget, 1, 0, [x, 0, 0], Arc::new(Marker([x, 0, 0])));
@@ -343,4 +344,82 @@ fn the_one_budget_holds_at_the_floor_and_at_the_ceiling() {
         }
         assert_eq!(kept.entries.len(), budget);
     }
+}
+
+/// The plain lookup the hints stand in for: the whole ring, read from the front.
+fn searched<T: Send + Sync + 'static>(
+    kept: &Kept,
+    planet: u64,
+    kind: u8,
+    cell: [i32; 3],
+) -> Option<Arc<T>> {
+    let id = TypeId::of::<T>();
+    let found =
+        (kept.entries.iter()).find(|e| e.0 == planet && e.1 == kind && e.2 == cell && e.3 == id)?;
+    found.4.clone().downcast::<T>().ok()
+}
+
+/// A hint may be of another cube, another type or a place since taken by another: a lookup finds
+/// what the plain search finds, through a ring that is full and replacing from the first.
+#[test]
+fn a_cube_looked_up_by_its_hint_is_the_one_the_search_finds() {
+    fn ask<T: Send + Sync + PartialEq + std::fmt::Debug + 'static>(
+        kept: &mut Kept,
+        planet: u64,
+        kind: u8,
+        cell: [i32; 3],
+        made: T,
+    ) -> bool {
+        let plain = searched::<T>(kept, planet, kind, cell);
+        match (kept.find::<T>(planet, kind, cell), plain) {
+            (Some(found), Some(plain)) => {
+                assert!(Arc::ptr_eq(&found, &plain));
+                assert_eq!(*found, made);
+                true
+            }
+            (None, None) => {
+                kept.keep(48, planet, kind, cell, Arc::new(made));
+                false
+            }
+            (found, plain) => panic!("{found:?} by the hint, {plain:?} by the search"),
+        }
+    }
+    let mut kept = Kept {
+        next: 0,
+        entries: Vec::new(),
+        hints: [0; HINTS],
+    };
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = |below: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % below
+    };
+    let (mut found, mut made, mut shared) = (0, 0, 0);
+    let mut slots = std::collections::BTreeMap::new();
+    for ask_number in 0..200_000 {
+        // Mostly a few cubes over and over, sometimes one of very many.
+        let span = if ask_number % 7 == 0 { 40 } else { 2 };
+        let cell = [(); 3].map(|()| next(span) as i32 - (span / 2) as i32);
+        let (planet, kind) = (next(2), next(3) as u8);
+        let value = [cell[0], cell[1], cell[2], planet as i32, i32::from(kind)];
+        let other = slots
+            .entry(hint_of(planet, kind, cell))
+            .or_insert((planet, kind, cell));
+        shared += usize::from(*other != (planet, kind, cell));
+        // Two types under one cube share its hint.
+        let had = if next(4) == 0 {
+            ask(&mut kept, planet, kind, cell, value.to_vec())
+        } else {
+            ask(&mut kept, planet, kind, cell, value)
+        };
+        found += usize::from(had);
+        made += usize::from(!had);
+    }
+    assert!(
+        found > 10_000 && made > 10_000,
+        "{found} found, {made} made"
+    );
+    assert!(shared > 1_000, "{shared} asks met another cube's hint");
 }
