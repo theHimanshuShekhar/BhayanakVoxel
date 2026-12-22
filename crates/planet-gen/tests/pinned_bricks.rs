@@ -9,6 +9,7 @@
 //! are pinned as well.
 
 use brick_store::{BrickCoord, BrickSource, LocalCoord};
+use planet_gen::formation::{self, Formations, standing_kinds};
 use planet_gen::planet::{Planet, PlanetSource};
 use planet_gen::world_map::{NO_LAKE, NO_RECEIVER, Texel, WorldMap};
 
@@ -341,4 +342,170 @@ const PINNED_COARSEST: [(&str, [u64; 8]); 5] = [
             4474201001050506925,
         ],
     ),
+];
+
+/// A point that an added shape of the kind called `kind` covers: from the ground of the texels
+/// that allow it, in the map's order, up the field of each shape near.
+fn covered_by(planet: &Planet, kind: &str) -> [f64; 3] {
+    let map = planet.map();
+    let mut kinds = standing_kinds();
+    kinds.retain(|k| k.name() == kind);
+    let only = Formations::new(map, kinds);
+    let allowed = only.allowed(kind).expect("a standing kind");
+    for up in texels(planet, |_| true) {
+        if !allowed.near(map, &[up], 0.0) {
+            continue;
+        }
+        let at = on_the_ground(planet, up);
+        let shapes = only.adds_near(map, at.map(|c| c - 4000.0), at.map(|c| c + 4000.0), 1.0);
+        for shape in &shapes {
+            let mut point = at;
+            for _ in 0..64 {
+                if shape.covers_sized(map.seed(), point, 1.0, &mut None) {
+                    return point;
+                }
+                let value = shape.value(point);
+                let rise: [f64; 3] = std::array::from_fn(|k| {
+                    let mut beside = point;
+                    beside[k] += 1.0;
+                    shape.value(beside) - value
+                });
+                let length = (rise[0] * rise[0] + rise[1] * rise[1] + rise[2] * rise[2]).sqrt();
+                if length == 0.0 {
+                    break;
+                }
+                let step = (1.0 - value).max(4.0);
+                point = std::array::from_fn(|k| point[k] + rise[k] / length * step);
+            }
+        }
+    }
+    panic!("the test map has no {kind}");
+}
+
+/// The middle of a cave's tube under the first of the texels that has one near.
+fn in_a_cave(planet: &Planet) -> [f64; 3] {
+    for up in texels(planet, |t| t.elevation >= 0).step_by(11) {
+        let at = on_the_ground(planet, up);
+        let (low, high) = (at.map(|c| c - 2000.0), at.map(|c| c + 2000.0));
+        let near = planet
+            .formations()
+            .carvers_near(planet.map(), low, high, 1.0, 1.0);
+        if let Some(tube) = near.iter().find_map(|c| c.shape.tube()) {
+            return std::array::from_fn(|k| (tube.a[k] + tube.b[k]) / 2.0);
+        }
+    }
+    panic!("the test map has no cave");
+}
+
+/// The places of [`every_level_is_the_pinned_one_at_any_thread_count_and_order`].
+fn everywhere(planet: &Planet) -> Vec<[f64; 3]> {
+    // Land all round, as `examples/land_sweep` has it: every eighth direction of a Fibonacci
+    // lattice of 128 that is land.
+    let mut sites: Vec<[f64; 3]> = (0..128)
+        .filter_map(|k| {
+            let z = 1.0 - (2.0 * f64::from(k) + 1.0) / 128.0;
+            let r = (1.0 - z * z).sqrt();
+            // The golden angle's turns, as points of the unit circle without `sin` and `cos`.
+            let (mut x, mut y) = (1.0f64, 0.0f64);
+            for _ in 0..k {
+                let (c, s) = (-0.737_368_878_078_320_5, 0.675_490_294_261_523_8);
+                (x, y) = (x * c - y * s, x * s + y * c);
+            }
+            let up = [r * x, r * y, z];
+            (planet.map().elevation_at(up) >= 40.0).then_some(up)
+        })
+        .step_by(8)
+        .map(|up| on_the_ground(planet, up))
+        .collect();
+    // The edges of the cube's faces and its corners.
+    for d in [
+        [1.0f64, 1.0, 0.0],
+        [0.0, -1.0, 1.0],
+        [-1.0, 0.3, -1.0],
+        [1.0, 1.0, 1.0],
+        [-1.0, 1.0, -1.0],
+    ] {
+        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        sites.push(on_the_ground(planet, d.map(|c| c / length)));
+    }
+    let coast = first_texel(planet, |t| (-6..6).contains(&t.elevation));
+    sites.push(on_the_ground(planet, coast));
+    sites.push(on_the_ground(planet, first_texel(planet, is_river)));
+    for kind in [
+        formation::ARCHES,
+        formation::LEANING_CLIFFS,
+        formation::SEA_STACKS,
+    ] {
+        sites.push(covered_by(planet, kind));
+    }
+    sites.push(in_a_cave(planet));
+    sites
+}
+
+#[test]
+fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
+    let planet = Planet::new(WorldMap::for_tests(SEED));
+    let sites = everywhere(&planet);
+    let mut bricks = Vec::new();
+    for level in 0..=13usize {
+        let edge = f64::from(8u32 << level);
+        for at in &sites {
+            let centre = at.map(|c| (c / edge).floor() as i32);
+            for k in 0..27 {
+                let offset = [k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1];
+                let coord = BrickCoord(std::array::from_fn(|a| centre[a] + offset[a]));
+                bricks.push((level, coord));
+            }
+        }
+    }
+    let source = PlanetSource::new(planet);
+    let hashes = |order: &[usize], threads: usize| {
+        let got = machine::par_map(order, 4, threads, |&at| {
+            let (level, coord) = bricks[at];
+            brick_hash(&source, level, coord)
+        });
+        let mut in_place = vec![0; bricks.len()];
+        for (&at, hash) in order.iter().zip(got) {
+            in_place[at] = hash;
+        }
+        in_place
+    };
+    let ordered: Vec<usize> = (0..bricks.len()).collect();
+    // The same bricks in an order that jumps between sites and levels: a cache that answers for
+    // another brick would show.
+    let mut shuffled = ordered.clone();
+    shuffled.sort_by_key(|&at| (at as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let one = hashes(&ordered, 1);
+    for (order, threads) in [
+        (&ordered, 4),
+        (&ordered, machine::threads()),
+        (&shuffled, 1),
+        (&shuffled, machine::threads()),
+    ] {
+        assert!(hashes(order, threads) == one, "on {threads} threads");
+    }
+    let per_level = bricks.len() / 14;
+    let got: Vec<u64> = one
+        .chunks(per_level)
+        .map(|level| level.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| mix(h, b)))
+        .collect();
+    assert_eq!(got, PINNED_EVERYWHERE, "levels 0 to 13");
+}
+
+/// Pinned from 84b816cd.
+const PINNED_EVERYWHERE: [u64; 14] = [
+    3427890844444452394,
+    15353926735526209850,
+    16947982620676914416,
+    4315082340661369001,
+    13333110581784131594,
+    15935008222388223842,
+    7093692040953606804,
+    15151958444671756407,
+    7244803003532841675,
+    12639074829879129440,
+    1261990054866882298,
+    17646971438646005361,
+    8832667662818680676,
+    9282120113810181195,
 ];
