@@ -792,6 +792,111 @@ impl MapTexels {
             let _ = mmap;
         }
     }
+
+    /// How many bytes of the mapped file are in this process's memory now, estimated from
+    /// [`residency::SAMPLES`] pages spread over it. `None` for owned texels, and where the
+    /// operating system cannot say.
+    pub fn resident_bytes(&self) -> Option<u64> {
+        match self {
+            MapTexels::Owned(_) => None,
+            MapTexels::Mapped { mmap, .. } => residency::sampled(mmap.as_ptr(), mmap.len()),
+        }
+    }
+
+    /// Gives the mapped pages back ([`MapTexels::advise_dontneed`]) if more than `budget` bytes of
+    /// them are resident, or if the operating system cannot say how many are; whether it did.
+    /// Nothing is looked at where the whole file fits in the budget. What the map reads is the
+    /// same either way.
+    pub fn trim_to(&self, budget: u64) -> bool {
+        let MapTexels::Mapped { mmap, .. } = self else {
+            return false;
+        };
+        if mmap.len() as u64 <= budget
+            || self
+                .resident_bytes()
+                .is_some_and(|resident| resident <= budget)
+        {
+            return false;
+        }
+        self.advise_dontneed();
+        true
+    }
+}
+
+/// How much of a mapping is resident, from a sample of its pages: the question costs the same
+/// whatever the size of the map.
+mod residency {
+    /// How many pages are looked at: the estimate is within a few percent of the mapping.
+    pub const SAMPLES: usize = 1024;
+
+    /// The address of each sample, the golden-ratio sequence over the mapping: spread evenly,
+    /// and with no stride that could keep step with the map's rows.
+    #[cfg(any(windows, target_os = "linux"))]
+    fn addresses(base: *const u8, len: usize) -> impl Iterator<Item = usize> {
+        (1..=SAMPLES as u64).map(move |i| {
+            let at = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            base as usize + ((u128::from(at) * len as u128) >> 64) as usize
+        })
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn bytes(len: usize, present: usize) -> u64 {
+        (len as u128 * present as u128 / SAMPLES as u128) as u64
+    }
+
+    /// From `/proc/self/pagemap`, whose bit 63 says that the page is mapped in this process
+    /// (what resident memory counts), not merely in the file cache as `mincore` would.
+    #[cfg(target_os = "linux")]
+    pub fn sampled(base: *const u8, len: usize) -> Option<u64> {
+        use std::os::unix::fs::FileExt;
+        // SAFETY: `sysconf` reads a constant of the system.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+        let pagemap = std::fs::File::open("/proc/self/pagemap").ok()?;
+        let mut present = 0;
+        for address in addresses(base, len) {
+            let mut entry = [0; 8];
+            pagemap
+                .read_exact_at(&mut entry, (address / page) as u64 * 8)
+                .ok()?;
+            present += (u64::from_ne_bytes(entry) >> 63) as usize;
+        }
+        Some(bytes(len, present))
+    }
+
+    /// From `QueryWorkingSetEx`, whose `Valid` bit says that the page is in the working set.
+    #[cfg(windows)]
+    pub fn sampled(base: *const u8, len: usize) -> Option<u64> {
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+        let mut pages: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = addresses(base, len)
+            .map(|address| PSAPI_WORKING_SET_EX_INFORMATION {
+                VirtualAddress: address as *mut _,
+                ..Default::default()
+            })
+            .collect();
+        let size = u32::try_from(std::mem::size_of_val(pages.as_slice())).ok()?;
+        // SAFETY: the buffer is `size` bytes of the structure the call fills, and the handle is
+        // the current process's own.
+        let ok =
+            unsafe { K32QueryWorkingSetEx(GetCurrentProcess(), pages.as_mut_ptr().cast(), size) };
+        if ok == 0 {
+            return None;
+        }
+        let present = pages
+            .iter()
+            // SAFETY: every member of the union is plain bits; `Valid` is the lowest of them.
+            .filter(|page| unsafe { page.VirtualAttributes.Flags } & 1 == 1)
+            .count();
+        Some(bytes(len, present))
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    pub fn sampled(_base: *const u8, _len: usize) -> Option<u64> {
+        None
+    }
 }
 
 impl PartialEq for MapTexels {
@@ -1320,6 +1425,12 @@ impl WorldMap {
     /// bits) so that a low-end machine does not keep the map resident (#417). No-op for an owned map.
     pub fn advise_dontneed(&self) {
         self.texels.advise_dontneed();
+    }
+
+    /// Gives the mapped texels' pages back if more than `budget` bytes of them are resident (see
+    /// [`MapTexels::trim_to`]); whether it did.
+    pub fn trim_pages(&self, budget: u64) -> bool {
+        self.texels.trim_to(budget)
     }
 
     /// Every texel in the map's order (for tools and tests).

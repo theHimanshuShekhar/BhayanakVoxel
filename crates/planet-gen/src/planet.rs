@@ -2163,6 +2163,14 @@ impl PlanetSource {
 }
 
 impl BrickSource for PlanetSource {
+    /// The world map's pages (#417): a 1.5 GiB mapped file that the Guard and a long flight read
+    /// all over, and that the game then reads near the player only.
+    fn trim_pages(&self) {
+        self.planet
+            .map()
+            .trim_pages(machine::profile().map_pages_budget());
+    }
+
     fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
         if level == 0 {
             self.planet.brick(coord)
@@ -2335,6 +2343,12 @@ impl RegionSource {
 }
 
 impl BrickSource for RegionSource {
+    fn trim_pages(&self) {
+        self.planet
+            .map()
+            .trim_pages(machine::profile().map_pages_budget());
+    }
+
     fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
         if level == 0 {
             if let Some(brick) = self.planet.interior_brick(&Samples::new(0, coord)) {

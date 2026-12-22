@@ -365,6 +365,8 @@ struct Shared {
     /// Jobs of the Guard that a worker has taken and not yet sent the arrival of (see
     /// [`GUARD_WORKERS`]).
     guarding: AtomicUsize,
+    /// When the source was last asked to trim its pages (see [`PAGES_TRIMMED_EVERY`]).
+    trimmed: Mutex<Option<Instant>>,
     /// Nanoseconds the workers have spent generating (summed over them), and waiting with jobs
     /// queued because they were [`MAX_AHEAD`] ahead: how much of their time the frame thread's
     /// taking in is what limits (see [`Loader::busy`]).
@@ -680,6 +682,7 @@ impl Loader {
             held_back_ns: AtomicU64::new(0),
             working: AtomicUsize::new(0),
             guarding: AtomicUsize::new(0),
+            trimmed: Mutex::new(None),
         });
         let (sender, arrivals) = mpsc::channel();
         (shared, sender, arrivals)
@@ -1230,11 +1233,30 @@ fn complete(
 ) -> bool {
     let guard = matches!(arrival, Arrival::Guard { .. });
     let sent = arrivals.send((ticket, arrival, stamps));
+    trim_pages(shared);
     if guard {
         shared.guarding.fetch_sub(1, Atomic::Release);
     }
     shared.working.fetch_sub(1, Atomic::Release);
     sent.is_ok()
+}
+
+/// How long at least between two asks that the source give back the pages it holds to read again
+/// ([`BrickSource::trim_pages`]). How much it may hold is the machine's budget, which the source
+/// knows; this is only how often it is looked at.
+const PAGES_TRIMMED_EVERY: Duration = Duration::from_millis(250);
+
+/// Asks the source to trim its pages, unless it was asked less than [`PAGES_TRIMMED_EVERY`] ago or
+/// another worker is asking. Runs with the queue's lock not held.
+fn trim_pages(shared: &Shared) {
+    let Ok(mut last) = shared.trimmed.try_lock() else {
+        return;
+    };
+    if last.is_some_and(|at| at.elapsed() < PAGES_TRIMMED_EVERY) {
+        return;
+    }
+    shared.source.trim_pages();
+    *last = Some(Instant::now());
 }
 
 /// What a worker makes of a cell of the Guard: its bricks. Runs with no lock held.
@@ -1908,9 +1930,14 @@ mod tests {
     struct Counting {
         made: AtomicUsize,
         cells: AtomicUsize,
+        trims: AtomicUsize,
     }
 
     impl BrickSource for Counting {
+        fn trim_pages(&self) {
+            self.trims.fetch_add(1, Atomic::Relaxed);
+        }
+
         fn brick(&self, _: usize, _: BrickCoord) -> Brick {
             self.made.fetch_add(1, Atomic::Relaxed);
             Brick::solid(brick_store::Material(1))
@@ -1931,6 +1958,23 @@ mod tests {
         fn water(&self, _: usize, coord: BrickCoord, _: &Brick) -> Option<WaterEntry> {
             (coord.0[0] % 2 == 0).then(|| river([coord.0[1] as i8, coord.0[2] as i8]))
         }
+    }
+
+    #[test]
+    fn the_source_is_asked_to_trim_its_pages_as_jobs_finish_and_not_at_each_of_them() {
+        let source = Arc::new(Counting::default());
+        let mut loader = new_loader(source.clone());
+        loader.request(&BrickStore::new(), [(3, BrickCoord([0, 0, 0]))], [0.0; 3]);
+        loader.sync([0.0; 3], bands());
+        assert_eq!(source.trims.load(Atomic::Relaxed), 0);
+        let began = Instant::now();
+        loader.request_guard(11, 13, [cell(2), cell(3)]);
+        loader.sync([0.0; 3], bands());
+        assert_eq!(loader.step(100), 3);
+        let trims = source.trims.load(Atomic::Relaxed);
+        // Asked at the first job that finished, and then at most once in each interval since.
+        let most = 1 + began.elapsed().as_nanos() / PAGES_TRIMMED_EVERY.as_nanos();
+        assert!(trims >= 1 && (trims as u128) <= most, "{trims} of {most}");
     }
 
     fn river(flow: [i8; 2]) -> WaterEntry {

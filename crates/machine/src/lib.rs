@@ -63,6 +63,15 @@ pub const SCENE_FLOOR: u64 = 512 * MIB;
 /// bigger machine (#438; the owner's decision of 2026-12-16).
 pub const SCENE_CEILING: u64 = 4 * GIB;
 
+/// The least of a memory-mapped world map a profile lets stay resident before it is given back
+/// ([`Profile::map_pages_budget`]): enough for the ground round the camera, so that a very small
+/// machine does not fault the same pages in again and again.
+pub const MAP_PAGES_FLOOR: u64 = 128 * MIB;
+/// The most: a map of 4 GiB, more than twice today's, stays whole on a machine with 64 GiB free.
+pub const MAP_PAGES_CEILING: u64 = 4 * GIB;
+/// The share of a profile's free memory that the mapped map's pages may take.
+const MAP_PAGES_SHARE: u64 = 16;
+
 impl Profile {
     /// The low-end machine that the game is sized to run on (the owner's, #264): a GTX 1650 or
     /// RX 570 class PC, 4 threads, 8 GB of RAM, 4 GB of video memory, no ray queries, so the
@@ -132,6 +141,15 @@ impl Profile {
         let available = vram.saturating_sub(driver).saturating_sub(non_scene);
         let by_vram = available / 2;
         tier.min(by_vram.max(SCENE_FLOOR))
+    }
+
+    /// How many bytes of a memory-mapped world map may stay resident before the pages are given
+    /// back to the operating system (#417): a sixteenth of the free memory, between
+    /// [`MAP_PAGES_FLOOR`] (128 MiB) and [`MAP_PAGES_CEILING`] (4 GiB). The low-end reference
+    /// (5 GiB free) keeps 320 MiB; a machine with 24 GiB free or more keeps the whole of a
+    /// 1.5 GiB map and never gives any of it back.
+    pub fn map_pages_budget(&self) -> u64 {
+        (self.memory / MAP_PAGES_SHARE).clamp(MAP_PAGES_FLOOR, MAP_PAGES_CEILING)
     }
 
     /// This profile in one line, for the log and the benchmark's notes.

@@ -88,6 +88,33 @@ fn the_second_launch_reads_the_map_and_the_first_builds_and_writes_it() {
     same(&first.map, &second.map);
 }
 
+/// The mapped pages are given back only where more than the budget of them are resident, and
+/// the map reads the same afterwards (#417). On Windows this is what says that `VirtualUnlock`
+/// takes a mapped file's pages out of the working set.
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_mapped_map_gives_its_pages_back_only_over_the_budget() {
+    let dir = Dir::new();
+    let map = load_or_build(Some(&dir.0), SEED, SIZE, TEST_RADIUS, 4).map;
+    assert!(map.texels_are_mapped());
+    let all = (6 * (SIZE as u64).pow(2)) * TEXEL_BYTES as u64;
+    let read = || map.texels().collect::<Vec<_>>();
+    let before = read();
+    let resident = |map: &WorldMap| map.texels.resident_bytes().expect("the system says");
+    assert!(resident(&map) > all * 9 / 10, "{} of {all}", resident(&map));
+
+    // Within the budget, the pages stay: the whole file fits, or what is resident does.
+    assert!(!map.trim_pages(u64::MAX));
+    assert!(resident(&map) > all * 9 / 10);
+
+    // Over it, they are all given back, and then there is nothing to give.
+    assert!(map.trim_pages(all / 2));
+    assert!(resident(&map) < all / 10, "{} of {all}", resident(&map));
+    assert!(!map.trim_pages(all / 2));
+
+    assert_eq!(read(), before);
+}
+
 #[test]
 fn a_build_reports_stages_with_non_decreasing_fractions_and_ends_at_1() {
     use std::sync::{Arc, Mutex};

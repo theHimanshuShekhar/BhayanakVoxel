@@ -16,8 +16,13 @@ serde = { version = "1.0.229", features = ["derive"] }
 toml = { version = "1.1.6", default-features = false, features = ["std", "serde", "parse"] }
 
 [target.'cfg(windows)'.dependencies]
-# Takes the mapped world map's pages out of the working set once they are read (`advise_dontneed`).
-windows-sys = { version = "0.61", features = ["Win32_System_Memory"] }
+# Takes the mapped world map's pages out of the working set once they are read (`advise_dontneed`)
+# and asks how many of them are in it (`resident_bytes`).
+windows-sys = { version = "0.61", features = ["Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# `sysconf` for the page size that `/proc/self/pagemap` is indexed by (`resident_bytes`).
+libc = "0.2"
 
 [dev-dependencies]
 # Writes the world map's debug images (examples/world_map.rs).

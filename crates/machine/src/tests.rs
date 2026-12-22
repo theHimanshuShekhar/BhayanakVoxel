@@ -60,6 +60,20 @@ fn the_scene_budget_has_the_low_ends_512_mib_floor_and_the_default_profiles_4_gi
 }
 
 #[test]
+fn the_resident_map_pages_budget_has_a_floor_and_a_ceiling() {
+    let free = |memory: u64| Profile {
+        memory,
+        ..Profile::LOW_END
+    };
+    assert_eq!(Profile::LOW_END.map_pages_budget(), 320 * MIB);
+    assert_eq!(free(0).map_pages_budget(), MAP_PAGES_FLOOR);
+    assert_eq!(free(GIB).map_pages_budget(), MAP_PAGES_FLOOR);
+    assert_eq!(free(24 * GIB).map_pages_budget(), 1536 * MIB);
+    assert_eq!(free(128 * GIB).map_pages_budget(), MAP_PAGES_CEILING);
+    assert_eq!(free(u64::MAX).map_pages_budget(), MAP_PAGES_CEILING);
+}
+
+#[test]
 fn the_scene_budget_takes_the_cards_video_memory_with_a_floor_and_a_ceiling() {
     let with = |vram: Option<u64>, ray_queries: bool| Profile {
         threads: 8,
