@@ -1552,41 +1552,72 @@ fn a_scrub_of_time_a_cycled_wind_or_a_nudged_cover_does_not_read_the_old_clouds_
 
 #[test]
 fn a_cache_that_is_read_in_a_gale_is_still_the_functions_picture() {
-    // 10 m of drift a frame, so a generation read 8 to 16 frames after it was filled is 80 to 160 m
-    // behind: several cells of the coarse levels, were the lookup not moved by the drift
-    // (`drift_since`, unit-tested in `clouds.rs`). The cache moves the picture by well under a level
-    // either way (the 8-bit picture shows a cache only to a thousandth of a level on this small
-    // view), so this holds that the shifted lookup reads the right cells and no wrong ones.
+    // 10 m of drift a frame or more, so a generation read 8 to 16 frames after it was filled is
+    // well over 80 m behind: several cells of the coarse levels, were the lookup not moved by the
+    // drift (`drift_since`, unit-tested in `clouds.rs`). The cache is an approximation of its own,
+    // which clear air shows (some 4% of the picture's linear light here, in still air too), so a
+    // gale is held to what the same cache does in still air, and not to a count of display levels.
     let n = cache_frames(3) + 2 * 8 + 4;
     let view = view_at(1500.0, 3.0);
-    let run = |tier: CloudTier| {
+    // The picture in linear light, and the optical depths of the shadow map's finest cascade.
+    let run = |tier: CloudTier, wind: [f32; 3]| {
         let mut gpu = gpu(WIDTH, HEIGHT);
         gpu.set_cloud_tier(tier);
-        let mut image = None;
         for i in 0..n {
             gpu.set_weather(Weather::Override(
                 WeatherOverride::new(Regime::Deck)
                     .with_cover(0.9)
-                    .with_wind([25.0, 0.0, 12.0])
+                    .with_wind(wind)
                     .at_time(i as f64 * 0.4),
             ));
-            image = Some(gpu.render(&view));
+            gpu.render(&view);
         }
-        image.expect("frames")
+        let light: Vec<f64> = (gpu.read_hdr_and_bloom().0.2.iter())
+            .map(|c| f64::from(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]))
+            .collect();
+        let depths: Vec<f64> = gpu.read_cloud_shadow_map().expect("live")[0]
+            .iter()
+            .map(|t| f64::from(t[2]))
+            .collect();
+        (light, depths)
     };
-    let served = run(cached(3));
-    let plain = run(CloudTier::FLOOR);
-    let mean: f64 = served
-        .rgba
-        .iter()
-        .zip(&plain.rgba)
-        .map(|(a, b)| f64::from(a.abs_diff(*b)))
-        .sum::<f64>()
-        / served.rgba.len() as f64;
-    eprintln!("a gale: the cache moves the picture by {mean:.4} levels");
-    // A quarter of an 8-bit level: the #422 haze look moves the 8-bit quantisation floor of this
-    // tiny mean to 0.20 levels, still well under a level either way.
-    assert!(mean < 0.25, "the cache lags the drift: {mean} levels");
+    // How far the cached run is from the function's, as a share of the function's sum.
+    let off = |served: &[f64], plain: &[f64]| {
+        let total: f64 = plain.iter().sum();
+        assert!(total > 100.0, "nothing to compare: {total}");
+        served
+            .iter()
+            .zip(plain)
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f64>()
+            / total
+    };
+    let both = |wind| {
+        let (served, plain) = (run(cached(3), wind), run(CloudTier::FLOOR, wind));
+        (off(&served.0, &plain.0), off(&served.1, &plain.1))
+    };
+    let still = both([0.0; 3]);
+    // The camera's up is +x: this gale's x lifts the clouds through their layer as it blows.
+    let gale = both([25.0, 0.0, 12.0]);
+    // Level at the camera, and hard: the shadow map, which reads the cache all along the light's
+    // way, shows a lookup that was not moved by the drift (at five times its still-air distance).
+    let level = both([0.0, 100.0, 48.0]);
+    eprintln!(
+        "the cache off the function (picture, shadow map): still {still:?}, gale {gale:?}, level gale {level:?}"
+    );
+    assert!(still.0 > 0.0 && still.1 > 0.0, "the cache was not read");
+    assert!(
+        gale.0 < still.0,
+        "in a gale the cache moves the picture by {} of its light, in still air by {}",
+        gale.0,
+        still.0
+    );
+    assert!(
+        level.1 < 3.0 * still.1,
+        "in a gale the cache moves the optical depths by {} of their sum, in still air by {}",
+        level.1,
+        still.1
+    );
 }
 
 /// The optical depths of the shadow map's finest cascade under `tier`, with the cache live well before
