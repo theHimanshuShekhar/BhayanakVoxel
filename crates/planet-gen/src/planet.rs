@@ -741,42 +741,18 @@ impl Planet {
         self.ground_range_water_with(corners, size, near, true)
     }
 
-    /// [`Planet::ground_range_water`] for the shortcuts of a brick's own generation: a brick far
-    /// from the ground does not need the tightest bound on where the shared warp moves it to,
-    /// which is the dearest part of its bounds: the loose one says the same of it, being a bound
-    /// of the tight one's. Only a brick that is near the ground (or the water) pays for the
-    /// lattice points. Not for the bounds that size a region or a tree's reach, which the tight
-    /// ones set (the region's hash is pinned).
+    /// [`Planet::ground_range_water`] for the shortcuts of a brick's own generation, with the
+    /// loose bound on where the shared warp moves it to: the tight one reads every lattice point
+    /// of the box, which costs more than the few bricks it saves. A looser bound only sends a
+    /// brick to be worked out Voxel by Voxel, with the same Voxels. Not for the bounds that size a
+    /// region or a tree's reach, which the tight ones set (the region's hash is pinned).
     fn brick_range_water(
         &self,
         corners: &[[f64; 3]],
         size: f64,
         near: Option<&Near>,
     ) -> rivers::Bounds {
-        let loose = self.ground_range_water_with(corners, size, near, false);
-        if corners.is_empty() || self.far_from_ground(corners, &loose) {
-            return loose;
-        }
-        self.ground_range_water_with(corners, size, near, true)
-    }
-
-    /// Whether the hull of `corners` is more than [`FAR`] Voxels above or below everything that
-    /// `bounds` say the ground and the water can be.
-    fn far_from_ground(&self, corners: &[[f64; 3]], bounds: &rivers::Bounds) -> bool {
-        /// How far from the bounds a brick is to be taken as far from the ground: the loose bound on
-        /// the warp is a few Voxels wider than the tight one.
-        const FAR: f64 = 16.0;
-        let n = corners.len() as f64;
-        let centre: [f64; 3] =
-            std::array::from_fn(|a| corners.iter().map(|c| c[a]).sum::<f64>() / n);
-        let half = corners
-            .iter()
-            .map(|c| distance(std::array::from_fn(|a| c[a] - centre[a])))
-            .fold(0.0f64, f64::max);
-        let radius = distance(centre) - self.shape.sea;
-        let top = bounds.high.max(bounds.water);
-        let bottom = bounds.low.min(bounds.water_low);
-        radius - half > top + FAR || radius + half < bottom - FAR
+        self.ground_range_water_with(corners, size, near, false)
     }
 
     fn ground_range_water_with(

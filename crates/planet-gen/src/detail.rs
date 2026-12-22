@@ -217,7 +217,8 @@ impl Cache {
     /// ones that it [covers](Near::covers).
     pub fn near(&mut self, map: &WorldMap, point: [f64; 3], size: f64) -> Option<&Near> {
         if !self.for_brick {
-            let covered = matches!(&self.near, Some(Some(n)) if n.covers(map, point, size));
+            let covered =
+                matches!(&self.near, Some(Some(n)) if n.covers(map, point, size, &mut self.warp));
             if !covered {
                 self.near = Some(Near::for_texel_shared(map, point, size));
             }
@@ -229,7 +230,8 @@ impl Cache {
     /// borrowed while it is used.
     pub fn near_rc(&mut self, map: &WorldMap, point: [f64; 3], size: f64) -> Option<Rc<Near>> {
         if !self.for_brick {
-            let covered = matches!(&self.near, Some(Some(n)) if n.covers(map, point, size));
+            let covered =
+                matches!(&self.near, Some(Some(n)) if n.covers(map, point, size, &mut self.warp));
             if !covered {
                 self.near = Some(Near::for_texel_shared(map, point, size));
             }

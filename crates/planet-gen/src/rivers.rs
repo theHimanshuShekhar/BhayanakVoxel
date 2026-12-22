@@ -879,12 +879,17 @@ impl Near {
     /// channels within [`REACH`] of it are within `REACH` plus `around` of the middle, which are
     /// the ones the build kept. The distance gets a part in a million for the rounding of the
     /// build's own, and a channel at that edge of its reach has no weight.
-    pub fn covers(&self, map: &WorldMap, direction: [f64; 3], size: f64) -> bool {
+    pub fn covers(
+        &self,
+        map: &WorldMap,
+        direction: [f64; 3],
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> bool {
         if size != self.size {
             return false;
         }
-        let mut cache = WarpCache::default();
-        let dir = self.dir(direction, size, &mut cache);
+        let dir = self.dir(direction, size, cache);
         let (f, x, y) = map.position_of(dir);
         let (i, j) = (x as i32, y as i32);
         self.boxes.iter().any(|&(face, i0, i1, j0, j1)| {
@@ -2486,7 +2491,7 @@ mod tests {
                 .collect();
             for idx in 0..n * n {
                 let d = dirs[idx];
-                if !near.covers(m, d, 1.0) {
+                if !near.covers(m, d, 1.0, &mut Default::default()) {
                     continue;
                 }
                 let elev = m.fields_at_map(d).elevation;
@@ -2685,7 +2690,7 @@ mod tests {
                 .collect();
             for idx in 0..n * n {
                 let d = dirs[idx];
-                if !near.covers(m, d, 1.0) {
+                if !near.covers(m, d, 1.0, &mut Default::default()) {
                     continue;
                 }
                 let elev = m.fields_at_map(d).elevation;

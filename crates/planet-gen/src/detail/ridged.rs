@@ -46,6 +46,7 @@ use crate::noise::{
     centre_plus_gradient, fold, taylor_margin,
 };
 use crate::world_map::drama::{self, Look, RIDGED_CELLS};
+use crate::world_map::warp::Warp;
 use crate::world_map::{VOXELS_PER_POINT, WorldMap};
 use crate::{corner_value, distance};
 
@@ -135,7 +136,7 @@ fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap, size: f64) -> [f64
 /// The corner vectors that a thread made last: a cell shares each of its corners with seven
 /// others, so the cells of the bricks swept one after another find most of theirs here. Direct
 /// mapped by the corner's hash; each entry has the map's `uid`, the seed (of the layer and the
-/// octave), the Voxels' size, the corner and its vector.
+/// octave), the number of warp octaves the Voxels' size keeps, the corner and its vector.
 const KEPT_CORNERS: usize = 8192;
 
 type KeptCorner = Option<(u64, u64, u64, [i32; 3], [f64; 3])>;
@@ -152,7 +153,7 @@ fn kept_corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap, size: f64) ->
         ^ (seed as i32).wrapping_mul(40_503)) as u32 as usize
         % KEPT_CORNERS;
     let uid = map.uid();
-    let bits = size.to_bits();
+    let bits = Warp::kept(size) as u64;
     CORNERS.with(|corners| {
         let mut corners = corners.borrow_mut();
         if let Some((u, sd, sz, c, vector)) = corners[slot]
@@ -183,7 +184,7 @@ fn make_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap, size: f64) -> C
 /// The cells that a thread made last, shared by the bricks it makes one after another: a table
 /// per octave indexed by the cell's hash, each entry of the map (`WorldMap::uid`), the layer's seed
 /// and the cell.
-const KEPT: usize = 64;
+const KEPT: usize = 512;
 
 type Kept = [Vec<Option<(u64, u64, u64, [i32; 3], Cell)>>; RIDGED_CELLS.len()];
 
@@ -192,15 +193,15 @@ thread_local! {
 }
 
 /// The cell `idx` of octave `k`, from this thread's table or made, for Voxels `size` wide: the
-/// warp of the shared map (`WorldMap::grain_at_sized`) depends on the Voxels' size, so the size
-/// is part of the table's key.
+/// warp of the shared map (`WorldMap::grain_at_sized`) depends on the Voxels' size only by the
+/// octaves it keeps ([`Warp::kept`]), so their number is part of the table's key.
 fn kept_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap, size: f64) -> Cell {
     let slot = (idx[0].wrapping_mul(73_856_093)
         ^ idx[1].wrapping_mul(19_349_663)
         ^ idx[2].wrapping_mul(83_492_791)) as u32 as usize
         % KEPT;
     let uid = map.uid();
-    let bits = size.to_bits();
+    let bits = Warp::kept(size) as u64;
     CELLS.with(|cells| {
         let mut cells = cells.borrow_mut();
         if let Some((u, sd, sz, i, cell)) = cells[k][slot]

@@ -2240,7 +2240,7 @@ impl WorldMap {
         size: f64,
     ) -> Option<ElevationCell> {
         let (unit_low, unit_high) = warp::direction_box(directions)?;
-        let (warped_low, warped_high) = self.warp().warped_box(unit_low, unit_high, size);
+        let (warped_low, warped_high) = self.warp().warped_box_quick(unit_low, unit_high, size);
         let FaceBox { face, x, y } = self.hull_of_box((warped_low, warped_high))?;
         let (i0, i1) = (x.0.floor() as i32, x.1.floor() as i32);
         let (j0, j1) = (y.0.floor() as i32, y.1.floor() as i32);
