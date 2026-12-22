@@ -226,7 +226,7 @@ impl Mixer {
         kept: &mut [Option<crate::Corners>],
     ) -> f64 {
         let scale = self.sea / radius;
-        let at = point.map(|c| (c * scale).round() as i32);
+        let at = point.map(|c| crate::round_i32(c * scale));
         let mut total = 0.0;
         for (k, (&(cell, weight), kept)) in octaves.iter().zip(kept).enumerate() {
             if f64::from(cell) * VOXELS_PER_POINT >= 4.0 * size {

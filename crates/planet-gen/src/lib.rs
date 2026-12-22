@@ -131,6 +131,22 @@ fn hash(seed: u64, point: [i32; 3]) -> u64 {
         .fold(mix(seed), |h, c| mix(h ^ u64::from(c as u32)))
 }
 
+/// `x.round() as i32`, for every `x`, without the call to the maths library that `round` is on
+/// baseline x86-64: the points of the noises' lattices are rounded for every Voxel. The largest
+/// number under a half, added towards `x`'s side, carries a half or more to the next whole number
+/// and nothing less, and the cast cuts the fraction off.
+#[inline]
+pub(crate) fn round_i32(x: f64) -> i32 {
+    (x + 0.499_999_999_999_999_94_f64.copysign(x)) as i32
+}
+
+/// `x.floor() as i32` for `x` within an `i32`'s reach, without the call that `floor` is there.
+#[inline]
+pub(crate) fn floor_i32(x: f64) -> i32 {
+    let cut = x as i32;
+    cut.saturating_sub(i32::from(x < f64::from(cut)))
+}
+
 /// The eight lattice-corner values around one lattice cell, x fastest. Opaque: a noise lattice that a
 /// Formation shape ([`formation::Shape::covers`]) keeps between the Voxels of a brick.
 #[derive(Clone, Copy)]
@@ -337,6 +353,44 @@ mod tests {
     use super::*;
 
     const SEED: u64 = 0xB4A7_A9AC;
+
+    /// The inline rounding and flooring are the library's, at every half and its neighbours, over
+    /// numbers of every size, and past what an `i32` holds.
+    #[test]
+    fn rounding_and_flooring_inline_are_the_librarys() {
+        let check = |x: f64| {
+            assert_eq!(round_i32(x), x.round() as i32, "round {x:e}");
+            assert_eq!(floor_i32(x), x.floor() as i32, "floor {x:e}");
+        };
+        let beside = |x: f64| {
+            for v in [x.next_down().next_down(), x.next_down(), x, x.next_up()] {
+                check(v);
+                check(-v);
+            }
+        };
+        for n in 0..100_000 {
+            beside(f64::from(n));
+            beside(f64::from(n) + 0.5);
+        }
+        for power in 0..70 {
+            let two = f64::from(2u32).powi(power);
+            beside(two);
+            beside(two + 0.5);
+            beside(two - 0.5);
+        }
+        for x in [0.0, f64::MIN_POSITIVE, f64::MAX, f64::INFINITY, f64::NAN] {
+            check(x);
+            check(-x);
+        }
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..1_000_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            check(f64::from_bits(state));
+            check((state >> 24) as f64 / 1024.0 - (1u64 << 29) as f64);
+        }
+    }
     /// Brick coordinate range along +x that crosses the surface (voxel x = 1440 to 1559).
     const SURFACE_SPAN: std::ops::RangeInclusive<i32> = 180..=194;
 

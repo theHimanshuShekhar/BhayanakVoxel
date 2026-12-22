@@ -616,7 +616,7 @@ impl ElevationCell {
         let moved = map.warped_direction(direction, size, cache);
         let (face, x, y) = position(self.size, moved);
         let (x, y) = (x - 0.5, y - 0.5);
-        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
         if (face, i, j) != (self.face, self.i, self.j) {
             return None;
         }
@@ -1602,7 +1602,7 @@ impl WorldMap {
     pub(crate) fn grain_at_unwarped(&self, direction: [f64; 3]) -> Grain {
         let (face, x, y) = position(self.size, direction);
         let (x, y) = (x - 0.5, y - 0.5);
-        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
         let (fx, fy) = (x - f64::from(i), y - f64::from(j));
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
         let elevation = |di, dj| self.elevation_beyond(face, i + di, j + dj);
@@ -1929,7 +1929,7 @@ impl WorldMap {
     pub(crate) fn fields_at_map(&self, direction: [f64; 3]) -> Fields {
         let (face, x, y) = position(self.size, direction);
         let (x, y) = (x - 0.5, y - 0.5);
-        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
         let (fx, fy) = (x - f64::from(i), y - f64::from(j));
         let at = |di, dj| self.fields_beyond(face, i + di, j + dj);
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
@@ -2049,7 +2049,7 @@ impl WorldMap {
     pub(crate) fn fields_and_blend_on_map(&self, direction: [f64; 3]) -> (Fields, Blend) {
         let (face, x, y) = position(self.size, direction);
         let (x, y) = (x - 0.5, y - 0.5);
-        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
         let (fx, fy) = (x - f64::from(i), y - f64::from(j));
         Self::blended(self.cell_corners(face, i, j), fx, fy)
     }
@@ -2431,7 +2431,7 @@ impl WorldMap {
             let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
             for &y in &breaks(y0, y1) {
                 for &x in &breaks(x0, x1) {
-                    let (i, j) = (x.floor() as i32, y.floor() as i32);
+                    let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
                     let (fx, fy) = (x - f64::from(i), y - f64::from(j));
                     let [a00, a10, a01, a11] =
                         [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| texel(i + di, j + dj));
@@ -2500,7 +2500,7 @@ impl WorldMap {
             let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
             for &y in &breaks(y0, y1) {
                 for &x in &breaks(x0, x1) {
-                    let (i, j) = (x.floor() as i32, y.floor() as i32);
+                    let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
                     let (fx, fy) = (x - f64::from(i), y - f64::from(j));
                     let [a00, a10, a01, a11] =
                         [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| texel(i + di, j + dj));
@@ -3181,7 +3181,7 @@ mod tests {
         let plain = |map: &WorldMap, direction: [f64; 3]| {
             let (face, x, y) = position(map.size, direction);
             let (x, y) = (x - 0.5, y - 0.5);
-            let (i, j) = (x.floor() as i32, y.floor() as i32);
+            let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
             let (fx, fy) = (x - f64::from(i), y - f64::from(j));
             WorldMap::blended(map.cell_corners_made(face, i, j), fx, fy)
         };

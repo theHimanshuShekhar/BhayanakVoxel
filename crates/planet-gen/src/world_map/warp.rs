@@ -196,7 +196,7 @@ fn warped(warp: &Warp, at: [i32; 3], size: f64, kept: &mut [Option<Corners>; SLO
 /// sea level along its radius, rounded to a lattice point.
 fn lattice_point_with(point: [f64; 3], sea: f64, radius: f64) -> [i32; 3] {
     let scale = sea / radius;
-    point.map(|c| (c * scale).round() as i32)
+    point.map(|c| crate::round_i32(c * scale))
 }
 
 /// The least and the greatest that a sum of octaves of value noise, `weight * noise` over the

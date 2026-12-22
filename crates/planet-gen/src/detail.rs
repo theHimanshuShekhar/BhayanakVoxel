@@ -329,7 +329,7 @@ impl Detail {
     /// centre.
     fn lattice(&self, point: [f64; 3], radius: f64) -> [i32; 3] {
         let scale = self.sea / radius;
-        point.map(|c| (c * scale).round() as i32)
+        point.map(|c| crate::round_i32(c * scale))
     }
 
     /// The detail, in Voxels, at `point`, `radius` from the centre (not zero), where the map's
