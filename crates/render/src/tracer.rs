@@ -728,17 +728,27 @@ pub struct View {
     /// The moon, the night sky's floor and the stars (#203): what the sky is besides the sun. A
     /// running clock moves them as it moves the sun, so a view is not Still while it does.
     night: Night,
+    /// How many times thicker the air's Mie layer is than a clear day's ([`Tracer::haze`]).
+    haze: f32,
     /// The size the reference image is traced at.
     size: (u32, u32),
 }
 
 impl View {
-    /// The view of `camera` and `sun` (with the `night`'s sky) into the reference image of `target`.
-    pub(crate) fn new(camera: &Camera, sun: &Sun, night: &Night, target: &Target) -> Self {
+    /// The view of `camera` and `sun` (with the `night`'s sky, through air whose Mie layer is
+    /// `haze` times as thick) into the reference image of `target`.
+    pub(crate) fn new(
+        camera: &Camera,
+        sun: &Sun,
+        night: &Night,
+        haze: f32,
+        target: &Target,
+    ) -> Self {
         Self {
             camera: *camera,
             sun: *sun,
             night: *night,
+            haze,
             size: target.reference_size,
         }
     }
@@ -896,6 +906,11 @@ pub struct Tracer {
     /// last frame's key light was the moon (see [`KeyLight`]).
     night: Night,
     key_is_moon: bool,
+    /// How many times thicker the air's Mie layer is: the dawn haze of the sky that was set
+    /// ([`Tracer::set_dawn_haze`]) and the Weather's humidity ([`Tracer::set_humid_haze`]). 1 is
+    /// clear.
+    dawn_haze: f32,
+    humid_haze: f32,
     /// The water time in seconds, in the frame uniform (see [`Tracer::set_water_time`]).
     water_time: f32,
     /// A tier that a caller pinned ([`Tracer::set_water_tier`]: goldens and tests); none draws at
@@ -2043,6 +2058,8 @@ impl Tracer {
         next.shadow_rays = self.shadow_rays;
         next.seed = self.seed;
         next.set_night(self.night);
+        next.dawn_haze = self.dawn_haze;
+        next.humid_haze = self.humid_haze;
         next.key_is_moon = self.key_is_moon;
         // Never back to a count the old tracer's readers have seen.
         next.sun_epoch = self.sun_epoch;
@@ -2416,6 +2433,8 @@ impl Tracer {
             history_sun_epoch: 0,
             night: Night::NONE,
             key_is_moon: false,
+            dawn_haze: 1.0,
+            humid_haze: 1.0,
             water_time: 0.0,
             water_pin: None,
             gi_reach_pin: None,
@@ -2689,7 +2708,7 @@ impl Tracer {
         samples: u32,
     ) -> u32 {
         let samples = batch_of(samples, target.reference_size);
-        let view = View::new(camera, sun, &self.night, target);
+        let view = View::new(camera, sun, &self.night, self.haze(), target);
         let first = self.accumulator.begin_batch(&view, samples);
         self.follow_hw(
             device,
@@ -2797,7 +2816,7 @@ impl Tracer {
         });
         self.last_frame_at = Some(now);
         let key = (
-            View::new(camera, sun, &self.night, target),
+            View::new(camera, sun, &self.night, self.haze(), target),
             self.scene_epoch,
         );
         let was_showing = matches!(self.still.last_plan(), Plan::Reference { .. });
@@ -3447,13 +3466,44 @@ impl Tracer {
         }
     }
 
-    /// The air the look has, scaled to the Planet's radius if one was set.
+    /// Sets how much the dawn haze thickens the air's Mie layer, 1 (clear) and up: what the
+    /// day's sky says ([`crate::DaySky::dawn_haze`]). A sun that was set without a time of day
+    /// has no morning, and its air is clear.
+    pub(crate) fn set_dawn_haze(&mut self, thickening: f32) {
+        self.dawn_haze = thickening;
+    }
+
+    /// Sets how much the Weather's humidity (rain, fog) thickens the air's Mie layer, on top of
+    /// the dawn haze: 1 is dry, the default, and anything under it or not finite is 1. There is
+    /// one haze model, and this is the Weather's input to it (#344).
+    pub fn set_humid_haze(&mut self, thickening: f32) {
+        self.humid_haze = if thickening.is_finite() {
+            thickening.max(1.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// The Weather's share of the haze ([`Tracer::set_humid_haze`]).
+    pub(crate) fn humid_haze(&self) -> f32 {
+        self.humid_haze
+    }
+
+    /// How many times thicker the air's Mie layer is than a clear day's: the dawn haze times the
+    /// humidity's.
+    pub fn haze(&self) -> f32 {
+        self.dawn_haze * self.humid_haze
+    }
+
+    /// The air the look has, scaled to the Planet's radius if one was set, with the haze of the
+    /// hour and the Weather.
     fn air(&self) -> Option<crate::atmosphere::Atmosphere> {
         let air = self.look.atmosphere?;
-        Some(match self.air_radius_m {
+        let air = match self.air_radius_m {
             Some(radius) => air.at_radius(radius as f32),
             None => air,
-        })
+        };
+        Some(air.with_haze(self.haze()))
     }
 
     /// The atmosphere's view of `camera` and `sun` on an image of `size` pixels.
@@ -5120,7 +5170,7 @@ mod tests {
         );
         let at = |size: (u32, u32), scale: f32| {
             let target = Target::with_full_reference(&device, Resolution::scaled(size, scale));
-            View::new(&camera, &sun, &Night::NONE, &target)
+            View::new(&camera, &sun, &Night::NONE, 1.0, &target)
         };
         assert_eq!(at((64, 36), 0.5), at((64, 36), 0.5));
         assert_ne!(at((64, 36), 0.5), at((96, 54), 0.5), "the window's size");
@@ -5129,8 +5179,8 @@ mod tests {
         let moved = Camera::looking_at([1.0, 5.0, 0.0], [0.0; 3]);
         let target = Target::with_full_reference(&device, Resolution::native(64, 36));
         assert_ne!(
-            View::new(&camera, &sun, &Night::NONE, &target),
-            View::new(&moved, &sun, &Night::NONE, &target)
+            View::new(&camera, &sun, &Night::NONE, 1.0, &target),
+            View::new(&moved, &sun, &Night::NONE, 1.0, &target)
         );
     }
 }

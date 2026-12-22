@@ -26,54 +26,22 @@ use crate::bench::lookdev::run::{CAVE_SPP_FACTOR, Options, ring, settle_frames, 
 use crate::bench::path::{CameraPath, Keyframe};
 use crate::bench::write_png;
 
-/// How much of the air's thick low Mie layer a shot keeps (see [`look`]), and the gradient
-/// fallback's haze: the Mie layer is a 35 m layer that is opaque to a ground-level ray within about
-/// 400 m, which is right for a forest floor and wrong for a range 20 km away, so a shot thins it by
-/// its share of the prototype's #246 settings. The extra haze is the game's picked D layer
-/// (#422: 1 km scale height, 18 km midday half-fade), clear enough for the ground shots as it is;
-/// orbit keeps none of it. `HAZE_SCALE` only scales the unused gradient look's haze, which the
-/// atmosphere replaces.
-const HAZE_SCALE: f32 = 0.3;
-const MIE_SCALE: f32 = 0.7;
-
 /// How much of the sun's light the orbit has: from space most of the frame is black, which the
 /// auto-exposure would meter as dark and open up until the Planet is white, so the orbit is shot at
 /// a fixed exposure, with a dimmer sun to match it.
 const ORBIT_LIGHT: f32 = 0.2;
 
-/// The look of a shot: the game's hero light B, with the exposure the tour sets for itself
-/// (spec's decision 9) and the thick low Mie layer thinned by the shot's share;
-/// the extra haze is the game's D layer as it is, and none from orbit. By the look's own settings
-/// and no change to a shader.
-pub fn look(found: &Found, untinted: bool) -> Look {
-    let base = if untinted {
-        Look::HERO_B_UNTINTED
-    } else {
-        Look::HERO_B
-    };
-    let Some(haze) = found.haze else {
+/// The look of a shot: the game's, in the game's air. From orbit the sun is dimmed to go with the
+/// fixed exposure ([`stages`]).
+pub fn look(found: &Found) -> Look {
+    let base = Look::PHYSICAL;
+    if !matches!(found.sun, Sun::From(_)) {
         return base;
-    };
-    let light = if matches!(found.sun, Sun::From(_)) {
-        ORBIT_LIGHT
-    } else {
-        1.0
-    };
-    let mut air = base.atmosphere.expect("hero light B has an atmosphere");
-    if haze <= 0.0 {
-        for key in &mut air.tint.keys {
-            key.haze_visibility = 0.0;
-        }
     }
-    air.sun_light = air.sun_light.map(|c| c * light);
-    if haze > 0.0 {
-        let mie = (haze * MIE_SCALE).min(1.0);
-        air.mie_scattering = air.mie_scattering.map(|c| c * mie);
-        air.mie_absorption = air.mie_absorption.map(|c| c * mie);
-    }
+    let mut air = base.atmosphere.expect("the game's look has an atmosphere");
+    air.sun_light = air.sun_light.map(|c| c * ORBIT_LIGHT);
     Look {
-        haze_per_metre: base.haze_per_metre * haze * HAZE_SCALE,
-        sun: base.sun.map(|c| c * light),
+        sun: base.sun.map(|c| c * ORBIT_LIGHT),
         atmosphere: Some(air),
         ..base
     }
@@ -115,7 +83,6 @@ pub struct Settings {
     pub water_time: f64,
     pub water_wind: Option<[f32; 3]>,
     pub water_tier: Option<render::WaterTier>,
-    pub untinted: bool,
     pub d0_shift: u32,
 }
 
@@ -127,7 +94,6 @@ impl Settings {
             water_time: options.water_time,
             water_wind: options.water_wind,
             water_tier: options.water_tier,
-            untinted: options.untinted,
             d0_shift: options.d0_shift,
         }
     }
@@ -195,7 +161,7 @@ pub fn place(
     gpu.set_water_time(settings.water_time);
     gpu.set_water_wind(settings.water_wind);
     gpu.pin_water_tier(settings.water_tier);
-    gpu.set_look(look(found, settings.untinted));
+    gpu.set_look(look(found));
     gpu.set_stages(stages(found));
     let key = Keyframe { position, target };
     let camera = CameraPath::new(vec![key, key]).radial().camera_at(0, 1);
@@ -368,67 +334,34 @@ mod tests {
     use super::*;
     use crate::bench::lookdev::tour::Spot;
 
-    fn found(haze: Option<f32>, sun: Sun) -> Found {
+    fn found(sun: Sun) -> Found {
         Found {
             note: String::new(),
             camera: Spot::At([0.0, 0.0, 1.0]),
             target: Spot::At([0.0; 3]),
             site: Spot::At([0.0; 3]),
             sun,
-            haze,
             cave: false,
         }
     }
 
     #[test]
-    fn a_shot_with_no_haze_setting_has_the_games_look_untouched() {
-        let cave = found(None, Sun::Elevation(60.0));
-        assert_eq!(look(&cave, false), Look::HERO_B);
-        assert_eq!(look(&cave, true), Look::HERO_B_UNTINTED);
+    fn a_ground_shot_has_the_games_look_untouched() {
+        assert_eq!(look(&found(Sun::Elevation(60.0))), Look::PHYSICAL);
     }
 
     #[test]
-    fn the_ground_shots_keep_the_games_extra_haze_and_thin_the_thick_mie_layer() {
-        let vista = look(&found(Some(0.0075), Sun::Elevation(60.0)), false);
-        let game = Look::HERO_B;
-        // The unused gradient fallback's haze is still thinned for the look's old path.
-        assert!(vista.haze_per_metre < game.haze_per_metre / 100.0);
-        let (air, game_air) = (vista.atmosphere.unwrap(), game.atmosphere.unwrap());
-        // The game's picked extra haze (D) is kept as it is; the thick 35 m Mie layer is thinned,
-        // and nothing else of the atmosphere is touched: the sun's colour, the sky's tint.
-        for (a, b) in air.tint.keys.iter().zip(&game_air.tint.keys) {
-            assert_eq!(a.haze_visibility, b.haze_visibility);
-            assert_eq!(a.haze_height, b.haze_height);
-            assert_eq!(a.haze_cool, b.haze_cool);
-            assert_eq!(a.haze_far, b.haze_far);
-            assert_eq!(a.sky_horizon, b.sky_horizon);
-        }
-        assert!(air.mie_scattering[0] < game_air.mie_scattering[0] / 100.0);
-        assert_eq!(air.sun_light, game_air.sun_light);
-        assert_eq!(air.rayleigh, game_air.rayleigh);
-        // Eye height in a valley still has the gradient fallback's more haze than a vista.
-        let valley = look(&found(Some(0.015), Sun::Elevation(60.0)), false);
-        assert!(valley.haze_per_metre > vista.haze_per_metre);
-        assert!(valley.haze_per_metre < game.haze_per_metre / 50.0);
-    }
-
-    #[test]
-    fn the_orbit_has_no_haze_a_dimmer_sun_and_a_fixed_exposure() {
-        let orbit = found(Some(0.0), Sun::From([0.0, 0.0, 1.0]));
-        let thin = look(&orbit, false);
-        assert_eq!(thin.haze_per_metre, 0.0);
-        assert!(thin.sun[0] < Look::HERO_B.sun[0] / 4.0);
-        assert!(
-            thin.atmosphere
-                .unwrap()
-                .tint
-                .keys
-                .iter()
-                .all(|k| k.haze_visibility == 0.0)
-        );
+    fn the_orbit_has_a_dimmer_sun_and_a_fixed_exposure() {
+        let orbit = found(Sun::From([0.0, 0.0, 1.0]));
+        let dim = look(&orbit);
+        let game = Look::PHYSICAL;
+        assert!(dim.sun[0] < game.sun[0] / 4.0);
+        let (air, game_air) = (dim.atmosphere.unwrap(), game.atmosphere.unwrap());
+        assert!(air.sun_light[0] < game_air.sun_light[0] / 4.0);
+        assert_eq!(air.mie_scattering, game_air.mie_scattering);
         let fixed = stages(&orbit);
         assert!(!fixed.exposure && !fixed.bloom);
-        let ground = stages(&found(Some(0.01), Sun::Elevation(60.0)));
+        let ground = stages(&found(Sun::Elevation(60.0)));
         assert!(ground.exposure && ground.bloom);
     }
 

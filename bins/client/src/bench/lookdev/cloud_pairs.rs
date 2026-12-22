@@ -154,7 +154,6 @@ fn shot_of(view: &View, lat: f64, lon: f64, bearing: f64, elevation: f64) -> Sho
             ..Spot::default()
         },
         sun: Some(elevation),
-        haze: None,
     }
 }
 
@@ -203,7 +202,6 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         water_time: 0.0,
         water_wind: None,
         water_tier: None,
-        untinted: options.untinted,
         d0_shift: options.d0_shift,
     };
     let t = Instant::now();
@@ -235,7 +233,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                 target: found.target.resolve(&world),
             };
             let camera = CameraPath::new(vec![key, key]).radial().camera_at(0, 1);
-            gpu.set_look(tour::look(&found, options.untinted));
+            gpu.set_look(tour::look(&found));
             match kind {
                 Light::Sun(elevation) => {
                     gpu.set_sky_frame(None);

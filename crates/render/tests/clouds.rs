@@ -1689,8 +1689,8 @@ fn octaves_the_extras_and_the_resolution_each_change_the_picture_and_stay_finite
     }
 }
 
-/// A look whose air is thick all the way up (Mie haze over 3 km, not the physical air's 35 m layer
-/// at the ground): the only air in which the cloud's samples are at different transmittances.
+/// A look whose air is thick all the way up (a dense Mie haze over 3 km, far past the game's
+/// clear air): the only air in which the cloud's samples are at different transmittances.
 fn murky_look() -> render::look::Look {
     let mut air = render::atmosphere::Atmosphere::PHYSICAL;
     air.mie_scattering = [3.0e-4; 3];
@@ -1698,16 +1698,14 @@ fn murky_look() -> render::look::Look {
     air.mie_height = 3000.0;
     render::look::Look {
         atmosphere: Some(air),
-        ..render::look::Look::HERO_B_UNTINTED
+        ..render::look::Look::PHYSICAL
     }
 }
 
 #[test]
 fn the_per_step_transmittance_changes_the_picture_where_the_air_is_thick() {
-    // Under the hero look the air is a haze 35 m deep at the ground and thin Rayleigh above it, so
-    // every sample of a cloud kilometres away is at the same transmittance as the cloud's front: the
-    // extra changes the radiance by 1e-5 and the 8-bit picture not at all (measured: not one byte of
-    // the floor's). In air that is thick up to the clouds it does.
+    // In clear air every sample of a cloud kilometres away is at nearly the same transmittance as
+    // the cloud's front, so the extra hardly shows. In air that is thick up to the clouds it does.
     let draw = |step_transmittance: bool| {
         let mut gpu = gpu(WIDTH, HEIGHT);
         gpu.set_look(murky_look());

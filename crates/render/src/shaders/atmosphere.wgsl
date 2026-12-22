@@ -223,17 +223,15 @@ fn multiscatter_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(multiscatter_out, id.xy, vec4<f32>(l_mean / (vec3<f32>(1.0) - f_mean), 1.0));
 }
 
-// The tinted sky at radius r in the direction `angle` from the zenith, at azimuth `dphi` from the
-// sun: held short of the horizon for a camera near the ground; and below the horizon the planet's
-// air, or for a camera near the ground (where nothing below the horizon is drawn) the horizon's
-// sky. The sky-view table and what the extra haze fades to are both this, so the far ground fades
-// into what `sky()` shows in the directions where nothing is drawn.
-fn tinted_sky(r: f32, angle: f32, mu_s: f32, dphi: f32) -> vec3<f32> {
+// The sky at radius r in the direction `angle` from the zenith, at azimuth `dphi` from the sun:
+// held short of the horizon for a camera near the ground; and below the horizon the planet's air,
+// or for a camera near the ground (where nothing below the horizon is drawn) the horizon's sky.
+fn view_sky(r: f32, angle: f32, mu_s: f32, dphi: f32) -> vec3<f32> {
     let soft_mu = cos(soft_angle(r, angle));
-    var sky = tint_sky(integrate_ray(r, soft_mu, mu_s, cos_between(soft_mu, mu_s, dphi), SKY_STEPS), soft_mu) + night_floor(r, soft_mu);
+    var sky = integrate_ray(r, soft_mu, mu_s, cos_between(soft_mu, mu_s, dphi), SKY_STEPS) + night_floor(r, soft_mu);
     if angle > horizon_angles(r).y {
         let mu = cos(angle);
-        let below = tint_sky(integrate_ray(r, mu, mu_s, cos_between(mu, mu_s, dphi), SKY_STEPS), mu) + night_floor(r, mu);
+        let below = integrate_ray(r, mu, mu_s, cos_between(mu, mu_s, dphi), SKY_STEPS) + night_floor(r, mu);
         sky = mix(below, sky, horizon_fill());
     }
     return sky;
@@ -249,7 +247,7 @@ fn sky_view_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let angles = sky_view_params(r, unit);
     let mu_s = clamp(dot(atmo.sun_dir.xyz, atmo.up.xyz), -1.0, 1.0);
     let angle = acos(clamp(angles.x, -1.0, 1.0));
-    textureStore(sky_view_out, id.xy, vec4<f32>(tinted_sky(r, angle, mu_s, angles.y), 1.0));
+    textureStore(sky_view_out, id.xy, vec4<f32>(view_sky(r, angle, mu_s, angles.y), 1.0));
 }
 
 // The sun-free table: the sky as a surface sees it, over the sky's half of the sphere, in texels
@@ -265,7 +263,7 @@ fn ground_sky_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let mu = (f32(id.y) + 0.5) / f32(GROUND_SKY_H);
     let mu_s = clamp(dot(atmo.sun_dir.xyz, atmo.up.xyz), -1.0, 1.0);
     let nu = cos_between(mu, mu_s, dphi);
-    let sky = vec4<f32>(tint_sky(integrate_ray(r, mu, mu_s, nu, SKY_STEPS), mu) + night_floor(r, mu), 1.0);
+    let sky = vec4<f32>(integrate_ray(r, mu, mu_s, nu, SKY_STEPS) + night_floor(r, mu), 1.0);
     textureStore(ground_sky_out, id.xy, sky);
     textureStore(ground_sky_clear_out, id.xy, sky);
 }
@@ -324,10 +322,6 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let nu = clamp(dot(dir, atmo.sun_dir.xyz), -1.0, 1.0);
     let seg = air_segment(r, mu);
     let length_in_air = max(seg.y - seg.x, 0.0);
-    // What the extra haze fades to: the sky in the ray's direction, as the sky-view table has it,
-    // so that the far ground dissolves into the sky behind it and no line is left between them.
-    let sky_angles = dir_to_sky_angles(dir);
-    let fade = tinted_sky(r, acos(sky_angles.x), mu_s, sky_angles.y);
     var state: Integral;
     state.l = vec3<f32>(0.0);
     state.t = vec3<f32>(1.0);
@@ -343,28 +337,11 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
                 state = accumulate(state, r, mu, mu_s, nu, seg.x + lo, seg.x + hi);
             }
         }
-        // The look's tint: the air's light by the ray's elevation, and then the extra haze over the
-        // distance travelled in air, whose layer thins with height and whose colour leans from the
-        // warm sky near to the pale blue-violet far (#422).
-        let in_air = min(next, length_in_air);
-        var tau = atmo.tint_horizon.w * in_air;
-        if atmo.haze.x > 0.0 {
-            tau = atmo.tint_horizon.w
-                * haze_layer_integral(atmo.radii.x, r, mu, seg.x, seg.x + in_air, atmo.haze.x);
-        }
-        let extra = exp(-tau);
-        let near = fade;
-        let lum = dot(near, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let far_lum = max(dot(atmo.haze_far.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-6);
-        // At the horizon the far haze is the sky there (no cooler line between far ground or
-        // clouds and the sky); it reaches its full cool chroma by HAZE_HORIZON_SOFT of elevation.
-        let horizon = smoothstep(0.0, HAZE_HORIZON_SOFT, abs(mu));
-        let far = mix(near, atmo.haze_far.xyz * (lum / far_lum), atmo.haze.y * horizon);
-        let added = tint_sky(state.l, mu) * extra
-            + far * (1.0 - extra)
-            + (near - far) * tau * extra;
+        // At night the far ground also dissolves into the floor of the sky: as much of it as the
+        // air has taken of the surface's own light (nothing by day, when the level is 0).
+        let added = state.l + night_floor_colour(mu) * (atmo.night_horizon.w * (vec3<f32>(1.0) - state.t));
         textureStore(aerial_scatter_out, vec3<u32>(id.x, id.y, k), vec4<f32>(added, 0.0));
-        textureStore(aerial_transmittance_out, vec3<u32>(id.x, id.y, k), vec4<f32>(state.t * extra, 1.0));
+        textureStore(aerial_transmittance_out, vec3<u32>(id.x, id.y, k), vec4<f32>(state.t, 1.0));
         prev = next;
     }
 }

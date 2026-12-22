@@ -534,22 +534,27 @@ impl Renderer {
         self.tracer.set_water_wind(wind);
     }
 
-    /// The sun and the night for a frame seen from `camera`.
-    fn sky_for(&self, camera: &Camera) -> (Sun, Night) {
+    /// The sun, the night and the dawn haze for a frame seen from `camera`.
+    fn sky_for(&self, camera: &Camera) -> (Sun, Night, f32) {
         if let Some(sky) = &self.day_sky {
             let frame = LocalFrame::of(camera);
-            return (sky.sun_in(&frame), sky.night_in(&frame));
+            return (sky.sun_in(&frame), sky.night_in(&frame), sky.dawn_haze());
         }
         let sun = match self.local_sun {
             Some((azimuth, elevation, radius)) => Sun::local(camera, azimuth, elevation, radius),
             None => self.sun,
         };
-        (sun, Night::NONE)
+        (sun, Night::NONE, 1.0)
     }
 
     /// How many times the sun has jumped: see [`Tracer::sun_epoch`](crate::tracer::Tracer::sun_epoch).
     pub fn sun_epoch(&self) -> u64 {
         self.tracer.sun_epoch()
+    }
+
+    /// Sets how much the Weather's humidity thickens the haze (see [`Tracer::set_humid_haze`]).
+    pub fn set_humid_haze(&mut self, thickening: f32) {
+        self.tracer.set_humid_haze(thickening);
     }
 
     /// Sets the light's palette (see [`Look`]).
@@ -634,8 +639,14 @@ impl Renderer {
     /// What the reference image would be of with the view from `camera`: it starts over when this
     /// changes (see [`View`]), so comparing it from frame to frame tells whether the view is still.
     pub fn view(&self, camera: &Camera) -> View {
-        let (sun, night) = self.sky_for(camera);
-        View::new(camera, &sun, &night, &self.target)
+        let (sun, night, dawn) = self.sky_for(camera);
+        View::new(
+            camera,
+            &sun,
+            &night,
+            dawn * self.tracer.humid_haze(),
+            &self.target,
+        )
     }
 
     /// Reconfigures the surface and the images. Zero-sized windows (minimised) are ignored.
@@ -733,8 +744,9 @@ impl Renderer {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.profiler.begin_frame();
-        let (sun, night) = self.sky_for(camera);
+        let (sun, night, dawn) = self.sky_for(camera);
         self.tracer.set_night(night);
+        self.tracer.set_dawn_haze(dawn);
         self.plan = self.tracer.encode_frame(
             &self.device,
             &self.queue,

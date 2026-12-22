@@ -1,5 +1,5 @@
 //! `client lookdev --out DIR`: renders the eight look-dev shots (#148) with the real pipeline, as
-//! the game draws them: the default Look (hero light B). For each shot, a Primary image at the
+//! the game draws them: the default Look. For each shot, a Primary image at the
 //! game's settings (with the sun's shadows, #52: one frame, and the same view settled over frames of
 //! a still camera), a **combination sheet** of Reference images (the tone curves against the
 //! smooth-normal settings, for the owner to pick from, #202), and for the dark descent a Primary
@@ -77,7 +77,7 @@ fn day_times(fit: &SkyFit) -> [(&'static str, f64); 5] {
     ]
 }
 
-const USAGE: &str = "usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day [--date N] [--latitude DEG]] [--untinted] [--shot NAME]...\n  \
+const USAGE: &str = "usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day [--date N] [--latitude DEG]] [--shot NAME]...\n  \
 --day (#203): instead of the combinations, the world clock's sky at dawn, the golden hour, noon, dusk and night\n  \
 (Reference and settled Primary) at day 3 (late spring) and the Spawn of the Planet it runs on (the client's own, 36.3 degrees south), where the sun at\n  \
 the golden hour is today's hero light B, or at --date N (0 to 15 from the Spawn hemisphere's spring equinox) and\n  \
@@ -90,15 +90,11 @@ the 4090: client.exe lookdev --out DIR [--compare OLD_SHEET_DIR]   (1280x720, 64
 has it, as Primary was before the radiance cache (the flat ambient of 0.25), and as it is with the cache's GI\n  \
 (on lavapipe: client lookdev --out DIR --gi --size 480x270 --spp 16)\n  \
 --compare: the folder of the #148 sheet; each shot's OLD/NN-shot/hero-hero-b.png is shown first\n  \
---atmosphere (#53): instead of the combinations, each shot three times at the game's settings, hero light B\n  \
-with today's gradient sky and haze, then with the untinted atmosphere, then with the atmosphere and the\n  \
-hero tint (the game's), in both views; then a time-of-day strip of the forest floor and the canyon, the\n  \
-Reference view at sun elevations of -12, -4, 0, 8, 25 and 60 degrees, untinted and tinted\n  \
+--atmosphere (#53): instead of the combinations, each shot twice at the game's settings, with the old gradient\n  \
+sky and haze, then with the game's atmosphere, in both views; then a time-of-day strip of the forest floor and\n  \
+the canyon, the Reference view at sun elevations of -12, -4, 0, 8, 25 and 60 degrees\n  \
 (on lavapipe: client lookdev --out DIR --atmosphere --size 480x270 --spp 16)\n  \
 --shot: only the shots whose name has NAME in it (e.g. --shot canyon --shot forest), for a quick look\n  \
---untinted: the other sheets (and the stills) with the physical atmosphere and no hero tint\n  \
---haze (#422): the haze board: today's extra haze and four candidate looks, each from the ground at the\n  \
-Spawn, from 500 m and from 3 km over a range, at noon and at hero light (8 degrees)\n  \
 --at LAT,LON[,HEIGHT] | --at-brick X,Y,Z[,HEIGHT] [--look BEARING[,PITCH]] [--sun DEGREES] [--from ground|sea] | --shots FILE.toml (#364):\n  \
 instead of all of the above, the Primary image (settled) and the Reference at those places (HEIGHT in metres over the\n  \
 ground, 2 by default; a brick is the place under it, of the client's Planet). --at and --at-brick repeat.\n  \
@@ -107,7 +103,7 @@ The three sites (a Biome border, the steepest face, the highest summit) are in l
 more, from the ground and at altitude, at the machine's ceiling at the hero light, at noon and at night (the moon), one PNG each and an index.html;\n  \
 with --compare BEFORE_DIR (the folder of an earlier run) each is shown beside its before. Over the real Planet at the Spawn (the\n  \
 320 km world map is made first, about 25 s), so there is land under the sky.\n  \
-(--look BEARING, default 270: west; --size, default 1280x720; --shot NAME: only the views with NAME in theirs; --untinted;\n  \
+(--look BEARING, default 270: west; --size, default 1280x720; --shot NAME: only the views with NAME in theirs;;\n  \
 on lavapipe: --clouds --size 480x270)\n  \
 --tour (#288): instead of all of the above, the tour of shots that every terrain step is judged by: each shot\n  \
 searches the world map for its feature (orbit, a range, a valley floor, a canyon rim, a crystal cave...) and\n  \
@@ -213,9 +209,6 @@ pub struct Options {
     /// with the flat ambient, and as Primary is with the radiance cache, in place of the
     /// combinations.
     pub gi: bool,
-    /// The other sheets with the physical atmosphere and no hero tint ([`Look::HERO_B_UNTINTED`]); the
-    /// atmosphere's sheet shows both whatever this is.
-    pub untinted: bool,
     /// Only the shots whose names contain one of these (all of them if there are none).
     pub only: Vec<String>,
     /// The look-dev tour (#288), in place of everything else: `lookdev::tour` searches the world map
@@ -243,8 +236,6 @@ pub struct Options {
     /// Test-only: divide `d0` by 2^this many levels, so every level is drawn that many levels
     /// coarser (look-dev's view of the coarse fill, #433).
     pub d0_shift: u32,
-    /// The haze board (#422): the game's and four candidate extra-haze looks, in the board's views.
-    pub haze: bool,
 }
 
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -259,7 +250,6 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         date: PINNED_DATE,
         latitude: None,
         gi: false,
-        untinted: false,
         only: Vec::new(),
         tour: false,
         clouds: false,
@@ -271,7 +261,6 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         gi_reach: None,
         at: super::at::Request::default(),
         d0_shift: 0,
-        haze: false,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
     let (mut have_date, mut have_latitude) = (false, false);
@@ -322,10 +311,8 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                 options.latitude = Some(latitude);
             }
             "--gi" => options.gi = true,
-            "--untinted" => options.untinted = true,
             "--tour" => options.tour = true,
             "--clouds" => options.clouds = true,
-            "--haze" => options.haze = true,
             "--shot" => options.only.push(value("a name")?),
             "--weather" => {
                 let v = value("a regime")?;
@@ -430,11 +417,6 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--tour is a sheet of its own: not with --atmosphere, --day, --gi or --compare\n{USAGE}"
         ));
     }
-    if options.haze && (options.tour || options.at.is_asked()) {
-        return Err(format!(
-            "--haze draws its own board: not with --tour, --at, --at-brick or --shots\n{USAGE}"
-        ));
-    }
     if options.clouds
         && (options.tour
             || options.atmosphere
@@ -498,8 +480,6 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
                 super::at::run(&options)
             } else if options.tour {
                 super::tour::run(&options)
-            } else if options.haze {
-                super::haze::run(&options)
             } else {
                 run(&options)
             } {
@@ -519,7 +499,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
 
 /// The sun of a shot, in the shot's own frame: [`SUN_FROM_FORWARD`] degrees from `camera`'s
 /// forward (flattened to the horizon), on the same side as the prototype's (`cross(up, forward)`,
-/// the camera's left), [`SUN_ELEVATION`] degrees above the horizon, with the default radius (0.12).
+/// the camera's left), [`SUN_ELEVATION`] degrees above the horizon, with the default radius (0.03).
 /// "Up" is the camera's `horizon_up`, which is the Planet's radial up where the shot is, so the
 /// sun is as high above the ground in every shot. (`Sun::local` measures from the frame's zero-yaw
 /// heading, which is not where a shot looks.)
@@ -601,8 +581,8 @@ struct Section {
     /// The atmosphere's sheet: the Reference and the settled Primary under the gradient, then the
     /// same under the atmosphere.
     versus: Vec<Figure>,
-    /// The time-of-day strip (outdoor shots only): for each of [`VERSUS`]'s untinted and tinted
-    /// looks, the Reference view at each of [`STRIP_ELEVATIONS`], in that order.
+    /// The time-of-day strip (outdoor shots only): under the game's atmosphere,
+    /// the Reference view at each of [`STRIP_ELEVATIONS`], in that order.
     strip: Vec<Figure>,
 }
 
@@ -651,7 +631,7 @@ fn write_sheet(
         html,
         "<h1>Look-dev combinations (#202), by the renderer's own pipeline</h1>\
          <p class=d>Rendered at {w}&times;{h}: hero light B, the sun {SUN_FROM_FORWARD}&deg; from each shot's forward \
-         ({SUN_ELEVATION}&deg; up, radius 0.12), auto-exposure and bloom on. Each row is a shot; the nine Reference images \
+         ({SUN_ELEVATION}&deg; up, radius 0.03), auto-exposure and bloom on. Each row is a shot; the nine Reference images \
          are three tone curves (the prototype's AgX-like, Khronos Neutral, and Neutral with its colour reduced in linear \
          light) against three normal settings (face normals, as the prototype's hero frames; smooth normals with the game's \
          0.25 face bias; smooth normals with none). A Reference image takes {} samples a pixel ({}&times; that in the \
@@ -828,9 +808,6 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         gpu.set_water_time(options.water_time);
         gpu.set_water_wind(options.water_wind);
         gpu.pin_water_tier(options.water_tier);
-        if options.untinted {
-            gpu.set_look(Look::HERO_B_UNTINTED);
-        }
         if options.gi {
             let camera = still_camera(shot);
             gpu.set_sun(sun_for(&camera));
@@ -1005,11 +982,11 @@ fn write_gi_sheet(
         html,
         "<h1>Look-dev: GI and emissive Voxels (#54)</h1>\
          <p class=d>Rendered at {w}&times;{h} at the game's settings (AgX-like, smooth normals with the face bias, \
-         auto-exposure and bloom, hero light B, the tinted atmosphere). Left to right: the Reference ({} samples a \
+         auto-exposure and bloom, the game's look). Left to right: the Reference ({} samples a \
          pixel, {}&times; that in the caves), Primary as it was before the radiance cache (a flat ambient of 0.25 of \
          the surface's colour), and Primary with the cache's GI, both after {} frames of a still camera as the \
          window shows a view that has stopped. The Reference is the truth: the cache's image is the one to hold to it, \
-         with the art direction (hazy, soft, pastel, a time-of-day tint, a warm hero light) where it was. Took {:.0} s.{}</p>",
+         with the art direction where it was. Took {:.0} s.{}</p>",
         options.spp,
         CAVE_SPP_FACTOR,
         settle_frames(options),
@@ -1045,23 +1022,14 @@ fn write_gi_sheet(
     Ok(())
 }
 
-/// The three looks of the atmosphere's sheet, in the order of its columns.
-const VERSUS: [(&str, &str, Look); 3] = [
+/// The looks of the atmosphere's sheet, in the order of its columns.
+const VERSUS: [(&str, &str, Look); 2] = [
     (
         "gradient",
-        "today's gradient sky and haze (1/300 per m)",
+        "the old gradient sky and haze (1/300 per m)",
         Look::HERO_B_GRADIENT,
     ),
-    (
-        "untinted",
-        "the atmosphere, untinted (physical)",
-        Look::HERO_B_UNTINTED,
-    ),
-    (
-        "tinted",
-        "the atmosphere with the hero tint (the game's)",
-        Look::HERO_B,
-    ),
+    ("atmosphere", "the game's atmosphere", Look::PHYSICAL),
 ];
 
 /// The shot at the game's settings (AgX-like, smooth normals with the face bias, auto-exposure and
@@ -1108,8 +1076,8 @@ fn versus(
     Ok(())
 }
 
-/// The shot's Reference view at each of [`STRIP_ELEVATIONS`] under the untinted atmosphere and the
-/// tinted one, at the game's settings: only the sun's height and the look change.
+/// The shot's Reference view at each of [`STRIP_ELEVATIONS`] under the game's atmosphere, at the
+/// game's settings: only the sun's height changes.
 fn time_of_day(
     gpu: &mut Offscreen,
     shot: &Shot,
@@ -1119,23 +1087,22 @@ fn time_of_day(
 ) -> Result<(), Box<dyn Error>> {
     let camera = still_camera(shot);
     gpu.set_stages(Stages::default());
-    for (slug, _, look) in &VERSUS[1..] {
-        gpu.set_look(*look);
-        for elevation in STRIP_ELEVATIONS {
-            let t = Instant::now();
-            gpu.set_sun(sun_at(&camera, elevation));
-            let image = gpu.render_reference(&camera, options.spp);
-            let file = format!("{dir}/strip-{elevation:+03}-{slug}.png");
-            write_png(&options.out.join(&file), &image)?;
-            section.strip.push(Figure {
-                path: file,
-                label: format!("{elevation:+.0}&deg;"),
-            });
-            eprintln!(
-                "    time of day, {slug}, sun {elevation:+.0} deg: {:.0} s",
-                t.elapsed().as_secs_f64()
-            );
-        }
+    let (slug, _, look) = VERSUS[1];
+    gpu.set_look(look);
+    for elevation in STRIP_ELEVATIONS {
+        let t = Instant::now();
+        gpu.set_sun(sun_at(&camera, elevation));
+        let image = gpu.render_reference(&camera, options.spp);
+        let file = format!("{dir}/strip-{elevation:+03}-{slug}.png");
+        write_png(&options.out.join(&file), &image)?;
+        section.strip.push(Figure {
+            path: file,
+            label: format!("{elevation:+.0}&deg;"),
+        });
+        eprintln!(
+            "    time of day, {slug}, sun {elevation:+.0} deg: {:.0} s",
+            t.elapsed().as_secs_f64()
+        );
     }
     Ok(())
 }
@@ -1319,12 +1286,11 @@ fn write_atmosphere_sheet(
     let _ = write!(
         html,
         "<h1>The atmosphere against today's gradient (#53)</h1>\
-         <p class=d>Rendered at {w}&times;{h} by the renderer's own pipeline: hero light B, the sun {SUN_FROM_FORWARD}&deg; \
+         <p class=d>Rendered at {w}&times;{h} by the renderer's own pipeline: the game's look, the sun {SUN_FROM_FORWARD}&deg; \
          from each shot's forward ({SUN_ELEVATION}&deg; up), the game's settings (AgX-like, smooth normals with the face \
-         bias, auto-exposure and bloom). Each row is a shot. The first three columns are the Reference view ({} samples a \
-         pixel, {}&times; in the caves) under today's gradient sky and 1/300 per metre haze, then under the untinted (physical) atmosphere, then \
-         under the atmosphere with the hero tint, which is the game's; the \
-         last three are Primary, settled after {} frames of a still camera, under each. Only the look changes between a \
+         bias, auto-exposure and bloom). Each row is a shot. The first two columns are the Reference view ({} samples a \
+         pixel, {}&times; in the caves) under the old gradient sky and 1/300 per metre haze, then under the game's atmosphere; the \
+         last two are Primary, settled after {} frames of a still camera, under each. Only the look changes between a \
          pair: the camera, the sun's direction, the Planet and the settings are the same. Below them, the time of day. \
          Took {:.0} s.{}</p>",
         options.spp,
@@ -1364,14 +1330,11 @@ fn write_atmosphere_sheet(
     if !strips.is_empty() {
         let _ = write!(
             html,
-            "<h1>The tint by the time of day (#53)</h1>\
+            "<h1>The sky by the time of day (#53)</h1>\
              <p class=d>The Reference view at the game's settings, the sun {SUN_FROM_FORWARD}&deg; from each \
-             shot's forward as above, at six elevations: night, dusk, the horizon, the hero sun ({SUN_ELEVATION}&deg;), the \
-             afternoon and midday. For each shot, the untinted (physical) atmosphere over the tinted one, \
-             which is the game's: the tint leans violet, mauve and purple when the sun is low or under the \
-             horizon, and hazier and more orange when it is up, blending between by the sun's elevation. The \
-             display's auto-exposure settles on each image, as it does in the game after a moment, so a dark \
-             sky is not as dark here as it is in the first frames of a night.</p>"
+             shot's forward as above, at six elevations: night, dusk, the horizon, {SUN_ELEVATION}&deg;, the \
+             afternoon and midday. The display's auto-exposure settles on each image, as it does in the game \
+             after a moment, so a dark sky is not as dark here as it is in the first frames of a night.</p>"
         );
         html.push_str("<table><tr><th>shot</th><th>look</th>");
         for elevation in STRIP_ELEVATIONS {
@@ -1379,23 +1342,19 @@ fn write_atmosphere_sheet(
         }
         html.push_str("</tr>");
         for section in strips {
-            for (row, (_, label, _)) in VERSUS[1..].iter().enumerate() {
+            let _ = write!(
+                html,
+                "<tr><td class=name><b>{}</b></td><td class=name>{}</td>",
+                section.name, VERSUS[1].1
+            );
+            for figure in &section.strip {
                 let _ = write!(
                     html,
-                    "<tr><td class=name><b>{}</b></td><td class=name>{label}</td>",
-                    section.name
+                    "<td><a href=\"{0}\"><img src=\"{0}\" loading=lazy></a></td>",
+                    figure.path
                 );
-                for figure in
-                    &section.strip[row * STRIP_ELEVATIONS.len()..][..STRIP_ELEVATIONS.len()]
-                {
-                    let _ = write!(
-                        html,
-                        "<td><a href=\"{0}\"><img src=\"{0}\" loading=lazy></a></td>",
-                        figure.path
-                    );
-                }
-                html.push_str("</tr>");
             }
+            html.push_str("</tr>");
         }
         html.push_str("</table>");
     }
@@ -1799,7 +1758,7 @@ mod tests {
             );
             // On the side that `cross(up, forward)` points to: the prototype's.
             assert!(dot(d, cross(up, flat)) > 0.0, "{}", shot.name);
-            assert!((sun.angular_radius() - 0.12).abs() < 1e-6);
+            assert!((sun.angular_radius() - 0.03).abs() < 1e-6);
         }
     }
 
@@ -1859,7 +1818,7 @@ mod tests {
         assert!(new.join("02-dark-descent/descent-02.png").exists());
         assert!(new.join("00-forest-floor/primary.png").exists());
         assert!(new.join("00-forest-floor/primary-settled.png").exists());
-        // The atmosphere's sheet: each shot in two views under three looks, and the strip.
+        // The atmosphere's sheet: each shot in two views under two looks, and the strip.
         let versus = out.join("versus");
         let options = parse(args(&[
             "--out",
@@ -1875,14 +1834,14 @@ mod tests {
             .skip(1)
             .map(|s| s.split('"').next().unwrap())
             .collect();
-        // Each shot in two views under three looks, and the forest floor's strip: six sun
-        // elevations under two looks.
-        assert_eq!(images.len(), 3 * 4 + 2 * 6, "{images:?}");
-        assert!(images.contains(&"00-forest-floor/strip-+08-tinted.png"));
-        assert!(images.contains(&"00-forest-floor/strip--12-untinted.png"));
+        // Each shot in two views under two looks, and the forest floor's strip: six sun
+        // elevations.
+        assert_eq!(images.len(), 2 * 4 + 6, "{images:?}");
+        assert!(images.contains(&"00-forest-floor/strip-+08-atmosphere.png"));
+        assert!(images.contains(&"00-forest-floor/strip--12-atmosphere.png"));
         assert!(images.contains(&"00-forest-floor/reference-gradient.png"));
-        assert!(images.contains(&"00-forest-floor/primary-tinted.png"));
-        assert!(images.contains(&"00-forest-floor/reference-untinted.png"));
+        assert!(images.contains(&"00-forest-floor/primary-atmosphere.png"));
+        assert!(images.contains(&"00-forest-floor/reference-atmosphere.png"));
         for image in &images {
             assert!(versus.join(image).exists(), "{image}");
         }
