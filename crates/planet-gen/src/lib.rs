@@ -372,11 +372,12 @@ mod tests {
             beside(f64::from(n));
             beside(f64::from(n) + 0.5);
         }
-        for power in 0..70 {
-            let two = f64::from(2u32).powi(power);
+        let mut two = 1.0;
+        for _ in 0..70 {
             beside(two);
             beside(two + 0.5);
             beside(two - 0.5);
+            two *= 2.0;
         }
         for x in [0.0, f64::MIN_POSITIVE, f64::MAX, f64::INFINITY, f64::NAN] {
             check(x);
@@ -391,6 +392,7 @@ mod tests {
             check((state >> 24) as f64 / 1024.0 - (1u64 << 29) as f64);
         }
     }
+
     /// Brick coordinate range along +x that crosses the surface (voxel x = 1440 to 1559).
     const SURFACE_SPAN: std::ops::RangeInclusive<i32> = 180..=194;
 
