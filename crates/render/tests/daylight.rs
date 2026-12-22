@@ -644,11 +644,18 @@ fn key_lights(from: f64, to: f64, steps: u32) -> Vec<(f64, bool, f32, [f32; 3])>
         .collect()
 }
 
-/// Across the handoff of the key light, in steps of 1e-5 of a day (the clock at 30 times the
-/// default day's pace, about 3 frames of a sped-up one), the key's radiance is
-/// continuous and has gone to about nothing in the frame the shadows turn to the other light.
+/// The frames of one day of the game's clock (30 minutes at 60 frames a second).
+const DAY_FRAMES: f64 = 108_000.0;
+
+/// Across the handoff of the key light, one game frame at a time, the key's radiance has gone to
+/// about nothing in the frame the shadows turn to the other light, and no frame's change of it is a
+/// jump. Both are held against the key of noon: the frame at the swap under a thousandth of it, and
+/// a frame's step under a four-hundredth (the fastest is the sun's disc going under the horizon,
+/// which the fade of #486 does not stretch: a low sun is not dimmed to hide it).
 fn assert_handoff_is_dark(from: f64, to: f64, name: &str) {
-    let keys = key_lights(from, to, ((to - from) / 1e-5).round() as u32);
+    let noon = key_lights(0.5, 0.5 + 1.0 / DAY_FRAMES, 1)[0].2;
+    let frames = ((to - from) * DAY_FRAMES).round() as u32;
+    let keys = key_lights(from, from + f64::from(frames) / DAY_FRAMES, frames);
     let swap = keys
         .windows(2)
         .position(|w| w[1].1 != w[0].1)
@@ -658,14 +665,25 @@ fn assert_handoff_is_dark(from: f64, to: f64, name: &str) {
     let turn: f32 = (0..3).map(|a| before.3[a] * after.3[a]).sum();
     assert!(turn < 0.0, "{name}: the light turns by cos {turn}");
     for key in [before, after] {
-        assert!(key.2 < 5e-4, "{name}: the key at the swap is {}", key.2);
+        assert!(
+            key.2 < noon / 1000.0,
+            "{name}: the key at the swap is {}, noon's {noon}",
+            key.2
+        );
     }
-    // No step of its light, anywhere in the window, is more than what a smooth fade makes.
+    // No frame's step of its light, anywhere in the window, is a jump.
     let step = keys
         .windows(2)
         .map(|w| (w[1].2 - w[0].2).abs())
         .fold(0.0f32, f32::max);
-    assert!(step < 5e-4, "{name}: the key's light steps by {step}");
+    eprintln!(
+        "{name}: the key at the swap {} then {}, its greatest step in a frame {step}, noon's {noon}",
+        before.2, after.2
+    );
+    assert!(
+        step < noon / 400.0,
+        "{name}: the key's light steps by {step} in a frame, noon's is {noon}"
+    );
 }
 
 #[test]
