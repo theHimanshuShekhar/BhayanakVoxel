@@ -10,7 +10,7 @@ use brick_store::{BrickCoord, BrickStore, Material, VoxelCoord};
 use common::{PRIMARY, check_golden};
 use planet_gen::generate_region;
 use render::daylight::{DaySky, Daylight, LocalFrame, hero_time_of_day};
-use render::{Camera, Offscreen, Scene, Stages};
+use render::{Camera, DebugView, Offscreen, Scene, Stages};
 
 const STONE: Material = Material(1);
 
@@ -242,9 +242,14 @@ fn shadow_direction(time_of_day: f64) -> [f64; 2] {
     gpu.set_day_sky(DaySky::at(time_of_day), true);
     let camera = Camera::looking_at([4.0, 100.0, 4.4], [4.0, 0.0, 4.0]);
     let (w, h, light) = hdr(&mut gpu, &camera);
-    // The floor is the middle of the picture (the sky is outside it): its lit level, and the pixels
-    // well under that, which are the shadow.
-    let near = |x: usize, y: usize| x.abs_diff(w / 2) < 55 && y.abs_diff(h / 2) < 55;
+    // The floor is the middle of the picture: its lit level, and the pixels well under that, which
+    // are the shadow. Only pixels that see an upward face count: past the floor's edge is the
+    // Planet's sky under the horizon, which is darker than the sunlit floor and is no shadow.
+    gpu.set_debug_view(DebugView::Normals);
+    let (_, _, normals) = hdr(&mut gpu, &camera);
+    let near = |x: usize, y: usize| {
+        x.abs_diff(w / 2) < 55 && y.abs_diff(h / 2) < 55 && normals[y * w + x][1] > 0.9
+    };
     let mut lit: Vec<f32> = (0..w * h)
         .filter(|&i| near(i % w, i / w))
         .map(|i| luminance(light[i]))
@@ -265,6 +270,7 @@ fn shadow_direction(time_of_day: f64) -> [f64; 2] {
         n > 40.0,
         "no shadow at {time_of_day}: {n} dark pixels, lit {level}"
     );
+    eprintln!("time {time_of_day}: {n} dark pixels of the floor, lit {level}");
     // The pillar is at about the middle of the picture; the shadow's centre against it.
     [sx / n - w as f64 / 2.0, sy / n - h as f64 / 2.0]
 }
@@ -290,6 +296,7 @@ fn the_key_light_is_the_sun_by_day_and_the_moon_by_night() {
         let seen = shadow_direction(time);
         let cos = (away[0] * seen[0] + away[1] * seen[1])
             / (away[0].hypot(away[1]) * seen[0].hypot(seen[1]));
+        eprintln!("{name}: cos {cos}, seen {seen:?}");
         assert!(
             cos > 0.85,
             "{name}: the shadow falls {seen:?}, away from the light is {away:?}"
