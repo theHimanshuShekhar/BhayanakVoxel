@@ -35,5 +35,7 @@ pub const NIGHT_FLOOR: NightFloor = NightFloor {
 pub const CAMERA_WEIGHT: f32 = 15.0;
 
 /// What the grey of the auto-exposure is at full night, and where no sky reaches, as a share of
-/// middle grey: a night's dim scene shown as bright as a day's would look like day (#203).
-pub const GREY_SHARE: f32 = 0.55;
+/// middle grey: a night's dim scene shown as bright as a day's would look like day (#203). Fitted so
+/// that night views from the ground are as bright on screen as before the new light (mean of 8-bit
+/// luminance within 5 levels).
+pub const GREY_SHARE: f32 = 0.42;
