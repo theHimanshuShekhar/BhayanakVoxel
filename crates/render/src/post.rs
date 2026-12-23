@@ -270,7 +270,8 @@ pub fn display(colour: [f32; 3], golden: f32, daylight: f32, (u, v): (f32, f32))
     let balanced =
         std::array::from_fn(|c| colour[c].max(0.0) * (1.0 + (GOLDEN_BALANCE[c] - 1.0) * golden));
     let dark = vignette(u, v);
-    grade(lottes(balanced), golden, daylight).map(|x| crate::srgb_encode((x * dark).clamp(0.0, 1.0)))
+    grade(lottes(balanced), golden, daylight)
+        .map(|x| crate::srgb_encode((x * dark).clamp(0.0, 1.0)))
 }
 
 /// The time between frames that have no clock of their own (the bench's flight, the tests): a

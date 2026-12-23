@@ -26,7 +26,7 @@ use render::LocalFrame;
 use render::daylight::{PINNED_DATE, SkyFit, YEAR_DAYS};
 use render::lod::Bands;
 use render::sun::DEFAULT_ANGULAR_RADIUS;
-use render::{Camera, DaySky, Look, NormalBias, Offscreen, Resolution, Stages, Sun};
+use render::{Camera, DaySky, Image, Look, NormalBias, Offscreen, Resolution, Stages, Sun};
 
 use super::stamps;
 use super::{Hue, Place, SHOTS, Shot, Stamp};
@@ -1340,9 +1340,11 @@ fn still_camera(shot: &Shot) -> Camera {
     path.camera_at(still, shot.frames)
 }
 
-/// Frames of a still camera that the settled Primary image has: twice the upscaler's 16-frame
-/// history, so that the history is full of the sun's samples.
-const SETTLE_FRAMES: u32 = 32;
+/// Frames of a still camera that the settled Primary image has. The upscaler's history (16 frames)
+/// is full long before; the count is for the radiance cache, which light reaches last in deep
+/// shade: under dense trees the dark half of the picture is 11% short at 32 frames, 2% at 64 and
+/// within 0.1 of a display value of 256 frames at 128 (#486, a new renderer at each view).
+const SETTLE_FRAMES: u32 = 128;
 
 pub(super) fn settle_frames(options: &Options) -> u32 {
     if options.short { 2 } else { SETTLE_FRAMES }
