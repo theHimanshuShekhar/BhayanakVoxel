@@ -211,7 +211,7 @@ A headless bot soak against the in-process server runs from M1a on (tick time an
 **Scope**
 - The connectivity flood fill (1M-Voxel budget).
 - rapier3d with parry3d `Voxels` and temporary terrain colliders.
-- Fracture by hardness.
+- Fracture by hardness. A felled tree is the exception: it falls as one piece and stays whole when it lands (M7, *Felling a tree*).
 - Merging back after ~3 s at rest.
 - One client-only particle system: dust and Voxel-sized rubble, never replicated (#138).
 - Players are pushed by and can ride Debris.
@@ -286,7 +286,8 @@ Decided 2026-11-11, and widened to PlanetSmith's scope on 2026-12-15. These are 
     - **A Blueprint in Survival** is never pasted: it shows as the player's own Ghost, kept in their player data, which they fill with crafted Pieces at the usual cost. The Ghost marks the Voxels still missing; any Piece that fills them counts.
     - **Creative's building helpers** are one ticket after saves (#62) and uploads (#163): a box or plane of Pieces, fill, hollow and outline with one Material, masked replace, mirror (the plane in the build's own frame), copy and Paste, and Blueprints. A Paste uploads its Clipboard or Blueprint once as a blob named by its hash; the Paste Edit names the blob, a position and a 90° turn, and the server applies it at the Edit rate and replicates it like a snapshot. Helpers queue Edits at the Edit rate with the Ghost showing progress; a server setting can raise it for Creative players up to the tick budget. Blueprints are kept per player on the server under a quota sized from its free disk, with a floor, and export and import as files.
     - **Structural integrity** is not specified yet: only Debris connectivity (M3).
-  - **Breaking behaviour** (felling, walls coming down, placed items breaking) is decided later. It works from the Voxels alone: Materials and connectivity, with unsupported parts falling as Debris (M3). The Planet keeps forgetting Pieces and Plants (ADR 0011).
+  - **Felling a tree** (decided 2026-12-23, [#275](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/275)): cut through the trunk with an axe and everything above the cut comes down as one piece. It stays whole when it lands, a trunk with its branches, and is then chopped up for wood like any other Voxels. Some leaves may break off on impact. The fall comes with Debris (M3), the axe with Tools. How the tree's Voxels are found is not decided: the prototype ([#172](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/172)) compares the connectivity flood fill with the generator working them out again from the seed. Either way the Planet remembers no Plants (ADR 0011).
+  - **Breaking behaviour** (walls coming down, placed items breaking) is decided later. It works from the Voxels alone: Materials and connectivity, with unsupported parts falling as Debris (M3). The Planet keeps forgetting Pieces and Plants (ADR 0011).
   - **Creatures** (2026-12-15): wildlife and hostile creatures, and dangerous nights. They need an entity model, which does not exist yet; the design spike makes it.
   - **An authored chain of goals** gates the rocket and the other Planets (2026-12-15). The spike writes it.
   - **Player features** (2026-12-15, after what most Minecraft modpacks carry; terms in `CONTEXT.md`):
