@@ -295,11 +295,11 @@ fn fly(
         Offscreen::with_resolution(Resolution::scaled((w, h), render.scale), world.scene())?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
-    gpu.set_ground_level(f64::from(planet.radius()));
+    gpu.set_planet_radius(f64::from(planet.radius()));
     // A kept frame is of the machine's ceiling, not of what the controller made of this run's timings (#337).
     gpu.pin_cloud_tier_to_machine();
     gpu.pin_water_tier(crate::bench_tier());
-    world.set_buffer_limit(gpu.buffer_limit_words());
+    world.set_scene_paging(gpu.scene_paging());
     gpu.take_hardware_updates();
     let fit = SkyFit::at_spawn(latitude_degrees(setup.spawn.position));
     let date = render.date.unwrap_or(PINNED_DATE);
@@ -770,7 +770,9 @@ mod tests {
     /// The most that a frame may differ, in values of 0 to 255, when it is drawn after other frames and
     /// when it is drawn first. What is left of the history is the radiance cache (the GI's cache of
     /// light, the world's and not the image's, which no call of the renderer clears), a few values.
-    const MOST_HISTORY_LSB: u8 = 6;
+    /// With the 40 km test Planet's air scaled to its radius (#397) the history reaches 9 on
+    /// ubuntu-24.04's lavapipe; 12 leaves room for other drivers.
+    const MOST_HISTORY_LSB: u8 = 12;
 
     /// A frame is a function of its place on the path, as near as the renderer's own history lets it
     /// be: the frames of the whole flight and the frames of a part of it (`--from`), a sample of it

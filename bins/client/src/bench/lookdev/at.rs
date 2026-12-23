@@ -75,6 +75,11 @@ fn numbers(text: &str, what: &str, min: usize, max: usize) -> Result<Vec<f64>, S
 }
 
 impl Request {
+    /// The bearing `--look` gave (degrees clockwise from north), for the cloud pictures.
+    pub fn bearing(&self) -> Option<f64> {
+        self.look.map(|(bearing, _)| bearing)
+    }
+
     /// Whether any place was asked for.
     pub fn is_asked(&self) -> bool {
         !self.shots.is_empty() || self.list.is_some()
@@ -261,7 +266,7 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
         let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
         (Planet::new(map), crate::loader::GUARD_FIRST + 2)
     } else {
-        eprintln!("making the 320 km world map (about 25 s)...");
+        eprintln!("making the world map (about 25 s)...");
         (
             crate::planet_of(crate::world_map().0),
             crate::loader::GUARD_FIRST,
@@ -448,7 +453,7 @@ mod tests {
     /// within 150 m. (#294's golden bricks are of the golden test's seed, not the client's, and were
     /// sea here: the file once held them.)
     #[test]
-    #[ignore = "makes the 320 km world map (25 s cold, from the cache after)"]
+    #[ignore = "makes the world map (25 s cold, from the cache after)"]
     fn the_recorded_sites_are_land_of_the_kind_they_name() {
         use crate::bench::lookdev::tour::sites::{SLOPE_BASE_M, ground_m, slope_degrees};
         let planet = Planet::new(crate::world_map().0);

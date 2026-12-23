@@ -17,8 +17,8 @@ const STONE: Material = Material(1);
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 144;
 
-/// The Planet's sea level, 320 km, in Voxels.
-const GROUND: f64 = 320_000.0 * 20.0;
+/// The Planet's sea level, 100 km home Planet, in Voxels.
+const GROUND: f64 = 100_000.0 * 20.0;
 
 /// A patch of the test Planet near the +y pole (the same as `atmosphere.rs`'s).
 fn planet_patch() -> Scene {
@@ -48,6 +48,7 @@ fn orbit_camera() -> Camera {
 fn ground_gpu() -> Offscreen {
     let mut gpu = Offscreen::new(WIDTH, HEIGHT, &planet_patch()).unwrap();
     gpu.set_ground_level(1535.0);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
     gpu
 }
 
@@ -237,6 +238,7 @@ fn pillar_scene() -> Scene {
 fn shadow_direction(time_of_day: f64) -> [f64; 2] {
     let mut gpu = Offscreen::new(200, 200, &pillar_scene()).unwrap();
     gpu.set_flat_ambient(false);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
     gpu.set_day_sky(DaySky::at(time_of_day), true);
     let camera = Camera::looking_at([4.0, 100.0, 4.4], [4.0, 0.0, 4.0]);
     let (w, h, light) = hdr(&mut gpu, &camera);
@@ -375,6 +377,7 @@ fn dump_the_day() {
 fn small_gpu() -> Offscreen {
     let mut gpu = Offscreen::new(16, 9, &pillar_scene()).unwrap();
     gpu.set_flat_ambient(false);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
     gpu
 }
 
@@ -533,6 +536,9 @@ fn follow(day_seconds: f64, start: f64) -> (f64, f64, f64) {
         gpu.draw_upscaled(&camera);
     }
     let drifted = gpu.primary_image();
+    // Each renderer is let go once its image is taken: three of them at once hold the scene, the
+    // traced buffers and the caches three times over (#476).
+    drop(gpu);
     // Settled: the end time put there (a jump) and left for 60 frames, and a few more for the floor.
     let mut settled_gpu = new_gpu();
     warm(&mut settled_gpu, end);
@@ -541,6 +547,7 @@ fn follow(day_seconds: f64, start: f64) -> (f64, f64, f64) {
         settled_gpu.draw_upscaled(&camera);
     }
     let again = settled_gpu.primary_image();
+    drop(settled_gpu);
     // Stale: warmed at the start, then one frame at the end, with nothing to say the sun moved.
     let mut stale_gpu = new_gpu();
     warm(&mut stale_gpu, start);

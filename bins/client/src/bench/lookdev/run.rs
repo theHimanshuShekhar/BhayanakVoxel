@@ -35,6 +35,16 @@ use crate::bench::write_png;
 /// Voxels round a shot's place that the level 0 ring holds: 30 m.
 pub(super) const RING: i32 = (30.0 * VOXELS_PER_METRE) as i32;
 
+/// The ring radius for this run: [`RING`], unless the dev-only `BHAYANAK_LOOKDEV_RING_M` asks for
+/// another (the terrain board's quick pictures: the full 30 m ring is slow on the new steep home
+/// ground, and the board only needs the near foreground).
+pub(super) fn ring() -> i32 {
+    std::env::var("BHAYANAK_LOOKDEV_RING_M")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .map_or(RING, |m| (m.max(1.0) * VOXELS_PER_METRE) as i32)
+}
+
 /// The sun's elevation in a shot's own frame, in degrees (hero light B's).
 const SUN_ELEVATION: f64 = 8.0;
 /// The sun's angle from the shot's forward, in degrees, to the same side as the prototype's: the
@@ -87,10 +97,18 @@ Reference view at sun elevations of -12, -4, 0, 8, 25 and 60 degrees, untinted a
 (on lavapipe: client lookdev --out DIR --atmosphere --size 480x270 --spp 16)\n  \
 --shot: only the shots whose name has NAME in it (e.g. --shot canyon --shot forest), for a quick look\n  \
 --untinted: the other sheets (and the stills) with the physical atmosphere and no hero tint\n  \
+--haze (#422): the haze board: today's extra haze and four candidate looks, each from the ground at the\n  \
+Spawn, from 500 m and from 3 km over a range, at noon and at hero light (8 degrees)\n  \
 --at LAT,LON[,HEIGHT] | --at-brick X,Y,Z[,HEIGHT] [--look BEARING[,PITCH]] [--sun DEGREES] [--from ground|sea] | --shots FILE.toml (#364):\n  \
 instead of all of the above, the Primary image (settled) and the Reference at those places (HEIGHT in metres over the\n  \
 ground, 2 by default; a brick is the place under it, of the client's Planet). --at and --at-brick repeat.\n  \
 The three sites (a Biome border, the steepest face, the highest summit) are in lookdev-sites.toml: client lookdev --out DIR --shots lookdev-sites.toml. See docs/showcase.md\n  \
+--clouds (#338): instead of all of the above, the clouds' look pictures: the Primary view of the bench's cloud cases and a few\n  \
+more, from the ground and at altitude, at the machine's ceiling at the hero light, at noon and at night (the moon), one PNG each and an index.html;\n  \
+with --compare BEFORE_DIR (the folder of an earlier run) each is shown beside its before. Over the real Planet at the Spawn (the\n  \
+320 km world map is made first, about 25 s), so there is land under the sky.\n  \
+(--look BEARING, default 270: west; --size, default 1280x720; --shot NAME: only the views with NAME in theirs; --untinted;\n  \
+on lavapipe: --clouds --size 480x270)\n  \
 --tour (#288): instead of all of the above, the tour of shots that every terrain step is judged by: each shot\n  \
 searches the world map for its feature (orbit, a range, a valley floor, a canyon rim, a crystal cave...) and\n  \
 frames it; a shot whose feature is not there is reported and the tour goes on. Writes tour.png (a sheet), a PNG of\n  \
@@ -104,7 +122,8 @@ Planet's frame, a light breeze if not given) and --weather-time S (seconds, held
 --water-time S (#366): the water's time in seconds, held for every image (default 0)\n  \
 --water-wind X,Z (#368): the wind the water's waves are weighted by, metres a second in the Planet's frame (the\n  \
 Weather's, a light breeze under a clear sky, if not given); --water-tier floor|ceiling: the tier the water is\n  \
-drawn at (the machine's if not given)";
+drawn at (the machine's if not given)\n  \
+--d0-shift LEVELS: test only, draw every level LEVELS coarser (d0 / 2^LEVELS; 0 to 10, default 0)";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +221,8 @@ pub struct Options {
     /// The look-dev tour (#288), in place of everything else: `lookdev::tour` searches the world map
     /// for each shot's feature and renders what it finds.
     pub tour: bool,
+    /// The clouds' look pictures (#338), in place of everything else: `cloud_pairs`.
+    pub clouds: bool,
     /// A smoke test: the test Planet (the shots' places are not there: the images are of nothing
     /// in particular), two shots, tiny.
     pub short: bool,
@@ -214,8 +235,16 @@ pub struct Options {
     pub water_wind: Option<[f32; 3]>,
     /// The tier the water is drawn at (`--water-tier`, #368): the machine's if none.
     pub water_tier: Option<render::WaterTier>,
+    /// A pinned Primary bounce reach (`--gi-reach`, #406): the machine's for the active backend
+    /// if none.
+    pub gi_reach: Option<render::GiReach>,
     /// Shots at given coordinates (#364): `--at`, `--at-brick`, `--shots`: drawn in place of the rest.
     pub at: super::at::Request,
+    /// Test-only: divide `d0` by 2^this many levels, so every level is drawn that many levels
+    /// coarser (look-dev's view of the coarse fill, #433).
+    pub d0_shift: u32,
+    /// The haze board (#422): the game's and four candidate extra-haze looks, in the board's views.
+    pub haze: bool,
 }
 
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -233,12 +262,16 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         untinted: false,
         only: Vec::new(),
         tour: false,
+        clouds: false,
         short: false,
         weather: render::Weather::Clear,
         water_time: 0.0,
         water_wind: None,
         water_tier: None,
+        gi_reach: None,
         at: super::at::Request::default(),
+        d0_shift: 0,
+        haze: false,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
     let (mut have_date, mut have_latitude) = (false, false);
@@ -291,6 +324,8 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--gi" => options.gi = true,
             "--untinted" => options.untinted = true,
             "--tour" => options.tour = true,
+            "--clouds" => options.clouds = true,
+            "--haze" => options.haze = true,
             "--shot" => options.only.push(value("a name")?),
             "--weather" => {
                 let v = value("a regime")?;
@@ -364,6 +399,18 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                     }
                 });
             }
+            "--gi-reach" => {
+                options.gi_reach = Some(crate::gi_reach::parse(&value(
+                    crate::gi_reach::VALUE_HELP,
+                )?)?);
+            }
+            "--d0-shift" => {
+                options.d0_shift = value("levels")?
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|k| *k <= 10)
+                    .ok_or(format!("--d0-shift is levels, 0 to 10\n{USAGE}"))?;
+            }
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -381,6 +428,22 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
     {
         return Err(format!(
             "--tour is a sheet of its own: not with --atmosphere, --day, --gi or --compare\n{USAGE}"
+        ));
+    }
+    if options.haze && (options.tour || options.at.is_asked()) {
+        return Err(format!(
+            "--haze draws its own board: not with --tour, --at, --at-brick or --shots\n{USAGE}"
+        ));
+    }
+    if options.clouds
+        && (options.tour
+            || options.atmosphere
+            || options.day
+            || options.gi
+            || options.at.is_asked())
+    {
+        return Err(format!(
+            "--clouds is a sheet of its own: not with --tour, --atmosphere, --day, --gi, --at or --shots\n{USAGE}"
         ));
     }
     if options.tour && options.at.is_asked() {
@@ -425,19 +488,28 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
 /// Runs `client lookdev` with the arguments after `lookdev`.
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     match parse(args) {
-        Ok(options) => match if options.at.is_asked() {
-            super::at::run(&options)
-        } else if options.tour {
-            super::tour::run(&options)
-        } else {
-            run(&options)
-        } {
-            Ok(_) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("lookdev: {e}");
-                ExitCode::FAILURE
+        Ok(options) => {
+            if let Some(reach) = options.gi_reach {
+                render::set_process_gi_reach(Some(reach));
             }
-        },
+            match if options.clouds {
+                super::cloud_pairs::run(&options).map(|()| options.out.join("index.html"))
+            } else if options.at.is_asked() {
+                super::at::run(&options)
+            } else if options.tour {
+                super::tour::run(&options)
+            } else if options.haze {
+                super::haze::run(&options)
+            } else {
+                run(&options)
+            } {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("lookdev: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Err(message) => {
             eprintln!("{message}");
             ExitCode::FAILURE
@@ -665,11 +737,11 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     let ground_level = if options.short {
         f64::from(TEST_RADIUS)
     } else {
-        f64::from(planet_gen::world_map::WORLD_RADIUS)
+        f64::from(crate::tool_planet().radius)
     };
     let (planet, guard_first, shots): (Planet, usize, Vec<usize>) = if options.short {
-        // The shots' places are those of the 320 km Planet. On the test one they are in empty
-        // space, which is enough to run every step of the render.
+        // The shots' places are those of the home 100 km Planet. On the test one they are in
+        // empty space, which is enough to run every step of the render.
         let descent = SHOTS.iter().position(|s| s.name == "dark descent").unwrap();
         (
             Planet::new(WorldMap::with_radius(
@@ -681,7 +753,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             vec![0, descent],
         )
     } else {
-        eprintln!("making the 320 km world map (about 25 s)...");
+        eprintln!("making the world map (about 25 s)...");
         let planet = crate::planet_of(crate::world_map().0);
         let first = crate::loader::GUARD_FIRST;
         (planet, first, (0..SHOTS.len()).collect())
@@ -707,7 +779,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         .latitude
         .unwrap_or_else(|| crate::spawn_latitude(&planet));
     let (w, h) = options.size;
-    let d0 = f64::from(h) / (2.0 * 35f64.to_radians().tan());
+    let d0 = f64::from(h) / (2.0 * 35f64.to_radians().tan()) / f64::from(1u32 << options.d0_shift);
     let mut sections = Vec::new();
     for n in shots {
         let shot = &SHOTS[n];
@@ -719,12 +791,8 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         // about it is a column of water 2.7 km tall at a slant, whose bounding box has 32 billion
         // bricks (it took 461 s to make the first shot's, after #290 moved the test Planet's
         // sea), so the short run's ring is the test Planet's Spawn, as every other test's is.
-        let ring_at = if options.short {
-            planet.spawn(RING)
-        } else {
-            site
-        };
-        let mut store = planet.crust_around(ring_at, RING, crate::RING_LEVELS - 1);
+        let ring_at = if options.short { planet.spawn() } else { site };
+        let mut store = planet.crust_around(ring_at, ring(), crate::RING_LEVELS - 1);
         crate::loader::hold_guard(&mut store, &planet, guard_first);
         let written = place_stamps(&mut store, shot);
         let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
@@ -751,7 +819,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             versus: Vec::new(),
             strip: Vec::new(),
         };
-        gpu.set_ground_level(ground_level);
+        gpu.set_planet_radius(ground_level);
         // The clouds draw at the machine's ceiling, as a kept picture must: the controller adapts to
         // this run's timings, and a contact sheet does not follow them (#337).
         gpu.pin_cloud_tier_to_machine();
@@ -1087,7 +1155,7 @@ fn day_camera(shot: &Shot) -> Camera {
 /// light B's. At night, `face_moon` turns the frame about the up so that the moon is 25 degrees to the
 /// side of forward, in view: the day's turn is where the stars are and not where the camera looks, so
 /// the night is shown the way the player would turn to the moon.
-fn sky_frame(camera: &Camera, sky: &DaySky, face_moon: bool) -> LocalFrame {
+pub(super) fn sky_frame(camera: &Camera, sky: &DaySky, face_moon: bool) -> LocalFrame {
     let up = camera.horizon_up;
     let forward = camera.forward();
     let tilt = dot(forward, up);
@@ -1567,6 +1635,35 @@ mod tests {
     }
 
     #[test]
+    fn the_gi_reach_flag_pins_the_tier_or_a_reach_and_defaults_to_none() {
+        assert_eq!(parse(args(&["--out", "d"])).unwrap().gi_reach, None);
+        let o = parse(args(&["--out", "d", "--gi-reach", "ceiling"])).unwrap();
+        assert_eq!(o.gi_reach, Some(render::GiReach::CEILING));
+        let o = parse(args(&["--out", "d", "--gi-reach", "3.3km"])).unwrap();
+        assert_eq!(o.gi_reach.unwrap().voxels, 66_000);
+        for bad in [["--gi-reach", "x"], ["--gi-reach", "-1"]] {
+            assert!(
+                parse(args(&["--out", "d", bad[0], bad[1]])).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_d0_shift_is_a_test_only_count_of_levels_from_zero_to_ten() {
+        assert_eq!(parse(args(&["--out", "d"])).unwrap().d0_shift, 0);
+        assert_eq!(
+            parse(args(&["--out", "d", "--d0-shift", "5"]))
+                .unwrap()
+                .d0_shift,
+            5
+        );
+        for bad in ["11", "-1", "x"] {
+            assert!(parse(args(&["--out", "d", "--d0-shift", bad])).is_err());
+        }
+    }
+
+    #[test]
     fn the_water_wind_and_tier_flags_pin_what_the_machine_would_choose() {
         let o = parse(args(&["--out", "d"])).unwrap();
         assert_eq!((o.water_wind, o.water_tier), (None, None));
@@ -1706,7 +1803,7 @@ mod tests {
         }
     }
 
-    /// The shot list's places are those of the 320 km Planet, which a test does not build (25 s):
+    /// The shot list's places are those of the home 100 km Planet, which a test does not build (25 s):
     /// the smoke test draws them on the test Planet, where they are empty space, which is enough
     /// to run every step. What it holds is that every file the sheet names is a PNG of the size
     /// asked for, in a folder for each shot, nine Reference combinations and a Primary for each,

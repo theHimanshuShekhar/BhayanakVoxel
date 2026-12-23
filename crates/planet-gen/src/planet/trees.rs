@@ -212,9 +212,6 @@ pub const BAND: f64 = 40.0;
 const SHELL: (f64, f64) = (2.0, 4.0);
 /// The Voxel size, in Voxels, up to which the shell is broken.
 const BREAKS_UP_TO: f64 = 2.0;
-/// How far from the Spawn, in metres, no tree is placed: the Spawn's clearing keeps the view
-/// from above it open to the horizon (#403).
-const SPAWN_CLEAR: f64 = 128.0;
 /// The depth (share of a cone tier's radius) and width (of the ratio of its cross-section's
 /// axes) of the notches that make a conifer's tier ragged.
 const RAGGED_DEPTH: (f64, f64) = (0.72, 0.88);
@@ -2437,12 +2434,13 @@ impl Tree {
         if !prim.shows(level) {
             return false;
         }
-        if prim.claims_center() && level >= 6 {
-            if let Some(center) = prim.center_local() {
-                let center = self.world_of_local(center);
-                if (0..3).all(|a| (world[a] / size).floor() == (center[a] / size).floor()) {
-                    return true;
-                }
+        if prim.claims_center()
+            && level >= 6
+            && let Some(center) = prim.center_local()
+        {
+            let center = self.world_of_local(center);
+            if (0..3).all(|a| (world[a] / size).floor() == (center[a] / size).floor()) {
+                return true;
             }
         }
         let Some(depth) = self.depth_local(prim, p, level, size) else {
@@ -2657,6 +2655,24 @@ type Slot = Option<(u64, [i32; 3], usize, Arc<Vec<Tree>>)>;
 /// How many parts the cache is cut into, each behind its own lock.
 const SHARDS: usize = 64;
 
+/// The memory the two site caches take now, in bytes: the trees' (Plants) and the ground cover's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SiteCacheMemory {
+    pub trees: u64,
+    pub cover: u64,
+}
+
+static TREE_SITES: OnceLock<Sites> = OnceLock::new();
+static COVER_SITES: OnceLock<Sites> = OnceLock::new();
+
+/// The memory the process's site caches hold now, in bytes (zero for a cache not made yet).
+pub fn site_cache_bytes() -> SiteCacheMemory {
+    SiteCacheMemory {
+        trees: TREE_SITES.get().map_or(0, Sites::bytes),
+        cover: COVER_SITES.get().map_or(0, Sites::bytes),
+    }
+}
+
 /// The cubes of sites with Plants, and what is known of the blocks, that every thread reads and
 /// makes: only a saving of work, since a cube is the same however it is got. Direct-mapped by
 /// the hash of the Planet and the cube, and the key is compared whole.
@@ -2707,13 +2723,27 @@ impl Sites {
     /// The cache of a layer in this process, sized from the machine's profile when it is first
     /// used.
     fn of(layer: Layer) -> &'static Sites {
-        static TREES: OnceLock<Sites> = OnceLock::new();
-        static COVER: OnceLock<Sites> = OnceLock::new();
         let cell = match layer {
-            Layer::Trees => &TREES,
-            Layer::Undergrowth => &COVER,
+            Layer::Trees => &TREE_SITES,
+            Layer::Undergrowth => &COVER_SITES,
         };
         cell.get_or_init(|| Sites::new(SiteBudget::of_layer(layer, &machine::profile())))
+    }
+
+    /// Bytes this cache holds now: its slots and blocks, and the cubes of sites kept in them.
+    fn bytes(&self) -> u64 {
+        let mut bytes = 0u64;
+        for shard in &self.cubes {
+            let slots = locked(shard);
+            bytes += (slots.len() * std::mem::size_of::<Slot>()) as u64;
+            for slot in slots.iter().flatten() {
+                bytes += slot.2 as u64;
+            }
+        }
+        for shard in &self.blocks {
+            bytes += (locked(shard).len() * std::mem::size_of::<Option<Block>>()) as u64;
+        }
+        bytes
     }
 
     /// The cube's Plants, if the cache has them.
@@ -3442,17 +3472,6 @@ impl Planet {
             }
             if spot.snowy && kind == Kind::Cactus {
                 return None;
-            }
-            if layer == Layer::Trees
-                && matches!(
-                    kind,
-                    Kind::Broadleaf | Kind::Conifer | Kind::Jungle | Kind::Savanna
-                )
-            {
-                let d = minus(anchor, self.spawn_clearing());
-                if dot(d, d) < (SPAWN_CLEAR * M) * (SPAWN_CLEAR * M) {
-                    return None;
-                }
             }
             return Some(self.grow(kind, &spot, &mut dice));
         }
@@ -5616,7 +5635,11 @@ pub(super) mod tests {
             eprintln!(
                 "{kind:?}: L0 {:.1} m3/tree; ratios L1..L8 {}",
                 base / picks.len() as f64,
-                vols[1..].iter().map(|v| format!("{:.2}", v / base)).collect::<Vec<_>>().join(" ")
+                vols[1..]
+                    .iter()
+                    .map(|v| format!("{:.2}", v / base))
+                    .collect::<Vec<_>>()
+                    .join(" ")
             );
             assert!(base > 0.0, "{kind:?} has no leaves at level 0");
             for (level, &vol) in vols.iter().enumerate().take(7).skip(1) {
@@ -5687,5 +5710,4 @@ pub(super) mod tests {
             assert!(c[3] > 0, "level {level}: no bricks with leaves");
         }
     }
-
 }

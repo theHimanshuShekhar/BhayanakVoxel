@@ -350,7 +350,11 @@ const COAST_SCALE: f64 = 64.0;
 /// The model at one size: the noise, the plates and the geometry.
 struct Model {
     size: u32,
+    /// The feature radius: the physical radius divided by [`super::Scaling::horizontal`], so the
+    /// model's km sizes scale gently with the Planet's radius (#397).
     radius_km: f64,
+    /// The relief's scale ([`super::Scaling::height`]): peaks and trenches in metres.
+    height_scale: f64,
     threads: usize,
     noises: Noises,
     plates: Plates,
@@ -528,7 +532,7 @@ fn shape(model: &Model, giants: &Giants, f: &Fields, p: [f64; 3], up: [f64; 3]) 
         h += 1300.0 * f.ridge * ocean * smoothstep(-0.9, -0.5, c);
         let variant = ((n.variant.at(p) / 0.8) * 0.5 + 0.5).clamp(0.0, 1.0);
         return Shaped {
-            height: h as f32,
+            height: (h * model.height_scale) as f32,
             family: COAST,
             variant: (variant * 255.0 + 0.5) as u8,
             uplift: 0,
@@ -596,7 +600,7 @@ fn shape(model: &Model, giants: &Giants, f: &Fields, p: [f64; 3], up: [f64; 3]) 
     let variant = ((n.variant.at(p) / 0.8) * 0.5 + 0.5).clamp(0.0, 1.0);
     let uplift = (f.range * (0.5 + 0.5 * f.conv)).clamp(0.0, 1.0) * land;
     Shaped {
-        height: h as f32,
+        height: (h * model.height_scale) as f32,
         family,
         variant: (variant * 255.0 + 0.5) as u8,
         uplift: (uplift * 255.0 + 0.5) as u8,
@@ -615,12 +619,15 @@ pub fn model_size(size: u32) -> u32 {
 /// texel, `threads` threads at most. The result does not depend on `threads`.
 pub fn build(seed: u64, size: u32, radius_voxels: i32, threads: usize) -> (Landform, Times) {
     let radius_km = f64::from(radius_voxels) / brick_store::VOXELS_PER_METRE / 1000.0;
+    let scaling = super::Scaling::for_radius_km(radius_km);
+    let feature_radius = scaling.feature_radius_km(radius_km);
     let started = Instant::now();
     let noises = Noises::new(seed);
-    let plates = Plates::new(seed, radius_km, &noises.plates, threads);
+    let plates = Plates::new(seed, feature_radius, &noises.plates, threads);
     let model = Model {
         size,
-        radius_km,
+        radius_km: feature_radius,
+        height_scale: scaling.height,
         threads,
         noises,
         plates,
@@ -853,13 +860,14 @@ pub(super) fn plates_with_warp(seed: u64, radius_km: f64) -> (Plates, Warp) {
 /// finds them.
 pub fn plate_ids(seed: u64, size: u32, radius_voxels: i32, threads: usize) -> Vec<(u8, bool)> {
     let radius_km = f64::from(radius_voxels) / brick_store::VOXELS_PER_METRE / 1000.0;
+    let feature_radius = super::Scaling::for_radius_km(radius_km).feature_radius_km(radius_km);
     let noises = Noises::new(seed);
-    let plates = Plates::new(seed, radius_km, &noises.plates, threads);
+    let plates = Plates::new(seed, feature_radius, &noises.plates, threads);
     let mut out = vec![(0u8, false); 6 * (size as usize).pow(2)];
     par_fill(&mut out, PIECE, threads, |index| {
         let (face, i, j) = split(size, index);
         let up = centre(size, face, i, j);
-        let plate = plates.plate_of(noises.plates.apply(scale(up, radius_km), up));
+        let plate = plates.plate_of(noises.plates.apply(scale(up, feature_radius), up));
         (plate as u8, plates.is_continental(plate))
     });
     out

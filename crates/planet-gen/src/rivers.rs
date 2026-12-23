@@ -5,7 +5,7 @@
 //! [`REACH`]) and makes the channels from them, the same ones whichever brick, level, thread or
 //! face asks.
 //!
-//! **A river edge** runs from the node of a texel that drains enough ([`THRESHOLD`]) to the node of
+//! **A river edge** runs from the node of a texel that drains enough ([`threshold_code`]) to the node of
 //! its dominant receiver (`Texel::receiver`). A node is its texel's centre moved by a hash
 //! ([`JITTER`] of a texel), so the rivers do not run along the grid. The edge is a Hermite
 //! spline between the two nodes, whose tangents are the mean flow directions (`Texel::flow`) at the
@@ -49,13 +49,16 @@ use brick_store::VOXELS_PER_METRE as VPM;
 use crate::hash;
 use crate::world_map::{NO_LAKE, NO_RECEIVER, WET_REACH, WorldMap};
 
-/// The drainage code (16 times the log base 2 of the texels that drain through) from which a
-/// texel's river is drawn: 128 texels, about 6.5 km², where a river is about 5 m wide.
-pub(crate) const THRESHOLD: u8 = 112;
+/// The catchment area, in square kilometres, from which a texel's river is drawn: 128 texels of
+/// the old 320 km map's mean texel area, about 6.5 km², where a river is about 5 m wide (#397).
+/// In area rather than texels it is the same river at every radius and map size.
+pub(crate) const THRESHOLD_KM2: f64 = 6.544_984_694_978_736;
+/// Metres of width for each square root of a square kilometre of catchment: twice the old
+/// prototype's 0.45 m per square root of a 320 km map texel, so the same catchment gives the same
+/// width at every radius and map size (#397).
+pub(crate) const WIDTH_PER_SQRT_KM2: f64 = 1.990_046_300_954_892_5;
 /// A river is drawn at a level while its width is at least this share of the level's Voxel.
 pub(crate) const CUTOFF: f64 = 1.0 / 8.0;
-/// Metres of width for each square root of a texel of drainage: about twice the prototype's.
-const WIDTH: f64 = 0.45;
 /// How far a node is moved from its texel's centre, as a share of a texel.
 const JITTER: f64 = 0.2;
 /// How much wider a river's mouth is at the sea than the river upstream.
@@ -98,11 +101,57 @@ const ROOT: [f64; 32] = {
     t
 };
 
-/// The width in metres of a river whose texel has drainage code `d`: [`WIDTH`] times the square
-/// root of the texels that drain through (`2^(d/32)`).
-pub(crate) fn width(d: u8) -> f64 {
+/// The mean area of a map's texels in square kilometres: a sphere's area over its six square
+/// faces of `size` texels a side. The drainage counts texels, so physical areas use this mean.
+pub(crate) fn mean_texel_area_km2(radius_voxels: i32, size: u32) -> f64 {
+    let km = f64::from(radius_voxels) / VPM / 1000.0;
+    let n = f64::from(size);
+    4.0 * std::f64::consts::PI * km * km / (6.0 * n * n)
+}
+
+/// The drainage code at which a texel's catchment reaches [`THRESHOLD_KM2`] on a map whose mean
+/// texel area is `area_km2`. The code is 16 steps of log base 2; only `+ - * /` are used, so it
+/// is the same on every machine.
+pub(crate) fn threshold_code(area_km2: f64) -> u8 {
+    const STEP: f64 = 1.044_273_782_427_413_8; // 2^(1/16)
+    const HALF: f64 = 1.021_897_148_654_116_7; // 2^(1/32)
+    let mut texels = THRESHOLD_KM2 / area_km2;
+    let mut exp = 0i32;
+    while texels >= 2.0 {
+        texels *= 0.5;
+        exp += 1;
+    }
+    while texels < 1.0 {
+        texels *= 2.0;
+        exp -= 1;
+    }
+    let (mut frac, mut scale) = (0u32, 1.0f64);
+    while frac < 16 && scale * STEP <= texels {
+        scale *= STEP;
+        frac += 1;
+    }
+    let mut code = exp * 16 + frac as i32;
+    if frac < 16 && texels >= scale * HALF {
+        code += 1;
+    }
+    code.clamp(0, 255) as u8
+}
+
+/// The width in metres of a river whose texel has drainage code `d` on a map whose mean texel
+/// area is `area_km2`: [`WIDTH_PER_SQRT_KM2`] times the square root of its catchment in km².
+pub(crate) fn width(d: u8, area_km2: f64) -> f64 {
     let whole = f64::from(1u32 << (d / 32));
-    WIDTH * whole * ROOT[usize::from(d % 32)]
+    WIDTH_PER_SQRT_KM2 * area_km2.sqrt() * whole * ROOT[usize::from(d % 32)]
+}
+
+/// [`threshold_code`] for a map of `radius_voxels` and `size`.
+pub(crate) fn threshold_for(radius_voxels: i32, size: u32) -> u8 {
+    threshold_code(mean_texel_area_km2(radius_voxels, size))
+}
+
+/// [`width`] for a map of `radius_voxels` and `size`.
+pub(crate) fn width_for(radius_voxels: i32, size: u32, d: u8) -> f64 {
+    width(d, mean_texel_area_km2(radius_voxels, size))
 }
 
 /// How deep the water is in the middle of a river of half-width `hw` metres: about twice the
@@ -282,7 +331,9 @@ pub(crate) struct Bounds {
     pub low: f64,
     /// The highest the ground can be there (the base's if none can be reached).
     pub high: f64,
-    /// The highest the water can be there (negative infinity if there is none).
+    /// The highest the water can be there (negative infinity if there is none), the channels' and
+    /// lakes' surfaces and the wet film of a junction step under [`LEDGE`] (0.12 m over the lip's
+    /// ground).
     pub water: f64,
     /// The lowest the water can be there (positive infinity if there is none): a brick over a fall
     /// has the upper pool's surface and the lower one's, and the bed under the lower one is within
@@ -568,6 +619,9 @@ impl Near {
         let mut reaching: Vec<(f64, f64, f64, f64)> = Vec::new();
         let (mut mask_lo, mut mask_hi) = (0.0_f64, 0.0_f64);
         let (mut core_floor, mut cap) = (f64::INFINITY, f64::INFINITY);
+        // The level ranges of the channels that can be in the fall range over some point of the
+        // hull: where two are within `LEDGE` of each other, a dry lip can get the wet film.
+        let mut fall_levels: Vec<(f64, f64)> = Vec::new();
         for e in &self.edges {
             if chord(centre, e.centre) > e.radius + rho + REACH / metres {
                 continue;
@@ -581,12 +635,15 @@ impl Near {
                 e.hw[0] + (e.hw[1] - e.hw[0]) * t_hi,
             );
             let (hw_min, hw_max) = (hw_a.min(hw_b), hw_a.max(hw_b));
+            let (w_hi, w_lo) = (e.level_at(t_lo) / VPM, e.level_at(t_hi) / VPM);
+            if s_lo < 3.0 * hw_max + 10.0 {
+                fall_levels.push((w_lo, w_hi));
+            }
             // Narrower than this level's cutoff all along the stretch: it fills in.
             if 2.0 * hw_max < size_m * CUTOFF {
                 continue;
             }
             let hw_e = hw_max.max(0.5 * size_m).min(THICK_MAX.max(hw_max));
-            let (w_hi, w_lo) = (e.level_at(t_lo) / VPM, e.level_at(t_hi) / VPM);
             // The greatest `rise` the shape can see for this edge over the hull: the Relief
             // (elevation and the positive part of the detail, in their ranges) above the water.
             let rise_hi = (elev_hi + detail_hi.max(0.0) - w_lo).max(0.0);
@@ -679,10 +736,23 @@ impl Near {
             pull = pull.min(fade_hi * (floor_lo - base_hi).min(0.0));
             carved = carved.min(base_hi + fade_lo * (floor_hi - base_lo).min(0.0));
         }
+        let high = carved.max(lip).min(cap);
+        // At a junction step of two channels within `LEDGE` of each other, `shape` wets a dry lip
+        // with a film 0.12 m over the ground (0.09 m over the lip's original ground), which is
+        // above every channel's own level: the water bound covers it wherever such a pair of
+        // channels can be in fall range over the hull.
+        let film = fall_levels.iter().enumerate().any(|(i, &(lo, hi))| {
+            fall_levels[i + 1..].iter().any(|&(other_lo, other_hi)| {
+                (hi > other_lo || other_hi > lo) && lo <= other_hi + LEDGE && other_lo <= hi + LEDGE
+            })
+        });
+        if water.is_finite() && film {
+            water = water.max((lip + 0.12) * VPM);
+        }
         Bounds {
             reached,
             low: (base_lo + pull).min(core_floor) * VPM,
-            high: carved.max(lip).min(cap) * VPM,
+            high: high * VPM,
             water,
             water_low,
         }
@@ -1132,16 +1202,18 @@ impl Edge {
         if b.lake != NO_LAKE && a.lake != NO_LAKE {
             return None;
         }
-        // A river's texel that drains less than [`THRESHOLD`] (its upstream's dominant receiver
+        // A river's texel that drains less than the threshold (its upstream's dominant receiver
         // is not its own: the flow split) has the width of the smallest river.
-        let hw_a = width(a.drainage.max(THRESHOLD)) / 2.0;
+        let least = threshold_for(map.radius(), map.size());
+        let width_of = |d: u8| width_for(map.radius(), map.size(), d);
+        let hw_a = width_of(a.drainage.max(least)) / 2.0;
         let (hw_b, ocean) = if b.is_ocean() {
             (hw_a * FLARE, true)
         } else if b.lake != NO_LAKE {
             (hw_a, false)
         } else {
             (
-                (width(b.drainage.max(THRESHOLD)) / 2.0).max(hw_a * 0.9),
+                (width_of(b.drainage.max(least)) / 2.0).max(hw_a * 0.9),
                 false,
             )
         };
@@ -1456,6 +1528,14 @@ mod tests {
     }
 
     /// Texels that start a river edge, in the map's order.
+    fn area() -> f64 {
+        mean_texel_area_km2(map().radius(), map().size())
+    }
+
+    fn width_at(d: u8) -> f64 {
+        width(d, area())
+    }
+
     fn river_texels(least: u8) -> Vec<(usize, u32, u32)> {
         let map = map();
         let mut out = Vec::new();
@@ -1483,17 +1563,30 @@ mod tests {
     }
 
     #[test]
-    fn the_width_is_twice_the_prototypes_and_about_a_hundred_metres_at_the_biggest_mouths() {
-        // About 5 m where a river starts, 100 to 115 m at the top of the drainage code.
-        assert!(
-            (4.5..6.0).contains(&width(THRESHOLD)),
-            "{}",
-            width(THRESHOLD)
-        );
-        assert!((100.0..120.0).contains(&width(255)), "{}", width(255));
+    fn each_catchment_has_the_same_width_in_metres_at_every_radius_and_map_size() {
+        // At the test map's old 245 m texels the widths are main's: about 5 m where a river starts,
+        // 100 to 120 m at the top of the drainage code.
+        let least = threshold_code(area());
+        assert_eq!(least, 112);
+        assert!((4.5..6.0).contains(&width_at(least)), "{}", width_at(least));
+        assert!((100.0..120.0).contains(&width_at(255)), "{}", width_at(255));
         // 16 steps of the code is a doubling of the area: a factor of the root of 2.
-        assert!((width(176) / width(160) - 2f64.sqrt()).abs() < 1e-9);
-        assert!(depth(width(255) / 2.0) <= 12.0 && depth(1.0) < 1.0);
+        assert!((width_at(176) / width_at(160) - 2f64.sqrt()).abs() < 1e-9);
+        assert!(depth(width_at(255) / 2.0) <= 12.0 && depth(1.0) < 1.0);
+        // A catchment of 6.5449847 km² has the same width (about 5.09 m) at 50, 100 and 200 km,
+        // and on the finer 4096-texel map of #417.
+        let km2 = THRESHOLD_KM2;
+        let physical = WIDTH_PER_SQRT_KM2 * km2.sqrt();
+        for (radius, size) in [(50, 2048), (100, 2048), (200, 2048), (100, 4096)] {
+            let rv = crate::world_map::scaling::radius_voxels(radius);
+            let a = mean_texel_area_km2(rv, size);
+            let code = threshold_code(a);
+            assert!(
+                (width(code, a) - physical).abs() < 0.25,
+                "{radius} km, {size}: {} against {physical}",
+                width(code, a)
+            );
+        }
     }
 
     /// The bricks that the map's bits skip have nothing near them: over hashed bricks of every
@@ -1502,7 +1595,7 @@ mod tests {
     fn the_bits_of_the_map_skip_only_the_bricks_with_no_water_near_them() {
         let (mut skipped, mut found) = (0, 0);
         let n = map().size();
-        let wet = river_texels(THRESHOLD);
+        let wet = river_texels(threshold_code(area()));
         let (mut h, next) = (0x292u64, move |h: &mut u64| {
             *h = hash(*h, [1, 2, 3]);
             *h
@@ -1560,7 +1653,7 @@ mod tests {
                     };
                     let b = m.texel(rf, ri, rj);
                     let lake_outlet = a.lake != NO_LAKE && b.lake == NO_LAKE && !b.is_ocean();
-                    let resumed_here = a.lake == NO_LAKE && a.drainage < THRESHOLD;
+                    let resumed_here = a.lake == NO_LAKE && a.drainage < threshold_code(area());
                     if !(lake_outlet || resumed_here) || (outlets + resumed) % 7 != 0 {
                         outlets += usize::from(lake_outlet);
                         resumed += usize::from(resumed_here);
@@ -1659,7 +1752,7 @@ mod tests {
         let mut shallow_away = 0;
         let mut first_away = String::new();
         let mut first_shallow = String::new();
-        for (f, i, j) in river_texels(THRESHOLD).into_iter().step_by(11) {
+        for (f, i, j) in river_texels(threshold_code(area())).into_iter().step_by(11) {
             let (jx, jy) = jitter_of(m.seed(), f, i, j, 0);
             let start = m.node_of(f, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER);
             let Some(near_start) = near_at(start, 1.0) else {
@@ -1925,7 +2018,7 @@ mod tests {
         let n = map().size();
         let metres = f64::from(map().radius()) / VPM;
         let mut checked = 0;
-        for (f, i, j) in river_texels(THRESHOLD) {
+        for (f, i, j) in river_texels(threshold_code(area())) {
             if !(i < 3 || j < 3 || i + 3 >= n || j + 3 >= n) {
                 continue;
             }
@@ -1974,7 +2067,11 @@ mod tests {
     fn a_river_is_drawn_at_a_level_exactly_while_it_is_an_eighth_of_a_voxel_wide() {
         let sea = f64::from(map().radius());
         let mut tried = 0;
-        for (f, i, j) in river_texels(THRESHOLD).into_iter().step_by(53).take(40) {
+        for (f, i, j) in river_texels(threshold_code(area()))
+            .into_iter()
+            .step_by(53)
+            .take(40)
+        {
             let Some(base) = near_at(map().texel_direction(f, i, j), 1.0) else {
                 continue;
             };
@@ -2016,7 +2113,7 @@ mod tests {
     #[test]
     fn the_scan_a_thread_keeps_is_the_scan_made_for_the_brick_alone() {
         let metres = f64::from(map().radius()) / VPM;
-        let rivers: Vec<_> = river_texels(THRESHOLD)
+        let rivers: Vec<_> = river_texels(threshold_code(area()))
             .into_iter()
             .step_by(97)
             .take(25)
@@ -2085,7 +2182,7 @@ mod tests {
             v
         };
         let mut checked = 0;
-        let rivers: Vec<_> = river_texels(THRESHOLD)
+        let rivers: Vec<_> = river_texels(threshold_code(area()))
             .into_iter()
             .step_by(29)
             .take(30)
@@ -2167,7 +2264,10 @@ mod tests {
             for j in 0..m.size() {
                 for i in 0..m.size() {
                     let t = m.texel(f, i, j);
-                    if t.drainage >= THRESHOLD && t.lake == NO_LAKE && t.receiver != NO_RECEIVER {
+                    if t.drainage >= threshold_code(area())
+                        && t.lake == NO_LAKE
+                        && t.receiver != NO_RECEIVER
+                    {
                         nodes.push((f, i, j));
                     }
                 }
@@ -2356,7 +2456,10 @@ mod tests {
             for j in 0..m.size() {
                 for i in 0..m.size() {
                     let t = m.texel(f, i, j);
-                    if t.drainage >= THRESHOLD && t.lake == NO_LAKE && t.receiver != NO_RECEIVER {
+                    if t.drainage >= threshold_code(area())
+                        && t.lake == NO_LAKE
+                        && t.receiver != NO_RECEIVER
+                    {
                         nodes.push((f, i, j));
                     }
                 }
@@ -2530,7 +2633,7 @@ mod tests {
         };
         let (mut samples, mut dry, mut dry_under_two, mut dry_real_fall) = (0, 0, 0, 0);
         let (mut under_two_runs, mut full_dry_under_two) = (0, 0);
-        for (f, i, j) in river_texels(THRESHOLD).into_iter().step_by(11) {
+        for (f, i, j) in river_texels(threshold_code(area())).into_iter().step_by(11) {
             let Some(edge) = edge_of(f, i, j) else {
                 continue;
             };
@@ -2618,5 +2721,119 @@ mod tests {
             "dry at a junction step under 2 m"
         );
         assert!(dry_real_fall > 200, "{dry_real_fall}");
+    }
+
+    /// At a junction step under [`LEDGE`] a dry lip gets a wet film 0.12 m over the lowered ground
+    /// (0.09 m over the lip's original ground, above every channel's level), so `Near::bounds`'
+    /// water must cover it and `air_below` must never prove a brick over it air (#382 review).
+    /// Walk the river centrelines as `no_channel_is_dry_across_its_full_width_at_a_step_under_two_metres`
+    /// does and sample the wet points at junction steps under `LEDGE`.
+    #[test]
+    fn the_film_at_a_junction_step_under_two_metres_is_in_the_water_bound_and_never_proven_air() {
+        use crate::planet::Planet;
+        use brick_store::VoxelCoord;
+        let m = map();
+        let planet = Planet::new(WorldMap::with_radius(
+            0xB4A7_A9AC,
+            TEST_MAP_SIZE,
+            TEST_RADIUS,
+        ));
+        let radius = f64::from(m.radius());
+        let sea = planet.sea_radius();
+        let reach = REACH * VPM / radius;
+        let edge_of = |f: usize, i: u32, j: u32| -> Option<Edge> {
+            let (jx, jy) = jitter_of(m.seed(), f, i, j, 0);
+            let node = m.node_of(f, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER);
+            let near = Near::build(m, &[node], 1.0)?;
+            near.edges
+                .iter()
+                .find(|e| chord(e.pts[0], node) < 1e-9)
+                .cloned()
+        };
+        let (mut steps, mut film, mut proven_air) = (0usize, 0usize, 0usize);
+        for (f, i, j) in river_texels(threshold_code(area())).into_iter().step_by(11) {
+            let Some(edge) = edge_of(f, i, j) else {
+                continue;
+            };
+            let Some(near) = Near::build(m, &edge.pts, 1.0) else {
+                continue;
+            };
+            for seg in edge.pts.windows(2) {
+                let seg_m = chord(seg[0], seg[1]) * radius / VPM;
+                let n = (seg_m / 0.5).ceil().max(1.0) as usize;
+                for k in 0..n {
+                    let t = k as f64 / n as f64;
+                    let dir = norm(add(seg[0], mul(sub(seg[1], seg[0]), t)));
+                    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for e in &near.edges {
+                        if chord(dir, e.centre) > e.radius + reach {
+                            continue;
+                        }
+                        let (s, at) = e.nearest(dir, radius);
+                        let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * at;
+                        if s < 3.0 * hw + 10.0 {
+                            let w = e.level_at(at) / VPM;
+                            low = low.min(w);
+                            high = high.max(w);
+                        }
+                    }
+                    let span = high - low;
+                    if !(span > 0.0 && span <= LEDGE) {
+                        continue;
+                    }
+                    let elev = m.fields_at(dir).elevation;
+                    let relief = near.shape(dir, elev, 0.0, 1.0);
+                    if !relief.water.is_finite() {
+                        continue;
+                    }
+                    steps += 1;
+                    let bounds = near.bounds(std::slice::from_ref(&dir), (elev, elev), (0.0, 0.0));
+                    assert!(
+                        relief.water <= bounds.water + 1e-6,
+                        "{f} {i} {j}: relief water {} over the bound {} (ground {}, elev {elev}, offset {}, bounds high {} low {}; levels {low}..{high})",
+                        relief.water,
+                        bounds.water,
+                        elev + relief.offset,
+                        relief.offset,
+                        bounds.high,
+                        bounds.low,
+                    );
+                    if (relief.water - (elev + relief.offset) - 0.12 * VPM).abs() < 1e-6 {
+                        film += 1;
+                    }
+                    // Every Voxel from the ground to the surface at the lip, at every level's
+                    // brick over it: a brick `air_below` proves air must be air all the way down.
+                    let ground = elev + relief.offset;
+                    let lo = (sea + ground).floor() as i32 - 1;
+                    let hi = (sea + relief.water).ceil() as i32 + 1;
+                    for r in lo..=hi {
+                        let rad = f64::from(r);
+                        let v = VoxelCoord(std::array::from_fn(|a| (dir[a] * rad).round() as i32));
+                        let mut coord = v.brick();
+                        for level in 0..=3 {
+                            if planet.air_below(level, coord) {
+                                proven_air += 1;
+                                assert!(
+                                    planet.voxel(v).is_none(),
+                                    "{f} {i} {j}: level {level} {coord:?} is proven air over \
+                                     Voxel {v:?} ({:?}) at a junction lip (relief water {})",
+                                    planet.voxel(v),
+                                    relief.water
+                                );
+                            }
+                            coord = coord.parent();
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "junction steps under LEDGE: {steps} wet points, {film} films, {proven_air} air-below checks"
+        );
+        assert!(steps > 0, "no wet junction step under LEDGE");
+        assert!(
+            film > 0,
+            "no junction lip film in the walk ({steps} wet points)"
+        );
     }
 }

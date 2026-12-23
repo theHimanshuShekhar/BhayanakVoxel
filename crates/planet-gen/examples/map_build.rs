@@ -10,7 +10,7 @@
 
 use std::time::Instant;
 
-use planet_gen::world_map::{ErosionMode, WORLD_RADIUS, WorldMap};
+use planet_gen::world_map::{ErosionMode, WorldMap, scaling};
 
 const SEED: u64 = 0xB4A7_A9AC;
 
@@ -152,11 +152,13 @@ fn main() {
         |v| v.parse().expect("THREADS is a number"),
     );
     let mode = std::env::var("EROSION").map_or(ErosionMode::DEFAULT, |v| erosion_mode(&v));
+    let radius_km: u32 = std::env::var("RADIUS_KM").map_or(100, |v| v.parse().expect("RADIUS_KM"));
+    let radius = scaling::radius_voxels(radius_km);
     let started = Instant::now();
     if let Ok(ms) = std::env::var("SAMPLE") {
         sample(ms.parse().expect("SAMPLE is milliseconds"), started);
     }
-    let (map, stages) = WorldMap::with_erosion(SEED, size, WORLD_RADIUS, threads, mode);
+    let (map, stages) = WorldMap::with_erosion(SEED, size, radius, threads, mode);
     let took = started.elapsed();
     let mut printed = stages.clone();
     let change = std::mem::take(&mut printed.stream_parts.change);
@@ -184,7 +186,7 @@ fn main() {
     let hashed = Instant::now();
     let hash = map.content_hash();
     println!(
-        "world map of {size} texels a face: built in {took:.2?}, hash {hash:#018x} (hashed in {:.2?})",
+        "world map of {size} texels a face at {radius_km} km: built in {took:.2?}, hash {hash:#018x} (hashed in {:.2?})",
         hashed.elapsed()
     );
 }

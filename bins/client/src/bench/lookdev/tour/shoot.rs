@@ -22,14 +22,17 @@ use super::sheet::{Row, Tone, contact_sheet};
 use super::world::{World, norm};
 use super::{Found, Report, Sun, find};
 use crate::bench::caves;
-use crate::bench::lookdev::run::{CAVE_SPP_FACTOR, Options, RING, settle_frames, sun_at};
+use crate::bench::lookdev::run::{CAVE_SPP_FACTOR, Options, ring, settle_frames, sun_at};
 use crate::bench::path::{CameraPath, Keyframe};
 use crate::bench::write_png;
 
-/// How much of the shot's own haze the look keeps (see [`look`]): the tint's haze and the look's,
-/// and the air's Mie scattering. The game's air is a 35 m layer of heavy Mie haze that is opaque to
-/// a ground-level ray within about 400 m, which is right for a forest floor and wrong for a range 20
-/// km away: the prototype's owner-approved settings of #246, 0.3 and 0.7 of each shot's share.
+/// How much of the air's thick low Mie layer a shot keeps (see [`look`]), and the gradient
+/// fallback's haze: the Mie layer is a 35 m layer that is opaque to a ground-level ray within about
+/// 400 m, which is right for a forest floor and wrong for a range 20 km away, so a shot thins it by
+/// its share of the prototype's #246 settings. The extra haze is the game's picked D layer
+/// (#422: 1 km scale height, 18 km midday half-fade), clear enough for the ground shots as it is;
+/// orbit keeps none of it. `HAZE_SCALE` only scales the unused gradient look's haze, which the
+/// atmosphere replaces.
 const HAZE_SCALE: f32 = 0.3;
 const MIE_SCALE: f32 = 0.7;
 
@@ -38,9 +41,10 @@ const MIE_SCALE: f32 = 0.7;
 /// a fixed exposure, with a dimmer sun to match it.
 const ORBIT_LIGHT: f32 = 0.2;
 
-/// The look of a shot: the game's hero light B, with the haze and the exposure that the tour sets
-/// for itself so that the ground shots read clear (spec, "Decided with the owner", 9), by the look's
-/// own settings and no change to a shader.
+/// The look of a shot: the game's hero light B, with the exposure the tour sets for itself
+/// (spec's decision 9) and the thick low Mie layer thinned by the shot's share;
+/// the extra haze is the game's D layer as it is, and none from orbit. By the look's own settings
+/// and no change to a shader.
 pub fn look(found: &Found, untinted: bool) -> Look {
     let base = if untinted {
         Look::HERO_B_UNTINTED
@@ -56,8 +60,10 @@ pub fn look(found: &Found, untinted: bool) -> Look {
         1.0
     };
     let mut air = base.atmosphere.expect("hero light B has an atmosphere");
-    for key in &mut air.tint.keys {
-        key.haze_per_metre *= haze * HAZE_SCALE;
+    if haze <= 0.0 {
+        for key in &mut air.tint.keys {
+            key.haze_visibility = 0.0;
+        }
     }
     air.sun_light = air.sun_light.map(|c| c * light);
     if haze > 0.0 {
@@ -110,6 +116,7 @@ pub struct Settings {
     pub water_wind: Option<[f32; 3]>,
     pub water_tier: Option<render::WaterTier>,
     pub untinted: bool,
+    pub d0_shift: u32,
 }
 
 impl Settings {
@@ -121,6 +128,7 @@ impl Settings {
             water_wind: options.water_wind,
             water_tier: options.water_tier,
             untinted: options.untinted,
+            d0_shift: options.d0_shift,
         }
     }
 }
@@ -146,11 +154,13 @@ pub fn build(
     world: &World,
     found: &Found,
     guard_first: usize,
-    size: (u32, u32),
+    settings: &Settings,
 ) -> Result<(brick_store::BrickStore, render::Scene), Box<dyn Error>> {
-    let d0 = f64::from(size.1) / (2.0 * 35f64.to_radians().tan());
+    let size = settings.size;
+    let d0 =
+        f64::from(size.1) / (2.0 * 35f64.to_radians().tan()) / f64::from(1u32 << settings.d0_shift);
     let site = found.site.resolve(world);
-    let mut store = planet.crust_around(site, RING, crate::RING_LEVELS - 1);
+    let mut store = planet.crust_around(site, ring(), crate::RING_LEVELS - 1);
     crate::loader::hold_guard(&mut store, planet, guard_first);
     let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
     caves::fill(&mut scene, &mut store, site)?;
@@ -168,7 +178,7 @@ pub fn place(
 ) -> Result<Placed, Box<dyn Error>> {
     let (w, h) = settings.size;
     let (position, target) = (found.camera.resolve(world), found.target.resolve(world));
-    let (store, scene) = build(planet, world, found, guard_first, settings.size)?;
+    let (store, scene) = build(planet, world, found, guard_first, settings)?;
     let (water_entries, water_bytes) = (store.water_len(), store.water_bytes());
     let drawn_bricks = (0..render::lod::LEVELS)
         .map(|l| scene.level_bricks(l))
@@ -177,7 +187,7 @@ pub fn place(
     let mut gpu = Offscreen::with_resolution(Resolution::native(w, h), &scene)?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
-    gpu.set_ground_level(planet.sea_radius());
+    gpu.set_planet_radius(planet.sea_radius());
     // Kept pictures are of the machine's ceiling, not of what the controller made of this run's timings (#337).
     gpu.pin_cloud_tier_to_machine();
     // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
@@ -257,7 +267,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
         (Planet::new(map), crate::loader::GUARD_FIRST + 2, 0.0)
     } else {
-        eprintln!("making the 320 km world map (about 25 s)...");
+        eprintln!("making the world map (about 25 s)...");
         let (map, took) = crate::world_map();
         (
             crate::planet_of(map),
@@ -378,21 +388,25 @@ mod tests {
     }
 
     #[test]
-    fn the_ground_shots_have_much_less_haze_than_the_game_so_that_they_read_clear() {
+    fn the_ground_shots_keep_the_games_extra_haze_and_thin_the_thick_mie_layer() {
         let vista = look(&found(Some(0.0075), Sun::Elevation(60.0)), false);
         let game = Look::HERO_B;
+        // The unused gradient fallback's haze is still thinned for the look's old path.
         assert!(vista.haze_per_metre < game.haze_per_metre / 100.0);
         let (air, game_air) = (vista.atmosphere.unwrap(), game.atmosphere.unwrap());
-        // The tint's haze and the air's thick low layer are both thinned, and nothing else of the
-        // atmosphere is touched: the sun's colour, the sky's tint.
+        // The game's picked extra haze (D) is kept as it is; the thick 35 m Mie layer is thinned,
+        // and nothing else of the atmosphere is touched: the sun's colour, the sky's tint.
         for (a, b) in air.tint.keys.iter().zip(&game_air.tint.keys) {
-            assert!(a.haze_per_metre < b.haze_per_metre / 100.0);
+            assert_eq!(a.haze_visibility, b.haze_visibility);
+            assert_eq!(a.haze_height, b.haze_height);
+            assert_eq!(a.haze_cool, b.haze_cool);
+            assert_eq!(a.haze_far, b.haze_far);
             assert_eq!(a.sky_horizon, b.sky_horizon);
         }
         assert!(air.mie_scattering[0] < game_air.mie_scattering[0] / 100.0);
         assert_eq!(air.sun_light, game_air.sun_light);
         assert_eq!(air.rayleigh, game_air.rayleigh);
-        // Eye height in a valley is hazier than a vista from 5 km, and still far under the game's.
+        // Eye height in a valley still has the gradient fallback's more haze than a vista.
         let valley = look(&found(Some(0.015), Sun::Elevation(60.0)), false);
         assert!(valley.haze_per_metre > vista.haze_per_metre);
         assert!(valley.haze_per_metre < game.haze_per_metre / 50.0);
@@ -410,7 +424,7 @@ mod tests {
                 .tint
                 .keys
                 .iter()
-                .all(|k| k.haze_per_metre == 0.0)
+                .all(|k| k.haze_visibility == 0.0)
         );
         let fixed = stages(&orbit);
         assert!(!fixed.exposure && !fixed.bloom);

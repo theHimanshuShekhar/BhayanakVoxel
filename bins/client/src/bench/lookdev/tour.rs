@@ -39,7 +39,7 @@ use self::world::{Survey, V3, add, dot, frame, lat_lon, mul, norm};
 use super::run::Options;
 
 mod forests;
-mod sheet;
+pub(crate) mod sheet;
 mod shoot;
 #[cfg(test)]
 pub mod sites;
@@ -463,6 +463,24 @@ fn range(t: &Tour, sun: f64) -> Result<Found, String> {
         sun: Sun::Elevation(sun),
         haze: Some(0.0075),
         cave: false,
+    })
+}
+
+/// The range shot at `elevation` with the camera `height` metres over the map's ground at its
+/// place (#422's haze board): the range that `range` finds, from a lower or higher camera.
+pub(crate) fn haze_range(world: &World, elevation: f64, height: f64) -> Result<Found, String> {
+    let tour = Tour::new(world);
+    let base = range(&tour, elevation)?;
+    let dir = match base.camera {
+        Spot::Sea(d, _) | Spot::Map(d, _) | Spot::Eye(d, _) => d,
+        Spot::At(_) => return Err("the range camera is not above a place".into()),
+    };
+    Ok(Found {
+        camera: Spot::Map(dir, height),
+        target: base.target,
+        site: Spot::Eye(dir, 0.0),
+        haze: None,
+        ..base
     })
 }
 
@@ -1164,7 +1182,7 @@ pub use sheet::{Row, Tone, contact_sheet};
 #[cfg(test)]
 pub use shoot::build;
 /// The place of a shot, built and ready to draw: see [`shoot::place`].
-pub use shoot::{Settings, draw, place};
+pub use shoot::{Settings, draw, look, place};
 
 /// Runs `client lookdev --tour`.
 pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {

@@ -21,7 +21,7 @@ impl Dir {
     }
 
     fn file(&self) -> PathBuf {
-        path_in(&self.0, SEED)
+        path_in(&self.0, SEED, TEST_RADIUS)
     }
 }
 
@@ -38,7 +38,9 @@ fn fresh() -> WorldMap {
 fn same(a: &WorldMap, b: &WorldMap) {
     assert_eq!((a.seed, a.size, a.radius), (b.seed, b.size, b.radius));
     assert_eq!(a.texels, b.texels, "texel for texel");
+    assert_eq!(a.climate_grid(), b.climate_grid(), "Climate grid for cell");
     assert_eq!(a.content_hash(), b.content_hash());
+    assert_eq!(a.spawn(), b.spawn(), "the Spawn comes back bit for bit");
 }
 
 #[test]
@@ -114,11 +116,16 @@ fn a_corrupt_file_is_rebuilt_and_written_over() {
             bytes[at] ^= 0x10;
         }
     };
-    // A texel's byte, the checksum, a byte of the header's magic, a file that is cut short, and one
-    // with something after its end.
+    // A texel's byte, the Spawn's, the checksum, a byte of the header's magic, a file that is cut
+    // short, and one with something after its end.
     type Damage = Box<dyn FnOnce(&mut Vec<u8>)>;
-    let cases: [(&str, Damage); 5] = [
-        ("a texel", Box::new(flipped(|b| HEADER + b.len() / 3))),
+    let spawn_at = KEY_HEADER + 6 * (SIZE as usize).pow(2) * TEXEL_BYTES;
+    let cases: [(&str, Damage); 6] = [
+        ("a texel", Box::new(flipped(|b| KEY_HEADER + b.len() / 3))),
+        (
+            "the Spawn",
+            Box::new(move |bytes: &mut Vec<u8>| bytes[spawn_at + 48] ^= 0x10),
+        ),
         ("the checksum", Box::new(flipped(|b| b.len() - 3))),
         ("the magic", Box::new(flipped(|_| 2))),
         ("cut short", Box::new(|b| b.truncate(b.len() / 2))),
@@ -156,10 +163,30 @@ fn a_texel_that_cannot_be_is_corrupt_even_with_the_checksum_of_what_it_is() {
     let dir = Dir::new();
     store(&dir.0, &fresh()).unwrap();
     let mut bytes = fs::read(dir.file()).unwrap();
-    bytes[HEADER + 4] = 200;
+    bytes[KEY_HEADER + 4] = 200;
     let end = bytes.len() - 8;
-    let sum = checksum(&bytes[HEADER..end]);
+    let sum = checksum(&bytes[KEY_HEADER..end]);
     bytes[end..].copy_from_slice(&sum.to_le_bytes());
+    fs::write(dir.file(), bytes).unwrap();
+    assert!(matches!(
+        load(&dir.0, SEED, SIZE, TEST_RADIUS),
+        Err(Miss::Corrupt(_))
+    ));
+}
+
+#[test]
+fn the_spawn_is_covered_by_the_checksum() {
+    // Flip the low bit of a Spawn coordinate: the Spawn still decodes, so only the checksum can
+    // catch it.
+    let dir = Dir::new();
+    let map = fresh();
+    store(&dir.0, &map).unwrap();
+    let mut bytes = fs::read(dir.file()).unwrap();
+    let at = KEY_HEADER + 6 * (SIZE as usize).pow(2) * TEXEL_BYTES;
+    let mut spawn = map.spawn().encode();
+    spawn[48] ^= 1;
+    assert!(Spawn::decode(&spawn).is_some());
+    bytes[at + 48] ^= 1;
     fs::write(dir.file(), bytes).unwrap();
     assert!(matches!(
         load(&dir.0, SEED, SIZE, TEST_RADIUS),
@@ -172,19 +199,30 @@ fn a_file_of_another_key_is_rebuilt_and_written_over() {
     let dir = Dir::new();
     let map = fresh();
     store(&dir.0, &map).unwrap();
-    // The same file asked for another size, another radius and (a file of another seed put where
-    // this seed's is) another seed.
+    // The same file asked for another size, and (a file of another seed put where this seed's is)
+    // another seed; another radius is another file and leaves this one alone.
     assert!(matches!(
         load(&dir.0, SEED, SIZE * 2, TEST_RADIUS),
         Err(Miss::OtherKey(_))
     ));
-    assert!(matches!(
-        load(&dir.0, SEED, SIZE, TEST_RADIUS / 2),
-        Err(Miss::OtherKey(_))
-    ));
+    let other_radius = WorldMap::with_threads(SEED, SIZE, TEST_RADIUS / 2, 4).0;
+    store(&dir.0, &other_radius).unwrap();
+    same(
+        &load(&dir.0, SEED, SIZE, TEST_RADIUS / 2).expect("the other radius is its own file"),
+        &other_radius,
+    );
+    assert!(
+        dir.0
+            .join(format!("world-map-{SEED:016x}-{:08x}.bin", TEST_RADIUS / 2))
+            .exists()
+    );
+    same(
+        &load(&dir.0, SEED, SIZE, TEST_RADIUS).expect("the first radius is still there"),
+        &map,
+    );
     let other = WorldMap::with_threads(SEED + 1, SIZE, TEST_RADIUS, 4).0;
     store(&dir.0, &other).unwrap();
-    fs::rename(path_in(&dir.0, SEED + 1), dir.file()).unwrap();
+    fs::rename(path_in(&dir.0, SEED + 1, TEST_RADIUS), dir.file()).unwrap();
     let launch = load_or_build(Some(&dir.0), SEED, SIZE, TEST_RADIUS, 4);
     assert!(matches!(launch.outcome, Outcome::Built(Miss::OtherKey(_))));
     same(&launch.map, &map);
@@ -368,14 +406,14 @@ fn the_folder_keeps_the_maps_used_last_and_a_hit_is_a_use() {
     let of = |seed: u64| WorldMap::with_threads(seed, SIZE, TEST_RADIUS, 4).0;
     let kept = |last: u64| -> Vec<u64> {
         (1..=last)
-            .filter(|&s| path_in(&dir.0, s).exists())
+            .filter(|&s| path_in(&dir.0, s, TEST_RADIUS).exists())
             .collect()
     };
     // Five seeds' maps, the first the oldest, each a day older than the next.
     for seed in 1..=5 {
         store(&dir.0, &of(seed)).unwrap();
         set_age(
-            &path_in(&dir.0, seed),
+            &path_in(&dir.0, seed, TEST_RADIUS),
             Duration::from_secs((6 - seed) * 86_400),
         );
     }

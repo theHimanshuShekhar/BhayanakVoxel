@@ -27,6 +27,7 @@ pub mod formation;
 pub mod noise;
 pub mod planet;
 mod rivers;
+pub mod weather;
 pub mod world_map;
 
 pub use caves::Tube;
@@ -63,7 +64,6 @@ pub use caves::Tube;
 /// them (#302): added Formations of the #297 interface, and the Spawn is clear of them.
 /// 21 gives a coarse exposed sea-surface Voxel the sea's surface Material, ice on a polar sea and
 /// water elsewhere (#392), instead of sparse ice specks where its middle landed within 60 cm of
-
 /// sea level; level 0 is unchanged. 22 is #413's.
 /// 23 has the river channels' junctions and cliff test of #389 and #334: another channel's floor
 /// is capped against a higher channel's water across its half-width and eased out beyond it at a
@@ -74,17 +74,21 @@ pub use caves::Tube;
 /// `level_at` at their nearest points; the cut's skirt widens with any levee it cuts through; the
 /// near-sea levee fades at half a metre; a dry lip at a junction step of 2 m or less keeps a
 /// thin wet film so only a real >2 m fall leaves a dry ledge; the river ground and water changed.
-/// 24 is the limb round of #403: 3D directions turned by drawn down-angles and the golden angle,
-/// curving limbs with tropism and droop, decurrent, excurrent and multi-stem habits, leaf clumps
-/// only at the tips of the last two orders and outside 45% of the crown radius, the level-aware
-/// crown (clusters at levels 0 to 5 at 0.99 of their radius, one mass per limb at 6 and 7, one
-/// envelope at 8), per-tree leaf shades and scale, conifer whorls of needle pads with a notch yaw
-/// and count per tier, bites in each clump at levels 0 to 3, a presence Voxel for every tree at
-/// the far levels, and a packed `Prim` with real-bytes cache accounting. Trees keep a 128 m
-/// clearing round the Spawn so the spawn view stays open to the horizon; their bounds and reach
-/// are unchanged. The golden hashes, the streaming counts and the look-dev places were remade.
-pub const GENERATOR_VERSION: u32 = 24;
-
+/// 24 is the Spawn search (#262): the Spawn is a temperate valley with a range in sight, with
+/// safety rules and a fallback report, kept in the world map and its cache file.
+/// 25 shrinks the home Planet to 100 km in radius and draws a radius of 50 to 200 km with the seed
+/// (#397): continents, peak height and the Climate's latitude bands scale gently with the radius,
+/// and the relief height takes the #397 review's chosen look C (`sqrt(r / 320 km)` on the height
+/// curve), while trees, Caves, strata, river widths and Formations stay metric.
+/// 27 is the crown round of #403 (26 is taken by two other open changes; the merge train sets the
+/// final number): 3D directions turned by drawn down-angles and the golden angle, curving limbs
+/// with tropism and droop, decurrent, excurrent and multi-stem habits, leaf clumps only at the
+/// tips of the last two orders and outside 45% of the crown radius, the level-aware crown (clusters
+/// at levels 0 to 5, one mass per limb at 6 and 7, one envelope at 8), per-tree leaf shades and
+/// scale, conifer whorls of needle pads with a notch yaw and count per tier, a presence Voxel for
+/// every tree at the far levels, and a packed `Prim` with real-bytes cache accounting. Tree
+/// bounds, reach and placement are unchanged.
+pub const GENERATOR_VERSION: u32 = 27;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

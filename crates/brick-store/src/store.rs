@@ -29,6 +29,9 @@ use crate::water::WaterEntry;
 #[derive(Clone, Debug, Default)]
 pub struct BrickStore {
     bricks: HashMap<BrickCoord, Brick>,
+    /// Heap bytes of the mixed bricks in `bricks` (see [`Brick::heap_bytes`]), kept as bricks are
+    /// put in and taken out so that the memory breakdown is cheap to read.
+    mixed_heap_bytes: u64,
     /// In the stores of the coarse levels: the bricks held there that have only solid Voxels of
     /// level 0 under them, exactly (see [`BrickStore::solid_below`]). Empty at level 0.
     solid_below: HashSet<BrickCoord>,
@@ -56,6 +59,10 @@ pub struct BrickStore {
     /// The cells of a Guard that is not held yet (see [`Self::defer_guard`]): bricks of the top
     /// level of the pyramid, each the root of the bricks of the Guard's levels under it.
     guard_pending: HashSet<BrickCoord>,
+    /// Units whose children [`Self::evict_children`] took since [`Self::take_evicted`] was last
+    /// called, in the order they were taken: what a scene drains to keep its hole count exact
+    /// without every caller having to tell it.
+    evicted_units: Vec<(usize, BrickCoord)>,
 }
 
 /// How much a store that streams may hold, counted as [`BrickStore::streamed_len`] does. Eviction
@@ -73,6 +80,20 @@ impl Budget {
     /// The most the store holds before eviction starts.
     pub fn limit(&self) -> usize {
         (self.bricks as f64 * (1.0 + self.overflow)) as usize
+    }
+}
+
+/// The memory a store takes, in bytes: its hash tables (the index, including the brick values and
+/// the resident units) and the heap allocations of the mixed bricks they point at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoreMemory {
+    pub index: u64,
+    pub bricks: u64,
+}
+
+impl StoreMemory {
+    pub fn total(&self) -> u64 {
+        self.index + self.bricks
     }
 }
 
@@ -489,7 +510,8 @@ impl BrickStore {
     ///
     /// In a store that streams this is how an Edit changes a brick that is held, so the brick is
     /// diverged, and kept from eviction ([`Self::evict_children`]).
-    pub fn brick_mut(&mut self, coord: BrickCoord) -> Option<&mut Brick> {
+    #[cfg(test)]
+    fn brick_mut(&mut self, coord: BrickCoord) -> Option<&mut Brick> {
         let brick = self.bricks.get_mut(&coord)?;
         if self.streaming.is_some() {
             self.diverged.mark(coord);
@@ -497,11 +519,31 @@ impl BrickStore {
         Some(brick)
     }
 
+    /// Changes the held brick at `coord` with `f` and keeps `mixed_heap_bytes` in step with what
+    /// the brick became (a flag and a mixed brick take different memory), returning `f`'s answer.
+    /// `None` if no brick is held there, or if it was removed from `bricks` by another call (none
+    /// is made inside `f`).
+    pub fn change_brick<R>(
+        &mut self,
+        coord: BrickCoord,
+        f: impl FnOnce(&mut Brick) -> R,
+    ) -> Option<R> {
+        let old = self.bricks.get(&coord)?.heap_bytes();
+        let brick = self.bricks.get_mut(&coord)?;
+        let answer = f(brick);
+        let new = brick.heap_bytes();
+        self.mixed_heap_bytes = self.mixed_heap_bytes + new - old;
+        if self.streaming.is_some() {
+            self.diverged.mark(coord);
+        }
+        Some(answer)
+    }
+
     /// Stores `brick` at `coord`, replacing any brick there. In a store that streams this is how
     /// an Edit puts in a brick that was not held (bricks that are streamed in are held with
     /// [`Self::hold`]): it is then diverged, and kept from eviction ([`Self::evict_children`]).
     pub fn insert(&mut self, coord: BrickCoord, brick: Brick) {
-        self.bricks.insert(coord, brick);
+        self.put_brick(coord, brick);
         if self.streaming.is_some() {
             self.diverged.mark(coord);
         }
@@ -515,7 +557,7 @@ impl BrickStore {
     /// not hold a brick that was held when they were asked for): this is how an Edit is taken
     /// back. [`Self::discard`] removes without that.
     pub fn remove(&mut self, coord: BrickCoord) -> Option<Brick> {
-        let removed = self.bricks.remove(&coord);
+        let removed = self.take_brick(&coord);
         self.water.remove(&coord);
         self.diverged.unmark(coord);
         if self.streaming.is_some()
@@ -527,7 +569,7 @@ impl BrickStore {
                 if let Some(entry) = source.water(0, coord, &generated) {
                     self.water.insert(coord, entry);
                 }
-                self.bricks.insert(coord, generated);
+                self.put_brick(coord, generated);
             }
         }
         removed
@@ -538,7 +580,7 @@ impl BrickStore {
     pub fn discard(&mut self, coord: BrickCoord) -> Option<Brick> {
         self.diverged.unmark(coord);
         self.water.remove(&coord);
-        self.bricks.remove(&coord)
+        self.take_brick(&coord)
     }
 
     /// FNV-1a hash of the Planet's content: the coordinate and [`Brick::content_hash`] of every
@@ -670,16 +712,34 @@ impl BrickStore {
     /// on several threads.
     pub fn hold(&mut self, level: usize, coord: BrickCoord, brick: Brick, solid: bool) {
         if level == 0 {
-            self.bricks.insert(coord, brick);
+            self.put_brick(coord, brick);
             return;
         }
         let store = &mut self.coarse[level - 1];
-        store.bricks.insert(coord, brick);
+        store.put_brick(coord, brick);
         if solid {
             store.solid_below.insert(coord);
         } else {
             store.solid_below.remove(&coord);
         }
+    }
+
+    /// Puts `brick` in this level's table, keeping `mixed_heap_bytes` in step.
+    fn put_brick(&mut self, coord: BrickCoord, brick: Brick) -> Option<Brick> {
+        let new = brick.heap_bytes();
+        let old = self.bricks.insert(coord, brick);
+        if let Some(old) = &old {
+            self.mixed_heap_bytes -= old.heap_bytes();
+        }
+        self.mixed_heap_bytes += new;
+        old
+    }
+
+    /// Takes the brick at `coord` out of this level's table, keeping `mixed_heap_bytes` in step.
+    fn take_brick(&mut self, coord: &BrickCoord) -> Option<Brick> {
+        let removed = self.bricks.remove(coord)?;
+        self.mixed_heap_bytes -= removed.heap_bytes();
+        Some(removed)
     }
 
     /// Makes room for `held[level]` more bricks held at each level (as many entries as there are
@@ -747,6 +807,24 @@ impl BrickStore {
             ));
         }
         sizes
+    }
+
+    /// The memory the store takes: its tables (the index) and the heap allocations of its mixed
+    /// bricks. The tables are counted by [`BrickStore::table_sizes`]; the heap count is kept as
+    /// bricks are put in and taken out.
+    pub fn memory_bytes(&self) -> StoreMemory {
+        let index = self
+            .table_sizes()
+            .into_iter()
+            .map(|table| table.bytes as u64)
+            .sum();
+        let bricks = self.mixed_heap_bytes
+            + self
+                .coarse
+                .iter()
+                .map(|store| store.mixed_heap_bytes)
+                .sum::<u64>();
+        StoreMemory { index, bricks }
     }
 
     /// Makes this a store whose bricks are streamed in: the eight bricks under a brick of a level
@@ -995,14 +1073,22 @@ impl BrickStore {
             } else {
                 &mut self.coarse[level - 2]
             };
-            removed += usize::from(store.bricks.remove(&child).is_some());
+            removed += usize::from(store.take_brick(&child).is_some());
             store.solid_below.remove(&child);
             store.water.remove(&child);
         }
         let s = self.streaming.as_mut().expect("it was streaming");
         s.resident.remove(&(level, coord));
         s.evicted += removed as u64;
+        self.evicted_units.push((level, coord));
         Some(removed)
+    }
+
+    /// The units whose children [`Self::evict_children`] has taken since this was last called,
+    /// in the order they were taken, and forgets them. Small: a few entries between eviction and
+    /// the next scene publish.
+    pub fn take_evicted(&mut self) -> Vec<(usize, BrickCoord)> {
+        std::mem::take(&mut self.evicted_units)
     }
 
     /// Holds the bricks of `bricks` as the bricks under the brick at `coord` of `level` (at least
@@ -1340,11 +1426,11 @@ impl BrickStore {
             let kept = self.coarse[level - 1].bricks.get(&coord).cloned();
             if direct && let Some(source) = &self.source {
                 let made = source.brick(level, coord);
-                let coarse = &mut self.coarse[level - 1].bricks;
+                let coarse = &mut self.coarse[level - 1];
                 if made.is_air() {
-                    coarse.remove(&coord);
+                    coarse.take_brick(&coord);
                 } else {
-                    coarse.insert(coord, made);
+                    coarse.put_brick(coord, made);
                 }
             }
             return kept;
@@ -1359,10 +1445,10 @@ impl BrickStore {
             };
             downsample(read.each_ref().map(|c| &**c), around)
         });
-        let coarse = &mut self.coarse[level - 1].bricks;
+        let coarse = &mut self.coarse[level - 1];
         match brick {
-            Some(brick) => coarse.insert(coord, brick),
-            None => coarse.remove(&coord),
+            Some(brick) => coarse.put_brick(coord, brick),
+            None => coarse.take_brick(&coord),
         }
     }
 
@@ -1429,10 +1515,11 @@ impl BrickStore {
         if self.streaming.is_some() {
             self.diverged.mark(brick);
         }
-        self.bricks
-            .entry(brick)
-            .or_insert(Brick::AIR)
-            .set(coord.local(), voxel);
+        let old = self.bricks.get(&brick).map_or(0, Brick::heap_bytes);
+        let entry = self.bricks.entry(brick).or_insert(Brick::AIR);
+        entry.set(coord.local(), voxel);
+        let new = entry.heap_bytes();
+        self.mixed_heap_bytes = self.mixed_heap_bytes - old + new;
     }
 }
 
@@ -2844,6 +2931,29 @@ mod tests {
         // A unit that is further out of its band goes before them all.
         let out = |level, coord| u32::from((level, coord) == units[1]);
         assert_eq!(order(&store, NEVER, out)[0], units[1]);
+    }
+
+    #[test]
+    fn the_memory_bytes_counts_the_tables_and_the_mixed_bricks_heap_as_bricks_change() {
+        let mut store = BrickStore::new();
+        let coord = BrickCoord([0, 0, 0]);
+        let solid = store.memory_bytes();
+        assert_eq!(solid.bricks, 0);
+        store.insert(coord, Brick::solid(Material(1)));
+        assert_eq!(store.memory_bytes().bricks, 0);
+        let mixed = Brick::from_masks(&[(Material(1), [u64::MAX; 8]), (Material(2), [1; 8])]);
+        let heap = mixed.heap_bytes();
+        assert!(heap > 0);
+        store.insert(coord, mixed);
+        assert_eq!(store.memory_bytes().bricks, heap);
+        // Changing it through `change_brick` keeps the count in step.
+        store
+            .change_brick(coord, |brick| brick.set([0, 0, 0], Some(Material(2))))
+            .expect("the brick is held");
+        let after = store.brick(coord).expect("the brick is held").heap_bytes();
+        assert_eq!(store.memory_bytes().bricks, after);
+        store.discard(coord);
+        assert_eq!(store.memory_bytes().bricks, 0);
     }
 
     #[test]
