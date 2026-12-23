@@ -242,8 +242,15 @@ const RELAX_BELOW: (usize, usize) = (19, 20);
 /// `d0`: the bands' model of what a step wants (`Bands::weight`) is for flat ground.
 const BARRED_FOR: f64 = 4.0;
 
-/// How often the soft misses are counted, when a diagnostic asks for them.
+/// How often the soft misses are counted, at the most, when a diagnostic asks for them.
 const SOFT_MISSES_EVERY: Duration = Duration::from_millis(100);
+
+/// A count of the soft misses looks at every brick that waits, so in a fill of millions it takes
+/// long: the next one is not due until this many times what the last one took has gone by since it
+/// began. The counting is then one part in this many of the thread's time at the most, however many
+/// bricks wait. A count that a job asks for, an exact one, and the one made when nothing waits any
+/// more are due whatever it says.
+const SOFT_MISSES_SHARE: u32 = 20;
 
 /// How often the cold-start far ring (1–5 km) is measured, when the real-time bench asks for it
 /// (#430): the metric is in seconds, and the scan early-exits while the ring is too coarse.
@@ -1083,6 +1090,11 @@ impl SceneWorker {
             soft_misses: 0,
             soft_misses_by_level: [0; LEVELS],
             soft_misses_at: clock.now(),
+            soft_misses_rest: SOFT_MISSES_EVERY,
+            #[cfg(test)]
+            count_sleep: Duration::ZERO,
+            #[cfg(test)]
+            counts: 0,
             far_ring_pass: None,
             far_ring_tolerance: 0,
             far_ring_at: clock.now(),
@@ -1304,6 +1316,30 @@ impl SceneWorker {
         engine.loader.pretend_backed_up(true);
         engine.arrival_sleep = arrival;
         engine.job_after = job_after;
+    }
+
+    /// For a test of how the count of the soft misses is spaced: each count takes `time` of the
+    /// stepped thread's clock.
+    #[cfg(test)]
+    pub fn slow_counts(&self, time: Duration) {
+        self.engine_mut().count_sleep = time;
+    }
+
+    /// The counts of the soft misses that a stepped thread has made, and what a full look at its
+    /// scene says they are now, by level.
+    #[cfg(test)]
+    pub fn counted(&self) -> (u64, [usize; LEVELS]) {
+        let engine = self.engine_mut();
+        (engine.counts, engine.scene.soft_misses_by_level())
+    }
+
+    #[cfg(test)]
+    fn engine_mut(&self) -> std::sync::MutexGuard<'_, Engine> {
+        self.stepped
+            .as_ref()
+            .expect("only a stepped thread is looked into")
+            .lock()
+            .expect("the engine is not poisoned")
     }
 
     /// For a test of the slice's count: the loader is no longer backed up `batches` into a round.
@@ -1868,10 +1904,18 @@ struct Engine {
     /// Eviction has done what it can and the store is over its limit: the next step of coarsening
     /// is due when the last has stood long enough.
     over_the_cap: bool,
-    /// The last count of soft misses, and when (see [`SOFT_MISSES_EVERY`]).
+    /// The last count of soft misses, when it began, and how long after that the next is due
+    /// (see [`SOFT_MISSES_EVERY`] and [`SOFT_MISSES_SHARE`]).
     soft_misses: usize,
     soft_misses_by_level: [usize; LEVELS],
     soft_misses_at: Instant,
+    soft_misses_rest: Duration,
+    /// For a test of the count's spacing: the time of its clock that a count takes (the clock of a
+    /// stepped thread does not move by itself), and the counts made.
+    #[cfg(test)]
+    count_sleep: Duration,
+    #[cfg(test)]
+    counts: u64,
     /// The last answer for the far ring, with the tolerance it was for, and when (see
     /// [`FAR_RING_EVERY`], #430).
     far_ring_pass: Option<(u8, bool)>,
@@ -3586,18 +3630,28 @@ impl Engine {
         // count), and is not due again.
         let recount_due = std::mem::take(&mut self.recount_due);
         if self.shared.count_soft_misses.load(Ordering::Relaxed) {
-            // Looking at every brick that waits takes milliseconds in a fill, so it is done a
-            // few times a second, and the count is the last one in between, unless the counts are
-            // asked for exactly (the bench's: one for each frame). When nothing waits any more
-            // the count is made at once, so that a last count of misses is not left standing
-            // while the thread sleeps (it looks at no brick then).
+            // Looking at every brick that waits takes from milliseconds to a good part of a
+            // second in a fill, so it is done now and then (less often the longer it takes), and
+            // the count is the last one in between, unless the counts are asked for exactly (the
+            // bench's: one for each frame). When nothing waits any more the count is made at once,
+            // so that a last count of misses is not left standing while the thread sleeps (it
+            // looks at no brick then).
             if exactly
                 || recount_due
-                || self.clock.since(self.soft_misses_at) >= SOFT_MISSES_EVERY
+                || self.clock.since(self.soft_misses_at) >= self.soft_misses_rest
                 || (self.soft_misses > 0 && stats.waiting == 0)
             {
                 self.soft_misses_at = self.clock.now();
                 self.soft_misses_by_level = self.scene.soft_misses_by_level();
+                #[cfg(test)]
+                {
+                    self.counts += 1;
+                    if !self.count_sleep.is_zero() {
+                        self.clock.pause(self.count_sleep);
+                    }
+                }
+                self.soft_misses_rest = SOFT_MISSES_EVERY
+                    .max(self.clock.since(self.soft_misses_at) * SOFT_MISSES_SHARE);
                 self.soft_misses = self.soft_misses_by_level.iter().sum();
             }
             stats.soft_misses = self.soft_misses;
