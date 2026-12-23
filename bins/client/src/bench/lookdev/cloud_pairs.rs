@@ -249,10 +249,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             // One frame with nothing carried over sets the exposure at once; then the view settles
             // as a window's does over a camera that has stopped.
             gpu.render(&camera);
-            let mut image = gpu.render_upscaled(&camera);
-            for _ in 1..super::run::settle_frames(options) {
-                image = gpu.render_upscaled(&camera);
-            }
+            let image = super::run::still_settled(&mut gpu, &camera, options);
             let file = format!("{}-{light}.png", view.name);
             write_png(&options.out.join(&file), &image)?;
             eprintln!(

@@ -6,7 +6,7 @@ mod common;
 
 use brick_store::{BrickStore, Material, VoxelCoord};
 use materials::MaterialTable;
-use render::camera_exposure::{NIGHT_LIMIT_EV100, TRIM_STOPS, exposure_stops_for_ev100};
+use render::camera_exposure::{NIGHT_LIMIT_EV100, TRIM_DOWN_STOPS, exposure_stops_for_ev100};
 use render::{Camera, Image, Offscreen, Resolution, Scene, Sun};
 
 const W: u32 = 96;
@@ -200,7 +200,7 @@ fn a_lit_cave_closes_down_further_than_the_trim() {
     let (by_day, _) = settled(&cave, &camera, noon, 8);
     let (by_night, _) = settled(&cave, &camera, midnight, 8);
     assert!(
-        by_day < night_limit - TRIM_STOPS - 0.5,
+        by_day < night_limit - TRIM_DOWN_STOPS - 0.5,
         "{by_day} against the night limit's {night_limit}"
     );
     assert!(

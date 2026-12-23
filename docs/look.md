@@ -23,7 +23,7 @@ This spec is where the look map, [A crisp and beautiful look](https://github.com
 The Planet looks crisp and beautiful, not photoreal.
 
 - **Clear days.** A blue sky, white clouds, neutral whites at noon, and far hills that turn blue with distance.
-- **Real shade.** Shade is ¼ to ⅓ as bright as sunlit ground, coloured by the sky. Nothing glows by itself.
+- **Real shade.** Ordinary shade (the forest floor, open land) is ¼ to ⅓ as bright on screen as sunlit ground, coloured by the sky. Deep under dense trees it only has to be clearly readable, judged by eye. Nothing glows by itself.
 - **Moods come and go.** Golden hour is warm, dusk and night are violet, and mornings are hazy. Soft, pastel days are something the morning and the Weather bring, not the everyday look.
 - **No visible grain** up close, moving or Still.
 - **Crisp beats exact** in the Primary view: steady, slightly biased light is welcome where it removes grain, inside the FLIP limit below.
@@ -66,7 +66,7 @@ These are computed from the coefficients and ignore the Planet's curvature.
   - `EV100 = log2(L_ref · 100 / 12.5) - 0.5`, at most 15.6
   - `exposure = 1 / (1.2 · 2^EV100)`
   - The look sheet had EV100 14.85 at noon, 11.85 at golden hour and 9.99 at dusk.
-- **Eye adaptation:** a trim measured from the picture moves it by at most **±2.5 stops**, so a walk under the canopy opens up while open land keeps its setting. The trim aims the geometric mean luminance of the whole picture (every pixel, the sky too) at middle grey 0.18, and closes in on it with a time constant of 2.5 s.
+- **Eye adaptation:** a trim measured from the picture moves it by at most **5 stops up and 2.5 down**, so a walk under the canopy opens up while open land keeps its setting. At 2.5 stops up, shade under trees stayed near black at noon. The trim aims the geometric mean luminance of the whole picture (every pixel, the sky too) at middle grey 0.18, and closes in on it with a time constant of 2.5 s.
 - **The night limit:** the camera never opens past **EV100 −1**, and the trim cannot go past that.
 - **Caves and closed rooms:** 256 rays from the camera measure the share of the sky it sees (water and foliage count as sky). Under a quarter of the sky, the less it sees, the more its setting moves from daylight to the night limit. A cave therefore looks the same at noon and at midnight. Near lamps or lava it darkens as far as it needs to, beyond 2.5 stops if necessary. An unlit cave is black.
 
@@ -82,9 +82,9 @@ The Grade changes how the image is shown, never the light.
 
 | Time | The Grade | Status |
 | --- | --- | --- |
-| Always | Teal +0.10, gain 1.05, then a vignette | Built |
+| Always | Teal +0.10, gain 1.05, a shadow lift of 0.03 where daylight reaches, then a vignette. The lift is `v + 0.03 · (1 − v)⁴` in square-root space, faded out with the sky share, so an unlit cave stays black | Built |
 | Noon | Neutral: whites stay white | Built |
-| Golden hour | White balance 1.06 / 1 / 0.90 and slope 1.03 / 1 / 0.97 (red, green, blue): in full with the sun 0° to 10° up, gone above 30° and below −6°. The values are a first choice, to approve by eye | Built |
+| Golden hour | Clearly warm, rock in shade too, and no brighter: white balance 0.98 / 1 / 0.95 and slope 1.175 / 0.99 / 0.81 (red, green, blue), fitted to the mock-up we picked. In full with the sun 0° to 10° up, gone above 30° and below −6°, and none in caves | Built |
 | Night | Violet in the sky, far haze and reflections; silver-blue, muted ground, scaled by the sun's elevation | Decided, not built yet ([The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490)) |
 
 ## Material brightness
@@ -148,7 +148,7 @@ Each build ticket shows its shots beside the look board before it merges. The fr
 | [The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490) | Open moonlit land, forest, water with the Moon, warm lamps in the dark, and a crystal cave at noon and midnight |
 | [Crisp close shots](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/489) | Rock face, ground half in shade, ground cover, tree trunk with leaves, and forest interior in deep shade, each at noon and golden hour, Still and at a slow walk |
 
-At the new light's landing, shade on the forest floor and under the canopy must be ¼ to ⅓ of sunlit at noon. If it misses, or FLIP does, the work stops and we decide together.
+At the new light's landing, shade on the forest floor must be ¼ to ⅓ of sunlit at noon, and shade deep under dense trees must be clearly readable, by eye. If either misses, or FLIP does, the work stops and we decide together.
 
 ## Not in this look
 

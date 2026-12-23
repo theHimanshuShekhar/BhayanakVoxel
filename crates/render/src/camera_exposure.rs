@@ -2,7 +2,7 @@
 //!
 //! The setting comes from the sun's and the sky's light on level ground, not from the pixels:
 //! `L_ref = 0.18 (E_sun sin(elevation) + E_sky) / π`, `EV100 = log2(L_ref 100 / 12.5) - 0.5`.
-//! The pixels only trim it, by [`TRIM_STOPS`] either way (`post.wgsl`, whose twin is
+//! The pixels only trim it, up to [`TRIM_UP_STOPS`] up and [`TRIM_DOWN_STOPS`] down (`post.wgsl`, whose twin is
 //! [`exposure_window`]). Where the sky does not reach the camera, the setting moves to the night
 //! limit by the share of the sky it sees ([`daylight_weight`]).
 //!
@@ -25,8 +25,11 @@ pub const EV100_COMPENSATION: f32 = 0.5;
 pub const NIGHT_LIMIT_EV100: f32 = -1.0;
 /// The most the camera closes, in EV100.
 pub const EV100_CEILING: f32 = 15.6;
-/// How far the pixels trim the setting either way, in stops.
-pub const TRIM_STOPS: f32 = 2.5;
+/// How far the pixels may open the camera past the light's setting, in stops. Dense shade takes
+/// far more than daylight does: at 2.5 the floor under trees stayed near black at noon (#486).
+pub const TRIM_UP_STOPS: f32 = 5.0;
+/// How far the pixels may close the camera below the light's setting, in stops.
+pub const TRIM_DOWN_STOPS: f32 = 2.5;
 /// The share of the sky (`post.wgsl`'s probe) at which the camera counts itself fully outdoors.
 /// Under this it goes over to the night limit, smoothly, down to none at all.
 pub const OPEN_SKY_SHARE: f32 = 0.25;
@@ -109,15 +112,15 @@ pub fn daylight_weight(share: f32) -> f32 {
 }
 
 /// The stops the camera may be at, least and most, for the outdoor setting `day_stops` and the
-/// daylight's weight `daylight`. In the open it is [`TRIM_STOPS`] round the light's own setting
-/// and never past the night limit. With no sky it reaches from the ceiling to the night limit,
+/// daylight's weight `daylight`. In the open it is from [`TRIM_DOWN_STOPS`] below the light's
+/// own setting to [`TRIM_UP_STOPS`] above it, and never past the night limit. With no sky it reaches from the ceiling to the night limit,
 /// whatever the hour: the pixels alone set it. `post.wgsl` has the same.
 pub fn exposure_window(day_stops: f32, daylight: f32) -> [f32; 2] {
     let night = exposure_stops_for_ev100(NIGHT_LIMIT_EV100);
     let brightest = exposure_stops_for_ev100(EV100_CEILING);
     let mix = |a: f32, b: f32| a + (b - a) * daylight;
-    let upper = (mix(night, day_stops) + TRIM_STOPS).min(night);
-    let lower = mix(brightest, (day_stops - TRIM_STOPS).min(night));
+    let upper = (mix(night, day_stops) + TRIM_UP_STOPS).min(night);
+    let lower = mix(brightest, (day_stops - TRIM_DOWN_STOPS).min(night));
     [lower.min(upper), upper]
 }
 
@@ -533,9 +536,13 @@ mod tests {
     }
 
     #[test]
-    fn the_trim_outdoors_is_two_and_a_half_stops_and_a_lit_cave_goes_further() {
+    fn the_trim_outdoors_is_five_stops_up_and_two_and_a_half_down_and_a_lit_cave_goes_further() {
         let noon = exposure_stops_for_ev100(clear_day_ev100(60.0));
-        assert_eq!(exposure_window(noon, 1.0), [noon - 2.5, noon + 2.5]);
+        assert_eq!(exposure_window(noon, 1.0), [noon - 2.5, noon + 5.0]);
+        // At night the light's setting is at the night limit, so there is nothing to open: the
+        // wider trim does not change the night.
+        let night = exposure_stops_for_ev100(NIGHT_LIMIT_EV100);
+        assert_eq!(exposure_window(night, 1.0), [night - 2.5, night]);
         // Next to a lamp or lava in a cave the camera closes as far as the ceiling.
         let [lower, _] = exposure_window(noon, 0.0);
         assert!(lower < exposure_stops_for_ev100(NIGHT_LIMIT_EV100) - 2.5);

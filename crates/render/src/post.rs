@@ -17,7 +17,8 @@
 //!   Gaussians' standard deviations are `[2.5, 7, 18] * width / 640` pixels of the image they are
 //!   of: 5, 14 and 36 px of a 1280-wide image and 10, 28 and 72 px of a 2560-wide one. The blurs are
 //!   made at a quarter of the size, so that the widest costs 109 taps and not 433.
-//! - **Tone:** the Lottes curve ([`lottes`]), then the Grade ([`grade`]) and one sRGB encode.
+//! - **Tone:** the Lottes curve ([`lottes`]), then the Grade ([`grade`], which lifts the shadows by
+//!   [`GRADE_LIFT`] wherever daylight reaches) and one sRGB encode.
 
 use bytemuck::{Pod, Zeroable};
 
@@ -150,13 +151,19 @@ pub const GRADE_TEAL_HUE_HALF_WIDTH: f32 = 20.0;
 pub const GRADE_GAIN: f32 = 1.05;
 /// How much the corners are darkened.
 pub const GRADE_VIGNETTE: f32 = 0.05;
+/// The shadow lift, applied last in square-root space: `v + LIFT * (1 - v)^4`, so that it is all but
+/// gone by the middle tones. It is the daylight's, faded out with the sky share: an unlit cave stays
+/// black (#486).
+pub const GRADE_LIFT: f32 = 0.03;
 
 // The Golden hour's values are this ticket's first choice and want approval by eye. They are all
 // here, and `post.wgsl`'s constants are kept to them by a test.
 /// The Golden hour's white balance: what the light in the camera is multiplied by.
-pub const GOLDEN_BALANCE: [f32; 3] = [1.06, 1.0, 0.90];
-/// The Golden hour's slope: what the graded image is multiplied by, in square-root space.
-pub const GOLDEN_SLOPE: [f32; 3] = [1.03, 1.0, 0.97];
+pub const GOLDEN_BALANCE: [f32; 3] = [0.98, 1.0, 0.95];
+/// The Golden hour's slope: what the graded image is multiplied by, in square-root space. With the
+/// balance it makes the Golden hour clearly warm, rock in shade included, and no brighter: fitted to
+/// the look picked from mock-ups (#486).
+pub const GOLDEN_SLOPE: [f32; 3] = [1.175, 0.99, 0.81];
 /// The sun's elevations, in degrees, between which the Golden hour is in full, and those at which
 /// it has gone: from [`GOLDEN_FULL_DEGREES`] it fades out upwards to [`GOLDEN_NONE_ABOVE_DEGREES`]
 /// (noon is exactly neutral), and downwards from the horizon to [`GOLDEN_NONE_BELOW_DEGREES`].
@@ -219,9 +226,10 @@ fn hsv_to_rgb([h, s, v]: [f32; 3]) -> [f32; 3] {
     })
 }
 
-/// The Grade on a linear display colour, with `golden` of the Golden hour (the CPU twin of `grade`
-/// in `post.wgsl`). With none of it, a grey stays that grey's own: nothing is tinted.
-pub fn grade(colour: [f32; 3], golden: f32) -> [f32; 3] {
+/// The Grade on a linear display colour, with `golden` of the Golden hour and `daylight` of the
+/// shadow lift ([`crate::camera_exposure::daylight_weight`]; 1 in the open), the CPU twin of `grade`
+/// in `post.wgsl`. With no Golden hour, a grey stays grey: nothing is tinted.
+pub fn grade(colour: [f32; 3], golden: f32, daylight: f32) -> [f32; 3] {
     let rgb: [f32; 3] = std::array::from_fn(|c| {
         (colour[c].clamp(0.0, 1.0).sqrt() * (1.0 + (GOLDEN_SLOPE[c] - 1.0) * golden)).min(1.0)
     });
@@ -243,7 +251,8 @@ pub fn grade(colour: [f32; 3], golden: f32) -> [f32; 3] {
     };
     hsv_to_rgb(hsv).map(|x| {
         let g = gain(x);
-        (g * g).clamp(0.0, 1.0)
+        let lifted = g + GRADE_LIFT * daylight * (1.0 - g).powi(4);
+        (lifted * lifted).clamp(0.0, 1.0)
     })
 }
 
@@ -255,12 +264,13 @@ pub fn vignette(u: f32, v: f32) -> f32 {
 }
 
 /// What the display chain shows of a linear, exposed `colour` at (u, v) of the image, with
-/// `golden` of the Golden hour (the CPU twin of `tone` in `post.wgsl`), as 0..1 encoded values.
-pub fn display(colour: [f32; 3], golden: f32, (u, v): (f32, f32)) -> [f32; 3] {
+/// `golden` of the Golden hour and `daylight` of the shadow lift (the CPU twin of `tone` in
+/// `post.wgsl`), as 0..1 encoded values.
+pub fn display(colour: [f32; 3], golden: f32, daylight: f32, (u, v): (f32, f32)) -> [f32; 3] {
     let balanced =
         std::array::from_fn(|c| colour[c].max(0.0) * (1.0 + (GOLDEN_BALANCE[c] - 1.0) * golden));
     let dark = vignette(u, v);
-    grade(lottes(balanced), golden).map(|x| crate::srgb_encode((x * dark).clamp(0.0, 1.0)))
+    grade(lottes(balanced), golden, daylight).map(|x| crate::srgb_encode((x * dark).clamp(0.0, 1.0)))
 }
 
 /// The time between frames that have no clock of their own (the bench's flight, the tests): a
@@ -326,15 +336,28 @@ impl Default for CameraLight {
 const METERED_ALONE_STOPS: [f32; 2] = [-3.0, 5.0];
 
 impl CameraLight {
+    /// How far the pixels may close the camera below the setting, in stops (the uniform's
+    /// `params.w`).
+    fn trim_down(&self) -> f32 {
+        match self.ev100 {
+            Some(_) => camera_exposure::TRIM_DOWN_STOPS,
+            None => {
+                let [low, high] = METERED_ALONE_STOPS;
+                (high - low) / 2.0
+            }
+        }
+    }
+
     /// The uniform's `camera`: the stops the light outdoors asks for, the night limit's, the
-    /// brightest light's and the trim (`post.wgsl` narrows them by the sky share).
+    /// brightest light's and how far the pixels may open past the setting (`post.wgsl` narrows
+    /// them by the sky share).
     fn window(&self) -> [f32; 4] {
         match self.ev100 {
             Some(ev100) => [
                 camera_exposure::exposure_stops_for_ev100(ev100),
                 camera_exposure::exposure_stops_for_ev100(camera_exposure::NIGHT_LIMIT_EV100),
                 camera_exposure::exposure_stops_for_ev100(camera_exposure::EV100_CEILING),
-                camera_exposure::TRIM_STOPS,
+                camera_exposure::TRIM_UP_STOPS,
             ],
             None => {
                 let [low, high] = METERED_ALONE_STOPS;
@@ -609,7 +632,7 @@ impl Post {
                     BLOOM_MIX,
                     exposure.rate().clamp(0.0, 1.0),
                     f32::from(matches!(exposure, Metering::Hold)),
-                    0.0,
+                    self.light.trim_down(),
                 ],
                 sigmas: [sigmas[0], sigmas[1], sigmas[2], 0.0],
                 counts: [
@@ -798,11 +821,12 @@ mod tests {
         assert_eq!(golden_hour(6.0), 1.0);
         assert_eq!(golden_hour(-10.0), 0.0);
         for grey in [0.02, 0.18, 0.5, 0.9] {
-            let noon = grade([grey; 3], golden_hour(60.0));
+            let noon = grade([grey; 3], golden_hour(60.0), 1.0);
             assert!((noon[0] - noon[1]).abs() < 1e-6 && (noon[1] - noon[2]).abs() < 1e-6);
             let golden = grade(
                 [0, 1, 2].map(|c| grey * GOLDEN_BALANCE[c]),
                 golden_hour(6.0),
+                1.0,
             );
             assert!(golden[0] > golden[1] && golden[1] > golden[2], "{golden:?}");
         }
@@ -810,8 +834,8 @@ mod tests {
         let saturation = |c: [f32; 3]| rgb_to_hsv(c.map(f32::sqrt))[1];
         let sky = [0.09, 0.25, 0.49];
         let leaf = [0.09, 0.25, 0.04];
-        assert!(saturation(grade(sky, 0.0)) > saturation(sky) * 1.05);
-        assert!(saturation(grade(leaf, 0.0)) < saturation(leaf) * 1.1);
+        assert!(saturation(grade(sky, 0.0, 1.0)) > saturation(sky) * 1.05);
+        assert!(saturation(grade(leaf, 0.0, 1.0)) < saturation(leaf) * 1.1);
     }
 
     #[test]
@@ -836,6 +860,7 @@ mod tests {
         );
         has("GAIN", format!("{GRADE_GAIN:?}"));
         has("VIGNETTE", format!("{GRADE_VIGNETTE:?}"));
+        has("LIFT", format!("{GRADE_LIFT:?}"));
         has("GOLDEN_BALANCE", vec3(GOLDEN_BALANCE));
         has("GOLDEN_SLOPE", vec3(GOLDEN_SLOPE));
     }

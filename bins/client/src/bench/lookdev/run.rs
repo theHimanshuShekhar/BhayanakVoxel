@@ -892,10 +892,7 @@ fn gi_versus(
         });
         // A new history, and a cache with nothing in it.
         gpu.reset_accumulation();
-        let mut settled = gpu.render_upscaled(camera);
-        for _ in 1..settle_frames(options) {
-            settled = gpu.render_upscaled(camera);
-        }
+        let settled = still_settled(gpu, camera, options);
         images.push((slug, settled));
     }
     gpu.set_flat_ambient(false);
@@ -1039,11 +1036,7 @@ fn versus(
                 gpu.render_reference(&camera, spp)
             } else {
                 gpu.reset_accumulation();
-                let mut settled = gpu.render_upscaled(&camera);
-                for _ in 1..settle_frames(options) {
-                    settled = gpu.render_upscaled(&camera);
-                }
-                settled
+                still_settled(gpu, &camera, options)
             };
             let file = format!("{dir}/{view}-{slug}.png");
             write_png(&options.out.join(&file), &image)?;
@@ -1165,11 +1158,7 @@ fn day_strip(
                 gpu.reset_accumulation();
                 // One frame with nothing carried over sets the exposure at once.
                 gpu.render(&camera);
-                let mut settled = gpu.render_upscaled(&camera);
-                for _ in 1..settle_frames(options) {
-                    settled = gpu.render_upscaled(&camera);
-                }
-                settled
+                still_settled(gpu, &camera, options)
             };
             let file = format!("{dir}/{view}-{}.png", slug(name));
             write_png(&options.out.join(&file), &image)?;
@@ -1359,6 +1348,16 @@ pub(super) fn settle_frames(options: &Options) -> u32 {
     if options.short { 2 } else { SETTLE_FRAMES }
 }
 
+/// What a window shows a view that has stopped: the Primary image after [`settle_frames`] frames of
+/// a still camera, with the exposure set at once on the last one. The exposure adapts over seconds
+/// (tau 2.5 s), so the frames alone would leave it a step of the way to where it settles (#486).
+pub(super) fn still_settled(gpu: &mut Offscreen, camera: &Camera, options: &Options) -> Image {
+    for _ in 1..settle_frames(options) {
+        gpu.render_upscaled(camera);
+    }
+    gpu.render_upscaled_first(camera)
+}
+
 /// The shot's Primary image from its still camera, at the game's settings: one frame, which has
 /// the sun's shadows from two samples of the disc a pixel (#52) and goes through the denoiser's
 /// filter with no history (#55: `render` has no denoiser, so the frame is drawn as a window draws
@@ -1386,10 +1385,7 @@ fn primary_still(
     // The upscaler's history starts with the first of these frames, whatever the last shot or the
     // single frame left in it, and the camera does not move.
     gpu.reset_accumulation();
-    let mut settled = gpu.render_upscaled(&camera);
-    for _ in 1..settle_frames(options) {
-        settled = gpu.render_upscaled(&camera);
-    }
+    let settled = still_settled(gpu, &camera, options);
     let file = format!("{dir}/primary-settled.png");
     write_png(&options.out.join(&file), &settled)?;
     section.stills.push(Figure {

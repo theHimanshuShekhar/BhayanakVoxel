@@ -22,7 +22,9 @@ use super::sheet::{Row, Tone, contact_sheet};
 use super::world::{World, norm};
 use super::{Found, Report, Sun, find};
 use crate::bench::caves;
-use crate::bench::lookdev::run::{CAVE_SPP_FACTOR, Options, ring, settle_frames, sun_at};
+use crate::bench::lookdev::run::{
+    CAVE_SPP_FACTOR, Options, ring, settle_frames, still_settled, sun_at,
+};
 use crate::bench::path::{CameraPath, Keyframe};
 use crate::bench::write_png;
 
@@ -199,10 +201,7 @@ pub fn draw(
         gpu.gpu_info().name
     );
     gpu.reset_accumulation();
-    let mut primary = gpu.render_upscaled(&camera);
-    for _ in 1..settle_frames(options) {
-        primary = gpu.render_upscaled(&camera);
-    }
+    let primary = still_settled(&mut gpu, &camera, options);
     let spp = if found.cave {
         options.spp * CAVE_SPP_FACTOR
     } else {

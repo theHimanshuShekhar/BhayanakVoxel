@@ -18,7 +18,7 @@ We chose it because the old look glowed. Shade sat at 0.7 to 0.9 of sunlit where
 - **Keep hero light B and fix the glow around it.** Rejected: the tint gave everything the same colour and the exposure undid every fix.
 - **Real light with nothing on top.** Rejected: golden hour came out cool blue on sunlit rock, and night would lose its violet.
 - **Keep a thin warm haze all day.** Rejected: under real light it turned golden hour lilac. Haze belongs to mornings and the Weather.
-- **Exposure measured from the picture alone.** Rejected: it lifts every dark place to mid-grey, night included. A trim of ±2.5 stops around the light's own value stays, as the eye's adaptation.
+- **Exposure measured from the picture alone.** Rejected: it lifts every dark place to mid-grey, night included. A measured trim around the light's own value stays, as the eye's adaptation: up to 5 stops up and 2.5 down. It was 2.5 both ways at first, which left shade under trees near black at noon.
 - **Fully real albedos.** Rejected: the forest floor fell to 0.10 of sunlit and the space under the canopy was almost black.
 - **AgX as the tone curve.** Rejected for Lottes on the look sheet: AgX greyed the colours out.
 

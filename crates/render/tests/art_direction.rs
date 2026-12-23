@@ -187,7 +187,7 @@ fn the_display_chain_is_lottes_the_grade_and_one_srgb_encode_as_its_cpu_twin_say
             (y as f32 + 0.5) / SIZE as f32,
         );
         let light = linear(&plain, x, y).map(|c| c as f32);
-        render::post::display(light, 0.0, uv)
+        render::post::display(light, 0.0, 1.0, uv)
     };
     for (x, y) in [(16, 16), (2, 2), (29, 5)] {
         let want = at(x, y);
@@ -1120,7 +1120,7 @@ fn the_tone_curve_shows_the_light_the_way_its_cpu_twin_says_from_the_toe_to_the_
     for sun in [[0.5, 0.3, 0.1], [100.0, 33.0, 13.0]] {
         let (got, light) = floor_through_the_display(sun);
         brightest = brightest.max(light[0]);
-        let want = render::post::display(light, 0.0, at);
+        let want = render::post::display(light, 0.0, 1.0, at);
         for c in 0..3 {
             assert!(
                 (got[c] - want[c]).abs() < 0.012,

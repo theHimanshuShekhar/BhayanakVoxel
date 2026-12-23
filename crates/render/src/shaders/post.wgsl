@@ -25,7 +25,8 @@ struct Post {
     // the image holds a debug view's colours, which are already encoded and are copied as they are.
     stages: vec4<u32>,
     // How much of the image is the bloom; the adaptation rate k (1 sets the exposure at once); 1 if
-    // the exposure is held as it is; unused.
+    // the exposure is held as it is; how many stops the pixels may close the camera below the
+    // light's setting.
     params: vec4<f32>,
     // The three bloom blurs' standard deviations, in pixels of the bloom images; then unused.
     sigmas: vec4<f32>,
@@ -33,7 +34,7 @@ struct Post {
     // 4 x 4 boxes of pixels (the Reference view's), 0 if on pixels; then two unused.
     counts: vec4<u32>,
     // The stops of the light outdoors; the stops of the night limit; the stops of the most the
-    // camera closes; how many stops the pixels trim either way.
+    // camera closes; how many stops the pixels may open it past the light's setting.
     camera: vec4<f32>,
     // The share of middle grey the exposure aims at outdoors and with no sky; the share of the sky
     // at which the camera is fully outdoors; how much of the Golden hour there is (0 to 1).
@@ -81,8 +82,9 @@ const TEAL_HUE = 210.0;
 const TEAL_HUE_HALF_WIDTH = 20.0;
 const GAIN = 1.05;
 const VIGNETTE = 0.05;
-const GOLDEN_BALANCE = vec3<f32>(1.06, 1.0, 0.90);
-const GOLDEN_SLOPE = vec3<f32>(1.03, 1.0, 0.97);
+const LIFT = 0.03;
+const GOLDEN_BALANCE = vec3<f32>(0.98, 1.0, 0.95);
+const GOLDEN_SLOPE = vec3<f32>(1.175, 0.99, 0.81);
 
 fn luminance(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -100,10 +102,11 @@ fn settled_stops(mean_log_luminance: f32) -> f32 {
     let day = post.camera.x;
     let night = post.camera.y;
     let brightest = post.camera.z;
-    let trim = post.camera.w;
+    let up = post.camera.w;
+    let down = post.params.w;
     let w = daylight_weight();
-    let upper = min(mix(night, day, w) + trim, night);
-    let lower = min(mix(brightest, min(day - trim, night), w), upper);
+    let upper = min(mix(night, day, w) + up, night);
+    let lower = min(mix(brightest, min(day - down, night), w), upper);
     let grey = mix(post.light.y, post.light.x, w);
     return clamp(log2(MIDDLE_GREY * grey) - mean_log_luminance / log(2.0), lower, upper);
 }
@@ -293,8 +296,8 @@ fn photon_gain(x: f32, k: f32) -> f32 {
     return select(1.0 - 0.5 * pow(max(2.0 * (1.0 - x), 0.0), k), 0.5 * pow(max(2.0 * x, 0.0), k), x < 0.5);
 }
 
-// The Grade, in square-root space: the Golden hour's slope, the teal of skies and water, the gain.
-// Linear display light in and out.
+// The Grade, in square-root space: the Golden hour's slope, the teal of skies and water, the gain,
+// and the shadow lift where daylight reaches. Linear display light in and out.
 fn grade(colour: vec3<f32>, golden: f32) -> vec3<f32> {
     var rgb = sqrt(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0)));
     rgb = min(rgb * mix(vec3<f32>(1.0), GOLDEN_SLOPE, golden), vec3<f32>(1.0));
@@ -304,6 +307,7 @@ fn grade(colour: vec3<f32>, golden: f32) -> vec3<f32> {
     }
     rgb = hsv_to_rgb(hsv);
     rgb = vec3<f32>(photon_gain(rgb.r, GAIN), photon_gain(rgb.g, GAIN), photon_gain(rgb.b, GAIN));
+    rgb += LIFT * daylight_weight() * pow(max(1.0 - rgb, vec3<f32>(0.0)), vec3<f32>(4.0));
     return clamp(rgb * rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
