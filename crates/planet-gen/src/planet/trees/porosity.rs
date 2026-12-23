@@ -1,0 +1,115 @@
+//! How porous the crowns are (#403): the share of upward rays that reach the sky, from under a
+//! single crown (that tree's shapes alone) and from the floor of a fixed Temperate forest region
+//! (every tree). The rays walk in level-0 Voxels, so what they pass is what the near scene draws.
+//!
+//! Only the tests' own helpers and the trees' own shape queries are used, so that the same file
+//! measures `main`.
+
+use super::tests::scan;
+use super::*;
+use crate::planet::tests::planet;
+
+/// The kinds, each with the box of the scan that the volume test takes its trees from.
+const CROWNS: [(Kind, usize); 4] = [
+    (Kind::Broadleaf, 1),
+    (Kind::Conifer, 7),
+    (Kind::Jungle, 4),
+    (Kind::Savanna, 10),
+];
+
+/// The share of the upward rays under `tree`'s crown that pass all of its own shapes: rays from
+/// a metre above the anchor, on a grid over a disk of 0.7 of its width.
+fn crown_sky(tree: &Tree) -> (usize, usize) {
+    let radius = tree.width * 0.7;
+    let spacing = (radius / 14.0).max(3.0);
+    let steps = (radius / spacing) as i32;
+    let [ahead, aside, up] = tree.frame;
+    let (mut sky, mut rays) = (0, 0);
+    let mut live = Vec::new();
+    for i in -steps..=steps {
+        for j in -steps..=steps {
+            let (x, y) = (f64::from(i) * spacing, f64::from(j) * spacing);
+            if x * x + y * y > radius * radius {
+                continue;
+            }
+            let base = plus(plus(tree.anchor, ahead, x), aside, y);
+            let (bottom, top) = (plus(base, up, M), plus(base, up, tree.height + 2.0));
+            let low = std::array::from_fn(|a| bottom[a].min(top[a]));
+            let high = std::array::from_fn(|a| bottom[a].max(top[a]));
+            tree.shapes_in(low, high, 1.0, &mut live);
+            rays += 1;
+            let mut z = M;
+            let mut open = true;
+            while open && z <= tree.height + 2.0 {
+                let p = plus(base, up, z);
+                open = tree.parts_of(live.iter().copied(), p, 1.0).is_none();
+                z += 1.0;
+            }
+            sky += usize::from(open);
+        }
+    }
+    (sky, rays)
+}
+
+/// The share of sky through single crowns of `kind`: twelve trees of the scan box `index`, spread
+/// over their sizes.
+fn single_crowns(kind: Kind, index: usize) -> f64 {
+    let (low, high) = scan().boxes[index];
+    let mut trees: Vec<Tree> = planet()
+        .trees_in_box(low, high)
+        .iter()
+        .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
+        .filter(|t| {
+            t.kind == kind && (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a])
+        })
+        .collect();
+    assert!(!trees.is_empty(), "no {kind:?} in box {index}");
+    trees.sort_by(|a, b| a.bound.total_cmp(&b.bound));
+    let picks: Vec<&Tree> = (0..12)
+        .map(|i| &trees[(trees.len() * (i + 1) / 13).min(trees.len() - 1)])
+        .collect();
+    let counts = machine::par_map(&picks, 1, machine::threads(), |t| crown_sky(t));
+    let (sky, rays) = counts.iter().fold((0, 0), |s, c| (s.0 + c.0, s.1 + c.1));
+    sky as f64 / rays as f64
+}
+
+/// The share of upward rays that reach the sky from a metre above the ground of the 24 m square
+/// round the middle of the scan's Temperate forest box, past every tree.
+fn forest_floor() -> f64 {
+    let planet = planet();
+    let (low, high) = scan().boxes[1];
+    let centre: [f64; 3] = std::array::from_fn(|a| (low[a] + high[a]) * 0.5);
+    let up = unit(centre).expect("a direction");
+    let (ahead, aside) = tangents(up);
+    let ground = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
+    let side = 48;
+    let columns: Vec<(i32, i32)> = (0..side)
+        .flat_map(|i| (0..side).map(move |j| (i, j)))
+        .collect();
+    let open = machine::par_map(&columns, 16, machine::threads(), |&(i, j)| {
+        let at = |k: i32| (f64::from(k) + 0.5 - f64::from(side) * 0.5) * 10.0;
+        let base = plus(plus(ground, ahead, at(i)), aside, at(j));
+        let dir = unit(base).expect("a direction");
+        let floor = planet.sea_radius() + planet.ground_height(dir);
+        (0..(UP_REACH + 4.0 * M) as i32).all(|z| {
+            let p = dir.map(|c| c * (floor + M + f64::from(z)));
+            planet.plant_in(Layer::Trees, p, 1.0).is_none()
+        })
+    });
+    open.iter().filter(|&&o| o).count() as f64 / open.len() as f64
+}
+
+#[test]
+#[ignore = "prints the share of sky through crowns and from the forest floor (#403)"]
+fn print_the_porosity() {
+    for (kind, index) in CROWNS {
+        println!(
+            "porosity {kind:?}: {:.1}% of upward rays reach the sky through one crown",
+            100.0 * single_crowns(kind, index)
+        );
+    }
+    println!(
+        "porosity forest floor: {:.1}% of upward rays reach the sky",
+        100.0 * forest_floor()
+    );
+}

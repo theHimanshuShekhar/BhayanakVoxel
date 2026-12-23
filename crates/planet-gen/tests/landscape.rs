@@ -143,6 +143,8 @@ fn the_sea_is_at_sea_level_and_the_ground_is_where_the_height_says() {
 #[test]
 fn the_ground_is_at_the_same_height_in_metres_as_the_generator_says_to_a_voxel() {
     let sea = planet().sea_radius();
+    // Without the Plants: a crown may hang within 10 m of the ground, and is not the ground.
+    let bare = planet().clone().without_plants();
     let (mut checked, mut worst) = (0, 0.0_f64);
     for place in PLACES {
         let d = direction(place);
@@ -152,7 +154,7 @@ fn the_ground_is_at_the_same_height_in_metres_as_the_generator_says_to_a_voxel()
         let mut found = None;
         let mut at = height + 10.0 * VOXELS_PER_METRE;
         while at > height - 10.0 * VOXELS_PER_METRE {
-            if planet()
+            if bare
                 .voxel(along(d, sea + at))
                 .is_some_and(|m| m != WATER && m != ICE)
             {

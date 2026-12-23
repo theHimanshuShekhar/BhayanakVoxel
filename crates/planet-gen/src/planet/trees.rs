@@ -96,6 +96,8 @@ use crate::detail::Detail;
 use crate::rivers::Near;
 
 mod cover;
+#[cfg(test)]
+mod porosity;
 
 /// Metres to Voxels.
 const M: f64 = VOXELS_PER_METRE;
@@ -1648,8 +1650,15 @@ impl Builder<'_> {
         _side_limit: f64,
     ) {
         let mut kept = std::mem::take(&mut self.clusters);
+        // A tree whose branches carried no cluster (all cut short at the reach) still has one at
+        // the top of its axis: a leafy tree is never bare.
         if kept.is_empty() {
-            return;
+            let r = shape.clump.0;
+            kept.push(ClusterSite {
+                limb: 0,
+                c: axis[axis.len() - 1],
+                r: [r, r, r * shape.flat],
+            });
         }
         let axis_at = |z: f64| point_at_height(axis, z);
         let mut crown_r = 0.1_f64;
@@ -1660,14 +1669,15 @@ impl Builder<'_> {
             crown_r = crown_r.max(d);
         }
         let clear = crown_r * 0.45;
-        kept.retain(|s| {
+        let outside = |s: &ClusterSite| {
             let ax = axis_at(s.c[2]);
             let d =
                 ((s.c[0] - ax[0]) * (s.c[0] - ax[0]) + (s.c[1] - ax[1]) * (s.c[1] - ax[1])).sqrt();
             d >= clear
-        });
-        if kept.is_empty() {
-            return;
+        };
+        // The hollow crown, unless that would leave nothing (all clusters on the axis).
+        if kept.iter().any(outside) {
+            kept.retain(outside);
         }
         for s in &kept {
             self.blob_band(s.c, s.r, leaf, Some(CLUSTER_LEVELS));
@@ -1832,7 +1842,7 @@ impl Builder<'_> {
             } else {
                 (5, 7)
             };
-            self.cone_band(sway, h.max(0.8), radius * 0.95, leaf, Some(mass_levels));
+            self.cone_band(sway, h.max(0.8), radius * 0.97, leaf, Some(mass_levels));
             // A drooping whorl of 4 to 6 branches carrying flat needle pads at their outer halves.
             let branches = self.rnd_count((3, 5));
             let mut roll = self.crown_heading();
@@ -5529,8 +5539,7 @@ pub(super) mod tests {
     }
 
     /// The leaf volume of each kind at each level: levels 1 to 6 stay within 0.5 to 2 times
-    /// level 0 and each adjacent level 1 to 6 within 0.6 to 1.6 times (the review's guide was
-    /// 0.67 to 1.5; the conifer's 6/5 step is 1.52 from the 3.2 m sampling of its tiers), and
+    /// level 0 and each adjacent level 1 to 6 within 0.67 to 1.5 times, and
     /// every sampled tree has at least one leaf Voxel at every level 0 to 8 (no tree vanishes at
     /// levels 6 to 8). Levels 7 and 8 are presence floors, since one 6.4 m Voxel is 262 m³ and one
     /// 12.8 m Voxel 2 097 m³, so their aggregate volume is at least one Voxel a tree. Sampled on
@@ -5652,7 +5661,7 @@ pub(super) mod tests {
             for level in 1..=6 {
                 let step = vols[level] / vols[level - 1];
                 assert!(
-                    (0.6..=1.6).contains(&step),
+                    (0.67..=1.5).contains(&step),
                     "{kind:?} level {level} / {}: {step:.2} times the level below",
                     level - 1
                 );
