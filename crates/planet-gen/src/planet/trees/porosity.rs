@@ -18,7 +18,8 @@ const CROWNS: [(Kind, usize); 4] = [
 ];
 
 /// The share of the upward rays under `tree`'s crown that pass all of its own shapes: rays from
-/// a metre above the anchor, on a grid over a disk of 0.7 of its width.
+/// a metre above the anchor, on a grid over a disk of 0.7 of its width (a tree's `width` is its
+/// reach to the side: past that disk is the sky beside the crown).
 fn crown_sky(tree: &Tree) -> (usize, usize) {
     let radius = tree.width * 0.7;
     let spacing = (radius / 14.0).max(3.0);
@@ -111,5 +112,19 @@ fn print_the_porosity() {
     println!(
         "porosity forest floor: {:.1}% of upward rays reach the sky",
         100.0 * forest_floor()
+    );
+}
+
+#[test]
+fn sky_shows_through_a_crown_and_reaches_the_forest_floor() {
+    let broadleaf = single_crowns(Kind::Broadleaf, 1);
+    assert!(
+        (0.35..=0.75).contains(&broadleaf),
+        "{broadleaf:.3} of the rays under a broadleaf crown reach the sky"
+    );
+    let floor = forest_floor();
+    assert!(
+        (0.07..=0.25).contains(&floor),
+        "{floor:.3} of the rays from the forest floor reach the sky"
     );
 }

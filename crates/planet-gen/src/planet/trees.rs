@@ -19,16 +19,17 @@
 //! at the tips and (0 to 1) along their outer 30%, none within 45% of the crown radius of the
 //! trunk axis; each is a flattened ellipsoid of 0.6 to 1.0 m radius for broadleaf and savanna
 //! (0.5 vertically for savanna) or 0.8 to 1.3 m for jungle, with a per-tree leaf shade and scale
-//! (R5). At levels 0 to 4 each cluster is carved on a jittered 1 m cell lattice (whose near-full
-//! cells leave only the cell corners as air, with the rows shifted in z per tree), and has 3 to 5
-//! hashed bite spheres on its surface at levels 0 to 3 (R4); the crown's gaps come from the
-//! tip-only clusters and the bites. At level 5 a cluster is drawn at 0.99 of its radius (the cube
-//! root of the lattice's current fill). Above that the crown is level-aware (R3): one flattened
+//! (R5). At levels 0 to 2 (Voxels up to 20 cm) the clusters have ragged outlines and small holes
+//! right through their rims, and a few leaning tunnels run up through the whole crown (#403, see
+//! [`holes`]). At levels 3 to 5 a cluster is solid and drawn smaller, between the size that keeps
+//! its leaf volume and the one that keeps the sky it hides. Above that the crown is level-aware
+//! (R3): one flattened
 //! leaf mass per primary limb at levels 6 and 7, and one crown envelope at level 8, sized from the
 //! clusters' bounding boxes and volumes; one coarse mass at levels 6 to 7 and the envelope at
 //! level 8 also claim the coarse Voxel holding their centre, so every tree keeps at least one
 //! Voxel at every level 0 to 8. A conifer keeps its stacked tiers, now a drooping whorl
 //! of branches carrying flat needle pads, with a notch yaw and count (5 to 9) per tier and tree,
+//! holes in the pads and tiers as in the clusters,
 //! a fine core at levels 0 to 4, a mass per tier at 5 to 7 and one envelope at 8. The trees are
 //! denser than before (`Kind::pack`). Wood (trunks, branches, logs, cactus) is first in a tree's
 //! list, so it wins over leaves. A [`Kind`] is each grower: a conifer (whorled tiers), a broadleaf
@@ -96,6 +97,7 @@ use crate::detail::Detail;
 use crate::rivers::Near;
 
 mod cover;
+mod holes;
 #[cfg(test)]
 mod porosity;
 
@@ -237,62 +239,15 @@ const NOTCH_TURNS: [[f64; 2]; 5] = [
 // droop or turn up by a tropism, and each branch forks by the golden angle. The numbers are named
 // so the structure is easy to tune.
 const TIP_RADIUS: f64 = 0.05;
-/// A fine leaf cluster is carved on a jittered cell lattice, in Voxels (1 m cells whose near-full
-/// clumps leave only the cell corners as air). The carve is for the levels whose Voxels are no
-/// wider than 0.8 m (level 4); at level 5 a cluster is drawn at `CLUMP_FAR_SHRINK` of its radius
-/// (about 0.99, the cube root of the lattice's current fill), so its volume stays that of the
-/// carved cluster at level 4, and at levels 6 to 8 the level-aware crown's limb masses and
-/// envelope take over.
-const CLUMP_CELL: f64 = 20.0;
-const CLUMP_UP_TO: f64 = 16.0;
-const CLUMP_FAR_SHRINK: f64 = 0.99;
-const CLUMP_SALT: u64 = 0x9e4b_c3a7_5d21_8f63;
-const CLUMP_RADIUS: (f64, f64) = (0.70, 0.76);
-/// R4's bite spheres: three to five per clump at the fine levels, a fraction 0.25 to 0.38 of the
-/// cluster's mean radius, centred on its surface along one of eight hashed directions.
-const BITE_SALT: u64 = 0x5c1f_88a2_4d39_e7b0;
-const BITE_DIRS: [[f64; 3]; 8] = [
-    [
-        0.577_350_269_189_625_8,
-        0.577_350_269_189_625_8,
-        0.577_350_269_189_625_8,
-    ],
-    [
-        -0.577_350_269_189_625_8,
-        0.577_350_269_189_625_8,
-        0.577_350_269_189_625_8,
-    ],
-    [
-        0.577_350_269_189_625_8,
-        -0.577_350_269_189_625_8,
-        0.577_350_269_189_625_8,
-    ],
-    [
-        0.577_350_269_189_625_8,
-        0.577_350_269_189_625_8,
-        -0.577_350_269_189_625_8,
-    ],
-    [
-        -0.577_350_269_189_625_8,
-        -0.577_350_269_189_625_8,
-        0.577_350_269_189_625_8,
-    ],
-    [
-        -0.577_350_269_189_625_8,
-        0.577_350_269_189_625_8,
-        -0.577_350_269_189_625_8,
-    ],
-    [
-        0.577_350_269_189_625_8,
-        -0.577_350_269_189_625_8,
-        -0.577_350_269_189_625_8,
-    ],
-    [
-        -0.577_350_269_189_625_8,
-        -0.577_350_269_189_625_8,
-        -0.577_350_269_189_625_8,
-    ],
-];
+/// The radius of a conifer's mass cone (levels 5 to 7), as a share of its tier's: what keeps its
+/// leaf volume at levels 5 and 6 within the level test's band.
+const CONE_MASS: f64 = 0.83;
+const HOLE_SALT: u64 = 0x2f6a_91d4_c08b_5e37;
+/// Leaves are carved (see [`holes`]) at the levels whose Voxels are no wider than 20 cm (up to
+/// level 2). Wider Voxels cannot show holes of 10 to 30 cm, only speckle: there a cluster or a
+/// conifer's fine tier is solid and drawn smaller ([`holes::SHRINK`]); at levels 6 to 8 the
+/// level-aware crown's limb masses and envelope take over.
+const CLUMP_UP_TO: f64 = 4.0;
 /// The levels of the leaf prims of a crown: clusters at levels 0 to 5, one mass per limb at 6
 /// and 7, one envelope at 8. Wood keeps the 1/8-width rule at every level.
 const CLUSTER_LEVELS: (u8, u8) = (0, 5);
@@ -836,11 +791,6 @@ pub(crate) struct Tree {
     /// How deep the broken shell of its leaves goes, in Voxels.
     shell: f64,
     seed: u64,
-    /// The yaw of its crowns' clump pattern, in the frame's ahead and across.
-    yaw: [f64; 2],
-    /// The phase of the clump lattice's rows in z, in cells: the tree's own, so neighbouring
-    /// crowns do not share horizontal layers (#403).
-    z_phase: f64,
     prims: Vec<Prim>,
     /// How far from the anchor any Voxel of the Plant is at level 0.
     bound: f64,
@@ -1705,11 +1655,13 @@ impl Builder<'_> {
                 continue;
             }
             let mass_flat = shape.flat.min(MASS_FLAT);
+            // A flat crown's masses fill more 3.2 m Voxels than its clusters did 1.6 m ones.
             let mass_target = if shape.flat < 0.6 {
-                MASS_TARGET * 1.0
+                MASS_TARGET * 0.9
             } else {
                 MASS_TARGET
             };
+            let mass_target = mass_target * holes::COARSE_SHARE;
             let ratio = (vol * mass_target / (boxv * mass_flat)).clamp(0.0, 1.0);
             let s = cube_root(ratio);
             let mut r = [rb[0] * s, rb[1] * s, rb[2] * s * mass_flat];
@@ -1741,7 +1693,8 @@ impl Builder<'_> {
         let boxv = rb[0] * rb[1] * rb[2];
         if boxv > 1e-9 {
             let env_flat = shape.flat.clamp(ENVELOPE_FLAT, 0.9);
-            let ratio = (vol * ENVELOPE_TARGET / (boxv * env_flat)).clamp(0.0, 1.0);
+            let ratio =
+                (vol * ENVELOPE_TARGET * holes::COARSE_SHARE / (boxv * env_flat)).clamp(0.0, 1.0);
             let s = cube_root(ratio);
             let mut r = [rb[0] * s, rb[1] * s, rb[2] * s * env_flat];
             let cap = (SIDE_REACH / M) - 0.5;
@@ -1842,7 +1795,8 @@ impl Builder<'_> {
             } else {
                 (5, 7)
             };
-            self.cone_band(sway, h.max(0.8), radius * 0.97, leaf, Some(mass_levels));
+            let mass_radius = radius * 0.97 * CONE_MASS;
+            self.cone_band(sway, h.max(0.8), mass_radius, leaf, Some(mass_levels));
             // A drooping whorl of 4 to 6 branches carrying flat needle pads at their outer halves.
             let branches = self.rnd_count((3, 5));
             let mut roll = self.crown_heading();
@@ -1879,7 +1833,8 @@ impl Builder<'_> {
         // The crown envelope at level 8: one flattened mass over the whole tiered crown.
         let mid_z = (start + top) * 0.5;
         let c = [lean[0] * mid_z / height, lean[1] * mid_z / height, mid_z];
-        let r = [widest * 0.72, widest * 0.72, (top - start) * 0.23];
+        let k = holes::CONE_SHRINK;
+        let r = [widest * 0.72 * k, widest * 0.72 * k, (top - start) * 0.23];
         self.blob_band(
             c,
             r,
@@ -2087,20 +2042,6 @@ impl Tree {
         let frame = [ahead, aside, up];
         let seed = dice.seed ^ crate::hash(dice.seed, dice.cube);
         let shell = dice.between(SHELL);
-        let yaw = if matches!(
-            kind,
-            Kind::Conifer | Kind::Broadleaf | Kind::Jungle | Kind::Savanna
-        ) {
-            let a =
-                (crate::hash(seed, [1, 0, 0]) >> 11) as f64 * (2.0 / 9_007_199_254_740_992.0) - 1.0;
-            let b =
-                (crate::hash(seed, [0, 1, 0]) >> 11) as f64 * (2.0 / 9_007_199_254_740_992.0) - 1.0;
-            let n = (a * a + b * b).sqrt().max(1e-6);
-            [a / n, b / n]
-        } else {
-            [1.0, 0.0]
-        };
-        let z_phase = (crate::hash(seed, [3, 0, 0]) >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0);
         let mut b = Builder::new(frame, dice);
         if let Extra::Tilt(tilt) = extra {
             b.tilt = tilt;
@@ -2152,8 +2093,6 @@ impl Tree {
             snowy,
             shell,
             seed,
-            yaw,
-            z_phase,
             prims,
             bound: extents.bound,
             height: extents.high,
@@ -2203,8 +2142,8 @@ impl Tree {
     /// How deep inside `prim` the local point `p` is, if it is, for Voxels `size` wide at `level`.
     /// Wood keeps the old rule (a part at least 1/8 of a Voxel wide, and then at least half a
     /// Voxel in radius); leaves are at their true size within their band of levels, with a fine
-    /// cluster shrunk to `CLUMP_FAR_SHRINK` at level 5 (R3).
-    fn depth_local(&self, prim: &Prim, p: [f64; 3], level: u8, size: f64) -> Option<f64> {
+    /// cluster drawn smaller where it is not carved (R3).
+    fn depth_local(&self, prim: &Prim, p: [f64; 3], size: f64) -> Option<f64> {
         let half = size * 0.5;
         match prim.shape {
             Shape::Limb {
@@ -2235,9 +2174,9 @@ impl Tree {
                 if prim.leaf
                     && prim.lo == CLUSTER_LEVELS.0
                     && prim.hi == CLUSTER_LEVELS.1
-                    && level > 4
+                    && size > CLUMP_UP_TO
                 {
-                    r = r.map(|v| v * CLUMP_FAR_SHRINK);
+                    r = r.map(|v| v * holes::SHRINK);
                 }
                 if !prim.leaf {
                     r = r.map(|v| v.max(half));
@@ -2252,12 +2191,16 @@ impl Tree {
                 height,
                 radius,
             } => {
-                let (base, height, radius) =
+                let (base, height, mut radius) =
                     (base.map(f64::from), f64::from(height), f64::from(radius));
                 let d = minus(p, base);
                 let z = d[2];
                 if z < 0.0 || z > height {
                     return None;
+                }
+                // A conifer's fine tier where it is too coarse for holes.
+                if self.kind == Kind::Conifer && prim.leaf && prim.lo == 0 && size > CLUMP_UP_TO {
+                    radius *= holes::CONE_SHRINK;
                 }
                 let radius = if prim.leaf { radius } else { radius.max(half) };
                 let q = (d[0] * d[0] + d[1] * d[1]).sqrt();
@@ -2285,92 +2228,21 @@ impl Tree {
         self.parts_of(0..self.prims.len(), p, size)
     }
 
-    /// Whether the leaf ellipsoid `prim` has no leaf at the local point `p` (#403): a leafy
-    /// tree's leaf clusters are carved on a jittered cell lattice (near-full cells leave only the
-    /// corners as air)
-    /// (each cell has an ellipsoid clump of its own random radii and a little jitter, so the air
-    /// between the clumps is the sky and sun through the crown), with the lattice rows shifted
-    /// in z per tree, for the levels whose Voxels are up to 0.8 m wide; past that the clump is
-    /// under a Voxel and the level-aware crown's masses take over. A conifer's fine cone tier
-    /// has 5 to 9 V-notches round its rim, at the tier's own yaw.
-    fn carved(&self, prim: &Prim, p: [f64; 3], level: u8, size: f64) -> bool {
-        let [cy, sy] = self.yaw;
+    /// Whether the leaf shape `prim` has no leaf at the local point `p` (#403), at the levels
+    /// whose Voxels are up to 20 cm wide: past that the holes are too small to show. A leafy tree's clusters and a conifer's tiers have
+    /// the holes of [`holes`], a cluster its ragged outline too, and a conifer's fine tier 5 to 9
+    /// V-notches round its rim, at the tier's own yaw.
+    fn carved(&self, prim: &Prim, p: [f64; 3], size: f64) -> bool {
         match prim.shape {
-            Shape::Blob { .. } => {
-                if !prim.leaf
-                    || !matches!(self.kind, Kind::Broadleaf | Kind::Jungle | Kind::Savanna)
-                    || size > CLUMP_UP_TO
-                {
+            Shape::Blob { c, r } => {
+                if !prim.leaf || !self.holed() || size > CLUMP_UP_TO {
                     return false;
                 }
-                let x = p[0];
-                let y = p[1];
-                let z = p[2];
-                // Turn the lattice by the tree's yaw, into the clump cells; shift the rows in z.
-                let lx = x * cy + y * sy;
-                let ly = x * sy - y * cy;
-                let cell = CLUMP_CELL;
-                let zf = z / cell + self.z_phase;
-                let q = [
-                    (lx / cell).floor() as i32,
-                    (ly / cell).floor() as i32,
-                    zf.floor() as i32,
-                ];
-                let f = [
-                    lx / cell - f64::from(q[0]),
-                    ly / cell - f64::from(q[1]),
-                    zf - f64::from(q[2]),
-                ];
-                let h = crate::hash(self.seed ^ CLUMP_SALT, q);
-                let v = |shift: u32| ((h >> shift) & 0x3ff) as f64 * (1.0 / 1023.0);
-                let (lo, hi) = CLUMP_RADIUS;
-                let span = hi - lo;
-                let rx = lo + span * v(0);
-                let ry = lo + span * v(10);
-                let rz = lo + span * v(20);
-                let c = [
-                    0.5 + (v(30) * 2.0 - 1.0) * ((0.5 - rx).max(0.0) + 0.04),
-                    0.5 + (v(40) * 2.0 - 1.0) * ((0.5 - ry).max(0.0) + 0.04),
-                    0.5 + (v(50) * 2.0 - 1.0) * ((0.5 - rz).max(0.0) + 0.04),
-                ];
-                let dx = (f[0] - c[0]) / rx;
-                let dy = (f[1] - c[1]) / ry;
-                let dz = (f[2] - c[2]) / rz;
-                if dx * dx + dy * dy + dz * dz > 1.0 {
-                    return true;
-                }
-                if level <= 3
-                    && let Shape::Blob { c, r } = prim.shape
-                {
-                    {
-                        let (c, r) = (c.map(f64::from), r.map(f64::from));
-                        let key = [
-                            (c[0] * 0.125) as i32,
-                            (c[1] * 0.125) as i32,
-                            (c[2] * 0.125) as i32,
-                        ];
-                        let h = crate::hash(self.seed ^ BITE_SALT, key);
-                        let count = 3 + (h % 3) as usize;
-                        let mean = (r[0] + r[1] + r[2]) * (1.0 / 3.0);
-                        for j in 0..count {
-                            let d = BITE_DIRS[((h >> (8 + 3 * j)) & 7) as usize];
-                            let frac = 0.25 + 0.11 * (((h >> (32 + 4 * j)) & 0xff) as f64 / 255.0);
-                            let br = mean * frac;
-                            let bc = [
-                                c[0] + r[0] * d[0] * 0.9,
-                                c[1] + r[1] * d[1] * 0.9,
-                                c[2] + r[2] * d[2] * 0.9,
-                            ];
-                            let bx = p[0] - bc[0];
-                            let by = p[1] - bc[1];
-                            let bz = p[2] - bc[2];
-                            if bx * bx + by * by + bz * bz < br * br {
-                                return true;
-                            }
-                        }
-                    }
-                }
-                false
+                let (c, r) = (c.map(f64::from), r.map(f64::from));
+                let key = self.hole_key(c);
+                let d: [f64; 3] = std::array::from_fn(|a| (p[a] - c[a]) / r[a]);
+                let rho2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                holes::hole(p, key, self.tunnel_key(), rho2) || holes::past_outline(p, key, rho2)
             }
             Shape::Cone {
                 base,
@@ -2384,6 +2256,13 @@ impl Tree {
                     (base.map(f64::from), f64::from(height), f64::from(radius));
                 let d = minus(p, base);
                 let z = d[2];
+                let across = (radius * (1.0 - z / height)).max(1.0);
+                let rho2 = (d[0] * d[0] + d[1] * d[1]) / (across * across);
+                if size <= CLUMP_UP_TO
+                    && holes::hole(p, self.hole_key(base), self.tunnel_key(), rho2)
+                {
+                    return true;
+                }
                 if z < 0.0 || z > height {
                     return false;
                 }
@@ -2438,6 +2317,27 @@ impl Tree {
         }
     }
 
+    /// Whether the kind's leaf clusters have holes (the ground cover's leaves have none).
+    fn holed(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Broadleaf | Kind::Jungle | Kind::Savanna | Kind::Conifer
+        )
+    }
+
+    /// Where in the mask the crown's tunnels are: one set for the whole tree.
+    fn tunnel_key(&self) -> u64 {
+        self.hole_key([0.0; 3])
+    }
+
+    /// Where in the masks the cluster with its middle (or foot) at `at` reads its holes.
+    fn hole_key(&self, at: [f64; 3]) -> u64 {
+        crate::hash(
+            self.seed ^ HOLE_SALT,
+            [at[0], at[1], at[2]].map(|v| (v * 0.125) as i32),
+        )
+    }
+
     /// Whether `prim` has the local point `p`, a Voxel `size` wide at `level`, and the Planet
     /// point `world` (for the shell's hash).
     fn prim_has_at(&self, prim: &Prim, p: [f64; 3], world: [f64; 3], level: u8, size: f64) -> bool {
@@ -2453,10 +2353,10 @@ impl Tree {
                 return true;
             }
         }
-        let Some(depth) = self.depth_local(prim, p, level, size) else {
+        let Some(depth) = self.depth_local(prim, p, size) else {
             return false;
         };
-        if prim.leaf && self.carved(prim, p, level, size) {
+        if prim.leaf && self.carved(prim, p, size) {
             return false;
         }
         let shell = if self.kind == Kind::Conifer {
@@ -2464,7 +2364,7 @@ impl Tree {
         } else {
             self.shell
         };
-        if prim.leaf && size <= BREAKS_UP_TO && depth < shell {
+        if prim.leaf && size <= BREAKS_UP_TO && depth < shell && !self.holed() {
             // A Voxel in the shell is there with the chance `depth` over the shell's depth.
             let cell = world.map(|c| (c / size).floor() as i32);
             let h = crate::hash(self.seed, cell) >> 11;
@@ -3967,13 +3867,6 @@ impl Planet {
             let mut numbers: Vec<f64> = tree.anchor.to_vec();
             numbers.push(tree.bound);
             numbers.push(tree.shell);
-            if matches!(
-                tree.kind,
-                Kind::Conifer | Kind::Broadleaf | Kind::Jungle | Kind::Savanna
-            ) {
-                numbers.extend(tree.yaw);
-                numbers.push(tree.z_phase);
-            }
             for prim in &tree.prims {
                 numbers.push(f64::from(prim.width));
                 numbers.push(f64::from(prim.lo));
@@ -4259,7 +4152,7 @@ pub(super) mod tests {
                         let at = [k % (n + 1), k / (n + 1) % (n + 1), k / ((n + 1) * (n + 1))];
                         let p: [f64; 3] =
                             std::array::from_fn(|a| c[a] - reach + f64::from(at[a]) * step);
-                        if tree.depth_local(prim, p, level as u8, size).is_some() {
+                        if tree.depth_local(prim, p, size).is_some() {
                             had += 1;
                             let away = distance(minus(p, c));
                             assert!(
@@ -4811,32 +4704,34 @@ pub(super) mod tests {
 
     /// The share of the ground in the box round the ground in the direction `up` that has leaves
     /// above it, seen from straight above: a grid of `n` by `n` places `step` Voxels apart, each
-    /// looked at every metre of height from 3 m to the reach, at Voxels a metre wide.
-    fn cover(up: [f64; 3], n: usize, step: f64) -> f64 {
+    /// looked up from 3 m to the reach in Voxels `size` wide, every Voxel or every other one of
+    /// level 0.
+    fn cover(up: [f64; 3], n: usize, step: f64, size: f64) -> f64 {
         let planet = planet();
         let (ahead, aside) = tangents(up);
         let ground = planet.sea_radius() + planet.ground_height(up);
         let centre = up.map(|u| u * ground);
-        let mut covered = 0;
-        for j in 0..n {
-            for i in 0..n {
-                let (a, b) = (
-                    (i as f64 - n as f64 / 2.0) * step,
-                    (j as f64 - n as f64 / 2.0) * step,
-                );
-                let base = plus(plus(centre, ahead, a), aside, b);
-                let dir = unit(base).unwrap();
-                let height = planet.ground_height(dir);
-                let foot = dir.map(|d| d * (planet.sea_radius() + height));
-                let seen = (3..42).any(|m| {
-                    let p = plus(foot, dir, f64::from(m) * M);
+        let places: Vec<usize> = (0..n * n).collect();
+        let covered = machine::par_map(&places, 8, machine::threads(), |&k| {
+            let (a, b) = (
+                ((k % n) as f64 - n as f64 / 2.0) * step,
+                ((k / n) as f64 - n as f64 / 2.0) * step,
+            );
+            let base = plus(plus(centre, ahead, a), aside, b);
+            let dir = unit(base).unwrap();
+            let height = planet.ground_height(dir);
+            let foot = dir.map(|d| d * (planet.sea_radius() + height));
+            let apart = size.max(2.0);
+            (0..)
+                .map(|i| 3.0 * M + f64::from(i) * apart)
+                .take_while(|&z| z < 42.0 * M)
+                .any(|z| {
                     planet
-                        .plant_at(p, 20.0)
+                        .plant_at(plus(foot, dir, z), size)
                         .is_some_and(|mat| LEAF_MATERIALS.contains(&mat) || mat == SNOW)
-                });
-                covered += usize::from(seen);
-            }
-        }
+                })
+        });
+        let covered = covered.into_iter().filter(|&c| c).count();
         covered as f64 / (n * n) as f64
     }
 
@@ -4846,7 +4741,7 @@ pub(super) mod tests {
     /// Only ground under the slope where the Biome's bedrock begins to show (#383: the strong
     /// preset's ranges are steep, and the rock's patches take the Plants' places there): the
     /// shares are the Biomes' own, for the ground that they grow on.
-    fn covers(name: &str, texels: usize, wet: bool) -> Vec<f64> {
+    fn covers(name: &str, texels: usize, wet: bool, size: f64) -> Vec<f64> {
         let rock_from = planet().map().drama().look().rock.0;
         let places: Vec<[f64; 3]> = texels_of(name, 200)
             .into_iter()
@@ -4857,23 +4752,23 @@ pub(super) mod tests {
         places
             .into_iter()
             .step_by(step)
-            .map(|up| cover(up, if wet { 12 } else { 24 }, 60.0))
+            .map(|up| cover(up, if wet { 12 } else { 24 }, 60.0, size))
             .filter(|&c| c > 0.0)
             .take(texels)
             .collect()
     }
 
     /// The mean cover of the land of the Biome `name` away from water.
-    fn mean_cover(name: &str, texels: usize) -> f64 {
-        let shares = covers(name, texels, false);
+    fn mean_cover(name: &str, texels: usize, size: f64) -> f64 {
+        let shares = covers(name, texels, false, size);
         assert!(!shares.is_empty(), "{name} has no Plants");
         shares.iter().sum::<f64>() / shares.len() as f64
     }
 
     #[test]
     fn the_canopy_covers_the_share_of_the_ground_that_the_biomes_ask_for() {
-        // Seen from above, with 1 m Voxels (which fatten a crown a little): the Issue's shares are
-        // about 80% in the Temperate forest and the Jungle, about 60% in the Boreal forest and
+        // Seen from above, in the Voxels of level 0, which the near scene draws: the Issue's shares
+        // are about 80% in the Temperate forest and the Jungle, about 60% in the Boreal forest and
         // 5 to 10% in the Savanna.
         for (name, low, high) in [
             ("Temperate forest", 0.7, 0.92),
@@ -4882,11 +4777,22 @@ pub(super) mod tests {
             ("Savanna", 0.03, 0.14),
             ("Meadow", 0.0, 0.3),
         ] {
-            let share = mean_cover(name, 8);
+            let share = mean_cover(name, 8, 1.0);
             assert!(
                 (low..=high).contains(&share),
                 "{name}: {share:.2} is not from {low} to {high}"
             );
+            // The forests keep their cover where the holes are too small to show (#403): at
+            // levels 3 and 4 (40 and 80 cm Voxels) neither thins nor closes up.
+            if low >= 0.5 {
+                for level in [3, 4] {
+                    let coarse = mean_cover(name, 8, f64::from(1u32 << level));
+                    assert!(
+                        (0.7..=1.2).contains(&(coarse / share)),
+                        "{name} level {level}: {coarse:.2} under crowns, {share:.2} at level 0"
+                    );
+                }
+            }
         }
     }
 
@@ -4903,7 +4809,7 @@ pub(super) mod tests {
             "Desert dunes",
             "Cold steppe",
         ] {
-            let wet = covers(name, 3, true);
+            let wet = covers(name, 3, true, 1.0);
             assert!(!wet.is_empty(), "{name} has no band of trees");
             let share = wet.iter().sum::<f64>() / wet.len() as f64;
             assert!(
@@ -4913,7 +4819,7 @@ pub(super) mod tests {
         }
         for name in ["Arid peaks", "Desert dunes"] {
             assert!(
-                covers(name, 3, false).iter().all(|&c| c < 0.05),
+                covers(name, 3, false, 1.0).iter().all(|&c| c < 0.05),
                 "{name} is bare away from water"
             );
         }
@@ -5415,7 +5321,7 @@ pub(super) mod tests {
     /// Every kind of tree's crown is open at every level with shapes: around the crown there are
     /// points that are leaf and points that are air at each level 0 to 8 (the gaps between clumps
     /// and clusters at the fine levels, and those between the level-aware masses and envelope at
-    /// the coarse ones), and a fine cluster itself is carved with gaps at levels 0 to 4 (#403).
+    /// the coarse ones), and a fine cluster itself is carved with gaps at levels 0 to 2 (#403).
     #[test]
     fn every_tree_kind_has_gaps_in_its_crown_at_every_level() {
         let all = trees();
@@ -5501,7 +5407,7 @@ pub(super) mod tests {
                 has[6] + has[7] + has[8] > 0,
                 "{kind:?}: no leaves at levels 6 to 8"
             );
-            // The fine clusters are carved with gaps inside at levels 0 to 4.
+            // The fine clusters are carved with gaps inside at levels 0 to 2.
             if let Some(prim) = tree
                 .prims
                 .iter()
@@ -5509,7 +5415,7 @@ pub(super) mod tests {
                 .max_by(|a, b| a.width.total_cmp(&b.width))
             {
                 let (c, r) = prim.sphere();
-                for level in 0..=4 {
+                for level in 0..=2 {
                     let size = f64::from(1u32 << level);
                     let n = 18;
                     let (mut inside, mut has) = (0, 0);
@@ -5518,7 +5424,7 @@ pub(super) mod tests {
                             let i = (k / [1, n, n * n][a]) % n;
                             c[a] - r + 2.0 * r * f64::from(i as u32) / f64::from(n - 1)
                         });
-                        if tree.depth_local(prim, l, level as u8, size).is_some() {
+                        if tree.depth_local(prim, l, size).is_some() {
                             inside += 1;
                             has += usize::from(tree.prim_has_at(
                                 prim,
@@ -5530,7 +5436,7 @@ pub(super) mod tests {
                         }
                     }
                     assert!(
-                        inside > 8 && (level > 4 || (has > 0 && has < inside)),
+                        inside > 8 && has > 0 && has < inside,
                         "{kind:?} level {level}: {has} of {inside} inside"
                     );
                 }
@@ -5687,9 +5593,10 @@ pub(super) mod tests {
 
     /// A small Temperate forest region's crown gaps: a 16 m square and from 1 to 25 m above the
     /// ground round a fixed Temperate forest box of the scan. The sampled leaf share is in the
-    /// 8 to 15% band (#403) and the mixed bricks rise by at most four times main's at every level
-    /// (level 0: 7 533 to 22 031, 2.9 times). The generated bricks are counted by the region's own
-    /// geometry; the reach tests hold the bounds.
+    /// 4 to 10% band (#403: main's solid crowns had 23.6%, tip-only clusters 12.0%, and the holes
+    /// and ragged outlines take it to about 6%) and the mixed bricks are at most four times main's
+    /// at every level. The generated bricks are counted by the region's own geometry; the reach
+    /// tests hold the bounds.
     #[test]
     fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
         let planet = planet();
@@ -5697,8 +5604,8 @@ pub(super) mod tests {
         let share = region_leaf_share(planet, &r);
         eprintln!("16 m forest region: leaf share {share:.4}");
         assert!(
-            (0.08..=0.15).contains(&share),
-            "leaf share {share:.3}, want 0.08 to 0.15"
+            (0.04..=0.10).contains(&share),
+            "leaf share {share:.3}, want 0.04 to 0.10"
         );
         // Main's mixed bricks at each level, on the same fixed region.
         const MAIN_MIXED: [usize; MAX_LEVEL + 1] = [7_533, 1_922, 572, 171, 45, 12, 3, 2, 2];

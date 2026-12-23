@@ -1650,3 +1650,23 @@ Measured on the 14-CPU, 23.6 GB Linux dev box, each test alone in a process of i
   - `Key` as a `u128` makes every `(Key, u8)` entry of a hash map 32 bytes and every `Change` 32 (16-byte alignment): a key of two `u64` halves, keeping the hash and the order (`Hash` through `write_u128`, `Ord` by high half then low) so that nothing's iteration order changes, would make them 24, about a quarter of the demand and of the cache's maps (Zoom out 1.46 to about 1.15 GB, estimated, not built).
   - The demand is built whole, then replayed, because `Cache::budget_from_demand` needs its peak shell before the first frame; building and replaying frame by frame would drop the demand's 0.2 to 0.6 GB but needs the peak shell from a cheap pre-pass or a different budget rule (a change to what the cache tests assert on).
   - A path is single-threaded in build (4 to 21 s) and replay (6 to 29 s). Making the two parallel inside a path (the changes of a frame are independent until applied) would bring the wall back to what the one test took with fewer paths in flight; not measured.
+
+## Crown limbs and holes (#403)
+
+Measured on the 14-CPU Linux dev box, 2026-12-23, `main` at 608fdef5 against the crown limbs alone (part A) and against part A with the holes (part B). CPU only: no GPU number and no 4090 number. The box was shared, so a µs figure is good to about 10%.
+
+| | main | part A (limbs) | part B (holes) |
+| --- | --- | --- | --- |
+| Upward rays that reach the sky through one broadleaf crown | 3.2% | 57.4% | 60.0% |
+| Same, conifer / jungle / savanna | 0.0 / 0.0 / 0.0% | 0.3 / 68.1 / 49.6% | 6.8 / 76.5 / 57.7% |
+| Same, from the floor of a fixed forest region | 27.6% | 12.9% | 19.4% |
+| Leaf share, 16 m forest square | 23.6% | 12.0% | 6.3% |
+| Mixed bricks, level 0, 32 m region | 50 902 | 116 097 | 101 234 |
+| Mixed brick data, level 0 / 1 / 2 (MB) | 6.9 / 1.6 / 0.4 | 16.0 / 3.3 / 0.7 | 13.8 / 2.9 / 0.6 |
+| `gen_cost`, spawn ring, µs a brick | 19.1 | 31.4 | 26.3 |
+| `gen_cost`, forest / meadow | 18.8 / 20.9 | 20.1 / 25.1 | 19.8 / 26.2 |
+| `plant_level_cost`, Temperate forest, L0 / L4 / L8, µs a brick | 60 / 264 / 490 | 103 / 456 / 588 | 107 / 456 / 546 |
+
+- **The cost is the limbs, not the holes.** Part B's bricks are 0.86 times part A's and its spawn ring is cheaper; against `main` it is still about twice the level-0 brick data and about 1.4 times the spawn ring.
+- **Parallel:** the holes are a pure function of the Voxel, the tree and the cluster, inside the brick that is already generated in parallel. No new serial path, thread count or budget.
+- **Follow-ups:** the constants sized from the test planet (`BRICKS_PER_D0_SQUARED`, `STREAMED_PER_D0_SQUARED`) and the full-size stream bench on the 4090.

@@ -324,7 +324,7 @@ const REGION_GROUND: [f64; 3] = [
 ];
 
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0xf0412236d02446b3;
+const REGION_HASH: u64 = 0xa86b1747be7616d6;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -786,14 +786,16 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// whorls with per-tier notches, per-tree shades and scale, packed `Prim` coordinates), so these
 /// six hashes and the plant bricks below moved on purpose (and the brick coordinates with them,
 /// from print_plant_goldens); the cover voxels did not change, though `cover_hash` moved because
-/// it hashes the packed prims' bands and `f32` local coordinates.
+/// it hashes the packed prims' bands and `f32` local coordinates. Its holes round then cut small
+/// holes and ragged outlines into the clusters and needle pads in place of the bites, and shrank
+/// the solid coarse leaf shapes, so the six hashes, the plant bricks and the region moved again.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (825, 0xa5476f8e73b6d59b),
-    (186, 0x72784776c16b1983),
-    (7, 0x0e663eeb322599cf),
-    (281, 0x8ce993e460155250),
-    (83, 0xc19681b3840baa3d),
-    (791, 0x91f48b35f6277c20),
+    (825, 0x622175115d31fd6f),
+    (186, 0x0e2a7d081dc46a5b),
+    (7, 0x32994676a829267a),
+    (281, 0xf332af05d03fb9cf),
+    (83, 0xf10a55bd597d6944),
+    (791, 0x8fb3f884b90f3479),
 ];
 
 #[test]
@@ -827,28 +829,28 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (0, [174197, -172259, -53067], 468, 0x7c4e2048eeb50297),
     (2, [43549, -43065, -13267], 49, 0x610bd1ba2b743592),
-    (4, [10887, -10767, -3317], 37, 0xfd1e2232e00104d4),
-    (7, [1360, -1346, -415], 95, 0x7e21122b2054a5c0),
-    (0, [118957, 207852, 72252], 161, 0x22c0cedef3e368fc),
-    (2, [29741, 51967, 18064], 46, 0x1e3b9928e94f125d),
-    (4, [7435, 12991, 4516], 158, 0x71ea9874c37ce077),
-    (7, [929, 1623, 564], 70, 0xd55d632edfcce4a7),
-    (0, [-36769, 177558, 175789], 512, 0x37d5969a3673d125),
-    (2, [-9193, 44389, 43947], 158, 0x453b837939729f5d),
-    (4, [-2299, 11097, 10986], 6, 0x4390d7875a71539d),
-    (7, [-288, 1387, 1373], 1, 0xd497edeeac41ab42),
+    (4, [10887, -10767, -3317], 27, 0x7fabbcbaaa81aeb2),
+    (7, [1360, -1346, -415], 83, 0x39074f2ac3c99e95),
+    (0, [118952, 207843, 72249], 296, 0x6924cac39cfde7ab),
+    (2, [29741, 51967, 18064], 6, 0x6cd1470c13767491),
+    (4, [7435, 12991, 4516], 106, 0x3a772874c5f5eb0b),
+    (7, [929, 1623, 564], 61, 0x5780a8fe154ca0fe),
+    (0, [-36769, 177558, 175789], 304, 0xa77a4458cc060135),
+    (2, [-9193, 44389, 43947], 71, 0xf878c4f3c7518acb),
+    (4, [-2299, 11097, 10986], 6, 0x1b122e74d2b1a9f9),
+    (7, [-287, 1386, 1373], 5, 0x7af0765030aa6f83),
     (0, [170734, -97562, -154797], 128, 0x117b9927279fc3d3),
     (2, [42687, -24393, -38703], 23, 0x6eda712b6bfc85aa),
-    (4, [10671, -6099, -9676], 242, 0x801962dc93e1759b),
-    (7, [1333, -763, -1210], 131, 0xf970c561d824ec0a),
-    (0, [218657, -10484, -121630], 207, 0xc02dae0eb306dc8e),
-    (2, [54668, -2622, -30410], 3, 0xa1b066f354025838),
-    (4, [13667, -656, -7603], 98, 0x0b0f153ab198b6d9),
-    (7, [1708, -82, -951], 95, 0xd47dc8af3171892c),
-    (0, [224216, 102219, 46417], 154, 0x812667f24ff3212f),
-    (2, [56058, 25557, 11605], 121, 0x9ae9291a895cc86c),
-    (4, [14014, 6389, 2901], 100, 0x0e48578d5efac759),
-    (7, [1751, 798, 362], 116, 0x84e50c55a65f7673),
+    (4, [10671, -6099, -9676], 161, 0x555166eec640a2c9),
+    (7, [1333, -763, -1210], 117, 0xa07fdccf1238fae8),
+    (0, [218657, -10484, -121630], 138, 0x1c44be73ea676513),
+    (2, [54668, -2622, -30410], 1, 0xfd21c973112fecb8),
+    (4, [13667, -656, -7603], 75, 0x325ed34064426e7b),
+    (7, [1708, -82, -951], 80, 0x5e24aff2c258f6c9),
+    (0, [224206, 102215, 46415], 493, 0xfdd1c0c8ba21ddfc),
+    (2, [56058, 25557, 11605], 60, 0x0500dbab5a06a7fd),
+    (4, [14014, 6389, 2901], 74, 0xcd7628d2890703fd),
+    (7, [1751, 798, 362], 101, 0x5ad446de6766e03a),
 ];
 
 #[test]
@@ -886,19 +888,17 @@ fn print_plant_goldens() {
             sites.len(),
             planet.plants_hash(low, high)
         ));
-        let tallest = sites
-            .iter()
-            .max_by(|a, b| a.height.total_cmp(&b.height))
-            .unwrap();
-        let at = |f: f64| -> [f64; 3] {
-            std::array::from_fn(|a| tallest.anchor[a] + tallest.up[a] * tallest.height * f)
-        };
+        let mut tallest: Vec<_> = sites.iter().collect();
+        tallest.sort_by(|a, b| b.height.total_cmp(&a.height));
         for level in [0usize, 2, 4, 7] {
-            // The highest of these heights up the tallest Plant whose brick holds some of it.
-            let (coord, brick, count) = [0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.02]
-                .into_iter()
-                .map(|f| {
-                    let p = at(f);
+            // The highest of these heights up the tallest Plant whose brick holds some of it. A
+            // thin crown can fill no Voxel of a coarse level, so the next tallest stands in.
+            let (coord, brick, count) = tallest
+                .iter()
+                .flat_map(|site| [0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.02].map(|f| (site, f)))
+                .map(|(site, f)| {
+                    let p: [f64; 3] =
+                        std::array::from_fn(|a| site.anchor[a] + site.up[a] * site.height * f);
                     let mut coord = brick_store::VoxelCoord(p.map(|c| c.round() as i32)).brick();
                     for _ in 0..level {
                         coord = coord.parent();
