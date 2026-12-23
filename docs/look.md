@@ -106,7 +106,7 @@ The Grade changes how the image is shown, never the light.
 
 **Decided, not built yet** ([The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490), after [Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)). No night has been rendered under the new light, so these are starting points to settle by eye.
 
-Until then `main` draws a **stopgap**, all of it in `night_stopgap.rs`: the Moon's light, disc and night sky floor from before, none of them physical; the camera counts the night's light 15 times over; and at full night the trim aims at 0.42 of middle grey, so night is about as bright on screen as it was.
+Until then `main` draws a **stopgap**, all of it in `night_stopgap.rs`: the Moon's light, disc and night sky floor from before, none of them physical; the camera counts the night's light 15 times over; and at full night the trim aims at 0.42 of middle grey, so night in open land is about as bright on screen as it was. Under dense trees it stays below that aim: the trim's +5-stop limit holds it, not the night limit.
 
 - **Dark but readable:** a violet sky over silver-blue ground. The night limit above sets how dark.
 - **The Moon** gives about **0.16 lux** (about 7e-6 U). Its radius is 0.03 rad, larger than life, until its orbit sets the size.
