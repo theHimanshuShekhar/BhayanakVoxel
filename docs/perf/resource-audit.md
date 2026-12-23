@@ -1470,7 +1470,7 @@ by hand.
   cube root of the volume ratio from the clusters' bounding box; one limb mass at levels 6 to 7
   and the envelope at level 8 also claim the coarse Voxel holding their centre, so every tree
   keeps at least one Voxel at every level 0 to 8. The volume test checks every sampled tree at
-  levels 1 to 6 against level 0 (0.5 to 2 times) and each adjacent pair (0.6 to 1.6 times), and
+  levels 1 to 6 against level 0 (0.5 to 2 times) and each adjacent pair (0.67 to 1.5 times), and
   requires at least one Voxel a tree at levels 7 and 8 (one level-7 Voxel is 262 m³ and one level-8
   Voxel 2 097 m³, so those are presence floors rather than volume ratios). The conifer keeps stacked tiers as drooping whorls of branches
   with flat needle pads, a notch yaw and count (5 to 9) per tier and tree, a fine cone core and
@@ -1478,8 +1478,10 @@ by hand.
   denser (Conifer 1.35, Broadleaf 1.8, Jungle 2.7, Savanna 2.3), and when a Biome's weighted
   chances add to more than one the candidate is kept and the kind drawn in proportion.
 - **A forest region** (the test `a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks`:
-  a fixed 16 m square from 1 to 25 m above the ground in Temperate forest, test Planet): the
-  sampled leaf share is 12.0% (main 23.6%, inside the test's 8 to 15% band); the mixed bricks
+  a fixed 16 m square from 1 to 25 m above the ground in Temperate forest, test Planet). The
+  figures here are the limbs without the holes; "Crown limbs and holes" below has the final ones
+  and the test's band is now 4 to 10%. With the limbs alone the sampled leaf share was 12.0%
+  (main 23.6%); the mixed bricks
   rise from 7 533 to 22 031 at level 0 (2.9 times main, inside the test's bound of four times);
   the leaf-bearing bricks are 21 509 and the uniform leaf bricks 1 202. The generated brick
   coordinates are geometry and are not asserted as a plant bound; the reach tests
