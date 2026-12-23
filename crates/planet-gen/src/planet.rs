@@ -1930,6 +1930,17 @@ impl Planet {
             )
     }
 
+    /// Whether a box of `corners`, whose nearest point is `near` from the centre, is `reach` or
+    /// more above the highest ground, river and lake under it.
+    fn clears_ground_and_water(&self, corners: &[[f64; 3]], near: f64, reach: f64) -> bool {
+        let river = Near::build(&self.map, corners, 1.0);
+        let bounds = self.ground_range_water(corners, 1.0, river.as_ref());
+        // A lake's or a river's surface can sit above the ground under it, so the highest
+        // surface under the box is the higher of the ground and the water.
+        let highest = bounds.high.max(bounds.water);
+        near >= self.shape.sea + highest + reach + SLACK
+    }
+
     /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is air, for
     /// certain: it is wholly above the highest ground that its box is over (from the few texels of
     /// the world map that the box is over, as [`Planet::solid_below`] has it) and the surface of
@@ -1969,12 +1980,21 @@ impl Planet {
                     }
                 })
             });
-            let river = Near::build(&self.map, &corners, 1.0);
-            let bounds = self.ground_range_water(&corners, 1.0, river.as_ref());
-            // A lake's or a river's surface can sit above the ground under it, so the highest
-            // surface under the brick is the higher of the ground and the water.
-            let highest = bounds.high.max(bounds.water);
-            near >= self.shape.sea + highest + reach + SLACK
+            // A coarse brick is over thousands of channels' stretches, which are dear to find. Its
+            // highest ground is no lower for any of them (see [`rivers::too_wide_to_cut`]), so
+            // one that the ground alone already reaches into, by more than a Voxel of rounding,
+            // is not above it.
+            if rivers::too_wide_to_cut(&corners, f64::from(self.map.radius()))
+                && near
+                    < self.shape.sea
+                        + self.ground_range_water(&corners, 1.0, None).high
+                        + reach
+                        + SLACK
+                        - 1.0
+            {
+                return false;
+            }
+            self.clears_ground_and_water(&corners, near, reach)
         };
         // An added Formation (#297, #302) stands up to the reach of the kinds that the map allows
         // near the box, as a cluster does.
@@ -4090,6 +4110,63 @@ mod tests {
         assert!(
             proven > 100 && not > 100 && in_band > 100,
             "{proven} {not} {in_band}"
+        );
+    }
+
+    /// The wide boxes that are answered from the ground alone get the answer that looking for
+    /// their rivers and lakes gives.
+    #[test]
+    fn a_wide_box_the_ground_reaches_into_is_answered_without_its_rivers() {
+        let (mut short, mut clear, mut not) = (0, 0, 0);
+        for seed in [SEED, 1, 7] {
+            let planet = Planet::new(WorldMap::with_radius(seed, SIZE, TEST_RADIUS));
+            for direction in lines() {
+                let surface = planet.ground_height(direction).max(0.0);
+                for level in 10..=14 {
+                    let size = f64::from(BRICK_SIZE << level);
+                    for step in -8..=16 {
+                        let height = surface + f64::from(step) * size / 4.0;
+                        let coord = ancestor(
+                            along(direction, planet.sea_radius() + height).brick(),
+                            level,
+                        );
+                        let low = coord.0.map(|c| f64::from(c) * size);
+                        let high = low.map(|l| l + size);
+                        let (near, _) = radii_of_box(low, high);
+                        if near < planet.shape.sea || near >= f64::from(planet.shape.max) {
+                            continue;
+                        }
+                        for reach in [0.0, PLANT_UP_REACH] {
+                            let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+                                std::array::from_fn(|a| {
+                                    if i >> a & 1 == 0 {
+                                        low[a] - reach
+                                    } else {
+                                        high[a] + reach
+                                    }
+                                })
+                            });
+                            let plain = planet.clears_ground_and_water(&corners, near, reach);
+                            let ground = planet.ground_range_water(&corners, 1.0, None).high;
+                            if rivers::too_wide_to_cut(&corners, f64::from(planet.map.radius()))
+                                && near < planet.shape.sea + ground + reach + SLACK - 1.0
+                            {
+                                short += 1;
+                                assert!(!plain, "seed {seed} level {level} {coord:?} {reach}");
+                            }
+                            if plain {
+                                clear += 1;
+                            } else {
+                                not += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            short > 100 && clear > 100 && not > short,
+            "{short} {clear} {not}"
         );
     }
 

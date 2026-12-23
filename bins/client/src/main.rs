@@ -847,6 +847,7 @@ fn generate_ground(
     // above them takes the canopy's tint): the Voxels of the levels below are the same on every
     // machine. The ground cover's share of candidates is the machine's too (#273): a small one has
     // a thinner cover, a subset of the full one's clumps.
+    let making = Instant::now();
     let mut planet = Planet::new(map)
         .with_water_reach(reach_metres(water))
         .with_plant_levels(Planet::plant_levels_for(&machine::profile()))
@@ -854,8 +855,13 @@ fn generate_ground(
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }
+    // The Spawn is the world map's: it was searched for when the map was built.
     let ground = planet.spawn();
     let facing = planet.spawn_facing();
+    eprintln!(
+        "Planet made (Formations' allowance, Spawn) in {:.2?}",
+        making.elapsed()
+    );
     let started = Instant::now();
     let store = planet.crust_around(ground, reach, levels - 1);
     eprintln!(
@@ -869,8 +875,10 @@ fn generate_ground(
     // give; copying it is quicker. The server draws nothing, so it has no pyramid (an Edit there
     // would remake its coarse bricks for nothing, on the simulation thread), and it reads the
     // Planet itself beyond the ring, which the character cannot leave.
+    let copying = Instant::now();
     let mut server_store = store.clone();
     server_store.build_lod(0);
+    eprintln!("server store copied in {:.2?}", copying.elapsed());
     Ground {
         planet,
         store,
@@ -964,11 +972,13 @@ fn load(
         ground,
         took: ring_took,
     } = generate_ground(map, reach, RING_LEVELS, extra, water);
+    let reserving = Instant::now();
     let bands = Bands::standard(f64::from(default_bias()));
     let room = room_for(bands);
     store.reserve(&room.held);
     store.reserve_resident(room.resident);
     store.set_budget(budget_for(bands));
+    eprintln!("store's tables reserved in {:.2?}", reserving.elapsed());
     let guarded = Instant::now();
     // The Guard is made in two parts (#220): the cells that a camera within `GUARD_REACH` of the
     // Spawn could see, which the window waits for, and the rest, which the loader makes while
@@ -2756,6 +2766,41 @@ mod tests {
     use brick_store::VoxelCoord;
 
     use super::*;
+
+    /// A load-only driver for time to control (#480): the client's [`load`] on the pinned seed's
+    /// full-size map, with the machine's profile (`BHAYANAK_PROFILE`), printing each step and
+    /// hashes of what was made, so that two builds can be compared step for step and seen to make
+    /// the same. `BHAYANAK_PROFILE=low-end cargo test --release -p client --bin client --
+    /// --ignored --nocapture a_full_size_load_reports`
+    #[test]
+    #[ignore = "reads the full-size world map: a profile, not a test"]
+    fn a_full_size_load_reports_its_steps_and_hashes() {
+        machine::pin_to_profile();
+        let (map, _) = world_map();
+        let began = Instant::now();
+        let loaded = load(map, SPAWN_REACH, None, bench_tier()).expect("the Planet loads");
+        let took = began.elapsed();
+        let bits = |p: [f64; 3]| p.map(f64::to_bits);
+        eprintln!(
+            "LOAD {:.2} s (ring {:.2}, Guard {:.2}) on {} threads",
+            took.as_secs_f64(),
+            loaded.ring_took.as_secs_f64(),
+            loaded.guard_took.as_secs_f64(),
+            machine::threads()
+        );
+        eprintln!(
+            "HASHES spawn {:x?} camera {:x?} store {:016x} water {:016x} server {:016x} scene {:?} guard {:?}",
+            bits(loaded.ground),
+            bits(loaded.camera.position),
+            loaded.store.content_hash(),
+            loaded.store.water_hash(),
+            loaded.server_store.content_hash(),
+            (0..RING_LEVELS)
+                .map(|l| loaded.scene.level_bricks(l))
+                .collect::<Vec<_>>(),
+            loaded.guard_cells
+        );
+    }
 
     #[test]
     fn the_seed_and_radius_flags_parse_and_resolve_and_the_launch_draws_both_randomly() {

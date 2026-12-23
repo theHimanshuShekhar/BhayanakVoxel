@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use super::stand::{self, cross, dot, minus};
-use super::{Context, Effect, Ground, Kind, LEANING_CLIFFS, Lattice, Shape, cached};
+use super::{AllowedBy, Context, Effect, Ground, Kind, LEANING_CLIFFS, Lattice, Shape, cached};
 use crate::caves::Dice;
 use crate::world_map::{Texel, WorldMap};
 use crate::{Corners, distance, value_noise};
@@ -147,16 +147,22 @@ fn cliff_rule(ground: &Ground<'_>, _: &'static str) -> f64 {
 /// The kind of leaning cliffs.
 pub struct LeaningCliffs {
     rule: Rule,
+    /// What the rule reads of the Biome rows ([`Kind::allowed_by`]).
+    allowed_by: AllowedBy,
 }
 
 impl LeaningCliffs {
     pub fn new() -> LeaningCliffs {
-        LeaningCliffs { rule: cliff_rule }
+        LeaningCliffs {
+            rule: cliff_rule,
+            allowed_by: AllowedBy::OwnRowSteep,
+        }
     }
 
     /// This kind with its own allowance, which the tests put it where they want it with.
     pub fn with_rule(mut self, rule: Rule) -> LeaningCliffs {
         self.rule = rule;
+        self.allowed_by = AllowedBy::Anywhere;
         self
     }
 
@@ -261,6 +267,10 @@ impl Kind for LeaningCliffs {
 
     fn may_allow(&self, texel: &Texel) -> bool {
         texel.elevation >= 0
+    }
+
+    fn allowed_by(&self) -> AllowedBy {
+        self.allowed_by
     }
 
     fn near(

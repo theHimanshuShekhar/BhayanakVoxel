@@ -1632,8 +1632,14 @@ impl WorldMap {
         let (i, j) = (i as i32, j as i32);
         (-1..=1)
             .flat_map(|dj| (-1..=1).map(move |di| (di, dj)))
-            .map(|(di, dj)| crate::distance(self.slope_beyond(face, i + di, j + dj)))
+            .map(|(di, dj)| self.steepness_beyond(face, i + di, j + dj))
             .fold(0.0, f64::max)
+    }
+
+    /// The steepness at texel `(i, j)` of `face`, where either may be one beyond the face's edge:
+    /// one of the nine that [`WorldMap::steepest_near`] takes the greatest of.
+    pub(crate) fn steepness_beyond(&self, face: usize, i: i32, j: i32) -> f64 {
+        crate::distance(self.slope_beyond(face, i, j))
     }
 
     /// The slope of the ground at texel `(i, j)` of `face` as [`WorldMap::fields_beyond`] reads the
@@ -2295,6 +2301,21 @@ impl WorldMap {
             let (f, a, b) = split(self.size, n as usize);
             (f, a, b)
         })
+    }
+
+    /// Whether `is` holds for one of the eight texels round `(face, i, j)`
+    /// ([`WorldMap::neighbour8`], the eight found once).
+    pub(crate) fn any_neighbour(
+        &self,
+        face: usize,
+        i: u32,
+        j: u32,
+        is: impl Fn(&Texel) -> bool,
+    ) -> bool {
+        assert!(face < 6 && i < self.size && j < self.size);
+        (grid::Grid::new(self.size).neighbours(join(self.size, face, i, j)))
+            .into_iter()
+            .any(|n| n != grid::NONE && is(&self.texels.get(n as usize)))
     }
 
     /// The share of the Planet's area that texel `(i, j)` of any face covers, in `[0, 1]`: the

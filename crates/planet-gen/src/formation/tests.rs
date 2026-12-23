@@ -423,3 +423,65 @@ fn a_cube_looked_up_by_its_hint_is_the_one_the_search_finds() {
     );
     assert!(shared > 1_000, "{shared} asks met another cube's hint");
 }
+
+/// The plain scan ([`texel_allows`], every texel asked for its allowance) says of every texel what
+/// the bits made in one pass with the Biome rows asked first say (#417): of the standing kinds and
+/// of kinds with another rule, over several maps and at any thread count.
+#[test]
+fn the_allowed_bits_are_what_each_texels_allowance_says() {
+    fn everywhere(_: &Ground<'_>, _: &'static str) -> f64 {
+        1.0
+    }
+    let mut kinds = standing_kinds();
+    kinds.retain(|k| k.effect() == Effect::Add);
+    // With a rule of their own they are asked of every texel, whatever its row says.
+    kinds.push(Arc::new(spire::Spires::land().with_rule(everywhere)));
+    kinds.push(Arc::new(cliff::LeaningCliffs::new().with_rule(everywhere)));
+    let kinds: Vec<&dyn Kind> = kinds.iter().map(|k| k.as_ref()).collect();
+    let mut counts = vec![0; kinds.len()];
+    for seed in [1, 7, 0xB4A7_A9AC] {
+        let map = WorldMap::with_radius(seed, 192, 2_000_000);
+        let size = map.size();
+        let want: Vec<Vec<bool>> = (kinds.iter())
+            .map(|&kind| {
+                (0..6)
+                    .flat_map(|face| (0..size).map(move |j| (face, j)))
+                    .flat_map(|(face, j)| (0..size).map(move |i| (face, i, j)))
+                    .map(|(face, i, j)| texel_allows(kind, &map, face, i, j))
+                    .collect()
+            })
+            .collect();
+        for threads in [1, 4, machine::threads()] {
+            let made = Allowed::of_each(&kinds, &map, threads);
+            assert_eq!(made.len(), kinds.len());
+            for ((allowed, want), count) in made.iter().zip(&want).zip(&mut counts) {
+                let got: Vec<bool> = (0..6)
+                    .flat_map(|face| (0..size).map(move |j| (face, j)))
+                    .flat_map(|(face, j)| (0..size).map(move |i| (face, i, j)))
+                    .map(|(face, i, j)| allowed.get(face, i, j))
+                    .collect();
+                assert!(got == *want, "seed {seed}, {threads} threads");
+                assert!(allowed.made());
+                assert_eq!(allowed.anywhere(), want.contains(&true));
+                *count += allowed.count();
+            }
+        }
+    }
+    // Kinds that a row lists are allowed somewhere, and so are the two with their own rule.
+    let [
+        _,
+        stacks,
+        arches,
+        cliffs,
+        spires_everywhere,
+        cliffs_everywhere,
+    ] = counts[..]
+    else {
+        panic!("six kinds: {counts:?}");
+    };
+    assert!(
+        stacks > 0 && arches > 0 && cliffs > 0 && spires_everywhere > 0,
+        "{counts:?}"
+    );
+    assert!(cliffs_everywhere > cliffs, "{counts:?}");
+}

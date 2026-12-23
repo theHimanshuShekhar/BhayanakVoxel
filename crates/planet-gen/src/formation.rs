@@ -377,6 +377,12 @@ pub trait Kind: Send + Sync {
         true
     }
 
+    /// Where [`Kind::allowance`] can be over zero by the Biome rows, which spares the map's scan
+    /// ([`Allowed`]) the call elsewhere. The default is anywhere.
+    fn allowed_by(&self) -> AllowedBy {
+        AllowedBy::Anywhere
+    }
+
     /// Whether a shape of the kind can be seen at a level whose Voxels are `size` of a Voxel apart
     /// (a brick's [`Samples::size`]): the thickened kinds that stand up at most 4 of those Voxels
     /// are lost at the level, and the cliffs and fins where a Voxel's volume is over the biggest
@@ -558,6 +564,112 @@ struct Entry {
     allowed: Allowed,
 }
 
+/// Which texels a [`Kind`] can be allowed on, by their Biome rows ([`Kind::allowed_by`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllowedBy {
+    /// Any texel (that [`Kind::may_allow`] does not refuse).
+    Anywhere,
+    /// Only a texel whose own Biome row gives the kind a density over 0.
+    OwnRow,
+    /// Only a texel with such a row in one of its eight neighbours.
+    NeighbourRow,
+    /// Exactly the texels whose own Biome row does so and that are steep, or have a steep
+    /// neighbour ([`WorldMap::steepest_near`] of at least [`cliff::STEEP`]): the whole of the
+    /// allowance of the leaning cliffs. The scan answers it itself ([`Steep`]), so that each
+    /// texel's steepness is worked out once and not for each of the nine texels beside it.
+    OwnRowSteep,
+}
+
+/// The rows of texels a piece of the map's scan ([`Allowed::of_each`]).
+const SCAN_ROWS: u32 = 16;
+
+/// Which texels about a piece of the map's scan are steep, each worked out when first asked and
+/// kept: the piece's rows of one face and one more on each side, a texel past each edge.
+struct Steep<'a> {
+    map: &'a WorldMap,
+    face: usize,
+    /// The first row of the piece.
+    first: i32,
+    width: usize,
+    known: Vec<Option<bool>>,
+}
+
+impl<'a> Steep<'a> {
+    fn new(map: &'a WorldMap, face: usize, first: u32) -> Steep<'a> {
+        let width = map.size() as usize + 2;
+        Steep {
+            map,
+            face,
+            first: first as i32,
+            width,
+            known: vec![None; width * (SCAN_ROWS as usize + 2)],
+        }
+    }
+
+    /// Whether the texel `(i, j)` of the piece, or one of the eight around it, is steep.
+    fn near(&mut self, i: u32, j: u32) -> bool {
+        let (i, j) = (i as i32, j as i32);
+        (-1..=1).any(|dj| (-1..=1).any(|di| self.at(i + di, j + dj)))
+    }
+
+    fn at(&mut self, i: i32, j: i32) -> bool {
+        let at = (j - self.first + 1) as usize * self.width + (i + 1) as usize;
+        let (map, face) = (self.map, self.face);
+        *self.known[at].get_or_insert_with(|| map.steepness_beyond(face, i, j) >= cliff::STEEP)
+    }
+}
+
+/// One added kind in the map's scan for its allowed texels ([`Allowed::of_each`]).
+struct Scan<'a> {
+    kind: &'a dyn Kind,
+    by: AllowedBy,
+    /// Whether each Biome's row gives the kind a density over 0, by the Biome's id.
+    listed: [bool; 256],
+}
+
+impl<'a> Scan<'a> {
+    fn new(kind: &'a dyn Kind) -> Scan<'a> {
+        let table = biomes::table();
+        let mut listed = [false; 256];
+        for id in table.ids() {
+            listed[usize::from(id.0)] = (table.get(id).formations.iter())
+                .find(|a| a.kind == kind.name())
+                .is_some_and(|a| a.density > 0.0);
+        }
+        Scan {
+            kind,
+            by: kind.allowed_by(),
+            listed,
+        }
+    }
+
+    /// Whether any texel of any map could allow the kind: not if it asks for a Biome row and no
+    /// row lists it.
+    fn possible(&self) -> bool {
+        self.by == AllowedBy::Anywhere || self.listed.contains(&true)
+    }
+
+    /// Whether the texel `(face, i, j)`, which is `texel`, allows the kind: [`texel_allows`],
+    /// with the Biome rows asked first.
+    fn allows(&self, steep: &mut Steep, texel: &Texel, i: u32, j: u32) -> bool {
+        let (map, face) = (steep.map, steep.face);
+        let listed = |t: &Texel| self.listed[usize::from(t.biome.0)];
+        let asked = || {
+            self.kind
+                .allowance(&Ground::at_texel(map, self.kind.name(), face, i, j))
+                > 0.0
+        };
+        let may = || self.kind.may_allow(texel);
+        // The row is asked first where the kind has to be in it: it is the cheaper question.
+        match self.by {
+            AllowedBy::Anywhere => may() && asked(),
+            AllowedBy::OwnRow => listed(texel) && may() && asked(),
+            AllowedBy::NeighbourRow => may() && map.any_neighbour(face, i, j, listed) && asked(),
+            AllowedBy::OwnRowSteep => listed(texel) && may() && steep.near(i, j),
+        }
+    }
+}
+
 /// Which texels of the map allow a kind: a bit a texel, made once when the Planet's Formations are
 /// made, so that a brick's question "is the kind allowed within reach of this box" is a few reads of
 /// bits and not of the map, whatever the kind's allowance costs to work out (the leaning cliffs read
@@ -573,28 +685,64 @@ pub struct Allowed {
 }
 
 impl Allowed {
-    /// The texels of `map` that allow `kind`: the map read once, a row of texels a piece on all the
-    /// threads (ADR 0003: bits, so the same at any thread count).
-    fn of(kind: &dyn Kind, map: &WorldMap) -> Allowed {
+    /// The texels of `map` that allow each of `kinds`: the map read once for all of them,
+    /// [`SCAN_ROWS`] rows of texels a piece on `threads` threads (ADR 0003: bits, so the same at
+    /// any thread count).
+    /// Each texel was read and decoded once for each kind, which was 4 s of the load on the
+    /// low-end profile (#417).
+    fn of_each(kinds: &[&dyn Kind], map: &WorldMap, threads: usize) -> Vec<Allowed> {
         let size = map.size();
         let words = (size as usize).div_ceil(64);
-        let rows = machine::par_pieces(6 * size as usize, machine::threads(), |row| {
-            let (face, j) = (row / size as usize, (row % size as usize) as u32);
-            let mut mine = vec![0u64; words];
-            for i in 0..size {
-                if texel_allows(kind, map, face, i, j) {
-                    mine[i as usize / 64] |= 1 << (i % 64);
+        let texel_rows = 6 * size as usize;
+        let scans: Vec<Scan> = kinds.iter().map(|&kind| Scan::new(kind)).collect();
+        // A kind that no Biome row can allow is not looked for.
+        let looked: Vec<&Scan> = scans.iter().filter(|s| s.possible()).collect();
+        let per_face = size.div_ceil(SCAN_ROWS) as usize;
+        let pieces = if looked.is_empty() {
+            Vec::new()
+        } else {
+            machine::par_pieces(6 * per_face, threads, |piece| {
+                let face = piece / per_face;
+                let first = (piece % per_face) as u32 * SCAN_ROWS;
+                let last = (first + SCAN_ROWS).min(size);
+                let mut steep = Steep::new(map, face, first);
+                // Each row's words for each looked-for kind, one after the other.
+                let mut mine = vec![0u64; words * looked.len() * (last - first) as usize];
+                for (j, row) in (first..last).zip(mine.chunks_exact_mut(words * looked.len())) {
+                    for i in 0..size {
+                        let texel = map.texel(face, i, j);
+                        for (n, scan) in looked.iter().enumerate() {
+                            if scan.allows(&mut steep, &texel, i, j) {
+                                row[n * words + i as usize / 64] |= 1 << (i % 64);
+                            }
+                        }
+                    }
                 }
-            }
-            mine
-        });
-        let any = rows.iter().any(|r| r.iter().any(|&w| w != 0));
-        Allowed {
-            size,
-            bits: Arc::new(rows.concat()),
-            words,
-            any,
-        }
+                mine
+            })
+        };
+        // The pieces are in the order of the rows.
+        let rows = pieces.concat();
+        let mut next = 0;
+        (scans.iter())
+            .map(|scan| {
+                let mut bits = vec![0u64; words * texel_rows];
+                if scan.possible() {
+                    let of_rows = rows.chunks_exact(words * looked.len());
+                    for (into, row) in bits.chunks_exact_mut(words).zip(of_rows) {
+                        into.copy_from_slice(&row[next * words..][..words]);
+                    }
+                    next += 1;
+                }
+                let any = bits.iter().any(|&w| w != 0);
+                Allowed {
+                    size,
+                    bits: Arc::new(bits),
+                    words,
+                    any,
+                }
+            })
+            .collect()
     }
 
     /// No texel: for a kind that carves, which asks its own cubes.
@@ -708,17 +856,22 @@ pub struct Formations {
 }
 
 impl Formations {
-    /// The Formations of a Planet of `map` with `kinds`, the first of which is the caves' tubes. For
-    /// each added kind the map is read once, to see whether any texel allows it; a carving kind that
+    /// The Formations of a Planet of `map` with `kinds`, the first of which is the caves' tubes.
+    /// The map is read once, to see which texels allow each added kind; a carving kind that
     /// cuts an added kind's shapes (`Kind::allowed_as`) shares that kind's bits.
     pub fn new(map: &WorldMap, kinds: Vec<Arc<dyn Kind>>) -> Formations {
+        let added: Vec<&dyn Kind> = (kinds.iter())
+            .filter(|k| k.effect() != Effect::Carve)
+            .map(|k| k.as_ref())
+            .collect();
+        let mut scanned = Allowed::of_each(&added, map, machine::threads()).into_iter();
         let mut entries: Vec<Entry> = kinds
             .into_iter()
             .map(|kind| Entry {
                 allowed: if kind.effect() == Effect::Carve {
                     Allowed::none(map)
                 } else {
-                    Allowed::of(kind.as_ref(), map)
+                    scanned.next().expect("one for each added kind")
                 },
                 kind,
             })

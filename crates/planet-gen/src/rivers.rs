@@ -178,6 +178,31 @@ fn core_end(hw_e: f64, rise: f64) -> f64 {
     hw_e * 1.5 + 2.0 + rise * 0.6
 }
 
+/// Whether the box of `corners`, on a planet of radius `planet` Voxels, is so wide that no river
+/// or lake can bring down the upper bound of its ground: then [`Near::bounds`]'s `high` is not
+/// below the `high` without any, but for the rounding of metres and back, and a box that the
+/// ground without rivers already reaches into can be answered without looking for them.
+///
+/// The proof is in [`Near::bounds_moved`], with `rho` the hull's radius: the far end of the
+/// distance to a channel is `s_hi >= rho` metres. Every channel's fade is out by [`REACH`], so for
+/// `rho > REACH` the least fade `fade_lo` is 0 for all of them: the damped detail's top is at
+/// least the detail's, nothing is carved from it, no channel holds the whole hull in its core
+/// (`s_hi <= 60`) to cap it, and the lips and lakes only raise it. A warped [`Near`] takes the
+/// `rho` of the warped box instead, whose cone holds the direction of every point of this one, so
+/// it is at least half of this one's: hence the margin, [`WIDE`] being over ten times [`REACH`]'s
+/// half.
+pub(crate) fn too_wide_to_cut(corners: &[[f64; 3]], planet: f64) -> bool {
+    let centre = norm(corners.iter().fold([0.0; 3], |sum, &c| add(sum, norm(c))));
+    let rho = corners
+        .iter()
+        .map(|&c| chord(norm(c), centre))
+        .fold(0.0, f64::max);
+    rho * planet / VPM > WIDE
+}
+
+/// The radius over which a box is [too wide to cut](too_wide_to_cut), in metres.
+const WIDE: f64 = 1000.0;
+
 /// The outer reach of a channel's fade: 2.5 half-widths and 30 m, and 0.4 m wider for each metre
 /// of `rise` so that the fade too stays under a slope of about 5.
 fn fade_outer(hw_e: f64, rise: f64) -> f64 {
