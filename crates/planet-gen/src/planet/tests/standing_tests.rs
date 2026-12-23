@@ -902,8 +902,7 @@ fn assert_volume_agrees(level: usize, size: f64, truth: f64, seen: f64, what: &s
 #[test]
 fn the_tallest_and_the_longest_slabs_keep_their_volume_to_the_last_level_they_are_asked_for() {
     // A leaning cliff at 4 Voxels across or more agrees with the finest level, and below that in
-    // volume within 1.5x, until it is a few Voxels of volume: `seen_at` is the volume of the
-    // biggest slab, so that the big ones do not vanish at level 10 (the review of #302).
+    // volume within 1.5x, up to the last level it is asked at.
     let all = slabs();
     let tall = all
         .iter()
@@ -956,8 +955,9 @@ fn the_tallest_and_the_longest_slabs_keep_their_volume_to_the_last_level_they_ar
             m(s.height)
         );
     }
-    // The levels where a slab is asked for go up to the biggest one's volume: 10 and not 7.
-    assert_eq!(last_level, 10);
+    // A slab is asked for up to level 9: from level 10 a Voxel is thicker than it (the user's
+    // decision of 2026-12-23).
+    assert_eq!(last_level, 9);
 }
 
 #[test]
@@ -1466,7 +1466,11 @@ fn standing_hash(threads: usize) -> u64 {
             })
         })
         .collect();
-    let planet = standing_planet();
+    bricks_hash(standing_planet(), &coords, threads)
+}
+
+/// The hash of the bricks of `planet` at `coords`, made by `threads` threads, in their order.
+fn bricks_hash(planet: &Planet, coords: &[(usize, BrickCoord)], threads: usize) -> u64 {
     let hashes = machine::par_pieces(coords.len(), threads, |k| {
         let (level, coord) = coords[k];
         let brick = planet.terrain(level, coord);
@@ -1488,6 +1492,74 @@ fn the_standing_kinds_bricks_are_the_same_at_1_4_and_all_threads() {
     let one = standing_hash(1);
     assert_eq!(one, standing_hash(4));
     assert_eq!(one, standing_hash(machine::threads().max(16)));
+}
+
+#[test]
+fn from_level_10_a_brick_has_no_slab_and_its_bounds_still_hold_the_slabs_under_it() {
+    let planet = Planet::from_shared_map(planet().shared_map())
+        .without_plants()
+        .with_formations(vec![Arc::new(
+            LeaningCliffs::new().with_rule(on_steep_land),
+        )]);
+    let volume = |s: &Slab| s.height * s.half_length * s.half_thick;
+    let mut biggest = slabs().clone();
+    biggest.sort_by(|a, b| volume(b).total_cmp(&volume(a)));
+    // The bricks of levels 9 to 11 that hold a Voxel of level 0 that only a slab makes solid.
+    let mut coords: Vec<(usize, BrickCoord)> = Vec::new();
+    for (n, s) in biggest.iter().take(60).enumerate() {
+        let middle = std::array::from_fn(|k| s.anchor[k] + s.up[k] * s.height / 2.0);
+        let inside = points_in(middle, 0.6 * s.height, 400, 0x10 + n as u64)
+            .into_iter()
+            .map(|p| p.map(|c| c.floor() + 0.5))
+            .filter(|&p| {
+                s.covers(seed(), p, 0.0, &mut None) && base().terrain_sized(p, 1.0).is_none()
+            })
+            .take(8);
+        for p in inside {
+            for level in 9..=11usize {
+                let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+                let coord = BrickCoord(p.map(|c| (c / width).floor() as i32));
+                // Whatever its content holds, the loader goes down to the slab.
+                assert!(!planet.air_below(level, coord), "level {level} {coord:?}");
+                if !coords.contains(&(level, coord)) {
+                    coords.push((level, coord));
+                }
+            }
+        }
+    }
+    // The Voxels of each level that are sampled in a slab and are air without it.
+    let mut in_a_slab = [0usize; 3];
+    for &(level, coord) in &coords {
+        let brick = planet.terrain(level, coord);
+        let bare = base().terrain(level, coord);
+        let samples = Samples::new(level, coord);
+        for i in 0..512usize {
+            let local = [(i & 7) as u8, (i >> 3 & 7) as u8, (i >> 6) as u8];
+            let p = samples.at(local);
+            let slab = biggest.iter().any(|s| s.covers(seed(), p, 0.0, &mut None));
+            if slab && bare.get(local).is_none() {
+                in_a_slab[level - 9] += 1;
+                assert_eq!(brick.get(local).is_some(), level == 9, "{level} {coord:?}");
+            }
+            if level >= 10 {
+                assert_eq!(brick.get(local), bare.get(local), "{level} {coord:?}");
+            }
+        }
+        if !brick.is_air() {
+            assert!(!planet.air_below(level, coord), "level {level} {coord:?}");
+        }
+        if planet.solid_below(level, coord) {
+            assert_eq!(brick.solid_mask(), [u64::MAX; 8], "level {level} {coord:?}");
+        }
+    }
+    // Levels 10 and 11 are not without one for lack of a sample in a slab.
+    assert!(in_a_slab[0] > 0 && in_a_slab[1] > 0, "{in_a_slab:?}");
+    let one = bricks_hash(&planet, &coords, 1);
+    assert_eq!(one, bricks_hash(&planet, &coords, 4));
+    assert_eq!(
+        one,
+        bricks_hash(&planet, &coords, machine::threads().max(16))
+    );
 }
 
 #[test]

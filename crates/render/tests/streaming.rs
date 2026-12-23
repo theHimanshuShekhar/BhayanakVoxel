@@ -382,7 +382,8 @@ fn compare(scene: &Scene, oracle: &Scene, camera: &Camera, label: &str, fresh: b
         // A standing Formation (#302) that the scene's brick is too coarse to have: a stand-in
         // coarser than the oracle's brick (a catch-up) has the Formations that are 4 Voxels of its
         // level across or more (thickened, or the 1.5x volume rule), and loses a smaller one, as it
-        // does a Plant's trunk; and a brick above level 10 has none (`Kind::seen_at`). Where the
+        // does a Plant's trunk; and a brick above level 10 has none, nor a leaning cliff one above
+        // level 9 (`Kind::seen_at`). Where the
         // oracle's Voxel is a Formation's, in a coarser brick of the scene, it is counted and the
         // caller bounds them; the levels' own rules are tested in `planet-gen` (`standing_tests`).
         if got.is_none() && oracle_level.is_some_and(|o| is_formation(want.voxel, o)) {

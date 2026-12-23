@@ -275,7 +275,8 @@ fn the_coarsest_bricks_are_the_pinned_ones() {
     assert_eq!(got, PINNED_COARSEST, "per site, levels 10 to 17");
 }
 
-/// Pinned from e4599baf, before the blocks.
+/// Pinned from e4599baf, before the blocks, but for the river's level 10: bricks of level 10 and up
+/// have no leaning cliffs since (8 of its bricks changed, 18 Voxels).
 const PINNED_COARSEST: [(&str, [u64; 8]); 5] = [
     (
         "ridged",
@@ -293,7 +294,7 @@ const PINNED_COARSEST: [(&str, [u64; 8]); 5] = [
     (
         "river",
         [
-            2159928764988096124,
+            4062373276090653807,
             13810797168550138886,
             18429346449345986056,
             8155547345956303672,
@@ -492,7 +493,8 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
     assert_eq!(got, PINNED_EVERYWHERE, "levels 0 to 13");
 }
 
-/// Pinned from 84b816cd.
+/// Pinned from 84b816cd, but for level 10: bricks of level 10 and up have no leaning cliffs since
+/// (14 of its bricks changed, 46 Voxels).
 const PINNED_EVERYWHERE: [u64; 14] = [
     3427890844444452394,
     15353926735526209850,
@@ -504,7 +506,7 @@ const PINNED_EVERYWHERE: [u64; 14] = [
     15151958444671756407,
     7244803003532841675,
     12639074829879129440,
-    1261990054866882298,
+    8927643378251895590,
     17646971438646005361,
     8832667662818680676,
     9282120113810181195,
