@@ -82,7 +82,7 @@ The Grade changes how the image is shown, never the light.
 
 | Time | The Grade | Status |
 | --- | --- | --- |
-| Always | Teal +0.10, gain 1.05, a shadow lift of 0.03 where daylight reaches, then a vignette. The lift is `v + 0.03 · (1 − v)⁴` in square-root space, faded out with the sky share, so an unlit cave stays black | Built |
+| Always | Teal +0.10, gain 1.05, a shadow lift of 0.03 where daylight reaches, then a vignette. The lift is `v + 0.03 · (1 − v)⁴` in square-root space, faded out with the sky share, so an unlit cave stays black, and with the camera's height, so from the top of the air up space is black | Built |
 | Noon | Neutral: whites stay white | Built |
 | Golden hour | Clearly warm, rock in shade too, and no brighter: white balance 0.98 / 1 / 0.95 and slope 1.175 / 0.99 / 0.81 (red, green, blue), fitted to the mock-up we picked. In full with the sun 0° to 10° up, gone above 30° and below −6°, and none in caves | Built |
 | Night | Violet in the sky, far haze and reflections; silver-blue, muted ground, scaled by the sun's elevation | Decided, not built yet ([The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490)) |

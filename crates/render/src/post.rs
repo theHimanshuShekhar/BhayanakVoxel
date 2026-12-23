@@ -156,6 +156,14 @@ pub const GRADE_VIGNETTE: f32 = 0.05;
 /// black (#486).
 pub const GRADE_LIFT: f32 = 0.03;
 
+/// How much of the shadow lift there is with the camera `height` metres above the ground, under
+/// air `top_height` metres high: all of it on the ground, none from the top of the air up, where
+/// nothing scatters light into the dark and space is black.
+pub fn lift_in_the_air(height: f32, top_height: f32) -> f32 {
+    let x = (height / top_height).clamp(0.0, 1.0);
+    1.0 - x * x * (3.0 - 2.0 * x)
+}
+
 // The Golden hour's values are this ticket's first choice and want approval by eye. They are all
 // here, and `post.wgsl`'s constants are kept to them by a test.
 /// The Golden hour's white balance: what the light in the camera is multiplied by.
@@ -323,6 +331,8 @@ pub(crate) struct CameraLight {
     /// How far the pixels may open the camera past the setting, in stops
     /// ([`camera_exposure::trim_up_stops`]).
     pub trim_up: f32,
+    /// How much of the shadow lift there is at the camera's height ([`lift_in_the_air`]).
+    pub lift: f32,
 }
 
 impl Default for CameraLight {
@@ -333,6 +343,7 @@ impl Default for CameraLight {
             night_level: 0.0,
             golden: 0.0,
             trim_up: camera_exposure::TRIM_UP_STOPS,
+            lift: 1.0,
         }
     }
 }
@@ -639,7 +650,7 @@ impl Post {
                     f32::from(matches!(exposure, Metering::Hold)),
                     self.light.trim_down(),
                 ],
-                sigmas: [sigmas[0], sigmas[1], sigmas[2], 0.0],
+                sigmas: [sigmas[0], sigmas[1], sigmas[2], self.light.lift],
                 counts: [
                     scratch.partial_count,
                     u32::from(view == Exposed::Reference),
@@ -784,6 +795,23 @@ impl Post {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shadow_lift_is_whole_on_the_ground_and_gone_where_the_air_ends() {
+        let top = 31_250.0;
+        assert_eq!(lift_in_the_air(-50.0, top), 1.0);
+        assert_eq!(lift_in_the_air(0.0, top), 1.0);
+        // The highest peaks keep all but a few hundredths of it.
+        assert!(lift_in_the_air(3_000.0, top) > 0.95);
+        assert_eq!(lift_in_the_air(top, top), 0.0);
+        assert_eq!(lift_in_the_air(80_000.0, top), 0.0);
+        let mut before = 1.0;
+        for step in 1..=100 {
+            let now = lift_in_the_air(top * step as f32 / 100.0, top);
+            assert!(now < before && before - now < 0.02, "{before} to {now}");
+            before = now;
+        }
+    }
 
     #[test]
     fn the_bloom_sigmas_are_the_prototypes_scaled_by_the_width_over_640() {

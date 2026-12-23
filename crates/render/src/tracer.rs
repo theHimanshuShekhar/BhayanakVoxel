@@ -3635,6 +3635,11 @@ impl Tracer {
                 0.0
             },
             trim_up: camera_exposure::trim_up_stops(elevation),
+            lift: if physical {
+                post::lift_in_the_air(view.camera_height as f32, air.top_height)
+            } else {
+                1.0
+            },
         }
     }
 

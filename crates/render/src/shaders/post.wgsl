@@ -28,7 +28,8 @@ struct Post {
     // the exposure is held as it is; how many stops the pixels may close the camera below the
     // light's setting.
     params: vec4<f32>,
-    // The three bloom blurs' standard deviations, in pixels of the bloom images; then unused.
+    // The three bloom blurs' standard deviations, in pixels of the bloom images; then how
+    // much of the shadow lift there is at the camera's height (post.rs `lift_in_the_air`).
     sigmas: vec4<f32>,
     // The number of partial sums (the workgroups of `exposure`); 1 if the exposure is metered on
     // 4 x 4 boxes of pixels (the Reference view's), 0 if on pixels; then two unused.
@@ -297,7 +298,7 @@ fn photon_gain(x: f32, k: f32) -> f32 {
 }
 
 // The Grade, in square-root space: the Golden hour's slope, the teal of skies and water, the gain,
-// and the shadow lift where daylight reaches. Linear display light in and out.
+// and the shadow lift where daylight and air reach. Linear display light in and out.
 fn grade(colour: vec3<f32>, golden: f32) -> vec3<f32> {
     var rgb = sqrt(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0)));
     rgb = min(rgb * mix(vec3<f32>(1.0), GOLDEN_SLOPE, golden), vec3<f32>(1.0));
@@ -307,7 +308,7 @@ fn grade(colour: vec3<f32>, golden: f32) -> vec3<f32> {
     }
     rgb = hsv_to_rgb(hsv);
     rgb = vec3<f32>(photon_gain(rgb.r, GAIN), photon_gain(rgb.g, GAIN), photon_gain(rgb.b, GAIN));
-    rgb += LIFT * daylight_weight() * pow(max(1.0 - rgb, vec3<f32>(0.0)), vec3<f32>(4.0));
+    rgb += LIFT * post.sigmas.w * daylight_weight() * pow(max(1.0 - rgb, vec3<f32>(0.0)), vec3<f32>(4.0));
     return clamp(rgb * rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
