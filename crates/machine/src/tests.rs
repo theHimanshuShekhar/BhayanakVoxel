@@ -68,7 +68,9 @@ fn the_resident_map_pages_budget_has_a_floor_and_a_ceiling() {
     assert_eq!(Profile::LOW_END.map_pages_budget(), 320 * MIB);
     assert_eq!(free(0).map_pages_budget(), MAP_PAGES_FLOOR);
     assert_eq!(free(GIB).map_pages_budget(), MAP_PAGES_FLOOR);
-    assert_eq!(free(24 * GIB).map_pages_budget(), 1536 * MIB);
+    // The whole of a 1.5 GiB map, from 15 GiB free.
+    assert_eq!(free(15 * GIB).map_pages_budget(), 1600 * MIB);
+    assert_eq!(free(24 * GIB).map_pages_budget(), 2752 * MIB);
     assert_eq!(free(128 * GIB).map_pages_budget(), MAP_PAGES_CEILING);
     assert_eq!(free(u64::MAX).map_pages_budget(), MAP_PAGES_CEILING);
 }

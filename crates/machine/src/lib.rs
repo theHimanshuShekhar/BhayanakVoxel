@@ -69,8 +69,11 @@ pub const SCENE_CEILING: u64 = 4 * GIB;
 pub const MAP_PAGES_FLOOR: u64 = 128 * MIB;
 /// The most: a map of 4 GiB, more than twice today's, stays whole on a machine with 64 GiB free.
 pub const MAP_PAGES_CEILING: u64 = 4 * GIB;
-/// The share of a profile's free memory that the mapped map's pages may take.
+/// The share of a profile's free memory, up to the low-end reference's, that the mapped map's pages
+/// may take.
 const MAP_PAGES_SHARE: u64 = 16;
+/// The share of the free memory over the low-end reference's that they may take besides.
+const MAP_PAGES_SPARE_SHARE: u64 = 8;
 
 impl Profile {
     /// The low-end machine that the game is sized to run on (the owner's, #264): a GTX 1650 or
@@ -144,12 +147,17 @@ impl Profile {
     }
 
     /// How many bytes of a memory-mapped world map may stay resident before the pages are given
-    /// back to the operating system (#417): a sixteenth of the free memory, between
-    /// [`MAP_PAGES_FLOOR`] (128 MiB) and [`MAP_PAGES_CEILING`] (4 GiB). The low-end reference
-    /// (5 GiB free) keeps 320 MiB; a machine with 24 GiB free or more keeps the whole of a
-    /// 1.5 GiB map and never gives any of it back.
+    /// back to the operating system (#417): a sixteenth of the free memory up to the low-end
+    /// reference's and an eighth of what is over it, between [`MAP_PAGES_FLOOR`] (128 MiB) and
+    /// [`MAP_PAGES_CEILING`] (4 GiB). The low-end reference (5 GiB free) keeps 320 MiB; a machine
+    /// with 15 GiB free or more keeps the whole of a 1.5 GiB map and never gives any of it back:
+    /// what is given back is faulted in again a page at a time by every thread that reads it, which
+    /// is dear on Windows.
     pub fn map_pages_budget(&self) -> u64 {
-        (self.memory / MAP_PAGES_SHARE).clamp(MAP_PAGES_FLOOR, MAP_PAGES_CEILING)
+        let tight = self.memory.min(Profile::LOW_END.memory);
+        let spare = self.memory - tight;
+        (tight / MAP_PAGES_SHARE + spare / MAP_PAGES_SPARE_SHARE)
+            .clamp(MAP_PAGES_FLOOR, MAP_PAGES_CEILING)
     }
 
     /// This profile in one line, for the log and the benchmark's notes.

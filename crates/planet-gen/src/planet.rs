@@ -491,8 +491,8 @@ impl Planet {
         let tubes: Arc<dyn Kind> = caves.clone();
         let formations = Formations::new(&map, std::iter::once(tubes).chain(kinds).collect());
         // The allowance scan read every texel of the map; the game reads only the pages near the
-        // player from here on (#417).
-        map.advise_dontneed();
+        // player from here on (#417). A machine with room for the whole map keeps it.
+        map.trim_pages(machine::profile().map_pages_budget());
         let mut shape = Shape::new(map.radius(), map.relief());
         // The highest ground widens by the greatest reach of a kind that is allowed anywhere.
         shape.max += formations.largest_reach().ceil() as i32;
@@ -521,7 +521,7 @@ impl Planet {
         let tubes: Arc<dyn Kind> = self.caves.clone();
         let all = std::iter::once(tubes).chain(kinds).collect();
         let formations = Formations::new(&self.map, all);
-        self.map.advise_dontneed();
+        self.map.trim_pages(machine::profile().map_pages_budget());
         self.shape = Shape::new(self.map.radius(), self.map.relief());
         self.shape.max += formations.largest_reach().ceil() as i32;
         self.formations = Arc::new(formations);

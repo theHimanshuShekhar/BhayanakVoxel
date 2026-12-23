@@ -431,8 +431,8 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     let (river, wet) = super::derived_water(size, radius, &|index| texels.get(index), threads);
     blocks.mark_rivers(&river, &|index| texels.get(index), threads);
     // Loading read the whole map once to check and bake it; the process will read only the pages
-    // near the player from here, so let the kernel drop them now on the low-end profile.
-    texels.advise_dontneed();
+    // near the player from here, so let the kernel drop them now on a machine without room for them.
+    texels.trim_to(machine::profile().map_pages_budget());
     Ok(WorldMap {
         uid: super::next_uid(),
         seed,

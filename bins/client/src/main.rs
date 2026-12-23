@@ -991,11 +991,6 @@ fn load(
         loader::GUARD_MARGIN,
     );
     let held = loader::hold_guard_cells(&mut store, &planet, GUARD_FIRST, &visible, &later);
-    // The Guard read the world map all over the Planet; from here the game reads it near the
-    // player, and the rest of the Guard's cells in the background (#417).
-    planet
-        .map()
-        .trim_pages(machine::profile().map_pages_budget());
     let guard_took = guarded.elapsed();
     eprintln!(
         "Guard (levels {GUARD_FIRST} to {}), the {} cells that could be seen from the Spawn of its {}: {held} bricks in {:.2?}; the rest are made in the background",
@@ -1059,6 +1054,12 @@ fn load(
         selected.elapsed(),
         scene.used_bytes() as f64 / (1024.0 * 1024.0)
     );
+    // The Guard and the selection read the world map all over the Planet; from here the game reads it
+    // near the player, and the rest of the Guard's cells in the background (#417). Not between the
+    // two: the selection would fault all of it in again.
+    planet
+        .map()
+        .trim_pages(machine::profile().map_pages_budget());
     eprintln!("planet ready after {:.1?}", started.elapsed());
     Ok(Loaded {
         store,

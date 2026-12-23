@@ -1420,13 +1420,6 @@ impl WorldMap {
         self.texels.get(index)
     }
 
-    /// Tells the operating system the mapped texels are not needed now (see
-    /// [`MapTexels::advise_dontneed`]): called after a whole-map scan (the Formations' allowance
-    /// bits) so that a low-end machine does not keep the map resident (#417). No-op for an owned map.
-    pub fn advise_dontneed(&self) {
-        self.texels.advise_dontneed();
-    }
-
     /// Gives the mapped texels' pages back if more than `budget` bytes of them are resident (see
     /// [`MapTexels::trim_to`]); whether it did.
     pub fn trim_pages(&self, budget: u64) -> bool {
