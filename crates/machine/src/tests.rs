@@ -651,3 +651,15 @@ fn with_cores_says_how_many_threads_the_machine_has_inside_it_and_puts_them_back
         (own, bulk, workers)
     );
 }
+
+#[test]
+fn the_workers_start_is_left_out_while_something_loads() {
+    set_worker_start(|| {});
+    assert!(worker_start().is_some());
+    let (one, two) = (loading(), loading());
+    assert!(worker_start().is_none());
+    drop(one);
+    assert!(worker_start().is_none(), "one load is still going on");
+    drop(two);
+    assert!(worker_start().is_some());
+}

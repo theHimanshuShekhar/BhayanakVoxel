@@ -1001,13 +1001,17 @@ fn load(
     );
     let guard_cells = (visible.len(), later.len());
     let selected = Instant::now();
+    // The player waits for this one: at the ordinary priority, as the ring and the Guard are made.
+    let loading = machine::loading();
     let mut scene = planet_scene(&store, camera.position, bands, planet.max_radius())?;
+    let scene_took = selected.elapsed();
     let cores = machine::threads();
     scene.reserve(room.nodes, room.waiting, room.stuck);
     // The horizon cap and the margins of ADR 0004, on from the start: the selection is only the
     // Guard and the spawn ring now, so looking at its bricks again is cheap.
     scene.set_horizon(&store, horizon(&planet))?;
     scene.set_margins(&store, margins());
+    drop(loading);
     let mut loader = Loader::new(
         store.source().expect("the ring's store has a source"),
         camera.position,
@@ -1049,7 +1053,7 @@ fn load(
     );
     let bricks: Vec<usize> = (0..RING_LEVELS).map(|l| scene.level_bricks(l)).collect();
     eprintln!(
-        "selected and packed {} bricks in {:.1?} (per level {bricks:?}, {:.1} MiB)",
+        "selected and packed {} bricks in {:.1?}, {scene_took:.1?} of it the scene (per level {bricks:?}, {:.1} MiB)",
         bricks.iter().sum::<usize>(),
         selected.elapsed(),
         scene.used_bytes() as f64 / (1024.0 * 1024.0)

@@ -705,9 +705,33 @@ pub fn set_worker_start(start: fn()) {
     let _ = WORKER_START.set(start);
 }
 
-/// What [`set_worker_start`] set, to be passed as the `start` of [`par_pieces_with`].
+/// What [`set_worker_start`] set, to be passed as the `start` of [`par_pieces_with`]; `None` while
+/// something is [`loading`].
 pub fn worker_start() -> Option<fn()> {
+    if LOADS.load(Ordering::Relaxed) > 0 {
+        return None;
+    }
     WORKER_START.get().copied()
+}
+
+/// How many [`Loading`]s there are.
+static LOADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Until it is dropped, [`worker_start`] gives nothing: the threads keep their ordinary priority.
+#[must_use]
+pub struct Loading(());
+
+/// Says that a load has begun, for which the player waits: there is no frame to keep out of the way
+/// of, so its threads are not to run below everything else on the machine (#417).
+pub fn loading() -> Loading {
+    LOADS.fetch_add(1, Ordering::Relaxed);
+    Loading(())
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        LOADS.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// `f` of each piece number in `0..pieces`, on up to `threads` threads, in piece order. The
