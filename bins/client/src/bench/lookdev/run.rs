@@ -81,7 +81,7 @@ const USAGE: &str = "usage: client lookdev --out DIR [--size WxH] [--spp N] [--c
 --day (#203): instead of the combinations, the world clock's sky at dawn, the golden hour, noon, dusk and night\n  \
 (Reference and settled Primary) at day 3 (late spring) and the Spawn of the Planet it runs on (the client's own, 36.3 degrees south), where the sun at\n  \
 the golden hour is today's hero light B, or at --date N (0 to 15 from the Spawn hemisphere's spring equinox) and\n  \
---latitude DEG (#339: with --day only), from the meadow, from orbit (the Zoom's far end) and in the cyan crystal cave.\n  \
+--latitude DEG (#339: with --day only), from the meadow, from orbit (the Zoom's far end) and in the cyan crystal cave, or from the shots --shot names.\n  \
 Look-dev pins the latitude for every shot (the sky of the shot is that of the latitude, whatever the Planet's) and fits\n  \
 the sky to a Spawn at that latitude, so a --latitude is a Planet whose Spawn is there\n  \
 (on lavapipe: client lookdev --out DIR --day --size 480x270 --spp 16)\n  \
@@ -722,7 +722,13 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     // `--shot`: only the shots with those names in them, in a short run too.
     let shots: Vec<usize> = shots
         .into_iter()
-        .filter(|&n| !options.day || options.short || DAY_SHOTS.contains(&SHOTS[n].name))
+        .filter(|&n| {
+            // The day sheet has its own shots, unless some are asked for by name.
+            !options.day
+                || options.short
+                || !options.only.is_empty()
+                || DAY_SHOTS.contains(&SHOTS[n].name)
+        })
         .filter(|&n| {
             options.only.is_empty()
                 || options
