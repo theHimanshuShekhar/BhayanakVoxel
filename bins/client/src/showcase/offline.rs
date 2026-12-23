@@ -773,10 +773,16 @@ mod tests {
     /// With the 40 km test Planet's air scaled to its radius (#397) the history reaches 9 on
     /// ubuntu-24.04's lavapipe; 12 leaves room for other drivers.
     const MOST_HISTORY_LSB: u8 = 12;
+    /// How many pixels of a frame may differ by more: one in a thousand. The upscaler drops a pixel's
+    /// history past a hard distance to its neighbours, so a pixel right at that distance (one on the
+    /// horizon, for a step of 1 in 255 next to it) can keep it in one run and lose it in the other
+    /// (#486: one pixel of 2304, by 21, on ubuntu-24.04's lavapipe).
+    const MOST_OVER: f32 = 0.001;
 
     /// A frame is a function of its place on the path, as near as the renderer's own history lets it
     /// be: the frames of the whole flight and the frames of a part of it (`--from`), a sample of it
-    /// (`--stride`) and of one with a warm pass first are within [`MOST_HISTORY_LSB`] of each other
+    /// (`--stride`) and of one with a warm pass first are within [`MOST_HISTORY_LSB`] of each other,
+    /// but for [`MOST_OVER`] of the pixels
     /// (the bands' depth for the speed and the exposure have no memory of the frames before; the
     /// radiance cache has), and the same flight twice is the same files, byte for byte.
     #[test]
@@ -827,9 +833,20 @@ mod tests {
                     .map(|(x, y)| u8::abs_diff(*x, *y))
                     .max()
                     .unwrap_or(0);
-                if worst > MOST_HISTORY_LSB {
+                // RGBA, a byte each.
+                let over = pa
+                    .chunks_exact(4)
+                    .zip(pb.chunks_exact(4))
+                    .filter(|(x, y)| {
+                        x.iter()
+                            .zip(*y)
+                            .any(|(x, y)| u8::abs_diff(*x, *y) > MOST_HISTORY_LSB)
+                    })
+                    .count();
+                if over as f32 > MOST_OVER * (pa.len() / 4) as f32 {
                     differ.push(format!(
-                        "frame {n} of {}: {differing} of {} values differ, by {worst} at most",
+                        "frame {n} of {}: {differing} of {} values differ, by {worst} at most, and \
+                         {over} pixels by more than {MOST_HISTORY_LSB}",
                         run.out.file_name().unwrap().to_string_lossy(),
                         pa.len()
                     ));

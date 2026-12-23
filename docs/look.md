@@ -66,7 +66,7 @@ These are computed from the coefficients and ignore the Planet's curvature.
   - `EV100 = log2(L_ref · 100 / 12.5) - 0.5`, at most 15.6
   - `exposure = 1 / (1.2 · 2^EV100)`
   - The look sheet had EV100 14.85 at noon, 11.85 at golden hour and 9.99 at dusk.
-- **Eye adaptation:** a trim measured from the picture moves it by at most **5 stops up and 2.5 down**, so a walk under the canopy opens up while open land keeps its setting. At 2.5 stops up, shade under trees stayed near black at noon. The trim aims the geometric mean luminance of the whole picture (every pixel, the sky too) at middle grey 0.18, and closes in on it with a time constant of 2.5 s.
+- **Eye adaptation:** a trim measured from the picture moves it by at most **5 stops up and 2.5 down** by day, so a walk under the canopy opens up while open land keeps its setting. At 2.5 stops up, shade under trees stayed near black at noon. Once the sun is down it opens by at most **3.5** (fading in as the sun sinks from 6° to 3°): with 5, dusk under dense trees was brighter than noon and night looked like the day's shade. The trim aims the geometric mean luminance of the whole picture (every pixel, the sky too) at middle grey 0.18, and closes in on it with a time constant of 2.5 s.
 - **The night limit:** the camera never opens past **EV100 −1**, and the trim cannot go past that.
 - **Caves and closed rooms:** 256 rays from the camera measure the share of the sky it sees (water and foliage count as sky). Under a quarter of the sky, the less it sees, the more its setting moves from daylight to the night limit. A cave therefore looks the same at noon and at midnight. Near lamps or lava it darkens as far as it needs to, beyond 2.5 stops if necessary. An unlit cave is black.
 
@@ -106,7 +106,7 @@ The Grade changes how the image is shown, never the light.
 
 **Decided, not built yet** ([The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490), after [Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)). No night has been rendered under the new light, so these are starting points to settle by eye.
 
-Until then `main` draws a **stopgap**, all of it in `night_stopgap.rs`: the Moon's light, disc and night sky floor from before, none of them physical; the camera counts the night's light 15 times over; and at full night the trim aims at 0.42 of middle grey, so night in open land is about as bright on screen as it was. Under dense trees it stays below that aim: the trim's +5-stop limit holds it, not the night limit.
+Until then `main` draws a **stopgap**, all of it in `night_stopgap.rs`: the Moon's light, disc and night sky floor from before, none of them physical; the camera counts the night's light 15 times over; and at full night the trim aims at 0.42 of middle grey, so night in open land is about as bright on screen as it was. Under dense trees it stays below that aim: the trim's +3.5-stop limit after sunset holds it, not the night limit.
 
 - **Dark but readable:** a violet sky over silver-blue ground. The night limit above sets how dark.
 - **The Moon** gives about **0.16 lux** (about 7e-6 U). Its radius is 0.03 rad, larger than life, until its orbit sets the size.

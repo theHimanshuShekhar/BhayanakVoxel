@@ -3616,6 +3616,7 @@ impl Tracer {
         let night_level = self.night.level;
         // A look with no atmosphere is lit in no physical unit: the pixels alone meter it.
         let physical = self.air().is_some();
+        let elevation = mu_s.clamp(-1.0, 1.0).asin().to_degrees();
         CameraLight {
             ev100: physical.then(|| {
                 camera_exposure::outdoor_ev100(&Outdoors {
@@ -3629,10 +3630,11 @@ impl Tracer {
             }),
             night_level,
             golden: if physical {
-                crate::post::golden_hour(mu_s.clamp(-1.0, 1.0).asin().to_degrees())
+                crate::post::golden_hour(elevation)
             } else {
                 0.0
             },
+            trim_up: camera_exposure::trim_up_stops(elevation),
         }
     }
 

@@ -2,8 +2,8 @@
 //!
 //! The setting comes from the sun's and the sky's light on level ground, not from the pixels:
 //! `L_ref = 0.18 (E_sun sin(elevation) + E_sky) / π`, `EV100 = log2(L_ref 100 / 12.5) - 0.5`.
-//! The pixels only trim it, up to [`TRIM_UP_STOPS`] up and [`TRIM_DOWN_STOPS`] down (`post.wgsl`, whose twin is
-//! [`exposure_window`]). Where the sky does not reach the camera, the setting moves to the night
+//! The pixels only trim it, up to [`trim_up_stops`] up and [`TRIM_DOWN_STOPS`] down (`post.wgsl`, whose
+//! twin is [`exposure_window`]). Where the sky does not reach the camera, the setting moves to the night
 //! limit by the share of the sky it sees ([`daylight_weight`]).
 //!
 //! The sky's light is a table over the sun's elevation and the air's haze, made once on the CPU
@@ -28,6 +28,12 @@ pub const EV100_CEILING: f32 = 15.6;
 /// How far the pixels may open the camera past the light's setting, in stops. Dense shade takes
 /// far more than daylight does: at 2.5 the floor under trees stayed near black at noon (#486).
 pub const TRIM_UP_STOPS: f32 = 5.0;
+/// The same once the sun is down. With the day's 5 stops, dusk under dense trees came out brighter
+/// than noon and night looked like the day's shade (#486, picked by eye).
+pub const TRIM_UP_NIGHT_STOPS: f32 = 3.5;
+/// The sun's elevations, in degrees, between which the one goes over to the other: the whole
+/// night's at the first, the whole day's at the second (the Golden hour of the look sheet).
+pub const TRIM_UP_FADE_DEGREES: [f32; 2] = [3.0, 6.0];
 /// How far the pixels may close the camera below the light's setting, in stops.
 pub const TRIM_DOWN_STOPS: f32 = 2.5;
 /// The share of the sky (`post.wgsl`'s probe) at which the camera counts itself fully outdoors.
@@ -111,15 +117,24 @@ pub fn daylight_weight(share: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-/// The stops the camera may be at, least and most, for the outdoor setting `day_stops` and the
-/// daylight's weight `daylight`. In the open it is from [`TRIM_DOWN_STOPS`] below the light's
-/// own setting to [`TRIM_UP_STOPS`] above it, and never past the night limit. With no sky it reaches from the ceiling to the night limit,
-/// whatever the hour: the pixels alone set it. `post.wgsl` has the same.
-pub fn exposure_window(day_stops: f32, daylight: f32) -> [f32; 2] {
+/// How far the pixels may open the camera past the light's setting with the sun
+/// `elevation_degrees` over the horizon, in stops.
+pub fn trim_up_stops(elevation_degrees: f32) -> f32 {
+    let [night, day] = TRIM_UP_FADE_DEGREES;
+    let x = ((elevation_degrees - night) / (day - night)).clamp(0.0, 1.0);
+    TRIM_UP_NIGHT_STOPS + (TRIM_UP_STOPS - TRIM_UP_NIGHT_STOPS) * x * x * (3.0 - 2.0 * x)
+}
+
+/// The stops the camera may be at, least and most, for the outdoor setting `day_stops`, the
+/// daylight's weight `daylight` and the hour's `trim_up` ([`trim_up_stops`]). In the open it is
+/// from [`TRIM_DOWN_STOPS`] below the light's own setting to `trim_up` above it, and never past
+/// the night limit. With no sky it reaches from the ceiling to the night limit, whatever the hour:
+/// the pixels alone set it. `post.wgsl` has the same.
+pub fn exposure_window(day_stops: f32, daylight: f32, trim_up: f32) -> [f32; 2] {
     let night = exposure_stops_for_ev100(NIGHT_LIMIT_EV100);
     let brightest = exposure_stops_for_ev100(EV100_CEILING);
     let mix = |a: f32, b: f32| a + (b - a) * daylight;
-    let upper = (mix(night, day_stops) + TRIM_UP_STOPS).min(night);
+    let upper = (mix(night, day_stops) + trim_up).min(night);
     let lower = mix(brightest, (day_stops - TRIM_DOWN_STOPS).min(night));
     [lower.min(upper), upper]
 }
@@ -521,8 +536,10 @@ mod tests {
         let limit = exposure_stops_for_ev100(NIGHT_LIMIT_EV100);
         for day in [-3.0, 0.0, 8.0, limit - 1.0, limit] {
             for daylight in [0.0, 0.3, 1.0] {
-                let [lower, upper] = exposure_window(day, daylight);
-                assert!(upper <= limit && lower <= upper, "{day} {daylight}");
+                for trim_up in [TRIM_UP_NIGHT_STOPS, TRIM_UP_STOPS] {
+                    let [lower, upper] = exposure_window(day, daylight, trim_up);
+                    assert!(upper <= limit && lower <= upper, "{day} {daylight}");
+                }
             }
         }
     }
@@ -531,22 +548,45 @@ mod tests {
     fn a_caves_setting_is_the_same_at_noon_and_at_midnight() {
         let noon = exposure_stops_for_ev100(clear_day_ev100(60.0));
         let midnight = exposure_stops_for_ev100(NIGHT_LIMIT_EV100);
-        assert_eq!(exposure_window(noon, 0.0), exposure_window(midnight, 0.0));
+        assert_eq!(
+            exposure_window(noon, 0.0, trim_up_stops(60.0)),
+            exposure_window(midnight, 0.0, trim_up_stops(-60.0))
+        );
         assert_eq!(daylight_weight(0.0), 0.0);
     }
 
     #[test]
     fn the_trim_outdoors_is_five_stops_up_and_two_and_a_half_down_and_a_lit_cave_goes_further() {
         let noon = exposure_stops_for_ev100(clear_day_ev100(60.0));
-        assert_eq!(exposure_window(noon, 1.0), [noon - 2.5, noon + 5.0]);
-        // At night the light's setting is at the night limit, so there is nothing to open: the
-        // wider trim does not change the night.
+        assert_eq!(
+            exposure_window(noon, 1.0, trim_up_stops(60.0)),
+            [noon - 2.5, noon + 5.0]
+        );
+        // With no Moon the light's setting is at the night limit, so there is nothing to open.
         let night = exposure_stops_for_ev100(NIGHT_LIMIT_EV100);
-        assert_eq!(exposure_window(night, 1.0), [night - 2.5, night]);
+        assert_eq!(
+            exposure_window(night, 1.0, trim_up_stops(-60.0)),
+            [night - 2.5, night]
+        );
         // Next to a lamp or lava in a cave the camera closes as far as the ceiling.
-        let [lower, _] = exposure_window(noon, 0.0);
+        let [lower, _] = exposure_window(noon, 0.0, trim_up_stops(60.0));
         assert!(lower < exposure_stops_for_ev100(NIGHT_LIMIT_EV100) - 2.5);
         assert_eq!(lower, exposure_stops_for_ev100(EV100_CEILING));
+    }
+
+    #[test]
+    fn the_camera_opens_less_once_the_sun_is_down_and_as_far_as_ever_from_the_golden_hour_up() {
+        for up in [6.0, 10.0, 60.0] {
+            assert_eq!(trim_up_stops(up), TRIM_UP_STOPS, "{up}");
+        }
+        for down in [3.0, 0.0, -2.0, -60.0] {
+            assert_eq!(trim_up_stops(down), TRIM_UP_NIGHT_STOPS, "{down}");
+        }
+        // Smooth and never backwards on the way.
+        let fade: Vec<f32> = (0..=70)
+            .map(|k| trim_up_stops(2.5 + k as f32 * 0.05))
+            .collect();
+        assert!(fade.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.05));
     }
 
     #[test]

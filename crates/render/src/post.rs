@@ -320,6 +320,9 @@ pub(crate) struct CameraLight {
     pub night_level: f32,
     /// How much of the Golden hour there is ([`golden_hour`]).
     pub golden: f32,
+    /// How far the pixels may open the camera past the setting, in stops
+    /// ([`camera_exposure::trim_up_stops`]).
+    pub trim_up: f32,
 }
 
 impl Default for CameraLight {
@@ -329,6 +332,7 @@ impl Default for CameraLight {
             ev100: Some(14.85),
             night_level: 0.0,
             golden: 0.0,
+            trim_up: camera_exposure::TRIM_UP_STOPS,
         }
     }
 }
@@ -358,7 +362,7 @@ impl CameraLight {
                 camera_exposure::exposure_stops_for_ev100(ev100),
                 camera_exposure::exposure_stops_for_ev100(camera_exposure::NIGHT_LIMIT_EV100),
                 camera_exposure::exposure_stops_for_ev100(camera_exposure::EV100_CEILING),
-                camera_exposure::TRIM_UP_STOPS,
+                self.trim_up,
             ],
             None => {
                 let [low, high] = METERED_ALONE_STOPS;
