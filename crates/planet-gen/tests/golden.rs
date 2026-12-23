@@ -318,9 +318,9 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (24, [314836, 603519, -420434], Air, 0x6ab05ef9aa8b9b25),
     // The other Biomes, the sky above the land, the ocean, a coast and a polar sea.
     (3, [-84701, -796789, 56688], Mixed, 0x3ac31aa5f62c301b),
-    (7, [-84701, -796789, 56688], Mixed, 0x4273f0afc3901110),
+    (7, [-84701, -796789, 56688], Mixed, 0xb5c282489d032a48),
     (3, [-457755, -343342, -565529], Solid, 0x40312cd046acb525),
-    (7, [-457755, -343342, -565529], Mixed, 0xac3006e2e4148b6a),
+    (7, [-457755, -343342, -565529], Mixed, 0xff769ee994434382),
     (4, [-611036, 102746, 506424], Mixed, 0xc93819135e1c5d30),
     (3, [314837, 603520, -420435], Mixed, 0x71ab22e420313f09),
     (5, [-704585, 367558, -91987], Mixed, 0xda5976fd34cc888d),
@@ -357,7 +357,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // The level 6 brick is over the river's wider skirt of generator 21 (#389, #334): its ground
     // and water at the junction changed, the level 3 brick did not.
     (3, [609260, -510791, -98871], Mixed, 0xde13561ae8b46459),
-    (6, [609260, -510791, -98871], Mixed, 0xa61f402e5b4fcb8b),
+    (6, [609260, -510791, -98871], Mixed, 0xd957c206516a9847),
     (3, [578665, -548821, -75548], Mixed, 0x6163fcba94590be3),
     (6, [578665, -548821, -75548], Mixed, 0xec41e4c523aa2e11),
 ];
@@ -683,7 +683,7 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 
 /// The hash of the Plants in each of the boxes above, and how many there are: the rules that place
 /// them (the lattice, the Biome's chances, the slope, the water), the dice that grow them and the
-/// floats under all of it, before they are in any brick. The limb round of #403 (generator 26)
+/// floats under all of it, before they are in any brick. The limb round of #403 (generator 24)
 /// changed every tree of the four crown kinds' shapes (3D golden-angle limbs and three habits,
 /// tip-only clusters carved on a 1 m lattice with bites, level-aware masses and envelopes, conifer
 /// whorls with per-tier notches, per-tree shades and scale, packed `Prim` coordinates), so these
@@ -691,12 +691,12 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// from print_plant_goldens); the cover voxels did not change, though `cover_hash` moved because
 /// it hashes the packed prims' bands and `f32` local coordinates.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (919, 0xcc4b7fe2a5817b48),
-    (598, 0xb73827f2ce93761b),
-    (155, 0x6006385881768ba2),
-    (345, 0x99488c1fe4f90833),
-    (48, 0x497a9914e30579a1),
-    (807, 0xd889eb70aebb9090),
+    (919, 0x972daf2efef7bd08),
+    (598, 0x1160dc6fa03f01de),
+    (155, 0x0e994209f9a51787),
+    (345, 0xbb32f3d3f9fc0407),
+    (48, 0x9ff90392b6602661),
+    (807, 0xf50a2140f077766d),
 ];
 
 #[test]
@@ -731,27 +731,27 @@ const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (0, [563560, 569541, 9126], 0, 0x6ab05ef9aa8b9b25),
     (2, [140890, 142385, 2281], 16, 0x501d35e194f6b1b3),
     (4, [35222, 35596, 570], 62, 0xe1de0e59b14d7d93),
-    (7, [4402, 4449, 71], 59, 0xd748232895397ace),
+    (7, [4402, 4449, 71], 125, 0x4b2255134822c556),
     (0, [454281, 652412, 93372], 512, 0x849032ee6c46f525),
     (2, [113570, 163103, 23343], 235, 0x0efa83d02082ed14),
     (4, [28392, 40775, 5835], 134, 0x08989907e4ad6817),
-    (7, [3549, 5096, 729], 48, 0x2607a122c940b835),
+    (7, [3549, 5096, 729], 73, 0x7424bd230912211d),
     (0, [-102623, 560849, 566914], 512, 0x66ad2ee94b1f4c25),
     (2, [-25656, 140212, 141728], 323, 0xe42824f99a096057),
     (4, [-6414, 35053, 35432], 17, 0x47f92b9c501f38f4),
-    (7, [-802, 4381, 4429], 0, 0x974f68dc946e114a),
+    (7, [-802, 4381, 4429], 0, 0x4bd6a708bf72a136),
     (0, [511941, -51016, -617405], 0, 0x6ab05ef9aa8b9b25),
     (2, [127985, -12754, -154352], 8, 0x15c6610ec8dfadf5),
     (4, [31996, -3189, -38588], 49, 0x9ce154aead9089ba),
-    (7, [3999, -399, -4824], 121, 0x7a182bea85bcb9ba),
+    (7, [3999, -399, -4824], 144, 0x9370b7dd4e294dd6),
     (0, [191528, 100994, -772653], 0, 0x6ab05ef9aa8b9b25),
     (2, [47882, 25248, -193164], 0, 0x6ab05ef9aa8b9b25),
     (4, [11970, 6312, -48291], 56, 0x95e730ca0e4811e9),
-    (7, [1496, 789, -6037], 26, 0xa983b8faab03a2fe),
+    (7, [1496, 789, -6037], 52, 0x0351a3eaab4afcfd),
     (0, [-675665, 158321, 398521], 0, 0x6ab05ef9aa8b9b25),
     (2, [-168917, 39580, 99630], 9, 0x5df7f9b359947f82),
     (4, [-42230, 9895, 24907], 99, 0x98016cabfb3743ec),
-    (7, [-5279, 1236, 3113], 62, 0x66280cf36d1c3175),
+    (7, [-5279, 1236, 3113], 129, 0x1fbed57fecc92374),
 ];
 
 #[test]
@@ -848,7 +848,7 @@ const LUSH_BOX: ([f64; 3], [f64; 3]) = (
 
 /// The hash of the clumps in each of the boxes above, and how many there are: the rules that place
 /// them (the lattice, the Biome's cover, the slope and the ground's own surface), the dice that
-/// grow them and the floats under all of it, before they are in any brick (generator 26: packed
+/// grow them and the floats under all of it, before they are in any brick (generator 24: packed
 /// `Prim` local coordinates and level bands).
 const COVER_GOLDEN: [(usize, u64); 8] = [
     (2330, 0x7ba1c767a01ad55e),

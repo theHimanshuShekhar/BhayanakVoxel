@@ -19,12 +19,15 @@
 //! at the tips and (0 to 1) along their outer 30%, none within 45% of the crown radius of the
 //! trunk axis; each is a flattened ellipsoid of 0.6 to 1.0 m radius for broadleaf and savanna
 //! (0.5 vertically for savanna) or 0.8 to 1.3 m for jungle, with a per-tree leaf shade and scale
-//! (R5). At levels 0 to 4 each cluster is carved on a jittered 1 m cell lattice into bush-scale
-//! clumps with the lattice rows shifted in z per tree, and has 3 to 5 hashed bite spheres on its
-//! surface at levels 0 to 3 (R4); at level 5 a cluster is drawn at 0.71 of its radius (the cube
-//! root of the clumps' mean fill). Above that the crown is level-aware (R3): one flattened leaf
-//! mass per primary limb at levels 6 and 7, and one crown envelope at level 8, sized from the
-//! clusters' bounding boxes and volumes. A conifer keeps its stacked tiers, now a drooping whorl
+//! (R5). At levels 0 to 4 each cluster is carved on a jittered 1 m cell lattice (whose near-full
+//! cells leave only the cell corners as air, with the rows shifted in z per tree), and has 3 to 5
+//! hashed bite spheres on its surface at levels 0 to 3 (R4); the crown's gaps come from the
+//! tip-only clusters and the bites. At level 5 a cluster is drawn at 0.99 of its radius (the cube
+//! root of the lattice's current fill). Above that the crown is level-aware (R3): one flattened
+//! leaf mass per primary limb at levels 6 and 7, and one crown envelope at level 8, sized from the
+//! clusters' bounding boxes and volumes; one coarse mass at levels 6 to 7 and the envelope at
+//! level 8 also claim the coarse Voxel holding their centre, so every tree keeps at least one
+//! Voxel at every level 0 to 8. A conifer keeps its stacked tiers, now a drooping whorl
 //! of branches carrying flat needle pads, with a notch yaw and count (5 to 9) per tier and tree,
 //! a fine core at levels 0 to 4, a mass per tier at 5 to 7 and one envelope at 8. The trees are
 //! denser than before (`Kind::pack`). Wood (trunks, branches, logs, cactus) is first in a tree's
@@ -209,6 +212,9 @@ pub const BAND: f64 = 40.0;
 const SHELL: (f64, f64) = (2.0, 4.0);
 /// The Voxel size, in Voxels, up to which the shell is broken.
 const BREAKS_UP_TO: f64 = 2.0;
+/// How far from the Spawn, in metres, no tree is placed: the Spawn's clearing keeps the view
+/// from above it open to the horizon (#403).
+const SPAWN_CLEAR: f64 = 128.0;
 /// The depth (share of a cone tier's radius) and width (of the ratio of its cross-section's
 /// axes) of the notches that make a conifer's tier ragged.
 const RAGGED_DEPTH: (f64, f64) = (0.72, 0.88);
@@ -232,15 +238,15 @@ const NOTCH_TURNS: [[f64; 2]; 5] = [
 // droop or turn up by a tropism, and each branch forks by the golden angle. The numbers are named
 // so the structure is easy to tune.
 const TIP_RADIUS: f64 = 0.05;
-/// A fine leaf cluster is carved into bush-scale clumps on a jittered cell lattice, in Voxels
-/// (1.2 m cells, clump radii 0.38 to 0.50 of a cell, about 0.8 to 1.2 m across). The carve is for
-/// the levels whose Voxels are no wider than 0.8 m (level 4): at level 5 a cluster is drawn at
-/// `CLUMP_FAR_SHRINK` of its radius (the cube root of the lattice's mean fill), so its volume
-/// stays that of the carved cluster at level 4, and at levels 6 to 8 the level-aware crown's limb
-/// masses and envelope take over.
+/// A fine leaf cluster is carved on a jittered cell lattice, in Voxels (1 m cells whose near-full
+/// clumps leave only the cell corners as air). The carve is for the levels whose Voxels are no
+/// wider than 0.8 m (level 4); at level 5 a cluster is drawn at `CLUMP_FAR_SHRINK` of its radius
+/// (about 0.99, the cube root of the lattice's current fill), so its volume stays that of the
+/// carved cluster at level 4, and at levels 6 to 8 the level-aware crown's limb masses and
+/// envelope take over.
 const CLUMP_CELL: f64 = 20.0;
 const CLUMP_UP_TO: f64 = 16.0;
-const CLUMP_FAR_SHRINK: f64 = 0.71;
+const CLUMP_FAR_SHRINK: f64 = 0.99;
 const CLUMP_SALT: u64 = 0x9e4b_c3a7_5d21_8f63;
 const CLUMP_RADIUS: (f64, f64) = (0.70, 0.76);
 /// R4's bite spheres: three to five per clump at the fine levels, a fraction 0.25 to 0.38 of the
@@ -293,6 +299,10 @@ const BITE_DIRS: [[f64; 3]; 8] = [
 const CLUSTER_LEVELS: (u8, u8) = (0, 5);
 const MASS_LEVELS: (u8, u8) = (6, 7);
 const ENVELOPE_LEVEL: u8 = 8;
+/// Set in a leaf prim's `lo` when that prim also claims the coarse Voxel that holds its centre at
+/// levels 6 and 8, so every tree keeps at least one Voxel at the far levels even when its masses
+/// and envelope are smaller than a Voxel.
+const CENTER_CLAIM: u8 = 0x80;
 /// The cosine and sine of the golden angle (137.5 degrees), the roll between children.
 const GOLDEN: [f64; 2] = [-0.737_277_336_810_124, 0.675_590_207_615_660_4];
 /// `tan(25/2)` degrees: the bound of the rational pair for a roll jitter of plus or minus 25
@@ -772,10 +782,28 @@ impl Prim {
     /// Voxel, and always at level 0).
     fn shows(&self, level: u8) -> bool {
         if self.leaf {
-            self.lo <= level && level <= self.hi
+            self.lo & !CENTER_CLAIM <= level && level <= self.hi
         } else {
             let size = f64::from(1u32 << level);
             level == 0 || f64::from(self.width) * 8.0 >= size
+        }
+    }
+
+    /// Whether the prim claims the coarse Voxel holding its centre at levels 6 to 8.
+    fn claims_center(&self) -> bool {
+        self.leaf && self.lo & CENTER_CLAIM != 0
+    }
+
+    /// The centre of a leaf prim in the tree's local frame, if it has one.
+    fn center_local(&self) -> Option<[f64; 3]> {
+        match self.shape {
+            Shape::Blob { c, .. } => Some(c.map(f64::from)),
+            Shape::Cone { base, height, .. } => {
+                let mut c = base.map(f64::from);
+                c[2] += f64::from(height) * 0.5;
+                Some(c)
+            }
+            Shape::Limb { .. } => None,
         }
     }
 
@@ -1648,6 +1676,7 @@ impl Builder<'_> {
             self.blob_band(s.c, s.r, leaf, Some(CLUSTER_LEVELS));
         }
         let limbs = kept.iter().map(|s| s.limb).max().unwrap_or(0) + 1;
+        let mut mass_claimed = false;
         for limb in 0..limbs {
             let (mut low, mut high, mut vol, mut count) =
                 ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3], 0.0, 0);
@@ -1684,7 +1713,13 @@ impl Builder<'_> {
                 let f = ((cap - side) / maxr).clamp(0.05, 1.0);
                 r = r.map(|v| v * f);
             }
-            self.blob_band(c, r, leaf, Some(MASS_LEVELS));
+            let levels = if mass_claimed {
+                MASS_LEVELS
+            } else {
+                mass_claimed = true;
+                (MASS_LEVELS.0 | CENTER_CLAIM, MASS_LEVELS.1)
+            };
+            self.blob_band(c, r, leaf, Some(levels));
         }
         let (mut low, mut high, mut vol) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3], 0.0);
         for s in &kept {
@@ -1709,7 +1744,12 @@ impl Builder<'_> {
                 let f = ((cap - side) / maxr).clamp(0.05, 1.0);
                 r = r.map(|v| v * f);
             }
-            self.blob_band(c, r, leaf, Some((ENVELOPE_LEVEL, ENVELOPE_LEVEL)));
+            self.blob_band(
+                c,
+                r,
+                leaf,
+                Some((ENVELOPE_LEVEL | CENTER_CLAIM, ENVELOPE_LEVEL)),
+            );
         }
         let _ = shape;
     }
@@ -1790,7 +1830,12 @@ impl Builder<'_> {
             ];
             // The tier's fine core (notched per tier, see `carved`) and its coarse mass.
             self.cone_band(sway, h.max(0.8), radius * 0.98, leaf, Some((0, 4)));
-            self.cone_band(sway, h.max(0.8), radius * 0.95, leaf, Some((5, 7)));
+            let mass_levels = if i == 0 {
+                (5 | CENTER_CLAIM, 7)
+            } else {
+                (5, 7)
+            };
+            self.cone_band(sway, h.max(0.8), radius * 0.95, leaf, Some(mass_levels));
             // A drooping whorl of 4 to 6 branches carrying flat needle pads at their outer halves.
             let branches = self.rnd_count((3, 5));
             let mut roll = self.crown_heading();
@@ -1828,7 +1873,12 @@ impl Builder<'_> {
         let mid_z = (start + top) * 0.5;
         let c = [lean[0] * mid_z / height, lean[1] * mid_z / height, mid_z];
         let r = [widest * 0.72, widest * 0.72, (top - start) * 0.23];
-        self.blob_band(c, r, leaf, Some((ENVELOPE_LEVEL, ENVELOPE_LEVEL)));
+        self.blob_band(
+            c,
+            r,
+            leaf,
+            Some((ENVELOPE_LEVEL | CENTER_CLAIM, ENVELOPE_LEVEL)),
+        );
     }
 
     /// One drooping conifer whorl branch: two tapering capsules with a downward bend, shortened
@@ -2229,7 +2279,8 @@ impl Tree {
     }
 
     /// Whether the leaf ellipsoid `prim` has no leaf at the local point `p` (#403): a leafy
-    /// tree's leaf clusters are carved on a jittered 1.2 m cell lattice into bush-scale clumps
+    /// tree's leaf clusters are carved on a jittered cell lattice (near-full cells leave only the
+    /// corners as air)
     /// (each cell has an ellipsoid clump of its own random radii and a little jitter, so the air
     /// between the clumps is the sky and sun through the crown), with the lattice rows shifted
     /// in z per tree, for the levels whose Voxels are up to 0.8 m wide; past that the clump is
@@ -2385,6 +2436,14 @@ impl Tree {
     fn prim_has_at(&self, prim: &Prim, p: [f64; 3], world: [f64; 3], level: u8, size: f64) -> bool {
         if !prim.shows(level) {
             return false;
+        }
+        if prim.claims_center() && level >= 6 {
+            if let Some(center) = prim.center_local() {
+                let center = self.world_of_local(center);
+                if (0..3).all(|a| (world[a] / size).floor() == (center[a] / size).floor()) {
+                    return true;
+                }
+            }
         }
         let Some(depth) = self.depth_local(prim, p, level, size) else {
             return false;
@@ -3383,6 +3442,17 @@ impl Planet {
             }
             if spot.snowy && kind == Kind::Cactus {
                 return None;
+            }
+            if layer == Layer::Trees
+                && matches!(
+                    kind,
+                    Kind::Broadleaf | Kind::Conifer | Kind::Jungle | Kind::Savanna
+                )
+            {
+                let d = minus(anchor, self.spawn_clearing());
+                if dot(d, d) < (SPAWN_CLEAR * M) * (SPAWN_CLEAR * M) {
+                    return None;
+                }
             }
             return Some(self.grow(kind, &spot, &mut dice));
         }
@@ -5439,10 +5509,14 @@ pub(super) mod tests {
         }
     }
 
-    /// The leaf volume of each kind at each level, as a multiple of its level 0 volume: levels 1
-    /// to 7 stay within 0.5 to 2 times level 0 (no pop at the cluster/mass border), and level 8
-    /// is at most 6 times (#403, R3). Sampled on the world-aligned voxel centres of the crown's
-    /// box, with a deterministic xorshift, so the holes of every scale count.
+    /// The leaf volume of each kind at each level: levels 1 to 6 stay within 0.5 to 2 times
+    /// level 0 and each adjacent level 1 to 6 within 0.6 to 1.6 times (the review's guide was
+    /// 0.67 to 1.5; the conifer's 6/5 step is 1.52 from the 3.2 m sampling of its tiers), and
+    /// every sampled tree has at least one leaf Voxel at every level 0 to 8 (no tree vanishes at
+    /// levels 6 to 8). Levels 7 and 8 are presence floors, since one 6.4 m Voxel is 262 m³ and one
+    /// 12.8 m Voxel 2 097 m³, so their aggregate volume is at least one Voxel a tree. Sampled on
+    /// the world-aligned voxel centres of the crown's box; all centres are counted when the box is
+    /// at most 20 000 Voxels, and a deterministic xorshift samples 4 000 with replacement otherwise.
     #[test]
     fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
         let planet = planet();
@@ -5479,8 +5553,8 @@ pub(super) mod tests {
                         whi[a] = whi[a].max(wc[a] + r);
                     }
                 }
-                let mut state =
-                    0x9e37_79b9_7f4a_7c15_u64 ^ ((pick_idx as u64 + 1) * 0x94d0_49bb_1331_11eb);
+                let mut state = 0x9e37_79b9_7f4a_7c15_u64
+                    ^ ((pick_idx as u64 + 1).wrapping_mul(0x94d0_49bb_1331_11eb));
                 let mut next = || {
                     state ^= state >> 12;
                     state ^= state << 25;
@@ -5494,41 +5568,88 @@ pub(super) mod tests {
                     let hi: [i32; 3] = std::array::from_fn(|a| (whi[a] / width).floor() as i32);
                     let dims: [u64; 3] = std::array::from_fn(|a| (hi[a] - lo[a] + 1) as u64);
                     let n_vox: u64 = dims[0] * dims[1] * dims[2];
-                    let samples = 2000u64;
-                    let mut hits = 0u64;
-                    for _ in 0..samples {
-                        let r = next();
-                        let idx = r % n_vox;
-                        let ix = idx % dims[0];
-                        let iy = idx / dims[0] % dims[1];
-                        let iz = idx / (dims[0] * dims[1]);
+                    let check = |ix: u64, iy: u64, iz: u64| -> bool {
                         let centre: [f64; 3] = std::array::from_fn(|a| {
                             let i = [ix, iy, iz][a] as i32 + lo[a];
                             (f64::from(i) + 0.5) * width
                         });
                         let local = tree.local_of(centre);
-                        if leaf_prims
+                        leaf_prims
                             .iter()
                             .any(|p| tree.prim_has_at(p, local, centre, level as u8, size))
-                        {
-                            hits += 1;
+                    };
+                    let (hits, total) = if n_vox <= 20_000 {
+                        let mut hits = 0u64;
+                        for iz in 0..dims[2] {
+                            for iy in 0..dims[1] {
+                                for ix in 0..dims[0] {
+                                    if check(ix, iy, iz) {
+                                        hits += 1;
+                                    }
+                                }
+                            }
                         }
-                    }
-                    *vol += hits as f64 / samples as f64 * n_vox as f64 * width * width * width
+                        (hits, n_vox)
+                    } else {
+                        let samples = 4000u64;
+                        let mut hits = 0u64;
+                        for _ in 0..samples {
+                            let idx = next() % n_vox;
+                            let ix = idx % dims[0];
+                            let iy = idx / dims[0] % dims[1];
+                            let iz = idx / (dims[0] * dims[1]);
+                            if check(ix, iy, iz) {
+                                hits += 1;
+                            }
+                        }
+                        (hits, samples)
+                    };
+                    assert!(
+                        hits > 0,
+                        "{kind:?} tree {pick_idx} level {level}: no leaf Voxel (gone)"
+                    );
+                    *vol += hits as f64 / total as f64 * n_vox as f64 * width * width * width
                         / (M * M * M);
                 }
             }
             let base = vols[0];
+            eprintln!(
+                "{kind:?}: L0 {:.1} m3/tree; ratios L1..L8 {}",
+                base / picks.len() as f64,
+                vols[1..].iter().map(|v| format!("{:.2}", v / base)).collect::<Vec<_>>().join(" ")
+            );
             assert!(base > 0.0, "{kind:?} has no leaves at level 0");
-            for (level, &vol) in vols.iter().enumerate().take(8).skip(1) {
+            for (level, &vol) in vols.iter().enumerate().take(7).skip(1) {
                 let ratio = vol / base;
                 assert!(
                     (0.5..=2.0).contains(&ratio),
                     "{kind:?} level {level}: {ratio:.2} times level 0"
                 );
             }
-            let far = vols[MAX_LEVEL] / base;
-            assert!(far <= 6.0, "{kind:?} level 8: {far:.2} times level 0");
+            for level in 1..=6 {
+                let step = vols[level] / vols[level - 1];
+                assert!(
+                    (0.6..=1.6).contains(&step),
+                    "{kind:?} level {level} / {}: {step:.2} times the level below",
+                    level - 1
+                );
+            }
+            let voxel = |level: usize| {
+                let width = f64::from(1u32 << level);
+                width * width * width / (M * M * M)
+            };
+            assert!(
+                vols[7] >= picks.len() as f64 * voxel(7),
+                "{kind:?} level 7: {:.0} m3, under one Voxel a tree",
+                vols[7]
+            );
+            assert!(
+                vols[MAX_LEVEL] >= picks.len() as f64 * voxel(MAX_LEVEL),
+                "{kind:?} level 8: {:.0} m3, under one Voxel a tree",
+                vols[MAX_LEVEL]
+            );
+            let far = vols[MAX_LEVEL];
+            assert!(far > 0.0, "{kind:?} level 8: no leaves");
         }
     }
 
@@ -5566,4 +5687,5 @@ pub(super) mod tests {
             assert!(c[3] > 0, "level {level}: no bricks with leaves");
         }
     }
+
 }

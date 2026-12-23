@@ -77,11 +77,12 @@ pub use caves::Tube;
 /// 24 is the limb round of #403: 3D directions turned by drawn down-angles and the golden angle,
 /// curving limbs with tropism and droop, decurrent, excurrent and multi-stem habits, leaf clumps
 /// only at the tips of the last two orders and outside 45% of the crown radius, the level-aware
-/// crown (clusters at levels 0 to 5, one mass per limb at 6 and 7, one envelope at 8), per-tree
-/// leaf shades and scale, conifer whorls of needle pads with a notch yaw and count per tier,
-/// bites in each clump at levels 0 to 3, a "you"-presence voxel for every tree at levels 6 to 8,
-/// and a packed `Prim` with real-bytes cache accounting. The trees' bounds, reach and placement
-/// are unchanged; the golden hashes, the streaming counts and the look-dev places were remade.
+/// crown (clusters at levels 0 to 5 at 0.99 of their radius, one mass per limb at 6 and 7, one
+/// envelope at 8), per-tree leaf shades and scale, conifer whorls of needle pads with a notch yaw
+/// and count per tier, bites in each clump at levels 0 to 3, a presence Voxel for every tree at
+/// the far levels, and a packed `Prim` with real-bytes cache accounting. Trees keep a 128 m
+/// clearing round the Spawn so the spawn view stays open to the horizon; their bounds and reach
+/// are unchanged. The golden hashes, the streaming counts and the look-dev places were remade.
 pub const GENERATOR_VERSION: u32 = 24;
 
 

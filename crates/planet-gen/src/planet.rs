@@ -37,7 +37,7 @@
 use std::cell::OnceCell;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 mod crystals;
 mod surface;
@@ -438,6 +438,8 @@ pub struct Planet {
     /// 0 for a Planet that has no reach, which is every Planet but the game's and the tests that pin
     /// one (see [`Planet::water_surface_in_reach`]).
     water_reach: f64,
+    /// The Spawn, computed once and kept, for the clearing that trees keep round it (#403).
+    spawn: OnceLock<[f64; 3]>,
 }
 
 impl fmt::Debug for Planet {
@@ -510,6 +512,7 @@ impl Planet {
             caves,
             extra_cost: None,
             water_reach: 0.0,
+            spawn: OnceLock::new(),
             map,
         }
     }
@@ -1533,6 +1536,13 @@ impl Planet {
         self.spawn_where(reach, |point| {
             self.clear_of_caves(*point, reach) && self.clear_of_formations(*point, reach)
         })
+    }
+
+    /// The Spawn at the standard reach, cached for the clearing that the tree crowns keep round
+    /// it (#403): the clearing has no crowns, so the view from above the Spawn reaches the
+    /// horizon.
+    pub(super) fn spawn_clearing(&self) -> [f64; 3] {
+        *self.spawn.get_or_init(|| self.spawn(100))
     }
 
     /// [`Planet::spawn`], with `clear` to say which points are clear of the caves.

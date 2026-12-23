@@ -214,7 +214,7 @@ const HEADROOM: f64 = 1.25;
 /// Planet, whose ground is not as steep a share of its bricks, until the full-size run measures
 /// it there (`streaming.sizing.measured.bricks_per_d0_squared` of the 4090's real-time run).
 ///
-/// #403 (generator 26, the tree crowns): the test Planet measures 4.19: the crowns' mixed bricks
+/// #403 (generator 24, the tree crowns): the test Planet measures 4.19: the crowns' mixed bricks
 /// and the denser trees add 0.28 to the 3.91 of #287. The constant is 3.5, 17% over the old one;
 /// the limit is 4.375.
 const BRICKS_PER_D0_SQUARED: f64 = 3.5;

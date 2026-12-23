@@ -1138,7 +1138,7 @@ widened to 4 GiB on the default profile and 2 GiB on the low-end profile by a se
 gate in this branch still carries 704 MiB until that lands, and the scene is judged against 4 GiB
 by hand.
 
-- **What changed (limb round, generator 26).** Broadleaf, jungle and savanna trees draw one of
+- **What changed (limb round, generator 24).** Broadleaf, jungle and savanna trees draw one of
   three habits per tree (about 65% decurrent, 30% excurrent with 5 to 9 staggered laterals, 5%
   multi-stem; savanna always forks low, jungle is a clear bole with limbs only in the top quarter)
   and grow 3D limbs, branches and twigs turned by drawn down-angles (`tan(θ/2)`, no trig) and the
@@ -1146,12 +1146,17 @@ by hand.
   and scale. Their leaf clusters sit only at the tips of the last two orders and (0 to 1) along
   their outer 30%, none within 45% of the crown radius of the trunk axis, with a per-tree shade
   from two or three leaf Materials. At levels 0 to 4 each cluster is carved on a jittered 1 m cell
-  lattice into bush-scale clumps with the lattice rows shifted in z per tree, and has 3 to 5 bite
-  spheres at levels 0 to 3; at level 5 it is drawn at 0.71 of its radius (the cube root of the
-  mean fill). Above that the crown is level-aware (R3): one flattened leaf mass per primary limb
-  at levels 6 and 7 and one crown envelope at level 8, sized by bisection of the cube root of the
-  volume ratio from the clusters' bounding box so levels 1 to 7 stay within 0.5 to 2 times level 0
-  and level 8 is at most 6 times. The conifer keeps stacked tiers as drooping whorls of branches
+  lattice (whose near-full cells leave only the cell corners as air, with the lattice rows shifted
+  in z per tree), and has 3 to 5 bite spheres at levels 0 to 3; the crown's gaps come from the
+  tip-only clusters and the bites. At level 5 it is drawn at 0.99 of its radius (the cube root of
+  the lattice's current fill). Above that the crown is level-aware (R3): one flattened leaf mass
+  per primary limb at levels 6 and 7 and one crown envelope at level 8, sized by bisection of the
+  cube root of the volume ratio from the clusters' bounding box; one limb mass at levels 6 to 7
+  and the envelope at level 8 also claim the coarse Voxel holding their centre, so every tree
+  keeps at least one Voxel at every level 0 to 8. The volume test checks every sampled tree at
+  levels 1 to 6 against level 0 (0.5 to 2 times) and each adjacent pair (0.6 to 1.6 times), and
+  requires at least one Voxel a tree at levels 7 and 8 (one level-7 Voxel is 262 m³ and one level-8
+  Voxel 2 097 m³, so those are presence floors rather than volume ratios). The conifer keeps stacked tiers as drooping whorls of branches
   with flat needle pads, a notch yaw and count (5 to 9) per tier and tree, a fine cone core and
   pads at levels 0 to 4, a tier mass at 5 to 7 and an envelope at 8. `Kind::pack` makes the trees
   denser (Conifer 1.35, Broadleaf 1.8, Jungle 2.7, Savanna 2.3), and when a Biome's weighted
@@ -1167,9 +1172,11 @@ by hand.
   leaf share is 7.4%, with 116 097 mixed, 109 811 leaf-bearing and 5 573 uniform leaf bricks of
   678 943 at level 0.
 - **Canopy cover** (test Planet, 1 m Voxels from above): the crown stays inside the old reach
-  (`SIDE_REACH` 12.5 m, `UP_REACH` 42 m); no bound was loosened. Leaf volume per kind at levels 1
-  to 7 stays within 0.5 to 2 times level 0 and level 8 is at most 6 times (the test
-  `every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level`).
+  (`SIDE_REACH` 12.5 m, `UP_REACH` 42 m); no bound was loosened. The trees keep a 128 m clearing
+  round the Spawn, so the view from 30 m above it stays open to the horizon; the test
+  `every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level` checks every sampled tree has
+  a leaf Voxel at every level 0 to 8 and the level ratios above (gone counts at levels 7 and 8
+  are 0 for all four kinds).
 - **The site cache.** `Prim` is packed to 48 bytes (`f32` local shapes; it was 120). The site
   cube of the test Planet's densest forest holds 31 776 bytes at most and 11 154 bytes on average
   (over 1 997 non-empty cubes); `CUBE_BYTES` is 12 KiB nominal a slot (3 000 slots on the low end,
@@ -1188,8 +1195,9 @@ by hand.
   add to the loader's per-brick cost on the default and low-end profiles (the low-end profile has
   levels 0 to 2 of shapes already, and density cutting on the low end is not done here); the
   scene's memory will rise from the mixed leaf/air bricks and the denser canopy, to be measured on
-  the 4090 against the 4 GiB limit; and savanna trees are small enough that their level-8 envelope
-  is under a Voxel, so some vanish at level 8 before the tint takes over.
+  the 4090 against the 4 GiB limit. Savanna trees are small enough that one level-8 Voxel is 50
+  times their level-0 leaf volume, so level 8 is a presence floor (one claimed Voxel a tree)
+  rather than a volume ratio.
 
 
 ## Rivers at the junctions and the cliff test (#389, #334 items 1 and 2)
