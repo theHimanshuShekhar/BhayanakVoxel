@@ -835,8 +835,10 @@ mod tests {
                     .unwrap_or(0);
                 // RGBA, a byte each.
                 let over = pa
-                    .chunks_exact(4)
-                    .zip(pb.chunks_exact(4))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(pb.as_chunks::<4>().0)
                     .filter(|(x, y)| {
                         x.iter()
                             .zip(*y)
