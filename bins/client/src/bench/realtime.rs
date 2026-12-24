@@ -3041,10 +3041,16 @@ impl<'a> Session<'a> {
                 break;
             }
             if began.elapsed() > cap {
+                // What the workers did says whether they had the machine (#510).
+                let loader = self.world.stats().loader;
                 return Err(format!(
-                    "the loader has not caught up after {:.0?}: {} bricks wait",
+                    "the loader has not caught up after {:.0?}: {} bricks wait ({} asked of the \
+                     generator, {:.0} s of the workers' time generating, {:.0} s held back)",
                     cap,
-                    self.world.waiting()
+                    self.world.waiting(),
+                    loader.generated,
+                    loader.generating_us as f64 / 1e6,
+                    loader.held_back_us as f64 / 1e6,
                 )
                 .into());
             }
@@ -5779,19 +5785,39 @@ mod tests {
     /// say "idle" while the scene is still where that path left it (the 180 degree turn was left
     /// about 300 m up).
     ///
-    /// The caps are completion checks, not bounds. The first settle is the whole cold fill: with the
-    /// crowns of #403 it passed 120 s on CI's 4-thread runners, which run this test beside the other
-    /// real-thread ones. Pinned to 4 logical processors and alone, the whole test took 65 s before
-    /// those crowns and 76 s with them.
+    /// The cap is a completion check, not a bound. The first settle is the whole cold fill, which
+    /// takes nearly all of it; the settle after the flight takes seconds. It holds for a test that
+    /// has the machine to itself, which this one takes (#510, `machine_to_itself`): beside other
+    /// tests that build a Planet, the fill on a 4-thread runner took longer than this. What each
+    /// settle took is written past the test harness's capture, so that CI's log has it. The coarse
+    /// Plants' second pass and coarse cache (#431) add Plant-pass arrivals and uploads to the cold
+    /// fill: pinned to four cores alone, the first settle took 1117 paced frames and 18.7 s against
+    /// 903 and 15.1 s before it, still inside the 120 s cap.
     #[test]
     fn the_catch_up_between_paths_ends_with_the_scene_at_the_camera() {
+        let _alone = crate::streaming_tests::machine_to_itself();
+        use std::io::Write as _;
         let built = build_test(&GenHooks::default()).expect("the test Planet builds");
         let Built { world, setup, .. } = built;
         let mut gpu = NoGpu;
         let mut session = Session::new(world, &mut gpu, BUDGETS.frame_time_p99_ms);
         let spawn = setup.spawn;
-        let cap = Duration::from_secs(600);
-        session.settle(&spawn, cap, "the start").expect("settles");
+        let cap = Duration::from_secs(120);
+        let settle = |session: &mut Session<'_>, after: &str| {
+            let began = Instant::now();
+            session.settle(&spawn, cap, after).expect("settles");
+            let loader = session.world.stats().loader;
+            writeln!(
+                std::io::stderr(),
+                "#510: caught up after {after} in {:.1?}; since the start {} bricks asked of the \
+                 generator, {:.1} s of the workers' time generating",
+                began.elapsed(),
+                loader.generated,
+                loader.generating_us as f64 / 1e6,
+            )
+            .expect("writes to stderr");
+        };
+        settle(&mut session, "the start");
         // The camera goes up and the scene follows it there and goes idle.
         let mut away = spawn;
         for a in 0..3 {
@@ -5804,7 +5830,7 @@ mod tests {
         }
         assert!(session.world.lag(spawn.position) > 0.0);
         // The catch-up at the Spawn does not return on the stats of the place it came from.
-        session.settle(&spawn, cap, "the flight").expect("settles");
+        settle(&mut session, "the flight");
         assert_eq!(session.world.lag(spawn.position), 0.0);
         assert!(session.idle());
     }
@@ -5844,6 +5870,7 @@ mod tests {
     /// `.github/real-thread-tests.txt`, and does not gate.
     #[test]
     fn the_real_time_run_with_both_hooks_on_the_test_planet_completes_and_charges_the_bricks() {
+        let _alone = crate::streaming_tests::machine_to_itself();
         let hooks = GenHooks {
             extra_us: Some(25),
             relief_m: Some((2000.0, 1000.0)),
@@ -5887,6 +5914,7 @@ mod tests {
     /// catch-up that never finishes pass. Twenty copies at once passed 20 of 20.
     #[test]
     fn the_real_time_run_on_the_test_planet_completes_with_every_path_and_field() {
+        let _alone = crate::streaming_tests::machine_to_itself();
         let cap = Duration::from_secs(120);
         let script = Script {
             settle_cap: cap,
@@ -6731,6 +6759,7 @@ mod tests {
     /// fill. It is in `.github/real-thread-tests.txt` with the smoke test (it has threads).
     #[test]
     fn a_run_that_stops_names_the_step_it_was_at() {
+        let _alone = crate::streaming_tests::machine_to_itself();
         let built = build_test(&GenHooks::default()).expect("the test Planet builds");
         let script = Script {
             fill_cap: Duration::ZERO,

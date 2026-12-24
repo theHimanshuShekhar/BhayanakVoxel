@@ -16,7 +16,7 @@ use brick_store::WaterEntry;
 
 use crate::scene::{
     BRICK_HEADER_WORD, BRICK_PALETTE_WORD, REGION_WORDS, SOLID_FLAG, Scene, header_bits,
-    header_box, header_palette_len,
+    header_box, header_palette_len, header_too_coarse,
 };
 
 /// What one [`trace_counting`] did, to compare ways of walking a scene: each is a step of one
@@ -91,6 +91,9 @@ pub struct Hit {
     /// The water entry of the mixed brick the hit is in, if it has one (`Hit.water` in
     /// `trace.wgsl`; #366). A look only: nothing in the walk reads it.
     pub water: Option<WaterEntry>,
+    /// How many levels too coarse the brick the hit is in was drawn (`Hit.too_coarse` in
+    /// `trace.wgsl`; #432): zero unless it is a soft miss, at most 7.
+    pub too_coarse: u32,
     /// The level of the walk that found the hit (`Hit.level` in `trace.wgsl`: 0 for level 0's
     /// Voxels, and for a miss). The smooth normal reads the window at this level (#433).
     pub level: u32,
@@ -159,7 +162,16 @@ fn voxel_at(ray: &Ray, w: &Walk, t: f32) -> [i32; 3] {
     std::array::from_fn(|a| ray.cell[a].wrapping_add((ray.origin[a] + w.d[a] * t).floor() as i32))
 }
 
-fn hit_at(ray: &Ray, t: f32, normal: [i32; 3], voxel: [i32; 3], material: u32, level: u32) -> Hit {
+#[allow(clippy::too_many_arguments)]
+fn hit_at(
+    ray: &Ray,
+    t: f32,
+    normal: [i32; 3],
+    voxel: [i32; 3],
+    material: u32,
+    too_coarse: u32,
+    level: u32,
+) -> Hit {
     Hit {
         t,
         position: std::array::from_fn(|a| ray.origin[a] + ray.dir[a] * t),
@@ -167,6 +179,7 @@ fn hit_at(ray: &Ray, t: f32, normal: [i32; 3], voxel: [i32; 3], material: u32, l
         voxel,
         material: material as u16,
         water: None,
+        too_coarse,
         level,
     }
 }
@@ -174,6 +187,7 @@ fn hit_at(ray: &Ray, t: f32, normal: [i32; 3], voxel: [i32; 3], material: u32, l
 /// The hit on the Voxel at `voxel`, in Voxels of mip `level`, entered at `t` through the face
 /// with `normal`: as [`hit_at`], with the Voxel of level 0 that the ray is in at `t`, which is
 /// the one inside `voxel` that touches the face. For level 0 that is `voxel`.
+#[allow(clippy::too_many_arguments)]
 fn hit_level_voxel(
     ray: &Ray,
     w: &Walk,
@@ -182,6 +196,7 @@ fn hit_level_voxel(
     normal: [i32; 3],
     voxel: [i32; 3],
     material: u32,
+    too_coarse: u32,
 ) -> Hit {
     let low = voxel.map(|v| v << level);
     let high = low.map(|l| l + (1 << level) - 1);
@@ -191,7 +206,7 @@ fn hit_level_voxel(
         n if n > 0 => high[a],
         _ => at[a],
     });
-    hit_at(ray, t, normal, inner, material, level)
+    hit_at(ray, t, normal, inner, material, too_coarse, level)
 }
 
 fn clamp3(v: [i32; 3], lo: [i32; 3], hi: [i32; 3]) -> [i32; 3] {
@@ -253,13 +268,14 @@ fn walk_brick(
     );
     let delta = w.inv.map(|i| (i * size).abs());
     let (mut t, mut normal) = (enter.t, enter.normal);
+    let too_coarse = header_too_coarse(scene.bricks[entry + BRICK_HEADER_WORD]);
     for _ in 0..BLOCK_STEPS {
         count(|s| s.voxels += 1);
         let local: [u32; 3] = std::array::from_fn(|a| (voxel[a] - origin[a]) as u32);
         let bit = local[0] | local[1] << 3 | local[2] << 6;
         if scene.bricks[entry + (bit >> 5) as usize] >> (bit & 31) & 1 != 0 {
             let material = mixed_material(scene, entry, bit);
-            let mut hit = hit_level_voxel(ray, w, level, t, normal, voxel, material);
+            let mut hit = hit_level_voxel(ray, w, level, t, normal, voxel, material, too_coarse);
             hit.water = scene.water_entry_at(entry as u32);
             return Some(hit);
         }
@@ -299,6 +315,7 @@ fn hit_brick(
             enter.normal,
             voxel,
             entry & 0xffff,
+            (entry >> 16) & 7,
         ));
     }
     let (lo, hi) = header_box(scene.bricks[entry as usize + BRICK_HEADER_WORD]);
@@ -384,6 +401,7 @@ fn hit_region(
             enter.normal,
             voxel,
             first_ref & 0xffff,
+            (first_ref >> 16) & 7,
         ));
     }
     let mut brick = clamp3(
@@ -717,6 +735,66 @@ mod tests {
         assert_eq!(hit.voxel, [40, 3, 4]);
         assert_eq!(hit.normal, [-1, 0, 0]);
         assert_eq!(hit.material, 7);
+    }
+
+    #[test]
+    fn a_hit_reports_the_levels_too_coarse_its_brick_record_says() {
+        // A solid brick: its count is in the brick_refs entry.
+        let mut store = BrickStore::new();
+        store.insert(
+            BrickCoord([5, 0, 0]),
+            brick_store::Brick::solid(Material(9)),
+        );
+        let mut scene = Scene::new(&store, None);
+        assert_eq!(scene.brick_refs, [SOLID_FLAG | 9]);
+        scene.brick_refs[0] = SOLID_FLAG | 4 << 16 | 9;
+        let hit = trace(&scene, &ray([0, 4, 4], [1.0, 0.0, 0.0])).unwrap();
+        assert_eq!(
+            (hit.voxel, hit.material, hit.too_coarse),
+            ([40, 4, 4], 9, 4)
+        );
+
+        // A mixed brick: its count is in the header word.
+        let mut mixed = brick_store::Brick::AIR;
+        mixed.set([1, 0, 0], Some(Material(10)));
+        mixed.set([2, 1, 0], Some(Material(11)));
+        let mut store = BrickStore::new();
+        store.insert(BrickCoord([0, 0, 0]), mixed);
+        let mut scene = Scene::new(&store, None);
+        assert_eq!(scene.brick_refs, [0]);
+        let header = scene.bricks[BRICK_HEADER_WORD];
+        scene.bricks[BRICK_HEADER_WORD] = crate::scene::pack_header(
+            header_bits(header),
+            header_palette_len(header),
+            header_box(header),
+            6,
+        );
+        for (cell, material) in [([1, 0, 0], 10u16), ([2, 1, 0], 11)] {
+            let hit = trace(&scene, &ray(cell, [1.0, 0.0, 0.0])).unwrap();
+            assert_eq!(
+                (hit.voxel, hit.material, hit.too_coarse),
+                (cell, material, 6)
+            );
+        }
+
+        // A region of one Material: its count is in the region's first-ref word.
+        let core = Core {
+            radius: 120,
+            material: STONE,
+        };
+        let mut scene = Scene::new(&BrickStore::new(), Some(core));
+        let record = scene.find_region(0, [0, 0, 0]).unwrap() * REGION_WORDS;
+        let at = record + crate::scene::REGION_FIRST_REF;
+        assert_eq!(scene.regions[at], SOLID_FLAG | u32::from(STONE.0));
+        scene.regions[at] = SOLID_FLAG | 3 << 16 | u32::from(STONE.0);
+        let hit = trace(&scene, &ray([3, 4, 5], [0.0, 0.0, 1.0])).unwrap();
+        assert_eq!((hit.voxel, hit.material, hit.too_coarse), ([3, 4, 5], 7, 3));
+
+        // A miss has no hit to carry a count.
+        assert_eq!(
+            trace(&scene, &ray([1000, 1000, 1000], [1.0, 0.0, 0.0])),
+            None
+        );
     }
 
     #[test]
