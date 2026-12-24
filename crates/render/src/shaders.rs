@@ -309,6 +309,7 @@ mod tests {
                 "shadows",
                 "shade_pass",
                 "water_pass",
+                "specular",
                 "gi_samples",
                 "gi_trace"
             ]

@@ -5,19 +5,20 @@
 //
 // The model is metallic-roughness: `diffuse = albedo * (1 - metalness)`, and the specular term's
 // F0 is 0.04 for a dielectric and the albedo for a metal. Roughness is perceptual (0 mirror-smooth
-// to 1 fully diffuse); the GGX alpha is roughness squared. A dielectric's lobe fades out over the
-// last tenth of roughness, so a Material at roughness 1.0 is pure diffuse: our look is hazy and
-// matte by default, and the wet ground of #346 will lower roughness when it lands. Metals keep
-// their lobe at every roughness. Both views call these functions, so the Reference's glossy BSDF
-// is exact for this model.
+// to 1 fully diffuse); the GGX alpha is roughness squared. Only polished things shine (#472): a
+// dielectric's lobe fades from roughness 0.4 and is gone by 0.6, so a matte Material is pure
+// diffuse, and the wet ground of #346 will lower roughness when it lands. Metals keep their lobe at
+// every roughness. Both views call these functions, so the Reference's glossy BSDF is exact for
+// this model. The DFG fit, the disc highlight and the mirror weight are Primary's shortcuts (the
+// bias ledger of ADR 0005).
 
 const DIELECTRIC_F0 = 0.04;
 const SPECULAR_MIN_ROUGHNESS = 0.02;
 
-// The share of the specular lobe a surface has: 1 for a metal or a dielectric below roughness 0.88,
-// fading to 0 at roughness 1.0 for a dielectric.
+// The share of the specular lobe a surface has: 1 for a metal or a dielectric up to roughness 0.4,
+// fading to 0 at roughness 0.6 and above for a dielectric.
 fn specular_fade(rough: f32, metal: f32) -> f32 {
-    let dielectric = 1.0 - smoothstep(0.88, 1.0, rough);
+    let dielectric = 1.0 - smoothstep(0.4, 0.6, rough);
     return mix(dielectric, 1.0, metal);
 }
 
@@ -35,8 +36,11 @@ fn specular_alpha(rough: f32) -> f32 {
 // Trowbridge-Reitz (GGX) normal distribution, `alpha` = roughness squared.
 fn distribution_ggx(ndoth: f32, alpha: f32) -> f32 {
     let a2 = alpha * alpha;
-    let d = ndoth * ndoth * (a2 - 1.0) + 1.0;
-    return a2 / max(PI * d * d, 1e-7);
+    let c = min(ndoth, 1.0);
+    // `c²(a2 - 1) + 1`, written so a smooth lobe's small value is not lost against the 1. A floor
+    // any higher than this one clips the highlight of a smooth surface.
+    let d = max(1.0 - c * c, 0.0) + c * c * a2;
+    return a2 / max(PI * d * d, 1e-20);
 }
 
 // Height-correlated Smith visibility, including 1 / (4 NoL NoV): the BRDF is D * V * F.
@@ -47,20 +51,32 @@ fn visibility_ggx(ndotv: f32, ndotl: f32, alpha: f32) -> f32 {
     return 0.5 / max(gv + gl, 1e-6);
 }
 
+// Reflectance at grazing incidence: 1 for a surface whose F0 is 0.04 or more, and it goes to 0
+// with F0, so a lobe that fades out (the callers scale F0 by the fade) loses its edge too.
+fn specular_f90(f0: vec3<f32>) -> f32 {
+    return clamp(max(f0.x, max(f0.y, f0.z)) * 25.0, 0.0, 1.0);
+}
+
 // Schlick's Fresnel approximation about the half vector.
 fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
     let c = clamp(1.0 - cos_theta, 0.0, 1.0);
     let c2 = c * c;
-    return f0 + (vec3<f32>(1.0) - f0) * (c2 * c2 * c);
+    return f0 + (vec3<f32>(specular_f90(f0)) - f0) * (c2 * c2 * c);
 }
 
-// Schlick's Fresnel with the roughness floor that keeps rough grazing reflections from going
-// white (the standard split-sum approximation).
-fn fresnel_schlick_roughness(cos_theta: f32, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
-    let c = clamp(1.0 - cos_theta, 0.0, 1.0);
-    let c2 = c * c;
-    let floor_f0 = max(vec3<f32>(1.0 - roughness), f0);
-    return f0 + (floor_f0 - f0) * (c2 * c2 * c);
+// The share of a uniform surrounding light that the lobe reflects towards the view: the split-sum
+// DFG term, as Karis's analytic fit ("Physically Based Shading on Mobile", 2014).
+fn specular_dfg(f0: vec3<f32>, rough: f32, ndotv: f32) -> vec3<f32> {
+    let r = rough * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let a004 = min(r.x * r.x, exp2(-9.28 * ndotv)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    return max(f0 * ab.x + vec3<f32>(specular_f90(f0) * ab.y), vec3<f32>(0.0));
+}
+
+// How much of a surface's surrounding light its one mirror ray stands for: all of it at roughness
+// 0.05 and below, none from 0.2.
+fn mirror_weight(rough: f32) -> f32 {
+    return 1.0 - smoothstep(0.05, 0.2, rough);
 }
 
 // The specular BRDF, per steradian, without the cosine of the light direction.
@@ -84,6 +100,27 @@ fn specular_brdf(f0: vec3<f32>, alpha: f32, n: vec3<f32>, v: vec3<f32>, l: vec3<
     let vis = visibility_ggx(ndotv, ndotl, alpha);
     let f = fresnel_schlick(vdoth, f0);
     return f * (d * vis);
+}
+
+// The lobe's response to a disc light (a direction and the cosine of its angular radius) as one
+// sample: the point of the disc nearest the mirror direction, with the lobe widened by the disc's
+// size and scaled down to keep its energy (Karis 2013, "representative point").
+fn disc_highlight(f0: vec3<f32>, alpha: f32, n: vec3<f32>, v: vec3<f32>, centre: vec3<f32>, cos_radius: f32) -> vec3<f32> {
+    let cos_r = clamp(cos_radius, -1.0, 1.0);
+    let sin_r = sqrt(max(1.0 - cos_r * cos_r, 0.0));
+    var l = reflect(-v, n);
+    let along = dot(l, centre);
+    if along < cos_r {
+        let across = l - centre * along;
+        if dot(across, across) > 1e-12 {
+            l = centre * cos_r + normalize(across) * sin_r;
+        } else {
+            l = centre;
+        }
+    }
+    let wide = clamp(alpha + 0.5 * sin_r, 1e-6, 1.0);
+    let narrow = min(alpha / wide, 1.0);
+    return specular_brdf(f0, alpha, n, v, l) * (narrow * narrow);
 }
 
 // The Lambertian part of the BRDF, per steradian, without the cosine.
@@ -145,7 +182,7 @@ fn surface_pdf(normal: vec3<f32>, face: vec3<f32>, v: vec3<f32>, alpha: f32, p_s
     return (1.0 - p_spec) * diffuse_pdf + p_spec * specular_pdf;
 }
 
-// The lobe selection probability for a surface: 0 for a purely diffuse one (roughness 1.0
+// The lobe selection probability for a surface: 0 for a purely diffuse one (a matte
 // dielectric), 0.25 for a glossy dielectric, and 1 for a metal (which has no diffuse part).
 fn specular_probability(fade: f32, metal: f32) -> f32 {
     if fade <= 0.0 {

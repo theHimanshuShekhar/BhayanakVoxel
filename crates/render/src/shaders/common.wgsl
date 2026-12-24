@@ -82,9 +82,8 @@ struct Frame {
     // How far Primary's bounce rays look, in Voxels (`gi.wgsl`, `shade.wgsl`: the machine's
     // `GiReach`), then three unused.
     gi_reach: vec4<f32>,
-    // The specular tier (`SpecularTier`): the greatest roughness that traces a reflection ray (0:
-    // none, the floor), the pixels between traced reflection rays (1: every pixel, 2: one in four
-    // in each direction), then two unused.
+    // The specular tier (`SpecularTier`): 1 if the `specular` pass traces the mirror ray of polished
+    // surfaces (0: the floor, none), then three unused.
     specular: vec4<f32>,
 }
 

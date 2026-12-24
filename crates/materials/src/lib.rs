@@ -80,6 +80,19 @@ pub struct MaterialDef {
     pub walk_through: bool,
 }
 
+impl MaterialDef {
+    /// The roughness that the renderer shades with. A transparent building Material (glass) is
+    /// drawn opaque until M1b-2, and an opaque pane with a mirror's shine reads as polished paint,
+    /// so it is matte until then; every other Material is shaded with its own `roughness`.
+    pub fn shaded_roughness(&self) -> f32 {
+        if self.category == Category::Building && self.transparency > 0.0 {
+            1.0
+        } else {
+            self.roughness
+        }
+    }
+}
+
 /// The shape of the data file.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -36,7 +36,7 @@
 @group(1) @binding(25) var water_mirror: texture_2d<f32>;
 @group(1) @binding(26) var water_albedo_out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(27) var water_mirror_out: texture_storage_2d<rgba16float, write>;
-// The traced glossy reflection (#404), written by `water_pass` for the smooth Materials on a tier
+// The traced glossy reflection (#404), written by the `specular` pass for polished surfaces on a tier
 // that traces one and read by `shade_pass`; rgb is the reflected light, w is 1 when a ray was
 // traced (else the pixel uses the rough sky/cache approximation).
 @group(1) @binding(30) var glossy_out: texture_storage_2d<rgba16float, write>;
@@ -272,10 +272,10 @@ fn glossy_normal(pixel: vec2<u32>, hit: Hit) -> vec3<f32> {
     return hit.normal;
 }
 
-// Primary's direct sun highlight (#404): the GGX lobe at the sun's centre, multiplied by the sun's
-// weight from `shadows` (which already carries the visibility and the cosine of the sun's disc).
-// That is the same sun visibility the diffuse term uses, so the highlight is right on the next
-// frame and its noise is the denoiser's sun signal.
+// Primary's direct sun highlight (#404): the GGX lobe's response to the sun's disc by formula
+// (`disc_highlight`), multiplied by the sun's weight from `shadows` (which already carries the
+// visibility and the cosine of the sun's disc). That is the same sun visibility the diffuse term
+// uses, so the highlight is right on the next frame and its noise is the denoiser's sun signal.
 fn glossy_sun(colour: vec3<f32>, material: u32, normal: vec3<f32>, view_dir: vec3<f32>, sun: f32) -> vec3<f32> {
     let metal = metalness(material);
     let rough = roughness(material);
@@ -287,7 +287,7 @@ fn glossy_sun(colour: vec3<f32>, material: u32, normal: vec3<f32>, view_dir: vec
     let alpha = specular_alpha(rough);
     // lighting: Sun and shadows
     let to_sun = normalize(frame.sun.xyz);
-    let brdf = specular_brdf(f0, alpha, normal, view_dir, to_sun);
+    let brdf = disc_highlight(f0, alpha, normal, view_dir, to_sun, frame.sun.w);
     // lighting: Sun and shadows
     return PI * frame.sun_radiance.xyz * brdf * sun;
 }
@@ -302,11 +302,11 @@ fn glossy_reflected(ray: Ray, hit: Hit, normal: vec3<f32>) -> vec3<f32> {
     return dir;
 }
 
-const GLOSSY_SEED = 0x676c6f73u;
-
-// Primary's indirect glossy reflection (#404): the Fresnel-weighted environment, either the traced
-// reflection ray's light (smooth Materials on a tier that traces) or the rough approximation from
-// the sky table and the incident bounce light (`escaped_sky` along the mirror and `bounce_env`).
+// Primary's indirect glossy reflection (#404): the lobe's share of the surrounding light
+// (`specular_dfg`) times that light. The rough part is the sky along the mirror, as far as the place
+// sees the sky (the share of its radiance-cache cell's bounce rays that escaped, `CacheCell::sky`),
+// and the incident bounce light otherwise; the `specular` pass's mirror ray takes over from it as
+// far as `mirror_weight` says (on a tier that traces one).
 fn glossy_indirect(ray: Ray, hit: Hit, colour: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, bounce_env: vec3<f32>, traced: vec4<f32>) -> vec3<f32> {
     let material = hit.material;
     let metal = metalness(material);
@@ -317,20 +317,23 @@ fn glossy_indirect(ray: Ray, hit: Hit, colour: vec3<f32>, normal: vec3<f32>, vie
     }
     let f0 = specular_f0(colour, metal) * fade;
     let ndotv = max(dot(normal, view_dir), 0.0);
-    let f_env = fresnel_schlick_roughness(ndotv, f0, rough);
-    var env = vec3<f32>(0.0);
-    if traced.w > 0.5 {
-        env = traced.xyz;
-    } else {
-        let dir = glossy_reflected(ray, hit, normal);
-        // lighting: Sky and atmosphere
-        let sky_env = escaped_sky(dir);
-        // The rough lobe sees mostly the incident light the cache and the bounces already hold;
-        // the sky along the mirror is mixed in for the smoother end (the floor of the tier).
-        let rough_weight = smoothstep(0.35, 0.9, rough);
-        env = mix(sky_env, bounce_env, rough_weight);
+    let dfg = specular_dfg(f0, rough, ndotv);
+    let dir = glossy_reflected(ray, hit, normal);
+    // lighting: Sky and atmosphere
+    let sky_env = escaped_sky(dir);
+    // Without bounce light there is no cache: the sky along the mirror as it is. A place with no
+    // cell yet sees none, so that a cave never starts out lit by the sky.
+    var sky_visibility = 1.0;
+    if frame.light.y == 1u {
+        // lighting: Bounce light
+        sky_visibility = cache_incident(hit.voxel, hit.normal, hit.t).sky;
     }
-    return f_env * env;
+    // A rough lobe sees mostly the incident light the cache and the bounces already hold.
+    let near_env = mix(bounce_env, sky_env, sky_visibility);
+    let rough_env = mix(near_env, bounce_env, smoothstep(0.35, 0.9, rough));
+    // Without the `specular` pass the texture holds nothing of this frame.
+    let mirrored = select(0.0, mirror_weight(rough), frame.specular.x > 0.5 && traced.w > 0.5);
+    return dfg * mix(rough_env, traced.xyz, mirrored);
 }
 
 @compute @workgroup_size(8, 8)
@@ -417,115 +420,90 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
 // How the water's pixels are seen (#369, ADR 0005's "Water" row), in a pass of its own, `water`, so
 // that its cost has a line: for every pixel whose first hit is water, the albedo of the water seen
 // straight on (water.wgsl: the bed within D through it, or the deep colour) and, on a tier that traces
-// the reflection, the light of the one mirror ray's hit. Since #404 the same pass also traces the
-// reflection of smooth non-water Materials on the machine's specular tier (a block's anchors shared
-// in the workgroup, the rest of the block reading the anchor's result). A pixel of anything else
-// does no water work.
+// the reflection, the light of the one mirror ray's hit. A pixel of anything else does no work.
 //
-// The mirror's hit is lit as the bounce's landings are: its emitted light, and its colour times the
-// radiance cache's incident light there (`cache_incident`: the sun's and the bounces', counted once, in
-// the cell), worked out for the pixel (`gi_fill`) and added to the cache where the cell has none, or
-// has not been fed for a while; then the air along the mirror's segment (`hazed`), as the Reference
-// hazes the mirror's first hit with its `mirror_t`. A mirror that finds no surface (the sky) is
-// `shade_pass`'s: it knows the sun's weight at the pixel, which weighs the disc.
+// The mirror's hit is lit as the bounce's landings are (`traced_reflection`). A mirror that finds no
+// surface (the sky) is `shade_pass`'s: it knows the sun's weight at the pixel, which weighs the disc.
 const WATER_SEED = 0x7761746du;
-
-// The pixels of a workgroup share the traced glossy reflection of the top-left pixel of each
-// `frame.specular.y` block, so a mid machine traces one ray in four and the game at the ceiling one
-// ray a pixel (see `specular.rs`). The shared array is indexed by the local 8 x 8 lane.
-var<workgroup> glossy_shared: array<vec4<f32>, 64>;
 
 @compute @workgroup_size(8, 8)
 fn water_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = textureDimensions(gbuffer);
+    if id.x >= size.x || id.y >= size.y {
+        return;
+    }
+    var hit = load_hit(id.xy);
     // The debug views that primary visibility drew are not lit (`shade_pass` returns for them too).
     if frame.params.z != 0u && frame.params.z != VIEW_HISTORY_LENGTH && frame.params.z != VIEW_CACHE_CELLS {
         return;
     }
-    let in_bounds = id.x < size.x && id.y < size.y;
-    var ray: Ray;
-    var hit: Hit = miss();
-    if in_bounds {
-        ray = camera_ray(id.xy, size, frame.jitter.xy);
-        hit = load_hit(id.xy);
-        if hit.hit {
-            hit = with_position(ray, hit);
+    if !hit.hit || !is_water(hit.material) {
+        return;
+    }
+    let ray = camera_ray(id.xy, size, frame.jitter.xy);
+    hit = with_position(ray, hit);
+    let style = water_style(hit);
+    // lighting: Per-Voxel colour variation
+    let deep = surface_albedo(hit, false);
+    // lighting: Water
+    let see_through = water_see_through(ray, hit, deep, false, style);
+    textureStore(water_albedo_out, id.xy, vec4<f32>(see_through, 1.0));
+    var traced = vec4<f32>(0.0);
+    if frame.water_tier.y == 1u {
+        // lighting: Water
+        let surface = water_surface(ray, hit, style);
+        // A mirror of nothing (the foam takes all of it) is not traced. A riser of the sea's
+        // staircase mirrors the sky alone (water.wgsl), as the Reference's does.
+        if surface.fresnel > 0.001 && !surface.riser {
+            let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
+            traced = traced_reflection(ray, hit, surface.reflected, true, uv, pixel_hash(id.xy, WATER_SEED));
         }
     }
-    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
+    textureStore(water_mirror_out, id.xy, traced);
+}
 
-    // The water's pixels: their see-through albedo, and their mirror on a tier that traces one.
-    let water_hit = in_bounds && hit.hit && is_water(hit.material);
-    var water_trace = false;
-    var water_dir = vec3<f32>(0.0, 0.0, 1.0);
-    var water_riser = false;
-    if water_hit {
-        let style = water_style(hit);
-        // lighting: Per-Voxel colour variation
-        let deep = surface_albedo(hit, false);
-        // lighting: Water
-        let see_through = water_see_through(ray, hit, deep, false, style);
-        textureStore(water_albedo_out, id.xy, vec4<f32>(see_through, 1.0));
-        if frame.water_tier.y == 1u {
-            // lighting: Water
-            let surface = water_surface(ray, hit, style);
-            // A mirror of nothing (the foam takes all of it) is not traced.
-            if surface.fresnel > 0.001 {
-                water_trace = true;
-                water_dir = surface.reflected;
-                water_riser = surface.riser;
+const GLOSSY_SEED = 0x676c6f73u;
+
+// The one mirror ray of polished surfaces (#404), in a pass of its own, `specular`, dispatched on
+// the tier that traces it: for every pixel whose first hit shines and is smooth enough for the ray
+// to stand for part of its surroundings (`mirror_weight`), the light along the mirror direction,
+// lit as a water mirror's hit is, or the sky's. 0 in w everywhere else.
+@compute @workgroup_size(8, 8)
+fn specular(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(gbuffer);
+    if id.x >= size.x || id.y >= size.y {
+        return;
+    }
+    // The debug views that primary visibility drew are not lit (`shade_pass` returns for them too).
+    if frame.params.z != 0u && frame.params.z != VIEW_HISTORY_LENGTH && frame.params.z != VIEW_CACHE_CELLS {
+        return;
+    }
+    var hit = load_hit(id.xy);
+    var traced = vec4<f32>(0.0);
+    if frame.specular.x > 0.5 && frame.light.y != 0u && hit.hit && !is_water(hit.material) {
+        let rough = roughness(hit.material);
+        if specular_fade(rough, metalness(hit.material)) > 0.0 && mirror_weight(rough) > 0.0 {
+            let ray = camera_ray(id.xy, size, frame.jitter.xy);
+            hit = with_position(ray, hit);
+            let dir = glossy_reflected(ray, hit, glossy_normal(id.xy, hit));
+            let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
+            traced = traced_reflection(ray, hit, dir, false, uv, pixel_hash(id.xy, GLOSSY_SEED));
+            if traced.w < 0.5 {
+                // lighting: Sky and atmosphere
+                traced = vec4<f32>(escaped_sky(dir), 1.0);
             }
         }
     }
-
-    // The glossy reflection ray: a water pixel does none; the smooth non-water pixels trace one on
-    // the anchors of the tier's block, and the rest of the block reuse it.
-    let glossy_hit = in_bounds && hit.hit && !is_water(hit.material);
-    let glossy_rough = select(1.0, roughness(hit.material), glossy_hit);
-    let glossy_fade = select(0.0, specular_fade(glossy_rough, metalness(hit.material)), glossy_hit);
-    let glossy_trace = glossy_hit && frame.light.y != 0u && glossy_fade > 0.0
-        && frame.specular.x > 0.0 && glossy_rough <= frame.specular.x;
-    let block = clamp(u32(frame.specular.y), 1u, 8u);
-    let lx = id.x & 7u;
-    let ly = id.y & 7u;
-    let local = lx + ly * 8u;
-    let anchor_local = (lx / block) * block + ((ly / block) * block) * 8u;
-    let is_anchor = lx % block == 0u && ly % block == 0u;
-    let glossy_anchor = glossy_trace && is_anchor;
-    let trace_here = water_trace || glossy_anchor;
-    var traced = vec4<f32>(0.0);
-    if trace_here {
-        let dir = select(glossy_reflected(ray, hit, glossy_normal(id.xy, hit)), water_dir, water_trace);
-        let seed = select(pixel_hash(id.xy, GLOSSY_SEED), pixel_hash(id.xy, WATER_SEED), water_trace);
-        traced = traced_reflection(ray, hit, dir, select(false, water_riser, water_trace), water_trace, uv, seed);
-        if !water_trace && traced.w < 0.5 {
-            // lighting: Sky and atmosphere
-            traced = vec4<f32>(escaped_sky(dir), 1.0);
-        }
-    }
-    if is_anchor {
-        glossy_shared[local] = select(vec4<f32>(0.0), traced, glossy_anchor);
-    }
-    workgroupBarrier();
-    if glossy_trace && !is_anchor {
-        traced = glossy_shared[anchor_local];
-    }
-    if in_bounds {
-        if is_water(hit.material) {
-            textureStore(water_mirror_out, id.xy, select(vec4<f32>(0.0), traced, water_trace));
-        } else {
-            textureStore(glossy_out, id.xy, traced);
-        }
-    }
+    textureStore(glossy_out, id.xy, traced);
 }
 
-// The hit of a reflection ray (water's mirror or a glossy reflection), lit and hazed, with 1 in w;
-// or 0 in w where the ray found the sky (and for a riser, whose mirror is the sky alone). One
-// function for both, so the radiance cache's work is compiled once (#369, #404).
-fn traced_reflection(ray: Ray, hit: Hit, dir: vec3<f32>, riser: bool, skip_stairs: bool, uv: vec2<f32>, pixel_seed: u32) -> vec4<f32> {
-    if riser {
-        return vec4<f32>(0.0);
-    }
+// The hit of a reflection ray (water's mirror or a polished surface's), lit and hazed, with 1 in w;
+// or 0 in w where the ray found the sky. It is lit as the bounce's landings are: its emitted light,
+// and its colour times the radiance cache's incident light there (`cache_incident`: the sun's and the
+// bounces', counted once, in the cell), worked out for the pixel (`gi_fill`) and added to the cache
+// where the cell has none, or has not been fed for a while; then the air along the ray's segment
+// (`hazed`), as the Reference hazes the mirror's first hit with its `mirror_t`.
+fn traced_reflection(ray: Ray, hit: Hit, dir: vec3<f32>, skip_stairs: bool, uv: vec2<f32>, pixel_seed: u32) -> vec4<f32> {
     let start = leave(ray, hit, dir);
     // A water mirror that finds its own staircase step traces past it, so a cliff or a fall behind
     // the step still shows (#386). A glossy reflection of a non-water surface does not.
@@ -558,9 +536,9 @@ fn traced_reflection(ray: Ray, hit: Hit, dir: vec3<f32>, riser: bool, skip_stair
         let chosen = pixel_hash(vec2<u32>(pixel_seed, frame.gi.x), WATER_SEED) % every == 0u;
         if !cell.known || (cell.age > REFRESH_AGE && chosen) {
             let fresh = gi_fill(mirror, landed, pixel_seed);
-            cache_add(cell, fresh);
+            cache_add(cell, fresh.xyz, fresh.w > 0.5);
             if !cell.known {
-                incident = fresh;
+                incident = fresh.xyz;
             }
         }
     }

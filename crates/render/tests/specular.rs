@@ -18,7 +18,7 @@ fn entry(id: u32, name: &str, colour: [f32; 3], roughness: f32, metalness: f32) 
          noise_scale = 1.0\nhue_jitter = 0.0\nvalue_jitter = 0.0\nroughness = {roughness}\n\
          metalness = {metalness}\nemissive = [0.0, 0.0, 0.0]\nemissive_intensity = 0.0\n\
          transparency = 0.0\nior = 1.0\nhardness = 1.0\ndensity = 1000.0\nfluid = \"none\"\n\
-         walk_through = false\n"
+         walk_through = false\ntransmission = 0.0\n"
     )
 }
 

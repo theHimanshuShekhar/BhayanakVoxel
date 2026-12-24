@@ -13,8 +13,9 @@
 // is added where it is seen, and not multiplied by a colour, so that Voxels of different colours
 // in one cell share it. It is incident **diffuse** light, not directional radiance; a glossy
 // surface reads a cell on a traced reflection's landing as a diffuse landing (`traced_reflection`),
-// and for a rough reflection's global estimate (the sky table mixed with the denoised GI), not as
-// the radiance along its lobe (#404, ADR 0005's bias ledger).
+// and for a rough reflection's estimate (the sky table mixed with the denoised GI by the share of
+// the cell's samples that saw the sky), not as the radiance along its lobe (#404, ADR 0005's bias
+// ledger).
 //
 // Samples are added to a cell with atomic integer adds of fixed-point numbers, which commute: the
 // sums, and so the cache, are the same whatever order the threads ran in. A frame's samples are
@@ -32,9 +33,11 @@ const CACHE_SLOTS = 524288u;
 const SLOT_WORDS = 12u;
 // A slot's words: the cell's check (the hash of its key, never 0: 0 is a free slot), the sums of
 // this frame's samples in fixed point (3) and their count, the light as a float (3) and the
-// samples' weight in it, the frame it was last given samples in, and whether a sample of this frame
-// came from a cell in the Edit's box (`frame.boost_min`, `boost_max`), which the average follows
-// faster.
+// samples' weight in it, the frame it was last given samples in, a word of this frame's flags, and
+// the sky fraction: the share of the samples whose bounce ray escaped to the sky, folded as the
+// light is (#404). The flags word's bit 0 says that a sample of this frame came from a cell in the
+// Edit's box (`frame.boost_min`, `boost_max`), which the average follows faster; the bits above it
+// count the frame's samples that escaped.
 const SLOT_CHECK = 0u;
 const SLOT_SUM = 1u;
 const SLOT_COUNT = 4u;
@@ -42,6 +45,9 @@ const SLOT_LIGHT = 5u;
 const SLOT_WEIGHT = 8u;
 const SLOT_LAST = 9u;
 const SLOT_BOOST = 10u;
+const SLOT_SKY = 11u;
+const BOOST_FLAG = 1u;
+const BOOST_ESCAPE = 2u;
 const CACHE_PROBE = 8u;
 // The check of a slot that held a cell that was dropped: not a cell (a check is odd), but not free
 // either, so that a probe goes on past it to the cells that were put after it. A new cell may take
@@ -85,6 +91,8 @@ struct CacheCell {
     home: u32,
     // Whether the cell is within the box that an Edit or a new sun made the cache forget faster in.
     boosted: bool,
+    // The share of the cell's samples that saw the sky; 0 where nothing is known.
+    sky: f32,
 }
 
 const CACHE_NONE = 0xffffffffu;
@@ -205,6 +213,7 @@ fn cache_incident(voxel: vec3<i32>, normal: vec3<f32>, distance: f32) -> CacheCe
     cell.check = key.y;
     cell.home = key.x;
     cell.boosted = cache_boosted(voxel);
+    cell.sky = 0.0;
     var slot = key.x;
     for (var i = 0u; i < CACHE_PROBE; i++) {
         let at = slot * SLOT_WORDS;
@@ -219,6 +228,7 @@ fn cache_incident(voxel: vec3<i32>, normal: vec3<f32>, distance: f32) -> CacheCe
                 bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_LIGHT + 2u])),
             );
             cell.age = frame.gi.x - atomicLoad(&gi_cache[at + SLOT_LAST]);
+            cell.sky = bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_SKY]));
             return cell;
         }
         if found == 0u {
@@ -230,8 +240,9 @@ fn cache_incident(voxel: vec3<i32>, normal: vec3<f32>, distance: f32) -> CacheCe
 }
 
 // Adds a sample of the incident light to the cell of the key that `cache_incident` found nothing
-// for, or to the slot it found: claims a free slot of the probe if there is no cell yet.
-fn cache_add(cell: CacheCell, sample: vec3<f32>) {
+// for, or to the slot it found: claims a free slot of the probe if there is no cell yet. `escaped`
+// says whether the sample's bounce ray saw the sky.
+fn cache_add(cell: CacheCell, sample: vec3<f32>, escaped: bool) {
     var at = cell.slot;
     if at == CACHE_NONE {
         var slot = cell.home;
@@ -267,8 +278,12 @@ fn cache_add(cell: CacheCell, sample: vec3<f32>) {
     atomicAdd(&gi_cache[at + SLOT_SUM + 1u], fixed.y);
     atomicAdd(&gi_cache[at + SLOT_SUM + 2u], fixed.z);
     atomicAdd(&gi_cache[at + SLOT_COUNT], 1u);
+    // Adding an even number leaves bit 0 as it is, so the two commute.
     if cell.boosted {
-        atomicOr(&gi_cache[at + SLOT_BOOST], 1u);
+        atomicOr(&gi_cache[at + SLOT_BOOST], BOOST_FLAG);
+    }
+    if escaped {
+        atomicAdd(&gi_cache[at + SLOT_BOOST], BOOST_ESCAPE);
     }
 }
 
@@ -302,7 +317,8 @@ fn gi_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     );
     let mean = sum / (CACHE_FIXED * f32(count));
     let kept = bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_WEIGHT]));
-    let boosted = atomicLoad(&gi_cache[at + SLOT_BOOST]) != 0u;
+    let flags = atomicLoad(&gi_cache[at + SLOT_BOOST]);
+    let boosted = (flags & BOOST_FLAG) != 0u;
     let limit = select(CACHE_WEIGHT_MAX, CACHE_WEIGHT_MAX_AFTER_EDIT, boosted);
     let n = f32(count);
     // A cell's first samples are its light; after that each frame moves it by their share.
@@ -313,6 +329,9 @@ fn gi_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
         bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_LIGHT + 2u])),
     );
     let light = mix(before, mean, share);
+    let seen_sky = f32(flags / BOOST_ESCAPE) / n;
+    let sky = mix(bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_SKY])), seen_sky, share);
+    atomicStore(&gi_cache[at + SLOT_SKY], bitcast<u32>(sky));
     atomicStore(&gi_cache[at + SLOT_LIGHT], bitcast<u32>(light.x));
     atomicStore(&gi_cache[at + SLOT_LIGHT + 1u], bitcast<u32>(light.y));
     atomicStore(&gi_cache[at + SLOT_LIGHT + 2u], bitcast<u32>(light.z));

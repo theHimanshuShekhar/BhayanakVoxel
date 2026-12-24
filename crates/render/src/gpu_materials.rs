@@ -29,7 +29,7 @@ pub fn pack(table: &MaterialTable) -> Vec<[f32; 4]> {
         let [r, g, b] = d.colour;
         let [er, eg, eb] = d.emissive.map(|c| c * d.emissive_intensity);
         packed[usize::from(d.id) * RECORD_VEC4S..][..RECORD_VEC4S].copy_from_slice(&[
-            [r, g, b, d.roughness],
+            [r, g, b, d.shaded_roughness()],
             [
                 d.noise_scale,
                 d.hue_jitter.to_radians(),
@@ -142,9 +142,47 @@ mod tests {
             let d = table.by_name(name).unwrap();
             assert_eq!(record(&packed, d.id)[1][3], 1.0, "{name}");
         }
-        // The matte Materials are pure diffuse, so #404's lobe is the polished ones' alone.
-        assert_eq!(table.by_name("rock").unwrap().roughness, 1.0);
-        assert_eq!(table.by_name("grassy soil").unwrap().roughness, 1.0);
+        // Glass is stored smooth and drawn matte while it is opaque.
+        let glass = table.by_name("clear glass").unwrap();
+        assert_eq!(glass.roughness, 0.02);
+        assert_eq!(record(&packed, glass.id)[0][3], 1.0);
+    }
+
+    #[test]
+    fn only_the_polished_things_have_a_lobe() {
+        // `specular_fade` of specular.wgsl is above 0 for a metal and for a roughness below 0.6
+        // (#472). Water has its own reflection (ADR 0014).
+        let table = MaterialTable::built_in();
+        let packed = pack(table);
+        let shining: Vec<&str> = table
+            .defs()
+            .iter()
+            .filter(|d| d.name != "water")
+            .filter(|d| record(&packed, d.id)[1][3] > 0.0 || record(&packed, d.id)[0][3] < 0.6)
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(
+            shining,
+            [
+                "obsidian",
+                "ice",
+                "crystal",
+                "mud",
+                "marble",
+                "iron",
+                "steel",
+                "copper",
+                "crystal blue",
+                "crystal cyan",
+                "crystal green",
+                "crystal magenta",
+                "crystal red",
+                "crystal amber",
+                "crystal white",
+                "crystal violet",
+                "packed ice",
+            ]
+        );
     }
 
     #[test]

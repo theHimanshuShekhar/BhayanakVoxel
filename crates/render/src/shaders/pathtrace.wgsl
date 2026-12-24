@@ -10,7 +10,7 @@
 //   - for a non-water Material with a glossy lobe (#404), weights the sun, the sky's and the
 //     emitters' next-event samples against the combined diffuse/GGX BSDF (`specular.wgsl`), and
 //     samples that BSDF (a lobe coin, a half-vector sample and the face fold), so its throughput
-//     is the BSDF response over its density; a purely diffuse Material (roughness 1.0) keeps the
+//     is the BSDF response over its density; a matte dielectric keeps the
 //     cosine-weighted bounce and the throughput of its albedo, bit for bit.
 // A path that escapes collects the sky (and the sun's disc, when the sample came from a glossy
 // lobe and escapes into the disc, weighed against the sun's own next-event sample). The sun is
@@ -341,10 +341,11 @@ fn radiance(
         let diffuse_colour = colour * (1.0 - metal);
         let spec_f0 = specular_f0(colour, metal) * fade;
         let spec_alpha = specular_alpha(rough);
-        let p_spec = specular_probability(fade, metal);
-        let has_spec = p_spec > 0.0;
-        let has_spec_mis = has_spec && frame.light.y != 0u;
         let view_dir = -ray.dir;
+        // A smooth normal that faces away from the view has no lobe to sample: its pdf is 0 there.
+        let p_spec = select(0.0, specular_probability(fade, metal), dot(normal, view_dir) > 0.0);
+        let has_spec = fade > 0.0;
+        let has_spec_mis = has_spec && frame.light.y != 0u;
         // lighting: Emissive Voxels
         let emitted = emission(hit.material) * f32(frame.light.z);
         // The light that a bounce ray finds on an emitter counts in full, unless the emitter's own
