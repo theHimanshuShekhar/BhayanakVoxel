@@ -549,12 +549,19 @@ fn far(kind: usize, out: &Path) {
     let rows = (50.0 / (f.width.1 * 0.92 * 0.87)).ceil() as i32;
     let (trees, _) = stand(kind, columns.clamp(4, 24), rows.clamp(3, 12), &lone);
     // The pixels of a 1080p screen: about 0.65 milliradians, drawn twice as fine and scaled down.
-    let (w, h) = (2000, 560);
     let pixel = 0.000_325;
+    let (tall, _) = framing(&trees);
+    // Taller for a giant, so that its top is in the picture.
+    let (aim, h) = if tall > 45.0 {
+        (tall * 0.42, ((tall + 30.0) / 500.0 / pixel) as usize)
+    } else {
+        (10.0, 560)
+    };
+    let w = 2000;
     let half = pixel * h as f64 * 0.5;
     let away = 500.0;
     let eye = 45.0;
-    let look = [0.0, 1.0, (10.0 - eye) / away];
+    let look = [0.0, 1.0, (aim - eye) / away];
     let camera = Camera::pin([-5.0 * M, -away * M, eye * M], look, [0.0, 0.0, 1.0], half);
     let grid = Grid::new(&trees, 2, None);
     Shot {

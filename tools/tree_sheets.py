@@ -3,7 +3,7 @@
 
     uv run --with pillow python tools/tree_sheets.py CELLS_DIR OUT_DIR
 
-One sheet per kind (ages against crowding, then 50 m, from below and 500 m) and one overview of
+One sheet per kind (ages against crowding, the forest edge open to the right, then 50 m, from below and 500 m) and one overview of
 every kind grown, both rows at one scale.
 """
 
@@ -20,8 +20,6 @@ NAMES = [
 AGES = ["young", "grown", "old"]
 AGE_LABELS = {"young": "young", "grown": "grown", "old": "very old"}
 CROWDS = ["open", "edge", "forest"]
-CROWD_LABELS = {"open": "in the open", "edge": "at a forest edge (open to the right)",
-                "forest": "in a forest"}
 FONTS = Path("/usr/share/fonts/truetype/dejavu")
 INK, PAPER = (24, 24, 24), (255, 255, 255)
 WIDTH, CELL, GAP = 2000, 460, 8
@@ -45,11 +43,14 @@ def sizes(cells, kind):
     return out
 
 
-def labelled(image, text):
-    """The picture with a line of words above it."""
-    out = Image.new("RGB", (image.width, image.height + 30), PAPER)
-    ImageDraw.Draw(out).text((2, 3), text, fill=INK, font=font(18))
-    out.paste(image, (0, 30))
+def labelled(image, text, numbers=""):
+    """The picture with a line of words above it, and a line of numbers if there is one."""
+    top = 52 if numbers else 30
+    out = Image.new("RGB", (image.width, image.height + top), PAPER)
+    draw = ImageDraw.Draw(out)
+    draw.text((2, 3), text, fill=INK, font=font(18))
+    draw.text((2, 28), numbers, fill=INK, font=font(14))
+    out.paste(image, (0, top))
     return out
 
 
@@ -75,12 +76,9 @@ def sheet(cells, kind):
         for crowd in CROWDS:
             h, w, trunk, foot = numbers[age, crowd]
             image = fit(Image.open(cells / f"k{kind:02}-{age}-{crowd}.png").convert("RGB"), CELL)
-            text = f"{AGE_LABELS[age]}, {CROWD_LABELS[crowd]}" if age == "grown" else \
-                f"{AGE_LABELS[age]}, {crowd}"
-            draw = ImageDraw.Draw(image)
-            draw.text((8, 6), f"{h:.0f} m tall, {w:.0f} m wide\ntrunk {trunk:.2f} m, "
-                      f"crown from {foot:.0f} m", fill=INK, font=font(14))
-            images.append(labelled(image, text))
+            where = {"open": "in the open", "edge": "forest edge →", "forest": "in a forest"}[crowd]
+            numbers_line = (f"{h:.0f} × {w:.0f} m, trunk {trunk:.2f} m, crown from {foot:.0f} m")
+            images.append(labelled(image, f"{AGE_LABELS[age]}, {where}", numbers_line))
         rows.append(row(images))
     near = Image.open(cells / f"k{kind:02}-near.png").convert("RGB")
     below = Image.open(cells / f"k{kind:02}-below.png").convert("RGB")
