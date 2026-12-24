@@ -420,6 +420,8 @@ pub struct Planet {
     /// Whether Plants (#205) grow: always, but in the tests of the terrain, which they would
     /// hide (see `tests::terrain_planet`).
     plants: bool,
+    /// #502 prototype only: these trees in place of the game's (see `tree_proto`).
+    proto_stand: Vec<trees::Tree>,
     /// The coarsest mip level whose bricks have the Plants' shapes: [`PLANT_MAX_LEVEL`] (8), or
     /// fewer on a machine that is too small for the coarse Plants (see
     /// [`Planet::plant_levels_for`]); above it a coarse ground Voxel takes the canopy's tint.
@@ -500,6 +502,7 @@ impl Planet {
         shape.max += formations.largest_reach().ceil() as i32;
         Planet {
             plants: true,
+            proto_stand: Vec::new(),
             plant_levels: PLANT_MAX_LEVEL,
             cover_density: 1.0,
             shape,

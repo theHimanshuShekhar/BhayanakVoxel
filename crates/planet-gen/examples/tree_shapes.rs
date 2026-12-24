@@ -17,7 +17,11 @@ use brick_store::Material;
 use materials::MaterialTable;
 use planet_gen::planet::tree_proto::{
     Age, BARK_IDS, COLOURS_BARK, COLOURS_LEAF, Crowd, FORMS, KINDS, LEAF_IDS, Specimen, bake,
+    settings,
 };
+
+#[path = "tree_scenes/scenes.rs"]
+mod scenes;
 
 type V = [f64; 3];
 
@@ -66,10 +70,18 @@ struct Grid {
     bricks: Vec<[u8; 512]>,
     /// Voxels of level 0 from the eye inside which nothing is drawn.
     clip: f64,
+    /// Water: its surface's height (Voxels of level 0) and how deep the bed can be seen, in
+    /// metres.
+    water: Option<(f64, f64)>,
 }
 
 impl Grid {
     fn new(trees: &[Specimen], level: u8, person: Option<V>) -> Grid {
+        Grid::within(trees, level, person, None)
+    }
+
+    /// [`Grid::new`] that also holds the box `also` (Voxels of level 0), for ground to be put in.
+    fn within(trees: &[Specimen], level: u8, person: Option<V>, also: Option<(V, V)>) -> Grid {
         let size = f64::from(1u32 << level);
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
         for t in trees {
@@ -85,6 +97,12 @@ impl Grid {
                 hi[k] = hi[k].max(p[k] + 40.0);
             }
         }
+        if let Some((a, b)) = also {
+            for k in 0..3 {
+                lo[k] = lo[k].min(a[k]);
+                hi[k] = hi[k].max(b[k]);
+            }
+        }
         let low: [i32; 3] = std::array::from_fn(|k| (lo[k] / (8.0 * size)).floor() as i32);
         let high: [i32; 3] = std::array::from_fn(|k| (hi[k] / (8.0 * size)).floor() as i32);
         let dims: [i32; 3] = std::array::from_fn(|k| high[k] - low[k] + 1);
@@ -95,6 +113,7 @@ impl Grid {
             index: vec![u32::MAX; dims.iter().map(|&d| d as usize).product()],
             bricks: Vec::new(),
             clip: 0.0,
+            water: None,
         };
         for (b, cells) in bake(trees, level, low, high, machine::threads()) {
             let i = grid.slot(b).expect("in the box");
@@ -113,6 +132,38 @@ impl Grid {
             return None;
         }
         Some((r[0] + self.dims[0] * (r[1] + self.dims[1] * r[2])) as usize)
+    }
+
+    /// Makes each Voxel `f(its middle, its Material)` (0 is air): ground, cuts and scars.
+    fn edit(&mut self, f: impl Fn(V, u8) -> u8 + Sync) {
+        let [dx, dy, dz] = self.dims.map(|d| d as usize);
+        let made = machine::par_pieces(dx * dy * dz, machine::threads(), |i| {
+            let b = [i % dx, i / dx % dy, i / (dx * dy)];
+            let old = self.index[i];
+            let mut cells = if old == u32::MAX {
+                [0; 512]
+            } else {
+                self.bricks[old as usize]
+            };
+            for (n, cell) in cells.iter_mut().enumerate() {
+                let c = [n % 8, n / 8 % 8, n / 64];
+                let p: V = std::array::from_fn(|k| {
+                    ((i64::from(self.low[k]) + b[k] as i64) * 8 + c[k] as i64) as f64 + 0.5
+                });
+                *cell = f(mul(p, self.size), *cell);
+            }
+            (cells != [0; 512]).then_some(cells)
+        });
+        self.bricks.clear();
+        for (i, cells) in made.into_iter().enumerate() {
+            self.index[i] = match cells {
+                Some(cells) => {
+                    self.bricks.push(cells);
+                    self.bricks.len() as u32 - 1
+                }
+                None => u32::MAX,
+            };
+        }
     }
 
     /// A 1.8 m figure with its feet at `at` (Voxels of level 0).
@@ -254,7 +305,24 @@ fn colour(table: &MaterialTable, m: u8, v: [i64; 3], size: f64) -> (V, bool) {
     if m == PERSON {
         return ([0.75, 0.09, 0.05], false);
     }
-    let (base, leaf) = if m >= LEAF_IDS && usize::from(m - LEAF_IDS) < KINDS {
+    let extra = match m {
+        settings::VINE_LEAF => Some(([0.07, 0.2, 0.035], true)),
+        settings::VINE_STEM => Some(([0.09, 0.065, 0.035], false)),
+        settings::MOSS => Some(([0.1, 0.2, 0.025], false)),
+        settings::KELP => Some(([0.16, 0.13, 0.015], true)),
+        settings::SEAGRASS => Some(([0.09, 0.22, 0.05], true)),
+        settings::DEAD_WOOD => Some(([0.25, 0.23, 0.2], false)),
+        settings::CHAR => Some(([0.016, 0.013, 0.012], false)),
+        settings::ROCK => Some(([0.17, 0.16, 0.15], false)),
+        settings::SOIL => Some(([0.075, 0.045, 0.025], false)),
+        settings::SAND => Some(([0.5, 0.41, 0.24], false)),
+        settings::SPLINTER => Some(([0.42, 0.25, 0.11], false)),
+        scenes::GRASS => Some(([0.13, 0.17, 0.065], false)),
+        _ => None,
+    };
+    let (base, leaf) = if let Some((c, leaf)) = extra {
+        (wide(c), leaf)
+    } else if m >= LEAF_IDS && usize::from(m - LEAF_IDS) < KINDS {
         (wide(COLOURS_LEAF[usize::from(m - LEAF_IDS)]), true)
     } else if m >= BARK_IDS && usize::from(m - BARK_IDS) < KINDS {
         let k = usize::from(m - BARK_IDS);
@@ -345,6 +413,26 @@ impl Shot<'_> {
                     add(mul(c, 1.0 - haze), mul(sky, haze))
                 } else {
                     sky
+                };
+                let c = match grid.water {
+                    Some((level, seen)) if dir[2] < -1e-6 && from[2] > level => {
+                        let t = (level - from[2]) / dir[2];
+                        let far = hit.map(|h| h.0).or(ground);
+                        match far {
+                            Some(far) if far > t => {
+                                let deep = (level - (from[2] + dir[2] * far)) / M;
+                                let through = (-deep / (0.45 * seen)).exp();
+                                let water = [0.008, 0.075, 0.095];
+                                let tint = [through * 0.75, through, through];
+                                std::array::from_fn(|a| {
+                                    let under = water[a] * (1.0 - tint[a]) + c[a] * tint[a];
+                                    under * 0.94 + sky[a] * 0.06
+                                })
+                            }
+                            _ => c,
+                        }
+                    }
+                    _ => c,
                 };
                 for c in c {
                     out.push((c.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8);
@@ -439,7 +527,8 @@ fn grid_cells(kind: usize, out: &Path) {
                 "{age} {crowd} {:.1} {:.1} {:.2} {:.1}\n",
                 s.height, s.width, s.trunk, s.crown_from
             );
-            let stand = (0.3 * s.width).clamp(s.trunk * 0.7 + 1.0, 0.5 * width);
+            // Clear of the trunk first: a narrow kind is narrower than that.
+            let stand = (0.3 * s.width).min(0.5 * width).max(s.trunk * 0.7 + 1.0);
             let person = [
                 stand * M,
                 -(s.trunk * 0.5 + 1.2).max(0.3 * s.width) * M,
@@ -659,7 +748,13 @@ fn overview(out: &Path) {
 
 /// Voxels and non-empty bricks of one Plant at level 0.
 fn count(tree: &Specimen) -> (usize, usize) {
-    let (a, b) = tree.reach();
+    count_down(tree, 0.0)
+}
+
+/// [`count`], also taking `down` Voxels under its box: for roots and curtains that go deeper.
+fn count_down(tree: &Specimen, down: f64) -> (usize, usize) {
+    let (mut a, b) = tree.reach();
+    a[2] -= down;
     let low: [i32; 3] = std::array::from_fn(|k| (a[k] / 8.0).floor() as i32);
     let high: [i32; 3] = std::array::from_fn(|k| (b[k] / 8.0).floor() as i32);
     let bricks = bake(std::slice::from_ref(tree), 0, low, high, machine::threads());
@@ -743,6 +838,9 @@ fn main() {
             below(kind, &out);
         }
         eprintln!("{} {:.0?}", FORMS[kind].name, start.elapsed());
+    }
+    if has("scenes") {
+        scenes::all(&out, args.get(3).map(String::as_str));
     }
     if has("overview") {
         overview(&out);

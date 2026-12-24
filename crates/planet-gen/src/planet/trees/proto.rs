@@ -9,6 +9,9 @@
 
 use super::*;
 
+pub mod settings;
+mod stand;
+
 /// The age of a specimen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Age {
@@ -184,14 +187,14 @@ pub static FORMS: [Form; KINDS] = [
         name: "poplar",
         height: (20.0, 24.0),
         trunk: 0.6,
-        width: (3.8, 3.0),
+        width: (2.2, 1.8),
         share: (0.95, 0.82),
         outline: [0.6, 0.95, 1.0, 0.72, 0.15],
         leader: 0.95,
-        limbs: 30,
+        limbs: 36,
         angle: [(0.45, 0.89), (0.25, 0.97)],
-        clump: (0.4, 0.62),
-        flat: 1.5,
+        clump: (0.3, 0.42),
+        flat: 1.8,
         fill: 0.0,
         ..BASE
     },
@@ -394,14 +397,14 @@ pub static FORMS: [Form; KINDS] = [
         name: "column cypress",
         height: (16.0, 18.0),
         trunk: 0.5,
-        width: (2.2, 1.8),
+        width: (0.12, 0.11),
         share: (0.97, 0.85),
         outline: [0.7, 1.0, 0.95, 0.65, 0.1],
         leader: 0.96,
-        limbs: 44,
+        limbs: 110,
         angle: [(0.28, 0.96), (0.15, 0.99)],
-        clump: (0.34, 0.45),
-        flat: 1.7,
+        clump: (0.24, 0.32),
+        flat: 2.4,
         fill: 0.0,
         ..BASE
     },

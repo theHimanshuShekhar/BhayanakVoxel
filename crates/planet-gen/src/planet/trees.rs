@@ -4004,6 +4004,15 @@ impl Planet {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
+        // #502 prototype only.
+        if layer == Layer::Trees && !self.proto_stand.is_empty() {
+            let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
+            let reached = self
+                .proto_stand
+                .iter()
+                .any(|t| t.reaches(near_low, near_high, size));
+            return if reached { layer.reach().up } else { 0.0 };
+        }
         if !self.layer_may_reach(layer, low, high, size) {
             return 0.0;
         }
@@ -4081,6 +4090,16 @@ impl Planet {
             return;
         }
         let (reach_low, reach_high) = (low.map(|c| c - size), high.map(|c| c + size));
+        // #502 prototype only.
+        if layer == Layer::Trees && !self.proto_stand.is_empty() {
+            let near: Vec<&Tree> = self
+                .proto_stand
+                .iter()
+                .filter(|t| t.reaches(reach_low, reach_high, size))
+                .collect();
+            Self::put_plants(&near, &samples, brick);
+            return;
+        }
         let cubes = self.plants_reaching(layer, level, low, high);
         let near: Vec<&Tree> = cubes
             .iter()

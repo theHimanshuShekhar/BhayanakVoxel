@@ -128,12 +128,52 @@ def overview(cells):
     return out
 
 
+# Part 2's scenes (`tree_shapes CELLS all scenes`): a sheet each of settings, dead wood, vines and
+# the sea.
+SCENES = {
+    "settings": ("the special settings", [
+        ("lean", "willow leaning over water"), ("wind", "pine bent by wind (from the left)"),
+        ("treeline", "spruce at the tree line: stunted, and krummholz"),
+        ("slope", "oak on a 30 degree slope"), ("cliff", "beech at a cliff edge"),
+    ]),
+    "deadwood": ("dead wood", [
+        ("deadwood", "snag, broken top, broken limbs; fallen with its roots, stump"),
+        ("fallen", "fallen beech, root plate and moss"), ("hollow", "redwood: fire scar and hollow"),
+        ("hollow-cut", "the same hollow cut in half"), ("firescar", "fire scar on a pine"),
+    ]),
+    "vines": ("vines", [
+        ("vine-hang", "hanging free from a leaning cliff"), ("vine-cling", "clinging to a sheer face"),
+        ("vine-slope", "lying on a 30 degree slope"),
+    ]),
+    "sea": ("kelp and seagrass (water 1 m to 10 m, deeper to the right)", [
+        ("sea-2m", "from above, bed seen to 2 m"), ("sea-8m", "from above, bed seen to 8 m"),
+        ("sea-side", "in section, water taken away"),
+    ]),
+}
+
+
+def scene_sheet(cells, title, scenes):
+    images = [labelled(Image.open(cells / f"s-{name}.png").convert("RGB").resize((960, 675)), words)
+              for name, words in scenes]
+    rows = [row(images[i:i + 2]) for i in range(0, len(images), 2)]
+    out = Image.new("RGB", (max(r.width for r in rows) + 2 * GAP,
+                            56 + sum(r.height + GAP for r in rows)), PAPER)
+    ImageDraw.Draw(out).text((GAP, 10), title, fill=INK, font=font(28, True))
+    y = 56
+    for r in rows:
+        out.paste(r, (GAP, y))
+        y += r.height + GAP
+    return out
+
+
 def main():
     cells, out = Path(sys.argv[1]), Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
     for kind in range(len(NAMES)):
         sheet(cells, kind).save(out / f"{slug(kind)}.png", optimize=True)
     overview(cells).save(out / "overview.png", optimize=True)
+    for n, (name, (title, scenes)) in enumerate(SCENES.items()):
+        scene_sheet(cells, title, scenes).save(out / f"{21 + n}-{name}.png", optimize=True)
 
 
 if __name__ == "__main__":

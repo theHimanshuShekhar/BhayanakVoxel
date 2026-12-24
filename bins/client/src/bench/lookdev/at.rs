@@ -257,6 +257,17 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
             crate::loader::GUARD_FIRST,
         )
     };
+    // #502 prototype only: BHAYANAK_PROTO_STAND=LAT,LON,KIND draws a stand of that kind there.
+    let planet = match std::env::var("BHAYANAK_PROTO_STAND") {
+        Ok(v) => {
+            let n: Vec<f64> = v.split(',').map(str::parse).collect::<Result<_, _>>()?;
+            let [lat, lon, kind] = n[..] else {
+                return Err("BHAYANAK_PROTO_STAND is LAT,LON,KIND".into());
+            };
+            planet.with_proto_stand(lat, lon, kind as usize, 90.0)
+        }
+        Err(_) => planet,
+    };
     let world = World::new(&planet, machine::bulk_threads());
     let needs_tour = shots
         .iter()
