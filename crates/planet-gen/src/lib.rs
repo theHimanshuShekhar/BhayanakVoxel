@@ -82,12 +82,14 @@ pub use caves::Tube;
 /// curve), while trees, Caves, strata, river widths and Formations stay metric.
 /// 27 is the crown round of #403 (26 is taken by two other open changes; the merge train sets the
 /// final number): 3D directions turned by drawn down-angles and the golden angle, curving limbs
-/// with tropism and droop, decurrent, excurrent and multi-stem habits, leaf clumps only at the
-/// tips of the last two orders and outside 45% of the crown radius, the level-aware crown (clusters
+/// with tropism and droop, decurrent, excurrent and multi-stem habits, holed leaf clusters at the
+/// end of every limb, branch and twig (the savanna's in its umbrella) with fill clusters where a
+/// crown is open from above and joins between a limb's clusters, the level-aware crown (clusters
 /// at levels 0 to 5, one mass per limb at 6 and 7, one envelope at 8), per-tree leaf shades and
 /// scale, conifer whorls of needle pads with a notch yaw and count per tier, a presence Voxel for
-/// every tree at the far levels, and a packed `Prim` with real-bytes cache accounting. Tree
-/// bounds, reach and placement are unchanged.
+/// every tree at the far levels, and a packed `Prim` with real-bytes cache accounting. The reach
+/// a Plant may have is unchanged, but placement is not: the trees stand denser, `Kind::pack`
+/// raising their chances 1.35 to 2.7 times.
 pub const GENERATOR_VERSION: u32 = 27;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.

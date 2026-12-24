@@ -75,9 +75,9 @@
 //! Voxel and is never more than 8 times its width), as a river's line is (#266). Leaves follow
 //! their bands of levels (clusters 0 to 5, limb masses 6 to 7, envelopes 8, with the cone tiers
 //! and pads 0 to 4 and their masses 5 to 7 for conifers) at their true size, without the 1/8 and
-//! half-Voxel inflation, so far crowns keep their mass without swelling (R3). The broken shell of
-//! the leafy crowns is for the Voxels no wider than 2; the conifer's is a quarter as deep. Beyond
-//! [`MAX_LEVEL`] the Plants' shapes are gone and a coarse ground Voxel takes the canopy Material
+//! half-Voxel inflation, so far crowns keep their mass without swelling (R3). The trees' leaf
+//! clusters have holes (#403, `holes.rs`); the broken shell, for the Voxels no wider than 2, is
+//! the ground cover's leaves'. Beyond [`MAX_LEVEL`] the Plants' shapes are gone and a coarse ground Voxel takes the canopy Material
 //! wherever the Biome's canopy covers more than half the ground ([`Planet::canopy_tint`]), so a
 //! forest reads as forest from orbit.
 //!
@@ -114,8 +114,8 @@ mod porosity;
 /// Metres to Voxels.
 const M: f64 = VOXELS_PER_METRE;
 
-/// The Materials of the Plants: ids 18, 19, 20, 24 and 67 to 70 of `materials.toml` (a test checks
-/// them against it), and snow, which is [`SNOW`].
+/// The Materials of the Plants: ids 18, 19, 20, 24, 67 to 70 and 80 to 82 of `materials.toml` (a
+/// test checks them against it), and snow, which is [`SNOW`].
 pub const BARK: Material = Material(18);
 pub const WOOD: Material = Material(19);
 pub const LEAVES: Material = Material(20);
@@ -308,7 +308,7 @@ const CLUSTER_LEVELS: (u8, u8) = (0, 5);
 const MASS_LEVELS: (u8, u8) = (6, 7);
 const ENVELOPE_LEVEL: u8 = 8;
 /// Set in a leaf prim's `lo` when that prim also claims the coarse Voxel that holds its centre at
-/// levels 6 and 8, so every tree keeps at least one Voxel at the far levels even when its masses
+/// levels 6 to 8, so every tree keeps at least one Voxel at the far levels even when its masses
 /// and envelope are smaller than a Voxel.
 const CENTER_CLAIM: u8 = 0x80;
 /// The cosine and sine of the golden angle (137.5 degrees), the roll between children.
@@ -389,17 +389,14 @@ const JUNGLE_CROWN: CrownShape = CrownShape {
 };
 
 /// Savanna: a short trunk forking low into a flat, wide crown of sinuous limbs.
+/// [`Habit::Umbrella`] draws its own limbs, so the fields of the branching habits are not read
+/// (they are the broadleaf's).
 const SAVANNA_CROWN: CrownShape = CrownShape {
-    limbs: (2, 4),
-    laterals: (2, 4),
-    children: (2, 3),
     fork_from: (0.30, 0.50),
-    fork_to: (0.30, 0.50),
-    limb_len: (0.25, 0.40),
-    order_len: (0.60, 0.75),
     clump: (0.60, 1.00),
     flat: 0.58,
     fill: (0.55, 0.55),
+    ..BROADLEAF_CROWN
 };
 
 /// How a leafy tree's trunk is built (R1).
@@ -1267,7 +1264,7 @@ impl Builder<'_> {
 
     /// Make a branch from `start` in `dir` of `length` metres and radius `r0` metres, with
     /// `segments` capsules, a tropism at each joint and jitter, shortening only at the side or
-    /// height limit. `order`: 2 limb, 1 branch, 0 twig; the last two orders carry leaf clusters.
+    /// height limit. `order`: 2 limb, 1 branch, 0 twig; each ends in a leaf cluster.
     #[allow(clippy::too_many_arguments)]
     fn grow_branch(
         &mut self,
@@ -1281,7 +1278,6 @@ impl Builder<'_> {
         limb: usize,
         side_limit: f64,
         up_limit: f64,
-        leaf: Material,
         shape: &CrownShape,
     ) {
         let segments: usize = match order {
@@ -1340,10 +1336,9 @@ impl Builder<'_> {
         }
         // Leaf clusters at the tip of every limb, branch and twig, so that no end is bare.
         let (end, _, _) = path.at(1.0);
-        self.add_cluster(limb, end, shape, leaf);
+        self.add_cluster(limb, end, shape);
         if order > 0 && path.grown > 0.05 {
-            let three = if shape.flat < 0.6 { 0.9 } else { 0.45 };
-            let n = if self.rnd() < three {
+            let n = if self.rnd() < 0.45 {
                 shape.children.1
             } else {
                 shape.children.0
@@ -1382,7 +1377,6 @@ impl Builder<'_> {
                     limb,
                     side_limit,
                     up_limit,
-                    leaf,
                     shape,
                 );
             }
@@ -1390,7 +1384,7 @@ impl Builder<'_> {
     }
 
     /// A leaf cluster's radii and centre: smaller and flattened, jittered, lifted a little.
-    fn add_cluster(&mut self, limb: usize, c: [f64; 3], shape: &CrownShape, _leaf: Material) {
+    fn add_cluster(&mut self, limb: usize, c: [f64; 3], shape: &CrownShape) {
         let (r, offset) = {
             let a = self.rnd_u64();
             let b = self.rnd_u64();
@@ -1497,7 +1491,7 @@ impl Builder<'_> {
         self.clusters.reserve(96);
         let straightness = self.rnd_between((0.65, 1.35));
         let up_limit = (UP_REACH / M) - shape.clump.1 * 1.8;
-        let max_limb = match habit {
+        match habit {
             Habit::MultiStem => {
                 let mut lim = 0usize;
                 let stems = self.rnd_count((2, 3));
@@ -1551,15 +1545,13 @@ impl Builder<'_> {
                             lim,
                             side_limit,
                             up_limit,
-                            leaf,
                             shape,
                         );
                         lim += 1;
                     }
                 }
-                lim
             }
-            Habit::Umbrella => self.umbrella(height, trunk, lean, leaf, shape, side_limit),
+            Habit::Umbrella => self.umbrella(height, trunk, lean, shape, side_limit),
             Habit::Decurrent => {
                 let fork_z = height * self.rnd_between(shape.fork_from);
                 let end_xy = [lean[0] * fork_z / height, lean[1] * fork_z / height];
@@ -1598,20 +1590,16 @@ impl Builder<'_> {
                         k as usize,
                         side_limit,
                         up_limit,
-                        leaf,
                         shape,
                     );
                 }
-                n as usize
             }
             Habit::Excurrent => {
                 let top = height * self.rnd_between((0.88, 0.95));
                 let end_xy = [lean[0] * top / height, lean[1] * top / height];
                 let path = self.trunk_path(height, (top, end_xy), 4);
                 self.trunk_capsules(&path[..], trunk, height);
-                let (from, to) = if shape.flat < 0.6 {
-                    (top * 0.30, top * 0.95)
-                } else if shape.clump.0 >= 0.80 {
+                let (from, to) = if shape.clump.0 >= 0.80 {
                     (height * shape.fork_from.0, top * shape.fork_to.1)
                 } else {
                     (top * 0.30, top * 0.95)
@@ -1653,7 +1641,6 @@ impl Builder<'_> {
                         k as usize,
                         side_limit,
                         up_limit,
-                        leaf,
                         shape,
                     );
                 }
@@ -1666,16 +1653,14 @@ impl Builder<'_> {
                         .iter()
                         .min_by(|a, b| near(a).total_cmp(&near(b)))
                         .map_or(0, |s| s.limb);
-                    self.add_cluster(limb, c, shape, leaf);
+                    self.add_cluster(limb, c, shape);
                 }
-                n as usize
             }
-        };
-        let _ = max_limb;
+        }
         // A vertical axis through the foot, close to the leaning trunk, that the fill is laid
         // round.
         let axis = [[0.0, 0.0, -EMBED], [lean[0] * 0.5, lean[1] * 0.5, height]];
-        self.finish_leafy_crown(leaf, shape, &axis, side_limit);
+        self.finish_leafy_crown(leaf, shape, &axis);
     }
 
     /// A savanna's umbrella: a low fork into limbs that climb and spread to one flat canopy, as
@@ -1686,10 +1671,9 @@ impl Builder<'_> {
         height: f64,
         trunk: f64,
         lean: [f64; 2],
-        leaf: Material,
         shape: &CrownShape,
         side_limit: f64,
-    ) -> usize {
+    ) {
         let fork_z = height * self.rnd_between(shape.fork_from);
         let end_xy = [lean[0] * fork_z / height, lean[1] * fork_z / height];
         let path = self.trunk_path(height, (fork_z, end_xy), 4);
@@ -1732,7 +1716,7 @@ impl Builder<'_> {
             self.bough(low, knee, (r0 * 0.8, r0 * 0.65));
             let end = at(rho, 0.0, z);
             self.bough(knee, end, (r0 * 0.6, TIP_RADIUS));
-            self.add_cluster(limb, end, shape, leaf);
+            self.add_cluster(limb, end, shape);
             for side in [-1.0, 1.0] {
                 let out = rho * self.rnd_between((0.55, 0.90));
                 let turn = side * rho * self.rnd_between((0.35, 0.60));
@@ -1742,15 +1726,14 @@ impl Builder<'_> {
                     canopy + height * self.rnd_between((-0.035, 0.04)),
                 );
                 self.bough(knee, tip, (r0 * 0.45, TIP_RADIUS));
-                self.add_cluster(limb, tip, shape, leaf);
+                self.add_cluster(limb, tip, shape);
             }
         }
         // The middle of the umbrella, over the fork.
         let z = canopy + height * self.rnd_between((0.0, 0.06));
         let top = [start[0], start[1], z];
         self.bough(start, top, (r0, TIP_RADIUS));
-        self.add_cluster(0, top, shape, leaf);
-        n as usize
+        self.add_cluster(0, top, shape);
     }
 
     /// Add clusters where the crown is open seen from above (#403), each at the end of a thin
@@ -1758,7 +1741,6 @@ impl Builder<'_> {
     fn fill_crown(
         &mut self,
         clusters: &mut Vec<ClusterSite>,
-        leaf: Material,
         shape: &CrownShape,
         axis: &[[f64; 3]],
     ) {
@@ -1828,7 +1810,7 @@ impl Builder<'_> {
                     }
                 }
                 let ClusterSite { limb, c: from, .. } = clusters[best.1];
-                self.add_cluster(limb, [x, y, z], shape, leaf);
+                self.add_cluster(limb, [x, y, z], shape);
                 let new = self.clusters.pop().expect("a cluster");
                 self.bough(from, new.c, (TIP_RADIUS, TIP_RADIUS));
                 clusters.push(new);
@@ -1839,13 +1821,7 @@ impl Builder<'_> {
     /// Fill the crown where it is open seen from above, join each limb's clusters, and emit them
     /// at levels 0 to 5, one shrunk mass per primary limb at levels 6 and 7, and one envelope at
     /// level 8 (R3).
-    fn finish_leafy_crown(
-        &mut self,
-        leaf: Material,
-        shape: &CrownShape,
-        axis: &[[f64; 3]],
-        _side_limit: f64,
-    ) {
+    fn finish_leafy_crown(&mut self, leaf: Material, shape: &CrownShape, axis: &[[f64; 3]]) {
         let mut kept = std::mem::take(&mut self.clusters);
         // A tree whose branches carried no cluster (all cut short at the reach) still has one at
         // the top of its axis: a leafy tree is never bare.
@@ -1857,7 +1833,7 @@ impl Builder<'_> {
                 r: [r, r, r * shape.flat],
             });
         }
-        self.fill_crown(&mut kept, leaf, shape, axis);
+        self.fill_crown(&mut kept, shape, axis);
         join_clusters(&mut kept);
         for s in &kept {
             self.blob_band(s.c, s.r, leaf, Some(CLUSTER_LEVELS));
@@ -1922,11 +1898,10 @@ impl Builder<'_> {
         let rb: [f64; 3] = std::array::from_fn(|a| (high[a] - low[a]) * 0.5);
         let boxv = rb[0] * rb[1] * rb[2];
         if boxv > 1e-9 {
-            let env_flat = shape.flat.clamp(ENVELOPE_FLAT, 0.9);
-            let ratio =
-                (vol * ENVELOPE_TARGET * holes::COARSE_SHARE / (boxv * env_flat)).clamp(0.0, 1.0);
+            let ratio = (vol * ENVELOPE_TARGET * holes::COARSE_SHARE / (boxv * ENVELOPE_FLAT))
+                .clamp(0.0, 1.0);
             let s = cube_root(ratio);
-            let mut r = [rb[0] * s, rb[1] * s, rb[2] * s * env_flat];
+            let mut r = [rb[0] * s, rb[1] * s, rb[2] * s * ENVELOPE_FLAT];
             let cap = (SIDE_REACH / M) - 0.5;
             let side = (c[0] * c[0] + c[1] * c[1]).sqrt();
             let maxr = r[0].max(r[1]);
@@ -1941,7 +1916,6 @@ impl Builder<'_> {
                 Some((ENVELOPE_LEVEL | CENTER_CLAIM, ENVELOPE_LEVEL)),
             );
         }
-        let _ = shape;
     }
 
     fn broadleaf(&mut self, leaf: Material) {
@@ -2035,7 +2009,7 @@ impl Builder<'_> {
                 let half = (step * 0.5).min(height - above[2]).max(0.3);
                 self.blob_band(above, [r, r, half], leaf, Some((0, 4)));
             }
-            // A drooping whorl of 4 to 6 branches carrying flat needle pads at their outer halves.
+            // A drooping whorl of 3 or 4 branches carrying flat needle pads at their outer halves.
             let branches = self.rnd_count((3, 4));
             let mut roll = self.crown_heading();
             let trunk_r = trunk_radius(trunk, height, z);
@@ -2619,11 +2593,7 @@ impl Tree {
         if prim.leaf && self.carved(prim, p, size) {
             return false;
         }
-        let shell = if self.kind == Kind::Conifer {
-            self.shell * 0.25
-        } else {
-            self.shell
-        };
+        let shell = self.shell;
         if prim.leaf && size <= BREAKS_UP_TO && depth < shell && !self.holed() {
             // A Voxel in the shell is there with the chance `depth` over the shell's depth.
             let cell = world.map(|c| (c / size).floor() as i32);
@@ -2737,6 +2707,14 @@ fn join_clusters(clusters: &mut Vec<ClusterSite>) {
         let d = [a.c[0] - b.c[0], a.c[1] - b.c[1], (a.c[2] - b.c[2]) * 1.4];
         length(d) / (a.r[0] + b.r[0])
     };
+    // Whether `apart` is over `share`, for certain: the squares of its two sides, with a margin
+    // far above their rounding. It turns most pairs away without the square root and the
+    // division; what it lets through takes the exact test, so the result is the same.
+    let over = |a: &ClusterSite, b: &ClusterSite, share: f64| {
+        let d = [a.c[0] - b.c[0], a.c[1] - b.c[1], (a.c[2] - b.c[2]) * 1.4];
+        let r = share * (a.r[0] + b.r[0]);
+        d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > r * r * 1.000_001
+    };
     let limbs = clusters.iter().map(|s| s.limb + 1).max().unwrap_or(0);
     let mut more = Vec::new();
     for limb in 0..limbs {
@@ -2757,8 +2735,11 @@ fn join_clusters(clusters: &mut Vec<ClusterSite>) {
             let (a, b) = (ids[best[i].1], ids[i]);
             bridge(&mut more, a, b, share);
             for (j, s) in ids.iter().enumerate() {
+                if done[j] || over(s, b, best[j].0) {
+                    continue;
+                }
                 let d = apart(s, b);
-                if !done[j] && d < best[j].0 {
+                if d < best[j].0 {
                     best[j] = (d, i);
                 }
             }
@@ -2770,7 +2751,10 @@ fn join_clusters(clusters: &mut Vec<ClusterSite>) {
     let mut group: Vec<usize> = (0..clusters.len()).collect();
     for i in 0..clusters.len() {
         for j in 0..i {
-            if group[i] != group[j] && apart(&clusters[i], &clusters[j]) < TOUCH {
+            if group[i] != group[j]
+                && !over(&clusters[i], &clusters[j], TOUCH)
+                && apart(&clusters[i], &clusters[j]) < TOUCH
+            {
                 let (from, to) = (group[i], group[j]);
                 group
                     .iter_mut()
@@ -2779,14 +2763,21 @@ fn join_clusters(clusters: &mut Vec<ClusterSite>) {
             }
         }
     }
-    for id in 0..clusters.len() {
-        let members = group.iter().filter(|&&g| g == id).count();
+    // The groups' sizes, counted once: no group changes below.
+    let mut sizes = vec![0usize; group.len()];
+    for &g in &group {
+        sizes[g] += 1;
+    }
+    for (id, &members) in sizes.iter().enumerate() {
         if members == 0 || members > JOIN_LOOSE || members * 2 >= group.len() {
             continue;
         }
         let mut near = (f64::INFINITY, 0, 0);
         for i in (0..group.len()).filter(|&i| group[i] == id) {
             for j in (0..group.len()).filter(|&j| group[j] != id) {
+                if over(&clusters[i], &clusters[j], near.0) {
+                    continue;
+                }
                 let d = apart(&clusters[i], &clusters[j]);
                 if d < near.0 {
                     near = (d, i, j);
@@ -2839,28 +2830,38 @@ const PRUNE_LEAF: i32 = 8;
 /// threads, since a cube of sites is what every brick near it reads, and not one for each.
 pub const SITE_MEMORY: (u64, u64) = (32 * machine::MIB, 512 * machine::MIB);
 
-/// The nominal bytes a cube of sites with Plants is sized by for [`SiteBudget`]'s slot count:
-/// 12 KiB (a cube's trees are packed `f32` shapes, about 48 bytes a prim, and the densest cube
-/// of the test Planet holds 31.8 KiB while the mean is 11.2 KiB). The cache keeps a byte budget
-/// of `slots * CUBE_BYTES` (35 MiB on the low end, 3 000 slots) and evicts whole shards when the
-/// **real** bytes of the cubes it holds exceed it, so a dense cube does not cost a sparse one its
-/// slot.
+/// The nominal bytes a cube of sites with Plants is counted as in the byte budget of the trees'
+/// cache ([`SiteBudget`]): 12 KiB. A cube's trees are packed `f32` shapes, about 48 bytes a prim;
+/// the densest cube of the test Planet holds 31.8 KiB and the mean is 11.2 KiB. The cache keeps
+/// `cubes * CUBE_BYTES` of **real** bytes (35 MiB on the low end) and drops whole shards when it
+/// is over that.
 pub const CUBE_BYTES: u64 = 12 * 1024;
+
+/// How many slots a cache has for each cube of nominal size that its byte budget holds. The cache
+/// is direct-mapped, and most cubes are much smaller than the nominal size (a far level reads tens
+/// of thousands of cubes of a tree or two), so as many slots as nominal cubes would push cubes out
+/// with most of the budget unused, and the far levels would grow whole trees over and over. The
+/// slots take under 3% of the trees' byte budget and under 4% of the cover's, beside it, and
+/// [`site_cache_bytes`] counts them.
+const SLOTS_PER_CUBE: usize = 8;
 
 /// What the cache of the ground cover's sites may hold in all: a 128th of the machine's memory from
 /// 48 MiB to 512 MiB, its own cache beside the trees' (the cover is read by the bricks near the
 /// ground only, and a cube of it has 8 candidates).
 pub const COVER_SITE_MEMORY: (u64, u64) = (48 * machine::MIB, 512 * machine::MIB);
 
-/// What a cube of the cover's sites holds at most, in bytes (a test holds the test Planet's cubes
-/// to it).
-pub const COVER_CUBE_BYTES: u64 = 20 * 1024;
+/// The nominal bytes a cube of the cover's sites is counted as: 8 KiB, over the largest of the
+/// test Planet's cubes, which is 6 336 bytes (a test holds them to it).
+pub const COVER_CUBE_BYTES: u64 = 8 * 1024;
 
-/// How many cubes and blocks of sites the cache keeps.
+/// How much the cache of a layer's sites keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SiteBudget {
-    /// Cubes with Plants, each [`CUBE_BYTES`].
+    /// The byte budget of the cubes' Plants, as cubes of `cube_bytes` each. The cache has
+    /// [`SLOTS_PER_CUBE`] slots for each, and holds what fits in `cubes * cube_bytes`.
     pub cubes: usize,
+    /// The layer's nominal bytes a cube ([`CUBE_BYTES`], [`COVER_CUBE_BYTES`]).
+    pub cube_bytes: u64,
     /// Blocks of [`BLOCK`] cubed cubes, each a word of what is known of them.
     pub blocks: usize,
 }
@@ -2872,23 +2873,22 @@ impl SiteBudget {
     pub(super) fn of_layer(layer: Layer, profile: &machine::Profile) -> SiteBudget {
         match layer {
             Layer::Trees => SiteBudget::of(profile),
-            Layer::Undergrowth => {
-                let total = (profile.memory / 128).clamp(COVER_SITE_MEMORY.0, COVER_SITE_MEMORY.1);
-                SiteBudget {
-                    cubes: (total * 7 / 8 / COVER_CUBE_BYTES) as usize,
-                    blocks: (total / 8 / std::mem::size_of::<Option<Block>>() as u64) as usize,
-                }
-            }
+            Layer::Undergrowth => SiteBudget::split(profile, COVER_SITE_MEMORY, COVER_CUBE_BYTES),
         }
     }
 
-    /// The budget of a machine with `profile`: a 128th of its memory, held between
-    /// [`SITE_MEMORY`]'s floor and ceiling, seven eighths of it for the cubes' Plants and an eighth
-    /// for the blocks.
+    /// The budget of the trees' cache on a machine with `profile`: a 128th of its memory, held
+    /// between [`SITE_MEMORY`]'s floor and ceiling, seven eighths of it for the cubes' Plants and
+    /// an eighth for the blocks.
     pub fn of(profile: &machine::Profile) -> SiteBudget {
-        let total = (profile.memory / 128).clamp(SITE_MEMORY.0, SITE_MEMORY.1);
+        SiteBudget::split(profile, SITE_MEMORY, CUBE_BYTES)
+    }
+
+    fn split(profile: &machine::Profile, memory: (u64, u64), cube_bytes: u64) -> SiteBudget {
+        let total = (profile.memory / 128).clamp(memory.0, memory.1);
         SiteBudget {
-            cubes: (total * 7 / 8 / CUBE_BYTES) as usize,
+            cubes: (total * 7 / 8 / cube_bytes) as usize,
+            cube_bytes,
             blocks: (total / 8 / std::mem::size_of::<Option<Block>>() as u64) as usize,
         }
     }
@@ -2957,7 +2957,8 @@ fn cube_bytes(trees: &[Tree]) -> usize {
 impl Sites {
     fn new(budget: SiteBudget) -> Sites {
         let part = |n: usize| (n / SHARDS).max(4);
-        let (cube_slots, block_slots) = (part(budget.cubes), part(budget.blocks));
+        let (held, block_slots) = (part(budget.cubes), part(budget.blocks));
+        let cube_slots = held.saturating_mul(SLOTS_PER_CUBE);
         Sites {
             cubes: (0..SHARDS)
                 .map(|_| Mutex::new(vec![None; cube_slots]))
@@ -2968,9 +2969,9 @@ impl Sites {
             cube_slots,
             block_slots,
             bytes: AtomicUsize::new(0),
-            budget_bytes: cube_slots
+            budget_bytes: held
                 .saturating_mul(SHARDS)
-                .saturating_mul(CUBE_BYTES as usize),
+                .saturating_mul(budget.cube_bytes as usize),
             evict_shard: AtomicUsize::new(0),
         }
     }
@@ -3035,7 +3036,8 @@ impl Sites {
     /// dropping entries never changes what is generated.
     fn evict(&self) {
         let budget = self.budget_bytes;
-        while self.bytes.load(Ordering::Relaxed) > budget {
+        let mut empty = 0;
+        while empty < SHARDS && self.bytes.load(Ordering::Relaxed) > budget {
             let shard = self.evict_shard.fetch_add(1, Ordering::Relaxed) % SHARDS;
             let mut slots = locked(&self.cubes[shard]);
             let mut freed = 0usize;
@@ -3049,10 +3051,8 @@ impl Sites {
                 freed.min(self.bytes.load(Ordering::Relaxed)),
                 Ordering::Relaxed,
             );
-            if freed == 0 {
-                // Every shard was empty of bytes: avoid spinning if the count is off.
-                break;
-            }
+            // A whole round of shards with no bytes: stop rather than spin if the count is off.
+            empty = if freed == 0 { empty + 1 } else { 0 };
         }
     }
 
@@ -4720,8 +4720,10 @@ pub(super) mod tests {
     #[test]
     fn a_cache_too_small_to_hold_a_box_gives_the_same_cubes() {
         let planet = planet();
+        // 64 KiB of Plants, over the largest cube: whole shards are dropped all the way through.
         let tiny = Sites::new(SiteBudget {
             cubes: SHARDS,
+            cube_bytes: 256,
             blocks: SHARDS,
         });
         let sites = |cubes: Vec<Arc<Vec<Tree>>>| -> Vec<Vec<PlantSite>> {
@@ -4743,6 +4745,11 @@ pub(super) mod tests {
             all > 3 * SHARDS,
             "{all} cubes with Plants, a cache of {SHARDS}"
         );
+        assert!(
+            tiny.evict_shard.load(Ordering::Relaxed) > 0,
+            "nothing was evicted"
+        );
+        assert!(tiny.bytes_held() <= tiny.budget_bytes);
     }
 
     #[test]
@@ -4750,9 +4757,13 @@ pub(super) mod tests {
         // The count is read without a lock on every lookup, so it must be every shard's length.
         let sites = Sites::new(SiteBudget {
             cubes: 10 * SHARDS,
+            cube_bytes: CUBE_BYTES,
             blocks: 3 * SHARDS,
         });
-        assert_eq!((sites.cube_slots, sites.block_slots), (10, 4));
+        assert_eq!(
+            (sites.cube_slots, sites.block_slots),
+            (10 * SLOTS_PER_CUBE, 4)
+        );
         assert!(
             sites
                 .cubes
@@ -4775,7 +4786,8 @@ pub(super) mod tests {
                 ..machine::Profile::LOW_END
             })
         };
-        let bytes = |b: SiteBudget| b.cubes as u64 * CUBE_BYTES;
+        // What the cache really holds to: the Plants' byte budget of the cache that is made.
+        let bytes = |b: SiteBudget| Sites::new(b).budget_bytes as u64;
         // The low-end machine: its 5 GiB gives 40 MiB, and never less than the floor.
         let low = of(machine::Profile::LOW_END.memory);
         assert!(bytes(low) >= SITE_MEMORY.0 * 3 / 4, "{low:?}");
@@ -4795,39 +4807,63 @@ pub(super) mod tests {
         );
         assert_eq!(high, huge, "the ceiling");
         assert!(bytes(huge) <= SITE_MEMORY.1, "{huge:?}");
-        // A cube of Plants has its real bytes counted by the cache, not a worst case per slot:
-        // the densest cube fits a handful of slots, and the low-end cache stays in its byte budget
-        // as cubes of the forests are put in it.
-        let planet = planet();
-        let budget = of(machine::Profile::LOW_END.memory);
-        let sites = Sites::new(budget);
-        let (mut most, mut total, mut cubes) = (0usize, 0usize, 0usize);
-        for &(low, high) in scan().boxes.iter().take(6) {
-            for cube in every_cube_of_trees(planet, low, high) {
-                if cube.is_empty() {
-                    continue;
-                }
-                let bytes = cube_bytes(&cube);
-                most = most.max(bytes);
-                total += bytes;
-                cubes += 1;
-                sites.keep_cube(1, [cubes as i32, 0, 0], Arc::new(cube));
+        // The slots are not in that budget: their table is small beside it, at both ends.
+        for memory in [1, machine::Profile::LOW_END.memory, 1024 * machine::GIB] {
+            for layer in [Layer::Trees, Layer::Undergrowth] {
+                let profile = machine::Profile {
+                    memory,
+                    ..machine::Profile::LOW_END
+                };
+                let sites = Sites::new(SiteBudget::of_layer(layer, &profile));
+                let table = sites.cube_slots * SHARDS * std::mem::size_of::<Slot>();
+                assert!(
+                    table <= sites.budget_bytes / 16,
+                    "{table} bytes of slots beside {} of Plants",
+                    sites.budget_bytes
+                );
             }
         }
-        assert!(cubes > 0);
+        // A cube of Plants has its real bytes counted by the cache, not a worst case per slot,
+        // and the low-end cache stays in its byte budget as cubes of the forests are put in it.
+        let planet = planet();
+        let mut forest = Vec::new();
+        for &(low, high) in scan().boxes.iter().take(6) {
+            forest.extend(every_cube_of_trees(planet, low, high));
+        }
+        assert!(!forest.is_empty());
+        let total: usize = forest.iter().map(|c| cube_bytes(c)).sum();
+        let most = forest.iter().map(|c| cube_bytes(c)).max().unwrap();
         eprintln!(
-            "the most that a cube with Plants holds: {most} bytes; the mean {} of {cubes}",
-            total / cubes
+            "the most that a cube with Plants holds: {most} bytes; the mean {} of {}",
+            total / forest.len(),
+            forest.len()
         );
         assert!(
             most as u64 <= 64 * 1024,
             "{most} bytes of a cube with Plants"
         );
+        // The same cubes again under new keys, until four budgets have gone in: the slots are
+        // many enough that the bytes run out first, and shards are dropped.
+        let forest: Vec<Arc<Vec<Tree>>> = forest.into_iter().map(Arc::new).collect();
+        let sites = Sites::new(of(machine::Profile::LOW_END.memory));
+        let (mut put, mut key) = (0, 0);
+        for made in forest.iter().cycle() {
+            if put > 4 * sites.budget_bytes {
+                break;
+            }
+            put += cube_bytes(made);
+            key += 1;
+            sites.keep_cube(1, [key, 0, 0], made.clone());
+            assert!(
+                sites.bytes_held() <= sites.budget_bytes,
+                "{} bytes held over a budget of {}",
+                sites.bytes_held(),
+                sites.budget_bytes
+            );
+        }
         assert!(
-            sites.bytes_held() <= sites.budget_bytes,
-            "{} bytes held over a budget of {}",
-            sites.bytes_held(),
-            sites.budget_bytes
+            sites.evict_shard.load(Ordering::Relaxed) > 0,
+            "nothing was evicted"
         );
     }
 
@@ -5663,10 +5699,11 @@ pub(super) mod tests {
         }
     }
 
-    /// Every kind of tree's crown is open at every level with shapes: around the crown there are
-    /// points that are leaf and points that are air at each level 0 to 8 (the gaps between clumps
-    /// and clusters at the fine levels, and those between the level-aware masses and envelope at
-    /// the coarse ones), and a fine cluster itself is carved with gaps at levels 0 to 2 (#403).
+    /// Every kind of tree has both leaf and air in the box of its crown at each level 0 to 8, and
+    /// the widest cluster of its largest tree is carved with gaps at levels 0 to 2 (#403). The box
+    /// part counts 300 random Voxel centres of each of the twelve largest trees' boxes of leaf
+    /// prims, all twelve together; the air may be at the box's corners, so it does not show that
+    /// the gaps are inside the crown. The cluster part does, for the points inside the cluster.
     #[test]
     fn every_tree_kind_has_gaps_in_its_crown_at_every_level() {
         let all = trees();
@@ -5734,24 +5771,13 @@ pub(super) mod tests {
                 }
             }
             for level in 0..=MAX_LEVEL {
-                if level <= 5 {
-                    assert!(
-                        has[level] > 0 && has[level] < sampled[level],
-                        "{kind:?} level {level}: {} of {} voxels are leaf, no gaps or no leaves",
-                        has[level],
-                        sampled[level]
-                    );
-                } else {
-                    assert!(
-                        has[level] < sampled[level],
-                        "{kind:?} level {level}: every voxel is leaf, no gaps"
-                    );
-                }
+                assert!(
+                    has[level] > 0 && has[level] < sampled[level],
+                    "{kind:?} level {level}: {} of {} voxels are leaf, no gaps or no leaves",
+                    has[level],
+                    sampled[level]
+                );
             }
-            assert!(
-                has[6] + has[7] + has[8] > 0,
-                "{kind:?}: no leaves at levels 6 to 8"
-            );
             // The fine clusters are carved with gaps inside at levels 0 to 2.
             if let Some(prim) = tree
                 .prims
@@ -5786,6 +5812,41 @@ pub(super) mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The widest leafy trees stay inside [`SIDE_REACH`], which the cubes of sites and the
+    /// boxes that are asked for count on: 30 000 trees of each kind and 200 000 of the savanna's,
+    /// the widest of them.
+    #[test]
+    fn the_widest_leafy_trees_stay_under_the_side_limit() {
+        for (kind, n) in [
+            (Kind::Broadleaf, 30_000u64),
+            (Kind::Conifer, 30_000),
+            (Kind::Jungle, 30_000),
+            (Kind::Savanna, 200_000),
+        ] {
+            let ids: Vec<u64> = (0..n).collect();
+            let widths = machine::par_map(&ids, 64, machine::threads(), |&i| {
+                let mut dice = Dice {
+                    seed: 0x9137_55aa_1234_0001 ^ i.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                    cube: [i as i32, 7, 0],
+                    drawn: 5,
+                };
+                Tree::new(
+                    [0.0, 2.0e6, 0.0],
+                    [0.0, 1.0, 0.0],
+                    kind,
+                    false,
+                    None,
+                    &mut dice,
+                    Extra::Nothing,
+                )
+                .width
+            });
+            let widest = widths.into_iter().fold(0.0, f64::max);
+            eprintln!("{kind:?}: the widest of {n} reaches {:.2} m", widest / M);
+            assert!(widest <= SIDE_REACH, "{kind:?}: {:.2} m", widest / M);
         }
     }
 
@@ -5932,9 +5993,11 @@ pub(super) mod tests {
         }
     }
 
-    /// The leaf volume of each kind at each level: levels 1 to 6 stay within 0.5 to 2 times
-    /// level 0 and each adjacent level 1 to 6 within 0.67 to 1.5 times, and
-    /// every sampled tree has at least one leaf Voxel at every level 0 to 8 (no tree vanishes at
+    /// The leaf volume of each kind at each level, summed over twelve trees: levels 1 to 4 stay
+    /// within 0.5 to 2 times level 0 and levels 5 and 6 within 0.5 to 3.5 times. From one level to
+    /// the next, up to level 6, it changes by 0.67 to 1.5 times below level 5 and 0.67 to 1.8 times
+    /// at levels 5 and 6 (and for the conifers at level 3); the reasons are at the asserts. Every
+    /// sampled tree has at least one leaf Voxel at every level 0 to 8 (no tree vanishes at
     /// levels 6 to 8). Levels 7 and 8 are presence floors, since one 6.4 m Voxel is 262 m³ and one
     /// 12.8 m Voxel 2 097 m³, so their aggregate volume is at least one Voxel a tree. Sampled on
     /// the world-aligned voxel centres of the crown's box; all centres are counted when the box is

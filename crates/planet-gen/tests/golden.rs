@@ -791,7 +791,9 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// the solid coarse leaf shapes, so the six hashes, the plant bricks and the region moved again.
 /// Its last round put the clusters at the limbs' ends only, varied and joined, gave the savanna
 /// its umbrella and drew a conifer's far tiers wider, so they moved once more, with the level-6
-/// coarse brick at the Spawn (the cover did not).
+/// coarse brick at the Spawn (the cover did not). The round also stands the trees denser than
+/// before (`Kind::pack` raises their chances 1.35 to 2.7 times), so the counts here are not those
+/// of before it.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
     (825, 0x3b9a1bee7d145613),
     (186, 0x94c5cb538f925de8),
