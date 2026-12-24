@@ -140,8 +140,9 @@ fn moonlight_keeps_its_gradients_and_its_brightness() {
     assert!(before_mean > 0.01, "not pre-exposed: {before_mean}");
 }
 
-/// The floor of the cloud tests: ground along x, the up, so that the clouds are over it.
-const GROUND_LEVEL: f64 = 1024.0;
+/// The sea level of the cloud tests: the side of a 100 km Planet, where "up" is +x.
+/// The clouds are sized in metres, and a smaller Planet has none.
+const GROUND_LEVEL: f64 = 100_000.0 * 20.0;
 
 /// Outdoors by day under cumulus: the sky's tables, the clouds and their history, the denoiser
 /// and the upscaler all at work on a still view.
@@ -182,8 +183,11 @@ fn outdoors(pin: u32) -> (Offscreen, Camera) {
         WeatherOverride::new(Regime::Cumulus).with_cover(0.8),
     ));
     gpu.pin_pre_exposure(Some(pin));
-    let mut camera = Camera::looking_at([0.5, 40.0, 0.5], [0.5, 62.0, 100.0]);
-    camera.position = [GROUND_LEVEL + 24.0, 0.0, 0.0];
+    let mut camera = Camera::looking_at(
+        [0.5, 40.0, 0.5],
+        [0.5, 40.0 + 100.0 * 14f64.to_radians().tan(), 100.0],
+    );
+    camera.position = [GROUND_LEVEL + 40.0, 0.0, 0.0];
     camera.carry_up([1.0, 0.0, 0.0]);
     (gpu, camera)
 }
