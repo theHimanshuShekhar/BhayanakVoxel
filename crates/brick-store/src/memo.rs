@@ -193,6 +193,22 @@ impl<S: BrickSource> BrickSource for Memoized<S> {
     ) -> Vec<(usize, BrickCoord, Brick, bool)> {
         self.inner.guard_cell(first, top, cell)
     }
+
+    fn two_pass(&self, level: usize) -> bool {
+        self.inner.two_pass(level)
+    }
+
+    fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.inner.ground_brick(level, coord)
+    }
+
+    fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.inner.plant_brick(level, coord)
+    }
+
+    fn has_plants(&self, level: usize, coord: BrickCoord, ground: &Brick) -> bool {
+        self.inner.has_plants(level, coord, ground)
+    }
 }
 
 #[cfg(test)]

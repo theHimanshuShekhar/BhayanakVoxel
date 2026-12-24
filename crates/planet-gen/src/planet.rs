@@ -86,13 +86,15 @@ pub use surface::{REEF, SNOWLINE};
 /// PROTOTYPE (#502), not to be merged.
 pub use trees::proto as tree_proto;
 pub use trees::{
-    BAND as RIPARIAN_BAND, BARK, BLUE_FLOWERS, BROWN_CAP, CACTUS, CONIFER_NEEDLES, COVER_DENSITY,
-    COVER_DOWN_REACH, COVER_KINDS, COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH,
-    COVER_UP_REACH, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TUFT,
-    JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
+    BAND as RIPARIAN_BAND, BARK, BLUE_FLOWERS, BROWN_CAP, CACTUS, COARSE_CACHE_MEMORY,
+    CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH, COVER_KINDS, COVER_MATERIALS,
+    COVER_MAX_LEVEL, COVER_SIDE_REACH, COVER_UP_REACH, CoarseBudget,
+    DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TUFT, JUNGLE_LEAVES,
+    KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
     MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES,
     SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, SiteCacheMemory,
-    UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, site_cache_bytes,
+    UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, coarse_cache_bytes,
+    site_cache_bytes,
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
@@ -100,6 +102,14 @@ pub use trees::{
 /// low-end profile: 4 is 431 s for the cold fill and does not settle after a flight, 2 is 265 s and
 /// settles (`docs/perf/resource-audit.md`).
 pub const PLANT_LEVELS_FLOOR: usize = 2;
+
+/// The lowest mip level whose bricks are made in two passes (#431): the ground ([`Planet::terrain`])
+/// first, which the loader holds and draws, and then the Plants ([`Planet::plant_layer`]) as a
+/// second job which rewrites the brick, and is bit-identical to the one-pass brick. From the warm
+/// `plant_level_cost` numbers (with/without Plants): level 5 is 645/569 µs (1.13×), level 6
+/// 560/405 (1.38×), level 7 999/418 (2.39×), level 8 3050/340 (8.97×), and the share of the brick
+/// that is Plants only pays back where the ground is cheap and the Plants are most of the cost.
+pub const PLANT_PASS_FROM: usize = 7;
 
 pub const GRASSY_SOIL: Material = Material(3);
 pub const CLAY: Material = Material(4);
@@ -1079,6 +1089,48 @@ impl Planet {
     pub fn coarse_brick(&self, level: usize, coord: BrickCoord) -> Brick {
         debug_assert!(level > 0);
         self.generate(level, coord)
+    }
+
+    /// Whether the bricks of mip `level` are made in two passes (#431), their ground first and
+    /// their Plants second: a pure function of the level (and the Planet's Plant settings), true
+    /// at the coarse levels where the Plants dominate the brick's cost and the Planet has Plants
+    /// at that level (never on the low-end profile, whose `plant_levels` is
+    /// [`PLANT_LEVELS_FLOOR`]).
+    pub fn two_pass(&self, level: usize) -> bool {
+        self.plants
+            && (PLANT_PASS_FROM..=PLANT_MAX_LEVEL).contains(&level)
+            && level <= self.plant_levels
+    }
+
+    /// The ground of the brick at `coord` of mip `level` without its Plants, for a level where
+    /// [`Planet::two_pass`] is true: here the terrain alone, as only the trees grow at these
+    /// levels ([`PLANT_PASS_FROM`] is above [`CRYSTAL_MAX_LEVEL`] and [`COVER_MAX_LEVEL`]).
+    pub fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        debug_assert!(self.two_pass(level));
+        self.terrain(level, coord)
+    }
+
+    /// The brick at `coord` of mip `level` with its Plants, for the second pass of a level where
+    /// [`Planet::two_pass`] is true: what [`Planet::generate`] gives, bit for bit.
+    pub fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.generate(level, coord)
+    }
+
+    /// Whether the brick at `coord` of mip `level`, whose ground is `ground`, has any Plant that
+    /// the second pass can write into it: true when a tree reaches its Voxels, which includes a
+    /// brick of air whose ground is air (so that it is queued for the Plant pass although its
+    /// ground is not held).
+    pub fn has_plants(&self, level: usize, coord: BrickCoord, _ground: &Brick) -> bool {
+        if !self.two_pass(level) {
+            return false;
+        }
+        let samples = Samples::new(level, coord);
+        let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
+        let (near, far) = samples.radii();
+        if near >= f64::from(self.shape.max) || far < f64::from(self.shape.interior) {
+            return false;
+        }
+        self.tree_reach(level, low, high) > 0.0
     }
 
     /// The brick at `coord` of mip `level`: [`Planet::brick`] and [`Planet::coarse_brick`]. The
@@ -2211,6 +2263,22 @@ impl BrickSource for PlanetSource {
 
     fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
         self.planet.air_below(level, coord)
+    }
+
+    fn two_pass(&self, level: usize) -> bool {
+        self.planet.two_pass(level)
+    }
+
+    fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.planet.ground_brick(level, coord)
+    }
+
+    fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.planet.plant_brick(level, coord)
+    }
+
+    fn has_plants(&self, level: usize, coord: BrickCoord, ground: &Brick) -> bool {
+        self.planet.has_plants(level, coord, ground)
     }
 
     fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
@@ -4632,6 +4700,85 @@ mod tests {
         assert!(
             bare > 20 && near > 20 && with_shapes > 0,
             "{bare} bare, {near} near, {with_shapes} points with shapes"
+        );
+    }
+
+    #[test]
+    fn the_coarse_plant_levels_are_made_in_two_passes_and_end_as_the_one_pass_brick() {
+        use brick_store::BrickSource;
+        use std::collections::BTreeMap;
+
+        let planet = planet();
+        for level in 0..=10 {
+            assert_eq!(
+                planet.two_pass(level),
+                (PLANT_PASS_FROM..=PLANT_MAX_LEVEL).contains(&level),
+                "level {level}"
+            );
+        }
+        let low = planet.clone().with_plant_levels(PLANT_LEVELS_FLOOR);
+        assert!(
+            (0..=PLANT_MAX_LEVEL).all(|level| !low.two_pass(level)),
+            "a low-end Planet has no two-pass level"
+        );
+        let no_plants = planet.clone().without_plants();
+        assert!((0..=PLANT_MAX_LEVEL).all(|level| !no_plants.two_pass(level)));
+
+        // Children of bricks at levels 8 and 9 around the spawn, where the Planet has Plants.
+        let source = PlanetSource::new(planet.clone());
+        let start = VoxelCoord(planet.spawn().map(|c| c.floor() as i32)).brick();
+        let mut two_pass_children = 0;
+        for parent_level in [PLANT_PASS_FROM + 1, PLANT_MAX_LEVEL + 1] {
+            let mut parent = start;
+            for _ in 0..parent_level {
+                parent = parent.parent();
+            }
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    let at = BrickCoord([parent.0[0] + dx, parent.0[1] + dy, parent.0[2]]);
+                    let below = parent_level - 1;
+                    assert!(source.two_pass(below));
+                    let (one, _) =
+                        brick_store::children_generated(&source, parent_level, at, |_| false);
+                    let (ground, plants, _) =
+                        brick_store::children_generated_plants(&source, parent_level, at, |_| {
+                            false
+                        });
+                    let mut got: BTreeMap<BrickCoord, Brick> = ground
+                        .iter()
+                        .map(|(c, brick, _)| (*c, brick.clone()))
+                        .collect();
+                    for &child in &plants {
+                        two_pass_children += 1;
+                        let ground_brick = source.ground_brick(below, child);
+                        let full = source.brick(below, child);
+                        assert_eq!(source.plant_brick(below, child), full);
+                        // Plants only fill air: nothing the ground has changes.
+                        for z in 0..8u8 {
+                            for y in 0..8u8 {
+                                for x in 0..8u8 {
+                                    let local = [x, y, z];
+                                    if let Some(solid) = ground_brick.get(local) {
+                                        assert_eq!(full.get(local), Some(solid));
+                                    }
+                                }
+                            }
+                        }
+                        if full.is_air() {
+                            got.remove(&child);
+                        } else {
+                            got.insert(child, full);
+                        }
+                    }
+                    let one: BTreeMap<BrickCoord, Brick> =
+                        one.into_iter().map(|(c, brick, _)| (c, brick)).collect();
+                    assert_eq!(got, one, "parent {at:?} at level {parent_level}");
+                }
+            }
+        }
+        assert!(
+            two_pass_children > 0,
+            "no Plant pass was asked for around the spawn"
         );
     }
 }

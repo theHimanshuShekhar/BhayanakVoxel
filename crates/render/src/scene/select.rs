@@ -813,6 +813,10 @@ pub struct Selection {
     /// Bricks that stopped waiting without their children arriving (they were removed, merged or
     /// buried), which nobody has been told of yet.
     cancelled: Vec<Key>,
+    /// Drawn bricks whose membership of `waiting` changed since the last
+    /// [`Selection::take_recounted`] (#432): the scene repacks their records so the levels they
+    /// are drawn too coarse by, which the shade pass fades by, stay current.
+    recounted: Vec<Key>,
 }
 
 impl Selection {
@@ -917,6 +921,7 @@ impl Selection {
             waiting: HashSet::default(),
             fresh: Vec::new(),
             cancelled: Vec::new(),
+            recounted: Vec::new(),
         };
         // Asked for, so that it is on above the sphere itself.
         selection.reach.horizon = horizon;
@@ -974,6 +979,8 @@ impl Selection {
             });
             frontier = next;
         }
+        // The scene packs every drawn brick fresh with its count, so none is stale.
+        selection.recounted.clear();
         (selection, diff)
     }
 
@@ -1013,6 +1020,30 @@ impl Selection {
         self.nodes
             .get(&(level, coord))
             .is_some_and(|n| n.state == State::Whole && n.draws)
+    }
+
+    /// How many levels too coarse the brick at `coord` of `level` is drawn (#432): the level less
+    /// the bands' level at its distance, clamped at 0, for a brick that is drawn whole although
+    /// the bands split it because its children are not resident (a soft miss), and else 0. At
+    /// most [`crate::scene::MAX_TOO_COARSE`]. The same count the loader gives the job that brings
+    /// its children (`too_coarse` in loader.rs); the shade pass fades a hit by it.
+    pub fn levels_too_coarse(&self, level: usize, coord: BrickCoord) -> u32 {
+        let key = (level, coord);
+        let Some(node) = self.nodes.get(&key) else {
+            return 0;
+        };
+        if node.state != State::Whole
+            || !node.draws
+            || !self.waiting.contains(&key)
+            || !self.drawn_split(key, None)
+        {
+            return 0;
+        }
+        let distance = brick_distance(self.camera, level, coord);
+        let want = self.bands.level_at(distance, self.top);
+        level
+            .saturating_sub(want)
+            .min(crate::scene::MAX_TOO_COARSE as usize) as u32
     }
 
     /// Whether the brick at `coord` of `level` is held whole, drawn or air (an air brick is
@@ -1267,7 +1298,18 @@ impl Selection {
     fn want(&mut self, key: Key) {
         if self.waiting.insert(key) {
             self.fresh.push(key);
+            self.recounted.push(key);
         }
+    }
+
+    /// The drawn bricks whose membership of `waiting` changed since this was last called, sorted
+    /// and without repeats: their stored levels-too-coarse (#432) may have changed, so the scene
+    /// repacks them.
+    pub fn take_recounted(&mut self) -> Vec<Key> {
+        let mut keys = std::mem::take(&mut self.recounted);
+        keys.sort_unstable();
+        keys.dedup();
+        keys
     }
 
     /// The bricks that are whole although the bands split them, because the bricks under them
@@ -1337,7 +1379,8 @@ impl Selection {
             + self.cancelled.capacity() * std::mem::size_of::<Key>()
             + self.roots.capacity() * std::mem::size_of::<BrickCoord>()
             + self.sweep.capacity() * std::mem::size_of::<Key>()
-            + self.since.capacity() * std::mem::size_of::<Key>();
+            + self.since.capacity() * std::mem::size_of::<Key>()
+            + self.recounted.capacity() * std::mem::size_of::<Key>();
         tables + queued + lists as u64
     }
 
@@ -1356,6 +1399,7 @@ impl Selection {
     fn forget(&mut self, key: Key) {
         if self.waiting.remove(&key) {
             self.cancelled.push(key);
+            self.recounted.push(key);
         }
     }
 
@@ -1492,31 +1536,33 @@ impl Selection {
     /// Takes `key` off the bricks that wait, because its children will not be generated after all (the
     /// camera has gone from it): it is listed again if the bands want it split later.
     pub fn unwant(&mut self, key: Key) {
-        if self.waiting.remove(&key)
-            && let Some(node) = self.nodes.get_mut(&key)
-            && node.state == State::Whole
-            && (!watched(node.stamp) || node.margin)
-        {
-            // It is watched again, so that the bands (or the margin) ask for its children again if
-            // they want it split. One that was in the margin is looked at by the next update, not
-            // when the camera has gone as far as it is inside: the loader may have dropped it
-            // for a camera that was behind, and it is in the margin still.
-            let was_margin = node.margin;
-            node.margin = false;
-            if was_margin {
-                self.rewanted = true;
-                self.stamps += 1;
-                node.stamp = self.stamps;
-                self.hot.push(Hot {
-                    key,
-                    stamp: self.stamps,
-                    split: false,
-                    margin: false,
-                    swept: false,
-                });
-            } else {
-                let distance = brick_distance(self.camera, key.0, key.1);
-                self.queue_node(key, distance, false);
+        if self.waiting.remove(&key) {
+            self.recounted.push(key);
+            if let Some(node) = self.nodes.get_mut(&key)
+                && node.state == State::Whole
+                && (!watched(node.stamp) || node.margin)
+            {
+                // It is watched again, so that the bands (or the margin) ask for its children again if
+                // they want it split. One that was in the margin is looked at by the next update, not
+                // when the camera has gone as far as it is inside: the loader may have dropped it
+                // for a camera that was behind, and it is in the margin still.
+                let was_margin = node.margin;
+                node.margin = false;
+                if was_margin {
+                    self.rewanted = true;
+                    self.stamps += 1;
+                    node.stamp = self.stamps;
+                    self.hot.push(Hot {
+                        key,
+                        stamp: self.stamps,
+                        split: false,
+                        margin: false,
+                        swept: false,
+                    });
+                } else {
+                    let distance = brick_distance(self.camera, key.0, key.1);
+                    self.queue_node(key, distance, false);
+                }
             }
         }
     }
@@ -2079,6 +2125,7 @@ impl Selection {
             // one now, and a brick that splits from here is made with its children in.
             self.update_hole(store, key);
             if self.waiting.remove(&key) {
+                self.recounted.push(key);
                 // It was whole as a new brick that the rule splits is, so it is split as one is.
                 self.revisit_whole_as(store, key, None, &mut diff);
                 // Not split: its children are for the reach to walk down.
@@ -2131,7 +2178,9 @@ impl Selection {
             store.children_resident(key.0, key.1),
             "a split brick's children are resident"
         );
-        self.waiting.remove(&key);
+        if self.waiting.remove(&key) {
+            self.recounted.push(key);
+        }
         self.nodes.insert(
             key,
             Node {
@@ -2298,6 +2347,11 @@ impl Selection {
         };
         let (level, coord) = key;
         let distance = brick_distance(self.camera, level, coord);
+        // A waiting brick that is looked at again may be drawn too coarse by another count (the
+        // bands moved, or it stopped being split): its stored count is refreshed (#432).
+        if self.waiting.contains(&key) {
+            self.recounted.push(key);
+        }
         match node.state {
             State::Whole => {
                 if self.drawn_split(key, whole_was) {
@@ -2522,6 +2576,50 @@ impl Selection {
         for (level, set) in levels.iter().enumerate().rev() {
             for &coord in set {
                 self.recheck(store, (level, coord), &mut diff);
+            }
+        }
+        diff
+    }
+
+    /// Brings the tree up to date after the held coarse bricks at `keys` changed in place (#431:
+    /// a Plant pass rewritten the brick, which may have gained Plants over air ground, or become
+    /// full): the keys, the bricks beside them at their levels, and their parents up to the top,
+    /// rechecked coarsest first so that a brick drawn whole splits when what is under it can be
+    /// drawn. Returns the bricks that came and went, and the keys that are drawn (to be packed
+    /// again: their words changed although they are still drawn).
+    pub fn rewrite(&mut self, store: &BrickStore, keys: &[Key]) -> Diff {
+        let mut levels: Vec<BTreeSet<BrickCoord>> = vec![BTreeSet::new(); self.top + 1];
+        for &(level, coord) in keys {
+            if level <= self.top {
+                levels[level].insert(coord);
+            }
+        }
+        // The keys and the bricks beside them at each level, and their parents over them.
+        for level in 0..=self.top {
+            if levels[level].is_empty() {
+                continue;
+            }
+            let here: Vec<BrickCoord> = levels[level].iter().copied().collect();
+            let set: BTreeSet<BrickCoord> = here
+                .iter()
+                .copied()
+                .chain(here.iter().flat_map(|&c| faces(c)))
+                .collect();
+            let parents: BTreeSet<BrickCoord> = set.iter().map(|c| c.parent()).collect();
+            levels[level] = set;
+            if level < self.top {
+                levels[level + 1].extend(parents);
+            }
+        }
+        let mut diff = Diff::default();
+        for (level, set) in levels.iter().enumerate().rev() {
+            for &coord in set {
+                self.recheck(store, (level, coord), &mut diff);
+            }
+        }
+        for &key in keys {
+            if key.0 <= self.top && self.draws(key.0, key.1) {
+                diff.add(key);
             }
         }
         diff

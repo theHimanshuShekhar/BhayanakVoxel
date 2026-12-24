@@ -1103,7 +1103,7 @@ mod tests {
         // `water_sky` reads the sky as the water's own surface sees it (`escaped_sky`: the camera's
         // `sky` is the sky from the camera's height and up, and has the moon's disc, which the mirror
         // also gets from the key light's disc), the stars alone from the night's marks, and the one disc.
-        let water = include_str!("shaders/water.wgsl");
+        let water = include_str!("shaders/water.wgsl").replace("\r\n", "\n");
         let from = water.find("fn water_sky(").expect("water_sky");
         let body = &water[from..];
         let body = &body[..body.find("\n}\n").expect("its end")];
