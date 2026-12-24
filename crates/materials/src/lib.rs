@@ -244,6 +244,109 @@ impl MaterialTable {
         TABLE.get_or_init(|| Self::parse(BUILT_IN).expect("materials.toml is valid"))
     }
 
+    /// Look-dev only (#469): the built-in table with the proposed real-world albedos of research
+    /// #466, colour only. Roughness, metalness, emission, transmission
+    /// and every other property are the shipped table's, and `materials.toml` is not touched.
+    /// Each row is checked (`check`) and must match a built-in Material's id and name.
+    pub fn lookdev_real_albedos() -> Result<Self, LoadError> {
+        const REAL_ALBEDOS: [(u16, &str, [f32; 3]); 79] = [
+            (1, "rock", [0.22, 0.21, 0.19]),
+            (2, "soil", [0.17, 0.12, 0.08]),
+            (3, "grassy soil", [0.08, 0.17, 0.035]),
+            (4, "clay", [0.29, 0.16, 0.1]),
+            (5, "gravel", [0.25, 0.24, 0.22]),
+            (6, "sand", [0.42, 0.36, 0.22]),
+            (7, "sandstone", [0.38, 0.25, 0.14]),
+            (8, "limestone", [0.45, 0.43, 0.37]),
+            (9, "shale", [0.12, 0.12, 0.13]),
+            (10, "granite", [0.27, 0.22, 0.2]),
+            (11, "basalt", [0.08, 0.08, 0.085]),
+            (12, "obsidian", [0.02, 0.02, 0.025]),
+            (13, "deep rock", [0.12, 0.11, 0.115]),
+            (14, "snow", [0.82, 0.84, 0.87]),
+            (15, "ice", [0.55, 0.7, 0.8]),
+            (16, "molten core", [0.05, 0.03, 0.025]),
+            (17, "crystal", [0.3, 0.52, 0.85]),
+            (18, "bark", [0.09, 0.06, 0.04]),
+            (19, "wood", [0.32, 0.2, 0.1]),
+            (20, "leaves", [0.05, 0.13, 0.03]),
+            (21, "dry grass", [0.3, 0.23, 0.09]),
+            (22, "moss", [0.04, 0.1, 0.025]),
+            (23, "flowers", [0.55, 0.1, 0.2]),
+            (24, "cactus", [0.05, 0.13, 0.05]),
+            (25, "glowing mushroom", [0.15, 0.28, 0.3]),
+            (26, "glowing moss", [0.04, 0.1, 0.03]),
+            (27, "water", [0.016, 0.0648, 0.0953]),
+            (28, "lava", [0.05, 0.03, 0.025]),
+            (29, "red sand", [0.38, 0.17, 0.08]),
+            (30, "coal", [0.04, 0.04, 0.045]),
+            (31, "mud", [0.07, 0.05, 0.035]),
+            (32, "peat", [0.045, 0.03, 0.02]),
+            (33, "planks", [0.38, 0.25, 0.12]),
+            (34, "dark planks", [0.1, 0.06, 0.035]),
+            (35, "stone bricks", [0.25, 0.25, 0.26]),
+            (36, "clay bricks", [0.27, 0.1, 0.065]),
+            (37, "concrete", [0.36, 0.36, 0.35]),
+            (38, "marble", [0.75, 0.73, 0.7]),
+            (39, "iron", [0.53, 0.51, 0.49]),
+            (40, "steel", [0.67, 0.64, 0.6]),
+            (41, "copper", [0.93, 0.62, 0.52]),
+            (42, "clear glass", [0.9, 0.95, 0.95]),
+            (43, "blue glass", [0.3, 0.5, 0.9]),
+            (44, "amber glass", [0.9, 0.6, 0.15]),
+            (45, "roof tiles", [0.28, 0.1, 0.06]),
+            (46, "white cloth", [0.7, 0.7, 0.66]),
+            (47, "red cloth", [0.38, 0.03, 0.03]),
+            (48, "rope", [0.3, 0.22, 0.12]),
+            (49, "thatch", [0.28, 0.21, 0.1]),
+            (50, "white light", [0.8, 0.8, 0.8]),
+            (51, "warm light", [0.8, 0.6, 0.36]),
+            (52, "red light", [0.8, 0.16, 0.12]),
+            (53, "green light", [0.2, 0.8, 0.24]),
+            (54, "blue light", [0.2, 0.36, 0.8]),
+            (55, "purple light", [0.52, 0.2, 0.8]),
+            (56, "crystal blue", [0.08, 0.2, 0.75]),
+            (57, "crystal cyan", [0.05, 0.55, 0.65]),
+            (58, "crystal green", [0.1, 0.6, 0.12]),
+            (59, "crystal magenta", [0.65, 0.08, 0.55]),
+            (60, "crystal red", [0.7, 0.06, 0.06]),
+            (61, "crystal amber", [0.75, 0.38, 0.04]),
+            (62, "crystal white", [0.85, 0.85, 0.9]),
+            (63, "crystal violet", [0.35, 0.1, 0.75]),
+            (64, "podzol", [0.11, 0.09, 0.07]),
+            (65, "packed ice", [0.5, 0.62, 0.7]),
+            (66, "reef", [0.4, 0.2, 0.17]),
+            (67, "conifer needles", [0.03, 0.075, 0.03]),
+            (68, "jungle leaves", [0.035, 0.1, 0.02]),
+            (69, "savanna leaves", [0.12, 0.15, 0.04]),
+            (70, "dry leaves", [0.19, 0.2, 0.04]),
+            (71, "grass tuft", [0.07, 0.16, 0.03]),
+            (72, "dry grass tuft", [0.3, 0.23, 0.09]),
+            (73, "fern", [0.035, 0.12, 0.04]),
+            (74, "yellow flowers", [0.65, 0.42, 0.03]),
+            (75, "white flowers", [0.75, 0.75, 0.7]),
+            (76, "blue flowers", [0.12, 0.15, 0.5]),
+            (77, "mushroom stem", [0.55, 0.5, 0.4]),
+            (78, "red cap", [0.4, 0.03, 0.025]),
+            (79, "brown cap", [0.16, 0.09, 0.05]),
+        ];
+        let mut table = Self::built_in().clone();
+        for (id, name, colour) in REAL_ALBEDOS {
+            let def = table
+                .defs
+                .iter_mut()
+                .find(|d| d.id == id && d.name == name)
+                .ok_or_else(|| LoadError::OutOfRange {
+                    material: name.to_string(),
+                    property: "id and name",
+                    allowed: "a built-in Material with this id and name",
+                })?;
+            def.colour = colour;
+            check(def)?;
+        }
+        Ok(table)
+    }
+
     /// The Material with this id, or `None` if the table does not define it.
     pub fn get(&self, material: Material) -> Option<&MaterialDef> {
         self.defs
@@ -798,5 +901,45 @@ walk_through = false
                 "{line}: {message}"
             );
         }
+    }
+
+    #[test]
+    fn the_lookdev_real_albedo_table_changes_colour_only_and_keeps_every_id_and_name() {
+        let real = MaterialTable::lookdev_real_albedos().unwrap();
+        let base = MaterialTable::built_in();
+        assert_eq!(real.defs().len(), base.defs().len());
+        let mut changed = 0;
+        for (a, b) in real.defs().iter().zip(base.defs()) {
+            assert_eq!((a.id, a.name.as_str()), (b.id, b.name.as_str()));
+            // Nothing but colour moves: roughness, metalness, emission and transmission stay.
+            assert_eq!(a.category, b.category);
+            assert_eq!(a.noise_scale, b.noise_scale);
+            assert_eq!(a.hue_jitter, b.hue_jitter);
+            assert_eq!(a.value_jitter, b.value_jitter);
+            assert_eq!(a.roughness, b.roughness);
+            assert_eq!(a.metalness, b.metalness);
+            assert_eq!(a.emissive, b.emissive);
+            assert_eq!(a.emissive_intensity, b.emissive_intensity);
+            assert_eq!(a.transparency, b.transparency);
+            assert_eq!(a.transmission, b.transmission);
+            assert_eq!(a.ior, b.ior);
+            assert_eq!(a.hardness, b.hardness);
+            assert_eq!(a.density, b.density);
+            assert_eq!(a.fluid, b.fluid);
+            assert_eq!(a.walk_through, b.walk_through);
+            check(a).unwrap();
+            if a.colour != b.colour {
+                changed += 1;
+            }
+        }
+        assert!(changed > 50, "{changed}");
+        let rock = real.by_name("rock").unwrap();
+        assert_eq!(rock.colour, [0.22, 0.21, 0.19]);
+        assert_eq!(real.by_name("snow").unwrap().colour, [0.82, 0.84, 0.87]);
+        // The shipped table itself is untouched.
+        assert_ne!(
+            MaterialTable::built_in().by_name("rock").unwrap().colour,
+            rock.colour
+        );
     }
 }

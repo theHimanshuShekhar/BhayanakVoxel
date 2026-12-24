@@ -69,10 +69,14 @@ pub use gi::{GiReach, set_process_gi_reach};
 pub use hw::{HwPhases, HwUpdate};
 pub use look::Look;
 pub use offscreen::{
-    BACKEND_VARIABLE, DrawTimes, FrameDrawn, GpuInfo, GpuPasses, Image, Offscreen, UpdateTimes,
+    BACKEND_VARIABLE, DrawTimes, FrameDrawn, GBuffer, GpuInfo, GpuPasses, Image, Offscreen,
+    UpdateTimes,
 };
 pub use paging::ScenePaging;
-pub use post::{NormalBias, Stages, ToneCurve};
+pub use post::{
+    LookChain, LookDev, NormalBias, Stages, ToneCurve, compensate_ev100, ev100_from_light,
+    exposure_stops_for_ev100,
+};
 pub use profiler::Profiler;
 pub use scene::{
     Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneMemory, SceneUpdate,

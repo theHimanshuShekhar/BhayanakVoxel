@@ -29,6 +29,7 @@ use render::sun::DEFAULT_ANGULAR_RADIUS;
 use render::{Camera, DaySky, Look, NormalBias, Offscreen, Resolution, Stages, Sun, ToneCurve};
 
 use super::stamps;
+use super::sweep::Sweep;
 use super::{Hue, Place, SHOTS, Shot, Stamp};
 use crate::bench::write_png;
 
@@ -123,7 +124,16 @@ Planet's frame, a light breeze if not given) and --weather-time S (seconds, held
 --water-wind X,Z (#368): the wind the water's waves are weighted by, metres a second in the Planet's frame (the\n  \
 Weather's, a light breeze under a clear sky, if not given); --water-tier floor|ceiling: the tier the water is\n  \
 drawn at (the machine's if not given)\n  \
---d0-shift LEVELS: test only, draw every level LEVELS coarser (d0 / 2^LEVELS; 0 to 10, default 0)";
+--d0-shift LEVELS: test only, draw every level LEVELS coarser (d0 / 2^LEVELS; 0 to 10, default 0)\n  \
+--sweep grain|glow|all (#463, #464): instead of the sheets, the look-dev diagnosis sweep: close shots (and two\n  \
+wide shots for glow) at every grain/glow variant, with sweep.csv and sweep.html in --out. --truth-spp N sets\n  \
+the converged Reference's samples for the grain sweep's FLIP (default 1024). On the 4090:\n  \
+client.exe lookdev --out DIR --sweep all --size 2560x1440\n  \
+--look-sheet (#469, prototype): the look sheet: six look variants (A today, B research chain, B with today's\n  \
+albedos, B with the 0.12 rad sun, C Lottes punch, D warm haze kept) over seven views at noon (60 deg), golden\n  \
+(6 deg) and dusk (-2 deg), with Reference-A and Reference-B at --truth-spp (default 256), looksheet.csv and the\n  \
+self-contained looksheet.html with an optional board.js panel. --short: one view, three times, all six variants,\n  \
+2 warm-up + 4 captured frames. On the 4090: lookdev-pr.sh <PR> --look-sheet --size 2560x1440";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,6 +255,16 @@ pub struct Options {
     pub d0_shift: u32,
     /// The haze board (#422): the game's and four candidate extra-haze looks, in the board's views.
     pub haze: bool,
+    /// The look-dev diagnosis sweep (#463, #464): `grain`, `glow` or `all`, in place of the rest.
+    /// None is the existing look-dev behaviour.
+    pub sweep: Option<Sweep>,
+    /// The look sheet (#469, throwaway prototype): six look variants over seven views at three sun
+    /// elevations, with two References, looksheet.csv and looksheet.html.
+    pub look_sheet: bool,
+    /// Samples of the converged Reference truth for the grain sweep's FLIP (`--truth-spp`), or of
+    /// each look-sheet Reference: [`crate::bench::convergence::DEFAULT_TRUTH_SPP`] (1024) for the
+    /// sweep, 256 for the look sheet, if not given.
+    pub truth_spp: Option<u32>,
 }
 
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -272,6 +292,9 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         at: super::at::Request::default(),
         d0_shift: 0,
         haze: false,
+        sweep: None,
+        look_sheet: false,
+        truth_spp: None,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
     let (mut have_date, mut have_latitude) = (false, false);
@@ -411,6 +434,23 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                     .filter(|k| *k <= 10)
                     .ok_or(format!("--d0-shift is levels, 0 to 10\n{USAGE}"))?;
             }
+            "--sweep" => {
+                let v = value("grain, glow or all")?;
+                options.sweep =
+                    Some(Sweep::parse(&v).ok_or_else(|| {
+                        format!("--sweep is grain, glow or all, not {v}\n{USAGE}")
+                    })?);
+            }
+            "--truth-spp" => {
+                let v: u32 = value("a count")?
+                    .parse()
+                    .map_err(|_| format!("--truth-spp is a positive count\n{USAGE}"))?;
+                if v == 0 {
+                    return Err(format!("--truth-spp is a positive count\n{USAGE}"));
+                }
+                options.truth_spp = Some(v);
+            }
+            "--look-sheet" => options.look_sheet = true,
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -449,6 +489,46 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
     if options.tour && options.at.is_asked() {
         return Err(format!(
             "--at, --at-brick and --shots draw shots of their own: not with --tour\n{USAGE}"
+        ));
+    }
+    if options.sweep.is_some()
+        && (options.atmosphere
+            || options.day
+            || options.gi
+            || options.tour
+            || options.clouds
+            || options.haze
+            || options.untinted
+            || options.at.is_asked()
+            || options.compare.is_some())
+    {
+        return Err(format!(
+            "--sweep is a sheet of its own: not with --atmosphere, --day, --gi, --tour, \
+             --clouds, --haze, --untinted, --compare, --at, --at-brick or --shots\n{USAGE}"
+        ));
+    }
+    if options.look_sheet
+        && (options.sweep.is_some()
+            || options.atmosphere
+            || options.day
+            || options.gi
+            || options.tour
+            || options.clouds
+            || options.haze
+            || options.untinted
+            || options.at.is_asked()
+            || options.compare.is_some())
+    {
+        return Err(format!(
+            "--look-sheet is a sheet of its own: not with --sweep, --atmosphere, --day, --gi, \
+             --tour, --clouds, --haze, --untinted, --compare, --at, --at-brick or --shots\n{USAGE}"
+        ));
+    }
+    if options.truth_spp.is_some()
+        && !(matches!(options.sweep, Some(Sweep::Grain) | Some(Sweep::All)) || options.look_sheet)
+    {
+        return Err(format!(
+            "--truth-spp is for --sweep grain, --sweep all or --look-sheet\n{USAGE}"
         ));
     }
     match regime {
@@ -492,7 +572,11 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             if let Some(reach) = options.gi_reach {
                 render::set_process_gi_reach(Some(reach));
             }
-            match if options.clouds {
+            match if let Some(sweep) = options.sweep {
+                super::sweep::run(&options, sweep)
+            } else if options.look_sheet {
+                super::look_sheet::run(&options)
+            } else if options.clouds {
                 super::cloud_pairs::run(&options).map(|()| options.out.join("index.html"))
             } else if options.at.is_asked() {
                 super::at::run(&options)
@@ -523,12 +607,18 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
 /// "Up" is the camera's `horizon_up`, which is the Planet's radial up where the shot is, so the
 /// sun is as high above the ground in every shot. (`Sun::local` measures from the frame's zero-yaw
 /// heading, which is not where a shot looks.)
-fn sun_for(camera: &Camera) -> Sun {
+pub(super) fn sun_for(camera: &Camera) -> Sun {
     sun_at(camera, SUN_ELEVATION)
 }
 
-/// [`sun_for`] at another elevation (degrees), under the same rules.
+/// [`sun_for`] at another elevation (degrees), under the same rules and the default angular radius.
 pub(super) fn sun_at(camera: &Camera, elevation: f64) -> Sun {
+    sun_at_with_radius(camera, elevation, DEFAULT_ANGULAR_RADIUS)
+}
+
+/// [`sun_at`] with another angular radius (radians): the look sheet's research variants use a
+/// smaller 0.03 rad disc (#469) while the today variants keep the default 0.12.
+pub(super) fn sun_at_with_radius(camera: &Camera, elevation: f64, radius: f32) -> Sun {
     let up = camera.horizon_up;
     let forward = camera.forward();
     let tilt = dot(forward, up);
@@ -538,7 +628,7 @@ pub(super) fn sun_at(camera: &Camera, elevation: f64) -> Sun {
     let direction: [f32; 3] = std::array::from_fn(|a| {
         (up[a] * el.sin() + (flat[a] * az.cos() + side[a] * az.sin()) * el.cos()) as f32
     });
-    Sun::new(direction, DEFAULT_ANGULAR_RADIUS).expect("a camera has a direction")
+    Sun::new(direction, radius).expect("a camera has a direction")
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -559,7 +649,7 @@ fn unit(a: [f64; 3]) -> [f64; 3] {
 }
 
 /// Writes the shot's stamps into the ring; how many Voxels were set.
-fn place_stamps(store: &mut BrickStore, shot: &Shot) -> usize {
+pub(super) fn place_stamps(store: &mut BrickStore, shot: &Shot) -> usize {
     let bed = shot.cave.map(|c| c.bed);
     let mut written = 0;
     // The daylight crystals: the meadow gets two clusters, so that the dev sees a crystal in the
@@ -1404,7 +1494,7 @@ fn write_atmosphere_sheet(
 }
 
 /// The camera of a shot's stills: its second keyframe, or its first if it has one frame.
-fn still_camera(shot: &Shot) -> Camera {
+pub(super) fn still_camera(shot: &Shot) -> Camera {
     let path = shot.path();
     let frames = path.keyframe_frames(shot.frames);
     let still = *frames.get(1).unwrap_or(&frames[0]);
