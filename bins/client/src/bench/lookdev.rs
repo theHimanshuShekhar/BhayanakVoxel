@@ -24,6 +24,7 @@
 use super::path::{CameraPath, Keyframe};
 
 mod at;
+mod bark503;
 mod cloud_pairs;
 #[cfg(test)]
 mod finder;
@@ -35,7 +36,15 @@ mod shots;
 mod stamps;
 pub(crate) mod tour;
 
-pub use run::main;
+/// `client lookdev`: the bark, roots, leaf and wood prototype (#503) under `bark503`, and else the
+/// shot list.
+pub fn main(args: impl IntoIterator<Item = String>) -> std::process::ExitCode {
+    let mut args = args.into_iter().peekable();
+    if args.next_if(|a| a == "bark503").is_some() {
+        return bark503::main(args);
+    }
+    run::main(args)
+}
 
 pub use shots::SHOTS;
 #[cfg(test)]
