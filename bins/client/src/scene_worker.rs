@@ -2816,6 +2816,10 @@ impl Engine {
         let teleported = self.jumping(camera);
         self.teleported = false;
         let started = self.clock.now();
+        // A step that only refreshes the records of drawn bricks whose levels too coarse changed
+        // with their waiting membership does not stop following: the camera walks on until a
+        // step changes what is drawn, as it did before the counts were recorded (#432).
+        let mut only_recounted = matches!(self.changes, Changes::None);
         loop {
             let target = if teleported {
                 camera
@@ -2836,6 +2840,7 @@ impl Engine {
             } else {
                 self.scene.recentre(&store, target)?
             };
+            let recount_only = update.is_some() && self.scene.last_update_only_recounted();
             drop(store);
             if let Some(began) = step_began {
                 let nanos = u64::try_from(self.clock.since(began).as_nanos()).unwrap_or(u64::MAX);
@@ -2877,6 +2882,9 @@ impl Engine {
                     self.largest_follow.writes = self.largest_follow.writes.max(cost.writes);
                 }
             }
+            if update.is_some() && !recount_only {
+                only_recounted = false;
+            }
             let distance = (0..3)
                 .map(|a| (target[a] - from[a]).powi(2))
                 .sum::<f64>()
@@ -2890,7 +2898,7 @@ impl Engine {
             if self.camera == Some(camera) && !self.scene.absorbing() && !self.scene.tidying() {
                 break;
             }
-            if self.over_budget() {
+            if self.over_budget() && !only_recounted {
                 self.throttled = true;
                 break;
             }
@@ -3025,6 +3033,11 @@ impl Engine {
             let mut resident = Vec::new();
             // The cells of the Guard that came in this batch (#220).
             let mut cells = Vec::new();
+            // The coarse bricks whose Plant pass (#431) was applied, to be packed again.
+            let mut rewritten: Vec<(usize, BrickCoord)> = Vec::new();
+            // The Plant passes to ask the loader for, the children of the ground passes
+            // that came in this batch.
+            let mut plant_jobs: Vec<(usize, BrickCoord)> = Vec::new();
             let receive_began = self.began();
             let arrivals = self.loader.receive(most);
             self.spend(Part::PackReceive, receive_began);
@@ -3065,12 +3078,29 @@ impl Engine {
                     .expect("the store's lock is not poisoned");
                 for arrival in arrivals {
                     match arrival {
-                        Arrival::Children { key, bricks, water } => {
+                        Arrival::Children {
+                            key,
+                            bricks,
+                            water,
+                            plants,
+                        } => {
                             self.work.arrived_bricks += bricks.len() as u64;
                             // The children are of the level below the brick's, and only the
                             // ones held now take an entry: an Edited one keeps its own (#366).
-                            store.hold_children_with_water(key.0, key.1, bricks, &water);
+                            // The ground is held at once and the Plant passes asked for (#431).
+                            let jobs = store.hold_ground_children_with_water(
+                                key.0, key.1, bricks, &water, &plants,
+                            );
+                            for child in jobs {
+                                plant_jobs.push((key.0 - 1, child));
+                            }
                             resident.push(key);
+                        }
+                        Arrival::Plant { key, brick, solid } => {
+                            self.work.arrived_bricks += 1;
+                            if store.apply_plant(key.0, key.1, brick, solid) {
+                                rewritten.push(key);
+                            }
                         }
                         Arrival::Dropped(key) => {
                             self.scene.unwant(key);
@@ -3094,7 +3124,11 @@ impl Engine {
                 }
             }
             self.spend(Part::PackHold, hold_began);
-            if resident.is_empty() && cells.is_empty() {
+            if !plant_jobs.is_empty() {
+                self.loader.request_plants(plant_jobs, camera);
+                self.loader.sync(camera, bands);
+            }
+            if resident.is_empty() && cells.is_empty() && rewritten.is_empty() {
                 continue;
             }
             took = true;
@@ -3111,23 +3145,33 @@ impl Engine {
             } else {
                 self.scene.arrive(&store, &resident)?
             };
+            let rewrite = if rewritten.is_empty() {
+                None
+            } else {
+                self.scene.rewrite(&store, &rewritten)?
+            };
             drop(store);
             self.note(Cause::Arrival, rooted);
-            if let Some(SceneUpdate::Rings(patch)) = &update {
-                let cost = patch.cost();
-                self.batch_cost = cost;
-                #[cfg(test)]
-                {
-                    self.largest_batch.bytes = self.largest_batch.bytes.max(cost.bytes);
-                    self.largest_batch.writes = self.largest_batch.writes.max(cost.writes);
+            for update in [&update, &rewrite] {
+                if let Some(SceneUpdate::Rings(patch)) = update {
+                    let cost = patch.cost();
+                    self.batch_cost = cost;
+                    #[cfg(test)]
+                    {
+                        self.largest_batch.bytes = self.largest_batch.bytes.max(cost.bytes);
+                        self.largest_batch.writes = self.largest_batch.writes.max(cost.writes);
+                    }
                 }
             }
             self.work.pack_steps += 1;
             self.work.pack_bricks += self.scene.bricks_changed() - before;
             self.note(Cause::Arrival, update);
+            self.note(Cause::Arrival, rewrite);
             self.spend(Part::PackArrive, arrive_began);
-            worst =
-                worst.max(self.clock.since(batch_started) / (resident.len() + cells.len()) as u32);
+            worst = worst.max(
+                self.clock.since(batch_started)
+                    / (resident.len() + cells.len() + rewritten.len()) as u32,
+            );
         }
         self.work.stream_slices_used += u64::from(slice_used);
         // What the next slice expects one to cost: a running mean of the worst batch of each
