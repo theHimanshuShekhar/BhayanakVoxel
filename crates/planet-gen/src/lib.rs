@@ -84,7 +84,11 @@ pub use caves::Tube;
 /// 26 is the terrain wave's first ticket (#417): the world map is 4096 texels a face and
 /// memory-mapped, Provinces shape the land and its hardness, hillslope diffusion joins the
 /// stream-power pass, and one shared warp moves every map lookup.
-pub const GENERATOR_VERSION: u32 = 26;
+/// 27 is #426's (the porous crowns of #403, open when 28 was taken).
+/// 28 is the terrain wave's second ticket (#418): the valley noise is sampled at each Province's
+/// own width and blended, not at one blended width, which drew straight ridges along the borders
+/// (#511).
+pub const GENERATOR_VERSION: u32 = 28;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

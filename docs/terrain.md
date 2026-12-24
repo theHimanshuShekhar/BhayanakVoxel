@@ -849,6 +849,7 @@ The wave lands **after #397** (the 100 km Planet) and **before the showcase**. E
 - **A Province kind** is a row of `crates/planet-gen/provinces.toml`. The first eight: **alpine** (Himalaya, Alps), **fjordland** (Norway, Patagonia), **canyon country** (Colorado Plateau), **rolling lowland** (the default between), **karst towers** (Guilin, Ha Long), **coastal ranges** (Big Sur), **badlands** and **highland moor** (Scotland). A row gives ranges for the rock's hardness, the uplift's style and strength, the spacing of valleys, the strata (thickness, hard and soft, dip) and how much the past ice age carved.
 - **The kind fits the plates**: a collision belt takes alpine or coastal ranges; a cold passive coast fjordland; an interior canyon country, karst, badlands, highland moor or rolling lowland; each drawn from the seed among those that fit.
 - A Province shapes **how the land was made**. The Landform still says what shape the land has at a place (read from the result), and the Climate still chooses the Biome.
+- **A value that sets a noise's wavelength is never blended** (#511). Across a blend band it would sweep the noise through many phases and draw straight ridges and trenches along the border. The valley noise is sampled at each Province's own fixed width, and the cuts are blended by the Provinces' weights, so one network of valleys fades out as the next fades in. Values that scale an amplitude (hardness, uplift strength) are blended as before.
 
 ### Hardness and hillslope diffusion
 

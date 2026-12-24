@@ -288,6 +288,18 @@ impl Provinces {
 
     /// The blended Provinces at the unit direction `up`.
     pub fn sample(&self, up: [f64; 3]) -> ProvinceSample {
+        self.sample_each(up, |_, _| {})
+    }
+
+    /// [`Provinces::sample`], giving `each` the weight and the valley spacing (km) of every site
+    /// that takes part in the blend, in the sites' order. A value that sets a noise's wavelength
+    /// cannot be blended first (#511): the noise is sampled at each site's own fixed spacing and
+    /// the results are blended by these weights.
+    pub(super) fn sample_each(
+        &self,
+        up: [f64; 3],
+        mut each: impl FnMut(f64, f64),
+    ) -> ProvinceSample {
         let q = self.warp.apply(up.map(|c| c * self.radius_km), up);
         let mut d_min = f64::MAX;
         for s in &self.sites {
@@ -316,6 +328,7 @@ impl Provinces {
             if w > best.0 || (w == best.0 && index < best.1) {
                 best = (w, index);
             }
+            each(w, s.valley_spacing_km);
             total += w;
             hard += w * s.hardness;
             lo += w * s.hardness_lo;
