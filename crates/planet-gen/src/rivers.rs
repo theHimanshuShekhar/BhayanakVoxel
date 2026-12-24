@@ -1214,7 +1214,9 @@ impl Near {
             // 36% of the half-width so its bed keeps its depth (no sill); where another channel is
             // more than the limit higher, the cap is held across that channel's true half-width
             // and eased out over 30% of the drop beyond it, so the dry ledge never steps down as
-            // a cliff. The cap is full wherever the gap between the channels exceeds the
+            // a cliff, but no farther than that channel's fall range (`ledge_near`'s
+            // `3 hw + 10 m`): past it there is no fall to leave a ledge, and after a big drop
+            // the longer ramp dammed the bed of the channel below. The cap is full wherever the gap between the channels exceeds the
             // junction-wall limit, so the water step at the upper channel's bank is always
             // backed by the cap; below the limit it eases in over a spatial band of at least
             // `0.35 * diff` (1 m), so that the ground has no cliff as the gap crosses the limit
@@ -1256,7 +1258,8 @@ impl Near {
                 }
                 let bank = if r.s < r.half {
                     let eased = smoothstep(0.0, 0.36 * r.half, r.s).max(fall_strength);
-                    let cover = 1.0 - smoothstep(q.raw_half, q.raw_half + 0.3 * diff, q.s);
+                    let end = (q.raw_half + 0.3 * diff).min(3.0 * q.raw_half + 10.0);
+                    let cover = 1.0 - smoothstep(q.raw_half, end, q.s);
                     eased.max(cover)
                 } else {
                     1.0
