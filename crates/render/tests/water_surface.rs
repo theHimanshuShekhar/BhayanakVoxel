@@ -20,6 +20,7 @@ const WATER: Material = Material(27);
 const POND: Material = Material(200);
 /// The molten core: a Material that lights (emissive), so that a bank of it is seen in a mirror by its own light.
 const LAMP: Material = Material(16);
+const SNOW: Material = Material(14);
 /// The glint's scale (`WATER_D_GLINT` in `water_waves.wgsl`): the sun's disc in the mirror, at its real strength (#487).
 const GLINT: f64 = 1.0;
 
@@ -652,12 +653,14 @@ fn the_traced_mirror_shows_a_lamp_bank_in_primary_as_in_the_reference_and_the_fl
 
 #[test]
 fn the_traced_mirror_lights_a_sunlit_bank_from_the_cache_as_the_reference_does() {
-    // A rock bank in the sun: what the mirror shows of it is its colour times the light on it (the sun's and
+    // A snow bank in the sun: what the mirror shows of it is its colour times the light on it (the sun's and
     // the sky's, from the radiance cache in Primary, from the path in the Reference). The picture changes
-    // with the bank as the Reference's does, to the cache's and the estimators' differences.
-    let (reference, ceiling, floor) = what_the_bank_changes(ROCK, Sun::from_angles(-1.2, 0.5, 0.1));
+    // with the bank as the Reference's does, to the cache's and the estimators' differences. Snow, so that
+    // the change is large: with the deep water of #487 a rock bank changes the picture too little to
+    // measure.
+    let (reference, ceiling, floor) = what_the_bank_changes(SNOW, Sun::from_angles(-1.2, 0.5, 0.1));
     eprintln!(
-        "a sunlit rock bank changes the water's mirror (mean green): the Reference {reference:.4}, Primary at \
+        "a sunlit snow bank changes the water's mirror (mean green): the Reference {reference:.4}, Primary at \
          the ceiling {ceiling:.4}, at the floor {floor:.4}"
     );
     assert!(
