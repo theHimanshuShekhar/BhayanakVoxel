@@ -1446,77 +1446,6 @@ What it costs, and what is not cheap. The ghosting fix measured on the dev box's
   - **Cut the 25 depth loads** if `passes[upscale]` moves: a 3×3 range plus the 4×4 colour footprint's plane taps, or an R16 packed texture, are the candidates; the 5×5 footprint is what brackets the subpixel jitter on a grazing slope.
   - **The motion score's settled references are 32 frames per moving frame per path** (768 settled frames at 1440p for both paths): a shared settle or a coarser settle could cut it, at the cost of matching the still-view settling definition.
   - **The upscaler still has no per-object motion vectors** (spec/TAAU): camera reprojection only; the fix rejects changed surfaces and speeds the history down, not animated Voxels (the Plant sway, #152/#51, would need motion vectors).
-## Crown gaps (#403)
-
-What the tree crowns cost, and what is not cheap. The 4090's runs are the orchestrator's; the
-numbers here are the dev box's (12 threads, release). The memory limit for this ticket is being
-widened to 4 GiB on the default profile and 2 GiB on the low-end profile by a separate PR; the
-gate in this branch still carries 704 MiB until that lands, and the scene is judged against 4 GiB
-by hand.
-
-- **What changed (limb round of #403; `GENERATOR_VERSION` 27 is a placeholder the merge train settles).** Broadleaf, jungle and savanna trees draw one of
-  three habits per tree (about 65% decurrent, 30% excurrent with 5 to 9 staggered laterals, 5%
-  multi-stem; savanna always forks low, jungle is a clear bole with limbs only in the top quarter)
-  and grow 3D limbs, branches and twigs turned by drawn down-angles (`tan(θ/2)`, no trig) and the
-  golden angle, curving by an up tropism or a droop growing with length and a per-tree straightness
-  and scale. Their leaf clusters sit only at the tips of the last two orders and (0 to 1) along
-  their outer 30%, none within 45% of the crown radius of the trunk axis, with a per-tree shade
-  from two or three leaf Materials. At levels 0 to 4 each cluster is carved on a jittered 1 m cell
-  lattice (whose near-full cells leave only the cell corners as air, with the lattice rows shifted
-  in z per tree), and has 3 to 5 bite spheres at levels 0 to 3; the crown's gaps come from the
-  tip-only clusters and the bites. At level 5 it is drawn at 0.99 of its radius (the cube root of
-  the lattice's current fill). Above that the crown is level-aware (R3): one flattened leaf mass
-  per primary limb at levels 6 and 7 and one crown envelope at level 8, sized by bisection of the
-  cube root of the volume ratio from the clusters' bounding box; one limb mass at levels 6 to 7
-  and the envelope at level 8 also claim the coarse Voxel holding their centre, so every tree
-  keeps at least one Voxel at every level 0 to 8. The volume test checks every sampled tree at
-  levels 1 to 6 against level 0 (0.5 to 2 times) and each adjacent pair (0.67 to 1.5 times), and
-  requires at least one Voxel a tree at levels 7 and 8 (one level-7 Voxel is 262 m³ and one level-8
-  Voxel 2 097 m³, so those are presence floors rather than volume ratios). The conifer keeps stacked tiers as drooping whorls of branches
-  with flat needle pads, a notch yaw and count (5 to 9) per tier and tree, a fine cone core and
-  pads at levels 0 to 4, a tier mass at 5 to 7 and an envelope at 8. `Kind::pack` makes the trees
-  denser (Conifer 1.35, Broadleaf 1.8, Jungle 2.7, Savanna 2.3), and when a Biome's weighted
-  chances add to more than one the candidate is kept and the kind drawn in proportion.
-- **A forest region** (the test `a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks`:
-  a fixed 16 m square from 1 to 25 m above the ground in Temperate forest, test Planet). The
-  figures here are the limbs without the holes; "Crown limbs and holes" below has the final ones
-  and the test's band is now 4 to 10%. With the limbs alone the sampled leaf share was 12.0%
-  (main 23.6%); the mixed bricks
-  rise from 7 533 to 22 031 at level 0 (2.9 times main, inside the test's bound of four times);
-  the leaf-bearing bricks are 21 509 and the uniform leaf bricks 1 202. The generated brick
-  coordinates are geometry and are not asserted as a plant bound; the reach tests
-  (`no_plant_is_higher_or_wider_than_the_reach_or_has_a_voxel_past_its_bound`) hold the trees'
-  bounds and reach. On the 32 m region (`print_a_forest_regions_leaves_and_bricks`) the sampled
-  leaf share is 7.4%, with 116 097 mixed, 109 811 leaf-bearing and 5 573 uniform leaf bricks of
-  678 943 at level 0.
-- **Canopy cover** (test Planet, 1 m Voxels from above): the crown stays inside the old reach
-  (`SIDE_REACH` 12.5 m, `UP_REACH` 42 m); no bound was loosened. The test
-  `every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level` checks every sampled tree has
-  a leaf Voxel at every level 0 to 8 and the level ratios above (gone counts at levels 7 and 8
-  are 0 for all four kinds).
-- **The site cache.** `Prim` is packed to 48 bytes (`f32` local shapes; it was 120). The site
-  cube of the test Planet's densest forest holds 31 776 bytes at most and 11 154 bytes on average
-  (over 1 997 non-empty cubes); `CUBE_BYTES` is 12 KiB nominal a slot (3 000 slots on the low end,
-  about 35 MiB), and `Sites` counts each cube's **real** bytes (capacity of its prims and trees)
-  against that byte budget, evicting a shard only when the real bytes exceed it. The first
-  crown-gaps cut counted every cube at 32 KiB and kept 1 120 cubes on the low end.
-- **Generator cost:** the extra per-tree work is inside the existing parallel brick generation
-  (no new serial path); the crown's stream is a per-tree xorshift seeded from two `Dice` draws,
-  with `bites` at levels 0 to 3 and the clump lattice hash at levels 0 to 4. `plant_level_cost`
-  (`--runs 1 --half 1 --biomes "Temperate forest,Jungle"`, dev box at load 47, medians with
-  plants in µs a brick, side by side with main): level 0 Temperate forest 283 (main 320), Jungle
-  125 (185); level 4 779 (1 213), Jungle 656 (996); level 8 19 694 (31 999), Jungle 4 236 (7 490).
-  All three levels and both forests are at or under main, level 8 most of all (the level bands
-  leave only the envelope and the thickest wood there).
-- **Not cheap, on the follow-up list (owner decides):** `Tree::pack` density and the lattice hash
-  add to the loader's per-brick cost on the default and low-end profiles (the low-end profile has
-  levels 0 to 2 of shapes already, and density cutting on the low end is not done here); the
-  scene's memory will rise from the mixed leaf/air bricks and the denser canopy, to be measured on
-  the 4090 against the 4 GiB limit. Savanna trees are small enough that one level-8 Voxel is 50
-  times their level-0 leaf volume, so level 8 is a presence floor (one claimed Voxel a tree)
-  rather than a volume ratio.
-
-
 ## Rivers at the junctions and the cliff test (#389, #334 items 1 and 2)
 
 What the river junction cap and the slope-limited skirts cost. The final code holds a channel `r`'s floor cap against each other channel `q`'s higher water across `q`'s true half-width (`raw_half`; `near` eases outside it over `max(0.4 * drop, 2) m` at a slope under 5), keeps the cap held across that half-width while the level gap exceeds the junction-wall limit and eases it out over 30% of the drop beyond it, and eases the remaining cap inside `r`'s own half-width over only the inner 36% (`smoothstep(0, 0.36 hw, s)`), so a lower bed keeps its depth away from a fall; away from a fall channels within the 0.5 m junction-wall limit are not capped. It takes the higher channel's water surface at overlaps (no blend), keeps the near-sea levee fade at `smoothstep(0.3, 0.5, w)` so mouth junctions stay within the wall cap, and splits `rise` (cut and fade only above water) from `levee_rise` (the levee's lift). A shared-node fall compares `level_at(t)` at each edge's nearest point (`meet_fall_strength`), and the fall strength ramps to zero over `0.5 * fall_span` of the distance to the `3 hw + 10 m` range edge, so the cap cannot step at the range boundary. At a junction step of 2 m or less a dry lip gets a thin wet film (ground lowered 0.03 or 0.25 m by dry depth, surface 0.12 m over it), so the river continues and only a real >2 m fall leaves a dry ledge. A point in a channel's half-width where two channels within that range differ by more than the 0.5 m wall limit is treated as a fall (`edges_overlap_in_fall`), since the cap may let the junction go dry; those fall flags stay on the side table (wet points 1.65 M against main's 0.80 M), intended for #370's curtain. The cut's core also widens with `r.rise + lift.max(0)`, the material lifted here by any levee, so a lower channel cutting through a perched levee stays under the slope limit (the `face 1, texel 140, 243` secondary cliff). The fall and deep checks no longer excuse `by_fall`; at a fall the tests require the water to step down with the ground rather than stand up over the lower channel. The Biome-border continuity test no longer skips water walks (`steepest 7.62 over 1126 borders, 7.21 inside Biomes`). The river cliff test passes **12 295 profiles: 0 cliffs, 0 steps, 0 walls, 0 deep** (274 lake profiles: 0, 0, 0); the centreline test passes **615 edges / 321 801 samples, 330 dry (all at real >2 m falls), 0 dry away from a fall, 0 shallow away from a fall**, and the dry-lip test has **0 dry under 2 m and 0 dry across the full width** (round 4: 496 dry, 155 under-2 m runs, 39 full-width); the continuity test passes **312 690 pairs, 314 seams, 0 small downward ledges**; the junction-wall test passes with **238** away-from-fall junction walls of `[53, 70, 115, 0]` against main's **1 983** `[1 483, 377, 123, 0]` (old head `42cb2d0f`: **5 806**, `[3 198, 2 271, 337, 0]`, 4 246 new walls at 749 nodes), and the exposed-face gate (away from real >2 m falls) passes with **391** `[207, 70, 114, 0]` against the previous head's 395 and main's 1 688. On the grid's 0.5 m ground steps, >2.25 m falls from main's 9 960 to 475, and the worst step is 4.10 m against main's 4.42 m (old head 7.55 m). The secondary `(140, 243)` climb is 1 136.8 → 1 152.0 m over 5.5 m (slope 2.8; main's probe 5.5), not the old 1 136 → 1 157 m over 1.5 m. The water side table's sampled river bricks are **20 621 entries of 540 230** on this head, the same as main's 20 621 (`55810370` had 14 491; `42cb2d0f` had 20 829); the pinned side-table hash changed from `0xcfd28b1f41d13302` to `0x7937fb8049d2ae11` (main `0xa681391b8a7a34ae`).
@@ -1655,20 +1584,29 @@ Measured on the 14-CPU, 23.6 GB Linux dev box, each test alone in a process of i
 
 ## Crown limbs and holes (#403)
 
-Measured on the 14-CPU Linux dev box, 2026-12-23, `main` at 608fdef5 against the crown limbs alone (part A) and against part A with the holes (part B). CPU only: no GPU number and no 4090 number. The box was shared, so a µs figure is good to about 10%.
+Measured on the 14-CPU Linux dev box, 2026-12-23 and 24, `main` at 608fdef5 against this ticket's final crowns. CPU only: no GPU number and no 4090 number. The box was shared, so a µs figure is good to about 10%. The limbs, clusters and holes are in `docs/terrain.md` ("Crown gaps").
 
-| | main | part A (limbs) | part B (holes) |
-| --- | --- | --- | --- |
-| Upward rays that reach the sky through one broadleaf crown | 3.2% | 57.4% | 60.0% |
-| Same, conifer / jungle / savanna | 0.0 / 0.0 / 0.0% | 0.3 / 68.1 / 49.6% | 6.8 / 76.5 / 57.7% |
-| Same, from the floor of a fixed forest region | 27.6% | 12.9% | 19.4% |
-| Leaf share, 16 m forest square | 23.6% | 12.0% | 6.3% |
-| Mixed bricks, level 0, 32 m region | 50 902 | 116 097 | 101 234 |
-| Mixed brick data, level 0 / 1 / 2 (MB) | 6.9 / 1.6 / 0.4 | 16.0 / 3.3 / 0.7 | 13.8 / 2.9 / 0.6 |
-| `gen_cost`, spawn ring, µs a brick | 19.1 | 31.4 | 26.3 |
-| `gen_cost`, forest / meadow | 18.8 / 20.9 | 20.1 / 25.1 | 19.8 / 26.2 |
-| `plant_level_cost`, Temperate forest, L0 / L4 / L8, µs a brick | 60 / 264 / 490 | 103 / 456 / 588 | 107 / 456 / 546 |
+| | main | final |
+| --- | --- | --- |
+| Upward rays that reach the sky through one broadleaf crown | 3.2% | 33.5% |
+| Same, conifer / jungle / savanna | 0.0 / 0.0 / 0.0% | 14.9 / 23.4 / 33.0% |
+| Same, from the floor of a fixed forest region | 27.6% | 14.2% |
+| Leaf share, 32 m forest region | 15.9% | 4.4% |
+| Mixed bricks, level 0, 32 m region | 50 902 | 103 550 |
+| Mixed brick data, level 0 (MB) | 6.9 | about 14.1 |
+| `gen_cost`, spawn ring, µs a brick | 11.13 | 17.47 |
+| `plant_level_cost`, Temperate forest L0 / L4 / L8, median µs a brick | 60 / 267 / 525 | 132 / 405 / 654 |
+| Same, Jungle | 43 / 98 / 42 | 108 / 156 / 43 |
+| `plant_level_cost`, Temperate forest L7 / L8, mean µs a brick | 590 / 2 049 | 1 577 / 7 815 |
+| `plant_level_cost`, Temperate forest L8, worst brick (ms) | 12.3 | 57.8 |
 
-- **The cost is the limbs, not the holes.** Part B's bricks are 0.86 times part A's and its spawn ring is cheaper; against `main` it is still about twice the level-0 brick data and about 1.4 times the spawn ring.
-- **Parallel:** the holes are a pure function of the Voxel, the tree and the cluster, inside the brick that is already generated in parallel. No new serial path, thread count or budget.
-- **Follow-ups:** the constants sized from the test planet (`BRICKS_PER_D0_SQUARED`, `STREAMED_PER_D0_SQUARED`) and the full-size stream bench on the 4090.
+The `plant_level_cost` figures are with shapes, one thread, the average of two runs of each binary, main and final in turn, on a loaded box (load 5 to 13); the two runs of the final crowns at L0 were 115 and 149 µs.
+
+- **Accepted trade:** the level-0 mixed bricks are 2.03 times `main`'s (about 14.1 against 6.9 MB, 1.7% over twice) and the spawn ring is generated in 1.57 times `main`'s time (17.47 against 11.13 µs a brick, one run of the full set on a quiet machine). The cost is the limbs' and clusters' many surfaces, not the holes.
+- **Parallel:** the crowns and their holes are pure functions of the Voxel and the tree, inside bricks that are already generated in parallel. No new serial path, thread count or budget.
+- **The site cache.** `Prim` is packed to 48 bytes (`f32` local shapes; it was 120), and `Sites` counts each cube's real bytes against its byte budget (`CUBE_BYTES` is 12 KiB nominal a slot: 3 000 slots, about 35 MiB, on the low end).
+- **Follow-ups (not done):**
+  - A cheaper broadleaf crown, if the memory or the generation time is not worth its look: a broadleaf fill of (0.10, 0.28) instead of (0.12, 0.33) gives 100 010 mixed bricks (1.96 times `main`'s) and 17.48 µs a brick, with more sky through the crown (35.4% against 33.5%) and more on the floor (15.7% against 14.2%).
+  - The constants sized from the test planet (`TEST_PLANET_BRICKS_PER_D0_SQUARED`, `TEST_PLANET_STREAMED_PER_D0_SQUARED`) and the full-size stream bench on the 4090; the client's full-size constants were last measured before the Plants.
+  - The scene's memory and the gated views on the 4090, against 4 GiB and, on the low-end profile, 512 MiB.
+  - The far levels' generation: at levels 7 and 8 a brick holds many trees, and each is now a much costlier tree to grow. The mean is 2.7 and 3.8 times `main`'s and the worst level-8 brick takes 57.8 ms of one loader thread (12.3 on `main`). The bricks are generated in parallel and off the frame thread; the stream bench, on the default and the low-end profile, says whether cold fill and settle still pass. Growing only what a far level draws would be the fix.
