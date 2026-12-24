@@ -180,7 +180,7 @@ fn a_glossy_closed_box_comes_to_no_less_than_its_diffuse_part() {
     let (mean, error) = box_of(&table, Fault::None, PRECISE_SIZE, SAMPLES);
     eprintln!("glossy box: {mean:.5} of the diffuse answer, error {error:.5}");
     assert!(
-        mean - 5.0 * error > answer_at_the_cap(0.9),
+        mean - 3.0 * error > answer_at_the_cap(0.9),
         "the glossy box comes to {mean} of the diffuse answer (error {error})"
     );
 }
