@@ -1,16 +1,21 @@
 //! Glossy Materials in both views (#404): a GGX lobe over each Material's roughness and metalness,
-//! held against a CPU twin of the same model, and the machine's specular tier. Needs a Vulkan
-//! device (lavapipe in CI).
+//! held against a CPU twin of the same model, the machine's specular tier, and Primary's sun
+//! highlight against the Reference's disc. Needs a Vulkan device (lavapipe in CI).
 
 use brick_store::{BrickStore, Material, VoxelCoord};
 use materials::MaterialTable;
-use render::{Camera, Offscreen, ReferenceOptions, Scene, SpecularTier, Sun};
+use render::sun::DEFAULT_ANGULAR_RADIUS;
+use render::{Camera, Offscreen, ReferenceOptions, Resolution, Scene, SpecularTier, Sun};
 
-/// The materials of the test: a glossy dielectric, a rough dielectric, a metal and pure diffuse.
+/// The materials of the test: a glossy dielectric, a half-faded one, a metal, pure diffuse, a very
+/// smooth dielectric and a very smooth metal, and a leaf.
 const GLOSSY: Material = Material(1);
 const ROUGH: Material = Material(2);
 const METAL: Material = Material(3);
 const MATTE: Material = Material(4);
+const POLISHED: Material = Material(5);
+const MIRROR: Material = Material(6);
+const LEAF: Material = Material(7);
 
 fn entry(id: u32, name: &str, colour: [f32; 3], roughness: f32, metalness: f32) -> String {
     format!(
@@ -25,17 +30,26 @@ fn entry(id: u32, name: &str, colour: [f32; 3], roughness: f32, metalness: f32) 
 fn table() -> MaterialTable {
     let mut text = String::new();
     text.push_str(&entry(1, "glossy", [0.6, 0.5, 0.4], 0.15, 0.0));
-    text.push_str(&entry(2, "rough", [0.6, 0.5, 0.4], 0.7, 0.0));
+    text.push_str(&entry(2, "rough", [0.6, 0.5, 0.4], 0.5, 0.0));
     text.push_str(&entry(3, "metal", [0.8, 0.75, 0.65], 0.25, 1.0));
     text.push_str(&entry(4, "matte", [0.6, 0.5, 0.4], 1.0, 0.0));
+    text.push_str(&entry(5, "polished", [0.6, 0.5, 0.4], 0.05, 0.0));
+    text.push_str(&entry(6, "mirror", [0.8, 0.75, 0.65], 0.05, 1.0));
+    text.push_str(
+        &entry(7, "leaf", [0.2, 0.4, 0.1], 1.0, 0.0)
+            .replace("transmission = 0.0", "transmission = 0.5"),
+    );
     MaterialTable::parse(&text).unwrap()
 }
 
-/// A flat floor, y -8..=-1 (its top face at y = 0), of four 32 x 32 strips side by side along x:
-/// each of the four test Materials.
+/// The floor's strips, in order along x.
+const STRIPS: [Material; 5] = [GLOSSY, ROUGH, METAL, MATTE, POLISHED];
+
+/// A flat floor, y -8..=-1 (its top face at y = 0), of 32 x 32 strips side by side along x: one of
+/// each of [`STRIPS`].
 fn floor_of_all() -> Scene {
     let mut store = BrickStore::new();
-    for (i, material) in [GLOSSY, ROUGH, METAL, MATTE].into_iter().enumerate() {
+    for (i, material) in STRIPS.into_iter().enumerate() {
         for x in i as i32 * 32..(i as i32 + 1) * 32 {
             for z in -32..32 {
                 for y in -8..0 {
@@ -83,21 +97,21 @@ fn cpu_twin(colour: [f64; 3], roughness: f64, metalness: f64) -> [f64; 3] {
     let ndotv = dot(n, v).max(0.0);
     let ndoth = dot(n, h).max(0.0);
     let vdoth = dot(v, h).max(0.0);
-    let fade = if metalness > 0.0 {
-        1.0
-    } else {
-        1.0 - smoothstep(0.88, 1.0, roughness)
-    };
+    let dielectric = 1.0 - smoothstep(0.4, 0.6, roughness);
+    let fade = dielectric + (1.0 - dielectric) * metalness;
     let alpha = roughness.max(0.02).powi(2);
     let a2 = alpha * alpha;
-    let d = a2 / (std::f64::consts::PI * ((ndoth * ndoth * (a2 - 1.0) + 1.0).max(1e-7)).powi(2));
+    let c2 = ndoth.min(1.0).powi(2);
+    let denominator = (1.0 - c2).max(0.0) + c2 * a2;
+    let d = a2 / (std::f64::consts::PI * denominator * denominator).max(1e-20);
     let gv = ndotl * (ndotv * ndotv * (1.0 - a2) + a2).sqrt();
     let gl = ndotv * (ndotl * ndotl * (1.0 - a2) + a2).sqrt();
     let vis = 0.5 / (gv + gl).max(1e-6);
     let schlick = (1.0 - vdoth).clamp(0.0, 1.0).powi(5);
+    let f0s: [f64; 3] = std::array::from_fn(|c| (0.04 + (colour[c] - 0.04) * metalness) * fade);
+    let f90 = (f0s.into_iter().fold(0.0, f64::max) * 25.0).clamp(0.0, 1.0);
     std::array::from_fn(|c| {
-        let f0 = (0.04 + (colour[c] - 0.04) * metalness) * fade;
-        let f = f0 + (1.0 - f0) * schlick;
+        let f = f0s[c] + (f90 - f0s[c]) * schlick;
         let brdf = d * vis * f;
         let diffuse = colour[c] * (1.0 - metalness);
         SUN_RADIANCE[c] * ndotl * (diffuse + std::f64::consts::PI * brdf)
@@ -149,6 +163,7 @@ fn glossy_rough_metal_and_matte_materials_match_the_cpu_twin_in_both_views() {
         ("rough", ROUGH),
         ("metal", METAL),
         ("matte", MATTE),
+        ("polished", POLISHED),
     ];
     let mut seen = Vec::new();
     let mut gpu = offscreen();
@@ -211,10 +226,10 @@ fn glossy_rough_metal_and_matte_materials_match_the_cpu_twin_in_both_views() {
 
 #[test]
 fn the_floor_tier_without_traced_rays_renders_and_the_ceiling_traces_a_reflection() {
-    // A polished metal floor beside a tall rock block: the ceiling's traced reflection sees the
+    // A mirror-smooth metal floor beside a tall rock block: the ceiling's traced reflection sees the
     // block where the floor's sky-only stand-in sees sky. Both tiers render without error.
     let mut store = BrickStore::new();
-    let steel = Material(3);
+    let steel = MIRROR;
     let rock = Material(1);
     for x in -32..32 {
         for z in -32..32 {
@@ -261,4 +276,146 @@ fn the_floor_tier_without_traced_rays_renders_and_the_ceiling_traces_a_reflectio
         SpecularTier::for_machine(&machine::Profile::LOW_END, false),
         SpecularTier::FLOOR
     );
+}
+
+/// A floor of one `material`, 64 x 64 and 8 deep, its top at y = 0.
+fn floor_of(material: Material) -> BrickStore {
+    let mut store = BrickStore::new();
+    for x in -32..32 {
+        for z in -32..32 {
+            for y in -8..0 {
+                store.set(VoxelCoord([x, y, z]), Some(material));
+            }
+        }
+    }
+    store
+}
+
+/// A view 45 degrees down onto the floor at the origin, `fov_y` radians tall.
+fn oblique(fov_y: f64) -> Camera {
+    let mut camera = Camera::looking_at([0.5, 10.0, 10.5], [0.5, 0.0, 0.5]);
+    camera.fov_y = fov_y;
+    camera
+}
+
+/// The direction in which [`oblique`]'s middle ray leaves the floor: a sun there is mirrored into
+/// the view.
+const MIRRORED: [f32; 3] = [
+    0.0,
+    std::f32::consts::FRAC_1_SQRT_2,
+    -std::f32::consts::FRAC_1_SQRT_2,
+];
+
+fn lit(scene: &Scene, table: &MaterialTable, sun: Sun) -> Offscreen {
+    let mut gpu = Offscreen::with_materials(Resolution::native(48, 48), scene, table).unwrap();
+    gpu.use_legacy_light();
+    gpu.set_sun(sun);
+    gpu.set_specular_tier(SpecularTier::FLOOR);
+    // Bounce light on, as the game draws it.
+    gpu.set_flat_ambient(false);
+    gpu.set_reference_options(ReferenceOptions {
+        flat_colours: true,
+        ..Default::default()
+    });
+    gpu
+}
+
+/// Primary's mean once the radiance cache has settled.
+fn settled_primary(gpu: &mut Offscreen, camera: &Camera) -> [f64; 3] {
+    for _ in 0..40 {
+        gpu.render(camera);
+    }
+    mean_primary(gpu, camera)
+}
+
+fn converged_reference(gpu: &mut Offscreen, camera: &Camera) -> [f64; 3] {
+    gpu.render_reference(camera, 128);
+    let accum = gpu.read_accumulation();
+    std::array::from_fn(|c| {
+        let pixels = accum.as_chunks::<3>().0;
+        pixels.iter().map(|p| f64::from(p[c])).sum::<f64>() / pixels.len() as f64
+    })
+}
+
+#[test]
+fn primarys_sun_highlight_on_the_mirror_direction_matches_the_references_disc() {
+    // The game's sun, 0.03 radians, on a floor seen where it mirrors the disc, with bounce light
+    // on. The view is wider than the disc, so it holds the highlight and its surroundings.
+    let sun = Sun::new(MIRRORED, DEFAULT_ANGULAR_RADIUS).unwrap();
+    let camera = oblique(0.12);
+    let mut worst = Vec::new();
+    for (name, material) in [
+        ("polished", POLISHED),
+        ("glossy", GLOSSY),
+        ("metal", METAL),
+        ("mirror", MIRROR),
+        ("matte", MATTE),
+    ] {
+        let scene = Scene::new(&floor_of(material), None);
+        let mut gpu = lit(&scene, &table(), sun);
+        let primary = settled_primary(&mut gpu, &camera);
+        let reference = converged_reference(&mut gpu, &camera);
+        let error = (0..3)
+            .map(|c| (primary[c] - reference[c]).abs() / reference[c].max(1e-6))
+            .fold(0.0, f64::max);
+        eprintln!(
+            "{name}: Primary {primary:?}, Reference {reference:?}, worst {:.2} %",
+            error * 100.0
+        );
+        worst.push((name, error));
+    }
+    for (name, error) in worst {
+        assert!(error < 0.10, "{name}: {:.1} % apart", error * 100.0);
+    }
+}
+
+#[test]
+fn a_dielectric_past_the_fade_renders_as_a_fully_rough_one_in_both_views() {
+    // What "not on the shining list" means: at roughness 0.6 there is no lobe, bit for bit.
+    let sun = Sun::new(MIRRORED, DEFAULT_ANGULAR_RADIUS).unwrap();
+    let camera = oblique(0.8);
+    let pictures = [0.6, 1.0].map(|roughness| {
+        let table =
+            MaterialTable::parse(&entry(1, "dull", [0.6, 0.5, 0.4], roughness, 0.0)).unwrap();
+        let scene = Scene::new(&floor_of(Material(1)), None);
+        let mut gpu = lit(&scene, &table, sun);
+        gpu.set_specular_tier(SpecularTier::CEILING);
+        let mut primary = gpu.render(&camera);
+        for _ in 1..12 {
+            primary = gpu.render(&camera);
+        }
+        gpu.render_reference(&camera, 4);
+        (primary.rgba, gpu.read_accumulation())
+    });
+    assert!(pictures[0].0 == pictures[1].0, "Primary differs");
+    assert!(pictures[0].1 == pictures[1].1, "the Reference differs");
+}
+
+#[test]
+fn steel_under_a_leaf_canopy_gets_the_suns_full_highlight_from_the_reference() {
+    // A shadow ray crosses the leaves and a bounce ray stops at them, so the sun's sample is the
+    // only estimator of the light through the canopy and counts in full (#447, blocker 8). With
+    // bounce light off the path ends at the steel and there is no weighing at all; with it on, the
+    // picture may only gain the bounce light. A wide sun, so that the weight would be far from 1.
+    let mut store = floor_of(METAL);
+    for x in -32..32 {
+        for z in -32..32 {
+            store.set(VoxelCoord([x, 20, z]), Some(LEAF));
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let camera = oblique(0.12);
+    let mut gpu = lit(&scene, &table(), Sun::new(MIRRORED, 0.3).unwrap());
+    gpu.set_sun_and_sky_only(true);
+    let alone = converged_reference(&mut gpu, &camera);
+    gpu.set_sun_and_sky_only(false);
+    let with_bounces = converged_reference(&mut gpu, &camera);
+    eprintln!("under leaves: sun only {alone:?}, with bounces {with_bounces:?}");
+    for c in 0..3 {
+        let ratio = with_bounces[c] / alone[c];
+        assert!(
+            alone[c] > 0.5 && (0.97..1.10).contains(&ratio),
+            "channel {c}: {alone:?} alone, {with_bounces:?} with bounces"
+        );
+    }
 }

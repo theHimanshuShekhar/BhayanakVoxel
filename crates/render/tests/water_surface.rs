@@ -69,6 +69,7 @@ fn offscreen(scene: &Scene, size: u32) -> Offscreen {
     // Nothing is left to the machine: the floor's tier and a calm sea, so that the surface is the
     // flat one whose answer is worked out.
     offscreen.set_water_tier(WaterTier::FLOOR);
+    offscreen.set_specular_tier(render::SpecularTier::FLOOR);
     offscreen.set_water_wind(Some([0.0; 3]));
     offscreen.set_water_time(0.0);
     offscreen
@@ -394,6 +395,7 @@ fn the_waves_the_glints_and_the_foam_are_in_the_approved_golden_images() {
     let (scene, camera) = the_golden_shore();
     let mut gpu = Offscreen::new(192, 108, &scene).unwrap();
     gpu.set_water_tier(WaterTier::FLOOR);
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu.set_water_wind(Some([9.0, 0.0, 3.0]));
     gpu.set_water_time(137.0);
     gpu.set_sun(Sun::from_angles(2.6, 0.3, 0.04));

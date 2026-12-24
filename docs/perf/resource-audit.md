@@ -1081,6 +1081,12 @@ treats it as a blocking hard floor (graceful low end / no out-of-memory) and rec
   confounded runs; the third point (plus the default's 10 757 MiB at bias 1.0) will separate
   the hardware/profile terms from `1/bias²`.
 
+## Specular (#404)
+
+- **Every tier:** `shade_pass` shades the lobe for pixels whose Material shines (a dielectric under roughness 0.6, or a metal): the sun's highlight by formula and, with bounce light on, a split-sum term over the sky table and the radiance cache (one cache read for the sky the place sees). Every other pixel returns before any of it. The radiance cache keeps one more word a cell (word 11, the share of bounce rays that escaped).
+- **Ceiling tier only** (`SpecularTier`: ray queries and at least 6 GiB of video memory, unknown counting as enough): the `specular` pass traces one mirror ray for each pixel at roughness under 0.2 that shines. It has its own timer. On the floor tier the pass is begun and dispatches nothing, so the pass list is the same everywhere. No memory budget of its own beyond one internal-size texture.
+- **Not measured:** the cost on the 4090 and the low-end profile; both are owed to the showcase run. Follow-ups: read video memory from the adapter (`machine::Profile::video_memory` is unset on the machines that do not report it, so a small card with ray queries gets the ceiling), and the water tier judges the machine by CPU class.
+
 ## Rules this file keeps
 
 - Every budget derived from the machine has a floor (the low end degrades and never fails) and a

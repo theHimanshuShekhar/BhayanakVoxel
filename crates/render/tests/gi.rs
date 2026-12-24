@@ -82,6 +82,7 @@ fn gpu_of(scene: &Scene) -> Offscreen {
     gpu.use_legacy_light();
     gpu.set_flat_ambient(false);
     gpu.set_gi_reach(render::GiReach::FLOOR);
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu
 }
 
