@@ -3722,6 +3722,63 @@ mod tests {
         assert!(!failed, "map hashes:\n{report}");
     }
 
+    /// The past ice age's carving (#418) on the test map: it carves, the same at 1, 4 and all
+    /// threads; it only lowers land, never below its floor; more lakes come of it, the routing
+    /// keeps its promises on the carved ground, and the build is the same at any thread count.
+    #[test]
+    fn the_past_ice_only_lowers_land_holds_lakes_and_is_the_same_at_any_thread_count() {
+        let all = machine::threads().max(8);
+        let (size, radius) = (TEST_MAP_SIZE, TEST_RADIUS);
+        let (before, times) = WorldMap::without_past_ice(SEED, size, radius, all);
+        assert_eq!((times.ice_carved, times.ice_cirques), (0, 0));
+        let heights: Vec<i16> = (0..6 * (size as usize).pow(2))
+            .map(|k| before.texel_at(k).elevation)
+            .collect();
+        let carve = |threads| {
+            let mut carved = heights.clone();
+            let told = ice::carve(
+                &mut carved,
+                ice::Setting {
+                    seed: SEED,
+                    size,
+                    radius_voxels: radius,
+                    noise_radius: lattice_radius(radius),
+                    band_scale: Scaling::of(radius).climate,
+                    provinces: before.provinces(),
+                    threads,
+                },
+            );
+            (carved, told.mask, told.texels, told.cirques)
+        };
+        let alone = carve(1);
+        assert_eq!(carve(4), alone, "4 threads");
+        assert_eq!(carve(all), alone, "{all} threads");
+        let (carved, mask, texels, cirques) = alone;
+        assert!(
+            texels > 0 && cirques > 0,
+            "{texels} texels, {cirques} cirques"
+        );
+        let floor = (ice::FLOOR_METRES * f64::from(ELEVATION_UNITS_PER_METRE)) as i16;
+        for (k, (&was, &is)) in heights.iter().zip(&carved).enumerate() {
+            assert!(is <= was, "texel {k} rose from {was} to {is}");
+            assert!(was >= 0 || is == was, "sea texel {k} moved");
+            assert!(is >= was.min(floor), "texel {k} carved from {was} to {is}");
+            assert!(mask[k] == 0 || is < was, "texel {k} marked and not lowered");
+        }
+
+        let (after, times) = WorldMap::with_threads(SEED, size, radius, all);
+        assert!(times.ice_carved > 0);
+        let without = check_the_routing(&before);
+        let with = check_the_routing(&after);
+        println!("lakes and lake texels: {without:?} without the ice, {with:?} with it");
+        assert!(
+            with.0 > without.0,
+            "the ice made no lakes: {} without it, {} with it",
+            without.0,
+            with.0
+        );
+    }
+
     /// The blocks give a rectangle of texels the extremes that reading every texel of it gives,
     /// bit for bit: on a face, over its edges and corners, on the blocks' borders, and as wide as
     /// a Guard brick's, which is over a whole face and beyond it.
