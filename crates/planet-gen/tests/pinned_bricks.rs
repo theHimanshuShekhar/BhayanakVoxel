@@ -212,36 +212,37 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
     );
 }
 
-/// Pinned from a958c805.
+/// Pinned with the trees of the crown round (#403, generator 27) on generator 26's ground: its
+/// denser, open crowns moved the Plants, their numbers and levels 6 and 8.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
-        78,
+        79,
         [
-            10299586551244656379,
+            9632525662934085313,
             1872894548600579535,
-            13931294225965804212,
-            13714019660559309293,
+            16263649032480297272,
+            3807663931850196371,
         ],
     ),
     (
         "river",
-        120,
+        124,
         [
-            9782702507816150996,
+            7069060271222333274,
             304716367104811694,
-            1385662149521084545,
-            12292925205951313713,
+            8776861007685302042,
+            14312573707260501703,
         ],
     ),
     (
         "plain",
-        366,
+        384,
         [
-            14229742963195984086,
+            7784279387260801946,
             6822844394825742786,
-            4449358866834941153,
-            13528520361573202448,
+            16483018010329513572,
+            15878892065239441572,
         ],
     ),
 ];
@@ -494,20 +495,22 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 }
 
 /// Pinned from 84b816cd, but for level 10: bricks of level 10 and up have no leaning cliffs since
-/// (14 of its bricks changed, 46 Voxels).
+/// (14 of its bricks changed, 46 Voxels). Levels 2 to 8 moved with the trees of the crown round
+/// (#403), and level 13 by two Voxels that its denser stand tints as canopy; with Plants off all
+/// fourteen levels are `main`'s.
 const PINNED_EVERYWHERE: [u64; 14] = [
     3427890844444452394,
     15353926735526209850,
-    16947982620676914416,
-    4315082340661369001,
-    13333110581784131594,
-    15935008222388223842,
-    7093692040953606804,
-    15151958444671756407,
-    7244803003532841675,
+    17800102015870496614,
+    12221040939953776155,
+    1438589221136374807,
+    5162535268330043426,
+    3347104606963598508,
+    17750378521825109535,
+    10548545322589753739,
     12639074829879129440,
     8927643378251895590,
     17646971438646005361,
     8832667662818680676,
-    9282120113810181195,
+    665606270846722348,
 ];

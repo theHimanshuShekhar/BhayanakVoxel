@@ -1,6 +1,6 @@
 //! How porous the crowns are (#403): the share of upward rays that reach the sky, from under a
-//! single crown (that tree's shapes alone) and from the floor of a fixed Temperate forest region
-//! (every tree). The rays walk in level-0 Voxels, so what they pass is what the near scene draws.
+//! single crown (that tree's shapes alone) and from the floor of the scan's Temperate forest
+//! boxes (every tree). The rays walk in level-0 Voxels, so what they pass is what the near scene draws.
 //!
 //! Only the tests' own helpers and the trees' own shape queries are used, so that the same file
 //! measures `main`.
@@ -82,21 +82,35 @@ fn mean_sky(trees: &[(f64, f64)]) -> f64 {
     trees.iter().map(|t| t.1).sum::<f64>() / trees.len() as f64
 }
 
-/// The share of upward rays that reach the sky from a metre above the ground of the 24 m square
-/// round the middle of the scan's Temperate forest box, past every tree.
+/// The share of upward rays that reach the sky from a metre above the ground, past every tree:
+/// over 24 m squares round nine places, 40 m apart, in each of the scan's three Temperate forest
+/// boxes. The forest is measured and not one square, whose trees go with where the climate map
+/// puts them (from 1% to near 40% of sky over these places). A square with no tree over any of
+/// its rays is not a forest floor and is left out.
 fn forest_floor() -> f64 {
     let planet = planet();
-    let (low, high) = scan().boxes[1];
-    let centre: [f64; 3] = std::array::from_fn(|a| (low[a] + high[a]) * 0.5);
-    let up = unit(centre).expect("a direction");
-    let (ahead, aside) = tangents(up);
-    let ground = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
-    let side = 48;
-    let columns: Vec<(i32, i32)> = (0..side)
-        .flat_map(|i| (0..side).map(move |j| (i, j)))
+    let squares: Vec<_> = scan().boxes[..3]
+        .iter()
+        .flat_map(|&(low, high)| {
+            let centre: [f64; 3] = std::array::from_fn(|a| (low[a] + high[a]) * 0.5);
+            let (ahead, aside) = tangents(unit(centre).expect("a direction"));
+            [-40.0, 0.0, 40.0].into_iter().flat_map(move |x| {
+                [-40.0, 0.0, 40.0].map(|y| plus(plus(centre, ahead, x * M), aside, y * M))
+            })
+        })
+        .map(|place| {
+            let up = unit(place).expect("a direction");
+            let ground = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
+            (ground, tangents(up))
+        })
         .collect();
-    let open = machine::par_map(&columns, 16, machine::threads(), |&(i, j)| {
-        let at = |k: i32| (f64::from(k) + 0.5 - f64::from(side) * 0.5) * 10.0;
+    let side = 24;
+    let columns: Vec<(usize, i32, i32)> = (0..squares.len())
+        .flat_map(|s| (0..side).flat_map(move |i| (0..side).map(move |j| (s, i, j))))
+        .collect();
+    let open = machine::par_map(&columns, 16, machine::threads(), |&(s, i, j)| {
+        let (ground, (ahead, aside)) = squares[s];
+        let at = |k: i32| (f64::from(k) + 0.5 - f64::from(side) * 0.5) * M;
         let base = plus(plus(ground, ahead, at(i)), aside, at(j));
         let dir = unit(base).expect("a direction");
         let floor = planet.sea_radius() + planet.ground_height(dir);
@@ -105,7 +119,15 @@ fn forest_floor() -> f64 {
             planet.plant_in(Layer::Trees, p, 1.0).is_none()
         })
     });
-    open.iter().filter(|&&o| o).count() as f64 / open.len() as f64
+    let (mut sky, mut rays) = (0, 0);
+    for square in open.chunks((side * side) as usize) {
+        let past = square.iter().filter(|&&o| o).count();
+        if past < square.len() {
+            sky += past;
+            rays += square.len();
+        }
+    }
+    sky as f64 / rays as f64
 }
 
 #[test]

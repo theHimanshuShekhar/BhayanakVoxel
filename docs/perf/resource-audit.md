@@ -1584,7 +1584,7 @@ Measured on the 14-CPU, 23.6 GB Linux dev box, each test alone in a process of i
 
 ## Crown limbs and holes (#403)
 
-Measured on the 14-CPU Linux dev box, 2026-12-23 and 24, `main` at 608fdef5 against this ticket's final crowns. CPU only: no GPU number and no 4090 number. The box was shared, so a µs figure is good to about 10%. The limbs, clusters and holes are in `docs/terrain.md` ("Crown gaps").
+Measured on the 14-CPU Linux dev box, 2026-12-23 and 24, `main` at 608fdef5 against this ticket's final crowns. CPU only: no GPU number and no 4090 number. The box was shared, so a µs figure is good to about 10%. The limbs, clusters and holes are in `docs/terrain.md` ("Crown gaps"). These figures are from the ground before generator 26 (the terrain wave), which moved the forest regions they were taken in, so the region rows do not compare with a run made after it; they were not measured again. The forest-floor test now takes its rays round nine places in each of three regions (8.0% reach the sky on generator 26's ground, and the same with the crowns as they were before the merge), so its figure is not the table's either.
 
 | | main | final |
 | --- | --- | --- |

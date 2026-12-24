@@ -3398,12 +3398,14 @@ mod tests {
     /// off). Without the surface rule it was 9% to 48% from level 4 to level 12, and 13% at
     /// level 15, where the Voxel's middle is in the deep rock.
     ///
-    /// The Voxels whose made or real Material is a ground cover's, a leaf or wood are not counted
-    /// (#273): a tuft or a stem is a part of a Voxel at level 0 and at least half a Voxel in radius
-    /// at levels 1 and 2, as the rule for every Plant has it, so the Voxel is solid where the
-    /// pyramid's mean of the finer Voxels is air, and that is a Plant's shape (which the tests of
-    /// `trees` and `cover` hold to its clumps) and not the ground's Material. The tolerances are
-    /// those the ground had before the cover, `main`'s (0.62% and 0.64% measured at levels 1 and 2 against 0.65%).
+    /// The Voxels that are a Plant's are not counted (#273): those the ground alone leaves air
+    /// (the snow on a crown and its bark among them, #403) and those whose real Material is a
+    /// ground cover's, a leaf or wood. A tuft or a stem is a part of a Voxel at level 0 and at
+    /// least half a Voxel in radius at levels 1 and 2, as the rule for every Plant has it, so the
+    /// Voxel is solid where the pyramid's mean of the finer Voxels is air, and that is a Plant's
+    /// shape (which the tests of `trees` and `cover` hold to its clumps) and not the ground's
+    /// Material. The tolerances are those the ground had before the cover, `main`'s (0.62% and
+    /// 0.64% measured at levels 1 and 2 against 0.65%).
     const EXPOSED_TOLERANCE: [f64; 15] = [
         0.013, 0.008, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141, 0.155,
         0.191, 0.277,
@@ -3422,6 +3424,7 @@ mod tests {
                     continue;
                 }
                 let real = downsampled_from_finer(level, coord);
+                let ground = planet().terrain(level, coord);
                 for local in locals().filter(|&l| made.get(l).is_some()) {
                     let exposed = (0..6).any(|face| {
                         let step = if face % 2 == 0 { -1 } else { 1 };
@@ -3440,7 +3443,7 @@ mod tests {
                             COVER_MATERIALS.contains(&m) || LEAF_MATERIALS.contains(&m) || m == WOOD
                         })
                     };
-                    if exposed && !plant(made.get(local)) && !plant(real.get(local)) {
+                    if exposed && ground.get(local).is_some() && !plant(real.get(local)) {
                         total += 1;
                         differ += usize::from(real.get(local) != made.get(local));
                         solidity += usize::from(real.get(local).is_none());

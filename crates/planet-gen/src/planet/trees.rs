@@ -6356,10 +6356,12 @@ pub(super) mod tests {
     }
 
     /// A small Temperate forest region's crown gaps: a 16 m square and from 1 to 25 m above the
-    /// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 6.2%
-    /// (#403: main's solid crowns had 23.6%) and each level's mixed bricks are held to a tenth
-    /// over what they are now. At level 0 that is 2.6 times main's 7 533 on this region. The
-    /// generated bricks are counted by the region's own geometry; the reach tests hold the bounds.
+    /// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 8.3%
+    /// and each level's mixed bricks are held to a tenth over what they are now: a stand of
+    /// twelve trees, where generator 26's climate map put the box. Before that the box lay over
+    /// a stand of six, at 6.2% with these crowns against 23.6% with main's solid ones, and 2.6
+    /// times main's mixed bricks at level 0 (#403). The generated bricks are counted by the
+    /// region's own geometry; the reach tests hold the bounds.
     #[test]
     fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
         let planet = planet();
@@ -6367,11 +6369,11 @@ pub(super) mod tests {
         let share = region_leaf_share(planet, &r);
         eprintln!("16 m forest region: leaf share {share:.4}");
         assert!(
-            (0.055..=0.069).contains(&share),
-            "leaf share {share:.3}, want 0.055 to 0.069"
+            (0.074..=0.092).contains(&share),
+            "leaf share {share:.3}, want 0.074 to 0.092"
         );
         // The most mixed bricks at each level.
-        const MOST_MIXED: [usize; MAX_LEVEL + 1] = [21_600, 4_500, 1_085, 270, 56, 13, 4, 2, 2];
+        const MOST_MIXED: [usize; MAX_LEVEL + 1] = [34_800, 6_870, 1_450, 325, 66, 16, 6, 2, 2];
         for (level, &most) in MOST_MIXED.iter().enumerate() {
             let c = region_counts(planet, &r, level);
             if level == 0 {
