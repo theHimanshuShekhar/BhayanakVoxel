@@ -739,6 +739,7 @@ impl Tables {
                 room
             );
         }
+        eprintln!("the scene made again, in frames: {:?}", self.rebuilt);
     }
 
     /// Fails if a table grew since the first frame, or the scene was rebuilt for any reason but a
@@ -898,22 +899,25 @@ fn travel(
 
 /// A line on the host store and the process's resident memory, for the full-size test.
 fn memory(world: &World, when: &str) -> String {
-    let rss_mib = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix("VmRSS:").map(str::to_owned))
-        })
-        .and_then(|line| line.split_whitespace().next()?.parse::<f64>().ok())
-        .map_or(f64::NAN, |kib| kib / 1024.0);
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mib = |key: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .and_then(|line| line.split_whitespace().next()?.parse::<f64>().ok())
+            .map_or(f64::NAN, |kib| kib / 1024.0)
+    };
+    // The peaks: of what was in memory, and of what was mapped (with what a table's growth
+    // held twice over).
+    let (rss_mib, hwm_mib, peak_mib) = (mib("VmRSS:"), mib("VmHWM:"), mib("VmPeak:"));
     let store = world.store();
     let bricks: usize = (0..store.level_count())
         .map(|l| store.level(l).map_or(0, |l| l.len()))
         .sum();
     format!(
         "memory {when}: store {bricks} bricks held, {} counted against the budget, {} evicted, {} \
-         edited; scene {:.0} MiB used; process resident {rss_mib:.0} MiB",
+         edited; scene {:.0} MiB used; process resident {rss_mib:.0} MiB, at most {hwm_mib:.0} MiB \
+         (mapped {peak_mib:.0} MiB)",
         store.streamed_len(),
         store.evicted_len(),
         store.diverged_len(),
@@ -1111,6 +1115,7 @@ fn the_full_size_planet_streams_in_and_walking_over_it_does_not_stall() {
         walk_updates.stream.summary().unwrap()
     );
     eprintln!("{}", walk_updates.report(5.0 * VOXELS_PER_METRE / 60.0));
+    eprintln!("{}", memory(&world, "after the walk"));
     tables.report();
     // The reservations hold over the fill and the walk: no table grew and nothing was packed again.
     tables.assert_none_grew();
