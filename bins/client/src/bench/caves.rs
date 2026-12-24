@@ -107,7 +107,7 @@ fn air_under_the_ground(planet: &Planet, point: [f64; 3]) -> Vec<[f64; 3]> {
 pub fn find_site(planet: &Planet) -> Site {
     // Within 5 km of the Spawn: the caves are made as they are asked for (a few milliseconds a
     // kilometre of ground), and the test Planet is 40 km across its radius.
-    let spawn = planet.spawn(100);
+    let spawn = planet.spawn();
     let reach = 100_000.0;
     let mut mouths: Vec<([f64; 3], f64)> = planet
         .cave_mouths(spawn.map(|c| c - reach), spawn.map(|c| c + reach))
@@ -248,7 +248,7 @@ pub fn run(
         let mut gpu = Offscreen::with_resolution(resolution, &current)?;
         gpu.set_flat_ambient(false);
         gpu.set_denoise(render::Denoise::Full);
-        gpu.set_ground_level(f64::from(TEST_RADIUS));
+        gpu.set_planet_radius(f64::from(TEST_RADIUS));
         gpu.set_keep_history(true);
         let mut flight = Flight {
             scene: current,

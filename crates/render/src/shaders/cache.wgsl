@@ -47,7 +47,7 @@ const CACHE_PROBE = 8u;
 // either, so that a probe goes on past it to the cells that were put after it. A new cell may take
 // it.
 const CACHE_DROPPED = 2u;
-// A sample's channel is at most this: a sun-lit face is 1.6 and an emitter's light 10 to 12 (a
+// A sample's channel is at most this: a sun-lit face is at most 4.87 and an emitter's light 10 to 12 (a
 // lamp, the molten core), and one emitter sample of a cell with several emitters is that times how
 // many times its pick was less likely than the bounce's (the list's total over its weight), up to
 // a few times 10 near a lamp: a lower cap clips the light close to the emitters, where most of it

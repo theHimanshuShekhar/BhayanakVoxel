@@ -83,7 +83,8 @@ frame_time_p99_ms = 16.7
 # CPU time of the frame thread (recentring, the copy to the GPU, encoding the frame), p99 of each
 # path: half a frame.
 frame_cpu_p99_ms = 8.0
-# Holes, found by the scene thread's looks at every split brick, summed over the runs: none, ever.
+# Holes at every publish of the scene thread's incremental count, summed over the runs: none,
+# ever (#195).
 holes = 0
 # The scene's buffers in use, at the most: 4096 MiB (raised from the full-size test's 512 on
 # 2026-12-11 to 704 for the trees of #205, then to 4096 on 2026-12-16 at the user's call: build the
@@ -126,6 +127,13 @@ low_end_time_to_control_s = 15.0
 # gate on the low end, as the 5 s is on the 4090: 13.5 s leaves the Guard's visible part and the
 # first scene 1.5 s. The 4.5 s of `spawn_ring_s` is a number for the 4090 and not for 4 threads.
 low_end_spawn_ring_s = 13.5
+# The whole process's resident peak on the low-end profile (`whole_process_peak_mib`, MiB), checked
+# only on runs with `Profile::is_low_end` (#439; a run where the system reports no peak is over):
+# the low-end reference has about 5 GiB free, so this is the graceful low-end / no-out-of-memory
+# floor. It blocks at 5120 MiB and warns above 4608 MiB (4.5 GiB, the issue's target). The 4090
+# measured 5.45 GiB at bias 1.5 before #439; the corrected model starts the low end at bias 1.95,
+# estimated 4561 MiB (4.45 GiB), with the store's 19.8-per-d0² budget unchanged.
+low_end_process_ram_mib = 5120.0
 # Settle time (#168): seconds from the camera stopping after a flight at 50 m/s to a scene that is at
 # the camera, has no soft miss and has nothing left to look at again for the bands. Main's value on
 # the 4090 is 47.8 s; this is that plus 15%. A run that has not settled at the cap (120 s) is over

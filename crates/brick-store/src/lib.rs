@@ -14,5 +14,5 @@ pub use lod::{
     children_with_solid, guard_water,
 };
 pub use memo::{Memoized, slots_for};
-pub use store::{BrickStore, Budget, Candidate, LodRefresh, LodWork, TableSize};
+pub use store::{BrickStore, Budget, Candidate, LodRefresh, LodWork, StoreMemory, TableSize};
 pub use water::{FLOW_MAX, FLOW_STEP, SEA_BAND_M, WATER_MATERIAL, WaterEntry, water_hash};

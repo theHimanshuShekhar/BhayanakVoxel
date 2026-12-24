@@ -31,10 +31,9 @@ struct Frame {
     zenith: vec4<f32>,
     // The gradient sky at the horizon and below, then its haze per Voxel along the camera ray.
     horizon: vec4<f32>,
-    // 1 if natural Materials are shaded with smooth computed normals (0: face normals); the end of
-    // the smooth range in Voxels (an f32's bits); the weight of the face's normal that the smooth
-    // normal is kept to the face's side with (an f32's bits); 1 if the sky and the air are the
-    // atmosphere's (sky.wgsl; 0: the gradient above).
+    // 1 if natural Materials are shaded with smooth computed normals (0: face normals); unused;
+    // the weight of the face's normal that the smooth normal is kept to the face's side with (an
+    // f32's bits); 1 if the sky and the air are the atmosphere's (sky.wgsl; 0: the gradient above).
     flags: vec4<u32>,
     // The frame that Primary's sun samples are of (0 on the first frame after the upscaler's
     // history started over, a new view or a new sun, so that nothing before a frame decides its
@@ -49,7 +48,8 @@ struct Frame {
     // Primary, from 1, whatever the upscaler's history does), then 1 for the frames after an Edit
     // or a new sun, when the cells of the box below forget faster, then how `shadows` weighs each
     // ray of the sun (0: the cosine at the disc's centre; 1: the ray's own cosine, as the
-    // Reference's samples are), then one unused.
+    // Reference's samples are), then the most foliage Voxels a shadow ray crosses before a foliage
+    // surface blocks it (`leaf_transmission_depth`, #402; both views read the same number).
     gi: vec4<u32>,
     // The first Voxel of that box and one past its last (level 0 coordinates), then one unused each.
     boost_min: vec4<i32>,
@@ -79,6 +79,9 @@ struct Frame {
     // tables, 1: one traced mirror ray, `water_pass`), then the see-through depth D in metres as the
     // bits of an f32, and one unused.
     water_tier: vec4<u32>,
+    // How far Primary's bounce rays look, in Voxels (`gi.wgsl`, `shade.wgsl`: the machine's
+    // `GiReach`), then three unused.
+    gi_reach: vec4<f32>,
     // The specular tier (`SpecularTier`): the greatest roughness that traces a reflection ray (0:
     // none, the floor), the pixels between traced reflection rays (1: every pixel, 2: one in four
     // in each direction), then two unused.
@@ -96,11 +99,10 @@ struct Frame {
 // with gpu_materials.rs, which documents them:
 //   0: base colour, roughness
 //   1: noise scale (Voxels), hue jitter (radians), value jitter, metalness
-//   2: emitted light (colour times intensity)
+//   2: emitted light (colour times intensity), transmission (#402)
 //   3: transparency, IOR, 1 if the table defines the id, 1 if hits are shaded with smooth normals
-@group(1) @binding(4) var<storage, read> materials: array<vec4<f32>>;
-
-const RECORD_VEC4S = 4u;
+// The binding and `RECORD_VEC4S` are declared in trace.wgsl (joined before this file), because the
+// walk's shadow transmittance reads the table too.
 const UNKNOWN = vec3<f32>(1.0, 0.0, 1.0);
 
 // Whether the table defines `material`. An id past its end, or in a gap in it, is unknown.
@@ -191,12 +193,10 @@ fn is_smooth(material: u32) -> bool {
     return at + 3u < arrayLength(&materials) && materials[at + 3u].w != 0.0;
 }
 
-// Hits keep their face normals from `smooth_end()` on, which is 30 m (600 Voxels) or, where level 0
-// ends sooner, a little before that (see `smooth_limit` in tracer.rs), and the smooth normal is
-// faded in over the last fifth of the way to it: the window is over level 0's bricks, and past
-// level 0 it would count the coarser level's bricks (not listed in level 0) as air.
-const SMOOTH_BLEND_FROM = 0.8;
-// The smoothing looks at the Voxels of a cube of 5 round the empty Voxel in front of the face.
+// The smoothing looks at the Voxels of a cube of 5 round the empty Voxel in front of the face, at
+// the hit's own level (so the far ground, drawn at a coarse level, is shaded by its own slopes and
+// not as axis-aligned boxes): the window of that level's Voxels, with a neighbour level read where
+// the LOD cut puts it (`solid_at_drawn`, trace.wgsl).
 const SMOOTH_WINDOW = 2;
 // How much the solid Voxels at each squared distance (0 to 12 Voxels, in a cube of 5) count:
 // exp(-d2 / (2 * 1.4^2)).
@@ -205,21 +205,26 @@ const SMOOTH_WEIGHTS = array<f32, 13>(
     0.167677249, 0.129922608, 0.100668900, 0.078002031, 0.060438894, 0.046830317,
 );
 
-// The surface's normal at the Voxel `voxel`, which a ray entered through the face with unit normal
-// `face`: the direction away from the solid Voxels round the empty one in front of that face, each
-// weighted by how near it is (a Gaussian of 1.4 Voxels), kept to the face's side by adding a
-// quarter of the face's normal (the weight in `flags.z`: 0.25, the owner's pick of 2026-11-16; 0
-// for look-dev). On a stair-step slope that is the slope's normal; on a flat face, the face's;
-// where there is no solid round it, the face's. The prototype's, as rendered (#148).
-fn smooth_normal(voxel: vec3<i32>, face: vec3<f32>) -> vec3<f32> {
+// The surface's normal at the Voxel `voxel` of `level`, which a ray entered through the face with
+// unit normal `face`: the direction away from the solid Voxels round the empty one in front of
+// that face, each weighted by how near it is (a Gaussian of 1.4 Voxels), kept to the face's side
+// by adding a quarter of the face's normal (the weight in `flags.z`: 0.25, the owner's pick of
+// 2026-11-16; 0 for look-dev). On a stair-step slope that is the slope's normal; on a flat face,
+// the face's; where there is no solid round it, the face's. The prototype's, as rendered (#148).
+fn smooth_normal(voxel: vec3<i32>, face: vec3<f32>, level: u32) -> vec3<f32> {
     let front = voxel + vec3<i32>(face);
-    var cache = new_brick_cache();
+    var own = new_brick_cache();
+    cache_at_level(&own, level);
+    var fine = new_brick_cache();
+    var coarse = new_brick_cache();
+    var sample: SampleBrick;
+    sample.valid = false;
     var sum = vec3<f32>(0.0);
     for (var dz = -SMOOTH_WINDOW; dz <= SMOOTH_WINDOW; dz++) {
         for (var dy = -SMOOTH_WINDOW; dy <= SMOOTH_WINDOW; dy++) {
             for (var dx = -SMOOTH_WINDOW; dx <= SMOOTH_WINDOW; dx++) {
                 let d = vec3<i32>(dx, dy, dz);
-                if solid_at(front + d, &cache) {
+                if solid_at_drawn(front + d, level, &own, &fine, &coarse, &sample) {
                     sum += vec3<f32>(d) * SMOOTH_WEIGHTS[u32(dx * dx + dy * dy + dz * dz)];
                 }
             }
@@ -231,18 +236,15 @@ fn smooth_normal(voxel: vec3<i32>, face: vec3<f32>) -> vec3<f32> {
     return normalize(normalize(-sum) + bitcast<f32>(frame.flags.z) * face);
 }
 
-// The normal that `hit` is shaded with: smooth, for a natural Material in range when the stage is
-// on, else the face's; in between (the last fifth of the range), the two mixed.
+// The normal that `hit` is shaded with: smooth, for a natural Material when the stage is on, else
+// the face's. Both views call this on their first hit (ADR 0005), so they shade the same slopes.
 fn shading_normal(hit: Hit) -> vec3<f32> {
-    let end = bitcast<f32>(frame.flags.y);
-    if frame.flags.x == 0u || hit.t >= end || !is_smooth(hit.material) {
+    if frame.flags.x == 0u || !is_smooth(hit.material) {
         return hit.normal;
     }
-    // Over 24 to 30 m the face's normal gives way to the smooth one, so that the change at 30 m is
-    // not a ring on the ground.
-    let weight = clamp((end - hit.t) / (end * (1.0 - SMOOTH_BLEND_FROM)), 0.0, 1.0);
-    let smoothed = smooth_normal(hit.voxel, hit.normal);
-    return normalize(mix(hit.normal, smoothed, weight) + 1e-6 * hit.normal);
+    // `hit.voxel` is the level 0 Voxel inside the hit's coarse Voxel; the window is in Voxels of
+    // the hit's own level.
+    return smooth_normal(hit.voxel >> vec3<u32>(hit.level), hit.normal, hit.level);
 }
 
 // How far a ray starts inside the empty Voxel in front of the face it leaves, in Voxels. It

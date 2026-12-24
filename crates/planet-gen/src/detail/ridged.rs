@@ -46,6 +46,7 @@ use crate::noise::{
     centre_plus_gradient, fold, taylor_margin,
 };
 use crate::world_map::drama::{self, Look, RIDGED_CELLS};
+use crate::world_map::warp::Warp;
 use crate::world_map::{VOXELS_PER_POINT, WorldMap};
 use crate::{corner_value, distance};
 
@@ -102,14 +103,14 @@ pub(super) struct Cell {
 }
 
 /// The vector of the corner at the lattice point `corner`: see the module documentation.
-fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap) -> [f64; 3] {
+fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap, size: f64) -> [f64; 3] {
     let look = map.drama().look();
     let direction = corner.map(f64::from);
     let length = distance(direction);
     if length < 1.0 {
         return [0.0; 3];
     }
-    let grain = map.grain_at(direction);
+    let grain = map.grain_at_sized(direction, size);
     let steepness = distance(grain.slope);
     let strength = smooth(look.ridged_slope.0, look.ridged_slope.1, steepness)
         * smooth(
@@ -132,11 +133,48 @@ fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap) -> [f64; 3] {
     axis.map(|c| c * scale)
 }
 
-fn make_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap) -> Cell {
+/// The corner vectors that a thread made last: a cell shares each of its corners with seven
+/// others, so the cells of the bricks swept one after another find most of theirs here. Direct
+/// mapped by the corner's hash; each entry has the map's `uid`, the seed (of the layer and the
+/// octave), the number of warp octaves the Voxels' size keeps, the corner and its vector.
+const KEPT_CORNERS: usize = 8192;
+
+type KeptCorner = Option<(u64, u64, u64, [i32; 3], [f64; 3])>;
+
+thread_local! {
+    static CORNERS: RefCell<Vec<KeptCorner>> = RefCell::new(vec![None; KEPT_CORNERS]);
+}
+
+/// [`corner_vector`] from this thread's table, or made.
+fn kept_corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap, size: f64) -> [f64; 3] {
+    let slot = (corner[0].wrapping_mul(73_856_093)
+        ^ corner[1].wrapping_mul(19_349_663)
+        ^ corner[2].wrapping_mul(83_492_791)
+        ^ (seed as i32).wrapping_mul(40_503)) as u32 as usize
+        % KEPT_CORNERS;
+    let uid = map.uid();
+    let bits = Warp::kept(size) as u64;
+    CORNERS.with(|corners| {
+        let mut corners = corners.borrow_mut();
+        if let Some((u, sd, sz, c, vector)) = corners[slot]
+            && u == uid
+            && sd == seed
+            && sz == bits
+            && c == corner
+        {
+            return vector;
+        }
+        let vector = corner_vector(seed, corner, map, size);
+        corners[slot] = Some((uid, seed, bits, corner, vector));
+        vector
+    })
+}
+
+fn make_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap, size: f64) -> Cell {
     let cell = RIDGED_CELLS[k];
     let v: [[f64; 3]; 8] = std::array::from_fn(|i| {
         let corner = std::array::from_fn(|a| (idx[a] + ((i >> a) & 1) as i32).wrapping_mul(cell));
-        corner_vector(seed ^ (k as u64 + 1), corner, map)
+        kept_corner_vector(seed ^ (k as u64 + 1), corner, map, size)
     });
     // A corner vector is within 1 up to rounding: allow for it in the bounds.
     let m = v.iter().map(|&c| distance(c)).fold(0.0, f64::max) * (1.0 + 1e-12);
@@ -146,39 +184,45 @@ fn make_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap) -> Cell {
 /// The cells that a thread made last, shared by the bricks it makes one after another: a table
 /// per octave indexed by the cell's hash, each entry of the map (`WorldMap::uid`), the layer's seed
 /// and the cell.
-const KEPT: usize = 64;
+const KEPT: usize = 512;
 
-type Kept = [Vec<Option<(u64, u64, [i32; 3], Cell)>>; RIDGED_CELLS.len()];
+type Kept = [Vec<Option<(u64, u64, u64, [i32; 3], Cell)>>; RIDGED_CELLS.len()];
 
 thread_local! {
     static CELLS: RefCell<Kept> = RefCell::new(std::array::from_fn(|_| vec![None; KEPT]));
 }
 
-/// The cell `idx` of octave `k`, from this thread's table or made.
-fn kept_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap) -> Cell {
+/// The cell `idx` of octave `k`, from this thread's table or made, for Voxels `size` wide: the
+/// warp of the shared map (`WorldMap::grain_at_sized`) depends on the Voxels' size only by the
+/// octaves it keeps ([`Warp::kept`]), so their number is part of the table's key.
+fn kept_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap, size: f64) -> Cell {
     let slot = (idx[0].wrapping_mul(73_856_093)
         ^ idx[1].wrapping_mul(19_349_663)
         ^ idx[2].wrapping_mul(83_492_791)) as u32 as usize
         % KEPT;
     let uid = map.uid();
+    let bits = Warp::kept(size) as u64;
     CELLS.with(|cells| {
         let mut cells = cells.borrow_mut();
-        if let Some((u, sd, i, cell)) = cells[k][slot]
+        if let Some((u, sd, sz, i, cell)) = cells[k][slot]
             && u == uid
             && sd == seed
+            && sz == bits
             && i == idx
         {
             return cell;
         }
-        let cell = make_cell(seed, k, idx, map);
-        cells[k][slot] = Some((uid, seed, idx, cell));
+        let cell = make_cell(seed, k, idx, map, size);
+        cells[k][slot] = Some((uid, seed, bits, idx, cell));
         cell
     })
 }
 
-/// A brick's own last cell of each octave, so that its Voxels do not look in the table.
+/// A brick's own last cell of each octave, so that its Voxels do not look in the table. A cache
+/// may outlive a Planet (the Plants' is a thread's), so each cell is kept with its map's
+/// [`WorldMap::uid`].
 #[derive(Default)]
-pub(super) struct Cache([Option<([i32; 3], Cell)>; RIDGED_CELLS.len()]);
+pub(super) struct Cache([Option<(u64, [i32; 3], Cell)>; RIDGED_CELLS.len()]);
 
 /// The ridged layer of one Planet.
 #[derive(Clone, Copy, Debug)]
@@ -204,10 +248,10 @@ impl Ridged {
             let shift = o.cell.trailing_zeros();
             let idx = at.map(|p| p >> shift);
             let cell = match &cache.0[k] {
-                Some((kept, cell)) if *kept == idx => *cell,
+                Some((uid, kept, cell)) if *uid == map.uid() && *kept == idx => *cell,
                 _ => {
-                    let cell = kept_cell(self.seed, k, idx, map);
-                    cache.0[k] = Some((idx, cell));
+                    let cell = kept_cell(self.seed, k, idx, map, size);
+                    cache.0[k] = Some((map.uid(), idx, cell));
                     cell
                 }
             };
@@ -221,6 +265,38 @@ impl Ridged {
         total
     }
 
+    /// Bounds on [`Ridged::height`] at `at` for Voxels 1 wide: the long octaves as they are,
+    /// whose cells neighbouring points share, and the short ones as their extremes.
+    pub fn bounds_near(&self, at: [i32; 3], map: &WorldMap, cache: &mut Cache) -> (f64, f64) {
+        let (mut total, mut fine) = (0.0, 0.0);
+        for (k, o) in octaves(map.drama().look()).into_iter().enumerate() {
+            if !has(o, 1.0) {
+                continue;
+            }
+            if k >= 2 {
+                fine += o.amp;
+                continue;
+            }
+            let shift = o.cell.trailing_zeros();
+            let idx = at.map(|p| p >> shift);
+            let cell = match &cache.0[k] {
+                Some((uid, kept, cell)) if *uid == map.uid() && *kept == idx => *cell,
+                _ => {
+                    let cell = kept_cell(self.seed, k, idx, map, 1.0);
+                    cache.0[k] = Some((map.uid(), idx, cell));
+                    cell
+                }
+            };
+            if cell.m == 0.0 {
+                continue;
+            }
+            let inverse = 1.0 / f64::from(o.cell);
+            let f = at.map(|p| f64::from(p & (o.cell - 1)) * inverse);
+            total += o.amp * shape(blend_cell(&cell.v, f));
+        }
+        (total, total + fine)
+    }
+
     /// Bounds `(lowest, highest)` on [`Ridged::height`] at every lattice point of the box from
     /// `low` to `high`, for a brick sampled `size` Voxels apart.
     pub fn bounds(&self, low: [i32; 3], high: [i32; 3], size: f64, map: &WorldMap) -> (f64, f64) {
@@ -229,7 +305,7 @@ impl Ridged {
             if !has(o, size) {
                 continue;
             }
-            let (a, b) = self.octave_bounds(k, low, high, map);
+            let (a, b) = self.octave_bounds(k, low, high, map, size);
             lo += o.amp * a;
             hi += o.amp * b;
         }
@@ -239,7 +315,14 @@ impl Ridged {
     /// Bounds on octave `k`'s [`shape`], in `[0, 1]`, over the box: a box across the face between
     /// two cells along an axis is cut there into up to eight, each in one cell, and the bounds
     /// joined (the points are lattice points, so each is in one of the pieces).
-    fn octave_bounds(&self, k: usize, low: [i32; 3], high: [i32; 3], map: &WorldMap) -> (f64, f64) {
+    fn octave_bounds(
+        &self,
+        k: usize,
+        low: [i32; 3],
+        high: [i32; 3],
+        map: &WorldMap,
+        size: f64,
+    ) -> (f64, f64) {
         let o = octaves(map.drama().look())[k];
         let shift = o.cell.trailing_zeros();
         let (first, last) = (low.map(|p| p >> shift), high.map(|p| p >> shift));
@@ -259,7 +342,7 @@ impl Ridged {
         for x in xs.into_iter().flatten() {
             for y in ys.into_iter().flatten() {
                 for z in zs.into_iter().flatten() {
-                    let (a, b) = self.piece_bounds(k, [x.0, y.0, z.0], [x.1, y.1, z.1], map);
+                    let (a, b) = self.piece_bounds(k, [x.0, y.0, z.0], [x.1, y.1, z.1], map, size);
                     lo = lo.min(a);
                     hi = hi.max(b);
                 }
@@ -271,11 +354,18 @@ impl Ridged {
     /// Bounds on octave `k`'s [`shape`] over a box in one cell: the interval arithmetic of the
     /// cell's blend ([`blend_cell_range`]) and the second-order bound from the noise and its
     /// gradient at the centre, each the tighter where it is, and the value bound of the cell.
-    fn piece_bounds(&self, k: usize, low: [i32; 3], high: [i32; 3], map: &WorldMap) -> (f64, f64) {
+    fn piece_bounds(
+        &self,
+        k: usize,
+        low: [i32; 3],
+        high: [i32; 3],
+        map: &WorldMap,
+        size: f64,
+    ) -> (f64, f64) {
         let o = octaves(map.drama().look())[k];
         let shift = o.cell.trailing_zeros();
         let idx = low.map(|p| p >> shift);
-        let cell = kept_cell(self.seed, k, idx, map);
+        let cell = kept_cell(self.seed, k, idx, map, size);
         if cell.m == 0.0 {
             return (0.0, 0.0);
         }
@@ -422,6 +512,51 @@ mod tests {
         );
     }
 
+    /// [`Ridged::bounds_near`] holds the height at the point it is asked for, for every preset of
+    /// the relief's drama: at points across the Planet and at both sides of the faces of every
+    /// octave's cells, with one cache shared with the heights (as a Plant's candidates share it),
+    /// in ridged country and out of it.
+    #[test]
+    fn the_bounds_near_a_point_hold_its_height_across_cell_faces_and_in_ridged_country() {
+        for (strength, map) in maps() {
+            let ridged = Ridged::new(11);
+            let (mut cache, mut mountains, mut checked) = (Cache::default(), 0, 0);
+            for (n, at) in points(3_000).enumerate() {
+                let cell = RIDGED_CELLS[n % RIDGED_CELLS.len()];
+                // The point as it is, and at the two sides of a face of a cell, one axis at a time.
+                let face = at.map(|p| p.div_euclid(cell) * cell);
+                let mut near = vec![at, face, face.map(|p| p - 1)];
+                for a in 0..3 {
+                    let mut p = at;
+                    p[a] = face[a];
+                    near.push(p);
+                    p[a] -= 1;
+                    near.push(p);
+                }
+                // A run of near points, so that the cache answers for some.
+                near.extend((1..6).map(|k| at.map(|p| p + 3 * k)));
+                for p in near {
+                    let (lo, hi) = ridged.bounds_near(p, map, &mut cache);
+                    let h = ridged.height(p, 1.0, map, &mut cache);
+                    assert!(
+                        0.0 <= lo && lo - 1e-6 <= h && h <= hi + 1e-6,
+                        "{strength:?} {p:?}: {lo} {h} {hi}"
+                    );
+                    assert!(
+                        hi <= whole(1.0, strength.look()) + 1e-6,
+                        "{strength:?} {hi}"
+                    );
+                    mountains += i32::from(h > 0.5 * whole(1.0, strength.look()));
+                    checked += 1;
+                }
+            }
+            assert!(
+                mountains > 100 && checked > 30_000,
+                "{strength:?} {mountains} {checked}"
+            );
+        }
+    }
+
     /// The declared reach is the strongest preset's sum, each preset's own is under it, and a
     /// brick of level 0 has every octave.
     #[test]
@@ -481,6 +616,27 @@ mod tests {
             .sum();
         assert!(worst <= limit, "{strength:?} {worst} {limit}");
         assert!(seen > 20 && flat > 20, "{strength:?} {seen} {flat}");
+    }
+
+    /// A cache that served another map answers as a fresh one: a thread's Plant cache outlives a
+    /// Planet, and the next Planet asks for the same cells.
+    #[test]
+    fn a_cache_that_served_another_map_gives_the_same_heights() {
+        let maps = maps();
+        let ridged = Ridged::new(11);
+        let mut shared = Cache::default();
+        let mut differ = 0;
+        for at in points(300) {
+            let mut heights = Vec::new();
+            for (strength, map) in maps {
+                let fresh = ridged.height(at, 1.0, map, &mut Cache::default());
+                let got = ridged.height(at, 1.0, map, &mut shared);
+                assert_eq!(got.to_bits(), fresh.to_bits(), "{strength:?} {at:?}");
+                heights.push(fresh);
+            }
+            differ += i32::from(heights.windows(2).any(|w| w[0] != w[1]));
+        }
+        assert!(differ > 100, "{differ}");
     }
 
     /// The layer is the same whatever the brick's cache holds and whatever thread asks.

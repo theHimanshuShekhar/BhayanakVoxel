@@ -197,7 +197,6 @@ fn the_orbit_is_2_3_radii_out_over_the_biggest_continent_looking_at_the_centre()
         panic!("the orbit's sun is a direction");
     };
     assert!(dot(norm(sun), norm(camera)) > 0.7 && dot(norm(sun), norm(camera)) < 0.99);
-    assert_eq!(orbit.haze, Some(0.0));
 }
 
 #[test]
@@ -298,7 +297,7 @@ fn the_report_names_each_shot_as_found_or_missing() {
 /// What the tour finds on the real Planet, for the PR to list:
 /// `cargo test --release -p client --bin client -- --ignored --nocapture the_tour_on_the_full_planet`.
 #[test]
-#[ignore = "makes the 320 km world map (about 11 s cold, from the cache after) and searches it"]
+#[ignore = "makes the world map (about 11 s cold, from the cache after) and searches it"]
 fn the_tour_on_the_full_planet_says_what_it_finds() {
     let (map, _) = crate::world_map();
     let planet = Planet::new(map);

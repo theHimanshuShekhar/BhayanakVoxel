@@ -5,41 +5,48 @@
 //
 // The passes, each its own line in the GPU timings:
 //   exposure        the mean of the log of the luminance, one partial sum per workgroup;
-//   exposure_adapt  those summed, the exposure that puts the mean at middle grey (within -3 to +5
-//                   stops), and the exposure of this frame: the one before it, moved towards that
-//                   by `k` (1 - e^(-dt / tau)) in stops;
+//   exposure_adapt  those summed, the exposure that puts the mean at middle grey, held within what
+//                   the light allows (the Camera exposure: camera_exposure.rs), and the exposure of
+//                   this frame: the one before it, moved towards that by `k` (1 - e^(-dt / tau))
+//                   in stops;
 //   bloom_down      the image at a quarter of its size, a box of 4 x 4;
 //   bloom_h         that blurred along x at three scales, one image each;
 //   bloom_v         those blurred along y and averaged: the bloom, at a quarter of the size;
-//   tone            the image, plus `bloom_strength` of the bloom, times the exposure, through the
-//                   tone curve (the AgX-like one is the encoded image itself; Neutral is followed
-//                   by the sRGB encoding), as the 8-bit image the upscaler and the copy to the
-//                   window read.
+//   tone            the image with the bloom mixed in, times the exposure, through the Lottes curve,
+//                   the Grade (docs/look.md) and one sRGB encode, as the 8-bit image the upscaler and
+//                   the copy to the window read.
 // Bloom is linear, so it is blurred before the exposure and added in the same light: it commutes
 // with exposure, and the exposure of the frame need not be known when it is blurred.
 
 struct Post {
     // The source image's size in pixels, then the bloom images' (a quarter, rounded up).
     sizes: vec4<u32>,
-    // The tone curve (0 off, 1 Neutral, 2 AgX, 3 Neutral desaturated); 1 if auto-exposure is on;
-    // 1 if bloom is; then 1 if the image holds a debug view's colours, which are already encoded
-    // and are copied as they are.
+    // 1 if the tone curve and the Grade are on; 1 if auto-exposure is; 1 if bloom is; then 1 if
+    // the image holds a debug view's colours, which are already encoded and are copied as they are.
     stages: vec4<u32>,
-    // How much of the bloom is added; the adaptation rate k (1 sets the exposure at once); 1 if the
-    // exposure is held as it is; the share of colour that curve 3 keeps.
+    // How much of the image is the bloom; the adaptation rate k (1 sets the exposure at once); 1 if
+    // the exposure is held as it is; how many stops the pixels may close the camera below the
+    // light's setting.
     params: vec4<f32>,
-    // The three bloom blurs' standard deviations, in pixels of the bloom images; then the share of
-    // middle grey that the exposure aims at (1 by day, less at night).
+    // The three bloom blurs' standard deviations, in pixels of the bloom images; then how
+    // much of the shadow lift there is at the camera's height (post.rs `lift_in_the_air`), which is
+    // also how much a black pixel counts in the metering: fully on the ground, not at all in space.
     sigmas: vec4<f32>,
     // The number of partial sums (the workgroups of `exposure`); 1 if the exposure is metered on
     // 4 x 4 boxes of pixels (the Reference view's), 0 if on pixels; then two unused.
     counts: vec4<u32>,
+    // The stops of the light outdoors; the stops of the night limit; the stops of the most the
+    // camera closes; how many stops the pixels may open it past the light's setting.
+    camera: vec4<f32>,
+    // The share of middle grey the exposure aims at outdoors and with no sky; the share of the sky
+    // at which the camera is fully outdoors; how much of the Golden hour there is (0 to 1).
+    light: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> post: Post;
 @group(0) @binding(1) var source: texture_2d<f32>;
-// One partial sum of the log luminance for each workgroup of `exposure`.
-@group(0) @binding(2) var<storage, read_write> partials: array<f32>;
+// One partial sum for each workgroup of `exposure`: the weighted log luminance and the weight.
+@group(0) @binding(2) var<storage, read_write> partials: array<vec2<f32>>;
 // The exposure's state: x is the exposure in stops (log2), y the exposure, z is 1 once it has been
 // set (the first frame sets it at once).
 @group(0) @binding(3) var<storage, read_write> exposure_state: array<f32>;
@@ -55,24 +62,80 @@ struct Post {
 @group(0) @binding(13) var bloom_in: texture_2d<f32>;
 @group(0) @binding(14) var bloom_sampler: sampler;
 @group(0) @binding(15) var shown: texture_storage_2d<rgba8unorm, write>;
+// x is the share of the sky that the camera sees, 0 to 1 (sky_probe.wgsl).
+@group(0) @binding(16) var<storage, read> sky_share: array<f32>;
 
-// The grey that the exposure puts the image's mean at, and how far it may go: -3 to +5 stops.
+// The grey that the exposure puts the image's mean at.
 const MIDDLE_GREY = 0.18;
-const MIN_EXPOSURE = 0.125;
-const MAX_EXPOSURE = 32.0;
+// How far past the widest the camera may open a pixel's own wish still counts, in stops. A pixel
+// darker than that counts as this dark: otherwise a black cave mouth on a quarter of a noon picture
+// opens the camera all the way and burns out the rest of it.
+const PAST_THE_WINDOW = 3.0;
+// In space, where black pixels do not count, a pixel's weight rises from none at the darkest the
+// metering looks at to all of it this many stops above.
+const SPACE_FADE_STOPS = 2.0;
+
+// The Lottes curve (post.rs `Lottes`): contrast, shoulder, the most light it holds, and the grey
+// it takes to what grey.
+const LOTTES_A = 1.5;
+const LOTTES_D = 0.91;
+const LOTTES_MAX = 8.0;
+const LOTTES_MID_IN = 0.26;
+const LOTTES_MID_OUT = 0.32;
+
+// The Grade (post.rs has the same, and says what each is for).
+const TEAL = 0.10;
+const TEAL_HUE = 210.0;
+const TEAL_HUE_HALF_WIDTH = 20.0;
+const GAIN = 1.05;
+const VIGNETTE = 0.05;
+const LIFT = 0.03;
+const GOLDEN_BALANCE = vec3<f32>(0.98, 1.0, 0.95);
+const GOLDEN_SLOPE = vec3<f32>(1.175, 0.99, 0.81);
 
 fn luminance(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
-// The exposure that puts the mean of the log luminance at middle grey, within its range.
-// `grey_share` is how much of middle grey it aims at: 1 by day, less at night (#203), so a night's
-// dim scene is not shown as bright as a day's.
-fn settled_exposure(mean_log_luminance: f32, grey_share: f32) -> f32 {
-    return clamp(MIDDLE_GREY * grey_share / exp(mean_log_luminance), MIN_EXPOSURE, MAX_EXPOSURE);
+// How much of the camera's setting is the daylight's (camera_exposure.rs `daylight_weight`).
+fn daylight_weight() -> f32 {
+    return smoothstep(0.0, post.light.z, sky_share[0]);
 }
 
-var<workgroup> sums: array<f32, 256>;
+// The least and the most stops the light allows (camera_exposure.rs `exposure_window`). Outdoors
+// that is a trim about the light's own setting; with no sky the pixels alone set it, up to the night
+// limit.
+fn stops_window() -> vec2<f32> {
+    let day = post.camera.x;
+    let night = post.camera.y;
+    let brightest = post.camera.z;
+    let up = post.camera.w;
+    let down = post.params.w;
+    let w = daylight_weight();
+    let upper = min(mix(night, day, w) + up, night);
+    let lower = min(mix(brightest, min(day - down, night), w), upper);
+    return vec2<f32>(lower, upper);
+}
+
+// The luminance the exposure puts the image's mean at.
+fn grey_luminance() -> f32 {
+    return MIDDLE_GREY * mix(post.light.y, post.light.x, daylight_weight());
+}
+
+// A pixel's log2 luminance times its weight in the mean, and that weight.
+fn metered(pixel: f32) -> vec2<f32> {
+    let darkest = log2(grey_luminance()) - stops_window().y - PAST_THE_WINDOW;
+    var value = darkest;
+    // False for a pixel that is not a number, which counts as black.
+    if pixel > 0.0 {
+        value = max(log2(pixel), darkest);
+    }
+    let lit = smoothstep(0.0, SPACE_FADE_STOPS, value - darkest);
+    let weight = mix(lit, 1.0, post.sigmas.w);
+    return vec2<f32>(value * weight, weight);
+}
+
+var<workgroup> sums: array<vec2<f32>, 256>;
 
 @compute @workgroup_size(16, 16)
 fn exposure(
@@ -81,7 +144,7 @@ fn exposure(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(num_workgroups) groups: vec3<u32>,
 ) {
-    var value = 0.0;
+    var value = vec2<f32>(0.0);
     if id.x < post.sizes.x && id.y < post.sizes.y {
         let boxes = post.counts.y != 0u;
         // Metered on boxes, the thread at a box's corner takes the box's mean and the rest of the
@@ -100,11 +163,7 @@ fn exposure(
             } else {
                 c = textureLoad(source, vec2<i32>(id.xy), 0).rgb;
             }
-            // A pixel that is black or not a number counts as the darkest the exposure looks at.
-            value = log(max(luminance(c), 1e-4));
-            if value != value {
-                value = log(1e-4);
-            }
+            value = metered(luminance(c));
         }
     }
     sums[local] = value;
@@ -122,7 +181,7 @@ fn exposure(
 
 @compute @workgroup_size(256)
 fn exposure_adapt(@builtin(local_invocation_index) local: u32) {
-    var sum = 0.0;
+    var sum = vec2<f32>(0.0);
     for (var i = local; i < post.counts.x; i += 256u) {
         sum += partials[i];
     }
@@ -135,16 +194,23 @@ fn exposure_adapt(@builtin(local_invocation_index) local: u32) {
         workgroupBarrier();
     }
     if local == 0u {
-        var pixels = f32(post.sizes.x) * f32(post.sizes.y);
-        if post.counts.y != 0u {
-            pixels = f32(post.sizes.z) * f32(post.sizes.w);
+        // What puts the mean of the log luminance at middle grey, held within the window. With
+        // nothing lit to meter (empty space) the camera opens all the way.
+        let window = stops_window();
+        var target_stops = window.y;
+        if sums[0].y > 0.0 {
+            let mean = sums[0].x / sums[0].y;
+            target_stops = clamp(log2(grey_luminance()) - mean, window.x, window.y);
         }
-        let target_stops = log2(settled_exposure(sums[0] / pixels, post.sigmas.w));
         // The eye adapts in stops, so a step of N stops takes the same time to cross whether the
         // image went brighter or darker. The first frame has nothing to adapt from.
         var stops = target_stops;
         if exposure_state[2] != 0.0 {
-            stops = exposure_state[0] + (target_stops - exposure_state[0]) * post.params.y;
+            // A rate of 1 sets the exposure at once: exactly, not through
+            // `old + (target - old)`, whose rounding can differ from `target` by an ulp.
+            if post.params.y < 1.0 {
+                stops = exposure_state[0] + (target_stops - exposure_state[0]) * post.params.y;
+            }
             // A held exposure is the one already metered (the Reference view's, once it has enough
             // samples to meter): it is kept as it is.
             if post.params.z != 0.0 {
@@ -211,51 +277,66 @@ fn bloom_v(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(bloom_out, id.xy, vec4<f32>(glow / 3.0, 1.0));
 }
 
-// The Khronos PBR Neutral tone mapper: colour-faithful until a colour is close to white, then a
-// shoulder that rolls the brightest channel off towards 1 and desaturates what is brightest. The
-// constants are the standard's; this is the owner's pick of #148.
-fn neutral(colour: vec3<f32>) -> vec3<f32> {
-    let start_compression = 0.8 - 0.04;
-    let desaturation = 0.15;
-    let lowest = min(colour.x, min(colour.y, colour.z));
-    var offset = 0.04;
-    if lowest < 0.08 {
-        offset = lowest - 6.25 * lowest * lowest;
-    }
-    var c = colour - offset;
-    let peak = max(c.x, max(c.y, c.z));
-    if peak < start_compression {
-        return c;
-    }
-    let d = 1.0 - start_compression;
-    let new_peak = 1.0 - d * d / (peak + d - start_compression);
-    c *= new_peak / peak;
-    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
-    return mix(c, vec3<f32>(new_peak), g);
+// Lottes's curve on each channel: linear light in, linear display light out, 0 to 1.
+fn lottes(colour: vec3<f32>) -> vec3<f32> {
+    let a = LOTTES_A;
+    let ad = LOTTES_A * LOTTES_D;
+    let max_a = pow(LOTTES_MAX, a);
+    let max_ad = pow(LOTTES_MAX, ad);
+    let mid_a = pow(LOTTES_MID_IN, a);
+    let mid_ad = pow(LOTTES_MID_IN, ad);
+    let denom = (max_ad - mid_ad) * LOTTES_MID_OUT;
+    let b = (max_a * LOTTES_MID_OUT - mid_a) / denom;
+    let c = (max_ad * mid_a - max_a * mid_ad * LOTTES_MID_OUT) / denom;
+    let x = max(colour, vec3<f32>(1e-10));
+    return clamp(pow(x, vec3<f32>(a)) / (pow(x, vec3<f32>(ad)) * b + c), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// The prototype's AgX-like curve (Sobotka's, in the polynomial form of Wrensch), as it rendered the
-// look-dev sheet (#200). Its result is already display-encoded.
-fn agx(colour: vec3<f32>) -> vec3<f32> {
-    let agx_in = mat3x3<f32>(
-        vec3<f32>(0.842479, 0.04232824, 0.04237565),
-        vec3<f32>(0.0784336, 0.8784686, 0.0784336),
-        vec3<f32>(0.07922374, 0.07916613, 0.87914297),
-    );
-    let agx_out = mat3x3<f32>(
-        vec3<f32>(1.1968790, -0.05289685, -0.05297164),
-        vec3<f32>(-0.09802088, 1.1519031, -0.09804345),
-        vec3<f32>(-0.09902974, -0.09896118, 1.1510737),
-    );
-    let min_ev = -12.47393;
-    let max_ev = 4.026069;
-    let v = agx_in * max(colour, vec3<f32>(1e-10));
-    let x = (clamp(log2(v), vec3<f32>(min_ev), vec3<f32>(max_ev)) - min_ev) / (max_ev - min_ev);
-    let x2 = x * x;
-    let x4 = x2 * x2;
-    let curve = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2
-        + 0.1191 * x - 0.00232;
-    return clamp(agx_out * curve, vec3<f32>(0.0), vec3<f32>(1.0));
+// Hue (0 to 1), saturation and value.
+fn rgb_to_hsv(c: vec3<f32>) -> vec3<f32> {
+    let p = select(vec4<f32>(c.b, c.g, -1.0, 2.0 / 3.0), vec4<f32>(c.g, c.b, 0.0, -1.0 / 3.0), c.g >= c.b);
+    let q = select(vec4<f32>(p.x, p.y, p.w, c.r), vec4<f32>(c.r, p.y, p.z, p.x), c.r >= p.x);
+    let d = q.x - min(q.w, q.y);
+    let e = 1e-6;
+    return vec3<f32>(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+fn hsv_to_rgb(c: vec3<f32>) -> vec3<f32> {
+    let p = abs(fract(c.x + vec3<f32>(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+    let sv = clamp(c.yz, vec2<f32>(0.0), vec2<f32>(1.0));
+    return sv.y * mix(vec3<f32>(1.0), clamp(p - 1.0, vec3<f32>(0.0), vec3<f32>(1.0)), sv.x);
+}
+
+// 1 at the hue `centre`, falling smoothly to 0 at `half_width` degrees from it.
+fn hue_pulse(hue: f32, centre: f32, half_width: f32) -> f32 {
+    let wrapped = fract((hue - centre + 180.0) / 360.0) * 360.0 - 180.0;
+    let d = abs(wrapped) / half_width;
+    return select(1.0 - d * d * (3.0 - 2.0 * d), 0.0, d > 1.0);
+}
+
+// A gain that leaves black, white and the middle where they are and bends the rest.
+fn photon_gain(x: f32, k: f32) -> f32 {
+    return select(1.0 - 0.5 * pow(max(2.0 * (1.0 - x), 0.0), k), 0.5 * pow(max(2.0 * x, 0.0), k), x < 0.5);
+}
+
+// The Grade, in square-root space: the Golden hour's slope, the teal of skies and water, the gain,
+// and the shadow lift where daylight and air reach. Linear display light in and out.
+fn grade(colour: vec3<f32>, golden: f32) -> vec3<f32> {
+    var rgb = sqrt(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0)));
+    rgb = min(rgb * mix(vec3<f32>(1.0), GOLDEN_SLOPE, golden), vec3<f32>(1.0));
+    var hsv = rgb_to_hsv(rgb);
+    if hsv.y >= 1e-2 && hsv.z >= 1e-2 {
+        hsv.y *= 1.0 + TEAL * hue_pulse(hsv.x * 360.0, TEAL_HUE, TEAL_HUE_HALF_WIDTH);
+    }
+    rgb = hsv_to_rgb(hsv);
+    rgb = vec3<f32>(photon_gain(rgb.r, GAIN), photon_gain(rgb.g, GAIN), photon_gain(rgb.b, GAIN));
+    rgb += LIFT * post.sigmas.w * daylight_weight() * pow(max(1.0 - rgb, vec3<f32>(0.0)), vec3<f32>(4.0));
+    return clamp(rgb * rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn vignette(uv: vec2<f32>) -> f32 {
+    let x = 16.0 * (uv.x * uv.y - uv.x) * (uv.x * uv.y - uv.y);
+    return pow(max(x, 0.0), VIGNETTE);
 }
 
 // Linear colour to the image's sRGB-encoded values with the true curve, clamped to 0..1 (the same
@@ -277,23 +358,18 @@ fn tone(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     var colour = c;
+    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(post.sizes.xy);
     if post.stages.z != 0u {
-        let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(post.sizes.xy);
-        colour += post.params.x * textureSampleLevel(bloom_in, bloom_sampler, uv, 0.0).rgb;
+        colour = mix(colour, textureSampleLevel(bloom_in, bloom_sampler, uv, 0.0).rgb, post.params.x);
     }
     if post.stages.y != 0u {
         colour *= exposure_state[1];
     }
-    if post.stages.x == 2u {
-        textureStore(shown, id.xy, vec4<f32>(agx(max(colour, vec3<f32>(0.0))), 1.0));
-        return;
-    }
     if post.stages.x != 0u {
-        colour = neutral(max(colour, vec3<f32>(0.0)));
-    }
-    if post.stages.x == 3u {
-        let luminance = dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722));
-        colour = vec3<f32>(luminance) + (colour - vec3<f32>(luminance)) * post.params.w;
+        // The Golden hour is the daylight's: a cave has none of it.
+        let golden = post.light.w * daylight_weight();
+        colour *= mix(vec3<f32>(1.0), GOLDEN_BALANCE, golden);
+        colour = grade(lottes(colour), golden) * vignette(uv);
     }
     textureStore(shown, id.xy, vec4<f32>(encode_srgb(colour), 1.0));
 }

@@ -66,6 +66,7 @@ fn gpu_of(scene: &Scene, mode: Denoise) -> Offscreen {
     let mut gpu = Offscreen::with_resolution(resolution, scene).unwrap();
     gpu.use_legacy_light();
     gpu.set_flat_ambient(false);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
     gpu.set_denoise(mode);
     gpu
 }
@@ -102,14 +103,23 @@ fn flicker(a: &[f32], b: &[f32]) -> f32 {
 }
 
 /// What the noise of the light is in a view that does not move, in `mode`: the flicker after 40
-/// frames, and the mean light over the view.
-fn quiet(mode: Denoise) -> (f32, f32) {
+/// frames, the mean light over the view, and the flicker averaged over the next `PAIRS` frames
+/// (one pair of frames alone swings by a factor of two).
+fn quiet(mode: Denoise) -> (f32, f32, f32) {
     let scene = Scene::new(&room(false, false), None);
     let camera = room_camera();
     let mut gpu = gpu_of(&scene, mode);
     let a = light_after(&mut gpu, &camera, 40);
     let b = light_after(&mut gpu, &camera, 1);
-    (flicker(&a, &b), mean(&b))
+    const PAIRS: u32 = 24;
+    let mut last = b.clone();
+    let mut over_pairs = 0.0;
+    for _ in 0..PAIRS {
+        let next = light_after(&mut gpu, &camera, 1);
+        over_pairs += flicker(&last, &next) / PAIRS as f32;
+        last = next;
+    }
+    (flicker(&a, &b), mean(&b), over_pairs)
 }
 
 #[test]
@@ -119,9 +129,9 @@ fn a_still_view_of_noisy_gi_is_quiet_denoised_and_no_darker() {
     // pixel (the flicker of the raw light from one frame to the next), and the history makes it
     // several times quieter (the filter works on what the history leaves, which is not flicker). The mean light must be what the raw samples have (the
     // accumulation and the filter are mean-preserving, and the clamp takes at most a little).
-    let (raw_flicker, raw_mean) = quiet(Denoise::Off);
-    let (temporal_flicker, temporal_mean) = quiet(Denoise::Temporal);
-    let (full_flicker, full_mean) = quiet(Denoise::Full);
+    let (raw_flicker, raw_mean, _) = quiet(Denoise::Off);
+    let (temporal_flicker, temporal_mean, temporal_over_pairs) = quiet(Denoise::Temporal);
+    let (full_flicker, full_mean, full_over_pairs) = quiet(Denoise::Full);
     eprintln!(
         "flicker off {raw_flicker:.4} temporal {temporal_flicker:.4} full {full_flicker:.4}; \
          mean off {raw_mean:.4} temporal {temporal_mean:.4} full {full_mean:.4}"
@@ -133,11 +143,12 @@ fn a_still_view_of_noisy_gi_is_quiet_denoised_and_no_darker() {
     );
     // The filter's work after 40 frames is not in the flicker: what a long history has left is the
     // cache's error, which is the same from one frame to the next, so the filter averages it over
-    // space and leaves the flicker where the history put it (measured 0.01882 against 0.01876).
-    // What it must not do is add any.
+    // space. What it must not do is add any. This is taken over many pairs of frames: the first
+    // pair alone read 1.00 of temporal with the old albedos and 1.09 with the halfway ones (#486),
+    // and 24 pairs read 0.73 with both.
     assert!(
-        full_flicker < temporal_flicker * 1.05,
-        "the filter adds flicker: {full_flicker} against {temporal_flicker}"
+        full_over_pairs < temporal_over_pairs * 1.05,
+        "the filter adds flicker: {full_over_pairs} against {temporal_over_pairs}"
     );
     for (name, m) in [("temporal", temporal_mean), ("full", full_mean)] {
         assert!(
@@ -316,12 +327,15 @@ fn a_dig_that_is_not_told_to_the_denoiser_lags_which_is_why_it_is() {
     let (told_before, told) = dig(Denoise::Full, true);
     let (before, silent) = dig(Denoise::Full, false);
     assert!((told_before - before).abs() <= 0.2 * before + 1e-4);
+    // Not the first frame: what the dig uncovers is one raw sample there, which can land near the
+    // end by chance (#486: it did with the halfway albedos, and the frames after it were 40% low).
     let reach = |series: &[f32], before: f32| {
         let end = series[59];
         series
             .iter()
+            .skip(1)
             .position(|m| (m - end).abs() < 0.1 * (end - before))
-            .unwrap_or(60)
+            .map_or(60, |at| at + 1)
     };
     let (told_at, silent_at) = (reach(&told, told_before), reach(&silent, before));
     eprintln!("frames to within a tenth: told {told_at}, not told {silent_at}");

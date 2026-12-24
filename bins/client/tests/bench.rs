@@ -82,6 +82,10 @@ fn check_convergence(convergence: &Value, out: &Path) {
     assert_eq!(convergence["lines"], serde_json::json!([0.05, 0.02]));
     assert_eq!(convergence["min_line_over_floor"], 4.0);
     assert!(
+        convergence["motion"].is_null(),
+        "--short leaves out the full-planet views"
+    );
+    assert!(
         number(&convergence["wall_s"]) > 0.0,
         "the phase says how long it took"
     );
@@ -121,6 +125,7 @@ fn check_convergence(convergence: &Value, out: &Path) {
     );
     for view in views {
         let name = string(&view["name"]);
+        assert_eq!(view["gated"], true, "{name}");
         check_stats(&view["reference"]);
         check_stats(&view["gpu_total"]);
         number_or_null(&view["ms_per_mpix_per_sample"]);
@@ -283,13 +288,13 @@ fn check_convergence(convergence: &Value, out: &Path) {
     // Two shadow rays a pixel unless `--shadow-rays` said another count.
     assert_eq!(sun["shadow_rays"], 2);
     assert_eq!(sun["width"], convergence["width"]);
-    // The hero sun's geometry, 8 degrees up and 0.12 wide, and not the legacy sun's.
+    // The hero sun's geometry, 8 degrees up and 0.03 wide, and not the legacy sun's.
     assert!(
         (number(&sun["sun_elevation"]) - 8f64.to_radians()).abs() < 1e-4,
         "{sun}"
     );
     assert!(
-        (number(&sun["sun_angular_radius"]) - 0.12).abs() < 1e-6,
+        (number(&sun["sun_angular_radius"]) - 0.03).abs() < 1e-6,
         "{sun}"
     );
     assert_eq!(sun["target_flip"], 0.05);
@@ -342,7 +347,7 @@ fn check_convergence(convergence: &Value, out: &Path) {
 }
 
 fn check_schema(report: &Value, out: &Path) {
-    assert_eq!(report["schema_version"], 44);
+    assert_eq!(report["schema_version"], 49);
     // The default is the game's own choice (#50, Part 2): hardware ray queries where the adapter
     // has them, and compute, with the reason, where it has not.
     assert_eq!(report["rt"]["requested"], "auto");
@@ -402,6 +407,10 @@ fn check_schema(report: &Value, out: &Path) {
     assert!(profile["pinned_cpus"].is_array());
     assert!(profile["starting_bias"].as_f64().is_some_and(|b| b >= 1.0));
     assert_eq!(profile["default_bias"], 1.0);
+    // The bounce reach that ran (#406): a whole number of Voxels and its metres.
+    let reach = &machine["gi_reach"];
+    assert!(reach["voxels"].as_u64().is_some_and(|v| v >= 1));
+    assert!(reach["metres"].as_f64().is_some_and(|m| m > 0.0));
 
     let config = &report["config"];
     assert!(config["width"].is_u64() && config["height"].is_u64());

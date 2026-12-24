@@ -32,6 +32,7 @@
 //! real GPU only, and by one ignored test.
 
 mod gi;
+mod motion;
 mod score;
 mod shadows;
 mod still;
@@ -48,6 +49,7 @@ use std::time::Instant;
 use render::{Camera, GpuInfo, Image, Offscreen, Resolution};
 use serde::Serialize;
 
+use super::realtime;
 use super::stats::Stats;
 use super::write_png;
 use score::{Flip, How, Reach};
@@ -103,6 +105,9 @@ pub struct Settings {
     pub shadows: shadows::Settings,
     /// Primary's GI against the Reference's truth in each view, and the dig (#54).
     pub gi: gi::Settings,
+    /// Whether to run the three full-planet views of #399 and the pinned motion score. Off for
+    /// `--short`, whose smoke test is the patch views and does not build the 320 km map.
+    pub world_views: bool,
 }
 
 impl Settings {
@@ -121,6 +126,7 @@ impl Settings {
                 truth_spp.unwrap_or(DEFAULT_TRUTH_SPP),
             ),
             gi: gi::Settings::full((traced.0 * 2, traced.1 * 2)),
+            world_views: true,
         }
     }
 
@@ -139,6 +145,7 @@ impl Settings {
                 truth_spp.unwrap_or(16),
             ),
             gi: gi::Settings::short(((traced.0 / 2).max(1), (traced.1 / 2).max(1))),
+            world_views: false,
         }
     }
 
@@ -190,6 +197,9 @@ pub struct ConvergenceReport {
     pub shadows: shadows::ShadowsReport,
     /// Primary's GI against truth in each of `views` (their `gi`), the dig, and the gates of #54.
     pub gi: gi::GiReport,
+    /// The pinned moving path's temporal-stability (ghosting) score (#399): null without FLIP's
+    /// full phase (`--short`), or when the full-planet views did not run.
+    pub motion: Option<motion::MotionReport>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -210,6 +220,10 @@ pub struct FlipInfo {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ViewReport {
     pub name: &'static str,
+    /// Whether the view's settled FLIP and no-further gates are held. The five patch views and the
+    /// sun-and-sky view gate; the full-planet views of #399 are recorded, not gating until the
+    /// optimisation pass (with #342).
+    pub gated: bool,
     #[serde(flatten)]
     pub description: Description,
     /// The samples of each of this view's truths: the report's `truth_spp`, or more where the view
@@ -347,6 +361,7 @@ pub fn run(settings: &Settings, out: &Path) -> Result<ConvergenceReport, Box<dyn
         if settings.flip { "on" } else { "off" }
     );
     let mut views = Vec::new();
+    let mut motion = None;
     for view in [
         views::golden(),
         views::pit(),
@@ -357,15 +372,37 @@ pub fn run(settings: &Settings, out: &Path) -> Result<ConvergenceReport, Box<dyn
     ] {
         views.push(run_view(view, settings, out)?);
     }
+    if settings.world_views {
+        motion = Some(motion::run(&views::motion_view(), settings, out)?);
+        eprintln!("convergence: making the home Planet for the full-planet views (#399)...");
+        let planet = {
+            let (map, _) = crate::world_map();
+            planet_gen::planet::Planet::new(map)
+                .with_water_reach(render::WaterTier::CEILING.depth())
+        };
+        let fit = render::daylight::SkyFit::at_spawn(crate::spawn_latitude(&planet));
+        for spec in views::pinned_world_views() {
+            // None of them gates, so one that fails (a view whose ground the generator has moved
+            // panics) is left out, and does not take the gated views' results with it.
+            let ran = realtime::catching(|| {
+                run_view(views::build_world_view(&planet, fit, &spec)?, settings, out)
+            });
+            match ran {
+                Ok(report) => views.push(report),
+                Err(e) => eprintln!("warning: {} is left out of the report: {e}", spec.name),
+            }
+        }
+    }
     let shadows = shadows::run(&settings.shadows, out)?;
     eprintln!("convergence: the dig...");
     let edit = gi::dig(&settings.gi, out)?;
     let gi = {
-        // Every view is gated, the water views too (#369, the owner's gate for 3b): Primary's
-        // traced mirror and its see-through bed close the gap to the Reference that the floor
-        // tier's sky-only mirror left (#368), so `water_shore` and `water_open` are at most 0.05.
+        // The gated views are the five patch views and the sun-and-sky view: the water views too
+        // (#369, the owner's gate for 3b), and not the three full-planet views of #399, which are
+        // recorded until the optimisation pass (with #342).
         let scored: Vec<_> = views
             .iter()
+            .filter(|v| v.gated)
             .map(|v| {
                 // The 0.05 line counts in a view where it is four times the floor.
                 let counts = v
@@ -421,6 +458,7 @@ pub fn run(settings: &Settings, out: &Path) -> Result<ConvergenceReport, Box<dyn
         views,
         shadows,
         gi,
+        motion,
     };
     let csv = out.join(CSV_FILE);
     fs::write(&csv, csv_of(&report)).map_err(|e| format!("cannot write {}: {e}", csv.display()))?;
@@ -458,11 +496,10 @@ fn run_view(view: View, settings: &Settings, out: &Path) -> Result<ViewReport, B
     eprintln!("convergence: {name}...");
     let resolution = Resolution::native(settings.size.0, settings.size.1);
     let mut gpu = Offscreen::with_resolution(resolution, &view.scene)?;
-    // The light and display of before #202 (the old sun and sky, no exposure, bloom or tone
-    // curve): the phase's numbers are compared from report to report, and a change of look would
-    // move every one of them with no change in the estimator. The art direction's cost is in the
-    // flight's passes; its look is the goldens'. This sets the old sun, too: the one these views
-    // were made with is not drawn, and the report names the sun that is.
+    // The patch views keep the light and display of before #202 (the old sun and sky, no
+    // exposure, bloom or tone curve): the phase's numbers are compared from report to report, and
+    // a change of look would move every one of them with no change in the estimator. The
+    // full-planet views are drawn with the game's light at their pinned time and look (#399).
     view.light(&mut gpu);
     let view = view.described();
     gpu.set_keep_history(true);
@@ -642,6 +679,7 @@ fn run_view(view: View, settings: &Settings, out: &Path) -> Result<ViewReport, B
     let megapixels = f64::from(settings.size.0) * f64::from(settings.size.1) / 1e6;
     Ok(ViewReport {
         name,
+        gated: view.gated,
         description: view.description,
         truth_spp,
         ms_per_mpix_per_sample: reference.mean_ms.map(|ms| ms / megapixels),
@@ -853,6 +891,9 @@ pub fn print_summary(report: &ConvergenceReport) {
     for v in report.views.iter().filter(|v| v.name == "room") {
         eprintln!("{}", room_clocks(v));
     }
+    if let Some(motion) = &report.motion {
+        motion::print_summary(motion);
+    }
 }
 
 /// Whether a view's Reference was within its target, for the gate: the room's is **on GPU time**
@@ -985,6 +1026,7 @@ mod tests {
             view.pit = None;
             ViewReport {
                 name,
+                gated: true,
                 description: view,
                 truth_spp: 16,
                 reference: Stats::of(&[2.0, 3.0]),
@@ -1030,6 +1072,7 @@ mod tests {
             csv: CSV_FILE,
             views: vec![view("golden"), view("pit")],
             shadows: shadows_report(flip),
+            motion: None,
             gi: gi::GiReport {
                 edit: gi::EditSettle {
                     width: 64,
@@ -1157,6 +1200,11 @@ mod tests {
             sun_elevation: 0.0,
             sun_angular_radius: 0.0,
             pit: None,
+            time_of_day: None,
+            weather: None,
+            moon_elevation: None,
+            planet_seed: None,
+            planet_radius_voxels: None,
         }
     }
 
@@ -1210,6 +1258,11 @@ mod tests {
         assert_eq!(full.size, (2560, 1440));
         assert_eq!(full.checkpoints, CHECKPOINTS);
         assert_eq!(full.truth_spp, 1024);
+        assert!(
+            !short.world_views,
+            "--short leaves the full-planet views out"
+        );
+        assert!(full.world_views, "the full phase runs them");
         assert_eq!(
             Settings::full((1280, 720), Some(8192), false).truth_spp,
             8192
@@ -1219,6 +1272,50 @@ mod tests {
             Settings::full((1280, 720), Some(8192), false).samples_per_view(),
             17_408
         );
+    }
+
+    /// The three full-planet views of #399 drawn alone, for the local pictures: 640x360 Primary
+    /// settled over 32 frames and Reference at 8 samples (at the target's traced 320x180 size),
+    /// written as `<name>-primary.png` and `<name>-reference.png` under `CONVERGENCE_TEST_VIEW_OUT`
+    /// (default the system temp directory's `bhayanak-399-views`).
+    /// Run by hand on lavapipe (needs the home map; the map cache makes it much faster):
+    /// `cargo test -p client --bin client -- --ignored the_three_full_planet_views_can_be_drawn_alone`.
+    #[test]
+    #[ignore = "draws the home Planet's three full-planet views; by hand for local pictures"]
+    fn the_three_full_planet_views_can_be_drawn_alone() {
+        let out = std::env::var_os("CONVERGENCE_TEST_VIEW_OUT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("bhayanak-399-views"));
+        fs::create_dir_all(&out).unwrap();
+        let (map, _) = crate::world_map();
+        let planet = planet_gen::planet::Planet::new(map)
+            .with_water_reach(render::WaterTier::CEILING.depth());
+        let fit = render::daylight::SkyFit::at_spawn(crate::spawn_latitude(&planet));
+        for spec in views::pinned_world_views() {
+            eprintln!("drawing {}", spec.name);
+            let view = views::build_world_view(&planet, fit, &spec).unwrap();
+            let mut gpu = Offscreen::with_resolution(
+                Resolution::scaled((640, 360), render::upscale::DEFAULT_SCALE),
+                &view.scene,
+            )
+            .unwrap();
+            view.light(&mut gpu);
+            gpu.set_flat_ambient(false);
+            gpu.set_denoise(render::Denoise::Full);
+            let _ = gpu.render_upscaled_first(&view.camera);
+            for _ in 1..32 {
+                gpu.draw_upscaled(&view.camera);
+            }
+            let primary = gpu.render_upscaled(&view.camera);
+            write_png(&out.join(format!("{}-primary.png", spec.name)), &primary).unwrap();
+            let reference = gpu.render_reference(&view.camera, 8);
+            write_png(
+                &out.join(format!("{}-reference.png", spec.name)),
+                &reference,
+            )
+            .unwrap();
+            eprintln!("wrote {}", spec.name);
+        }
     }
 
     /// The phase with FLIP on, at a few dozen pixels on whatever Vulkan device there is (lavapipe
@@ -1271,6 +1368,7 @@ mod tests {
             },
             shadows: sun,
             gi: gi_settings,
+            world_views: false,
         };
         let out = std::env::temp_dir().join(format!("bhayanak-convergence-{}", std::process::id()));
         let _ = fs::remove_dir_all(&out);

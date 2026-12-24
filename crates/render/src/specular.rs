@@ -1,67 +1,43 @@
-//! How much of the glossy reflection Primary traces, by machine (#404).
+//! What the glossy reflection costs Primary, by machine (#404).
 //!
-//! A Material's GGX specular lobe is always shaded: its direct sun highlight is analytic from the
-//! sun's visibility (`shadows`), and its rough reflection reads the sky table and the radiance
-//! cache. What scales with the machine is the **traced reflection ray** for smooth Materials: at
-//! the ceiling it is cast for roughness up to [`SpecularTier::CEILING`] at every pixel, on a mid
-//! machine for a narrower range at a quarter of the pixels, and at the floor it is not cast at all
-//! (the sky table and the cache stand in, as they do for water's mirror at its floor tier).
+//! A shining Material's GGX lobe is always shaded: the sun's highlight from the sun's visibility
+//! (`shadows`), and a soft reflection from the sky table and the radiance cache. What scales with
+//! the machine is the **mirror ray** of very smooth surfaces (the `specular` pass, shade.wgsl):
+//! one fixed ray a pixel on the ceiling tier, none on the floor.
 //!
-//! The tier follows the clouds' [`crate::cloud_cache::MachineClass`]: the low-end profile, a
-//! profile with ray queries held off, or an adapter without them is the floor; a bigger machine
-//! with ray queries gets the ceiling.
+//! The tier follows the tracing backend and the video memory, not the processor: the mirror ray is
+//! GPU work alone.
+
+/// The least video memory, in bytes, that gets the mirror ray, where the figure is known. The
+/// low-end reference's 4 GiB is under it.
+const MIRROR_VIDEO_MEMORY: u64 = 6 * machine::GIB;
 
 /// What the specular lobe does on this machine.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpecularTier {
-    /// The greatest roughness (0 to 1) that gets a traced reflection ray; 0 casts none.
-    pub traced_roughness: f32,
-    /// The pixels between traced reflection rays along each axis: 1 traces every pixel, 2 one in
-    /// four, and so on. The other pixels of a block reuse its traced result.
-    pub ray_block: u32,
+    /// Whether Primary traces the mirror ray of very smooth surfaces.
+    pub mirror_rays: bool,
 }
 
 impl SpecularTier {
-    /// The floor: no traced reflection rays, all glossy reflections read the sky table and the
-    /// radiance cache. Goldens and tests pin it when they do not want rays.
-    pub const FLOOR: SpecularTier = SpecularTier {
-        traced_roughness: 0.0,
-        ray_block: 2,
-    };
+    /// The floor: no traced ray, every reflection reads the sky table and the radiance cache.
+    /// Goldens and tests pin it when they do not want rays.
+    pub const FLOOR: SpecularTier = SpecularTier { mirror_rays: false };
 
-    /// A middle machine with ray queries: only the smoother half of the range gets a traced ray,
-    /// at one pixel of each 2 x 2 block.
-    pub const MID: SpecularTier = SpecularTier {
-        traced_roughness: 0.3,
-        ray_block: 2,
-    };
+    /// The ceiling: a mirror ray for every very smooth pixel.
+    pub const CEILING: SpecularTier = SpecularTier { mirror_rays: true };
 
-    /// The ceiling: roughness up to 0.5 traced at every pixel.
-    pub const CEILING: SpecularTier = SpecularTier {
-        traced_roughness: 0.5,
-        ray_block: 1,
-    };
-
-    /// The tier for a machine, from [`crate::cloud_cache::MachineClass::of`] as the clouds' and
-    /// water's tiers are. `adapter_ray_queries` is whether the **adapter** has ray queries; the
-    /// profile's `ray_queries` only says whether they are allowed.
-    pub fn for_machine(profile: &machine::Profile, adapter_ray_queries: bool) -> Self {
-        match crate::cloud_cache::MachineClass::of(profile, adapter_ray_queries) {
-            crate::cloud_cache::MachineClass::Floor => Self::FLOOR,
-            crate::cloud_cache::MachineClass::Mid => Self::MID,
-            crate::cloud_cache::MachineClass::Big => Self::CEILING,
+    /// The tier for a machine. `hardware` is whether the **active backend** traces with ray
+    /// queries. A video memory that is not known does not lower the tier.
+    pub fn for_machine(profile: &machine::Profile, hardware: bool) -> Self {
+        let small = profile
+            .video_memory
+            .is_some_and(|memory| memory < MIRROR_VIDEO_MEMORY);
+        if hardware && profile.ray_queries && !small {
+            Self::CEILING
+        } else {
+            Self::FLOOR
         }
-    }
-
-    /// Whether this tier casts any reflection ray at all.
-    pub fn traces(self) -> bool {
-        self.traced_roughness > 0.0 && self.ray_block > 0
-    }
-}
-
-impl Default for SpecularTier {
-    fn default() -> Self {
-        Self::FLOOR
     }
 }
 
@@ -78,65 +54,51 @@ mod tests {
         }
     }
 
-    fn mid() -> machine::Profile {
-        machine::Profile {
-            threads: 8,
-            memory: 16 * machine::GIB,
-            video_memory: None,
-            ray_queries: true,
-        }
-    }
-
     #[test]
-    fn the_floor_traces_no_rays_and_the_ceiling_traces_the_smooth_half_at_every_pixel() {
+    fn the_low_end_and_the_compute_tracer_get_the_floor() {
         assert_eq!(SpecularTier::default(), SpecularTier::FLOOR);
-        assert!(!SpecularTier::FLOOR.traces());
-        const {
-            assert!(SpecularTier::CEILING.traced_roughness > 0.0);
-            assert!(SpecularTier::FLOOR.traced_roughness == 0.0);
-            assert!(SpecularTier::CEILING.ray_block == 1);
-        }
-    }
-
-    #[test]
-    fn the_tier_follows_the_machine_class_like_the_clouds_and_water() {
-        assert_eq!(
-            SpecularTier::for_machine(&machine::Profile::LOW_END, true),
-            SpecularTier::FLOOR
-        );
-        assert_eq!(
-            SpecularTier::for_machine(&big().limited_to(machine::Profile::LOW_END), true),
-            SpecularTier::FLOOR
-        );
-        assert_eq!(
-            SpecularTier::for_machine(
-                &machine::Profile {
+        for (profile, hardware) in [
+            (machine::Profile::LOW_END, true),
+            (big().limited_to(machine::Profile::LOW_END), true),
+            (big(), false),
+            (
+                machine::Profile {
                     ray_queries: false,
                     ..big()
                 },
-                true
+                true,
             ),
-            SpecularTier::FLOOR
-        );
-        assert_eq!(
-            SpecularTier::for_machine(&big(), false),
-            SpecularTier::FLOOR
-        );
-        assert_eq!(SpecularTier::for_machine(&mid(), true), SpecularTier::MID);
-        assert_eq!(
-            SpecularTier::for_machine(&big(), true),
-            SpecularTier::CEILING
-        );
-        // The floor and ceiling follow the clouds' class at both ends.
-        for (profile, rq) in [
-            (&machine::Profile::LOW_END, true),
-            (&big(), false),
-            (&big(), true),
+            (
+                machine::Profile {
+                    video_memory: Some(MIRROR_VIDEO_MEMORY - 1),
+                    ..big()
+                },
+                true,
+            ),
         ] {
             assert_eq!(
-                SpecularTier::for_machine(profile, rq) == SpecularTier::CEILING,
-                crate::CloudTier::for_machine(profile, rq) == crate::CloudTier::CEILING
+                SpecularTier::for_machine(&profile, hardware),
+                SpecularTier::FLOOR,
+                "{profile:?}, hardware {hardware}"
             );
+        }
+    }
+
+    #[test]
+    fn a_hardware_backend_with_the_video_memory_gets_the_ceiling_whatever_the_processor() {
+        for video_memory in [None, Some(MIRROR_VIDEO_MEMORY), Some(24 * machine::GIB)] {
+            for threads in [4, 64] {
+                let profile = machine::Profile {
+                    video_memory,
+                    threads,
+                    ..big()
+                };
+                assert_eq!(
+                    SpecularTier::for_machine(&profile, true),
+                    SpecularTier::CEILING,
+                    "{profile:?}"
+                );
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 # Water is a look both views share
 
-Status: accepted, 2026-12-10 (#363, the owner's decisions of that day, and the owner's answers to the review of its PR the same day).
+Status: accepted, 2026-12-10 (#363, the owner's decisions of that day, and the owner's answers to the review of its PR the same day). Amended 2026-12-22 ([ADR 0017](0017-real-light-and-a-grade-for-the-mood.md)): the Sky row's non-physical tint, named below as the precedent for the Water row, is retired. Water's shared look stands on its own, and the sun's glint goes to its real strength.
 
 Water stays static Voxels of Material 27. Only its look moves, and both views draw that look from the same data and the same functions. Four changes to the renderer's contract carry it (the first four below), and the falls' mist follows the clouds' path (the fifth). The spec is `docs/water.md`.
 

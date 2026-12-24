@@ -35,7 +35,7 @@ fn world() -> &'static World {
     static WORLD: OnceLock<World> = OnceLock::new();
     WORLD.get_or_init(|| {
         let planet = Planet::new(WorldMap::for_tests(SEED));
-        let ground = planet.spawn(100);
+        let ground = planet.spawn();
         let guard = planet.guard(GUARD);
         World {
             planet,

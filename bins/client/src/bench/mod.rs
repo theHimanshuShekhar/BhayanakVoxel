@@ -22,6 +22,7 @@ mod ground;
 #[cfg(test)]
 mod landscape;
 pub(crate) mod lookdev;
+mod memory;
 pub(crate) mod path;
 mod process;
 pub(crate) mod realtime;
@@ -135,13 +136,18 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
-        Ok(Parsed::Run(args)) => match run(&args) {
-            Ok(code) => ExitCode::from(code),
-            Err(err) => {
-                eprintln!("bench failed: {err}");
-                ExitCode::FAILURE
+        Ok(Parsed::Run(args)) => {
+            if let Some(reach) = args.gi_reach {
+                render::set_process_gi_reach(Some(reach));
             }
-        },
+            match run(&args) {
+                Ok(code) => ExitCode::from(code),
+                Err(err) => {
+                    eprintln!("bench failed: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Err(err) => {
             eprintln!("{err}\n\n{USAGE}");
             ExitCode::FAILURE
@@ -213,6 +219,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         output: (plan.width * 2, plan.height * 2),
     };
     let mut gpu = Offscreen::with_backend(resolution, &flight.scene, args.rt.main_backend())?;
+    let gi_reach = gpu.gi_reach();
     let choice = gpu.rt().clone();
     if let Some(why) = &choice.fallback {
         eprintln!(
@@ -321,8 +328,8 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         // look at the sky from heights above it, where the scene (the test Planet, or the patch) is
         // too small a thing at the origin to be in view, so every ray is a sky ray, which is the
         // pass's most work (a ray that hits ground is marched less far).
-        let sea_level = f64::from(planet_gen::world_map::WORLD_RADIUS);
-        gpu.set_ground_level(sea_level);
+        let sea_level = f64::from(crate::tool_planet().radius);
+        gpu.set_planet_radius(sea_level);
         match clouds::run(&mut gpu, sea_level, plan.patch, &cloud_budgets) {
             Ok(report) => Some(report),
             Err(e) => {
@@ -490,6 +497,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
             arch: std::env::consts::ARCH.to_string(),
             timers_supported,
             profile: realtime::ProfileReport::now(),
+            gi_reach: report::GiReachReport::of(gi_reach),
         },
         config: Config {
             width: plan.width,
@@ -698,7 +706,7 @@ fn prepare(gpu: &mut Offscreen, plan: &Plan, time_of_day: Option<f64>) {
     gpu.set_denoise(render::Denoise::Full);
     if !plan.patch {
         // The atmosphere measures the camera's height from the Planet's sea level.
-        gpu.set_ground_level(f64::from(planet_gen::world_map::WORLD_RADIUS));
+        gpu.set_planet_radius(f64::from(crate::tool_planet().radius));
     }
     gpu.set_keep_history(true);
     // `--time-of-day`: the flight is lit by the world clock's sky at that time, stopped there.
@@ -853,13 +861,14 @@ fn run_streaming(
     let mut gpu = Offscreen::with_resolution(resolution, streamer.scene())?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
-    gpu.set_ground_level(f64::from(planet_gen::world_map::TEST_RADIUS));
-    streamer.set_buffer_limit(gpu.buffer_limit_words());
+    gpu.set_planet_radius(f64::from(planet_gen::world_map::TEST_RADIUS));
+    streamer.set_scene_paging(gpu.scene_paging());
     // A frame is drawn every frame in a measurement, and every tenth in a smoke test, where a
     // software driver takes long to draw one.
     let mut sink = stream::GpuSink::new(&mut gpu, if plan.patch { 10 } else { 1 });
-    let mut report = streamer.run(&mut sink)?;
+    let (mut report, memory) = streamer.run(&mut sink)?;
     report.timing = Some(sink.timing());
+    report.memory = Some(memory);
     Ok(report)
 }
 
@@ -1424,9 +1433,15 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             c.guard_complete_s,
             c.fill_s
         );
+        let seconds = |v: Option<f64>| v.map_or("never".to_string(), |s| format!("{s:.1} s"));
+        eprintln!(
+            "    far ring (1–5 km): within 1 level {}, within 2 levels {} after control",
+            seconds(c.far_ring_within_1_s),
+            seconds(c.far_ring_within_2_s)
+        );
         for p in run.paths.iter().chain([&run.unpaced_control]) {
             eprintln!(
-                "    {:<20} {:>5} frames: frame p99 {:>6.2} worst {:>7.2} ms, cpu p99 {:>6.2} worst {:>7.2} ms, soft misses {:.2} a frame, holes {} in {} looks ({:.0} ms, {:.0}% of the scene thread's busy time; the end look {:.0} ms), {} frames over the limit{}",
+                "    {:<20} {:>5} frames: frame p99 {:>6.2} worst {:>7.2} ms, cpu p99 {:>6.2} worst {:>7.2} ms, soft misses {:.2} a frame, holes {} at {} publishes ({} with a hole, {:.4} a publish), {} frames over the limit{}",
                 p.name,
                 p.frames,
                 p.frame_time.p99_ms,
@@ -1435,10 +1450,9 @@ fn print_real_time(r: &realtime::RealTimeReport) {
                 p.frame_cpu.worst_ms,
                 p.soft_misses_per_frame,
                 p.holes,
-                p.hole_looks,
-                p.scene_thread.hole_scan_ms,
-                p.scene_thread.hole_scan_share * 100.0,
-                p.end_look_ms,
+                p.publishes,
+                p.hole_publishes,
+                p.holes_per_publish,
                 p.frames_over_limit,
                 p.settle.map_or(String::new(), |s| format!(
                     ", settled after {:.1} s{}",
@@ -1450,6 +1464,12 @@ fn print_real_time(r: &realtime::RealTimeReport) {
                     }
                 ))
             );
+            if p.publishes == 0 {
+                eprintln!(
+                    "      WARNING: {} published 0 times: if its camera moved, the scene thread is wedged",
+                    p.name
+                );
+            }
             // What the mean frame is made of, and the GPU's own time of each pass (means).
             let m = &p.frame_parts;
             eprintln!(
@@ -1517,7 +1537,7 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             if p.frames_over_limit > 0 {
                 for f in p.slowest.iter().take(3) {
                     eprintln!(
-                        "        frame {:>5} at {:>8.0} ms: {:>6.2} ms = recentre {:.2} + update {:.2} ({} writes, {} {} B) + encode {:.2} + submit {:.2} + GPU wait {:.2} + other {:.2}; camera before {:.2}, memory after {:.2}{}",
+                        "        frame {:>5} at {:>8.0} ms: {:>6.2} ms = recentre {:.2} + update {:.2} ({} writes, {} {} B) + encode {:.2} + submit {:.2} + GPU wait {:.2} + other {:.2}; camera before {:.2}, memory after {:.2}",
                         f.index,
                         f.at_ms,
                         f.time_ms,
@@ -1532,25 +1552,20 @@ fn print_real_time(r: &realtime::RealTimeReport) {
                         f.other_ms,
                         f.camera_ms,
                         f.after_ms,
-                        if f.hole_look {
-                            ", hole look running"
-                        } else {
-                            ""
-                        }
                     );
                 }
             }
         }
         let t = &run.scene_thread;
         eprintln!(
-            "    scene thread: follow {:.0}, reband {:.0}, pack {:.0}, upload {:.0}, eviction {:.0}, coarse {:.0}, hole looks {:.0} ms; scene used peak {:.0} MiB (reserved {:.0} MiB), store peak {} of {} bricks, resident peak {} MiB (whole process {} MiB); {} looks, {} holes in the run; {}",
+            "    scene thread: follow {:.0}, reband {:.0}, pack {:.0}, upload {:.0}, eviction {:.0}, coarse {:.0}, far ring {:.2} ms; scene used peak {:.0} MiB (reserved {:.0} MiB), store peak {} of {} bricks, resident peak {} MiB (whole process {} MiB, commit peak {} MiB); {} publishes ({} with a hole), {} holes in the run, end cross-check incremental {} / full {} ({:.0} ms); {}",
             t.follow_ms,
             t.reband_ms,
             t.pack_ms,
             t.upload_ms,
             t.evict_ms,
             t.coarse_ms,
-            t.hole_scan_ms,
+            t.far_ring_ms,
             run.memory.scene_used_peak_mib,
             run.memory.scene_reserved_mib,
             run.memory.store_peak_bricks,
@@ -1561,8 +1576,15 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             run.memory
                 .whole_process_peak_mib
                 .map_or("n/a".to_string(), |m| format!("{m:.0}")),
-            run.hole_looks,
+            run.memory
+                .whole_process_commit_peak_mib
+                .map_or("n/a".to_string(), |m| format!("{m:.0}")),
+            run.publishes,
+            run.hole_publishes,
             run.holes,
+            run.holes_cross_check.incremental,
+            run.holes_cross_check.full,
+            run.holes_cross_check.look_ms,
             run.edit_latency.map_or_else(
                 || format!("no Edit made ({})", run.edit_not_made.unwrap_or("?")),
                 |e| format!(
@@ -1589,6 +1611,7 @@ fn print_real_time(r: &realtime::RealTimeReport) {
         ("holes", g.holes),
         ("scene (MiB)", g.scene_mib),
         ("store (bricks)", g.store_bricks),
+        ("process RAM, low end (MiB)", g.process_ram_mib),
         ("soft-miss frames, flights", g.camera_soft_miss_frames),
         ("scene lag, flights (d0)", g.scene_lag_d0_max),
         ("spawn ring (s)", g.spawn_ring_s),
@@ -1608,6 +1631,16 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             }
         );
     }
+    if g.process_ram_target_mib.over() {
+        eprintln!(
+            "  warning: low-end process RAM peak {:.0} MiB is over the {:.0} MiB target (the gate is {:.0} MiB)",
+            g.process_ram_target_mib.worst, g.process_ram_target_mib.limit, g.process_ram_mib.limit
+        );
+    }
+    eprintln!(
+        "  publishes: fewest in a run {}, fewest in a path {}",
+        g.publishes_fewest_in_a_run, g.publishes_fewest_in_a_path
+    );
     if let Some(e) = &r.error {
         eprintln!(
             "  STOPPED in run {} at `{}`: {} (the runs above are those that finished)",
@@ -1646,9 +1679,10 @@ fn print_streaming(s: &stream::StreamReport) {
         );
     }
     eprintln!(
-        "  holes: {} in {} frames. Diverged bricks {}, store {} at the complete set and {} at the end (budget {}), an Edit shows after {} frames",
+        "  holes: {} in {} frames, {} disagreements between the incremental count and the full look. Diverged bricks {}, store {} at the complete set and {} at the end (budget {}), an Edit shows after {} frames",
         s.holes.total,
         s.holes.frames_with,
+        s.hole_count_disagreements,
         s.residency.diverged_bricks,
         s.residency.store_when_complete,
         s.residency.store_at_end,

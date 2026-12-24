@@ -3,7 +3,8 @@
 //!
 //! `cargo run --release -p planet-gen --example brick_throughput -- [SIZE] [SEED]`
 //!
-//! SIZE is the texels along a face of the world map (default 2048, the real Planet). The bricks
+//! SIZE is the texels along a face of the world map (default 4096, the real Planet; 256 or less
+//! is the 40 km test Planet of the tests). The bricks
 //! timed are those of a block around a spawn on gentle land, 512 Voxels across, from 528 Voxels
 //! (all the strata) below the spawn to 40 above; the interior is timed on a line of bricks from
 //! the centre out. The kinds are what `Brick::AIR` or `Brick::solid` or a
@@ -13,7 +14,27 @@ use std::time::{Duration, Instant};
 
 use brick_store::{BRICK_SIZE, Brick, BrickCoord};
 use planet_gen::planet::Planet;
-use planet_gen::world_map::WorldMap;
+use planet_gen::world_map::cache;
+use planet_gen::world_map::{TEST_RADIUS, WorldMap};
+
+/// This thread's CPU time so far (not stretched by other processes on a loaded machine).
+#[cfg(unix)]
+fn cpu_now() -> Duration {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `t` is a valid timespec.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+
+/// Elsewhere (Windows), wall time since the first call: run it on an idle machine.
+#[cfg(not(unix))]
+fn cpu_now() -> Duration {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
+}
 
 #[derive(Default)]
 struct Tally {
@@ -23,17 +44,32 @@ struct Tally {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let size = args.next().map_or(2048, |s| s.parse().expect("SIZE"));
+    let size = args.next().map_or(4096, |s| s.parse().expect("SIZE"));
     let seed = args
         .next()
         .map_or(0xB4A7_A9AC, |s| s.parse().expect("SEED"));
     let started = Instant::now();
-    let planet = Planet::new(WorldMap::generate(seed, size));
+    // From the cache when there is one (the 4096-texel map takes minutes to build).
+    let planet = if size <= 512 {
+        // The test Planet (40 km), as the tests of the client have it.
+        Planet::new(WorldMap::with_radius(seed, size, TEST_RADIUS))
+    } else {
+        Planet::new(
+            cache::load_or_build(
+                cache::default_dir().as_deref(),
+                seed,
+                size,
+                planet_gen::world_map::WORLD_RADIUS,
+                machine::threads(),
+            )
+            .map,
+        )
+    };
     println!(
         "world map of {size} texels generated in {:.1?}",
         started.elapsed()
     );
-    let spawn = planet.spawn(640);
+    let spawn = planet.spawn();
     let length = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
     println!(
         "spawn at {spawn:?}, {:.0} Voxels out",
@@ -70,9 +106,9 @@ fn main() {
     let mut interior = Tally::default();
     for r in line {
         let coord = BrickCoord(up.map(|u| (u * f64::from(r)).floor() as i32));
-        let t = Instant::now();
+        let t = cpu_now();
         std::hint::black_box(planet.brick(coord));
-        interior.time += t.elapsed();
+        interior.time += cpu_now() - t;
         interior.bricks += 1;
     }
     for (name, t) in tallies
@@ -91,9 +127,9 @@ fn main() {
 }
 
 fn time(planet: &Planet, coord: BrickCoord, tallies: &mut [(&str, Tally); 3]) {
-    let t = Instant::now();
+    let t = cpu_now();
     let brick: Brick = planet.brick(coord);
-    let elapsed = t.elapsed();
+    let elapsed = cpu_now() - t;
     let kind = if brick.is_air() {
         0
     } else if brick.is_uniform() {

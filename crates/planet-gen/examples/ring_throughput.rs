@@ -33,7 +33,7 @@ fn main() {
     let started = Instant::now();
     let planet = Planet::new(map);
     println!("the Planet (its caves) made in {:.1?}", started.elapsed());
-    let spawn = planet.spawn(reach);
+    let spawn = planet.spawn();
     println!(
         "spawn at {spawn:?}, {:.0} Voxels out",
         spawn.iter().map(|c| c * c).sum::<f64>().sqrt() - f64::from(planet.radius())

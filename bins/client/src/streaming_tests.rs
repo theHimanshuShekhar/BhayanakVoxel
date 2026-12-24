@@ -21,7 +21,7 @@ use planet_gen::world_map::WorldMap;
 use render::lod::{Bands, LEVELS};
 use render::reference::{Ray, trace};
 use render::scene::{Bound, REGION_WORDS, Rebuild};
-use render::{Camera, Mode, RingsFull, Scene, SceneUpdate, camera};
+use render::{Camera, Mode, RingsFull, Scene, ScenePaging, SceneUpdate, camera};
 use sim::Predictor;
 
 use crate::loader::{Arrival, Loader, hold_guard};
@@ -48,7 +48,11 @@ fn planet() -> &'static Planet {
 
 fn ground() -> [f64; 3] {
     static GROUND: OnceLock<[f64; 3]> = OnceLock::new();
-    *GROUND.get_or_init(|| planet().spawn(100))
+    *GROUND.get_or_init(|| planet().spawn())
+}
+
+fn spawn_facing() -> [f64; 3] {
+    planet().spawn_facing()
 }
 
 fn bands() -> Bands {
@@ -81,7 +85,7 @@ enum Run {
 /// The world right after the spawn, with a loader that runs as `run` says.
 fn spawned_world(run: Run) -> (World, ServerEnd, Camera) {
     let store = spawned_store();
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let (world, server) = streamed(store, scene, camera.position, run);
     (world, server, camera)
@@ -285,7 +289,7 @@ fn a_scene_that_followed_the_camera_in_steps_that_changed_nothing_says_so_once_t
 #[test]
 fn a_brick_the_camera_has_left_has_its_children_dropped_not_generated() {
     let store = spawned_store();
-    let camera = crate::spawn_camera(ground()).position;
+    let camera = crate::spawn_camera(ground(), spawn_facing()).position;
     let mut loader = Loader::stepped(store.source().unwrap(), camera, bands());
     // A brick of level 5 is split within 64 * 32 = 2048 Voxels; this one is 100 times that away.
     let far = (5, brick_store::BrickCoord([5000, 0, 0]));
@@ -518,15 +522,23 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 15 (the stand's levels 1 to 3 are 1512, 1587 and 1566 and the walk's level 3 is 1538 with the bounds of the lattice box and the expansion, 1513, 1588, 1568 and 1539 before them: the region's extent is from the bounds of the ring's heights, which are tighter, and the Voxels of every non-uniform brick are the same, #295; the gradient octaves and the ridged layer of #295, which move the counts of levels 0 to 9 and leave those from level 10 up; before it generator 14's blended Biomes, #294; of generator 13: the climate and the Biome table of #293 change most levels, and the Spawn is another, clear of water now (its Spawn's counts moved again with it); before it, generator 11's rivers and lakes of #292 change one brick of the stand at level 6, 1636 to 1635, where the coarse tint and the carved gorge move a Voxel's solidity or a bound; the walk's levels 5 and 6, 1574 and 1613, are 1573 and 1612; that was the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
+    // The counts are those of the test Planet's ground of generator 26 (the terrain wave, #417: the
+    // 4096² map, the Provinces, hardness and the one shared warp move every level's count); before
+    // it generator 24 (#296's Spawn, the temperate
+    // valley with a range in sight, on the #389 river ground; the Spawn moved, so level 9's count
+    // is 1599 instead of 1598); before
+    // that of generator 15 (the stand's levels 1 to 3 were 1512, 1587 and 1566 and the walk's
+    // level 3 was 1538 with the bounds of the lattice box and the expansion, 1513, 1588, 1568 and
+    // 1539 before them: the region's extent is from the bounds of the ring's heights, which are
+    // tighter, and the Voxels of every non-uniform brick are the same, #295; the gradient octaves and the ridged layer of #295, which move the counts of levels 0 to 9 and leave those from level 10 up; before it generator 14's blended Biomes, #294; of generator 13: the climate and the Biome table of #293 change most levels, and the Spawn is another, clear of water now (its Spawn's counts moved again with it); before it, generator 11's rivers and lakes of #292 change one brick of the stand at level 6, 1636 to 1635, where the coarse tint and the carved gorge move a Voxel's solidity or a bound; the walk's levels 5 and 6, 1574 and 1613, are 1573 and 1612; that was the eroded ground, #291, eroded coarse to fine; of generator 9 before it, the plates and splines of #290: the
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1357, 1512, 1587, 1566, 1572, 1532, 1540, 1570, 1552, 1554, 1670, 1568, 1521, 1545, 417, 0,
+        1424, 1644, 1655, 1658, 1661, 1634, 1713, 1656, 1690, 1732, 2014, 1616, 1611, 1561, 418, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1881, 1547, 1492, 1538, 1545, 1575, 1607, 1576, 1549, 1554, 1670, 1568, 1521, 1545, 417, 0,
+        1915, 1579, 1559, 1563, 1629, 1665, 1730, 1655, 1687, 1732, 2014, 1616, 1611, 1561, 418, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -555,8 +567,10 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     }
     fill(&mut world, camera.position);
     let walking = drawn_by_level(&world);
-    assert_eq!(standing, STANDING);
-    assert_eq!(walking, WALKING);
+    assert!(
+        standing == STANDING && walking == WALKING,
+        "standing {standing:?} (golden {STANDING:?}), walking {walking:?} (golden {WALKING:?})"
+    );
 }
 
 #[test]
@@ -725,6 +739,7 @@ impl Tables {
                 room
             );
         }
+        eprintln!("the scene made again, in frames: {:?}", self.rebuilt);
     }
 
     /// Fails if a table grew since the first frame, or the scene was rebuilt for any reason but a
@@ -884,22 +899,25 @@ fn travel(
 
 /// A line on the host store and the process's resident memory, for the full-size test.
 fn memory(world: &World, when: &str) -> String {
-    let rss_mib = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix("VmRSS:").map(str::to_owned))
-        })
-        .and_then(|line| line.split_whitespace().next()?.parse::<f64>().ok())
-        .map_or(f64::NAN, |kib| kib / 1024.0);
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mib = |key: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .and_then(|line| line.split_whitespace().next()?.parse::<f64>().ok())
+            .map_or(f64::NAN, |kib| kib / 1024.0)
+    };
+    // The peaks: of what was in memory, and of what was mapped (with what a table's growth
+    // held twice over).
+    let (rss_mib, hwm_mib, peak_mib) = (mib("VmRSS:"), mib("VmHWM:"), mib("VmPeak:"));
     let store = world.store();
     let bricks: usize = (0..store.level_count())
         .map(|l| store.level(l).map_or(0, |l| l.len()))
         .sum();
     format!(
         "memory {when}: store {bricks} bricks held, {} counted against the budget, {} evicted, {} \
-         edited; scene {:.0} MiB used; process resident {rss_mib:.0} MiB",
+         edited; scene {:.0} MiB used; process resident {rss_mib:.0} MiB, at most {hwm_mib:.0} MiB \
+         (mapped {peak_mib:.0} MiB)",
         store.streamed_len(),
         store.evicted_len(),
         store.diverged_len(),
@@ -1097,6 +1115,7 @@ fn the_full_size_planet_streams_in_and_walking_over_it_does_not_stall() {
         walk_updates.stream.summary().unwrap()
     );
     eprintln!("{}", walk_updates.report(5.0 * VOXELS_PER_METRE / 60.0));
+    eprintln!("{}", memory(&world, "after the walk"));
     tables.report();
     // The reservations hold over the fill and the walk: no table grew and nothing was packed again.
     tables.assert_none_grew();
@@ -2084,7 +2103,7 @@ fn the_ghost_stays_up_while_the_aim_sweeps_and_is_for_the_aim_when_it_rests() {
 fn budgeted_world(run: Run, budget: brick_store::Budget) -> (World, ServerEnd, Camera) {
     let mut store = spawned_store();
     store.set_budget(budget);
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let (world, server) = streamed(store, scene, camera.position, run);
     (world, server, camera)
@@ -2253,7 +2272,7 @@ fn margined_world_under(
     if let Some(budget) = budget {
         store.set_budget(budget);
     }
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let mut scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     if capped {
         scene.set_horizon(&store, crate::horizon(planet())).unwrap();
@@ -2340,6 +2359,97 @@ fn flying_with_margins_evicts_the_trail_and_keeps_the_margin_the_camera_is_in() 
 }
 
 #[test]
+fn a_hole_made_and_filled_between_two_sampled_looks_is_counted_at_the_publish() {
+    // The real-time bench's sampled look is every 5 s and at the end of a path: a hole that opens
+    // and fills between two looks is missed by it. The scene's own count is at every publish.
+    let (mut world, _server, camera) = spawned_world(Run::Stepped);
+    world.count_soft_misses();
+    world.measure_scene_thread();
+    fill(&mut world, camera.position);
+    stream(&mut world, camera.position);
+    let (level, coord) = world
+        .worker()
+        .split_near_for_test(camera.position)
+        .expect("the spawn's scene splits a brick");
+    let scans = world.stats().work.hole_scans;
+    let found = world.stats().work.holes_found;
+    assert_eq!(world.stats().holes, 0);
+    // Make a hole: the children of a split brick are gone from the store, as eviction would leave
+    // them if it took what the scene draws.
+    assert!(
+        world.worker().evict_children_for_test(level, coord),
+        "eviction took the children of the split brick ({level}, {coord:?})"
+    );
+    stream(&mut world, camera.position);
+    assert_eq!(
+        world.stats().work.hole_scans,
+        scans,
+        "no sampled look was due"
+    );
+    assert_eq!(
+        world.stats().work.holes_found,
+        found,
+        "the sampled look did not see it"
+    );
+    assert_eq!(world.stats().holes, 1, "the publish counted the hole");
+    // Fill it before the next sampled look: its children are resident again.
+    world
+        .worker()
+        .arrive_children_for_test(level, coord)
+        .unwrap();
+    stream(&mut world, camera.position);
+    assert_eq!(
+        world.stats().holes,
+        0,
+        "the publish counted the hole filled"
+    );
+    assert_eq!(
+        world.stats().work.hole_scans,
+        scans,
+        "still no sampled look"
+    );
+}
+
+#[test]
+fn the_incremental_hole_count_and_publish_counts_are_the_same_at_1_4_and_all_threads() {
+    // A stepped run's counts are a function of its steps, whatever threads the machine gives the
+    // selection and the guard (ADR 0003): the per-publish hole check is part of that.
+    let all = machine::threads();
+    let run = || {
+        let (mut world, _server, camera) = spawned_world(Run::Stepped);
+        world.count_soft_misses();
+        world.measure_scene_thread();
+        fill(&mut world, camera.position);
+        let (ahead, _) = tangents(camera.horizon_up);
+        let mut at = camera.position;
+        let mut seen = Vec::new();
+        for _ in 0..30 {
+            at = std::array::from_fn(|a| at[a] + ahead[a] * 2.0 * VOXELS_PER_METRE);
+            stream(&mut world, at);
+            pace(&world, FRAME);
+            let work = world.stats().work;
+            seen.push((
+                world.stats().holes,
+                work.publishes,
+                work.hole_publishes,
+                work.holes_at_publish,
+            ));
+        }
+        seen
+    };
+    let first = machine::with_cores(1, run);
+    for cores in [4, all] {
+        assert_eq!(machine::with_cores(cores, run), first, "{cores} threads");
+    }
+    assert!(
+        first
+            .last()
+            .is_some_and(|&(_, publishes, _, _)| publishes > 0),
+        "the run published"
+    );
+}
+
+#[test]
 fn a_look_now_counts_the_soft_misses_and_looks_for_holes_whatever_the_clock_says() {
     // The look for holes is due every 5 s of the world's clock, which steps do not move by that
     // much: only a look that is asked for happens.
@@ -2370,6 +2480,90 @@ fn a_look_now_counts_the_soft_misses_and_looks_for_holes_whatever_the_clock_says
     stream(&mut world, moved);
     assert_eq!(world.stats().work.hole_scans, looks + 1);
     assert_eq!(world.stats().work.holes_found, 0);
+}
+
+/// The count of the soft misses looks at every brick that waits, so it is spaced by what it takes,
+/// and the bench still reads the full scan where it relies on it: after a look that is asked for,
+/// and once nothing waits, over a stream of requests and arrivals with a camera that flies and
+/// stops. In between, it is the last count.
+#[test]
+fn a_spaced_count_of_the_soft_misses_is_the_full_scan_wherever_it_is_relied_on() {
+    let (mut world, _server, camera) = spawned_world(Run::Stepped);
+    world.count_soft_misses();
+    // A count of 40 ms of the thread's clock is not made again for 800 ms, or 48 frames.
+    world.worker().slow_counts(Duration::from_millis(40));
+    let (ahead, _) = tangents(camera.horizon_up);
+    let mut patience = Patience::new(Duration::from_secs(180));
+    let (mut stale, mut looks, mut empty) = (0, 0, 0);
+    for frame in 0.. {
+        let along = f64::from(frame.min(120)) * 0.05 * D0;
+        let to = over_the_ground(
+            &world.store(),
+            std::array::from_fn(|a| camera.position[a] + ahead[a] * along),
+        );
+        stream(&mut world, to);
+        let (_, full) = world.worker().counted();
+        stale += usize::from(world.stats().soft_misses_by_level != full);
+        if world.waiting() == 0 {
+            empty += 1;
+            assert_eq!(world.stats().soft_misses, 0, "frame {frame}: nothing waits");
+        }
+        if frame % 17 == 5 {
+            // Loading is held so that nothing arrives after the look, in the same round.
+            world.pause_loading(true);
+            world.look_now(false).unwrap();
+            let (_, full) = world.worker().counted();
+            assert_eq!(world.stats().soft_misses_by_level, full, "frame {frame}");
+            assert_eq!(world.stats().soft_misses, full.iter().sum::<usize>());
+            looks += usize::from(world.stats().soft_misses > 0);
+            world.pause_loading(false);
+        }
+        if frame > 120 && idle(&world) {
+            break;
+        }
+        patience.wait(&world, || "the resident set does not fill".into());
+    }
+    assert!(
+        stale > 0,
+        "the count is spaced: it is not the scan at every frame"
+    );
+    assert!(looks > 0 && empty > 0, "{looks} {empty}");
+}
+
+/// However long a count takes, the thread spends one part in twenty of its time on it at the most:
+/// counted in counts of a given length, against the time that the clock has gone on.
+#[test]
+fn counting_the_soft_misses_takes_a_twentieth_of_the_time_at_the_most() {
+    const COUNT: Duration = Duration::from_millis(40);
+    let (mut world, _server, camera) = spawned_world(Run::Stepped);
+    world.count_soft_misses();
+    world.worker().slow_counts(COUNT);
+    // Loading is held, so that the loader cannot keep up with the camera and end the waiting: a
+    // count that is due because nothing waits is not one that is spaced.
+    world.pause_loading(true);
+    let (ahead, _) = tangents(camera.horizon_up);
+    let frames = 300;
+    for frame in 0..frames {
+        let along = f64::from(frame) * 0.05 * D0;
+        let to = over_the_ground(
+            &world.store(),
+            std::array::from_fn(|a| camera.position[a] + ahead[a] * along),
+        );
+        stream(&mut world, to);
+        assert!(
+            world.waiting() > 0,
+            "frame {frame}: a count has bricks to look at"
+        );
+        pace(&world, FRAME);
+    }
+    let (counts, _) = world.worker().counted();
+    let time = FRAME * frames + COUNT * u32::try_from(counts).unwrap();
+    assert!(counts > 2, "the counting goes on: {counts}");
+    // The first may be made at once.
+    assert!(
+        COUNT * u32::try_from(counts - 1).unwrap() * 20 <= time,
+        "{counts} counts in {time:?}"
+    );
 }
 
 /// The look for holes that is only due (every 5 s of the world's clock) is not made while the
@@ -2584,6 +2778,125 @@ fn coarsening_stands_while_what_is_wanted_does_not_fit_and_is_taken_back_when_it
     world.sync().unwrap();
     assert_eq!(world.stats().coarsening, 0);
     assert!(!world.store().over_limit());
+}
+
+/// A device whose scene cap is below the complete resident set lowers the LOD bands instead of
+/// returning a size error (#438): the farthest bands are coarsened, the scene stays within the
+/// cap, and there are no holes.
+#[test]
+fn a_device_scene_cap_coarsens_the_farthest_bands_instead_of_a_size_error() {
+    let (mut full, _s, camera) = margined_world(Run::Stepped, None);
+    fill(&mut full, camera.position);
+    full.sync().unwrap();
+    let complete_words = (full.used_bytes() / 4) as usize;
+    let drawn: usize = (0..LEVELS).map(|l| full.level_bricks(l)).sum();
+    drop(full);
+    let budget_words = complete_words * 80 / 100;
+    let paging = ScenePaging {
+        page_words: 1 << 25,
+        page_shift: 25,
+        pages: 4,
+        single_buffer_words: complete_words,
+        bricks_words: complete_words,
+        budget_words,
+    };
+    let (mut world, _server, camera) = margined_world(Run::Stepped, None);
+    world.set_scene_paging(paging);
+    world.count_holes();
+    let mut patience = Patience::new(Duration::from_secs(240));
+    loop {
+        stream(&mut world, camera.position);
+        world.sync().unwrap();
+        if idle(&world) && world.stats().coarsening > 0 && world.stats().soft_misses == 0 {
+            break;
+        }
+        patience.wait(&world, || {
+            format!(
+                "does not coarsen at the device cap: {} words of {budget_words}, coarsening {}",
+                world.used_bytes() / 4,
+                world.stats().coarsening
+            )
+        });
+    }
+    let now: usize = (0..LEVELS).map(|l| world.level_bricks(l)).sum();
+    assert!(world.stats().coarsening > 0);
+    assert!(now < drawn, "the scene is coarser: {now} of {drawn}");
+    assert!(
+        (world.used_bytes() / 4) as usize <= budget_words,
+        "the scene stayed within its device cap: {} words of {budget_words}",
+        world.used_bytes() / 4
+    );
+    assert_eq!(world.stats().work.holes_found, 0, "holes at the device cap");
+    world.look_now(true).unwrap();
+    assert_eq!(world.stats().work.holes_found, 0, "holes at the cap's look");
+    let down = ray_through(
+        camera.position,
+        std::array::from_fn(|a| camera.position[a] - camera.horizon_up[a]),
+    );
+    let hit = trace(world.scene(), &down).expect("ground under the camera");
+    assert_eq!(world.scene().level_at(hit.voxel), Some(0));
+}
+
+/// A scene whose bricks grow into the limit of the pages' address space recovers by making the
+/// scene again with coarser bands until it fits, instead of failing with a buffer-size error
+/// (#438). The scene budget is above the scene's size, so the device cap of the previous test is
+/// not what coarsens it: the `BufferLimit` is.
+#[test]
+fn a_buffer_limit_recovers_by_coarsening_and_keeps_the_pages_inside_their_limit() {
+    let (mut full, _s, camera) = margined_world(Run::Stepped, None);
+    fill(&mut full, camera.position);
+    full.sync().unwrap();
+    let complete_words = (full.used_bytes() / 4) as usize;
+    let drawn: usize = (0..LEVELS).map(|l| full.level_bricks(l)).sum();
+    drop(full);
+    let bricks_words = complete_words * 60 / 100;
+    let paging = ScenePaging {
+        page_words: 1 << 25,
+        page_shift: 25,
+        pages: 4,
+        single_buffer_words: complete_words * 2,
+        bricks_words,
+        budget_words: complete_words * 2,
+    };
+    let (mut world, _server, camera) = margined_world(Run::Stepped, None);
+    world.set_scene_paging(paging);
+    world.count_holes();
+    let mut patience = Patience::new(Duration::from_secs(240));
+    loop {
+        stream(&mut world, camera.position);
+        world.sync().unwrap();
+        if idle(&world) && world.stats().coarsening > 0 {
+            break;
+        }
+        patience.wait(&world, || {
+            format!(
+                "does not recover at the bricks limit: {} bricks words of {bricks_words}, \
+                 coarsening {}",
+                world.scene().bricks.len(),
+                world.stats().coarsening
+            )
+        });
+    }
+    let now: usize = (0..LEVELS).map(|l| world.level_bricks(l)).sum();
+    assert!(world.stats().coarsening > 0);
+    assert!(now < drawn, "the scene is coarser: {now} of {drawn}");
+    assert!(
+        world.scene().bricks.len() <= bricks_words,
+        "the recovered scene is inside the pages' limit: {} of {bricks_words}",
+        world.scene().bricks.len()
+    );
+    world.look_now(true).unwrap();
+    assert_eq!(
+        world.stats().work.holes_found,
+        0,
+        "holes after the recovery"
+    );
+    let down = ray_through(
+        camera.position,
+        std::array::from_fn(|a| camera.position[a] - camera.horizon_up[a]),
+    );
+    let hit = trace(world.scene(), &down).expect("ground under the camera");
+    assert_eq!(world.scene().level_at(hit.voxel), Some(0));
 }
 
 /// The steps of coarsening are held back while the view is Still, like following the camera (#217):
@@ -3986,15 +4299,21 @@ fn most_listed(flown: &Flown) -> (u64, u32) {
 /// A flight over ground that is still loading, held to a budget of one batch of arrivals.
 ///
 /// **What it can catch:** the throttle in `stream()` (between batches) taken out or loosened, and
-/// the follow steps not being cut to the budget (`Engine::next_place`). The unthrottled flight's
-/// worst update is 794 560 bytes in 67 copies and its largest follow step 616 760 bytes (generator
-/// 15); the throttled flight's follow steps are held to the budget, and its worst update to under
-/// two fifths of the unthrottled worst in bytes (it is 266 412, a third and a little over, at generator 15,
-/// and was under a third at 14: the brick set decides how far the unthrottled worst is above the
-/// one batch the budget is) and under half in copies, in messages that name the
-/// throttled flight. A partly broken throttle that lets through fewer and smaller operations than
-/// the unthrottled flight, and stays under both margins, is not caught by this test, and then
-/// nothing in it says it is wrong.
+/// the follow steps not being cut to the budget (`Engine::next_place`). On the current ground the
+/// unthrottled flight's worst update is 699 612 bytes in 65 copies and its largest follow step
+/// 543 948 bytes; the throttled flight's follow steps are held to the budget (212 472 bytes in 28
+/// copies), and its worst update is 243 376 bytes in 27 copies (1.145 times the budget: the budget
+/// and the crossing/first operation the design allows), under two fifths of the unthrottled worst
+/// in bytes and under half in copies, in messages that name the throttled flight. The bound was a
+/// third at a9f182a (241 332 in 28 against 807 720 in 65, old main terrain, ratio 0.299); on main
+/// with the current terrain and nearest-first order it is 211 396 in 27 against 669 012 in 62
+/// (0.316). Merging main's #415/#416 terrain with #430's order (6007638) gives 243 376 in 27
+/// against 699 612 in 65 (0.348), and #442/#446 in c25b44b leave those numbers unchanged: the
+/// brick set of the moved Spawn (generator 24) decides the batches and how far the unthrottled
+/// worst is above the one batch the budget is, not a larger throttle excess (and the two-fifths
+/// bound is the one this test used for generator 15's 266 412 against 794 560). A partly broken
+/// throttle that lets through fewer and smaller operations than the unthrottled flight, and stays
+/// under both margins, is not caught by this test, and then nothing in it says it is wrong.
 ///
 /// **What it cannot catch:** the throttle in `follow()` (the flight's numbers are the same without
 /// it: `stream` stops before the outbox is over the budget when `follow` looks; see
@@ -4050,7 +4369,7 @@ fn a_flight_over_ground_that_is_still_loading_has_follow_steps_within_the_budget
     );
     // And well under the unthrottled flight's worst update, in bytes and in copies.
     assert!(
-        bytes * 3 < control_bytes && writes * 2 < control_writes,
+        bytes * 5 < control_bytes * 2 && writes * 2 < control_writes,
         "the throttled flight's worst update ({bytes} bytes, {writes} copies) is not well under \
          the unthrottled flight's ({control_bytes} bytes, {control_writes} copies)"
     );
@@ -5694,7 +6013,7 @@ const GUARD_MARGIN: f64 = (1u64 << GUARD_FIRST) as f64;
 fn guard_in_part(now: &[BrickCoord], later: &[BrickCoord]) -> (World, Camera) {
     let mut store = planet().crust_around(ground(), RING, GUARD_LEVELS - 1);
     crate::loader::hold_guard_cells(&mut store, planet(), GUARD_FIRST, now, later);
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let source = store.source().unwrap();
     let mut loader = Loader::stepped(source, camera.position, bands());
@@ -5825,7 +6144,7 @@ fn rays_that_see_sky(scene: &Scene, rays: &[Ray]) -> Vec<usize> {
 /// Without the visible cells held the same rays do see sky, so the test would notice.
 #[test]
 fn nothing_seen_from_the_spawn_is_sky_at_any_frame_while_the_rest_of_the_guard_is_made() {
-    let camera = crate::spawn_camera(ground());
+    let camera = crate::spawn_camera(ground(), spawn_facing());
     let (now, later) = crate::loader::plan_guard(
         planet(),
         GUARD_LEVELS,
@@ -5888,7 +6207,11 @@ fn nothing_seen_from_the_spawn_is_sky_at_any_frame_while_the_rest_of_the_guard_i
         at_control.len(),
         rays.len()
     );
-    assert_eq!(world.scene().holes(&world.store()), 0, "at control: a hole");
+    assert_eq!(
+        world.scene().look_for_holes(&world.store()),
+        0,
+        "at control: a hole"
+    );
     let looks = world.stats().work.hole_scans;
     let mut patience = Patience::new(Duration::from_secs(60));
     let mut frames = 0;
@@ -5986,7 +6309,14 @@ fn water_planet(place: Place, metres: f64) -> (Planet, [f64; 3]) {
         .find(|&(f, i, j)| {
             let t = map.texel(f, i, j);
             match place {
-                Place::Lake => t.lake != NO_LAKE && t.elevation >= 0,
+                // A lake whose bed is 8 m or more under the water (32 units of 25 cm): at 2 m the
+                // floor's reach stops short of it and at 8 m the ceiling's does not, so the two
+                // sets differ.
+                Place::Lake => {
+                    t.lake != NO_LAKE
+                        && t.elevation >= 0
+                        && i32::from(t.lake) - i32::from(t.elevation) >= 32
+                }
                 Place::River => t.drainage >= 112 && t.receiver != NO_RECEIVER && t.elevation >= 0,
                 Place::Sea => (-60..-6).contains(&t.elevation),
             }
@@ -6037,7 +6367,7 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
     let (planet, ground) = water_planet(place, metres);
     let mut store = planet.crust_around(ground, RING, LEVELS - 1);
     hold_guard(&mut store, &planet, GUARD_FIRST);
-    let camera = crate::spawn_camera(ground);
+    let camera = crate::spawn_camera(ground, spawn_facing());
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let (mut world, _server) = streamed(store, scene, camera.position, run);
     fill(&mut world, camera.position);
@@ -6048,15 +6378,21 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 
 /// What the stepped run draws at `place` at the floor and at the ceiling, pinned: a change of one
 /// of these is a change of what is made and drawn beside water, and is made on purpose (with the
-/// stepped streaming golden, `docs/agents/benchmarking.md`).
+/// stepped streaming golden, `docs/agents/benchmarking.md`). Remade for generator 21 (#389, #334):
+/// the river ground and its junctions changed the river sets; the lake and sea sets did not move.
+/// Remade on the merge of #416 and #382 (generator 23): the edge water bricks moved the river
+/// sets again; the lake and sea sets did not move.
+/// Remade for the terrain wave (#417, generator 26: the 4096² map, the Provinces and the one shared
+/// warp move the whole ground, so every set moved); the lake is one with a bed at least 8 m under
+/// the water, so its sets at 2 m and at 8 m differ.
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
-        (Place::Lake, 2) => 7075153703874230130,
-        (Place::Lake, 8) => 4783677602981163989,
-        (Place::River, 2) => 13342142780175503732,
-        (Place::River, 8) => 17309035076208726189,
-        (Place::Sea, 2) => 379501700557840531,
-        (Place::Sea, 8) => 1509142930769432675,
+        (Place::Lake, 2) => 10210906656724169840,
+        (Place::Lake, 8) => 15912132478664410586,
+        (Place::River, 2) => 5860489552572900288,
+        (Place::River, 8) => 6372712706165215808,
+        (Place::Sea, 2) => 8050410650414317058,
+        (Place::Sea, 8) => 17921605407475175023,
         _ => unreachable!("{place:?} {metres}"),
     }
 }
@@ -6066,6 +6402,7 @@ fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
 /// machine's: [`machine::with_cores`]), and the ceiling draws more than the floor.
 fn the_drawn_set_at(place: Place) {
     let mut totals = Vec::new();
+    let mut mismatches = Vec::new();
     for metres in [2.0, 8.0] {
         let mut first = None;
         for cores in [1, 4, machine::threads()] {
@@ -6074,13 +6411,16 @@ fn the_drawn_set_at(place: Place) {
             assert_eq!(&run, first, "{place:?} {metres} m, {cores} threads");
         }
         let (hash, drawn, _) = first.unwrap();
-        assert_eq!(
-            hash,
-            pinned_drawn_hash(place, metres),
-            "{place:?} {metres} m: pinned (drawn {drawn:?})"
-        );
+        // Both tiers are read before the first mismatch is raised, so a re-pin takes one run.
+        if hash != pinned_drawn_hash(place, metres) {
+            mismatches.push(format!(
+                "{place:?} {metres} m: pinned {}, drawn {hash} ({drawn:?})",
+                pinned_drawn_hash(place, metres)
+            ));
+        }
         totals.push(drawn.iter().sum::<usize>());
     }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
     assert!(totals[0] <= totals[1], "{place:?}: {totals:?}");
 }
 

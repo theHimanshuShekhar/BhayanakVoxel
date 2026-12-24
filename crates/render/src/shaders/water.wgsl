@@ -417,6 +417,39 @@ fn water_ray_at(ray: Ray, t: f32) -> Ray {
     return out;
 }
 
+// The transmittance of a shadow ray from a first water hit, through its own staircase steps and
+// any foliage it meets (#386 and #402): the water's steps are skipped (as a mirror skips them) and
+// a foliage Voxel loses `transmission^(2^L)` and counts 2^L toward the cap, as `occluded` has it.
+// The nearest-hit walk is used so a leaf behind a step is found and a leaf in front of the water is
+// not counted as an occluder of its own step.
+fn occluded_past_stairs(ray: Ray, origin: Hit, reach_t: f32, max_depth: u32) -> f32 {
+    var r = ray;
+    var remaining = reach_t;
+    var trans = 1.0;
+    var passed = 0u;
+    loop {
+        let traced = trace_past_stairs(r, origin, remaining);
+        if !traced.hit.hit {
+            return trans;
+        }
+        let h = traced.hit;
+        let share = transmission(h.material);
+        let voxels = 1u << h.level;
+        if share <= 0.0 || passed + voxels > max_depth {
+            return 0.0;
+        }
+        trans *= pow(share, f32(voxels));
+        passed += voxels;
+        let advance = traced.skipped + hit_exit_t(traced.ray, h) + TRANSMISSION_NUDGE;
+        if advance >= remaining {
+            return trans;
+        }
+        remaining -= advance;
+        r = advance_ray(r, advance);
+    }
+    return 0.0;
+}
+
 // How far along `ray` to start just past the water Voxel that `landed` hit: its entry distance,
 // the distance across its Voxel at its level, and a hair.
 fn water_past_step(ray: Ray, landed: Hit) -> f32 {
