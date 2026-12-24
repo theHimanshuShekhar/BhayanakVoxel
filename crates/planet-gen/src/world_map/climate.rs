@@ -122,6 +122,12 @@ fn linear(knots: &[(f64, f64)], x: f64) -> f64 {
     last.1
 }
 
+/// The snow that fell on a place in the past ice age (`super::ice`), by the sine of its latitude:
+/// the bands' rain alone, since the carving runs before the wind pass.
+pub(super) fn past_snowfall(sine: f64, band_scale: f64) -> f64 {
+    linear(&ZONES, (sine * band_scale).abs().min(1.0))
+}
+
 /// The temperature at sea level where the sine of the latitude is `sine`, in °C.
 pub fn sea_level_temperature(sine: f64) -> f64 {
     linear(&SEA_LEVEL_TEMPERATURE, sine.abs())

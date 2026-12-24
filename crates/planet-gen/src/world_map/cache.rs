@@ -143,7 +143,7 @@ pub fn path_in(dir: &Path, seed: u64, radius: i32) -> PathBuf {
 /// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 19] = [
+    let numbers: [u64; 20] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
         landform::OCEAN_SHARE.to_bits(),
@@ -169,6 +169,7 @@ pub fn params_hash() -> u64 {
         // #417: the Province table (`provinces.toml`, all its rows and numbers) and the rules
         // that read it (site count, blend band).
         crate::provinces::key(),
+        super::ice::key(),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }

@@ -53,6 +53,7 @@ pub mod climate_grid;
 pub mod drama;
 mod erosion;
 mod grid;
+mod ice;
 mod landform;
 mod plates;
 mod province_map;
@@ -673,6 +674,11 @@ pub struct BuildTimes {
     pub stream: Duration,
     /// What the stream stage's steps spent on each part (summed over the steps).
     pub stream_parts: erosion::StreamParts,
+    /// The past ice age's carved valleys (#418).
+    pub ice: Duration,
+    /// The texels the ice lowered by more than 2 m, and the cirques it cut.
+    pub ice_carved: u64,
+    pub ice_cirques: u64,
     /// Thermal erosion, the slope limit that follows it.
     pub erode: Duration,
     /// The lakes: the basin graph and the fill (#291).
@@ -1032,6 +1038,7 @@ impl WorldMap {
             ErosionMode::DEFAULT,
             drama::current(),
             ClimateGridPlan::for_radius(radius),
+            true,
             Some(progress),
         )
     }
@@ -1099,6 +1106,27 @@ impl WorldMap {
         )
     }
 
+    /// [`WorldMap::with_threads`] without the past ice age's carving (#418): the map to compare
+    /// against, for the lake counts and the pictures. The map is not the Planet's.
+    pub fn without_past_ice(
+        seed: u64,
+        size: u32,
+        radius: i32,
+        threads: usize,
+    ) -> (WorldMap, BuildTimes) {
+        Self::generate_on_with_progress(
+            seed,
+            size,
+            radius,
+            threads,
+            ErosionMode::DEFAULT,
+            drama::current(),
+            ClimateGridPlan::for_radius(radius),
+            false,
+            None,
+        )
+    }
+
     fn generate_on(
         seed: u64,
         size: u32,
@@ -1116,6 +1144,7 @@ impl WorldMap {
             mode,
             strength,
             climate_plan,
+            true,
             None,
         )
     }
@@ -1129,6 +1158,7 @@ impl WorldMap {
         mode: ErosionMode,
         strength: Strength,
         climate_plan: ClimateGridPlan,
+        past_ice: bool,
         progress: Option<&(dyn Fn(BuildProgress) + Send + Sync)>,
     ) -> (WorldMap, BuildTimes) {
         let report = |stage: &'static str, fraction: f64| {
@@ -1196,11 +1226,39 @@ impl WorldMap {
         );
         drop(hardness);
         let stream_took = lap();
+        report("Carving the ice age's valleys", 0.70);
+        let carved = if past_ice {
+            ice::carve(
+                &mut eroded,
+                ice::Setting {
+                    seed,
+                    size,
+                    radius_voxels: radius,
+                    noise_radius: noise,
+                    band_scale: scaling_now.climate,
+                    provinces: &provinces,
+                    threads,
+                },
+            )
+        } else {
+            ice::Carved::default()
+        };
+        let ice_took = lap();
         report("Thermal erosion and the slope limit", 0.71);
         let young = youth(&eroded, &uplift, threads);
-        erode(&mut eroded, size, units, threads, &young, strength.look());
+        erode(
+            &mut eroded,
+            size,
+            units,
+            threads,
+            &young,
+            strength.look(),
+            &carved.mask,
+        );
         drop(uplift);
         drop(young);
+        let (ice_carved, ice_cirques) = (carved.texels, carved.cirques);
+        drop(carved);
         let erode_took = lap();
         report("Draining the rivers", 0.77);
         let blank = Texel {
@@ -1315,6 +1373,9 @@ impl WorldMap {
             normalise: shaped.normalise,
             stream: stream_took,
             stream_parts,
+            ice: ice_took,
+            ice_carved,
+            ice_cirques,
             erode: erode_took,
             lakes: routed.lakes,
             drainage: routed.drainage_took,
@@ -2987,6 +3048,7 @@ fn erode(
     threads: usize,
     young: &[u8],
     look: &drama::Look,
+    carved: &[u8],
 ) {
     // A slope of 1 across one texel, which is a quarter of the circumference of sea level (pi / 2
     // of the radius, in the heights' own units) divided by `size`, wide. The talus of each youth
@@ -2995,6 +3057,9 @@ fn erode(
     let run = quarter / i64::from(size);
     let talus_of: [i32; 256] =
         std::array::from_fn(|y| (run * look.talus_milli_of(y as u8) / 1000) as i32);
+    // The walls that the ice carved (`ice::carve`'s mask, empty without it) hold their own slope.
+    let wall = (run * i64::from(ice::WALL_TALUS_MILLI) / 1000) as i32;
+    let carved_at = |t: usize| carved.get(t).is_some_and(|&c| c != 0);
     let moved = |from: i32, to: i32, talus: i32| (from - to - talus).max(0) / 8;
     let width = size as usize;
     let mut next = vec![0i16; heights.len()];
@@ -3018,10 +3083,11 @@ fn erode(
                 };
                 let (mut shed, mut gained) = (0, 0);
                 for n in around {
-                    let (height, talus) = (
-                        i32::from(last[n]),
-                        talus_here.max(talus_of[usize::from(young[n])]),
-                    );
+                    let mut talus = talus_here.max(talus_of[usize::from(young[n])]);
+                    if carved_at(index) || carved_at(n) {
+                        talus = talus.max(wall);
+                    }
+                    let height = i32::from(last[n]);
                     shed += moved(here, height, talus);
                     gained += moved(height, here, talus);
                 }
@@ -3492,7 +3558,7 @@ mod tests {
         let run_on = |young: u8, threads: usize| {
             let mut h = cliff.clone();
             let ages = vec![young; h.len()];
-            erode(&mut h, size, units, threads, &ages, look);
+            erode(&mut h, size, units, threads, &ages, look, &[]);
             h
         };
         let (plain, young) = (run_on(0, 4), run_on(255, 4));
@@ -3511,11 +3577,11 @@ mod tests {
             .map(|k| if split(size, k).2 < size / 2 { 0 } else { 255 })
             .collect();
         let mut h = cliff.clone();
-        erode(&mut h, size, units, 4, &mixed, look);
+        erode(&mut h, size, units, 4, &mixed, look, &[]);
         assert_eq!(sum(&h), sum(&cliff));
         for threads in [1, machine::threads()] {
             let mut again = cliff.clone();
-            erode(&mut again, size, units, threads, &mixed, look);
+            erode(&mut again, size, units, threads, &mixed, look, &[]);
             assert_eq!(again, h, "{threads} threads");
         }
     }
