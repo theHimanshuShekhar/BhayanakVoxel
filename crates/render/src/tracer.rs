@@ -4170,7 +4170,12 @@ impl Tracer {
                 ]
             },
             gi_reach: [self.gi_reach().reach(), 0.0, 0.0, 0.0],
-            specular: [f32::from(u8::from(self.specular_tier().mirror_rays)), 0.0, 0.0, 0.0],
+            specular: [
+                f32::from(u8::from(self.specular_tier().mirror_rays)),
+                0.0,
+                0.0,
+                0.0,
+            ],
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
     }
