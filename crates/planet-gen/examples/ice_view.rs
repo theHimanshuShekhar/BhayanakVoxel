@@ -8,6 +8,8 @@
 
 // The view's colours, camera and text are a picture, not generator output.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+// A view is a name and the few numbers that place its camera.
+#![allow(clippy::type_complexity)]
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -112,8 +114,8 @@ fn lake_bodies(map: &WorldMap, texels: &[Texel]) -> Vec<Vec<u32>> {
         }
     }
     let mut bodies = BTreeMap::<u32, Vec<u32>>::new();
-    for k in 0..texels.len() {
-        if texels[k].lake != NO_LAKE {
+    for (k, texel) in texels.iter().enumerate() {
+        if texel.lake != NO_LAKE {
             bodies
                 .entry(root(&mut parent, k as u32))
                 .or_default()
