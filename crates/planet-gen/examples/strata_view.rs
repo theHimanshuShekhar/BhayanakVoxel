@@ -31,7 +31,7 @@ const MAP_SIZE: u32 = 4096;
 /// Width of the top-down window and the patch of ground the ground view looks across, in metres.
 const WINDOW_M: f64 = 3000.0;
 /// The grid of real ground heights over the window.
-const GRID: usize = 513;
+const GRID: usize = 1025;
 const HALF_M: f64 = WINDOW_M / 2.0;
 const GRID_STEP_M: f64 = WINDOW_M / (GRID - 1) as f64;
 
@@ -40,16 +40,18 @@ const SCALES: [f64; 4] = [0.0, 0.5, 1.0, 1.5];
 const LABELS: [&str; 4] = ["0", "0.5x", "1x", "1.5x"];
 
 const TOP_PANEL: usize = 352;
-const GROUND_W: usize = 352;
-const GROUND_H: usize = 248;
+const GROUND_W: usize = 640;
+const GROUND_H: usize = 400;
 const LABEL_H: usize = 28;
 
 /// The ground camera's vertical field of view, degrees.
 const FOV_DEG: f64 = 42.0;
-/// How far the ground camera stands from the window's centre, in metres.
-const CAMERA_DIST_M: f64 = 900.0;
-/// How high above the ground the eye is, in metres.
-const EYE_M: f64 = 2.0;
+/// How far the ground camera may stand from what it looks at, in metres.
+const CAMERA_DISTS_M: [f64; 3] = [350.0, 500.0, 700.0];
+/// How high above the ground the eye is, in metres: a drone's height, over the near ground.
+const EYE_M: f64 = 60.0;
+/// The half width of the ground the camera looks at, in metres.
+const SUBJECT_M: f64 = 250.0;
 
 /// The sun's direction in the local frame (x right/east, y up, z north/up the map): from the
 /// west and north, high enough to light both walls and benches.
@@ -534,29 +536,58 @@ struct Camera {
     aspect: f64,
 }
 
+/// Looks at the steepest part of the window from where the most of its steep ground is seen.
 fn choose_camera(grid: &[f64]) -> Camera {
-    let target_h = grid_at(grid, 0.0, 0.0);
-    let target = [0.0, target_h, 0.0];
-    let mut best: Option<(f64, f64, f64, f64)> = None;
-    for k in 0..24 {
-        let angle = f64::from(k) * std::f64::consts::TAU / 24.0;
-        let cx = CAMERA_DIST_M * angle.cos();
-        let cz = CAMERA_DIST_M * angle.sin();
-        let eye = grid_at(grid, cx, cz) + EYE_M;
-        let mut clearance = f64::INFINITY;
-        for step in 2..40 {
-            let t = f64::from(step) / 40.0;
-            let x = cx * (1.0 - t);
-            let z = cz * (1.0 - t);
-            let line = eye + (target[1] - eye) * t;
-            clearance = clearance.min(line - grid_at(grid, x, z));
-        }
-        if best.is_none_or(|b| clearance > b.0) {
-            best = Some((clearance, cx, cz, eye));
+    let around = |x: f64, z: f64| {
+        (-5i32..=5).flat_map(move |i| {
+            (-5i32..=5).map(move |j| {
+                (
+                    x + f64::from(i) * SUBJECT_M / 5.0,
+                    z + f64::from(j) * SUBJECT_M / 5.0,
+                )
+            })
+        })
+    };
+    let mut subject = (f64::NEG_INFINITY, 0.0, 0.0);
+    for i in -6i32..=6 {
+        for j in -6i32..=6 {
+            let (x, z) = (f64::from(i) * 100.0, f64::from(j) * 100.0);
+            let steep: f64 = around(x, z)
+                .map(|(x, z)| slope_and_normal(grid, x, z).1.min(2.0))
+                .sum();
+            if steep > subject.0 {
+                subject = (steep, x, z);
+            }
         }
     }
-    let (_, cx, cz, eye) = best.expect("camera");
-    let pos = [cx, eye, cz];
+    let (_, tx, tz) = subject;
+    let target = [tx, grid_at(grid, tx, tz), tz];
+    let mut best: Option<(f64, [f64; 3])> = None;
+    for k in 0..24 {
+        for distance in CAMERA_DISTS_M {
+            let angle = f64::from(k) * std::f64::consts::TAU / 24.0;
+            let cx = tx + distance * angle.cos();
+            let cz = tz + distance * angle.sin();
+            let eye = [cx, grid_at(grid, cx, cz) + EYE_M, cz];
+            let mut seen = 0.0;
+            for (x, z) in around(tx, tz) {
+                let at = [x, grid_at(grid, x, z) + 1.0, z];
+                let clear = (1..60).all(|step| {
+                    let p = mix(eye, at, f64::from(step) / 60.0);
+                    p[1] >= grid_at(grid, p[0], p[2])
+                });
+                if clear {
+                    let (normal, slope) = slope_and_normal(grid, x, z);
+                    let to_eye = norm([eye[0] - at[0], eye[1] - at[1], eye[2] - at[2]]);
+                    seen += slope.min(2.0) * dot(normal, to_eye).max(0.0);
+                }
+            }
+            if best.is_none_or(|b| seen > b.0) {
+                best = Some((seen, eye));
+            }
+        }
+    }
+    let (_, pos) = best.expect("camera");
     let forward = norm([target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]]);
     let world_up = [0.0, 1.0, 0.0];
     let right = norm(cross(world_up, forward));
@@ -679,20 +710,22 @@ fn write_composite(
     panel_w: usize,
     panel_h: usize,
     labels: &[&str],
+    columns: usize,
 ) {
-    let width = panel_w * panels.len();
-    let height = panel_h + LABEL_H;
+    let width = panel_w * columns;
+    let height = (panel_h + LABEL_H) * panels.len().div_ceil(columns);
     let mut pixels = vec![[22u8, 24u8, 28u8]; width * height];
     for (k, panel) in panels.iter().enumerate() {
-        let x0 = k * panel_w;
+        let x0 = k % columns * panel_w;
+        let y0 = k / columns * (panel_h + LABEL_H);
         for py in 0..panel_h {
             for px in 0..panel_w {
-                pixels[(py + LABEL_H) * width + x0 + px] = panel[py * panel_w + px];
+                pixels[(y0 + py + LABEL_H) * width + x0 + px] = panel[py * panel_w + px];
             }
         }
         // A thin divider between panels.
-        if k > 0 {
-            for py in 0..height {
+        if x0 > 0 {
+            for py in y0..y0 + LABEL_H + panel_h {
                 if x0 < width {
                     pixels[py * width + x0] = [70, 72, 78];
                 }
@@ -701,12 +734,13 @@ fn write_composite(
     }
     // The labels are centred over each panel; draw them with a panel-sized width.
     for (k, label) in labels.iter().enumerate() {
-        let x0 = k * panel_w;
+        let x0 = k % columns * panel_w;
+        let y0 = k / columns * (panel_h + LABEL_H);
         let scale = 3usize;
         let advance = 6 * scale;
         let total = label.chars().count() * advance - scale;
         let text_x = x0 + (panel_w - total) / 2;
-        let text_y = (LABEL_H - 7 * scale) / 2;
+        let text_y = y0 + (LABEL_H - 7 * scale) / 2;
         for (ci, ch) in label.chars().enumerate() {
             let g = glyph(ch);
             for (ry, bits) in g.iter().enumerate() {
@@ -859,8 +893,8 @@ fn render_place(base: &Planet, place: &Place, out: &Path, threads: usize) {
     );
     let top_path = out.join(format!("strata-{}-top.png", place.name));
     let ground_path = out.join(format!("strata-{}-ground.png", place.name));
-    write_composite(&top_path, &top, TOP_PANEL, TOP_PANEL, &LABELS);
-    write_composite(&ground_path, &ground, GROUND_W, GROUND_H, &LABELS);
+    write_composite(&top_path, &top, TOP_PANEL, TOP_PANEL, &LABELS, 4);
+    write_composite(&ground_path, &ground, GROUND_W, GROUND_H, &LABELS, 2);
 }
 
 fn main() {
