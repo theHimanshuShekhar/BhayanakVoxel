@@ -4,6 +4,9 @@
 # streams runs stepped (`Loader::stepped`, `World::with_stepped_loader`: no threads, no sleeps, no
 # machine clock) and gates.
 #
+# A test here that builds a world takes `machine_to_itself()` first (streaming_tests.rs, #510), so
+# that they run one at a time.
+#
 # One test-name filter per line. libtest matches a filter anywhere in the full test name. The
 # `linux-tests` and `windows-tests` jobs skip each line (a nextest filterset: real-thread-filterset.sh);
 # the `real-thread-tests` job runs only these, with `cargo test`.
