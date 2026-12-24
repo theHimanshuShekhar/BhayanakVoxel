@@ -39,9 +39,11 @@ pub(crate) fn read_texture(
     (width, height): (u32, u32),
     bytes: u32,
 ) -> Vec<u8> {
+    // All the slices of a 3D texture, one after another; a 2D texture has one.
+    let layers = texture.depth_or_array_layers();
     // Rows in a texture-to-buffer copy start at multiples of 256 bytes.
     let row = (width * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let size = u64::from(row) * u64::from(height);
+    let size = u64::from(row) * u64::from(height) * u64::from(layers);
     let staging = staging_buffer(device, size);
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
@@ -56,7 +58,7 @@ pub(crate) fn read_texture(
         wgpu::Extent3d {
             width,
             height,
-            depth_or_array_layers: 1,
+            depth_or_array_layers: layers,
         },
     );
     let padded = finish_and_read(device, queue, encoder, &staging, size);
@@ -64,7 +66,7 @@ pub(crate) fn read_texture(
     if tight == row as usize {
         return padded;
     }
-    let mut rows = Vec::with_capacity(tight * height as usize);
+    let mut rows = Vec::with_capacity(tight * height as usize * layers as usize);
     for r in padded.chunks(row as usize) {
         rows.extend_from_slice(&r[..tight]);
     }
@@ -743,9 +745,9 @@ impl Offscreen {
     /// The sun for a frame seen from `camera`, and (as a side effect) the night's sky given to the
     /// tracer: what every frame of this renderer is lit by.
     fn lit_sun(&mut self, camera: &Camera) -> Sun {
-        let (sun, night) = if let Some(sky) = &self.day_sky {
+        let (sun, night, dawn) = if let Some(sky) = &self.day_sky {
             let frame = self.sky_frame.unwrap_or_else(|| LocalFrame::of(camera));
-            (sky.sun_in(&frame), sky.night_in(&frame))
+            (sky.sun_in(&frame), sky.night_in(&frame), sky.dawn_haze())
         } else {
             let sun = match self.local_sun {
                 Some((azimuth, elevation, radius)) => {
@@ -753,9 +755,10 @@ impl Offscreen {
                 }
                 None => self.sun,
             };
-            (sun, Night::NONE)
+            (sun, Night::NONE, 1.0)
         };
         self.tracer.set_night(night);
+        self.tracer.set_dawn_haze(dawn);
         sun
     }
 
@@ -766,7 +769,12 @@ impl Offscreen {
         self.tracer.reset_accumulation();
     }
 
-    /// Sets the light's palette (see [`Look`](crate::Look)): hero light B by default.
+    /// Sets how much the Weather's humidity thickens the haze (see [`Tracer::set_humid_haze`]).
+    pub fn set_humid_haze(&mut self, thickening: f32) {
+        self.tracer.set_humid_haze(thickening);
+    }
+
+    /// Sets the light (see [`Look`](crate::Look)): [`Look::PHYSICAL`](crate::Look) by default.
     pub fn set_look(&mut self, look: crate::look::Look) {
         self.tracer.set_look(look);
     }
@@ -1108,6 +1116,22 @@ impl Offscreen {
         );
         let word = |i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
         (word(2) != 0.0).then(|| word(0))
+    }
+
+    /// How much of the sky the camera of the last lit frame saw, 0 to 1 (`sky_probe.wgsl`), which
+    /// the game never reads back: for tests of the camera's exposure.
+    pub fn sky_share(&mut self) -> f32 {
+        let encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let bytes = crate::read_buffer(
+            &self.device,
+            &self.queue,
+            encoder,
+            self.tracer.sky_share(),
+            16,
+        );
+        f32::from_le_bytes(bytes[..4].try_into().unwrap())
     }
 
     /// Primary's last frame as linear light before the display transform, and the bloom the

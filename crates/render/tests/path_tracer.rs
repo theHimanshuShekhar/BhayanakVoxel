@@ -6,7 +6,7 @@ use render::{Camera, Offscreen, ReferenceOptions, Scene, Sun};
 
 const STONE: Material = Material(1);
 /// Rock in `materials.toml`.
-const STONE_ALBEDO: [f32; 3] = [0.45, 0.43, 0.40];
+const STONE_ALBEDO: [f32; 3] = [0.315, 0.3, 0.276];
 /// `SUN_RADIANCE` in `pathtrace.wgsl`.
 const SUN_RADIANCE: [f32; 3] = [1.6, 1.5, 1.35];
 

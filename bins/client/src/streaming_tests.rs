@@ -522,7 +522,9 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 24 (#296's Spawn, the temperate
+    // The counts are those of the test Planet's ground of generator 26 (the terrain wave, #417: the
+    // 4096² map, the Provinces, hardness and the one shared warp move every level's count); before
+    // it generator 24 (#296's Spawn, the temperate
     // valley with a range in sight, on the #389 river ground; the Spawn moved, so level 9's count
     // is 1599 instead of 1598); before
     // that of generator 15 (the stand's levels 1 to 3 were 1512, 1587 and 1566 and the walk's
@@ -532,11 +534,11 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1339, 1593, 1609, 1587, 1619, 1607, 1623, 1621, 1632, 1599, 1664, 1621, 1600, 1551, 413, 0,
+        1424, 1644, 1655, 1658, 1661, 1634, 1713, 1656, 1690, 1732, 2014, 1616, 1611, 1561, 418, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1901, 1542, 1556, 1585, 1606, 1635, 1606, 1628, 1630, 1599, 1664, 1621, 1600, 1551, 413, 0,
+        1915, 1579, 1559, 1563, 1629, 1665, 1730, 1655, 1687, 1732, 2014, 1616, 1611, 1561, 418, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -565,8 +567,10 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     }
     fill(&mut world, camera.position);
     let walking = drawn_by_level(&world);
-    assert_eq!(standing, STANDING);
-    assert_eq!(walking, WALKING);
+    assert!(
+        standing == STANDING && walking == WALKING,
+        "standing {standing:?} (golden {STANDING:?}), walking {walking:?} (golden {WALKING:?})"
+    );
 }
 
 #[test]
@@ -2471,6 +2475,90 @@ fn a_look_now_counts_the_soft_misses_and_looks_for_holes_whatever_the_clock_says
     stream(&mut world, moved);
     assert_eq!(world.stats().work.hole_scans, looks + 1);
     assert_eq!(world.stats().work.holes_found, 0);
+}
+
+/// The count of the soft misses looks at every brick that waits, so it is spaced by what it takes,
+/// and the bench still reads the full scan where it relies on it: after a look that is asked for,
+/// and once nothing waits, over a stream of requests and arrivals with a camera that flies and
+/// stops. In between, it is the last count.
+#[test]
+fn a_spaced_count_of_the_soft_misses_is_the_full_scan_wherever_it_is_relied_on() {
+    let (mut world, _server, camera) = spawned_world(Run::Stepped);
+    world.count_soft_misses();
+    // A count of 40 ms of the thread's clock is not made again for 800 ms, or 48 frames.
+    world.worker().slow_counts(Duration::from_millis(40));
+    let (ahead, _) = tangents(camera.horizon_up);
+    let mut patience = Patience::new(Duration::from_secs(180));
+    let (mut stale, mut looks, mut empty) = (0, 0, 0);
+    for frame in 0.. {
+        let along = f64::from(frame.min(120)) * 0.05 * D0;
+        let to = over_the_ground(
+            &world.store(),
+            std::array::from_fn(|a| camera.position[a] + ahead[a] * along),
+        );
+        stream(&mut world, to);
+        let (_, full) = world.worker().counted();
+        stale += usize::from(world.stats().soft_misses_by_level != full);
+        if world.waiting() == 0 {
+            empty += 1;
+            assert_eq!(world.stats().soft_misses, 0, "frame {frame}: nothing waits");
+        }
+        if frame % 17 == 5 {
+            // Loading is held so that nothing arrives after the look, in the same round.
+            world.pause_loading(true);
+            world.look_now(false).unwrap();
+            let (_, full) = world.worker().counted();
+            assert_eq!(world.stats().soft_misses_by_level, full, "frame {frame}");
+            assert_eq!(world.stats().soft_misses, full.iter().sum::<usize>());
+            looks += usize::from(world.stats().soft_misses > 0);
+            world.pause_loading(false);
+        }
+        if frame > 120 && idle(&world) {
+            break;
+        }
+        patience.wait(&world, || "the resident set does not fill".into());
+    }
+    assert!(
+        stale > 0,
+        "the count is spaced: it is not the scan at every frame"
+    );
+    assert!(looks > 0 && empty > 0, "{looks} {empty}");
+}
+
+/// However long a count takes, the thread spends one part in twenty of its time on it at the most:
+/// counted in counts of a given length, against the time that the clock has gone on.
+#[test]
+fn counting_the_soft_misses_takes_a_twentieth_of_the_time_at_the_most() {
+    const COUNT: Duration = Duration::from_millis(40);
+    let (mut world, _server, camera) = spawned_world(Run::Stepped);
+    world.count_soft_misses();
+    world.worker().slow_counts(COUNT);
+    // Loading is held, so that the loader cannot keep up with the camera and end the waiting: a
+    // count that is due because nothing waits is not one that is spaced.
+    world.pause_loading(true);
+    let (ahead, _) = tangents(camera.horizon_up);
+    let frames = 300;
+    for frame in 0..frames {
+        let along = f64::from(frame) * 0.05 * D0;
+        let to = over_the_ground(
+            &world.store(),
+            std::array::from_fn(|a| camera.position[a] + ahead[a] * along),
+        );
+        stream(&mut world, to);
+        assert!(
+            world.waiting() > 0,
+            "frame {frame}: a count has bricks to look at"
+        );
+        pace(&world, FRAME);
+    }
+    let (counts, _) = world.worker().counted();
+    let time = FRAME * frames + COUNT * u32::try_from(counts).unwrap();
+    assert!(counts > 2, "the counting goes on: {counts}");
+    // The first may be made at once.
+    assert!(
+        COUNT * u32::try_from(counts - 1).unwrap() * 20 <= time,
+        "{counts} counts in {time:?}"
+    );
 }
 
 /// The look for holes that is only due (every 5 s of the world's clock) is not made while the
@@ -6216,7 +6304,14 @@ fn water_planet(place: Place, metres: f64) -> (Planet, [f64; 3]) {
         .find(|&(f, i, j)| {
             let t = map.texel(f, i, j);
             match place {
-                Place::Lake => t.lake != NO_LAKE && t.elevation >= 0,
+                // A lake whose bed is 8 m or more under the water (32 units of 25 cm): at 2 m the
+                // floor's reach stops short of it and at 8 m the ceiling's does not, so the two
+                // sets differ.
+                Place::Lake => {
+                    t.lake != NO_LAKE
+                        && t.elevation >= 0
+                        && i32::from(t.lake) - i32::from(t.elevation) >= 32
+                }
                 Place::River => t.drainage >= 112 && t.receiver != NO_RECEIVER && t.elevation >= 0,
                 Place::Sea => (-60..-6).contains(&t.elevation),
             }
@@ -6282,14 +6377,17 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 /// the river ground and its junctions changed the river sets; the lake and sea sets did not move.
 /// Remade on the merge of #416 and #382 (generator 23): the edge water bricks moved the river
 /// sets again; the lake and sea sets did not move.
+/// Remade for the terrain wave (#417, generator 26: the 4096² map, the Provinces and the one shared
+/// warp move the whole ground, so every set moved); the lake is one with a bed at least 8 m under
+/// the water, so its sets at 2 m and at 8 m differ.
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
-        (Place::Lake, 2) => 4815074429936854025,
-        (Place::Lake, 8) => 3965671825389882042,
-        (Place::River, 2) => 51201139111122900,
-        (Place::River, 8) => 16324207758576580613,
-        (Place::Sea, 2) => 15929596641674832547,
-        (Place::Sea, 8) => 279579832074759143,
+        (Place::Lake, 2) => 10210906656724169840,
+        (Place::Lake, 8) => 15912132478664410586,
+        (Place::River, 2) => 5860489552572900288,
+        (Place::River, 8) => 6372712706165215808,
+        (Place::Sea, 2) => 8050410650414317058,
+        (Place::Sea, 8) => 17921605407475175023,
         _ => unreachable!("{place:?} {metres}"),
     }
 }
@@ -6299,6 +6397,7 @@ fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
 /// machine's: [`machine::with_cores`]), and the ceiling draws more than the floor.
 fn the_drawn_set_at(place: Place) {
     let mut totals = Vec::new();
+    let mut mismatches = Vec::new();
     for metres in [2.0, 8.0] {
         let mut first = None;
         for cores in [1, 4, machine::threads()] {
@@ -6307,13 +6406,16 @@ fn the_drawn_set_at(place: Place) {
             assert_eq!(&run, first, "{place:?} {metres} m, {cores} threads");
         }
         let (hash, drawn, _) = first.unwrap();
-        assert_eq!(
-            hash,
-            pinned_drawn_hash(place, metres),
-            "{place:?} {metres} m: pinned (drawn {drawn:?})"
-        );
+        // Both tiers are read before the first mismatch is raised, so a re-pin takes one run.
+        if hash != pinned_drawn_hash(place, metres) {
+            mismatches.push(format!(
+                "{place:?} {metres} m: pinned {}, drawn {hash} ({drawn:?})",
+                pinned_drawn_hash(place, metres)
+            ));
+        }
         totals.push(drawn.iter().sum::<usize>());
     }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
     assert!(totals[0] <= totals[1], "{place:?}: {totals:?}");
 }
 

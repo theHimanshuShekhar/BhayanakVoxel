@@ -47,20 +47,20 @@ use machine::{par_chunks, par_pieces};
 use super::*;
 use crate::GENERATOR_VERSION;
 
-const MAGIC: [u8; 8] = *b"BVXWMAP7";
+const MAGIC: [u8; 8] = *b"BVXWMAP8";
 /// The header: magic, version, build, seed, size and radius.
 const KEY_HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
 /// The Spawn kept after the texels: a fixed record, covered by the checksum with them.
 const SPAWN_BYTES: usize = crate::planet::spawn::SPAWN_BYTES;
-const TEXEL_BYTES: usize = 16;
+pub(crate) const TEXEL_BYTES: usize = 16;
 /// Bytes read and decoded at a time.
 const CHUNK: usize = 8 << 20;
 /// Bytes a thread encodes at a time: a whole number of texels, so that a piece starts on a texel.
 const ENCODE_PIECE: usize = (1 << 19) / TEXEL_BYTES * TEXEL_BYTES;
 /// Bytes of a piece of the checksum.
 pub const CHECKSUM_PIECE: usize = 1 << 20;
-/// The maps (a file each, about 352 MB at the real size: 14 bytes a texel) that the folder keeps: the
-/// ones used last.
+/// The maps (a file each, about 1.6 GB at the real size: 16 bytes a texel) that the folder keeps:
+/// the ones used last.
 pub const MOST_MAPS: usize = 3;
 /// How old a temporary file of a write must be to be one that a launch that was killed left.
 pub const STALE_TEMPORARY: Duration = Duration::from_secs(5 * 60);
@@ -143,7 +143,7 @@ pub fn path_in(dir: &Path, seed: u64, radius: i32) -> PathBuf {
 /// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 18] = [
+    let numbers: [u64; 19] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
         landform::OCEAN_SHARE.to_bits(),
@@ -166,6 +166,9 @@ pub fn params_hash() -> u64 {
         drama::key(),
         // #262: the Spawn search's rules, constants and tries.
         crate::planet::spawn::key(),
+        // #417: the Province table (`provinces.toml`, all its rows and numbers) and the rules
+        // that read it (site count, blend band).
+        crate::provinces::key(),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }
@@ -281,6 +284,24 @@ fn encode(texel: &Texel) -> [u8; TEXEL_BYTES] {
     ]
 }
 
+pub(crate) fn decode_unchecked(bytes: &[u8]) -> Texel {
+    Texel {
+        elevation: i16::from_le_bytes([bytes[0], bytes[1]]),
+        erosion: i16::from_le_bytes([bytes[2], bytes[3]]),
+        biome: BiomeId(bytes[4]),
+        temperature: bytes[5],
+        moisture: bytes[6],
+        extra: Extra::from_bits(bytes[7]),
+        family: Family::from_number(bytes[10]).unwrap_or(Family::Plains),
+        variant: bytes[11],
+        rough: bytes[8],
+        drainage: bytes[9],
+        receiver: bytes[12],
+        flow: bytes[13],
+        lake: i16::from_le_bytes([bytes[14], bytes[15]]),
+    }
+}
+
 fn decode(bytes: &[u8]) -> Option<Texel> {
     let biome = BiomeId(bytes[4]);
     if !crate::biomes::table().contains(biome) {
@@ -289,25 +310,11 @@ fn decode(bytes: &[u8]) -> Option<Texel> {
     if bytes[7] > Extra::CRYSTALS.bits() {
         return None;
     }
-    let family = Family::from_number(bytes[10])?;
+    Family::from_number(bytes[10])?;
     if bytes[12] > 7 && bytes[12] != NO_RECEIVER {
         return None;
     }
-    Some(Texel {
-        elevation: i16::from_le_bytes([bytes[0], bytes[1]]),
-        erosion: i16::from_le_bytes([bytes[2], bytes[3]]),
-        biome,
-        temperature: bytes[5],
-        moisture: bytes[6],
-        extra: Extra::from_bits(bytes[7]),
-        family,
-        variant: bytes[11],
-        rough: bytes[8],
-        drainage: bytes[9],
-        receiver: bytes[12],
-        flow: bytes[13],
-        lake: i16::from_le_bytes([bytes[14], bytes[15]]),
-    })
+    Some(decode_unchecked(bytes))
 }
 
 /// The map of `seed`, `size` and `radius` from `dir`, if the file there is for them and is whole.
@@ -364,92 +371,56 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         return Err(Miss::OtherKey(other.to_string()));
     }
     let count = 6 * (size as usize).pow(2);
-    let expected = (count * TEXEL_BYTES) as u64;
+    let expected = count * TEXEL_BYTES;
     let length = file
         .metadata()
         .map_err(|e| Miss::Corrupt(format!("has no length: {e}")))?
         .len();
-    if length != KEY_HEADER as u64 + expected + SPAWN_BYTES as u64 + 8 {
+    if length != (KEY_HEADER + expected + SPAWN_BYTES + 8) as u64 {
         return Err(corrupt("is not as long as its map"));
     }
-    let blank = Texel {
-        elevation: 0,
-        erosion: 0,
-        biome: BiomeId(0),
-        temperature: 0,
-        moisture: 0,
-        extra: Extra::default(),
-        family: Family::Plains,
-        variant: 0,
-        rough: 0,
-        drainage: 0,
-        receiver: NO_RECEIVER,
-        flow: 0,
-        lake: NO_LAKE,
-    };
-    let mut texels = vec![blank; count];
-    // The file is read a chunk at a time, and each chunk is checked in pieces and decoded on all
-    // the threads, so the memory it takes is the map and one chunk.
-    let mut buffer = vec![0u8; CHUNK];
-    let mut pieces: Vec<u64> =
-        Vec::with_capacity(((expected as usize) + SPAWN_BYTES).div_ceil(CHECKSUM_PIECE));
-    let mut tail: Vec<u8> = Vec::new();
-    let per_chunk = CHUNK / TEXEL_BYTES;
-    let mut bad = false;
-    for out in texels.chunks_mut(per_chunk) {
-        let bytes = &mut buffer[..out.len() * TEXEL_BYTES];
-        file.read_exact(bytes)
-            .map_err(|_| corrupt("ends before its map does"))?;
-        let bytes: &[u8] = bytes;
-        let whole = bytes.len() / CHECKSUM_PIECE * CHECKSUM_PIECE;
-        if whole > 0 {
-            pieces.extend(piece_hashes(threads, &bytes[..whole]));
-        }
-        if whole < bytes.len() {
-            tail.extend_from_slice(&bytes[whole..]);
-        }
-        let failed = std::sync::atomic::AtomicBool::new(false);
-        par_chunks(out, 1 << 16, threads, |from, part| {
-            for (k, slot) in part.iter_mut().enumerate() {
-                let at = (from + k) * TEXEL_BYTES;
-                match decode(&bytes[at..at + TEXEL_BYTES]) {
-                    Some(texel) => *slot = texel,
-                    None => failed.store(true, std::sync::atomic::Ordering::Relaxed),
-                }
-            }
-        });
-        bad |= failed.load(std::sync::atomic::Ordering::Relaxed);
-    }
-    let mut spawn_bytes = [0u8; SPAWN_BYTES];
-    file.read_exact(&mut spawn_bytes)
+    // Map the whole file once: the texels are decoded from it on access and held nowhere else
+    // (#417). The mapping stays valid after the file is closed.
+    let mmap = unsafe { memmap2::MmapOptions::new().map(&file) }
+        .map_err(|e| corrupt(&format!("cannot be mapped: {e}")))?;
+    let texel_bytes = &mmap[KEY_HEADER..KEY_HEADER + expected];
+    let spawn_at = KEY_HEADER + expected;
+    let spawn_bytes: [u8; SPAWN_BYTES] = mmap[spawn_at..spawn_at + SPAWN_BYTES]
+        .try_into()
         .map_err(|_| corrupt("has no Spawn"))?;
-    tail.extend_from_slice(&spawn_bytes);
-    if !tail.is_empty() {
-        pieces.push(piece_hash(&tail));
-    }
-    let mut sum_bytes = [0u8; 8];
-    file.read_exact(&mut sum_bytes)
+    let sum_bytes: [u8; 8] = mmap[spawn_at + SPAWN_BYTES..spawn_at + SPAWN_BYTES + 8]
+        .try_into()
         .map_err(|_| corrupt("has no checksum"))?;
-    let sum = pieces.into_iter().fold(0x6a09_e667_f3bc_c908, mix);
+    let sum = checksum_on(threads, &mmap[KEY_HEADER..spawn_at + SPAWN_BYTES]);
     if sum != u64::from_le_bytes(sum_bytes) {
         return Err(corrupt("its checksum is wrong"));
     }
-    if bad {
+    // Every texel must decode: checked as the blocks are made of them, in fixed pieces, in
+    // parallel.
+    let Some(mut blocks) = super::blocks::Blocks::build(
+        size,
+        &|k| decode(&texel_bytes[k * TEXEL_BYTES..(k + 1) * TEXEL_BYTES]),
+        threads,
+    ) else {
         return Err(corrupt("has a texel that cannot be"));
-    }
+    };
+    let texels = MapTexels::Mapped {
+        mmap,
+        offset: KEY_HEADER,
+        count,
+    };
     // The Climate grid is not stored in the file: it is a cheap, pure function of the texels and
     // the radius, rebaked here in parallel so a changed grid recipe can never be stale (#340 review;
     // it also leaves the map's file format alone for #417).
-    let heights: Vec<i16> = texels.iter().map(|texel| texel.elevation).collect();
     let wind = climate::Grid::build(
-        &heights,
+        &|index| texels.get(index).elevation,
         size,
         radius,
         threads,
         super::Scaling::of(radius).climate,
     );
     let climate = ClimateGrid::bake(
-        &texels,
+        &|index| texels.get(index),
         size,
         &wind,
         super::ClimateGridPlan::for_radius(radius),
@@ -457,7 +428,11 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     );
     drop(wind);
     let spawn = Spawn::decode(&spawn_bytes).ok_or_else(|| corrupt("has a Spawn that cannot be"))?;
-    let (river, wet) = super::derived_water(size, radius, &texels, threads);
+    let (river, wet) = super::derived_water(size, radius, &|index| texels.get(index), threads);
+    blocks.mark_rivers(&river, &|index| texels.get(index), threads);
+    // Loading read the whole map once to check and bake it; the process will read only the pages
+    // near the player from here, so let the kernel drop them now on a machine without room for them.
+    texels.trim_to(machine::profile().map_pages_budget());
     Ok(WorldMap {
         uid: super::next_uid(),
         seed,
@@ -467,10 +442,12 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         stretch: (1.0, 1.0),
         drama: drama::current(),
         river,
+        blocks: std::sync::OnceLock::from(blocks),
         wet,
         texels,
         climate,
         spawn,
+        provinces: super::Provinces::for_planet(seed, radius, threads),
     })
 }
 
@@ -495,11 +472,15 @@ pub fn store_on(threads: usize, dir: &Path, map: &WorldMap) -> io::Result<()> {
         let mut pieces = Vec::new();
         let mut buffer = vec![0u8; CHUNK];
         let mut tail: Vec<u8> = Vec::new();
-        for texels in map.texels.chunks(CHUNK / TEXEL_BYTES) {
-            let bytes = &mut buffer[..texels.len() * TEXEL_BYTES];
-            par_chunks(bytes, ENCODE_PIECE, threads, |from, part| {
+        let count = map.texels.len();
+        let per_chunk = CHUNK / TEXEL_BYTES;
+        for chunk in 0..count.div_ceil(per_chunk) {
+            let from = chunk * per_chunk;
+            let texels = count.min(from + per_chunk) - from;
+            let bytes = &mut buffer[..texels * TEXEL_BYTES];
+            par_chunks(bytes, ENCODE_PIECE, threads, |at, part| {
                 for (k, slot) in part.as_chunks_mut::<TEXEL_BYTES>().0.iter_mut().enumerate() {
-                    *slot = encode(&texels[from / TEXEL_BYTES + k]);
+                    *slot = encode(&map.texel_at(from + at / TEXEL_BYTES + k));
                 }
             });
             let bytes: &[u8] = bytes;
@@ -565,6 +546,62 @@ pub fn tidy(dir: &Path) {
     }
 }
 
+/// A built map under this many bytes (the test planets, the low sizes) stays an owned vector when
+/// it is not cached: not worth a file.
+const OWNED_LIMIT: usize = 64 << 20;
+
+/// Maps the file that [`store_on`] wrote in `dir` for `map` and puts the mapping where the map's
+/// own texels were, so the owned vector is dropped. Whether it did.
+fn map_stored(map: &mut WorldMap, dir: &Path) -> bool {
+    let path = path_in(dir, map.seed, map.radius);
+    let Ok(file) = File::open(&path) else {
+        return false;
+    };
+    let count = map.texels.len();
+    let Ok(mmap) = (unsafe { memmap2::MmapOptions::new().map(&file) }) else {
+        return false;
+    };
+    map.texels = MapTexels::Mapped {
+        mmap,
+        offset: KEY_HEADER,
+        count,
+    };
+    map.texels.advise_dontneed();
+    true
+}
+
+/// The folder of the temporary files of maps that are not cached, in the temp directory.
+const TEMPORARY_FOLDER: &str = "bhayanak-map-temp";
+
+/// Writes `map` to a file of its own in the temp directory and maps that in place of its owned
+/// vector. On Unix the file is unlinked at once, so it goes when the process does; on Windows a
+/// mapped file cannot be deleted, so it stays until the process ends and a later launch sweeps
+/// what is left ([`STALE_TEMPORARY`] old or older). Whether the map is mapped now.
+fn map_from_temporary(threads: usize, map: &mut WorldMap) -> bool {
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let root = std::env::temp_dir().join(TEMPORARY_FOLDER);
+    if let Ok(entries) = fs::read_dir(&root) {
+        let now = std::time::SystemTime::now();
+        for entry in entries.flatten() {
+            let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
+                now.duration_since(t)
+                    .is_ok_and(|age| age >= STALE_TEMPORARY)
+            });
+            if old {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = root.join(format!("{}-{made}", std::process::id()));
+    let kept = fs::create_dir_all(&temp).is_ok()
+        && store_on(threads, &temp, map).is_ok()
+        && map_stored(map, &temp);
+    let _ = fs::remove_file(path_in(&temp, map.seed, map.radius));
+    let _ = fs::remove_dir(&temp);
+    kept
+}
+
 /// The map of `seed`, `size` and `radius`: from `dir` if the file there is its own and whole, else
 /// built on `threads` threads and written over it. `dir` is `None` if there is no cache (see
 /// [`default_dir`]). The map is the same either way.
@@ -575,30 +612,82 @@ pub fn load_or_build(
     radius: i32,
     threads: usize,
 ) -> Loaded {
+    load_or_build_progress(dir, seed, size, radius, threads, &|_| {})
+}
+
+/// [`load_or_build`], calling `progress` with the stage and fraction of the map's build (#417):
+/// the client's loading screen while a new save's map is made. A cache hit reports reading the
+/// cache; a miss reports the stages of [`WorldMap::with_threads_progress`] and the write.
+pub fn load_or_build_progress(
+    dir: Option<&Path>,
+    seed: u64,
+    size: u32,
+    radius: i32,
+    threads: usize,
+    progress: &(dyn Fn(super::BuildProgress) + Send + Sync),
+) -> Loaded {
     let started = Instant::now();
+    let report = |stage: &'static str, fraction: f64| {
+        progress(super::BuildProgress { stage, fraction });
+    };
     let miss = match dir {
         None => Miss::Off,
-        Some(dir) => match load_on(threads, dir, seed, size, radius) {
-            Ok(map) => {
-                return Loaded {
-                    map,
-                    outcome: Outcome::Hit,
-                    took: started.elapsed(),
-                    stages: None,
-                    wrote: None,
-                };
+        Some(dir) => {
+            report("Reading the cached map", 0.0);
+            match load_on(threads, dir, seed, size, radius) {
+                Ok(map) => {
+                    report("The world map is ready", 1.0);
+                    return Loaded {
+                        map,
+                        outcome: Outcome::Hit,
+                        took: started.elapsed(),
+                        stages: None,
+                        wrote: None,
+                    };
+                }
+                Err(miss) => miss,
             }
-            Err(miss) => miss,
-        },
+        }
     };
-    let (map, stages) = WorldMap::with_threads(seed, size, radius, threads);
+    let (map, stages) = WorldMap::with_threads_progress(seed, size, radius, threads, progress);
     let took = started.elapsed();
+    let mut map = map;
     let wrote = dir.map(|dir| {
+        report("Writing the world map to the cache", 1.0);
         let started = Instant::now();
-        store_on(threads, dir, &map)
+        let result = store_on(threads, dir, &map)
             .map(|()| started.elapsed())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        if result.is_ok() {
+            // Hand the built map to the mapping of the file just written and drop the vector:
+            // the process holds no second copy of the fields (#417).
+            map_stored(&mut map, dir);
+        }
+        result
     });
+    if !map.texels.is_mapped() && map.texels.len() * TEXEL_BYTES >= OWNED_LIMIT {
+        // No cache directory, or the cache could not be written: the built map is one owned
+        // vector of 1.6 GB at 100 km that would stay for the whole session. Write it to a file of
+        // its own in the temp directory and map that, so that the pages near the player are all
+        // that stays resident. If that fails too, the owned map stays, and the log says so.
+        let kept = map_from_temporary(threads, &mut map);
+        if kept {
+            eprintln!(
+                "world map: not cached ({}); mapped from a temporary file instead",
+                if dir.is_none() {
+                    "no cache directory"
+                } else {
+                    "the cache could not be written"
+                }
+            );
+        } else {
+            eprintln!(
+                "world map: WARNING: the map is not mapped from a file ({} MiB stays in memory)",
+                map.texels.len() * TEXEL_BYTES / (1 << 20)
+            );
+        }
+    }
+    report("The world map is ready", 1.0);
     Loaded {
         map,
         outcome: Outcome::Built(miss),

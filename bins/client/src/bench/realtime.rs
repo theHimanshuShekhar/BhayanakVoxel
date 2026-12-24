@@ -959,8 +959,10 @@ pub struct PathReport {
     pub scene_level_bricks_end: Vec<usize>,
     /// What the frames' uploads came to, and how often the budget cut them.
     pub upload: PathUpload,
-    /// Soft misses a frame reported (counted by the scene thread a few times a second, so a frame
-    /// reports the last count).
+    /// Soft misses a frame reported. The scene thread counts them ten times a second at the most,
+    /// and less often when a count takes long (a twentieth of its time at the most: every few
+    /// seconds with millions of bricks waiting, as in the cold start), so a frame reports the last
+    /// count.
     pub soft_misses: Series,
     pub soft_misses_per_frame: f64,
     /// Frames in which the ground straight below **the frame's camera** (one ray down from it) was
@@ -5574,7 +5576,7 @@ mod tests {
             spawn.position.map(|c| c / length)
         };
         let spawn = Camera {
-            position: std::array::from_fn(|a| spawn.position[a] + up[a] * 240.0),
+            position: std::array::from_fn(|a| spawn.position[a] + up[a] * 1200.0),
             ..spawn
         };
         let tool = Tool::default();

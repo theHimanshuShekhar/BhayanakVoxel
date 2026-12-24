@@ -226,7 +226,13 @@ impl Grid {
     /// The grid for the eroded `heights` of a map of `size` texels a face at `radius` Voxels from
     /// the centre to sea level, on at most `threads` threads, with the latitude bands scaled by
     /// `band_scale` ([`temperature_scaled`], #397).
-    pub fn build(heights: &[i16], size: u32, radius: i32, threads: usize, band_scale: f64) -> Grid {
+    pub fn build(
+        heights: &(dyn Fn(usize) -> i16 + Sync),
+        size: u32,
+        radius: i32,
+        threads: usize,
+        band_scale: f64,
+    ) -> Grid {
         let rows = rows_for(size);
         let cols = 2 * rows;
         let radius_m = f64::from(radius) / brick_store::VOXELS_PER_METRE;
@@ -327,7 +333,7 @@ struct Row<'a> {
 /// the rain that it makes on the second lap is the row's moisture.
 #[allow(clippy::too_many_arguments)]
 fn sweep(
-    heights: &[i16],
+    heights: &(dyn Fn(usize) -> i16 + Sync),
     size: u32,
     rows: usize,
     cols: usize,
@@ -347,7 +353,7 @@ fn sweep(
                 .map(|(ds, dc)| {
                     let direction = direction(sine + ds * dsine, at(c, dc));
                     let (face, i, j) = locate(size, direction);
-                    f64::from(heights[join(size, face, i, j)])
+                    f64::from(heights(join(size, face, i, j)))
                 })
                 .sum();
             sum / 4.0 / f64::from(ELEVATION_UNITS_PER_METRE)

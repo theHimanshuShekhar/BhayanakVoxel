@@ -135,7 +135,8 @@ fn a_room_lit_only_by_an_emissive_block_is_lit_as_the_reference_has_it() {
     let reference = gpu.render_reference(&camera, 128);
     let r = mean(&reference);
     eprintln!("primary {p} reference {r}");
-    assert!(r > 0.03, "the room is lit: {r}");
+    // Rock's halfway albedo (#486) takes the Reference's room from 0.050 to 0.029.
+    assert!(r > 0.02, "the room is lit: {r}");
     assert!(
         (p / r - 1.0).abs() < 0.08,
         "Primary's room is {p} bright, the Reference's {r}"

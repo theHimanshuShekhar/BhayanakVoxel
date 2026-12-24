@@ -1,0 +1,513 @@
+//! Bricks and Plants pinned as numbers, at places that the other goldens do not see. A change of
+//! one of these hashes is a change of what is drawn, and is made on purpose.
+//!
+//! The pinned goldens and determinism hashes are of level 0 and the region, and did not see a
+//! change of the bound on the shared warp that moved the coarse levels (#480): a tighter box
+//! round a brick finds other rivers, so other bricks are proven solid or air, and a Voxel at a
+//! cube edge changed its Material. The bounds that spare the Plants' candidates and cubes of
+//! sites (#480) may only skip work, so the Plants on ridged ground, at a river and on a plain
+//! are pinned as well.
+
+use brick_store::{BrickCoord, BrickSource, LocalCoord};
+use planet_gen::formation::{self, Formations, standing_kinds};
+use planet_gen::planet::{Planet, PlanetSource};
+use planet_gen::world_map::{NO_LAKE, NO_RECEIVER, Texel, WorldMap};
+
+const SEED: u64 = 0xB4A7_A9AC;
+/// Bricks to each side of the site's brick, so a level's cube is 13 bricks a side.
+const REACH: i32 = 6;
+const LEVELS: std::ops::RangeInclusive<usize> = 7..=13;
+
+/// The directions of the texels of the test map that `wanted` takes, in the map's order.
+fn texels<'a>(
+    planet: &'a Planet,
+    wanted: impl Fn(&Texel) -> bool + 'a,
+) -> impl Iterator<Item = [f64; 3]> + 'a {
+    let map = planet.map();
+    let size = map.size();
+    (0..6)
+        .flat_map(move |f| (0..size).flat_map(move |j| (0..size).map(move |i| (f, i, j))))
+        .filter(move |&(f, i, j)| wanted(&map.texel(f, i, j)))
+        .map(move |(f, i, j)| map.texel_direction(f, i, j))
+}
+
+/// The direction of the first texel of the test map that `wanted` takes.
+fn first_texel(planet: &Planet, wanted: impl Fn(&Texel) -> bool) -> [f64; 3] {
+    texels(planet, wanted)
+        .next()
+        .expect("the test map has such a texel")
+}
+
+/// The first texel that `wanted` takes where Plants stand.
+fn planted_texel(planet: &Planet, wanted: impl Fn(&Texel) -> bool) -> [f64; 3] {
+    texels(planet, wanted)
+        .step_by(7)
+        .find(|&up| plants_hash(planet, on_the_ground(planet, up), 512.0).0 >= 50)
+        .expect("the test map has Plants at such a texel")
+}
+
+fn mix(hash: u64, word: u64) -> u64 {
+    // FNV-1a over the word's bytes.
+    word.to_le_bytes().iter().fold(hash, |h, &byte| {
+        (h ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// The Voxels of the brick at `coord` of `level`, and what a source says of it, as a number.
+fn brick_hash(source: &PlanetSource, level: usize, coord: BrickCoord) -> u64 {
+    let brick = source.brick(level, coord);
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    for z in 0..8 {
+        for y in 0..8 {
+            for x in 0..8 {
+                let voxel: LocalCoord = [x, y, z];
+                hash = mix(hash, brick.get(voxel).map_or(u64::MAX, |m| u64::from(m.0)));
+            }
+        }
+    }
+    let said = [
+        source.solid_below(level, coord),
+        source.air_below(level, coord),
+        source.clear_water(level, coord),
+        source.water_in_reach(level, coord),
+    ];
+    said.iter().fold(hash, |h, &b| mix(h, u64::from(b)))
+}
+
+/// The hash of the cube of bricks of `level`, `reach` to each side of the one that holds `at`,
+/// folded in coordinate order.
+fn cube_hash(source: &PlanetSource, at: [f64; 3], level: usize, reach: i32) -> u64 {
+    let edge = f64::from(8u32 << level);
+    let centre = at.map(|c| (c / edge).floor() as i32);
+    let mut coords = Vec::new();
+    for x in -reach..=reach {
+        for y in -reach..=reach {
+            for z in -reach..=reach {
+                coords.push(BrickCoord([centre[0] + x, centre[1] + y, centre[2] + z]));
+            }
+        }
+    }
+    machine::par_map(&coords, 16, machine::threads(), |&coord| {
+        brick_hash(source, level, coord)
+    })
+    .into_iter()
+    .fold(0xcbf2_9ce4_8422_2325, mix)
+}
+
+/// The point on the ground over the direction `up`.
+fn on_the_ground(planet: &Planet, up: [f64; 3]) -> [f64; 3] {
+    let radius = planet.sea_radius() + planet.ground_height(up);
+    up.map(|c| c * radius)
+}
+
+fn is_river(t: &Texel) -> bool {
+    t.drainage >= 112 && t.receiver != NO_RECEIVER && t.elevation >= 0
+}
+
+/// The number of the Plants anchored within `half` Voxels of `at` along each axis, trees and
+/// ground cover, and how many there are.
+fn plants_hash(planet: &Planet, at: [f64; 3], half: f64) -> (usize, u64) {
+    let (low, high) = (at.map(|c| c - half), at.map(|c| c + half));
+    let mut plants = planet.plant_sites(low, high);
+    plants.extend(planet.cover_sites(low, high));
+    let hash = plants.iter().fold(0xcbf2_9ce4_8422_2325, |hash, p| {
+        let [x, y, z] = p.anchor;
+        let numbers = [x, y, z, p.bound, p.height, p.width];
+        let hash = numbers.iter().fold(hash, |h, n| mix(h, n.to_bits()));
+        mix(mix(hash, p.kind as u64), u64::from(p.snowy))
+    });
+    (plants.len(), hash)
+}
+
+#[test]
+fn coarse_bricks_near_the_ground_the_sea_and_a_river_are_the_pinned_ones() {
+    // As the client's streaming tests have it, whose drawn sets are of these bricks.
+    let planet = Planet::without_standing_kinds(WorldMap::for_tests(SEED)).without_plants();
+    let sea = first_texel(&planet, |t| (-60..-6).contains(&t.elevation));
+    let river = first_texel(&planet, is_river);
+    let sites = [
+        ("spawn", planet.spawn()),
+        ("sea", sea.map(|c| c * planet.sea_radius())),
+        ("river", on_the_ground(&planet, river)),
+    ];
+    let source = PlanetSource::new(planet.clone());
+    let got: Vec<(&str, Vec<u64>)> = sites
+        .iter()
+        .map(|&(name, at)| {
+            let hashes = LEVELS.map(|level| cube_hash(&source, at, level, REACH));
+            (name, hashes.collect())
+        })
+        .collect();
+    let pinned: Vec<(&str, Vec<u64>)> = PINNED
+        .iter()
+        .map(|&(name, ref levels)| (name, levels.to_vec()))
+        .collect();
+    assert_eq!(got, pinned, "per site, levels 7 to 13");
+}
+
+/// Pinned from a958c805.
+const PINNED: [(&str, [u64; 7]); 3] = [
+    (
+        "spawn",
+        [
+            13566161173841292876,
+            758447256744835411,
+            12084203002688599854,
+            501644188464556431,
+            12738890308322765886,
+            14446014793970902447,
+            868535716550020906,
+        ],
+    ),
+    (
+        "sea",
+        [
+            17249930558161244742,
+            8966358930498462096,
+            8128484533741036893,
+            15353126395028874132,
+            13618117140420643738,
+            10354351995049732708,
+            10817155521520876631,
+        ],
+    ),
+    (
+        "river",
+        [
+            11115940511421758750,
+            1426072621707538905,
+            12376596554097640024,
+            8528484583867610370,
+            9879253092135951614,
+            8963408165102428204,
+            13418133729131046942,
+        ],
+    ),
+];
+
+#[test]
+fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_ones() {
+    let planet = Planet::without_standing_kinds(WorldMap::for_tests(SEED));
+    // Above 400 m (25 cm units) the ridged layer is whole.
+    let ridged = planted_texel(&planet, |t| t.elevation >= 1_600);
+    let river = planted_texel(&planet, is_river);
+    let plain = first_texel(&planet, |t| {
+        (40..200).contains(&t.elevation) && t.drainage < 16 && t.moisture >= 128
+    });
+    let source = PlanetSource::new(planet.clone());
+    let got: Vec<(&str, usize, [u64; 4])> =
+        [("ridged", ridged), ("river", river), ("plain", plain)]
+            .iter()
+            .map(|&(name, up)| {
+                let at = on_the_ground(&planet, up);
+                let (count, plants) = plants_hash(&planet, at, 512.0);
+                let bricks = [(0, 4), (6, 3), (8, 2)]
+                    .map(|(level, reach)| cube_hash(&source, at, level, reach));
+                (name, count, [plants, bricks[0], bricks[1], bricks[2]])
+            })
+            .collect();
+    assert_eq!(
+        got, PINNED_PLANTS,
+        "per site: the Plants, their number, and levels 0, 6 and 8"
+    );
+}
+
+/// Pinned from a958c805.
+const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
+    (
+        "ridged",
+        78,
+        [
+            10299586551244656379,
+            1872894548600579535,
+            13931294225965804212,
+            13714019660559309293,
+        ],
+    ),
+    (
+        "river",
+        120,
+        [
+            9782702507816150996,
+            304716367104811694,
+            1385662149521084545,
+            12292925205951313713,
+        ],
+    ),
+    (
+        "plain",
+        366,
+        [
+            14229742963195984086,
+            6822844394825742786,
+            4449358866834941153,
+            13528520361573202448,
+        ],
+    ),
+];
+
+#[test]
+fn the_coarsest_bricks_are_the_pinned_ones() {
+    // Levels 10 to 17, to the Guard's coarsest: their ranges and rivers come from the map's
+    // blocks (#417), which may only save work.
+    let planet = Planet::new(WorldMap::for_tests(SEED)).without_plants();
+    let ridged = first_texel(&planet, |t| t.elevation >= 1_600);
+    let river = first_texel(&planet, is_river);
+    let lake = first_texel(&planet, |t| t.lake != NO_LAKE);
+    let sea = first_texel(&planet, |t| (-60..-6).contains(&t.elevation));
+    // A cube's corner, where three faces meet.
+    let corner = [1.0f64, 1.0, 1.0].map(|c| c / 3.0f64.sqrt());
+    let source = PlanetSource::new(planet.clone());
+    let got: Vec<(&str, [u64; 8])> = [
+        ("ridged", ridged),
+        ("river", river),
+        ("lake", lake),
+        ("sea", sea),
+        ("corner", corner),
+    ]
+    .iter()
+    .map(|&(name, up)| {
+        let at = on_the_ground(&planet, up);
+        let levels = std::array::from_fn(|k| cube_hash(&source, at, 10 + k, 1));
+        (name, levels)
+    })
+    .collect();
+    assert_eq!(got, PINNED_COARSEST, "per site, levels 10 to 17");
+}
+
+/// Pinned from e4599baf, before the blocks, but for the river's level 10: bricks of level 10 and up
+/// have no leaning cliffs since (8 of its bricks changed, 18 Voxels).
+const PINNED_COARSEST: [(&str, [u64; 8]); 5] = [
+    (
+        "ridged",
+        [
+            14519912502410327060,
+            2683987829214454335,
+            11893182305157451236,
+            11184878421028254713,
+            6406891035107487186,
+            15290746792184855330,
+            13794276318666396036,
+            6942768731474960301,
+        ],
+    ),
+    (
+        "river",
+        [
+            4062373276090653807,
+            13810797168550138886,
+            18429346449345986056,
+            8155547345956303672,
+            6406891035107487186,
+            15290746792184855330,
+            13794276318666396036,
+            6942768731474960301,
+        ],
+    ),
+    (
+        "lake",
+        [
+            2686142810808058900,
+            7996141421265915179,
+            6779068790207841904,
+            7918840073382196159,
+            7122965088140447958,
+            13003066941630773303,
+            18285348458294188476,
+            16622947922048685037,
+        ],
+    ),
+    (
+        "sea",
+        [
+            4487634264146508697,
+            17747228763651323370,
+            12408032033625926466,
+            11184878421028254713,
+            6406891035107487186,
+            15290746792184855330,
+            13794276318666396036,
+            6942768731474960301,
+        ],
+    ),
+    (
+        "corner",
+        [
+            3762244446713719005,
+            9231155273077558439,
+            8897295808334794500,
+            12052890909676666782,
+            272536349218594791,
+            10000559492749704958,
+            1131800283301338453,
+            4474201001050506925,
+        ],
+    ),
+];
+
+/// A point that an added shape of the kind called `kind` covers: from the ground of the texels
+/// that allow it, in the map's order, up the field of each shape near.
+fn covered_by(planet: &Planet, kind: &str) -> [f64; 3] {
+    let map = planet.map();
+    let mut kinds = standing_kinds();
+    kinds.retain(|k| k.name() == kind);
+    let only = Formations::new(map, kinds);
+    let allowed = only.allowed(kind).expect("a standing kind");
+    for up in texels(planet, |_| true) {
+        if !allowed.near(map, &[up], 0.0) {
+            continue;
+        }
+        let at = on_the_ground(planet, up);
+        let shapes = only.adds_near(map, at.map(|c| c - 4000.0), at.map(|c| c + 4000.0), 1.0);
+        for shape in &shapes {
+            let mut point = at;
+            for _ in 0..64 {
+                if shape.covers_sized(map.seed(), point, 1.0, &mut None) {
+                    return point;
+                }
+                let value = shape.value(point);
+                let rise: [f64; 3] = std::array::from_fn(|k| {
+                    let mut beside = point;
+                    beside[k] += 1.0;
+                    shape.value(beside) - value
+                });
+                let length = (rise[0] * rise[0] + rise[1] * rise[1] + rise[2] * rise[2]).sqrt();
+                if length == 0.0 {
+                    break;
+                }
+                let step = (1.0 - value).max(4.0);
+                point = std::array::from_fn(|k| point[k] + rise[k] / length * step);
+            }
+        }
+    }
+    panic!("the test map has no {kind}");
+}
+
+/// The middle of a cave's tube under the first of the texels that has one near.
+fn in_a_cave(planet: &Planet) -> [f64; 3] {
+    for up in texels(planet, |t| t.elevation >= 0).step_by(11) {
+        let at = on_the_ground(planet, up);
+        let (low, high) = (at.map(|c| c - 2000.0), at.map(|c| c + 2000.0));
+        let near = planet
+            .formations()
+            .carvers_near(planet.map(), low, high, 1.0, 1.0);
+        if let Some(tube) = near.iter().find_map(|c| c.shape.tube()) {
+            return std::array::from_fn(|k| (tube.a[k] + tube.b[k]) / 2.0);
+        }
+    }
+    panic!("the test map has no cave");
+}
+
+/// The places of [`every_level_is_the_pinned_one_at_any_thread_count_and_order`].
+fn everywhere(planet: &Planet) -> Vec<[f64; 3]> {
+    // Land all round, as `examples/land_sweep` has it: every eighth direction of a Fibonacci
+    // lattice of 128 that is land.
+    let mut sites: Vec<[f64; 3]> = (0..128)
+        .filter_map(|k| {
+            let z = 1.0 - (2.0 * f64::from(k) + 1.0) / 128.0;
+            let r = (1.0 - z * z).sqrt();
+            // The golden angle's turns, as points of the unit circle without `sin` and `cos`.
+            let (mut x, mut y) = (1.0f64, 0.0f64);
+            for _ in 0..k {
+                let (c, s) = (-0.737_368_878_078_320_5, 0.675_490_294_261_523_8);
+                (x, y) = (x * c - y * s, x * s + y * c);
+            }
+            let up = [r * x, r * y, z];
+            (planet.map().elevation_at(up) >= 40.0).then_some(up)
+        })
+        .step_by(8)
+        .map(|up| on_the_ground(planet, up))
+        .collect();
+    // The edges of the cube's faces and its corners.
+    for d in [
+        [1.0f64, 1.0, 0.0],
+        [0.0, -1.0, 1.0],
+        [-1.0, 0.3, -1.0],
+        [1.0, 1.0, 1.0],
+        [-1.0, 1.0, -1.0],
+    ] {
+        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        sites.push(on_the_ground(planet, d.map(|c| c / length)));
+    }
+    let coast = first_texel(planet, |t| (-6..6).contains(&t.elevation));
+    sites.push(on_the_ground(planet, coast));
+    sites.push(on_the_ground(planet, first_texel(planet, is_river)));
+    for kind in [
+        formation::ARCHES,
+        formation::LEANING_CLIFFS,
+        formation::SEA_STACKS,
+    ] {
+        sites.push(covered_by(planet, kind));
+    }
+    sites.push(in_a_cave(planet));
+    sites
+}
+
+#[test]
+fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
+    let planet = Planet::new(WorldMap::for_tests(SEED));
+    let sites = everywhere(&planet);
+    let mut bricks = Vec::new();
+    for level in 0..=13usize {
+        let edge = f64::from(8u32 << level);
+        for at in &sites {
+            let centre = at.map(|c| (c / edge).floor() as i32);
+            for k in 0..27 {
+                let offset = [k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1];
+                let coord = BrickCoord(std::array::from_fn(|a| centre[a] + offset[a]));
+                bricks.push((level, coord));
+            }
+        }
+    }
+    let source = PlanetSource::new(planet);
+    let hashes = |order: &[usize], threads: usize| {
+        let got = machine::par_map(order, 4, threads, |&at| {
+            let (level, coord) = bricks[at];
+            brick_hash(&source, level, coord)
+        });
+        let mut in_place = vec![0; bricks.len()];
+        for (&at, hash) in order.iter().zip(got) {
+            in_place[at] = hash;
+        }
+        in_place
+    };
+    let ordered: Vec<usize> = (0..bricks.len()).collect();
+    // The same bricks in an order that jumps between sites and levels: a cache that answers for
+    // another brick would show.
+    let mut shuffled = ordered.clone();
+    shuffled.sort_by_key(|&at| (at as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let one = hashes(&ordered, 1);
+    for (order, threads) in [
+        (&ordered, 4),
+        (&ordered, machine::threads()),
+        (&shuffled, 1),
+        (&shuffled, machine::threads()),
+    ] {
+        assert!(hashes(order, threads) == one, "on {threads} threads");
+    }
+    let per_level = bricks.len() / 14;
+    let got: Vec<u64> = one
+        .chunks(per_level)
+        .map(|level| level.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| mix(h, b)))
+        .collect();
+    assert_eq!(got, PINNED_EVERYWHERE, "levels 0 to 13");
+}
+
+/// Pinned from 84b816cd, but for level 10: bricks of level 10 and up have no leaning cliffs since
+/// (14 of its bricks changed, 46 Voxels).
+const PINNED_EVERYWHERE: [u64; 14] = [
+    3427890844444452394,
+    15353926735526209850,
+    16947982620676914416,
+    4315082340661369001,
+    13333110581784131594,
+    15935008222388223842,
+    7093692040953606804,
+    15151958444671756407,
+    7244803003532841675,
+    12639074829879129440,
+    8927643378251895590,
+    17646971438646005361,
+    8832667662818680676,
+    9282120113810181195,
+];

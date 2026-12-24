@@ -2,7 +2,9 @@
 
 > **Note, 2026-12-22:** the look changed on 2026-12-21. The haze picked here (variant D) is replaced by the clear air and dawn haze of [`docs/look.md`](../../look.md). This board stays as a record.
 
-Rendered on lavapipe (software Vulkan) from the branch's client:
+Rendered on lavapipe (software Vulkan) from the branch's client of the time. The `--haze` flag and
+the haze candidates it drew were removed by [The new light](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/486),
+so the command no longer runs:
 
 ```
 client lookdev --out docs/look/haze-422 --haze --size 320x180 --spp 4

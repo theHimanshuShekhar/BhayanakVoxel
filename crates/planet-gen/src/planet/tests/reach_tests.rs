@@ -124,7 +124,7 @@ fn a_brick_of_lake_or_river_water_that_is_within_reach_has_the_surface_within_th
         let planet = at_reach(metres);
         let reach = metres * VPM;
         for level in [0usize, 1] {
-            for coord in bricks_near_water(level, 400, 900 + level as i32) {
+            for coord in bricks_near_water(level, 600, 900 + level as i32) {
                 let brick = planet.generate(level, coord);
                 if !is_clear_water(&brick) {
                     continue;
@@ -193,7 +193,7 @@ fn air_below_is_the_same_at_1_4_and_all_threads_near_water() {
     let answers = |threads: usize| -> Vec<bool> {
         let mut all = Vec::new();
         for level in [0usize, 1, 2, 4] {
-            let coords = bricks_near_water(level, 400, 900 + level as i32);
+            let coords = bricks_near_water(level, 600, 900 + level as i32);
             all.extend(machine::par_map(&coords, 4, threads, |&coord| {
                 planet().air_below(level, coord)
             }));
@@ -393,7 +393,7 @@ fn a_brick_over_a_fall_is_within_reach_of_the_lower_pool_when_a_brick_under_it_i
     for metres in [2.0, 8.0] {
         let planet = at_reach(metres);
         for level in 2..7usize {
-            for coord in bricks_near_water(level, 400, 900 + level as i32) {
+            for coord in bricks_near_water(level, 600, 900 + level as i32) {
                 let parent_in = planet.water_surface_in_reach(level, coord);
                 let child_in = coord
                     .children()

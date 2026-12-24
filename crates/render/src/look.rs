@@ -1,18 +1,15 @@
-//! The light's palette: the colours of the sun and of the sky, and the haze (#202, the owner's
-//! picks of #148). Both views read the same one, so they differ only by what ADR 0005 allows.
+//! The light: the Planet's air, or the colours of a sun, a gradient sky and a haze. Both views
+//! read the same one, so they differ only by what ADR 0005 allows.
 //!
-//! The default is **hero light B** ("golden"), picked from the look-dev contact sheet: the sun
-//! low and red, a dark blue zenith fading to an orange horizon, and warm haze. [`Look::LEGACY`]
-//! is what the renderer had before (a neutral high sun and a pale blue sky, no haze): the tests
-//! whose answer is worked out from the colours, and the bench's convergence phase, whose numbers
-//! are compared across reports, use it.
-//!
-//! The sky is the atmosphere's ([`Look::atmosphere`], #53) when the look has one: the sun's light
-//! is what the air lets through, and the sky and the haze are what it scatters. Without one
-//! (`atmosphere: None`: the legacy look, and hero light B's gradient, which the look-dev sheet
-//! shows beside the atmosphere) the sky is a gradient along the local up, which is the camera's
-//! `horizon_up` (the Planet's radial up once the camera is carried over a Planet, the world's +y
-//! otherwise), with the haze that fades distant surfaces to its horizon.
+//! The default is [`Look::PHYSICAL`], the game's (#486, `docs/look.md`): a sun and a sky of real
+//! relative strength through the atmosphere ([`Look::atmosphere`], #53), which lets through the
+//! sun's light and scatters the sky and the haze, with nothing tinted. [`Look::LEGACY`] is what
+//! the renderer had at first (a neutral high sun and a pale blue sky, no haze): the tests whose
+//! answer is worked out from the colours, and the bench's convergence phase, whose numbers are
+//! compared across reports, use it. Without an atmosphere (`atmosphere: None`) the sky is a
+//! gradient along the local up, which is the camera's `horizon_up` (the Planet's radial up once
+//! the camera is carried over a Planet, the world's +y otherwise), with the haze that fades
+//! distant surfaces to its horizon.
 
 use bytemuck::{Pod, Zeroable};
 
@@ -37,30 +34,21 @@ pub struct Look {
 }
 
 impl Look {
-    /// Hero light B, "golden": the sun 8 degrees above the horizon (the elevation is the sun's,
-    /// [`crate::sun::DEFAULT_ELEVATION`]), a redder sun, a darker zenith, an orange horizon and
-    /// haze of 1/300 per metre. The values are the owner's pick of #148 (the prototype's
-    /// `HERO_B`).
-    pub const HERO_B: Look = Look {
+    /// The game's light: [`Atmosphere::PHYSICAL`]. The gradient's colours are
+    /// [`Look::LEGACY`]'s, which nothing reads while there is an atmosphere.
+    pub const PHYSICAL: Look = Look {
+        atmosphere: Some(Atmosphere::PHYSICAL),
+        ..Self::LEGACY
+    };
+
+    /// The warm gradient and haze that were the game's light before the atmosphere (#148), which
+    /// the look-dev sheet shows beside it.
+    pub const HERO_B_GRADIENT: Look = Look {
         sun: [1.3, 0.80, 0.40],
         zenith: [0.12, 0.18, 0.45],
         horizon: [1.0, 0.55, 0.38],
         haze_per_metre: 1.0 / 300.0,
-        atmosphere: Some(Atmosphere::HERO),
-    };
-
-    /// Hero light B with the physical atmosphere and no tint, which the look-dev sheet shows
-    /// between the gradient and the tinted atmosphere.
-    pub const HERO_B_UNTINTED: Look = Look {
-        atmosphere: Some(Atmosphere::PHYSICAL),
-        ..Self::HERO_B
-    };
-
-    /// Hero light B as it was before the atmosphere: the owner's gradient and haze, which the
-    /// look-dev sheet shows beside it.
-    pub const HERO_B_GRADIENT: Look = Look {
         atmosphere: None,
-        ..Self::HERO_B
     };
 
     /// What the renderer had before #202: a neutral sun, a pale sky and no haze.
@@ -80,7 +68,7 @@ impl Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self::HERO_B
+        Self::PHYSICAL
     }
 }
 
@@ -114,18 +102,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_is_hero_light_b_with_the_owners_values() {
+    fn the_default_is_the_physical_air_under_a_white_sun() {
         let look = Look::default();
-        assert_eq!(look.sun, [1.3, 0.80, 0.40]);
-        assert_eq!(look.zenith, [0.12, 0.18, 0.45]);
-        assert_eq!(look.horizon, [1.0, 0.55, 0.38]);
-        assert_eq!(look.haze_per_metre, 1.0 / 300.0);
+        assert_eq!(look, Look::PHYSICAL);
+        assert_eq!(look.atmosphere.map(|a| a.sun_light), Some([4.87; 3]));
     }
 
     #[test]
     fn haze_is_told_to_the_shaders_per_voxel() {
         // 1/300 per metre at 20 Voxels to the metre.
-        let per_voxel = Look::HERO_B.uniform().horizon_and_haze[3];
+        let per_voxel = Look::HERO_B_GRADIENT.uniform().horizon_and_haze[3];
         assert!((per_voxel - 1.0 / 6000.0).abs() < 1e-9, "{per_voxel}");
         assert_eq!(Look::LEGACY.uniform().horizon_and_haze[3], 0.0);
     }

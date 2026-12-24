@@ -22,6 +22,14 @@ fn planet() -> &'static Planet {
     PLANET.get_or_init(|| Planet::new(WorldMap::generate(SEED, MAP_SIZE)))
 }
 
+/// [`planet`] without Plants: a tree standing on the ground at a place would be the first solid
+/// Voxel down from above (#417: the Provinces moved the forests, and a tree now stands at one of
+/// the places).
+fn bare() -> &'static Planet {
+    static BARE: OnceLock<Planet> = OnceLock::new();
+    BARE.get_or_init(|| Planet::from_shared_map(planet().shared_map()).without_plants())
+}
+
 /// Fixed places on the Planet as (latitude, longitude) in degrees, spread over the biomes, the
 /// sea and the poles.
 const PLACES: [(f64, f64); 12] = [
@@ -142,19 +150,17 @@ fn the_sea_is_at_sea_level_and_the_ground_is_where_the_height_says() {
 /// taken in Voxels where metres are meant), and not a change of the landscape.
 #[test]
 fn the_ground_is_at_the_same_height_in_metres_as_the_generator_says_to_a_voxel() {
-    let sea = planet().sea_radius();
-    // Without the Plants: a crown may hang within 10 m of the ground, and is not the ground.
-    let bare = planet().clone().without_plants();
+    let sea = bare().sea_radius();
     let (mut checked, mut worst) = (0, 0.0_f64);
     for place in PLACES {
         let d = direction(place);
-        let height = planet().ground_height(d);
+        let height = bare().ground_height(d);
         // Down from 10 m over the ground, a Voxel at a time, to the first that is solid and
         // neither water nor sea ice: the ground itself.
         let mut found = None;
         let mut at = height + 10.0 * VOXELS_PER_METRE;
         while at > height - 10.0 * VOXELS_PER_METRE {
-            if bare
+            if bare()
                 .voxel(along(d, sea + at))
                 .is_some_and(|m| m != WATER && m != ICE)
             {
@@ -875,7 +881,16 @@ fn measure_river_width(
     let geometry = planet.river_width_at(found_dir)?;
     let (tf, ti, tj) = map.locate(found_dir);
     let located = map.texel(tf, ti, tj);
-    (voxel_width > 0.0).then_some((voxel_width, geometry, located.drainage, tf, ti, tj))
+    // The water found is a river's: a probe under the sea, at a river's mouth, finds the sea
+    // (or a lake) first, in a texel that is no river.
+    (voxel_width > 0.0 && located.drainage >= map.river_threshold()).then_some((
+        voxel_width,
+        geometry,
+        located.drainage,
+        tf,
+        ti,
+        tj,
+    ))
 }
 
 /// Finds a land spire on `planet` and measures its real height along its axis and its width across
