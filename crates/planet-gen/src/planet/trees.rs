@@ -110,6 +110,8 @@ mod cover;
 mod holes;
 #[cfg(test)]
 mod porosity;
+/// PROTOTYPE (#502), not to be merged: the shapes of the Plant kinds, for pictures.
+pub mod proto;
 
 /// Metres to Voxels.
 const M: f64 = VOXELS_PER_METRE;

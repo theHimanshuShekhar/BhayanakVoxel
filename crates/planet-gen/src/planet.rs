@@ -83,6 +83,8 @@ use crate::world_map::{
 use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
 pub use surface::{REEF, SNOWLINE};
+/// PROTOTYPE (#502), not to be merged.
+pub use trees::proto as tree_proto;
 pub use trees::{
     BAND as RIPARIAN_BAND, BARK, BLUE_FLOWERS, BROWN_CAP, CACTUS, CONIFER_NEEDLES, COVER_DENSITY,
     COVER_DOWN_REACH, COVER_KINDS, COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH,
