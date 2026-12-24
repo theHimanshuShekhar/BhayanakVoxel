@@ -19,7 +19,9 @@ use crate::clouds::{CloudTier, CloudView, Clouds, Counters, Weather, WeatherOver
 use crate::daylight::{MOON_DISC, Night};
 use crate::debug_view::DebugView;
 use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
-use crate::emitters::{Applied, EmitterIndex, Emitters, emissive_materials};
+use crate::emitters::{
+    Applied, EmitterIndex, Emitters, INLINE_BOXES, emissive_materials, rank_again,
+};
 use crate::gi::GiReach;
 use crate::gpu_materials;
 use crate::look::{Look, LookUniform};
@@ -879,6 +881,18 @@ pub struct Tracer {
     camera_position: [f64; 3],
     /// The emitters of level 0 by region, which an update of the scene takes in region by region.
     emitter_index: EmitterIndex,
+    /// The light tree being built on its own thread, from the index as it was (see
+    /// [`Tracer::refresh_emitters`]), and whether the index has changed since.
+    emitter_job: Option<std::thread::JoinHandle<Emitters>>,
+    emitters_stale: bool,
+    /// Whether a big tree is built beside the frame thread (the game) or on it (renders that
+    /// must be a function of the scene alone).
+    emitters_in_background: bool,
+    /// Whether the scene has more emitters than the budget, and the camera that the tree last
+    /// built ranked them from (`None`: none had drawn yet), and the camera last drawn from.
+    emitters_over_budget: bool,
+    emitters_ranked_from: Option<[f64; 3]>,
+    emitters_drawn_from: Option<[f64; 3]>,
     /// Whether Primary's light has the flat ambient of before #54 in place of its GI (see
     /// [`Tracer::set_flat_ambient`]).
     flat_ambient: bool,
@@ -2425,6 +2439,7 @@ impl Tracer {
         let emitters = emitter_index.emitters();
         let last_emitters = emitting.elapsed();
         let emitter_buffer = emitter_buffer(device, &emitters);
+        let emitters_over_budget = emitter_index.boxes() > emitter_index.budget().boxes;
         Ok(Self {
             scene: scene_buffers,
             scene_layout,
@@ -2455,6 +2470,12 @@ impl Tracer {
             gi_boost_box: EVERYWHERE,
             camera_position: [0.0; 3],
             emitter_index,
+            emitter_job: None,
+            emitters_stale: false,
+            emitters_in_background: true,
+            emitters_over_budget,
+            emitters_ranked_from: None,
+            emitters_drawn_from: None,
             flat_ambient: false,
             samples_layout,
             samples: pipelines.samples,
@@ -2522,28 +2543,84 @@ impl Tracer {
         })
     }
 
-    /// Finds the emitters of `scene` again, and makes a new buffer of them if they are not what the
-    /// last buffer held. The scan reads the packed level 0 (a few thousand words in most scenes) and
-    /// is made on every update of the scene, so a dig that opens an emitter to the room is seen by
-    /// the next frame.
+    /// Takes in the emitters of the regions that `update` changed, and builds their light tree
+    /// again if they are not what they were (see [`Tracer::refresh_emitters`]). This is made on
+    /// every update of the scene, so a dig that opens an emitter to the room is seen by the next
+    /// frame's samples.
     fn update_emitters(&mut self, device: &wgpu::Device, scene: &Scene, update: &SceneUpdate) {
         let Applied {
             emitters_changed, ..
         } = self.emitter_index.apply(scene, &self.emissive, update);
-        if emitters_changed {
-            let emitters = self.emitter_index.emitters();
-            if emitters != self.emitters {
-                self.emitter_buffer = emitter_buffer(device, &emitters);
-                self.emitters = emitters;
-            }
-        }
-        // What an update takes in is what a scan of all of level 0 would find (a scan is the cost
-        // that it avoids; this is checked where it is cheap, which is everywhere but a scene
-        // of thousands of boxes).
+        self.emitters_stale |= emitters_changed;
+        self.refresh_emitters(device);
+        // What an update takes in is what a scan of all of level 0 would find, and the tree is that
+        // of the index unless one is still being built (a scan is the cost that this avoids; it is
+        // checked where it is cheap, which is everywhere but a scene of thousands of boxes).
         debug_assert!(
-            self.emitters.boxes > 2048 || self.emitters == Emitters::of(scene, &self.emissive),
+            self.emitter_index.boxes() > 2048
+                || (self.emitter_index == EmitterIndex::scan(scene, &self.emissive)
+                    && (self.emitter_job.is_some()
+                        || self.emitters_over_budget
+                        || self.emitters == self.emitter_index.emitters())),
             "the emitters of an update are not those of the scene"
         );
+    }
+
+    /// Takes the light tree that was being built if it is done, and builds one if the emitters have
+    /// changed: here if it is small (or background builds are off), on its own thread if not, so
+    /// that a frame never waits for it. One build runs at a time, and the tree in use until it is
+    /// done is unbiased (see [`crate::emitters`]).
+    fn refresh_emitters(&mut self, device: &wgpu::Device) {
+        if let Some(job) = self.emitter_job.take() {
+            if self.emitters_in_background && !job.is_finished() {
+                self.emitter_job = Some(job);
+                return;
+            }
+            let emitters = job.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            self.install_emitters(device, emitters);
+        }
+        if !std::mem::take(&mut self.emitters_stale) {
+            return;
+        }
+        let snapshot = self.emitter_index.snapshot();
+        let boxes = snapshot.boxes();
+        let camera = self.emitters_drawn_from;
+        self.emitters_over_budget = boxes > self.emitter_index.budget().boxes;
+        self.emitters_ranked_from = camera;
+        if self.emitters_in_background && boxes > INLINE_BOXES {
+            self.emitter_job = Some(std::thread::spawn(move || snapshot.build(camera)));
+        } else {
+            self.install_emitters(device, snapshot.build(camera));
+        }
+    }
+
+    fn install_emitters(&mut self, device: &wgpu::Device, emitters: Emitters) {
+        if emitters != self.emitters {
+            self.emitter_buffer = emitter_buffer(device, &emitters);
+            self.emitters = emitters;
+        }
+    }
+
+    /// For a frame drawn from `camera` (in Voxels): takes in a tree that has been built, and ranks
+    /// a scene over its budget again if the camera has moved on.
+    fn follow_emitters(&mut self, device: &wgpu::Device, camera: [f64; 3]) {
+        self.emitters_drawn_from = Some(camera);
+        if self.emitters_over_budget && rank_again(self.emitters_ranked_from, camera) {
+            self.emitters_stale = true;
+        }
+        self.refresh_emitters(device);
+    }
+
+    /// Whether a big light tree is built beside the thread that draws (on by default), or on it.
+    pub fn set_background_emitters(&mut self, background: bool) {
+        self.emitters_in_background = background;
+    }
+
+    /// Waits until the tree is that of the emitters as they are now.
+    pub fn wait_for_emitters(&mut self, device: &wgpu::Device) {
+        let background = std::mem::replace(&mut self.emitters_in_background, false);
+        self.refresh_emitters(device);
+        self.emitters_in_background = background;
     }
 
     /// The emitters of the scene as the shaders have them, for tests.
@@ -2567,6 +2644,7 @@ impl Tracer {
     ) {
         self.gi_frame += 1;
         self.camera_position = camera.position;
+        self.follow_emitters(device, camera.position);
         self.follow_hw(
             device,
             queue,
@@ -2664,6 +2742,7 @@ impl Tracer {
         frame.light_settling(self.edit_settling > 0);
         self.gi_frame += 1;
         self.camera_position = camera.position;
+        self.follow_emitters(device, camera.position);
         self.follow_hw(
             device,
             queue,
@@ -2750,6 +2829,7 @@ impl Tracer {
         let samples = batch_of(samples, target.reference_size);
         let view = View::new(camera, sun, &self.night, self.haze(), target);
         let first = self.accumulator.begin_batch(&view, samples);
+        self.follow_emitters(device, camera.position);
         self.follow_hw(
             device,
             queue,

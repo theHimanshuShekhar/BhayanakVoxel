@@ -18,10 +18,19 @@
 //! and its probability is exact, so `emitter_hit_pdf` multiplies the same probabilities down the
 //! path to the box a bounce ray hit (multiple importance sampling stays unbiased, ADR 0005).
 //!
+//! **Building it.** The tree is a pure function of the boxes, so it is the same whatever thread builds
+//! it and however many help: each node splits at the median of a total order, in pieces of a fixed
+//! size (`build_tree`), and a parent's power and area are its children's sums. A scene of more than
+//! [`INLINE_BOXES`] boxes is built off the frame thread from an [`EmitterSnapshot`] and swapped in
+//! when it is done. Until then the views sample the tree before it, which stays unbiased: a lamp
+//! that it lacks is found by bounce rays at full weight, and a sample towards a lamp that is gone
+//! finds no Voxel of its Material and counts nothing.
+//!
 //! The scan reads the packed scene, level 0 only (a coarser level shows far Voxels at a size the
 //! tree does not describe): the emissive Voxels of mixed bricks, bricks that are one Material, and
 //! regions that are one Material. The number of boxes is the machine's budget
-//! ([`EmitterBudget`]): the strongest boxes are kept, deterministically, when a scene has more.
+//! ([`EmitterBudget`]): when a scene has more, the boxes with the most power over squared distance to
+//! the camera are kept, deterministically, and ranked again as the camera moves on.
 //!
 //! The buffer is one array of words, read by the shaders as `emitters` (keep the layout in step with
 //! `emitters.wgsl`):
@@ -37,6 +46,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::scene::{
     BRICK_HEADER_WORD, BRICK_PALETTE_WORD, REGION_FIRST_REF, REGION_VOXELS, REGION_WORDS,
@@ -51,36 +61,41 @@ pub const BOX_WORDS: usize = 8;
 const HEADER_WORDS: usize = 4;
 /// Right child of a leaf node.
 const LEAF_FLAG: u32 = 0xffff_ffff;
+/// The most boxes whose tree is built on the frame thread: well under a millisecond of it. A scene
+/// of more is built beside it.
+pub const INLINE_BOXES: usize = 4096;
+/// Leaves of a subtree that one thread builds on its own: a fixed size, so that the work is cut the
+/// same way whatever the machine.
+const SUBTREE_LEAVES: usize = 2048;
+/// Boxes, or nodes, that a thread takes at a time where each is a few instructions.
+const PACK_PIECE: usize = 4096;
+/// How far the camera moves, in Voxels (10 m), before a scene over its budget ranks its boxes
+/// again: the boxes near enough for this to matter are kept either way.
+const RANK_AGAIN_VOXELS: f64 = 200.0;
 
-/// The most emitter boxes the light tree holds, sized from the machine (#405): a floor that fits
-/// ten thousand emitters on the low end and a ceiling for a big machine. The tree is 28 words a box
-/// (10 for each of two nodes, 8 for the box): 112 bytes, 1.8 MiB at the floor and 14 MiB at the
-/// ceiling.
+/// The most emitter boxes the light tree holds, sized from the machine's threads (#405), which is
+/// what its builds cost: a floor that holds ten thousand emitters on the low end and a ceiling for a
+/// big machine. The tree is 28 words a box (10 for each of two nodes, 8 for the box): 112 bytes,
+/// 1.8 MiB at the floor and 14 MiB at the ceiling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EmitterBudget {
     pub boxes: usize,
 }
 
 impl EmitterBudget {
-    /// The low end's budget (4 threads, 5 GiB free): 16 384 boxes, room for 10 000 emitters and the
-    /// tree around them in under 2 MiB.
+    /// The low end's budget (4 threads): 16 384 boxes, under 2 MiB.
     pub const FLOOR: EmitterBudget = EmitterBudget { boxes: 16_384 };
-    /// The ceiling: 131 072 boxes, 14 MiB of tree.
+    /// The ceiling (16 threads and more): 131 072 boxes, 14 MiB.
     pub const CEILING: EmitterBudget = EmitterBudget { boxes: 131_072 };
 
-    /// The budget for `profile`: the floor on the low end, scaling with the machine's free memory
-    /// from the floor at 5 GiB to the ceiling at 17 GiB, between them in whole boxes. A small machine
-    /// degrades by dropping the weakest boxes, deterministically; a big one holds every box.
+    /// The budget for `profile`: the floor at 4 threads and fewer, the ceiling at 16 and more,
+    /// in proportion between. Over it a machine drops the boxes that matter least to the camera,
+    /// which bounce rays still find.
     pub fn for_machine(profile: &machine::Profile) -> EmitterBudget {
-        if profile.is_low_end() {
-            return Self::FLOOR;
-        }
-        let gib = profile.memory as f64 / machine::GIB as f64;
-        let t = ((gib - 5.0) / 12.0).clamp(0.0, 1.0);
-        let span = (Self::CEILING.boxes - Self::FLOOR.boxes) as f64;
-        let boxes = Self::FLOOR.boxes + (span * t) as usize;
+        let more = profile.threads.clamp(4, 16) - 4;
+        let span = Self::CEILING.boxes - Self::FLOOR.boxes;
         EmitterBudget {
-            boxes: boxes.clamp(Self::FLOOR.boxes, Self::CEILING.boxes),
+            boxes: Self::FLOOR.boxes + span * more / 12,
         }
     }
 }
@@ -155,63 +170,69 @@ impl Emitters {
             boxes,
             &weights,
             EmitterBudget::for_machine(&machine::profile()),
+            None,
         )
     }
 
-    /// The buffer for `boxes` with their emission weights and `budget`, in the light tree.
-    fn pack_with_weights(boxes: &[EmitterBox], weights: &[f32], budget: EmitterBudget) -> Self {
-        let mut order: Vec<usize> = (0..boxes.len()).collect();
-        if boxes.len() > budget.boxes {
-            // Keep the strongest boxes: emitted power (weight times surface area), ties broken by
-            // the box's fields and its order, so the same scene gives the same tree.
-            let power = |i: usize| weights[i].max(0.0) * boxes[i].surface_area();
-            order.sort_unstable_by(|&a, &b| {
-                power(b)
-                    .total_cmp(&power(a))
-                    .then_with(|| boxes[a].min.cmp(&boxes[b].min))
-                    .then_with(|| boxes[a].max.cmp(&boxes[b].max))
-                    .then_with(|| boxes[a].material.cmp(&boxes[b].material))
-                    .then_with(|| a.cmp(&b))
-            });
-            order.truncate(budget.boxes);
-            order.sort_unstable();
-        }
-        let kept: Vec<EmitterBox> = order.iter().map(|&i| boxes[i]).collect();
-        let kept_weights: Vec<f32> = order.iter().map(|&i| weights[i].max(0.0)).collect();
-        if kept.is_empty() {
+    /// The buffer for `boxes` with their emission weights and `budget`, in the light tree. Over
+    /// the budget the boxes kept are those with the most emitted power (weight times surface area)
+    /// over their squared distance to `camera` (in Voxels of level 0), or with the most power if
+    /// there is no camera yet.
+    fn pack_with_weights(
+        boxes: &[EmitterBox],
+        weights: &[f32],
+        budget: EmitterBudget,
+        camera: Option<[f64; 3]>,
+    ) -> Self {
+        if boxes.is_empty() || budget.boxes == 0 {
             return Self::none();
         }
-        let mut ids: Vec<usize> = (0..kept.len()).collect();
-        let mut nodes = Vec::with_capacity(kept.len() * 2 - 1);
-        build_tree(&kept, &kept_weights, &mut ids, &mut nodes);
+        let threads = machine::bulk_threads();
+        let (boxes, weights) = keep_within(boxes, weights, budget, camera, threads);
+        let nodes = build_tree(&boxes, &weights, threads);
         let boxes_base = HEADER_WORDS + nodes.len() * NODE_WORDS;
-        let mut words = vec![0u32; boxes_base + kept.len() * BOX_WORDS];
+        let mut words = vec![0u32; boxes_base + boxes.len() * BOX_WORDS];
         words[0] = 0;
-        words[1] = kept.len() as u32;
+        words[1] = boxes.len() as u32;
         words[2] = boxes_base as u32;
         words[3] = nodes.len() as u32;
-        for (i, n) in nodes.iter().enumerate() {
-            let at = HEADER_WORDS + i * NODE_WORDS;
-            for a in 0..3 {
-                words[at + a] = n.min[a] as u32;
-                words[at + 3 + a] = n.max[a] as u32;
-            }
-            words[at + 6] = n.left;
-            words[at + 7] = n.right;
-            words[at + 8] = n.power.to_bits();
-            words[at + 9] = n.area.to_bits();
-        }
-        for (i, b) in kept.iter().enumerate() {
-            let at = boxes_base + i * BOX_WORDS;
-            for a in 0..3 {
-                words[at + a] = b.min[a] as u32;
-                words[at + 4 + a] = b.max[a] as u32;
-            }
-            words[at + 3] = u32::from(b.material);
-        }
+        let (node_words, box_words) = words[HEADER_WORDS..].split_at_mut(nodes.len() * NODE_WORDS);
+        machine::par_chunks(
+            node_words,
+            PACK_PIECE * NODE_WORDS,
+            threads,
+            |from, chunk| {
+                let first = from / NODE_WORDS;
+                for (words, n) in chunk.chunks_exact_mut(NODE_WORDS).zip(&nodes[first..]) {
+                    for a in 0..3 {
+                        words[a] = n.min[a] as u32;
+                        words[3 + a] = n.max[a] as u32;
+                    }
+                    words[6] = n.left;
+                    words[7] = n.right;
+                    words[8] = n.power.to_bits();
+                    words[9] = n.area.to_bits();
+                }
+            },
+        );
+        machine::par_chunks(
+            box_words,
+            PACK_PIECE * BOX_WORDS,
+            threads,
+            |from, chunk| {
+                let first = from / BOX_WORDS;
+                for (words, b) in chunk.chunks_exact_mut(BOX_WORDS).zip(&boxes[first..]) {
+                    for a in 0..3 {
+                        words[a] = b.min[a] as u32;
+                        words[4 + a] = b.max[a] as u32;
+                    }
+                    words[3] = u32::from(b.material);
+                }
+            },
+        );
         Self {
             words,
-            boxes: kept.len(),
+            boxes: boxes.len(),
             nodes: nodes.len(),
         }
     }
@@ -266,41 +287,183 @@ impl Emitters {
     }
 }
 
-/// Builds the balanced binary tree over `ids` (indices into `boxes`), pushing root first and
-/// returning its node index. Splits on the longest axis of the node's bounding box at the median,
-/// sorting deterministically by the boxes' doubled centres and then their fields.
-fn build_tree(
+/// The boxes and weights that the tree holds, in their order: all of them, or within `budget` those
+/// that rank highest (see [`Emitters::pack_with_weights`]), ties broken by the box's fields and its
+/// order, so the same boxes and camera give the same tree.
+fn keep_within(
     boxes: &[EmitterBox],
     weights: &[f32],
-    ids: &mut [usize],
-    nodes: &mut Vec<TreeNode>,
-) -> u32 {
-    let index = nodes.len() as u32;
+    budget: EmitterBudget,
+    camera: Option<[f64; 3]>,
+    threads: usize,
+) -> (Vec<EmitterBox>, Vec<f32>) {
+    if boxes.len() <= budget.boxes {
+        let weights = weights.iter().map(|w| w.max(0.0)).collect();
+        return (boxes.to_vec(), weights);
+    }
+    let mut rank = vec![0.0f64; boxes.len()];
+    machine::par_fill(&mut rank, PACK_PIECE, threads, |i| {
+        let b = &boxes[i];
+        let area = f64::from(b.surface_area());
+        let power = f64::from(weights[i].max(0.0)) * area;
+        match camera {
+            None => power,
+            // Its own area keeps a box that the camera is in or beside finite, as in the shaders.
+            Some(camera) => {
+                let squared: f64 = (0..3)
+                    .map(|a| {
+                        let below = f64::from(b.min[a]) - camera[a];
+                        let above = camera[a] - f64::from(b.max[a]);
+                        below.max(above).max(0.0).powi(2)
+                    })
+                    .sum();
+                power / (squared + area)
+            }
+        }
+    });
+    let mut order: Vec<usize> = (0..boxes.len()).collect();
+    order.select_nth_unstable_by(budget.boxes, |&a, &b| {
+        rank[b]
+            .total_cmp(&rank[a])
+            .then_with(|| boxes[a].min.cmp(&boxes[b].min))
+            .then_with(|| boxes[a].max.cmp(&boxes[b].max))
+            .then_with(|| boxes[a].material.cmp(&boxes[b].material))
+            .then_with(|| a.cmp(&b))
+    });
+    order.truncate(budget.boxes);
+    order.sort_unstable();
+    (
+        order.iter().map(|&i| boxes[i]).collect(),
+        order.iter().map(|&i| weights[i].max(0.0)).collect(),
+    )
+}
+
+/// A subtree still to be built: the boxes under it, its nodes (`2 * ids.len() - 1` of them, in
+/// pre-order) and the index of its root in the whole tree.
+struct Subtree<'a> {
+    ids: &'a mut [u32],
+    nodes: &'a mut [TreeNode],
+    at: u32,
+}
+
+/// The balanced binary tree over `boxes` (at least one), root first, in pre-order. The nodes above
+/// [`SUBTREE_LEAVES`] leaves are split a level at a time, each level's on up to `threads` threads,
+/// then each subtree below them is built by one thread; the tree does not depend on `threads`.
+fn build_tree(boxes: &[EmitterBox], weights: &[f32], threads: usize) -> Vec<TreeNode> {
+    let blank = TreeNode {
+        min: [0; 3],
+        max: [0; 3],
+        left: 0,
+        right: LEAF_FLAG,
+        power: 0.0,
+        area: 0.0,
+    };
+    let mut nodes = vec![blank; boxes.len() * 2 - 1];
+    let mut ids: Vec<u32> = (0..boxes.len() as u32).collect();
+    // The nodes split a level at a time: their power and area wait for their children's.
+    let mut upper = Vec::new();
+    {
+        let mut level = vec![Subtree {
+            ids: &mut ids,
+            nodes: &mut nodes,
+            at: 0,
+        }];
+        let mut lower = Vec::new();
+        while !level.is_empty() {
+            let mut splits = Vec::new();
+            for tree in level.drain(..) {
+                if tree.ids.len() <= SUBTREE_LEAVES {
+                    lower.push(Some(tree));
+                } else {
+                    upper.push(tree.at as usize);
+                    splits.push((Some(tree), None));
+                }
+            }
+            machine::par_chunks(&mut splits, 1, threads, |_, slot| {
+                slot[0].1 = slot[0].0.take().and_then(|tree| split(boxes, weights, tree));
+            });
+            level = splits
+                .into_iter()
+                .filter_map(|(_, halves)| halves)
+                .flatten()
+                .collect();
+        }
+        machine::par_chunks(&mut lower, 1, threads, |_, slot| {
+            if let Some(tree) = slot[0].take() {
+                build_subtree(boxes, weights, tree);
+            }
+        });
+    }
+    // A child's index is past its parent's, so from the last to the first every child is done.
+    upper.sort_unstable_by(|a, b| b.cmp(a));
+    for at in upper {
+        sum_children(&mut nodes, at, 0);
+    }
+    nodes
+}
+
+/// Sets the power and area of the node at `at` of the whole tree from its children's, where `nodes`
+/// starts at the node `first`.
+fn sum_children(nodes: &mut [TreeNode], at: usize, first: usize) {
+    let node = nodes[at - first];
+    let (left, right) = (
+        nodes[node.left as usize - first],
+        nodes[node.right as usize - first],
+    );
+    nodes[at - first].power = left.power + right.power;
+    nodes[at - first].area = left.area + right.area;
+}
+
+/// Builds all of `tree` on this thread.
+fn build_subtree(boxes: &[EmitterBox], weights: &[f32], tree: Subtree<'_>) {
+    let Subtree { ids, nodes, at } = tree;
+    let halves = split(
+        boxes,
+        weights,
+        Subtree {
+            ids,
+            nodes: &mut *nodes,
+            at,
+        },
+    );
+    if let Some(halves) = halves {
+        for half in halves {
+            build_subtree(boxes, weights, half);
+        }
+        sum_children(nodes, at as usize, at as usize);
+    }
+}
+
+/// Writes the root of `tree` and gives its two halves, split at the median along the longest axis
+/// of its bounding box by the boxes' doubled centres and then their fields, a total order. A leaf
+/// has none, and its power and area are written; a node's are its children's, made later.
+fn split<'a>(
+    boxes: &[EmitterBox],
+    weights: &[f32],
+    tree: Subtree<'a>,
+) -> Option<[Subtree<'a>; 2]> {
+    let Subtree { ids, nodes, at } = tree;
+    let (root, rest) = nodes.split_first_mut()?;
     let mut min = [i32::MAX; 3];
     let mut max = [i32::MIN; 3];
-    let mut power = 0.0f32;
-    let mut area = 0.0f32;
     for &i in ids.iter() {
-        let b = &boxes[i];
+        let b = &boxes[i as usize];
         for a in 0..3 {
             min[a] = min[a].min(b.min[a]);
             max[a] = max[a].max(b.max[a]);
         }
-        let a = b.surface_area();
-        area += a;
-        power += weights[i] * a;
     }
-    nodes.push(TreeNode {
-        min,
-        max,
-        left: 0,
-        right: LEAF_FLAG,
-        power,
-        area,
-    });
-    if ids.len() == 1 {
-        nodes[index as usize].left = ids[0] as u32;
-        return index;
+    if let [only] = *ids {
+        let area = boxes[only as usize].surface_area();
+        *root = TreeNode {
+            min,
+            max,
+            left: only,
+            right: LEAF_FLAG,
+            power: weights[only as usize] * area,
+            area,
+        };
+        return None;
     }
     let extent: [i64; 3] = std::array::from_fn(|a| i64::from(max[a]) - i64::from(min[a]));
     let axis = if extent[0] >= extent[1] && extent[0] >= extent[2] {
@@ -310,18 +473,35 @@ fn build_tree(
     } else {
         2
     };
-    ids.sort_unstable_by_key(|&i| {
-        let c = boxes[i].centre2()[axis];
-        (c, boxes[i].min, boxes[i].max, boxes[i].material, i)
-    });
     let mid = ids.len() / 2;
+    ids.select_nth_unstable_by_key(mid, |&i| {
+        let b = &boxes[i as usize];
+        (b.centre2()[axis], b.min, b.max, b.material, i)
+    });
+    // The left half's `2 * mid - 1` nodes come after the root, then the right's.
+    let right_at = at + 2 * mid as u32;
+    *root = TreeNode {
+        min,
+        max,
+        left: at + 1,
+        right: right_at,
+        power: 0.0,
+        area: 0.0,
+    };
     let (left_ids, right_ids) = ids.split_at_mut(mid);
-    let left = build_tree(boxes, weights, left_ids, nodes);
-    let right = build_tree(boxes, weights, right_ids, nodes);
-    let n = &mut nodes[index as usize];
-    n.left = left;
-    n.right = right;
-    index
+    let (left_nodes, right_nodes) = rest.split_at_mut(2 * mid - 1);
+    Some([
+        Subtree {
+            ids: left_ids,
+            nodes: left_nodes,
+            at: at + 1,
+        },
+        Subtree {
+            ids: right_ids,
+            nodes: right_nodes,
+            at: right_at,
+        },
+    ])
 }
 
 /// The emitters of a scene's level 0 by region, kept from one update of the scene to the next, so
@@ -332,9 +512,9 @@ fn build_tree(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EmitterIndex {
     /// The boxes of each region of level 0 that has any, by the region's coordinate.
-    by_region: BTreeMap<[i32; 3], Vec<EmitterBox>>,
+    by_region: BTreeMap<[i32; 3], Arc<[EmitterBox]>>,
     /// Each Material's emission weight (the brightest emitted channel), 0 for none.
-    emissive: Vec<f32>,
+    emissive: Arc<[f32]>,
     /// The most boxes the packed tree holds.
     budget: EmitterBudget,
 }
@@ -378,7 +558,7 @@ impl EmitterIndex {
     pub fn scan_with_budget(scene: &Scene, emissive: &[f32], budget: EmitterBudget) -> Self {
         let mut index = Self {
             by_region: BTreeMap::new(),
-            emissive: emissive.to_vec(),
+            emissive: emissive.into(),
             budget,
         };
         let emits = |material: u32| emissive.get(material as usize).copied().unwrap_or(0.0) > 0.0;
@@ -395,7 +575,7 @@ impl EmitterIndex {
                 let mut boxes = Vec::new();
                 region_boxes(scene, key, entry - 1, &emits, &mut boxes);
                 if !boxes.is_empty() {
-                    index.by_region.insert(key, boxes);
+                    index.by_region.insert(key, boxes.into());
                 }
             }
         }
@@ -407,8 +587,8 @@ impl EmitterIndex {
     /// drops the regions the scene no longer has. The work is the table's slots, a few words a
     /// slot, and the regions it rescans; nothing of a region that did not change is read.
     pub fn apply(&mut self, scene: &Scene, emissive: &[f32], update: &SceneUpdate) -> Applied {
-        if self.emissive != emissive {
-            self.emissive = emissive.to_vec();
+        if *self.emissive != *emissive {
+            self.emissive = emissive.into();
         }
         let (written, refs, rewritten): (Vec<usize>, Vec<Range<usize>>, &[[i32; 3]]) = match update
         {
@@ -515,13 +695,13 @@ impl EmitterIndex {
         }
         for (key, boxes) in rescanned {
             let before = self.by_region.get(&key);
-            if before.map(Vec::as_slice).unwrap_or(&[]) == boxes.as_slice() {
+            if before.map(|b| &b[..]).unwrap_or(&[]) == boxes.as_slice() {
                 continue;
             }
             if boxes.is_empty() {
                 self.by_region.remove(&key);
             } else {
-                self.by_region.insert(key, boxes);
+                self.by_region.insert(key, boxes.into());
             }
             dirty = true;
         }
@@ -531,17 +711,55 @@ impl EmitterIndex {
         }
     }
 
-    /// The buffer of the boxes and their light tree: at most the budget's boxes, the strongest,
-    /// packed in region order.
-    ///
-    /// A box's number is its place in region order, so the tree's leaves point at it directly.
-    /// This runs on the frame thread when an update changes the emitters; it builds a balanced tree
-    /// of at most the budget's boxes (about 1 ms for 10 000 boxes on the dev box).
+    /// The number of boxes of all the regions.
+    pub fn boxes(&self) -> usize {
+        self.by_region.values().map(|r| r.len()).sum()
+    }
+
+    /// The most boxes the packed tree holds.
+    pub fn budget(&self) -> EmitterBudget {
+        self.budget
+    }
+
+    /// The boxes as they are now, to build the buffer from, here or on another thread. It holds a
+    /// reference to each region's boxes, not a copy of them.
+    pub fn snapshot(&self) -> EmitterSnapshot {
+        EmitterSnapshot {
+            regions: self.by_region.values().cloned().collect(),
+            emissive: self.emissive.clone(),
+            budget: self.budget,
+        }
+    }
+
+    /// The buffer of the boxes and their light tree, with no camera to rank by (see
+    /// [`EmitterSnapshot::build`]).
     pub fn emitters(&self) -> Emitters {
-        let mut boxes = Vec::new();
-        let mut weights = Vec::new();
-        for region in self.by_region.values() {
-            for b in region {
+        self.snapshot().build(None)
+    }
+}
+
+/// The boxes of an [`EmitterIndex`] at one moment.
+#[derive(Clone, Debug)]
+pub struct EmitterSnapshot {
+    regions: Vec<Arc<[EmitterBox]>>,
+    emissive: Arc<[f32]>,
+    budget: EmitterBudget,
+}
+
+impl EmitterSnapshot {
+    /// The number of boxes, before the budget.
+    pub fn boxes(&self) -> usize {
+        self.regions.iter().map(|r| r.len()).sum()
+    }
+
+    /// The buffer of the boxes and their light tree: at most the budget's boxes, those that matter
+    /// most seen from `camera` (in Voxels of level 0; the strongest without one), packed in region
+    /// order. A box's number is its place in that order, so the tree's leaves point at it directly.
+    pub fn build(&self, camera: Option<[f64; 3]>) -> Emitters {
+        let mut boxes = Vec::with_capacity(self.boxes());
+        let mut weights = Vec::with_capacity(boxes.capacity());
+        for region in &self.regions {
+            for b in region.iter() {
                 let w = self
                     .emissive
                     .get(usize::from(b.material))
@@ -554,8 +772,16 @@ impl EmitterIndex {
                 }
             }
         }
-        Emitters::pack_with_weights(&boxes, &weights, self.budget)
+        Emitters::pack_with_weights(&boxes, &weights, self.budget, camera)
     }
+}
+
+/// Whether a scene over its budget, ranked from `ranked_from` (`None`: by power alone), is to be
+/// ranked again now that the camera is at `camera`.
+pub(crate) fn rank_again(ranked_from: Option<[f64; 3]>, camera: [f64; 3]) -> bool {
+    ranked_from.is_none_or(|from| {
+        (0..3).map(|a| (camera[a] - from[a]).powi(2)).sum::<f64>() > RANK_AGAIN_VOXELS.powi(2)
+    })
 }
 
 /// The emitter boxes of the region of level 0 at `key`, whose record is number `record` (from 0).
@@ -859,51 +1085,283 @@ mod tests {
     }
 
     #[test]
-    fn the_budget_comes_from_the_machine_with_a_floor_and_a_ceiling() {
+    fn the_budget_comes_from_the_machines_threads_with_a_floor_and_a_ceiling() {
+        let of = |threads| {
+            EmitterBudget::for_machine(&machine::Profile {
+                threads,
+                memory: 64 * machine::GIB,
+                video_memory: None,
+                ray_queries: true,
+            })
+        };
         let low = EmitterBudget::for_machine(&machine::Profile::LOW_END);
         assert_eq!(low, EmitterBudget::FLOOR);
         assert!(low.boxes >= 10_000, "the floor fits ten thousand emitters");
+        for threads in [1, 2, 4] {
+            assert_eq!(of(threads), EmitterBudget::FLOOR, "{threads} threads");
+        }
+        for threads in [16, 32, 128] {
+            assert_eq!(of(threads), EmitterBudget::CEILING, "{threads} threads");
+        }
+        for threads in 4..16 {
+            assert!(of(threads).boxes < of(threads + 1).boxes, "{threads}");
+        }
+        // A big machine held to the low-end profile is the floor.
         let big = machine::Profile {
             threads: 16,
             memory: 32 * machine::GIB,
             video_memory: Some(24 * machine::GIB),
             ray_queries: true,
         };
-        assert_eq!(EmitterBudget::for_machine(&big), EmitterBudget::CEILING);
-        let mid = machine::Profile {
-            threads: 8,
-            memory: 11 * machine::GIB,
-            video_memory: None,
-            ray_queries: true,
-        };
-        let between = EmitterBudget::for_machine(&mid);
-        assert!(between.boxes > EmitterBudget::FLOOR.boxes);
-        assert!(between.boxes < EmitterBudget::CEILING.boxes);
-        // A big machine held to the low-end profile is the floor.
         assert_eq!(
             EmitterBudget::for_machine(&big.limited_to(machine::Profile::LOW_END)),
             EmitterBudget::FLOOR
         );
         // Both ends build and hold what they say, deterministically, in the tree's depth limit.
         for budget in [EmitterBudget::FLOOR, EmitterBudget::CEILING] {
-            let n = budget.boxes.min(20_000);
-            let boxes: Vec<EmitterBox> = (0..n)
-                .map(|i| EmitterBox {
-                    min: [((i % 1000) * 10) as i32, ((i / 1000) * 10) as i32, 0],
-                    max: [
-                        ((i % 1000) * 10 + 1) as i32,
-                        ((i / 1000) * 10 + 1) as i32,
-                        1,
-                    ],
-                    material: 7,
-                })
-                .collect();
-            let weights = vec![1.0f32; boxes.len()];
-            let a = Emitters::pack_with_weights(&boxes, &weights, budget);
-            let b = Emitters::pack_with_weights(&boxes, &weights, budget);
+            let n = budget.boxes + 100;
+            let (boxes, weights) = lamp_field(n);
+            let a = Emitters::pack_with_weights(&boxes, &weights, budget, None);
+            let b = Emitters::pack_with_weights(&boxes, &weights, budget, None);
             assert_eq!(a, b);
             assert_eq!(a.boxes, budgets_keep(n, budget));
             assert!(a.tree_depth() <= 32);
+        }
+    }
+
+    /// `n` one-Voxel lamps of uneven strength on a grid, in an order that is not the grid's.
+    fn lamp_field(n: usize) -> (Vec<EmitterBox>, Vec<f32>) {
+        let boxes = (0..n)
+            .map(|i| {
+                let k = (i as u64 * 2_654_435_761 % 1_000_003) as i32;
+                let min = [k % 1009 * 10, i as i32 % 31 * 10, k / 1009 * 10];
+                EmitterBox {
+                    min,
+                    max: min.map(|m| m + 1),
+                    material: 7,
+                }
+            })
+            .collect();
+        let weights = (0..n).map(|i| 1.0 + (i % 13) as f32 * 0.37).collect();
+        (boxes, weights)
+    }
+
+    #[test]
+    fn the_tree_is_the_same_at_1_4_and_all_threads() {
+        // Enough leaves for the levels split across threads and the subtrees below them, and over
+        // the budget, so that the ranking is cut too.
+        let (boxes, weights) = lamp_field(20_000);
+        let budget = EmitterBudget { boxes: 17_000 };
+        let camera = Some([5000.0, 100.0, 400.0]);
+        let build = || Emitters::pack_with_weights(&boxes, &weights, budget, camera);
+        let all = build();
+        for cores in [1, 4] {
+            assert_eq!(machine::with_cores(cores, build), all, "{cores} threads");
+        }
+    }
+
+    #[test]
+    fn every_node_of_the_tree_is_its_childrens_sum_and_holds_their_boxes() {
+        let (boxes, weights) = lamp_field(3 * SUBTREE_LEAVES + 5);
+        let nodes = build_tree(&boxes, &weights, 4);
+        let mut leaves = vec![0; boxes.len()];
+        for node in &nodes {
+            if node.right == LEAF_FLAG {
+                leaves[node.left as usize] += 1;
+                continue;
+            }
+            let (l, r) = (nodes[node.left as usize], nodes[node.right as usize]);
+            assert_eq!(node.power, l.power + r.power);
+            assert_eq!(node.area, l.area + r.area);
+            for a in 0..3 {
+                assert_eq!(node.min[a], l.min[a].min(r.min[a]));
+                assert_eq!(node.max[a], l.max[a].max(r.max[a]));
+            }
+        }
+        assert!(leaves.iter().all(|&n| n == 1), "a box is one leaf");
+    }
+
+    #[test]
+    fn over_the_budget_a_near_lamp_outranks_a_stronger_one_far_off() {
+        // Two lamps of one size: the far one a hundred times the stronger, a thousand times as far.
+        let lamp = |x: i32| EmitterBox {
+            min: [x, 0, 0],
+            max: [x + 4, 4, 4],
+            material: 7,
+        };
+        let boxes = [lamp(100), lamp(100_000)];
+        let weights = [1.0, 100.0];
+        let one = EmitterBudget { boxes: 1 };
+        let kept = |camera| Emitters::pack_with_weights(&boxes, &weights, one, camera).boxes();
+        assert_eq!(kept(None), [boxes[1]], "without a camera, the strongest");
+        assert_eq!(kept(Some([0.0; 3])), [boxes[0]]);
+        assert_eq!(kept(Some([100_000.0, 0.0, 0.0])), [boxes[1]]);
+    }
+
+    #[test]
+    fn a_camera_ranks_again_only_when_it_has_moved_on() {
+        assert!(rank_again(None, [0.0; 3]));
+        assert!(!rank_again(Some([0.0; 3]), [RANK_AGAIN_VOXELS, 0.0, 0.0]));
+        assert!(rank_again(
+            Some([0.0; 3]),
+            [RANK_AGAIN_VOXELS + 1.0, 0.0, 0.0]
+        ));
+    }
+
+    /// Runs the shaders' `sample_emitter` with every number that the first of its four can be (2^24
+    /// of them, as `unit_f32` makes them) from one point over `emitters`, and returns for each box
+    /// how many of them chose it and the probability the sample reported for it.
+    fn descend_every_number(emitters: &Emitters) -> (Vec<u32>, Vec<f32>) {
+        use wgpu::util::DeviceExt;
+
+        let (_adapter, device, queue) =
+            crate::request_gpu(crate::shared_instance(), None, true).unwrap();
+        let n = emitters.boxes;
+        let source = [
+            include_str!("shaders/trace.wgsl"),
+            include_str!("shaders/common.wgsl"),
+            include_str!("shaders/sampling.wgsl"),
+            include_str!("shaders/emitters.wgsl"),
+            "
+@group(0) @binding(0) var<storage, read_write> out: array<atomic<u32>>;
+
+@compute @workgroup_size(64)
+fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
+    let t = id.x + id.y * 4096u * 64u;
+    var at: Ray;
+    at.cell = vec3<i32>(40, 30, 40);
+    at.origin = vec3<f32>(0.5);
+    let s = sample_emitter(at, vec3<i32>(40, 29, 40), vec4<f32>(f32(t) / 16777216.0, 0.5, 0.5, 0.5));
+    if s.pdf <= 0.0 {
+        return;
+    }
+    atomicAdd(&out[s.box * 2u], 1u);
+    let angles = box_solid_angles(vec3<f32>(at.cell - emitter_box(s.box).lo) + at.origin, emitter_box(s.box));
+    atomicStore(&out[s.box * 2u + 1u], bitcast<u32>(s.pdf * (angles.x + angles.y + angles.z)));
+}
+",
+        ]
+        .join("\n");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("emitter probe"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("emitter probe"),
+            layout: None,
+            module: &module,
+            entry_point: Some("probe"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        // Every Material gives off one light and is known (see `common.wgsl`'s records).
+        let mut record = [[0.0f32; 4]; 4];
+        record[2] = [1.0, 1.0, 1.0, 0.0];
+        record[3] = [0.0, 0.0, 1.0, 0.0];
+        let materials = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&[record; 8]),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&emitters.words),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let size = (n * 8) as u64;
+        let out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry {
+                binding,
+                resource: buffer.as_entire_binding(),
+            }
+        }
+        let group = |index, entries: &[wgpu::BindGroupEntry]| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(index),
+                entries,
+            })
+        };
+        let outputs = group(0, &[entry(0, &out)]);
+        let inputs = group(
+            1,
+            &[entry(4, &materials), entry(crate::tracer::EMITTERS_BINDING, &buffer)],
+        );
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &outputs, &[]);
+            pass.set_bind_group(1, &inputs, &[]);
+            pass.dispatch_workgroups(4096, 64, 1);
+        }
+        let bytes = crate::read_buffer(&device, &queue, encoder, &out, size);
+        let words: &[u32] = bytemuck::cast_slice(&bytes);
+        (
+            words.chunks(2).map(|w| w[0]).collect(),
+            words.chunks(2).map(|w| f32::from_bits(w[1])).collect(),
+        )
+    }
+
+    #[test]
+    fn a_lamps_share_of_the_samples_is_the_probability_the_sample_reports() {
+        // Lamps of two sizes scattered under one point, near and far, so that the tree is deep and
+        // its choices are uneven.
+        let boxes: Vec<EmitterBox> = (0..256)
+            .map(|i: i32| {
+                let min = [(i * 37) % 97 * (1 + i % 3), i % 5, (i * 53) % 89 * (1 + i % 4)];
+                EmitterBox {
+                    min,
+                    max: min.map(|m| m + 1 + i % 2 * 3),
+                    material: 7,
+                }
+            })
+            .collect();
+        let (shares, probabilities) = descend_every_number(&Emitters::pack(&boxes));
+        let numbers = f64::from(1u32 << 24);
+        let total: f64 = probabilities.iter().map(|&p| f64::from(p)).sum();
+        assert!((total - 1.0).abs() < 1e-4, "the probabilities sum to {total}");
+        let mut worst = 0.0f64;
+        let mut apart = 0.0f64;
+        for (i, (&count, &p)) in shares.iter().zip(&probabilities).enumerate() {
+            let (share, p) = (f64::from(count) / numbers, f64::from(p));
+            assert!(count > 0, "box {i} is never chosen");
+            worst = worst.max((share - p).abs() / p);
+            apart += (share - p).abs();
+        }
+        eprintln!("shares against probabilities: {apart:.2e} apart in all, {worst:.2e} at worst");
+        // A sampler that draws each level's choice from the same number again (#448's review) is
+        // several per cent off on some lamps.
+        assert!(worst < 2e-3, "a lamp's share is {worst} of it off");
+        assert!(apart < 1e-4, "{apart} apart");
+    }
+
+    /// The build's time at both ends of the budget, at one thread and at all of them: run by name,
+    /// in release, on an idle machine.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn time_the_build() {
+        for n in [10_000, 16_384, 131_072] {
+            let (boxes, weights) = lamp_field(n);
+            for cores in [1, 4, machine::threads()] {
+                let mut best = f64::MAX;
+                for _ in 0..7 {
+                    let started = std::time::Instant::now();
+                    let built = machine::with_cores(cores, || {
+                        Emitters::pack_with_weights(&boxes, &weights, EmitterBudget::CEILING, None)
+                    });
+                    best = best.min(started.elapsed().as_secs_f64() * 1000.0);
+                    assert_eq!(built.boxes, n);
+                }
+                eprintln!("{n} boxes, {cores} threads: {best:.2} ms");
+            }
         }
     }
 
@@ -924,7 +1382,7 @@ mod tests {
             .collect();
         let weights: Vec<f32> = (0..10_000).map(|i| (i + 1) as f32).collect();
         let started = std::time::Instant::now();
-        let full = Emitters::pack_with_weights(&boxes, &weights, EmitterBudget::FLOOR);
+        let full = Emitters::pack_with_weights(&boxes, &weights, EmitterBudget::FLOOR, None);
         eprintln!(
             "10 000 boxes: tree of {} nodes in {:.2} ms, {} bytes",
             full.nodes,
@@ -935,7 +1393,8 @@ mod tests {
         assert_eq!(full.tree_nodes(), 19_999);
         assert!(full.tree_depth() <= 15, "depth {}", full.tree_depth());
         assert!(full.bytes() <= 2 * machine::MIB as usize);
-        let small = Emitters::pack_with_weights(&boxes, &weights, EmitterBudget { boxes: 128 });
+        let small =
+            Emitters::pack_with_weights(&boxes, &weights, EmitterBudget { boxes: 128 }, None);
         assert_eq!(small.boxes, 128);
         let kept = small.boxes();
         // The strongest boxes (highest index) are kept, in region order.

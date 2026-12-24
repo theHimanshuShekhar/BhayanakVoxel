@@ -82,8 +82,12 @@ fn contains_voxel(b: EmitterBox, voxel: vec3<i32>) -> bool {
 }
 
 // Whether a hit found by a ray that started in `ray.cell` is on the box (closed, to the rounding of
-// the hit's position).
+// the hit's position) and of its Material. A tree still being built again may hold a box whose
+// Voxels are gone: what stands there now is not that light.
 fn hit_in_box(ray: Ray, hit: Hit, b: EmitterBox) -> bool {
+    if hit.material != b.material {
+        return false;
+    }
     let p = vec3<f32>(ray.cell - b.lo) + hit.position;
     let size = vec3<f32>(b.hi - b.lo);
     return all(p >= vec3<f32>(-EMITTER_HIT_SLACK)) && all(p <= size + vec3<f32>(EMITTER_HIT_SLACK));
@@ -135,17 +139,8 @@ fn node_importance(start: Ray, node: EmitterNode, voxel: vec3<i32>) -> f32 {
     return node.power / (dot(outside, outside) + max(node.area, 1.0));
 }
 
-// A deterministic number in 0..1 for one level of the tree's descent, from the sample's first
-// number. The path's probability does not depend on it, so only the distribution matters.
-fn tree_random(u: f32, level: u32) -> f32 {
-    var h = bitcast<u32>(u) ^ (level * 0x9e3779b9u + 0x7f4a7c15u);
-    h ^= h >> 16u;
-    h *= 0x7feb352du;
-    h ^= h >> 15u;
-    h *= 0x846ca68bu;
-    h ^= h >> 16u;
-    return f32(h >> 8u) * (1.0 / 16777216.0);
-}
+// The largest f32 below 1.
+const EMITTER_ONE_BELOW = 0.99999994;
 
 // The face of the box on `axis` that `o` is outside of, as seen from `o`: its rectangle for
 // `sph_quad`, which has no solid angle where `o` is between the box's two faces along that axis.
@@ -201,7 +196,10 @@ fn sample_emitter(start: Ray, voxel: vec3<i32>, u: vec4<f32>) -> EmitterSample {
     }
     var node_index = emitters[0];
     var prob = 1.0;
-    var level = 0u;
+    // What is left of the sample's first number: it chooses a child, and where in the child's share
+    // it fell is uniform again and chooses the next, so each level's choice is independent of the
+    // last and a leaf's share of the numbers is its probability.
+    var rest = u.x;
     var box_index = 0u;
     var leaf = false;
     for (var step = 0u; step < EMITTER_MAX_DEPTH; step++) {
@@ -217,14 +215,17 @@ fn sample_emitter(start: Ray, voxel: vec3<i32>, u: vec4<f32>) -> EmitterSample {
         if total <= 0.0 {
             return s;
         }
-        if tree_random(u.x, level) * total < wl {
-            prob *= wl / total;
+        let left = wl / total;
+        if rest < left {
+            prob *= left;
+            rest = rest / left;
             node_index = node.left;
         } else {
             prob *= wr / total;
+            rest = (rest - left) / (wr / total);
             node_index = node.right;
         }
-        level += 1u;
+        rest = clamp(rest, 0.0, EMITTER_ONE_BELOW);
     }
     if !leaf || prob <= 0.0 {
         return s;

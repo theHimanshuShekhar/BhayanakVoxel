@@ -519,6 +519,9 @@ impl Offscreen {
         // A golden must not depend on the machine's foliage shadow-ray depth: Offscreen starts at
         // the floor, and a caller that wants another pins it with `set_leaf_transmission_depth`.
         tracer.set_leaf_transmission_depth(Some(crate::tracer::LEAF_TRANSMISSION_DEPTH_FLOOR));
+        // Nor may it depend on when a thread finishes: the light tree is built where it is asked
+        // for, unless a test turns [`Offscreen::set_background_emitters`] on.
+        tracer.set_background_emitters(false);
         tracer.set_flat_ambient(true);
         // And no denoiser (#55), for the same reason: a frame that is a function of the scene alone
         // is the frame's samples as they are. The bench and the look-dev sheet draw Primary as the
@@ -743,6 +746,16 @@ impl Offscreen {
     /// The emitters of the scene as the shaders have them: the boxes and their light tree.
     pub fn emitters(&self) -> &crate::emitters::Emitters {
         self.tracer.emitters()
+    }
+
+    /// Builds a big light tree beside the thread that draws, as the game does (off by default).
+    pub fn set_background_emitters(&mut self, background: bool) {
+        self.tracer.set_background_emitters(background);
+    }
+
+    /// Waits until the light tree is that of the emitters as they are now.
+    pub fn wait_for_emitters(&mut self) {
+        self.tracer.wait_for_emitters(&self.device);
     }
 
     /// The host's time in the emitter index and light tree of the last scene update.
