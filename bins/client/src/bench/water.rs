@@ -138,7 +138,6 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
         water_time: WATER_TIME,
         water_wind: None,
         water_tier: None,
-        untinted: false,
         d0_shift: 0,
     };
     let mut cases = Vec::new();
@@ -292,7 +291,6 @@ mod tests {
                             water_time: WATER_TIME,
                             water_wind: None,
                             water_tier: None,
-                            untinted: false,
                             d0_shift: 0,
                         };
                         let (_, scene) = build(

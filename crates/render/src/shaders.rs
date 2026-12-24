@@ -126,6 +126,13 @@ pub const PROBE: &str = concat!(
     include_str!("shaders/probe.wgsl")
 );
 
+/// How much of the sky reaches the camera, for its exposure (#486).
+pub const SKY_PROBE: &str = concat!(
+    include_str!("shaders/trace.wgsl"),
+    "\n",
+    include_str!("shaders/sky_probe.wgsl")
+);
+
 /// The hardware backend of `trace()` (#50): ray queries over the bricks' boxes (`hw.rs`). Joined to
 /// a module that has `trace.wgsl` in it by [`hardware`].
 const TRACE_HW: &str = include_str!("shaders/trace_hw.wgsl");
@@ -633,7 +640,7 @@ mod tests {
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is
     /// listed here.
-    const FILES: [&str; 23] = [
+    const FILES: [&str; 24] = [
         "trace.wgsl",
         // The hardware backend's boxes, made on the GPU (#236): lights nothing, joined to trace.wgsl by `boxes`.
         "hw_boxes.wgsl",
@@ -646,6 +653,8 @@ mod tests {
         "post.wgsl",
         "pathtrace.wgsl",
         "probe.wgsl",
+        // The camera's sky share (#486): lights nothing.
+        "sky_probe.wgsl",
         "upscale.wgsl",
         "blit.wgsl",
         // The atmosphere's tables: sky.wgsl is read by both views and checked with each; the

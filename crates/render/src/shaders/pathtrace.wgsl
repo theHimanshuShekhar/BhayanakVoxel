@@ -250,8 +250,7 @@ fn radiance(
         } else if BOUNCE_HAZE && atmosphere_on() {
             let across = ray.dir - atmo.up.xyz * dot(ray.dir, atmo.up.xyz);
             let along = select(across, vec3<f32>(1.0, 0.0, 0.0), dot(across, across) < 1e-10);
-            // The look's extra haze (the tint) counts too: it fades to the sky.
-            let through = exp(-(medium_at(0.0).extinction + atmo.tint_horizon.w) / AIR_VOXELS_PER_METRE * hit.t);
+            let through = exp(-medium_at(0.0).extinction / AIR_VOXELS_PER_METRE * hit.t);
             // lighting: Sky and atmosphere
             let fades_to = escaped_sky(normalize(along));
             // lighting: Sky and atmosphere

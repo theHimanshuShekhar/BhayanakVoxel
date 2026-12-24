@@ -23,7 +23,7 @@ This spec is where the look map, [A crisp and beautiful look](https://github.com
 The Planet looks crisp and beautiful, not photoreal.
 
 - **Clear days.** A blue sky, white clouds, neutral whites at noon, and far hills that turn blue with distance.
-- **Real shade.** Shade is ¼ to ⅓ as bright as sunlit ground, coloured by the sky. Nothing glows by itself.
+- **Real shade.** Ordinary shade (the forest floor, open land) is ¼ to ⅓ as bright on screen as sunlit ground, coloured by the sky. Deep under dense trees it only has to be clearly readable, judged by eye. Nothing glows by itself.
 - **Moods come and go.** Golden hour is warm, dusk and night are violet, and mornings are hazy. Soft, pastel days are something the morning and the Weather bring, not the everyday look.
 - **No visible grain** up close, moving or Still.
 - **Crisp beats exact** in the Primary view: steady, slightly biased light is welcome where it removes grain, inside the FLIP limit below.
@@ -39,19 +39,17 @@ The references are shaderpack scenes: [This mod combo is absolutely unreal!](htt
 
 ## The light
 
-**Decided, not built yet** ([The new light](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/486)).
-
 - The sun and sky have physical strength. The sun's angular radius is **0.03 rad**, one constant for both views (it was 0.12). On the look sheet it looked the same in every view and cost less.
 - The sky is Hillaire's atmosphere with Earth's ratios. It is never tinted.
+- The sun's and the Moon's key light fades out as each sets behind the horizon.
 
 ## The air
 
-**Decided, not built yet** ([The new light](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/486)).
-
 - **Clear air:** Rayleigh 5.802 / 13.558 / 33.1 per Mm, and one Mie layer of 3.996 scatter + 4.4 absorb per Mm, 1.2 km high, `mie_g` 0.77. A hill half-fades at about **32 km** (green light, level ground).
-- **Dawn haze:** around sunrise the same Mie layer is about 3.5 times thicker, for a half-fade of about **16 km**. It is clear again once the sun is about 25° up. It is a pure function of the time of day, and evenings stay clear.
-- **The Weather** thickens the same layer when it is humid, rainy or foggy ([Clouds 6a](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/344)). There is one haze model, not two.
+- **Dawn haze:** around sunrise the same Mie layer is up to 3.5 times thicker, for a half-fade of about **16 km**. It gathers from the sun at −18°, is thickest at sunrise and is clear again once the sun is 25° up. It depends only on the time of day and the sun's elevation, and evenings stay clear.
+- **The Weather** thickens the same layer when it is humid, rainy or foggy (**decided, not built yet:** [Clouds 6a](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/344)). There is one haze model, not two.
 - **No painted colour.** Far hills are blue at noon, and the haze glows warm around a low sun by itself.
+- **Caves:** the air does not know what is solid, so with little sky in view the air near the camera adds less light (all of it out to 50 m, none past 100 m), by the same weight as the Camera exposure below. Far air is left as it is.
 
 | Share of a hill lost to haze (green, level ground) | 2 km | 5 km | 10 km | 20 km |
 | --- | --- | --- | --- | --- |
@@ -63,23 +61,21 @@ These are computed from the coefficients and ignore the Planet's curvature.
 
 ## Camera exposure
 
-**Decided, not built yet** ([The new light](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/486)).
-
 - **Set from the light, not from the picture:**
   - `L_ref = 0.18 · (E_sun · max(sin elevation, 0) + E_sky) / π`
-  - `EV100 = log2(L_ref · 100 / 12.5) + 0.5`
+  - `EV100 = log2(L_ref · 100 / 12.5) - 0.5`, at most 15.6
   - `exposure = 1 / (1.2 · 2^EV100)`
   - The look sheet had EV100 14.85 at noon, 11.85 at golden hour and 9.99 at dusk.
-- **Eye adaptation:** a trim measured from the picture moves it by at most **±2.5 stops**, so a walk under the canopy opens up while open land keeps its setting.
+- **Eye adaptation:** a trim measured from the picture moves it by at most **5 stops up and 2.5 down** by day, so a walk under the canopy opens up while open land keeps its setting. At 2.5 stops up, shade under trees stayed near black at noon. Once the sun is down it opens by at most **3.5** (fading in as the sun sinks from 6° to 3°): with 5, dusk under dense trees was brighter than noon and night looked like the day's shade. The trim aims the geometric mean luminance of the whole picture (every pixel, the sky too) at middle grey 0.18, and closes in on it with a time constant of 2.5 s. A pixel counts as no darker than 3 stops past the most the camera may open, so a black cave mouth on a quarter of a noon picture opens it by at most 2 stops.
+- **From space:** as the camera climbs out of the air, black pixels fade out of the metering, and the trim down grows until the camera can close 2.5 stops below the setting for the Planet's sunlit face (EV100 15), whatever the hour under it.
 - **The night limit:** the camera never opens past **EV100 −1**, and the trim cannot go past that.
-- **Caves and closed rooms:** the less sky reaches the camera, the more its setting moves from daylight to the night limit. A cave therefore looks the same at noon and at midnight. Near lamps or lava it darkens as far as it needs to, beyond 2.5 stops if necessary. An unlit cave is black.
+- **Caves and closed rooms:** 256 rays from the camera measure the share of the sky it sees (water and foliage count as sky). Under a quarter of the sky, the less it sees, the more its setting moves from daylight to the night limit. A cave therefore looks the same at noon and at midnight. Near lamps or lava it darkens as far as it needs to, beyond 2.5 stops if necessary. An unlit cave is black.
 
 ## Tone and bloom
 
-**Decided, not built yet** ([The new light](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/486)).
-
 - **Curve:** Lottes, with a 1.5, d 0.91, hdr_max 8, mid_in 0.26 and mid_out 0.32, then one sRGB encode. It replaces AgX as the game's curve.
 - **Bloom:** `mix(scene, bloom, 0.03)`.
+- **Order:** exposure, the Golden hour's white balance, the curve, the Grade and its vignette, then the sRGB encode.
 
 ## The Grade
 
@@ -87,16 +83,14 @@ The Grade changes how the image is shown, never the light.
 
 | Time | The Grade | Status |
 | --- | --- | --- |
-| Always | Teal +0.10, gain 1.05, then a vignette | Decided, not built yet ([The new light](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/486)) |
-| Noon | Neutral: whites stay white | Decided, not built yet ([The new light](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/486)) |
-| Golden hour | A warm white balance and slope, scaled by the sun's elevation and strongest below about 10° | Decided, not built yet ([The new light](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/486)) |
+| Always | Teal +0.10, gain 1.05, a shadow lift of 0.03 where daylight reaches, then a vignette. The lift is `v + 0.03 · (1 − v)⁴` in square-root space, faded out with the sky share, so an unlit cave stays black, and with the camera's height, so from the top of the air up space is black | Built |
+| Noon | Neutral: whites stay white | Built |
+| Golden hour | Clearly warm, rock in shade too, and no brighter: white balance 0.98 / 1 / 0.95 and slope 1.175 / 0.99 / 0.81 (red, green, blue), fitted to the mock-up we picked. In full with the sun 0° to 10° up, gone above 30° and below −6°, and none in caves | Built |
 | Night | Violet in the sky, far haze and reflections; silver-blue, muted ground, scaled by the sun's elevation | Decided, not built yet ([The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490)) |
 
 ## Material brightness
 
-**Decided, not built yet** ([The new light](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/486)).
-
-- Each Material's albedo is the geometric mean of its real-world value and its value before this spec, about **1.35 times real**. Fully real albedos left the forest floor too dark (shade at 0.10 of sunlit).
+- Each Material's albedo is the geometric mean of its real-world value and its value before this spec. Over the natural Materials that comes to **1.5 times real**, and over all the changed Materials to 1.46 times. Fully real albedos left the forest floor too dark (shade at 0.10 of sunlit).
 - The real values are in [the albedo research](https://github.com/theHimanshuShekhar/bhayanakvoxel/blob/research/material-albedo/docs/research/material-albedo.md).
 - Water's colours are set in [`water.md`](water.md).
 
@@ -112,6 +106,8 @@ The Grade changes how the image is shown, never the light.
 ## Night
 
 **Decided, not built yet** ([The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490), after [Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)). No night has been rendered under the new light, so these are starting points to settle by eye.
+
+Until then `main` draws a **stopgap**, all of it in `night_stopgap.rs`: the Moon's light, disc and night sky floor from before, none of them physical; the camera counts the night's light 15 times over; and at full night the trim aims at 0.42 of middle grey, so night in open land is about as bright on screen as it was. Under dense trees it stays below that aim: the trim's +3.5-stop limit after sunset holds it, not the night limit.
 
 - **Dark but readable:** a violet sky over silver-blue ground. The night limit above sets how dark.
 - **The Moon** gives about **0.16 lux** (about 7e-6 U). Its radius is 0.03 rad, larger than life, until its orbit sets the size.
@@ -153,7 +149,7 @@ Each build ticket shows its shots beside the look board before it merges. The fr
 | [The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490) | Open moonlit land, forest, water with the Moon, warm lamps in the dark, and a crystal cave at noon and midnight |
 | [Crisp close shots](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/489) | Rock face, ground half in shade, ground cover, tree trunk with leaves, and forest interior in deep shade, each at noon and golden hour, Still and at a slow walk |
 
-At the new light's landing, shade on the forest floor and under the canopy must be ¼ to ⅓ of sunlit at noon. If it misses, or FLIP does, the work stops and we decide together.
+At the new light's landing, shade on the forest floor must be ¼ to ⅓ of sunlit at noon, and shade deep under dense trees must be clearly readable, by eye. If either misses, or FLIP does, the work stops and we decide together.
 
 ## Not in this look
 

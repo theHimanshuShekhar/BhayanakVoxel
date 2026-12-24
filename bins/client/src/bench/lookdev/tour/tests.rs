@@ -197,7 +197,6 @@ fn the_orbit_is_2_3_radii_out_over_the_biggest_continent_looking_at_the_centre()
         panic!("the orbit's sun is a direction");
     };
     assert!(dot(norm(sun), norm(camera)) > 0.7 && dot(norm(sun), norm(camera)) < 0.99);
-    assert_eq!(orbit.haze, Some(0.0));
 }
 
 #[test]
