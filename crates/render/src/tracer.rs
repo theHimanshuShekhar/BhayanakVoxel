@@ -47,7 +47,9 @@ pub const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// direction). The normals are along the axes, so a byte holds them exactly. The third is the
 /// water entry of the brick the hit is in (`Hit.water`: `NO_WATER` for none, which is also what a
 /// miss has), which the lit image reads to shade water (#368); the fourth is the hit's level
-/// (`Hit.level`, 0 for a miss), which the smooth normals read their window at (#433).
+/// in bits 0 to 7 (`Hit.level`, 0 for a miss), which the smooth normals read their window at
+/// (#433), and the levels too coarse the hit's brick was drawn in bits 8 to 10 (`Hit.too_coarse`,
+/// #432, for the fill veil).
 pub const GBUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
 /// Format of what primary visibility writes beside the G-buffer: the absolute Voxel that was hit
@@ -5042,6 +5044,7 @@ impl Tracer {
                     // A real entry's top byte has its three reserved bits clear, NO_WATER's does not.
                     water: (c[3][0] != u32::MAX).then(|| WaterEntry::unpack(c[3][0])),
                     level: c[3][2],
+                    too_coarse: c[3][3],
                 });
                 (hit, read)
             })

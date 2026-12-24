@@ -2854,6 +2854,79 @@ pub const COVER_SITE_MEMORY: (u64, u64) = (48 * machine::MIB, 512 * machine::MIB
 /// test Planet's cubes, which is 6 336 bytes (a test holds them to it).
 pub const COVER_CUBE_BYTES: u64 = 8 * 1024;
 
+/// What the coarse-level cache of a layer's blocks of sites may hold in all, in bytes: a 128th of
+/// the machine's memory from the floor (16 MiB) to the ceiling (256 MiB), its own budget beside
+/// the cubes ([`SITE_MEMORY`] and [`COVER_SITE_MEMORY`]). The cache holds, for each block of
+/// [`BLOCK`] cubed cubes, the non-empty cubes' Plants in order (#431), shared by every coarse
+/// brick that reads the block, so that a brick of level 7 or 8 and the bricks beside and under it
+/// do not each make the same cubes again.
+pub const COARSE_CACHE_MEMORY: (u64, u64) = (16 * machine::MIB, 256 * machine::MIB);
+
+/// What one block of the coarse cache is charged when its table is sized from the budget: a cube
+/// with Plants holds at most [`CUBE_BYTES`], and a block that is mostly empty (one or two cubes
+/// with a tree each) holds far less; a block charged more than the shard's room is not kept.
+pub const COARSE_BLOCK_BYTES: u64 = 8 * 1024;
+
+/// How many bytes the coarse cache of a layer may hold on a machine with `profile`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoarseBudget {
+    pub bytes: u64,
+}
+
+impl CoarseBudget {
+    /// The budget of a machine with `profile`: a 128th of its memory, held between
+    /// [`COARSE_CACHE_MEMORY`]'s floor and ceiling.
+    pub fn of(profile: &machine::Profile) -> CoarseBudget {
+        CoarseBudget {
+            bytes: (profile.memory / 128).clamp(COARSE_CACHE_MEMORY.0, COARSE_CACHE_MEMORY.1),
+        }
+    }
+
+    /// No coarse cache: every box of cubes reads the cube cache and generates as it did before
+    /// the coarse cache existed (for a test of what it saves).
+    pub fn off() -> CoarseBudget {
+        CoarseBudget { bytes: 0 }
+    }
+}
+
+/// One block of the coarse cache: the non-empty cubes of the block of [`BLOCK`] cubed cubes,
+/// with their Plants, in ascending [`bit_of`] order (which is the order of the cubes of a box
+/// within a block: x fastest, then y, then z).
+struct CoarseEntry {
+    planet: u64,
+    at: [i32; 3],
+    /// Bit `bit_of(cube)` is set for each cube in `lists`.
+    mask: u64,
+    lists: Vec<Arc<Vec<Tree>>>,
+}
+
+impl CoarseEntry {
+    /// The bytes the entry holds: the entry and its list of cubes, and the cubes' Trees with
+    /// their shapes.
+    fn bytes(&self) -> u64 {
+        let trees: usize = self
+            .lists
+            .iter()
+            .map(|cube| {
+                (cube.capacity() * std::mem::size_of::<Tree>())
+                    + cube
+                        .iter()
+                        .map(|t| t.prims.capacity() * std::mem::size_of::<Prim>())
+                        .sum::<usize>()
+            })
+            .sum();
+        (std::mem::size_of::<CoarseEntry>()
+            + self.lists.capacity() * std::mem::size_of::<Arc<Vec<Tree>>>()
+            + trees) as u64
+    }
+}
+
+/// One shard of the coarse cache: its direct-mapped slots and the bytes its entries hold now.
+struct CoarseShard {
+    slots: Vec<Option<Arc<CoarseEntry>>>,
+    bytes: u64,
+}
+
 /// How much the cache of a layer's sites keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SiteBudget {
@@ -2920,11 +2993,24 @@ pub struct SiteCacheMemory {
 static TREE_SITES: OnceLock<Sites> = OnceLock::new();
 static COVER_SITES: OnceLock<Sites> = OnceLock::new();
 
-/// The memory the process's site caches hold now, in bytes (zero for a cache not made yet).
-pub fn site_cache_bytes() -> SiteCacheMemory {
+/// The memory the coarse caches of the layers hold now, in bytes (zero for a cache not made yet).
+pub fn coarse_cache_bytes() -> SiteCacheMemory {
     SiteCacheMemory {
-        trees: TREE_SITES.get().map_or(0, Sites::bytes),
-        cover: COVER_SITES.get().map_or(0, Sites::bytes),
+        trees: TREE_SITES.get().map_or(0, Sites::coarse_bytes),
+        cover: COVER_SITES.get().map_or(0, Sites::coarse_bytes),
+    }
+}
+
+/// The memory the process's site caches hold now, in bytes (zero for a cache not made yet),
+/// including their coarse caches.
+pub fn site_cache_bytes() -> SiteCacheMemory {
+    let total =
+        |sites: Option<&Sites>| sites.map_or((0, 0), |sites| (sites.bytes(), sites.coarse_bytes()));
+    let (trees, coarse_trees) = total(TREE_SITES.get());
+    let (cover, coarse_cover) = total(COVER_SITES.get());
+    SiteCacheMemory {
+        trees: trees + coarse_trees,
+        cover: cover + coarse_cover,
     }
 }
 
@@ -2934,11 +3020,18 @@ pub fn site_cache_bytes() -> SiteCacheMemory {
 struct Sites {
     cubes: Vec<Mutex<Vec<Slot>>>,
     blocks: Vec<Mutex<Vec<Option<Block>>>>,
+    /// The coarse-level cache of blocks of cubes (#431), by block coordinate, and the budget of
+    /// each shard in bytes.
+    coarse: Vec<Mutex<CoarseShard>>,
     /// The slots in each shard of `cubes` and of `blocks`, the same for every shard, kept here so
     /// that a lookup does not take a lock to read it (shard 0's, on every thread, was a serial
     /// path).
     cube_slots: usize,
     block_slots: usize,
+    /// The slots in each shard of `coarse` (zero when the coarse cache is off), and the most
+    /// bytes of entries each shard may hold.
+    coarse_slots: usize,
+    coarse_shard_bytes: u64,
     /// The real bytes of the cubes held (a tree's prim capacity times `Prim` plus `Tree`), and the
     /// most that the cache may hold before it drops a shard's entries.
     bytes: AtomicUsize,
@@ -2956,9 +3049,19 @@ fn cube_bytes(trees: &[Tree]) -> usize {
 
 impl Sites {
     fn new(budget: SiteBudget) -> Sites {
+        Sites::with_coarse(budget, CoarseBudget::of(&machine::profile()))
+    }
+
+    fn with_coarse(budget: SiteBudget, coarse: CoarseBudget) -> Sites {
         let part = |n: usize| (n / SHARDS).max(4);
         let (held, block_slots) = (part(budget.cubes), part(budget.blocks));
         let cube_slots = held.saturating_mul(SLOTS_PER_CUBE);
+        let coarse_slots = if coarse.bytes == 0 {
+            0
+        } else {
+            ((coarse.bytes / COARSE_BLOCK_BYTES) as usize / SHARDS).max(1)
+        };
+        let coarse_shard_bytes = coarse.bytes / SHARDS as u64;
         Sites {
             cubes: (0..SHARDS)
                 .map(|_| Mutex::new(vec![None; cube_slots]))
@@ -2966,8 +3069,18 @@ impl Sites {
             blocks: (0..SHARDS)
                 .map(|_| Mutex::new(vec![None; block_slots]))
                 .collect(),
+            coarse: (0..SHARDS)
+                .map(|_| {
+                    Mutex::new(CoarseShard {
+                        slots: vec![None; coarse_slots],
+                        bytes: 0,
+                    })
+                })
+                .collect(),
             cube_slots,
             block_slots,
+            coarse_slots,
+            coarse_shard_bytes,
             bytes: AtomicUsize::new(0),
             budget_bytes: held
                 .saturating_mul(SHARDS)
@@ -3000,6 +3113,56 @@ impl Sites {
             bytes += (locked(shard).len() * std::mem::size_of::<Option<Block>>()) as u64;
         }
         bytes
+    }
+
+    /// Bytes the coarse cache holds now: its slots, and the entries' lists and Plants.
+    fn coarse_bytes(&self) -> u64 {
+        let mut bytes = 0u64;
+        for shard in &self.coarse {
+            let shard = locked(shard);
+            bytes += (shard.slots.len() * std::mem::size_of::<Option<Arc<CoarseEntry>>>()) as u64;
+            bytes += shard.bytes;
+        }
+        bytes
+    }
+
+    fn coarse_enabled(&self) -> bool {
+        self.coarse_slots > 0
+    }
+
+    /// The block's entry in the coarse cache, if it is there.
+    fn coarse(&self, id: u64, at: [i32; 3]) -> Option<Arc<CoarseEntry>> {
+        if self.coarse_slots == 0 {
+            return None;
+        }
+        let hash = crate::hash(id ^ COARSE_SALT, at);
+        let (shard, slot) = slot_of(hash, self.coarse.len(), self.coarse_slots);
+        locked(&self.coarse[shard]).slots[slot]
+            .as_ref()
+            .filter(|e| e.planet == id && e.at == at)
+            .cloned()
+    }
+
+    /// Keeps the block's entry if its shard has room for it, replacing the entry of the slot it
+    /// hashes to; a block over the room is not kept (the caller still uses what it made).
+    fn keep_coarse(&self, entry: Arc<CoarseEntry>) {
+        if self.coarse_slots == 0 {
+            return;
+        }
+        let bytes = entry.bytes();
+        if bytes > self.coarse_shard_bytes {
+            return;
+        }
+        let (id, at) = (entry.planet, entry.at);
+        let hash = crate::hash(id ^ COARSE_SALT, at);
+        let (shard, slot) = slot_of(hash, self.coarse.len(), self.coarse_slots);
+        let mut shard = locked(&self.coarse[shard]);
+        let held = shard.slots[slot].as_ref().map_or(0, |e| e.bytes());
+        if shard.bytes - held + bytes > self.coarse_shard_bytes {
+            return;
+        }
+        shard.bytes = shard.bytes - held + bytes;
+        shard.slots[slot] = Some(entry);
     }
 
     /// The cube's Plants, if the cache has them.
@@ -3096,6 +3259,7 @@ fn slot_of(hash: u64, shards: usize, slots: usize) -> (usize, usize) {
 }
 
 const BLOCK_SALT: u64 = 0x7a1c_d4e9_3b52_f608;
+const COARSE_SALT: u64 = 0x4f2b_8c17_d6a9_035e;
 
 thread_local! {
     /// What the ground's detail and the rivers that this thread worked out last, shared by the
@@ -3112,6 +3276,23 @@ fn block_of(c: i32) -> i32 {
 fn bit_of(cube: [i32; 3]) -> u32 {
     let at = cube.map(|c| c.rem_euclid(BLOCK) as u32);
     at[0] + 4 * at[1] + 16 * at[2]
+}
+
+/// The bits of the cubes in the block at `at` that lie in the box from `first` to `last` (in
+/// cubes), for clipping a coarse-cache entry of the block to the box (#431).
+fn coarse_mask(at: [i32; 3], first: [i32; 3], last: [i32; 3]) -> u64 {
+    let mut mask = 0u64;
+    for bit in 0..64u32 {
+        let cube = [
+            at[0] * BLOCK + (bit % 4) as i32,
+            at[1] * BLOCK + (bit / 4 % 4) as i32,
+            at[2] * BLOCK + (bit / 16) as i32,
+        ];
+        if (0..3).all(|a| cube[a] >= first[a] && cube[a] <= last[a]) {
+            mask |= 1u64 << bit;
+        }
+    }
+    mask
 }
 
 /// The least and greatest distance from the centre of the points of the box from `low` to `high`.
@@ -3355,6 +3536,40 @@ impl Planet {
             }
         }
         at.sort_unstable_by_key(|b| (b[2], b[1], b[0]));
+        // A box over many blocks reads whole blocks of the coarse cache (#431): each block's
+        // non-empty cubes in the order of the cubes, clipped to the cubes of this box, which is
+        // the order that the loop below gives.
+        if sites.coarse_enabled() && total[0] * total[1] * total[2] > PRUNE_FROM {
+            let mut cubes = Vec::new();
+            let entries: Vec<([i32; 3], Arc<CoarseEntry>)> = at
+                .iter()
+                .map(|&b| (b, self.coarse_entry(layer, sites, id, b)))
+                .collect();
+            // The order of the cubes of the box: z, then y, then x, as the loop below gives.
+            for z in first[2]..=last[2] {
+                for y in first[1]..=last[1] {
+                    let row = (block_of(z), block_of(y));
+                    let from = entries.partition_point(|(b, _)| (b[2], b[1]) < row);
+                    for (b, entry) in entries[from..].iter() {
+                        if (b[2], b[1]) != row {
+                            break;
+                        }
+                        let xs = first[0].max(b[0] * BLOCK);
+                        let xe = last[0].min(b[0] * BLOCK + BLOCK - 1);
+                        let base = 16 * (z - b[2] * BLOCK) + 4 * (y - b[1] * BLOCK);
+                        for x in xs..=xe {
+                            let bit = (base + (x - b[0] * BLOCK)) as u32;
+                            if entry.mask & (1u64 << bit) == 0 {
+                                continue;
+                            }
+                            let rank = (entry.mask & ((1u64 << bit) - 1)).count_ones() as usize;
+                            cubes.push(entry.lists[rank].clone());
+                        }
+                    }
+                }
+            }
+            return cubes;
+        }
         let mut blocks: Vec<State> = at.iter().map(|&b| self.block_state(sites, id, b)).collect();
         let mut cubes = Vec::new();
         for z in first[2]..=last[2] {
@@ -3421,8 +3636,24 @@ impl Planet {
         let (first, last) = (low.map(cube_of), high.map(cube_of));
         let id = self.sites_id(layer);
         let (b0, b1) = (first.map(block_of), last.map(block_of));
+        let total = [0, 1, 2].map(|a| (b1[a] - b0[a] + 1) as usize);
         let mut at = Vec::new();
         self.mark_blocks(b0, b1, &mut at);
+        if sites.coarse_enabled() && total[0] * total[1] * total[2] > PRUNE_FROM {
+            for b in at {
+                let entry = self.coarse_entry(layer, sites, id, b);
+                let mut sel = entry.mask & coarse_mask(b, first, last);
+                while sel != 0 {
+                    let bit = sel.trailing_zeros();
+                    let rank = (entry.mask & ((1u64 << bit) - 1)).count_ones() as usize;
+                    if entry.lists[rank].iter().any(&reaches) {
+                        return true;
+                    }
+                    sel &= sel - 1;
+                }
+            }
+            return false;
+        }
         for b in at {
             let mut state = self.block_state(sites, id, b);
             let mut found = false;
@@ -3450,6 +3681,39 @@ impl Planet {
             }
         }
         false
+    }
+
+    /// The coarse-cache entry of the block at `at` (#431): the block's non-empty cubes in
+    /// ascending [`bit_of`] order, from the cache or made through the cube cache and kept.
+    fn coarse_entry(&self, layer: Layer, sites: &Sites, id: u64, at: [i32; 3]) -> Arc<CoarseEntry> {
+        if let Some(entry) = sites.coarse(id, at) {
+            return entry;
+        }
+        let mut state = self.block_state(sites, id, at);
+        let mut mask = 0u64;
+        let mut lists = Vec::new();
+        for bit in 0..64u32 {
+            let cube = [
+                at[0] * BLOCK + (bit % 4) as i32,
+                at[1] * BLOCK + (bit / 4 % 4) as i32,
+                at[2] * BLOCK + (bit / 16) as i32,
+            ];
+            if let Some(trees) = self.cube_in(layer, sites, id, &mut state, cube) {
+                mask |= 1u64 << bit;
+                lists.push(trees);
+            }
+        }
+        if state.dirty {
+            sites.keep_block(state.block);
+        }
+        let entry = Arc::new(CoarseEntry {
+            planet: id,
+            at,
+            mask,
+            lists,
+        });
+        sites.keep_coarse(Arc::clone(&entry));
+        entry
     }
 
     /// The Plants of the cube from the cache, or made and kept (and `state`, the cube's block, says
@@ -5048,6 +5312,109 @@ pub(super) mod tests {
         assert!(
             sites.evict_shard.load(Ordering::Relaxed) > 0,
             "nothing was evicted"
+        );
+    }
+
+    #[test]
+    fn the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_count() {
+        let of = |memory| {
+            CoarseBudget::of(&machine::Profile {
+                memory,
+                ..machine::Profile::LOW_END
+            })
+        };
+        let low = of(machine::Profile::LOW_END.memory);
+        let high = of(64 * machine::GIB);
+        assert_eq!(
+            of(1).bytes,
+            COARSE_CACHE_MEMORY.0,
+            "less memory than the floor is the floor"
+        );
+        assert_eq!(
+            low.bytes,
+            (machine::Profile::LOW_END.memory / 128)
+                .clamp(COARSE_CACHE_MEMORY.0, COARSE_CACHE_MEMORY.1)
+        );
+        assert_eq!(high.bytes, COARSE_CACHE_MEMORY.1);
+        assert_eq!(of(1024 * machine::GIB), high, "the ceiling");
+        assert!(low.bytes < high.bytes);
+        assert!(of(16 * machine::GIB).bytes > low.bytes);
+        assert!(of(16 * machine::GIB).bytes < high.bytes);
+        assert_eq!(CoarseBudget::off().bytes, 0);
+
+        let budget = SiteBudget::of(&machine::profile());
+        let slots = |bytes: u64| ((bytes / COARSE_BLOCK_BYTES) as usize / SHARDS).max(1);
+        let off = Sites::with_coarse(budget, CoarseBudget::off());
+        assert_eq!(off.coarse_slots, 0);
+        assert!(!off.coarse_enabled());
+        assert_eq!(off.coarse_bytes(), 0);
+        let floor = Sites::with_coarse(budget, low);
+        let ceiling = Sites::with_coarse(budget, high);
+        assert_eq!(floor.coarse_slots, slots(low.bytes));
+        assert_eq!(ceiling.coarse_slots, slots(high.bytes));
+        assert!(floor.coarse_slots < ceiling.coarse_slots);
+
+        // Boxes spanning more than PRUNE_FROM blocks take the coarse path.
+        let boxes: Vec<([f64; 3], [f64; 3])> = scan().boxes.iter().take(4).copied().collect();
+        let planet = planet();
+        let fingerprint = |cubes: &[Arc<Vec<Tree>>]| -> u64 {
+            let mix = |mut h: u64, bytes: &[u8]| {
+                for &b in bytes {
+                    h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+                }
+                h
+            };
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for cube in cubes {
+                h = mix(h, &(cube.len() as u64).to_le_bytes());
+                for tree in cube.iter() {
+                    h = mix(h, format!("{tree:?}").as_bytes());
+                }
+            }
+            h
+        };
+        // Without the coarse cache, pruning and no pruning, on the one thread.
+        let reference: Vec<u64> = {
+            let sites = Sites::with_coarse(budget, CoarseBudget::off());
+            boxes
+                .iter()
+                .map(|&(low, high)| {
+                    let pruned = planet.trees_in_box_pruned(&sites, low, high, true);
+                    let whole = planet.trees_in_box_pruned(&sites, low, high, false);
+                    assert_eq!(
+                        fingerprint(&pruned),
+                        fingerprint(&whole),
+                        "prune changes nothing"
+                    );
+                    fingerprint(&pruned)
+                })
+                .collect()
+        };
+        let mut measured = Vec::new();
+        for (name, coarse, sites) in [("floor", low, floor), ("ceiling", high, ceiling)] {
+            for threads in [1, 4, machine::threads().max(4)] {
+                let got = machine::par_map(&boxes, 1, threads, |&(low, high)| {
+                    fingerprint(&planet.trees_in_box_pruned(&sites, low, high, true))
+                });
+                assert_eq!(got, reference, "{name}, {threads} threads");
+            }
+            let bytes = sites.coarse_bytes();
+            let entry_bytes = bytes.saturating_sub(
+                (sites.coarse_slots * SHARDS * std::mem::size_of::<Option<Arc<CoarseEntry>>>())
+                    as u64,
+            );
+            assert!(entry_bytes > 0, "{name}: the coarse cache kept nothing");
+            assert!(
+                entry_bytes <= coarse.bytes,
+                "{name}: {entry_bytes} bytes over {}",
+                coarse.bytes
+            );
+            eprintln!("coarse cache at {name}: {bytes} bytes ({entry_bytes} in entries)");
+            measured.push(bytes);
+        }
+        assert!(
+            measured[0] < measured[1],
+            "the ceiling holds more than the floor: {measured:?}"
         );
     }
 

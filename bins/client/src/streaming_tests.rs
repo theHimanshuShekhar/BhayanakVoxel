@@ -11,7 +11,7 @@
 //! `.github/real-thread-tests.txt` and run in the job that does not gate.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use brick_store::{BrickCoord, BrickStore, TableSize, VOXELS_PER_METRE, VoxelCoord};
@@ -57,6 +57,15 @@ fn spawn_facing() -> [f64; 3] {
 
 fn bands() -> Bands {
     Bands::with_d0(D0)
+}
+
+/// The turn of a real-thread test that builds a world, held until the guard is dropped: one has the
+/// machine at a time (#510). Each builds a Planet on every thread and times what its own threads do,
+/// and the loader's workers have the lowest priority there is, so beside another they get what it
+/// leaves over. A test that panics hands the turn on.
+pub(crate) fn machine_to_itself() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn bound() -> Bound {
@@ -575,6 +584,7 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
 
 #[test]
 fn walking_at_5_m_per_s_while_the_loader_runs_reports_the_scene_work_of_every_frame() {
+    let _alone = machine_to_itself();
     let (mut world, _server, mut camera) = spawned_world(Run::Threads(2));
     let (ahead, _) = tangents(camera.horizon_up);
     let step = 50.0 / 60.0;
@@ -988,6 +998,7 @@ impl Held {
 #[test]
 #[ignore = "generates the full-size world map"]
 fn the_full_size_planet_streams_in_and_walking_over_it_does_not_stall() {
+    let _alone = machine_to_itself();
     let cores = machine::threads();
     eprintln!(
         "{cores} cores, {} workers, load average at the start: {}",
@@ -1658,6 +1669,7 @@ fn an_edit_is_in_the_scene_the_frame_after_the_one_that_makes_it_while_the_camer
 #[test]
 fn an_edit_the_frame_after_does_not_wait_for_slow_coarse_levels_and_reads_of_the_store_wait_a_step_at_most()
  {
+    let _alone = machine_to_itself();
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
     fill(&mut world, camera.position);
     let aim = up_close(&mut world, &camera);
@@ -1724,6 +1736,7 @@ fn an_edit_the_frame_after_does_not_wait_for_slow_coarse_levels_and_reads_of_the
 /// still fails.
 #[test]
 fn an_edit_the_scene_thread_is_too_busy_to_pack_shows_when_it_has_and_the_frame_does_not_wait() {
+    let _alone = machine_to_itself();
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
     fill(&mut world, camera.position);
     let aim = up_close(&mut world, &camera);
@@ -1856,6 +1869,7 @@ fn changes_made_while_a_copy_of_the_whole_scene_waits_go_into_the_copy() {
 
 #[test]
 fn a_job_that_is_done_is_always_there_to_be_taken_even_as_the_thread_goes_on_publishing() {
+    let _alone = machine_to_itself();
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
     let (ahead, _) = tangents(camera.horizon_up);
     for n in 0..30 {
@@ -1871,6 +1885,7 @@ fn a_job_that_is_done_is_always_there_to_be_taken_even_as_the_thread_goes_on_pub
 #[test]
 #[should_panic(expected = "the scene thread panicked")]
 fn a_panic_on_the_scene_thread_is_a_panic_on_the_frame_thread_not_a_wait() {
+    let _alone = machine_to_itself();
     let (world, _server, _camera) = spawned_world(Run::Threads(1));
     world.worker().panic();
 }
@@ -1901,6 +1916,7 @@ fn a_panic_on_the_scene_thread_is_a_panic_on_the_frame_thread_not_a_wait() {
 /// click fails the wait bound.
 #[test]
 fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_with_every_wait() {
+    let _alone = machine_to_itself();
     use crate::tool::Tool;
     use net::{EditMode, Shape};
 
@@ -2046,6 +2062,7 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
 /// follows the aim as the bricks come, and when the aim rests it is the one for where it rests.
 #[test]
 fn the_ghost_stays_up_while_the_aim_sweeps_and_is_for_the_aim_when_it_rests() {
+    let _alone = machine_to_itself();
     use crate::tool::Tool;
     use net::{EditMode, Shape};
 
@@ -2955,6 +2972,7 @@ fn coarsening_steps_are_not_taken_back_while_the_view_is_still_and_are_when_it_i
 /// stepped scene thread does not have, so this one runs with real threads.
 #[test]
 fn a_parked_scene_thread_takes_the_coarsening_steps_back_when_the_hold_is_over() {
+    let _alone = machine_to_itself();
     let (mut full, _s, camera) = margined_world(Run::Threads(2), None);
     fill(&mut full, camera.position);
     full.sync().unwrap();
@@ -3159,6 +3177,7 @@ fn run_path(
 #[test]
 #[ignore = "generates the full-size world map"]
 fn soft_misses_on_the_flight_take_off_and_standing_paths() {
+    let _alone = machine_to_itself();
     let off = |name: &str| std::env::var_os(name).is_some_and(|v| v == "0");
     let (margins, prefetch) = (!off("FULLSIZE_MARGINS"), !off("FULLSIZE_PREFETCH"));
     eprintln!("margins {margins}, prefetch {prefetch}");
@@ -3546,6 +3565,10 @@ struct Uploaded {
     cost: render::UploadCost,
     listed: u64,
     gaps: u64,
+    /// The most bytes joining ranges into copies may put between them: each join of two
+    /// consecutive ranges is a gap of [`render::scene::COPY_GAP`] words or less, and there is one
+    /// join for every range beyond the first of its copy.
+    max_gaps: u64,
 }
 
 impl Uploaded {
@@ -3557,10 +3580,18 @@ impl Uploaded {
         let copied: u64 = patch.copies().iter().map(|(_, r)| r.len() as u64 * 4).sum();
         let header = cost.bytes - copied;
         let listed = patch.words() as u64 * 4 + header;
+        let nonempty =
+            |ranges: &[std::ops::Range<usize>]| ranges.iter().filter(|r| !r.is_empty()).count();
+        let ranges = nonempty(&patch.bricks)
+            + nonempty(&patch.brick_refs)
+            + patch.regions.len()
+            + patch.table.len();
+        let joins = ranges.saturating_sub(patch.copies().len()) as u64;
         Self {
             cost,
             listed,
             gaps: cost.bytes - listed,
+            max_gaps: joins * render::scene::COPY_GAP as u64 * 4,
         }
     }
 }
@@ -3618,7 +3649,12 @@ fn fill_checked(budget: render::UploadCost) -> Filled {
             };
             grew = patch.sizes.is_some();
             // What the patch lists, once each: the bytes before words are put between copies.
-            let Uploaded { cost, listed, gaps } = Uploaded::of(world.scene(), update);
+            let Uploaded {
+                cost,
+                listed,
+                gaps,
+                max_gaps,
+            } = Uploaded::of(world.scene(), update);
             let excess = world.stats().excess_ops;
             assert!(
                 listed <= budget.bytes + excess.bytes,
@@ -3636,8 +3672,8 @@ fn fill_checked(budget: render::UploadCost) -> Filled {
                 excess.writes
             );
             assert!(
-                gaps <= u64::from(cost.writes) * render::scene::COPY_GAP as u64 * 4,
-                "frame {frame}: {gaps} bytes between copies"
+                gaps <= max_gaps,
+                "frame {frame}: {gaps} bytes between copies, over the {max_gaps} the joins may put"
             );
             if cost.bytes > budget.bytes || cost.writes > budget.writes {
                 filled.frames_over += 1;
@@ -3789,7 +3825,7 @@ fn an_edit_made_while_a_backlog_waits_is_taken_as_soon_as_one_made_without_a_bac
 /// What each update of a flight cost: what the patch lists (bytes), its copies, and the bytes
 /// between joined ranges. Printed as a count.
 #[derive(Default)]
-struct Uploads(Vec<(u64, u32, u64)>);
+struct Uploads(Vec<(u64, u32, u64, u64)>);
 
 impl std::fmt::Debug for Uploads {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -3902,10 +3938,15 @@ fn fly_counting_world(
         match &update {
             Some(SceneUpdate::Rebuilt) => flown.rebuilds += 1,
             Some(update) => {
-                let Uploaded { cost, listed, gaps } = Uploaded::of(world.scene(), update);
+                let Uploaded {
+                    cost,
+                    listed,
+                    gaps,
+                    max_gaps,
+                } = Uploaded::of(world.scene(), update);
                 flown.worst.bytes = flown.worst.bytes.max(cost.bytes);
                 flown.worst.writes = flown.worst.writes.max(cost.writes);
-                flown.uploads.0.push((listed, cost.writes, gaps));
+                flown.uploads.0.push((listed, cost.writes, gaps, max_gaps));
             }
             None => {}
         }
@@ -4383,15 +4424,16 @@ fn a_flight_over_ground_that_is_still_loading_has_follow_steps_within_the_budget
         budget.bytes + crossing.bytes + first.bytes,
         budget.writes + crossing.writes + first.writes,
     );
-    for (frame, &(listed, writes, gaps)) in flown.uploads.0.iter().enumerate() {
+    for (frame, &(listed, writes, gaps, max_gaps)) in flown.uploads.0.iter().enumerate() {
         assert!(
             listed <= bound.0 && writes <= bound.1,
             "the throttled flight's update {frame}: {listed} bytes, {writes} copies, over {bound:?} \
              (the budget {budget:?}, and the operations {crossing:?}, {first:?})"
         );
         assert!(
-            gaps <= u64::from(writes) * render::scene::COPY_GAP as u64 * 4,
-            "the throttled flight's update {frame}: {gaps} bytes between copies"
+            gaps <= max_gaps,
+            "the throttled flight's update {frame}: {gaps} bytes between copies, over the {max_gaps} \
+             the joins may put"
         );
     }
 }
@@ -4437,7 +4479,7 @@ fn a_reband_in_a_flight_at_fifty_metres_a_second_has_no_hole_and_uploads_inside_
         budget.bytes + 2 * on.largest_batch.bytes.max(budget.bytes / 4),
         budget.writes + 2 * on.largest_batch.writes.max(budget.writes / 4),
     );
-    for (frame, &(listed, writes, _)) in on.uploads.0.iter().enumerate() {
+    for (frame, &(listed, writes, _, _)) in on.uploads.0.iter().enumerate() {
         assert!(
             listed <= bound.0 && writes <= bound.1,
             "update {frame}: {listed} bytes, {writes} copies, over {bound:?}"
@@ -5044,6 +5086,7 @@ fn with_the_default_budget_a_fill_takes_about_as_many_frames_as_one_with_no_budg
 /// runs). Real threads, so it is in `.github/real-thread-tests.txt`.
 #[test]
 fn a_throttled_scene_thread_goes_on_when_the_frame_thread_takes_what_waited() {
+    let _alone = machine_to_itself();
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
     world.worker().set_upload_budget(render::UploadCost {
         bytes: 1,
@@ -6461,6 +6504,7 @@ fn beside_a_lake_the_reach_draws_more_and_the_ceiling_more_than_the_floor() {
 /// threads made the bricks or in what order they arrived.
 #[test]
 fn beside_a_lake_the_drawn_set_is_the_same_at_1_4_and_all_loader_workers_at_each_tier() {
+    let _alone = machine_to_itself();
     for metres in [2.0, 8.0] {
         let stepped = beside_water(Place::Lake, metres, Run::Stepped);
         assert_eq!(stepped.0, pinned_drawn_hash(Place::Lake, metres));
