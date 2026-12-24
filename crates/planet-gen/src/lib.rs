@@ -84,7 +84,16 @@ pub use caves::Tube;
 /// 26 is the terrain wave's first ticket (#417): the world map is 4096 texels a face and
 /// memory-mapped, Provinces shape the land and its hardness, hillslope diffusion joins the
 /// stream-power pass, and one shared warp moves every map lookup.
-pub const GENERATOR_VERSION: u32 = 26;
+/// 27 is the crown round of #403: 3D directions turned by drawn down-angles and the golden angle, curving limbs
+/// with tropism and droop, decurrent, excurrent and multi-stem habits, holed leaf clusters at the
+/// end of every limb, branch and twig (the savanna's in its umbrella) with fill clusters where a
+/// crown is open from above and joins between a limb's clusters, the level-aware crown (clusters
+/// at levels 0 to 5, one mass per limb at 6 and 7, one envelope at 8), per-tree leaf shades and
+/// scale, conifer whorls of needle pads with a notch yaw and count per tier, a presence Voxel for
+/// every tree at the far levels, and a packed `Prim` with real-bytes cache accounting. The reach
+/// a Plant may have is unchanged, but placement is not: the trees stand denser, `Kind::pack`
+/// raising their chances 1.35 to 2.7 times.
+pub const GENERATOR_VERSION: u32 = 27;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

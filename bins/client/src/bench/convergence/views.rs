@@ -38,9 +38,6 @@ pub struct View {
     /// How the view is lit: the legacy light of the phase's first numbers, or the game's light at
     /// a pinned time of day, Weather and look (the full-planet views of #399).
     pub light: Light,
-    /// The look of a game-lighted view (the tour's thinned haze, so far terrain reads); `None` is
-    /// the legacy look, and [`Look::HERO_B`] for a game view with no override.
-    pub look: Option<Look>,
     /// Whether the view's settled FLIP and no-further gates are held. The first views gate; the
     /// full-planet views of #399 are recorded, not gating, until the optimisation pass.
     pub gated: bool,
@@ -85,7 +82,7 @@ impl View {
                 }
             }
             Light::Game { sky, ground_level } => {
-                gpu.set_look(self.look.unwrap_or(Look::HERO_B));
+                gpu.set_look(Look::PHYSICAL);
                 gpu.set_stages(Stages::default());
                 gpu.set_ground_level(ground_level);
                 gpu.set_weather(render::Weather::Clear);
@@ -212,16 +209,15 @@ pub fn golden() -> View {
         ),
         water: None,
         light: Light::Legacy,
-        look: None,
         gated: true,
     }
 }
 
 /// The sun-and-sky view (#52): the golden view's camera, with the **hero sun's** geometry (8
-/// degrees up, 0.12 radians wide, the game's `Sun::default()`) so that Primary's shadows are
+/// degrees up, 0.03 radians wide, the game's `Sun::default()`) so that Primary's shadows are
 /// scored where the cosine at the disc's centre and the cosine of each sample differ most, and
 /// drawn with the sun and the sky alone, no GI and no emitters, in both views. The terraces throw
-/// long shadows across each other, with a wide penumbra. The legacy palette stays (see
+/// long shadows across each other. The legacy palette stays (see
 /// `run`), and the sun is set after it, so this is the sun that is drawn.
 pub fn sun() -> View {
     let golden = golden();
@@ -234,7 +230,7 @@ pub fn sun() -> View {
         name: "sun",
         sun: Sun::from_angles(azimuth, elevation, radius),
         description: Description {
-            what: "the golden view's camera with the hero sun (8 degrees up, 0.12 radians wide) \
+            what: "the golden view's camera with the hero sun (8 degrees up, 0.03 radians wide) \
                    and the sun and the sky alone (no GI, no emitters) in both views: the \
                    terraces' shadows on each other",
             sun_azimuth: azimuth,
@@ -339,7 +335,6 @@ pub fn pit() -> View {
         ),
         water: None,
         light: Light::Legacy,
-        look: None,
         gated: true,
     }
 }
@@ -389,7 +384,6 @@ fn water_view(
         description: description(what, (from, to), &camera, sun_angles, None),
         water: Some(water_look()),
         light: Light::Legacy,
-        look: None,
         gated: true,
     }
 }
@@ -483,7 +477,6 @@ pub fn room() -> View {
         ),
         water: None,
         light: Light::Legacy,
-        look: None,
         gated: true,
     }
 }
@@ -556,9 +549,9 @@ pub fn room_gap() -> Vec<VoxelCoord> {
 pub const WORLD_VIEWS: [&str; 3] = ["forest_floor", "far_landscape", "night_emitters"];
 
 /// What a full-planet view pins: a place on the home Planet (its seed and radius are the client's),
-/// a time of day, the clear-sky Weather override and how much of the tour's haze thinning its
-/// look keeps. The coordinates are in Voxels from the Planet's centre, pinned on the 100 km Planet
-/// of seed `0xB4A7A9AC`, and move when the generator, the radius or the seed changes.
+/// a time of day and the clear-sky Weather override. The coordinates are in Voxels from the Planet's
+/// centre, pinned on the 100 km Planet of seed `0xB4A7A9AC`, and move when the generator, the radius
+/// or the seed changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PinnedWorld {
     pub name: &'static str,
@@ -568,8 +561,6 @@ pub struct PinnedWorld {
     pub to: [f64; 3],
     /// The world clock's time of day, in `[0, 1)` (0 midnight, 0.5 noon).
     pub time_of_day: f64,
-    /// The tour's haze share (see `lookdev::tour::shoot::look`), so that the far levels read.
-    pub haze: f32,
     /// Whether the scene gets the pinned emissive Voxels of the night view (`night_emitters`).
     pub emissive: bool,
     /// The camera's height above the Planet's ground at `from`, in metres: eye height for the
@@ -595,7 +586,6 @@ pub fn pinned_world_views() -> [PinnedWorld; 3] {
             from: [-1437298.2916968595, 1374303.1430127067, -285586.33926587104],
             to: [-1437161.4302426432, 1374500.7397682176, -285627.4007553569],
             time_of_day: 0.5,
-            haze: 0.02,
             emissive: false,
             height_metres: 1.7,
         },
@@ -607,7 +597,6 @@ pub fn pinned_world_views() -> [PinnedWorld; 3] {
             from: [914463.3927431427, 1307417.1674471358, 1365436.579851737],
             to: [1112228.426918534, 1446131.0493103436, 1023605.0164755308],
             time_of_day: 0.5,
-            haze: 0.0075,
             emissive: false,
             height_metres: 6723.155,
         },
@@ -619,28 +608,10 @@ pub fn pinned_world_views() -> [PinnedWorld; 3] {
             from: [779812.3277503668, 1430783.7944061316, 1161135.988777071],
             to: [1112228.426918534, 1446131.0493103436, 1023605.0164755308],
             time_of_day: 0.0,
-            haze: 0.015,
             emissive: true,
             height_metres: 1.7,
         },
     ]
-}
-
-/// The lookdev tour's ground look at a pinned haze share: the game's hero light B with its thick
-/// low Mie layer thinned so that a range or a forest reads (the tour's 0.7 of the air's Mie
-/// scattering, as `lookdev::tour::shoot::look` sets it). The game's picked D extra haze is kept as
-/// it is; only the unused gradient look's haze scales by 0.3 of the share.
-fn tour_look(share: f32) -> Look {
-    let base = Look::HERO_B;
-    let mut air = base.atmosphere.expect("hero light B has an atmosphere");
-    let mie = (share * 0.7).min(1.0);
-    air.mie_scattering = air.mie_scattering.map(|c| c * mie);
-    air.mie_absorption = air.mie_absorption.map(|c| c * mie);
-    Look {
-        haze_per_metre: base.haze_per_metre * share * 0.3,
-        atmosphere: Some(air),
-        ..base
-    }
 }
 
 /// The pinned water of the full-planet views: the ceiling tier, the clear sky's breeze and time 0.
@@ -992,7 +963,6 @@ pub fn build_world_view(
             sky,
             ground_level: planet.sea_radius(),
         },
-        look: Some(tour_look(spec.haze)),
         gated: false,
     })
 }
@@ -1161,7 +1131,6 @@ pub fn motion_view() -> View {
         ),
         water: None,
         light: Light::Legacy,
-        look: None,
         gated: false,
     }
 }
@@ -1175,7 +1144,7 @@ mod tests {
         let sun = sun();
         let (azimuth, elevation) = sun.sun.angles();
         assert!((elevation - 8f32.to_radians()).abs() < 1e-5, "{elevation}");
-        assert_eq!(sun.sun.angular_radius(), 0.12);
+        assert_eq!(sun.sun.angular_radius(), 0.03);
         assert_eq!(
             sun.description.sun_elevation,
             render::sun::DEFAULT_ELEVATION
@@ -1221,19 +1190,11 @@ mod tests {
             assert!(view.from.iter().chain(&view.to).all(|c| c.is_finite()));
             assert_ne!(view.from, view.to);
             assert!((0.0..1.0).contains(&view.time_of_day));
-            assert!(view.haze > 0.0 && view.haze < 0.1, "{}", view.haze);
             assert!(view.scene_name.contains("seed 0xB4A7A9AC"));
         }
         // The night view is the one with the emitted light, and its Moon is up at midnight.
         assert!(views[2].emissive && !views[0].emissive && !views[1].emissive);
         assert_eq!(views[2].time_of_day, 0.0);
-        // The tour's thinning makes the ground look's haze far thinner than the game's.
-        let thinned = tour_look(0.0075);
-        assert!(thinned.haze_per_metre < Look::HERO_B.haze_per_metre / 100.0);
-        assert!(
-            thinned.atmosphere.unwrap().mie_scattering[0]
-                < Look::HERO_B.atmosphere.unwrap().mie_scattering[0] / 100.0
-        );
     }
 
     /// On the CPU, so that a Planet that moved fails in CI and not only on the machine with a GPU.

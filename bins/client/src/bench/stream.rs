@@ -58,10 +58,17 @@ const D0: f64 = 64.0;
 const TEST_GUARD_FIRST: usize = GUARD_FIRST - 3;
 /// Bricks the test Planet's Rings draw per `d0` squared when the resident set is complete: the
 /// test Planet's ground is rougher than the full-size Planet's (its 40 km radius carries the 8 km
-/// peaks), and #296's Spawn moved it into a rougher valley, where it measures 4.613. Its sizing
-/// check uses this, 8% under the measurement with [`crate::HEADROOM`], while the client sizes its
-/// tables from `BRICKS_PER_D0_SQUARED` (3.25) until the full-size run measures it.
-pub const TEST_PLANET_BRICKS_PER_D0_SQUARED: f64 = 4.0;
+/// peaks), #296's Spawn moved it into a rougher valley, where it measured 4.613, and #403's forked
+/// crowns with holes through their clumps make more mixed bricks of its forests, 4.912. Its sizing
+/// check uses this, the measurement 13% under the limit it gives with [`crate::HEADROOM`] (4.0
+/// would pass by only 2%), while the client sizes its tables from `BRICKS_PER_D0_SQUARED` (3.25)
+/// until the full-size run measures it.
+pub const TEST_PLANET_BRICKS_PER_D0_SQUARED: f64 = 4.5;
+/// The same for what the store counts, per `d0` squared: #403's crowns take the test Planet to
+/// 15.867, within 4% of the client's limit of 16.49. The full-size Planet counted 14.11 at most
+/// against the client's `STREAMED_PER_D0_SQUARED` (19.8), which stays until the full-size run
+/// measures it.
+pub const TEST_PLANET_STREAMED_PER_D0_SQUARED: f64 = 21.5;
 /// A frame at 60 a second.
 const FRAME: Duration = Duration::from_micros(16_667);
 /// The most frames the fill takes before it is said not to fill.
@@ -501,11 +508,13 @@ impl Constants {
         }
     }
 
-    /// The client's constants with the test Planet's own figure for its rougher ground, for the
-    /// checks on the test Planet ([`TEST_PLANET_BRICKS_PER_D0_SQUARED`]).
+    /// The client's constants with the test Planet's own figures for its rougher ground, for the
+    /// checks on the test Planet ([`TEST_PLANET_BRICKS_PER_D0_SQUARED`],
+    /// [`TEST_PLANET_STREAMED_PER_D0_SQUARED`]).
     pub fn of_the_test_planet() -> Self {
         Self {
             bricks_per_d0_squared: TEST_PLANET_BRICKS_PER_D0_SQUARED,
+            streamed_per_d0_squared: TEST_PLANET_STREAMED_PER_D0_SQUARED,
             ..Self::of_the_client()
         }
     }
@@ -1298,8 +1307,8 @@ mod tests {
     /// until the eroded ground (#291, generator 10), and "8ed55705dccab73b" until that ground was
     /// eroded coarse to fine, "8f36257fd1fe6f65" until the rivers and lakes (#292, generator 11), "c655ab5b8be3c438" until their final ground (per-brick bounds, levees faded and floors cut last), "a82f9dbc11f6f30d" until the climate and the Biome table (#293, generator 13), and "81b9babdd3a8da80" until the Biomes blend and the land takes the Biome's ground (#294, generator 14), and "78b5f25891703abc" until the review's bedrock rows (four cold sediment rows, #294, still
     /// generator 14), and "32201283b57b7add" until the gradient octaves and the ridged layer (#295, generator 15), and "25789f87cd93fc10" until the tighter bounds of the lattice box and the expansion (#295, the same generator: the bounds change which uniform bricks the ring keeps at its edge), and "bd7b6a4e2c9b643a" until the ring's height bounds were taken over 8 by 8 tiles (#295), and "f28a854674aa3db0" until the water entries (#366: the Guard's bricks that hold river or lake water have a word more in the scene, so its words and the upload's bytes are a few thousand more; no Voxel and no count of stepping, selection or following changed), and "3eb4f597ebb0a019" until the bed within reach of the water (#367: the run pins the floor tier, D = 2 m, so the bricks of the bed under the water that the sea, a lake or a river covers are drawn, and the counts of the scene and the upload are more), and "629c38ee90979d66" until the Plants (#205, generator 16: the ring and the Guard have trees now, with their riparian bands, snow by open sky, the tint's slope and shapes to level 8, the owner's far trees), and "3ea9d0d0d57a6f61" until the relief drama (#383, generator 17: the strong ground moves what the ring and the Guard hold); and "0085c45dfb89ea9b" until the ground cover (#273, generator 19: its bricks, and `air_below` asking the Plants' reach above their last level with shapes too, so that the bricks over a crown at levels 9 to 12 are not called air); the standing Formations (#302, generator 20) pin the stepped fixtures without the standing kinds, so the counts stayed "00e5694f0dcf818a" until the coarse polar sea surface (#392, generator 21: its top coarse Voxel takes the ice Material, so the mixed surface bricks have three Materials), and "efae8a6539fc696c" until the sparse brick index (#380: each brick's palette indices cover only its set Voxels and a one-entry palette stores none, so the scene's words, and the upload's bytes and writes, are fewer; no Voxel and no count of stepping, selection or following changed); the speed
-    /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following); "717c671a6bd17615" is #296's Spawn (generator 24, #302/#392/#389 merged): the valley with a range in sight moves the test Planet's Spawn and ground again, and on that ground with #430's loader job order (the near Drawn rule changes the order of arrival; nothing made changed) it is re-recorded at "d0435a0633eb9671" (it was "a7b7e9937a337d16" on #430's earlier base before #296); and "8163df13e1e2dc15" until the terrain wave (#417, generator 26: the ground is another), and "e67d99b89c8f97dc" until its review round (the jittered receivers of the erosion, the canyon country's cliffs and the tighter bounds: the ground and the held sets moved again), and "407f151eb29d1fd0" until the store budget constant went from 19.8 to 20.5 per d0² (the 4096² map's bricks cost more), which moves what the ring holds, and "84000696e36536bd" until the review round's last cost cuts were checked against the whole run (a re-measure of the same ground: the pin of the round before had been taken part way through). On `main`, #459 changed the loader's job order again (the near bubble's jobs, levels 0 and 1 of the bands, come nearest first; the order of arrival changed and nothing made changed) and gave "61248af861bd9681". Merging the two (#417 round 2c) re-records it at "83acfabf3b126662", for both reasons at once: the ground is generator 26's (this branch gave "8d02509475c26379" before the merge) and it arrives in #459's order.
-    const BEFORE_SPEED_SCALING: &str = "83acfabf3b126662";
+    /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following); "717c671a6bd17615" is #296's Spawn (generator 24, #302/#392/#389 merged): the valley with a range in sight moves the test Planet's Spawn and ground again, and on that ground with #430's loader job order (the near Drawn rule changes the order of arrival; nothing made changed) it is re-recorded at "d0435a0633eb9671" (it was "a7b7e9937a337d16" on #430's earlier base before #296); and "8163df13e1e2dc15" until the terrain wave (#417, generator 26: the ground is another), and "e67d99b89c8f97dc" until its review round (the jittered receivers of the erosion, the canyon country's cliffs and the tighter bounds: the ground and the held sets moved again), and "407f151eb29d1fd0" until the store budget constant went from 19.8 to 20.5 per d0² (the 4096² map's bricks cost more), which moves what the ring holds, and "84000696e36536bd" until the review round's last cost cuts were checked against the whole run (a re-measure of the same ground: the pin of the round before had been taken part way through). On `main`, #459 changed the loader's job order again (the near bubble's jobs, levels 0 and 1 of the bands, come nearest first; the order of arrival changed and nothing made changed) and gave "61248af861bd9681". Merging the two (#417 round 2c) re-records it at "83acfabf3b126662", for both reasons at once: the ground is generator 26's (this branch gave "8d02509475c26379" before the merge) and it arrives in #459's order. On this branch the crowns of #403 gave "64f29f17389d0406" (forked limbs, small leaf clumps with holes through them: the Plants' Voxels, and so the bricks, words and upload, are others; the test Planet's two sizing figures, which the hash covers, rose with them) and, at that ticket's last round, "2eb5b05fa330f522" (leaf clusters only at the ends of limbs, branches and twigs, a wider savanna umbrella, far conifers a little wider). With both, the crowns of #403 on generator 26's ground, it is "7fd4f40fbd2eef2c" (and the golden counts "c3071507f30e390e"): neither side's pin had the other's change.
+    const BEFORE_SPEED_SCALING: &str = "7fd4f40fbd2eef2c";
 
     #[test]
     fn with_the_speed_scale_off_the_counts_are_those_the_run_had_before_it() {

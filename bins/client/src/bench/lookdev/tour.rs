@@ -95,9 +95,6 @@ pub struct Found {
     /// The place the level 0 ring is built round.
     pub site: Spot,
     pub sun: Sun,
-    /// How much of the game's haze the look keeps (see `shoot::look`): `None` is all of it, as
-    /// the caves have it; `Some(0.0)` is none, as from orbit.
-    pub haze: Option<f32>,
     /// A cave: lit by its crystals alone, so the Reference takes more samples.
     pub cave: bool,
 }
@@ -404,7 +401,6 @@ fn orbit(t: &Tour) -> Result<Found, String> {
         target: Spot::At([0.0; 3]),
         site: Spot::Eye(over, 0.0),
         sun: Sun::From(norm(add(mul(over, 0.85), mul(frame(over).0, 0.5)))),
-        haze: Some(0.0),
         cave: false,
     })
 }
@@ -427,7 +423,6 @@ fn continent(t: &Tour) -> Result<Found, String> {
         target: Spot::Map(w.walk(c.nearest, 0.0, 40.0), 0.0),
         site: Spot::Eye(camera, 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.005),
         cave: false,
     })
 }
@@ -461,26 +456,7 @@ fn range(t: &Tour, sun: f64) -> Result<Found, String> {
         target: Spot::Sea(peak.dir, peak.metres),
         site: Spot::Eye(camera, 0.0),
         sun: Sun::Elevation(sun),
-        haze: Some(0.0075),
         cave: false,
-    })
-}
-
-/// The range shot at `elevation` with the camera `height` metres over the map's ground at its
-/// place (#422's haze board): the range that `range` finds, from a lower or higher camera.
-pub(crate) fn haze_range(world: &World, elevation: f64, height: f64) -> Result<Found, String> {
-    let tour = Tour::new(world);
-    let base = range(&tour, elevation)?;
-    let dir = match base.camera {
-        Spot::Sea(d, _) | Spot::Map(d, _) | Spot::Eye(d, _) => d,
-        Spot::At(_) => return Err("the range camera is not above a place".into()),
-    };
-    Ok(Found {
-        camera: Spot::Map(dir, height),
-        target: base.target,
-        site: Spot::Eye(dir, 0.0),
-        haze: None,
-        ..base
     })
 }
 
@@ -545,7 +521,6 @@ fn valley_floor(t: &Tour) -> Result<Found, String> {
         target: Spot::Sea(s.dirs[top], s.height[top]),
         site: Spot::Eye(d, 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.015),
         cave: false,
     })
 }
@@ -608,7 +583,6 @@ fn river_mouth(t: &Tour) -> Result<Found, String> {
         target: Spot::Map(d, 0.0),
         site: Spot::Sea(w.walk(d, out, 1.2), 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -672,7 +646,6 @@ fn canyon_rim(t: &Tour) -> Result<Found, String> {
         target: Spot::Map(w.walk(d, wall + FRAC_PI_2, 4.0), 0.0),
         site: Spot::Eye(w.walk(d, wall, 2.5), 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.015),
         cave: false,
     })
 }
@@ -749,7 +722,6 @@ fn cliff_coast(t: &Tour) -> Result<Found, String> {
         target: Spot::Map(top, 0.0),
         site: Spot::Sea(w.walk(top, way, 1.2), 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -809,7 +781,6 @@ fn plateau_edge(t: &Tour) -> Result<Found, String> {
         target: Spot::Map(w.walk(d, bearing, 0.5), 0.0),
         site: Spot::Eye(w.walk(d, bearing, 12.0), 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -926,7 +897,6 @@ fn lake(t: &Tour) -> Result<Found, String> {
         target: Spot::Sea(m, level),
         site: Spot::Eye(s, 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.015),
         cave: false,
     })
 }
@@ -1005,7 +975,6 @@ fn fall(t: &Tour) -> Result<Found, String> {
                 target: Spot::Eye(d, 0.0),
                 site: Spot::Eye(d, 0.0),
                 sun: Sun::Elevation(NOON),
-                haze: Some(0.015),
                 cave: false,
             });
         }
@@ -1079,7 +1048,6 @@ fn crystal_cave(t: &Tour) -> Result<Found, String> {
         target: Spot::At(view.target),
         site: Spot::At(view.target),
         sun: Sun::Elevation(NOON),
-        haze: None,
         cave: true,
     })
 }

@@ -578,13 +578,16 @@ fn walk_without_a_hole(expect_formations: bool) {
     assert!(coarser > 0 && coarser < hits, "{coarser} of {hits}");
     // The Plants that a stand-in above the last level with shapes does not have, or that a stand-in
     // coarser than the oracle's brick (a catch-up) has dropped, are a few of the rays, not a forest
-    // gone: a twentieth of those that hit (1.1 % measured at the last level 8; 8.3 % at 7, which
+    // gone: a small share of those that hit (1.1 % measured at the last level 8; 8.3 % at 7, which
     // is why the owner's far trees go to 8). The bands are squeezed (`D0`) here, so a level 9
     // stand-in is 330 m away, where the real one is 26 km.
+    // A sixteenth since the open crowns of #403 met the terrain wave's ground: the walk looks over
+    // dry-leaf forest there, where `main`'s trees miss 66 of 1627 (4.1 %) and these 85 of 1641
+    // (5.2 %), 50 of them in bricks above level 8, each checked by `compare` as above.
     println!(
         "walk: {missed} Plants missed of {hits} hits, {coarser} on a stand-in, {formation_hits} Formation hits"
     );
-    assert!(missed * 20 <= hits, "{missed} Plants missed of {hits} hits");
+    assert!(missed * 16 <= hits, "{missed} Plants missed of {hits} hits");
     // The Formations that a stand-in above the last level that has them does not have (#302).
     println!("walk: {formations} Formation rays missed of {hits} hits");
     assert!(
@@ -793,10 +796,11 @@ fn flying_at_20_m_per_s_leaves_no_hole_in_the_ground_ahead_of_the_camera() {
             checked += not_deeper_than_the_planet(&scene, &rays, &format!("frame {frame}"));
         }
     }
-    // (758 on #296's Spawn, 901 on the 40 km Planet's eroded ground (#291),
+    // (669 with the open crowns of #403: more rays go through a crown to the sky, or past the
+    // oracle's reach. 758 on #296's Spawn, 901 on the 40 km Planet's eroded ground (#291),
     // 1 111 on generator 9's: the terrain around the Spawn has fewer rays reaching it than the
     // smooth sphere's 1 500+. The bound is the count less about a twelfth.)
-    assert!(checked > 700, "{checked} rays compared with the Planet");
+    assert!(checked > 610, "{checked} rays compared with the Planet");
 }
 
 #[test]

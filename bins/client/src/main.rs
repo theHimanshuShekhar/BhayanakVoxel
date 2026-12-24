@@ -403,7 +403,7 @@ const HEADROOM: f64 = 1.25;
 ///
 /// #296's Spawn moves the test Planet into a rougher valley and it measures 4.613 there, over
 /// the limit of 4.06. The test Planet is rougher than the 320 km Planet, so its check uses its
-/// own constant (`bench::stream::TEST_PLANET_BRICKS_PER_D0_SQUARED`, 4.0); this one stays 3.25
+/// own constant (`bench::stream::TEST_PLANET_BRICKS_PER_D0_SQUARED`); this one stays 3.25
 /// for the client until the full-size run measures it (`needs-stream-bench`, low-end run).
 const BRICKS_PER_D0_SQUARED: f64 = 3.25;
 /// Words of `brick_refs` and of `bricks` per brick drawn when the resident set was complete: 3.44

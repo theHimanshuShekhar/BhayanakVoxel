@@ -131,8 +131,8 @@ mod tests {
     #[test]
     fn rock_is_the_colour_the_hardcoded_shader_gave_it() {
         let packed = pack(MaterialTable::built_in());
-        assert_eq!(record(&packed, 1)[0][..3], [0.45, 0.43, 0.40]);
-        assert_eq!(record(&packed, 2)[0][..3], [0.30, 0.50, 0.20]);
+        assert_eq!(record(&packed, 1)[0][..3], [0.315, 0.3, 0.276]);
+        assert_eq!(record(&packed, 2)[0][..3], [0.226, 0.245, 0.126]);
     }
 
     #[test]

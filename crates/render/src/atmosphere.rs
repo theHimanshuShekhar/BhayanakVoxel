@@ -44,220 +44,52 @@ const MIN_CAMERA_HEIGHT: f64 = 0.5;
 /// another radius sets it with `set_planet_radius`.
 pub const PLANET_RADIUS_M: f32 = 100_000.0;
 
-/// One setting of the art direction's tint on the physical tables (#53, your decision of
-/// 2026-11-18): the air is Hillaire's, and this is what the look adds to the light of the sky and
-/// of the air between the camera and a surface. It is not physical, and it is in the tables, so both
-/// views read the same tinted sky and the same tinted haze from the same functions (`sky.wgsl`) and
-/// the Reference still matches Primary.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TintKey {
-    /// What the sky's radiance is multiplied by at the horizon and at the zenith (linear RGB), and
-    /// between them by a smoothstep of the sine of the elevation (a soft, wide gradient). Below the
-    /// horizon it is the horizon's. It applies to the sky seen by the camera, to the sun-free sky
-    /// that surfaces see (so the light that bounces off the sky is tinted too), and to the light the
-    /// air adds along a camera ray to a surface (by that ray's elevation).
-    pub sky_horizon: [f32; 3],
-    pub sky_zenith: [f32; 3],
-    /// An extra haze on the camera ray to a surface: the distance in metres at which a horizontal
-    /// ray at the ground is half faded (optical depth ln 2). The density per metre at the ground is
-    /// derived from it, [`haze_height`](Self::haze_height) and the Planet's radius, so the look's
-    /// visibility does not depend on the radius (#422 review). 0 for none.
-    pub haze_visibility: f32,
-    /// How far the tinted light is taken toward the grey of the same luminance, 0 to 1: 0 is the
-    /// tint's own colours, and more is paler, milkier, more pastel. It applies wherever the tint
-    /// does.
-    pub pastel: f32,
-    /// The scale height of the extra haze above the ground, in metres: its density falls off as
-    /// `exp(-h / haze_height)` with altitude `h`. At or under 0 the haze is uniform with height,
-    /// as it was before #422.
-    pub haze_height: f32,
-    /// How far the far haze turns from the sky's warm near colour to the key's
-    /// [`haze_far`](Self::haze_far) chroma (of the same luminance), 0 to 1: 0 fades to the sky in
-    /// the ray's direction (as before #422), and more leans cool with distance, like aerial
-    /// perspective.
-    pub haze_cool: f32,
-    /// The far haze's colour (linear RGB, scaled to the near colour's luminance before mixing),
-    /// per time-of-day key: violet and lilac at night and dusk, pale blue-violet by day.
-    pub haze_far: [f32; 3],
-}
+/// How many times thicker the Mie layer is in the dawn haze than on a clear day: a half-fade of
+/// about 16 km against about 32 km (#486, `docs/look.md`).
+pub const DAWN_HAZE: f32 = 3.5;
+/// The sun's elevation, in degrees, from which the morning is clear again.
+pub const DAWN_CLEAR_ELEVATION_DEGREES: f32 = 25.0;
+/// The sun's elevation, in degrees, under which the night is clear: the haze gathers from here to
+/// sunrise.
+pub const DAWN_GATHER_ELEVATION_DEGREES: f32 = -18.0;
+/// The steps the dawn haze is rounded to: the tables that hold the air are filled again only when
+/// a step is crossed, and one step is under 2 % of the layer.
+const DAWN_STEPS: f32 = 128.0;
 
-impl TintKey {
-    /// No tint: the physical tables.
-    pub const NONE: TintKey = TintKey {
-        sky_horizon: [1.0; 3],
-        sky_zenith: [1.0; 3],
-        haze_visibility: 0.0,
-        pastel: 0.0,
-        haze_height: 0.0,
-        haze_cool: 0.0,
-        haze_far: [1.0; 3],
+/// How many times thicker the Mie layer is at `time_of_day` (0 midnight, 0.25 the equinox's
+/// sunrise, 0.5 noon; wrapped) with the sun `sun_elevation_degrees` over the horizon: 1 (clear) to
+/// [`DAWN_HAZE`].
+///
+/// It is thick at sunrise and clear again once the sun is [`DAWN_CLEAR_ELEVATION_DEGREES`] up, and
+/// it gathers from [`DAWN_GATHER_ELEVATION_DEGREES`] before sunrise. Only the morning has it: a
+/// time of day of 0.5 or more is clear. The ramps at the start and the end of the morning keep it
+/// from jumping at midnight and at noon where the sun there is low (high latitudes).
+pub fn dawn_haze(time_of_day: f64, sun_elevation_degrees: f32) -> f32 {
+    if !time_of_day.is_finite() || !sun_elevation_degrees.is_finite() {
+        return 1.0;
+    }
+    let t = time_of_day.rem_euclid(1.0) as f32;
+    let smooth = |from: f32, to: f32, x: f32| {
+        let u = ((x - from) / (to - from)).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
     };
-
-    fn lerp(self, other: TintKey, t: f32) -> TintKey {
-        let mix3 = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t);
-        TintKey {
-            sky_horizon: mix3(self.sky_horizon, other.sky_horizon),
-            sky_zenith: mix3(self.sky_zenith, other.sky_zenith),
-            haze_visibility: self.haze_visibility
-                + (other.haze_visibility - self.haze_visibility) * t,
-            pastel: self.pastel + (other.pastel - self.pastel) * t,
-            haze_height: self.haze_height + (other.haze_height - self.haze_height) * t,
-            haze_cool: self.haze_cool + (other.haze_cool - self.haze_cool) * t,
-            haze_far: mix3(self.haze_far, other.haze_far),
-        }
-    }
-
-    /// The extra haze's density per metre at the ground for a Planet of radius `ground_radius`,
-    /// derived from [`haze_visibility`](Self::haze_visibility) and
-    /// [`haze_height`](Self::haze_height): the same visibility at every radius (#422 review).
-    pub fn haze_per_metre(&self, ground_radius: f32) -> f32 {
-        if self.haze_visibility <= 0.0 {
-            return 0.0;
-        }
-        haze_ground_density(
-            f64::from(self.haze_visibility),
-            f64::from(self.haze_height),
-            f64::from(ground_radius),
-        ) as f32
-    }
+    let morning = smooth(0.0, 0.1, t) * (1.0 - smooth(0.4, 0.5, t));
+    let low = smooth(DAWN_GATHER_ELEVATION_DEGREES, 0.0, sun_elevation_degrees)
+        * (1.0 - smooth(0.0, DAWN_CLEAR_ELEVATION_DEGREES, sun_elevation_degrees));
+    let share = (morning * low * DAWN_STEPS).round() / DAWN_STEPS;
+    1.0 + (DAWN_HAZE - 1.0) * share
 }
-
-/// The tint by the time of day (your direction of 2026-11-18: more violet, mauve and purple
-/// when it is dark, hazier and more orange in the sun): five settings at five heights of the sun,
-/// blended between by a smoothstep of the sun's elevation, so nothing pops as the sun moves. The
-/// sun's elevation is the one number that picks the setting, so it is a function of the frame's
-/// sun alone, and the tables (which are the same in both views) hold it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Tint {
-    /// The settings at [`Tint::ELEVATIONS`]: night, dusk, hero light B's sun, the afternoon and midday.
-    pub keys: [TintKey; 5],
-}
-
-impl Tint {
-    /// The sun's elevations of the settings, in degrees: at or under the first it is night (violet),
-    /// at the second dusk (mauve), at the third hero light B's sun (the gradient's mauve and peach),
-    /// at the fourth the afternoon, and at or over the fifth midday (a hazy, light orange).
-    pub const ELEVATIONS: [f32; 5] = [-8.0, 0.0, 8.0, 28.0, 60.0];
-
-    /// No tint: the physical tables.
-    pub const NONE: Tint = Tint::constant(TintKey::NONE);
-
-    /// The same setting at every height of the sun.
-    pub const fn constant(key: TintKey) -> Tint {
-        Tint { keys: [key; 5] }
-    }
-
-    /// The setting for a sun whose cosine with the up is `mu_s`: continuous in it.
-    pub fn at(&self, mu_s: f32) -> TintKey {
-        let elevation = mu_s.clamp(-1.0, 1.0).asin().to_degrees();
-        let e = Self::ELEVATIONS;
-        if elevation <= e[0] {
-            return self.keys[0];
-        }
-        for i in 0..4 {
-            if elevation <= e[i + 1] {
-                let x = (elevation - e[i]) / (e[i + 1] - e[i]);
-                return self.keys[i].lerp(self.keys[i + 1], x * x * (3.0 - 2.0 * x));
-            }
-        }
-        self.keys[4]
-    }
-}
-
-/// The picked hero haze layer (#422, pick D on 2026-12-16): a 1 km exponential layer of the extra
-/// haze whose ground visibility at midday is 18 km, with the time-of-day keys' visibilities scaled
-/// from that (night x1.35, dusk x1.30, hero 8 degrees x1.20, afternoon x1.08, midday x1.00). The
-/// density is derived from the visibility and the Planet's radius (`TintKey::haze_per_metre`), so
-/// the look is the same at every radius (#422 review).
-const HERO_HAZE_HEIGHT: f32 = 1_000.0;
-const HERO_HAZE_COOL: f32 = 0.75;
-const HERO_HAZE_VISIBILITIES: [f32; 5] = [24_300.0, 23_400.0, 21_600.0, 19_440.0, 18_000.0];
-
-/// The far haze chromas per time-of-day key (#422 review): violet and lilac at night and dusk,
-/// pale blue-violet by day (R > G keeps night and dusk out of azure/slate).
-const HAZE_FAR_NIGHT: [f32; 3] = [1.05, 0.90, 1.20];
-const HAZE_FAR_DUSK: [f32; 3] = [1.15, 0.87, 1.18];
-const HAZE_FAR_DAY: [f32; 3] = [0.86, 1.0, 1.42];
-
-/// The hero tint (see [`Atmosphere::HERO`]). The look is hazy, soft and pastel (the direction of
-/// 2026-11-18): every setting takes its colours part of the way to grey, lifting them toward
-/// white. Since the pick of #422 (D, 2026-12-16) the extra haze is a 1 km exponential layer whose
-/// ground half-fade at midday is 18 km (clearer air than the old 1/160 per metre uniform haze),
-/// with the time-of-day keys' visibilities from the look board and a far colour that leans toward
-/// violet and lilac at night and dusk and pale blue-violet by day.
-const HERO_TINT: Tint = Tint {
-    keys: [
-        // Night: the sky and the haze lean violet, a pastel violet and lilac. Set by eye on the
-        // look-dev sheet's time-of-day strip (the physical sky is a dim blue-grey). Haze ground
-        // visibility 24.3 km (x1.35 of midday); its far colour is lilac, not azure.
-        TintKey {
-            sky_horizon: [1.0, 0.45, 1.8],
-            sky_zenith: [0.5, 0.25, 1.2],
-            haze_visibility: HERO_HAZE_VISIBILITIES[0],
-            pastel: 0.35,
-            haze_height: HERO_HAZE_HEIGHT,
-            haze_cool: HERO_HAZE_COOL,
-            haze_far: HAZE_FAR_NIGHT,
-        },
-        // Dusk: pastel mauve and purple. Haze ground visibility 23.4 km (x1.30 of midday); its far
-        // colour is a violet-mauve.
-        TintKey {
-            sky_horizon: [1.8, 0.85, 1.7],
-            sky_zenith: [0.8, 0.45, 1.15],
-            haze_visibility: HERO_HAZE_VISIBILITIES[1],
-            pastel: 0.38,
-            haze_height: HERO_HAZE_HEIGHT,
-            haze_cool: HERO_HAZE_COOL,
-            haze_far: HAZE_FAR_DUSK,
-        },
-        // Hero light B's sun (8 degrees): warmer at the horizon, and bluer overhead, than the air
-        // makes it (an 8-degree sun on a thick shell of air gives a pale, cool sky where the
-        // gradient was mauve). Fitted to the gradient before the soft, pastel look; the pastel is
-        // set by eye. Haze ground visibility 21.6 km (x1.20 of midday).
-        TintKey {
-            sky_horizon: [1.916, 0.928, 0.687],
-            sky_zenith: [0.769, 0.714, 1.206],
-            haze_visibility: HERO_HAZE_VISIBILITIES[2],
-            pastel: 0.3,
-            haze_height: HERO_HAZE_HEIGHT,
-            haze_cool: HERO_HAZE_COOL,
-            haze_far: HAZE_FAR_DAY,
-        },
-        // The afternoon: a warm, hazy sky, not a clear blue one. Haze ground visibility 19.44 km
-        // (x1.08 of midday).
-        TintKey {
-            sky_horizon: [4.2, 1.8, 0.7],
-            sky_zenith: [3.8, 1.5, 0.65],
-            haze_visibility: HERO_HAZE_VISIBILITIES[3],
-            pastel: 0.2,
-            haze_height: HERO_HAZE_HEIGHT,
-            haze_cool: HERO_HAZE_COOL,
-            haze_far: HAZE_FAR_DAY,
-        },
-        // Midday: a light, hazy orange, peach and apricot, with the most haze. Ground visibility
-        // 18 km.
-        TintKey {
-            sky_horizon: [5.0, 2.1, 0.8],
-            sky_zenith: [5.0, 1.8, 0.65],
-            haze_visibility: HERO_HAZE_VISIBILITIES[4],
-            pastel: 0.15,
-            haze_height: HERO_HAZE_HEIGHT,
-            haze_cool: HERO_HAZE_COOL,
-            haze_far: HAZE_FAR_DAY,
-        },
-    ],
-};
 
 /// The night sky's own light (#203): what the air shows when the sun's glow has gone, which the
 /// physical model leaves black. The art direction wants lilac, violet and mauve when it is dark, not
 /// a physical dark blue, so the night has a floor: a soft gradient, as much of it as the sky's
 /// night level ([`AtmosphereView::night_level`]) says, added to the sky and to the haze that far
-/// ground fades into. Both views read it from the tables, as they read the tint.
+/// ground fades into. Both views read it from the tables. The values are the night stopgap's
+/// ([`crate::night_stopgap`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NightFloor {
     /// The floor's radiance at the horizon and at the zenith (linear RGB, in the units of the sun's
-    /// light on a surface), and between them by a smoothstep of the sine of the elevation, as the
-    /// tint is.
+    /// light on a surface), and between them by a smoothstep of the sine of the elevation.
     pub horizon: [f32; 3],
     pub zenith: [f32; 3],
 }
@@ -269,14 +101,6 @@ impl NightFloor {
         zenith: [0.0; 3],
     };
 }
-
-/// The hero night floor: a pastel lilac, brighter and mauve at the horizon, where the haze is, and
-/// a deeper violet overhead. Set by eye on the look-dev sheet's night shots, with the moon's light
-/// (`daylight::MOON_LIGHT`) and the exposure that settles on them.
-const HERO_NIGHT_FLOOR: NightFloor = NightFloor {
-    horizon: [0.040, 0.026, 0.062],
-    zenith: [0.012, 0.007, 0.030],
-};
 
 /// The air, as the model reads it. Rates are per metre.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -305,57 +129,40 @@ pub struct Atmosphere {
     /// How high above the ground the sun-free sky is seen from: a surface's height, a couple of
     /// metres.
     pub observer_height: f32,
-    /// The look's tint on the sky and the haze (see [`Tint`]).
-    pub tint: Tint,
     /// The night sky's own light (see [`NightFloor`]).
     pub night_floor: NightFloor,
 }
 
 impl Atmosphere {
-    /// The Planet's air at the home 100 km, as the model makes it with no tint, tuned towards
-    /// hero light B's look: the horizon-to-zenith colours, the warmth of the sun on the ground and
-    /// the depth of the haze of the gradient it replaces (the look-dev sheet shows the two side
-    /// by side). It is the approved 320 km air scaled to the home radius (#397): every length in
-    /// the air is scaled by `r / 320 km` and every scattering coefficient by its inverse, so the
-    /// optical depths, the halo's thickness relative to the Planet and the sunset's reddening stay
-    /// the same at every radius from 50 to 200 km. A white sun above the air; Earth's Rayleigh
-    /// colours to within 40 % (blue-ish, a little redder than Earth's), a scale height of 19.7 km
-    /// at 320 km (6 156 m at home), and almost no ozone; and, in place of Mie's thin high haze, a
-    /// dense layer 35 m thick at 320 km (10.94 m at home) whose extinction is the gradient's
-    /// 1/300 per metre at the ground. Found by `tune` in `tests/atmosphere.rs`.
+    /// The Planet's air at the home 100 km, the one both views and the game use (#486,
+    /// `docs/look.md`): Earth's Rayleigh coefficients (1 : 2.34 : 5.7, scale height 8 km) and one
+    /// Mie layer of 3.996 scattering and 4.4 absorption per Mm, 1.2 km high, `mie_g` 0.77: a clear
+    /// day's level ground half-fades at about 32 km. It is never tinted; [`dawn_haze`] thickens
+    /// the Mie layer in the morning. The sun above it is white, 4.87 U (about 110 000 lux at
+    /// 1 U = 7 200 cd/m²). The ozone and the top height are still the 320 km air's scaled to
+    /// 100 km (#397).
     pub const PHYSICAL: Atmosphere = Atmosphere {
         ground_radius: PLANET_RADIUS_M,
         top_height: 31_250.0,
-        rayleigh: [27.2e-6, 48.0e-6, 83.2e-6],
-        rayleigh_height: 6_156.25,
-        mie_scattering: [8.96e-3, 8.96e-3, 8.96e-3],
-        mie_absorption: [0.96e-3, 0.96e-3, 0.96e-3],
-        mie_height: 10.9375,
-        mie_g: 0.0,
+        rayleigh: [5.802e-6, 13.558e-6, 33.1e-6],
+        rayleigh_height: 8_000.0,
+        mie_scattering: [3.996e-6, 3.996e-6, 3.996e-6],
+        mie_absorption: [4.4e-6, 4.4e-6, 4.4e-6],
+        mie_height: 1_200.0,
+        mie_g: 0.77,
         ozone: [0.1824e-6, 0.5248e-6, 0.02368e-6],
         ozone_height: 7_812.5,
         ozone_half_width: 4_687.5,
         sun_light: [4.87, 4.87, 4.87],
         ground_albedo: [0.5, 0.5, 0.5],
         observer_height: 2.0,
-        tint: Tint::NONE,
-        night_floor: NightFloor::NONE,
-    };
-
-    /// The air of hero light B: [`Atmosphere::PHYSICAL`] with your tint (see [`Tint`]), which
-    /// by the hero sun reads like the gradient and haze of #148 and #202, softer and paler (the
-    /// look-dev sheet shows today's gradient, the untinted air and this).
-    pub const HERO: Atmosphere = Atmosphere {
-        tint: HERO_TINT,
-        night_floor: HERO_NIGHT_FLOOR,
-        ..Self::PHYSICAL
+        night_floor: crate::night_stopgap::NIGHT_FLOOR,
     };
 
     /// The same air on a Planet of `radius_m` radius (metres at sea level, #397): every length
     /// that is a property of the air scales with the radius and every scattering and absorption
     /// coefficient with its inverse, so the optical depths and the air's thickness relative to the
-    /// Planet are the same at every radius. The extra haze's visibility is already derived from
-    /// the ground radius (`TintKey::haze_per_metre`), so the tint stays as it is.
+    /// Planet are the same at every radius.
     pub fn at_radius(&self, radius_m: f32) -> Atmosphere {
         if radius_m == self.ground_radius || radius_m <= 0.0 {
             return *self;
@@ -373,6 +180,17 @@ impl Atmosphere {
             ozone: self.ozone.map(|c| c * inv),
             ozone_height: self.ozone_height * k,
             ozone_half_width: self.ozone_half_width * k,
+            ..*self
+        }
+    }
+
+    /// The same air with its Mie layer `thickening` times as thick (its scattering and its
+    /// absorption, at the same height): the dawn haze and the Weather's humidity. 1 is the air
+    /// as it is.
+    pub fn with_haze(&self, thickening: f32) -> Atmosphere {
+        Atmosphere {
+            mie_scattering: self.mie_scattering.map(|c| c * thickening),
+            mie_absorption: self.mie_absorption.map(|c| c * thickening),
             ..*self
         }
     }
@@ -431,6 +249,18 @@ impl Atmosphere {
         let t = self.sun_transmittance(self.observer_height, mu_s);
         std::array::from_fn(|c| self.sun_light[c] * t[c])
     }
+
+    /// How much of a sun's or a moon's light reaches the ground as it sets, from 1 with its whole
+    /// disc over the horizon to 0 with its centre on it, where [`Atmosphere::sun_transmittance`]
+    /// cuts it off. Clear air takes little of a low body's light on a small Planet, so without this
+    /// the light and its shadows would go out in one step.
+    pub fn disc_up(&self, mu: f32, angular_radius: f32) -> f32 {
+        let dip = (self.ground_radius / (self.ground_radius + self.observer_height))
+            .clamp(-1.0, 1.0)
+            .acos();
+        let x = ((mu.clamp(-1.0, 1.0).asin() + dip) / angular_radius).clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    }
 }
 
 /// What changes with the view: where the camera is in the air, and where the sun is.
@@ -456,168 +286,6 @@ impl AtmosphereView {
     }
 }
 
-/// The pale blue-violet the day keys' far haze leans to (#422), scaled to a luminance of 1 so
-/// that it keeps the near colour's brightness: `dot(chroma, luminance) = 1.00056`.
-pub const HAZE_FAR_BLUE_VIOLET: [f32; 3] = [0.86, 1.0, 1.42];
-
-/// The sine of the elevation over which the far haze blends from the sky at the horizon to its
-/// full cool colour (#422 review): no cooler line is left where far ground and clouds meet the
-/// sky at the horizon.
-pub const HAZE_HORIZON_SOFT: f32 = 0.08;
-
-/// Luminance of a linear RGB colour, as the haze's far colour is matched to its near colour.
-pub fn haze_luminance(c: [f32; 3]) -> f32 {
-    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
-}
-
-/// How much of the far haze's cool colour shows at a ray whose cosine with the local up is `mu`:
-/// 0 at the horizon (the far haze is the sky there, so no line is left between earth and sky) and
-/// 1 from [`HAZE_HORIZON_SOFT`] radians of elevation up or down.
-pub fn haze_horizon_weight(mu: f32) -> f32 {
-    let x = (mu.abs() / HAZE_HORIZON_SOFT).clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
-}
-
-/// The far colour of the extra haze (#422): `near` taken `cool` of the way to `far_chroma` of the
-/// same luminance, blended to `near` at the horizon by [`haze_horizon_weight`]. At `cool` 0 or on
-/// the horizon it is `near`, so the haze fades to the sky behind it.
-pub fn haze_far_colour(near: [f32; 3], cool: f32, far_chroma: [f32; 3], mu: f32) -> [f32; 3] {
-    let lum = haze_luminance(near);
-    let chroma_lum = haze_luminance(far_chroma).max(1e-6);
-    let weight = cool * haze_horizon_weight(mu);
-    std::array::from_fn(|c| near[c] + (far_chroma[c] * (lum / chroma_lum) - near[c]) * weight)
-}
-
-/// The extra haze's added light along a ray of extra optical depth `tau` whose cosine with the
-/// local up is `mu` (#422): the source colour runs from the warm `near` colour at the camera to
-/// the cooler `haze_far_colour` deeper in the layer, integrated in closed form:
-/// `far (1 - e^-tau) + (near - far) tau e^-tau`.
-pub fn haze_added_colour(
-    near: [f32; 3],
-    cool: f32,
-    far_chroma: [f32; 3],
-    mu: f32,
-    tau: f64,
-) -> [f32; 3] {
-    let far = haze_far_colour(near, cool, far_chroma, mu);
-    let e = (-tau).exp() as f32;
-    let tau = tau as f32;
-    std::array::from_fn(|c| far[c] * (1.0 - e) + (near[c] - far[c]) * tau * e)
-}
-
-/// The compressed complementary error function `erfcx(x) = exp(x^2) erfc(x)` for `x >= 0`, from
-/// Numerical Recipes' `erfc` approximation (relative error about 1e-7), without the overflowing
-/// `exp(x^2)`. The CPU twin of `erfcx` in `atmosphere_model.wgsl`.
-pub fn erfcx(x: f64) -> f64 {
-    let x = x.max(0.0);
-    let t = 2.0 / (2.0 + x);
-    let poly = -1.26551223
-        + t * (1.00002368
-            + t * (0.37409196
-                + t * (0.09678418
-                    + t * (-0.18628806
-                        + t * (0.27886807
-                            + t * (-1.13520398
-                                + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277))))))));
-    t * poly.exp()
-}
-
-fn haze_radius_at(r: f64, mu: f64, t: f64) -> f64 {
-    let s = (1.0 - mu * mu).max(0.0).sqrt();
-    (r * mu + t).hypot(r * s)
-}
-
-/// The extra haze's column along the straight ray from distance `a` to `b` from a camera of radius
-/// `r` whose direction has cosine `mu` with the local up, for a layer of scale height `height`
-/// metres (#422): `integral exp(-h/H) ds`. Closed form, no marching: the height is a quadratic
-/// in the ray's distance (to the second order of the sphere's geometry) and the integral is
-/// evaluated by `erfcx`; at `height <= 0` the density is uniform and the column is `b - a`.
-/// `ground_radius` is the radius of the ground. The CPU twin of `haze_layer_integral` in
-/// `atmosphere_model.wgsl`.
-pub fn haze_layer_integral(
-    ground_radius: f64,
-    r: f64,
-    mu: f64,
-    a: f64,
-    b: f64,
-    height: f64,
-) -> f64 {
-    if b <= a {
-        return 0.0;
-    }
-    if height <= 0.0 {
-        return b - a;
-    }
-    let tangent = -r * mu;
-    if tangent > a && tangent < b {
-        haze_integral_piece_impl(ground_radius, r, mu, a, tangent, height)
-            + haze_integral_piece_impl(ground_radius, r, mu, tangent, b, height)
-    } else {
-        haze_integral_piece_impl(ground_radius, r, mu, a, b, height)
-    }
-}
-
-fn haze_integral_piece_impl(
-    ground_radius: f64,
-    r: f64,
-    mu: f64,
-    a: f64,
-    b: f64,
-    height: f64,
-) -> f64 {
-    let d = b - a;
-    if d <= 0.0 {
-        return 0.0;
-    }
-    let (ra, rb) = (haze_radius_at(r, mu, a), haze_radius_at(r, mu, b));
-    // Integrate from whichever end is lower (closer to the tangent), outwards: the height then
-    // increases monotonically from the dense end.
-    let r_low = ra.min(rb);
-    let h_low = (r_low - ground_radius).max(0.0);
-    if h_low / height > 30.0 {
-        return 0.0;
-    }
-    let s0 = (1.0 - mu * mu).max(0.0).sqrt();
-    let sin_low = (r * s0) / r_low;
-    let mu_low = (1.0 - sin_low * sin_low).max(0.0).sqrt();
-    let c = (sin_low * sin_low) / (2.0 * r_low);
-    let a_coef = c / height;
-    let b_coef = mu_low / height;
-    let exp_h = (-h_low / height).exp();
-    if a_coef <= 1e-30 || a_coef * d * d < 1e-3 {
-        let bd = b_coef * d;
-        if bd < 1e-4 {
-            return d * exp_h;
-        }
-        return exp_h * (1.0 - (-bd).exp()) / b_coef;
-    }
-    let sqrt_a = a_coef.sqrt();
-    let x1 = b_coef / (2.0 * sqrt_a);
-    let x2 = x1 + sqrt_a * d;
-    let span = a_coef * d * d + b_coef * d;
-    let integral =
-        (std::f64::consts::PI / (4.0 * a_coef)).sqrt() * (erfcx(x1) - (-span).exp() * erfcx(x2));
-    exp_h * integral
-}
-
-/// The ground-level density per metre of the extra haze that half-fades a horizontal ray at the
-/// ground at `visibility_m` metres: `ln 2` over the layer's column along that ray (#422). With
-/// `height_m <= 0` (uniform) it is `ln 2 / visibility_m`.
-pub fn haze_ground_density(visibility_m: f64, height_m: f64, ground_radius: f64) -> f64 {
-    if height_m <= 0.0 {
-        return std::f64::consts::LN_2 / visibility_m;
-    }
-    let column = haze_layer_integral(
-        ground_radius,
-        ground_radius,
-        0.0,
-        0.0,
-        visibility_m,
-        height_m,
-    );
-    std::f64::consts::LN_2 / column
-}
-
 /// `Atmo` in `atmosphere_model.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, PartialEq)]
@@ -631,16 +299,8 @@ pub struct AtmosphereUniform {
     up: [f32; 4],
     sun_light: [f32; 4],
     ground: [f32; 4],
-    tint_horizon: [f32; 4],
-    tint_zenith: [f32; 4],
     night_horizon: [f32; 4],
     night_zenith: [f32; 4],
-    /// The extra haze's shape (#422): the scale height in metres (x), and how far its far colour
-    /// turns to `haze_far` (y).
-    haze: [f32; 4],
-    /// The extra haze's far colour chroma, per time-of-day key (linear RGB, normalised to the
-    /// near luminance in the shader).
-    haze_far: [f32; 4],
 }
 
 impl Atmosphere {
@@ -650,8 +310,6 @@ impl Atmosphere {
         // radius the horizon is a degenerate angle and the sky-view table has bands in it.
         let camera_radius =
             (f64::from(self.ground_radius) + view.camera_height.max(MIN_CAMERA_HEIGHT)) as f32;
-        // The tint of this sun's height: the same in both views, as the tables hold it.
-        let tint = self.tint.at(view.mu_s());
         AtmosphereUniform {
             radii: [
                 self.ground_radius,
@@ -667,12 +325,8 @@ impl Atmosphere {
             up: v3(view.up, self.observer_height),
             sun_light: v3(self.sun_light, 0.0),
             ground: v3(self.ground_albedo, 0.0),
-            tint_horizon: v3(tint.sky_horizon, tint.haze_per_metre(self.ground_radius)),
-            tint_zenith: v3(tint.sky_zenith, tint.pastel),
             night_horizon: v3(self.night_floor.horizon, view.night_level),
             night_zenith: v3(self.night_floor.zenith, 0.0),
-            haze: [tint.haze_height, tint.haze_cool, 0.0, 0.0],
-            haze_far: [tint.haze_far[0], tint.haze_far[1], tint.haze_far[2], 0.0],
         }
     }
 }
@@ -714,6 +368,9 @@ pub enum TableId {
     SunFreeSky,
     /// The sun-free sky with no clouds in it (#336): what the air made, the clouds' own ambient.
     SunFreeSkyClear,
+    /// The light the air adds along the camera's rays: all the aerial perspective volume's slices,
+    /// near to far, each [`AERIAL_SIZE`] rows of as many rays.
+    AerialScatter,
 }
 
 struct Kernel {
@@ -922,6 +579,7 @@ impl AtmosphereTables {
                     sampled(4, D2),
                     written(9, D3),
                     written(10, D3),
+                    layout_entry(14, buffer_binding(STORAGE_READ)),
                 ],
             ),
         };
@@ -994,7 +652,8 @@ impl AtmosphereTables {
     /// multi-scattering tables only when the air changed, the sun-free sky when the air or the
     /// sun's height did, and the sky-view and aerial perspective tables every time (the camera
     /// moves). `camera` is the buffer of the camera's uniform, whose rays the aerial perspective
-    /// volume is of. The uniform is written now, so the pass must be submitted before the next
+    /// volume is of, and `sky_share` the buffer of its sky share (`sky_probe.wgsl`), written before
+    /// this pass in the same submit. The uniform is written now, so the pass must be submitted before the next
     /// call.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
@@ -1004,6 +663,7 @@ impl AtmosphereTables {
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
         camera: &wgpu::Buffer,
+        sky_share: &wgpu::Buffer,
         air: &Atmosphere,
         view: &AtmosphereView,
     ) {
@@ -1080,6 +740,7 @@ impl AtmosphereTables {
                 entry(4, tex(&self.multiscatter.view)),
                 entry(9, tex(&self.aerial_scatter.view)),
                 entry(10, tex(&self.aerial_transmittance.view)),
+                entry(14, sky_share.as_entire_binding()),
             ],
         );
 
@@ -1135,6 +796,7 @@ impl AtmosphereTables {
             TableId::SkyView => (&self.sky_view.texture, SKY_VIEW_SIZE),
             TableId::SunFreeSky => (&self.ground_sky.texture, GROUND_SKY_SIZE),
             TableId::SunFreeSkyClear => (&self.ground_sky_clear.texture, GROUND_SKY_SIZE),
+            TableId::AerialScatter => (&self.aerial_scatter.texture, (AERIAL_SIZE, AERIAL_SIZE)),
         }
     }
 
@@ -1179,195 +841,23 @@ mod tests {
 
     #[test]
     fn the_uniform_is_the_size_the_shader_declares() {
-        // Fifteen vec4s: `Atmo` in atmosphere_model.wgsl (the extra haze's shape and far chroma
-        // are the last two).
-        assert_eq!(size_of::<AtmosphereUniform>(), 15 * 16);
+        // Eleven vec4s: `Atmo` in atmosphere_model.wgsl.
+        assert_eq!(size_of::<AtmosphereUniform>(), 11 * 16);
     }
 
-    #[test]
-    fn the_hero_haze_half_fades_at_eighteen_km_at_the_ground_at_midday_at_every_radius() {
-        let air = Atmosphere::HERO;
-        let key = air.tint.at(Tint::ELEVATIONS[4].to_radians().sin());
-        assert_eq!(key.haze_height, HERO_HAZE_HEIGHT);
-        assert_eq!(key.haze_cool, HERO_HAZE_COOL);
-        for radius in [50_000.0f32, 100_000.0, 200_000.0, 320_000.0] {
-            let air = Atmosphere {
-                ground_radius: radius,
-                ..air
-            };
-            let r = f64::from(radius);
-            let density = f64::from(key.haze_per_metre(radius));
-            let height = f64::from(key.haze_height);
-            let tau_at =
-                |metres: f64| density * haze_layer_integral(r, r, 0.0, 0.0, metres, height);
-            let tau = tau_at(18_000.0);
-            assert!(
-                (tau / std::f64::consts::LN_2 - 1.0).abs() < 0.01,
-                "radius {radius} m: tau at 18 km is {tau}, ln 2 is {}",
-                std::f64::consts::LN_2
-            );
-            // A horizontal ray at the ground is half faded at 18 km: nearer is clearer, farther
-            // is hazier.
-            assert!(
-                tau_at(10_000.0) < std::f64::consts::LN_2,
-                "radius {radius} m"
-            );
-            assert!(
-                tau_at(30_000.0) > std::f64::consts::LN_2,
-                "radius {radius} m"
-            );
-            let _ = &air;
-        }
-    }
-
-    #[test]
-    fn the_hero_tint_keys_are_the_board_pick_and_derive_their_densities() {
-        let air = Atmosphere::HERO;
-        let ground = f64::from(air.ground_radius);
-        let scales = [1.35, 1.30, 1.20, 1.08, 1.0];
-        for (i, scale) in scales.into_iter().enumerate() {
-            let key = air.tint.keys[i];
-            let want_visibility = 18_000.0 * scale;
-            assert!(
-                (f64::from(key.haze_visibility) - want_visibility).abs() < 1.0,
-                "key {i}: visibility {} against {want_visibility}",
-                key.haze_visibility
-            );
-            assert_eq!(key.haze_height, HERO_HAZE_HEIGHT);
-            assert_eq!(key.haze_cool, HERO_HAZE_COOL);
-            let want = haze_ground_density(want_visibility, 1_000.0, ground);
-            let got = f64::from(key.haze_per_metre(air.ground_radius));
-            assert!(
-                (got / want - 1.0).abs() < 1e-5,
-                "key {i}: density {got} against {want} from the board's formula"
-            );
-        }
-        // Night and dusk lean violet/lilac (R > G, B > R), not azure (where R < G) (#422 review).
-        for key in [air.tint.keys[0], air.tint.keys[1]] {
-            assert!(
-                key.haze_far[0] > key.haze_far[1] && key.haze_far[2] > key.haze_far[0],
-                "not violet: {:?}",
-                key.haze_far
-            );
-        }
-    }
-
-    #[test]
-    fn the_hero_haze_is_thinner_at_three_km_than_at_the_ground() {
-        let air = Atmosphere::HERO;
-        let key = air.tint.at(Tint::ELEVATIONS[4].to_radians().sin());
-        let ground = f64::from(air.ground_radius);
-        let height = f64::from(key.haze_height);
-        let density = f64::from(key.haze_per_metre(air.ground_radius));
-        let horizontal = |altitude: f64| {
-            density * haze_layer_integral(ground, ground + altitude, 0.0, 0.0, 15_000.0, height)
-        };
-        let (low, high) = (horizontal(0.0), horizontal(3_000.0));
-        assert!(high > 0.0);
-        assert!(
-            high < 0.1 * low,
-            "the layer at 3 km is not measurably thinner: {high} against {low}"
-        );
-        // The layer's density falls as exp(-h / 1 km): a short vertical column at 3 km is about
-        // e^-3 of one at the ground.
-        let vertical =
-            |altitude: f64| haze_layer_integral(ground, ground + altitude, 1.0, 0.0, 1.0, height);
-        let ratio = vertical(3_000.0) / vertical(0.0);
-        assert!(
-            (ratio / (-3.0f64).exp() - 1.0).abs() < 0.01,
-            "the density ratio at 3 km is {ratio}, e^-3 is {}",
-            (-3.0f64).exp()
-        );
-    }
-
-    #[test]
-    fn the_far_haze_is_cooler_than_the_near_haze_and_meets_the_sky_at_the_horizon() {
-        let air = Atmosphere::HERO;
-        let key = air.tint.at(Tint::ELEVATIONS[4].to_radians().sin());
-        // The warm horizon colour of the look (linear RGB): a near ray sees it, a ray that goes
-        // deep into the extra haze turns pale blue-violet.
-        let warm = key.sky_horizon;
-        let (cool, chroma) = (key.haze_cool, key.haze_far);
-        let mu = 0.5;
-        let blue_over_red = |c: [f32; 3]| c[2] / c[0];
-        let near = haze_added_colour(warm, cool, chroma, mu, 0.05);
-        let far = haze_added_colour(warm, cool, chroma, mu, 6.0);
-        assert!(
-            blue_over_red(far) > 2.5 * blue_over_red(near),
-            "far {far:?} against near {near:?}"
-        );
-        let mut last = blue_over_red(near);
-        for tau in [0.25, 1.0, 3.0, 6.0] {
-            let c = haze_added_colour(warm, cool, chroma, mu, tau);
-            let now = blue_over_red(c);
-            assert!(
-                now > last,
-                "the haze did not get cooler with depth {tau}: {c:?}"
-            );
-            last = now;
-        }
-        // The far colour keeps the near colour's luminance: it is paler, not darker.
-        let far_colour = haze_far_colour(warm, cool, chroma, mu);
-        assert!(
-            (haze_luminance(far_colour) - haze_luminance(warm)).abs()
-                < 0.002 * haze_luminance(warm),
-            "{far_colour:?} against {warm:?}"
-        );
-        // At the horizon the far haze is the sky itself, so no cooler line is left where far
-        // ground or clouds meet it; above the soft elevation it is the full cool colour.
-        assert_eq!(haze_far_colour(warm, cool, chroma, 0.0), warm);
-        assert_eq!(
-            haze_far_colour(warm, cool, chroma, HAZE_HORIZON_SOFT),
-            far_colour
-        );
-        assert!(haze_horizon_weight(0.5) == 1.0);
-    }
-
-    #[test]
-    fn the_shaders_and_the_brick_store_count_voxels_to_the_metre_alike() {
-        // sky.wgsl's `AIR_VOXELS_PER_METRE` is the shaders' copy of the one definition (ADR 0007).
-        let shader = include_str!("shaders/sky.wgsl");
-        assert!(shader.contains(&format!(
-            "const AIR_VOXELS_PER_METRE = {:?};",
-            brick_store::VOXELS_PER_METRE
-        )));
-        let model = include_str!("shaders/atmosphere_model.wgsl");
-        assert!(model.contains(&format!(
-            "const HAZE_HORIZON_SOFT = {:?};",
-            HAZE_HORIZON_SOFT
-        )));
-    }
-
-    #[test]
-    fn the_sun_is_whole_at_noon_reddened_at_the_horizon_and_gone_at_night() {
-        let air = Atmosphere::HERO;
-        let noon = air.sun_transmittance(2.0, 1.0);
-        let low = air.sun_transmittance(2.0, 0.139);
-        let night = air.sun_transmittance(2.0, -0.2);
-        // Overhead the air lets most of it through, and the most of the red.
-        assert!(
-            noon[0] > 0.7 && noon[0] > noon[1] && noon[1] > noon[2],
-            "{noon:?}"
-        );
-        // Low, less of every colour, and the blue the least: the sun is redder.
-        for c in 0..3 {
-            assert!(low[c] < noon[c], "{c}: {low:?} {noon:?}");
-        }
-        assert!(
-            low[0] / low[2] > 2.0 * noon[0] / noon[2],
-            "{low:?} {noon:?}"
-        );
-        assert_eq!(night, [0.0; 3]);
+    /// The distance at which level ground half-fades in green light, in metres.
+    fn half_fade(air: &Atmosphere) -> f64 {
+        std::f64::consts::LN_2 / air.extinction(0.0)[1]
     }
 
     #[test]
     fn the_air_scales_with_the_radius_so_the_same_sky_holds_at_50_100_and_200_km() {
-        let home = Atmosphere::HERO;
+        let home = Atmosphere::PHYSICAL;
         for radius in [50_000.0f32, 100_000.0, 200_000.0] {
             let air = home.at_radius(radius);
             let k = radius / PLANET_RADIUS_M;
             assert_eq!(air.ground_radius, radius);
-            // The air's thickness relative to the Planet is the approved sky's at every radius,
+            // The air's thickness relative to the Planet is the home Planet's at every radius,
             // and its optical depth at a corresponding height is the same.
             assert!((air.top_height / radius - home.top_height / PLANET_RADIUS_M).abs() < 1e-6);
             assert!(
@@ -1395,22 +885,66 @@ mod tests {
             let low = air.sun_transmittance(2.0 * k, 0.139);
             let home_noon = home.sun_transmittance(2.0, 1.0);
             assert!(
-                (haze_luminance(noon) - haze_luminance(home_noon)).abs() < 1e-3,
+                (0..3).all(|c| (noon[c] - home_noon[c]).abs() < 1e-3),
                 "{radius} m: {noon:?} against {home_noon:?}"
             );
+            let home_low = home.sun_transmittance(2.0, 0.139);
             assert!(
-                low[0] / low[2] > 1.9 * noon[0] / noon[2],
-                "{radius} m: {low:?} {noon:?}"
+                (0..3).all(|c| (low[c] - home_low[c]).abs() < 1e-3)
+                    && low[0] / low[2] > noon[0] / noon[2],
+                "{radius} m: {low:?} against {home_low:?}, noon {noon:?}"
             );
         }
     }
 
     #[test]
-    fn the_sun_is_bright_just_above_the_horizon_and_gone_just_below_it() {
-        let air = Atmosphere::HERO;
-        let above = air.sun_transmittance(2.0, 0.01);
-        let below = air.sun_transmittance(2.0, -0.01);
-        assert!(above[0] > 0.0, "{above:?}");
-        assert_eq!(below, [0.0; 3]);
+    fn a_clear_day_half_fades_at_about_32_km_and_the_dawn_at_about_16_km() {
+        let clear = half_fade(&Atmosphere::PHYSICAL);
+        assert!((31_000.0..33_000.0).contains(&clear), "{clear}");
+        let dawn = half_fade(&Atmosphere::PHYSICAL.with_haze(dawn_haze(0.25, 0.0)));
+        assert!((15_500.0..16_500.0).contains(&dawn), "{dawn}");
+        assert_eq!(Atmosphere::PHYSICAL.with_haze(1.0), Atmosphere::PHYSICAL);
+    }
+
+    #[test]
+    fn the_dawn_haze_is_thick_at_sunrise_and_clear_at_25_degrees_up_and_all_evening() {
+        assert_eq!(dawn_haze(0.25, 0.0), DAWN_HAZE);
+        for elevation in [25.0, 40.0, 65.0] {
+            assert_eq!(dawn_haze(0.33, elevation), 1.0);
+        }
+        // It only thins as the morning's sun climbs.
+        let mut last = DAWN_HAZE;
+        for e in 0..=25 {
+            let now = dawn_haze(0.25 + f64::from(e) * 0.003, e as f32);
+            assert!(now <= last, "{e}: {now} over {last}");
+            last = now;
+        }
+        for i in 0..50 {
+            let t = 0.5 + f64::from(i) * 0.01;
+            for elevation in [-30.0, -5.0, 0.0, 6.0, 20.0] {
+                assert_eq!(dawn_haze(t, elevation), 1.0, "{t} {elevation}");
+            }
+        }
+        // The same input, the same haze, a day later too.
+        assert_eq!(dawn_haze(0.27, 4.0), dawn_haze(0.27, 4.0));
+        assert_eq!(dawn_haze(1.27, 4.0), dawn_haze(0.27, 4.0));
+        assert_eq!(dawn_haze(f64::NAN, 4.0), 1.0);
+    }
+
+    #[test]
+    fn the_dawn_haze_never_jumps_over_a_day_at_any_latitude() {
+        let fit = crate::daylight::SkyFit::at_spawn(45.0);
+        for latitude in [0.0, 45.0, 60.0, 75.0] {
+            for date in [0, 4, 8, 12] {
+                let at = |i: i32| {
+                    let t = f64::from(i) / 4000.0;
+                    crate::daylight::DaySky::on(&fit, t, date, latitude).dawn_haze()
+                };
+                for i in 0..4000 {
+                    let step = (at(i + 1) - at(i)).abs();
+                    assert!(step < 0.08, "{latitude} {date} {i}: {step}");
+                }
+            }
+        }
     }
 }
