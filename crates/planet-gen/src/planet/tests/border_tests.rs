@@ -56,10 +56,8 @@ fn some_borders(step: usize) -> Vec<Border> {
 fn top_voxel(direction: [f64; 3]) -> Option<Material> {
     let surface = planet().ground_height(direction);
     (-3..=3).rev().find_map(|k| {
-        planet().voxel(along(
-            direction,
-            planet().sea_radius() + surface + f64::from(k),
-        ))
+        let at = along(direction, planet().sea_radius() + surface + f64::from(k));
+        planet().terrain_sized(at.0.map(f64::from), 1.0)
     })
 }
 
@@ -149,10 +147,13 @@ fn the_relief_has_no_step_at_a_border() {
 }
 
 #[test]
-fn a_border_weighs_each_biome_by_where_the_point_is_between_the_texels() {
+fn a_border_weighs_each_biome_by_where_the_place_is_between_the_texels() {
+    // The weights are the bilinear ones of the four texels round a place: of the point itself
+    // here, with no warp (#362/#417: the Biomes of a column are weighed at the place the point
+    // is moved to, which has the same weights between its own four texels).
     let map = planet().map();
     for border in some_borders(40) {
-        let (_, blend) = map.fields_and_blend_at(border.middle);
+        let (_, blend) = map.fields_and_blend_map(border.middle);
         assert!((blend.weights.iter().sum::<f64>() - 1.0).abs() < 1e-9);
         let weight_of = |id: BiomeId| -> f64 {
             blend
@@ -172,27 +173,58 @@ fn a_border_weighs_each_biome_by_where_the_point_is_between_the_texels() {
 }
 
 #[test]
-fn the_surface_at_a_border_is_a_biomes_of_the_four_texels_and_both_show() {
+fn the_surface_at_a_border_is_a_biomes_of_the_blend_there_and_both_show() {
+    // The border is moved by the shared warp (#417): look a few texels either side of the middle
+    // of the two texels, at a fortieth of a texel, and at each place the surface is one of the
+    // Biomes the blend there holds.
+    let map = planet().map();
     let table = biomes::table();
+    let chord = map.chord();
     let mut seen_both = 0;
-    let borders = some_borders(25);
+    let borders = some_borders(10);
     assert!(borders.len() > 20, "{} borders", borders.len());
     let mut checked = 0;
     for border in &borders {
-        let (_, blend) = planet().map().fields_and_blend_at(border.middle);
-        let tops: Vec<Option<Material>> = blend
-            .biomes
-            .iter()
-            .map(|&id| Some(table.get(id).strata[0].1))
-            .collect();
         let mut shown = std::collections::BTreeSet::new();
-        for s in -6..=6 {
-            for t in -6..=6 {
-                let d = offset(border.middle, f64::from(s) * 8.0, f64::from(t) * 8.0);
+        for s in -60..=60 {
+            for t in -60..=60 {
+                let d = offset(
+                    border.middle,
+                    f64::from(s) * chord / 40.0,
+                    f64::from(t) * chord / 40.0,
+                );
+                if Near::build(map, &[d], 1.0).is_some() {
+                    continue;
+                }
+                let (_, blend) = map.fields_and_blend_at(d);
+                let tops: Vec<Option<Material>> = blend
+                    .biomes
+                    .iter()
+                    .map(|&id| Some(table.get(id).strata[0].1))
+                    .collect();
                 let top = top_voxel(d);
-                shown.insert(top.map(|m| m.0));
-                // Any other rule (the snow, a bank, the bedrock) is out of the way on this land.
-                assert!(tops.contains(&top), "{top:?} not in {tops:?} at {s} {t}");
+                // A warped sample near the coast can be over the sea (its column is water), and
+                // one at a cave mouth is air; neither is a Biome's surface.
+                if top == Some(WATER) || top.is_none() {
+                    continue;
+                }
+                if tops.contains(&top) {
+                    shown.insert(top.map(|m| m.0));
+                    continue;
+                }
+                // The top rules that come before the Biome's surface: a bank, the snow, a reef
+                // or the bedrock of steep ground (a warped scan can reach the coast or a slope).
+                let overridden = top == Some(surface::REEF)
+                    || top == Some(SNOW)
+                    || blend.biomes.iter().any(|&id| {
+                        let row = table.get(id);
+                        top == Some(row.bank) || top == Some(row.bedrock)
+                    });
+                assert!(
+                    overridden,
+                    "{top:?} not in {tops:?} at {s} {t} of {:?} ({:?})",
+                    border.middle, border.biomes
+                );
             }
         }
         checked += 1;
@@ -216,20 +248,23 @@ fn a_coarse_voxel_at_a_border_takes_the_surface_of_one_of_the_biomes_there() {
     // The top of the land is what an exposed coarse Voxel takes (ADR 0002), with the blend's
     // choice as at the finest level: one of the Biomes of the four texels' surface.
     let table = biomes::table();
-    let borders = some_borders(40);
+    let borders = some_borders(10);
     assert!(borders.len() > 10, "{} borders", borders.len());
     for border in &borders {
         let (_, blend) = planet().map().fields_and_blend_at(border.middle);
-        let tops: Vec<Option<Material>> = blend
+        // At levels 3 and 4 a coarse Voxel's middle can be below the surface layer (its surface
+        // is 8 to 20 Voxels thick), so any layer of one of the Biomes there is enough; the
+        // material must be one of the Biomes the blend holds and of no other.
+        let layers: Vec<Option<Material>> = blend
             .biomes
             .iter()
-            .map(|&id| Some(table.get(id).strata[0].1))
+            .flat_map(|&id| table.get(id).strata.iter().map(|&(_, m)| Some(m)))
             .collect();
         for level in 1..=4 {
             let top = top_of_the_ground(border.middle, level);
             assert!(
-                tops.contains(&top),
-                "level {level}: {top:?} is none of {tops:?}"
+                layers.contains(&top),
+                "level {level}: {top:?} is none of {layers:?}"
             );
         }
     }

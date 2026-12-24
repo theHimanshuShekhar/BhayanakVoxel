@@ -22,8 +22,8 @@ mod world;
 
 use std::error::Error;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bindings::{Action, Bindings, Mods};
@@ -576,7 +576,13 @@ fn room_for(bands: Bands) -> Room {
 /// climb or flight goes on from there). Reserving for the whole budget would be tables for a
 /// store that no path of the benches fills, so they are left to grow beyond what was measured; a
 /// lower budget would make eviction start where the paths go and is for a run that measures it.
-const STREAMED_PER_D0_SQUARED: f64 = 19.8;
+///
+/// The terrain wave (#417, generator 26) raised it to 20.5: its ground has more bricks with ground in
+/// them (the canyon country's cliffs, the ridged Provinces), and the test Planet's measure is
+/// 16.55 against a limit of 16.49 at 19.8 (13.09 before the wave); at 20.5 the limit is
+/// (20.5 - 5.33 - 1.29) x 1.25 = 17.35. The full-size Planet's count (12.73 at 2 m, 14.11 after
+/// the 5 km flight) is the 4090's to re-measure; the budget is 3.5% more bricks.
+const STREAMED_PER_D0_SQUARED: f64 = 20.5;
 /// The spawn ring's share of what the store counted at full size: 5.63 million of the 20.90 million
 /// (level 0's bricks round the spawn, held before the fill starts), at the `d0` of 1028.2 Voxels
 /// that the constant was measured at. It does not scale with `d0`.
@@ -841,6 +847,7 @@ fn generate_ground(
     // above them takes the canopy's tint): the Voxels of the levels below are the same on every
     // machine. The ground cover's share of candidates is the machine's too (#273): a small one has
     // a thinner cover, a subset of the full one's clumps.
+    let making = Instant::now();
     let mut planet = Planet::new(map)
         .with_water_reach(reach_metres(water))
         .with_plant_levels(Planet::plant_levels_for(&machine::profile()))
@@ -848,8 +855,13 @@ fn generate_ground(
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }
+    // The Spawn is the world map's: it was searched for when the map was built.
     let ground = planet.spawn();
     let facing = planet.spawn_facing();
+    eprintln!(
+        "Planet made (Formations' allowance, Spawn) in {:.2?}",
+        making.elapsed()
+    );
     let started = Instant::now();
     let store = planet.crust_around(ground, reach, levels - 1);
     eprintln!(
@@ -863,8 +875,10 @@ fn generate_ground(
     // give; copying it is quicker. The server draws nothing, so it has no pyramid (an Edit there
     // would remake its coarse bricks for nothing, on the simulation thread), and it reads the
     // Planet itself beyond the ring, which the character cannot leave.
+    let copying = Instant::now();
     let mut server_store = store.clone();
     server_store.build_lod(0);
+    eprintln!("server store copied in {:.2?}", copying.elapsed());
     Ground {
         planet,
         store,
@@ -958,11 +972,13 @@ fn load(
         ground,
         took: ring_took,
     } = generate_ground(map, reach, RING_LEVELS, extra, water);
+    let reserving = Instant::now();
     let bands = Bands::standard(f64::from(default_bias()));
     let room = room_for(bands);
     store.reserve(&room.held);
     store.reserve_resident(room.resident);
     store.set_budget(budget_for(bands));
+    eprintln!("store's tables reserved in {:.2?}", reserving.elapsed());
     let guarded = Instant::now();
     // The Guard is made in two parts (#220): the cells that a camera within `GUARD_REACH` of the
     // Spawn could see, which the window waits for, and the rest, which the loader makes while
@@ -985,13 +1001,17 @@ fn load(
     );
     let guard_cells = (visible.len(), later.len());
     let selected = Instant::now();
+    // The player waits for this one: at the ordinary priority, as the ring and the Guard are made.
+    let loading = machine::loading();
     let mut scene = planet_scene(&store, camera.position, bands, planet.max_radius())?;
+    let scene_took = selected.elapsed();
     let cores = machine::threads();
     scene.reserve(room.nodes, room.waiting, room.stuck);
     // The horizon cap and the margins of ADR 0004, on from the start: the selection is only the
     // Guard and the spawn ring now, so looking at its bricks again is cheap.
     scene.set_horizon(&store, horizon(&planet))?;
     scene.set_margins(&store, margins());
+    drop(loading);
     let mut loader = Loader::new(
         store.source().expect("the ring's store has a source"),
         camera.position,
@@ -1033,11 +1053,17 @@ fn load(
     );
     let bricks: Vec<usize> = (0..RING_LEVELS).map(|l| scene.level_bricks(l)).collect();
     eprintln!(
-        "selected and packed {} bricks in {:.1?} (per level {bricks:?}, {:.1} MiB)",
+        "selected and packed {} bricks in {:.1?}, {scene_took:.1?} of it the scene (per level {bricks:?}, {:.1} MiB)",
         bricks.iter().sum::<usize>(),
         selected.elapsed(),
         scene.used_bytes() as f64 / (1024.0 * 1024.0)
     );
+    // The Guard and the selection read the world map all over the Planet; from here the game reads it
+    // near the player, and the rest of the Guard's cells in the background (#417). Not between the
+    // two: the selection would fault all of it in again.
+    planet
+        .map()
+        .trim_pages(machine::profile().map_pages_budget());
     eprintln!("planet ready after {:.1?}", started.elapsed());
     Ok(Loaded {
         store,
@@ -1055,29 +1081,83 @@ fn load(
     })
 }
 
+/// The progress of the loading thread's work for the progress screen (#417): the stage it is at,
+/// the fraction of the world map build done (0 to 1, then the packing of the Planet's bricks),
+/// and when this load started.
+#[derive(Clone, Debug)]
+struct LoadProgress {
+    label: String,
+    fraction: f64,
+    started: Instant,
+}
+
+impl LoadProgress {
+    fn new() -> Self {
+        Self {
+            label: "Preparing the planet".to_string(),
+            fraction: 0.0,
+            started: Instant::now(),
+        }
+    }
+}
+
+type ProgressHandle = Arc<Mutex<LoadProgress>>;
+
+/// Publishes a loading stage to the progress screen.
+fn publish_progress(progress: Option<&ProgressHandle>, label: &str, fraction: f64) {
+    if let Some(progress) = progress
+        && let Ok(mut p) = progress.lock()
+    {
+        p.label = label.to_string();
+        p.fraction = fraction.clamp(0.0, 1.0);
+    }
+}
+
 /// Generates the Planet and packs it for the GPU. The world map takes about 25 seconds on eight
 /// cores in a release build (several times that in debug), so this runs on its own threads while
 /// the window is already up.
 #[cfg(test)]
 fn load_planet() -> Loaded {
-    load_planet_for(None, PlanetConfig::pinned())
+    load_planet_for(None, PlanetConfig::pinned(), None)
 }
 
-/// [`load_planet`] for `planet`, with a flythrough script's places to find on it (#364).
-fn load_planet_for(script: Option<std::path::PathBuf>, planet: PlanetConfig) -> Loaded {
+/// [`load_planet`] for `planet`, with a flythrough script's places to find on it (#364), and an
+/// optional progress handle for the loading screen (#417).
+fn load_planet_for(
+    script: Option<std::path::PathBuf>,
+    planet: PlanetConfig,
+    progress: Option<ProgressHandle>,
+) -> Loaded {
     eprintln!(
         "planet: seed {:#x}, radius {} km",
         planet.seed,
         planet.radius_km()
     );
-    let (map, _) = world_map_for(planet.seed, planet.radius);
+    publish_progress(progress.as_ref(), "Starting the planet", 0.0);
+    let map_reporter = |bp: planet_gen::world_map::BuildProgress| {
+        publish_progress(progress.as_ref(), bp.stage, bp.fraction * 0.85);
+    };
+    let reported: Option<&(dyn Fn(planet_gen::world_map::BuildProgress) + Send + Sync)> =
+        if progress.is_some() {
+            Some(&map_reporter)
+        } else {
+            None
+        };
+    let (map, _) = world_map_for_reported(planet.seed, planet.radius, reported);
+    publish_progress(
+        progress.as_ref(),
+        "Packing the Planet's ring of bricks",
+        0.86,
+    );
     let water = game_tier();
     eprintln!("water tier: {water:?}");
     let mut loaded = load(map, SPAWN_REACH, None, water)
         .expect("the ground around the spawn fits the rings' buffers");
     // The flight's places are found here, on the loading thread, once the map is made: the tour's
     // searches take a few seconds and the window is not waiting on them.
+    publish_progress(progress.as_ref(), "Finding the flight's places", 0.96);
     loaded.flight = script.map(|path| showcase::window::flight_of(&path, loaded.map.clone()));
+    publish_progress(progress.as_ref(), "Ready", 1.0);
     loaded
 }
 
@@ -1086,15 +1166,35 @@ fn load_planet_for(script: Option<std::path::PathBuf>, planet: PlanetConfig) -> 
 /// `planet_gen::world_map::cache`). Says which, and how long it took, on stderr. The cache is
 /// the client's: a server builds its own map.
 pub(crate) fn world_map_for(seed: u64, radius: i32) -> (WorldMap, Duration) {
+    world_map_for_reported(seed, radius, None)
+}
+
+/// [`world_map_for`], calling `progress` with each build stage for the loading screen (#417).
+fn world_map_for_reported(
+    seed: u64,
+    radius: i32,
+    progress: Option<&(dyn Fn(planet_gen::world_map::BuildProgress) + Send + Sync)>,
+) -> (WorldMap, Duration) {
     use planet_gen::world_map::cache;
     let dir = cache::default_dir();
-    let made = cache::load_or_build(
-        dir.as_deref(),
-        seed,
-        WORLD_MAP_SIZE,
-        radius,
-        machine::threads(),
-    );
+    let made = match progress {
+        Some(progress) => cache::load_or_build_progress(
+            dir.as_deref(),
+            seed,
+            WORLD_MAP_SIZE,
+            radius,
+            // The frame thread draws the progress while the map builds: it keeps a core.
+            machine::bulk_threads(),
+            progress,
+        ),
+        None => cache::load_or_build(
+            dir.as_deref(),
+            seed,
+            WORLD_MAP_SIZE,
+            radius,
+            machine::threads(),
+        ),
+    };
     match (&made.outcome, &made.stages) {
         (cache::Outcome::Hit, _) => eprintln!("world map read from the cache in {:.2?}", made.took),
         (cache::Outcome::Built(why), stages) => {
@@ -1168,6 +1268,50 @@ impl PlanetPanel {
     }
 }
 
+/// Draws the loading screen while a new save's world map is built and its bricks are packed
+/// (#417): a dimmed window, the seed and radius, the current stage, a progress bar and the time
+/// since the load began. It is painted over the sky rather than blocking the frame loop, so the
+/// window keeps redrawing and stays responsive while the map builds on the loading thread.
+fn loading_screen(ctx: &egui::Context, progress: &LoadProgress, planet: PlanetConfig) {
+    let screen = ctx.content_rect();
+    ctx.layer_painter(egui::LayerId::background()).rect_filled(
+        screen,
+        0.0,
+        egui::Color32::from_black_alpha(185),
+    );
+    egui::Area::new(egui::Id::unique("loading-screen"))
+        .order(egui::Order::Middle)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(430.0);
+                ui.heading("Generating the Planet");
+                ui.add_space(6.0);
+                ui.label(format!(
+                    "seed {:#x}, {} km radius",
+                    planet.seed,
+                    planet.radius_km()
+                ));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new());
+                    ui.label(&progress.label);
+                });
+                ui.add_space(4.0);
+                ui.add(
+                    egui::ProgressBar::new(progress.fraction as f32)
+                        .desired_width(410.0)
+                        .show_percentage(),
+                );
+                ui.add_space(4.0);
+                ui.label(format!(
+                    "{:.0} s elapsed. The window stays responsive while the world map builds on the loading thread.",
+                    progress.started.elapsed().as_secs_f64()
+                ));
+            });
+        });
+}
+
 struct App {
     window: Option<Arc<Window>>,
     /// The display's refresh rate that the clouds' budget is aimed at, as the window's monitor last said.
@@ -1184,6 +1328,8 @@ struct App {
     planet_panel: PlanetPanel,
     /// The Planet, while it is still being generated.
     loading: Option<Receiver<Loaded>>,
+    /// What the loading thread is doing, for the progress screen (#417).
+    loading_progress: ProgressHandle,
     /// The Planet and the link to the server, once loaded.
     world: Option<World>,
     /// The in-process server, which runs the same simulation as the dedicated one.
@@ -1356,9 +1502,11 @@ impl App {
             planet.seed,
             planet.radius_km()
         );
+        let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
+        let progress = loading_progress.clone();
         std::thread::spawn(move || {
             // The window may be gone before the Planet is ready; that is fine.
-            let _ = sender.send(load_planet_for(script, planet));
+            let _ = sender.send(load_planet_for(script, planet, Some(progress)));
         });
         let settings_path = settings::path();
         let settings = settings_path
@@ -1383,6 +1531,7 @@ impl App {
             planet,
             planet_panel: PlanetPanel::of(planet),
             loading: Some(receiver),
+            loading_progress,
             world: None,
             server: None,
             filling_since: None,
@@ -1576,9 +1725,12 @@ impl App {
         self.eyes = None;
         self.filling_since = None;
         let (sender, receiver) = mpsc::channel();
+        let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
+        let progress = loading_progress.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(load_planet_for(None, planet));
+            let _ = sender.send(load_planet_for(None, planet, Some(progress)));
         });
+        self.loading_progress = loading_progress;
         self.loading = Some(receiver);
     }
 
@@ -2052,57 +2204,68 @@ impl App {
         let mut panel = self.planet_panel.clone();
         let current_planet = self.planet;
         let loading = self.loading.is_some();
+        let progress = loading.then(|| {
+            self.loading_progress
+                .lock()
+                .map(|p| p.clone())
+                .unwrap_or_else(|e| e.into_inner().clone())
+        });
         let mut output = gui.ctx.run_pass(input, |ctx| {
-            if gui.visible {
-                overlay::show(ctx, &info, &mut controls);
-                egui::Window::new("Planet")
-                    .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
-                    .collapsible(true)
-                    .show(ctx, |ui| {
-                        ui.label(format!(
-                            "now: seed {:#x}, {} km",
-                            current_planet.seed,
-                            current_planet.radius_km()
-                        ));
-                        ui.horizontal(|ui| {
-                            ui.label("seed");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut panel.seed).desired_width(110.0),
-                            );
+            if let Some(progress) = &progress {
+                loading_screen(ctx, progress, current_planet);
+            } else {
+                if gui.visible {
+                    overlay::show(ctx, &info, &mut controls);
+                    egui::Window::new("Planet")
+                        .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
+                        .collapsible(true)
+                        .show(ctx, |ui| {
+                            ui.label(format!(
+                                "now: seed {:#x}, {} km",
+                                current_planet.seed,
+                                current_planet.radius_km()
+                            ));
+                            ui.horizontal(|ui| {
+                                ui.label("seed");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut panel.seed)
+                                        .desired_width(110.0),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("radius km");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut panel.radius_km)
+                                        .desired_width(60.0),
+                                );
+                            });
+                            if let Some(error) = &panel.error {
+                                ui.colored_label(egui::Color32::LIGHT_RED, error);
+                            }
+                            if ui
+                                .add_enabled(!loading, egui::Button::new("Make this Planet"))
+                                .clicked()
+                            {
+                                panel.requested = true;
+                            }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("radius km");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut panel.radius_km)
-                                    .desired_width(60.0),
-                            );
-                        });
-                        if let Some(error) = &panel.error {
-                            ui.colored_label(egui::Color32::LIGHT_RED, error);
-                        }
-                        if ui
-                            .add_enabled(!loading, egui::Button::new("Make this Planet"))
-                            .clicked()
-                        {
-                            panel.requested = true;
-                        }
-                    });
+                }
+                if let Some(ghost) = ghost {
+                    ghost.paint(ctx, camera);
+                }
+                events = overlay::hud(
+                    ctx,
+                    Hud {
+                        slots: &slots,
+                        selected,
+                        status: &status,
+                        material,
+                        dig,
+                        stamina,
+                        palette: palette.as_deref_mut(),
+                    },
+                );
             }
-            if let Some(ghost) = ghost {
-                ghost.paint(ctx, camera);
-            }
-            events = overlay::hud(
-                ctx,
-                Hud {
-                    slots: &slots,
-                    selected,
-                    status: &status,
-                    material,
-                    dig,
-                    stamina,
-                    palette: palette.as_deref_mut(),
-                },
-            );
         });
         gui.state
             .handle_platform_output(window, std::mem::take(&mut output.platform_output));
@@ -2609,6 +2772,41 @@ mod tests {
 
     use super::*;
 
+    /// A load-only driver for time to control (#480): the client's [`load`] on the pinned seed's
+    /// full-size map, with the machine's profile (`BHAYANAK_PROFILE`), printing each step and
+    /// hashes of what was made, so that two builds can be compared step for step and seen to make
+    /// the same. `BHAYANAK_PROFILE=low-end cargo test --release -p client --bin client --
+    /// --ignored --nocapture a_full_size_load_reports`
+    #[test]
+    #[ignore = "reads the full-size world map: a profile, not a test"]
+    fn a_full_size_load_reports_its_steps_and_hashes() {
+        machine::pin_to_profile();
+        let (map, _) = world_map();
+        let began = Instant::now();
+        let loaded = load(map, SPAWN_REACH, None, bench_tier()).expect("the Planet loads");
+        let took = began.elapsed();
+        let bits = |p: [f64; 3]| p.map(f64::to_bits);
+        eprintln!(
+            "LOAD {:.2} s (ring {:.2}, Guard {:.2}) on {} threads",
+            took.as_secs_f64(),
+            loaded.ring_took.as_secs_f64(),
+            loaded.guard_took.as_secs_f64(),
+            machine::threads()
+        );
+        eprintln!(
+            "HASHES spawn {:x?} camera {:x?} store {:016x} water {:016x} server {:016x} scene {:?} guard {:?}",
+            bits(loaded.ground),
+            bits(loaded.camera.position),
+            loaded.store.content_hash(),
+            loaded.store.water_hash(),
+            loaded.server_store.content_hash(),
+            (0..RING_LEVELS)
+                .map(|l| loaded.scene.level_bricks(l))
+                .collect::<Vec<_>>(),
+            loaded.guard_cells
+        );
+    }
+
     #[test]
     fn the_seed_and_radius_flags_parse_and_resolve_and_the_launch_draws_both_randomly() {
         let mut args: Vec<String> = [
@@ -2802,7 +3000,7 @@ mod tests {
 
     #[test]
     fn the_store_budget_holds_the_low_end_store_at_its_bias() {
-        // The low end keeps 19.8 per d0² (no floor cut): its #395 measurement was 8.53 M bricks
+        // The low end keeps 20.5 per d0² (19.8 before #417) (no floor cut): its #395 measurement was 8.53 M bricks
         // at bias 1.5, which scales by d0² to about 5.05 M at the starting bias 1.95; the limit
         // (budget × 1.1) is ~6.06 M, so the bias alone is what brings the low end under the floor.
         let low = f64::from(bias_for(machine::Profile::LOW_END.memory));
@@ -2819,7 +3017,7 @@ mod tests {
             budget.bricks,
             (STREAMED_PER_D0_SQUARED * bands.d0() * bands.d0()) as usize
         );
-        // The default profile's budget is unchanged: the same 19.8 per d0².
+        // The default profile's budget is unchanged: the same 20.5 per d0² (19.8 before #417).
         let default = Bands::standard(f64::from(DEFAULT_BIAS));
         assert_eq!(
             budget_for(default).bricks,

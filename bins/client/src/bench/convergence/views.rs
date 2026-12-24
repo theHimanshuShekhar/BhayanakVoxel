@@ -1,7 +1,7 @@
 //! The still views of the convergence phase (ADR 0005): the five on the patch of the **test
-//! Planet** (the small sphere of 1500 Voxels, not the 320 km Planet) that the golden image tests
+//! Planet** (the small sphere of 1500 Voxels, not the home Planet) that the golden image tests
 //! draw, and the three full-planet views of #399 (the forest floor, a far landscape and a night
-//! with emitters), pinned on the 320 km home Planet's seed.
+//! with emitters), pinned on the home Planet (seed `0xB4A7A9AC`, 100 km radius).
 //!
 //! The numbers on #99 were taken at these cameras, suns and this pit, so a baseline made here can
 //! be set beside them. The geometry is in Voxels and is the same as it was then; what a Voxel
@@ -557,8 +557,8 @@ pub const WORLD_VIEWS: [&str; 3] = ["forest_floor", "far_landscape", "night_emit
 
 /// What a full-planet view pins: a place on the home Planet (its seed and radius are the client's),
 /// a time of day, the clear-sky Weather override and how much of the tour's haze thinning its
-/// look keeps. The coordinates are in Voxels from the Planet's centre, pinned on the 320 km Planet
-/// (seed `0xB4A7A9AC`), and move when the 100 km shrink (#397) lands.
+/// look keeps. The coordinates are in Voxels from the Planet's centre, pinned on the 100 km Planet
+/// of seed `0xB4A7A9AC`, and move when the generator, the radius or the seed changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PinnedWorld {
     pub name: &'static str,
@@ -573,27 +573,27 @@ pub struct PinnedWorld {
     /// Whether the scene gets the pinned emissive Voxels of the night view (`night_emitters`).
     pub emissive: bool,
     /// The camera's height above the Planet's ground at `from`, in metres: eye height for the
-    /// two ground views, and 3.388 km above the terrain (5 km above sea level) for the far one.
-    /// Checked in [`build_world_view`], so a move of the Planet (#397) fails loudly instead of
-    /// drawing a view far above the ground.
+    /// two ground views, and 6.7 km above the sea floor (5 km above sea level) for the far one.
+    /// Checked in [`build_world_view`] and by a test on the CPU, so a move of the Planet fails
+    /// loudly instead of drawing a view from underground or far above the ground.
     pub height_metres: f64,
 }
 
-/// The three pinned full-planet views of #399. The places were found on the client's 320 km home
-/// Planet (seed `0xB4A7A9AC`, generator 21): the forest floor the tour's search picks (247 trees
-/// within 40 m, a 17 m broadleaf 12 m ahead), the greatest range from 5 km above sea level (3.4 km above the terrain) and 20 km out
-/// aimed at the 7995 m peak, and a valley floor at 135 m with 6477 m of relief within 22 km for
-/// the night camp. They move when the Planet's radius or seed changes (#397).
+/// The three pinned full-planet views of #399, found on the 100 km home Planet (seed
+/// `0xB4A7A9AC`, generator 26) by the look-dev tour's searches: its forest floor (247 trees within
+/// 40 m, a 31 m tree 12 m ahead), its greatest range at noon from 5 km above sea level, aimed at
+/// the 4596 m peak, and its valley floor at 45 m, with that peak above it within 22 km, for the
+/// night camp. They move when the generator, the Planet's radius or the seed changes.
 pub fn pinned_world_views() -> [PinnedWorld; 3] {
-    const W: &str = "the 320 km home Planet (seed 0xB4A7A9AC)";
+    const W: &str = "the 100 km home Planet (seed 0xB4A7A9AC)";
     [
         PinnedWorld {
             name: WORLD_VIEWS[0],
-            what: "the floor of a temperate forest at eye height, 12 m from a 17 m tree, with the \
+            what: "the floor of a temperate forest at eye height, 12 m from a 31 m tree, with the \
                    canopy and the generated ground cover (#205, #273) in view, midday",
             scene_name: W,
-            from: [-4509171.953020644, 4488342.446202322, -799831.516422145],
-            to: [-4509051.065580731, 4488558.121725745, -799869.950227725],
+            from: [-1437298.2916968595, 1374303.1430127067, -285586.33926587104],
+            to: [-1437161.4302426432, 1374500.7397682176, -285627.4007553569],
             time_of_day: 0.5,
             haze: 0.02,
             emissive: false,
@@ -601,23 +601,23 @@ pub fn pinned_world_views() -> [PinnedWorld; 3] {
         },
         PinnedWorld {
             name: WORLD_VIEWS[1],
-            what: "the greatest range from 5 km above sea level (3.4 km above the terrain) and 20 km out, aimed at its 7995 m peak: the \
+            what: "the greatest range from 5 km above sea level, aimed at its 4596 m peak: the \
                    far LOD levels, the haze and the distant trees, midday",
             scene_name: W,
-            from: [3653880.249344925, 4214198.504202722, 3337617.4272409678],
-            to: [3484215.90652563, 4556672.510470227, 3182638.438130258],
+            from: [914463.3927431427, 1307417.1674471358, 1365436.579851737],
+            to: [1112228.426918534, 1446131.0493103436, 1023605.0164755308],
             time_of_day: 0.5,
             haze: 0.0075,
             emissive: false,
-            height_metres: 3388.225,
+            height_metres: 6723.155,
         },
         PinnedWorld {
             name: WORLD_VIEWS[2],
-            what: "a valley floor at 135 m after dark (midnight), lit by pinned emissive Voxels \
+            what: "a valley floor at 45 m after dark (midnight), lit by pinned emissive Voxels \
                    (crystal clusters, warm light blocks and glowing Plants) and the Moon light",
             scene_name: W,
-            from: [-5036399.832047791, -3952817.8145213826, 67890.40806392433],
-            to: [-5036733.999599621, -3952396.6159669785, 67624.09279010005],
+            from: [779812.3277503668, 1430783.7944061316, 1161135.988777071],
+            to: [1112228.426918534, 1446131.0493103436, 1023605.0164755308],
             time_of_day: 0.0,
             haze: 0.015,
             emissive: true,
@@ -897,6 +897,13 @@ fn fill_scene(
     }
 }
 
+/// The height of `from`, in Voxels from the Planet's centre, above the ground under it, in metres.
+fn camera_height(planet: &Planet, from: [f64; 3]) -> f64 {
+    let len = from.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let up = from.map(|v| v / len);
+    (len - planet.sea_radius() - planet.ground_height(up)) / brick_store::VOXELS_PER_METRE
+}
+
 /// Builds the scene and the view of a pinned full-planet view at `size` (the output/reference
 /// resolution, which sets the LOD bands).
 pub fn build_world_view(
@@ -905,16 +912,13 @@ pub fn build_world_view(
     spec: &PinnedWorld,
 ) -> Result<View, Box<dyn std::error::Error>> {
     // The camera must be at the height its spec pinned (eye height, or 5 km above sea level for
-    // the far view): a move of the Planet (#397, the 100 km shrink) leaves the old coordinates
-    // thousands of km above the ground, and this fails loudly rather than draw an empty view.
-    let len = spec.from.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let up = spec.from.map(|v| v / len);
-    let height =
-        (len - planet.sea_radius() - planet.ground_height(up)) / brick_store::VOXELS_PER_METRE;
+    // the far view): a move of the Planet leaves the old coordinates underground or far above it,
+    // and this fails loudly rather than draw an empty view.
+    let height = camera_height(planet, spec.from);
     assert!(
         (height - spec.height_metres).abs() <= 1.0,
         "pinned view {}: the camera is {:.2} m above the ground, not {:.2} m: the Planet moved \
-         (does #397 pin it again?)",
+         (pin it again)",
         spec.name,
         height,
         spec.height_metres
@@ -1230,6 +1234,28 @@ mod tests {
             thinned.atmosphere.unwrap().mie_scattering[0]
                 < Look::HERO_B.atmosphere.unwrap().mie_scattering[0] / 100.0
         );
+    }
+
+    /// On the CPU, so that a Planet that moved fails in CI and not only on the machine with a GPU.
+    #[test]
+    fn every_world_view_has_its_camera_in_air_at_its_height_over_the_ground() {
+        let planet = Planet::new(crate::world_map().0);
+        for view in pinned_world_views() {
+            let height = camera_height(&planet, view.from);
+            assert!(
+                (height - view.height_metres).abs() <= 1.0 && (1.0..10_000.0).contains(&height),
+                "{}: {height} m over the ground, pinned {} m",
+                view.name,
+                view.height_metres
+            );
+            let at = VoxelCoord(view.from.map(|c| c.floor() as i32));
+            assert_eq!(
+                planet.voxel(at),
+                None,
+                "{}: the camera is in solid",
+                view.name
+            );
+        }
     }
 
     #[test]

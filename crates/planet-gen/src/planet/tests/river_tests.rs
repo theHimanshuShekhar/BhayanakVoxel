@@ -188,7 +188,7 @@ fn the_bricks_by_rivers_and_lakes_are_the_same_at_1_4_and_all_threads() {
 /// `dir`, detail and all, for Voxels `size` apart.
 fn ground_and_water(dir: [f64; 3], size: f64, cache: &mut detail::Cache) -> (f64, f64) {
     let point = dir.map(|c| c * planet().sea_radius());
-    let fields = planet().map().fields_at(point);
+    let fields = planet().map().fields_at_sized(point, size, &mut cache.warp);
     let relief = planet().relief_at(point, distance(point), fields, size, cache);
     (fields.elevation + relief.offset, relief.water)
 }
@@ -255,9 +255,17 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
             }
             // At a fall the water surface steps down with the ground: the higher water does not
             // stand up over the lower channel (#389).
+            // A ground that moves by under 10 cm is level: the shared warp (#417) puts a fall's
+            // channel on ground that is flat to a centimetre or two, and no fall is to stand up
+            // over ground that really drops.
+            let ground_moved = if (g - lg).abs() < 0.1 * VPM {
+                0.0
+            } else {
+                g - lg
+            };
             if by_fall && w.is_finite() && lw.is_finite() && (w - lw).abs() > 0.5 * VPM {
                 assert!(
-                    (w - lw) * (g - lg) >= -1e-6,
+                    (w - lw) * ground_moved >= -1e-6,
                     "fall water steps against the ground: {name} at {} m ({:.2}->{:.2} m, ground {:.2}->{:.2})",
                     f64::from(m) * 0.25,
                     lw / VPM,
@@ -269,12 +277,17 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
             // The water ends against a bank: the ground where it stops is not far under it, above
             // the sea, which fills what is under it. At a channel junction its surface is capped
             // at half a metre (#334); elsewhere a ledge is 4 m at most.
-            let ledge = if lakes || lake_now || llake || junction || ljunction {
+            let ledge: f64 = if lakes || lake_now || llake || junction || ljunction {
                 0.5
             } else {
                 4.0
             };
-            for (a, b, ground) in [(lw, w, g), (w, lw, lg)] {
+            // The ground that the wall is measured from is the higher of the two samples (the
+            // wet one's and the dry one's): on a bank steeper than 1 (over a quarter of a metre
+            // the ground rises more than that) the dry sample is lower by the bank's own drop,
+            // which the cliff checks above bound (a slope of at most 5), and not water.
+            let bank = g.max(lg);
+            for (a, b, ground) in [(lw, w, bank), (w, lw, bank)] {
                 let wall = (a - ground.max(0.0)) / VPM;
                 if a > 0.0 && b == f64::NEG_INFINITY && wall > ledge {
                     walk.walls += 1;
@@ -430,7 +443,7 @@ fn the_bricks_around_a_river_are_decided_by_bounds_and_not_worked_out() {
     for &(f, i, j) in rivers.iter().step_by(rivers.len() / 6) {
         let up = map.texel_direction(f, i, j);
         let length = up.iter().map(|c| c * c).sum::<f64>().sqrt();
-        let up = up.map(|c| c / length);
+        let up = map.warp().inverse_direction(up.map(|c| c / length), 1.0);
         let at = up.map(|c| c * (planet().sea_radius() + planet().ground_height(up)));
         let before = EVALUATED.with(|made| made.get());
         let coords = planet().crust_coords(at, 160);

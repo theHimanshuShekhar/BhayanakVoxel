@@ -17,7 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
-use brick_store::VOXELS_PER_METRE;
+use brick_store::{BrickStore, VOXELS_PER_METRE};
 use planet_gen::planet::{Planet, tangents};
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 use render::lod::Bands;
@@ -154,6 +154,94 @@ fn site(planet: &Planet) -> ([f64; 3], [f64; 3]) {
     (top, way(k))
 }
 
+/// How far inland of the shore the far views stand, in metres: the 500 m view's lowest row looks
+/// 526 m ahead, so with the shore 900 m ahead the coast's ground is in the lower part of the view
+/// and the sea beyond it, at the rows of `FAR_SEA_BOXES`, 1.0 to 1.15 km out.
+const COAST_INLAND_METRES: f64 = 900.0;
+/// How far out to sea the far views need open water, in metres, from the shore (the 20 km view
+/// looks 24 km along the ground at its middle).
+const OPEN_SEA_METRES: f64 = 12_000.0;
+/// How deep the sea is at the shallowest for it to be open sea, in metres: not a shoal or an ice
+/// shelf's edge.
+const OPEN_SEA_DEPTH_METRES: f64 = 8.0;
+
+/// Where the far views are from, with the way to look: a shore of the Planet that looks out on open
+/// sea (#417: the steep land of [`site`] is inland now, and its corners that the sea checks read
+/// were land, forest and a lake). Of the map's texels of low land by the sea, and the sixteen ways
+/// from each, the one whose sea is deepest at its shallowest over [`OPEN_SEA_METRES`] and whose
+/// ground is land for [`COAST_INLAND_METRES`] behind it; the site is that far inland of the shore,
+/// the way the one that looks out to sea.
+fn coast_site(planet: &Planet) -> ([f64; 3], [f64; 3]) {
+    let map = planet.map();
+    let metre = VOXELS_PER_METRE;
+    let mut best: Option<(f64, [f64; 3], [f64; 3])> = None;
+    for face in 0..6 {
+        for j in 1..map.size() - 1 {
+            for i in 1..map.size() - 1 {
+                let texel = map.texel(face, i, j);
+                if !(8..80).contains(&i32::from(texel.elevation)) {
+                    continue;
+                }
+                // By the sea: one of the four neighbours is under it.
+                let wet = [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)]
+                    .into_iter()
+                    .any(|(a, b)| map.texel(face, a, b).elevation < 0);
+                if !wet {
+                    continue;
+                }
+                let direction = unit(map.texel_direction(face, i, j));
+                let (ahead, aside) = tangents(direction);
+                for k in 0..16 {
+                    let angle = f64::from(k) * std::f64::consts::FRAC_PI_8;
+                    let way: [f64; 3] =
+                        std::array::from_fn(|a| ahead[a] * angle.cos() + aside[a] * angle.sin());
+                    let at = |metres: f64| -> f64 {
+                        let point: [f64; 3] = std::array::from_fn(|a| {
+                            direction[a] * planet.sea_radius() + way[a] * metres * metre
+                        });
+                        planet.ground_height(point)
+                    };
+                    // Land behind, for the inland stretch.
+                    if (1..=4).any(|n| at(-COAST_INLAND_METRES * f64::from(n) / 4.0) <= 0.0) {
+                        continue;
+                    }
+                    // Open sea ahead, from 250 m out.
+                    let mut shallowest = f64::MAX;
+                    let mut metres = 250.0;
+                    while metres <= OPEN_SEA_METRES {
+                        shallowest = shallowest.min(-at(metres) / metre);
+                        if shallowest < OPEN_SEA_DEPTH_METRES {
+                            break;
+                        }
+                        metres += 250.0;
+                    }
+                    if shallowest < OPEN_SEA_DEPTH_METRES {
+                        continue;
+                    }
+                    if best.is_none_or(|b| shallowest > b.0) {
+                        let inland = at(-COAST_INLAND_METRES);
+                        let ground = planet.sea_radius() + inland;
+                        let behind: [f64; 3] = std::array::from_fn(|a| {
+                            direction[a] * planet.sea_radius()
+                                - way[a] * COAST_INLAND_METRES * metre
+                        });
+                        let site = unit(behind).map(|u| u * ground);
+                        best = Some((shallowest, site, way));
+                    }
+                }
+            }
+        }
+    }
+    let (depth, site, way) = best.expect("the test Planet has a shore on open sea");
+    eprintln!("coast site: open sea at least {depth:.0} m deep for {OPEN_SEA_METRES} m");
+    // The way is along the tangent plane of the site, not of the shore's texel.
+    let up = unit(site);
+    let along: [f64; 3] = std::array::from_fn(|a| way[a]);
+    let dot: f64 = (0..3).map(|a| along[a] * up[a]).sum();
+    let level = unit(std::array::from_fn(|a| along[a] - up[a] * dot));
+    (site, level)
+}
+
 fn keyframe(planet: &Planet, (top, way): ([f64; 3], [f64; 3]), height: f64, down: f64) -> Keyframe {
     let up = unit(top);
     let ground = planet.sea_radius() + planet.ground_height(top);
@@ -169,22 +257,36 @@ fn keyframe(planet: &Planet, (top, way): ([f64; 3], [f64; 3]), height: f64, down
 }
 
 fn render(planet: &Planet) -> Vec<(&'static str, Image)> {
-    let site = site(planet);
-    let mut store = planet.crust_around(site.0, RING, crate::RING_LEVELS - 1);
-    crate::loader::hold_guard(&mut store, planet, GUARD_FIRST);
+    // The ground view and the one from 500 m are of the steep land; the far views, which the sea
+    // checks read, are of a shore looking out to sea (`coast_site`).
+    let steep = site(planet);
+    let coast = coast_site(planet);
     let bands = Bands::with_d0(D0);
-    let mut scene: Option<render::Scene> = None;
+    // A store and a scene for each site, made when its first view is: the views of one site go on
+    // from the scene of the one before.
+    let mut stores: Vec<(&str, BrickStore, Option<render::Scene>)> = Vec::new();
     let mut images = Vec::new();
     for (name, height, down) in VIEWS {
+        let (at, site) = if name == "ground" {
+            ("steep", steep)
+        } else {
+            ("coast", coast)
+        };
         let key = keyframe(planet, site, height, down);
+        if !stores.iter().any(|s| s.0 == at) {
+            let mut store = planet.crust_around(site.0, RING, crate::RING_LEVELS - 1);
+            crate::loader::hold_guard(&mut store, planet, GUARD_FIRST);
+            stores.push((at, store, None));
+        }
+        let (_, store, scene) = stores.iter_mut().find(|s| s.0 == at).unwrap();
         let mut current = match scene.take() {
             Some(mut scene) => {
-                scene.recentre(&store, key.position).unwrap();
+                scene.recentre(store, key.position).unwrap();
                 scene
             }
-            None => crate::planet_scene(&store, key.position, bands, planet.max_radius()).unwrap(),
+            None => crate::planet_scene(store, key.position, bands, planet.max_radius()).unwrap(),
         };
-        fill(&mut current, &mut store, key.position).unwrap();
+        fill(&mut current, store, key.position).unwrap();
         let camera = CameraPath::new(vec![key, key]).radial().camera_at(0, 1);
         // The sun, sky and display of before #202: this is a check of the terrain at three
         // distances, and the hero light's haze (1/300 per metre) turns the 20 km view into the
@@ -204,7 +306,7 @@ fn render(planet: &Planet) -> Vec<(&'static str, Image)> {
             ..render::Look::LEGACY
         });
         images.push((name, gpu.render(&camera)));
-        scene = Some(current);
+        *scene = Some(current);
     }
     images
 }
@@ -267,8 +369,8 @@ fn mse(a: &Image, b: &Image) -> f64 {
 const SEA_STRIPES_MAX: f64 = 3.0;
 
 /// How much the sea alternates from one row to the next in the 20 km view, where it fills the corner
-/// at the lower left: the mean of the absolute second difference of the row means of luminance over
-/// the columns 100 to 119 from row 262 to 287 (a smooth gradient's is near 0, stripes of two rows'
+/// at the bottom: the mean of the absolute second difference of the row means of luminance over
+/// the columns 200 to 219 from row 262 to 287 (a smooth gradient's is near 0, stripes of two rows'
 /// period are twice their height; averaging across the row cancels single-Voxel ice variation).
 fn sea_stripes(image: &Image) -> f64 {
     let luma = |x: u32, y: u32| {
@@ -279,7 +381,7 @@ fn sea_stripes(image: &Image) -> f64 {
             / 10.0
     };
     let means: Vec<f64> = (262..=287)
-        .map(|y| (100..120).map(|x| luma(x, y)).sum::<f64>() / 20.0)
+        .map(|y| (200..220).map(|x| luma(x, y)).sum::<f64>() / 20.0)
         .collect();
     let mut sum = 0.0;
     for y in 0..means.len() - 2 {
@@ -291,8 +393,16 @@ fn sea_stripes(image: &Image) -> f64 {
 /// Boxes of open sea in the far view: `(x0, x1, y0, y1)`, clear of the sky, the limb and land, where
 /// the polar sea's coarse voxels showed as isolated bright ice specks (20 km) and dotted arcs along
 /// the coarse sea terraces (500 m) (#392).
-const FAR_SEA_BOXES: [(&str, u32, u32, u32, u32); 2] =
-    [("500m", 180, 330, 155, 175), ("20km", 180, 340, 234, 284)];
+///
+/// The last number is how far (in levels of luminance) a pixel must stand over all its neighbours to
+/// be a speck. The 500 m view's open water is smooth (none stands out by 15 levels). The 20 km
+/// view's has the renderer's colour dither from Voxel to Voxel, which the coarse Voxels far out make
+/// a pattern of dots: 131 pixels of the 8,000 stand 16 to 19 levels over their neighbours (#417:
+/// the first view of open water at 20 km, the sea of before was the polar ice), so its limit is 30.
+const FAR_SEA_BOXES: [(&str, u32, u32, u32, u32, f64); 2] = [
+    ("500m", 180, 330, 155, 175, 15.0),
+    ("20km", 180, 340, 234, 284, 30.0),
+];
 
 /// How many pixels in the box stand `contrast` levels of luminance above every one of their eight
 /// neighbours: isolated bright specks, not smooth shading or a ridge.
@@ -380,9 +490,9 @@ fn the_landscape_from_the_ground_500_m_and_20_km_matches_the_approved_images() {
                 "the far sea has stripes: {stripe:.1} levels of row-to-row alternation (limit {SEA_STRIPES_MAX})"
             );
         }
-        for &(view, x0, x1, y0, y1) in &FAR_SEA_BOXES {
+        for &(view, x0, x1, y0, y1, contrast) in &FAR_SEA_BOXES {
             if *name == view {
-                let specks = isolated_bright(image, (x0, x1, y0, y1), 15.0);
+                let specks = isolated_bright(image, (x0, x1, y0, y1), contrast);
                 if specks > FAR_SEA_SPECKS_MAX {
                     std::fs::create_dir_all(&out).unwrap();
                     write_png(&out.join(format!("{name}.png")), image).unwrap();

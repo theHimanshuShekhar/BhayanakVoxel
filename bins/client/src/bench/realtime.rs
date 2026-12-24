@@ -5576,7 +5576,7 @@ mod tests {
             spawn.position.map(|c| c / length)
         };
         let spawn = Camera {
-            position: std::array::from_fn(|a| spawn.position[a] + up[a] * 240.0),
+            position: std::array::from_fn(|a| spawn.position[a] + up[a] * 1200.0),
             ..spawn
         };
         let tool = Tool::default();

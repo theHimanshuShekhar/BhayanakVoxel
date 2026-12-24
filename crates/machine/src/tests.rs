@@ -60,6 +60,22 @@ fn the_scene_budget_has_the_low_ends_512_mib_floor_and_the_default_profiles_4_gi
 }
 
 #[test]
+fn the_resident_map_pages_budget_has_a_floor_and_a_ceiling() {
+    let free = |memory: u64| Profile {
+        memory,
+        ..Profile::LOW_END
+    };
+    assert_eq!(Profile::LOW_END.map_pages_budget(), 320 * MIB);
+    assert_eq!(free(0).map_pages_budget(), MAP_PAGES_FLOOR);
+    assert_eq!(free(GIB).map_pages_budget(), MAP_PAGES_FLOOR);
+    // The whole of a 1.5 GiB map, from 15 GiB free.
+    assert_eq!(free(15 * GIB).map_pages_budget(), 1600 * MIB);
+    assert_eq!(free(24 * GIB).map_pages_budget(), 2752 * MIB);
+    assert_eq!(free(128 * GIB).map_pages_budget(), MAP_PAGES_CEILING);
+    assert_eq!(free(u64::MAX).map_pages_budget(), MAP_PAGES_CEILING);
+}
+
+#[test]
 fn the_scene_budget_takes_the_cards_video_memory_with_a_floor_and_a_ceiling() {
     let with = |vram: Option<u64>, ray_queries: bool| Profile {
         threads: 8,
@@ -634,4 +650,16 @@ fn with_cores_says_how_many_threads_the_machine_has_inside_it_and_puts_them_back
         (threads(), bulk_threads(), loader_workers()),
         (own, bulk, workers)
     );
+}
+
+#[test]
+fn the_workers_start_is_left_out_while_something_loads() {
+    set_worker_start(|| {});
+    assert!(worker_start().is_some());
+    let (one, two) = (loading(), loading());
+    assert!(worker_start().is_none());
+    drop(one);
+    assert!(worker_start().is_none(), "one load is still going on");
+    drop(two);
+    assert!(worker_start().is_some());
 }

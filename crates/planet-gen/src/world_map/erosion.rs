@@ -126,6 +126,22 @@ impl ErosionMode {
 const KDT: f64 = 0.03;
 /// The most that a texel of the strongest collision belt rises in a step, in metres.
 const UPLIFT_METRES: f64 = 6.0;
+/// The erodibility of the softest ground (hardness 0) and the hardest (hardness 255), as
+/// factors of the stream-power coefficient `K dt`: soft rock cuts faster, hard rock slower, so
+/// hard rock stands steep (#417).
+const ERODIBILITY_SOFT: f64 = 1.75;
+const ERODIBILITY_HARD: f64 = 0.35;
+/// Implicit hillslope diffusion of a step, as `D dt` in square metres: the softest ground creeps
+/// the most, hard ground the least (#417). Restated in metres so the same physical rounding is
+/// the same at any map size and Planet radius: the implicit parameter is `D dt / dx^2`, with
+/// `dx` the texel's width in metres. At 100 km on the 4096-texel map (38.35 m a texel) the
+/// softest ground has `lambda = 0.22` and the hardest `0.02`.
+const DIFFUSION_SOFT_M2: f64 = 323.5;
+const DIFFUSION_HARD_M2: f64 = 29.5;
+/// The scale of the integer `lambda` of a step's diffusion pass (a millionth).
+const DIFFUSION_SCALE: i64 = 1_000_000;
+/// Jacobi iterations of the implicit diffusion solve in a step.
+const DIFFUSION_ITERATIONS: usize = 8;
 
 /// What the cache's key knows of the erosion (`cache::params_hash`): the mode the build uses and
 /// the two constants of a step. The key's probe is a map of 16 texels, which every mode runs at
@@ -164,6 +180,12 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
         KDT.to_bits(),
         UPLIFT_METRES.to_bits(),
         u64::from(COARSE_FACTOR),
+        ERODIBILITY_SOFT.to_bits(),
+        ERODIBILITY_HARD.to_bits(),
+        DIFFUSION_SOFT_M2.to_bits(),
+        DIFFUSION_HARD_M2.to_bits(),
+        DIFFUSION_SCALE as u64,
+        DIFFUSION_ITERATIONS as u64,
     ]
     .into_iter()
     .chain(tuned)
@@ -171,6 +193,10 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
         (h ^ w).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
+
+/// The salt of the receivers' hash jitter in the solve (see `routing::receivers_jittered`): a
+/// constant, so that the map is the same whatever the seed's other hashes.
+const RECEIVER_SALT: u64 = 0x0E20_51D0_7E0A_CE1E;
 
 /// The arrays of a step, allocated once for the run: the receivers, the surface, the donors a
 /// texel waits for, the order of the texels, and the fill's two arrays, which the step uses again
@@ -182,6 +208,9 @@ struct Work {
     scratch: Scratch,
     waiting: Vec<AtomicU8>,
     order: RwLock<Vec<u32>>,
+    /// The second buffer of the implicit hillslope diffusion (the solved heights are the first
+    /// when it starts, then `surface`, which the step is done with, is reused for it).
+    diffused: Vec<i32>,
 }
 
 impl Work {
@@ -192,33 +221,91 @@ impl Work {
             scratch: Scratch::new(count),
             waiting: (0..count).map(|_| AtomicU8::new(0)).collect(),
             order: RwLock::new(Vec::new()),
+            diffused: vec![0; count],
         }
     }
 }
 
 /// The map's heights after `mode`'s erosion. `uplift` is the plates' collision belts, a byte a
 /// texel, and `weights` the texels' areas of a face (`area_weights`).
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)] // the stages and what they read, one flat list
 pub(super) fn run(
     base: &[i16],
     uplift: &[u8],
+    hardness: &[u8],
     size: u32,
+    radius: i32,
     weights: &[u32],
     threads: usize,
     mode: ErosionMode,
 ) -> (Vec<i16>, StreamParts) {
-    run_with(base, uplift, size, weights, threads, mode, Share::DEFAULT)
+    run_with_progress(
+        base,
+        uplift,
+        hardness,
+        size,
+        radius,
+        weights,
+        threads,
+        mode,
+        Share::DEFAULT,
+        None,
+    )
 }
 
-/// [`run`] with the rounds of the river trees shared as `share` says (the tests make it small, so
-/// that a small map takes the shared path).
-pub(super) fn run_with(
+/// [`run`], calling `progress` with the fraction of the erosion's steps done after each step
+/// (#417): the client's progress screen while a new map builds.
+#[allow(clippy::too_many_arguments)] // the stages and what they read, one flat list
+pub(super) fn run_with_progress(
     base: &[i16],
     uplift: &[u8],
+    hardness: &[u8],
     size: u32,
+    radius: i32,
     weights: &[u32],
     threads: usize,
     mode: ErosionMode,
     share: Share,
+    progress: Option<&(dyn Fn(f64) + Send + Sync)>,
+) -> (Vec<i16>, StreamParts) {
+    run_inner(
+        base, uplift, hardness, size, radius, weights, threads, mode, share, progress,
+    )
+}
+
+/// [`run`] with the rounds of the river trees shared as `share` says (the tests make it small, so
+/// that a small map takes the shared path).
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)] // the stages and what they read, one flat list
+pub(super) fn run_with(
+    base: &[i16],
+    uplift: &[u8],
+    hardness: &[u8],
+    size: u32,
+    radius: i32,
+    weights: &[u32],
+    threads: usize,
+    mode: ErosionMode,
+    share: Share,
+) -> (Vec<i16>, StreamParts) {
+    run_inner(
+        base, uplift, hardness, size, radius, weights, threads, mode, share, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // the stages and what they read, one flat list
+fn run_inner(
+    base: &[i16],
+    uplift: &[u8],
+    hardness: &[u8],
+    size: u32,
+    radius: i32,
+    weights: &[u32],
+    threads: usize,
+    mode: ErosionMode,
+    share: Share,
+    progress: Option<&(dyn Fn(f64) + Send + Sync)>,
 ) -> (Vec<i16>, StreamParts) {
     let mut parts = StreamParts::default();
     let fine = Grid::new(size);
@@ -239,10 +326,18 @@ pub(super) fn run_with(
         // size: the same erosion time.
         (coarse, fine_steps) = (0, coarse + fine_steps);
     }
+    let total_steps = (coarse + fine_steps).max(1);
+    let mut done_steps = 0usize;
+    let report = |done: usize| {
+        if let Some(progress) = progress {
+            progress(done as f64 / total_steps as f64);
+        }
+    };
+    report(0);
     if coarse > 0 {
         let size_c = size / factor;
         let grid_c = Grid::new(size_c);
-        let (mut hc, upc, unitc) = downsample(&h, uplift, size, factor, threads);
+        let (mut hc, upc, hardc, unitc) = downsample(&h, uplift, hardness, size, factor, threads);
         let before = hc.clone();
         let mut work = Work::new(hc.len());
         for _ in 0..coarse {
@@ -252,8 +347,11 @@ pub(super) fn run_with(
                 share,
                 kdt,
                 floor,
+                diffusion: diffusion_lambda(radius, size_c),
             };
-            step_once(&mut hc, &upc, &unitc, setup, &mut work, &mut parts);
+            step_once(&mut hc, &upc, &hardc, &unitc, setup, &mut work, &mut parts);
+            done_steps += 1;
+            report(done_steps);
         }
         drop(work);
         let delta: Vec<i32> = hc.iter().zip(&before).map(|(a, b)| a - b).collect();
@@ -275,8 +373,13 @@ pub(super) fn run_with(
                 share,
                 kdt,
                 floor,
+                diffusion: diffusion_lambda(radius, size),
             };
-            step_once(&mut h, uplift, &units, setup, &mut work, &mut parts);
+            step_once(
+                &mut h, uplift, hardness, &units, setup, &mut work, &mut parts,
+            );
+            done_steps += 1;
+            report(done_steps);
         }
     }
     let mut out = vec![0i16; count];
@@ -299,6 +402,19 @@ struct Setup {
     /// The step's `K dt`, and the floor of uplift on all land in metres ([`ErosionMode::Tuned`]).
     kdt: f64,
     floor: f64,
+    /// The `lambda` of the implicit diffusion, in [`DIFFUSION_SCALE`]ths, for the softest
+    /// ground and the hardest.
+    diffusion: (i64, i64),
+}
+
+/// The implicit diffusion's `lambda`, in [`DIFFUSION_SCALE`]ths, for the softest ground and the
+/// hardest, for a map of `size` texels a face of a Planet of `radius` Voxels: `D dt / dx^2`,
+/// with `dx` the texel's width in metres.
+fn diffusion_lambda(radius: i32, size: u32) -> (i64, i64) {
+    let chord = f64::from(radius) / brick_store::VOXELS_PER_METRE * std::f64::consts::FRAC_PI_2
+        / f64::from(size);
+    let lambda = |d: f64| (d * DIFFUSION_SCALE as f64 / (chord * chord) + 0.5) as i64;
+    (lambda(DIFFUSION_SOFT_M2), lambda(DIFFUSION_HARD_M2))
 }
 
 /// One step: the basins filled, the receivers, the area that drains through each texel, and the
@@ -308,6 +424,7 @@ struct Setup {
 fn step_once(
     h: &mut [i32],
     uplift: &[u8],
+    hardness: &[u8],
     units: &[u8],
     setup: Setup,
     work: &mut Work,
@@ -319,6 +436,7 @@ fn step_once(
         share,
         kdt,
         floor,
+        diffusion: (lambda_soft, lambda_hard),
     } = setup;
     let mut lap = {
         let mut last = Instant::now();
@@ -333,7 +451,13 @@ fn step_once(
     let face = units.len();
     routing::fill(h, grid, threads, &work.scratch, &mut work.surface, false);
     parts.fill += lap();
-    routing::receivers(&work.surface, grid, threads, &mut work.receiver);
+    routing::receivers_jittered(
+        &work.surface,
+        grid,
+        threads,
+        &mut work.receiver,
+        RECEIVER_SALT,
+    );
     parts.receivers += lap();
     let (surface, receiver) = (&work.surface[..], &work.receiver[..]);
     let (area, new, waiting) = (&work.scratch.roots, &work.scratch.levels, &work.waiting);
@@ -415,9 +539,59 @@ fn step_once(
         if up <= lower {
             return;
         }
-        let f = c * f64::from(area[t].load(Ordering::Relaxed)).sqrt();
+        let hard = f64::from(hardness[t]) / 255.0;
+        let erodibility = ERODIBILITY_SOFT + (ERODIBILITY_HARD - ERODIBILITY_SOFT) * hard;
+        let f = c * erodibility * f64::from(area[t].load(Ordering::Relaxed)).sqrt();
         let solved = (f64::from(up) + f * f64::from(lower)) / (1.0 + f);
         new[t].store((solved + 0.5) as i32, Ordering::Relaxed);
+    });
+    // Implicit hillslope diffusion joins the stream-power pass: `(I + lambda L) x = b` solved
+    // by a fixed number of Jacobi rounds (integer arithmetic, so the same on every thread), the
+    // softest ground rounding most and the hard ground staying steep (#417). Sea texels are the
+    // base level and stay fixed; the surface buffer is done with, so it is the first diffusion
+    // buffer. The solved heights are in `new`.
+    let Work {
+        surface: diff_a,
+        diffused: diff_b,
+        ..
+    } = work;
+    par_chunks(diff_a, PIECE, threads, |from, chunk| {
+        for (k, slot) in chunk.iter_mut().enumerate() {
+            *slot = new[from + k].load(Ordering::Relaxed);
+        }
+    });
+    for pass in 0..DIFFUSION_ITERATIONS {
+        if pass % 2 == 0 {
+            diffuse_pass(
+                diff_a,
+                diff_b,
+                new,
+                hardness,
+                grid,
+                threads,
+                (lambda_soft, lambda_hard),
+            );
+        } else {
+            diffuse_pass(
+                diff_b,
+                diff_a,
+                new,
+                hardness,
+                grid,
+                threads,
+                (lambda_soft, lambda_hard),
+            );
+        }
+    }
+    let diffused = if DIFFUSION_ITERATIONS % 2 == 1 {
+        &*diff_b
+    } else {
+        &*diff_a
+    };
+    par_pieces(count.div_ceil(PIECE), threads, |piece| {
+        for t in piece * PIECE..((piece + 1) * PIECE).min(count) {
+            new[t].store(diffused[t], Ordering::Relaxed);
+        }
     });
     // The heights are the solved ones; how far the land moved is summed in whole numbers.
     let (moved, net, greatest, land, total) = (
@@ -458,15 +632,56 @@ fn step_once(
     parts.solve += lap();
 }
 
-/// The map a `factor`th of the size: the mean height of each block of texels, the greatest uplift
-/// and the mean area of the blocks (a block is `factor * factor` of the texels).
+/// One Jacobi pass of the implicit hillslope diffusion: `dst[t] = (b[t] + lambda * sum of
+/// neighbours of src[t]) / (1 + lambda * n)` in thousandths, with `lambda` from the hardness and
+/// sea texels (negative heights) fixed.
+fn diffuse_pass(
+    src: &[i32],
+    dst: &mut [i32],
+    solved: &[std::sync::atomic::AtomicI32],
+    hardness: &[u8],
+    grid: Grid,
+    threads: usize,
+    (lambda_soft, lambda_hard): (i64, i64),
+) {
+    par_chunks(dst, PIECE, threads, |from, chunk| {
+        for (k, slot) in chunk.iter_mut().enumerate() {
+            let t = from + k;
+            let here = src[t];
+            let base = i64::from(solved[t].load(Ordering::Relaxed));
+            // The sea is the solve's sea (the base below zero), not whatever a pass has made of
+            // a shore texel: a land texel that a pass averages under zero stays land.
+            if base < 0 {
+                *slot = here;
+                continue;
+            }
+            let lambda = lambda_hard
+                + (lambda_soft - lambda_hard) * i64::from(255 - i32::from(hardness[t])) / 255;
+            let mut sum = 0i64;
+            let mut n = 0i64;
+            for neighbour in grid.neighbours(t) {
+                if neighbour != NONE {
+                    sum += i64::from(src[neighbour as usize]);
+                    n += 1;
+                }
+            }
+            let value =
+                (DIFFUSION_SCALE * base + lambda * sum) / (DIFFUSION_SCALE + lambda * n.max(1));
+            *slot = value as i32;
+        }
+    });
+}
+
+/// The map a `factor`th of the size: the mean height of each block of texels, the greatest uplift,
+/// the mean hardness and the area of the blocks (a block is `factor * factor` of the texels).
 fn downsample(
     h: &[i32],
     uplift: &[u8],
+    hardness: &[u8],
     size: u32,
     factor: u32,
     threads: usize,
-) -> (Vec<i32>, Vec<u8>, Vec<u8>) {
+) -> (Vec<i32>, Vec<u8>, Vec<u8>, Vec<u8>) {
     let size_c = size / factor;
     let count_c = 6 * (size_c as usize).pow(2);
     let (s, f, sc) = (size as usize, factor as usize, size_c as usize);
@@ -493,11 +708,19 @@ fn downsample(
             .max()
             .unwrap_or(0)
     });
+    let mut hard = vec![0u8; count_c];
+    par_fill(&mut hard, PIECE, threads, |index| {
+        let (face, corner) = block(index);
+        let sum: u32 = (0..f * f)
+            .map(|q| u32::from(hardness[face * s * s + corner + (q / f) * s + q % f]))
+            .sum();
+        ((sum + (f * f / 2) as u32) / (f * f) as u32).min(255) as u8
+    });
     // A coarse texel is one texel of its own map: the same 16/16 of an average texel, whatever
     // its area on the cube (the area is counted in the map's own texels, so a river is as wide to
     // it). The coarse steps leave out the cube's texel-area variation that the fine steps keep: a
     // texel of the coarse map near a face's corner drains as much as one at its middle.
-    (height, up, vec![16u8; sc * sc])
+    (height, up, hard, vec![16u8; sc * sc])
 }
 
 /// `delta` of a map of `size_c` texels a face, smoothly interpolated to `size` texels a face:

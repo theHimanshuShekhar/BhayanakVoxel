@@ -57,7 +57,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 25);
+    assert_eq!(GENERATOR_VERSION, 26);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -69,6 +69,17 @@ const BIOME_TABLE_HASH: u64 = 0xfde2a74e61d852ae;
 fn golden_biome_table_hash() {
     let actual = planet_gen::biomes::table().content_hash();
     assert_eq!(actual, BIOME_TABLE_HASH, "actual {actual:#018x}");
+}
+
+/// The hash of the Province table's parsed content (`provinces::ProvinceTable::content_hash`,
+/// #417): every row and every property, pinned beside `GENERATOR_VERSION` like the Biome table's.
+/// It is part of the cache key too.
+const PROVINCE_TABLE_HASH: u64 = 0x906615c84bd1134e;
+
+#[test]
+fn golden_province_table_hash() {
+    let actual = planet_gen::provinces::table().content_hash();
+    assert_eq!(actual, PROVINCE_TABLE_HASH, "actual {actual:#018x}");
 }
 
 #[test]
@@ -89,7 +100,7 @@ fn golden_brick_hashes() {
 /// map's algorithm is the same at every size.
 const WORLD_MAP_SIZE: u32 = 128;
 
-const WORLD_MAP_HASH: u64 = 0x2cd3d6867f75b34f;
+const WORLD_MAP_HASH: u64 = 0xc221d50ca34177a5;
 
 #[test]
 fn golden_world_map_hash() {
@@ -100,7 +111,7 @@ fn golden_world_map_hash() {
 /// The seeded Weather's own determinism hash (#320, #328): the Weather model over a fixed coarse
 /// Climate grid and a fixed sample of places and times. A change to the Weather changes this and
 /// not every golden.
-const WEATHER_HASH: u64 = 0x1275_7c70_2eb5_2a0a;
+const WEATHER_HASH: u64 = 0x6cab530956989da5;
 
 #[test]
 fn golden_weather_hash() {
@@ -148,99 +159,99 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([0, 235000, 0], Solid, 0xd97e511494bfdb25),
     // spawn surface (the Spawn of #415)
     ([-19644, -184791, -167772], Air, 0x6ab05ef9aa8b9b25),
-    ([-19625, -184607, -167604], Mixed, 0x765f6563c06413a5),
-    ([-19625, -184606, -167603], Mixed, 0xb1710ad7bfcd3ef8),
-    ([-19624, -184603, -167601], Solid, 0xb3c594f58463b525),
-    ([-19623, -184588, -167587], Solid, 0x6fa64afc62031525),
+    ([-19625, -184607, -167604], Solid, 0xe0e4f56507851525),
+    ([-19625, -184606, -167603], Solid, 0xe0e4f56507851525),
+    ([-19624, -184603, -167601], Solid, 0xe0e4f56507851525),
+    ([-19623, -184588, -167587], Solid, 0xe0e4f56507851525),
     ([-19613, -184496, -167503], Solid, 0xd97e511494bfdb25),
     ([-19574, -184127, -167168], Solid, 0xd97e511494bfdb25),
     // Meadow surface
     ([166141, -164414, 92267], Air, 0x6ab05ef9aa8b9b25),
-    ([165975, -164251, 92176], Mixed, 0x856a9f5ccac7e0ed),
-    ([165975, -164250, 92175], Mixed, 0xe6e0b98d8863d208),
-    ([165972, -164247, 92174], Solid, 0xb3c594f58463b525),
-    ([165959, -164234, 92167], Solid, 0x6fa64afc62031525),
-    ([165876, -164153, 92121], Solid, 0xd97e511494bfdb25),
-    ([165546, -163825, 91937], Solid, 0xd97e511494bfdb25),
+    ([165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
+    ([165975, -164250, 92175], Air, 0x6ab05ef9aa8b9b25),
+    ([165972, -164247, 92174], Air, 0x6ab05ef9aa8b9b25),
+    ([165959, -164234, 92167], Air, 0x6ab05ef9aa8b9b25),
+    ([165876, -164153, 92121], Air, 0x6ab05ef9aa8b9b25),
+    ([165546, -163825, 91937], Solid, 0xe0e4f56507851525),
     // Temperate forest surface
     ([177471, -175627, -25365], Air, 0x6ab05ef9aa8b9b25),
-    ([177294, -175452, -25340], Mixed, 0x924d9a5220023f71),
-    ([177293, -175451, -25340], Mixed, 0xeee8588f2e9a6ab1),
-    ([177291, -175448, -25340], Solid, 0xb3c594f58463b525),
-    ([177277, -175434, -25338], Solid, 0x6fa64afc62031525),
+    ([177294, -175452, -25340], Solid, 0xe0e4f56507851525),
+    ([177293, -175451, -25340], Solid, 0xe0e4f56507851525),
+    ([177291, -175448, -25340], Solid, 0xe0e4f56507851525),
+    ([177277, -175434, -25338], Solid, 0xe0e4f56507851525),
     ([177188, -175347, -25325], Solid, 0xd97e511494bfdb25),
     ([176835, -174997, -25274], Solid, 0xd97e511494bfdb25),
     // Desert dunes surface
     ([160647, -149094, -120856], Air, 0x6ab05ef9aa8b9b25),
-    ([160487, -148945, -120735], Mixed, 0xb92750611dc5ab0e),
-    ([160486, -148945, -120734], Solid, 0x8be0c40c241ab525),
+    ([160487, -148945, -120735], Solid, 0x0dc0fd820e036725),
+    ([160486, -148945, -120734], Solid, 0x0dc0fd820e036725),
     ([160484, -148943, -120732], Solid, 0x0dc0fd820e036725),
-    ([160471, -148931, -120723], Solid, 0x0dc0fd820e036725),
+    ([160471, -148931, -120723], Solid, 0xd97e511494bfdb25),
     ([160391, -148856, -120662], Solid, 0xd97e511494bfdb25),
     ([160070, -148558, -120421], Solid, 0xd97e511494bfdb25),
     // Snowy plains surface
     ([-71857, 206482, 125358], Air, 0x6ab05ef9aa8b9b25),
-    ([-71785, 206277, 125234], Mixed, 0x8119db0de874d91f),
-    ([-71785, 206276, 125234], Mixed, 0x7352384377126482),
-    ([-71784, 206273, 125232], Solid, 0xceeb28d52e1fe325),
-    ([-71778, 206257, 125222], Mixed, 0x7ce3906c81c21029),
+    ([-71785, 206277, 125234], Solid, 0xd97e511494bfdb25),
+    ([-71785, 206276, 125234], Solid, 0xd97e511494bfdb25),
+    ([-71784, 206273, 125232], Solid, 0xd97e511494bfdb25),
+    ([-71778, 206257, 125222], Solid, 0xd97e511494bfdb25),
     ([-71743, 206154, 125160], Solid, 0xd97e511494bfdb25),
     ([-71600, 205745, 124911], Solid, 0xd97e511494bfdb25),
     // Rocky mountains surface
     ([155759, -154141, 123084], Air, 0x6ab05ef9aa8b9b25),
-    ([155604, -153987, 122962], Mixed, 0xfb642f7ea27ddf8d),
-    ([155604, -153987, 122961], Mixed, 0x31eef1e629f31bf9),
-    ([155601, -153984, 122959], Mixed, 0x18a72ef4cac5cfed),
-    ([155589, -153972, 122950], Solid, 0x40312cd046acb525),
+    ([155604, -153987, 122962], Solid, 0xd97e511494bfdb25),
+    ([155604, -153987, 122961], Solid, 0xd97e511494bfdb25),
+    ([155601, -153984, 122959], Solid, 0xd97e511494bfdb25),
+    ([155589, -153972, 122950], Solid, 0xd97e511494bfdb25),
     ([155511, -153896, 122888], Solid, 0xd97e511494bfdb25),
     ([155202, -153589, 122644], Solid, 0xd97e511494bfdb25),
     // Jungle surface
     ([176763, -101189, -146501], Air, 0x6ab05ef9aa8b9b25),
-    ([176587, -101088, -146356], Mixed, 0xcde75494d0611632),
-    ([176586, -101087, -146355], Solid, 0xe0e4f56507851525),
-    ([176584, -101086, -146353], Solid, 0xe0e4f56507851525),
-    ([176569, -101078, -146341], Solid, 0x6fa64afc62031525),
+    ([176587, -101088, -146356], Solid, 0xd97e511494bfdb25),
+    ([176586, -101087, -146355], Solid, 0xd97e511494bfdb25),
+    ([176584, -101086, -146353], Solid, 0xd97e511494bfdb25),
+    ([176569, -101078, -146341], Solid, 0xd97e511494bfdb25),
     ([176481, -101027, -146268], Solid, 0xd97e511494bfdb25),
     ([176129, -100826, -145976], Solid, 0xd97e511494bfdb25),
     // Savanna surface
     ([154837, -143702, -134403], Air, 0x6ab05ef9aa8b9b25),
-    ([154682, -143559, -134268], Mixed, 0xd6d97fa2d2e3a32b),
-    ([154682, -143558, -134268], Mixed, 0xfb54aaf259bd384b),
-    ([154679, -143556, -134266], Solid, 0xb3c594f58463b525),
-    ([154667, -143544, -134255], Mixed, 0x95fb3195178749bc),
+    ([154682, -143559, -134268], Solid, 0x0dc0fd820e036725),
+    ([154682, -143558, -134268], Solid, 0x0dc0fd820e036725),
+    ([154679, -143556, -134266], Solid, 0x0dc0fd820e036725),
+    ([154667, -143544, -134255], Solid, 0x0dc0fd820e036725),
     ([154590, -143472, -134188], Solid, 0xd97e511494bfdb25),
     ([154280, -143185, -133920], Solid, 0xd97e511494bfdb25),
     // Wetlands surface
-    ([248891, 26457, 9322], Air, 0x6ab05ef9aa8b9b25),
-    ([248643, 26431, 9313], Mixed, 0xfc465b7df03b8ab9),
-    ([248642, 26431, 9313], Mixed, 0x336cca85b13a8cf8),
-    ([248638, 26431, 9312], Solid, 0xdeb0ab5578eb6725),
-    ([248618, 26428, 9312], Solid, 0x6fa64afc62031525),
+    ([248891, 26457, 9322], Solid, 0x0dc0fd820e036725),
+    ([248643, 26431, 9313], Solid, 0xd97e511494bfdb25),
+    ([248642, 26431, 9313], Solid, 0xd97e511494bfdb25),
+    ([248638, 26431, 9312], Solid, 0xd97e511494bfdb25),
+    ([248618, 26428, 9312], Solid, 0xd97e511494bfdb25),
     ([248494, 26415, 9307], Solid, 0xd97e511494bfdb25),
     ([247997, 26362, 9288], Solid, 0xd97e511494bfdb25),
     // Glacial peaks surface
-    ([171648, -169865, 78312], Air, 0x6ab05ef9aa8b9b25),
-    ([171479, -169698, 78235], Mixed, 0x983d6881579408af),
-    ([171479, -169697, 78235], Mixed, 0x5c8c9bd9014ece6f),
-    ([171476, -169694, 78234], Solid, 0xceeb28d52e1fe325),
-    ([171462, -169681, 78227], Mixed, 0x017f5cf44095f35f),
+    ([171648, -169865, 78312], Solid, 0x40312cd046acb525),
+    ([171479, -169698, 78235], Solid, 0xd97e511494bfdb25),
+    ([171479, -169697, 78235], Solid, 0xd97e511494bfdb25),
+    ([171476, -169694, 78234], Solid, 0xd97e511494bfdb25),
+    ([171462, -169681, 78227], Solid, 0xd97e511494bfdb25),
     ([171378, -169597, 78189], Solid, 0xd97e511494bfdb25),
     ([171040, -169263, 78035], Solid, 0xd97e511494bfdb25),
     // summit surface (face 3 texel 115,84, 3 242 m)
     ([152366, -202535, 50176], Air, 0x6ab05ef9aa8b9b25),
-    ([152218, -202339, 50127], Mixed, 0x20baa0e00e679ee0),
-    ([152218, -202338, 50127], Mixed, 0xd6ea3897ff4ad093),
-    ([152215, -202335, 50126], Solid, 0x40312cd046acb525),
-    ([152204, -202319, 50122], Mixed, 0x1f0ca174b8d5a1ab),
-    ([152130, -202221, 50098], Solid, 0xd97e511494bfdb25),
-    ([151835, -201829, 50001], Solid, 0xd97e511494bfdb25),
+    ([152218, -202339, 50127], Air, 0x6ab05ef9aa8b9b25),
+    ([152218, -202338, 50127], Air, 0x6ab05ef9aa8b9b25),
+    ([152215, -202335, 50126], Air, 0x6ab05ef9aa8b9b25),
+    ([152204, -202319, 50122], Air, 0x6ab05ef9aa8b9b25),
+    ([152130, -202221, 50098], Air, 0x6ab05ef9aa8b9b25),
+    ([151835, -201829, 50001], Air, 0x6ab05ef9aa8b9b25),
     // steep face surface (face 3 texel 114,84, slope 1.70)
     ([147887, -201597, 49943], Air, 0x6ab05ef9aa8b9b25),
-    ([147742, -201399, 49894], Mixed, 0x882725cf4ae74e18),
-    ([147741, -201398, 49894], Mixed, 0x76f43a0be748f159),
-    ([147739, -201395, 49893], Solid, 0x40312cd046acb525),
-    ([147728, -201380, 49890], Mixed, 0x904a9e2caad6ca79),
-    ([147655, -201281, 49865], Solid, 0xd97e511494bfdb25),
+    ([147742, -201399, 49894], Air, 0x6ab05ef9aa8b9b25),
+    ([147741, -201398, 49894], Air, 0x6ab05ef9aa8b9b25),
+    ([147739, -201395, 49893], Air, 0x6ab05ef9aa8b9b25),
+    ([147728, -201380, 49890], Air, 0x6ab05ef9aa8b9b25),
+    ([147655, -201281, 49865], Air, 0x6ab05ef9aa8b9b25),
     ([147365, -200885, 49767], Solid, 0xd97e511494bfdb25),
     // ocean shallow surface (face 0 texel 5,0)
     ([150281, -148720, 133432], Air, 0x6ab05ef9aa8b9b25),
@@ -254,11 +265,11 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([-47273, -190815, 154450], Mixed, 0x101ac06aef1bf521),
     ([-47273, -190813, 154449], Solid, 0xb812ab782d86a725),
     ([-46761, -188747, 152776], Solid, 0xb812ab782d86a725),
-    ([-46247, -186672, 151097], Mixed, 0xe4539070610121fe),
+    ([-46247, -186672, 151097], Mixed, 0x8d379f362cc94729),
     ([-46209, -186519, 150973], Solid, 0xd97e511494bfdb25),
     // A shallow coast, face 0 texel 95, 0: the land at sea level meets the sea, and the strata below it.
     ([170653, -168879, -69776], Air, 0x6ab05ef9aa8b9b25),
-    ([170635, -168862, -69769], Mixed, 0x55c9100346800c92),
+    ([170635, -168862, -69769], Mixed, 0x68b51ca5fc5ef66d),
     ([170632, -168859, -69768], Solid, 0x40312cd046acb525),
     // polar sea
     ([-7615, 203308, 145371], Air, 0x6ab05ef9aa8b9b25),
@@ -266,23 +277,23 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([-7610, 203166, 145269], Solid, 0xb812ab782d86a725),
     ([-7462, 199202, 142435], Solid, 0xd97e511494bfdb25),
     // a river at face 5 texel 104, 22: water and the bank's soil in one brick
-    ([178439, -165608, -56847], Mixed, 0xeccc0be78f612825),
+    ([178439, -165608, -56847], Solid, 0xe0e4f56507851525),
     // a lake at face 5 texel 119, 21: water and the shore in one brick
-    ([181036, -171704, -23646], Mixed, 0x6d4530a8b4ad245d),
+    ([181036, -171704, -23646], Solid, 0xe0e4f56507851525),
     // caves: mouths near the new Spawn and at the region site
-    ([104092, -168180, -153087], Mixed, 0x53782859db7479cd),
-    ([-18669, -184697, -167618], Mixed, 0xcc5caa7c8010bb6d),
+    ([104092, -168180, -153087], Solid, 0xe0e4f56507851525),
+    ([-18669, -184697, -167618], Solid, 0xe0e4f56507851525),
     // Chambers, which are wide enough to be seen from further away: bricks wholly cave, at the
     // middle of two tubes over 80 m under the ground.
-    ([101545, -170506, -151309], Air, 0x6ab05ef9aa8b9b25),
-    ([101319, -170478, -151375], Air, 0x6ab05ef9aa8b9b25),
+    ([101545, -170506, -151309], Solid, 0xd97e511494bfdb25),
+    ([101319, -170478, -151375], Solid, 0xd97e511494bfdb25),
     // The Biomes mix at a border, face 0 between texels 12 and 13 (Rocky mountains and Meadow): from the air
     // at the ground to the strata and the deep rock under it.
-    ([158930, -153994, 119563], Air, 0x6ab05ef9aa8b9b25),
-    ([158907, -153971, 119545], Mixed, 0xd9727f1445771931),
-    ([158906, -153970, 119545], Mixed, 0xe2f626671908e1c1),
-    ([158904, -153968, 119543], Mixed, 0x64054ae7166ce525),
-    ([158891, -153956, 119533], Solid, 0x40312cd046acb525),
+    ([158930, -153994, 119563], Solid, 0x40312cd046acb525),
+    ([158907, -153971, 119545], Solid, 0x40312cd046acb525),
+    ([158906, -153970, 119545], Solid, 0x40312cd046acb525),
+    ([158904, -153968, 119543], Solid, 0x40312cd046acb525),
+    ([158891, -153956, 119533], Solid, 0xd97e511494bfdb25),
     ([158812, -153879, 119474], Solid, 0xd97e511494bfdb25),
 ];
 
@@ -302,7 +313,7 @@ const CAVES_BOXES: [([f64; 3], [f64; 3]); 2] = [
 /// The hash of the tubes of the caves that the walk makes in each of the boxes above: the tubes
 /// themselves, so that a change to the walk, or to the floats under it, shows here before it
 /// shows in the bricks.
-const CAVES_GOLDEN: [u64; 2] = [0xcd6c8259899423b7, 0x986c45944b5e6490];
+const CAVES_GOLDEN: [u64; 2] = [0x288676cd3d4ecfa2, 0x986c45944b5e6490];
 
 #[test]
 fn golden_caves_hash() {
@@ -324,7 +335,7 @@ const REGION_GROUND: [f64; 3] = [
 ];
 
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0xa39a3409c2ee8972;
+const REGION_HASH: u64 = 0x1c23f504844a23c2;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -333,9 +344,9 @@ fn planet() -> &'static Planet {
 
 /// The Spawn of this seed, to the bit (`f64::to_bits`): the same on every machine.
 const SPAWN_BITS: [u64; 3] = [
-    13908006304959105932,
-    13922465873332089689,
-    13921881667743790075,
+    13911287727027537826,
+    13921720969770990435,
+    13922572136118101078,
 ];
 
 #[test]
@@ -400,21 +411,21 @@ fn golden_region_hash() {
 #[rustfmt::skip]
 const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // spawn (#415)
-    (2, [-19625, -184607, -167604], Mixed, 0xb1903459bbe70c7a),
-    (4, [-19625, -184607, -167604], Mixed, 0x9e52fd3a2cd4c551),
-    (6, [-19625, -184607, -167604], Mixed, 0x32ddbd50b2bf83ab),
-    (9, [-19625, -184607, -167604], Mixed, 0x12ba45a25cdaa5b1),
-    (12, [-19625, -184607, -167604], Mixed, 0x7bf94eebde94b0a7),
-    (15, [-19625, -184607, -167604], Mixed, 0x1e840f5a5aceaf2c),
+    (2, [-19625, -184607, -167604], Mixed, 0xe929f8ec6bb58bfd),
+    (4, [-19625, -184607, -167604], Mixed, 0x64db4e1c3babc1f1),
+    (6, [-19625, -184607, -167604], Mixed, 0x330c85b08a03aa70),
+    (9, [-19625, -184607, -167604], Mixed, 0xc04dcf1e0718e792),
+    (12, [-19625, -184607, -167604], Mixed, 0xe95fba6e3ad5cd5b),
+    (15, [-19625, -184607, -167604], Mixed, 0x71ecaddfc148cee5),
     (20, [-19625, -184607, -167604], Mixed, 0xefce645930669918),
     (24, [-19625, -184607, -167604], Air, 0x6ab05ef9aa8b9b25),
     // biome
-    (2, [165975, -164251, 92176], Mixed, 0xc1299f5d87d4d5af),
-    (4, [165975, -164251, 92176], Mixed, 0x83d5f323c7ae3928),
-    (6, [165975, -164251, 92176], Mixed, 0x054b807e81db8073),
-    (9, [165975, -164251, 92176], Mixed, 0xf6f0bb8c0a01272a),
-    (12, [165975, -164251, 92176], Mixed, 0xaa5d0cfd5a4611f4),
-    (15, [165975, -164251, 92176], Mixed, 0x254c2936a184a033),
+    (2, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
+    (4, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
+    (6, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
+    (9, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
+    (12, [165975, -164251, 92176], Mixed, 0xa6724f86a65c6a74),
+    (15, [165975, -164251, 92176], Mixed, 0x567028b8c77fcfa1),
     (20, [165975, -164251, 92176], Mixed, 0x9172ad77c53b1453),
     (24, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
     // ocean
@@ -422,8 +433,8 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (4, [150272, -148711, 133424], Mixed, 0xb41b978823400299),
     (6, [150272, -148711, 133424], Mixed, 0x7152d800c69c4599),
     (9, [150272, -148711, 133424], Mixed, 0x07591022917e4eb9),
-    (12, [150272, -148711, 133424], Mixed, 0xc9490b91e39bd757),
-    (15, [150272, -148711, 133424], Mixed, 0x48b073288515e3c7),
+    (12, [150272, -148711, 133424], Mixed, 0xb1a6a98f9042c90e),
+    (15, [150272, -148711, 133424], Mixed, 0x09e4b2d6d3ec2b8e),
     (20, [150272, -148711, 133424], Mixed, 0x9172ad77c53b1453),
     (24, [150272, -148711, 133424], Air, 0x6ab05ef9aa8b9b25),
     // polar
@@ -431,17 +442,17 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (4, [-7614, 203267, 145341], Mixed, 0x65e445cb98b6811d),
     (6, [-7614, 203267, 145341], Mixed, 0x1bae7b438a6c62fd),
     (9, [-7614, 203267, 145341], Mixed, 0x6014d1877a4abe1d),
-    (12, [-7614, 203267, 145341], Mixed, 0x70225d233e47fd36),
-    (15, [-7614, 203267, 145341], Mixed, 0x950d177d41a3f6f8),
+    (12, [-7614, 203267, 145341], Mixed, 0x3b3184d366948c3b),
+    (15, [-7614, 203267, 145341], Mixed, 0xac6d9ee4dca5a7d9),
     (20, [-7614, 203267, 145341], Mixed, 0xd8cc7ee72e692bea),
     (24, [-7614, 203267, 145341], Air, 0x6ab05ef9aa8b9b25),
     // summit
-    (2, [152218, -202339, 50127], Mixed, 0x31dc1d6e13ce1a0f),
-    (4, [152218, -202339, 50127], Mixed, 0x1a4aab408ab3b18f),
-    (6, [152218, -202339, 50127], Mixed, 0x78126b4034a0b6cf),
-    (9, [152218, -202339, 50127], Mixed, 0x841d6760088ff523),
-    (12, [152218, -202339, 50127], Mixed, 0xa7a40e87df03f0ec),
-    (15, [152218, -202339, 50127], Mixed, 0x7bfebd46434e8917),
+    (2, [152218, -202339, 50127], Air, 0x6ab05ef9aa8b9b25),
+    (4, [152218, -202339, 50127], Air, 0x6ab05ef9aa8b9b25),
+    (6, [152218, -202339, 50127], Air, 0x6ab05ef9aa8b9b25),
+    (9, [152218, -202339, 50127], Air, 0x6ab05ef9aa8b9b25),
+    (12, [152218, -202339, 50127], Mixed, 0xde693d9f2ac2e300),
+    (15, [152218, -202339, 50127], Mixed, 0xaa8bc78c1f7b2bfe),
     (20, [152218, -202339, 50127], Mixed, 0x9172ad77c53b1453),
     (24, [152218, -202339, 50127], Air, 0x6ab05ef9aa8b9b25),
     // The core's edge at levels 2, 3 and 11: inside (core), across it (mixed) and outside (deep
@@ -455,10 +466,10 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // The coarse river and lake water Material (#266, levels 3 and 6): a coarse Voxel that a
     // channel crosses takes the water Material, and at up to level 9 a 5 m-wide river is over an
     // eighth of the Voxel wide (level 3 and 6 here).
-    (3, [178439, -165608, -56847], Mixed, 0xcb5da4de14f62be2),
-    (6, [178439, -165608, -56847], Mixed, 0x1729272f745edef3),
-    (3, [181036, -171704, -23646], Mixed, 0x2afd521c6623277e),
-    (6, [181036, -171704, -23646], Mixed, 0xf82ba7c4f39a818e),
+    (3, [178439, -165608, -56847], Solid, 0xe0e4f56507851525),
+    (6, [178439, -165608, -56847], Mixed, 0x29ebb2e245223ef9),
+    (3, [181036, -171704, -23646], Solid, 0xe0e4f56507851525),
+    (6, [181036, -171704, -23646], Mixed, 0xcb3bee684da9438d),
 ];
 
 #[test]
@@ -504,10 +515,10 @@ const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [
 /// place them (sunlit slope, cave wall, room), the dice that shape them and the floats under all
 /// of it, before they are in any brick.
 const CRYSTALS_GOLDEN: [(usize, u64); 4] = [
-    (26, 0xa9f0c03ee85a3601),
+    (33, 0xeb66678162edf3cf),
     (9, 0x28871eaf46efc7e1),
-    (14, 0x4fb0dcb7333c6a16),
-    (5, 0xba61cee32f59bf6e),
+    (19, 0x22c1421b46f243cc),
+    (0, 0xcbf29ce484222325),
 ];
 
 #[test]
@@ -534,21 +545,21 @@ fn golden_crystal_clusters_hash() {
 #[rustfmt::skip]
 const CRYSTAL_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (0, [244820, 47376, 20240], 118, 0xde633dac972d6749),
-    (1, [122410, 23688, 10120], 23, 0x7d97a9abae0bc1d6),
-    (2, [61205, 11844, 5060], 3, 0x745e61190c5408d4),
-    (3, [30602, 5922, 2530], 0, 0x83e208a7db18c82d),
+    (1, [122410, 23688, 10120], 23, 0xa42a70c7a8d7acc2),
+    (2, [61205, 11844, 5060], 3, 0xa95714b7238233a8),
+    (3, [30602, 5922, 2530], 0, 0x1b48428fa5e964ef),
     (0, [244909, 45611, 21366], 41, 0xff97727338ee74d4),
     (1, [122454, 22805, 10683], 5, 0xd69221f2d02f7968),
     (2, [61227, 11402, 5341], 1, 0x627d6b4ad1c36308),
     (3, [30613, 5701, 2670], 1, 0x0725c9586d8d062c),
-    (0, [109397, 196782, -109472], 356, 0xd9149486bfdfe4ef),
-    (1, [54698, 98391, -54736], 90, 0xca0e8837112f03e2),
-    (2, [27349, 49195, -27368], 24, 0xacda79c578a40625),
-    (3, [13674, 24597, -13684], 3, 0xfee6760b57d33559),
-    (0, [115877, -62298, -214942], 161, 0x0bb6228efb0e8b0a),
-    (1, [57938, -31149, -107471], 79, 0xb76b835f824e5318),
-    (2, [28969, -15575, -53736], 12, 0x29b803a9e06842b3),
-    (3, [14484, -7788, -26868], 1, 0xa03a4b1fdf77bb2d),
+    (0, [109397, 196782, -109472], 0, 0x6ab05ef9aa8b9b25),
+    (1, [54698, 98391, -54736], 0, 0x6ab05ef9aa8b9b25),
+    (2, [27349, 49195, -27368], 0, 0x6ab05ef9aa8b9b25),
+    (3, [13674, 24597, -13684], 0, 0x6ab05ef9aa8b9b25),
+    (0, [115877, -62298, -214942], 0, 0xd97e511494bfdb25),
+    (1, [57938, -31149, -107471], 0, 0xd97e511494bfdb25),
+    (2, [28969, -15575, -53736], 0, 0xd97e511494bfdb25),
+    (3, [14484, -7788, -26868], 0, 0xd97e511494bfdb25),
 ];
 
 #[test]
@@ -750,31 +761,33 @@ mod noise_golden {
 
 /// Boxes of Voxels from the centre, (low, high), whose Plants (#205) [`PLANTS_GOLDEN`] hashes bit
 /// for bit, anchors, shapes and Materials: a temperate forest, two cold steppes (one on a
-/// plateau), a jungle and two savannas.
+/// plateau), a jungle and two savannas. #417 moved the second cold steppe, the jungle and the
+/// second savanna, which held 7, 25 and 3 Plants, to the richest ground of their Biomes that
+/// `print_plant_rich_boxes` finds (542, 150 and 512), so that the hashes pin Plants.
 const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
     (
-        [1391721.0, -1379801.0, -424833.0],
-        [1394281.0, -1377241.0, -422273.0],
+        [1436608.0, -1335757.0, -417886.0],
+        [1439168.0, -1333197.0, -415326.0],
     ),
     (
-        [950298.0, 1661015.0, 577201.0],
-        [952858.0, 1663575.0, 579761.0],
+        [-65143.0, -1706340.0, 1063862.0],
+        [-62583.0, -1703780.0, 1066422.0],
     ),
     (
-        [-295641.0, 1419280.0, 1404511.0],
-        [-293081.0, 1421840.0, 1407071.0],
+        [-1052985.0, 1635778.0, -475592.0],
+        [-1050425.0, 1638338.0, -473032.0],
     ),
     (
-        [1363266.0, -782414.0, -1240151.0],
-        [1365826.0, -779854.0, -1237591.0],
+        [1340765.0, -288094.0, -1479469.0],
+        [1343325.0, -285534.0, -1476909.0],
     ),
     (
-        [1748436.0, -86182.0, -973003.0],
-        [1750996.0, -83622.0, -970443.0],
+        [1697287.0, -10162.0, -1062367.0],
+        [1699847.0, -7602.0, -1059807.0],
     ),
     (
-        [1791774.0, 816779.0, 370266.0],
-        [1794334.0, 819339.0, 372826.0],
+        [-1594943.0, 415585.0, 1138232.0],
+        [-1592383.0, 418145.0, 1140792.0],
     ),
 ];
 
@@ -782,12 +795,12 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// them (the lattice, the Biome's chances, the slope, the water), the dice that grow them and the
 /// floats under all of it, before they are in any brick.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (574, 0x39f04284c3521ad6),
-    (122, 0xc8a1210983ff32b5),
-    (5, 0x3e9dd8bc2338d812),
-    (119, 0x455f2ac8c2d63e6e),
-    (60, 0x0e360c7c049a46ce),
-    (530, 0xc2fc0315e63f876e),
+    (572, 0xf9ee361929b0a6d6),
+    (542, 0x9c2d064e1cda0e5d),
+    (276, 0xfed7ff1863b08ed6),
+    (150, 0x522755ee6742f05d),
+    (538, 0x267d941effcee096),
+    (512, 0x15f016ce6f7208f8),
 ];
 
 #[test]
@@ -819,30 +832,30 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [174234, -172370, -52817], 512, 0xff8da70fdb1a7c52),
-    (2, [43558, -43093, -13205], 512, 0xbde0b42e6e7d4ce7),
-    (4, [10889, -10774, -3302], 121, 0x3eacd91ea385f853),
-    (7, [1361, -1347, -413], 97, 0xc2558a8ab95774cb),
-    (0, [118867, 207941, 72165], 512, 0xdc065022abbe641d),
-    (2, [29716, 51985, 18041], 509, 0x6b6d37854013edcf),
-    (4, [7429, 12996, 4510], 269, 0x1479488ebd550ea5),
-    (7, [928, 1624, 563], 95, 0xce4002d4bfd5f698),
-    (0, [-36787, 177538, 175798], 512, 0x37779a8c894ea555),
-    (2, [-9197, 44384, 43949], 512, 0x166a558ac06208c2),
-    (4, [-2300, 11096, 10987], 78, 0xc7f6f89b9118b339),
-    (7, [-288, 1387, 1373], 0, 0x6ab05ef9aa8b9b25),
-    (0, [170606, -97761, -154896], 512, 0x07545f71e0e31525),
-    (2, [42651, -24441, -38724], 512, 0x07545f71e0e31525),
-    (4, [10662, -6111, -9681], 498, 0x5d4871645408878c),
-    (7, [1332, -764, -1211], 106, 0xbc1251ea1be2de4e),
-    (0, [218698, -10510, -121584], 512, 0xe6dca3326c5b1525),
-    (2, [54674, -2628, -30396], 512, 0x9c8cf25e85cce766),
-    (4, [13668, -657, -7599], 476, 0xe2d17bb9c801f772),
-    (7, [1708, -83, -950], 24, 0xacfc1a43e6c7defb),
-    (0, [224197, 102251, 46430], 512, 0x363f5865e19eb525),
-    (2, [56049, 25562, 11607], 512, 0xe7a701c2f1288215),
-    (4, [14012, 6390, 2901], 508, 0x5a3644f0ddc1fef8),
-    (7, [1751, 798, 362], 108, 0xa406230866c66730),
+    (0, [179716, -166983, -52104], 512, 0xa580e30854177852),
+    (2, [44929, -41746, -13026], 511, 0x9969fdec5ce96a19),
+    (4, [11232, -10437, -3257], 204, 0x0e6a21e8bc563f0d),
+    (7, [1404, -1305, -408], 17, 0xa3bbbb6ef4a05377),
+    (0, [-7952, -213124, 133259], 512, 0x363f5865e19eb525),
+    (2, [-1988, -53281, 33314], 512, 0x363f5865e19eb525),
+    (4, [-497, -13321, 8328], 118, 0x0d9a3675fedfbcad),
+    (7, [-63, -1666, 1041], 2, 0xb66f0007a289ee03),
+    (0, [-131491, 204763, -59146], 512, 0x363f5865e19eb525),
+    (2, [-32873, 51190, -14787], 512, 0x363f5865e19eb525),
+    (4, [-8219, 12797, -3697], 251, 0x5e02930ff1128497),
+    (7, [-1028, 1599, -463], 92, 0xec3db6de3a44cbef),
+    (0, [167709, -35765, -184903], 512, 0x07545f71e0e31525),
+    (2, [41927, -8942, -46226], 512, 0x07545f71e0e31525),
+    (4, [10481, -2236, -11557], 405, 0x6ea003bed3714ab3),
+    (7, [1310, -280, -1445], 133, 0xefbe4ac26f0c7261),
+    (0, [212441, -1222, -132550], 512, 0x363f5865e19eb525),
+    (2, [53110, -306, -33138], 512, 0x363f5865e19eb525),
+    (4, [13277, -77, -8285], 506, 0x9513db1063938e1e),
+    (7, [1659, -10, -1036], 136, 0x59b616283fa6d299),
+    (0, [-199171, 52256, 142512], 512, 0x0119824827df05c5),
+    (2, [-49793, 13064, 35628], 512, 0xa4252a58a509a752),
+    (4, [-12449, 3266, 8907], 512, 0x1a3f2382342a47d7),
+    (7, [-1557, 408, 1113], 33, 0x5baa496c8921121a),
 ];
 
 #[test]
@@ -913,6 +926,44 @@ fn print_plant_goldens() {
     println!("PLANTS_GOLDEN {hashes:?}");
 }
 
+/// Finds the plant-rich ground of a Biome for [`PLANT_BOXES`] (#417: a box that holds a handful of
+/// Plants pins little): of about 300 texels of the Biome spread over the map, the box of the
+/// size the goldens use round the ground with the most Plants, printed as a `PLANT_BOXES` row.
+#[test]
+#[ignore = "prints the plant-rich boxes of some Biomes"]
+fn print_plant_rich_boxes() {
+    let planet = planet();
+    let map = planet.map();
+    for name in ["Cold steppe", "Jungle", "Savanna", "Temperate forest"] {
+        let id = planet_gen::biomes::table().find(name).expect(name);
+        let mut texels = Vec::new();
+        for face in 0..6 {
+            for j in 0..map.size() {
+                for i in 0..map.size() {
+                    let t = map.texel(face, i, j);
+                    if t.biome == id && t.elevation > 8 {
+                        texels.push(map.texel_direction(face, i, j));
+                    }
+                }
+            }
+        }
+        let step = (texels.len() / 300).max(1);
+        let mut best = (0, [0.0; 3], [0.0; 3]);
+        for up in texels.into_iter().step_by(step) {
+            let at = up.map(|u| (u * (planet.sea_radius() + planet.ground_height(up))).round());
+            let (low, high) = (at.map(|c| c - 1280.0), at.map(|c| c + 1280.0));
+            let n = planet.plant_sites(low, high).len();
+            if n > best.0 {
+                best = (n, low, high);
+            }
+        }
+        println!(
+            "{name}: {} plants\n    ({:?}, {:?}),",
+            best.0, best.1, best.2
+        );
+    }
+}
+
 /// Boxes of Voxels from the centre, (low, high), whose ground cover (#273) [`COVER_GOLDEN`] hashes
 /// bit for bit, clump by clump: the six of [`PLANT_BOXES`] (a temperate forest, two cold steppes,
 /// a jungle and two savannas) and, found by `print_cover_goldens`, a meadow and a lush valley.
@@ -928,26 +979,26 @@ const COVER_BOXES: [([f64; 3], [f64; 3]); 8] = [
 ];
 
 const MEADOW_BOX: ([f64; 3], [f64; 3]) = (
-    [1420967.0, -1408743.0, -152470.0],
-    [1423527.0, -1406183.0, -149910.0],
+    [-1408052.0, -1194683.0, 779982.0],
+    [-1405492.0, -1192123.0, 782542.0],
 );
 const LUSH_BOX: ([f64; 3], [f64; 3]) = (
-    [1542847.0, -1221486.0, -362714.0],
-    [1545407.0, -1218926.0, -360154.0],
+    [1639396.0, 909884.0, 695186.0],
+    [1641956.0, 912444.0, 697746.0],
 );
 
 /// The hash of the clumps in each of the boxes above, and how many there are: the rules that place
 /// them (the lattice, the Biome's cover, the slope and the ground's own surface), the dice that
 /// grow them and the floats under all of it, before they are in any brick.
 const COVER_GOLDEN: [(usize, u64); 8] = [
-    (2179, 0xca201fa2d2436600),
-    (65, 0x2bdbfd46f69a71fd),
-    (1109, 0x657a076a6a48c721),
-    (2061, 0x60f2a11dfcb62f98),
-    (2132, 0x0133d07b22ca1f0d),
-    (2183, 0x7f0b0e7f7a250621),
-    (2348, 0x2052c4be8cdf7181),
-    (2237, 0xa32a35dcb19cd242),
+    (1932, 0xcd24cdddf0143f56),
+    (1494, 0x4aebd0a456b76bb8),
+    (1206, 0xffaac389d8cb5572),
+    (2562, 0xbd0db340a283a700),
+    (2166, 0xd84cb2c36fa670d7),
+    (2042, 0xa3e8f8a300c854b1),
+    (2159, 0x579d4cd4bd722256),
+    (1901, 0xd8dcfa38393e34d8),
 ];
 
 #[test]
@@ -978,30 +1029,30 @@ fn is_cover(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are the cover's Materials, hash).
 #[rustfmt::skip]
 const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [174032, -172419, -52939], 15, 0xec5ee470283d3e75),
-    (1, [87016, -86210, -26470], 3, 0x9cf8f19314006f70),
-    (2, [43508, -43105, -13235], 9, 0x1188dcb08466c757),
-    (0, [118888, 207875, 72166], 13, 0x2f91079dcd091bfe),
-    (1, [59444, 103937, 36083], 3, 0x4b92a4fce37c5828),
-    (2, [29722, 51968, 18041], 2, 0x17d0b0d7795eba12),
-    (0, [-36788, 177588, 175680], 25, 0xb59560ff02d4a328),
-    (1, [-18394, 88794, 87840], 5, 0xe24896d6c0d710be),
-    (2, [-9197, 44397, 43920], 1, 0x8ac7f42297a72682),
-    (0, [170567, -97727, -154861], 24, 0x23fa951b9fb0c0cc),
-    (1, [85283, -48864, -77431], 14, 0xcdcc1f67747dd7f4),
-    (2, [42641, -24432, -38716], 12, 0xa4a66e6093e3e556),
-    (0, [218701, -10469, -121485], 35, 0x11af50192c5adc9c),
-    (1, [109350, -5235, -60743], 10, 0x6d8dae95c64daf13),
-    (2, [54675, -2618, -30372], 3, 0x5a735d206bd4a392),
-    (0, [224138, 102251, 46439], 13, 0x3408c9170cad07a8),
-    (1, [112069, 51125, 23219], 7, 0x6df44f6ca3e85c88),
-    (2, [56034, 25562, 11609], 0, 0xa459b86467ea8549),
-    (0, [177796, -175920, -18906], 42, 0xd441490aae12f869),
-    (1, [88898, -87960, -9453], 14, 0xad8a1826a1fd0645),
-    (2, [44449, -43980, -4727], 4, 0x36f0ac745d873cd9),
-    (0, [193022, -152522, -45172], 10, 0x80f04ad9a79dabd5),
-    (1, [96511, -76261, -22586], 4, 0x59efad26364c5f16),
-    (2, [48255, -38131, -11293], 1, 0x5395e36aa0928b60),
+    (0, [179699, -166912, -52092], 3, 0x4db8f938a1d87b61),
+    (1, [89849, -83456, -26046], 2, 0xc27fc74648d565e2),
+    (2, [44924, -41728, -13023], 1, 0xff3a94237b7bb5cd),
+    (0, [-8000, -213132, 133142], 61, 0x2f523239c712a314),
+    (1, [-4000, -106566, 66571], 12, 0xbd40023bca21735c),
+    (2, [-2000, -53283, 33285], 5, 0x23a250dfba1ec699),
+    (0, [-131596, 204585, -59293], 24, 0x731655a29f663633),
+    (1, [-65798, 102292, -29647], 6, 0xb603c14e7da09eb7),
+    (2, [-32899, 51146, -14824], 2, 0x29334b173c794942),
+    (0, [167747, -36011, -184754], 0, 0x1aeb4595b7ece645),
+    (1, [83873, -18006, -92377], 0, 0xa2e915e12b429768),
+    (2, [41936, -9003, -46189], 0, 0xe17302d7bc780f12),
+    (0, [212345, -1169, -132629], 14, 0x8d2d8ff8c2e648b3),
+    (1, [106172, -585, -66315], 1, 0x612428ca9a006b12),
+    (2, [53086, -293, -33158], 0, 0x4ec9b19a656e7e81),
+    (0, [-199174, 52233, 142435], 14, 0x8ef622e666378949),
+    (1, [-99587, 26116, 71217], 11, 0xc55074fbd9630439),
+    (2, [-49794, 13058, 35608], 2, 0xb95f28c947dce287),
+    (0, [-175786, -149252, 97649], 8, 0x1ba581f281246aad),
+    (1, [-87893, -74626, 48824], 1, 0x9df2a871a179f3bf),
+    (2, [-43947, -37313, 24412], 1, 0x921a1166e5243e42),
+    (0, [205003, 114019, 87045], 0, 0xd4f0338f078c90e1),
+    (1, [102501, 57009, 43522], 0, 0xbdee4573e1f7e467),
+    (2, [51250, 28504, 21761], 2, 0x1ae4738cf07303ef),
 ];
 
 #[test]

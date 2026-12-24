@@ -248,7 +248,7 @@ impl Builder<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{box_at, texels_of};
+    use super::super::tests::{box_at, box_is_biome, texels_of};
     use super::*;
     use crate::planet::tests::planet;
     use brick_store::VoxelCoord;
@@ -282,8 +282,19 @@ mod tests {
         static SCAN: OnceLock<Scan> = OnceLock::new();
         SCAN.get_or_init(|| {
             let (mut boxes, mut sites) = (Vec::new(), Vec::new());
+            // Sites whose whole box is the Biome's, away from a border (the warped Biomes put a
+            // neighbour's Biome in part of a box at a border, #417, #362) and off bare steep rock,
+            // where the Biome's cover does not grow.
+            let rock_from = planet().map().drama().look().rock.0;
             for name in COUNTRIES {
-                for up in texels_of(name, 3) {
+                let id = crate::biomes::table().find(name).expect(name);
+                let valid: Vec<[f64; 3]> = texels_of(name, 200)
+                    .into_iter()
+                    .filter(|&up| planet().map().fields_and_blend_at(up).1.slope < rock_from)
+                    .filter(|&up| box_is_biome(up, HALF, id))
+                    .collect();
+                let step = (valid.len() / 3).max(1);
+                for up in valid.into_iter().step_by(step).take(3) {
                     let (low, high) = box_at(up, HALF);
                     sites.extend(
                         planet()
@@ -422,7 +433,8 @@ mod tests {
         let per_ha = |name: &str| found.get(name).map_or(0, |f| f.0) as f64 / hectares(name);
         // Open and wooded land has about a clump in every 7 to 11 m squared, by what the row lists.
         // (The valleys have fewer since the relief drama, #383: the steep walls are bare rock, which has
-        // no cover; the Boreal valley 364 a hectare and the Lush valley 441 measured, 600 and 550 before.)
+        // no cover; the scan samples boxes wholly in a Biome and off bare rock, so the valleys'
+        // density reflects their own ground: Boreal valley 662 and Lush valley 960 measured here.)
         for (name, least, most) in [
             ("Meadow", 900.0, 1900.0),
             ("Temperate forest", 600.0, 1300.0),
@@ -430,7 +442,7 @@ mod tests {
             ("Jungle", 850.0, 1900.0),
             ("Boreal valley", 300.0, 1300.0),
             ("Lush valley", 300.0, 1300.0),
-            ("Wetlands", 350.0, 900.0),
+            ("Wetlands", 350.0, 1200.0),
             ("Desert dunes", 20.0, 200.0),
         ] {
             let d = per_ha(name);

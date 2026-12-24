@@ -1508,6 +1508,18 @@ impl Scene {
         }
     }
 
+    /// The level of the brick that stands for the Voxel of level 0 at `voxel`, drawn or air: where
+    /// [`Scene::level_at`] is `None`, the level of an air brick that is there in place of the
+    /// bricks under it (a stand-in that is empty, as the Plants' levels end at the 8th).
+    pub fn whole_level_at(&self, voxel: [i32; 3]) -> Option<usize> {
+        let rings = self.rings.as_ref()?;
+        (0..self.levels.len()).find(|&level| {
+            rings
+                .selection
+                .is_whole(level, BrickCoord(voxel.map(|v| v >> (level + 3))))
+        })
+    }
+
     /// Whether a scene of rings splits the brick at `coord` of `level` into the eight bricks
     /// under it (see [`Selection::splits`]), so that they are in use.
     pub fn splits(&self, level: usize, coord: BrickCoord) -> bool {
