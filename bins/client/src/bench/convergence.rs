@@ -1277,10 +1277,10 @@ mod tests {
     /// settled over 32 frames and Reference at 8 samples (at the target's traced 320x180 size),
     /// written as `<name>-primary.png` and `<name>-reference.png` under `CONVERGENCE_TEST_VIEW_OUT`
     /// (default the system temp directory's `bhayanak-399-views`).
-    /// Run by hand on lavapipe (needs the 320 km map; the map cache makes it much faster):
+    /// Run by hand on lavapipe (needs the home map; the map cache makes it much faster):
     /// `cargo test -p client --bin client -- --ignored the_three_full_planet_views_can_be_drawn_alone`.
     #[test]
-    #[ignore = "draws the 320 km Planet's three full-planet views; by hand for local pictures"]
+    #[ignore = "draws the home Planet's three full-planet views; by hand for local pictures"]
     fn the_three_full_planet_views_can_be_drawn_alone() {
         let out = std::env::var_os("CONVERGENCE_TEST_VIEW_OUT")
             .map(std::path::PathBuf::from)

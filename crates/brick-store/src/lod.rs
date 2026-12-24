@@ -81,6 +81,13 @@ pub trait BrickSource: Debug + Send + Sync {
         None
     }
 
+    /// Gives back to the operating system what the source holds only to read again, such as the
+    /// pages of a mapped file, where it holds more of it than the machine's budget for it: what the
+    /// source answers is unchanged. The loader calls it between its jobs, so that a small machine
+    /// does not keep a whole world map resident (#417). The default holds none; a source that wraps
+    /// another passes the call on.
+    fn trim_pages(&self) {}
+
     /// The part of the Guard that lies under `cell`, a brick of level `top`, for a source that
     /// makes it a cell at a time (#220): `(level, coordinate, brick, solid_below)` of each brick
     /// of the levels `first` to `top` under it that is held, as [`crate::BrickStore::hold`] takes

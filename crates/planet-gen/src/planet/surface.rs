@@ -2,28 +2,31 @@
 //! which Biome a point takes where the Biomes meet, and the Material at a depth below the ground
 //! there.
 //!
-//! **The blend.** A point's ground is of the Biomes of the four texels whose centres surround it
-//! ([`Blend`]), each weighed by the bilinear weight that the elevation has of its texel less
+//! **The blend.** A point's ground is of the Biomes of the four texels whose centres surround the
+//! place the shared map warp moves it to ([`Blend`], #417), each weighed by the bilinear weight
+//! that the elevation has of its texel less
 //! [`BLEND_FLOOR`](crate::world_map::BLEND_FLOOR) (and then scaled to sum to 1). So the weights
-//! are continuous across the map, and a texel's centre, and the fifth of the cell about it, is
+//! are continuous across the map, and a texel's centre, and the tenth of the cell about it, is
 //! wholly its own Biome: the Biomes mix in a band across the cell and not over all of it (at most
-//! 60% of a texel, 147 m of 245, between two centres). That is what lets the bounds decide the
-//! bricks that are not in the band: a ring of bricks at a texel's centre costs what it did
-//! before the blend, and a brick in the band is worked out Voxel by Voxel (`gen_cost`'s border
-//! set). The Landform settings blend with them already: the detail's `rough` is the Biome's
-//! roughness baked into the texel and interpolated like the elevation, so the Relief has no
-//! step at a border (`the_relief_has_no_step_at_a_border`).
+//! 80% of a texel, 196 m of the 245 m test map, 30 m of 38 m at 100 km; the floor was a fifth
+//! until #362). That is what lets the bounds decide the bricks that are not in the band: a ring
+//! of bricks at a texel's centre costs what it did before the blend, and a brick in the band is
+//! worked out Voxel by Voxel (`gen_cost`'s border set). The Landform settings blend with them
+//! already: the detail's `rough` is the Biome's roughness baked into the texel and interpolated
+//! like the elevation, so the Relief has no step at a border
+//! (`the_relief_has_no_step_at_a_border`).
 //!
 //! A point's **column** takes one of the weighed Biomes, chosen by a smooth noise of the point's
 //! place ([`Column::biome`]) against the cumulative weights: the share of a Biome among the
 //! columns of a place is its weight, and the border is patches and tongues within the band (the
-//! noise's cells are 205 m, 51 m and 13 m), where the prototype's was a straight line along the
-//! texels' edges. The noise is of the place and not of the depth, so a column keeps its Biome
-//! from the surface to the deep rock, and the strata, their Materials and their depths, are its
-//! Biome's own: the depths do not blend across the band (`docs/terrain.md`, "Built in #294":
-//! blending them costs the border's bricks their shortcuts). A coarse Voxel samples the same noise at the point it stands for, the
-//! cells narrower than a few Voxels left out, so that a coarse border is the line where the
-//! weights are even.
+//! noise's cells are 819 m, 410 m, 51 m and 13 m), where the prototype's was a straight line
+//! along the texels' edges. The noise is of the place and not of the depth, so a column keeps
+//! its Biome from the surface to the deep rock, and the strata, their Materials and their depths,
+//! are its Biome's own: the depths do not blend across the band (`docs/terrain.md`, "Built in
+//! #294": blending them costs the border's bricks their shortcuts). A coarse Voxel samples the
+//! same noise at the point it stands for, the cells narrower than a few Voxels left out; the two
+//! coarse octaves are kept at level 11, so a coarse border is a band of both Biomes and not only
+//! the line where the weights are even.
 //!
 //! **The ground of a column** is its Biome's layers (the surface Material, a subsoil of the
 //! row's depth, its strata bands, then the bedrock to [`STRATA_DEPTH`], deep rock below), and
@@ -48,9 +51,9 @@ use brick_store::{Material, VOXELS_PER_METRE};
 
 use crate::biomes::{self, BiomeId, SNOW_DEPTH, SNOWLINE_METRES};
 use crate::detail::Cache;
-use crate::distance;
 use crate::rivers;
 use crate::value_noise;
+use crate::world_map::warp::noise_range;
 use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT};
 
 use super::{DEEP_ROCK, SNOW, STRATA_DEPTH};
@@ -176,8 +179,9 @@ pub(super) fn one_layer_in(cover: Cover, shallow: f64, deep: f64) -> Option<Mate
     found
 }
 
-/// The octaves of the mixing noise: (cell in lattice points, weight).
-const MIX: [(i32, f64); 3] = [(2048, 0.5), (512, 0.3), (128, 0.2)];
+/// The octaves of the mixing noise: (cell in lattice points, weight). The two coarse octaves
+/// are kept at the far ground's level 11, so the band across a border is there too (#362).
+const MIX: [(i32, f64); 4] = [(8192, 0.45), (4096, 0.35), (512, 0.12), (128, 0.08)];
 /// The octaves of the patches of the reef and of the steep ground.
 const PATCHES: [(i32, f64); 2] = [(256, 0.65), (64, 0.35)];
 /// How much the noise is stretched about its middle: a sum of value noises sits near its middle.
@@ -222,7 +226,7 @@ impl Mixer {
         kept: &mut [Option<crate::Corners>],
     ) -> f64 {
         let scale = self.sea / radius;
-        let at = point.map(|c| (c * scale).round() as i32);
+        let at = point.map(|c| crate::round_i32(c * scale));
         let mut total = 0.0;
         for (k, (&(cell, weight), kept)) in octaves.iter().zip(kept).enumerate() {
             if f64::from(cell) * VOXELS_PER_POINT >= 4.0 * size {
@@ -247,72 +251,13 @@ impl Mixer {
         corners: &[[f64; 3]; 8],
         size: f64,
     ) -> (f64, f64) {
-        // The box of lattice points: each corner's, and a margin for the points between them
-        // (the projection to sea level bends the box's edges by about its width squared over its
-        // radius) and for the rounding.
-        let diameter = corners
-            .iter()
-            .map(|c| distance(std::array::from_fn(|a| c[a] - corners[0][a])))
-            .fold(0.0, f64::max);
-        let nearest = (corners
-            .iter()
-            .map(|c| distance(*c))
-            .fold(f64::INFINITY, f64::min)
-            - diameter)
-            .max(1.0);
-        let reach = 2.0 + 2.0 * diameter * diameter / nearest / VOXELS_PER_POINT;
-        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for c in corners {
-            let scale = self.sea / distance(*c);
-            for a in 0..3 {
-                let at = c[a] * scale;
-                low[a] = low[a].min(at);
-                high[a] = high[a].max(at);
-            }
-        }
-        let low = low.map(|v| (v - reach).floor() as i32);
-        let high = high.map(|v| (v + reach).ceil() as i32);
-        let (mut least, mut most) = (0.0, 0.0);
-        for (k, &(cell, weight)) in octaves.iter().enumerate() {
-            if f64::from(cell) * VOXELS_PER_POINT < 4.0 * size {
-                continue;
-            }
-            let salt = self.seed ^ salt ^ (k as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            // The noise is, in each lattice cell, a blend of the cell's corner values by fades
-            // that rise with the point, so over a box in one cell it is least and greatest at
-            // the box's corners; and it is continuous across the cells' faces. So cut the box
-            // at the lattice planes and take the noise at every corner of the pieces.
-            // The box of a brick is a few Voxels wide and the cells are at least 256: at most two
-            // planes cut it. A wider box (not asked for) is bounded by the whole range.
-            let along = |d: usize| {
-                let mut cuts = [low[d]; 4];
-                let mut n = 1;
-                let mut plane = (low[d] >> cell.trailing_zeros() << cell.trailing_zeros()) + cell;
-                while plane < high[d] && n < 3 {
-                    cuts[n] = plane;
-                    n += 1;
-                    plane += cell;
-                }
-                cuts[n] = high[d];
-                (plane >= high[d]).then_some((cuts, n + 1))
-            };
-            let (Some(xs), Some(ys), Some(zs)) = (along(0), along(1), along(2)) else {
-                return (0.0, 1.0);
-            };
-            let (mut a, mut b) = (f64::INFINITY, f64::NEG_INFINITY);
-            let mut kept = None;
-            for &x in &xs.0[..xs.1] {
-                for &y in &ys.0[..ys.1] {
-                    for &z in &zs.0[..zs.1] {
-                        let v = value_noise(salt, [x, y, z], cell, &mut kept);
-                        a = a.min(v);
-                        b = b.max(v);
-                    }
-                }
-            }
-            least += weight * a;
-            most += weight * b;
-        }
+        let (least, most) = noise_range(
+            self.sea,
+            octaves,
+            |k| self.seed ^ salt ^ (k as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+            corners,
+            size,
+        );
         let map = |total: f64| (0.5 + 0.5 * GAIN * total).clamp(0.0, 1.0);
         (map(least), map(most))
     }
@@ -377,7 +322,7 @@ impl<'a> Column<'a> {
             self.point,
             self.radius,
             self.size,
-            &mut self.cache.mix[..3],
+            &mut self.cache.mix[..MIX.len()],
         );
         *self.mixing.insert(m)
     }
@@ -389,7 +334,7 @@ impl<'a> Column<'a> {
             self.point,
             self.radius,
             self.size,
-            &mut self.cache.mix[3..],
+            &mut self.cache.mix[MIX.len()..],
         )
     }
 
@@ -400,8 +345,18 @@ impl<'a> Column<'a> {
             return id;
         }
         let [a, b, c, d] = self.blend.biomes;
+        let positive = self.blend.weights.iter().filter(|&&w| w > 0.0).count();
         let id = if a == b && b == c && c == d {
             a
+        } else if positive <= 1 {
+            // Only one Biome has any weight, so the mixing noise cannot pick another (its sum is
+            // 1, and a noise in [0, 1] is never above it). Skip the noise.
+            self.blend
+                .biomes
+                .into_iter()
+                .zip(self.blend.weights)
+                .find_map(|(id, w)| (w > 0.0).then_some(id))
+                .unwrap_or(d)
         } else {
             let mixing = self.mixing();
             let mut total = 0.0;

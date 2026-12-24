@@ -1015,6 +1015,14 @@ impl Selection {
             .is_some_and(|n| n.state == State::Whole && n.draws)
     }
 
+    /// Whether the brick at `coord` of `level` is held whole, drawn or air (an air brick is
+    /// not drawn, but it stands in for what is under it all the same).
+    pub fn is_whole(&self, level: usize, coord: BrickCoord) -> bool {
+        self.nodes
+            .get(&(level, coord))
+            .is_some_and(|n| n.state == State::Whole)
+    }
+
     /// Whether the brick at `coord` of `level` is split into the bricks under it, which are then
     /// in use: they, and so what is resident under it, are not to be evicted.
     pub fn splits(&self, level: usize, coord: BrickCoord) -> bool {
@@ -4944,19 +4952,86 @@ mod tests {
         use planet_gen::world_map::{NO_LAKE, NO_RECEIVER, WorldMap};
         let planet = Planet::new(WorldMap::for_tests(0xB4A7_A9AC)).with_water_reach(metres);
         let map = planet.map();
-        let texel = (0..6)
-            .flat_map(|f| {
-                (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
-            })
-            .find(|&(f, i, j)| {
-                let t = map.texel(f, i, j);
-                match water {
-                    Water::Lake => t.lake != NO_LAKE && t.elevation >= 0,
-                    Water::River => t.drainage >= 112 && t.receiver != NO_RECEIVER,
-                }
-            })
-            .expect("the test map has the water");
+        // The lake: the first texel with one. The river: the one that drains the most among the
+        // land texels (not on a face's edge, whose neighbours are on another face), the widest
+        // water on the test map, so that the choice does not hang on which thin channel the
+        // erosion happened to cut first.
+        let size = map.size();
+        let all = |f: usize| (0..size).flat_map(move |j| (0..size).map(move |i| (f, i, j)));
+        let texel = match water {
+            Water::Lake => (0..6)
+                .flat_map(all)
+                .find(|&(f, i, j)| {
+                    let t = map.texel(f, i, j);
+                    t.lake != NO_LAKE && t.elevation >= 0
+                })
+                .expect("the test map has the water"),
+            Water::River => (0..6)
+                .flat_map(all)
+                .filter(|&(f, i, j)| {
+                    let t = map.texel(f, i, j);
+                    let inner = |c: u32| (8..size - 8).contains(&c);
+                    inner(i)
+                        && inner(j)
+                        && t.drainage >= 112
+                        && t.receiver != NO_RECEIVER
+                        && t.elevation >= 0
+                })
+                .max_by_key(|&(f, i, j)| {
+                    (map.texel(f, i, j).drainage, std::cmp::Reverse((f, j, i)))
+                })
+                .expect("the test map has the water"),
+        };
         let d = map.texel_direction(texel.0, texel.1, texel.2);
+        // The shared map warp (#417) moves the ground up to 403 m from where the texel is: a
+        // direction near `d`, in steps of 20 m, whose warped place has the water.
+        let wet = |dir: [f64; 3]| {
+            let t = map.warped_texel(dir);
+            match water {
+                Water::Lake => t.lake != NO_LAKE && t.elevation >= 0,
+                Water::River => t.drainage >= 112 && t.receiver != NO_RECEIVER,
+            }
+        };
+        let d = {
+            let helper = if d[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let cross = |a: [f64; 3], b: [f64; 3]| {
+                [
+                    a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0],
+                ]
+            };
+            let norm = |v: [f64; 3]| {
+                let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                v.map(|c| c / n)
+            };
+            let ahead = norm(cross(d, helper));
+            let aside = cross(d, ahead);
+            let step = 20.0 * brick_store::VOXELS_PER_METRE / planet.sea_radius();
+            // The lowest ground of the direction that the warp puts in this texel: the channel's.
+            let mut found: Option<(f64, [f64; 3])> = None;
+            for i in -30i32..=30 {
+                for j in -30i32..=30 {
+                    let dir = norm(std::array::from_fn(|a| {
+                        d[a] + (ahead[a] * f64::from(i) + aside[a] * f64::from(j)) * step
+                    }));
+                    if map.warped_locate(dir) != texel || !wet(dir) {
+                        continue;
+                    }
+                    let ground = planet.ground_height(dir);
+                    if found.is_none_or(|(low, _)| ground < low) {
+                        found = Some((ground, dir));
+                    }
+                }
+            }
+            found
+                .expect("the warped map has the water near its texel")
+                .1
+        };
         let radius = planet.sea_radius() + planet.ground_height(d) + 40.0;
         let camera = d.map(|c| c * radius);
         let mut store = BrickStore::new();

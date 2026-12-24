@@ -1498,6 +1498,8 @@ const STRAY: f64 = 0.08;
 /// rise over a run), and the distance at which the probes are taken, in metres.
 const FLAT: f64 = 0.05;
 const PROBE: f64 = 1.5;
+/// How wide the cells of [`Planet::layer_may_reach_point`] are, in Voxels (51 m).
+const POINT_CELL: f64 = 512.0;
 /// How wide a copse noise's patches are, in Voxels: a power of two, 102 m.
 const COPSE_CELL: i32 = 2048;
 /// A copse's patches are where the noise is above this; elsewhere only lone trees.
@@ -1513,9 +1515,9 @@ impl Planet {
     /// to a texel and a half from its centre, not the nearest texel's only
     /// ([`WorldMap::ground_over`](crate::world_map::WorldMap::ground_over), which reads the texels'
     /// weights). A box over more than three cells, or over two faces, may.
-    fn country(&self, layer: Layer, points: &[[f64; 3]]) -> bool {
+    fn country(&self, layer: Layer, points: &[[f64; 3]], size: f64) -> bool {
         let table = biomes::table();
-        self.map.ground_over(points).is_none_or(|set| {
+        self.map.ground_over_sized(points, size).is_none_or(|set| {
             set.biomes()
                 .iter()
                 .any(|&b| layer_entries(layer, table.get(b)).next().is_some())
@@ -1527,8 +1529,9 @@ impl Planet {
     /// `None` where it is under water or bare rock that steep ground shows.
     #[cfg(test)]
     fn plant_spot(&self, up: [f64; 3]) -> Option<Spot> {
-        let (fields, blend) = self.map.fields_and_blend_at(up);
-        self.plant_spot_with(up, fields, &blend, None, &mut detail::Cache::default())
+        let mut cache = detail::Cache::default();
+        let (fields, blend) = self.map.fields_and_blend_sized(up, 1.0, &mut cache.warp);
+        self.plant_spot_with(up, fields, &blend, None, &mut cache)
     }
 
     /// [`Planet::plant_spot`] with the map's fields and blend at `up` already read, and, if `cube`
@@ -1573,7 +1576,7 @@ impl Planet {
         if top == row.bedrock && row.surface != row.bedrock {
             return None;
         }
-        let moisture = biomes::moisture_share(self.map.sample(up).moisture);
+        let moisture = biomes::moisture_share(self.map.warped_texel(up).moisture);
         Some(Spot {
             up,
             anchor,
@@ -1799,7 +1802,7 @@ impl Planet {
     /// Adds to `found` the blocks from `b0` to `b1` that the ground can be in, found a part of the
     /// box at a time: a part that the ground cannot be in, by the bounds on the ground over the
     /// whole of it, has none, and a part of a few blocks is left to each block's own test
-    /// ([`Planet::block_may_hold`], which these bounds only spare asking).
+    /// ([`Planet::empty_cubes`], which these bounds only spare asking).
     fn mark_blocks(&self, b0: [i32; 3], b1: [i32; 3], found: &mut Vec<[i32; 3]>) {
         let cell = f64::from(SITE_CELL);
         let low = b0.map(|b| f64::from(b * BLOCK) * cell);
@@ -1812,7 +1815,7 @@ impl Planet {
             return;
         }
         if blocks > 1 && near >= self.sea_radius() / 2.0 {
-            let (under, over) = self.ground_range(&Self::box_points(low, high), 1.0);
+            let (under, over) = self.ground_range_loose(&Self::box_points(low, high), 1.0);
             let slack = 2.0;
             if far < self.shape.sea + under - slack
                 || near > self.shape.sea + over + slack
@@ -1841,8 +1844,8 @@ impl Planet {
         self.mark_blocks(second_lo, b1, found);
     }
 
-    /// What is known of the block at `at`, from the cache or made: a block that the ground cannot
-    /// be in, by the bounds that a brick is decided by, has every cube known to be empty.
+    /// What is known of the block at `at`, from the cache or made: the cubes that the ground
+    /// cannot be in, by the bounds that a brick is decided by, are known to be empty.
     fn block_state(&self, sites: &Sites, id: u64, at: [i32; 3]) -> State {
         if let Some(block) = sites.block(id, at) {
             return State {
@@ -1850,37 +1853,52 @@ impl Planet {
                 dirty: false,
             };
         }
-        let none = !self.block_may_hold(at);
+        let none = self.empty_cubes(at);
         let block = Block {
             planet: id,
             at,
-            known: if none { !0 } else { 0 },
-            empty: if none { !0 } else { 0 },
+            known: none,
+            empty: none,
         };
         State { block, dirty: true }
     }
 
-    /// Whether a Plant may be anchored in the block of cubes at `at` (in blocks): the ground over
-    /// it, by the bounds on the Planet's ground (the detail's, the map's and the channels'), is
-    /// within a cube's reach (the slack of a candidate's own test) of the block's radii.
-    fn block_may_hold(&self, at: [i32; 3]) -> bool {
+    /// The cubes of the block at `at` (in blocks) that no Plant can be anchored in, a bit each
+    /// ([`bit_of`]): the ground over the block, by the bounds on the Planet's ground (the
+    /// detail's, the map's and the channels'), is not within reach (the slack of a candidate's own
+    /// test) of the cube's radii.
+    fn empty_cubes(&self, at: [i32; 3]) -> u64 {
         let cell = f64::from(SITE_CELL);
         let low = at.map(|b| f64::from(b * BLOCK) * cell);
         let high = low.map(|c| c + f64::from(BLOCK) * cell);
         let (near, far) = radii_of_box(low, high);
         // Nothing grows at the origin (see `make_trees`), and the bounds are of directions.
         if far < cell * 2.0 {
-            return false;
+            return !0;
         }
         if near < self.sea_radius() / 2.0 {
-            return true;
+            return 0;
         }
         let corners = Self::box_points(low, high);
-        let (under, over) = self.ground_range(&corners, 1.0);
+        let (under, over) = self.ground_range_loose(&corners, 1.0);
         let slack = 2.0;
-        !(far < self.shape.sea + under - slack
-            || near > self.shape.sea + over + slack
-            || self.shape.sea + over + slack < self.shape.sea + LAND_MIN)
+        let outside = |near: f64, far: f64| {
+            far < self.shape.sea + under - slack || near > self.shape.sea + over + slack
+        };
+        if outside(near, far) || self.shape.sea + over + slack < self.shape.sea + LAND_MIN {
+            return !0;
+        }
+        // A Plant's anchor is in its own cube, on the ground: a cube off the ground's range has none.
+        let mut empty = 0;
+        for i in 0..64i32 {
+            let cube = [i % BLOCK, i / BLOCK % BLOCK, i / (BLOCK * BLOCK)];
+            let l: [f64; 3] = std::array::from_fn(|a| low[a] + f64::from(cube[a]) * cell);
+            let (near, far) = radii_of_box(l, l.map(|c| c + cell));
+            if outside(near, far) {
+                empty |= 1u64 << i;
+            }
+        }
+        empty
     }
 
     /// Makes the Plants anchored in the cube: nothing in it depends on the order it is asked in,
@@ -1943,7 +1961,8 @@ impl Planet {
         if rank.is_some_and(|rank| rank >= self.cover_density) {
             return None;
         }
-        let fields = self.map.fields_at(up);
+        let moved = self.map.warped_direction(up, 1.0, &mut cache.warp);
+        let fields = self.map.fields_at_map(moved);
         let ground = self.shape.sea + fields.elevation;
         let slack = f64::from(DETAIL_REACH) + 2.0;
         if far < ground - slack
@@ -1958,10 +1977,13 @@ impl Planet {
         // the detail. A cube that the ground cannot be in is left out here, before its height is
         // worked out (the dearest part of a candidate).
         let window = |(down, above): (f64, f64), cache: &mut detail::Cache| {
-            let (under, over) = match cache
-                .near(&self.map, up, 1.0)
-                .map(|near| near.bounds(&[up], (fields.elevation, fields.elevation), (down, above)))
-            {
+            let (under, over) = match cache.near(&self.map, up, 1.0).map(|near| {
+                near.bounds_moved(
+                    &[moved],
+                    (fields.elevation, fields.elevation),
+                    (down, above),
+                )
+            }) {
                 Some(b) if b.reached => (b.low, b.high),
                 _ => (fields.elevation + down, fields.elevation + above),
             };
@@ -1971,7 +1993,7 @@ impl Planet {
         if far < under || near > over || over < self.shape.sea + LAND_MIN {
             return None;
         }
-        let (fields, blend) = self.map.fields_and_blend_at(up);
+        let (fields, blend) = self.map.fields_and_blend_on_map(moved);
         let table = biomes::table();
         let most = blend
             .biomes
@@ -1989,7 +2011,8 @@ impl Planet {
         // Closer still: the coarse octaves of the detail as they are at `up`, and only the fine
         // ones as their bounds, a few metres, before the whole height is worked out.
         let (under, over) = window(
-            self.detail.height_bounds_near(up, 1.0, fields, cache),
+            self.detail
+                .height_bounds_near(up, 1.0, fields, &self.map, cache),
             cache,
         );
         if far < under || near > over || over < self.shape.sea + LAND_MIN {
@@ -2140,15 +2163,50 @@ impl Planet {
     /// most that a Plant is high, is over a country that has Plants (`plant_country`).
     #[cfg(test)]
     fn plants_may_reach(&self, low: [f64; 3], high: [f64; 3]) -> bool {
-        self.layer_may_reach(Layer::Trees, low, high)
+        self.layer_may_reach(Layer::Trees, low, high, 1.0)
     }
 
     /// [`Planet::plants_may_reach`] for the Plants of a `layer`: the box widened by the layer's
     /// own reach, over a country that has any.
-    fn layer_may_reach(&self, layer: Layer, low: [f64; 3], high: [f64; 3]) -> bool {
+    fn layer_may_reach(&self, layer: Layer, low: [f64; 3], high: [f64; 3], size: f64) -> bool {
         let up = layer.reach().up;
         let (wide_low, wide_high) = (low.map(|c| c - up), high.map(|c| c + up));
-        self.country(layer, &Self::box_points(wide_low, wide_high))
+        self.country(layer, &Self::box_points(wide_low, wide_high), size)
+    }
+
+    /// [`Planet::layer_may_reach`] for one point, answered for the cell of [`POINT_CELL`] Voxels
+    /// that the point is in: a superset of what the point alone reaches, so a `false` is as sure
+    /// and a `true` only sends the caller to look for a Plant that is not there (the answer of
+    /// [`Planet::plant_in`] is the same). A Voxel's own ask is dear (the shared warp's range over
+    /// a box of tens of metres) and its neighbours' are the same, so this thread keeps the last
+    /// few cells' answers.
+    fn layer_may_reach_point(&self, layer: Layer, point: [f64; 3], size: f64) -> bool {
+        const KEPT: usize = 32;
+        type Key = (u64, bool, u64, [i64; 3]);
+        thread_local! {
+            static MEMO: std::cell::RefCell<(Vec<(Key, bool)>, usize)> =
+                const { std::cell::RefCell::new((Vec::new(), 0)) };
+        }
+        let cell = point.map(|c| (c / POINT_CELL).floor() as i64);
+        let key = (self.map.uid(), layer == Layer::Trees, size.to_bits(), cell);
+        if let Some(hit) = MEMO.with(|m| m.borrow().0.iter().find(|(k, _)| *k == key).map(|e| e.1))
+        {
+            return hit;
+        }
+        let low = cell.map(|c| c as f64 * POINT_CELL);
+        let high = low.map(|c| c + POINT_CELL);
+        let reaches = self.layer_may_reach(layer, low, high, size);
+        MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.0.len() < KEPT {
+                m.0.push((key, reaches));
+            } else {
+                let at = m.1 % KEPT;
+                m.0[at] = (key, reaches);
+                m.1 += 1;
+            }
+        });
+        reaches
     }
 
     /// The last level with the shapes of a `layer`'s Plants on this Planet.
@@ -2238,7 +2296,7 @@ impl Planet {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
-        if !self.layer_may_reach(layer, low, high) {
+        if !self.layer_may_reach(layer, low, high, size) {
             return 0.0;
         }
         let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
@@ -2309,10 +2367,11 @@ impl Planet {
         if near >= f64::from(self.shape.max) || far < f64::from(self.shape.interior) {
             return;
         }
-        if !self.layer_may_reach(layer, low, high) {
+        let size = samples.size;
+        // Plants only fill air. A brick of two strata is mixed, so it is asked, and has none.
+        if brick.solid_mask() == [u64::MAX; 8] {
             return;
         }
-        let size = samples.size;
         let (reach_low, reach_high) = (low.map(|c| c - size), high.map(|c| c + size));
         let cubes = self.plants_reaching(layer, level, low, high);
         let near: Vec<&Tree> = cubes
@@ -2320,11 +2379,24 @@ impl Planet {
             .flat_map(|cube| cube.iter())
             .filter(|t| t.reaches(reach_low, reach_high, size))
             .collect();
+        // The country after the Plants: it is a range of the warped map over a box tens of metres
+        // high, dearer than the look-up of kept cubes, and only a brick that a Plant reaches has a
+        // use for it.
+        if near.is_empty() || !self.layer_may_reach(layer, low, high, size) {
+            return;
+        }
+        Self::put_plants(&near, &samples, brick);
+    }
+
+    /// Makes plant of the air Voxels of `brick`, sampled by `samples`, that one of `near` has.
+    fn put_plants(near: &[&Tree], samples: &Samples, brick: &mut Brick) {
+        let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
+        let size = samples.size;
         let mut live = Vec::new();
         let mut claimed = [None; 512];
         let mut occupied = brick.solid_mask();
         let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
-        for &tree in &near {
+        for &tree in near {
             tree.shapes_in(low, high, size, &mut live);
             if live.is_empty() {
                 continue;
@@ -2373,7 +2445,7 @@ impl Planet {
             for (at, claim) in claimed.iter().enumerate() {
                 let Some(claim) = *claim else { continue };
                 let local = [(at & 7) as u8, (at >> 3 & 7) as u8, (at >> 6) as u8];
-                let covered = |above| covered_by_other(&near, tree, above, size);
+                let covered = |above| covered_by_other(near, tree, above, size);
                 let material = tree.with_snow(&live, samples.at(local), size, claim, &covered);
                 add_mask(&mut masks, at, material);
                 occupied[at / 64] |= 1 << (at % 64);
@@ -2404,7 +2476,7 @@ impl Planet {
         if !self.plants || !(1.0..=f64::from(1u32 << self.layer_levels(layer))).contains(&size) {
             return None;
         }
-        if !self.layer_may_reach(layer, point, point) {
+        if !self.layer_may_reach_point(layer, point, size) {
             return None;
         }
         let (box_low, box_high) = Self::plant_box(layer, point, point, size);
@@ -2455,7 +2527,9 @@ impl Planet {
         if !self.plants || size <= f64::from(1u32 << self.plant_levels) {
             return None;
         }
-        let (_, blend) = self.map.fields_and_blend_at(point);
+        let (_, blend) = self
+            .map
+            .fields_and_blend_sized(point, size, &mut cache.warp);
         let mut column = Column::new(
             &blend,
             &self.mixer,
@@ -2549,17 +2623,41 @@ pub(super) mod tests {
     pub(in crate::planet) fn texels_of(name: &str, n: usize) -> Vec<[f64; 3]> {
         let map = planet().map();
         let id = biomes::table().find(name).expect(name);
-        let mut found = Vec::new();
-        for face in 0..6 {
-            for j in 0..map.size() {
-                for i in 0..map.size() {
-                    let t = map.texel(face, i, j);
-                    if t.biome == id && t.elevation > 8 {
-                        found.push(map.texel_direction(face, i, j));
-                    }
-                }
-            }
-        }
+        let land: Vec<(usize, u32, u32)> = (0..6)
+            .flat_map(|f| {
+                (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
+            })
+            .filter(|&(f, i, j)| {
+                let t = map.texel(f, i, j);
+                t.biome == id && t.elevation > 8
+            })
+            .collect();
+        // Texels whose Biome holds for some texels round them: the Biomes of a column are weighed
+        // at a place that the shared warp moves (#417, #362), so a texel at a border is not its
+        // Biome's. As far in as the map has enough of them, and a Biome too narrow for that has
+        // its own.
+        let found: Vec<[f64; 3]> = [3, 2, 1, 0]
+            .into_iter()
+            .map(|reach| {
+                (land.iter())
+                    .filter(|&&(f, i, j)| {
+                        reach == 0 || crate::planet::tests::biome_holds_round(f, i, j, reach)
+                    })
+                    .map(|&(f, i, j)| map.texel_direction(f, i, j))
+                    // And a place whose own column is the Biome's, which in a strip of one texel the
+                    // warp makes of the neighbour's about as often.
+                    .filter(|&d| {
+                        let at = d.map(|c| c * planet().sea_radius());
+                        planet().biome_at(at, 1.0) == id
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .find(|found| found.len() >= 6)
+            .unwrap_or_else(|| {
+                land.iter()
+                    .map(|&(f, i, j)| map.texel_direction(f, i, j))
+                    .collect()
+            });
         let step = (found.len() / n.max(1)).max(1);
         found.into_iter().step_by(step).take(n).collect()
     }
@@ -2569,6 +2667,20 @@ pub(super) mod tests {
         let planet = planet();
         let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
         (at.map(|c| c - half), at.map(|c| c + half))
+    }
+
+    /// Whether the whole box of `half` Voxels round the ground at `up` is in the Biome `id` as
+    /// the warped Biomes see it (#417, #362): the corners and the middle. Tests that measure a
+    /// Biome's own Plants sample sites whose box is away from a border, rather than at a border
+    /// where a neighbour's Biome can win part of the box.
+    pub(in crate::planet) fn box_is_biome(up: [f64; 3], half: f64, id: BiomeId) -> bool {
+        let (low, high) = box_at(up, half);
+        let sample = |x: usize, y: usize, z: usize| {
+            let idx = [x, y, z];
+            [0, 1, 2].map(|a| low[a] + (high[a] - low[a]) * idx[a] as f64 / 2.0)
+        };
+        (0..3)
+            .all(|z| (0..3).all(|y| (0..3).all(|x| planet().biome_at(sample(x, y, z), 1.0) == id)))
     }
 
     /// The Biomes the tests look in: forests, the dry ones with their riparian trees and cacti,
@@ -2720,6 +2832,78 @@ pub(super) mod tests {
                 }
             }
         }
+    }
+
+    /// [`Planet::plant_layer`] in the plain order: the country first, and every brick asked.
+    fn plant_layer_plain(layer: Layer, level: usize, coord: BrickCoord, brick: &mut Brick) {
+        let planet = planet();
+        if level > planet.layer_levels(layer) {
+            return;
+        }
+        let samples = Samples::new(level, coord);
+        let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
+        let (near, far) = samples.radii();
+        if near >= f64::from(planet.shape.max) || far < f64::from(planet.shape.interior) {
+            return;
+        }
+        let size = samples.size;
+        if !planet.layer_may_reach(layer, low, high, size) {
+            return;
+        }
+        let (reach_low, reach_high) = (low.map(|c| c - size), high.map(|c| c + size));
+        let cubes = planet.plants_reaching(layer, level, low, high);
+        let near: Vec<&Tree> = cubes
+            .iter()
+            .flat_map(|cube| cube.iter())
+            .filter(|t| t.reaches(reach_low, reach_high, size))
+            .collect();
+        Planet::put_plants(&near, &samples, brick);
+    }
+
+    #[test]
+    fn a_brick_has_the_plants_it_has_when_its_country_is_asked_first() {
+        let planet = planet();
+        let map = planet.map();
+        // Places spread over the Planet, land, water and coasts, and places with Plants.
+        let step = (map.size() / 5).max(1);
+        let spread = (0..6).flat_map(|f| {
+            (0..map.size()).step_by(step as usize).flat_map(move |j| {
+                (0..map.size())
+                    .step_by(step as usize)
+                    .map(move |i| map.texel_direction(f, i, j))
+            })
+        });
+        let places: Vec<[f64; 3]> = spread
+            .map(|up| {
+                let at = planet.sea_radius() + planet.ground_height(up).max(0.0);
+                up.map(|u| u * at)
+            })
+            .chain(scan().sites.iter().step_by(150).map(|s| s.anchor))
+            .collect();
+        let (mut plants, mut full) = (0, 0);
+        for (n, &place) in places.iter().enumerate() {
+            let up = unit(place).unwrap();
+            let level = n % 5;
+            for height in [-2.0 * M, 0.5 * M, 3.0 * M, 20.0 * M] {
+                let coord = brick_of(plus(place, up, height), level);
+                let terrain = planet.terrain(level, coord);
+                full += usize::from(terrain.solid_mask() == [u64::MAX; 8]);
+                let (mut made, mut plain) = (terrain.clone(), terrain.clone());
+                for layer in [Layer::Trees, Layer::Undergrowth] {
+                    planet.plant_layer(layer, level, coord, &mut made);
+                    plant_layer_plain(layer, level, coord, &mut plain);
+                }
+                assert_eq!(made, plain, "level {level} {coord:?}");
+                let (new, old) = (made.solid_mask(), terrain.solid_mask());
+                plants += (0..8)
+                    .map(|w| (new[w] & !old[w]).count_ones() as usize)
+                    .sum::<usize>();
+            }
+        }
+        assert!(
+            plants > 500 && full > 100,
+            "{plants} Voxels, {full} full bricks"
+        );
     }
 
     #[test]
@@ -3346,10 +3530,19 @@ pub(super) mod tests {
     /// shares are the Biomes' own, for the ground that they grow on.
     fn covers(name: &str, texels: usize, wet: bool) -> Vec<f64> {
         let rock_from = planet().map().drama().look().rock.0;
-        let places: Vec<[f64; 3]> = texels_of(name, 200)
+        let id = biomes::table().find(name).expect(name);
+        let half = if wet { 6.0 * 60.0 } else { 12.0 * 60.0 };
+        // The band by water is a small share of a Biome's ground, so more sites are looked at
+        // for it than for the ground away from water.
+        let places: Vec<[f64; 3]> = texels_of(name, if wet { 3000 } else { 200 })
             .into_iter()
             .filter(|&up| planet().by_water(up) == wet)
-            .filter(|&up| planet().map().fields_and_blend_at(up).1.slope < rock_from)
+            // Away from water, only ground under the slope where the Biome's bedrock begins to
+            // show, where its own Plants grow; in the band by water the band is the subject even
+            // on the steep ground of the dry peaks (its patches of bare rock still give zero
+            // cover, which is filtered below).
+            .filter(|&up| wet || planet().map().fields_and_blend_at(up).1.slope < rock_from)
+            .filter(|&up| box_is_biome(up, half, id))
             .collect();
         let step = (places.len() / (texels + 2)).max(1);
         places
@@ -3728,10 +3921,21 @@ pub(super) mod tests {
                         let p: [f64; 3] = std::array::from_fn(|a| {
                             spawn[a] + ((n / 5usize.pow(a as u32) % 5) as f64 - 2.0) * across
                         });
-                        let row = table.get(map.sample(p).biome);
+                        let row = table.get(planet.biome_at(p, 1.0));
                         entries(row).next().is_some()
                             || layer_entries(Layer::Undergrowth, row).next().is_some()
                     });
+                    // The Biomes of a column are weighed at a place the shared warp moves (#417):
+                    // a Biome with Plants within a few texels may be the region's.
+                    let near = near
+                        || (-3..=3).any(|dj: i32| {
+                            (-3..=3).any(|di: i32| {
+                                let (f, a, b) = map.resolve(face, i as i32 + di, j as i32 + dj);
+                                let row = table.get(map.texel(f, a, b).biome);
+                                entries(row).next().is_some()
+                                    || layer_entries(Layer::Undergrowth, row).next().is_some()
+                            })
+                        });
                     if !near {
                         clear += 1;
                         assert!(

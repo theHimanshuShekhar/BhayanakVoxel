@@ -3,7 +3,7 @@
 //!
 //! `cargo run --release -p planet-gen --example map_build -- [SIZE]`
 //!
-//! SIZE is the texels a face (default 2048, the real Planet). `THREADS=n` builds on `n` threads
+//! SIZE is the texels a face (default 4096, the real Planet). `THREADS=n` builds on `n` threads
 //! (default all), `EROSION=amplify:20` or `EROSION=coarse:17:3` runs the other mode of #291, and
 //! `SAMPLE=ms` prints, every `ms`, the process's CPU use and how many of its threads were busy
 //! (from `/proc/self/task/*/stat`, Linux only), to see which stage keeps the threads busy.
@@ -146,7 +146,7 @@ fn erosion_mode(v: &str) -> ErosionMode {
 fn main() {
     let size: u32 = std::env::args()
         .nth(1)
-        .map_or(2048, |s| s.parse().expect("SIZE"));
+        .map_or(4096, |s| s.parse().expect("SIZE"));
     let threads = std::env::var("THREADS").map_or_else(
         |_| machine::threads(),
         |v| v.parse().expect("THREADS is a number"),

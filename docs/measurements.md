@@ -9,7 +9,7 @@ Unless an entry says otherwise, the figures are from the 16 km Planet at 5 cm Vo
 The entries below are a log and keep what was true when they were written; this section is the present. Where a constant or a test name in an entry has changed since, the entry carries a dated "since" note.
 
 - **The Planet and the Voxel:** 320 km radius (ADR 0008), 5 cm Voxels (`brick_store::VOXELS_PER_METRE` 20, ADR 0007), `d0` 1028.27 Voxels (51 m) at LOD bias 1.0. 18 levels (`render::lod::LEVELS`); the Guard is levels 13 to 17 (`GUARD_FIRST` 13): 274 488 bricks, 44.8 MiB. Residency reaches 1.75× the horizon (`HORIZON_RADIAL`).
-- **The client's sizing constants** (`bins/client/src/main.rs`): `BRICKS_PER_D0_SQUARED` 3.1, `REFS_PER_BRICK` 1.0, `WORDS_PER_BRICK` 39.0, `STREAMED_PER_D0_SQUARED` 19.8, `HEADROOM` 1.25, `BUDGET_OVERFLOW` 0.1, `CLIMB_ROOM` 1.3, used by `room_for`, `expected_words` and `budget_for`. Since #264 the starting bias comes from the machine's memory (`bias_for`: 1.0 from 9 GiB free or more, 1.95 on the 5 GiB low end; refitted to #380's low-end 5455 MiB at 1.5 in #439, with the confound noted in the resource audit), and the tables scale with `d0²`.
+- **The client's sizing constants** (`bins/client/src/main.rs`): `BRICKS_PER_D0_SQUARED` 3.1, `REFS_PER_BRICK` 1.0, `WORDS_PER_BRICK` 39.0, `STREAMED_PER_D0_SQUARED` 20.5 (19.8 until the terrain wave, #417), `HEADROOM` 1.25, `BUDGET_OVERFLOW` 0.1, `CLIMB_ROOM` 1.3, used by `room_for`, `expected_words` and `budget_for`. Since #264 the starting bias comes from the machine's memory (`bias_for`: 1.0 from 9 GiB free or more, 1.95 on the 5 GiB low end; refitted to #380's low-end 5455 MiB at 1.5 in #439, with the confound noted in the resource audit), and the tables scale with `d0²`.
 - **The Edit rate** (`sim`): `VOXELS_PER_SECOND` 64 000 (8 m³ a second), `VOXEL_BURST` 576 000, `WORK_BURST` 2.88 million, `EDIT_WORK_PER_TICK` 5.76 million; Brush radius at most 40 Voxels (2 m), 20 for a Smooth or a Flatten; the frame thread waits at most `EDIT_WAIT` 4 ms for a pack.
 - **Gates** (`bins/client/bench-budgets.toml`): frame time p99 16.7 ms, frame-thread CPU p99 8 ms, scene 512 MiB, holes 0, camera soft-miss frames 0, GI mean 1.5 ms, time to control 2 s, settle after a flight 55 s. The report's schema is 38 (#264).
 - **The 4090 on 2026-11-27** (#251, five gated full-size runs): frame time p99 9.01 to 9.49 ms, frame-thread CPU p99 4.92 to 5.38 ms, GI mean 1.21 to 1.25 ms, 0 camera-miss frames in the 2 m flight. The scene was 464.7 to 466.7 MiB on every path on 2026-11-21 (#226, 46 MiB under the gate). The streaming counts hash is `7933c0c471f096e6` (`bins/client/src/bench/streaming-counts.golden`). The load (#264, 56a26fb against 89273fd): Guard 8.4 s, time to control 1.10 to 1.14 s, fill 120 s, `resident_peak_mib` 8377 to 8850.
@@ -773,3 +773,130 @@ its 780 water entries (of 71 507 bricks sampled by `--stride 32`) costing 0.020 
   low-end gates, and Primary's FLIP (≤ 0.05 hard floor); perf numbers recorded, not gated.
 - The map build on the low-end profile and on the 4090, and the look-dev / showcase sheets at the
   new radius.
+
+## Terrain wave 1: the 4096² map, Provinces, hardness, one shared warp (#417, 2026-12-20)
+
+Dev box (14 threads), release build, seed `0xB4A7_A9AC`, generator 26, stacked on #425 (generator
+25, a 2048² map). Hashes below are the same at all threads and on the low-end profile.
+
+### The map build (`map_build`, 4096 texels a face)
+
+| | all threads (14) | low-end (`BHAYANAK_PROFILE=low-end`, `taskset -c 0-3`, 3 threads) |
+|---|---|---|
+| 100 km: build | 125.7 s (132.3 s in `world_map`) | 328.1 s |
+| 100 km: CPU / peak resident | 1 500.7 s / 3 727 MiB | 962.2 s / 3 477 MiB |
+| 100 km: hash | `0x1a51_8d06_6f99_a2ba` | the same |
+| 200 km: build | 132.7 s | 349.2 s |
+| 200 km: CPU / peak resident | 1 665.1 s / 3 728 MiB | 1 031.8 s / 3 501 MiB |
+| 200 km: hash | `0xa34e_8a50_b9a4_9215` | the same |
+
+The stages at 100 km on all threads (`world_map`): plates 31.8 s, shape 19.0 s, stream 13.6 s,
+erode 28.7 s, lakes 0.9 s, drainage 2.6 s, texels 4.2 s, Spawn 30.5 s, total 132.3 s. On the low-end
+profile: plates 96.4 s, shape 59.3 s, stream 26.4 s, erode 66.8 s, Spawn 58.8 s. **Before (#425,
+2048², 100 km, 14 threads): 19.7 s**, so 4× the texels cost 6.7× the time (the Provinces' warped
+Voronoi and the shared warp are in plates, shape and the Spawn search). The 4090's build time is
+pending (its run).
+
+### Resident map memory (the map from the cache file)
+
+The cache file is 1 610 612 899 bytes (16 bytes a texel, 6 × 4096² texels) and is memory-mapped.
+Measured on a cache hit, 100 km:
+
+| | all threads | low-end |
+|---|---|---|
+| time to load (checks the file) | 1.4 s | 1.8 s |
+| resident after load / peak during it | 41 MiB / 1 576 MiB | 29 MiB / 1 565 MiB |
+| after `Planet::new` (its scan for where each Formation is allowed reads every texel once) | 1 628 MiB | 1 627 MiB |
+| after the Guard (levels 11–13, 1.44 million bricks) / peak | 1 913 MiB / 1 958 MiB | 1 884 MiB / 1 930 MiB |
+
+So the low-end resident map is **about 1.6 GiB, all of it file-backed pages that the operating
+system can drop**; with the Guard the process is at 1.9 GiB, inside the low-end reference's 5 GiB
+free. The pages are resident because `Planet::new` and the Guard read every texel; a build (a new
+save, no cache yet) peaks at 3.5 GiB on the low-end profile (the build holds the whole map and its
+work arrays in memory; the figure is measured, the split is not).
+
+### Land steeper than 30° and 45° (`world_map` example, `relief strong`)
+
+| | land over 30° | land over 45° | summit | ocean |
+|---|---|---|---|---|
+| before (#425, 2048², texel 77 m) | 7.77% | 2.08% | 4 513 m | 55.6% |
+| after (4096², texel 38 m) | 6.88% | 2.31% | 4 603 m | 55.3% |
+
+The share over 30° did not rise with the hardness (a slope is read at half the texel, so the two
+maps are not the same measure); the thermal pass is #383's decision.
+
+### Brick throughput on one core (`brick_throughput 256`, the 40 km test Planet, near the Spawn)
+
+Thread CPU time, quiet box, release. Base is #425 (e652d95d), the same example.
+
+| | before (#425) | after (#417, fix round) |
+|---|---|---|
+| air | 7.35 µs | 21.2 µs |
+| uniform (strata, deep rock, water) | 2.95 µs | 9.0 µs |
+| mixed (ground, boundaries) | 42.6 µs | 105.9 µs |
+
+(On the 2048² map of the first round: air 15.7 → 30.8 µs, uniform 5.5 → 12.8, mixed 48.3 → 66.1.)
+
+Coarse bricks (`coarse_throughput`, a 25³ block of bricks each level, µs a brick, thread CPU):
+
+| level | 0 | 1 | 4 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | all |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| before (#425) | 13.1 | 28.9 | 44.1 | 46.7 | 78.5 | 233.4 | 18.1 | 25.7 | 25.0 | 15.2 | 12.9 | 10.45 s |
+| first round of #417 | | | | | 374 | 1 072 | | | 131 | 68 | 38 | |
+| after this round | 32.7 | 100.7 | 138.8 | 137.3 | 273.6 | 821.5 | 100.9 | 105.9 | 109.6 | 54.4 | 33.4 | 35.7 s |
+
+So the brick is still **about 3.4× the cost of #425's** (a fix round cut the first round's coarse
+cost by about a quarter at levels 7–8 and by half at the far levels). The cost that is left is
+#417's own: the shared warp (5 octaves, 15 noise evaluations a point, against 2 octaves before)
+on every map read of the ground and the Plants' reach, and the ridged detail layer. What the
+round did, each bit-identical (no golden moved for these):
+
+- the warp's corner values are cached per thread (`warp::Cache` plus a thread-local `CORNERS`,
+  reset per map), and `warped_box_quick` / `warped_box` keep the last box per thread;
+- `lattice_noise` shares the cell and fade of an octave across the 3 parts and reads the cached
+  corners in place (the fields lookup at coarse levels is ~40% cheaper);
+- the ridged layer keeps its corner vectors per thread (`detail/ridged.rs`);
+- `texel_slope` has a direct-mapped 512-entry per-thread table in front of the slope's work;
+- the Plants' block marks use `ground_range_loose` (a cheaper, wider bound; the bricks it lets
+  through are then asked exactly), and `brick_range_water` / `far_from_ground` look at the loose
+  range first;
+- the detail expansion shortcut (the base had `EXPAND_FROM = 256`) stays disabled: it was a #417
+  decision (the ridged layer is not smooth enough to bound that way).
+
+Where a coarse brick's time goes (levels 1–8, µs): terrain 150–240 (the ground's bounds 8–18,
+the 512-voxel ground loop 50–165, the exposed-face pass ~50, mostly `Planet::ground_at` of the
+neighbours beside the brick, 26–47 calls a brick at ~1.2 µs); the Plants 7–1 174 (levels 7 and 8
+dominate); Crystals and cover about 0. What is left to cut without a design change is the
+neighbour calls of the exposed-face pass, the per-point relief and the Plants' first window; a
+follow-up for you, measured here, not done.
+
+**Real-time and streaming tests.** The 17 tests of `.github/real-thread-tests.txt` run together
+in one job. On the base they pass in about 180 s on a quiet box. With this branch, run together on
+the dev box, 11–14 pass and 3–6 fail with `streaming_tests.rs:151` (the 240 s patience of the
+streaming tests runs out: `ghost_stays_up`, `frame_thread_largest_edit`, `edit_frame_after`,
+`edit_scene_thread_too_busy`, `parked_scene`, `walking_5`), in about 510–530 s; each passes
+alone (`a_parked_scene…` 48 s alone against 13 s on the base). "The loader has not caught up
+after 120 s" (`bench/realtime.rs`) and the kilometre walk
+(`a_tick_of_the_kilometre_walk…`: server p99 6.8 ms, worst 19.3 ms; client p99 6.8 ms, worst
+11.5 ms) pass.
+
+### The same on the low end: a cold build's peak
+
+100 km, `BHAYANAK_PROFILE=low-end`, `taskset -c 0-3`, no cache: built in 330.7 s, **peak resident
+3 534 MiB** (`VmHWM`), against the gate's 4 608 MiB (the warning level; 5 120 MiB blocks), a
+margin of 1 074 MiB. After the build the process holds about 290 MiB; the map is then on a cache
+file and mapped (1.6 GiB file-backed after `Planet::new`, 1.9 GiB with the Guard). The pages of
+the map are handed back to the system after `Formations::new` (`madvise(DONTNEED)` on unix,
+`VirtualUnlock` on Windows). With no cache folder, or a store that fails, the map is written to a
+temporary file, mapped and unlinked (a warning is logged), never held as a 1.6 GB Vec.
+
+### Rivers at the junctions
+
+The junction walls are back to main's numbers (walls `[3, 0, 0, 0]`, exposed `[18, 0, 0, 0]`);
+the junction film is fixed (the tests skip a point whose water depth is 0 or less, and the
+centreline's end tolerance is 0.01 m). `river_mask` runs in parallel pieces.
+
+### Pending (the 4090's runs, not run here)
+
+`needs-benchmark` and `needs-stream-bench`: the real-time and streaming runs on both profiles, the
+look-dev sheets, and the 4090's map build and peak memory at 100 and 200 km.
