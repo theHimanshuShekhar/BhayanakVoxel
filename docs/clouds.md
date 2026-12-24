@@ -261,7 +261,8 @@ The sea's Weather follows the Climate, like the land:
 The cloud's light under the new clear sky (`cloud_light`, `shaders/clouds.wgsl`). Where it differs from slice 1d's light above, this one holds.
 
 - **No sun boost and no tints.** The key's single scattering is the sun's (the moon keeps the puffs' 1.22 lift). The sky's light on a cloud is the sun-free table's own colour, by day and by night, with no cooling and no wash toward grey. `CLOUD_DIRECT`, `CLOUD_SHADE` and `PUFF_SHADE` are removed.
-- **Kept:** the phase function, `ISOTROPIC` (0.4), the octaves, the darker bases, the puffs' more contrasted day ambient, the ground bounce, and every shape, cover and cost of the march.
+- **The puffs' own scattering is stronger in daylight.** Without the boost a cumulus was grey at noon (a lit side about 0.39 of the key, under half of a white wall). Each octave of a puff now carries as much light as the first (`PUFF_OCTAVE_SHARE` 1.0, was 0.62), about 0.60 of the key, and each later octave keeps more of the extinction (`PUFF_OCTAVE_EXTINCTION` 0.6, was 0.45), so the shade stays a shade. A tier with one or two octaves takes the rest of the three as isotropic ones, so a low-end machine's puffs are as white. Decks, cirrus, the sea and the moon's light are as before. The value is for your eye (#487).
+- **Kept:** the phase function, `ISOTROPIC` (0.4), the octave count of each tier, the darker bases, the puffs' more contrasted day ambient, the ground bounce, and every shape, cover and cost of the march.
 - **Reflected clouds** on strong machines are read from a larger sky table of the water mirror's own, filled by `sky_mirror_pass` in the `cloud_sky` pass (`water.md` "As built in #487").
 - **Violet at night** comes with the night look (#490).
 

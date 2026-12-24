@@ -584,21 +584,31 @@ fn hg(c: f32, g: f32) -> f32 {
 }
 
 // The key light's scattering by the cloud with `od` of optical depth between a point and the light,
-// as `octaves` octaves of Wrenninge's sum: each has less extinction, less scattering and a
-// broader phase.
-fn sun_scatter(od: f32, cos_t: f32, octaves: u32) -> f32 {
+// as `octaves` octaves of Wrenninge's sum: each has less extinction and a broader phase, and
+// carries a share of the light of the one before. `puff` is 1 for a cumulus or a tower in
+// daylight and 0 otherwise. A puff's octaves each carry as much as the first (#487), so that its
+// lit side is white by its own scattering; and a puff takes three octaves on every tier, those past
+// the tier's own with no phase of their own (isotropic), so that a small machine's puffs are as
+// white and shaded as softly.
+fn sun_scatter(od: f32, cos_t: f32, octaves: u32, puff: f32) -> f32 {
+    let share = mix(0.62, PUFF_OCTAVE_SHARE, puff);
+    let reach = mix(0.45, PUFF_OCTAVE_EXTINCTION, puff);
+    let count = select(octaves, max(octaves, 3u), puff > 0.5);
     var s = 0.0;
     var a = 1.0;
     var b = 1.0;
     var c = 1.0;
-    for (var k = 0u; k < octaves; k++) {
+    for (var k = 0u; k < count; k++) {
         // The forward lobe and the back one, and a share of isotropic scattering (1 over 4 pi): a puff lit from the
         // side is bright on its lit side and not only when the sun is behind it, so it reads as a round
         // white body with a shaded side.
-        let ph = mix(mix(hg(cos_t, 0.75 * c), hg(cos_t, -0.25 * c), 0.3), 0.0796, ISOTROPIC);
+        var ph = 0.0796;
+        if k < octaves {
+            ph = mix(mix(hg(cos_t, 0.75 * c), hg(cos_t, -0.25 * c), 0.3), 0.0796, ISOTROPIC);
+        }
         s += b * ph * exp(-od * a);
-        a *= 0.45;
-        b *= 0.62;
+        a *= reach;
+        b *= share;
         c *= 0.5;
     }
     return s;
@@ -606,6 +616,11 @@ fn sun_scatter(od: f32, cos_t: f32, octaves: u32) -> f32 {
 
 // The share of a cloud's scattering that goes everywhere alike.
 const ISOTROPIC = 0.4;
+// What each octave of a puff's light carries of the one before (a deck, cirrus and the sea: 0.62).
+const PUFF_OCTAVE_SHARE = 1.0;
+// What is left of the extinction from each octave of a puff to the next (elsewhere: 0.45). The
+// later, stronger octaves are held nearer the lit side, so the shade stays a shade.
+const PUFF_OCTAVE_EXTINCTION = 0.6;
 // The light march's steps: shorter than the first build's so the self-shadow of a lobe (a few
 // hundred metres across) is resolved rather than aliased by a 600 m step.
 const LIGHT_STEPS = array<f32, 8>(10.0, 20.0, 35.0, 70.0, 130.0, 230.0, 380.0, 560.0);
@@ -649,12 +664,13 @@ fn cloud_light(od_l: f32, cos_t: f32, hf: f32, visible: f32, amb_top: vec3<f32>,
     // which is the key at night, keeps its small lift on the puffs until the night look (#490).
     let moon = cu.key_rad.w;
     let direct_puff = mix(1.0, 1.22, moon);
-    let direct = cu.key_rad.xyz * (PI * mix(1.0, direct_puff, puff_weight) * sun_scatter(od_l, cos_t, cu.cfg.x) * visible);
+    // Daylight only: the moon's puffs keep the light they had.
+    let puff = puff_weight * (1.0 - moon);
+    let direct = cu.key_rad.xyz * (PI * mix(1.0, direct_puff, puff_weight) * sun_scatter(od_l, cos_t, cu.cfg.x, puff) * visible);
     // The sky's light on a cloud is the sun-free table's own colour, with no tint and no wash toward
     // grey (#487): a blue sky gives a blue-grey shade. The bases are darker than the tops (#319, the
     // Elements reveal's). The puffs' higher-contrast ambient (darker bases, brighter tops) is daylight
     // only; at night they keep the light they had.
-    let puff = puff_weight * (1.0 - moon);
     let sky = mix(
         mix(amb_hor * 1.1, amb_top * 1.9, hf),
         mix(amb_hor * 0.70, amb_top * 1.20, hf),
