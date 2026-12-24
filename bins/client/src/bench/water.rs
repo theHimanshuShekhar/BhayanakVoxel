@@ -140,6 +140,7 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
         water_tier: None,
         untinted: false,
         d0_shift: 0,
+        short: false,
     };
     let mut cases = Vec::new();
     let mut gpu_timestamps = false;
@@ -294,6 +295,7 @@ mod tests {
                             water_tier: None,
                             untinted: false,
                             d0_shift: 0,
+                            short: false,
                         };
                         let (_, scene) = build(
                             &planet,

@@ -117,6 +117,8 @@ pub struct Settings {
     pub water_tier: Option<render::WaterTier>,
     pub untinted: bool,
     pub d0_shift: u32,
+    /// A `--short` run: the small ring.
+    pub short: bool,
 }
 
 impl Settings {
@@ -129,6 +131,7 @@ impl Settings {
             water_tier: options.water_tier,
             untinted: options.untinted,
             d0_shift: options.d0_shift,
+            short: options.short,
         }
     }
 }
@@ -160,7 +163,7 @@ pub fn build(
     let d0 =
         f64::from(size.1) / (2.0 * 35f64.to_radians().tan()) / f64::from(1u32 << settings.d0_shift);
     let site = found.site.resolve(world);
-    let mut store = planet.crust_around(site, ring(), crate::RING_LEVELS - 1);
+    let mut store = planet.crust_around(site, ring(settings.short), crate::RING_LEVELS - 1);
     crate::loader::hold_guard(&mut store, planet, guard_first);
     let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
     caves::fill(&mut scene, &mut store, site)?;

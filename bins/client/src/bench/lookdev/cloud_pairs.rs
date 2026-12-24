@@ -205,6 +205,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         water_tier: None,
         untinted: options.untinted,
         d0_shift: options.d0_shift,
+        short: options.short,
     };
     let t = Instant::now();
     let mut gpu = tour::place(&planet, &world, &first, guard_first, &settings)?.gpu;

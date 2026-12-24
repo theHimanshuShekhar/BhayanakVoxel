@@ -35,14 +35,21 @@ use crate::bench::write_png;
 /// Voxels round a shot's place that the level 0 ring holds: 30 m.
 pub(super) const RING: i32 = (30.0 * VOXELS_PER_METRE) as i32;
 
-/// The ring radius for this run: [`RING`], unless the dev-only `BHAYANAK_LOOKDEV_RING_M` asks for
-/// another (the terrain board's quick pictures: the full 30 m ring is slow on the new steep home
+/// The same ring for a `--short` run: 6 m. A short run is a smoke test at 64x36, and the ring is the
+/// crust at its full depth, so its size goes with its area: on generator 26's steep ground the 30 m
+/// ring took one test past 13 GiB, and with it the CI machine (16 GiB).
+const SHORT_RING: i32 = (6.0 * VOXELS_PER_METRE) as i32;
+
+/// The ring radius for this run: [`RING`], or [`SHORT_RING`] for a short one, unless the dev-only
+/// `BHAYANAK_LOOKDEV_RING_M` asks for another (the terrain board's quick pictures: the full 30 m ring is slow on the new steep home
 /// ground, and the board only needs the near foreground).
-pub(super) fn ring() -> i32 {
+pub(super) fn ring(short: bool) -> i32 {
     std::env::var("BHAYANAK_LOOKDEV_RING_M")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
-        .map_or(RING, |m| (m.max(1.0) * VOXELS_PER_METRE) as i32)
+        .map_or(if short { SHORT_RING } else { RING }, |m| {
+            (m.max(1.0) * VOXELS_PER_METRE) as i32
+        })
 }
 
 /// The sun's elevation in a shot's own frame, in degrees (hero light B's).
@@ -792,7 +799,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         // bricks (it took 461 s to make the first shot's, after #290 moved the test Planet's
         // sea), so the short run's ring is the test Planet's Spawn, as every other test's is.
         let ring_at = if options.short { planet.spawn() } else { site };
-        let mut store = planet.crust_around(ring_at, ring(), crate::RING_LEVELS - 1);
+        let mut store = planet.crust_around(ring_at, ring(options.short), crate::RING_LEVELS - 1);
         crate::loader::hold_guard(&mut store, &planet, guard_first);
         let written = place_stamps(&mut store, shot);
         let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
