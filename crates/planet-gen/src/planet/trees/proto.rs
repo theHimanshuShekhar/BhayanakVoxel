@@ -575,6 +575,10 @@ impl Grown {
                 outline[4] = (outline[4] + 0.28).min(0.75);
             }
         }
+        // Young is a narrow cone (#500), except where the body plan is a bush or a fan of fronds.
+        if age == Age::Young && f.plan != Plan::Palm && f.plan != Plan::Umbrella && f.trunk <= 3.0 {
+            (wo, wc) = (wo.min(0.58 * h), wc.min(0.44 * h));
+        }
         Grown {
             height: h,
             open: (0.5 * wo, h * (1.0 - so)),

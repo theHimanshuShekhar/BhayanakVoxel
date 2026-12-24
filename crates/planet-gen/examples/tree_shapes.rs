@@ -64,6 +64,8 @@ struct Grid {
     dims: [i32; 3],
     index: Vec<u32>,
     bricks: Vec<[u8; 512]>,
+    /// Voxels of level 0 from the eye inside which nothing is drawn.
+    clip: f64,
 }
 
 impl Grid {
@@ -92,6 +94,7 @@ impl Grid {
             dims,
             index: vec![u32::MAX; dims.iter().map(|&d| d as usize).product()],
             bricks: Vec::new(),
+            clip: 0.0,
         };
         for (b, cells) in bake(trees, level, low, high, machine::threads()) {
             let i = grid.slot(b).expect("in the box");
@@ -305,8 +308,10 @@ impl Shot<'_> {
                 let lift = dir[2].max(0.0);
                 let sky = [0.62 - 0.3 * lift, 0.73 - 0.27 * lift, 0.86 - 0.14 * lift];
                 let ground = (dir[2] < -1e-6).then(|| -from[2] / dir[2]);
+                // Measured from `from`, though the ray starts past the clipped leaves.
                 let hit = grid
-                    .cast(from, dir, 1e7)
+                    .cast(add(from, mul(dir, grid.clip)), dir, 1e7)
+                    .map(|(t, m, n, v)| (t + grid.clip, m, n, v))
                     .filter(|h| ground.is_none_or(|g| h.0 < g));
                 let c = if let Some((t, m, n, v)) = hit {
                     let (base, leaf) = colour(table, m, v, grid.size);
@@ -564,7 +569,7 @@ fn far(kind: usize, out: &Path) {
 fn below(kind: usize, out: &Path) {
     let tree = Specimen::grow(kind, Age::Grown, Crowd::Open, 11, [0.0; 3]);
     let s = tree.sizes;
-    let off = (s.trunk * 0.5 + 0.8).max(s.width * 0.16);
+    let off = (s.trunk * 1.5 + 0.8).max(s.width * 0.2);
     let eye = [off * M, -off * 0.4 * M, 1.7 * M];
     let up_to = [
         0.1 * off,
@@ -573,7 +578,11 @@ fn below(kind: usize, out: &Path) {
     ];
     let dir = sub(mul(up_to, M), eye);
     let camera = Camera::pin(eye, dir, [0.0, 1.0, 0.0], 0.95);
-    let grid = Grid::new(std::slice::from_ref(&tree), 0, None);
+    let mut grid = Grid::new(std::slice::from_ref(&tree), 0, None);
+    // Where the leaves come down to a person's head, look through the nearest ones.
+    if s.crown_from < 3.5 {
+        grid.clip = 3.5 * M;
+    }
     Shot {
         grid: &grid,
         camera,
@@ -588,7 +597,8 @@ fn overview(out: &Path) {
     // By height, shortest first.
     let mut order: Vec<usize> = (0..KINDS).collect();
     order.sort_by(|&a, &b| FORMS[a].height.0.total_cmp(&FORMS[b].height.0));
-    for (row, kinds) in order.chunks(11).enumerate() {
+    let mut rows = Vec::new();
+    for kinds in order.chunks(11) {
         let mut x = 0.0;
         let mut trees = Vec::new();
         let mut middles = Vec::new();
@@ -606,8 +616,14 @@ fn overview(out: &Path) {
             middles.push((kind, x));
             x += w * 0.5 + 1.5;
         }
+        rows.push((trees, middles, x));
+    }
+    // One scale for both rows: the wider row fills the picture.
+    let widest = rows.iter().map(|r| r.2).fold(0.0, f64::max);
+    for (row, (trees, middles, _)) in rows.into_iter().enumerate() {
+        let x = widest;
         let (tall, _) = framing(&trees);
-        let (low, high) = (-3.0, tall + 2.0);
+        let (low, high) = (-0.15, tall + 2.0);
         let px = (x / 2600.0).max(0.04);
         let (w, h) = ((x / px) as usize, ((high - low) / px) as usize);
         let camera = Camera::Flat(
