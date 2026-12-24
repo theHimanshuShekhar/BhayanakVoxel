@@ -28,6 +28,7 @@ pub mod noise;
 pub mod planet;
 pub mod provinces;
 mod rivers;
+mod strata;
 pub mod weather;
 pub mod world_map;
 
@@ -87,7 +88,7 @@ pub use caves::Tube;
 /// 27 is #426's (the porous crowns of #403, open when 28 was taken).
 /// 28 is the terrain wave's second ticket (#418): the valley noise is sampled at each Province's
 /// own width and blended, not at one blended width, which drew straight ridges along the borders
-/// (#511).
+/// (#511), and each Province's beds step the Relief into cliffs and benches (`strata`).
 pub const GENERATOR_VERSION: u32 = 28;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.

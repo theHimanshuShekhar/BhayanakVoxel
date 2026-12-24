@@ -77,8 +77,10 @@ use crate::cost::ExtraCost;
 use crate::detail::{self, Detail};
 use crate::formation::{self, Carver, Effect, Formations, Kind};
 use crate::rivers::{self, Near};
+use crate::strata::{self, Strata};
 use crate::world_map::{
-    Blend, ElevationCell, Fields, GroundSet, Relief, SEA_LEVEL, WORLD_RADIUS, WorldMap, voxels,
+    Blend, ElevationCell, FieldRange, Fields, GroundSet, Relief, SEA_LEVEL, WORLD_RADIUS, WorldMap,
+    voxels,
 };
 use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
@@ -122,10 +124,11 @@ const MOLTEN_SHARE: i32 = 5;
 /// Thickness of the strata, in Voxels: 48 m. Deep rock lies below.
 pub const STRATA_DEPTH: i32 = voxels(48.0);
 
-/// The detail's reach, in Voxels, rounded up: how far it moves the ground from the map's.
-const DETAIL_REACH: i32 = detail::REACH as i32 + 1;
-/// The least the detail lowers the ground, in Voxels: without the ridged layer, which only raises it.
-const DETAIL_REACH_DOWN: i32 = detail::REACH_DOWN as i32 + 1;
+/// The Relief's reach, in Voxels, rounded up: how far it moves the ground from the map's, the
+/// detail and the beds' step on it (#418).
+const DETAIL_REACH: i32 = detail::REACH as i32 + 1 + strata::STEP_REACH as i32;
+/// The most the Relief lowers the ground, in Voxels: without the ridged layer, which only raises it.
+const DETAIL_REACH_DOWN: i32 = detail::REACH_DOWN as i32 + 1 + strata::STEP_REACH as i32;
 
 /// Radius of the molten core of a Planet of `radius` Voxels, in Voxels.
 pub const fn molten_radius(radius: i32) -> i32 {
@@ -411,6 +414,7 @@ pub struct Planet {
     formations: Arc<Formations>,
     shape: Shape,
     detail: Detail,
+    strata: Strata,
     /// The noises that mix the Biomes where they meet (#294).
     mixer: Mixer,
     /// The bench's artificial cost of each brick generated (#242); none for the game's Planet.
@@ -496,7 +500,9 @@ impl Planet {
         let mut shape = Shape::new(map.radius(), map.relief());
         // The highest ground widens by the greatest reach of a kind that is allowed anywhere.
         shape.max += formations.largest_reach().ceil() as i32;
+        let strata = Strata::new(&map);
         Planet {
+            strata,
             plants: true,
             plant_levels: PLANT_MAX_LEVEL,
             cover_density: 1.0,
@@ -697,6 +703,17 @@ impl Planet {
         let detail = self
             .detail
             .height(&self.map, point, radius, fields, size, cache);
+        // The beds step the Relief before the channels are cut through it, which damp the step
+        // as they damp the detail (#418).
+        let detail = detail
+            + self.strata.shift(
+                &self.map,
+                point.map(|c| c / radius),
+                fields.rough,
+                fields.elevation + detail,
+                size,
+                &mut cache.strata,
+            );
         match cache.near_rc(&self.map, point, size) {
             Some(near) => near.shape_cached(point, fields.elevation, detail, size, &mut cache.warp),
             None => rivers::Shaped {
@@ -722,8 +739,30 @@ impl Planet {
     /// lowest elevation with the detail's rise and none of its dip (and a Voxel for rounding).
     fn lowest_at_most(&self, corners: &[[f64; 3]]) -> f64 {
         let fields = self.map.field_range_sized(corners, 1.0);
-        let (below, _) = self.detail.bounds(&self.map, corners, 1.0, fields);
-        fields.elevation.0 + below.max(0.0) + 1.0
+        let detail = self.detail.bounds(&self.map, corners, 1.0, fields);
+        let stepped = self.stepped_range(corners, 1.0, fields, detail);
+        // Without a river the lowest the ground is, is the stepped one; with one it is not above
+        // the map's elevation or the stepped detail's dip from it.
+        fields.elevation.0 + (stepped.low - fields.elevation.0).max(0.0) + 1.0
+    }
+
+    /// The beds' step over the box of `corners` (#418), where the map's fields are within
+    /// `fields` and the detail within `detail`.
+    fn stepped_range(
+        &self,
+        corners: &[[f64; 3]],
+        size: f64,
+        fields: FieldRange,
+        detail: (f64, f64),
+    ) -> strata::Stepped {
+        self.strata.range(
+            &self.map,
+            corners,
+            size,
+            fields.rough,
+            (fields.elevation.0 + detail.0, fields.elevation.1 + detail.1),
+            &mut strata::Cache::default(),
+        )
     }
 
     /// [`Planet::ground_range`] with the loose bound on the shared warp (a few Voxels wider than
@@ -788,14 +827,16 @@ impl Planet {
         } else {
             self.map.field_range_loose(corners, size)
         };
-        let (low, high) = fields.elevation;
         let (below, above) = self.detail.bounds(&self.map, corners, size, fields);
-        match near.map(|near| near.bounds(corners, fields.elevation, (below, above))) {
+        let stepped = self.stepped_range(corners, size, fields, (below, above));
+        // The channels damp the detail and the step together.
+        let detail = (below + stepped.down, above + stepped.up);
+        match near.map(|near| near.bounds(corners, fields.elevation, detail)) {
             Some(b) if b.reached => b,
             _ => rivers::Bounds {
                 reached: false,
-                low: low + below,
-                high: high + above,
+                low: stepped.low,
+                high: stepped.high,
                 water: f64::NEG_INFINITY,
                 water_low: f64::INFINITY,
             },
@@ -3860,6 +3901,115 @@ mod tests {
             }
         }
         assert!(watered > 500, "{watered}");
+    }
+
+    /// Directions where the beds step the ground: the middle of each Province that steps it, a
+    /// point halfway to its nearest neighbour (the border), and a river, a lake and a coast.
+    fn stepped_places() -> Vec<[f64; 3]> {
+        let map = planet().map();
+        let sites = map.provinces().sites();
+        let unit = |d: [f64; 3]| d.map(|c| c / distance(d));
+        let mut places = Vec::new();
+        for site in sites {
+            if crate::provinces::table().get(site.kind).step == 0.0 {
+                continue;
+            }
+            places.push(site.direction);
+            let away = |d: [f64; 3]| distance(std::array::from_fn(|a| d[a] - site.direction[a]));
+            let next = sites
+                .iter()
+                .filter(|other| other.direction != site.direction)
+                .map(|other| other.direction)
+                .min_by(|&a, &b| away(a).total_cmp(&away(b)))
+                .expect("two Provinces");
+            places.push(unit(std::array::from_fn(|a| site.direction[a] + next[a])));
+        }
+        let first = |pick: &dyn Fn(&Texel) -> bool| {
+            (0..6)
+                .flat_map(|f| {
+                    (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
+                })
+                .filter(|&(f, i, j)| pick(&map.texel(f, i, j)))
+                .map(|(f, i, j)| map.texel_direction(f, i, j))
+                .step_by(211)
+                .take(4)
+                .collect::<Vec<_>>()
+        };
+        places.extend(first(&|t| t.drainage >= 112 && t.elevation > 0));
+        places.extend(first(&|t| t.lake != NO_LAKE));
+        places.extend(first(&|t| (1..20).contains(&t.elevation)));
+        places
+    }
+
+    #[test]
+    fn the_bounds_on_the_ground_hold_where_the_beds_step_it_at_every_level() {
+        let planet = terrain_planet();
+        let (mut stepped, mut points) = (0, 0);
+        let places = stepped_places();
+        for &direction in &places {
+            let radius = planet.sea_radius() + planet.ground_height(direction);
+            let point = direction.map(|c| c * radius);
+            for level in 0..=13usize {
+                let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+                let coord = BrickCoord(point.map(|c| (c / width).floor() as i32));
+                let samples = Samples::new(level, coord);
+                let corners: [[f64; 3]; 8] =
+                    std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
+                let (low, high) = planet.ground_range(&corners, samples.size);
+                let (loose_low, loose_high) = planet.ground_range_loose(&corners, samples.size);
+                assert!(planet.lowest_at_most(&corners) >= planet.ground_range(&corners, 1.0).0);
+                let mut cache = detail::Cache::for_brick(samples.size);
+                for k in (0..512).step_by(5) {
+                    let at = samples.at([k & 7, k >> 3 & 7, k >> 6 & 7].map(|v| v as u8));
+                    if distance(at) < 1.0 {
+                        continue;
+                    }
+                    let fields = planet
+                        .map
+                        .fields_at_sized(at, samples.size, &mut cache.warp);
+                    let offset = planet
+                        .relief_at(at, distance(at), fields, samples.size, &mut cache)
+                        .offset;
+                    let h = fields.elevation + offset;
+                    assert!(
+                        low <= h && h <= high,
+                        "level {level} at {direction:?}: {h} not in {low}..{high}"
+                    );
+                    assert!(loose_low <= h && h <= loose_high);
+                    // What a Plant's own window adds to the detail holds the step too.
+                    if level == 0 {
+                        let up = at.map(|c| c / distance(at));
+                        let detail = planet.detail.height(
+                            &planet.map,
+                            at,
+                            distance(at),
+                            fields,
+                            1.0,
+                            &mut cache,
+                        );
+                        let shift = planet.strata.shift(
+                            &planet.map,
+                            up,
+                            fields.rough,
+                            fields.elevation + detail,
+                            1.0,
+                            &mut cache.strata,
+                        );
+                        let steps =
+                            planet
+                                .strata
+                                .at(&planet.map, up, fields.rough, 1.0, &mut cache.strata);
+                        let moved = steps.map_or(0.0, |s| s.shift(fields.elevation + detail));
+                        assert!((shift - moved).abs() < 1e-9);
+                        assert!(shift.abs() <= planet.strata.most());
+                        stepped += usize::from(shift.abs() > 1.0);
+                        points += 1;
+                    }
+                }
+            }
+        }
+        // The places are not all flat sea or steep: the step moves a good share of them.
+        assert!(stepped * 20 > points, "{stepped} of {points} stepped");
     }
 
     #[test]

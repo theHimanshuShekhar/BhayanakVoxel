@@ -89,6 +89,24 @@ pub struct ProvinceSite {
     past_ice: f64,
 }
 
+impl ProvinceSite {
+    /// Its position in km from the centre.
+    pub(crate) fn at(&self) -> [f64; 3] {
+        self.at
+    }
+
+    /// What it drew for its beds (#418): a pair of layers' thickness in metres, the hard and the
+    /// soft layer's hardness, and the dip in degrees.
+    pub(crate) fn strata(&self) -> [f64; 4] {
+        [
+            self.strata_thickness_m,
+            self.strata_hard,
+            self.strata_soft,
+            self.strata_dip_degrees,
+        ]
+    }
+}
+
 /// The blended values of the Provinces at one point. All fields are continuous in the point
 /// except `kind` and `dominant_style` (which name the nearest site for tests and tools).
 #[derive(Clone, Copy, Debug)]
@@ -260,6 +278,12 @@ impl Provinces {
         Provinces::new(seed, radius_voxels, feature_radius, &plates, &noises.plates)
     }
 
+    /// The unit direction `up` as the Provinces' own warp moves it, in km from the centre: the
+    /// Province there is the site nearest to it.
+    pub(crate) fn warped(&self, up: [f64; 3]) -> [f64; 3] {
+        self.warp.apply(up.map(|c| c * self.radius_km), up)
+    }
+
     pub fn sites(&self) -> &[ProvinceSite] {
         &self.sites
     }
@@ -300,7 +324,7 @@ impl Provinces {
         up: [f64; 3],
         mut each: impl FnMut(f64, f64),
     ) -> ProvinceSample {
-        let q = self.warp.apply(up.map(|c| c * self.radius_km), up);
+        let q = self.warped(up);
         let mut d_min = f64::MAX;
         for s in &self.sites {
             let d = [q[0] - s.at[0], q[1] - s.at[1], q[2] - s.at[2]];

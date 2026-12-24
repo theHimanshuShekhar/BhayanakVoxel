@@ -1964,7 +1964,8 @@ impl Planet {
         let moved = self.map.warped_direction(up, 1.0, &mut cache.warp);
         let fields = self.map.fields_at_map(moved);
         let ground = self.shape.sea + fields.elevation;
-        let slack = f64::from(DETAIL_REACH) + 2.0;
+        // The beds move the ground no further than this Planet's strongest ones do.
+        let slack = f64::from(DETAIL_REACH) - strata::STEP_REACH + self.strata.most() + 2.0;
         if far < ground - slack
             || near > ground + slack
             || ground + slack < self.shape.sea + LAND_MIN
@@ -1976,7 +1977,14 @@ impl Planet {
         // brick is decided by): a few metres where the ground is calm, and not the whole reach of
         // the detail. A cube that the ground cannot be in is left out here, before its height is
         // worked out (the dearest part of a candidate).
-        let window = |(down, above): (f64, f64), cache: &mut detail::Cache| {
+        // The beds' step at `up` (#418) rises with the height, so the moved ends bound it.
+        let steps = self
+            .strata
+            .at(&self.map, up, fields.rough, 1.0, &mut cache.strata);
+        let window = |detail: (f64, f64), cache: &mut detail::Cache| {
+            let moved_by_beds =
+                |d: f64| d + steps.map_or(0.0, |steps| steps.shift(fields.elevation + d));
+            let (down, above) = (moved_by_beds(detail.0), moved_by_beds(detail.1));
             let (under, over) = match cache.near(&self.map, up, 1.0).map(|near| {
                 near.bounds_moved(
                     &[moved],

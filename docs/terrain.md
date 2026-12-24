@@ -860,7 +860,9 @@ The wave lands **after #397** (the 100 km Planet) and **before the showcase**. E
 ### Strata steps
 
 - **Strata alternate hard and soft**, with the thickness and dip of the Province, and step the per-brick Relief: a hard layer holds a cliff, a soft one a bench or a slope of scree. That gives mesas, buttes, canyon benches and banded walls.
-- The colour bands (the Biome's strata in `biomes.toml`) follow the same layers, so a cliff's bands and its steps agree. Strata depths no longer step at a Biome patch's edge.
+- **The step is built** (`src/strata.rs`). The layer coordinate of a point is its height above the sea less a plane dipping from its Province's site, in a direction drawn from the seed. Pairs of one soft and one hard layer have the Province's thickness, with each boundary moved by up to 0.3 of a pair and a soft share of 0.3 to 0.5. A continuous, rising remap of the coordinate, with both ends of a pair fixed, makes the hard layer a riser (up to 1/0.15 of the ground's own slope) and the soft one a bench. The strength is the Province row's `step` (`provinces.toml`: canyon country 1, badlands 0.8, 0 to 0.2 elsewhere) times the hard-to-soft contrast. It falls to 0 at a Province's border (nothing blends the beds of two), on gentle ground (the map's `rough`), near sea level (no land becomes sea) and at levels whose Voxels are too wide for the layers. It moves the ground before the rivers and lakes are cut, so beds and water levels stay where they were. A row may move the ground 40 m at most; `Strata::range` bounds it over a brick, and the Plants take it exactly at their point, since a stepped height rises with the height.
+- **Open:** the river walk (`the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river`) allows no slope over 5 within 250 m of a river, and the benched walls break that.
+- **Not built yet:** the colour bands (the Biome's strata in `biomes.toml`) follow the same layers, so a cliff's bands and its steps agree. Strata depths no longer step at a Biome patch's edge.
 
 ### The past ice age, fjords and Glaciers
 

@@ -187,6 +187,8 @@ pub(crate) struct Cache {
     /// The lattice cells and, for a level-0 brick, the lattice points of the shared map warp
     /// (#417).
     pub(crate) warp: crate::world_map::WarpCache,
+    /// The Province cell of the strata's steps (#418, `strata`).
+    pub(crate) strata: crate::strata::Cache,
     /// The octaves' sum and, when it has been asked for, the ridged layer's, at a lattice point.
     sums: Vec<Option<Sum>>,
     ridged: ridged::Cache,
