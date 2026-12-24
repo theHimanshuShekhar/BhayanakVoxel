@@ -401,6 +401,17 @@ impl GroundBounds {
     }
 }
 
+/// Picture-only: caches kept between the points of one piece of a picture tool
+/// ([`Planet::ground_height_cached`]).
+#[doc(hidden)]
+pub struct PictureGround(detail::Cache);
+
+impl Default for PictureGround {
+    fn default() -> Self {
+        PictureGround(detail::Cache::for_brick(1.0))
+    }
+}
+
 /// The Planet, as bricks. Cloning shares the world map, which carries the seed, and the caves
 /// made from it.
 #[derive(Clone)]
@@ -604,6 +615,16 @@ impl Planet {
         self.extra_cost = Some(cost);
         self
     }
+
+    /// Picture-only: this Planet with every Province's bed step multiplied by `scale`, clamped
+    /// so that no bed exceeds [`crate::MOST_STRENGTH`] or moves the ground further than
+    /// [`crate::STEP_REACH_M`]. It is for the comparison pictures of #418 and is never
+    /// generator output; the default is 1.
+    #[doc(hidden)]
+    pub fn with_strata_scale(mut self, scale: f64) -> Planet {
+        self.strata = self.strata.scaled(scale);
+        self
+    }
     /// FNV-1a hash of the tubes of the caves of the cubes in the box from `low` to `high`, bit for
     /// bit, in the order of the cubes: what the golden test holds the walk that grows them to,
     /// on every platform.
@@ -686,6 +707,18 @@ impl Planet {
         fields.elevation
             + self
                 .relief_at(point, distance(point), fields, 1.0, &mut cache)
+                .offset
+    }
+
+    /// Picture-only: [`Planet::ground_height`], keeping the caches between the points of one
+    /// piece of a picture tool. The value at every point is the same as [`Planet::ground_height`]'s.
+    #[doc(hidden)]
+    pub fn ground_height_cached(&self, point: [f64; 3], cache: &mut PictureGround) -> f64 {
+        let cache = &mut cache.0;
+        let fields = self.map.fields_at_sized(point, 1.0, &mut cache.warp);
+        fields.elevation
+            + self
+                .relief_at(point, distance(point), fields, 1.0, cache)
                 .offset
     }
 

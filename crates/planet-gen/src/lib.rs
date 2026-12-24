@@ -33,6 +33,8 @@ pub mod weather;
 pub mod world_map;
 
 pub use caves::Tube;
+#[doc(hidden)]
+pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 
 /// Identifies the generation algorithm. Bump it whenever generated bricks change. 5 was the 320 km
 /// Planet of ADR 0008: a different world map, detail made per brick, caves made on demand, and

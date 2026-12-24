@@ -97,7 +97,7 @@ impl ProvinceSite {
 
     /// What it drew for its beds (#418): a pair of layers' thickness in metres, the hard and the
     /// soft layer's hardness, and the dip in degrees.
-    pub(crate) fn strata(&self) -> [f64; 4] {
+    pub fn strata(&self) -> [f64; 4] {
         [
             self.strata_thickness_m,
             self.strata_hard,
@@ -396,6 +396,22 @@ impl Provinces {
     /// The Province kind at the unit direction `up` (the nearest site).
     pub fn kind_at(&self, up: [f64; 3]) -> ProvinceKind {
         self.sample(up).kind
+    }
+
+    /// The index of the site that [`Provinces::sample`] finds nearest at the unit direction `up`
+    /// (in the Provinces' warped space).
+    pub fn nearest_site(&self, up: [f64; 3]) -> usize {
+        let q = self.warped(up);
+        let mut best = (f64::INFINITY, 0usize);
+        for (index, site) in self.sites.iter().enumerate() {
+            let at = site.at();
+            let d = [q[0] - at[0], q[1] - at[1], q[2] - at[2]];
+            let d = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            if d < best.0 {
+                best = (d, index);
+            }
+        }
+        best.1
     }
 }
 

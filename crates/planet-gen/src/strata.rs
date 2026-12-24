@@ -403,6 +403,35 @@ impl Strata {
         self.most
     }
 
+    /// This Strata with every bed's strength multiplied by `scale`, clamped so that no bed exceeds
+    /// [`MOST_STRENGTH`] or moves the ground further than [`STEP_REACH_M`]. Picture-only
+    /// ([`crate::planet::Planet::with_strata_scale`]): never part of generator output.
+    pub(crate) fn scaled(&self, scale: f64) -> Strata {
+        let scale = if scale > 0.0 { scale } else { 0.0 };
+        let mut out = self.clone();
+        for bed in &mut out.beds {
+            let thickness_m = bed.thickness / VOXELS_PER_METRE;
+            let reach_cap = if thickness_m > 0.0 {
+                STEP_REACH_M / (thickness_m * MOST_SHARE)
+            } else {
+                0.0
+            };
+            bed.strength = (bed.strength * scale).min(MOST_STRENGTH.min(reach_cap));
+        }
+        out.none_from = out
+            .beds
+            .iter()
+            .filter(|b| b.strength > 0.0)
+            .map(|b| 2.0 * b.thickness / WHOLE_FROM_VOXELS)
+            .fold(0.0, f64::max);
+        out.most = out
+            .beds
+            .iter()
+            .map(|b| b.strength * b.thickness * MOST_SHARE + ROUNDING)
+            .fold(0.0, f64::max);
+        out
+    }
+
     /// The cell at `index`, from the brick's cache, the thread's, or worked out.
     fn cell(&self, map: &WorldMap, index: [i32; 3], cache: &mut Cache) -> Rc<Cell> {
         if let Some((uid, at, cell)) = &cache.0
