@@ -55,6 +55,15 @@ struct Band {
     material: String,
 }
 
+/// One pair of colour bands of layered rock, as the file writes it (#418): the Material of the
+/// hard layer and of the soft layer.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BandDef {
+    hard: String,
+    soft: String,
+}
+
 /// One `[[biome]]` table, as the file writes it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +79,7 @@ struct RowDef {
     subsoil: String,
     subsoil_depth: f64,
     strata: Vec<Band>,
+    bands: Vec<BandDef>,
     bedrock: String,
     bank: String,
     roughness: f64,
@@ -111,6 +121,10 @@ pub struct Biome {
     /// The ground: (the depth in Voxels at which each layer ends, Material), topmost first: the
     /// surface, the subsoil, the bands, and the bedrock to [`STRATA_DEPTH`]. Deep rock is below.
     pub strata: Vec<(i32, Material)>,
+    /// The colour bands of layered rock (#418): pairs `(hard, soft)` for the Biomes of a Province
+    /// whose kind has the beds' bands (`provinces.toml` `bands`); empty for a row that always
+    /// keeps its bands by depth.
+    pub bands: Vec<(Material, Material)>,
     /// A share of 0 to 1 of the detail's roughness (`detail`).
     pub roughness: f64,
     /// Whether the water over it is frozen with 60 cm of sea ice.
@@ -372,6 +386,11 @@ impl BiomeTable {
                 }
                 above = end;
             }
+            let bands: Vec<(Material, Material)> = def
+                .bands
+                .iter()
+                .map(|band| Ok((material(&band.hard)?, material(&band.soft)?)))
+                .collect::<Result<_, LoadError>>()?;
             rows.push(Biome {
                 name: def.name.clone(),
                 family,
@@ -385,6 +404,7 @@ impl BiomeTable {
                 bank: material(&def.bank)?,
                 snowy: strata[0].1 == material("snow")?,
                 strata,
+                bands,
                 roughness: def.roughness,
                 sea_ice: def.sea_ice,
                 reef_depth: voxels(def.reef_depth),
@@ -529,6 +549,11 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
             push(&end.to_le_bytes());
             push(&material.0.to_le_bytes());
         }
+        push(&(row.bands.len() as u64).to_le_bytes());
+        for &(hard, soft) in &row.bands {
+            push(&hard.0.to_le_bytes());
+            push(&soft.0.to_le_bytes());
+        }
         push(&row.bank.0.to_le_bytes());
         push(&def.roughness.to_bits().to_le_bytes());
         push(&[u8::from(row.sea_ice)]);
@@ -589,12 +614,13 @@ mod tests {
         let materials = MaterialTable::built_in();
         for id in table().ids() {
             let row = table().get(id);
-            for material in row.strata.iter().map(|&(_, m)| m).chain([
-                row.surface,
-                row.subsoil,
-                row.bedrock,
-                row.bank,
-            ]) {
+            for material in row
+                .strata
+                .iter()
+                .map(|&(_, m)| m)
+                .chain(row.bands.iter().flat_map(|&(h, s)| [h, s]))
+                .chain([row.surface, row.subsoil, row.bedrock, row.bank])
+            {
                 assert!(
                     materials.get(material).is_some(),
                     "{}: Material {material:?}",
@@ -755,6 +781,10 @@ mod tests {
                 "{ to = 13.0, material = \"clay\" }",
             ),
             ("roughness = 0.65", "roughness = 0.66"),
+            (
+                "{ hard = \"limestone\", soft = \"clay\" }",
+                "{ hard = \"sandstone\", soft = \"clay\" }",
+            ),
             ("name = \"Meadow\"", "name = \"Meadows\""),
         ] {
             assert!(built_in_text().contains(from), "{from}");
@@ -813,6 +843,7 @@ mod tests {
             text.replacen("sea_ice = false", "sea_ice = true", 1),
             text.replacen("variant = []", "variant = [200, 100]", 1),
             text.replacen("min_depth = 0.0", "min_depth = 20.0", 1),
+            text.replacen("bands = []\n", "", 1),
         ] {
             assert!(parse(&edited).is_err(), "{}", &edited[..400]);
         }
