@@ -1632,3 +1632,63 @@ hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = true
+
+[[material]]
+id = 80
+name = "bright leaves"
+category = "natural"
+colour = [0.128, 0.269, 0.066]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 81
+name = "deep leaves"
+category = "natural"
+colour = [0.05, 0.169, 0.044]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.26
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 82
+name = "blue needles"
+category = "natural"
+colour = [0.047, 0.14, 0.092]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.2
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
