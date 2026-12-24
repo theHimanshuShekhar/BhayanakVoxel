@@ -469,6 +469,7 @@ fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
                     let mut column = Column::new(
                         &blend,
                         &planet().mixer,
+                        planet(),
                         at,
                         distance(at),
                         1.0,

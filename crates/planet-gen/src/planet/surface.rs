@@ -56,7 +56,7 @@ use crate::value_noise;
 use crate::world_map::warp::noise_range;
 use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT};
 
-use super::{DEEP_ROCK, SNOW, STRATA_DEPTH};
+use super::{DEEP_ROCK, Planet, SNOW, STRATA_DEPTH};
 
 /// What the ground is made of, topmost first, as (depth at which the layer ends in Voxels,
 /// Material), the depths written in metres. The last ends at [`STRATA_DEPTH`].
@@ -127,6 +127,8 @@ pub(super) struct Cover<'a> {
     /// or lake near it, the snow if it can be cold and above the snowline, the reef, and the
     /// soil that steep ground strips.
     pub top: f64,
+    /// The layered rock bands over the brick (#418).
+    pub layered: Layered,
 }
 
 impl<'a> Cover<'a> {
@@ -158,20 +160,60 @@ impl<'a> Cover<'a> {
         Cover {
             biomes: set.biomes(),
             top,
+            layered: Layered::NONE,
         }
     }
 }
 
 /// The Material if every Biome of `cover` has the one layer from depth `shallow` to `deep`, and
-/// no rule can change it: the brick is below the reach of the top rules.
+/// no rule can change it: the brick is below the reach of the top rules. Below the subsoil the
+/// Biome's strata may follow the beds' layers instead of depth (#418), if `cover.layered` says
+/// they can.
 pub(super) fn one_layer_in(cover: Cover, shallow: f64, deep: f64) -> Option<Material> {
     if shallow <= cover.top {
+        return None;
+    }
+    // Deep rock is below every Biome's strata, and the beds' layers are not there.
+    if shallow >= f64::from(STRATA_DEPTH) {
+        return (!cover.biomes.is_empty()).then_some(DEEP_ROCK);
+    }
+    if deep >= f64::from(STRATA_DEPTH) {
         return None;
     }
     let table = biomes::table();
     let mut found = None;
     for &id in cover.biomes {
-        let material = one_layer(&table.get(id).strata, shallow, deep)?;
+        let row = table.get(id);
+        let subsoil = subsoil_end(row);
+        let layered_here = cover.layered.possible && !row.bands.is_empty();
+        let material = if !layered_here || deep < subsoil {
+            // All above the subsoil, or the bands cannot apply here: the row's strata by depth.
+            one_layer(&row.strata, shallow, deep)?
+        } else {
+            // The depth range reaches into the layers below the subsoil.
+            let layer = cover.layered.material?;
+            if shallow < subsoil {
+                // The part above the subsoil stays by depth: it must be the same Material, with
+                // no boundary in it.
+                if at_depth(&row.strata, shallow) != layer
+                    || row.strata.iter().any(|&(end, _)| {
+                        let end = f64::from(end);
+                        end > shallow && end < subsoil
+                    })
+                {
+                    return None;
+                }
+            }
+            if !cover.layered.certain {
+                // Some columns of the brick may keep the depth strata below the subsoil: those
+                // must be the same Material too.
+                let from = shallow.max(subsoil);
+                if one_layer(&row.strata, from, deep)? != layer {
+                    return None;
+                }
+            }
+            layer
+        };
         if *found.get_or_insert(material) != material {
             return None;
         }
@@ -184,6 +226,10 @@ pub(super) fn one_layer_in(cover: Cover, shallow: f64, deep: f64) -> Option<Mate
 const MIX: [(i32, f64); 4] = [(8192, 0.45), (4096, 0.35), (512, 0.12), (128, 0.08)];
 /// The octaves of the patches of the reef and of the steep ground.
 const PATCHES: [(i32, f64); 2] = [(256, 0.65), (64, 0.35)];
+/// The octaves of the noise that fades layered rock in over the band at a Province border (#418):
+/// broad patches (410 m and 102 m cells) so the switch from depth bands to the beds' layers is
+/// diffuse, not a line.
+const FADE: [(i32, f64); 2] = [(4096, 0.60), (1024, 0.40)];
 /// How much the noise is stretched about its middle: a sum of value noises sits near its middle.
 const GAIN: f64 = 1.6;
 
@@ -266,6 +312,76 @@ impl Mixer {
     pub fn mixing_range(&self, corners: &[[f64; 3]; 8], size: f64) -> (f64, f64) {
         self.range(0x01, &MIX, corners, size)
     }
+
+    /// The noise that fades layered rock in at a Province border (#418), in `[0, 1]`.
+    pub(super) fn fade(
+        &self,
+        point: [f64; 3],
+        radius: f64,
+        size: f64,
+        kept: &mut [Option<crate::Corners>],
+    ) -> f64 {
+        self.noise(0x03, &FADE, point, radius, size, kept)
+    }
+
+    /// The least and the greatest of [`Mixer::fade`] over a box, see [`Mixer::range`].
+    pub fn fade_range(&self, corners: &[[f64; 3]; 8], size: f64) -> (f64, f64) {
+        self.range(0x03, &FADE, corners, size)
+    }
+}
+
+/// Whether the rock of a brick takes its colour bands from the beds' layers (#418), over every
+/// point of it: if they can apply at some point, if they apply at every point, and the one
+/// Material they take if all candidate Biomes agree.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Layered {
+    pub possible: bool,
+    pub certain: bool,
+    pub material: Option<Material>,
+}
+
+impl Layered {
+    pub const NONE: Layered = Layered {
+        possible: false,
+        certain: false,
+        material: None,
+    };
+
+    /// The colour bands over a brick from what [`crate::strata::Strata::layered_over`] found and
+    /// the Biomes that can be picked there: the one Material if every layered point is in one
+    /// layer of one Bed and every candidate Biome with bands gives it the same Material.
+    pub fn from_over(
+        over: &crate::strata::LayerOver,
+        strata: &crate::strata::Strata,
+        biomes: &[BiomeId],
+    ) -> Layered {
+        if !over.possible {
+            return Layered::NONE;
+        }
+        let table = biomes::table();
+        let mut material = None;
+        if let Some((site, pair, hard)) = over.one {
+            let bed = strata.bed(site);
+            for &id in biomes {
+                let bands = &table.get(id).bands;
+                if bands.is_empty() {
+                    continue;
+                }
+                let pick = bed.band_pick(pair, bands.len());
+                let (hard_material, soft_material) = bands[pick];
+                let m = if hard { hard_material } else { soft_material };
+                if *material.get_or_insert(m) != m {
+                    material = None;
+                    break;
+                }
+            }
+        }
+        Layered {
+            possible: true,
+            certain: over.certain,
+            material,
+        }
+    }
 }
 
 /// The ground at one point: what the Material of a depth in its column is. See the module
@@ -278,6 +394,7 @@ pub(super) struct Column<'a> {
     point: [f64; 3],
     radius: f64,
     size: f64,
+    planet: &'a Planet,
     mixer: &'a Mixer,
     cache: &'a mut Cache,
     /// The Biome of the column and the mixing noise, found when first asked for.
@@ -290,6 +407,7 @@ impl<'a> Column<'a> {
     pub fn new(
         blend: &'a Blend,
         mixer: &'a Mixer,
+        planet: &'a Planet,
         point: [f64; 3],
         radius: f64,
         size: f64,
@@ -305,6 +423,7 @@ impl<'a> Column<'a> {
             point,
             radius,
             size,
+            planet,
             mixer,
             cache,
             biome,
@@ -378,6 +497,16 @@ impl<'a> Column<'a> {
 
     /// The Material at `depth` Voxels below the ground, which is more than 0.
     pub fn material(&mut self, depth: f64) -> Material {
+        self.material_with(depth, true)
+    }
+
+    /// The Material at `depth` Voxels below the top of an added Formation, which takes the
+    /// Biome's strata by depth below its own top (ADR 0012) and never the beds' layers.
+    pub fn material_added(&mut self, depth: f64) -> Material {
+        self.material_with(depth, false)
+    }
+
+    fn material_with(&mut self, depth: f64, ground: bool) -> Material {
         if depth >= f64::from(STRATA_DEPTH) {
             return DEEP_ROCK;
         }
@@ -405,7 +534,44 @@ impl<'a> Column<'a> {
         {
             return REEF;
         }
+        if ground
+            && depth >= subsoil_end(row)
+            && !row.bands.is_empty()
+            && let Some(material) = self.layered()
+        {
+            return material;
+        }
         at_depth(&row.strata, depth)
+    }
+
+    /// The Material of the beds' layers at `depth` Voxels below the ground (#418), if this
+    /// column's rock takes them: its Province's Bed has bands, the layers are thick enough for
+    /// the Voxel, and the border fade is inside its share.
+    fn layered(&mut self) -> Option<Material> {
+        let strata = &self.planet.strata;
+        if !strata.bands_visible(self.size) || self.radius <= 0.0 {
+            return None;
+        }
+        let up = self.point.map(|c| c / self.radius);
+        let place = strata.place(&self.planet.map, up, &mut self.cache.strata);
+        let bed = strata.bed(place.site);
+        if !bed.bands || !bed.layers_visible(self.size) {
+            return None;
+        }
+        if place.inside < 1.0 {
+            let fade = self
+                .mixer
+                .fade(self.point, self.radius, self.size, &mut self.cache.fade);
+            if fade >= place.inside {
+                return None;
+            }
+        }
+        let w = (self.radius - self.planet.sea_radius()) - bed.plane(up);
+        let (pair, hard) = bed.layer(w);
+        let bands = &biomes::table().get(self.biome()).bands;
+        let pick = bed.band_pick(pair, bands.len());
+        let (hard_material, soft_material) = bands[pick];
+        Some(if hard { hard_material } else { soft_material })
     }
 }
 

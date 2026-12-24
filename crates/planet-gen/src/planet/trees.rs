@@ -3245,6 +3245,7 @@ impl Planet {
         let mut column = Column::new(
             blend,
             &self.mixer,
+            self,
             anchor,
             radius,
             1.0,
@@ -4248,6 +4249,7 @@ impl Planet {
         let mut column = Column::new(
             &blend,
             &self.mixer,
+            self,
             point,
             radius,
             size,
