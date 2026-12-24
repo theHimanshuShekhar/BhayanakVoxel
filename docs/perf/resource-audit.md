@@ -1695,12 +1695,18 @@ records the generator and cache measurements that were run.
   and the generator goldens are unchanged; `PLANT_PASS_FROM` is above `CRYSTAL_MAX_LEVEL` and
   `COVER_MAX_LEVEL`, and the Guard (level 13 and up) is above `PLANT_MAX_LEVEL`, so no Guard brick
   takes two passes.
-- **Loader order and counts.** In #430's key a Plant job ranks after ground jobs of the same
-  class and levels too coarse, before distance. The `Arrival` and upload counts of the stepped
-  streaming run change (more ground arrivals and re-uploads, same final scene; the air-ground
-  bricks with Plants are queued for their Plant pass): the test Planet's re-recorded stepped hash
-  is `4e6891e451f0b12d` (`streaming-counts.golden`) and the speed-scale-off hash is
-  `0bdf0a3c1c768d32`; the final scene's words and brick counts are unchanged.
+- **Loader order and counts.** In #430's key (with #459's near bubble) a Plant job ranks after
+  ground jobs of the same class and levels too coarse, before distance. On the branch base
+  (generator 24) the stepped run re-recorded at `4e6891e451f0b12d` (speed scale off
+  `0bdf0a3c1c768d32`). Merged onto main's #403 crowns and generator 27, the stepped run's
+  `Arrival` and upload counts change (more ground arrivals and re-uploads, same final scene; the
+  air-ground bricks with Plants are queued for their Plant pass): the re-recorded stepped hash is
+  `4973d5f0b7bc7391` (`streaming-counts.golden`) and the speed-scale-off hash is
+  `c10634e46adadda5`; the final scene's words and brick counts are unchanged. The branch's
+  `gen_cost` figures above were taken at generator 24; after the merge the generator goldens
+  (`golden_generator_version` 27, all brick/plant/world-map hashes) pass unchanged, and
+  `the_coarse_plant_levels_are_made_in_two_passes_and_end_as_the_one_pass_brick` holds the two-pass
+  brick equal to the one-pass brick bit for bit.
 - **Coarse-level cache.** The cache in `crates/planet-gen/src/planet/trees.rs` holds, for each
   `4×4×4`-cube block, the non-empty cubes' Plants in cube order, in 64 shards shared by every
   brick and thread (a lossless cache; `the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_count`
