@@ -52,9 +52,9 @@ fn crown_sky(tree: &Tree) -> (usize, usize) {
     (sky, rays)
 }
 
-/// The share of sky through single crowns of `kind`: twelve trees of the scan box `index`, spread
-/// over their sizes.
-fn single_crowns(kind: Kind, index: usize) -> f64 {
+/// The share of sky through single crowns of `kind`: of each of twelve trees of the scan box
+/// `index`, spread over their sizes, smallest first, with its height in metres.
+fn single_crowns(kind: Kind, index: usize) -> Vec<(f64, f64)> {
     let (low, high) = scan().boxes[index];
     let mut trees: Vec<Tree> = planet()
         .trees_in_box(low, high)
@@ -70,8 +70,16 @@ fn single_crowns(kind: Kind, index: usize) -> f64 {
         .map(|i| &trees[(trees.len() * (i + 1) / 13).min(trees.len() - 1)])
         .collect();
     let counts = machine::par_map(&picks, 1, machine::threads(), |t| crown_sky(t));
-    let (sky, rays) = counts.iter().fold((0, 0), |s, c| (s.0 + c.0, s.1 + c.1));
-    sky as f64 / rays as f64
+    picks
+        .iter()
+        .zip(counts)
+        .map(|(t, (sky, rays))| (t.height / M, sky as f64 / rays as f64))
+        .collect()
+}
+
+/// The mean share of sky over `trees`.
+fn mean_sky(trees: &[(f64, f64)]) -> f64 {
+    trees.iter().map(|t| t.1).sum::<f64>() / trees.len() as f64
 }
 
 /// The share of upward rays that reach the sky from a metre above the ground of the 24 m square
@@ -104,9 +112,15 @@ fn forest_floor() -> f64 {
 #[ignore = "prints the share of sky through crowns and from the forest floor (#403)"]
 fn print_the_porosity() {
     for (kind, index) in CROWNS {
+        let trees = single_crowns(kind, index);
+        let each: Vec<String> = trees
+            .iter()
+            .map(|(h, s)| format!("{h:.0} m {:.0}%", 100.0 * s))
+            .collect();
         println!(
-            "porosity {kind:?}: {:.1}% of upward rays reach the sky through one crown",
-            100.0 * single_crowns(kind, index)
+            "porosity {kind:?}: {:.1}% of upward rays reach the sky through one crown ({})",
+            100.0 * mean_sky(&trees),
+            each.join(", ")
         );
     }
     println!(
@@ -117,11 +131,24 @@ fn print_the_porosity() {
 
 #[test]
 fn sky_shows_through_a_crown_and_reaches_the_forest_floor() {
-    let broadleaf = single_crowns(Kind::Broadleaf, 1);
-    assert!(
-        (0.35..=0.75).contains(&broadleaf),
-        "{broadleaf:.3} of the rays under a broadleaf crown reach the sky"
-    );
+    // Over the crowns of a kind, and over its smaller and its larger half alone, so that the
+    // look holds across the sizes and not only on the whole.
+    let bands = [(0.15, 0.35), (0.05, 0.20), (0.15, 0.35), (0.25, 0.45)];
+    for ((kind, index), (low, high)) in CROWNS.into_iter().zip(bands) {
+        let trees = single_crowns(kind, index);
+        let half = trees.len() / 2;
+        for (which, part) in [
+            ("all", &trees[..]),
+            ("smaller", &trees[..half]),
+            ("larger", &trees[half..]),
+        ] {
+            let sky = mean_sky(part);
+            assert!(
+                (low..=high).contains(&sky),
+                "{sky:.3} of the rays under the {which} {kind:?} crowns reach the sky"
+            );
+        }
+    }
     let floor = forest_floor();
     assert!(
         (0.07..=0.25).contains(&floor),
