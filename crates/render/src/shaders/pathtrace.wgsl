@@ -504,7 +504,7 @@ fn reference(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     accum[at] = vec4<f32>(mean, 1.0);
     // The light of the mean, linear: post.wgsl exposes and tones it.
-    var shown = mean;
+    var shown = to_stored(mean);
     // A debug view replaces what is shown, not what is accumulated, so switching back to the
     // lit image loses no samples. Its colours are encoded already, and post.wgsl copies them.
     if frame.params.z != 0u && frame.params.z != VIEW_CACHE_CELLS {

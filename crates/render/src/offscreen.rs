@@ -967,6 +967,21 @@ impl Offscreen {
         self.tracer.set_denoise(mode);
     }
 
+    /// Holds the pre-exposure at `stops` (see [`Tracer::pin_pre_exposure`]). For tests.
+    pub fn pin_pre_exposure(&mut self, stops: Option<u32>) {
+        self.tracer.pin_pre_exposure(stops);
+    }
+
+    /// The stops of pre-exposure of the last frame.
+    pub fn pre_exposure_stops(&self) -> u32 {
+        self.tracer.pre_exposure_stops()
+    }
+
+    /// What a half-float image of the last frame is multiplied by to be light again.
+    fn unscale(&self) -> f32 {
+        crate::camera_exposure::pre_exposure_scale(self.tracer.pre_exposure_stops()).recip()
+    }
+
     /// Chooses how the sun's shadow rays are weighed (see [`Tracer::set_shadow_weight`]).
     pub fn set_shadow_weight(&mut self, weight: crate::tracer::ShadowWeight) {
         self.tracer.set_shadow_weight(weight);
@@ -977,7 +992,15 @@ impl Offscreen {
     /// top, after the denoiser (or as the frame's samples are where it is off). For tests.
     pub fn read_light_signals(&mut self) -> Vec<[f32; 4]> {
         let (plane, wide) = self.tracer.light_signals(&self.target);
-        self.read_signals(&plane.texture.clone(), wide)
+        // Only the half-float plane is stored pre-exposed.
+        let unscale = if wide { 1.0 } else { self.unscale() };
+        let mut signals = self.read_signals(&plane.texture.clone(), wide);
+        for [x, y, z, _] in &mut signals {
+            *x *= unscale;
+            *y *= unscale;
+            *z *= unscale;
+        }
+        signals
     }
 
     /// The frame's samples of the same two signals before the denoiser. For tests.
@@ -1140,6 +1163,7 @@ impl Offscreen {
     #[allow(clippy::type_complexity)]
     pub fn read_hdr_and_bloom(&mut self) -> ((u32, u32, Vec<[f32; 3]>), (u32, u32, Vec<[f32; 3]>)) {
         let size = self.target.resolution().internal;
+        let unscale = self.unscale();
         let (hdr, (bloom, bloom_size)) = self.target.lit_hdr_and_bloom();
         let (hdr, bloom) = (hdr.texture.clone(), bloom.texture.clone());
         let read = |texture: &wgpu::Texture, size: (u32, u32)| {
@@ -1153,7 +1177,7 @@ impl Offscreen {
                 .iter()
                 .map(|texel| {
                     std::array::from_fn(|c| {
-                        half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]]))
+                        half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]])) * unscale
                     })
                 })
                 .collect();
@@ -1164,6 +1188,15 @@ impl Offscreen {
 
     /// A table of the atmosphere as it was last filled, as linear RGB, rows from the top: for tests.
     pub fn read_atmosphere_table(&mut self, id: crate::atmosphere::TableId) -> Vec<[f32; 3]> {
+        use crate::atmosphere::TableId;
+        // The sky's tables hold light and are stored pre-exposed; the other two hold shares of it.
+        let unscale = match id {
+            TableId::Transmittance | TableId::MultiScatter => 1.0,
+            TableId::SkyView
+            | TableId::SunFreeSky
+            | TableId::SunFreeSkyClear
+            | TableId::AerialScatter => self.unscale(),
+        };
         let (texture, size) = self.tracer.atmosphere_tables().texture(id);
         let texture = texture.clone();
         let encoder = self
@@ -1176,7 +1209,7 @@ impl Offscreen {
             .iter()
             .map(|texel| {
                 std::array::from_fn(|c| {
-                    half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]]))
+                    half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]])) * unscale
                 })
             })
             .collect()

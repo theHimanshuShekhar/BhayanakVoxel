@@ -781,6 +781,8 @@ pub struct Clouds {
     groups: Option<Groups>,
     /// The history image that the last frame wrote.
     which: usize,
+    /// The stops of pre-exposure the last frame's history was stored at.
+    history_stops: u32,
     frame: u32,
     /// The next frame fills whole generations (see [`Clouds::reset`]).
     whole_generations: bool,
@@ -1203,6 +1205,7 @@ impl Clouds {
             sized: None,
             groups: None,
             which: 0,
+            history_stops: 0,
             frame: 0,
             whole_generations: false,
             prev: None,
@@ -1345,6 +1348,8 @@ impl Clouds {
         frame_buffer: &wgpu::Buffer,
         gbuffer: &Plane,
         lit_hdr: &Plane,
+        // The stops of pre-exposure of this frame's half-float images (#488).
+        pre_exposure: u32,
     ) {
         let full = view.internal;
         let block = tier.march_block();
@@ -1521,13 +1526,19 @@ impl Clouds {
                 0.016,
                 5000.0,
                 crate::cloud_control::light_reuse_for(tier),
-                0.0,
+                // What the history, stored at the last frame's pre-exposure, is multiplied by to
+                // be at this one's.
+                crate::camera_exposure::pre_exposure_scale(pre_exposure)
+                    / crate::camera_exposure::pre_exposure_scale(self.history_stops),
             ],
             layer0: lay[0].0,
             layer0b: lay[0].1,
             layer1: lay[1].0,
             layer1b: lay[1].1,
-            wind: f4(weather.wind, 0.0),
+            wind: f4(
+                weather.wind,
+                crate::camera_exposure::pre_exposure_scale(pre_exposure).recip(),
+            ),
             prev_cam: prev.cam,
             prev_right: prev.right,
             prev_up: prev.up,
@@ -1568,6 +1579,7 @@ impl Clouds {
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.prev = Some(now);
+        self.history_stops = pre_exposure;
         if count {
             encoder.clear_buffer(&self.counters, 0, None);
         }
@@ -1879,7 +1891,8 @@ impl Clouds {
         let mut uniform = CloudUniform::zeroed();
         uniform.sm_fill[3] = 1 << 17;
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        // The pass reads no noise, but its layout has one: a texel to bind.
+        // The pass reads no noise, but its layout has one: a texel to bind. (It writes the clear
+        // table as it is, pre-exposed already.)
         let noise = self.blank_noise(device);
         let (clear, _) = atmosphere.sky_tables();
         self.sky_pass(

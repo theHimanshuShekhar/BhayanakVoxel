@@ -37,7 +37,8 @@ struct CloudU {
     // The frame, the block (2 or 4), the light march's steps, the most steps on a ray's segment.
     run: vec4<u32>,
     // The step's growth per metre of distance, the range of the detail erosion in metres, the
-    // distance along a ray a lit sample's light is reused (0: none), then unused.
+    // distance along a ray a lit sample's light is reused (0: none), then what the history, stored
+    // at the last frame's pre-exposure (#488), is multiplied by to be at this frame's.
     march: vec4<f32>,
     // Two layers: base, top, cover, kind (0 cumulus, 1 deck, 2 cirrus, 3 tower, 4 sea); then the
     // extinction per metre at density 1, the weather map's cell in metres, then two unused.
@@ -45,7 +46,8 @@ struct CloudU {
     layer0b: vec4<f32>,
     layer1: vec4<f32>,
     layer1b: vec4<f32>,
-    // The Weather's wind in metres a second (the clouds' drift), then unused.
+    // The Weather's wind in metres a second (the clouds' drift), then what a stored value of the
+    // history is multiplied by to be light (the inverse of the frame's pre-exposure, #488).
     wind: vec4<f32>,
     // The previous frame's camera (planet-centred), its right, up and forward, and tan(fov/2).
     prev_cam: vec4<f32>,
@@ -641,7 +643,7 @@ fn key_visible(p: vec3<f32>) -> f32 {
 // The sun-free sky as a surface sees it, by the cosine with the up: the light a cloud takes from
 // the sky.
 fn sky_table(mu: f32) -> vec3<f32> {
-    return textureSampleLevel(ground_sky_clear, nsamp, vec2<f32>(0.5, clamp(mu, 0.0, 1.0)), 0.0).xyz;
+    return from_stored(textureSampleLevel(ground_sky_clear, nsamp, vec2<f32>(0.5, clamp(mu, 0.0, 1.0)), 0.0).xyz);
 }
 
 // The tint of the shade: cool, a pastel blue for the decks, cirrus and the sea; the puffs' is a
@@ -1002,7 +1004,7 @@ fn march_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         l_out = vec3<f32>(0.0);
     }
-    textureStore(cur_w, id.xy, vec4<f32>(l_out, t_out));
+    textureStore(cur_w, id.xy, vec4<f32>(to_stored(l_out), t_out));
     textureStore(cur_aux_w, id.xy, vec4<f32>(m.front, t_max, 0.0, 0.0));
     if counters_on() {
         atomicAdd(&counters[C_PIXELS], 1u);
@@ -1084,7 +1086,7 @@ fn resolve_pass(@builtin(global_invocation_id) id: vec3<u32>) {
                 let o = vec2<i32>(i32(k & 1u), i32(k >> 1u));
                 let q = clamp(i0 + o, vec2<i32>(0), vec2<i32>(low) - vec2<i32>(1));
                 let wk = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
-                h += textureLoad(hist_r, vec2<u32>(q), 0) * wk;
+                h += textureLoad(hist_r, vec2<u32>(q), 0) * vec4<f32>(vec3<f32>(cu.march.w), 1.0) * wk;
                 let tap_depth = textureLoad(hist_aux_r, vec2<u32>(q), 0).x;
                 if tap_depth >= 0.0 {
                     depth_sum += tap_depth * wk;
@@ -1106,7 +1108,8 @@ fn resolve_pass(@builtin(global_invocation_id) id: vec3<u32>) {
                 if max(off_centre.x, off_centre.y) > 0.02 {
                     atomicAdd(&counters[C_HIST_OFFCENTRE], 1u);
                 }
-                if length(hc - h) > 0.05 * (0.05 + length(h)) {
+                let in_light = vec4<f32>(vec3<f32>(cu.wind.w), 1.0);
+                if length((hc - h) * in_light) > 0.05 * (0.05 + length(h * in_light)) {
                     atomicAdd(&counters[C_HIST_CLAMPED], 1u);
                 }
                 if !depth_ok {
@@ -1265,6 +1268,7 @@ fn sky_clouds_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     if ((cu.sm_fill.w >> 17u) & 1u) != 0u {
         // A sky with no clouds in it (the Reference's frames, a clear Weather): the table as the
         // atmosphere made it.
+        // (Stored as it is, pre-exposed already.)
         textureStore(ground_sky_w, id.xy, clear);
         return;
     }
@@ -1283,7 +1287,7 @@ fn sky_clouds_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let l = 0.5 * (ma.l + mb.l);
     let t = 0.5 * (ma.t + mb.t);
     // lighting: Clouds
-    textureStore(ground_sky_w, id.xy, vec4<f32>(l + t * clear.xyz, clear.w));
+    textureStore(ground_sky_w, id.xy, vec4<f32>(to_stored(l) + t * clear.xyz, clear.w));
 }
 
 // ------------------------------------------------------------------------------------------

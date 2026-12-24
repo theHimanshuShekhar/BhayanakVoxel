@@ -156,7 +156,7 @@ fn sky(dir: vec3<f32>) -> vec3<f32> {
     let angles = dir_to_sky_angles(dir);
     let uv = sky_view_uv(atmo.radii.z, angles.x, angles.y);
     let at = vec2<f32>(to_sub_uv(uv.x, SKY_VIEW_SIZE.x), to_sub_uv(uv.y, SKY_VIEW_SIZE.y));
-    let table = textureSampleLevel(sky_view, sky_sampler, at, 0.0).xyz;
+    let table = from_stored(textureSampleLevel(sky_view, sky_sampler, at, 0.0).xyz);
     // lighting: Moon and stars
     return table + night_marks(dir, table);
 }
@@ -169,7 +169,7 @@ fn escaped_sky(dir: vec3<f32>) -> vec3<f32> {
     }
     let angles = dir_to_sky_angles(dir);
     let uv = vec2<f32>(angles.y / ATMO_PI, max(angles.x, 0.0));
-    return textureSampleLevel(ground_sky, sky_sampler, uv, 0.0).xyz;
+    return from_stored(textureSampleLevel(ground_sky, sky_sampler, uv, 0.0).xyz);
 }
 
 // The light of a hit `t` Voxels from the camera as the camera sees it: the surface's own light
@@ -191,7 +191,7 @@ fn hazed(light: vec3<f32>, t: f32, uv: vec2<f32>, dir: vec3<f32>) -> vec3<f32> {
     let w = aerial_depth(into_air);
     let z = max(w - 0.5 / AERIAL_SLICES, 0.5 / AERIAL_SLICES);
     let at = vec3<f32>(uv, z);
-    let added = textureSampleLevel(aerial_scatter, sky_sampler, at, 0.0).xyz;
+    let added = from_stored(textureSampleLevel(aerial_scatter, sky_sampler, at, 0.0).xyz);
     let through = textureSampleLevel(aerial_transmittance, sky_sampler, at, 0.0).xyz;
     let fade = min(w * AERIAL_SLICES, 1.0);
     return light * mix(vec3<f32>(1.0), through, fade) + added * fade;
@@ -235,7 +235,7 @@ fn texel_pdf(i: u32, j: u32) -> f32 {
     if total <= 0.0 {
         return 0.0;
     }
-    let weight = table_weight(textureLoad(ground_sky, vec2<u32>(i, j), 0).xyz);
+    let weight = table_weight(from_stored(textureLoad(ground_sky, vec2<u32>(i, j), 0).xyz));
     return weight / total / SKY_TEXEL_SOLID_ANGLE;
 }
 

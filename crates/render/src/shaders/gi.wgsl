@@ -249,6 +249,14 @@ fn gi_normal(pixel: vec2<u32>, hit: Hit) -> vec3<f32> {
     return hit.normal;
 }
 
+// The bounce light at `at` as `gi_gather` left it, which may be some frames old: the scale it was
+// stored with is in its w, so that a change of the pre-exposure since (#488) does not touch it.
+fn gi_light_at(at: vec2<u32>) -> vec3<f32> {
+    // lighting: bounce light
+    let stored = textureLoad(gi_light, at, 0);
+    return stored.xyz / max(stored.w, 1.0);
+}
+
 // The light of the pixel `id` of `hit`, from the samples that `gi_trace` wrote this frame: the
 // bilinear mean of the lattice's four points round it, of those on its surface (the point's normal
 // is the pixel's, the smooth one, so that the faces of a rough ground are one surface, and it is
@@ -285,7 +293,7 @@ fn gi_reconstruct(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec3<f32> {
             continue;
         }
         // lighting: Bounce light
-        let light = textureLoad(gi_light, vec2<u32>(at), 0).xyz;
+        let light = gi_light_at(vec2<u32>(at));
         let plane = abs(dot(normal, vec3<f32>(other.voxel - hit.voxel)));
         if plane < nearest_plane {
             nearest_plane = plane;
@@ -306,7 +314,7 @@ fn gi_reconstruct(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec3<f32> {
         return nearest;
     }
     // lighting: Bounce light
-    return textureLoad(gi_light, id, 0).xyz;
+    return gi_light_at(id);
 }
 
 // The frame's samples at every pixel, for the denoiser: the incident light the lattice's samples give
@@ -368,5 +376,5 @@ fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
             cache_add(own, incident);
         }
     }
-    textureStore(gi_out, id.xy, vec4<f32>(gi, 0.0));
+    textureStore(gi_out, id.xy, vec4<f32>(to_stored(gi), frame.pre_exposure.x));
 }

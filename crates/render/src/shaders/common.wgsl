@@ -82,6 +82,11 @@ struct Frame {
     // How far Primary's bounce rays look, in Voxels (`gi.wgsl`, `shade.wgsl`: the machine's
     // `GiReach`), then three unused.
     gi_reach: vec4<f32>,
+    // Pre-exposure (#488): what light is multiplied by when it is stored in a half-float image, what
+    // a read of one is multiplied by to be light again, and the latter for `shade`'s read of the
+    // denoiser's result (1 where that plane holds 32-bit floats). One unused. All shader maths is
+    // in light, never in stored values.
+    pre_exposure: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> camera: Camera;
@@ -90,6 +95,16 @@ struct Frame {
 // are already encoded and which that pass copies as they are.
 @group(1) @binding(1) var output: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(2) var<uniform> frame: Frame;
+
+// Light as a half-float image holds it (#488, `camera_exposure::pre_exposure_stops`), and the light
+// that a read of one stands for.
+fn to_stored(light: vec3<f32>) -> vec3<f32> {
+    return min(light * frame.pre_exposure.x, vec3<f32>(65504.0));
+}
+
+fn from_stored(stored: vec3<f32>) -> vec3<f32> {
+    return stored * frame.pre_exposure.y;
+}
 
 // The Material table (materials.toml), one record per id. Four vec4s each; keep this in step
 // with gpu_materials.rs, which documents them:

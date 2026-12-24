@@ -373,6 +373,11 @@ struct FrameUniform {
     water_tier: [u32; 4],
     /// How far Primary's bounce rays look, in Voxels (see [`GiReach`]), then three unused.
     gi_reach: [f32; 4],
+    /// Pre-exposure ([`camera_exposure::pre_exposure_stops`]): what light is multiplied by when
+    /// it is stored in a half-float image, what a read is multiplied by to be light again, the
+    /// same for `shade`'s read of the denoiser's result (1 where that plane holds 32-bit floats),
+    /// then one unused.
+    pre_exposure: [f32; 4],
 }
 
 /// The WGSL field names `Frame` has, flattened to one entry each in declaration order, with the
@@ -406,6 +411,7 @@ pub(crate) fn frame_wgsl_layout() -> (Vec<(&'static str, usize)>, usize) {
         ("water_wind", offset_of!(FrameUniform, water_wind)),
         ("water_tier", offset_of!(FrameUniform, water_tier)),
         ("gi_reach", offset_of!(FrameUniform, gi_reach)),
+        ("pre_exposure", offset_of!(FrameUniform, pre_exposure)),
     ];
     (fields, size_of::<FrameUniform>())
 }
@@ -839,6 +845,10 @@ pub struct Tracer {
     shader_pages: u32,
     /// The Reference's pipeline constants, kept for the pipelines to be made again.
     reference_options: ReferenceOptions,
+    /// The stops of pre-exposure that the last batch wrote the Reference's image at.
+    reference_pre_exposure: u32,
+    /// The pre-exposure that a test holds the frames to ([`Tracer::pin_pre_exposure`]).
+    pre_exposure_pin: Option<u32>,
     camera_buffer: wgpu::Buffer,
     frame_buffer: wgpu::Buffer,
     /// The Material table (see [`gpu_materials`]), which nothing changes after the upload.
@@ -2433,6 +2443,8 @@ impl Tracer {
             emitter_buffer,
             shader_pages,
             reference_options: ReferenceOptions::default(),
+            reference_pre_exposure: 0,
+            pre_exposure_pin: None,
             camera_layout,
             primary: pipelines.primary,
             reference: pipelines.reference,
@@ -2571,6 +2583,9 @@ impl Tracer {
         );
         let key = self.settle_key(camera, sun);
         self.note_clouds(camera, &key, target.resolution.internal);
+        self.light_camera(camera, sun, &key);
+        // This path runs no denoiser: the frame's uniforms say so (see `write_uniforms`).
+        self.denoise_written = None;
         self.write_uniforms(queue, camera, &key, (0, CENTRE, 0), 0);
         self.encode_atmosphere(
             device,
@@ -2583,7 +2598,6 @@ impl Tracer {
         );
         // Nothing carries over from one call to the next, the exposure included: it settles at
         // once, on this image. (The radiance cache does: it is the world's, not the image's.)
-        self.denoise_written = None;
         self.dispatch_primary(device, queue, profiler, encoder, target, 1.0, None);
         self.gi_boost = self.gi_boost.saturating_sub(1);
     }
@@ -2666,6 +2680,8 @@ impl Tracer {
             Some(profiler.frames_begun()),
             camera.position,
         );
+        self.light_camera(camera, sun, &key);
+        self.denoise_written = Some(frame.write());
         self.write_uniforms(
             queue,
             camera,
@@ -2687,8 +2703,8 @@ impl Tracer {
             &frame,
             self.stages.smooth_normals,
             (self.gi_boost > 0).then_some(self.gi_boost_box),
+            self.post.light().pre_exposure,
         );
-        self.denoise_written = Some(denoise.written());
         self.dispatch_primary(
             device,
             queue,
@@ -2753,6 +2769,8 @@ impl Tracer {
             camera.position,
         );
         let key = self.settle_key(camera, sun);
+        self.light_camera(camera, sun, &key);
+        self.reference_pre_exposure = self.post.light().pre_exposure;
         self.write_uniforms(queue, camera, &key, (first, CENTRE, samples), 0);
         self.encode_atmosphere(
             device,
@@ -2812,6 +2830,7 @@ impl Tracer {
             !matches!(self.debug_view, DebugView::Lit | DebugView::CacheCells),
             Exposed::Reference,
             metering,
+            self.reference_pre_exposure,
         );
     }
 
@@ -3559,7 +3578,34 @@ impl Tracer {
             sun_direction: sun.direction(),
             aspect: width as f32 / height.max(1) as f32,
             night_level: self.night.level,
+            // The frame's, once [`Tracer::light_camera`] has set it.
+            pre_exposure: self.post.light().pre_exposure,
         }
+    }
+
+    /// Sets the light that the next frame of `camera` and `sun` is exposed for, and with it the
+    /// frame's pre-exposure: before the frame's uniforms are written.
+    fn light_camera(&mut self, camera: &Camera, sun: &Sun, key: &KeyLight) {
+        let mut light = self.camera_light(camera, sun);
+        light.pre_exposure = self.pre_exposure_pin.unwrap_or_else(|| {
+            camera_exposure::pre_exposure_stops(
+                light.ev100,
+                key.radiance,
+                key.light.angular_radius(),
+            )
+        });
+        self.post.set_light(light);
+    }
+
+    /// Holds the pre-exposure at `stops` whatever the light is (`None` puts it back), for tests:
+    /// no other value of it may change what is seen.
+    pub fn pin_pre_exposure(&mut self, stops: Option<u32>) {
+        self.pre_exposure_pin = stops.map(|s| s.min(camera_exposure::PRE_EXPOSURE_MAX_STOPS));
+    }
+
+    /// The stops of pre-exposure of the last frame.
+    pub fn pre_exposure_stops(&self) -> u32 {
+        self.post.light().pre_exposure
     }
 
     /// Records the atmosphere's pass for the view of `camera` and `sun` on an image of `size`
@@ -3575,7 +3621,6 @@ impl Tracer {
         sun: &Sun,
         size: (u32, u32),
     ) {
-        self.post.set_light(self.camera_light(camera, sun));
         // Before the air: the aerial perspective reads how much sky the camera sees.
         self.encode_sky_probe(device, queue, profiler, encoder, camera);
         if let Some(air) = self.air() {
@@ -3645,6 +3690,8 @@ impl Tracer {
                 camera_exposure::trim_down_stops(ev100, lift)
             }),
             lift,
+            // [`Tracer::light_camera`] sets it: it depends on the key light too.
+            pre_exposure: 0,
         }
     }
 
@@ -4132,6 +4179,17 @@ impl Tracer {
                 ]
             },
             gi_reach: [self.gi_reach().reach(), 0.0, 0.0, 0.0],
+            pre_exposure: {
+                let scale = camera_exposure::pre_exposure_scale(self.post.light().pre_exposure);
+                let unscale = scale.recip();
+                // Only the à-trous filter's image is half float, so only it is stored scaled.
+                let denoised = if self.denoise == Denoise::Full && self.denoise_written.is_some() {
+                    unscale
+                } else {
+                    1.0
+                };
+                [scale, unscale, denoised, 0.0]
+            },
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
     }
@@ -4199,6 +4257,7 @@ impl Tracer {
             debug,
             Exposed::Primary,
             Metering::Adapt(rate),
+            self.post.light().pre_exposure,
         );
     }
 
@@ -4520,6 +4579,7 @@ impl Tracer {
             &self.frame_buffer,
             &target.gbuffer,
             &target.lit_hdr,
+            self.post.light().pre_exposure,
         );
         true
     }
