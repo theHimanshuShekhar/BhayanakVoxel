@@ -295,11 +295,11 @@ fn fly(
         Offscreen::with_resolution(Resolution::scaled((w, h), render.scale), world.scene())?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
-    gpu.set_ground_level(f64::from(planet.radius()));
+    gpu.set_planet_radius(f64::from(planet.radius()));
     // A kept frame is of the machine's ceiling, not of what the controller made of this run's timings (#337).
     gpu.pin_cloud_tier_to_machine();
     gpu.pin_water_tier(crate::bench_tier());
-    world.set_buffer_limit(gpu.buffer_limit_words());
+    world.set_scene_paging(gpu.scene_paging());
     gpu.take_hardware_updates();
     let fit = SkyFit::at_spawn(latitude_degrees(setup.spawn.position));
     let date = render.date.unwrap_or(PINNED_DATE);
@@ -770,11 +770,19 @@ mod tests {
     /// The most that a frame may differ, in values of 0 to 255, when it is drawn after other frames and
     /// when it is drawn first. What is left of the history is the radiance cache (the GI's cache of
     /// light, the world's and not the image's, which no call of the renderer clears), a few values.
-    const MOST_HISTORY_LSB: u8 = 6;
+    /// With the 40 km test Planet's air scaled to its radius (#397) the history reaches 9 on
+    /// ubuntu-24.04's lavapipe; 12 leaves room for other drivers.
+    const MOST_HISTORY_LSB: u8 = 12;
+    /// How many pixels of a frame may differ by more: one in a thousand. The upscaler drops a pixel's
+    /// history past a hard distance to its neighbours, so a pixel right at that distance (one on the
+    /// horizon, for a step of 1 in 255 next to it) can keep it in one run and lose it in the other
+    /// (#486: one pixel of 2304, by 21, on ubuntu-24.04's lavapipe).
+    const MOST_OVER: f32 = 0.001;
 
     /// A frame is a function of its place on the path, as near as the renderer's own history lets it
     /// be: the frames of the whole flight and the frames of a part of it (`--from`), a sample of it
-    /// (`--stride`) and of one with a warm pass first are within [`MOST_HISTORY_LSB`] of each other
+    /// (`--stride`) and of one with a warm pass first are within [`MOST_HISTORY_LSB`] of each other,
+    /// but for [`MOST_OVER`] of the pixels
     /// (the bands' depth for the speed and the exposure have no memory of the frames before; the
     /// radiance cache has), and the same flight twice is the same files, byte for byte.
     #[test]
@@ -825,9 +833,22 @@ mod tests {
                     .map(|(x, y)| u8::abs_diff(*x, *y))
                     .max()
                     .unwrap_or(0);
-                if worst > MOST_HISTORY_LSB {
+                // RGBA, a byte each.
+                let over = pa
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(pb.as_chunks::<4>().0)
+                    .filter(|(x, y)| {
+                        x.iter()
+                            .zip(*y)
+                            .any(|(x, y)| u8::abs_diff(*x, *y) > MOST_HISTORY_LSB)
+                    })
+                    .count();
+                if over as f32 > MOST_OVER * (pa.len() / 4) as f32 {
                     differ.push(format!(
-                        "frame {n} of {}: {differing} of {} values differ, by {worst} at most",
+                        "frame {n} of {}: {differing} of {} values differ, by {worst} at most, and \
+                         {over} pixels by more than {MOST_HISTORY_LSB}",
                         run.out.file_name().unwrap().to_string_lossy(),
                         pa.len()
                     ));

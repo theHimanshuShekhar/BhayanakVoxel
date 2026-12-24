@@ -712,6 +712,15 @@ impl World {
         }
     }
 
+    /// Has the scene thread measure the 1–5 km far ring's levels too coarse for the cold start
+    /// against `tolerance` levels, or stop with `None` (`Stats::far_ring_pass`, #430): a diagnostic
+    /// of the real-time bench.
+    pub fn measure_far_ring(&self, tolerance: Option<u8>) {
+        if let Some(worker) = &self.worker {
+            worker.measure_far_ring(tolerance);
+        }
+    }
+
     /// Has the scene thread count the holes it finds in [`crate::scene_worker::Done::holes_found`] (at a look it is asked
     /// for, [`World::look_now`], and every few seconds): the scene thread counts none until it is
     /// told to, so that a world that asks for none pays for none.
@@ -728,9 +737,12 @@ impl World {
         self.predictor.shared_store()
     }
 
-    /// Has the scene thread look at every split brick for a hole every few seconds, and the time of
-    /// the parts of its rounds be added up (see [`World::scene_thread_time`]): what the real-time
-    /// bench asks for (#162).
+    /// Has the scene thread look at every split brick for a hole every few seconds (the sampled
+    /// diagnostic look) and the time of the parts of its rounds be added up (see
+    /// [`World::scene_thread_time`]): what tests of the sampled look ask for. The real-time bench
+    /// uses [`World::time_scene_thread`], since holes are counted incrementally at every publish
+    /// (#195).
+    #[cfg(test)]
     pub fn measure_scene_thread(&self) {
         if let Some(worker) = &self.worker {
             worker.count_holes(true);
@@ -738,8 +750,18 @@ impl World {
         }
     }
 
+    /// Has the scene thread time the parts of its rounds (see [`World::scene_thread_time`]) and
+    /// record its publishes and the holes at them (see [`crate::scene_worker::Done::publishes`]);
+    /// what the real-time bench asks for (#162, #195). It does not turn on the sampled look for
+    /// holes: the scene's own count is incrementally exact at every publish.
+    pub fn time_scene_thread(&self) {
+        if let Some(worker) = &self.worker {
+            worker.time_work(true);
+        }
+    }
+
     /// How long the scene thread has spent on the parts of its rounds since
-    /// [`World::measure_scene_thread`].
+    /// [`World::time_scene_thread`] (or the tests' [`World::measure_scene_thread`]).
     pub fn scene_thread_time(&self) -> Spent {
         self.worker
             .as_ref()
@@ -764,9 +786,18 @@ impl World {
 
     /// Tells the scene thread the most words that a buffer of the scene may have, which is what
     /// the device allows a storage buffer to be (`Renderer::buffer_limit_words`).
+    #[allow(dead_code)]
     pub fn set_buffer_limit(&self, words: usize) {
         if let Some(worker) = &self.worker {
             worker.set_buffer_limit(words);
+        }
+    }
+
+    /// Tells the scene thread the device's paged-brick layout and scene budget (#438): it sets the
+    /// scene's growth limits and the budget at which it coarsens the LOD bands.
+    pub fn set_scene_paging(&self, paging: render::ScenePaging) {
+        if let Some(worker) = &self.worker {
+            worker.set_scene_paging(paging);
         }
     }
 
@@ -778,18 +809,22 @@ impl World {
         }
     }
 
-    /// Has the scene thread count the soft misses (by level) and the holes for every publish, so
-    /// that the stats the world has are exact for each frame (see [`SceneWorker::count_exactly`]).
+    /// Has the scene thread count the soft misses (by level) and the words by level for every
+    /// publish, so that those stats are exact for each frame (see [`SceneWorker::count_exactly`]).
+    /// Holes are always counted at every publish from the scene's incremental count; in this mode
+    /// the stepped bench and tests also cross-check that count against the full look at every
+    /// publish, and fail on any disagreement.
     pub fn count_exactly(&self) {
         if let Some(worker) = &self.worker {
             worker.count_exactly();
         }
     }
 
-    /// Has the scene thread count everything exactly once, for the scene as it is: the soft misses
-    /// by level, the holes and the words by level (see [`World::count_exactly`]), and takes what it
-    /// published, which the caller copies to the GPU. For the real-time bench, at full size, where
-    /// counting at every publish is a pass over every brick each time.
+    /// Has the scene thread count the soft misses by level and the words by level exactly once,
+    /// for the scene as it is (see [`World::count_exactly`]), and takes what it published, which
+    /// the caller copies to the GPU. For the real-time bench, at full size, where counting those
+    /// at every publish is a pass over every brick each time (holes are incremental and counted
+    /// at every publish without this).
     pub fn count_once_exactly(&mut self) -> Result<Option<SceneUpdate>, RingsFull> {
         let Some(worker) = &self.worker else {
             return Ok(None);
@@ -803,22 +838,16 @@ impl World {
     }
 
     /// Has the scene thread count the soft misses now, and look at every split brick for a hole if
-    /// `holes`, for the camera it was last told and what it has taken in, and takes what it published,
-    /// which the caller copies to the GPU. For the real-time bench: a look at the end of each
-    /// path, and a count of the soft misses that was made after the camera stopped (see
-    /// [`SceneWorker::look_now`]).
+    /// `holes` and sampled looks are on ([`World::count_holes`]), for the camera it was last told
+    /// and what it has taken in, and takes what it published, which the caller copies to the GPU.
+    /// For the real-time bench: a count of the soft misses that was made after the camera stopped
+    /// (see [`SceneWorker::look_now`]); holes are counted at every publish instead.
     pub fn look_now(&mut self, holes: bool) -> Result<Option<SceneUpdate>, RingsFull> {
         let Some(worker) = &self.worker else {
             return Ok(None);
         };
         worker.look_now(holes)?;
         self.take_ready(true)
-    }
-
-    /// Whether the scene thread is looking for holes at this moment (see
-    /// [`SceneWorker::looking_for_holes`]); false with no scene thread.
-    pub fn looking_for_holes(&self) -> bool {
-        self.worker.as_ref().is_some_and(|w| w.looking_for_holes())
     }
 
     /// Bytes the scene's buffers take, used or not: what the GPU copy reserves (see

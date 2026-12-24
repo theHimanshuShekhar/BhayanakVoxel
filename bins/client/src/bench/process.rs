@@ -1,6 +1,6 @@
 //! The process's memory, for the real-time streaming bench (#162).
 
-/// What the system says of the process's resident memory, in bytes.
+/// What the system says of the process's resident and committed memory, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resident {
     /// What is resident now: the working set on Windows, `VmRSS` on Linux.
@@ -9,6 +9,10 @@ pub struct Resident {
     /// `VmHWM` on Linux). It cannot be reset on Windows, so it covers everything the process did
     /// before: the normal bench's generation of the Planet, and the earlier runs.
     pub peak_since_start: u64,
+    /// The peak committed memory since the process began: `PeakPagefileUsage` on Windows (peak
+    /// commit charge, which counts reserved tables charged at allocation), and `VmPeak` on Linux
+    /// (peak virtual address space; Linux has no per-process commit counter exposed in `/proc`).
+    pub commit_peak_since_start: u64,
 }
 
 /// The process's resident memory, or None where the system does not say.
@@ -29,6 +33,7 @@ fn read() -> Option<Resident> {
     Some(Resident {
         now,
         peak_since_start: (kib("VmHWM:")? * 1024).max(now),
+        commit_peak_since_start: kib("VmPeak:")? * 1024,
     })
 }
 
@@ -48,6 +53,7 @@ fn read() -> Option<Resident> {
     (read != 0).then_some(Resident {
         now: counters.WorkingSetSize as u64,
         peak_since_start: counters.PeakWorkingSetSize as u64,
+        commit_peak_since_start: counters.PeakPagefileUsage as u64,
     })
 }
 
@@ -69,5 +75,6 @@ mod tests {
         let resident = resident().expect("this system reports its memory");
         assert!(resident.now >= 32 << 20, "{resident:?}");
         assert!(resident.peak_since_start >= resident.now, "{resident:?}");
+        assert!(resident.commit_peak_since_start >= 32 << 20, "{resident:?}");
     }
 }

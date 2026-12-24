@@ -181,6 +181,10 @@ impl<S: BrickSource> BrickSource for Memoized<S> {
         self.inner.water(level, coord, brick)
     }
 
+    fn trim_pages(&self) {
+        self.inner.trim_pages()
+    }
+
     fn guard_cell(
         &self,
         first: usize,
@@ -188,6 +192,22 @@ impl<S: BrickSource> BrickSource for Memoized<S> {
         cell: BrickCoord,
     ) -> Vec<(usize, BrickCoord, Brick, bool)> {
         self.inner.guard_cell(first, top, cell)
+    }
+
+    fn two_pass(&self, level: usize) -> bool {
+        self.inner.two_pass(level)
+    }
+
+    fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.inner.ground_brick(level, coord)
+    }
+
+    fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.inner.plant_brick(level, coord)
+    }
+
+    fn has_plants(&self, level: usize, coord: BrickCoord, ground: &Brick) -> bool {
+        self.inner.has_plants(level, coord, ground)
     }
 }
 
@@ -203,6 +223,7 @@ mod tests {
         air_asks: AtomicUsize,
         clear_asks: AtomicUsize,
         reach_asks: AtomicUsize,
+        trims: std::sync::Arc<AtomicUsize>,
     }
 
     fn truth(level: usize, coord: BrickCoord) -> (bool, bool) {
@@ -211,6 +232,10 @@ mod tests {
     }
 
     impl BrickSource for Counting {
+        fn trim_pages(&self) {
+            self.trims.fetch_add(1, Ordering::Relaxed);
+        }
+
         fn brick(&self, _level: usize, _coord: BrickCoord) -> Brick {
             Brick::AIR
         }
@@ -230,6 +255,20 @@ mod tests {
             self.reach_asks.fetch_add(1, Ordering::Relaxed);
             (coord.0.iter().sum::<i32>() + level as i32) % 4 == 0
         }
+    }
+
+    /// The loader holds the store's source, which is this wrapper (#417): what it does not pass
+    /// on never reaches the source.
+    #[test]
+    fn a_wrapped_source_is_asked_to_trim_its_pages() {
+        let trims = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut store = crate::BrickStore::new();
+        store.set_source(Counting {
+            trims: trims.clone(),
+            ..Counting::default()
+        });
+        store.source().expect("it was just set").trim_pages();
+        assert_eq!(trims.load(Ordering::Relaxed), 1);
     }
 
     #[test]

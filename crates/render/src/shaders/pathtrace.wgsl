@@ -250,8 +250,7 @@ fn radiance(
         } else if BOUNCE_HAZE && atmosphere_on() {
             let across = ray.dir - atmo.up.xyz * dot(ray.dir, atmo.up.xyz);
             let along = select(across, vec3<f32>(1.0, 0.0, 0.0), dot(across, across) < 1e-10);
-            // The look's extra haze (the tint) counts too: it fades to the sky.
-            let through = exp(-(medium_at(0.0).extinction + atmo.tint_horizon.w) / AIR_VOXELS_PER_METRE * hit.t);
+            let through = exp(-medium_at(0.0).extinction / AIR_VOXELS_PER_METRE * hit.t);
             // lighting: Sky and atmosphere
             let fades_to = escaped_sky(normalize(along));
             // lighting: Sky and atmosphere
@@ -315,29 +314,50 @@ fn radiance(
 
         // The mean of the cosine over the sun's cone is (1 + cos(radius)) / 2 of its value at the
         // cone's centre, so the sample's weight is divided by that: the estimate is then the
-        // sun's light exactly, not 0.04 % short of it. Facing away it is zero, as it was.
+        // sun's light exactly, not 0.04 % short of it. Facing away it is zero, as it was, except
+        // for a foliage Material's diffuse transmission lobe (#402), whose light passes through the
+        // leaf Voxels the shadow ray crosses (`occluded`, the same walk as Primary's).
         // lighting: Sun and shadows
         let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, group.zw);
         let facing = dot(normal, to_sun);
+        // lighting: Leaf translucency
+        let leaf = transmission(hit.material) > 0.0;
         // A water surface's body is lit as its still plane: a shadow ray that finds a step of its
         // own staircase continues past it, as a mirror does (water.wgsl, #386).
         let water_first = depth == 0u && is_water(hit.material);
-        let facing_ok = facing > 0.0 && (water_first || dot(hit.normal, to_sun) > 0.0);
-        var blocked = false;
-        if facing_ok && !NO_SHADOW_RAYS {
-            let shadow = leave(ray, hit, to_sun);
-            if water_first {
-                // lighting: Sun and shadows
-                blocked = trace_past_stairs(shadow, hit, 3.4e38).hit.hit;
+        // lighting: Leaf translucency
+        let lobe = select(
+            leaf_lobe(normal, hit.normal, to_sun, leaf),
+            select(0.0, facing, facing > 0.0),
+            water_first,
+        );
+        let facing_ok = select(lobe > 0.0, facing > 0.0, water_first);
+        var vis = 0.0;
+        if facing_ok {
+            if NO_SHADOW_RAYS {
+                // lighting: Leaf translucency
+                vis = select(
+                    1.0,
+                    pow(transmission(hit.material), f32(1u << hit.level)),
+                    leaf && dot(to_sun, hit.normal) < 0.0,
+                );
             } else {
-                // lighting: Sun and shadows
-                blocked = occluded(shadow, 3.4e38);
+                let shadow = leave(ray, hit, to_sun);
+                if water_first {
+                    // lighting: Sun and shadows
+                    vis = occluded_past_stairs(shadow, hit, 3.4e38, frame.gi.w);
+                } else {
+                    // lighting: Sun and shadows
+                    vis = occluded(shadow, 3.4e38, frame.gi.w);
+                }
             }
         }
         // lighting: Sun and shadows
-        if facing_ok && !blocked {
+        // lighting: Leaf translucency
+        if facing_ok && vis > 0.0 {
             // lighting: Sun and shadows
-            light += throughput * colour * frame.sun_radiance.xyz * (facing / (0.5 * (1.0 + frame.sun.w)));
+            // lighting: Leaf translucency
+            light += throughput * colour * frame.sun_radiance.xyz * (lobe * vis / (0.5 * (1.0 + frame.sun.w)));
         }
 
         // The sky's next-event estimate: a direction chosen in proportion to the sky's brightness,
@@ -364,18 +384,39 @@ fn radiance(
         // bounce's density of that direction, over the density that chose it (with the bounce's in
         // the denominator too, unless it is the only estimator): the colour and the density the
         // bounce ray that found the emitter would have had, so the weights add up to 1.
-        if frame.light.z != 0u && frame.light.y != 0u && EMITTER_MODE != 1u {
+        if frame.light.z != 0u && frame.light.y != 0u && (EMITTER_MODE != 1u || transmission(hit.material) > 0.0) {
             let at = leave(ray, hit, hit.normal);
             let lamp = sample_emitter(at, hit.voxel, emitter_uniform(pixel_seed, sample, depth));
-            let toward = bounce_pdf(normal, hit.normal, lamp.dir);
-            if lamp.pdf > 0.0 && toward > 0.0 {
-                let shadow = leave(ray, hit, lamp.dir);
-                // lighting: Emissive Voxels
-                let seen = trace(shadow);
-                if seen.hit && hit_in_box(shadow, seen, emitter_box(lamp.box)) {
-                    let over = select(toward + lamp.pdf, lamp.pdf, EMITTER_MODE == 2u || FAULT == FAULT_EMITTER_DOUBLE_COUNT);
-                    // lighting: Emissive Voxels
-                    light += throughput * colour * emission(lamp.material) * (toward / over);
+            // lighting: Leaf translucency
+            let leaf = transmission(hit.material) > 0.0;
+            let above = dot(lamp.dir, hit.normal) > 0.0;
+            if lamp.pdf > 0.0 && ((above && EMITTER_MODE != 1u) || (!above && leaf)) {
+                var toward = bounce_pdf(normal, hit.normal, lamp.dir);
+                var transmitted = false;
+                if !above {
+                    // A foliage Material's diffuse transmission lobe from the far side (#402).
+                    // lighting: Leaf translucency
+                    toward = leaf_lobe(normal, hit.normal, lamp.dir, leaf) / PI;
+                    transmitted = true;
+                }
+                if toward > 0.0 {
+                    let shadow = leave(ray, hit, lamp.dir);
+                    // lighting: Leaf translucency
+                    let seen = trace_through(shadow, 3.4e38, frame.gi.w);
+                    if seen.hit.hit && hit_in_box(shadow, seen.hit, emitter_box(lamp.box)) {
+                        // A path that crossed foliage is found by this sample alone (bounce rays do
+                        // not pass through foliage); otherwise balance against the bounce sampling.
+                        let both = toward / (toward + lamp.pdf);
+                        let samples_only = toward / lamp.pdf;
+                        let weight = select(
+                            select(both, samples_only, EMITTER_MODE == 2u || FAULT == FAULT_EMITTER_DOUBLE_COUNT),
+                            samples_only,
+                            transmitted || seen.crossed > 0u,
+                        );
+                        // lighting: Emissive Voxels
+                        // lighting: Leaf translucency
+                        light += throughput * colour * emission(lamp.material) * weight * seen.transmittance;
+                    }
                 }
             }
         }

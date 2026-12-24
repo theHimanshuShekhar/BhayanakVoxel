@@ -63,6 +63,10 @@ pub struct MaterialDef {
     pub emissive_intensity: f32,
     /// 0 opaque to 1 clear. Stored now; only M1b shades it.
     pub transparency: f32,
+    /// 0 opaque to 1 clear: the share of direct light that passes through a Voxel of this
+    /// Material, and the Material's diffuse transmission lobe (#402). Foliage uses it; glass and
+    /// water are `transparency`'s own rows.
+    pub transmission: f32,
     /// Index of refraction, at least 1. Stored now; only M1b shades it.
     pub ior: f32,
     /// How long it takes to dig: 0 (none) to 10 (slowest).
@@ -171,6 +175,14 @@ fn check(def: &MaterialDef) -> Result<(), LoadError> {
             "at least 0",
         ),
         (unit(def.transparency), "transparency", "from 0 to 1"),
+        (unit(def.transmission), "transmission", "from 0 to 1"),
+        (
+            def.colour[0].max(def.colour[1]).max(def.colour[2]) * (1.0 + def.transmission)
+                + def.transmission
+                <= 1.0,
+            "transmission",
+            "within the energy bound: max(colour) * (1 + transmission) + transmission <= 1",
+        ),
         (at_least(def.ior, 1.0), "ior", "at least 1"),
         (between(def.hardness, 0.0, 10.0), "hardness", "from 0 to 10"),
         (at_least(def.density, 0.0), "density", "at least 0"),
@@ -318,6 +330,7 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 6.0
 density = 2700.0
@@ -349,7 +362,7 @@ walk_through = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 79] = [
+    const IDS: [(u16, &str); 82] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -429,6 +442,9 @@ walk_through = false
         (77, "mushroom stem"),
         (78, "red cap"),
         (79, "brown cap"),
+        (80, "bright leaves"),
+        (81, "deep leaves"),
+        (82, "blue needles"),
     ];
 
     #[test]
@@ -441,6 +457,9 @@ walk_through = false
             "jungle leaves",
             "savanna leaves",
             "dry leaves",
+            "bright leaves",
+            "deep leaves",
+            "blue needles",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -486,6 +505,89 @@ walk_through = false
     fn a_material_without_walk_through_is_a_malformed_error() {
         let text = entry(1, "rock", "").replace("walk_through = false\n", "");
         assert!(load_error(&text).contains("walk_through"));
+    }
+
+    #[test]
+    fn foliage_transmits_and_every_other_material_is_opaque() {
+        let table = MaterialTable::built_in();
+        // Every foliage and ground-cover Material of `trees.rs`'s LEAF_MATERIALS and
+        // COVER_MATERIALS, and no other Material, transmits.
+        let foliage = [
+            "leaves",
+            "conifer needles",
+            "jungle leaves",
+            "savanna leaves",
+            "dry leaves",
+            "bright leaves",
+            "deep leaves",
+            "blue needles",
+            "flowers",
+            "grass tuft",
+            "dry grass tuft",
+            "fern",
+            "yellow flowers",
+            "white flowers",
+            "blue flowers",
+            "mushroom stem",
+            "red cap",
+            "brown cap",
+        ];
+        for def in table.defs() {
+            let should = foliage.contains(&def.name.as_str());
+            if should {
+                assert!(
+                    def.transmission > 0.0 && def.transmission <= 0.30,
+                    "{}: transmission {}",
+                    def.name,
+                    def.transmission
+                );
+            } else {
+                assert_eq!(def.transmission, 0.0, "{}", def.name);
+            }
+        }
+        for name in foliage {
+            assert!(table.by_name(name).is_some(), "{name} is in the table");
+        }
+        // The largest transmission bounds the shadow-ray depth cap's error (ADR 0005).
+        let most = table
+            .defs()
+            .iter()
+            .map(|d| d.transmission)
+            .fold(0.0f32, f32::max);
+        assert!(most <= 0.30, "{most}");
+        // Every Material conserves energy: reflection rho, back glow rho*T, shadow pass-through T.
+        for def in table.defs() {
+            let rho = def.colour[0].max(def.colour[1]).max(def.colour[2]);
+            let energy = rho * (1.0 + def.transmission) + def.transmission;
+            assert!(energy <= 1.0, "{}: energy {energy}", def.name);
+        }
+    }
+
+    #[test]
+    fn a_material_over_the_energy_bound_is_an_error() {
+        let text = entry(1, "bright", "")
+            .replace("colour = [0.5, 0.5, 0.5]", "colour = [0.9, 0.9, 0.9]")
+            .replace("transmission = 0.0", "transmission = 0.2");
+        let message = load_error(&text);
+        assert!(
+            message.contains("energy bound"),
+            "expected an energy-bound error, got: {message}"
+        );
+    }
+
+    #[test]
+    fn a_material_without_transmission_is_a_malformed_error() {
+        let text = entry(1, "rock", "").replace("transmission = 0.0\n", "");
+        assert!(load_error(&text).contains("transmission"));
+    }
+
+    #[test]
+    fn a_transmission_out_of_range_is_an_error() {
+        let message = load_error(&with("transmission", "transmission = 1.5"));
+        assert!(
+            message.contains("transmission must be from 0 to 1"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -691,6 +793,7 @@ walk_through = false
             ("roughness = -0.5", "roughness"),
             ("metalness = 1.5", "metalness"),
             ("transparency = 3.0", "transparency"),
+            ("transmission = 3.0", "transmission"),
             ("ior = 0.5", "ior"),
             ("hardness = 11.0", "hardness"),
             ("density = -1.0", "density"),

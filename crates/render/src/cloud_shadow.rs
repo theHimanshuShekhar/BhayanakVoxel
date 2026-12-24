@@ -310,6 +310,9 @@ pub struct FillSchedule {
     complete: bool,
     /// Half sides in place of the plan's, for tests (see [`Geometry::with_halves`]).
     halves: Option<[f32; MAX_CASCADES]>,
+    /// The next step fills the whole generation and reads it in the same frame (see
+    /// [`FillSchedule::reset_whole`]).
+    whole: bool,
 }
 
 impl FillSchedule {
@@ -324,6 +327,14 @@ impl FillSchedule {
             halves: self.halves,
             ..Self::default()
         };
+    }
+
+    /// Forgets every generation and has the next frame fill a whole one and read it at once (the
+    /// map is filled before the lit image reads it, in the frame's own commands): a frame after
+    /// this one is of its own time and place, and of no frames before it.
+    pub fn reset_whole(&mut self) {
+        self.reset();
+        self.whole = true;
     }
 
     /// Has the next generations' cascades cover `halves` (metres, half a side) in place of the
@@ -344,7 +355,9 @@ impl FillSchedule {
             .plan
             .is_none_or(|p| (p.size, p.cascades) != (plan.size, plan.cascades))
         {
+            let whole = self.whole;
             self.reset();
+            self.whole = whole;
         }
         self.plan = Some(plan);
         if self.complete {
@@ -357,6 +370,17 @@ impl FillSchedule {
             Some(halves) => Geometry::with_halves(&plan, halves, camera, light),
             None => Geometry::new(&plan, camera, light),
         });
+        if std::mem::take(&mut self.whole) {
+            // The whole generation in this frame, read in it (the fill's pass comes before the reads).
+            self.row = plan.total_rows();
+            self.complete = true;
+            return FillStep {
+                rows: 0..plan.total_rows(),
+                building,
+                build_slot: self.build_slot,
+                live: Some((building, self.build_slot)),
+            };
+        }
         let start = self.row;
         let end = (start + plan.rows_per_frame()).min(plan.total_rows());
         self.row = end;
@@ -517,7 +541,7 @@ mod tests {
         let mut covered = 0;
         let mut frames = 0;
         loop {
-            let step = schedule.step(plan, [0.0, 320_000.0, 0.0], [0.3, 0.8, 0.5]);
+            let step = schedule.step(plan, [0.0, 100_000.0, 0.0], [0.3, 0.8, 0.5]);
             assert_eq!(step.rows.start, covered, "rows follow one another");
             covered = step.rows.end;
             frames += 1;
@@ -530,9 +554,36 @@ mod tests {
     }
 
     #[test]
+    fn after_a_whole_reset_the_first_step_fills_every_row_and_reads_what_it_filled() {
+        let plan = ShadowPlan::FLOOR;
+        let (at, light) = ([0.0, 320_000.0, 0.0], [0.3, 0.8, 0.5]);
+        let mut schedule = FillSchedule::new();
+        // Some frames of an old generation first.
+        for _ in 0..3 {
+            schedule.step(plan, at, light);
+        }
+        schedule.reset_whole();
+        let first = schedule.step(plan, at, light);
+        assert_eq!(first.rows, 0..plan.total_rows());
+        assert_eq!(first.live, Some((first.building, first.build_slot)));
+        // The next frames go on as ever: the generation just filled is read, the other is begun.
+        let second = schedule.step(plan, at, light);
+        assert_eq!(second.live.map(|(_, slot)| slot), Some(first.build_slot));
+        assert_ne!(second.build_slot, first.build_slot);
+        assert_eq!(second.rows.start, 0);
+        assert!(second.rows.end < plan.total_rows());
+        // And the whole fill is once.
+        let mut again = FillSchedule::new();
+        again.reset_whole();
+        again.step(plan, at, light);
+        again.step(plan, at, light);
+        assert!(again.step(plan, at, light).rows.end < plan.total_rows());
+    }
+
+    #[test]
     fn a_change_of_the_frames_a_generation_takes_goes_on_with_its_rows_and_a_change_of_size_starts_over()
      {
-        let at = [0.0, 320_000.0, 0.0];
+        let at = [0.0, 100_000.0, 0.0];
         let light = [0.3, 0.8, 0.5];
         let plan = ShadowPlan::FLOOR;
         let mut schedule = FillSchedule::new();
@@ -556,7 +607,7 @@ mod tests {
         let frames = plan.total_rows().div_ceil(plan.rows_per_frame());
         let mut slots = Vec::new();
         for n in 0..3 * frames {
-            let step = schedule.step(plan, [0.0, 320_000.0, 0.0], [0.3, 0.8, 0.5]);
+            let step = schedule.step(plan, [0.0, 100_000.0, 0.0], [0.3, 0.8, 0.5]);
             if n < frames {
                 assert!(step.live.is_none(), "frame {n}: nothing to read yet");
             } else {
@@ -577,7 +628,7 @@ mod tests {
         let frames = plan.total_rows().div_ceil(plan.rows_per_frame());
         let mut schedule = FillSchedule::new();
         // The camera flies 2 km sideways while the generations are filled.
-        let mut camera = [0.0, 320_000.0, 0.0];
+        let mut camera = [0.0, 100_000.0, 0.0];
         let mut last = None;
         for _ in 0..4 * frames {
             camera[0] += 2_000.0 / (4 * frames) as f64;
@@ -585,7 +636,7 @@ mod tests {
             last = step.live.map(|(g, _)| g);
         }
         let live = last.expect("live");
-        let home = Geometry::new(&plan, [0.0, 320_000.0, 0.0], light);
+        let home = Geometry::new(&plan, [0.0, 100_000.0, 0.0], light);
         // The live map's centre has followed (by up to two generations' flight), and sits on its
         // own texel grid.
         assert_ne!(live.centres[0], home.centres[0]);
@@ -600,7 +651,7 @@ mod tests {
     fn a_still_camera_keeps_the_same_texel_grid_so_the_shadows_do_not_shimmer() {
         let plan = ShadowPlan::CEILING;
         let light = [0.3, 0.8, 0.5];
-        let first = Geometry::new(&plan, [100.0, 320_000.0, 50.0], light);
+        let first = Geometry::new(&plan, [100.0, 100_000.0, 50.0], light);
         // A camera on the grid's own point, and one a fraction of a texel from it along the plane's
         // axis, get the same generation; one a texel and a half away gets the next.
         let texel = f64::from(plan.finest_texel_m());
@@ -630,7 +681,7 @@ mod tests {
             [0.0, 0.9999, 0.0141],
             [-0.7, 0.1, -0.7],
         ] {
-            let g = Geometry::new(&plan, [0.0, 320_000.0, 0.0], light);
+            let g = Geometry::new(&plan, [0.0, 100_000.0, 0.0], light);
             let d = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| f64::from(a[i] * b[i])).sum::<f64>();
             assert!(d(g.light, g.right).abs() < 1e-5, "{light:?}");
             assert!(d(g.light, g.up).abs() < 1e-5, "{light:?}");
@@ -644,11 +695,11 @@ mod tests {
     #[test]
     fn a_place_is_in_the_finest_cascade_that_holds_it() {
         let plan = ShadowPlan::CEILING;
-        let camera = [0.0, 320_000.0, 0.0];
+        let camera = [0.0, 100_000.0, 0.0];
         let g = Geometry::new(&plan, camera, [0.0, 1.0, 0.0]);
         // Straight overhead light: the plane is the ground's own, so offsets along the ground are
         // offsets in the plane.
-        let at = |d: f64| [d, 320_000.0, 0.0];
+        let at = |d: f64| [d, 100_000.0, 0.0];
         assert_eq!(g.locate(at(0.0)).map(|l| l.cascade), Some(0));
         assert_eq!(g.locate(at(2_900.0)).map(|l| l.cascade), Some(0));
         assert_eq!(g.locate(at(3_200.0)).map(|l| l.cascade), Some(1));

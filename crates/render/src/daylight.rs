@@ -58,20 +58,7 @@ pub const MAX_ELEVATION: f64 = 65.0;
 /// rises 15 degrees of the sky's turn (a 24th of a day) before the sun sets.
 pub const MOON_PHASE_OFFSET: f64 = 15.0;
 
-/// Half the moon's angular size in radians: the radius of its disc in the sky and of the light it
-/// casts. About 3.4 degrees, a big, soft moon (twelve times the real one's), as the sun is.
-pub const MOON_ANGULAR_RADIUS: f32 = 0.06;
-
-/// The moon's light on a surface that faces it above the air, as a multiple of the surface's
-/// colour (the sun's `Atmosphere::sun_light` is the same kind of number): cool, and dim beside the
-/// sun, but enough to read the ground and the shadows by on a dark night (#405). The night's
-/// exposure no longer lifts a night to day, so this is the light the night has.
-pub const MOON_LIGHT: [f32; 3] = [0.065, 0.080, 0.145];
-
-/// The moon's disc as the sky shows it: its radiance (the units of the sky's own), pale and cool.
-/// The disc is added to the sky and the light it stands for is the key light's, so nothing counts it
-/// twice (see `tracer::KeyLight`).
-pub const MOON_DISC: [f32; 3] = [0.30, 0.29, 0.38];
+pub use crate::night_stopgap::{MOON_ANGULAR_RADIUS, MOON_DISC, MOON_LIGHT};
 
 /// How far the sun's step in one frame may go, in radians, and still be a drift: 2 degrees. A
 /// clock at the default day moves the sun 0.003 degrees a frame; a sped-up cycle of a minute 0.1.
@@ -157,7 +144,7 @@ pub struct DaySky {
     pub sun: [f32; 3],
     pub moon: [f32; 3],
     /// How dark the sky is, 0 (day) to 1 (night): the share of the night sky's own light (the
-    /// lilac floor that the atmosphere adds, `atmosphere::Atmosphere::night`) that is there. It
+    /// lilac floor that the atmosphere adds, `atmosphere::Atmosphere::night_floor`) that is there. It
     /// follows the sun's elevation, and is 0 while any of the sun's light is in the air.
     pub night: f32,
     /// How visible the stars are, 0 to 1: they come out as the twilight goes.
@@ -349,8 +336,8 @@ impl DaySky {
             time_of_day: t,
             sun,
             moon,
-            // The tint is at its night setting by -8 degrees, and the physical sky still holds the
-            // sun's glow to -40: the floor comes in under it as the glow goes, from -4 to -24.
+            // The physical sky still holds the sun's glow to -40: the floor comes in under it as
+            // the glow goes, from -4 to -24.
             night: 1.0 - smoothstep(-24.0, -4.0, elevation),
             stars: 1.0 - smoothstep(-18.0, -6.0, elevation),
             moon_visible: 1.0 - smoothstep(0.0, 30.0, elevation),
@@ -401,6 +388,12 @@ impl DaySky {
             turn: hour_angle as f32,
             axis,
         }
+    }
+
+    /// How many times thicker the air's Mie layer is in this sky: the dawn haze
+    /// ([`crate::atmosphere::dawn_haze`]), 1 when it is clear.
+    pub fn dawn_haze(&self) -> f32 {
+        crate::atmosphere::dawn_haze(self.time_of_day, self.sun_elevation_degrees())
     }
 
     /// The sun's elevation above the local horizon, in degrees.

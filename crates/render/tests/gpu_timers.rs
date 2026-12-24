@@ -88,6 +88,7 @@ fn passes_register_in_the_order_they_first_run_and_only_the_latest_is_active() {
     assert_eq!(
         names,
         [
+            "sky_probe",
             "atmosphere",
             "primary",
             "normals",
@@ -110,6 +111,7 @@ fn passes_register_in_the_order_they_first_run_and_only_the_latest_is_active() {
         // The latest frame ran the atmosphere's tables (every frame does), the Reference view and the
         // display transform after it.
         let ran = [
+            "sky_probe",
             "atmosphere",
             "exposure",
             "exposure_adapt",

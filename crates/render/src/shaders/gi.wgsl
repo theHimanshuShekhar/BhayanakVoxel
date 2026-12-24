@@ -56,21 +56,21 @@ const GI_GROUP_FILL_EMITTER = 5u;
 const GI_FEED_ONE_IN = 8u;
 const GI_REFRESH_ONE_IN = 16u;
 const GI_REFRESH_ONE_IN_AFTER_EDIT = 2u;
-// How far a bounce ray looks, in voxels (820 m at 20 to a metre): what is further is not found, and
-// the bounce goes to the sky. The bounces are the long incoherent rays of the frame, and on the
-// full-size Planet a ray that finds nothing would otherwise walk every one of its levels to the
-// horizon; past this distance a surface's light is a few thousandths of a pixel's, which the sky's
-// stands in for. Keep in step with the ledger in ADR 0005 ("Bounce light").
-const GI_REACH = 16384.0;
-// How far the sun's ray at a landing looks (`gi_sun`), along the ray, in voxels (3.3 km): four times
-// as far as a bounce, because a sun ray that stops early is open and lights the whole sun, not a
-// thousandth of it (a ridge 150 m high at 10 degrees of sun casts 850 m of shadow). It is not
-// further because each doubling of the reach costs the `gi` pass about 0.1 ms of its mean and
-// 0.5 ms of its p99 on the 4090 (13 km measured +0.4 to +0.5 ms and +1.8 to +2.1 ms, over the
-// gates of 1.5 and 3.0): the owner's decision of 2026-11-21. What a blocker further than this
-// shades is lit as if open **in the cache's cells only** (the bounce light in the shadow of a
-// range more than 3.3 km off comes out a few percent too bright); the `shadows` pass casts its
-// rays with no reach, so the direct sun there is right. Keep in step with ADR 0005 ("Bounce light").
+// How far a bounce ray looks is `frame.gi_reach.x`, in voxels (the machine's reach, #406: 820 m on
+// the low end's compute tracer, 1.6 km on a mid machine and 3.3 km at the ceiling; what is further
+// is not found, and the bounce goes to the sky). The bounces are the long incoherent rays of the
+// frame, and on the full-size Planet a ray that finds nothing would otherwise walk every one of its
+// levels to the horizon. Keep in step with the ledger in ADR 0005 ("Bounce light").
+// How far the sun's ray at a landing looks (`gi_sun`), along the ray, in voxels (3.3 km): as far as
+// the bounce's ceiling and not moved by the machine, because a sun ray that stops early is open and
+// lights the whole sun, not a thousandth of it (a ridge 150 m high at 10 degrees of sun casts 850 m
+// of shadow). It is not further because each doubling of the reach costs the `gi` pass about 0.1 ms
+// of its mean and 0.5 ms of its p99 on the 4090 (13 km measured +0.4 to +0.5 ms and +1.8 to
+// +2.1 ms, over the gates of 1.5 and 3.0): the owner's decision of 2026-11-21. What a blocker
+// further than this shades is lit as if open **in the cache's cells only** (the bounce light in the
+// shadow of a range more than 3.3 km off comes out a few percent too bright); the `shadows` pass
+// casts its rays with no reach, so the direct sun there is right. Keep in step with ADR 0005
+// ("Bounce light").
 const GI_SUN_REACH = 65536.0;
 
 // The ray that a bounce from `hit` leaves along: cosine-weighted about `normal`, and mirrored about
@@ -86,42 +86,66 @@ fn gi_bounce(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec2<f32>) -> Ray {
 
 // The light of the emitter that one sample of the light tree found from `hit`, as incident light:
 // its emission times the bounce's density of the direction over the density it was chosen with, if
-// the first thing the ray finds is that emitter.
+// the first opaque thing the ray finds is that emitter through any foliage on the way (#402).
 fn gi_emitters(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec4<f32>) -> vec3<f32> {
     if frame.light.z == 0u {
         return vec3<f32>(0.0);
     }
     let lamp = sample_emitter(leave(ray, hit, hit.normal), hit.voxel, u);
-    let toward = bounce_pdf(normal, hit.normal, lamp.dir);
+    // lighting: Leaf translucency
+    let leaf = transmission(hit.material) > 0.0;
+    var toward = 0.0;
+    if dot(lamp.dir, hit.normal) > 0.0 {
+        toward = bounce_pdf(normal, hit.normal, lamp.dir);
+    } else if leaf {
+        // The diffuse transmission lobe: the far side's cosine over pi, as the Reference's sample.
+        // lighting: Leaf translucency
+        toward = leaf_lobe(normal, hit.normal, lamp.dir, leaf) / PI;
+    }
     if lamp.pdf <= 0.0 || toward <= 0.0 {
         return vec3<f32>(0.0);
     }
     let shadow = leave(ray, hit, lamp.dir);
-    // lighting: Emissive Voxels
-    let seen = trace(shadow);
-    if seen.hit && hit_in_box(shadow, seen, emitter_box(lamp.box)) {
+    // lighting: Leaf translucency
+    let seen = trace_through(shadow, 3.4e38, frame.gi.w);
+    if seen.hit.hit && hit_in_box(shadow, seen.hit, emitter_box(lamp.box)) {
         // lighting: Emissive Voxels
-        return emission(lamp.material) * (toward / lamp.pdf);
+        return emission(lamp.material) * (toward / lamp.pdf) * seen.transmittance;
     }
     return vec3<f32>(0.0);
 }
 
-// The sun's light at `hit` as one shadow ray towards a point of its disc: as `shadows` weighs it.
+// The sun's light at `hit` as one shadow ray towards a point of its disc: as `shadows` weighs it,
+// with a foliage Material's diffuse transmission lobe and foliage pass-through (#402). The leaf's
+// side is chosen for the sampled sun direction, as `shadows` and the Reference do.
 fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
     // lighting: Sun and shadows
-    let diffuse = max(dot(hit.normal, normalize(frame.sun.xyz)), 0.0);
-    if diffuse <= 0.0 {
-        return vec3<f32>(0.0);
-    }
+    let sun_dir = normalize(frame.sun.xyz);
+    // lighting: Leaf translucency
+    let leaf = transmission(hit.material) > 0.0;
     // lighting: Sun and shadows
     let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, u);
+    // The opaque path keeps its centre cosine (what the GI goldens and FLIP were measured with);
+    // a leaf uses the diffuse transmission lobe's side for this sampled direction.
+    // lighting: Leaf translucency
     // lighting: Sun and shadows
-    if dot(hit.normal, to_sun) > 0.0 && !occluded(leave(ray, hit, to_sun), GI_SUN_REACH) {
+    let lobe = select(
+        max(dot(hit.normal, sun_dir), 0.0),
+        leaf_lobe(hit.normal, hit.normal, to_sun, true),
+        leaf,
+    );
+    // The opaque path also requires the sampled direction to be in front of the face, as before.
+    if lobe <= 0.0 || (!leaf && dot(hit.normal, to_sun) <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    // lighting: Leaf translucency
+    let vis = occluded(leave(ray, hit, to_sun), GI_SUN_REACH, frame.gi.w);
+    if vis > 0.0 {
         // The clouds over the landing take their share of the sun, as they do at the pixels.
         // lighting: Clouds
         let through = cloud_shadow_at(cloud_shadow_landing(ray, hit)).x;
         // lighting: Sun and shadows
-        return frame.sun_radiance.xyz * diffuse * through;
+        return frame.sun_radiance.xyz * lobe * through * vis;
     }
     return vec3<f32>(0.0);
 }
@@ -154,7 +178,7 @@ fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> vec3<f32> {
     light += gi_emitters(ray, hit, hit.normal, sample_group(pixel_seed, n, GI_GROUP_FILL_EMITTER, false));
     let next = gi_bounce(ray, hit, hit.normal, g.xy);
     // lighting: Bounce light
-    let landed = trace_within(next, GI_REACH);
+    let landed = trace_within(next, frame.gi_reach.x);
     if !landed.hit {
         // The sky's light at the landing, less what the clouds over it take (once: the cell holds
         // it dimmed, and nothing dims it again).
@@ -179,7 +203,7 @@ fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> vec3<f32
     var light = gi_emitters(ray, hit, normal, sample_group(pixel_seed, n, GI_GROUP_EMITTER, false));
     let next = gi_bounce(ray, hit, normal, sample_group(pixel_seed, n, GI_GROUP_BOUNCE, false).xy);
     // lighting: Bounce light
-    let landed = trace_within(next, GI_REACH);
+    let landed = trace_within(next, frame.gi_reach.x);
     if !landed.hit {
         // The sky's light at the pixel's surface, less what the clouds over it take: once, here,
         // and not on the emitters' light or the bounce's, which are not the sky's.

@@ -1,7 +1,7 @@
 //! Look-dev shots by coordinates (#364): `client lookdev --out DIR --at LAT,LON[,HEIGHT] [--look
 //! BEARING[,PITCH]]`, or a shot list (`--shots FILE.toml`), draw the Primary image (settled) and the
 //! Reference at any place of the Planet, as the tour draws its found ones ([`super::tour::draw`]):
-//! the level 0 ring built round the camera, the Guard, the game's look with the tour's haze.
+//! the level 0 ring built round the camera, the Guard, the game's look.
 //!
 //! - `--at LAT,LON[,HEIGHT]`: degrees, degrees and metres over the ground (default 2 m, eye height); `--from
 //!   sea` makes the height over sea level.
@@ -14,7 +14,7 @@
 //! - `--sun DEGREES`: the sun's elevation (default 60, the tour's noon).
 //!
 //! A shot list is TOML: `[[shot]]` with `name`, `at` and `look` as in `docs/showcase.md` (a `brick` or
-//! `voxel` here is the direction, and takes a `height`), and optionally `sun` and `haze`.
+//! `voxel` here is the direction, and takes a `height`), and optionally `sun`.
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -45,7 +45,6 @@ pub struct Shot {
     #[serde(default)]
     pub look: Spot,
     pub sun: Option<f64>,
-    pub haze: Option<f32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,6 +74,11 @@ fn numbers(text: &str, what: &str, min: usize, max: usize) -> Result<Vec<f64>, S
 }
 
 impl Request {
+    /// The bearing `--look` gave (degrees clockwise from north), for the cloud pictures.
+    pub fn bearing(&self) -> Option<f64> {
+        self.look.map(|(bearing, _)| bearing)
+    }
+
     /// Whether any place was asked for.
     pub fn is_asked(&self) -> bool {
         !self.shots.is_empty() || self.list.is_some()
@@ -102,7 +106,6 @@ impl Request {
                     },
                     look: Spot::default(),
                     sun: None,
-                    haze: None,
                 });
             }
             "--at-brick" => {
@@ -116,7 +119,6 @@ impl Request {
                     },
                     look: Spot::default(),
                     sun: None,
-                    haze: None,
                 });
             }
             "--look" => {
@@ -173,17 +175,6 @@ fn unit(v: [f64; 3]) -> [f64; 3] {
     v.map(|c| c / n)
 }
 
-/// The tour's haze for a camera `metres` up: the eye-height valley's, a vista's, a high one's.
-fn haze_for(metres: f64) -> f32 {
-    if metres < EYE_BELOW {
-        0.015
-    } else if metres < 3_000.0 {
-        0.01
-    } else {
-        0.0075
-    }
-}
-
 /// A shot found: where the camera is and what it looks at, in the tour's terms.
 pub fn found(shot: &Shot, places: &dyn Places) -> Result<Found, String> {
     let mut at = shot.at.clone();
@@ -235,7 +226,6 @@ pub fn found(shot: &Shot, places: &dyn Places) -> Result<Found, String> {
         target: TourSpot::At(target),
         site: TourSpot::At(position),
         sun: Sun::Elevation(shot.sun.unwrap_or(NOON)),
-        haze: Some(shot.haze.unwrap_or_else(|| haze_for(metres))),
         cave: false,
     })
 }
@@ -261,7 +251,7 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
         let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
         (Planet::new(map), crate::loader::GUARD_FIRST + 2)
     } else {
-        eprintln!("making the 320 km world map (about 25 s)...");
+        eprintln!("making the world map (about 25 s)...");
         (
             crate::planet_of(crate::world_map().0),
             crate::loader::GUARD_FIRST,
@@ -380,18 +370,16 @@ mod tests {
             height(p)
         );
         assert_eq!(f.sun, Sun::Elevation(60.0));
-        assert_eq!(f.haze, Some(0.015));
     }
 
     #[test]
-    fn from_up_high_the_default_look_is_down_and_the_haze_a_vistas() {
+    fn from_up_high_the_default_look_is_down() {
         let shots = request(&["--at", "10,20,500"]).all().unwrap();
         let f = found(&shots[0], &Sphere).unwrap();
         let (TourSpot::At(p), TourSpot::At(t)) = (f.camera, f.target) else {
             panic!()
         };
         assert!(height(t) < height(p) - 10.0);
-        assert_eq!(f.haze, Some(0.01));
     }
 
     #[test]
@@ -448,7 +436,7 @@ mod tests {
     /// within 150 m. (#294's golden bricks are of the golden test's seed, not the client's, and were
     /// sea here: the file once held them.)
     #[test]
-    #[ignore = "makes the 320 km world map (25 s cold, from the cache after)"]
+    #[ignore = "makes the world map (25 s cold, from the cache after)"]
     fn the_recorded_sites_are_land_of_the_kind_they_name() {
         use crate::bench::lookdev::tour::sites::{SLOPE_BASE_M, ground_m, slope_degrees};
         let planet = Planet::new(crate::world_map().0);

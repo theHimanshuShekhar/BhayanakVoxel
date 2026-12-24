@@ -844,7 +844,11 @@ pub struct BoxPass {
 }
 
 impl BoxPass {
-    pub fn new(device: &wgpu::Device, scene_layout: &wgpu::BindGroupLayout) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        scene_layout: &wgpu::BindGroupLayout,
+        paging: crate::paging::ScenePaging,
+    ) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hardware boxes"),
             entries: &[
@@ -862,7 +866,9 @@ impl BoxPass {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("hardware boxes"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::boxes().into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::shaders::boxes_paged(paging.page_shift, paging.pages).into(),
+            ),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("hardware boxes"),
@@ -1196,6 +1202,7 @@ fn capacity_for(count: u32) -> u32 {
 impl HwScene {
     /// Builds the acceleration structures of `scene` (whose buffers are on the GPU, bound as
     /// `scene_group` of `scene_layout`) in a frame anchored near `position`.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1204,6 +1211,7 @@ impl HwScene {
         scene_group: &wgpu::BindGroup,
         scene: &Scene,
         position: [f64; 3],
+        paging: crate::paging::ScenePaging,
     ) -> Result<Self> {
         make_spare_blocks(device, queue);
         let anchor = anchor_for(position);
@@ -1231,7 +1239,7 @@ impl HwScene {
         );
         let mut hw = Self {
             layout,
-            boxes: BoxPass::new(device, scene_layout),
+            boxes: BoxPass::new(device, scene_layout, paging),
             grouping: process_grouping(),
             members: BTreeMap::new(),
             groups: BTreeMap::new(),

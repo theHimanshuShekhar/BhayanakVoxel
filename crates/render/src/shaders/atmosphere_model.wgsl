@@ -37,11 +37,6 @@ struct Atmo {
     sun_light: vec4<f32>,
     // The ground's albedo for the multiple scattering's bounce off it, rgb.
     ground: vec4<f32>,
-    // The look's tint (atmosphere.rs `Tint`): what the sky's radiance is multiplied by at the
-    // horizon (rgb) and the extra haze's density per metre (w), at the zenith (rgb), and how far
-    // the tinted light is taken toward grey, which makes it pastel (w).
-    tint_horizon: vec4<f32>,
-    tint_zenith: vec4<f32>,
     // The night sky's own light (atmosphere.rs `NightFloor`, #203): its radiance at the horizon
     // (rgb) and how much of it there is, 0 (day) to 1 (night) (w), then at the zenith (rgb).
     night_horizon: vec4<f32>,
@@ -64,7 +59,6 @@ const AERIAL_T_REF = 1.0;
 const AERIAL_T_CAP = 400000.0;
 // ln(1 + AERIAL_T_CAP / AERIAL_T_REF).
 const AERIAL_LOG_SPAN = 12.899222;
-
 // A table's coordinate that reaches the texel centres at the ends, which a linear filter needs.
 fn to_sub_uv(u: f32, n: f32) -> f32 {
     return (u * (n - 1.0) + 0.5) / n;
@@ -72,17 +66,6 @@ fn to_sub_uv(u: f32, n: f32) -> f32 {
 
 fn from_sub_uv(u: f32, n: f32) -> f32 {
     return (u * n - 0.5) / (n - 1.0);
-}
-
-// The look's tint on the sky's radiance `l` in a direction whose cosine with the up is `mu` (the
-// sine of its elevation): `l` multiplied by the horizon's colour at and below the horizon, by the
-// zenith's overhead, and by a smoothstep of the sine between (a soft, wide gradient, with no band
-// at the horizon), and then taken part of the way to the grey of the same luminance, which is what
-// makes the sky milky and pastel.
-fn tint_sky(l: vec3<f32>, mu: f32) -> vec3<f32> {
-    let s = clamp(mu, 0.0, 1.0);
-    let c = l * mix(atmo.tint_horizon.xyz, atmo.tint_zenith.xyz, s * s * (3.0 - 2.0 * s));
-    return mix(c, vec3<f32>(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722))), atmo.tint_zenith.w);
 }
 
 // The altitude of radius r: below the ground it is the ground's.
@@ -131,10 +114,10 @@ fn air_segment(r: f32, mu: f32) -> vec2<f32> {
 // the air has all of it, and a graze of the limb a part.
 const NIGHT_AIR_SCALE = 15000.0;
 
-// The night sky's own light along the ray (r, mu): a lilac gradient by the elevation (the sine, as
-// the tint's), as much of it as the night level says and as the ray has air. Added to the tinted
-// sky wherever the sky is made, so the sky, the haze that far ground fades into and what a surface
-// sees of the sky all hold it, and both views read it from the tables.
+// The night sky's own light along the ray (r, mu): a lilac gradient by the elevation (its sine),
+// as much of it as the night level says and as the ray has air. Added to the sky wherever the sky
+// is made, so the sky and what a surface sees of it hold it, and both views read it from the
+// tables.
 fn night_floor(r: f32, mu: f32) -> vec3<f32> {
     let level = atmo.night_horizon.w;
     if level <= 0.0 {
@@ -142,9 +125,13 @@ fn night_floor(r: f32, mu: f32) -> vec3<f32> {
     }
     let seg = air_segment(r, mu);
     let air = 1.0 - exp(-max(seg.y - seg.x, 0.0) / NIGHT_AIR_SCALE);
+    return night_floor_colour(mu) * (level * air);
+}
+
+// The floor's colour in a direction whose cosine with the up is `mu`, at its full level.
+fn night_floor_colour(mu: f32) -> vec3<f32> {
     let s = clamp(mu, 0.0, 1.0);
-    let colour = mix(atmo.night_horizon.xyz, atmo.night_zenith.xyz, s * s * (3.0 - 2.0 * s));
-    return colour * (level * air);
+    return mix(atmo.night_horizon.xyz, atmo.night_zenith.xyz, s * s * (3.0 - 2.0 * s));
 }
 
 struct Medium {

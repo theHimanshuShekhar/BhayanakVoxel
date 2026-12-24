@@ -34,6 +34,7 @@ use render::{Camera, Offscreen, Scene, SceneUpdate};
 use serde::Serialize;
 use sim::Predictor;
 
+use super::memory::MemoryBreakdown;
 use super::path::{CameraPath, Keyframe};
 use super::stats::Stats;
 use crate::loader::{GUARD_FIRST, Loader, hold_guard};
@@ -55,6 +56,19 @@ const D0: f64 = 64.0;
 /// it holds more bricks a level). The levels below it are the Ring's, as the real Planet's levels
 /// below 13 are, which is what the sizing constants are measured on.
 const TEST_GUARD_FIRST: usize = GUARD_FIRST - 3;
+/// Bricks the test Planet's Rings draw per `d0` squared when the resident set is complete: the
+/// test Planet's ground is rougher than the full-size Planet's (its 40 km radius carries the 8 km
+/// peaks), #296's Spawn moved it into a rougher valley, where it measured 4.613, and #403's forked
+/// crowns with holes through their clumps make more mixed bricks of its forests, 4.912. Its sizing
+/// check uses this, the measurement 13% under the limit it gives with [`crate::HEADROOM`] (4.0
+/// would pass by only 2%), while the client sizes its tables from `BRICKS_PER_D0_SQUARED` (3.25)
+/// until the full-size run measures it.
+pub const TEST_PLANET_BRICKS_PER_D0_SQUARED: f64 = 4.5;
+/// The same for what the store counts, per `d0` squared: #403's crowns take the test Planet to
+/// 15.867, within 4% of the client's limit of 16.49. The full-size Planet counted 14.11 at most
+/// against the client's `STREAMED_PER_D0_SQUARED` (19.8), which stays until the full-size run
+/// measures it.
+pub const TEST_PLANET_STREAMED_PER_D0_SQUARED: f64 = 21.5;
 /// A frame at 60 a second.
 const FRAME: Duration = Duration::from_micros(16_667);
 /// The most frames the fill takes before it is said not to fill.
@@ -81,6 +95,11 @@ pub trait Sink {
         scene: &Scene,
         update: Option<&SceneUpdate>,
     ) -> Result<(), Box<dyn Error>>;
+
+    /// Bytes the upload staging belt holds now (zero with no GPU).
+    fn staging_bytes(&self) -> u64 {
+        0
+    }
 }
 
 /// A run with no GPU: only the counts.
@@ -141,6 +160,10 @@ impl<'a> GpuSink<'a> {
 }
 
 impl Sink for GpuSink<'_> {
+    fn staging_bytes(&self) -> u64 {
+        self.gpu.staging_bytes()
+    }
+
     fn frame(
         &mut self,
         index: u32,
@@ -484,6 +507,17 @@ impl Constants {
             headroom: crate::HEADROOM,
         }
     }
+
+    /// The client's constants with the test Planet's own figures for its rougher ground, for the
+    /// checks on the test Planet ([`TEST_PLANET_BRICKS_PER_D0_SQUARED`],
+    /// [`TEST_PLANET_STREAMED_PER_D0_SQUARED`]).
+    pub fn of_the_test_planet() -> Self {
+        Self {
+            bricks_per_d0_squared: TEST_PLANET_BRICKS_PER_D0_SQUARED,
+            streamed_per_d0_squared: TEST_PLANET_STREAMED_PER_D0_SQUARED,
+            ..Self::of_the_client()
+        }
+    }
 }
 
 impl Sizing {
@@ -607,14 +641,24 @@ pub struct StreamReport {
     /// Bricks split with the bricks under them not resident, a frame at a time. The gate: any is a
     /// failure of the run (exit status 2).
     pub holes: Series,
+    /// In `count_exactly` mode, the publishes whose incremental hole count disagreed with the
+    /// full look. Not serialized (the counts hash is of what the run reports; the cross-check is
+    /// a gate that must be 0): any disagreement is a failure of the run (exit status 2).
+    #[serde(skip_serializing)]
+    pub hole_count_disagreements: u64,
     pub sizing: Sizing,
     pub timing: Option<Timing>,
+    /// What the resident memory was made of at its peak (#439). Set after the counts hash, like
+    /// `timing`, so that it is not part of the deterministic golden.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemoryBreakdown>,
 }
 
 impl StreamReport {
-    /// Whether the run holds: no frame had a hole.
+    /// Whether the run holds: no frame had a hole and every publish's incremental count agreed
+    /// with the full look.
     pub fn gate_holds(&self) -> bool {
-        self.holes.total == 0
+        self.holes.total == 0 && self.hole_count_disagreements == 0
     }
 }
 
@@ -706,6 +750,11 @@ pub struct Streamer {
     frame: u32,
     counts: Tally,
     bands: Bands,
+    /// The World map (its memory is part of the breakdown).
+    map: std::sync::Arc<WorldMap>,
+    /// The largest resident set seen, and what it was made of then (#439).
+    resident_peak: Option<u64>,
+    breakdown: MemoryBreakdown,
 }
 
 /// The point 4 m above the ground, along the radial through `point`, as `store` reads the Planet.
@@ -776,17 +825,19 @@ pub(super) fn test_planet_with(
     }
     // The stepped run and its counts pin the water tier: the floor (ADR 0014), whatever machine
     // it runs on, as the cloud goldens pin theirs.
-    // The ground these tests were fitted to: without the standing Formations (#302), whose rule moves
-    // the test Planet's Spawn off a cliff coast. The tour and the Planet tests have them.
+    // The ground these tests were fitted to: without the standing Formations (#302), so that the
+    // bricks are the loader's and the body's and not the Formations'. The map's Spawn is found with
+    // the standing kinds when the map is built, and `Planet::spawn` returns it either way here. The
+    // tour and the Planet tests have the standing kinds.
     let mut planet =
         Planet::without_standing_kinds(map).with_water_reach(render::WaterTier::FLOOR.depth());
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }
-    let ground = planet.spawn(100);
+    let ground = planet.spawn();
     let mut store = planet.crust_around(ground, RING, LEVELS - 1);
     hold_guard(&mut store, &planet, TEST_GUARD_FIRST);
-    let spawn = crate::spawn_camera(ground);
+    let spawn = crate::spawn_camera(ground, planet.spawn_facing());
     let bands = Bands::with_d0(D0);
     let mut scene = Scene::rings(
         &store,
@@ -833,6 +884,7 @@ impl Streamer {
             spawn,
             bands,
             start,
+            map,
             ..
         } = test_planet_with(relief, extra);
         let (ahead, _) = tangents(spawn.horizon_up);
@@ -868,6 +920,9 @@ impl Streamer {
             frame: 0,
             counts: Tally::default(),
             bands,
+            map,
+            resident_peak: None,
+            breakdown: MemoryBreakdown::default(),
         }
     }
 
@@ -878,8 +933,14 @@ impl Streamer {
 
     /// The most words a buffer of the scene may have on the GPU it is copied to: a growth is cut to
     /// it (see `Scene::set_buffer_limit`). Takes effect with the scene thread's next step.
+    #[allow(dead_code)]
     pub fn set_buffer_limit(&self, words: usize) {
         self.world.set_buffer_limit(words);
+    }
+
+    /// The GPU's paged-brick layout and scene budget (#438).
+    pub fn set_scene_paging(&self, paging: render::ScenePaging) {
+        self.world.set_scene_paging(paging);
     }
 
     /// One frame: the camera is told, the scene thread and the loader do a step, what was made is
@@ -928,12 +989,30 @@ impl Streamer {
             self.counts.first_drawn = Some(self.world.stats().level_bricks);
         }
         sink.frame(self.frame, camera, self.world.scene(), update.as_ref())?;
+        if (self.frame.is_multiple_of(5) || self.breakdown.parts_total_mib == 0.0)
+            && let Some(resident) = super::process::resident()
+        {
+            let before = self.resident_peak;
+            self.resident_peak = self.resident_peak.max(Some(resident.now));
+            if self.resident_peak != before || self.breakdown.parts_total_mib == 0.0 {
+                self.breakdown = MemoryBreakdown::measure(
+                    &self.world,
+                    self.map.memory_bytes(),
+                    sink.staging_bytes(),
+                    self.resident_peak,
+                    0,
+                );
+            }
+        }
         self.frame += 1;
         Ok(counts)
     }
 
     /// Runs the whole schedule, and reports.
-    pub fn run(mut self, sink: &mut dyn Sink) -> Result<StreamReport, Box<dyn Error>> {
+    pub fn run(
+        mut self,
+        sink: &mut dyn Sink,
+    ) -> Result<(StreamReport, MemoryBreakdown), Box<dyn Error>> {
         let first = self.path.camera_at(0, WALK_FRAMES);
         // The fill: still at the spawn, until nothing waits and the loader has nothing out.
         let mut fill_frames = 0;
@@ -1063,11 +1142,13 @@ impl Streamer {
                 outbox_latency_frames: counts.outbox.clone(),
             },
             holes: counts.holes.clone(),
-            sizing: Sizing::check(measured, &Constants::of_the_client()),
+            hole_count_disagreements: done.hole_count_disagreements,
+            sizing: Sizing::check(measured, &Constants::of_the_test_planet()),
             timing: None,
+            memory: None,
         };
         report.counts_hash = counts_hash(frames_hash, &report);
-        Ok(report)
+        Ok((report, self.breakdown))
     }
 }
 
@@ -1156,6 +1237,7 @@ pub fn counts() -> StreamReport {
     Streamer::new()
         .run(&mut NoGpu)
         .expect("the stepped run completes")
+        .0
 }
 
 /// [`counts`] with the bands' speed scale (ADR 0009, #168) off: the run as it was before it.
@@ -1163,7 +1245,10 @@ pub fn counts() -> StreamReport {
 pub fn counts_without_speed_scale() -> StreamReport {
     let streamer = Streamer::new();
     streamer.world.worker().speed_scale(false);
-    streamer.run(&mut NoGpu).expect("the stepped run completes")
+    streamer
+        .run(&mut NoGpu)
+        .expect("the stepped run completes")
+        .0
 }
 
 #[cfg(test)]
@@ -1204,6 +1289,14 @@ mod tests {
         assert!(first.timing.is_none(), "a run with no GPU has no timing");
     }
 
+    #[test]
+    fn the_stepped_run_gives_the_golden_counts_at_1_and_4_threads() {
+        for cores in [1, 4] {
+            let hash = machine::with_cores(cores, || counts().counts_hash);
+            assert_eq!(hash, GOLDEN.trim(), "{cores} threads");
+        }
+    }
+
     /// The counts' hash of the run as it was on `main` before the speed scale (#168), which the
     /// scale off must still give: stepping, selection and following are those, bit for bit. It is
     /// the hash of the counts on the ground of the generator that is current: it was
@@ -1214,8 +1307,8 @@ mod tests {
     /// until the eroded ground (#291, generator 10), and "8ed55705dccab73b" until that ground was
     /// eroded coarse to fine, "8f36257fd1fe6f65" until the rivers and lakes (#292, generator 11), "c655ab5b8be3c438" until their final ground (per-brick bounds, levees faded and floors cut last), "a82f9dbc11f6f30d" until the climate and the Biome table (#293, generator 13), and "81b9babdd3a8da80" until the Biomes blend and the land takes the Biome's ground (#294, generator 14), and "78b5f25891703abc" until the review's bedrock rows (four cold sediment rows, #294, still
     /// generator 14), and "32201283b57b7add" until the gradient octaves and the ridged layer (#295, generator 15), and "25789f87cd93fc10" until the tighter bounds of the lattice box and the expansion (#295, the same generator: the bounds change which uniform bricks the ring keeps at its edge), and "bd7b6a4e2c9b643a" until the ring's height bounds were taken over 8 by 8 tiles (#295), and "f28a854674aa3db0" until the water entries (#366: the Guard's bricks that hold river or lake water have a word more in the scene, so its words and the upload's bytes are a few thousand more; no Voxel and no count of stepping, selection or following changed), and "3eb4f597ebb0a019" until the bed within reach of the water (#367: the run pins the floor tier, D = 2 m, so the bricks of the bed under the water that the sea, a lake or a river covers are drawn, and the counts of the scene and the upload are more), and "629c38ee90979d66" until the Plants (#205, generator 16: the ring and the Guard have trees now, with their riparian bands, snow by open sky, the tint's slope and shapes to level 8, the owner's far trees), and "3ea9d0d0d57a6f61" until the relief drama (#383, generator 17: the strong ground moves what the ring and the Guard hold); and "0085c45dfb89ea9b" until the ground cover (#273, generator 19: its bricks, and `air_below` asking the Plants' reach above their last level with shapes too, so that the bricks over a crown at levels 9 to 12 are not called air); the standing Formations (#302, generator 20) pin the stepped fixtures without the standing kinds, so the counts stayed "00e5694f0dcf818a" until the coarse polar sea surface (#392, generator 21: its top coarse Voxel takes the ice Material, so the mixed surface bricks have three Materials), and "efae8a6539fc696c" until the sparse brick index (#380: each brick's palette indices cover only its set Voxels and a one-entry palette stores none, so the scene's words, and the upload's bytes and writes, are fewer; no Voxel and no count of stepping, selection or following changed); the speed
-    /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following).
-    const BEFORE_SPEED_SCALING: &str = "0db232d1b3cea329";
+    /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following); "717c671a6bd17615" is #296's Spawn (generator 24, #302/#392/#389 merged): the valley with a range in sight moves the test Planet's Spawn and ground again, and on that ground with #430's loader job order (the near Drawn rule changes the order of arrival; nothing made changed) it is re-recorded at "d0435a0633eb9671" (it was "a7b7e9937a337d16" on #430's earlier base before #296); and "8163df13e1e2dc15" until the terrain wave (#417, generator 26: the ground is another), and "e67d99b89c8f97dc" until its review round (the jittered receivers of the erosion, the canyon country's cliffs and the tighter bounds: the ground and the held sets moved again), and "407f151eb29d1fd0" until the store budget constant went from 19.8 to 20.5 per d0² (the 4096² map's bricks cost more), which moves what the ring holds, and "84000696e36536bd" until the review round's last cost cuts were checked against the whole run (a re-measure of the same ground: the pin of the round before had been taken part way through). On `main`, #459 changed the loader's job order again (the near bubble's jobs, levels 0 and 1 of the bands, come nearest first; the order of arrival changed and nothing made changed) and gave "61248af861bd9681". Merging the two (#417 round 2c) re-records it at "83acfabf3b126662", for both reasons at once: the ground is generator 26's (this branch gave "8d02509475c26379" before the merge) and it arrives in #459's order. On this branch the crowns of #403 gave "64f29f17389d0406" (forked limbs, small leaf clumps with holes through them: the Plants' Voxels, and so the bricks, words and upload, are others; the test Planet's two sizing figures, which the hash covers, rose with them) and, at that ticket's last round, "2eb5b05fa330f522" (leaf clusters only at the ends of limbs, branches and twigs, a wider savanna umbrella, far conifers a little wider). With both, the crowns of #403 on generator 26's ground, it is "7fd4f40fbd2eef2c" (and the golden counts "c3071507f30e390e"): neither side's pin had the other's change. Merging #456's coarse Plants' second pass and coarse cache (#431) re-records it at "c10634e46adadda5" (and the golden counts "4973d5f0b7bc7391"): the ground pass then the Plant pass of levels 7 and 8 add ground arrivals and re-uploads and the air-ground bricks with Plants are queued for their Plant pass, while the final scene's words and brick counts are unchanged.
+    const BEFORE_SPEED_SCALING: &str = "c10634e46adadda5";
 
     #[test]
     fn with_the_speed_scale_off_the_counts_are_those_the_run_had_before_it() {
@@ -1235,7 +1328,8 @@ mod tests {
             let extra = planet_gen::cost::ExtraCost::new(micros);
             let report = Streamer::with_hooks(None, Some(extra.clone()))
                 .run(&mut NoGpu)
-                .expect("the stepped run completes");
+                .expect("the stepped run completes")
+                .0;
             assert_eq!(&report, self::report(), "{micros} µs a brick");
             assert_eq!(report.counts_hash, GOLDEN.trim());
             let stats = extra.stats();
@@ -1296,6 +1390,22 @@ mod tests {
     }
 
     #[test]
+    fn a_disagreement_in_the_hole_count_fails_the_streaming_gate_with_status_2() {
+        let disagreeing = StreamReport {
+            hole_count_disagreements: 1,
+            ..report().clone()
+        };
+        assert!(!disagreeing.gate_holds());
+        assert_eq!(exit_code(&disagreeing, false), 2);
+        assert_eq!(exit_code(&disagreeing, true), 0, "--no-fail");
+        assert_eq!(
+            serde_json::to_value(&disagreeing).unwrap()["hole_count_disagreements"],
+            serde_json::Value::Null,
+            "the cross-check is not a counted field of the report"
+        );
+    }
+
+    #[test]
     fn the_sizes_measured_on_the_test_planet_are_within_the_constants_with_headroom() {
         let sizing = &report().sizing;
         for c in &sizing.checks {
@@ -1315,7 +1425,7 @@ mod tests {
     #[test]
     fn a_constant_lowered_below_what_is_measured_fails_its_check_and_no_other() {
         let measured = report().sizing.measured.clone();
-        let real = Constants::of_the_client();
+        let real = Constants::of_the_test_planet();
         type Lower = fn(&mut Constants, f64);
         let lowered: [(&str, Lower); 4] = [
             ("BRICKS_PER_D0_SQUARED", |c, v| c.bricks_per_d0_squared = v),

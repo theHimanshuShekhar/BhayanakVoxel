@@ -36,7 +36,7 @@ struct Mixed {
     occupancy: [u64; 8],
     /// Materials used in this brick, in first-use order. Entries are never removed, so after
     /// Voxels are overwritten some may be unused until the brick collapses to a flag. It can thus
-    /// hold every Material of the table: the renderer's packing says at most 1023 (the 10 bits of
+    /// hold every Material of the table: the renderer's packing says at most 511 (the 9 bits of
     /// its header, `render::scene::MAX_PALETTE`) and asserts it, which the table, of about 65,
     /// stays far below (a test in `render` checks it).
     palette: Vec<Material>,
@@ -442,6 +442,19 @@ impl Brick {
     /// A brick filled with one Material.
     pub fn solid(material: Material) -> Brick {
         Brick(Repr::Solid(material))
+    }
+
+    /// Bytes this brick holds on the heap, beyond its value in the store's table: a mixed brick's
+    /// `Box<Mixed>` and its palette and packed indices. A flag (`Air`, `Solid`) holds none.
+    pub fn heap_bytes(&self) -> u64 {
+        match &self.0 {
+            Repr::Air | Repr::Solid(_) => 0,
+            Repr::Mixed(mixed) => {
+                std::mem::size_of::<Mixed>() as u64
+                    + (mixed.palette.capacity() * std::mem::size_of::<Material>()) as u64
+                    + mixed.indices.capacity() as u64
+            }
+        }
     }
 
     /// Makes a brick whose Voxels are the union of `masks`, each `material` for its mask, in one

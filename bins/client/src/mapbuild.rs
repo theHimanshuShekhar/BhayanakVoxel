@@ -14,8 +14,8 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
+use planet_gen::world_map::WORLD_MAP_SIZE;
 use planet_gen::world_map::cache;
-use planet_gen::world_map::{WORLD_MAP_SIZE, WORLD_RADIUS};
 
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     let mut write = true;
@@ -39,16 +39,23 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
                 .display()
                 .to_string())
     );
+    let planet = crate::tool_planet();
+    println!(
+        "planet: seed {:#x}, radius {} km ({})",
+        planet.seed,
+        planet.radius_km(),
+        planet.radius
+    );
     let cold = Instant::now();
     let (map, stages) = planet_gen::world_map::WorldMap::with_threads(
-        crate::SEED,
+        planet.seed,
         WORLD_MAP_SIZE,
-        WORLD_RADIUS,
+        planet.radius,
         threads,
     );
     let cold = cold.elapsed();
     println!(
-        "world map built cold on {threads} threads in {cold:.2?}: plates {:.2?}, shape {:.2?}, normalise {:.2?}, stream {:.2?}, erode {:.2?}, lakes {:.2?}, drainage {:.2?}, texels {:.2?}",
+        "world map built cold on {threads} threads in {cold:.2?}: plates {:.2?}, shape {:.2?}, normalise {:.2?}, stream {:.2?}, erode {:.2?}, lakes {:.2?}, drainage {:.2?}, texels {:.2?}, climate grid {:.2?}, spawn {:.2?}",
         stages.plates,
         stages.shape,
         stages.normalise,
@@ -56,7 +63,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         stages.erode,
         stages.lakes,
         stages.drainage,
-        stages.texels
+        stages.texels,
+        stages.climate_grid,
+        stages.spawn
     );
     let hash = map.content_hash();
     println!("content hash {hash:#018x}");
@@ -70,7 +79,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     }
     println!("written to the cache in {:.2?}", wrote.elapsed());
     let read = Instant::now();
-    match cache::load(&dir, crate::SEED, WORLD_MAP_SIZE, WORLD_RADIUS) {
+    match cache::load(&dir, planet.seed, WORLD_MAP_SIZE, planet.radius) {
         Ok(cached) => {
             let read = read.elapsed();
             let same = cached.content_hash() == hash;

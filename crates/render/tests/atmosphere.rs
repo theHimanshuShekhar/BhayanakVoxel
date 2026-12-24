@@ -10,7 +10,7 @@ use brick_store::{BrickCoord, BrickStore, Material, VoxelCoord};
 use common::{PRIMARY, check_golden};
 use materials::MaterialTable;
 use planet_gen::generate_region;
-use render::atmosphere::{Atmosphere, TableId, Tint, TintKey};
+use render::atmosphere::{AERIAL_SIZE, Atmosphere, DAWN_HAZE, SKY_VIEW_SIZE, TableId};
 use render::sun::DEFAULT_ANGULAR_RADIUS;
 use render::{Camera, Fault, Look, Offscreen, ReferenceOptions, Scene, SkyEstimator, Stages, Sun};
 
@@ -65,11 +65,10 @@ fn luminance(c: [f32; 3]) -> f32 {
 
 #[test]
 fn the_sky_is_blue_overhead_and_warm_and_pale_at_the_horizon_by_day() {
-    // The physical air's: the tint (below) is what makes the day's sky hazy and orange.
     let mut gpu = sky_gpu(16);
     let column = sky_column(
         &mut gpu,
-        Look::HERO_B_UNTINTED,
+        Look::PHYSICAL,
         270f32.to_radians(),
         40f32.to_radians(),
         16,
@@ -89,7 +88,7 @@ fn the_sky_follows_the_local_up_not_world_y() {
     // camera carried 6.4 million Voxels out along it): the camera's frame and the sun, which
     // follows the local up (`set_local_sun`), make the two images the same, though the sky's
     // gradient runs along y in one and along x in the other.
-    const GROUND: f64 = 320_000.0 * 20.0;
+    const GROUND: f64 = 100_000.0 * 20.0;
     let mut top = Camera::looking_at([0.5, 40.0, 0.5], [100.0, 90.0, 0.5]);
     top.fov_y = 80f64.to_radians();
     let mut side = top;
@@ -133,13 +132,79 @@ fn the_sky_follows_the_local_up_not_world_y() {
     );
 }
 
+/// A table's texels that stand out from the two beside them in their row by more than `limit` of
+/// their own light (a second difference), and the greatest such share: what a step between two
+/// columns of a sky shows as.
+fn column_steps(table: &[[f32; 3]], width: usize, limit: f32) -> (usize, f32) {
+    let (mut over, mut greatest) = (0, 0.0f32);
+    for row in table.chunks(width) {
+        for three in row.windows(3) {
+            let [a, b, c] = [three[0], three[1], three[2]].map(luminance);
+            // Not the near black, where the night's last bit of light is all noise of the format.
+            if b > 2e-3 {
+                let step = (a - 2.0 * b + c).abs() / b;
+                over += usize::from(step > limit);
+                greatest = greatest.max(step);
+            }
+        }
+    }
+    (over, greatest)
+}
+
+/// Twilight's sky has no bands (#486): the Planet's shadow lies across the air there, and a march
+/// that lit each of its steps as a whole, or not at all, moved the shadow's edge by a whole step
+/// from one column of a table to the next. The march splits the step the edge crosses. Before that
+/// 97 texels of the sky at -2 degrees stood out from their neighbours by over 4% (the worst by
+/// 29%), and 4.8% of the aerial perspective volume by over 2% (0.7% now).
+#[test]
+fn neighbouring_columns_of_a_twilight_sky_change_smoothly() {
+    let mut gpu = Offscreen::new(64, 36, &floor()).unwrap();
+    gpu.set_stages(Stages::NONE);
+    gpu.set_look(Look::PHYSICAL);
+    // Level and across the sun's azimuth, so that the columns of the aerial volume run along it.
+    let camera = Camera::looking_at([0.5, 40.0, 0.5], [0.5, 60.0, -100.0]);
+    let (mut aerial_over, mut aerial_texels) = (0, 0);
+    for elevation in [-2.0f32, -6.0, -10.0, -15.0] {
+        for azimuth in [0.0f32, 90.0] {
+            let sun = Sun::from_angles(
+                azimuth.to_radians(),
+                elevation.to_radians(),
+                DEFAULT_ANGULAR_RADIUS,
+            );
+            gpu.set_sun(sun);
+            gpu.render(&camera);
+            let sky = gpu.read_atmosphere_table(TableId::SkyView);
+            // The rows of the sky: the ones below the horizon repeat one row for a camera on the
+            // ground.
+            let width = SKY_VIEW_SIZE.0 as usize;
+            let (over, greatest) = column_steps(&sky[..49 * width], width, 0.04);
+            // At -2 degrees the shadow's own edge is sharp over a few texels near the horizon
+            // away from the sun, as it is with a thousand steps.
+            assert!(
+                over < 40 && greatest < 0.2,
+                "sun at {elevation} degrees: {over} texels of the sky step by over 4%, \
+                 the worst by {greatest}"
+            );
+            let aerial = gpu.read_atmosphere_table(TableId::AerialScatter);
+            aerial_over += column_steps(&aerial, AERIAL_SIZE as usize, 0.02).0;
+            aerial_texels += aerial.len();
+        }
+    }
+    // The volume's rays are some degrees apart, so more of it curves by 2% than the sky's table.
+    let share = aerial_over as f64 / aerial_texels as f64;
+    assert!(
+        share < 0.02,
+        "{aerial_over} of {aerial_texels} texels of the aerial volume step by over 2%"
+    );
+}
+
 #[test]
 fn day_follows_the_sun_and_night_is_dark() {
     let mut gpu = sky_gpu(8);
     let mut at = |elevation_degrees: f32| {
         let column = sky_column(
             &mut gpu,
-            Look::HERO_B,
+            Look::PHYSICAL,
             270f32.to_radians(),
             elevation_degrees.to_radians(),
             8,
@@ -157,9 +222,12 @@ fn day_follows_the_sun_and_night_is_dark() {
         noon > low && low > dusk && dusk > night,
         "{noon} {low} {dusk} {night}"
     );
-    assert!(night < noon * 0.01, "night is dark: {night} against {noon}");
+    // Under 2 % of noon's: the air is the 100 km Planet's, untinted (#486), and still scatters
+    // about 1.4 % of noon's light 30 degrees after sunset. It was under 1 % with the old look's
+    // tint on it.
+    assert!(night < noon * 0.02, "night is dark: {night} against {noon}");
     // The sun's own light is gone with it.
-    let air = Atmosphere::HERO;
+    let air = Atmosphere::PHYSICAL;
     assert!(air.sun_light_on_ground(0.5)[0] > 1.0);
     assert_eq!(air.sun_light_on_ground(-0.3), [0.0; 3]);
 }
@@ -173,24 +241,11 @@ fn the_sunset_is_redder_at_the_horizon_than_the_noon_sky() {
         let (_, c) = column[0];
         c[0] / c[2]
     };
-    // The sun is behind the camera, which looks along +x. The air's own reddening:
-    let noon = ratio(&mut gpu, Look::HERO_B_UNTINTED, 60.0, 270.0);
-    let sunset = ratio(&mut gpu, Look::HERO_B_UNTINTED, 4.0, 270.0);
+    // The sun is behind the camera, which looks along +x. The air's own reddening: with the air
+    // scaled to the Planet (see `Atmosphere::at_radius`, #397) it is the approved sky's.
+    let noon = ratio(&mut gpu, Look::PHYSICAL, 60.0, 270.0);
+    let sunset = ratio(&mut gpu, Look::PHYSICAL, 4.0, 270.0);
     assert!(sunset > noon * 1.5, "reddening: {sunset} against {noon}");
-    // With the tint, which makes the noon's sky an orange of its own, the low sun's horizon is
-    // still the redder end of its sky: warmer than the sky overhead.
-    let column = sky_column(
-        &mut gpu,
-        Look::HERO_B,
-        270f32.to_radians(),
-        8f32.to_radians(),
-        8,
-    );
-    let (low, high) = (column[0].1, column[7].1);
-    assert!(
-        low[0] / low[2] > 2.0 * high[0] / high[2],
-        "warmer at the horizon, tinted: {low:?} against {high:?}"
-    );
 }
 
 /// The sun-free table's weights and its distribution, from the table itself.
@@ -199,7 +254,7 @@ fn the_sun_free_table_has_no_sun_and_its_distribution_is_its_brightness() {
     let mut gpu = sky_gpu(8);
     sky_column(
         &mut gpu,
-        Look::HERO_B,
+        Look::PHYSICAL,
         270f32.to_radians(),
         8f32.to_radians(),
         8,
@@ -252,15 +307,23 @@ fn the_sun_free_table_has_no_sun_and_its_distribution_is_its_brightness() {
 #[test]
 fn the_transmittance_table_is_the_cpu_twin() {
     let mut gpu = sky_gpu(8);
+    // A clear day's air and a dawn's: the shader's air is the same air as the CPU's.
+    for thickening in [1.0, DAWN_HAZE] {
+        transmittance_is_the_cpu_twin(&mut gpu, thickening);
+    }
+}
+
+fn transmittance_is_the_cpu_twin(gpu: &mut Offscreen, thickening: f32) {
+    gpu.set_humid_haze(thickening);
     sky_column(
-        &mut gpu,
-        Look::HERO_B,
+        gpu,
+        Look::PHYSICAL,
         270f32.to_radians(),
         8f32.to_radians(),
         8,
     );
     let table = gpu.read_atmosphere_table(TableId::Transmittance);
-    let air = Atmosphere::HERO;
+    let air = Atmosphere::PHYSICAL.with_haze(thickening);
     let (w, h) = (256usize, 64usize);
     let (bottom, top) = (
         f64::from(air.ground_radius),
@@ -298,7 +361,7 @@ fn the_transmittance_table_is_the_cpu_twin() {
         for c in 0..3 {
             assert!(
                 (got[c] - want[c]).abs() < 0.02 + 0.03 * want[c],
-                "texel {x},{y} (r {r:.0}, mu {mu:.3}) channel {c}: {} against {}",
+                "haze {thickening}, texel {x},{y} (r {r:.0}, mu {mu:.3}) channel {c}: {} against {}",
                 got[c],
                 want[c]
             );
@@ -312,8 +375,8 @@ fn the_transmittance_table_is_the_cpu_twin() {
 
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 144;
-/// The Planet's sea level, 320 km, in Voxels.
-const GROUND: f64 = 320_000.0 * 20.0;
+/// The Planet's sea level, 100 km home Planet, in Voxels.
+const GROUND: f64 = 100_000.0 * 20.0;
 
 /// The view of `camera` as the game draws a still view: the display transform's stages on.
 fn shown(gpu: &mut Offscreen, camera: &Camera) -> render::Image {
@@ -390,10 +453,10 @@ fn a_sunset_from_the_ground_reddens_the_sky_towards_the_sun() {
 
 #[test]
 fn from_orbit_the_atmosphere_is_a_bright_rim_round_the_planet() {
-    // 1.8 Planet radii from the centre, above the lit side, looking down at the limb (the edge of the
-    // Planet, 34 degrees from straight down). The scene has no ground in it: what is drawn is the
-    // air alone, the sky's light along rays that miss every brick, so a ray that grazes the Planet
-    // passes through the most air and is brightest, and a ray that misses the air is black.
+    // 1.8 Planet radii from the centre, above the lit side, looking down at the limb (the edge of
+    // the Planet, 34 degrees from straight down). The scene has no ground in it: what is drawn is
+    // the air alone, the sky's light along rays that miss every brick, so a ray that grazes the
+    // Planet passes through the most air and is brightest, and a ray that misses the air is black.
     let mut camera = Camera::looking_at([0.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
     camera.position = [1.8 * GROUND, 0.0, 0.0];
     camera.carry_up([1.0, 0.0, 0.0]);
@@ -440,7 +503,7 @@ fn mean_of_the_reference(options: ReferenceOptions, samples: u32) -> [f64; 3] {
     let scene = Scene::new(&store, None);
     let mut gpu = Offscreen::new(16, 16, &scene).unwrap();
     gpu.set_stages(Stages::NONE);
-    gpu.set_look(Look::HERO_B);
+    gpu.set_look(Look::PHYSICAL);
     // Twilight: the sky is bright, the sun is not (below the horizon the air lets none of it through).
     gpu.set_sun(Sun::from_angles(
         1.0,
@@ -533,8 +596,12 @@ fn wall_at(distance: i32) -> Scene {
 /// The wall's left half's luminance and how different the two halves look (the difference of their
 /// luminances), in the view of Primary and of the Reference. Whatever the air adds is the same on
 /// both halves, so what is left of the difference is what the air lets through.
-fn the_wall(distance: i32) -> [(f32, f32); 2] {
+fn the_wall(distance: i32, air: Option<render::atmosphere::Atmosphere>) -> [(f32, f32); 2] {
     let mut gpu = Offscreen::new(WALL_COLUMNS, WALL_ROWS, &wall_at(distance)).unwrap();
+    gpu.set_look(render::Look {
+        atmosphere: air,
+        ..render::Look::PHYSICAL
+    });
     gpu.set_stages(Stages::NONE);
     gpu.set_sun(Sun::from_angles(0.0, 0.35, DEFAULT_ANGULAR_RADIUS));
     // On the line between the two halves, so that the columns at either side of the middle see one each.
@@ -560,8 +627,39 @@ fn the_wall(distance: i32) -> [(f32, f32); 2] {
 
 #[test]
 fn the_air_takes_the_contrast_of_a_distant_wall_and_leaves_the_same_light_in_both_views() {
-    // 20 m, 400 m and 6 km.
-    let walls = [400, 8_000, 120_000].map(the_wall);
+    // 20 m, 400 m and 6 km. A wall's contrast also falls with its distance in pixels (a pixel is
+    // 20 Voxels across at 6 km), so the game's clear air is held to what it adds to that: its
+    // contrast against the same wall's with no air, against that at 20 m. It must let through what
+    // its own extinction says.
+    let air = render::atmosphere::Atmosphere::PHYSICAL;
+    let per_metre: f32 = (0..3)
+        .map(|c| {
+            [0.2126, 0.7152, 0.0722][c]
+                * (air.rayleigh[c] + air.mie_scattering[c] + air.mie_absorption[c])
+        })
+        .sum();
+    let [with, without] =
+        [Some(air), None].map(|air| [400, 8_000, 120_000].map(|d| the_wall(d, air)));
+    for (view, name) in [(0, "Primary"), (1, "the Reference")] {
+        for (i, metres) in [(1, 400.0f32), (2, 6_000.0)] {
+            let kept = |i: usize| with[i][view].1 / without[i][view].1;
+            let (through, expected) = (kept(i) / kept(0), (-per_metre * metres).exp());
+            println!(
+                "{name}: clear air lets {through:.4} through {metres} m, {expected:.4} expected"
+            );
+            assert!(
+                (through - expected).abs() < 0.04,
+                "{name}: clear air lets {through} through {metres} m, its extinction {expected}"
+            );
+        }
+    }
+    // In air thick enough to take a wall 6 km off altogether: a layer along the ground, low enough
+    // to leave the sun on the wall.
+    let mut thick = air;
+    thick.mie_height = 100.0;
+    thick.mie_scattering = [1.0e-3; 3];
+    thick.mie_absorption = [1.0e-3; 3];
+    let walls = [400, 8_000, 120_000].map(|d| the_wall(d, Some(thick)));
     for (view, name) in [(0, "Primary"), (1, "the Reference")] {
         let [near, middle, far] = walls.map(|w| w[view].1);
         println!("{name}: contrast {near:.4} at 20 m, {middle:.4} at 400 m, {far:.6} at 6 km");
@@ -582,197 +680,6 @@ fn the_air_takes_the_contrast_of_a_distant_wall_and_leaves_the_same_light_in_bot
         (primary - reference).abs() < 0.02 * primary,
         "{primary} (Primary) against {reference} (the Reference)"
     );
-}
-
-// ---- The hero tint (the owner's decision of 2026-11-18): in the tables, so in both views.
-
-/// The wall of [`wall_at`] `metres` away, in the colour of its left half in the view of Primary and
-/// of the Reference, linear, under `look`.
-fn far_wall(metres: i32, look: Look) -> [[f32; 3]; 2] {
-    let mut gpu = Offscreen::new(WALL_COLUMNS, WALL_ROWS, &wall_at(metres * 20)).unwrap();
-    gpu.set_stages(Stages::NONE);
-    let primary = wall_colour(&mut gpu, look);
-    let mut camera = Camera::looking_at([0.0, 40.0, 0.5], [0.0, 40.0, -1000.0]);
-    camera.fov_y = 0.3f64.to_radians();
-    gpu.render_reference(&camera, 64);
-    let accumulation = gpu.read_accumulation();
-    let at = ((WALL_ROWS - 3) * WALL_COLUMNS + 1) as usize * 3;
-    [primary, accumulation[at..at + 3].try_into().unwrap()]
-}
-
-/// The sky straight ahead, level, from the wall's camera (looking along -z), linear, under `look`,
-/// with the wall's sun: what a far wall's haze fades to.
-fn level_sky(look: Look) -> [f32; 3] {
-    let mut gpu = Offscreen::new(8, 8, &floor()).unwrap();
-    gpu.set_stages(Stages::NONE);
-    gpu.set_look(look);
-    gpu.set_sun(Sun::from_angles(
-        0.0,
-        8f32.to_radians(),
-        DEFAULT_ANGULAR_RADIUS,
-    ));
-    let mut camera = Camera::looking_at([0.0, 40.0, 0.5], [0.0, 40.0, -1000.0]);
-    camera.fov_y = 0.3f64.to_radians();
-    gpu.render(&camera);
-    let ((_, _, hdr), _) = gpu.read_hdr_and_bloom();
-    hdr[3 * 8 + 1]
-}
-
-#[test]
-fn the_hero_tint_fades_a_far_wall_into_the_sky_behind_it_in_both_views() {
-    // 3 km: the wall's own light is gone, and what is seen is the haze, which is the sky in that
-    // direction (so that no line is left between the ground and the sky), by the same function in
-    // both views.
-    let sky = level_sky(Look::HERO_B);
-    let [primary, reference] = far_wall(3_000, Look::HERO_B);
-    for (name, seen) in [("Primary", primary), ("the Reference", reference)] {
-        for c in 0..3 {
-            let d = (seen[c] - sky[c]).abs() / sky[c];
-            assert!(d < 0.08, "{name}: {seen:?} against the sky {sky:?}");
-        }
-    }
-    // The untinted sky is another colour, which the tint changes.
-    let untinted = level_sky(Look::HERO_B_UNTINTED);
-    let apart = (0..3).any(|c| (untinted[c] - sky[c]).abs() / sky[c] > 0.15);
-    assert!(apart, "{untinted:?} {sky:?}");
-}
-
-#[test]
-fn the_tint_warms_the_horizon_and_blues_the_zenith_and_leaves_the_physical_tables_alone() {
-    let mut gpu = sky_gpu(16);
-    let away = (90.0f32 + 70.0).to_radians();
-    let sun = 8f32.to_radians();
-    let untinted = sky_column(&mut gpu, Look::HERO_B_UNTINTED, away, sun, 16);
-    let tinted = sky_column(&mut gpu, Look::HERO_B, away, sun, 16);
-    let (low_u, low_t) = (untinted[0].1, tinted[0].1);
-    let (high_u, high_t) = (untinted[15].1, tinted[15].1);
-    assert!(
-        low_t[0] / low_t[2] > 1.5 * low_u[0] / low_u[2],
-        "{low_t:?} against {low_u:?}"
-    );
-    assert!(
-        high_t[2] / high_t[0] > high_u[2] / high_u[0],
-        "{high_t:?} against {high_u:?}"
-    );
-    // The tint is not in the tables of the air itself: the transmittance table, which the sun's colour
-    // on the ground comes from, is the same.
-    let mut a = Offscreen::new(8, 8, &floor()).unwrap();
-    let mut b = Offscreen::new(8, 8, &floor()).unwrap();
-    let camera = Camera::looking_at([0.5, 40.0, 0.5], [100.0, 140.0, 0.5]);
-    a.set_look(Look::HERO_B_UNTINTED);
-    b.set_look(Look::HERO_B);
-    a.render(&camera);
-    b.render(&camera);
-    assert_eq!(
-        a.read_atmosphere_table(TableId::Transmittance),
-        b.read_atmosphere_table(TableId::Transmittance)
-    );
-    assert_eq!(Atmosphere::PHYSICAL.tint, Tint::NONE);
-    assert_ne!(Atmosphere::HERO.tint, Tint::NONE);
-    assert_eq!(
-        Atmosphere::HERO.sun_light_on_ground(0.14),
-        Atmosphere::PHYSICAL.sun_light_on_ground(0.14)
-    );
-}
-
-// ---- The tint follows the time of day (the owner's direction of 2026-11-18).
-
-#[test]
-fn the_tint_blends_smoothly_between_its_settings_as_the_sun_moves() {
-    let tint = Atmosphere::HERO.tint;
-    // At each setting's own height of the sun, that setting.
-    let parts = |k: TintKey| {
-        let mut v = Vec::new();
-        v.extend(k.sky_horizon);
-        v.extend(k.sky_zenith);
-        v.push(k.haze_per_metre * 300.0);
-        v.push(k.pastel);
-        v
-    };
-    for (key, elevation) in tint.keys.iter().zip(Tint::ELEVATIONS) {
-        let got = parts(tint.at(elevation.to_radians().sin()));
-        for (a, b) in got.iter().zip(parts(*key)) {
-            assert!((a - b).abs() < 1e-3, "{elevation}: {got:?}");
-        }
-    }
-    // Beyond the first and the last, the same as they are.
-    assert_eq!(tint.at(-1.0), tint.keys[0]);
-    assert_eq!(tint.at(1.0), tint.keys[4]);
-    // No pops: over a sweep of the sun in steps of a hundredth of a degree, no part of the tint
-    // moves by more than a hundredth of its own size.
-    let mut last = parts(tint.at((-20.0f32).to_radians().sin()));
-    let mut moved = 0.0f32;
-    for step in 1..=9000 {
-        let elevation = -20.0 + step as f32 * 0.01;
-        let now = parts(tint.at(elevation.to_radians().sin()));
-        for (a, b) in last.iter().zip(&now) {
-            assert!(
-                (a - b).abs() < 0.01,
-                "pop at {elevation} degrees: {a} to {b}"
-            );
-            moved += (a - b).abs();
-        }
-        last = now;
-    }
-    assert!(moved > 1.0, "the tint moves with the sun: {moved}");
-    // Its direction: violet in the dark, hazier and more orange in the sun.
-    let [nr, ng, nb] = tint.keys[0].sky_horizon;
-    assert!(nb > nr && nr > ng, "violet at night: {:?}", tint.keys[0]);
-    let [dr, dg, db] = tint.keys[4].sky_zenith;
-    assert!(dr > dg && dg > db, "warm by day: {:?}", tint.keys[4]);
-    assert!(
-        tint.keys[4].haze_per_metre > tint.keys[3].haze_per_metre
-            && tint.keys[3].haze_per_metre > tint.keys[2].haze_per_metre
-            && tint.keys[2].haze_per_metre > tint.keys[0].haze_per_metre,
-        "hazier as the sun climbs"
-    );
-    // The physical air has none of it, at any height of the sun.
-    assert_eq!(Tint::NONE.at(0.3), TintKey::NONE);
-    assert_eq!(Tint::NONE.at(-0.3), TintKey::NONE);
-}
-
-#[test]
-fn the_sky_is_violet_in_the_dark_and_hazy_orange_in_the_sun() {
-    let mut gpu = sky_gpu(16);
-    let away = (90.0f32 + 70.0).to_radians();
-    let mut at = |look: Look, elevation: f32| {
-        let column = sky_column(&mut gpu, look, away, elevation.to_radians(), 16);
-        (column[0].1, column[15].1)
-    };
-    // Night: the sky overhead and at the horizon leans to blue and red over green.
-    let (low, top) = at(Look::HERO_B, -12.0);
-    for c in [low, top] {
-        assert!(c[2] > c[0] && c[0] > c[1] * 1.2, "violet at night: {c:?}");
-    }
-    // Midday: not the blue overhead of the physical air: warm, and an orange horizon.
-    let (low, top) = at(Look::HERO_B, 60.0);
-    assert!(top[0] > top[2] * 1.15, "warm overhead by day: {top:?}");
-    assert!(
-        low[0] > low[2] * 1.8 && low[0] > low[1] * 1.4,
-        "orange horizon: {low:?}"
-    );
-    let (_, physical_top) = at(Look::HERO_B_UNTINTED, 60.0);
-    assert!(
-        physical_top[2] > physical_top[0],
-        "it is the tint: {physical_top:?}"
-    );
-    // Between, the tint moves a little at a time: what it does to the sky at the horizon (the tinted
-    // sky over the physical one), in steps of a degree of the sun across the whole range, never
-    // changes by more than a fifth of itself.
-    let mut gain = |elevation: f32| {
-        let (tinted, _) = at(Look::HERO_B, elevation);
-        let (physical, _) = at(Look::HERO_B_UNTINTED, elevation);
-        std::array::from_fn::<f32, 3, _>(|c| tinted[c] / physical[c])
-    };
-    let mut last = gain(-15.0);
-    for step in 1..=75 {
-        let now = gain(-15.0 + step as f32);
-        for c in 0..3 {
-            let rel = (now[c] - last[c]).abs() / last[c];
-            assert!(rel < 0.2, "pop at {} degrees: {last:?} {now:?}", -15 + step);
-        }
-        last = now;
-    }
 }
 
 // ---- Haze on the bounce rays (ADR 0005's bias ledger): leaving it off is worth under 1 %.
@@ -834,8 +741,7 @@ fn leaving_haze_off_the_bounce_rays_is_worth_under_one_percent_of_a_pixels_light
             Camera::looking_at([0.0, 1620.0, 300.0], [0.0, 1500.0, -300.0]),
             Sun::from_angles(2.0, 0.14, DEFAULT_ANGULAR_RADIUS),
         ),
-        // The tint's densest haze (midday, a sun 60 degrees up) and its dusk (just under the
-        // horizon): the tint follows the sun, and so does the haze the bound is for.
+        // Midday (a sun 60 degrees up) and dusk (just under the horizon).
         (
             Camera::looking_at([0.0, 1548.0, 250.0], [0.0, 1535.0, -300.0]),
             Sun::from_angles(0.9, 60f32.to_radians(), DEFAULT_ANGULAR_RADIUS),
@@ -856,131 +762,7 @@ fn leaving_haze_off_the_bounce_rays_is_worth_under_one_percent_of_a_pixels_light
     }
 }
 
-// ---- Tuning (an exploration, not a test: `cargo test -p render --test atmosphere tune -- --ignored
-// --nocapture` searches the air's parameters for hero light B's look and prints what it found).
-
-const HORIZON: [f32; 3] = [1.0, 0.55, 0.38];
-const ZENITH: [f32; 3] = [0.12, 0.18, 0.45];
-const HERO_SUN: [f32; 3] = [1.3, 0.80, 0.40];
-
-fn air_of(p: &[f64]) -> Atmosphere {
-    let mut air = Atmosphere::PHYSICAL;
-    // The Rayleigh scattering keeps Earth's blue-to-red ratio to within 40 % either way.
-    let tilt = |c: usize| p[1 + c].clamp(-0.5, 0.5);
-    air.rayleigh =
-        std::array::from_fn(|c| Atmosphere::PHYSICAL.rayleigh[c] * (p[0] + tilt(c)).exp() as f32);
-    air.ozone = Atmosphere::PHYSICAL.ozone.map(|c| c * p[4].exp() as f32);
-    air.mie_height = p[5].exp() as f32;
-    air.mie_g = (p[6].tanh() * 0.95) as f32;
-    air.sun_light = std::array::from_fn(|c| (p[7] + p[10 + c].clamp(-0.5, 0.5)).exp() as f32);
-    air.ground_albedo = [(p[8].exp() as f32).min(0.5); 3];
-    air.rayleigh_height = p[9].exp() as f32;
-    air
-}
-
-fn loss(gpu: &mut Offscreen, p: &[f64]) -> (f64, String) {
-    let air = air_of(p);
-    let look = Look {
-        atmosphere: Some(air),
-        ..Look::HERO_B
-    };
-    let mut total = 0.0;
-    let mut report = String::new();
-    for (away, weight) in [(180.0_f32, 1.0), (90.0, 0.7)] {
-        let azimuth = (90.0 + away).to_radians();
-        let col = sky_column(gpu, look, azimuth, 8f32.to_radians(), 16);
-        let mut line = format!("  sun {away:3.0} off:");
-        for (i, (e, c)) in col.iter().enumerate() {
-            let h = (e.to_radians().sin()) as f32;
-            let t: [f32; 3] = std::array::from_fn(|k| HORIZON[k] + (ZENITH[k] - HORIZON[k]) * h);
-            for k in 0..3 {
-                let d = f64::from(((c[k] + 0.02) / (t[k] + 0.02)).ln());
-                total += weight * d * d / col.len() as f64;
-            }
-            if i % 3 == 0 {
-                line += &format!(" [{e:.0}: {:.2} {:.2} {:.2}]", c[0], c[1], c[2]);
-            }
-        }
-        report += &line;
-        report.push('\n');
-    }
-    let sun = air.sun_light_on_ground(8f32.to_radians().sin());
-    for k in 0..3 {
-        let d = f64::from((sun[k] / HERO_SUN[k]).ln());
-        total += 3.0 * d * d;
-    }
-    report += &format!(
-        "  sun on ground {:.2} {:.2} {:.2} (hero {:?})\n",
-        sun[0], sun[1], sun[2], HERO_SUN
-    );
-    (total, report)
-}
-
-#[test]
-#[ignore = "exploration"]
-fn tune() {
-    let mut gpu = Offscreen::new(8, 16, &floor()).unwrap();
-    gpu.set_stages(Stages::NONE);
-    let start = std::env::var("TUNE_START").ok().map(|s| {
-        s.split(',')
-            .map(|v| v.parse::<f64>().unwrap())
-            .collect::<Vec<_>>()
-    });
-    let mut p = start.unwrap_or_else(|| {
-        vec![
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            60.0_f64.ln(),
-            (0.7_f64 / 0.95).atanh(),
-            2.0_f64.ln(),
-            0.3_f64.ln(),
-            8000.0_f64.ln(),
-            0.0,
-            0.0,
-            0.0,
-        ]
-    });
-    let (mut best, _) = loss(&mut gpu, &p);
-    let mut step = vec![
-        0.4, 0.2, 0.2, 0.2, 0.4, 0.3, 0.3, 0.2, 0.3, 0.2, 0.2, 0.2, 0.2,
-    ];
-    let mut rng = 12345u64;
-    let mut next = || {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        (rng >> 11) as f64 / (1u64 << 53) as f64
-    };
-    let iterations: usize = std::env::var("TUNE_ITERS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(150);
-    for it in 0..iterations {
-        let k = (next() * p.len() as f64) as usize;
-        let sign = if next() < 0.5 { -1.0 } else { 1.0 };
-        let mut q = p.clone();
-        q[k] += sign * step[k] * (0.3 + next());
-        let (l, _) = loss(&mut gpu, &q);
-        if l < best {
-            best = l;
-            p = q;
-        } else {
-            step[k] *= 0.93;
-        }
-        if it % 10 == 0 {
-            println!("it {it}: loss {best:.4}");
-        }
-    }
-    let (l, report) = loss(&mut gpu, &p);
-    println!("loss {l:.4}\n{report}");
-    let joined: Vec<String> = p.iter().map(|v| format!("{v:.5}")).collect();
-    println!("TUNE_START={}", joined.join(","));
-    let air = air_of(&p);
-    println!("{air:#?}");
-}
+// ---- Explorations, not tests (`-- --ignored --nocapture`): they print what the sky does.
 
 #[test]
 #[ignore = "exploration"]
@@ -990,7 +772,7 @@ fn sunset_ratios() {
         for azimuth in [100.0f32, 180.0, 270.0] {
             let column = sky_column(
                 &mut gpu,
-                Look::HERO_B,
+                Look::PHYSICAL,
                 azimuth.to_radians(),
                 elevation.to_radians(),
                 8,
@@ -1011,77 +793,18 @@ fn sunset_ratios() {
     }
 }
 
-/// A wall's left-half colour as Primary draws it, linear, under `look`.
-fn wall_colour(gpu: &mut Offscreen, look: Look) -> [f32; 3] {
-    gpu.set_look(look);
-    gpu.set_sun(Sun::from_angles(
-        0.0,
-        8f32.to_radians(),
-        DEFAULT_ANGULAR_RADIUS,
-    ));
-    let mut camera = Camera::looking_at([0.0, 40.0, 0.5], [0.0, 40.0, -1000.0]);
-    camera.fov_y = 0.3f64.to_radians();
-    gpu.render(&camera);
-    let ((_, _, hdr), _) = gpu.read_hdr_and_bloom();
-    hdr[((WALL_ROWS - 3) * WALL_COLUMNS + 1) as usize]
-}
-
-#[test]
-#[ignore = "exploration"]
-fn dump_the_tint_views() {
-    let out = std::path::PathBuf::from("/tmp/tint-views");
-    std::fs::create_dir_all(&out).unwrap();
-    let views = [
-        (
-            "surface",
-            Camera::looking_at([0.0, 1548.0, 250.0], [0.0, 1535.0, -300.0]),
-        ),
-        (
-            "hillside",
-            Camera::looking_at([0.0, 1535.0, 120.0], [0.0, 1508.0, 20.0]),
-        ),
-        (
-            "high",
-            Camera::looking_at([0.0, 1620.0, 300.0], [0.0, 1500.0, -300.0]),
-        ),
-    ];
-    let looks = [
-        ("1-gradient", Look::HERO_B_GRADIENT),
-        ("2-untinted", Look::HERO_B_UNTINTED),
-        ("3-tinted", Look::HERO_B),
-    ];
-    for (name, camera) in &views {
-        for el in [-12.0f32, -4.0, 0.0, 8.0, 25.0, 60.0] {
-            let sun = Sun::from_angles(1.5, el.to_radians(), DEFAULT_ANGULAR_RADIUS);
-            for (slug, look) in looks {
-                let mut gpu = Offscreen::new(320, 180, &planet_patch()).unwrap();
-                gpu.set_ground_level(1535.0);
-                gpu.set_look(look);
-                gpu.set_sun(sun);
-                let image = gpu.render_reference(camera, 32);
-                common::write_png(&out.join(format!("{name}-{el:+03}-{slug}.png")), &image);
-            }
-        }
-    }
-}
-
 #[test]
 #[ignore = "exploration"]
 fn sky_by_sun_elevation() {
     let mut gpu = sky_gpu(16);
     let away = (90.0f32 + 70.0).to_radians();
     for el in [-12.0f32, -8.0, -4.0, 0.0, 4.0, 8.0, 15.0, 25.0, 40.0, 60.0] {
-        for (name, look) in [
-            ("untinted", Look::HERO_B_UNTINTED),
-            ("tinted", Look::HERO_B),
-        ] {
-            let col = sky_column(&mut gpu, look, away, el.to_radians(), 16);
-            let (h, m, z) = (col[0].1, col[8].1, col[15].1);
-            println!(
-                "sun {el:5.0} {name:9}: horizon {:.3} {:.3} {:.3}  mid {:.3} {:.3} {:.3}  zenith {:.3} {:.3} {:.3}",
-                h[0], h[1], h[2], m[0], m[1], m[2], z[0], z[1], z[2]
-            );
-        }
+        let col = sky_column(&mut gpu, Look::PHYSICAL, away, el.to_radians(), 16);
+        let (h, m, z) = (col[0].1, col[8].1, col[15].1);
+        println!(
+            "sun {el:5.0}: horizon {:.3} {:.3} {:.3}  mid {:.3} {:.3} {:.3}  zenith {:.3} {:.3} {:.3}",
+            h[0], h[1], h[2], m[0], m[1], m[2], z[0], z[1], z[2]
+        );
     }
 }
 
@@ -1091,28 +814,23 @@ fn horizon_profile() {
     let mut gpu = sky_gpu(96);
     gpu.set_stages(Stages::NONE);
     for el in [-12.0f32, -4.0, 8.0, 60.0] {
-        for (name, look) in [
-            ("untinted", Look::HERO_B_UNTINTED),
-            ("tinted", Look::HERO_B),
-        ] {
-            gpu.set_look(look);
-            gpu.set_sun(Sun::from_angles(
-                (90.0f32 + 70.0).to_radians(),
-                el.to_radians(),
-                DEFAULT_ANGULAR_RADIUS,
-            ));
-            // Looking along +x, level, with a 12 degree field: rows cover -6 to +6 degrees.
-            let mut camera = Camera::looking_at([0.5, 40.0, 0.5], [100.0, 40.0, 0.5]);
-            camera.fov_y = 12f64.to_radians();
-            gpu.render(&camera);
-            let ((width, height, hdr), _) = gpu.read_hdr_and_bloom();
-            println!("sun {el} {name}");
-            for row in (0..height as usize).step_by(4) {
-                let c = hdr[row * width as usize + width as usize / 2];
-                let ndc = ((row as f64 + 0.5) / f64::from(height)) * 2.0 - 1.0;
-                let e = (-ndc * (6f64.to_radians().tan())).atan().to_degrees();
-                println!("  {e:+6.2} deg  {:.4} {:.4} {:.4}", c[0], c[1], c[2]);
-            }
+        gpu.set_look(Look::PHYSICAL);
+        gpu.set_sun(Sun::from_angles(
+            (90.0f32 + 70.0).to_radians(),
+            el.to_radians(),
+            DEFAULT_ANGULAR_RADIUS,
+        ));
+        // Looking along +x, level, with a 12 degree field: rows cover -6 to +6 degrees.
+        let mut camera = Camera::looking_at([0.5, 40.0, 0.5], [100.0, 40.0, 0.5]);
+        camera.fov_y = 12f64.to_radians();
+        gpu.render(&camera);
+        let ((width, height, hdr), _) = gpu.read_hdr_and_bloom();
+        println!("sun {el}");
+        for row in (0..height as usize).step_by(4) {
+            let c = hdr[row * width as usize + width as usize / 2];
+            let ndc = ((row as f64 + 0.5) / f64::from(height)) * 2.0 - 1.0;
+            let e = (-ndc * (6f64.to_radians().tan())).atan().to_degrees();
+            println!("  {e:+6.2} deg  {:.4} {:.4} {:.4}", c[0], c[1], c[2]);
         }
     }
 }
