@@ -2473,6 +2473,90 @@ fn a_look_now_counts_the_soft_misses_and_looks_for_holes_whatever_the_clock_says
     assert_eq!(world.stats().work.holes_found, 0);
 }
 
+/// The count of the soft misses looks at every brick that waits, so it is spaced by what it takes,
+/// and the bench still reads the full scan where it relies on it: after a look that is asked for,
+/// and once nothing waits, over a stream of requests and arrivals with a camera that flies and
+/// stops. In between, it is the last count.
+#[test]
+fn a_spaced_count_of_the_soft_misses_is_the_full_scan_wherever_it_is_relied_on() {
+    let (mut world, _server, camera) = spawned_world(Run::Stepped);
+    world.count_soft_misses();
+    // A count of 40 ms of the thread's clock is not made again for 800 ms, or 48 frames.
+    world.worker().slow_counts(Duration::from_millis(40));
+    let (ahead, _) = tangents(camera.horizon_up);
+    let mut patience = Patience::new(Duration::from_secs(180));
+    let (mut stale, mut looks, mut empty) = (0, 0, 0);
+    for frame in 0.. {
+        let along = f64::from(frame.min(120)) * 0.05 * D0;
+        let to = over_the_ground(
+            &world.store(),
+            std::array::from_fn(|a| camera.position[a] + ahead[a] * along),
+        );
+        stream(&mut world, to);
+        let (_, full) = world.worker().counted();
+        stale += usize::from(world.stats().soft_misses_by_level != full);
+        if world.waiting() == 0 {
+            empty += 1;
+            assert_eq!(world.stats().soft_misses, 0, "frame {frame}: nothing waits");
+        }
+        if frame % 17 == 5 {
+            // Loading is held so that nothing arrives after the look, in the same round.
+            world.pause_loading(true);
+            world.look_now(false).unwrap();
+            let (_, full) = world.worker().counted();
+            assert_eq!(world.stats().soft_misses_by_level, full, "frame {frame}");
+            assert_eq!(world.stats().soft_misses, full.iter().sum::<usize>());
+            looks += usize::from(world.stats().soft_misses > 0);
+            world.pause_loading(false);
+        }
+        if frame > 120 && idle(&world) {
+            break;
+        }
+        patience.wait(&world, || "the resident set does not fill".into());
+    }
+    assert!(
+        stale > 0,
+        "the count is spaced: it is not the scan at every frame"
+    );
+    assert!(looks > 0 && empty > 0, "{looks} {empty}");
+}
+
+/// However long a count takes, the thread spends one part in twenty of its time on it at the most:
+/// counted in counts of a given length, against the time that the clock has gone on.
+#[test]
+fn counting_the_soft_misses_takes_a_twentieth_of_the_time_at_the_most() {
+    const COUNT: Duration = Duration::from_millis(40);
+    let (mut world, _server, camera) = spawned_world(Run::Stepped);
+    world.count_soft_misses();
+    world.worker().slow_counts(COUNT);
+    // Loading is held, so that the loader cannot keep up with the camera and end the waiting: a
+    // count that is due because nothing waits is not one that is spaced.
+    world.pause_loading(true);
+    let (ahead, _) = tangents(camera.horizon_up);
+    let frames = 300;
+    for frame in 0..frames {
+        let along = f64::from(frame) * 0.05 * D0;
+        let to = over_the_ground(
+            &world.store(),
+            std::array::from_fn(|a| camera.position[a] + ahead[a] * along),
+        );
+        stream(&mut world, to);
+        assert!(
+            world.waiting() > 0,
+            "frame {frame}: a count has bricks to look at"
+        );
+        pace(&world, FRAME);
+    }
+    let (counts, _) = world.worker().counted();
+    let time = FRAME * frames + COUNT * u32::try_from(counts).unwrap();
+    assert!(counts > 2, "the counting goes on: {counts}");
+    // The first may be made at once.
+    assert!(
+        COUNT * u32::try_from(counts - 1).unwrap() * 20 <= time,
+        "{counts} counts in {time:?}"
+    );
+}
+
 /// The look for holes that is only due (every 5 s of the world's clock) is not made while the
 /// bands are speed-scaled: on the 4090 it held the store's read lock for 90 ms in a flight and the
 /// camera had misses in the second after it (#168). It is made when the camera has slowed.
