@@ -49,6 +49,7 @@ use std::time::Instant;
 use render::{Camera, GpuInfo, Image, Offscreen, Resolution};
 use serde::Serialize;
 
+use super::realtime;
 use super::stats::Stats;
 use super::write_png;
 use score::{Flip, How, Reach};
@@ -380,8 +381,15 @@ pub fn run(settings: &Settings, out: &Path) -> Result<ConvergenceReport, Box<dyn
         };
         let fit = render::daylight::SkyFit::at_spawn(crate::spawn_latitude(&planet));
         for spec in views::pinned_world_views() {
-            let view = views::build_world_view(&planet, fit, &spec)?;
-            views.push(run_view(view, settings, out)?);
+            // None of them gates, so one that fails (a view whose ground the generator has moved
+            // panics) is left out, and does not take the gated views' results with it.
+            let ran = realtime::catching(|| {
+                run_view(views::build_world_view(&planet, fit, &spec)?, settings, out)
+            });
+            match ran {
+                Ok(report) => views.push(report),
+                Err(e) => eprintln!("warning: {} is left out of the report: {e}", spec.name),
+            }
         }
     }
     let shadows = shadows::run(&settings.shadows, out)?;

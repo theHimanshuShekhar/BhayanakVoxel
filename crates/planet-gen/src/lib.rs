@@ -85,7 +85,15 @@ pub use caves::Tube;
 /// 26 is the terrain wave's first ticket (#417): the world map is 4096 texels a face and
 /// memory-mapped, Provinces shape the land and its hardness, hillslope diffusion joins the
 /// stream-power pass, and one shared warp moves every map lookup.
-/// 27 is #426's (the porous crowns of #403, open when 28 was taken).
+/// 27 is the crown round of #403: 3D directions turned by drawn down-angles and the golden angle, curving limbs
+/// with tropism and droop, decurrent, excurrent and multi-stem habits, holed leaf clusters at the
+/// end of every limb, branch and twig (the savanna's in its umbrella) with fill clusters where a
+/// crown is open from above and joins between a limb's clusters, the level-aware crown (clusters
+/// at levels 0 to 5, one mass per limb at 6 and 7, one envelope at 8), per-tree leaf shades and
+/// scale, conifer whorls of needle pads with a notch yaw and count per tier, a presence Voxel for
+/// every tree at the far levels, and a packed `Prim` with real-bytes cache accounting. The reach
+/// a Plant may have is unchanged, but placement is not: the trees stand denser, `Kind::pack`
+/// raising their chances 1.35 to 2.7 times.
 /// 28 is the terrain wave's second ticket (#418): the valley noise is sampled at each Province's
 /// own width and blended, not at one blended width, which drew straight ridges along the borders
 /// (#511), and each Province's beds step the Relief into cliffs and benches (`strata`).

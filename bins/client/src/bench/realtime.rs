@@ -5778,6 +5778,11 @@ mod tests {
     /// learnt that the camera is back until a frame has run at it, so stats from the path before
     /// say "idle" while the scene is still where that path left it (the 180 degree turn was left
     /// about 300 m up).
+    ///
+    /// The caps are completion checks, not bounds. The first settle is the whole cold fill: with the
+    /// crowns of #403 it passed 120 s on CI's 4-thread runners, which run this test beside the other
+    /// real-thread ones. Pinned to 4 logical processors and alone, the whole test took 65 s before
+    /// those crowns and 76 s with them.
     #[test]
     fn the_catch_up_between_paths_ends_with_the_scene_at_the_camera() {
         let built = build_test(&GenHooks::default()).expect("the test Planet builds");
@@ -5785,7 +5790,7 @@ mod tests {
         let mut gpu = NoGpu;
         let mut session = Session::new(world, &mut gpu, BUDGETS.frame_time_p99_ms);
         let spawn = setup.spawn;
-        let cap = Duration::from_secs(120);
+        let cap = Duration::from_secs(600);
         session.settle(&spawn, cap, "the start").expect("settles");
         // The camera goes up and the scene follows it there and goes idle.
         let mut away = spawn;

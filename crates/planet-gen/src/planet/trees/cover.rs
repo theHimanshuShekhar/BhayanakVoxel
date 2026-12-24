@@ -29,8 +29,9 @@
 //!
 //! **Levels (the scene's memory, #273).** The shapes are in levels 0 to [`COVER_MAX_LEVEL`] (2, 20 cm
 //! Voxels) only: above it a clump is under a Voxel and a brick over the ground would be a brick of
-//! air kept for a hand's height of grass. The same rule as the trees' (a part is there while it is at
-//! least 1/8 of a Voxel wide, and then half a Voxel in radius) keeps every clump's parts that long.
+//! air kept for a hand's height of grass. A part is there while it is at least 1/8 of a Voxel wide
+//! (and then half a Voxel in radius for the solid shapes; leaf ellipsoids keep their true size), so
+//! every clump's parts stay at the levels that show them.
 //! So the cover adds bricks only to the shell of air that is a few metres over the ground and
 //! within the finest rings of the loader's bands: `docs/perf/resource-audit.md`, "Ground cover".
 //!
@@ -92,14 +93,12 @@ impl Builder<'_> {
     fn solid_cone(&mut self, base: [f64; 3], height: f64, radius: f64, material: Material) {
         self.track(base, radius, 0.0);
         self.track([base[0], base[1], base[2] + height], 0.0, 0.0);
-        let up = self.frame[2];
         self.wood.push(Prim::new(
             Shape::Cone {
-                base: self.at(base),
-                height: height * M,
-                radius: radius * M,
+                base: as_f32(base.map(|v| v * M)),
+                height: (height * M) as f32,
+                radius: (radius * M) as f32,
             },
-            up,
             material,
             false,
             2.0 * M * radius,
@@ -109,13 +108,11 @@ impl Builder<'_> {
     /// A solid ellipsoid at `c` with the radii `r` (x, y, z): a flower's head, a mushroom's cap.
     fn solid_blob(&mut self, c: [f64; 3], r: [f64; 3], material: Material) {
         self.track(c, r[0].max(r[1]), r[2]);
-        let up = self.frame[2];
         self.wood.push(Prim::new(
             Shape::Blob {
-                c: self.at(c),
-                r: r.map(|r| r * M),
+                c: as_f32(c.map(|v| v * M)),
+                r: as_f32(r.map(|v| v * M)),
             },
-            up,
             material,
             false,
             2.0 * M * middle(r),

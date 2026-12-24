@@ -403,7 +403,7 @@ const HEADROOM: f64 = 1.25;
 ///
 /// #296's Spawn moves the test Planet into a rougher valley and it measures 4.613 there, over
 /// the limit of 4.06. The test Planet is rougher than the 320 km Planet, so its check uses its
-/// own constant (`bench::stream::TEST_PLANET_BRICKS_PER_D0_SQUARED`, 4.0); this one stays 3.25
+/// own constant (`bench::stream::TEST_PLANET_BRICKS_PER_D0_SQUARED`); this one stays 3.25
 /// for the client until the full-size run measures it (`needs-stream-bench`, low-end run).
 const BRICKS_PER_D0_SQUARED: f64 = 3.25;
 /// Words of `brick_refs` and of `bricks` per brick drawn when the resident set was complete: 3.44
@@ -449,23 +449,23 @@ const REFS_PER_BRICK: f64 = 1.0;
 /// shrink by 23% for the same bands, so a 4 GB card gains the memory.
 const WORDS_PER_BRICK: f64 = 30.0;
 
-/// What the tables that hold the Planet are made roomy for at the start, for the full bands at a
-/// bias of 1: the most each held in the measurement of [`BRICKS_PER_D0_SQUARED`], with
-/// [`HEADROOM`], and scaled with `d0` squared like the bricks drawn. A table that grows in the
-/// middle of a frame moves every entry: 45 to 190 ms for the store's and the resident set, 0.4 and
-/// 0.9 s for the selection's nodes, and the fill before this grew 16 of them.
+/// What the tables that hold the Planet are made roomy for at the start. A table that grows in the
+/// middle of a frame moves every entry (2 s for a store table and 1 s for the selection's nodes on
+/// a loaded box, #494).
+///
+/// Sized from [`measured`]: the most each held over the fill and the walk at the low end's band
+/// and at the full one, with [`HEADROOM`], and never under the climb's figures of #167
+/// ([`CLIMB_HELD`] and the like), which the #494 runs did not measure again.
 ///
 /// Reserving is not free: allocating a table commits only its control bytes on Linux, but hashing
 /// spreads the entries over every page, so a table is in memory in full once a few percent of it
 /// is used; and on Windows the allocation commits all of it at startup. The startup log gives the
 /// total.
-///
-/// The measurement had the coarse bricks that read as air and are not proven to be in the tree
-/// (see `BrickStore::may_have_ground_below`): they are split and read like any other, and make
-/// the tree, the resident set and the bricks waiting 11 to 26% larger than without them.
 struct Room {
     /// Bricks held at each level, from level 0.
     held: Vec<usize>,
+    /// Water entries held at each level, from level 0.
+    water: Vec<usize>,
     /// Bricks whose children are resident.
     resident: usize,
     /// Nodes of the selection, and bricks waiting, stuck, and asked of the loader at once.
@@ -474,63 +474,104 @@ struct Room {
     stuck: usize,
 }
 
+/// `(d0 / 1028.2)²` of the low-end profile's band (`d0` of 527.3 Voxels): where the lower of the
+/// two figures of each [`measured`] pair was taken. The upper is at 1.
+const LOW_END_SCALE: f64 = 0.263;
+
+/// The most each table held over the fill and the 150 m walk of the full-size test (#494,
+/// generator 26, the 100 km Planet), as (low-end band, full band). The levels from 10 up and the
+/// Guard hold the same at both: the horizon bounds them, not `d0`.
+const MEASURED_HELD: [(f64, f64); RING_LEVELS] = [
+    (1_534_816.0, 2_583_583.0),
+    (318_481.0, 1_057_287.0),
+    (269_776.0, 1_111_782.0),
+    (233_631.0, 1_117_263.0),
+    (233_647.0, 1_115_746.0),
+    (239_096.0, 1_099_058.0),
+    (271_922.0, 2_194_752.0),
+    (550_503.0, 1_567_708.0),
+    (380_151.0, 816_761.0),
+    (210_945.0, 317_400.0),
+    (85_646.0, 85_646.0),
+    (25_377.0, 25_377.0),
+    (8_339.0, 8_564.0),
+    (30_768.0, 30_768.0),
+    (5_809.0, 5_809.0),
+    (1_236.0, 1_236.0),
+    (279.0, 279.0),
+    (56.0, 56.0),
+];
+const MEASURED_RESIDENT: (f64, f64) = (1_528_506.0, 6_511_608.0);
+const MEASURED_NODES: (f64, f64) = (4_462_974.0, 20_226_529.0);
+/// Waiting, and asked of the loader (its set and its queue): the same bricks, the frontier of the
+/// fill. 2.3 per `d0²` at the low end and 2.6 at the full band, so it is the reservation of #167
+/// (1.0 per `d0²`) that was out of date, not the low end asking for more than it can use.
+const MEASURED_WAITING: (f64, f64) = (641_299.0, 2_715_901.0);
+
+/// The most bricks a level held in the fill, the walk, the 5 km flight and the climb to 5 km over
+/// the spawn at the full band, from level 1, with [`HEADROOM`] (#167, 320 km): the climb, not the
+/// fill, is the peak from level 7 up, as a camera that rises sees the horizon's levels move out.
+const CLIMB_HELD: [f64; 12] = [
+    1_110_000.0,
+    1_010_000.0,
+    1_040_000.0,
+    1_030_000.0,
+    1_140_000.0,
+    1_120_000.0,
+    1_150_000.0,
+    1_450_000.0,
+    1_250_000.0,
+    955_000.0,
+    290_000.0,
+    86_000.0,
+];
+
+/// Water entries each level below and at the Guard is made roomy for. They depend on the rivers
+/// and lakes round the camera more than on `d0`; the most a level held was 3 626 (#494), and a
+/// table of this size is 0.3 MB.
+const WATER_HELD: usize = 8_192;
+
+/// The figure of a [`MEASURED_HELD`]-like pair at `s`, which is `(d0 / 1028.2)²`: the line
+/// between the two measurements, and in proportion to `s` below the lower and above the upper.
+fn measured((low, full): (f64, f64), s: f64) -> f64 {
+    if s <= LOW_END_SCALE {
+        low * s / LOW_END_SCALE
+    } else if s <= 1.0 {
+        low + (full - low) * (s - LOW_END_SCALE) / (1.0 - LOW_END_SCALE)
+    } else {
+        full * s
+    }
+}
+
 fn room_for(bands: Bands) -> Room {
     let s = (bands.d0() / 1028.2).powi(2);
     let scaled = |n: f64| (n * s) as usize + 1024;
-    // The most each level held in the fill, the walk, the 5 km flight and the climb to 5 km over
-    // the spawn (#167, 320 km, 18 levels, the Guard from level 13, the horizon cap), from level 1,
-    // with `HEADROOM` (the table of which are solid below is reserved the same). The peaks, in
-    // millions of bricks, at levels 1 to 12: 0.89, 0.81, 0.83, 0.82, 0.91, 0.90, 0.92, 1.16, 1.00,
-    // 0.76, 0.23 and 0.069 (the climb, not the fill, is the peak from level 7 up: a camera that
-    // rises sees the horizon's levels move out, and their bricks are held on the way); with the
-    // headroom, 1.11, 1.01, 1.04, 1.03, 1.14, 1.12, 1.15, 1.45, 1.25, 0.95, 0.29 and 0.086. The
-    // cap leaves the bricks beyond the horizon whole, so the levels from 9 up hold far fewer than
-    // the 720 000, 110 000 and 20 000 that main reserved for levels 9, 10 and 11 and 12 held at
-    // 14 levels. A table is a power of two less an eighth, so the figures between 0.92 and 1.84
-    // million reserve the same.
-    const HELD_AT_LEVELS_1_TO_12: [f64; 12] = [
-        1_110_000.0,
-        1_010_000.0,
-        1_040_000.0,
-        1_030_000.0,
-        1_140_000.0,
-        1_120_000.0,
-        1_150_000.0,
-        1_450_000.0,
-        1_250_000.0,
-        955_000.0,
-        290_000.0,
-        86_000.0,
-    ];
-    let mut held = vec![1_500_000 + scaled(1_700_000.0)];
-    held.extend((1..RING_LEVELS).map(|level| match level {
-        1..GUARD_FIRST => scaled(HELD_AT_LEVELS_1_TO_12[level - 1]),
-        // 212 000 at level 13 (the Guard's 197 000 and the few the walk and the flight split),
-        // 47 600 at level 14, 11 300 at level 15 and fewer above: each with `HEADROOM`.
-        GUARD_FIRST => 270_000,
-        14 => 60_000,
-        _ => 20_000,
-    }));
+    let roomy = |pair| (measured(pair, s) * HEADROOM) as usize + 1024;
+    let held = (0..RING_LEVELS)
+        .map(|level| {
+            let climb = match level {
+                0 => 1_500_000 + scaled(1_700_000.0),
+                1..GUARD_FIRST => scaled(CLIMB_HELD[level - 1]),
+                // 212 000 at level 13 (the Guard's 197 000 and the few the walk and the flight
+                // split), 47 600 at level 14, 11 300 at level 15 and fewer above (#167).
+                GUARD_FIRST => 270_000,
+                14 => 60_000,
+                _ => 20_000,
+            };
+            climb.max(roomy(MEASURED_HELD[level]))
+        })
+        .collect();
+    let water = (0..RING_LEVELS)
+        .map(|level| if level <= GUARD_FIRST { WATER_HELD } else { 0 })
+        .collect();
     Room {
         held,
-        // 2.44 million bricks had their children resident at the most, in the climb to 5 km (#167;
-        // 3.70 million in #143's walk, before the cap left the bricks beyond the horizon whole).
-        resident: scaled(3_050_000.0),
-        // The tree held 4.99 million nodes after a fill and 5.05 million at the most (the scene
-        // thread's sample, every 250 ms), and the table has to be twice that for the entries that
-        // are taken out and put in again (a hash table cleans its deleted entries out in place only
-        // while it is at most half full, else it doubles): the 11.8 million, which is room for
-        // 14.68 million, that it was reserved for before the cap. The selection's reserve is for
-        // that many **in all** (see `Selection::reserve`): it asked for that many more, on the 5
-        // million of a scene just rebuilt, and doubled the table in a climb.
-        nodes: scaled(11_800_000.0),
-        // Waiting, and asked of the loader, were 442 000 at the most (the loader's queue 564 000,
-        // the margins' children included), and stuck 250 000. The same rule: twice the peak with
-        // `HEADROOM` (1.1 million, 640 000), so that neither table is over half full where it
-        // would double rather than clean in place; the 700 000 and 320 000 of the first sizing
-        // had 458 000 and 229 000 in place (3% and -9% over the peaks). 1.1 million is main's
-        // figure for waiting.
-        waiting: scaled(1_100_000.0),
+        water,
+        // No [`HEADROOM`]: the store's resident set adds a tenth to each of its shards itself, and
+        // the next size of a shard's table is twice this one.
+        resident: scaled(3_050_000.0).max(measured(MEASURED_RESIDENT, s) as usize + 1024),
+        nodes: scaled(11_800_000.0).max(roomy(MEASURED_NODES)),
+        waiting: scaled(1_100_000.0).max(roomy(MEASURED_WAITING)),
         stuck: scaled(640_000.0),
     }
 }
@@ -976,6 +1017,7 @@ fn load(
     let bands = Bands::standard(f64::from(default_bias()));
     let room = room_for(bands);
     store.reserve(&room.held);
+    store.reserve_water(&room.water);
     store.reserve_resident(room.resident);
     store.set_budget(budget_for(bands));
     eprintln!("store's tables reserved in {:.2?}", reserving.elapsed());
@@ -2996,6 +3038,40 @@ mod tests {
             last = bias;
         }
         assert_eq!(bias_for(0), bias_for(gib));
+    }
+
+    /// #494: what the full-size Planet's fill and walk held, at the low end's band and at the full
+    /// one, has its room from the start. The figures are the full-size test's peaks; the
+    /// reservation of #167 was as little as a third of them, which only that test (a quarter of an
+    /// hour and more) showed.
+    #[test]
+    fn the_tables_are_made_roomy_for_the_full_size_planet_at_both_bands() {
+        let low = f64::from(bias_for(machine::Profile::LOW_END.memory));
+        for (bias, levels, resident, nodes, waiting) in [
+            (
+                low,
+                [271_922, 550_503, 380_151],
+                1_528_506,
+                4_462_974,
+                641_299,
+            ),
+            (
+                f64::from(DEFAULT_BIAS),
+                [2_194_752, 1_567_708, 816_761],
+                6_511_608,
+                20_226_529,
+                2_715_901,
+            ),
+        ] {
+            let room = room_for(Bands::standard(bias));
+            for (level, held) in (6..).zip(levels) {
+                assert!(room.held[level] >= held, "bias {bias}, level {level}");
+            }
+            assert!(room.resident >= resident, "bias {bias}: {}", room.resident);
+            assert!(room.nodes >= nodes, "bias {bias}: {}", room.nodes);
+            assert!(room.waiting >= waiting, "bias {bias}: {}", room.waiting);
+            assert!(room.water[..=GUARD_FIRST].iter().all(|&n| n >= 3_626));
+        }
     }
 
     #[test]

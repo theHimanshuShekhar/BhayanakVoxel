@@ -281,13 +281,13 @@ fn check_convergence(convergence: &Value, out: &Path) {
     // Two shadow rays a pixel unless `--shadow-rays` said another count.
     assert_eq!(sun["shadow_rays"], 2);
     assert_eq!(sun["width"], convergence["width"]);
-    // The hero sun's geometry, 8 degrees up and 0.12 wide, and not the legacy sun's.
+    // The hero sun's geometry, 8 degrees up and 0.03 wide, and not the legacy sun's.
     assert!(
         (number(&sun["sun_elevation"]) - 8f64.to_radians()).abs() < 1e-4,
         "{sun}"
     );
     assert!(
-        (number(&sun["sun_angular_radius"]) - 0.12).abs() < 1e-6,
+        (number(&sun["sun_angular_radius"]) - 0.03).abs() < 1e-6,
         "{sun}"
     );
     assert_eq!(sun["target_flip"], 0.05);
