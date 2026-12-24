@@ -73,6 +73,12 @@ pub fn most_shift_m(step: f64, thickness_m: f64) -> f64 {
     step * thickness_m * MOST_SHARE
 }
 
+/// How many times as steep as the ground without the step a hard layer's face is, for a step of
+/// `strength`: the remap's slope between its knots, `1 / (1 - RISER)` at strength 1.
+fn riser(strength: f64) -> f64 {
+    1.0 + strength * (1.0 / (1.0 - RISER) - 1.0)
+}
+
 fn smoothstep(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -204,6 +210,15 @@ impl Bed {
         let length = pair.to - pair.from;
         let u = (t - pair.from) / length;
         (pair.remap(u) - u) * length * self.thickness
+    }
+
+    /// Whether the ground that the step finds at the layer coordinate `w` becomes a hard layer's
+    /// face: `w` is between the knots of its pair's remap.
+    fn on_face(&self, w: f64) -> bool {
+        let t = w / self.thickness;
+        let pair = self.pair(t);
+        let (p1, p2) = pair.knots();
+        (p1..=p2).contains(&((t - pair.from) / (pair.to - pair.from)))
     }
 
     /// The least and the most of [`Bed::shift`] over `from..=to`.
@@ -383,6 +398,24 @@ impl Steps<'_> {
         }
         (self.strength * self.bed.shift(height - self.plane)).clamp(-margin, margin)
     }
+
+    /// How many times as steep the step makes the ground that is `height` Voxels above the sea
+    /// before it, where that is steeper: more than 1 on a hard layer's face, 1 on a bench and
+    /// where the sea's guard holds the step back.
+    pub fn steepening(&self, height: f64) -> f64 {
+        let w = height - self.plane;
+        let held = (self.strength * self.bed.shift(w)).abs() >= margin(height);
+        if held || !self.bed.on_face(w) {
+            1.0
+        } else {
+            riser(self.strength)
+        }
+    }
+}
+
+/// The steepest face any of `beds` makes, as [`riser`] says it.
+fn steepest(beds: &[Bed]) -> f64 {
+    riser(beds.iter().map(|b| b.strength).fold(0.0, f64::max))
 }
 
 /// The strata of a Planet: the beds of each of its Provinces.
@@ -400,6 +433,8 @@ pub(crate) struct Strata {
     bands_none_from: f64,
     /// The most the step moves the ground anywhere on the Planet, in Voxels.
     most: f64,
+    /// The most times as steep the step makes the ground anywhere on the Planet.
+    steepest: f64,
 }
 
 impl Strata {
@@ -471,16 +506,27 @@ impl Strata {
             uid: map.uid(),
             lattice,
             cell,
-            beds,
             none_from,
             bands_none_from,
             most,
+            steepest: steepest(&beds),
+            beds,
         }
     }
 
     /// The most the step moves the ground anywhere on this Planet, in Voxels.
     pub fn most(&self) -> f64 {
         self.most
+    }
+
+    /// The most times as steep the step can make the ground for Voxels `size` wide where the map's
+    /// `rough` is at most `rough`: a bound on [`Steps::steepening`].
+    pub fn most_steepening(&self, rough: f64, size: f64) -> f64 {
+        if gentle(rough) == 0.0 || size >= self.none_from {
+            1.0
+        } else {
+            self.steepest
+        }
     }
 
     /// This Strata with every bed's strength multiplied by `scale`, clamped so that no bed exceeds
@@ -509,6 +555,7 @@ impl Strata {
             .iter()
             .map(|b| b.strength * b.thickness * MOST_SHARE + ROUNDING)
             .fold(0.0, f64::max);
+        out.steepest = steepest(&out.beds);
         out
     }
 
@@ -655,8 +702,29 @@ impl Strata {
         })
     }
 
-    /// How far the step moves the ground at the unit direction `up`, where it is `height` Voxels
-    /// above the sea and the map's `rough` is as given, for Voxels `size` wide. Voxels.
+    /// How far the step moves the ground ([`Steps::shift`]) at the unit direction `up`, where it is `height` Voxels
+    /// above the sea and the map's `rough` is as given, for Voxels `size` wide, and how many times
+    /// as steep it makes it ([`Steps::steepening`]).
+    pub fn step(
+        &self,
+        map: &WorldMap,
+        up: [f64; 3],
+        rough: f64,
+        height: f64,
+        size: f64,
+        cache: &mut Cache,
+    ) -> (f64, f64) {
+        if margin(height) == 0.0 {
+            return (0.0, 1.0);
+        }
+        self.at(map, up, rough, size, cache)
+            .map_or((0.0, 1.0), |steps| {
+                (steps.shift(height), steps.steepening(height))
+            })
+    }
+
+    /// What [`Strata::step`] moves the ground by.
+    #[cfg(test)]
     pub fn shift(
         &self,
         map: &WorldMap,
@@ -666,11 +734,7 @@ impl Strata {
         size: f64,
         cache: &mut Cache,
     ) -> f64 {
-        if margin(height) == 0.0 {
-            return 0.0;
-        }
-        self.at(map, up, rough, size, cache)
-            .map_or(0.0, |steps| steps.shift(height))
+        self.step(map, up, rough, height, size, cache).0
     }
 
     /// Bounds on the step at every point of the hull of `corners` (Voxels from the centre), for

@@ -3218,6 +3218,12 @@ impl Planet {
         self.plant_spot_with(up, fields, &blend, None, &mut cache)
     }
 
+    /// Whether a Plant can stand on the ground at the direction `up`.
+    #[cfg(test)]
+    pub(super) fn plant_can_stand(&self, up: [f64; 3]) -> bool {
+        self.plant_spot(up).is_some()
+    }
+
     /// [`Planet::plant_spot`] with the map's fields and blend at `up` already read, and, if `cube`
     /// is the corner of a cube of sites, `None` before the rest is worked out if the ground there
     /// is not in that cube (the anchor of a Plant is in its own cube).
@@ -3229,7 +3235,7 @@ impl Planet {
         cube: Option<[f64; 3]>,
         cache: &mut detail::Cache,
     ) -> Option<Spot> {
-        let relief = self.relief_at(up, 1.0, fields, 1.0, cache);
+        let (relief, steepening) = self.relief_and_steepening(up, 1.0, fields, 1.0, cache);
         let height = fields.elevation + relief.offset;
         if height < LAND_MIN || relief.water > height {
             return None;
@@ -3254,10 +3260,11 @@ impl Planet {
             None,
             cache,
         );
+        column.steepening = steepening;
         let biome = column.biome();
         let top = column.material(0.5);
         let row = biomes::table().get(biome);
-        // Steep ground shows bare rock in place of the Biome's surface, and nothing grows in it.
+        // Steep ground and the face of a beds' step show bare rock in place of the surface, and nothing grows in it.
         if row.surface != row.bedrock && column.bare(0.5) {
             return None;
         }

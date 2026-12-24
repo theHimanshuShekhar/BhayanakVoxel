@@ -795,3 +795,89 @@ fn bare_rock_on_a_steep_wall_shows_the_beds_layers() {
     assert!(steep >= 40, "{steep} steep places");
     assert!(seen.len() >= 2, "one colour: {seen:?}");
 }
+
+/// A small cliff that the beds step into gentle land is bare rock, with no Plant on it, and the
+/// ground above and below it keeps the Biome's soil (#418): the map's slope says that none of it
+/// is steep. The bricks over the cliffs are what their Voxels are, shortcuts and all.
+#[test]
+fn a_small_cliff_on_gentle_land_is_bare_and_the_ground_round_it_keeps_its_soil() {
+    let planet = planet();
+    let map = planet.map();
+    let (from, full) = planet.mixer.rock();
+    let (mut faces, mut benches, mut places) = (0, 0, 0);
+    let mut bricks = std::collections::BTreeSet::new();
+    for face in 0..6 {
+        for j in (4..map.size() - 4).step_by(5) {
+            for i in (4..map.size() - 4).step_by(5) {
+                let base = map.texel_direction(face, i, j);
+                let fields = map.fields_at(base);
+                if places >= 24
+                    || fields.rough < 0.5
+                    || fields.elevation < 500.0
+                    || !matches!(
+                        map.provinces().sample(base).kind,
+                        ProvinceKind::CanyonCountry | ProvinceKind::Badlands
+                    )
+                {
+                    continue;
+                }
+                let mut bare_here = 0;
+                for s in -40..=40 {
+                    let up = slide(planet, base, f64::from(s));
+                    let mut cache = detail::Cache::default();
+                    let (fields, blend) =
+                        planet.map.fields_and_blend_sized(up, 1.0, &mut cache.warp);
+                    let (relief, steepening) =
+                        planet.relief_and_steepening(up, 1.0, fields, 1.0, &mut cache);
+                    let height = fields.elevation + relief.offset;
+                    if blend.slope >= from || relief.bank || relief.water > height {
+                        continue;
+                    }
+                    let at = up.map(|c| c * (planet.sea_radius() + height - 0.5));
+                    let row = biomes::table().get(planet.biome_at(at, 1.0));
+                    if row.surface == row.bedrock
+                        || row
+                            .bands
+                            .iter()
+                            .any(|b| b.0 == row.surface || b.1 == row.surface)
+                    {
+                        continue;
+                    }
+                    let material = planet.material_at(at);
+                    if steepening == 1.0 {
+                        // The bench: its own soil (or snow), as if no cliff were near.
+                        benches += 1;
+                        assert!(
+                            material == Some(row.surface) || material == Some(SNOW),
+                            "{base:?} at {s} m: {material:?} on a bench"
+                        );
+                    } else if blend.slope * steepening >= full {
+                        faces += 1;
+                        bare_here += 1;
+                        let layer = exact_layer(planet, up, distance(at), 1.0);
+                        assert_eq!(
+                            material,
+                            Some(layer.and_then(|l| l.material).unwrap_or(row.bedrock)),
+                            "{base:?} at {s} m: soil on the face"
+                        );
+                        assert!(!planet.plant_can_stand(up), "a Plant on the face");
+                        bricks.insert(at.map(|c| (c.floor() as i32).div_euclid(8)));
+                    }
+                }
+                places += usize::from(bare_here > 0);
+            }
+        }
+    }
+    assert!(places >= 5, "{places} places");
+    assert!(
+        faces >= 50 && benches >= 50,
+        "{faces} faces, {benches} benches"
+    );
+    for at in bricks.into_iter().step_by(4) {
+        for down in 0..3 {
+            let up = unit(at.map(f64::from));
+            let coord = std::array::from_fn(|a| at[a] - (up[a] * f64::from(down)).round() as i32);
+            assert_brick_is_its_voxels(planet, BrickCoord(coord));
+        }
+    }
+}

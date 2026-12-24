@@ -386,6 +386,9 @@ pub(crate) struct Shaped {
     pub water: f64,
     /// Whether the ground's top [`BANK_DEPTH`] is the bank Material.
     pub bank: bool,
+    /// The share of the detail (and of the beds' step in it) that the rivers and lakes leave: 1
+    /// away from them, 0 in a channel.
+    pub kept: f64,
 }
 
 /// Texels as (face, i, j).
@@ -1310,6 +1313,7 @@ impl Near {
             offset: ground * VPM - elevation,
             water: surface,
             bank,
+            kept: 1.0 - mask,
         }
     }
 

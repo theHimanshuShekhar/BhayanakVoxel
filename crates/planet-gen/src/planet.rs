@@ -329,6 +329,9 @@ fn radii_of_box(low: [f64; 3], high: [f64; 3]) -> (f64, f64) {
 struct BrickLayers {
     set: GroundSet,
     layered: surface::Layered,
+    /// Whether some of the ground can be stripped to bare rock: it is steep, or a beds' step can
+    /// make it so.
+    bare: bool,
 }
 
 /// What [`GroundBounds`] keeps of a brick's layers: its Biomes, how deep the top rules reach and
@@ -753,28 +756,44 @@ impl Planet {
         size: f64,
         cache: &mut detail::Cache,
     ) -> rivers::Shaped {
+        self.relief_and_steepening(point, radius, fields, size, cache)
+            .0
+    }
+
+    /// [`Planet::relief_at`], and how many times as steep as the map's slope the beds' step makes
+    /// the ground there: 1 but on the face of a step (#418).
+    fn relief_and_steepening(
+        &self,
+        point: [f64; 3],
+        radius: f64,
+        fields: Fields,
+        size: f64,
+        cache: &mut detail::Cache,
+    ) -> (rivers::Shaped, f64) {
         let detail = self
             .detail
             .height(&self.map, point, radius, fields, size, cache);
         // The beds step the Relief before the channels are cut through it, which damp the step
         // as they damp the detail (#418).
-        let detail = detail
-            + self.strata.shift(
-                &self.map,
-                point.map(|c| c / radius),
-                fields.rough,
-                fields.elevation + detail,
-                size,
-                &mut cache.strata,
-            );
-        match cache.near_rc(&self.map, point, size) {
+        let (shift, steepening) = self.strata.step(
+            &self.map,
+            point.map(|c| c / radius),
+            fields.rough,
+            fields.elevation + detail,
+            size,
+            &mut cache.strata,
+        );
+        let detail = detail + shift;
+        let shaped = match cache.near_rc(&self.map, point, size) {
             Some(near) => near.shape_cached(point, fields.elevation, detail, size, &mut cache.warp),
             None => rivers::Shaped {
                 offset: detail,
                 water: f64::NEG_INFINITY,
                 bank: false,
+                kept: 1.0,
             },
-        }
+        };
+        (shaped, 1.0 + (steepening - 1.0) * shaped.kept)
     }
 
     /// Bounds `(lowest, highest)` on [`Planet::ground_height`] over every point in the hull of
@@ -1074,7 +1093,7 @@ impl Planet {
         cache: &mut detail::Cache,
     ) -> Option<Material> {
         let sea = self.shape.sea;
-        let relief = self.relief_at(point, radius, fields, size, cache);
+        let (relief, steepening) = self.relief_and_steepening(point, radius, fields, size, cache);
         let height = fields.elevation + relief.offset;
         let depth = sea + height - radius;
         // Above the Relief, solid only inside an added Formation.
@@ -1109,6 +1128,7 @@ impl Planet {
                 radius >= sea - ICE_THICKNESS && biomes::table().get(column.biome()).sea_ice;
             return Some(if frozen { ICE } else { WATER });
         }
+        column.steepening = steepening;
         Some(column.material(depth))
     }
 
@@ -1282,7 +1302,7 @@ impl Planet {
                 {
                     let cover = Cover {
                         layered: layers.layered,
-                        ..Cover::new(&layers.set, river.is_some(), low, high, self.mixer.rock().0)
+                        ..Cover::new(&layers.set, river.is_some(), low, high, layers.bare)
                     };
                     if let Some(material) = surface::one_layer_in(cover, shallowest, deepest) {
                         return Brick::solid(material);
@@ -1474,7 +1494,18 @@ impl Planet {
     fn brick_layers(&self, corners: &[[f64; 3]; 8], size: f64) -> Option<BrickLayers> {
         let set = self.layers_over(corners, size)?;
         let layered = self.layered_over(corners, size, &set);
-        Some(BrickLayers { set, layered })
+        let bare = self.may_be_bare(corners, size, &set);
+        Some(BrickLayers { set, layered, bare })
+    }
+
+    /// Whether steep ground can be stripped to bare rock somewhere over the box of `corners`,
+    /// whose Biomes and steepest slope are `set`: by the map's slope, or by that of the face of a
+    /// beds' step (#418). The map's `rough` is only asked where the steps could decide it.
+    fn may_be_bare(&self, corners: &[[f64; 3]; 8], size: f64, set: &GroundSet) -> bool {
+        let from = self.mixer.rock().0;
+        let steps = |rough| set.steepest * self.strata.most_steepening(rough, size) > from;
+        set.steepest > from
+            || (steps(1.0) && steps(self.map.field_range_sized(corners, size).rough.1))
     }
 
     /// Whether the brick's rock can take the beds' colour bands (#418) over the box of `corners`,
@@ -1525,7 +1556,7 @@ impl Planet {
             .then(|| *layers.get_or_init(|| self.brick_layers(&corners, samples.size)))
             .flatten()
             .map(|layers| {
-                let top = Cover::new(&layers.set, reached, low, high, self.mixer.rock().0).top;
+                let top = Cover::new(&layers.set, reached, low, high, layers.bare).top;
                 GroundLayers {
                     set: layers.set,
                     top,

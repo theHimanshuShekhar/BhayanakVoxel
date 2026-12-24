@@ -4,9 +4,10 @@
 //! the same place. The relief is the real per-brick ground height (the map's elevation, the detail
 //! and the step, with the rivers and lakes cut), not the map's texels.
 //!
-//! `cargo run --release -p planet-gen --example strata_view -- OUT_DIR [canyon] [badlands] [alpine]`
+//! `cargo run --release -p planet-gen --example strata_view -- OUT_DIR [canyon] [badlands] [alpine] [gentle]`
 //!
-//! With no place names it makes all three pairs of pictures in `OUT_DIR`
+//! `gentle` is canyon country's gentle land, where the steps are small cliffs with soil above and
+//! below. With no place names it makes the other three pairs of pictures in `OUT_DIR`
 //! (`strata-{canyon,badlands,alpine}-{top,ground}.png`). `--search-only` prints the places the
 //! search finds and stops without rendering. Each place also gets `strata-{name}-rock.png`: the
 //! ground view at strength 1 in the real colours of the Materials the generator puts there, so the
@@ -214,11 +215,16 @@ fn well_inside(map: &WorldMap, dir: [f64; 3], site: usize, radius_m: f64) -> boo
     true
 }
 
-fn score_for(kind: ProvinceKind, rough: f64, s: Stats) -> Option<f64> {
+fn score_for(name: &str, kind: ProvinceKind, rough: f64, s: Stats) -> Option<f64> {
     // Every place is on land: the whole window is above the sea, so no cliff to the sea can
     // stand in for a mesa wall or hide the beds near sea level.
     if s.min_elevation_m <= 30.0 {
         return None;
+    }
+    if name == "gentle" {
+        // Land too gentle for the map's slope to bare it, but rough enough to be stepped.
+        return ((0.06..=0.22).contains(&s.center_slope) && s.mean_slope < 0.22)
+            .then_some(rough * 1000.0 - s.steep_share * 4000.0 + s.center_slope * 500.0);
     }
     match kind {
         ProvinceKind::CanyonCountry => {
@@ -281,7 +287,7 @@ fn find_place(map: &WorldMap, kind: ProvinceKind, name: &'static str) -> Place {
                     let dir = map.texel_direction(face, i as u32, j as u32);
                     if map.province_at(dir) == kind {
                         let s = metrics(map, face, i as u32, j as u32, texel_m);
-                        if let Some(score) = score_for(kind, rough, s) {
+                        if let Some(score) = score_for(name, kind, rough, s) {
                             candidates.push((score, face, i as u32, j as u32));
                         }
                     }
@@ -326,7 +332,7 @@ fn find_place(map: &WorldMap, kind: ProvinceKind, name: &'static str) -> Place {
                     continue;
                 }
                 let s = metrics(map, face, i as u32, j as u32, texel_m);
-                if let Some(score) = score_for(kind, rough, s)
+                if let Some(score) = score_for(name, kind, rough, s)
                     && best.is_none_or(|b| score > b.0)
                 {
                     best = Some((score, i as u32, j as u32));
@@ -947,10 +953,11 @@ fn main() {
     let loaded = cache::load_or_build(dir.as_deref(), SEED, MAP_SIZE, radius, machine::threads());
     let map = loaded.map;
     print_clamps();
-    let targets: [(ProvinceKind, &'static str); 3] = [
+    let targets: [(ProvinceKind, &'static str); 4] = [
         (ProvinceKind::CanyonCountry, "canyon"),
         (ProvinceKind::Badlands, "badlands"),
         (ProvinceKind::Alpine, "alpine"),
+        (ProvinceKind::CanyonCountry, "gentle"),
     ];
     let mut places: Vec<Place> = Vec::new();
     for (kind, name) in targets {

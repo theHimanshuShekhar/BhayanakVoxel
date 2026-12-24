@@ -213,12 +213,18 @@ fn the_surface_at_a_border_is_a_biomes_of_the_blend_there_and_both_show() {
                     continue;
                 }
                 // The top rules that come before the Biome's surface: a bank, the snow, a reef
-                // or the bedrock of steep ground (a warped scan can reach the coast or a slope).
+                // or the bare rock of steep ground (a warped scan can reach the coast or a slope).
                 let overridden = top == Some(surface::REEF)
                     || top == Some(SNOW)
                     || blend.biomes.iter().any(|&id| {
                         let row = table.get(id);
-                        top == Some(row.bank) || top == Some(row.bedrock)
+                        // Bare rock shows the beds' layers where it has them (#418).
+                        top == Some(row.bank)
+                            || top == Some(row.bedrock)
+                            || row
+                                .bands
+                                .iter()
+                                .any(|b| top == Some(b.0) || top == Some(b.1))
                     });
                 assert!(
                     overridden,

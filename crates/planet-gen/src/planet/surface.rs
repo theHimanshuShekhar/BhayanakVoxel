@@ -125,7 +125,7 @@ pub(super) struct Cover<'a> {
     pub biomes: &'a [BiomeId],
     /// How deep the top rules that can apply to the brick reach, in Voxels: the banks of a river
     /// or lake near it, the snow if it can be cold and above the snowline, the reef, and the
-    /// soil that steep ground strips.
+    /// soil that steep ground and the faces of the beds' steps strip.
     pub top: f64,
     /// The layered rock bands over the brick (#418).
     pub layered: Layered,
@@ -134,13 +134,13 @@ pub(super) struct Cover<'a> {
 impl<'a> Cover<'a> {
     /// The cover of a brick over the ground that `set` says: `banks` if a river or a lake can
     /// reach it, `highest` the highest the ground gets over it (in Voxels above the sea) and
-    /// `lowest` the lowest.
+    /// `lowest` the lowest. `bare` says whether some of its ground can be stripped to rock.
     pub fn new(
         set: &'a GroundSet,
         banks: bool,
         lowest: f64,
         highest: f64,
-        steep_from: f64,
+        bare: bool,
     ) -> Cover<'a> {
         let table = crate::biomes::table();
         let mut top: f64 = if banks { rivers::BANK_DEPTH } else { 0.0 };
@@ -149,7 +149,7 @@ impl<'a> Cover<'a> {
         }
         for &id in set.biomes() {
             let row = table.get(id);
-            if set.steepest > steep_from {
+            if bare {
                 top = top.max(subsoil_end(row));
             }
             // A reef grows on the sea floor shallower than the row's depth.
@@ -391,6 +391,9 @@ pub(super) struct Column<'a> {
     /// The ground's height above the sea, in Voxels, and whether a river or a lake's bank is here.
     pub height: f64,
     pub bank: bool,
+    /// How many times as steep as the map's slope the beds' step makes the ground here (#418): 1
+    /// but on the face of a step.
+    pub steepening: f64,
     point: [f64; 3],
     radius: f64,
     size: f64,
@@ -420,6 +423,7 @@ impl<'a> Column<'a> {
             blend,
             height,
             bank,
+            steepening: 1.0,
             point,
             radius,
             size,
@@ -507,13 +511,15 @@ impl<'a> Column<'a> {
     }
 
     /// Whether the ground at `depth` Voxels is rock that steep ground strips bare, in place of the
-    /// Biome's surface and subsoil: its bedrock, or the beds' layers (#418).
+    /// Biome's surface and subsoil: its bedrock, or the beds' layers (#418). The face of a beds'
+    /// step is judged by its own slope, so a small cliff on gentle land is bare and the ground
+    /// above and below it is not.
     pub fn bare(&mut self, depth: f64) -> bool {
         if self.bank && depth < rivers::BANK_DEPTH {
             return false;
         }
         let row = biomes::table().get(self.biome());
-        let share = rock_share(self.blend.slope, self.mixer.rock());
+        let share = rock_share(self.blend.slope * self.steepening, self.mixer.rock());
         share > 0.0 && depth < subsoil_end(row) && (share >= 1.0 || self.patches() < share)
     }
 
