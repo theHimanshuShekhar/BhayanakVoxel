@@ -511,8 +511,9 @@ impl Planet {
     /// ([`PLANT_LEVELS_FLOOR`], the low-end reference: 4 threads) to the ceiling
     /// ([`PLANT_MAX_LEVEL`], 12 threads and over): three levels for each four threads over
     /// the floor's. A coarse brick's Plants cost far more than a fine one's (one at the level 8 reads
-    /// the Plants of 10^5 cubes of sites and costs 2 ms where a brick of the ground costs 0.09), and
-    /// are the loader's biggest cost on the floor machine, so a small machine has fewer levels:
+    /// the Plants of 10^5 cubes of sites and in a temperate forest costs about 5 ms with the cubes
+    /// cached and 12 ms without, where a brick of the ground costs 0.09), and are the loader's
+    /// biggest cost on the floor machine, so a small machine has fewer levels:
     /// the ground above them takes the canopy's tint, which is only a coarser look at a distance.
     pub fn plant_levels_for(profile: &machine::Profile) -> usize {
         (PLANT_LEVELS_FLOOR + profile.threads.saturating_sub(4) * 3 / 4)

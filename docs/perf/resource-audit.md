@@ -942,11 +942,11 @@ One thread of the dev box (12 threads, shared with the owner), `--runs 3`, gener
 So the cover's share of a ring brick is **under the machine's noise (about 0.2 µs, 4%)**: about 1 to 2% of a ring's bricks are in the air within 2.8 m of the ground, and a tuft is read from the cube cache. This is the generator only (`Planet::brick`); the loader's `air_below` for the bricks of the band of air over the ground, and the loader's wall time on the low-end profile, are not in it and are the 4090 run's.
 
 
-The cost is in the **bricks of the ground and of the air within 2.8 m of it, at levels 0 to 2** (the ring is level 0); a brick of the air above that is not asked where the clumps are (`air_below`, as for the crystals), and a brick of level 3 and up never is. A cube of cover candidates is made once and read from the cache for every brick near it: 2.0 µs a cube of sites, 8 candidates, 15 µs a clump, measured in a Meadow and a forest (`explore_cost`, thrown away), 86 µs for the cube that has the ground in it, which is a 6.4 m cube of about 800 bricks of level 0 (0.1 µs a brick), and the cover's cache holds 2 150 cubes in the 48 MiB that the low-end reference gives it (a 300 m square of ground).
+The cost is in the **bricks of the ground and of the air within 2.8 m of it, at levels 0 to 2** (the ring is level 0); a brick of the air above that is not asked where the clumps are (`air_below`, as for the crystals), and a brick of level 3 and up never is. A cube of cover candidates is made once and read from the cache for every brick near it: 2.0 µs a cube of sites, 8 candidates, 15 µs a clump, measured in a Meadow and a forest (`explore_cost`, thrown away), 86 µs for the cube that has the ground in it, which is a 6.4 m cube of about 800 bricks of level 0 (0.1 µs a brick), and the cover's cache has room for 5 376 nominal cubes in the 48 MiB that the low-end reference gives it (#403; a square of ground about 470 m a side).
 
 ### Not cheap, and what is known (for the owner)
 
-- **The clump's shapes are 48 bytes each (`Prim`, packed `f32` local shapes, #403).** A cube of cover is up to 15.7 KB (`COVER_CUBE_BYTES` is 20 KiB), 8 clumps of 10 to 17 parts; a flower is 2 parts and a leaf cone, a bush 10. The smaller `Prim` (it was about 130 bytes) holds several times as many cubes in the same memory.
+- **The clump's shapes are 48 bytes each (`Prim`, packed `f32` local shapes, #403).** The largest of the test Planet's cubes of cover is 6 336 bytes (`COVER_CUBE_BYTES` is 8 KiB, and a test holds the cubes to it), 8 clumps of 10 to 17 parts; a flower is 2 parts and a leaf cone, a bush 10. The smaller `Prim` (it was about 130 bytes) holds several times as many cubes in the same memory.
 - **The tilt of the ground under a clump is 3 `ground_height`s** (a fresh `detail::Cache` each, as `log_rise`'s are, so the clump does not depend on the thread's last rivers). Its cost was not measured apart; a tilt cached per cube would make it once for the clumps of a cube.
 - **The cover has no tint at the coarse levels.** A Meadow of grass at level 3 and up is the ground's grassy Material, as it was; a tint of the ground's Material over the cover's density (as the canopy's) would show the tufts' green from a hundred metres. Not built: it would change every coarse brick of the land, and the ticket's "open ground stays the grassy Materials".
 - **The low-end profile run** (`--profile low-end --streaming --real-time`, the cold fill and the stop after a flight) and the 4090's default run are the owner's; the figures above are the single-thread cost.
@@ -1595,18 +1595,36 @@ Measured on the 14-CPU Linux dev box, 2026-12-23 and 24, `main` at 608fdef5 agai
 | Mixed bricks, level 0, 32 m region | 50 902 | 103 550 |
 | Mixed brick data, level 0 (MB) | 6.9 | about 14.1 |
 | `gen_cost`, spawn ring, µs a brick | 11.13 | 17.47 |
-| `plant_level_cost`, Temperate forest L0 / L4 / L8, median µs a brick | 60 / 267 / 525 | 132 / 405 / 654 |
-| Same, Jungle | 43 / 98 / 42 | 108 / 156 / 43 |
-| `plant_level_cost`, Temperate forest L7 / L8, mean µs a brick | 590 / 2 049 | 1 577 / 7 815 |
-| `plant_level_cost`, Temperate forest L8, worst brick (ms) | 12.3 | 57.8 |
+| Plant bricks, Temperate forest L0 / L4 / L8, first pass, median µs | 65 / 284 / 709 | 114 / 360 / 939 |
+| Same, Jungle | 43 / 106 / 43 | 93 / 152 / 43 |
 
-The `plant_level_cost` figures are with shapes, one thread, the average of two runs of each binary, main and final in turn, on a loaded box (load 5 to 13); the two runs of the final crowns at L0 were 115 and 149 µs.
+**Plant bricks by level** (2026-12-24, `main` at cc240280): the 7³ bricks of `plant_level_cost` round one spot of each forest, one thread, one process a level, the same bricks made twice over (the second pass reads the site cache the first one left); the median of three runs of each binary, `main` and the final crowns in turn, on a shared box (load 2 to 50). Both columns of each pair are `main` / final. Default budget, 22 GiB:
+
+| | first, mean | first, median | first, worst | second, mean | second, median | second, worst |
+| --- | --- | --- | --- | --- | --- | --- |
+| Temperate L0 (µs) | 88 / 181 | 65 / 114 | 6 300 / 21 900 | 67 / 115 | 60 / 105 | 205 / 297 |
+| Temperate L4 (µs; worst first ms) | 356 / 473 | 284 / 360 | 11.7 / 23.1 ms | 297 / 349 | 269 / 333 | 1 070 / 1 100 |
+| Temperate L7 (ms) | 2.33 / 3.24 | 1.03 / 1.14 | 17.1 / 21.8 | 0.58 / 0.67 | 0.42 / 0.38 | 2.6 / 3.9 |
+| Temperate L8 (ms) | 7.84 / 11.55 | 0.71 / 0.94 | 66 / 92 | 1.82 / 5.07 | 0.50 / 0.52 | 11.7 / 40.4 |
+| Jungle L0 (µs) | 51 / 123 | 43 / 93 | 3 840 / 16 200 | 39 / 73 | 43 / 91 | 108 / 153 |
+| Jungle L4 (µs; worst first ms) | 159 / 239 | 106 / 152 | 2.2 / 8.6 ms | 143 / 194 | 97 / 145 | 826 / 894 |
+| Jungle L7 (ms) | 0.43 / 1.08 | 0.15 / 0.16 | 3.6 / 12.9 | 0.25 / 0.38 | 0.11 / 0.13 | 1.7 / 2.5 |
+| Jungle L8 (ms) | 0.95 / 2.98 | 0.04 / 0.04 | 11.6 / 40.8 | 0.39 / 0.76 | 0.04 / 0.04 | 2.3 / 5.9 |
+
+The low-end budget (`BHAYANAK_PROFILE=low-end`, the cache only: the box's own cores), mean ms a brick, `main` / final:
+
+| | Temperate L7 | Temperate L8 | Jungle L7 | Jungle L8 |
+| --- | --- | --- | --- | --- |
+| first pass | 2.44 / 3.47 | 8.47 / 14.44 | 0.45 / 1.09 | 1.05 / 4.04 |
+| second pass | 0.79 / 1.77 | 2.99 / 8.74 | 0.27 / 0.46 | 0.56 / 3.69 |
+
+The worst first brick of a run at L0 (and part of its mean) holds the one-time setup of the two caches' slot tables: about 5 ms at the low-end budget and 10 to 25 ms at this box's, once a process, on the thread that asks first.
 
 - **Accepted trade:** the level-0 mixed bricks are 2.03 times `main`'s (about 14.1 against 6.9 MB, 1.7% over twice) and the spawn ring is generated in 1.57 times `main`'s time (17.47 against 11.13 µs a brick, one run of the full set on a quiet machine). The cost is the limbs' and clusters' many surfaces, not the holes.
 - **Parallel:** the crowns and their holes are pure functions of the Voxel and the tree, inside bricks that are already generated in parallel. No new serial path, thread count or budget.
-- **The site cache.** `Prim` is packed to 48 bytes (`f32` local shapes; it was 120), and `Sites` counts each cube's real bytes against its byte budget (`CUBE_BYTES` is 12 KiB nominal a slot: 3 000 slots, about 35 MiB, on the low end).
+- **The site cache.** `Prim` is packed to 48 bytes (`f32` local shapes; it was 120), and `Sites` counts each cube's real bytes against its byte budget (`CUBE_BYTES` is 12 KiB nominal a cube: about 35 MiB of the trees' Plants on the low end). There are eight slots for each nominal cube (23 552 for the trees there, a table of 0.9 MiB; 43 008 and 1.6 MiB for the cover), since with one the far levels, whose cubes are mostly small, ran out of slots and grew whole trees over and over. The caches can now fill their byte budgets; after the level runs above the trees' cache held at most 40 MiB at the low-end budget and 126 MiB at the default, slots and blocks included.
 - **Follow-ups (not done):**
   - A cheaper broadleaf crown, if the memory or the generation time is not worth its look: a broadleaf fill of (0.10, 0.28) instead of (0.12, 0.33) gives 100 010 mixed bricks (1.96 times `main`'s) and 17.48 µs a brick, with more sky through the crown (35.4% against 33.5%) and more on the floor (15.7% against 14.2%).
   - The constants sized from the test planet (`TEST_PLANET_BRICKS_PER_D0_SQUARED`, `TEST_PLANET_STREAMED_PER_D0_SQUARED`) and the full-size stream bench on the 4090; the client's full-size constants were last measured before the Plants.
   - The scene's memory and the gated views on the 4090, against 4 GiB and, on the low-end profile, 512 MiB.
-  - The far levels' generation: at levels 7 and 8 a brick holds many trees, and each is now a much costlier tree to grow. The mean is 2.7 and 3.8 times `main`'s and the worst level-8 brick takes 57.8 ms of one loader thread (12.3 on `main`). The bricks are generated in parallel and off the frame thread; the stream bench, on the default and the low-end profile, says whether cold fill and settle still pass. Growing only what a far level draws would be the fix.
+  - The far levels' generation: at levels 7 and 8 a brick holds many trees, more than before, and each is a much costlier tree to grow. At the default budget the first pass's mean is 1.4 to 3.1 times `main`'s and the worst level-8 brick takes 92 ms of one loader thread (66 on `main`); at level 8 in the temperate forest the second pass is still about 2.8 times `main`'s (5.07 against 1.82 ms, and 8.74 against 2.99 at the low-end budget). The bricks are generated in parallel and off the frame thread; the stream bench, on the default and the low-end profile, says whether cold fill and settle still pass. Growing only what a far level draws cannot help, since the masses of levels 6 and 7 and the envelope of level 8 are sized from all of a tree's clusters, so the whole tree is grown for them. A far form of each cube (the masses and the envelope alone) cached apart from the fine one would keep many more cubes in the same bytes; not tried.
