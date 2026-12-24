@@ -313,15 +313,16 @@ fn water_kind_of(entry: u32, word: u32, metres_over_sea: f32, level: u32) -> u32
 }
 
 // The chosen look board (#374), in linear light: variant D (the base) and the secondaries A
-// (rivers and sea) and C (lakes and falls). The look leans a third of the way from D toward the
-// body's secondary (#386); glints stay restrained (D 0.35). D's deep colour was lifted from
-// #062f45 to #224857 (#386): a little toward the pastel, hazy look.
-const WATER_LEAN: f32 = 1.0 / 3.0;
-const WATER_D_SHALLOW = vec3<f32>(0.027321, 0.386429, 0.423268); // #2ea7ae
-const WATER_D_DEEP = vec3<f32>(0.015996, 0.064803, 0.095307); // #224857 (was #062f45)
+// (rivers and sea) and C (lakes and falls). The look leans a fifth of the way from D toward the
+// body's secondary (#386, calmed by #487 so that noon water is not neon), and D's shallows are calmed
+// too: turquoise is the shallow edges'. D's deep is the board's #062f45. The sun's glint is at its real
+// strength on every body (#487): where it is too busy, calm the small ripples, not the sun.
+const WATER_LEAN: f32 = 0.2;
+const WATER_D_SHALLOW = vec3<f32>(0.020289, 0.230740, 0.262251); // #27848c
+const WATER_D_DEEP = vec3<f32>(0.001821, 0.028426, 0.059511); // #062f45
 const WATER_D_FALLOFF_M: f32 = 3.5;
 const WATER_D_FOAM: f32 = 0.5;
-const WATER_D_GLINT: f32 = 0.35;
+const WATER_D_GLINT: f32 = 1.0;
 const WATER_D_TRANSPARENCY: f32 = 0.6;
 const WATER_A_SHALLOW = vec3<f32>(0.048172, 0.644480, 0.552011); // #3ed2c4
 const WATER_A_DEEP = vec3<f32>(0.003677, 0.114435, 0.147027); // #0c5f6b
@@ -333,7 +334,7 @@ const WATER_C_SHALLOW = vec3<f32>(0.006995, 0.768151, 0.630757); // #14e3d0
 const WATER_C_DEEP = vec3<f32>(0.0, 0.187821, 0.262251); // #00788c
 const WATER_C_FALLOFF_M: f32 = 8.0;
 const WATER_C_FOAM: f32 = 0.5;
-const WATER_C_GLINT: f32 = 1.35;
+const WATER_C_GLINT: f32 = 1.0;
 const WATER_C_TRANSPARENCY: f32 = 0.9;
 
 // One body's look: the tint's two ends, the see-through falloff (the board's D, kept to the

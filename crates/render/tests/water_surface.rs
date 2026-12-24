@@ -20,8 +20,8 @@ const WATER: Material = Material(27);
 const POND: Material = Material(200);
 /// The molten core: a Material that lights (emissive), so that a bank of it is seen in a mirror by its own light.
 const LAMP: Material = Material(16);
-/// The glint's scale (`WATER_D_GLINT` in `water_waves.wgsl`, the water look board's variant D): the sun's disc in the mirror.
-const GLINT: f64 = 0.35;
+/// The glint's scale (`WATER_D_GLINT` in `water_waves.wgsl`): the sun's disc in the mirror, at its real strength (#487).
+const GLINT: f64 = 1.0;
 
 /// The built-in table plus `POND`, a copy of the water.
 fn table() -> MaterialTable {
@@ -108,7 +108,7 @@ fn schlick(facing: f64, ior: f64) -> f64 {
 fn a_mirror_under_the_sun_is_counted_once_in_the_reference() {
     assert!(
         include_str!("../src/shaders/water_waves.wgsl")
-            .contains(&format!("const WATER_D_GLINT: f32 = {GLINT};")),
+            .contains(&format!("const WATER_D_GLINT: f32 = {GLINT:?};")),
         "GLINT is not the shader's"
     );
     // Flat still water and a wall of rock side by side, a sun whose mirror image is in the water's

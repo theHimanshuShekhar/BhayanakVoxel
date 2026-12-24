@@ -255,17 +255,17 @@ fn water_sun_disc(dir: vec3<f32>, glint: f32) -> vec3<f32> {
 }
 
 // What a mirror that finds no surface sees along `dir`: the sky as the water's own surface sees it
-// (the table that a bounce ray escaping from the ground reads, `escaped_sky`: the camera's `sky` is the
+// (`reflected_sky`, of the table that a bounce ray escaping from the ground reads: the camera's `sky` is the
 // sky from the camera's height and up, which are not the mirror's), the stars, and the sun's disc,
 // which next-event estimation cannot sample in a mirror's lobe, so the mirror carries it (scaled by
-// the body's glint, the look's: the sun's glint is restrained). The key
+// the body's glint, the look's: the sun's glint at its real strength). The key
 // light's disc is the sun's by day and the moon's by night, so the moon's own disc is not added: it
 // would be counted twice. `sun_seen` is how much of the disc shows (0 to 1: Primary, which casts no
 // ray along the mirror, takes the sun's visibility at the surface for it; the Reference, which
 // traced the ray, passes 1). `glint` is the body's glint scale (`WaterSurface.glint`).
 fn water_sky(dir: vec3<f32>, sun_seen: f32, glint: f32) -> vec3<f32> {
     // lighting: Sky and atmosphere
-    let sky_light = escaped_sky(dir);
+    let sky_light = reflected_sky(dir);
     // lighting: Moon and stars
     let stars = water_night_stars(dir, sky_light);
     return sky_light + stars + water_sun_disc(dir, glint) * sun_seen;
