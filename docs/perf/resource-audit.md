@@ -1582,3 +1582,51 @@ Measured on the 14-CPU, 23.6 GB Linux dev box, each test alone in a process of i
   - `Key` as a `u128` makes every `(Key, u8)` entry of a hash map 32 bytes and every `Change` 32 (16-byte alignment): a key of two `u64` halves, keeping the hash and the order (`Hash` through `write_u128`, `Ord` by high half then low) so that nothing's iteration order changes, would make them 24, about a quarter of the demand and of the cache's maps (Zoom out 1.46 to about 1.15 GB, estimated, not built).
   - The demand is built whole, then replayed, because `Cache::budget_from_demand` needs its peak shell before the first frame; building and replaying frame by frame would drop the demand's 0.2 to 0.6 GB but needs the peak shell from a cheap pre-pass or a different budget rule (a change to what the cache tests assert on).
   - A path is single-threaded in build (4 to 21 s) and replay (6 to 29 s). Making the two parallel inside a path (the changes of a frame are independent until applied) would bring the wall back to what the one test took with fewer paths in flight; not measured.
+
+## Table reservations (#494)
+
+On the 100 km Planet (generator 26) the store, the resident set, the selection, the loader and the water side tables grew in the middle of a frame during the fill, on the low-end and the default profile.
+
+**Why.** Low end did not ask for more than it can use: the bricks waiting are the fill's frontier, 2.3 per `d0²` at the low end and 2.6 at the full band. The reservations were measured on the 320 km Planet (#167) and were out of date on both profiles. The water side tables were never reserved. The scene's two word buffers were not too small for the walk either: the release rebuild (the scene made again at the finer depth) sized them to twice the words in use, past the size they were given.
+
+**What changed.** `room_for` takes, per table, the peak measured at the low-end band and at the full band (in proportion to `d0²` below the low one, on the line between them above it) with `HEADROOM`, and never less than the #167 figures (their flight and climb were not measured again). Water tables are reserved at levels 0 to 13. A scene made again keeps the size it was given until its words come within a quarter of it. `the_tables_are_made_roomy_for_the_full_size_planet_at_both_bands` and `a_scene_made_again_keeps_the_size_it_was_given_while_its_words_have_room_in_it` hold this without the full-size run.
+
+**Low end** (4 threads pinned, the ignored full-size test, release, a loaded 14-CPU dev box; growth times are from that box, under load):
+
+| Table | Reserved before | Grew to (needed) | Growth | Reserved after |
+| --- | --- | --- | --- | --- |
+| store level 7 bricks | 458,752 | 917,504 (550,503) | 2.0 s | 917,504 |
+| store resident | 917,504 | 1,835,008 (1,528,506) | 3,228 shard growths | 1,835,008 |
+| store water, levels 7 to 12 | 0 | (up to 1,353) | not timed | 14,336 each |
+| selection nodes | 3,670,016 | 7,340,032 (4,462,974) | 214 ms | 7,340,032 |
+| selection waiting | 458,752 | 917,501 (641,299) | 19 ms | 917,504 |
+| loader requested | 458,752 | 917,497 (641,299) | 27 ms | 917,504 |
+| loader queue | 290,344 | 1,161,376 (641,295) | 12 ms (the first) | 802,714 |
+| scene `brick_refs` words | 1,468,516 | 1,916,062 (970,899 used) | a rebuild's | 1,468,516 |
+| scene `bricks` words | 44,055,503 | 56,135,930 (28.2 M used) | a rebuild's | 44,055,503 |
+
+Peak memory: VmHWM 4,240 MiB before and 4,117 MiB after (mapped, `VmPeak`, which is what Windows commits: 5,151 before and 5,061 after). A table reserved at its size takes no more than one that grew to it, and the growth held the old and the new at once. Under the 4,608 MiB warning.
+
+**Default profile** (bias 1.0, unpinned, the same box):
+
+| Table | Reserved before | Grew to (needed) | Growth | Reserved after |
+| --- | --- | --- | --- | --- |
+| store level 6 bricks | 1,835,008 | 3,670,016 (2,194,752) | not timed | 3,670,016 |
+| store resident | 3,670,016 | 7,340,032 (6,511,608) | shard growths | 7,340,032 |
+| store water, levels 6 to 12 | 0 | (up to 3,626) | not timed | 14,336 each |
+| selection nodes | 14,680,064 | 29,360,128 (20,226,529) | 964 ms | 29,360,128 |
+| selection waiting | 1,835,008 | 3,670,016 (2,715,901) | 185 ms | 3,670,016 |
+| loader requested | 1,835,008 | 3,670,010 (2,715,901) | 183 ms | 3,670,016 |
+| loader queue | 1,101,166 | 4,404,664 (2,715,884) | not timed | 3,396,339 |
+| scene `brick_refs` words | 5,584,035 | 7,340,058 (3.69 M used) | a rebuild's | 5,584,035 |
+| scene `bricks` words | 167,521,059 | 205,581,938 (103 M used) | a rebuild's | 167,521,059 |
+
+Peak memory: VmHWM 12,215 MiB before and 11,827 MiB after (mapped 14,119 before and 13,866 after).
+
+**Checked.** After the change no table grew and the scene was not made again in any frame, on either profile. The fills' brick counts (generated, drawn per level, held) are what they were. The test itself still fails on this loaded box, on its timing limits and not on a table: the fill's worst frame was 10.3 ms (low end) and 30.2 ms (default) against 8, with the frame thread running 0.1 ms of it and waiting for a core the rest (27.4 ms worst before, default), and the fill took 943 s and 3,144 s against 300 s.
+
+**Not measured, and follow-ups:**
+
+- The climb to 5 km and the 5 km flight were not run again on the 100 km Planet; their #167 figures stay as floors for the levels they measured, so a level may be reserved larger than it needs.
+- Several tables are more than half full at their peak (nodes 61% and 69%, waiting 70% and 74%, the loader queue 80%, the resident set 83% and 89%, low end and default). They did not grow in the fill or the walk, but a hash table that takes entries out and puts them in again only cleans itself in place while at most half full, so a long flight could still double one; and a generator change that adds a tenth to the resident set's peak grows it. Reserving twice the peak instead would double the nodes table (the largest) for a case not seen. The full-size test is what says so, and `MEASURED_HELD` and the like are where to put new peaks.
+- The measured peaks are constants in `room_for`: the sizes follow the profile's band, not the Planet's radius. A save with another radius needs them as a function of the horizon, not measured here.
