@@ -46,6 +46,44 @@ bash .github/scripts/check-real-thread-list.sh all     # counts per side; needs 
 the wall clock in the gating jobs (it should not: see below) can be given a lower parallelism with
 a `test-groups` entry in `.config/nextest.toml`; the test itself is not to be weakened.
 
+## The heavy bench tests' group
+
+`.config/nextest.toml` puts the tests that launch `client bench` or hold a whole scene in a nextest
+test group, `heavy-bench`, with `max-threads = 2`: at most two of them run at once, on every machine
+and in every run, local or CI. The `priority` overrides still set the order; a test can be in both,
+and the two settings combine. The group changes how many run together, never what a test checks.
+
+It is there for memory. These tests are large: `bench::crystals` about 3.2 GB resident,
+`bench::landscape` about 1.6 GB, the `prefetch-sim::suite` tests 0.7 to 1.5 GB each (one a path:
+the suite was one test that ran the nine paths at once and held 6.3 GB, #476), the streaming
+runs 0.1 to 0.7 GB each plus the `client bench` child's 0.7 GB (all measured on the 14-CPU dev
+box). `the_cache_keeps_up_with_a_drifting_sun` is not in the group any more: it holds 0.4 GB
+(0.8 GB before #476 let each renderer go once its image was taken), not the 4.7 GB the
+first measurement of #461 gave, which does not reproduce alone, in a process of its own, with or
+without CI's opt-levels. A broad filter such as
+`-E 'test(~bench::)'` used to start one per CPU: on the 14-CPU, 23.6 GB dev box that reached about
+18 GB and the machine thrashed (2026-12-21, #461). With the group, a run of the whole bench set with
+`NEXTEST_TEST_THREADS=8` never had more than two of them going (sampled every 2 s), the whole nextest tree peaked at 15.5 GB and the machine never fell under 5.5 GB available; all 250 tests passed, in 2295 s.
+
+**To add a test**, put a `test(~<part of its name>)` (or `binary_id(<binary>)`) line in the
+`heavy-bench` override's filter, and, if it takes minutes, in a `priority` override too. Add it
+when the test launches `client bench` or holds a scene of a gigabyte or more, not just because it is
+slow.
+
+**On CI** the `linux-tests` shards have 4 vCPUs, so nextest would otherwise run four tests at once
+there. The group caps the heavy ones at two, which is what a shard's memory wants (four
+`bench::crystals` at 3.2 GB would be 13 GB on a 16 GB runner). It can add time to a shard
+that has more than two of them, because the third waits for one of the first two (a run of the
+whole bench set on the dev box took 2295 s at 8 test threads with the cap; the slice of tests that
+list their group has about 140 members, most of them seconds long). The shards have no
+timeout of their own (the job's is GitHub's six-hour default) and a shard takes minutes, so that
+wait is bounded by the longest test in the shard, and the `priority` overrides start these tests
+first anyway. A shard with one or two heavy tests runs them exactly as before. Record the group's
+effect in a PR that adds a test to it. `windows-tests` uses the same `.config/nextest.toml`: its
+`slow` job runs the two streaming tests and nothing else, so the cap never binds there, and its
+`1/3` to `3/3` jobs have only the stepped `bench::stream` tests and `prefetch-sim::suite` from this
+group.
+
 ## Which job does not gate
 
 `real-thread-tests` runs on Linux and Windows and has `continue-on-error`, so a failure in it does

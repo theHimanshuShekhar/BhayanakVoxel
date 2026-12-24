@@ -472,8 +472,13 @@ fn a_flight_from_the_surface_to_orbit_and_back_keeps_the_gpu_memory_bounded() {
     eprintln!("{moves} moves, {rebuilt} rebuilds, {written} bytes written, peak {peak}");
     assert!(moves > 20, "the rings moved {moves} times");
     assert!(rebuilt <= 4, "packed again {rebuilt} times");
-    // Under the budget (~2 GB), and by far.
-    assert!(peak < 512 << 20, "{peak} bytes of GPU memory");
+    // Under the budget (~2 GB), and by far: one ring page is allocated at the device's full page
+    // size (up to 1 GiB), so the bound leaves room for it.
+    let page = gpu.scene_paging().page_bytes();
+    assert!(
+        peak < page + (512 << 20),
+        "{peak} bytes of GPU memory with a {page}-byte page"
+    );
 }
 
 /// A scene that outgrows a buffer grows that buffer and no other: after each update, a buffer
@@ -506,15 +511,24 @@ fn a_scene_that_outgrows_a_buffer_grows_it_and_not_the_rest() {
                 let (lengths_now, generations_now) = (lengths(&scene), gpu.buffer_generations());
                 for i in 0..4 {
                     let longer = lengths_now[i] > lengths_before[i];
-                    assert_eq!(
-                        generations_now[i],
-                        generations_before[i] + u32::from(longer),
-                        "step {step}: buffer {i} (table, regions, refs, bricks) was {} words and \
-                         is {}",
-                        lengths_before[i],
-                        lengths_now[i]
+                    if i < 3 {
+                        assert_eq!(
+                            generations_now[i],
+                            generations_before[i] + u32::from(longer),
+                            "step {step}: buffer {i} (table, regions, refs, bricks) was {} words and \
+                             is {}",
+                            lengths_before[i],
+                            lengths_now[i]
+                        );
+                    } else {
+                        // The bricks are paged (#438): their virtual length may grow within the page
+                        // that is already bound, and a page added makes a new buffer without a
+                        // copy of the old ones.
+                        assert!(generations_now[i] >= generations_before[i]);
+                    }
+                    kinds[i] += u32::from(
+                        i < 3 && longer || i == 3 && generations_now[i] > generations_before[i],
                     );
-                    kinds[i] += u32::from(longer);
                 }
             }
             if gpu.last_grown_bytes() > 0 {

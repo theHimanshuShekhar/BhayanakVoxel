@@ -21,7 +21,7 @@ impl Dir {
     }
 
     fn file(&self) -> PathBuf {
-        path_in(&self.0, SEED)
+        path_in(&self.0, SEED, TEST_RADIUS)
     }
 }
 
@@ -76,10 +76,83 @@ fn the_second_launch_reads_the_map_and_the_first_builds_and_writes_it() {
     assert_eq!(first.outcome, Outcome::Built(Miss::Missing));
     assert!(first.stages.is_some());
     assert!(matches!(first.wrote, Some(Ok(_))));
+    // The build wrote the file and mapped it back: the first launch holds no second copy of
+    // the texels (its own vector is dropped), and neither does the second (#417).
+    assert!(first.map.texels_are_mapped());
+    assert_eq!(first.map.memory_bytes().texels, 0);
     let second = load_or_build(Some(&dir.0), SEED, SIZE, TEST_RADIUS, 4);
     assert_eq!(second.outcome, Outcome::Hit);
     assert!(second.stages.is_none(), "a hit builds nothing");
+    assert!(second.map.texels_are_mapped());
+    assert_eq!(second.map.memory_bytes().texels, 0);
     same(&first.map, &second.map);
+}
+
+/// The mapped pages are given back only where more than the budget of them are resident, and
+/// the map reads the same afterwards (#417). On Windows this is what says that `VirtualUnlock`
+/// takes a mapped file's pages out of the working set.
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_mapped_map_gives_its_pages_back_only_over_the_budget() {
+    let dir = Dir::new();
+    let map = load_or_build(Some(&dir.0), SEED, SIZE, TEST_RADIUS, 4).map;
+    assert!(map.texels_are_mapped());
+    let all = (6 * (SIZE as u64).pow(2)) * TEXEL_BYTES as u64;
+    let read = || map.texels().collect::<Vec<_>>();
+    let before = read();
+    let resident = |map: &WorldMap| map.texels.resident_bytes().expect("the system says");
+    assert!(resident(&map) > all * 9 / 10, "{} of {all}", resident(&map));
+
+    // Within the budget, the pages stay: the whole file fits, or what is resident does.
+    assert!(!map.trim_pages(u64::MAX));
+    assert!(resident(&map) > all * 9 / 10);
+
+    // Over it, they are all given back, and then there is nothing to give.
+    assert!(map.trim_pages(all / 2));
+    assert!(resident(&map) < all / 10, "{} of {all}", resident(&map));
+    assert!(!map.trim_pages(all / 2));
+
+    assert_eq!(read(), before);
+}
+
+#[test]
+fn a_build_reports_stages_with_non_decreasing_fractions_and_ends_at_1() {
+    use std::sync::{Arc, Mutex};
+    let dir = Dir::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let progress = move |p: crate::world_map::BuildProgress| {
+        record.lock().unwrap().push(p);
+    };
+    let loaded = load_or_build_progress(Some(&dir.0), SEED, SIZE, TEST_RADIUS, 4, &progress);
+    assert_eq!(loaded.outcome, Outcome::Built(Miss::Missing));
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() > 5, "{} updates", seen.len());
+    for pair in seen.windows(2) {
+        assert!(
+            pair[0].fraction <= pair[1].fraction + 1e-12,
+            "progress went back: {:?} -> {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+    assert!((seen.last().unwrap().fraction - 1.0).abs() < 1e-12);
+    for stage in [
+        "Starting the world map",
+        "Raising the plates",
+        "Shaping the land",
+        "Eroding the land",
+        "Draining the rivers",
+        "Modelling the climate",
+        "Finding the Spawn",
+        "Writing the world map to the cache",
+    ] {
+        assert!(
+            seen.iter().any(|p| p.stage == stage),
+            "{stage} was not reported: {:?}",
+            seen.iter().map(|p| p.stage).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]
@@ -199,19 +272,30 @@ fn a_file_of_another_key_is_rebuilt_and_written_over() {
     let dir = Dir::new();
     let map = fresh();
     store(&dir.0, &map).unwrap();
-    // The same file asked for another size, another radius and (a file of another seed put where
-    // this seed's is) another seed.
+    // The same file asked for another size, and (a file of another seed put where this seed's is)
+    // another seed; another radius is another file and leaves this one alone.
     assert!(matches!(
         load(&dir.0, SEED, SIZE * 2, TEST_RADIUS),
         Err(Miss::OtherKey(_))
     ));
-    assert!(matches!(
-        load(&dir.0, SEED, SIZE, TEST_RADIUS / 2),
-        Err(Miss::OtherKey(_))
-    ));
+    let other_radius = WorldMap::with_threads(SEED, SIZE, TEST_RADIUS / 2, 4).0;
+    store(&dir.0, &other_radius).unwrap();
+    same(
+        &load(&dir.0, SEED, SIZE, TEST_RADIUS / 2).expect("the other radius is its own file"),
+        &other_radius,
+    );
+    assert!(
+        dir.0
+            .join(format!("world-map-{SEED:016x}-{:08x}.bin", TEST_RADIUS / 2))
+            .exists()
+    );
+    same(
+        &load(&dir.0, SEED, SIZE, TEST_RADIUS).expect("the first radius is still there"),
+        &map,
+    );
     let other = WorldMap::with_threads(SEED + 1, SIZE, TEST_RADIUS, 4).0;
     store(&dir.0, &other).unwrap();
-    fs::rename(path_in(&dir.0, SEED + 1), dir.file()).unwrap();
+    fs::rename(path_in(&dir.0, SEED + 1, TEST_RADIUS), dir.file()).unwrap();
     let launch = load_or_build(Some(&dir.0), SEED, SIZE, TEST_RADIUS, 4);
     assert!(matches!(launch.outcome, Outcome::Built(Miss::OtherKey(_))));
     same(&launch.map, &map);
@@ -316,8 +400,8 @@ fn the_key_follows_the_build_and_not_only_the_version() {
         build_key_of(
             |radius| {
                 let mut map = real(radius);
-                let middle = map.texels.len() / 2;
-                change(&mut map.texels[middle]);
+                let middle = map.texels_len() / 2;
+                change(&mut map.owned_texels_mut()[middle]);
                 map
             },
             TEST_RADIUS,
@@ -395,14 +479,14 @@ fn the_folder_keeps_the_maps_used_last_and_a_hit_is_a_use() {
     let of = |seed: u64| WorldMap::with_threads(seed, SIZE, TEST_RADIUS, 4).0;
     let kept = |last: u64| -> Vec<u64> {
         (1..=last)
-            .filter(|&s| path_in(&dir.0, s).exists())
+            .filter(|&s| path_in(&dir.0, s, TEST_RADIUS).exists())
             .collect()
     };
     // Five seeds' maps, the first the oldest, each a day older than the next.
     for seed in 1..=5 {
         store(&dir.0, &of(seed)).unwrap();
         set_age(
-            &path_in(&dir.0, seed),
+            &path_in(&dir.0, seed, TEST_RADIUS),
             Duration::from_secs((6 - seed) * 86_400),
         );
     }
@@ -448,4 +532,17 @@ fn the_folder_is_the_environments_then_the_systems_and_the_cache_can_be_turned_o
         );
     }
     assert_eq!(folder(get(&[])), None);
+}
+
+#[test]
+fn a_map_with_no_cache_folder_is_mapped_from_a_temporary_file_and_is_the_same() {
+    let built = fresh();
+    let mut map = fresh();
+    assert!(!map.texels.is_mapped());
+    assert!(
+        map_from_temporary(4, &mut map),
+        "the temp directory takes the file"
+    );
+    assert!(map.texels.is_mapped(), "the owned vector is gone");
+    same(&built, &map);
 }

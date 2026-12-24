@@ -1,13 +1,13 @@
 //! `client lookdev --out DIR`: renders the eight look-dev shots (#148) with the real pipeline, as
-//! the game draws them: the default Look (hero light B). For each shot, a Primary image at the
+//! the game draws them: the default Look. For each shot, a Primary image at the
 //! game's settings (with the sun's shadows, #52: one frame, and the same view settled over frames of
-//! a still camera), a **combination sheet** of Reference images (the tone curves against the
-//! smooth-normal settings, for the owner to pick from, #202), and for the dark descent a Primary
+//! a still camera), a **combination sheet** of Reference images (the smooth-normal settings, to
+//! pick from, #202), and for the dark descent a Primary
 //! frame sequence on a 60 Hz clock, so that the exposure's adaptation (tau 2.5 s) shows. Written
 //! as PNGs, a folder for each shot, and an `index.html` contact sheet.
 //!
 //! The Reference image is accumulated once for each normal setting (the normals change what is
-//! lit), and shown through each tone curve, which only changes how the mean is shown.
+//! lit), and shown through the game's one tone curve and Grade (#486).
 //!
 //! The scene of a shot is set up as the prototype's was (`proto-148-lookdev`): the level 0 ring
 //! round the place, the Guard, the hand-placed stamps ([`stamps`]), and every brick the bands ask
@@ -26,7 +26,7 @@ use render::LocalFrame;
 use render::daylight::{PINNED_DATE, SkyFit, YEAR_DAYS};
 use render::lod::Bands;
 use render::sun::DEFAULT_ANGULAR_RADIUS;
-use render::{Camera, DaySky, Look, NormalBias, Offscreen, Resolution, Stages, Sun, ToneCurve};
+use render::{Camera, DaySky, Image, Look, NormalBias, Offscreen, Resolution, Stages, Sun};
 
 use super::stamps;
 use super::{Hue, Place, SHOTS, Shot, Stamp};
@@ -34,6 +34,23 @@ use crate::bench::write_png;
 
 /// Voxels round a shot's place that the level 0 ring holds: 30 m.
 pub(super) const RING: i32 = (30.0 * VOXELS_PER_METRE) as i32;
+
+/// The same ring for a `--short` run: 6 m. A short run is a smoke test at 64x36, and the ring is the
+/// crust at its full depth, so its size goes with its area: on generator 26's steep ground the 30 m
+/// ring took one test past 13 GiB, and with it the CI machine (16 GiB).
+const SHORT_RING: i32 = (6.0 * VOXELS_PER_METRE) as i32;
+
+/// The ring radius for this run: [`RING`], or [`SHORT_RING`] for a short one, unless the dev-only
+/// `BHAYANAK_LOOKDEV_RING_M` asks for another (the terrain board's quick pictures: the full 30 m ring is slow on the new steep home
+/// ground, and the board only needs the near foreground).
+pub(super) fn ring(short: bool) -> i32 {
+    std::env::var("BHAYANAK_LOOKDEV_RING_M")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .map_or(if short { SHORT_RING } else { RING }, |m| {
+            (m.max(1.0) * VOXELS_PER_METRE) as i32
+        })
+}
 
 /// The sun's elevation in a shot's own frame, in degrees (hero light B's).
 const SUN_ELEVATION: f64 = 8.0;
@@ -67,11 +84,11 @@ fn day_times(fit: &SkyFit) -> [(&'static str, f64); 5] {
     ]
 }
 
-const USAGE: &str = "usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day [--date N] [--latitude DEG]] [--untinted] [--shot NAME]...\n  \
+const USAGE: &str = "usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day [--date N] [--latitude DEG]] [--shot NAME]...\n  \
 --day (#203): instead of the combinations, the world clock's sky at dawn, the golden hour, noon, dusk and night\n  \
 (Reference and settled Primary) at day 3 (late spring) and the Spawn of the Planet it runs on (the client's own, 36.3 degrees south), where the sun at\n  \
 the golden hour is today's hero light B, or at --date N (0 to 15 from the Spawn hemisphere's spring equinox) and\n  \
---latitude DEG (#339: with --day only), from the meadow, from orbit (the Zoom's far end) and in the cyan crystal cave.\n  \
+--latitude DEG (#339: with --day only), from the meadow, from orbit (the Zoom's far end) and in the cyan crystal cave, or from the shots --shot names.\n  \
 Look-dev pins the latitude for every shot (the sky of the shot is that of the latitude, whatever the Planet's) and fits\n  \
 the sky to a Spawn at that latitude, so a --latitude is a Planet whose Spawn is there\n  \
 (on lavapipe: client lookdev --out DIR --day --size 480x270 --spp 16)\n  \
@@ -80,15 +97,11 @@ the 4090: client.exe lookdev --out DIR [--compare OLD_SHEET_DIR]   (1280x720, 64
 has it, as Primary was before the radiance cache (the flat ambient of 0.25), and as it is with the cache's GI\n  \
 (on lavapipe: client lookdev --out DIR --gi --size 480x270 --spp 16)\n  \
 --compare: the folder of the #148 sheet; each shot's OLD/NN-shot/hero-hero-b.png is shown first\n  \
---atmosphere (#53): instead of the combinations, each shot three times at the game's settings, hero light B\n  \
-with today's gradient sky and haze, then with the untinted atmosphere, then with the atmosphere and the\n  \
-hero tint (the game's), in both views; then a time-of-day strip of the forest floor and the canyon, the\n  \
-Reference view at sun elevations of -12, -4, 0, 8, 25 and 60 degrees, untinted and tinted\n  \
+--atmosphere (#53): instead of the combinations, each shot twice at the game's settings, with the old gradient\n  \
+sky and haze, then with the game's atmosphere, in both views; then a time-of-day strip of the forest floor and\n  \
+the canyon, the Reference view at sun elevations of -12, -4, 0, 8, 25 and 60 degrees\n  \
 (on lavapipe: client lookdev --out DIR --atmosphere --size 480x270 --spp 16)\n  \
 --shot: only the shots whose name has NAME in it (e.g. --shot canyon --shot forest), for a quick look\n  \
---untinted: the other sheets (and the stills) with the physical atmosphere and no hero tint\n  \
---haze (#422): the haze board: today's extra haze and four candidate looks, each from the ground at the\n  \
-Spawn, from 500 m and from 3 km over a range, at noon and at hero light (8 degrees)\n  \
 --at LAT,LON[,HEIGHT] | --at-brick X,Y,Z[,HEIGHT] [--look BEARING[,PITCH]] [--sun DEGREES] [--from ground|sea] | --shots FILE.toml (#364):\n  \
 instead of all of the above, the Primary image (settled) and the Reference at those places (HEIGHT in metres over the\n  \
 ground, 2 by default; a brick is the place under it, of the client's Planet). --at and --at-brick repeat.\n  \
@@ -97,7 +110,7 @@ The three sites (a Biome border, the steepest face, the highest summit) are in l
 more, from the ground and at altitude, at the machine's ceiling at the hero light, at noon and at night (the moon), one PNG each and an index.html;\n  \
 with --compare BEFORE_DIR (the folder of an earlier run) each is shown beside its before. Over the real Planet at the Spawn (the\n  \
 320 km world map is made first, about 25 s), so there is land under the sky.\n  \
-(--look BEARING, default 270: west; --size, default 1280x720; --shot NAME: only the views with NAME in theirs; --untinted;\n  \
+(--look BEARING, default 270: west; --size, default 1280x720; --shot NAME: only the views with NAME in theirs;;\n  \
 on lavapipe: --clouds --size 480x270)\n  \
 --tour (#288): instead of all of the above, the tour of shots that every terrain step is judged by: each shot\n  \
 searches the world map for its feature (orbit, a range, a valley floor, a canyon rim, a crystal cave...) and\n  \
@@ -112,7 +125,8 @@ Planet's frame, a light breeze if not given) and --weather-time S (seconds, held
 --water-time S (#366): the water's time in seconds, held for every image (default 0)\n  \
 --water-wind X,Z (#368): the wind the water's waves are weighted by, metres a second in the Planet's frame (the\n  \
 Weather's, a light breeze under a clear sky, if not given); --water-tier floor|ceiling: the tier the water is\n  \
-drawn at (the machine's if not given)";
+drawn at (the machine's if not given)\n  \
+--d0-shift LEVELS: test only, draw every level LEVELS coarser (d0 / 2^LEVELS; 0 to 10, default 0)";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,9 +140,6 @@ enum Normals {
 }
 
 const NORMALS: [Normals; 3] = [Normals::Faces, Normals::Biased, Normals::Smooth];
-/// The tone curves of the sheet, AgX-like first: the curve of the frames the owner liked.
-const CURVES: [ToneCurve; 3] = [ToneCurve::Agx, ToneCurve::Neutral, ToneCurve::NeutralDesat];
-
 impl Normals {
     fn slug(self) -> &'static str {
         match self {
@@ -146,10 +157,9 @@ impl Normals {
         }
     }
 
-    /// Every stage on, with this normal setting and `curve`.
-    fn stages(self, curve: ToneCurve) -> Stages {
+    /// Every stage on, with this normal setting.
+    fn stages(self) -> Stages {
         Stages {
-            curve,
             smooth_normals: self != Normals::Faces,
             normal_bias: if self == Normals::Smooth {
                 NormalBias::None
@@ -158,17 +168,6 @@ impl Normals {
             },
             ..Stages::default()
         }
-    }
-}
-
-fn curve_label(curve: ToneCurve) -> String {
-    match curve {
-        ToneCurve::Agx => "AgX-like".to_string(),
-        ToneCurve::Neutral => "Neutral".to_string(),
-        ToneCurve::NeutralDesat => format!(
-            "Neutral, desaturated (keeps {:.0}% of the colour)",
-            render::post::NEUTRAL_DESAT_KEPT * 100.0
-        ),
     }
 }
 
@@ -202,9 +201,6 @@ pub struct Options {
     /// with the flat ambient, and as Primary is with the radiance cache, in place of the
     /// combinations.
     pub gi: bool,
-    /// The other sheets with the physical atmosphere and no hero tint ([`Look::HERO_B_UNTINTED`]); the
-    /// atmosphere's sheet shows both whatever this is.
-    pub untinted: bool,
     /// Only the shots whose names contain one of these (all of them if there are none).
     pub only: Vec<String>,
     /// The look-dev tour (#288), in place of everything else: `lookdev::tour` searches the world map
@@ -224,10 +220,14 @@ pub struct Options {
     pub water_wind: Option<[f32; 3]>,
     /// The tier the water is drawn at (`--water-tier`, #368): the machine's if none.
     pub water_tier: Option<render::WaterTier>,
+    /// A pinned Primary bounce reach (`--gi-reach`, #406): the machine's for the active backend
+    /// if none.
+    pub gi_reach: Option<render::GiReach>,
     /// Shots at given coordinates (#364): `--at`, `--at-brick`, `--shots`: drawn in place of the rest.
     pub at: super::at::Request,
-    /// The haze board (#422): the game's and four candidate extra-haze looks, in the board's views.
-    pub haze: bool,
+    /// Test-only: divide `d0` by 2^this many levels, so every level is drawn that many levels
+    /// coarser (look-dev's view of the coarse fill, #433).
+    pub d0_shift: u32,
 }
 
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -242,7 +242,6 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         date: PINNED_DATE,
         latitude: None,
         gi: false,
-        untinted: false,
         only: Vec::new(),
         tour: false,
         clouds: false,
@@ -251,8 +250,9 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         water_time: 0.0,
         water_wind: None,
         water_tier: None,
+        gi_reach: None,
         at: super::at::Request::default(),
-        haze: false,
+        d0_shift: 0,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
     let (mut have_date, mut have_latitude) = (false, false);
@@ -303,10 +303,8 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                 options.latitude = Some(latitude);
             }
             "--gi" => options.gi = true,
-            "--untinted" => options.untinted = true,
             "--tour" => options.tour = true,
             "--clouds" => options.clouds = true,
-            "--haze" => options.haze = true,
             "--shot" => options.only.push(value("a name")?),
             "--weather" => {
                 let v = value("a regime")?;
@@ -380,6 +378,18 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                     }
                 });
             }
+            "--gi-reach" => {
+                options.gi_reach = Some(crate::gi_reach::parse(&value(
+                    crate::gi_reach::VALUE_HELP,
+                )?)?);
+            }
+            "--d0-shift" => {
+                options.d0_shift = value("levels")?
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|k| *k <= 10)
+                    .ok_or(format!("--d0-shift is levels, 0 to 10\n{USAGE}"))?;
+            }
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -397,11 +407,6 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
     {
         return Err(format!(
             "--tour is a sheet of its own: not with --atmosphere, --day, --gi or --compare\n{USAGE}"
-        ));
-    }
-    if options.haze && (options.tour || options.at.is_asked()) {
-        return Err(format!(
-            "--haze draws its own board: not with --tour, --at, --at-brick or --shots\n{USAGE}"
         ));
     }
     if options.clouds
@@ -457,23 +462,26 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
 /// Runs `client lookdev` with the arguments after `lookdev`.
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     match parse(args) {
-        Ok(options) => match if options.clouds {
-            super::cloud_pairs::run(&options).map(|()| options.out.join("index.html"))
-        } else if options.at.is_asked() {
-            super::at::run(&options)
-        } else if options.tour {
-            super::tour::run(&options)
-        } else if options.haze {
-            super::haze::run(&options)
-        } else {
-            run(&options)
-        } {
-            Ok(_) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("lookdev: {e}");
-                ExitCode::FAILURE
+        Ok(options) => {
+            if let Some(reach) = options.gi_reach {
+                render::set_process_gi_reach(Some(reach));
             }
-        },
+            match if options.clouds {
+                super::cloud_pairs::run(&options).map(|()| options.out.join("index.html"))
+            } else if options.at.is_asked() {
+                super::at::run(&options)
+            } else if options.tour {
+                super::tour::run(&options)
+            } else {
+                run(&options)
+            } {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("lookdev: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Err(message) => {
             eprintln!("{message}");
             ExitCode::FAILURE
@@ -483,7 +491,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
 
 /// The sun of a shot, in the shot's own frame: [`SUN_FROM_FORWARD`] degrees from `camera`'s
 /// forward (flattened to the horizon), on the same side as the prototype's (`cross(up, forward)`,
-/// the camera's left), [`SUN_ELEVATION`] degrees above the horizon, with the default radius (0.12).
+/// the camera's left), [`SUN_ELEVATION`] degrees above the horizon, with the default radius (0.03).
 /// "Up" is the camera's `horizon_up`, which is the Planet's radial up where the shot is, so the
 /// sun is as high above the ground in every shot. (`Sun::local` measures from the frame's zero-yaw
 /// heading, which is not where a shot looks.)
@@ -565,8 +573,8 @@ struct Section {
     /// The atmosphere's sheet: the Reference and the settled Primary under the gradient, then the
     /// same under the atmosphere.
     versus: Vec<Figure>,
-    /// The time-of-day strip (outdoor shots only): for each of [`VERSUS`]'s untinted and tinted
-    /// looks, the Reference view at each of [`STRIP_ELEVATIONS`], in that order.
+    /// The time-of-day strip (outdoor shots only): under the game's atmosphere,
+    /// the Reference view at each of [`STRIP_ELEVATIONS`], in that order.
     strip: Vec<Figure>,
 }
 
@@ -577,19 +585,16 @@ fn slug(name: &str) -> String {
 }
 
 /// The columns of the combination sheet, left to right (after the shot's name): the old frame if
-/// there is one, the nine Reference combinations, the Primary still.
+/// there is one, the three Reference combinations, the Primary still.
 fn columns() -> Vec<String> {
-    let mut columns = Vec::new();
-    for normals in NORMALS {
-        for curve in CURVES {
-            let mut label = format!("{} + {}", curve_label(curve), normals.label());
-            if normals == Normals::Faces && curve == CURVES[0] {
-                label.push_str("<br><b>as the #148 hero B frames</b>");
-            }
-            columns.push(label);
+    let column = |normals: Normals| {
+        let mut label = normals.label().to_string();
+        if normals == Normals::Faces {
+            label.push_str("<br><b>face normals, as the #148 hero B frames</b>");
         }
-    }
-    columns
+        label
+    };
+    NORMALS.into_iter().map(column).collect()
 }
 
 fn write_sheet(
@@ -615,12 +620,11 @@ fn write_sheet(
         html,
         "<h1>Look-dev combinations (#202), by the renderer's own pipeline</h1>\
          <p class=d>Rendered at {w}&times;{h}: hero light B, the sun {SUN_FROM_FORWARD}&deg; from each shot's forward \
-         ({SUN_ELEVATION}&deg; up, radius 0.12), auto-exposure and bloom on. Each row is a shot; the nine Reference images \
-         are three tone curves (the prototype's AgX-like, Khronos Neutral, and Neutral with its colour reduced in linear \
-         light) against three normal settings (face normals, as the prototype's hero frames; smooth normals with the game's \
-         0.25 face bias; smooth normals with none). A Reference image takes {} samples a pixel ({}&times; that in the \
-         caves), accumulated once for each normal setting and shown through each curve. The last column is Primary at the \
-         game's settings (AgX-like, smooth normals with the bias), one frame, exposure settled at once, with the sun's \
+         ({SUN_ELEVATION}&deg; up, radius 0.03), auto-exposure and bloom on. Each row is a shot; the three Reference images \
+         are three normal settings (face normals, as the prototype's hero frames; smooth normals with the game's \
+         0.25 face bias; smooth normals with none) through the game's tone curve and Grade. A Reference image takes {} samples a pixel ({}&times; that in the \
+         caves), accumulated once for each normal setting. The last column is Primary at the \
+         game's settings (smooth normals with the bias), one frame, exposure settled at once, with the sun's \
          shadows (two shadow rays a pixel, each towards a point of the sun's disc, #52), so its penumbra is noisy; the one after \
          it is the same view after {} frames of a still camera, as the window shows a view that has stopped, \
          with the upscaler's history having smoothed that noise. Took {:.0} s.{}</p>",
@@ -643,7 +647,7 @@ fn write_sheet(
         let _ = write!(html, "<th>{column}</th>");
     }
     html.push_str("<th>Primary, the game's settings, one frame</th><th>Primary, settled</th></tr>");
-    let width = 1 + usize::from(compare) + NORMALS.len() * CURVES.len() + 2;
+    let width = 1 + usize::from(compare) + NORMALS.len() + 2;
     for section in sections {
         let _ = write!(
             html,
@@ -701,11 +705,11 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     let ground_level = if options.short {
         f64::from(TEST_RADIUS)
     } else {
-        f64::from(planet_gen::world_map::WORLD_RADIUS)
+        f64::from(crate::tool_planet().radius)
     };
     let (planet, guard_first, shots): (Planet, usize, Vec<usize>) = if options.short {
-        // The shots' places are those of the 320 km Planet. On the test one they are in empty
-        // space, which is enough to run every step of the render.
+        // The shots' places are those of the home 100 km Planet. On the test one they are in
+        // empty space, which is enough to run every step of the render.
         let descent = SHOTS.iter().position(|s| s.name == "dark descent").unwrap();
         (
             Planet::new(WorldMap::with_radius(
@@ -717,7 +721,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             vec![0, descent],
         )
     } else {
-        eprintln!("making the 320 km world map (about 25 s)...");
+        eprintln!("making the world map (about 25 s)...");
         let planet = crate::planet_of(crate::world_map().0);
         let first = crate::loader::GUARD_FIRST;
         (planet, first, (0..SHOTS.len()).collect())
@@ -725,7 +729,13 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     // `--shot`: only the shots with those names in them, in a short run too.
     let shots: Vec<usize> = shots
         .into_iter()
-        .filter(|&n| !options.day || options.short || DAY_SHOTS.contains(&SHOTS[n].name))
+        .filter(|&n| {
+            // The day sheet has its own shots, unless some are asked for by name.
+            !options.day
+                || options.short
+                || !options.only.is_empty()
+                || DAY_SHOTS.contains(&SHOTS[n].name)
+        })
         .filter(|&n| {
             options.only.is_empty()
                 || options
@@ -743,7 +753,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         .latitude
         .unwrap_or_else(|| crate::spawn_latitude(&planet));
     let (w, h) = options.size;
-    let d0 = f64::from(h) / (2.0 * 35f64.to_radians().tan());
+    let d0 = f64::from(h) / (2.0 * 35f64.to_radians().tan()) / f64::from(1u32 << options.d0_shift);
     let mut sections = Vec::new();
     for n in shots {
         let shot = &SHOTS[n];
@@ -756,7 +766,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         // bricks (it took 461 s to make the first shot's, after #290 moved the test Planet's
         // sea), so the short run's ring is the test Planet's Spawn, as every other test's is.
         let ring_at = if options.short { planet.spawn() } else { site };
-        let mut store = planet.crust_around(ring_at, RING, crate::RING_LEVELS - 1);
+        let mut store = planet.crust_around(ring_at, ring(options.short), crate::RING_LEVELS - 1);
         crate::loader::hold_guard(&mut store, &planet, guard_first);
         let written = place_stamps(&mut store, shot);
         let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
@@ -783,7 +793,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             versus: Vec::new(),
             strip: Vec::new(),
         };
-        gpu.set_ground_level(ground_level);
+        gpu.set_planet_radius(ground_level);
         // The clouds draw at the machine's ceiling, as a kept picture must: the controller adapts to
         // this run's timings, and a contact sheet does not follow them (#337).
         gpu.pin_cloud_tier_to_machine();
@@ -792,9 +802,6 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         gpu.set_water_time(options.water_time);
         gpu.set_water_wind(options.water_wind);
         gpu.pin_water_tier(options.water_tier);
-        if options.untinted {
-            gpu.set_look(Look::HERO_B_UNTINTED);
-        }
         if options.gi {
             let camera = still_camera(shot);
             gpu.set_sun(sun_for(&camera));
@@ -898,10 +905,7 @@ fn gi_versus(
         });
         // A new history, and a cache with nothing in it.
         gpu.reset_accumulation();
-        let mut settled = gpu.render_upscaled(camera);
-        for _ in 1..settle_frames(options) {
-            settled = gpu.render_upscaled(camera);
-        }
+        let settled = still_settled(gpu, camera, options);
         images.push((slug, settled));
     }
     gpu.set_flat_ambient(false);
@@ -968,12 +972,12 @@ fn write_gi_sheet(
     let _ = write!(
         html,
         "<h1>Look-dev: GI and emissive Voxels (#54)</h1>\
-         <p class=d>Rendered at {w}&times;{h} at the game's settings (AgX-like, smooth normals with the face bias, \
-         auto-exposure and bloom, hero light B, the tinted atmosphere). Left to right: the Reference ({} samples a \
+         <p class=d>Rendered at {w}&times;{h} at the game's settings (smooth normals with the face bias, \
+         auto-exposure and bloom, the game's look). Left to right: the Reference ({} samples a \
          pixel, {}&times; that in the caves), Primary as it was before the radiance cache (a flat ambient of 0.25 of \
          the surface's colour), and Primary with the cache's GI, both after {} frames of a still camera as the \
          window shows a view that has stopped. The Reference is the truth: the cache's image is the one to hold to it, \
-         with the art direction (hazy, soft, pastel, a time-of-day tint, a warm hero light) where it was. Took {:.0} s.{}</p>",
+         with the art direction where it was. Took {:.0} s.{}</p>",
         options.spp,
         CAVE_SPP_FACTOR,
         settle_frames(options),
@@ -1009,26 +1013,17 @@ fn write_gi_sheet(
     Ok(())
 }
 
-/// The three looks of the atmosphere's sheet, in the order of its columns.
-const VERSUS: [(&str, &str, Look); 3] = [
+/// The looks of the atmosphere's sheet, in the order of its columns.
+const VERSUS: [(&str, &str, Look); 2] = [
     (
         "gradient",
-        "today's gradient sky and haze (1/300 per m)",
+        "the old gradient sky and haze (1/300 per m)",
         Look::HERO_B_GRADIENT,
     ),
-    (
-        "untinted",
-        "the atmosphere, untinted (physical)",
-        Look::HERO_B_UNTINTED,
-    ),
-    (
-        "tinted",
-        "the atmosphere with the hero tint (the game's)",
-        Look::HERO_B,
-    ),
+    ("atmosphere", "the game's atmosphere", Look::PHYSICAL),
 ];
 
-/// The shot at the game's settings (AgX-like, smooth normals with the face bias, auto-exposure and
+/// The shot at the game's settings (smooth normals with the face bias, auto-exposure and
 /// bloom) under each of [`VERSUS`]: the Reference image, then Primary settled (the window's view
 /// of a camera that has stopped). The sun, the camera and everything but the look are the same.
 fn versus(
@@ -1054,11 +1049,7 @@ fn versus(
                 gpu.render_reference(&camera, spp)
             } else {
                 gpu.reset_accumulation();
-                let mut settled = gpu.render_upscaled(&camera);
-                for _ in 1..settle_frames(options) {
-                    settled = gpu.render_upscaled(&camera);
-                }
-                settled
+                still_settled(gpu, &camera, options)
             };
             let file = format!("{dir}/{view}-{slug}.png");
             write_png(&options.out.join(&file), &image)?;
@@ -1072,8 +1063,8 @@ fn versus(
     Ok(())
 }
 
-/// The shot's Reference view at each of [`STRIP_ELEVATIONS`] under the untinted atmosphere and the
-/// tinted one, at the game's settings: only the sun's height and the look change.
+/// The shot's Reference view at each of [`STRIP_ELEVATIONS`] under the game's atmosphere, at the
+/// game's settings: only the sun's height changes.
 fn time_of_day(
     gpu: &mut Offscreen,
     shot: &Shot,
@@ -1083,23 +1074,22 @@ fn time_of_day(
 ) -> Result<(), Box<dyn Error>> {
     let camera = still_camera(shot);
     gpu.set_stages(Stages::default());
-    for (slug, _, look) in &VERSUS[1..] {
-        gpu.set_look(*look);
-        for elevation in STRIP_ELEVATIONS {
-            let t = Instant::now();
-            gpu.set_sun(sun_at(&camera, elevation));
-            let image = gpu.render_reference(&camera, options.spp);
-            let file = format!("{dir}/strip-{elevation:+03}-{slug}.png");
-            write_png(&options.out.join(&file), &image)?;
-            section.strip.push(Figure {
-                path: file,
-                label: format!("{elevation:+.0}&deg;"),
-            });
-            eprintln!(
-                "    time of day, {slug}, sun {elevation:+.0} deg: {:.0} s",
-                t.elapsed().as_secs_f64()
-            );
-        }
+    let (slug, _, look) = VERSUS[1];
+    gpu.set_look(look);
+    for elevation in STRIP_ELEVATIONS {
+        let t = Instant::now();
+        gpu.set_sun(sun_at(&camera, elevation));
+        let image = gpu.render_reference(&camera, options.spp);
+        let file = format!("{dir}/strip-{elevation:+03}-{slug}.png");
+        write_png(&options.out.join(&file), &image)?;
+        section.strip.push(Figure {
+            path: file,
+            label: format!("{elevation:+.0}&deg;"),
+        });
+        eprintln!(
+            "    time of day, {slug}, sun {elevation:+.0} deg: {:.0} s",
+            t.elapsed().as_secs_f64()
+        );
     }
     Ok(())
 }
@@ -1181,11 +1171,7 @@ fn day_strip(
                 gpu.reset_accumulation();
                 // One frame with nothing carried over sets the exposure at once.
                 gpu.render(&camera);
-                let mut settled = gpu.render_upscaled(&camera);
-                for _ in 1..settle_frames(options) {
-                    settled = gpu.render_upscaled(&camera);
-                }
-                settled
+                still_settled(gpu, &camera, options)
             };
             let file = format!("{dir}/{view}-{}.png", slug(name));
             write_png(&options.out.join(&file), &image)?;
@@ -1283,12 +1269,11 @@ fn write_atmosphere_sheet(
     let _ = write!(
         html,
         "<h1>The atmosphere against today's gradient (#53)</h1>\
-         <p class=d>Rendered at {w}&times;{h} by the renderer's own pipeline: hero light B, the sun {SUN_FROM_FORWARD}&deg; \
-         from each shot's forward ({SUN_ELEVATION}&deg; up), the game's settings (AgX-like, smooth normals with the face \
-         bias, auto-exposure and bloom). Each row is a shot. The first three columns are the Reference view ({} samples a \
-         pixel, {}&times; in the caves) under today's gradient sky and 1/300 per metre haze, then under the untinted (physical) atmosphere, then \
-         under the atmosphere with the hero tint, which is the game's; the \
-         last three are Primary, settled after {} frames of a still camera, under each. Only the look changes between a \
+         <p class=d>Rendered at {w}&times;{h} by the renderer's own pipeline: the game's look, the sun {SUN_FROM_FORWARD}&deg; \
+         from each shot's forward ({SUN_ELEVATION}&deg; up), the game's settings (smooth normals with the face \
+         bias, auto-exposure and bloom). Each row is a shot. The first two columns are the Reference view ({} samples a \
+         pixel, {}&times; in the caves) under the old gradient sky and 1/300 per metre haze, then under the game's atmosphere; the \
+         last two are Primary, settled after {} frames of a still camera, under each. Only the look changes between a \
          pair: the camera, the sun's direction, the Planet and the settings are the same. Below them, the time of day. \
          Took {:.0} s.{}</p>",
         options.spp,
@@ -1328,14 +1313,11 @@ fn write_atmosphere_sheet(
     if !strips.is_empty() {
         let _ = write!(
             html,
-            "<h1>The tint by the time of day (#53)</h1>\
+            "<h1>The sky by the time of day (#53)</h1>\
              <p class=d>The Reference view at the game's settings, the sun {SUN_FROM_FORWARD}&deg; from each \
-             shot's forward as above, at six elevations: night, dusk, the horizon, the hero sun ({SUN_ELEVATION}&deg;), the \
-             afternoon and midday. For each shot, the untinted (physical) atmosphere over the tinted one, \
-             which is the game's: the tint leans violet, mauve and purple when the sun is low or under the \
-             horizon, and hazier and more orange when it is up, blending between by the sun's elevation. The \
-             display's auto-exposure settles on each image, as it does in the game after a moment, so a dark \
-             sky is not as dark here as it is in the first frames of a night.</p>"
+             shot's forward as above, at six elevations: night, dusk, the horizon, {SUN_ELEVATION}&deg;, the \
+             afternoon and midday. The display's auto-exposure settles on each image, as it does in the game \
+             after a moment, so a dark sky is not as dark here as it is in the first frames of a night.</p>"
         );
         html.push_str("<table><tr><th>shot</th><th>look</th>");
         for elevation in STRIP_ELEVATIONS {
@@ -1343,23 +1325,19 @@ fn write_atmosphere_sheet(
         }
         html.push_str("</tr>");
         for section in strips {
-            for (row, (_, label, _)) in VERSUS[1..].iter().enumerate() {
+            let _ = write!(
+                html,
+                "<tr><td class=name><b>{}</b></td><td class=name>{}</td>",
+                section.name, VERSUS[1].1
+            );
+            for figure in &section.strip {
                 let _ = write!(
                     html,
-                    "<tr><td class=name><b>{}</b></td><td class=name>{label}</td>",
-                    section.name
+                    "<td><a href=\"{0}\"><img src=\"{0}\" loading=lazy></a></td>",
+                    figure.path
                 );
-                for figure in
-                    &section.strip[row * STRIP_ELEVATIONS.len()..][..STRIP_ELEVATIONS.len()]
-                {
-                    let _ = write!(
-                        html,
-                        "<td><a href=\"{0}\"><img src=\"{0}\" loading=lazy></a></td>",
-                        figure.path
-                    );
-                }
-                html.push_str("</tr>");
             }
+            html.push_str("</tr>");
         }
         html.push_str("</table>");
     }
@@ -1375,12 +1353,24 @@ fn still_camera(shot: &Shot) -> Camera {
     path.camera_at(still, shot.frames)
 }
 
-/// Frames of a still camera that the settled Primary image has: twice the upscaler's 16-frame
-/// history, so that the history is full of the sun's samples.
-const SETTLE_FRAMES: u32 = 32;
+/// Frames of a still camera that the settled Primary image has. The upscaler's history (16 frames)
+/// is full long before; the count is for the radiance cache, which light reaches last in deep
+/// shade: under dense trees the dark half of the picture is 11% short at 32 frames, 2% at 64 and
+/// within 0.1 of a display value of 256 frames at 128 (#486, a new renderer at each view).
+const SETTLE_FRAMES: u32 = 128;
 
 pub(super) fn settle_frames(options: &Options) -> u32 {
     if options.short { 2 } else { SETTLE_FRAMES }
+}
+
+/// What a window shows a view that has stopped: the Primary image after [`settle_frames`] frames of
+/// a still camera, with the exposure set at once on the last one. The exposure adapts over seconds
+/// (tau 2.5 s), so the frames alone would leave it a step of the way to where it settles (#486).
+pub(super) fn still_settled(gpu: &mut Offscreen, camera: &Camera, options: &Options) -> Image {
+    for _ in 1..settle_frames(options) {
+        gpu.render_upscaled(camera);
+    }
+    gpu.render_upscaled_first(camera)
 }
 
 /// The shot's Primary image from its still camera, at the game's settings: one frame, which has
@@ -1410,10 +1400,7 @@ fn primary_still(
     // The upscaler's history starts with the first of these frames, whatever the last shot or the
     // single frame left in it, and the camera does not move.
     gpu.reset_accumulation();
-    let mut settled = gpu.render_upscaled(&camera);
-    for _ in 1..settle_frames(options) {
-        settled = gpu.render_upscaled(&camera);
-    }
+    let settled = still_settled(gpu, &camera, options);
     let file = format!("{dir}/primary-settled.png");
     write_png(&options.out.join(&file), &settled)?;
     section.stills.push(Figure {
@@ -1423,8 +1410,7 @@ fn primary_still(
     Ok(())
 }
 
-/// The shot's Reference image under every combination of normals and tone curve: one
-/// accumulation for each normal setting, shown through each curve. The old frame of the shot
+/// The shot's Reference image under every normal setting. The old frame of the shot
 /// (`--compare`) goes in first, if the folder has it.
 fn combinations(
     gpu: &mut Offscreen,
@@ -1455,23 +1441,15 @@ fn combinations(
     };
     for normals in NORMALS {
         let t = Instant::now();
-        gpu.set_stages(normals.stages(CURVES[0]));
+        gpu.set_stages(normals.stages());
         // The accumulation starts over here: the normals are part of what is lit.
-        let mut image = gpu.render_reference(&camera, spp);
-        for (n, curve) in CURVES.into_iter().enumerate() {
-            if n > 0 {
-                gpu.set_stages(normals.stages(curve));
-                image = gpu
-                    .reshow_reference()
-                    .expect("the accumulation has its samples");
-            }
-            let file = format!("{dir}/reference-{}-{}.png", curve.slug(), normals.slug());
-            write_png(&options.out.join(&file), &image)?;
-            section.combinations.push(Figure {
-                path: file,
-                label: String::new(),
-            });
-        }
+        let image = gpu.render_reference(&camera, spp);
+        let file = format!("{dir}/reference-{}.png", normals.slug());
+        write_png(&options.out.join(&file), &image)?;
+        section.combinations.push(Figure {
+            path: file,
+            label: String::new(),
+        });
         eprintln!("    {}: {:.0} s", normals.slug(), t.elapsed().as_secs_f64());
     }
     Ok(())
@@ -1595,6 +1573,35 @@ mod tests {
         assert_eq!(o.water_time, 12.5);
         for bad in ["-1", "x", "inf"] {
             assert!(parse(args(&["--out", "d", "--water-time", bad])).is_err());
+        }
+    }
+
+    #[test]
+    fn the_gi_reach_flag_pins_the_tier_or_a_reach_and_defaults_to_none() {
+        assert_eq!(parse(args(&["--out", "d"])).unwrap().gi_reach, None);
+        let o = parse(args(&["--out", "d", "--gi-reach", "ceiling"])).unwrap();
+        assert_eq!(o.gi_reach, Some(render::GiReach::CEILING));
+        let o = parse(args(&["--out", "d", "--gi-reach", "3.3km"])).unwrap();
+        assert_eq!(o.gi_reach.unwrap().voxels, 66_000);
+        for bad in [["--gi-reach", "x"], ["--gi-reach", "-1"]] {
+            assert!(
+                parse(args(&["--out", "d", bad[0], bad[1]])).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_d0_shift_is_a_test_only_count_of_levels_from_zero_to_ten() {
+        assert_eq!(parse(args(&["--out", "d"])).unwrap().d0_shift, 0);
+        assert_eq!(
+            parse(args(&["--out", "d", "--d0-shift", "5"]))
+                .unwrap()
+                .d0_shift,
+            5
+        );
+        for bad in ["11", "-1", "x"] {
+            assert!(parse(args(&["--out", "d", "--d0-shift", bad])).is_err());
         }
     }
 
@@ -1734,14 +1741,14 @@ mod tests {
             );
             // On the side that `cross(up, forward)` points to: the prototype's.
             assert!(dot(d, cross(up, flat)) > 0.0, "{}", shot.name);
-            assert!((sun.angular_radius() - 0.12).abs() < 1e-6);
+            assert!((sun.angular_radius() - 0.03).abs() < 1e-6);
         }
     }
 
-    /// The shot list's places are those of the 320 km Planet, which a test does not build (25 s):
+    /// The shot list's places are those of the home 100 km Planet, which a test does not build (25 s):
     /// the smoke test draws them on the test Planet, where they are empty space, which is enough
     /// to run every step. What it holds is that every file the sheet names is a PNG of the size
-    /// asked for, in a folder for each shot, nine Reference combinations and a Primary for each,
+    /// asked for, in a folder for each shot, three Reference combinations and a Primary for each,
     /// the descent's frames, and the old sheet's frame (`--compare`) where the folder has one.
     #[test]
     fn a_short_run_writes_a_folder_for_each_shot_and_a_sheet_that_names_every_image() {
@@ -1772,9 +1779,9 @@ mod tests {
             .skip(1)
             .map(|s| s.split('"').next().unwrap())
             .collect();
-        // Two shots, nine combinations and two Primary stills each, the descent's three frames, and the
+        // Two shots, three combinations and two Primary stills each, the descent's three frames, and the
         // one old frame.
-        assert_eq!(images.len(), 2 * (9 + 2) + 3 + 1, "{images:?}");
+        assert_eq!(images.len(), 2 * (3 + 2) + 3 + 1, "{images:?}");
         for image in &images {
             let bytes = std::fs::read(new.join(image)).unwrap();
             let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -1782,11 +1789,8 @@ mod tests {
             let info = reader.info();
             assert_eq!((info.width, info.height), (64, 36), "{image}");
         }
-        // The first combination is AgX-like with face normals, the frames the owner liked.
-        let first = format!(
-            "00-forest-floor/reference-agx-{}.png",
-            Normals::Faces.slug()
-        );
+        // The first combination is the face normals, the frames the owner liked.
+        let first = format!("00-forest-floor/reference-{}.png", Normals::Faces.slug());
         assert!(images.contains(&first.as_str()), "{images:?}");
         assert!(images.contains(&"00-forest-floor/old-hero-b.png"));
         assert!(html.contains("as the #148 hero B frames"));
@@ -1794,7 +1798,7 @@ mod tests {
         assert!(new.join("02-dark-descent/descent-02.png").exists());
         assert!(new.join("00-forest-floor/primary.png").exists());
         assert!(new.join("00-forest-floor/primary-settled.png").exists());
-        // The atmosphere's sheet: each shot in two views under three looks, and the strip.
+        // The atmosphere's sheet: each shot in two views under two looks, and the strip.
         let versus = out.join("versus");
         let options = parse(args(&[
             "--out",
@@ -1810,14 +1814,14 @@ mod tests {
             .skip(1)
             .map(|s| s.split('"').next().unwrap())
             .collect();
-        // Each shot in two views under three looks, and the forest floor's strip: six sun
-        // elevations under two looks.
-        assert_eq!(images.len(), 3 * 4 + 2 * 6, "{images:?}");
-        assert!(images.contains(&"00-forest-floor/strip-+08-tinted.png"));
-        assert!(images.contains(&"00-forest-floor/strip--12-untinted.png"));
+        // Each shot in two views under two looks, and the forest floor's strip: six sun
+        // elevations.
+        assert_eq!(images.len(), 2 * 4 + 6, "{images:?}");
+        assert!(images.contains(&"00-forest-floor/strip-+08-atmosphere.png"));
+        assert!(images.contains(&"00-forest-floor/strip--12-atmosphere.png"));
         assert!(images.contains(&"00-forest-floor/reference-gradient.png"));
-        assert!(images.contains(&"00-forest-floor/primary-tinted.png"));
-        assert!(images.contains(&"00-forest-floor/reference-untinted.png"));
+        assert!(images.contains(&"00-forest-floor/primary-atmosphere.png"));
+        assert!(images.contains(&"00-forest-floor/reference-atmosphere.png"));
         for image in &images {
             assert!(versus.join(image).exists(), "{image}");
         }
@@ -1860,13 +1864,11 @@ mod tests {
     }
 
     #[test]
-    fn the_combinations_are_three_curves_against_three_normal_settings() {
-        assert_eq!(columns().len(), 9);
-        let game = Normals::Biased.stages(ToneCurve::Agx);
-        assert_eq!(game, Stages::default());
-        let faces = Normals::Faces.stages(ToneCurve::Agx);
-        assert!(!faces.smooth_normals && faces.curve == ToneCurve::Agx);
-        let smooth = Normals::Smooth.stages(ToneCurve::Agx);
+    fn the_combinations_are_the_three_normal_settings() {
+        assert_eq!(columns().len(), 3);
+        assert_eq!(Normals::Biased.stages(), Stages::default());
+        assert!(!Normals::Faces.stages().smooth_normals);
+        let smooth = Normals::Smooth.stages();
         assert!(smooth.smooth_normals && smooth.normal_bias == NormalBias::None);
     }
 }

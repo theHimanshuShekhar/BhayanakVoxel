@@ -40,12 +40,13 @@
 //! must bump [`GENERATOR_VERSION`](crate::GENERATOR_VERSION), which also keys the map's cache on
 //! disk (with saves), and update the golden hash in `tests/golden.rs`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use brick_store::VOXELS_PER_METRE;
 use machine::{par_chunks, par_fill};
 
+mod blocks;
 pub mod cache;
 pub mod climate;
 pub mod climate_grid;
@@ -54,13 +55,19 @@ mod erosion;
 mod grid;
 mod landform;
 mod plates;
+mod province_map;
 pub mod routing;
+pub(crate) mod warp;
+
+pub mod scaling;
+pub use scaling::{MAX_RADIUS_KM, MIN_RADIUS_KM, Scaling};
 
 pub use crate::biomes::BiomeId;
 pub use crate::planet::spawn::{Spawn, SpawnStep, View};
 pub use climate_grid::{ClimateCell, ClimateGrid, ClimateGridPlan};
 pub use drama::Strength;
 pub use erosion::{Change, ErosionMode, StreamParts};
+pub use province_map::{PROVINCE_BLEND_KM, PlateSetting, ProvinceSample, ProvinceSite, Provinces};
 pub use routing::{NO_LAKE, NO_RECEIVER};
 
 use super::value_noise;
@@ -95,23 +102,47 @@ pub(crate) const fn units(metres: f64) -> i32 {
 }
 
 /// Texels along one face's edge for the real Planet.
-pub const WORLD_MAP_SIZE: u32 = 2048;
+pub const WORLD_MAP_SIZE: u32 = 4096;
 
-/// Distance of sea level from the Planet's centre, in Voxels: 320 km (ADR 0008). The default
-/// radius of a [`WorldMap`], and the only radius constant in this crate: everything else derives
-/// from it, or from the radius a map is made with.
-pub const WORLD_RADIUS: i32 = voxels(320_000.0);
+/// Distance of sea level from the Planet's centre, in Voxels: the home Planet's 100 km on the
+/// pinned seed (ADR 0015; it was 320 km, ADR 0008). The default radius of a [`WorldMap`]. The
+/// radius is a value passed to the generator ([`WorldMap::with_radius`]): a launch draws one
+/// between 50 and 200 km, or the pinned seed's [`radius_from_seed`].
+pub const WORLD_RADIUS: i32 = voxels(100_000.0);
 
-/// The radius of a test Planet: an eighth of [`WORLD_RADIUS`] (40 km, a sixty-fourth of its area),
-/// which is a value derived from it and not a second radius. Tests of this and the other crates
-/// that need a Planet's ground but not its size use it with a world map of [`TEST_MAP_SIZE`]
-/// texels a face (an eighth of the real map's), so that a texel is the same 245 m as the real
-/// Planet's: the same detail at the same sizes in metres, the same erosion limit, and a map made
-/// in a fraction of a second. At 320 km the Guard alone (levels 9 to 13) is millions of bricks.
-pub const TEST_RADIUS: i32 = WORLD_RADIUS / 8;
+/// The radius of the test Planet: 40 km, its own constant and not a fraction of the home radius
+/// (ADR 0015's note, #397), so that a change to the home Planet does not silently move every
+/// test-planet golden. Tests of this and the other crates that need a Planet's ground but not its
+/// size use it with a world map of [`TEST_MAP_SIZE`] texels a face (an eighth of the real map's),
+/// so that a texel is about 245 m as the old 320 km map's was: the same detail at the same sizes
+/// in metres, the same erosion limit, and a map made in a fraction of a second. At 200 km the
+/// Guard alone (levels 9 to 13) is millions of bricks.
+pub const TEST_RADIUS: i32 = voxels(40_000.0);
 
-/// Texels along a face of a test Planet's world map: an eighth of [`WORLD_MAP_SIZE`].
-pub const TEST_MAP_SIZE: u32 = WORLD_MAP_SIZE / 8;
+/// The salt of [`radius_from_seed`]: chosen so that the pinned seed (`0xB4A7A9AC`) draws the home
+/// Planet's 100 km, and so that the draw is otherwise the splitmix64 hash of the seed.
+const RADIUS_SALT: u64 = 0x9e37_79b9_7f4a_7c43;
+
+/// The radius in whole kilometres that `seed` draws, between [`MIN_RADIUS_KM`] and
+/// [`MAX_RADIUS_KM`] (ADR 0015): a launch with a seed and no radius, or a save, draws it this
+/// way. Splitmix64's finaliser of the seed and [`RADIUS_SALT`], then the range, so it is the same
+/// everywhere and the pinned seed draws 100 km.
+pub fn radius_km_from_seed(seed: u64) -> u32 {
+    let mut z = seed ^ RADIUS_SALT;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    MIN_RADIUS_KM + (z % u64::from(MAX_RADIUS_KM - MIN_RADIUS_KM + 1)) as u32
+}
+
+/// The radius in Voxels that `seed` draws ([`radius_km_from_seed`]).
+pub fn radius_from_seed(seed: u64) -> i32 {
+    scaling::radius_voxels(radius_km_from_seed(seed))
+}
+
+/// Texels along a face of a test Planet's world map: a sixteenth of [`WORLD_MAP_SIZE`], 256, so
+/// that a 40 km test Planet's texel is about 245 m as before the real map grew to 4096 (#417).
+pub const TEST_MAP_SIZE: u32 = 256;
 
 /// Elevation of the sea surface. Texel elevations are in units of 25 cm above or below it.
 pub const SEA_LEVEL: i16 = 0;
@@ -180,7 +211,7 @@ const fn unit_radius(radius: i32) -> i32 {
 /// Faces as (normal, u axis, v axis), each a signed unit vector along one of x, y and z. A face
 /// is the set of cube points `normal + a * u + b * v` for `a` and `b` in `[-1, 1]`. The order
 /// is +x, -x, +y, -y, +z, -z, so `2 * axis + (is negative)` is the face of a direction.
-const FACES: [[[i8; 3]; 3]; 6] = [
+pub(crate) const FACES: [[[i8; 3]; 3]; 6] = [
     [[1, 0, 0], [0, 0, -1], [0, 1, 0]],
     [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
     [[0, 1, 0], [1, 0, 0], [0, 0, -1]],
@@ -434,8 +465,9 @@ pub struct CellBox {
 }
 
 impl CellBox {
-    /// The widest a box is for [`GroundSet::cell`], in cells.
-    pub const MAX_EXTENT: f64 = 0.01;
+    /// The widest a box is for [`GroundSet::cell`], in cells: a level-0 brick plus the warp's
+    /// range bound is about 7% of a cell (#362, #417).
+    pub const MAX_EXTENT: f64 = 0.25;
 
     /// The Biomes that a column over the box can take if the mixing noise it picks by (see
     /// `planet::surface`) is in `[low, high]` everywhere over the box, and how many: a Biome with
@@ -445,7 +477,7 @@ impl CellBox {
     pub fn picked(&self, low: f64, high: f64) -> ([BiomeId; 4], usize) {
         // A weight is what is kept over the total kept: at least the least kept over the greatest
         // total, and at most the greatest kept over the least total (which is above 0: the
-        // bilinear weights sum to 1, so one is over a quarter, and the floor is a fifth).
+        // bilinear weights sum to 1, so one is over a quarter, and the floor is a tenth).
         let total_most: f64 = self.kept_most.iter().sum();
         let total_least: f64 = self.kept_least.iter().sum();
         let least = self.kept_least.map(|k| k / total_most);
@@ -473,14 +505,23 @@ impl CellBox {
 /// and the slope of the ground there.
 type Corner = ([f64; 3], BiomeId, u8, f64);
 
+/// A box of cells on one face of the map, in cells' coordinates (a texel's centre is a whole
+/// number): the face, and the box along its two axes.
+struct FaceBox {
+    face: usize,
+    x: (f64, f64),
+    y: (f64, f64),
+}
+
 /// What the bilinear weight of a texel falls short by before it counts in the mix of Biomes: a
 /// texel weighs `max(0, w - BLEND_FLOOR)` (then the four are scaled to sum to 1). The Biomes
-/// then mix in a band across the middle of the cell, 60% of its width at most (between two
-/// centres, from 0.2 to 0.8 of the way: 147 m of a texel's 245 m), and a Biome has no say over
+/// then mix in a band across the middle of the cell, 80% of its width at most (between two
+/// centres, from 0.1 to 0.9 of the way: 30 m of a texel's 38 m at 100 km on the 4096-texel map,
+/// 196 m on the 245 m test map; #362 raised the band from 60%), and a Biome has no say over
 /// the rest, which is what lets a brick of ground away from a border be decided by the
 /// bounds ([`WorldMap::ground_over`]). It is below a quarter, the weight of each of four texels at
 /// the middle of a cell, so a sum of the four is never zero.
-pub const BLEND_FLOOR: f64 = 0.2;
+pub const BLEND_FLOOR: f64 = 0.1;
 
 /// The bilinear weights of the four texels of a cell at `(fx, fy)` in it, in the order of
 /// [`Blend::biomes`].
@@ -497,6 +538,34 @@ fn bilinear_weights(fx: f64, fy: f64) -> [f64; 4] {
 /// weight less [`BLEND_FLOOR`], not below 0.
 fn kept_weights(fx: f64, fy: f64) -> [f64; 4] {
     bilinear_weights(fx, fy).map(|w| (w - BLEND_FLOOR).max(0.0))
+}
+
+/// The per-thread cache of the shared map warp (#417, generalising #362): the last lattice cells
+/// of the warp's octaves and, for a level-0 brick, the displacement at each lattice point its
+/// Voxels are on. It only saves work; the result is the same with any cache.
+#[derive(Default)]
+pub struct WarpCache {
+    inner: warp::Cache,
+}
+
+impl WarpCache {
+    /// A cache for the Voxels of one brick `size` Voxels apart.
+    pub(crate) fn for_brick(size: f64) -> WarpCache {
+        WarpCache {
+            inner: warp::Cache::for_brick(size),
+        }
+    }
+
+    /// The unit direction that `point` is moved to by `warp`, for Voxels `size` wide, using this
+    /// cache.
+    pub(crate) fn warped_direction(
+        &mut self,
+        warp: &warp::Warp,
+        point: [f64; 3],
+        size: f64,
+    ) -> [f64; 3] {
+        warp.warped_direction(point, size, &mut self.inner)
+    }
 }
 
 impl Blend {
@@ -523,18 +592,31 @@ impl Blend {
 
 impl ElevationCell {
     /// What [`WorldMap::fields_at`] says of `direction`, by the same sums, if it is in this cell;
-    /// else `None`.
-    pub fn fields_at(&self, direction: [f64; 3]) -> Option<Fields> {
-        self.fields_and_blend_at(direction)
+    /// else `None`. `size` is the Voxel width of the query (see [`WorldMap::fields_at_sized`]).
+    pub fn fields_at(
+        &self,
+        map: &WorldMap,
+        direction: [f64; 3],
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> Option<Fields> {
+        self.fields_and_blend_sized(map, direction, size, cache)
             .map(|(fields, _)| fields)
     }
 
-    /// [`ElevationCell::fields_at`] and what [`WorldMap::fields_and_blend_at`] says of the Biomes
-    /// there, if `direction` is in this cell.
-    pub fn fields_and_blend_at(&self, direction: [f64; 3]) -> Option<(Fields, Blend)> {
-        let (face, x, y) = position(self.size, direction);
+    /// [`ElevationCell::fields_at`] and what [`WorldMap::fields_and_blend_sized`] says of the
+    /// ground there, if the warped place of `direction` is in this cell.
+    pub fn fields_and_blend_sized(
+        &self,
+        map: &WorldMap,
+        direction: [f64; 3],
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> Option<(Fields, Blend)> {
+        let moved = map.warped_direction(direction, size, cache);
+        let (face, x, y) = position(self.size, moved);
         let (x, y) = (x - 0.5, y - 0.5);
-        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
         if (face, i, j) != (self.face, self.i, self.j) {
             return None;
         }
@@ -566,6 +648,15 @@ impl ElevationCell {
 /// so that any number of threads cuts the work the same way. A piece takes about a millisecond
 /// at the dearest stage.
 pub const PIECE: usize = 1 << 13;
+
+/// A stage of a world map's build and how far through the whole build it is, from 0 to 1, for
+/// the client's progress screen (#417). Reported on the thread that builds the map, at stage
+/// boundaries and after each erosion step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BuildProgress {
+    pub stage: &'static str,
+    pub fraction: f64,
+}
 
 /// How long each stage of a build took, and on how many threads (the audit of #264, and what
 /// `client map-build` prints).
@@ -616,6 +707,213 @@ impl MapMemory {
     }
 }
 
+/// Where a map's texels are kept: a fresh build's own vector, or the memory-mapped cache file
+/// (#417), decoded on access (16 bytes a texel, little-endian, see `cache`). A mapped map holds
+/// no second copy of the fields: the operating system keeps resident only the pages read.
+pub enum MapTexels {
+    Owned(Vec<Texel>),
+    Mapped {
+        mmap: memmap2::Mmap,
+        offset: usize,
+        count: usize,
+    },
+}
+
+impl MapTexels {
+    pub fn len(&self) -> usize {
+        match self {
+            MapTexels::Owned(texels) => texels.len(),
+            MapTexels::Mapped { count, .. } => *count,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The texel at `index` in the map's order (face, row, column): from the vector, or decoded
+    /// from the mapped file. A mapped map was checked texel for texel when it was loaded.
+    pub fn get(&self, index: usize) -> Texel {
+        match self {
+            MapTexels::Owned(texels) => texels[index],
+            MapTexels::Mapped {
+                mmap,
+                offset,
+                count,
+            } => {
+                assert!(index < *count);
+                let at = offset + index * cache::TEXEL_BYTES;
+                cache::decode_unchecked(&mmap[at..at + cache::TEXEL_BYTES])
+            }
+        }
+    }
+
+    /// The texel at `index`, if there is one.
+    pub fn try_get(&self, index: usize) -> Option<Texel> {
+        (index < self.len()).then(|| self.get(index))
+    }
+
+    /// Every texel in order.
+    pub fn iter(&self) -> impl Iterator<Item = Texel> + '_ {
+        (0..self.len()).map(|i| self.get(i))
+    }
+
+    /// Whether this map's texels are mapped from a cache file.
+    pub fn is_mapped(&self) -> bool {
+        matches!(self, MapTexels::Mapped { .. })
+    }
+
+    /// Tells the operating system that the mapped pages are not needed now, so a process that
+    /// will read the map again only near the player does not keep the whole file resident after
+    /// loading it (#417). Best effort; no-op for owned texels. On Unix it is `madvise(DONTNEED)`;
+    /// on Windows `VirtualUnlock` on pages that are not locked, which takes them out of the
+    /// process's working set (the pages stay in the file cache and are read back if touched).
+    pub fn advise_dontneed(&self) {
+        if let MapTexels::Mapped { mmap, .. } = self {
+            #[cfg(unix)]
+            {
+                // SAFETY: the mapping is of the cache file, whose pages are read back unchanged
+                // if they are accessed again; no live reference into the mapping is held here.
+                let _ = unsafe { mmap.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
+            }
+            #[cfg(windows)]
+            {
+                // SAFETY: the range is the mapping's own; unlocking pages that were never locked
+                // only drops them from the working set (the call itself "fails" with
+                // ERROR_NOT_LOCKED, which is the documented way to do this).
+                let _ = unsafe {
+                    windows_sys::Win32::System::Memory::VirtualUnlock(
+                        mmap.as_ptr().cast(),
+                        mmap.len(),
+                    )
+                };
+            }
+            #[cfg(not(any(unix, windows)))]
+            let _ = mmap;
+        }
+    }
+
+    /// How many bytes of the mapped file are in this process's memory now, estimated from
+    /// [`residency::SAMPLES`] pages spread over it. `None` for owned texels, and where the
+    /// operating system cannot say.
+    pub fn resident_bytes(&self) -> Option<u64> {
+        match self {
+            MapTexels::Owned(_) => None,
+            MapTexels::Mapped { mmap, .. } => residency::sampled(mmap.as_ptr(), mmap.len()),
+        }
+    }
+
+    /// Gives the mapped pages back ([`MapTexels::advise_dontneed`]) if more than `budget` bytes of
+    /// them are resident, or if the operating system cannot say how many are; whether it did.
+    /// Nothing is looked at where the whole file fits in the budget. What the map reads is the
+    /// same either way.
+    pub fn trim_to(&self, budget: u64) -> bool {
+        let MapTexels::Mapped { mmap, .. } = self else {
+            return false;
+        };
+        if mmap.len() as u64 <= budget
+            || self
+                .resident_bytes()
+                .is_some_and(|resident| resident <= budget)
+        {
+            return false;
+        }
+        self.advise_dontneed();
+        true
+    }
+}
+
+/// How much of a mapping is resident, from a sample of its pages: the question costs the same
+/// whatever the size of the map.
+mod residency {
+    /// How many pages are looked at: the estimate is within a few percent of the mapping.
+    pub const SAMPLES: usize = 1024;
+
+    /// The address of each sample, the golden-ratio sequence over the mapping: spread evenly,
+    /// and with no stride that could keep step with the map's rows.
+    #[cfg(any(windows, target_os = "linux"))]
+    fn addresses(base: *const u8, len: usize) -> impl Iterator<Item = usize> {
+        (1..=SAMPLES as u64).map(move |i| {
+            let at = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            base as usize + ((u128::from(at) * len as u128) >> 64) as usize
+        })
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn bytes(len: usize, present: usize) -> u64 {
+        (len as u128 * present as u128 / SAMPLES as u128) as u64
+    }
+
+    /// From `/proc/self/pagemap`, whose bit 63 says that the page is mapped in this process
+    /// (what resident memory counts), not merely in the file cache as `mincore` would.
+    #[cfg(target_os = "linux")]
+    pub fn sampled(base: *const u8, len: usize) -> Option<u64> {
+        use std::os::unix::fs::FileExt;
+        // SAFETY: `sysconf` reads a constant of the system.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+        let pagemap = std::fs::File::open("/proc/self/pagemap").ok()?;
+        let mut present = 0;
+        for address in addresses(base, len) {
+            let mut entry = [0; 8];
+            pagemap
+                .read_exact_at(&mut entry, (address / page) as u64 * 8)
+                .ok()?;
+            present += (u64::from_ne_bytes(entry) >> 63) as usize;
+        }
+        Some(bytes(len, present))
+    }
+
+    /// From `QueryWorkingSetEx`, whose `Valid` bit says that the page is in the working set.
+    #[cfg(windows)]
+    pub fn sampled(base: *const u8, len: usize) -> Option<u64> {
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+        let mut pages: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = addresses(base, len)
+            .map(|address| PSAPI_WORKING_SET_EX_INFORMATION {
+                VirtualAddress: address as *mut _,
+                ..Default::default()
+            })
+            .collect();
+        let size = u32::try_from(std::mem::size_of_val(pages.as_slice())).ok()?;
+        // SAFETY: the buffer is `size` bytes of the structure the call fills, and the handle is
+        // the current process's own.
+        let ok =
+            unsafe { K32QueryWorkingSetEx(GetCurrentProcess(), pages.as_mut_ptr().cast(), size) };
+        if ok == 0 {
+            return None;
+        }
+        let present = pages
+            .iter()
+            // SAFETY: every member of the union is plain bits; `Valid` is the lowest of them.
+            .filter(|page| unsafe { page.VirtualAttributes.Flags } & 1 == 1)
+            .count();
+        Some(bytes(len, present))
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    pub fn sampled(_base: *const u8, _len: usize) -> Option<u64> {
+        None
+    }
+}
+
+impl PartialEq for MapTexels {
+    fn eq(&self, other: &MapTexels) -> bool {
+        self.len() == other.len() && (0..self.len()).all(|i| self.get(i) == other.get(i))
+    }
+}
+
+impl std::fmt::Debug for MapTexels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MapTexels::Owned(texels) => f.debug_tuple("Owned").field(&texels.len()).finish(),
+            MapTexels::Mapped { count, .. } => f.debug_tuple("Mapped").field(count).finish(),
+        }
+    }
+}
+
 /// The world map of one seed. See the module documentation.
 pub struct WorldMap {
     /// Which map this is in the process (made when it is, and again when it is stretched), so
@@ -638,20 +936,27 @@ pub struct WorldMap {
     /// texels, and the ridged layer and the bare rock read the rest from here. Not stored: the
     /// cache's key holds the process's (`drama::key`), so a loaded map is the process's.
     drama: Strength,
-    /// Face by face, each row by row (`i` fastest).
-    texels: Vec<Texel>,
-    /// The texels with a river or a lake within [`WET_REACH`] texels: derived from the texels
+    /// Face by face, each row by row (`i` fastest): owned for a fresh build, or memory-mapped
+    /// from the cache file (#417).
+    texels: MapTexels,
+    /// The texels with a river or a lake within [`wet_reach`] texels: derived from the texels
     /// (not stored, not hashed), so that a brick far from any water is known to be in one lookup
     /// (#292).
     wet: Vec<u64>,
     /// The texels a river runs through: every texel that drains enough to start one, and every
     /// texel downstream of one along the receivers to the sea (derived, not stored, not hashed).
     river: Vec<u64>,
+    /// What each square of texels holds (derived, not stored, not hashed): made with the map,
+    /// and made again on first use where a test edited the texels.
+    blocks: OnceLock<blocks::Blocks>,
     /// The Climate grid baked with the map (#320, #321): what the Weather is worked out from.
     climate: ClimateGrid,
     /// The Spawn (#262): chosen from the seed and the map's texels, kept on the map and in its
     /// cache file. Not part of [`WorldMap::content_hash`], which is of the texels.
     spawn: Spawn,
+    /// The Provinces the land was shaped under (#417): their sites and blended fields, not
+    /// stored in the cache file (a pure function of the seed and radius, rebuilt on load).
+    provinces: Provinces,
 }
 
 /// A number no other map of this process has had.
@@ -707,6 +1012,27 @@ impl WorldMap {
             ErosionMode::DEFAULT,
             drama::current(),
             ClimateGridPlan::for_radius(radius),
+        )
+    }
+
+    /// [`WorldMap::with_threads`], calling `progress` with each stage and the fraction of the
+    /// build done (#417): the client's loading screen while a new map is built.
+    pub fn with_threads_progress(
+        seed: u64,
+        size: u32,
+        radius: i32,
+        threads: usize,
+        progress: &(dyn Fn(BuildProgress) + Send + Sync),
+    ) -> (WorldMap, BuildTimes) {
+        Self::generate_on_with_progress(
+            seed,
+            size,
+            radius,
+            threads,
+            ErosionMode::DEFAULT,
+            drama::current(),
+            ClimateGridPlan::for_radius(radius),
+            Some(progress),
         )
     }
 
@@ -782,6 +1108,35 @@ impl WorldMap {
         strength: Strength,
         climate_plan: ClimateGridPlan,
     ) -> (WorldMap, BuildTimes) {
+        Self::generate_on_with_progress(
+            seed,
+            size,
+            radius,
+            threads,
+            mode,
+            strength,
+            climate_plan,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // the stages and what they read, one flat list
+    fn generate_on_with_progress(
+        seed: u64,
+        size: u32,
+        radius: i32,
+        threads: usize,
+        mode: ErosionMode,
+        strength: Strength,
+        climate_plan: ClimateGridPlan,
+        progress: Option<&(dyn Fn(BuildProgress) + Send + Sync)>,
+    ) -> (WorldMap, BuildTimes) {
+        let report = |stage: &'static str, fraction: f64| {
+            if let Some(progress) = progress {
+                progress(BuildProgress { stage, fraction });
+            }
+        };
+        report("Starting the world map", 0.0);
         assert!(size > 0, "a world map needs at least one texel");
         assert!(
             radius > PEAK + TRENCH && i64::from(radius) < i64::from(i32::MAX) / 2,
@@ -797,28 +1152,57 @@ impl WorldMap {
                 took
             }
         };
+        let scaling_now = Scaling::of(radius);
+        let wall_reach = wall_reach(radius, size);
         let noise = lattice_radius(radius);
         let units = unit_radius(radius);
         let count = 6 * (size as usize).pow(2);
+        let land_progress = |stage: &'static str, local: f64| {
+            let stage = match stage {
+                "Shaping the land" => "Shaping the land",
+                "Placing sea level" => "Placing sea level",
+                _ => "Raising the plates",
+            };
+            report(stage, 0.02 + 0.38 * local);
+        };
         let (
             landform::Landform {
                 elevation: base,
                 family,
                 variant,
                 uplift,
+                hardness,
+                provinces,
             },
             shaped,
-        ) = landform::build(seed, size, radius, threads);
+        ) = landform::build_with_progress(seed, size, radius, threads, Some(&land_progress));
         lap();
         let weights = area_weights(size, threads);
-        let (mut eroded, stream_parts) =
-            erosion::run(&base, &uplift, size, &weights, threads, mode);
+        report("Eroding the land", 0.40);
+        let erosion_progress = |local: f64| {
+            report("Eroding the land", 0.40 + 0.30 * local);
+        };
+        let (mut eroded, stream_parts) = erosion::run_with_progress(
+            &base,
+            &uplift,
+            &hardness,
+            size,
+            radius,
+            &weights,
+            threads,
+            mode,
+            routing::Share::DEFAULT,
+            Some(&erosion_progress),
+        );
+        drop(hardness);
         let stream_took = lap();
+        report("Thermal erosion and the slope limit", 0.71);
         let young = youth(&eroded, &uplift, threads);
         erode(&mut eroded, size, units, threads, &young, strength.look());
         drop(uplift);
         drop(young);
         let erode_took = lap();
+        report("Draining the rivers", 0.77);
         let blank = Texel {
             elevation: 0,
             erosion: 0,
@@ -839,8 +1223,10 @@ impl WorldMap {
         lap();
         // The Climate runs once, on the land that is left (#293): the winds' moisture on a grid
         // of the sphere, then every texel's temperature, moisture and Biome.
-        let wind = climate::Grid::build(&eroded, size, radius, threads);
+        report("Modelling the climate", 0.82);
+        let wind = climate::Grid::build(&|i| eroded[i], size, radius, threads, scaling_now.climate);
         let climate_took = lap();
+        report("Choosing Biomes and strata", 0.87);
         let biomes = biomes::table();
         let mut texels = vec![blank; count];
         par_fill(&mut texels, PIECE, threads, |index| {
@@ -856,12 +1242,13 @@ impl WorldMap {
                     index,
                     Family::from_number(family[index]).unwrap_or(Family::Plains),
                     routed.drainage[index],
+                    wall_reach,
                 )
             };
             let patch = |tag: u64| fractal(seed ^ tag, noise, direction, CLIMATE_CELL, 3);
             let metres = f64::from(elevation) / f64::from(ELEVATION_UNITS_PER_METRE);
             let temperature = biomes::temperature_byte(
-                climate::temperature(direction[1], metres)
+                climate::temperature_scaled(direction[1], metres, scaling_now.climate)
                     + climate::TEMPERATURE_NOISE * patch(WARMTH),
             );
             let moisture = if elevation < SEA_LEVEL {
@@ -892,10 +1279,15 @@ impl WorldMap {
             }
         });
         let texels_took = lap();
-        let climate_cells = ClimateGrid::bake(&texels, size, &wind, climate_plan, threads);
+        report("Baking the weather grid", 0.93);
+        let climate_cells = ClimateGrid::bake(&|i| texels[i], size, &wind, climate_plan, threads);
         let climate_grid_took = lap();
+        report("Running the rivers", 0.96);
         drop(wind);
-        let (river, wet) = derived_water(size, &texels, threads);
+        let (river, wet) = derived_water(size, radius, &|i| texels[i], threads);
+        let mut blocks = blocks::Blocks::build(size, &|i| Some(texels[i]), threads)
+            .expect("every texel of a fresh map is one");
+        blocks.mark_rivers(&river, &|i| texels[i], threads);
         let map = WorldMap {
             uid: next_uid(),
             seed,
@@ -905,14 +1297,18 @@ impl WorldMap {
             stretch: (1.0, 1.0),
             drama: strength,
             river,
+            blocks: OnceLock::from(blocks),
             wet,
-            texels,
+            texels: MapTexels::Owned(texels),
             climate: climate_cells,
             spawn: Spawn::placeholder(),
+            provinces,
         };
+        report("Finding the Spawn", 0.98);
         let spawn_started = Instant::now();
         let map = install_spawn(map, threads);
         let spawn_took = spawn_started.elapsed();
+        report("The world map is ready", 1.0);
         let times = BuildTimes {
             plates: shaped.plates,
             shape: shaped.shape,
@@ -996,14 +1392,81 @@ impl WorldMap {
         self.size
     }
 
-    /// The memory the map takes: its texels and the bitmasks derived from them (the wet and river
-    /// caches).
+    /// The memory the map takes: its texels and what is derived from them (the wet and river
+    /// bitmasks and the blocks).
     pub fn memory_bytes(&self) -> MapMemory {
         MapMemory {
-            texels: (self.texels.capacity() * std::mem::size_of::<Texel>()) as u64,
-            cache: ((self.wet.capacity() + self.river.capacity()) * std::mem::size_of::<u64>())
+            // A mapped map owns no Texel vector: its pages belong to the operating system's page
+            // cache (and are counted in the process's resident set only while in use).
+            texels: match &self.texels {
+                MapTexels::Owned(texels) => {
+                    (texels.capacity() * std::mem::size_of::<Texel>()) as u64
+                }
+                MapTexels::Mapped { .. } => 0,
+            },
+            cache: ((self.wet.capacity() + self.river.capacity()) * std::mem::size_of::<u64>()
+                + self.blocks.get().map_or(0, blocks::Blocks::memory_bytes))
                 as u64,
         }
+    }
+
+    /// Whether the texels are mapped from a cache file rather than held in a vector (#417).
+    pub fn texels_are_mapped(&self) -> bool {
+        self.texels.is_mapped()
+    }
+
+    /// The texel at `index` in the map's own order (face by face, row by row, `i` fastest).
+    pub fn texel_at(&self, index: usize) -> Texel {
+        self.texels.get(index)
+    }
+
+    /// Gives the mapped texels' pages back if more than `budget` bytes of them are resident (see
+    /// [`MapTexels::trim_to`]); whether it did.
+    pub fn trim_pages(&self, budget: u64) -> bool {
+        self.texels.trim_to(budget)
+    }
+
+    /// Every texel in the map's order (for tools and tests).
+    pub fn texels(&self) -> impl Iterator<Item = Texel> + '_ {
+        self.texels.iter()
+    }
+
+    /// The owned vector of texels, for tests that edit a map before it is cached.
+    #[cfg(test)]
+    pub(crate) fn owned_texels_mut(&mut self) -> &mut Vec<Texel> {
+        // What the blocks say of the texels, and what a thread keeps of them, is of the texels
+        // before the edit.
+        self.blocks = OnceLock::new();
+        self.uid = next_uid();
+        match &mut self.texels {
+            MapTexels::Owned(texels) => texels,
+            MapTexels::Mapped { .. } => panic!("a mapped map's texels cannot be edited"),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn texels_len(&self) -> usize {
+        self.texels.len()
+    }
+
+    /// The Provinces this map was shaped under (#417).
+    pub fn provinces(&self) -> &Provinces {
+        &self.provinces
+    }
+
+    /// The Province kind at the unit direction `up`: the nearest site (#417).
+    pub fn province_at(&self, up: [f64; 3]) -> crate::provinces::ProvinceKind {
+        self.provinces.kind_at(up)
+    }
+
+    /// The blended Province values at the unit direction `up` (#417).
+    pub fn province_sample(&self, up: [f64; 3]) -> ProvinceSample {
+        self.provinces.sample(up)
+    }
+
+    /// The Province hardness at the unit direction `up`, 0 (soft) to 1 (hard) (#417).
+    pub fn hardness_at(&self, up: [f64; 3]) -> f64 {
+        self.provinces.sample(up).hardness
     }
 
     /// The coarse Climate grid baked with this map (#320, #321).
@@ -1020,7 +1483,7 @@ impl WorldMap {
     /// and `j` below [`WorldMap::size`]. Panics if one is out of range.
     pub fn texel(&self, face: usize, i: u32, j: u32) -> Texel {
         assert!(face < 6 && i < self.size && j < self.size);
-        self.texels[join(self.size, face, i, j)]
+        self.texels.get(join(self.size, face, i, j))
     }
 
     /// The face and texel coordinates `(face, i, j)` containing the ray from the Planet's centre
@@ -1037,25 +1500,82 @@ impl WorldMap {
         self.texel(face, i, j)
     }
 
+    /// The shared map warp (#417): one warp for every map lookup, see [`warp`].
+    pub(crate) fn warp(&self) -> warp::Warp {
+        warp::Warp::new(self.seed, self.radius)
+    }
+
+    /// The box of face `face` that holds the positions that the shared warp can move any point of
+    /// the box `x` by `y` to, in texels of the face, for Voxels `size` wide (#417): see
+    /// [`warp::Warp::warp_box`].
+    pub(crate) fn warp_box_sized(
+        &self,
+        face: usize,
+        x: (f64, f64),
+        y: (f64, f64),
+        size: f64,
+    ) -> ((f64, f64), (f64, f64)) {
+        self.warp().warp_box(self.size, face, x, y, size)
+    }
+
+    /// [`WorldMap::warp_box_sized`] for Voxels 1 wide.
+    pub(crate) fn warp_box(
+        &self,
+        face: usize,
+        x: (f64, f64),
+        y: (f64, f64),
+    ) -> ((f64, f64), (f64, f64)) {
+        self.warp_box_sized(face, x, y, 1.0)
+    }
+
+    /// The unit direction that `direction` is moved to by the shared map warp for Voxels `size`
+    /// wide (#417): the direction itself displaced by the warp's noise, in radians on the unit
+    /// sphere. `cache` keeps the warp's lattice cells and per-brick lattice points; it only saves
+    /// work.
+    pub(crate) fn warped_direction(
+        &self,
+        direction: [f64; 3],
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> [f64; 3] {
+        cache.warped_direction(&self.warp(), direction, size)
+    }
+
+    /// [`WorldMap::warped_direction`] with a fresh cache, for a lookup of the finest level.
+    ///
+    /// The lattice cells of the octaves are kept per thread (for this map: a cache only saves
+    /// work, and the cells are the same whatever the Voxels' size), because the lookups of a
+    /// ridged corner vector are made a few lattice points from the last one, in the same cells.
+    fn warped_direction_uncached(&self, direction: [f64; 3], size: f64) -> [f64; 3] {
+        thread_local! {
+            static KEPT: std::cell::RefCell<(u64, WarpCache)> =
+                std::cell::RefCell::new((0, WarpCache::default()));
+        }
+        KEPT.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            if kept.0 != self.uid {
+                *kept = (self.uid, WarpCache::default());
+            }
+            self.warped_direction(direction, size, &mut kept.1)
+        })
+    }
+
     /// The elevation in Voxels of the ray from the Planet's centre along `direction`, bilinearly
     /// interpolated between the four nearest texel centres, so that terrain made from it has no
     /// plateaus at texel edges. It is continuous across face edges and corners: beyond a
     /// face's edge the texels of the adjacent face are used, and at a cube corner, where there
-    /// is no fourth texel, the mean of the three around it.
+    /// is no fourth texel, the mean of the three around it. The map is read at the place the
+    /// shared warp moves `direction` to (#417).
     pub fn elevation_at(&self, direction: [f64; 3]) -> f64 {
-        let (face, x, y) = position(self.size, direction);
-        // Texel centres are at whole numbers, half a texel in from the edges of `position`.
-        let (x, y) = (x - 0.5, y - 0.5);
-        let (i, j) = (x.floor(), y.floor());
-        let (i, j) = (i as i32, j as i32);
-        let (fx, fy) = (x - f64::from(i), y - f64::from(j));
-        let at = |di, dj| self.elevation_beyond(face, i + di, j + dj);
-        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-        lerp(
-            lerp(at(0, 0), at(1, 0), fx),
-            lerp(at(0, 1), at(1, 1), fx),
-            fy,
-        )
+        self.fields_at(direction).elevation
+    }
+
+    /// The fields and the slope of the map at `direction` after the shared warp (#417), for
+    /// Voxels `size` wide: the elevation and slope of the map near the warped place. Used by the
+    /// ridged detail layer's corner vectors, which must be the same at every Voxel of a brick.
+    pub(crate) fn grain_at_sized(&self, direction: [f64; 3], size: f64) -> Grain {
+        let moved = self.warped_direction_uncached(direction, size);
+        self.grain_at_unwarped(moved)
     }
 
     /// The elevation and the slope of the ground along `direction`: the elevation bilinear between
@@ -1065,10 +1585,17 @@ impl WorldMap {
     /// across the texels' borders (a stored direction per texel, or the gradient of the bilinear
     /// elevation, jumps at them), and across the faces' edges, where a texel centre has the same
     /// slope from either face. Pure `+ - * /` and `sqrt`, so the same on every machine (#295).
+    /// The map is read at the shared warp's place (#417).
     pub(crate) fn grain_at(&self, direction: [f64; 3]) -> Grain {
+        self.grain_at_sized(direction, 1.0)
+    }
+
+    /// [`WorldMap::grain_at`] on the map at `direction` itself (no warp): the map's own square
+    /// cells' gradient.
+    pub(crate) fn grain_at_unwarped(&self, direction: [f64; 3]) -> Grain {
         let (face, x, y) = position(self.size, direction);
         let (x, y) = (x - 0.5, y - 0.5);
-        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
         let (fx, fy) = (x - f64::from(i), y - f64::from(j));
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
         let elevation = |di, dj| self.elevation_beyond(face, i + di, j + dj);
@@ -1091,13 +1618,21 @@ impl WorldMap {
     /// since the slope at a point is a blend of the four texel centres nearest to it, which are
     /// among them, and a blend is no steeper than its steepest part. What an allowance of a kind
     /// that stands on steep ground is read from, so that it is a property of the texel (#302).
+    /// Here `direction` is the map's own direction of a texel (formation allowances are stored
+    /// per texel), so this is not warped.
     pub(crate) fn steepest_near(&self, direction: [f64; 3]) -> f64 {
         let (face, i, j) = self.locate(direction);
         let (i, j) = (i as i32, j as i32);
         (-1..=1)
             .flat_map(|dj| (-1..=1).map(move |di| (di, dj)))
-            .map(|(di, dj)| crate::distance(self.slope_beyond(face, i + di, j + dj)))
+            .map(|(di, dj)| self.steepness_beyond(face, i + di, j + dj))
             .fold(0.0, f64::max)
+    }
+
+    /// The steepness at texel `(i, j)` of `face`, where either may be one beyond the face's edge:
+    /// one of the nine that [`WorldMap::steepest_near`] takes the greatest of.
+    pub(crate) fn steepness_beyond(&self, face: usize, i: i32, j: i32) -> f64 {
+        crate::distance(self.slope_beyond(face, i, j))
     }
 
     /// The slope of the ground at texel `(i, j)` of `face` as [`WorldMap::fields_beyond`] reads the
@@ -1130,6 +1665,35 @@ impl WorldMap {
     /// mapping at the centre (the tangents are central differences too). It is made in the texel's
     /// own face, so it is the same from every face that reads the texel.
     fn texel_slope(&self, face: usize, i: u32, j: u32) -> [f64; 3] {
+        /// The slopes of the texels this thread read last (direct-mapped): the lookups of the
+        /// ridged corners are made a few texels from each other, and each reads the slopes of the
+        /// four texels around it. A cache only saves work.
+        const KEPT: usize = 512;
+        type Entry = Option<(u64, u8, u32, u32, [f64; 3])>;
+        thread_local! {
+            static SLOPES: std::cell::RefCell<Vec<Entry>> =
+                std::cell::RefCell::new(vec![None; KEPT]);
+        }
+        let slot =
+            (i.wrapping_mul(73_856_093) ^ j.wrapping_mul(19_349_663) ^ face as u32) as usize % KEPT;
+        let uid = self.uid;
+        SLOPES.with(|slopes| {
+            let mut slopes = slopes.borrow_mut();
+            if let Some((u, f, a, b, slope)) = slopes[slot]
+                && u == uid
+                && usize::from(f) == face
+                && (a, b) == (i, j)
+            {
+                return slope;
+            }
+            let slope = self.texel_slope_made(face, i, j);
+            slopes[slot] = Some((uid, face as u8, i, j, slope));
+            slope
+        })
+    }
+
+    /// [`WorldMap::texel_slope`] worked out.
+    fn texel_slope_made(&self, face: usize, i: u32, j: u32) -> [f64; 3] {
         let (fi, fj) = (f64::from(i), f64::from(j));
         let at = |di: i32, dj: i32| self.elevation_beyond(face, i as i32 + di, j as i32 + dj);
         let (dx, dy) = ((at(1, 0) - at(-1, 0)) * 0.5, (at(0, 1) - at(0, -1)) * 0.5);
@@ -1172,17 +1736,7 @@ impl WorldMap {
         let (inner_i, inner_j) = (i.clamp(0, last), j.clamp(0, last));
         let read = |(face, i, j): (usize, u32, u32)| {
             let texel = self.texel(face, i, j);
-            let elevation = texel.elevation_voxels();
-            [
-                elevation
-                    * if elevation >= 0.0 {
-                        self.stretch.0
-                    } else {
-                        self.stretch.1
-                    },
-                f64::from(texel.rough) / 255.0,
-                f64::from(texel.drainage) / 255.0,
-            ]
+            self.sampled(texel.elevation, texel.rough, texel.drainage)
         };
         let (ci, cj) = (inner_i as u32, inner_j as u32);
         let inner = read((face, ci, cj));
@@ -1199,12 +1753,182 @@ impl WorldMap {
         }
     }
 
-    /// The fields at the ray from the Planet's centre along `direction`: the elevation of
-    /// [`WorldMap::elevation_at`], and the roughness and drainage, interpolated the same way.
+    /// A texel's fields as they are sampled: the elevation in Voxels, stretched by the Relief,
+    /// and the roughness and drainage in `[0, 1]`. Each keeps the order of its own integers (the
+    /// stretches are not negative), which is what lets [`blocks`] keep the integers' extremes.
+    fn sampled(&self, elevation: i16, rough: u8, drainage: u8) -> [f64; 3] {
+        let elevation = f64::from(elevation) * VOXELS_PER_UNIT;
+        [
+            elevation
+                * if elevation >= 0.0 {
+                    self.stretch.0
+                } else {
+                    self.stretch.1
+                },
+            f64::from(rough) / 255.0,
+            f64::from(drainage) / 255.0,
+        ]
+    }
+
+    fn blocks(&self) -> &blocks::Blocks {
+        self.blocks.get_or_init(|| {
+            let threads = machine::threads();
+            let mut blocks = blocks::Blocks::build(self.size, &|i| Some(self.texel_at(i)), threads)
+                .expect("every texel of a map is one");
+            blocks.mark_rivers(&self.river, &|i| self.texel_at(i), threads);
+            blocks
+        })
+    }
+
+    /// The least and greatest of [`WorldMap::fields_beyond`] over the texels `i0..=i1` by
+    /// `j0..=j1` of `face`, which may reach beyond its edges: the part on the face from the
+    /// [`blocks`], and what is beyond an edge once for each value it has.
+    fn fields_extremes(
+        &self,
+        face: usize,
+        (i0, i1): (i32, i32),
+        (j0, j1): (i32, i32),
+    ) -> ([f64; 3], [f64; 3]) {
+        let n = self.size as i32;
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        let mut take = |e: [f64; 3]| {
+            for k in 0..3 {
+                low[k] = low[k].min(e[k]);
+                high[k] = high[k].max(e[k]);
+            }
+        };
+        let on_face = |a: i32, b: i32| {
+            let (a, b) = (a.max(0), b.min(n - 1));
+            (a <= b).then_some((a as u32, b as u32))
+        };
+        let (inner_i, inner_j) = (on_face(i0, i1), on_face(j0, j1));
+        if let (Some(i), Some(j)) = (inner_i, inner_j) {
+            let out = self
+                .blocks()
+                .range(face, i, j, |i, j| self.texel(face, i, j));
+            for k in 0..2 {
+                take(self.sampled(out.elevation[k], out.rough[k], out.drainage[k]));
+            }
+        }
+        // Beyond one edge a texel is the one a single step across it, however far beyond, and
+        // beyond two it is the corner's: one place beyond each side gives them all.
+        let beyond_i = [(i0 < 0, -1), (i1 >= n, n)];
+        let beyond_j = [(j0 < 0, -1), (j1 >= n, n)];
+        for (beyond, i) in beyond_i {
+            if let (true, Some((a, b))) = (beyond, inner_j) {
+                for j in a..=b {
+                    take(self.fields_beyond(face, i, j as i32));
+                }
+            }
+        }
+        for (beyond, j) in beyond_j {
+            if let (true, Some((a, b))) = (beyond, inner_i) {
+                for i in a..=b {
+                    take(self.fields_beyond(face, i as i32, j));
+                }
+            }
+        }
+        for (beyond_i, i) in beyond_i {
+            for (beyond_j, j) in beyond_j {
+                if beyond_i && beyond_j {
+                    take(self.fields_beyond(face, i, j));
+                }
+            }
+        }
+        (low, high)
+    }
+
+    /// [`WorldMap::fields_extremes`] texel by texel: what the blocks are held to.
+    #[cfg(test)]
+    fn fields_extremes_walked(
+        &self,
+        face: usize,
+        (i0, i1): (i32, i32),
+        (j0, j1): (i32, i32),
+    ) -> ([f64; 3], [f64; 3]) {
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let e = self.fields_beyond(face, i, j);
+                for k in 0..3 {
+                    low[k] = low[k].min(e[k]);
+                    high[k] = high[k].max(e[k]);
+                }
+            }
+        }
+        (low, high)
+    }
+
+    /// Calls `f` with each texel `(i, j)` of `face` among `i` by `j` (both ends included, on the
+    /// face) that may be a lake's (if `lakes`) or start a river's edge whose drainage, or whose
+    /// receiver's, is at least `wide` (`None`: none is wide enough): every such texel, and some
+    /// others, which the caller checks as it would every texel.
+    pub(crate) fn water_texels(
+        &self,
+        face: usize,
+        i: (u32, u32),
+        j: (u32, u32),
+        lakes: bool,
+        wide: Option<u8>,
+        f: &mut impl FnMut(u32, u32),
+    ) {
+        self.blocks()
+            .visit(face, i, j, &mut |block, is, js, _, leaf| {
+                let lake = lakes && block.has_lake();
+                let river = block.has_river() && wide.is_some_and(|d| block.reach >= d);
+                if leaf && (lake || river) {
+                    for j in js.0..=js.1 {
+                        if lake {
+                            for i in is.0..=is.1 {
+                                f(i, j);
+                            }
+                            continue;
+                        }
+                        // The row's river bits, a block's row at most: in two words or one.
+                        let at = join(self.size, face, is.0, j);
+                        let count = is.1 - is.0 + 1;
+                        let mut bits = self.river[at / 64] >> (at % 64);
+                        if at % 64 + count as usize > 64 {
+                            bits |= self.river[at / 64 + 1] << (64 - at % 64);
+                        }
+                        bits &= u64::MAX >> (64 - count);
+                        while bits != 0 {
+                            f(is.0 + bits.trailing_zeros(), j);
+                            bits &= bits - 1;
+                        }
+                    }
+                }
+                lake || river
+            });
+    }
+
+    /// The fields at the ray from the Planet's centre along `direction`, at the finest detail:
+    /// [`WorldMap::fields_at_sized`] with Voxels 1 wide and a fresh warp cache.
     pub fn fields_at(&self, direction: [f64; 3]) -> Fields {
+        self.fields_at_sized(direction, 1.0, &mut WarpCache::default())
+    }
+
+    /// The fields at the ray from the Planet's centre along `direction` after the shared map warp
+    /// (#417), for Voxels `size` wide: the elevation of [`WorldMap::elevation_at`], and the
+    /// roughness and drainage, interpolated the same way at the warped place.
+    pub(crate) fn fields_at_sized(
+        &self,
+        direction: [f64; 3],
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> Fields {
+        let moved = self.warped_direction(direction, size, cache);
+        self.fields_at_map(moved)
+    }
+
+    /// The fields at `direction` on the map itself, bilinear between texel centres with no warp.
+    /// For the map's own build and for tests of channels in the map's coordinates.
+    pub(crate) fn fields_at_map(&self, direction: [f64; 3]) -> Fields {
         let (face, x, y) = position(self.size, direction);
         let (x, y) = (x - 0.5, y - 0.5);
-        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
         let (fx, fy) = (x - f64::from(i), y - f64::from(j));
         let at = |di, dj| self.fields_beyond(face, i + di, j + dj);
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
@@ -1229,15 +1953,7 @@ impl WorldMap {
     /// around it (as [`WorldMap::fields_beyond`]) and the Biome and temperature of the texel
     /// that is inside.
     fn corner_beyond(&self, face: usize, i: i32, j: i32) -> Corner {
-        let last = self.size as i32 - 1;
-        let (inner_i, inner_j) = (i.clamp(0, last), j.clamp(0, last));
-        let (ci, cj) = (inner_i as u32, inner_j as u32);
-        let at = match (i != inner_i, j != inner_j) {
-            (false, false) | (true, true) => (face, ci, cj),
-            (true, false) => step(self.size, face, ci, cj, usize::from(i > 0)),
-            (false, true) => step(self.size, face, ci, cj, 2 + usize::from(j > 0)),
-        };
-        let texel = self.texel(at.0, at.1, at.2);
+        let texel = self.texel_beyond(face, i, j);
         (
             self.fields_beyond(face, i, j),
             texel.biome,
@@ -1246,25 +1962,132 @@ impl WorldMap {
         )
     }
 
+    /// The texel that `(i, j)` of `face` stands for, where either may be one beyond the face's edge:
+    /// across it, and at a cube corner the texel that is inside.
+    fn texel_beyond(&self, face: usize, i: i32, j: i32) -> Texel {
+        let last = self.size as i32 - 1;
+        let (inner_i, inner_j) = (i.clamp(0, last), j.clamp(0, last));
+        let (ci, cj) = (inner_i as u32, inner_j as u32);
+        let at = match (i != inner_i, j != inner_j) {
+            (false, false) | (true, true) => (face, ci, cj),
+            (true, false) => step(self.size, face, ci, cj, usize::from(i > 0)),
+            (false, true) => step(self.size, face, ci, cj, 2 + usize::from(j > 0)),
+        };
+        self.texel(at.0, at.1, at.2)
+    }
+
+    /// The Biome of the texel that `(i, j)` of `face` stands for, where either may be one beyond
+    /// the face's edge: across it, and at a cube corner the texel that is inside. Reads only the
+    /// Biome byte where the texel is inside the face (the hot path of the border lookup).
+    fn biome_beyond(&self, face: usize, i: i32, j: i32) -> BiomeId {
+        let last = self.size as i32 - 1;
+        if (0..=last).contains(&i) && (0..=last).contains(&j) {
+            return self.texel(face, i as u32, j as u32).biome;
+        }
+        self.texel_beyond(face, i, j).biome
+    }
+
     /// The slope at the centre of texel `(i, j)` of `face` (either may be one beyond its edge): the
     /// central differences of the elevation along the face's axes over a texel's nominal width,
     /// rise over run. The corners of a [`Blend`] carry it, so the slope that rules read is
     /// continuous across a texel's border (#383).
     fn texel_steepness(&self, face: usize, i: i32, j: i32) -> f64 {
-        let at = |di: i32, dj: i32| self.fields_beyond(face, i + di, j + dj)[0];
+        let last = self.size as i32 - 1;
+        let inside = (1..last).contains(&i) && (1..last).contains(&j);
+        // Well inside the face the four neighbours are read straight: the elevation as
+        // `fields_beyond` has it, without its roughness and drainage.
+        let at = |di: i32, dj: i32| {
+            if inside {
+                let elevation = self
+                    .texel(face, (i + di) as u32, (j + dj) as u32)
+                    .elevation_voxels();
+                elevation
+                    * if elevation >= 0.0 {
+                        self.stretch.0
+                    } else {
+                        self.stretch.1
+                    }
+            } else {
+                self.fields_beyond(face, i + di, j + dj)[0]
+            }
+        };
         let (dx, dy) = ((at(1, 0) - at(-1, 0)) * 0.5, (at(0, 1) - at(0, -1)) * 0.5);
         (dx * dx + dy * dy).sqrt() / self.chord()
     }
 
     /// What the ground of the ray from the Planet's centre along `direction` is made of, and the
-    /// fields there: [`WorldMap::fields_at`] and [`Blend`] with one lookup of the position.
+    /// fields there: [`WorldMap::fields_at`] and [`Blend`] with one lookup of the position. The
+    /// map is read at the shared warp's place for Voxels 1 wide.
     pub fn fields_and_blend_at(&self, direction: [f64; 3]) -> (Fields, Blend) {
+        self.fields_and_blend_sized(direction, 1.0, &mut WarpCache::default())
+    }
+
+    /// [`WorldMap::fields_and_blend_at`] for Voxels `size` wide (#417): the map's fields, Biome,
+    /// temperature and slope are all read at the place the shared warp moves `direction` to, for
+    /// the warp's octaves that are as wide as four of those Voxels. `cache` keeps the warp's
+    /// lattice cells and per-brick lattice points; it only saves work.
+    pub fn fields_and_blend_sized(
+        &self,
+        direction: [f64; 3],
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> (Fields, Blend) {
+        let moved = self.warped_direction(direction, size, cache);
+        self.fields_and_blend_on_map(moved)
+    }
+
+    /// The fields and blend at `direction` on the map itself, with no warp: for tests of the
+    /// bilinear weights between the texels' own centres. The column's Biome is weighed at the
+    /// shared warp's place, [`WorldMap::fields_and_blend_sized`], which has the same weights
+    /// between its own four texels.
+    #[cfg(test)]
+    pub(crate) fn fields_and_blend_map(&self, direction: [f64; 3]) -> (Fields, Blend) {
+        self.fields_and_blend_on_map(direction)
+    }
+
+    pub(crate) fn fields_and_blend_on_map(&self, direction: [f64; 3]) -> (Fields, Blend) {
         let (face, x, y) = position(self.size, direction);
         let (x, y) = (x - 0.5, y - 0.5);
-        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
         let (fx, fy) = (x - f64::from(i), y - f64::from(j));
+        Self::blended(self.cell_corners(face, i, j), fx, fy)
+    }
+
+    /// The four corners of the cell `(i, j)` of `face`: at `(i, j)`, `(i + 1, j)`, `(i, j + 1)`
+    /// and `(i + 1, j + 1)`. A thread keeps the cells it read last, because the points of a brick
+    /// are in a few cells and a corner's slope alone reads four texels. It only saves work.
+    fn cell_corners(&self, face: usize, i: i32, j: i32) -> [Corner; 4] {
+        /// A power of 2: the cells of a square 16 a side each have their own slot, 45 KiB a
+        /// thread.
+        const KEPT: usize = 256;
+        type Entry = Option<(u64, usize, i32, i32, [Corner; 4])>;
+        thread_local! {
+            static CELLS: std::cell::RefCell<Vec<Entry>> =
+                std::cell::RefCell::new(vec![None; KEPT]);
+        }
+        let slot = ((i as usize & 15) | (j as usize & 15) << 4) ^ (face << 2);
+        let uid = self.uid;
+        CELLS.with(|cells| {
+            let mut cells = cells.borrow_mut();
+            if let Some((u, f, a, b, corners)) = &cells[slot]
+                && (*u, *f, *a, *b) == (uid, face, i, j)
+            {
+                return *corners;
+            }
+            let corners = self.cell_corners_made(face, i, j);
+            cells[slot] = Some((uid, face, i, j, corners));
+            corners
+        })
+    }
+
+    /// [`WorldMap::cell_corners`] read from the texels.
+    fn cell_corners_made(&self, face: usize, i: i32, j: i32) -> [Corner; 4] {
         let at = |di, dj| self.corner_beyond(face, i + di, j + dj);
-        let corners = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
+        [at(0, 0), at(1, 0), at(0, 1), at(1, 1)]
+    }
+
+    /// The fields and blend at `(fx, fy)` in the cell of the corners `corners`.
+    fn blended(corners: [Corner; 4], fx: f64, fy: f64) -> (Fields, Blend) {
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
         let [a00, a10, a01, a11] = corners.map(|c| c.0);
         let [elevation, rough, drainage] =
@@ -1279,21 +2102,89 @@ impl WorldMap {
         )
     }
 
-    /// What can be at any point in the hull of `directions` ([`GroundSet`]): the texels that the
-    /// box's points are interpolated between. `None` if the box is not over one face or is
-    /// more than three cells across.
+    /// The face and texel coordinates that `direction` is over after the shared map warp (#417):
+    /// the categorical layers that follow the Relief and the Biome (a Formation's allowance, the
+    /// crystals, the Plants) read this, not the unwarped [`WorldMap::locate`].
+    pub fn warped_locate(&self, direction: [f64; 3]) -> (usize, u32, u32) {
+        let moved = self.warped_direction_uncached(direction, 1.0);
+        self.locate(moved)
+    }
+
+    /// The texel that `direction` is in after the shared map warp (#417).
+    pub fn warped_texel(&self, direction: [f64; 3]) -> Texel {
+        let (face, i, j) = self.warped_locate(direction);
+        self.texel(face, i, j)
+    }
+
+    /// What can be at any point in the hull of `directions` ([`GroundSet`]), at the finest level:
+    /// [`WorldMap::ground_over_sized`] with Voxels 1 wide.
     pub fn ground_over(&self, directions: &[[f64; 3]]) -> Option<GroundSet> {
-        let mut places = directions.iter().map(|&d| position(self.size, d));
-        let (face, x, y) = places.next().expect("directions must not be empty");
-        // The box in the cells' coordinates (a texel's centre is a whole number).
-        let (mut x0, mut x1, mut y0, mut y1) = (x - 0.5, x - 0.5, y - 0.5, y - 0.5);
+        self.ground_over_sized(directions, 1.0)
+    }
+
+    /// [`WorldMap::ground_over`] for Voxels `size` Voxels wide (#417): the Biomes of the texels
+    /// that the points' warped places (the shared warp) can be between, bounded by the warp's
+    /// range over the box; its temperature and slope are those of the warped places too.
+    pub fn ground_over_sized(&self, directions: &[[f64; 3]], size: f64) -> Option<GroundSet> {
+        let (unit_low, unit_high) = warp::direction_box(directions)?;
+        let warp = self.warp();
+        // The texels it finds are a window of the map's, not a bound to the Voxel: a bound that is
+        // a Voxel or two wide of the tightest takes in a neighbour only where a Voxel is at an edge.
+        let (warped_low, warped_high) = warp.warped_box_quick(unit_low, unit_high, size);
+        let FaceBox { face, x, y } = self.hull_of_box((warped_low, warped_high))?;
+        let set = self.set_over(face, x, y, true)?;
+        // A window of texels round everything the warp can move the box to is of one Biome: the
+        // ground is that Biome's wherever the points are warped to.
+        if self.one_biome_in(face, x, y) {
+            return Some(GroundSet { cell: None, ..set });
+        }
+        Some(set)
+    }
+
+    /// The face and the box in it, in cells' coordinates (a texel's centre is a whole number), that
+    /// the box of points `(low, high)` of the unit sphere's coordinates is over: `None` if the box's
+    /// corners are not all on one face. A projection from the centre onto a face's plane takes
+    /// a box to the box of its corners' images.
+    fn hull_of_box(&self, (low, high): ([f64; 3], [f64; 3])) -> Option<FaceBox> {
+        let mut places = (0..8usize).map(|k| {
+            let corner = std::array::from_fn(|a| if k >> a & 1 == 0 { low[a] } else { high[a] });
+            position(self.size, corner)
+        });
+        let (face, x, y) = places.next()?;
+        let (mut xs, mut ys) = ((x - 0.5, x - 0.5), (y - 0.5, y - 0.5));
         for (f, x, y) in places {
             if f != face {
                 return None;
             }
-            (x0, x1) = (x0.min(x - 0.5), x1.max(x - 0.5));
-            (y0, y1) = (y0.min(y - 0.5), y1.max(y - 0.5));
+            xs = (xs.0.min(x - 0.5), xs.1.max(x - 0.5));
+            ys = (ys.0.min(y - 0.5), ys.1.max(y - 0.5));
         }
+        Some(FaceBox { face, x: xs, y: ys })
+    }
+
+    /// Whether the texels that the cells over the box `x` by `y` read are all of one Biome. A box
+    /// over more than sixteen texels along a side is not looked at: it is said not to be.
+    fn one_biome_in(&self, face: usize, x: (f64, f64), y: (f64, f64)) -> bool {
+        let (i0, i1) = (x.0.floor() as i32, x.1.floor() as i32 + 1);
+        let (j0, j1) = (y.0.floor() as i32, y.1.floor() as i32 + 1);
+        if i1 - i0 >= 16 || j1 - j0 >= 16 {
+            return false;
+        }
+        let first = self.biome_beyond(face, i0, j0);
+        (j0..=j1).all(|j| (i0..=i1).all(|i| self.biome_beyond(face, i, j) == first))
+    }
+
+    /// What can be at any point of the box `x` by `y` of `face`, in cells' coordinates: the
+    /// Biomes of the texels it is between. With `ground`, the coldest and the steepest of them too
+    /// (else they are not looked up: 0 and infinity). `None` if the box is more than three cells
+    /// across.
+    fn set_over(
+        &self,
+        face: usize,
+        (x0, x1): (f64, f64),
+        (y0, y1): (f64, f64),
+        ground: bool,
+    ) -> Option<GroundSet> {
         let (i0, i1, j0, j1) = (
             x0.floor() as i32,
             x1.floor() as i32,
@@ -1311,7 +2202,16 @@ impl WorldMap {
             steepest: 0.0,
             cell: None,
         };
-        let corner = |i, j| self.corner_beyond(face, i, j);
+        // The Biome, temperature byte and slope of a texel; the slope costs more than the others,
+        // so it is only looked up for the points' own set.
+        let corner = |i, j| -> Corner {
+            if ground {
+                self.corner_beyond(face, i, j)
+            } else {
+                let texel = self.texel_beyond(face, i, j);
+                ([0.0; 3], texel.biome, texel.temperature, 0.0)
+            }
+        };
         for j in j0..=j1 {
             for i in i0..=i1 {
                 let [c00, c10, c01, c11] =
@@ -1396,6 +2296,21 @@ impl WorldMap {
         })
     }
 
+    /// Whether `is` holds for one of the eight texels round `(face, i, j)`
+    /// ([`WorldMap::neighbour8`], the eight found once).
+    pub(crate) fn any_neighbour(
+        &self,
+        face: usize,
+        i: u32,
+        j: u32,
+        is: impl Fn(&Texel) -> bool,
+    ) -> bool {
+        assert!(face < 6 && i < self.size && j < self.size);
+        (grid::Grid::new(self.size).neighbours(join(self.size, face, i, j)))
+            .into_iter()
+            .any(|n| n != grid::NONE && is(&self.texels.get(n as usize)))
+    }
+
     /// The share of the Planet's area that texel `(i, j)` of any face covers, in `[0, 1]`: the
     /// texels' areas differ by up to a factor of two, and the map's totals are weighted by them.
     pub fn texel_area(&self, i: u32, j: u32) -> f64 {
@@ -1405,6 +2320,26 @@ impl WorldMap {
         let (a, b) = (warp(ti), warp(tj));
         let r = 1.0 + a * a + b * b;
         slope(ti) * slope(tj) / (r * r.sqrt())
+    }
+
+    /// The mean area of a texel of this map, in square kilometres: the sphere's area over six
+    /// faces of `size` texels a side. Drainage counts texels, so this is what turns a drainage
+    /// area into km² at any radius or map size (#397).
+    pub fn texel_area_km2(&self) -> f64 {
+        crate::rivers::mean_texel_area_km2(self.radius, self.size)
+    }
+
+    /// The drainage code at or above which a texel's catchment starts a river
+    /// ([`crate::rivers::THRESHOLD_KM2`]), in this map's texels (#397).
+    pub fn river_threshold(&self) -> u8 {
+        crate::rivers::threshold_for(self.radius, self.size)
+    }
+
+    /// The width in metres of the river at a texel of drainage code `drainage` on this map (#397):
+    /// the physical catchment's square root times [`crate::rivers::WIDTH_PER_SQRT_KM2`], at least a
+    /// starting river's width.
+    pub fn river_width_metres(&self, drainage: u8) -> f64 {
+        crate::rivers::width(drainage.max(self.river_threshold()), self.texel_area_km2())
     }
 
     /// The plate of every texel (face by face, row by row) and whether it is continental, as the
@@ -1436,25 +2371,47 @@ impl WorldMap {
     }
 
     /// [`WorldMap::elevation_range`] for all of the [`Fields`] at once: each is interpolated the
-    /// same way, so each has its extremes where the elevation does.
+    /// same way, so each has its extremes where the elevation does. At the finest level; for a
+    /// brick sampled coarsely see [`WorldMap::field_range_sized`].
     pub fn field_range(&self, directions: &[[f64; 3]]) -> FieldRange {
-        // The face the directions are on, and the extremes of where they are on it.
-        let mut places = directions.iter().map(|&d| position(self.size, d));
-        let (face, x, y) = places.next().expect("directions must not be empty");
-        let (mut xs, mut ys) = ((x, x), (y, y));
-        for (f, x, y) in places {
-            if f != face {
-                return FieldRange {
-                    elevation: (-f64::from(self.relief.trench), f64::from(self.relief.peak)),
-                    rough: (0.0, 1.0),
-                    drainage: (0.0, 1.0),
-                };
-            }
-            xs = (xs.0.min(x), xs.1.max(x));
-            ys = (ys.0.min(y), ys.1.max(y));
-        }
-        // Texel centres are at whole numbers, half a texel in from the edges of `position`. A
-        // point is interpolated between the texels from (floor(x), floor(y)) to one more along
+        self.field_range_sized(directions, 1.0)
+    }
+
+    /// [`WorldMap::field_range`] for Voxels `size` wide (#417): the fields over the places the
+    /// shared map warp moves the hull of `directions` to, bounded with the warp's range over the
+    /// box.
+    pub(crate) fn field_range_sized(&self, directions: &[[f64; 3]], size: f64) -> FieldRange {
+        self.field_range_with(directions, size, true)
+    }
+
+    /// [`WorldMap::field_range_sized`] with the warp's range over the box not worked out lattice
+    /// point by lattice point: looser by a few Voxels, and a good deal cheaper.
+    pub(crate) fn field_range_loose(&self, directions: &[[f64; 3]], size: f64) -> FieldRange {
+        self.field_range_with(directions, size, false)
+    }
+
+    fn field_range_with(&self, directions: &[[f64; 3]], size: f64, exact: bool) -> FieldRange {
+        let full = FieldRange {
+            elevation: (-f64::from(self.relief.trench), f64::from(self.relief.peak)),
+            rough: (0.0, 1.0),
+            drainage: (0.0, 1.0),
+        };
+        let Some((unit_low, unit_high)) = warp::direction_box(directions) else {
+            return full;
+        };
+        let warp = self.warp();
+        let warped = if exact {
+            warp.warped_box(unit_low, unit_high, size)
+        } else {
+            warp.warped_box_quick(unit_low, unit_high, size)
+        };
+        let Some(FaceBox { face, x, y }) = self.hull_of_box(warped) else {
+            return full;
+        };
+        // Texel centres are at whole numbers, half a texel in from the edges of `position`; the
+        // hull is in cells' coordinates, so add the half back to `position` coordinates.
+        let (xs, ys) = ((x.0 + 0.5, x.1 + 0.5), (y.0 + 0.5, y.1 + 0.5));
+        // A point is interpolated between the texels from (floor(x), floor(y)) to one more along
         // each.
         let span = |(lo, hi): (f64, f64)| {
             let (lo, hi) = (lo - 0.5, hi - 0.5);
@@ -1488,7 +2445,76 @@ impl WorldMap {
             let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
             for &y in &breaks(y0, y1) {
                 for &x in &breaks(x0, x1) {
-                    let (i, j) = (x.floor() as i32, y.floor() as i32);
+                    let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
+                    let (fx, fy) = (x - f64::from(i), y - f64::from(j));
+                    let [a00, a10, a01, a11] =
+                        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| texel(i + di, j + dj));
+                    take(std::array::from_fn(|k| {
+                        lerp(lerp(a00[k], a10[k], fx), lerp(a01[k], a11[k], fx), fy)
+                    }));
+                }
+            }
+        } else {
+            let (least, most) = self.fields_extremes(face, (i0, i1), (j0, j1));
+            take(least);
+            take(most);
+        }
+        FieldRange {
+            elevation: (low[0], high[0]),
+            rough: (low[1], high[1]),
+            drainage: (low[2], high[2]),
+        }
+    }
+
+    /// [`WorldMap::field_range`] on the map itself, with no warp: the fields over the hull of
+    /// `directions` as the map's own bilinear elevation has them. For tests of channels in the
+    /// map's coordinates.
+    #[cfg(test)]
+    pub(crate) fn field_range_map(&self, directions: &[[f64; 3]]) -> FieldRange {
+        let full = FieldRange {
+            elevation: (-f64::from(self.relief.trench), f64::from(self.relief.peak)),
+            rough: (0.0, 1.0),
+            drainage: (0.0, 1.0),
+        };
+        let mut places = directions.iter().map(|&d| position(self.size, d));
+        let (face, x, y) = places.next().expect("directions must not be empty");
+        let (mut xs, mut ys) = ((x, x), (y, y));
+        for (f, x, y) in places {
+            if f != face {
+                return full;
+            }
+            xs = (xs.0.min(x), xs.1.max(x));
+            ys = (ys.0.min(y), ys.1.max(y));
+        }
+        let span = |(lo, hi): (f64, f64)| {
+            let (lo, hi) = (lo - 0.5, hi - 0.5);
+            (lo, hi, lo.floor() as i32, hi.floor() as i32 + 1)
+        };
+        let ((x0, x1, i0, i1), (y0, y1, j0, j1)) = (span(xs), span(ys));
+        let texel = |i, j| self.fields_beyond(face, i, j);
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        let mut take = |e: [f64; 3]| {
+            for k in 0..3 {
+                low[k] = low[k].min(e[k]);
+                high[k] = high[k].max(e[k]);
+            }
+        };
+        if i1 - i0 <= 4 && j1 - j0 <= 4 {
+            let breaks = |lo: f64, hi: f64| {
+                let mut at = vec![lo];
+                at.extend(
+                    ((lo.floor() as i32 + 1)..=(hi.floor() as i32))
+                        .map(f64::from)
+                        .filter(|&b| b < hi),
+                );
+                at.push(hi);
+                at
+            };
+            let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+            for &y in &breaks(y0, y1) {
+                for &x in &breaks(x0, x1) {
+                    let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
                     let (fx, fy) = (x - f64::from(i), y - f64::from(j));
                     let [a00, a10, a01, a11] =
                         [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| texel(i + di, j + dj));
@@ -1513,19 +2539,24 @@ impl WorldMap {
 
     /// The one cell of the bilinear interpolation of [`WorldMap::elevation_at`] that all of
     /// `directions` are in, if they are in one: so that the elevation in any direction between
-    /// them can be had without reading the four texels again.
+    /// them can be had without reading the four texels again. At the finest level.
     pub fn elevation_cell(&self, directions: &[[f64; 3]]) -> Option<ElevationCell> {
-        let mut places = directions.iter().map(|&d| position(self.size, d));
-        let (face, x, y) = places.next().expect("directions must not be empty");
-        let cell = |v: f64| (v - 0.5).floor() as i32;
-        let ((mut i0, mut i1), (mut j0, mut j1)) = ((cell(x), cell(x)), (cell(y), cell(y)));
-        for (f, x, y) in places {
-            if f != face {
-                return None;
-            }
-            (i0, i1) = (i0.min(cell(x)), i1.max(cell(x)));
-            (j0, j1) = (j0.min(cell(y)), j1.max(cell(y)));
-        }
+        self.elevation_cell_sized(directions, 1.0)
+    }
+
+    /// [`WorldMap::elevation_cell`] for Voxels `size` wide (#417): the cell that holds the
+    /// warped places of every point of the hull of `directions`, bounded with the warp's range
+    /// over the box.
+    pub(crate) fn elevation_cell_sized(
+        &self,
+        directions: &[[f64; 3]],
+        size: f64,
+    ) -> Option<ElevationCell> {
+        let (unit_low, unit_high) = warp::direction_box(directions)?;
+        let (warped_low, warped_high) = self.warp().warped_box_quick(unit_low, unit_high, size);
+        let FaceBox { face, x, y } = self.hull_of_box((warped_low, warped_high))?;
+        let (i0, i1) = (x.0.floor() as i32, x.1.floor() as i32);
+        let (j0, j1) = (y.0.floor() as i32, y.1.floor() as i32);
         (i0 == i1 && j0 == j1).then(|| {
             let [a00, a10, a01, a11] = [(0, 0), (1, 0), (0, 1), (1, 1)]
                 .map(|(di, dj)| self.fields_beyond(face, i0 + di, j0 + dj));
@@ -1546,15 +2577,15 @@ impl WorldMap {
     }
 
     /// Whether a river runs through the texel `(face, i, j)`: it drains enough to start one
-    /// ([`crate::rivers::THRESHOLD`]), or is downstream of a texel that does along the receivers
-    /// (where the dominant receiver of a river's texel drains less, the river goes on).
+    /// (see [`WorldMap::river_threshold`]), or is downstream of a texel that does along the
+    /// receivers (where the dominant receiver of a river's texel drains less, the river goes on).
     pub(crate) fn is_river(&self, face: usize, i: u32, j: u32) -> bool {
         let at = join(self.size, face, i, j);
         self.river[at / 64] >> (at % 64) & 1 != 0
     }
 
-    /// Whether a river or a lake may be within [`WET_REACH`] texels of the texel `(face, i, j)`:
-    /// false is exact for a texel that is not within [`WET_REACH`] of a face's edge.
+    /// Whether a river or a lake may be within [`wet_reach`] texels of the texel `(face, i, j)`:
+    /// false is exact for a texel that is not within [`wet_reach`] of a face's edge.
     pub(crate) fn wet_near(&self, face: usize, i: u32, j: u32) -> bool {
         let at = join(self.size, face, i, j);
         self.wet[at / 64] >> (at % 64) & 1 != 0
@@ -1738,67 +2769,100 @@ fn resolve(size: u32, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
 }
 
 /// How many texels from a texel a river or a lake is looked for by [`WorldMap::wet_near`]: the
-/// two texels around a brick's box that the river scan reads, and one for the brick's own span.
-pub(crate) const WET_REACH: i32 = 3;
+/// river scan's padding in texels plus one for the brick's own span. In metres it follows
+/// [`crate::rivers::REACH`] (and one channel step plus a texel): at the test map's 245 m texels
+/// it is 3, and on the 4096-texel 100 km map 7 (#397, #417).
+pub(crate) fn wet_reach(radius_voxels: i32, size: u32) -> i32 {
+    let chord_m =
+        f64::from(radius_voxels) / VOXELS_PER_METRE * std::f64::consts::FRAC_PI_2 / f64::from(size);
+    (crate::rivers::REACH / chord_m).ceil() as i32 + 2
+}
 
 /// The river bits and the wet bits of the texels (see [`WorldMap::is_river`] and
 /// [`WorldMap::wet_near`]), one bit each, in the order of [`join`]. Both are the same at any
 /// thread count.
-fn derived_water(size: u32, texels: &[Texel], threads: usize) -> (Vec<u64>, Vec<u64>) {
-    let river = river_mask(size, texels);
-    let wet = wet_mask(size, texels, &river, threads);
+fn derived_water(
+    size: u32,
+    radius: i32,
+    texels: &(dyn Fn(usize) -> Texel + Sync),
+    threads: usize,
+) -> (Vec<u64>, Vec<u64>) {
+    let river = river_mask(size, radius, texels, threads);
+    let wet = wet_mask(size, wet_reach(radius, size), texels, &river, threads);
     (river, wet)
 }
 
 /// The texels a river runs through: each texel that drains enough to start one, and the texels
-/// downstream of it along the receivers, to the sea. Walked from the starts in the map's order,
-/// each texel once (a walk stops at one already marked), so it is a few milliseconds over the
-/// 2048-texel map's half a million river texels: not a thing worth threads.
-fn river_mask(size: u32, texels: &[Texel]) -> Vec<u64> {
-    let mut bits = vec![0u64; texels.len().div_ceil(64)];
+/// downstream of it along the receivers, to the sea. The starts are cut into pieces of [`PIECE`]
+/// texels that the threads take as they come; a walk marks each texel with one `fetch_or` and stops
+/// at one that was already marked (by it, or by another walk, which goes on downstream from there
+/// itself), so each texel is walked once and the union is the same set whatever the order or the
+/// number of threads (ADR 0003: bits, no float or id handed out).
+fn river_mask(
+    size: u32,
+    radius: i32,
+    texels: &(dyn Fn(usize) -> Texel + Sync),
+    threads: usize,
+) -> Vec<u64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let count = 6 * (size as usize).pow(2);
+    let bits: Vec<AtomicU64> = (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect();
     let grid = grid::Grid::new(size);
-    for (start, texel) in texels.iter().enumerate() {
-        if texel.drainage < crate::rivers::THRESHOLD || texel.receiver == NO_RECEIVER {
-            continue;
-        }
-        let mut at = start;
-        loop {
-            if bits[at / 64] >> (at % 64) & 1 != 0 || texels[at].is_ocean() {
-                break;
+    let threshold = crate::rivers::threshold_for(radius, size);
+    machine::par_pieces(count.div_ceil(PIECE), threads, |piece| {
+        for start in piece * PIECE..((piece + 1) * PIECE).min(count) {
+            let texel = texels(start);
+            if texel.drainage < threshold || texel.receiver == NO_RECEIVER {
+                continue;
             }
-            bits[at / 64] |= 1 << (at % 64);
-            let next = if texels[at].receiver == NO_RECEIVER {
-                grid::NONE
-            } else {
-                grid.neighbours(at)[usize::from(texels[at].receiver)]
-            };
-            if next == grid::NONE {
-                break;
+            let mut at = start;
+            loop {
+                let here = texels(at);
+                if here.is_ocean() {
+                    break;
+                }
+                let bit = 1u64 << (at % 64);
+                if bits[at / 64].fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+                    break;
+                }
+                let next = if here.receiver == NO_RECEIVER {
+                    grid::NONE
+                } else {
+                    grid.neighbours(at)[usize::from(here.receiver)]
+                };
+                if next == grid::NONE {
+                    break;
+                }
+                at = next as usize;
             }
-            at = next as usize;
         }
-    }
-    bits
+    });
+    bits.into_iter().map(AtomicU64::into_inner).collect()
 }
 
-/// The texels that have a river (a texel of `river`) or a lake within [`WET_REACH`] texels (see
+/// The texels that have a river (a texel of `river`) or a lake within `reach` texels (see
 /// [`WorldMap::wet_near`]), one bit each, in the order of [`join`]. The same at any thread count:
 /// bits are only ever set.
-fn wet_mask(size: u32, texels: &[Texel], river: &[u64], threads: usize) -> Vec<u64> {
+fn wet_mask(
+    size: u32,
+    reach: i32,
+    texels: &(dyn Fn(usize) -> Texel + Sync),
+    river: &[u64],
+    threads: usize,
+) -> Vec<u64> {
     use std::sync::atomic::{AtomicU64, Ordering};
-    let bits: Vec<AtomicU64> = (0..texels.len().div_ceil(64))
-        .map(|_| AtomicU64::new(0))
-        .collect();
+    let count = 6 * (size as usize).pow(2);
+    let bits: Vec<AtomicU64> = (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect();
     let rows = 6 * size as usize;
     machine::par_pieces(rows, threads, |row| {
         let (face, j) = (row / size as usize, (row % size as usize) as i32);
         for i in 0..size as i32 {
             let at = join(size, face, i as u32, j as u32);
-            if texels[at].lake == NO_LAKE && river[at / 64] >> (at % 64) & 1 == 0 {
+            if texels(at).lake == NO_LAKE && river[at / 64] >> (at % 64) & 1 == 0 {
                 continue;
             }
-            for dj in -WET_REACH..=WET_REACH {
-                for di in -WET_REACH..=WET_REACH {
+            for dj in -reach..=reach {
+                for di in -reach..=reach {
                     let (f, a, b) = resolve(size, face, i + di, j + dj);
                     let at = join(size, f, a, b);
                     bits[at / 64].fetch_or(1 << (at % 64), Ordering::Relaxed);
@@ -2014,24 +3078,29 @@ fn roughness(slope: f64, biome: f64, family: Family, drainage: u8) -> u8 {
     ((0.3 + 0.7 * steep) * biome * valley * family * 255.0 + 0.5) as u8
 }
 
-/// How far a texel is looked at from either side to find the walls of a channel, in texels: 10 is
-/// 2.5 km at 2048. A wall is the ground's rise at exactly this many texels from the channel, on
-/// both sides, along one of four axes (the two of the grid and its two diagonals), the greatest of
-/// the four lesser rises: not the greatest rise within the reach. The thermal pass before the
-/// classification keeps the slope under 0.2 on the old ground, which is 49 m a texel along an
-/// axis, so a wall of [`CANYON_WALLS`] along an axis is at least 3 texels away there and the
-/// diagonals' are farther, a wider cut than the first reach of 4 (#291 review: only the diagonals
-/// could ever qualify, and the canyon family was 0.04% of the land). The young ground's talus is
-/// the preset's (#383: up to 1.0, 245 m a texel at 2048, in `drama::Look::talus_milli`), so a
-/// wall can be nearer than that in a range, which the reach of 10 still sees.
-pub const WALL_REACH: usize = 10;
+/// How far a texel is looked at from either side to find the walls of a channel, in metres:
+/// 2.454 km, which was 10 texels of the old 320 km, 2048-texel map (#397). A wall is the ground's
+/// rise at exactly this distance from the channel, on both sides, along one of four axes (the two
+/// of the grid and its two diagonals), the greatest of the four lesser rises: not the greatest
+/// rise within the reach. In metres the same channel is looked at the same distance across the
+/// Planet, rather than a distance in texels that halves with the radius and resolution.
+pub const WALL_REACH_M: f64 = 2_454.369_019_289_480_5;
+
+/// The wall reach in texels on a map of `radius_voxels` and `size` (#397): [`WALL_REACH_M`]
+/// over the map's nominal texel chord, rounded, at least one.
+pub fn wall_reach(radius_voxels: i32, size: u32) -> usize {
+    let chord_m = f64::from(radius_voxels) / brick_store::VOXELS_PER_METRE
+        * std::f64::consts::FRAC_PI_2
+        / f64::from(size);
+    (WALL_REACH_M / chord_m).round().max(1.0) as usize
+}
 /// The drainage (16 x log2 of the texels) at which a texel is in a channel that a valley or a canyon
 /// can be: 96 is 64 texels and 112 is 128.
 const VALLEY_DRAINAGE: u8 = 96;
 const CANYON_DRAINAGE: u8 = 112;
-/// How far the ground rises on both sides of a channel at [`WALL_REACH`] texels: 60 m for a
-/// valley, 120 m for a canyon (twice a valley's: the owner's decision on #292, 2026-12-04; 250 m
-/// made the canyon family 0.30% of the land, 120 m makes it 0.78% and leaves the valleys 0.84%).
+/// How far the ground rises on both sides of a channel at the wall reach: 60 m for a valley,
+/// 120 m for a canyon (twice a valley's: the owner's decision on #292, 2026-12-04; 250 m made the
+/// canyon family 0.30% of the land, 120 m makes it 0.78% and leaves the valleys 0.84%).
 const VALLEY_WALLS: i32 = units(60.0);
 const CANYON_WALLS: i32 = units(120.0);
 
@@ -2041,14 +3110,21 @@ const CANYON_WALLS: i32 = units(120.0);
 /// other families are the landform model's, but for the model's own canyons and valleys that the
 /// eroded land does not bear out, which are what their height says: a range high up, a coast at the
 /// sea, plains between. Texels near a face's edge keep the model's family.
-fn reclassify(heights: &[i16], size: u32, index: usize, model: Family, drainage: u8) -> Family {
+fn reclassify(
+    heights: &[i16],
+    size: u32,
+    index: usize,
+    model: Family,
+    drainage: u8,
+    wall_reach: usize,
+) -> Family {
     let (_, i, j) = split(size, index);
     let (i, j, s) = (i as usize, j as usize, size as usize);
     let here = i32::from(heights[index]);
     let carved = matches!(model, Family::Canyon | Family::Valley);
-    if i >= WALL_REACH && j >= WALL_REACH && i + WALL_REACH < s && j + WALL_REACH < s {
+    if i >= wall_reach && j >= wall_reach && i + wall_reach < s && j + wall_reach < s {
         // The rise on both sides, along the axes and the diagonals: the greatest of the lesser.
-        let reach = WALL_REACH as isize;
+        let reach = wall_reach as isize;
         let at = |di: isize, dj: isize| {
             i32::from(heights[(index as isize + dj * s as isize + di) as usize])
         };
@@ -2104,6 +3180,64 @@ mod tests {
         MAP.get_or_init(|| WorldMap::with_radius(SEED, SIZE, TEST_RADIUS))
     }
 
+    /// The cells a thread keeps give what reading the texels gives, bit for bit: over walks
+    /// that stay in a few cells and jump away, over the faces' edges and corners, and with three
+    /// maps read in turn, which share the slots.
+    #[test]
+    fn a_kept_cell_of_corners_is_the_cell_read_from_the_texels() {
+        let small = WorldMap::with_radius(SEED + 1, 64, TEST_RADIUS);
+        let taller = Relief {
+            peak: Relief::DEFAULT.peak * 2,
+            trench: Relief::DEFAULT.trench,
+        };
+        let stretched = WorldMap::with_radius(SEED, 64, TEST_RADIUS).with_relief(taller);
+        let maps = [map(), &small, &stretched];
+        let plain = |map: &WorldMap, direction: [f64; 3]| {
+            let (face, x, y) = position(map.size, direction);
+            let (x, y) = (x - 0.5, y - 0.5);
+            let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
+            let (fx, fy) = (x - f64::from(i), y - f64::from(j));
+            WorldMap::blended(map.cell_corners_made(face, i, j), fx, fy)
+        };
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut unit = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let mut starts: Vec<[f64; 3]> = (0..600).map(|_| [unit(), unit(), unit()]).collect();
+        for x in [-1.0, 0.0, 1.0] {
+            for y in [-1.0, 0.0, 1.0] {
+                for z in [-1.0, 1.0] {
+                    starts.extend([[x, y, z], [z, x, y], [y, z, x]]);
+                }
+            }
+        }
+        for start in starts {
+            for step in 0..40 {
+                let near = start.map(|c| c + unit() * 0.02);
+                let direction = if step == 0 { start } else { near };
+                let map = maps[step % 7 % 3];
+                let (fields, blend) = map.fields_and_blend_on_map(direction);
+                let (want_fields, want_blend) = plain(map, direction);
+                let bits = |f: Fields, b: Blend| {
+                    let numbers = [f.elevation, f.rough, f.drainage, b.temperature, b.slope];
+                    (
+                        numbers.map(f64::to_bits),
+                        b.weights.map(f64::to_bits),
+                        b.biomes,
+                    )
+                };
+                assert_eq!(
+                    bits(fields, blend),
+                    bits(want_fields, want_blend),
+                    "at {direction:?}"
+                );
+            }
+        }
+    }
+
     fn all_texels(map: &WorldMap) -> impl Iterator<Item = (usize, u32, u32, Texel)> + '_ {
         (0..6).flat_map(move |face| {
             (0..map.size()).flat_map(move |j| {
@@ -2126,10 +3260,19 @@ mod tests {
                     let grain = map.grain_at(d);
                     assert!((grain.elevation - map.elevation_at(d)).abs() < 1e-6);
                     // Along the ground: the part of it along the vertical is the chord's against
-                    // the arc of a texel, a few thousandths of its length at the test radius.
-                    let up_part: f64 = (0..3).map(|k| grain.slope[k] * d[k]).sum();
+                    // the arc of a texel, a few thousandths to about 1.3% of its length at the
+                    // test radius where the four texel centres' tangent planes blend, and on flat
+                    // ground (a slope of 2%) the chord of a texel (a texel over the radius, about
+                    // 6e-4) and a tangent plane's tilt to the warped place are all that is left,
+                    // under 2e-3. The map is read at the warped place (#417), so the ground is
+                    // the warped direction's.
+                    let moved = map.warped_direction(d, 1.0, &mut WarpCache::default());
+                    let up_part: f64 = (0..3).map(|k| grain.slope[k] * moved[k]).sum();
                     let length = crate::distance(grain.slope);
-                    assert!(up_part.abs() <= 1e-2 * length + 1e-9, "{up_part} {length}");
+                    assert!(
+                        up_part.abs() <= 2e-2 * length + 2e-3 + 1e-9,
+                        "{up_part} {length}"
+                    );
                     // Across the border of the texel (a hair either side) it is the same.
                     for (di, dj) in [(0.5, 0.0), (0.0, 0.5)] {
                         let at = |eps: f64| {
@@ -2220,27 +3363,29 @@ mod tests {
     /// continents). Version 8's (#287: the 12 km column and
     /// 25 cm elevation units) were the hashes of the build before its stages were parallel (#264),
     /// until the column changed every height: the parallel build is the serial one's, bit for
-    /// bit, and these are what both make now. The last two are at the reference radius, where the
-    /// plates are the reference's 36 and 9 (the test radius has two), and a size that is not a
-    /// multiple of a piece's rows, so that pieces start inside a face.
-    const HASHES: [(u64, u32, i32, u64); 6] = [
-        (SEED, 64, TEST_RADIUS, 0x97f6_9b47_9114_c27d),
-        (SEED, 128, TEST_RADIUS, 0x3732_2c76_488c_e835),
-        (SEED, 256, TEST_RADIUS, 0xfa51_a459_2f50_9a77),
-        (7, 100, TEST_RADIUS, 0x0c36_1aa0_162b_83bc),
-        (SEED, 100, WORLD_RADIUS, 0x6fc3_55d0_73d7_7a50),
-        (7, 64, WORLD_RADIUS / 2, 0xdf37_ee02_9d26_3b0b),
+    /// bit, and these are what both make now. The last three are at #397's 100 km home radius, 50
+    /// and 200 km, where the radius scales the continents, relief and Climate bands; the first four
+    /// are the 40 km test Planet. A size that is not a multiple of a piece's rows is in the table so
+    /// that pieces start inside a face.
+    const HASHES: [(u64, u32, i32, u64); 7] = [
+        (SEED, 64, TEST_RADIUS, 0xa555_a04f_4272_b913),
+        (SEED, 128, TEST_RADIUS, 0x256f_0e97_3134_0716),
+        (SEED, 256, TEST_RADIUS, 0xd1d3_7c5d_76d2_3050),
+        (7, 100, TEST_RADIUS, 0xe182_1ab6_584e_8d26),
+        (SEED, 100, WORLD_RADIUS, 0xad18_ae49_86de_1b56),
+        (7, 64, WORLD_RADIUS / 2, 0x9d74_b461_28f9_937b),
+        (SEED, 64, 2 * WORLD_RADIUS, 0x8d07_807b_ad26_e51f),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are
-    /// set exactly where a river's start or a lake is within [`WET_REACH`] texels (inside a face).
+    /// set exactly where a river's start or a lake is within [`wet_reach`] texels (inside a face).
     #[test]
     fn the_wet_bits_are_the_same_at_1_4_and_all_threads_and_are_where_the_water_is() {
         let m = map();
-        let (river, alone) = derived_water(m.size, &m.texels, 1);
+        let (river, alone) = derived_water(m.size, m.radius, &|i| m.texel_at(i), 1);
         for threads in [4, machine::threads(), 3 * machine::threads()] {
             assert_eq!(
-                derived_water(m.size, &m.texels, threads),
+                derived_water(m.size, m.radius, &|i| m.texel_at(i), threads),
                 (river.clone(), alone.clone()),
                 "{threads} threads"
             );
@@ -2254,10 +3399,11 @@ mod tests {
         };
         let (mut set, mut clear) = (0, 0);
         for f in 0..6 {
-            for j in WET_REACH..n - WET_REACH {
-                for i in WET_REACH..n - WET_REACH {
-                    let near = (-WET_REACH..=WET_REACH)
-                        .any(|dj| (-WET_REACH..=WET_REACH).any(|di| wet(i + di, j + dj, f)));
+            let reach = wet_reach(map().radius(), map().size());
+            for j in reach..n - reach {
+                for i in reach..n - reach {
+                    let near = (-reach..=reach)
+                        .any(|dj| (-reach..=reach).any(|di| wet(i + di, j + dj, f)));
                     // A texel with water within reach in its face has the bit; one with none in
                     // its face may have it from the next face over.
                     if near {
@@ -2284,7 +3430,7 @@ mod tests {
                 for i in 0..m.size {
                     let t = m.texel(f, i, j);
                     let river = m.is_river(f, i, j);
-                    let start = t.drainage >= crate::rivers::THRESHOLD
+                    let start = t.drainage >= m.river_threshold()
                         && t.receiver != NO_RECEIVER
                         && !t.is_ocean();
                     assert!(!start || river, "{f} {i} {j} starts a river and is not one");
@@ -2485,16 +3631,90 @@ mod tests {
     #[test]
     fn the_map_is_the_same_at_1_4_and_all_threads_and_as_the_hashes_hold() {
         let all = machine::threads().max(8);
+        let mut report = String::new();
+        let mut failed = false;
         for (seed, size, radius, expected) in HASHES {
+            let mut alone = None;
             for threads in [1, 4, all] {
                 let (map, times) = WorldMap::with_threads(seed, size, radius, threads);
-                assert_eq!(
-                    map.content_hash(),
-                    expected,
-                    "seed {seed:#x}, {size} texels, radius {radius}, {threads} threads"
-                );
+                let actual = map.content_hash();
+                if let Some(want) = alone {
+                    assert_eq!(actual, want, "threads changed the map at {threads}");
+                }
+                alone = Some(actual);
                 assert_eq!(times.threads, threads);
             }
+            let actual = alone.expect("threads ran");
+            let mark = if actual == expected {
+                ""
+            } else {
+                " (mismatch)"
+            };
+            report += &format!("        (0x{seed:x}, {size}, {radius}, {actual:#018x}),{mark}\n");
+            failed |= expected != actual;
+        }
+        assert!(!failed, "map hashes:\n{report}");
+    }
+
+    /// The blocks give a rectangle of texels the extremes that reading every texel of it gives,
+    /// bit for bit: on a face, over its edges and corners, on the blocks' borders, and as wide as
+    /// a Guard brick's, which is over a whole face and beyond it.
+    #[test]
+    fn the_blocks_give_the_extremes_of_every_texel_of_a_rectangle() {
+        let map = map();
+        let n = map.size() as i32;
+        let block = blocks::BLOCK as i32;
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = |below: i32| {
+            state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+            ((state >> 33) % below as u64) as i32
+        };
+        for case in 0..1200 {
+            let face = next(6) as usize;
+            let mut span = || {
+                let (a, b) = match case % 5 {
+                    // Anywhere, the edges crossed or not.
+                    0 => (next(n + 40) - 20, next(n + 40) - 20),
+                    // Small, often across an edge or about a corner.
+                    1 => {
+                        let a = [-6, n - 6, next(n)][next(3) as usize] + next(8);
+                        (a, a + next(12))
+                    }
+                    // On the blocks' borders, and a texel to each side of them.
+                    2 => {
+                        let a = next(n / block) * block + next(3) - 1;
+                        let b = (next(n / block) + 1) * block + next(3) - 2;
+                        (a, b)
+                    }
+                    // The whole face and its rim.
+                    3 => (-next(4), n - 1 + next(4)),
+                    // Entirely beyond an edge.
+                    _ => {
+                        let a = [-9, n + 1][next(2) as usize];
+                        (a, a + next(5))
+                    }
+                };
+                (a.min(b), a.max(b))
+            };
+            let (i, j) = (span(), span());
+            let bits = |(low, high): ([f64; 3], [f64; 3])| [low, high].map(|e| e.map(f64::to_bits));
+            assert_eq!(
+                bits(map.fields_extremes(face, i, j)),
+                bits(map.fields_extremes_walked(face, i, j)),
+                "face {face}, {i:?} by {j:?}"
+            );
+        }
+    }
+
+    /// The blocks are the same whatever the threads that make them.
+    #[test]
+    fn the_blocks_are_the_same_at_1_4_and_all_threads() {
+        let map = map();
+        for threads in [1, 4, machine::threads().max(8)] {
+            let mut built = blocks::Blocks::build(map.size(), &|i| Some(map.texel_at(i)), threads)
+                .expect("every texel of a map is one");
+            built.mark_rivers(&map.river, &|i| map.texel_at(i), threads);
+            assert_eq!(&built, map.blocks(), "{threads} threads");
         }
     }
 
@@ -2709,7 +3929,9 @@ mod tests {
             let (want, _) = erosion::run(
                 &landform.elevation,
                 &landform.uplift,
+                &landform.hardness,
                 size,
+                TEST_RADIUS,
                 &weights,
                 1,
                 mode,
@@ -2723,7 +3945,9 @@ mod tests {
                     let (got, _) = erosion::run_with(
                         &landform.elevation,
                         &landform.uplift,
+                        &landform.hardness,
                         size,
+                        TEST_RADIUS,
                         &weights,
                         threads,
                         mode,
@@ -2763,17 +3987,17 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                reclassify(&heights, size, at, Family::Plains, CANYON_DRAINAGE),
+                reclassify(&heights, size, at, Family::Plains, CANYON_DRAINAGE, 10),
                 Family::Canyon,
                 "a channel {name}"
             );
             assert_eq!(
-                reclassify(&heights, size, at, Family::Plains, VALLEY_DRAINAGE),
+                reclassify(&heights, size, at, Family::Plains, VALLEY_DRAINAGE, 10),
                 Family::Valley,
                 "a channel {name}, with less drained"
             );
             assert_eq!(
-                reclassify(&heights, size, at, Family::Plains, 0),
+                reclassify(&heights, size, at, Family::Plains, 0, 10),
                 Family::Plains,
                 "a channel {name}, with nothing drained"
             );
@@ -2781,7 +4005,7 @@ mod tests {
         // Walls of 2 texels (98 m), at the steepest slope, are not a canyon.
         let shallow = channel(&|di, _| di.abs().min(2));
         assert_ne!(
-            reclassify(&shallow, size, at, Family::Plains, CANYON_DRAINAGE),
+            reclassify(&shallow, size, at, Family::Plains, CANYON_DRAINAGE, 10),
             Family::Canyon
         );
     }
@@ -2834,10 +4058,10 @@ mod tests {
                 std::cmp::Ordering::Equal => {}
             }
         }
-        // The belts raise 376 texels of this map above where the plates put them (coarse to fine,
-        // #291; amplify's 20 steps raised more): the bound is that less a quarter.
+        // The belts raise 278 texels of this map above where the plates put them on the
+        // 4096-texel wave 1 map (#417; 376 before): the bound is that less a quarter.
         assert!(
-            cut.len() > 1000 && raised.len() > 282,
+            cut.len() > 1000 && raised.len() > 200,
             "{} cut, {} raised",
             cut.len(),
             raised.len()
@@ -2965,7 +4189,7 @@ mod tests {
     fn the_climate_is_the_same_at_1_4_and_all_threads() {
         let heights: Vec<i16> = all_texels(map()).map(|(.., t)| t.elevation).collect();
         let sum = |threads: usize| {
-            let grid = climate::Grid::build(&heights, SIZE, TEST_RADIUS, threads);
+            let grid = climate::Grid::build(&|i| heights[i], SIZE, TEST_RADIUS, threads, 1.0);
             let (rows, cols) = grid.shape();
             // Every cell's moisture, bit for bit.
             (0..rows * cols)
@@ -3044,20 +4268,20 @@ mod tests {
     #[test]
     fn interpolated_elevation_is_the_texel_elevation_at_its_centre_and_between_at_an_edge() {
         let map = map();
+        let warp = map.warp();
         let (face, i, j) = (2, 100, 37);
         let here = map.texel(face, i, j).elevation_voxels();
-        assert!((map.elevation_at(centre(SIZE, face, i, j)) - here).abs() < 0.01);
+        // The map is read at the place the shared warp moves a direction to (#417): a place
+        // that the warp moves to the texel's centre reads that texel's elevation.
+        let centre_at = centre(SIZE, face, i, j);
+        let place = warp.inverse_direction(centre_at, 1.0);
+        assert!((map.elevation_at(place) - here).abs() < 0.01);
         // The point halfway between two texel centres, in the cube coordinates the texels
         // are evenly spaced in, is their mean.
-        let [n, u, v] = FACES[face].map(|axis| axis.map(f64::from));
-        let (a, b) = (
-            coordinate(SIZE, i) + 1.0 / f64::from(SIZE),
-            coordinate(SIZE, j),
-        );
-        let (a, b) = (warp(a), warp(b));
-        let cube: [f64; 3] = std::array::from_fn(|k| n[k] + a * u[k] + b * v[k]);
+        let cube = map.node_of(face, f64::from(i) + 0.5, f64::from(j));
         let mean = (here + map.texel(face, i + 1, j).elevation_voxels()) / 2.0;
-        assert!((map.elevation_at(cube) - mean).abs() < 0.01);
+        let place = warp.inverse_direction(cube, 1.0);
+        assert!((map.elevation_at(place) - mean).abs() < 0.01);
     }
 
     #[test]
@@ -3081,9 +4305,10 @@ mod tests {
                 for &a in &steps {
                     for &b in &steps {
                         let direction = at(a, b);
-                        if let Some(fields) = cell.fields_at(direction) {
+                        let mut cache = WarpCache::default();
+                        if let Some(fields) = cell.fields_at(map, direction, 1.0, &mut cache) {
                             inside += 1;
-                            assert_eq!(fields, map.fields_at(direction));
+                            assert_eq!(fields, map.fields_at_sized(direction, 1.0, &mut cache));
                             assert_eq!(
                                 fields.elevation.to_bits(),
                                 map.elevation_at(direction).to_bits()
@@ -3177,7 +4402,7 @@ mod tests {
         // Every land texel forced to the Range family at 100 m: no valley or plains land is
         // in the height band, so step 2 (no Biome) is used and the Spawn is still on land.
         let mut map = WorldMap::with_radius(SEED, 64, TEST_RADIUS);
-        for texel in &mut map.texels {
+        for texel in map.owned_texels_mut() {
             if texel.elevation >= SEA_LEVEL {
                 texel.family = Family::Range;
                 texel.elevation = units(100.0) as i16;
@@ -3189,7 +4414,7 @@ mod tests {
 
         // Every land texel at 500 m, above the height band: step 3 (no height band), on land.
         let mut map = WorldMap::with_radius(SEED, 64, TEST_RADIUS);
-        for texel in &mut map.texels {
+        for texel in map.owned_texels_mut() {
             if texel.elevation >= SEA_LEVEL {
                 texel.elevation = units(500.0) as i16;
             }
@@ -3200,7 +4425,7 @@ mod tests {
 
         // A map with no land at all: the highest ground (step 5).
         let mut map = WorldMap::with_radius(SEED, 64, TEST_RADIUS);
-        for texel in &mut map.texels {
+        for texel in map.owned_texels_mut() {
             texel.elevation = -units(100.0) as i16;
         }
         let map = install_spawn(map, 4);

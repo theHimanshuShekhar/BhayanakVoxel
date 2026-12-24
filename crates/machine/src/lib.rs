@@ -42,8 +42,8 @@ pub struct Profile {
     pub memory: u64,
     /// Video memory, in bytes: only what a flag or the environment says (`--video-memory-mib`) or
     /// [`Profile::LOW_END`]'s 4 GiB, since no adapter's figure is read yet (`wgpu` does not give
-    /// one: `docs/perf/resource-audit.md`). **Nothing sizes a budget from it yet.** `None` is not
-    /// known.
+    /// one: `docs/perf/resource-audit.md`). [`Profile::scene_budget`] and the clouds' budget use
+    /// it where it is known; `None` is not known.
     pub video_memory: Option<u64>,
     /// Whether the adapter has the ray queries that the hardware backend needs. Read by the
     /// renderer, which only ever turns it off here.
@@ -55,6 +55,25 @@ pub const MIB: u64 = 1 << 20;
 
 /// One gibibyte.
 pub const GIB: u64 = 1 << 30;
+
+/// The least scene budget, in bytes, a profile is given: 512 MiB, for the low-end reference
+/// (4 threads, 8 GB RAM, 4 GB VRAM, the compute tracer) and any machine at or below it (#438).
+pub const SCENE_FLOOR: u64 = 512 * MIB;
+/// The most scene budget, in bytes, a profile is given: 4 GiB, for the default profile and every
+/// bigger machine (#438; the owner's decision of 2026-12-16).
+pub const SCENE_CEILING: u64 = 4 * GIB;
+
+/// The least of a memory-mapped world map a profile lets stay resident before it is given back
+/// ([`Profile::map_pages_budget`]): enough for the ground round the camera, so that a very small
+/// machine does not fault the same pages in again and again.
+pub const MAP_PAGES_FLOOR: u64 = 128 * MIB;
+/// The most: a map of 4 GiB, more than twice today's, stays whole on a machine with 64 GiB free.
+pub const MAP_PAGES_CEILING: u64 = 4 * GIB;
+/// The share of a profile's free memory, up to the low-end reference's, that the mapped map's pages
+/// may take.
+const MAP_PAGES_SHARE: u64 = 16;
+/// The share of the free memory over the low-end reference's that they may take besides.
+const MAP_PAGES_SPARE_SHARE: u64 = 8;
 
 impl Profile {
     /// The low-end machine that the game is sized to run on (the owner's, #264): a GTX 1650 or
@@ -88,6 +107,57 @@ impl Profile {
     /// end's own start-up limit (#247).
     pub fn is_low_end(&self) -> bool {
         self.threads <= Self::LOW_END.threads
+    }
+
+    /// The scene's memory budget in bytes: the bytes the scene's GPU buffers may hold in use
+    /// (`scene_used_peak_mib`), before the device's own limits cap it (#438). The low end gets
+    /// [`SCENE_FLOOR`] (512 MiB) and the default profile [`SCENE_CEILING`] (4 GiB): the floor is
+    /// enough for the low-end reference's measured 216 MiB plus room for plants, and its 4 GB of
+    /// VRAM cannot hold a bigger scene beside its other buffers; the ceiling is what the 4090's
+    /// 24 GB VRAM and the RAM model allow while the visual scope comes first.
+    ///
+    /// Where the profile knows the card's video memory, the budget is also held to the scene
+    /// that card can carry, by the hardware research's arithmetic (section 11): the card's VRAM
+    /// less the Windows/driver share (512 MiB on a 4 GB card, 1 GiB on a bigger one) and the other
+    /// buffers (about 1.1 GiB on the compute path and 1.9 GiB on the hardware path), half of what
+    /// is left being the scene in use when the allocator reserves about twice that. It is held
+    /// between [`SCENE_FLOOR`] and [`SCENE_CEILING`]. The low end's own budget stays the floor;
+    /// the adapter's VRAM is not read yet (follow-up 4), so a default profile gets this cap only
+    /// when a flag or the environment gives its video memory.
+    pub fn scene_budget(&self) -> u64 {
+        let tier = if self.is_low_end() {
+            SCENE_FLOOR
+        } else {
+            SCENE_CEILING
+        };
+        let Some(vram) = self.video_memory else {
+            return tier;
+        };
+        // The Windows and driver share of the card, from the research's 4 GB and bigger cards.
+        let driver = if vram <= 4 * GIB { 512 * MIB } else { GIB };
+        // The measured non-scene memory of the two paths (about 1.1 GiB compute, 1.9 GiB hardware).
+        let non_scene = if self.ray_queries {
+            1900 * MIB
+        } else {
+            1100 * MIB
+        };
+        let available = vram.saturating_sub(driver).saturating_sub(non_scene);
+        let by_vram = available / 2;
+        tier.min(by_vram.max(SCENE_FLOOR))
+    }
+
+    /// How many bytes of a memory-mapped world map may stay resident before the pages are given
+    /// back to the operating system (#417): a sixteenth of the free memory up to the low-end
+    /// reference's and an eighth of what is over it, between [`MAP_PAGES_FLOOR`] (128 MiB) and
+    /// [`MAP_PAGES_CEILING`] (4 GiB). The low-end reference (5 GiB free) keeps 320 MiB; a machine
+    /// with 15 GiB free or more keeps the whole of a 1.5 GiB map and never gives any of it back:
+    /// what is given back is faulted in again a page at a time by every thread that reads it, which
+    /// is dear on Windows.
+    pub fn map_pages_budget(&self) -> u64 {
+        let tight = self.memory.min(Profile::LOW_END.memory);
+        let spare = self.memory - tight;
+        (tight / MAP_PAGES_SHARE + spare / MAP_PAGES_SPARE_SHARE)
+            .clamp(MAP_PAGES_FLOOR, MAP_PAGES_CEILING)
     }
 
     /// This profile in one line, for the log and the benchmark's notes.
@@ -635,9 +705,33 @@ pub fn set_worker_start(start: fn()) {
     let _ = WORKER_START.set(start);
 }
 
-/// What [`set_worker_start`] set, to be passed as the `start` of [`par_pieces_with`].
+/// What [`set_worker_start`] set, to be passed as the `start` of [`par_pieces_with`]; `None` while
+/// something is [`loading`].
 pub fn worker_start() -> Option<fn()> {
+    if LOADS.load(Ordering::Relaxed) > 0 {
+        return None;
+    }
     WORKER_START.get().copied()
+}
+
+/// How many [`Loading`]s there are.
+static LOADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Until it is dropped, [`worker_start`] gives nothing: the threads keep their ordinary priority.
+#[must_use]
+pub struct Loading(());
+
+/// Says that a load has begun, for which the player waits: there is no frame to keep out of the way
+/// of, so its threads are not to run below everything else on the machine (#417).
+pub fn loading() -> Loading {
+    LOADS.fetch_add(1, Ordering::Relaxed);
+    Loading(())
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        LOADS.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// `f` of each piece number in `0..pieces`, on up to `threads` threads, in piece order. The

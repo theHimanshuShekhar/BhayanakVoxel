@@ -96,6 +96,7 @@ fn render_view_with_gi(backend: RtBackend) -> Image {
     let mut offscreen = on(backend, Resolution::native(WIDTH, HEIGHT), &planet_patch());
     offscreen.set_ground_level(GROUND_LEVEL);
     offscreen.set_flat_ambient(false);
+    offscreen.set_gi_reach(render::GiReach::FLOOR);
     let mut image = offscreen.render(&camera);
     for _ in 1..40 {
         image = offscreen.render(&camera);

@@ -121,6 +121,10 @@ struct Node {
     /// it (the margin or the lead, see [`Reach`]), until it is [`crate::lod::HYSTERESIS`] out of
     /// reach again. Always false with no reach.
     margin: bool,
+    /// For a split node: whether its children are not resident in the store (a hole, see
+    /// [`Selection::holes`]). Kept up to date with the node and with residency: the count of
+    /// holes at a publish is then [`Selection::holes`], not a pass over the nodes.
+    hole: bool,
     /// The stamp of the entry that watches it for a change of state (see
     /// [`Selection::queue_node`]), or 0 for none: an entry with another stamp is stale.
     stamp: u64,
@@ -784,6 +788,8 @@ pub struct Selection {
     stamps: u64,
     /// Bricks drawn at each level.
     drawn: [usize; LEVELS],
+    /// Split nodes whose children are not resident in the store (see [`Selection::holes`]).
+    holes_count: usize,
     /// Bricks that are drawn whole although they are nearer than their level is used from, since
     /// there is nothing under them to be split into. Those that are not any more are dropped
     /// from it when it is looked at.
@@ -904,6 +910,7 @@ impl Selection {
             park_mark: 0,
             stamps: 0,
             drawn: [0; LEVELS],
+            holes_count: 0,
             stuck: HashSet::default(),
             bound: [None; LEVELS],
             bound_at: None,
@@ -963,7 +970,7 @@ impl Selection {
                                 selection.want(key);
                             }
                             Plan::Split(children) => {
-                                selection.mark_split(key, distance);
+                                selection.mark_split(store, key, distance);
                                 next.extend(children.into_iter().map(|(c, p)| ((key.0 - 1, c), p)));
                             }
                         }
@@ -1037,6 +1044,14 @@ impl Selection {
         level
             .saturating_sub(want)
             .min(crate::scene::MAX_TOO_COARSE as usize) as u32
+    }
+
+    /// Whether the brick at `coord` of `level` is held whole, drawn or air (an air brick is
+    /// not drawn, but it stands in for what is under it all the same).
+    pub fn is_whole(&self, level: usize, coord: BrickCoord) -> bool {
+        self.nodes
+            .get(&(level, coord))
+            .is_some_and(|n| n.state == State::Whole)
     }
 
     /// Whether the brick at `coord` of `level` is split into the bricks under it, which are then
@@ -1422,11 +1437,68 @@ impl Selection {
     /// when they arrive, and eviction leaves what the scene has split), so this is the check of
     /// that, and is zero.
     ///
+    /// This is **incremental**: split nodes carry whether their children are resident in `hole`
+    /// (from [`Selection::mark_split`]), and arrivals and evictions note the parents whose
+    /// residency changed ([`Selection::arrived`], [`Selection::sync_evictions`]), so a publish
+    /// reads the count at once and needs no pass over the nodes. [`Selection::look_for_holes`] is
+    /// the full look it agrees with, kept for `--hole-every` diagnostics and tests.
+    pub fn holes(&self) -> usize {
+        self.holes_count
+    }
+
+    /// Notes that the children of `(level, coord)` are resident again (or that the node is no
+    /// longer split): updates [`Selection::holes`] for that brick.
+    pub fn update_hole(&mut self, store: &BrickStore, key: Key) {
+        if self
+            .nodes
+            .get(&key)
+            .is_some_and(|node| node.state == State::Split)
+        {
+            let hole = !store.children_resident(key.0, key.1);
+            self.set_hole(key, hole);
+        }
+    }
+
+    /// Sets whether the split node `key` is a hole, keeping [`Selection::holes`].
+    fn set_hole(&mut self, key: Key, hole: bool) {
+        if let Some(node) = self.nodes.get_mut(&key)
+            && node.state == State::Split
+            && node.hole != hole
+        {
+            node.hole = hole;
+            if hole {
+                self.holes_count += 1;
+            } else {
+                self.holes_count -= 1;
+            }
+        }
+    }
+
+    /// Notes that eviction took the bricks under `(level, coord)` from the store: if the selection
+    /// splits that brick, it is a hole now (until its children are resident again, via
+    /// [`Selection::arrived`]). Private: the store's [`BrickStore::take_evicted`] is drained
+    /// through [`Selection::sync_evictions`] (and [`crate::Scene::sync_evictions`]).
+    fn children_evicted(&mut self, store: &BrickStore, level: usize, coord: BrickCoord) {
+        self.update_hole(store, (level, coord));
+    }
+
+    /// Applies the units that eviction has taken from `store` since they were last drained
+    /// ([`BrickStore::take_evicted`]), updating the hole count for each split node. A unit that
+    /// became resident again before the drain is not a hole: [`Selection::update_hole`] asks the
+    /// store, not the event.
+    pub fn sync_evictions(&mut self, store: &BrickStore, evicted: &[(usize, BrickCoord)]) {
+        for &(level, coord) in evicted {
+            self.children_evicted(store, level, coord);
+        }
+    }
+
+    /// The full look for holes: every split node is checked against `store`. It agrees with
+    /// [`Selection::holes`] (the incremental count); it is the oracle, not what a publish calls.
     /// The look is shared among threads that run at the lowest priority (see
     /// [`set_worker_start`]): a pass over every node was 90 ms of the scene thread on the 4090,
     /// with the store's read lock held, and a flight at 2 m had 17 to 30 frames of misses under the
     /// camera in the second that it came in (#168). The count is the same whatever the threads.
-    pub fn holes(&self, store: &BrickStore) -> usize {
+    pub fn look_for_holes(&self, store: &BrickStore) -> usize {
         let threads = if self.nodes.len() < PARALLEL_FROM {
             1
         } else {
@@ -1435,10 +1507,10 @@ impl Selection {
         self.holes_by(store, threads)
     }
 
-    /// [`Selection::holes`] shared among `threads` (one: here and now): the split nodes are listed
-    /// in one pass of the table, and their children looked for in pieces of [`LOOK_PIECE`] (it was
-    /// every thread walking the whole table to take every `threads`th node of it, so that more
-    /// threads were no faster).
+    /// [`Selection::look_for_holes`] shared among `threads` (one: here and now): the split nodes
+    /// are listed in one pass of the table, and their children looked for in pieces of
+    /// [`LOOK_PIECE`] (it was every thread walking the whole table to take every `threads`th node
+    /// of it, so that more threads were no faster).
     fn holes_by(&self, store: &BrickStore, threads: usize) -> usize {
         let hole = |&(level, coord): &Key| !store.children_resident(level, coord);
         let mut split = self
@@ -2049,6 +2121,9 @@ impl Selection {
         let mut diff = Diff::default();
         let mut beside = Vec::new();
         for key in parents {
+            // The store has marked the children resident: a split brick that was a hole is not
+            // one now, and a brick that splits from here is made with its children in.
+            self.update_hole(store, key);
             if self.waiting.remove(&key) {
                 self.recounted.push(key);
                 // It was whole as a new brick that the rule splits is, so it is split as one is.
@@ -2096,8 +2171,13 @@ impl Selection {
         diff.remove(key);
     }
 
-    /// Makes `key` a node that is split.
-    fn mark_split(&mut self, key: Key, distance: f64) {
+    /// Makes `key` a node that is split. A split node is made only when its children are resident
+    /// ([`decide`] checks, and its callers only split a `Plan::Split`), so it is not a hole.
+    fn mark_split(&mut self, store: &BrickStore, key: Key, distance: f64) {
+        debug_assert!(
+            store.children_resident(key.0, key.1),
+            "a split brick's children are resident"
+        );
         if self.waiting.remove(&key) {
             self.recounted.push(key);
         }
@@ -2107,6 +2187,7 @@ impl Selection {
                 state: State::Split,
                 draws: false,
                 margin: false,
+                hole: false,
                 stamp: 0,
             },
         );
@@ -2122,7 +2203,7 @@ impl Selection {
         children: Vec<(BrickCoord, Probe)>,
         diff: &mut Diff,
     ) {
-        self.mark_split(key, distance);
+        self.mark_split(store, key, distance);
         for (child, p) in children {
             self.build(store, (key.0 - 1, child), p, diff);
         }
@@ -2137,12 +2218,20 @@ impl Selection {
         p: Probe,
         diff: &mut Diff,
     ) {
+        if self
+            .nodes
+            .get(&key)
+            .is_some_and(|node| node.state == State::Split && node.hole)
+        {
+            self.holes_count -= 1;
+        }
         self.nodes.insert(
             key,
             Node {
                 state: State::Whole,
                 draws: p.draws,
                 margin: false,
+                hole: false,
                 stamp: 0,
             },
         );
@@ -2230,6 +2319,9 @@ impl Selection {
                     self.undraw(level - 1, key, diff);
                 }
                 if node.state == State::Split {
+                    if node.hole {
+                        self.holes_count -= 1;
+                    }
                     self.remove_under(key, diff);
                 }
             }
@@ -2295,6 +2387,13 @@ impl Selection {
                 if p.present {
                     self.make_whole(store, key, distance, p, diff);
                 } else {
+                    if self
+                        .nodes
+                        .get(&key)
+                        .is_some_and(|node| node.state == State::Split && node.hole)
+                    {
+                        self.holes_count -= 1;
+                    }
                     self.nodes.remove(&key);
                     self.forget(key);
                 }
@@ -2533,6 +2632,9 @@ impl Selection {
             Some(_) if !p.present => {
                 let node = self.nodes.remove(&key).expect("it was just found");
                 self.forget(key);
+                if node.state == State::Split && node.hole {
+                    self.holes_count -= 1;
+                }
                 if node.draws {
                     self.undraw(level, key, diff);
                 }
@@ -2597,6 +2699,7 @@ mod tests {
                 },
                 draws: true,
                 margin: n % 7 == 0,
+                hole: false,
                 stamp: u64::from(n as u32 % 5 + 1),
             };
             nodes.insert(key, node);
@@ -4947,19 +5050,86 @@ mod tests {
         use planet_gen::world_map::{NO_LAKE, NO_RECEIVER, WorldMap};
         let planet = Planet::new(WorldMap::for_tests(0xB4A7_A9AC)).with_water_reach(metres);
         let map = planet.map();
-        let texel = (0..6)
-            .flat_map(|f| {
-                (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
-            })
-            .find(|&(f, i, j)| {
-                let t = map.texel(f, i, j);
-                match water {
-                    Water::Lake => t.lake != NO_LAKE && t.elevation >= 0,
-                    Water::River => t.drainage >= 112 && t.receiver != NO_RECEIVER,
-                }
-            })
-            .expect("the test map has the water");
+        // The lake: the first texel with one. The river: the one that drains the most among the
+        // land texels (not on a face's edge, whose neighbours are on another face), the widest
+        // water on the test map, so that the choice does not hang on which thin channel the
+        // erosion happened to cut first.
+        let size = map.size();
+        let all = |f: usize| (0..size).flat_map(move |j| (0..size).map(move |i| (f, i, j)));
+        let texel = match water {
+            Water::Lake => (0..6)
+                .flat_map(all)
+                .find(|&(f, i, j)| {
+                    let t = map.texel(f, i, j);
+                    t.lake != NO_LAKE && t.elevation >= 0
+                })
+                .expect("the test map has the water"),
+            Water::River => (0..6)
+                .flat_map(all)
+                .filter(|&(f, i, j)| {
+                    let t = map.texel(f, i, j);
+                    let inner = |c: u32| (8..size - 8).contains(&c);
+                    inner(i)
+                        && inner(j)
+                        && t.drainage >= 112
+                        && t.receiver != NO_RECEIVER
+                        && t.elevation >= 0
+                })
+                .max_by_key(|&(f, i, j)| {
+                    (map.texel(f, i, j).drainage, std::cmp::Reverse((f, j, i)))
+                })
+                .expect("the test map has the water"),
+        };
         let d = map.texel_direction(texel.0, texel.1, texel.2);
+        // The shared map warp (#417) moves the ground up to 403 m from where the texel is: a
+        // direction near `d`, in steps of 20 m, whose warped place has the water.
+        let wet = |dir: [f64; 3]| {
+            let t = map.warped_texel(dir);
+            match water {
+                Water::Lake => t.lake != NO_LAKE && t.elevation >= 0,
+                Water::River => t.drainage >= 112 && t.receiver != NO_RECEIVER,
+            }
+        };
+        let d = {
+            let helper = if d[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let cross = |a: [f64; 3], b: [f64; 3]| {
+                [
+                    a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0],
+                ]
+            };
+            let norm = |v: [f64; 3]| {
+                let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                v.map(|c| c / n)
+            };
+            let ahead = norm(cross(d, helper));
+            let aside = cross(d, ahead);
+            let step = 20.0 * brick_store::VOXELS_PER_METRE / planet.sea_radius();
+            // The lowest ground of the direction that the warp puts in this texel: the channel's.
+            let mut found: Option<(f64, [f64; 3])> = None;
+            for i in -30i32..=30 {
+                for j in -30i32..=30 {
+                    let dir = norm(std::array::from_fn(|a| {
+                        d[a] + (ahead[a] * f64::from(i) + aside[a] * f64::from(j)) * step
+                    }));
+                    if map.warped_locate(dir) != texel || !wet(dir) {
+                        continue;
+                    }
+                    let ground = planet.ground_height(dir);
+                    if found.is_none_or(|(low, _)| ground < low) {
+                        found = Some((ground, dir));
+                    }
+                }
+            }
+            found
+                .expect("the warped map has the water near its texel")
+                .1
+        };
         let radius = planet.sea_radius() + planet.ground_height(d) + 40.0;
         let camera = d.map(|c| c * radius);
         let mut store = BrickStore::new();
@@ -5406,7 +5576,8 @@ mod tests {
         let mut store = streamed(64, 4, 2);
         let mut selection = select(&store, camera, D0);
         load_everything(&mut store, &mut selection);
-        assert_eq!(selection.holes(&store), 0);
+        assert_eq!(selection.holes(), 0);
+        assert_eq!(selection.look_for_holes(&store), 0);
         assert_eq!(selection.soft_misses_by_level(), [0; LEVELS]);
         let (level, coord) = selection
             .nodes
@@ -5417,10 +5588,99 @@ mod tests {
         // Eviction does this only to what is not drawn split: a store that did it anyway is what the
         // count is there to find.
         assert!(store.evict_children(level, coord, |_, _| false).is_some());
-        assert_eq!(selection.holes(&store), 1);
-        // The look shared among threads counts what one does, whatever the threads.
+        assert_eq!(selection.look_for_holes(&store), 1);
+        // The store lists what eviction took; draining it into the selection is what a publish
+        // does, and the incremental count matches the full look.
+        assert_eq!(selection.holes(), 0);
+        let evicted = store.take_evicted();
+        assert_eq!(evicted, [(level, coord)]);
+        assert!(store.take_evicted().is_empty(), "take_evicted drains");
+        selection.sync_evictions(&store, &evicted);
+        assert_eq!(selection.holes(), 1);
+        // And the full look shared among threads counts what one does, whatever the threads.
         for threads in [1, 2, 3, 4, 7] {
             assert_eq!(selection.holes_by(&store, threads), 1, "{threads} threads");
+        }
+    }
+    #[test]
+    fn the_incremental_hole_count_is_the_full_look_over_a_random_streaming_run() {
+        for s0 in 1..=12u64 {
+            let mut seed: u64 = 0x9E37_79B9_7F4A_7C15 ^ (s0 * 0x1234_5678_9ABC);
+            let mut rnd = move |n: u64| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed % n.max(1)
+            };
+            let mut store = streamed(64, 5, 3);
+            let mut camera = [0.5, 20.0, 0.5];
+            let mut selection = select(&store, camera, D0);
+            let mut pending = Vec::new();
+            let mut holes_seen = 0usize;
+            let mut evictions = 0usize;
+            for step in 0..4000 {
+                match rnd(10) {
+                    0..=3 => {
+                        for a in [0, 2] {
+                            camera[a] = (camera[a] + rnd(81) as f64 - 40.0).clamp(-500.0, 500.0);
+                        }
+                        camera[1] = 2.0 + rnd(200) as f64;
+                        selection.update(&store, camera);
+                    }
+                    4..=5 => {
+                        arrive_nearest(
+                            &mut store,
+                            &mut selection,
+                            &mut pending,
+                            camera,
+                            rnd(64) as usize,
+                        );
+                    }
+                    6..=7 => {
+                        let careless = rnd(4) == 0;
+                        let pass = store.begin_eviction_pass();
+                        let mut out = Vec::new();
+                        let sel = &selection;
+                        let pend = pending.clone();
+                        for part in 0..BrickStore::EVICTION_PARTS {
+                            store.eviction_candidates(
+                                part,
+                                pass,
+                                |l, c| !careless && (sel.splits(l, c) || pend.contains(&(l, c))),
+                                |_, _| 0,
+                                &mut out,
+                            );
+                        }
+                        out.sort_unstable_by_key(|c| c.order());
+                        let take = rnd(out.len() as u64 + 1) as usize;
+                        let mut taken = Vec::new();
+                        for c in out.into_iter().take(take) {
+                            let wanted = |l: usize, k: BrickCoord| {
+                                !careless && (selection.splits(l, k) || pending.contains(&(l, k)))
+                            };
+                            if store.evict_children(c.level, c.coord, wanted).is_some() {
+                                taken.push(c.unit());
+                            }
+                        }
+                        evictions += taken.len();
+                        let evicted = store.take_evicted();
+                        selection.sync_evictions(&store, &evicted);
+                    }
+                    8 => {
+                        let d0 = [16.0, 24.0, 32.0, 48.0][rnd(4) as usize];
+                        selection.set_bands(Bands::with_d0(d0));
+                        selection.relook_some(&store, 1 + rnd(400) as usize, 1 + rnd(400) as usize);
+                    }
+                    _ => {
+                        selection.relook_some(&store, 1 + rnd(400) as usize, 1 + rnd(400) as usize);
+                    }
+                }
+                let full = selection.look_for_holes(&store);
+                holes_seen = holes_seen.max(full);
+                assert_eq!(selection.holes(), full, "seed {s0}, step {step}");
+            }
+            eprintln!("seed {s0}: most holes at once {holes_seen}, units evicted {evictions}");
+            assert!(holes_seen > 0, "seed {s0}: the run made no hole");
         }
     }
 }

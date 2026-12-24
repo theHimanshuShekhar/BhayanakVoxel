@@ -8,8 +8,10 @@
 //      image (black for a miss); byte 3 is the face that was hit: 0 for a miss, else
 //      1 + 2 * axis + (1 if the normal points along the positive direction);
 //   gbuffer, z: the water entry of the brick the hit is in (`Hit.water`, NO_WATER for none and for a
-//      miss), for the lit image's water (#368); w is the levels too coarse the hit's brick was
-//      drawn (`Hit.too_coarse`, #432: zero if none, for the fill veil);
+//      miss), for the lit image's water (#368); w is the hit's level in bits 0 to 7 (`Hit.level`,
+//      0 for a miss), which the smooth normals read their window at (#433), and the levels too
+//      coarse the hit's brick was drawn in bits 8 to 10 (`Hit.too_coarse`, #432: zero if none, for
+//      the fill veil).
 //   surface: the hit's absolute Voxel (three i32s, as bits), then its Material; zeros for a miss.
 // A debug view is drawn here, in the one kernel that has the hit: the view's colours, already
 // encoded, which the passes after it copy as they are.
@@ -49,7 +51,7 @@ fn primary(@builtin(global_invocation_id) id: vec3<u32>) {
         colour = surface_albedo(hit, false);
     }
     let packed = pack4x8unorm(vec4<f32>(encode(colour), f32(face_code(hit)) / 255.0));
-    textureStore(gbuffer, id.xy, vec4<u32>(bitcast<u32>(select(-1.0, hit.t, hit.hit)), packed, select(NO_WATER, hit.water, hit.hit), select(0u, hit.too_coarse, hit.hit)));
+    textureStore(gbuffer, id.xy, vec4<u32>(bitcast<u32>(select(-1.0, hit.t, hit.hit)), packed, select(NO_WATER, hit.water, hit.hit), select(0u, hit.level | (hit.too_coarse << 8u), hit.hit)));
     var voxel = vec4<u32>(0u);
     if hit.hit {
         voxel = vec4<u32>(bitcast<vec3<u32>>(hit.voxel), hit.material);

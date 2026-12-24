@@ -19,8 +19,8 @@ Planets, Debris and Fluids. What is planned, Milestone by Milestone, is in
 [`docs/spec.md`](docs/spec.md).
 
 The experience it aims for is PlanetSmith's (Incandescent Games): a seamless camera from the whole
-Planet in space down to the ground, with infinite draw distance. The look stays our own, hazy, soft
-and pastel ([`INSPIRATION.md`](INSPIRATION.md)).
+Planet in space down to the ground, with infinite draw distance. The look is our own:
+crisp and clear, with warm golden hours and violet nights ([`docs/look.md`](docs/look.md)).
 
 ## What works today
 
@@ -190,6 +190,7 @@ Windows client. The jobs that gate merges, and how Rust and the runner images ar
 | Doc | What is in it |
 | --- | --- |
 | [`docs/spec.md`](docs/spec.md) | The Vertical-slice spec: the design, the Milestones and the playtest checklists |
+| [`docs/look.md`](docs/look.md) | The look spec: light, air, exposure, colour, night and close-up quality |
 | [`CONTEXT.md`](CONTEXT.md) | The project's vocabulary |
 | [`docs/adr/`](docs/adr/) | The architecture decisions |
 | [`docs/measurements.md`](docs/measurements.md) | The measured numbers behind the decisions |

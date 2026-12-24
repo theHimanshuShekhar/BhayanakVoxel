@@ -3,9 +3,10 @@
 //! is worked out from. A per-cell record holds the temperature, moisture, elevation, Landform
 //! family, Biome, the moisture arriving on the band wind before rain-out and the uplift.
 //!
-//! **The grid is one fixed 2 km extent on every machine**, so every client sees the same sky
-//! (`docs/clouds.md`): 256 cells a face on the 320 km Planet (393 216 cells, 3.0 MiB), and 32 a
-//! face on the 40 km test Planet (the same physical cells). The floor and ceiling of the machine
+//! **The grid is one fixed power-of-two cell count for a Planet's radius on every machine,** with
+//! each cell at most 2 km, so every client sees the same sky (`docs/clouds.md`): 128 cells a face at
+//! the 100 km home radius (98 304 cells, 768 KiB, 1.23 km cells), 256 at 320 km (393 216 cells,
+//! 3.0 MiB), and 32 a face on the 40 km test Planet (the same physical cells). The floor and ceiling of the machine
 //! are the weather maps' resolution and refresh rate ([`crate::weather::WeatherPlan`]), which do
 //! not change the values at a place and time.
 //!
@@ -21,7 +22,7 @@ use super::climate::Grid as WindGrid;
 use super::{ELEVATION_UNITS_PER_METRE, Family, PIECE, Texel, centre, join, locate, split};
 use crate::biomes::{self, BiomeId};
 
-/// One cell of the Climate grid. Eight bytes, stored packed in the world map's cache.
+/// One cell of the Climate grid. Eight bytes, packed for the grid's content hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ClimateCell {
     /// Temperature in the Biome table's byte ([`crate::biomes::temperature_celsius`]).
@@ -89,17 +90,17 @@ impl ClimateCell {
     }
 }
 
-/// The Climate grid's fixed 2 km extent for a Planet's radius.
+/// The Climate grid's fixed extent for a Planet's radius (each cell at most 2 km).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClimateGridPlan {
     cells_per_face: u32,
 }
 
 impl ClimateGridPlan {
-    /// The Climate grid's cell size on every machine: 2 km.
+    /// The Climate grid's largest cell size: 2 km (the cell count is one power of two).
     pub const CELL_METRES: f64 = 2_000.0;
 
-    /// The fixed 2 km grid for a Planet of `radius_voxels`.
+    /// The fixed grid for a Planet of `radius_voxels` (each cell at most [`Self::CELL_METRES`]).
     pub fn for_radius(radius_voxels: i32) -> Self {
         Self::for_cell_metres(radius_voxels, Self::CELL_METRES)
     }
@@ -143,7 +144,7 @@ impl ClimateGridPlan {
     }
 }
 
-/// The baked 2 km Climate grid: six cube faces of `size` × `size` cells, `i` fastest.
+/// The baked Climate grid: six cube faces of `size` × `size` cells, `i` fastest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClimateGrid {
     size: u32,
@@ -210,7 +211,7 @@ impl ClimateGrid {
     /// Bakes the grid from the world map's `texels` and the Climate wind grid, in fixed pieces
     /// with [`par_fill`], so the same at any thread count. A cell averages the texels it covers.
     pub(crate) fn bake(
-        texels: &[Texel],
+        texels: &(dyn Fn(usize) -> Texel + Sync),
         map_size: u32,
         wind: &WindGrid,
         plan: ClimateGridPlan,
@@ -233,7 +234,7 @@ impl ClimateGrid {
                     let tj = j * scale + sy * scale / samples;
                     for sx in 0..samples {
                         let ti = i * scale + sx * scale / samples;
-                        avg.add(texels[join(map_size, face, ti, tj)]);
+                        avg.add(texels(join(map_size, face, ti, tj)));
                     }
                 }
             } else {
@@ -248,7 +249,7 @@ impl ClimateGrid {
                             - 1.0;
                         let direction = direction_at_raw(face, raw_a, raw_b);
                         let (tf, ti, tj) = locate(map_size, direction);
-                        avg.add(texels[join(map_size, tf, ti, tj)]);
+                        avg.add(texels(join(map_size, tf, ti, tj)));
                     }
                 }
             }
@@ -410,9 +411,15 @@ mod tests {
             texels[join(map_size, 0, k as u32 % 2, k as u32 / 2)] = t;
         }
         let heights: Vec<i16> = texels.iter().map(|t| t.elevation).collect();
-        let wind = Grid::build(&heights, map_size, TEST_RADIUS, 1);
+        let wind = Grid::build(
+            &|i| heights[i],
+            map_size,
+            TEST_RADIUS,
+            1,
+            crate::world_map::scaling::Scaling::of(TEST_RADIUS).climate,
+        );
         let grid = ClimateGrid::bake(
-            &texels,
+            &|i| texels[i],
             map_size,
             &wind,
             ClimateGridPlan::with_cells_per_face(1),

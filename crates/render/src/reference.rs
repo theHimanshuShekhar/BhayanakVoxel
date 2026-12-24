@@ -94,6 +94,9 @@ pub struct Hit {
     /// How many levels too coarse the brick the hit is in was drawn (`Hit.too_coarse` in
     /// `trace.wgsl`; #432): zero unless it is a soft miss, at most 7.
     pub too_coarse: u32,
+    /// The level of the walk that found the hit (`Hit.level` in `trace.wgsl`: 0 for level 0's
+    /// Voxels, and for a miss). The smooth normal reads the window at this level (#433).
+    pub level: u32,
 }
 
 /// Brick entries are walked with at most this many steps: a ray crosses at most 3 * 8 - 2.
@@ -159,6 +162,7 @@ fn voxel_at(ray: &Ray, w: &Walk, t: f32) -> [i32; 3] {
     std::array::from_fn(|a| ray.cell[a].wrapping_add((ray.origin[a] + w.d[a] * t).floor() as i32))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hit_at(
     ray: &Ray,
     t: f32,
@@ -166,6 +170,7 @@ fn hit_at(
     voxel: [i32; 3],
     material: u32,
     too_coarse: u32,
+    level: u32,
 ) -> Hit {
     Hit {
         t,
@@ -175,6 +180,7 @@ fn hit_at(
         material: material as u16,
         water: None,
         too_coarse,
+        level,
     }
 }
 
@@ -200,7 +206,7 @@ fn hit_level_voxel(
         n if n > 0 => high[a],
         _ => at[a],
     });
-    hit_at(ray, t, normal, inner, material, too_coarse)
+    hit_at(ray, t, normal, inner, material, too_coarse, level)
 }
 
 fn clamp3(v: [i32; 3], lo: [i32; 3], hi: [i32; 3]) -> [i32; 3] {

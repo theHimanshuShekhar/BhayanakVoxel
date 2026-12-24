@@ -10,15 +10,15 @@ use brick_store::{BrickCoord, BrickStore, Material, VoxelCoord};
 use common::{PRIMARY, check_golden};
 use planet_gen::generate_region;
 use render::daylight::{DaySky, Daylight, LocalFrame, hero_time_of_day};
-use render::{Camera, Offscreen, Scene, Stages};
+use render::{Camera, DebugView, Offscreen, Scene, Stages};
 
 const STONE: Material = Material(1);
 
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 144;
 
-/// The Planet's sea level, 320 km, in Voxels.
-const GROUND: f64 = 320_000.0 * 20.0;
+/// The Planet's sea level, 100 km home Planet, in Voxels.
+const GROUND: f64 = 100_000.0 * 20.0;
 
 /// A patch of the test Planet near the +y pole (the same as `atmosphere.rs`'s).
 fn planet_patch() -> Scene {
@@ -48,6 +48,7 @@ fn orbit_camera() -> Camera {
 fn ground_gpu() -> Offscreen {
     let mut gpu = Offscreen::new(WIDTH, HEIGHT, &planet_patch()).unwrap();
     gpu.set_ground_level(1535.0);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
     gpu
 }
 
@@ -237,12 +238,18 @@ fn pillar_scene() -> Scene {
 fn shadow_direction(time_of_day: f64) -> [f64; 2] {
     let mut gpu = Offscreen::new(200, 200, &pillar_scene()).unwrap();
     gpu.set_flat_ambient(false);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
     gpu.set_day_sky(DaySky::at(time_of_day), true);
     let camera = Camera::looking_at([4.0, 100.0, 4.4], [4.0, 0.0, 4.0]);
     let (w, h, light) = hdr(&mut gpu, &camera);
-    // The floor is the middle of the picture (the sky is outside it): its lit level, and the pixels
-    // well under that, which are the shadow.
-    let near = |x: usize, y: usize| x.abs_diff(w / 2) < 55 && y.abs_diff(h / 2) < 55;
+    // The floor is the middle of the picture: its lit level, and the pixels well under that, which
+    // are the shadow. Only pixels that see an upward face count: past the floor's edge is the
+    // Planet's sky under the horizon, which is darker than the sunlit floor and is no shadow.
+    gpu.set_debug_view(DebugView::Normals);
+    let (_, _, normals) = hdr(&mut gpu, &camera);
+    let near = |x: usize, y: usize| {
+        x.abs_diff(w / 2) < 55 && y.abs_diff(h / 2) < 55 && normals[y * w + x][1] > 0.9
+    };
     let mut lit: Vec<f32> = (0..w * h)
         .filter(|&i| near(i % w, i / w))
         .map(|i| luminance(light[i]))
@@ -263,6 +270,7 @@ fn shadow_direction(time_of_day: f64) -> [f64; 2] {
         n > 40.0,
         "no shadow at {time_of_day}: {n} dark pixels, lit {level}"
     );
+    eprintln!("time {time_of_day}: {n} dark pixels of the floor, lit {level}");
     // The pillar is at about the middle of the picture; the shadow's centre against it.
     [sx / n - w as f64 / 2.0, sy / n - h as f64 / 2.0]
 }
@@ -288,6 +296,7 @@ fn the_key_light_is_the_sun_by_day_and_the_moon_by_night() {
         let seen = shadow_direction(time);
         let cos = (away[0] * seen[0] + away[1] * seen[1])
             / (away[0].hypot(away[1]) * seen[0].hypot(seen[1]));
+        eprintln!("{name}: cos {cos}, seen {seen:?}");
         assert!(
             cos > 0.85,
             "{name}: the shadow falls {seen:?}, away from the light is {away:?}"
@@ -375,6 +384,7 @@ fn dump_the_day() {
 fn small_gpu() -> Offscreen {
     let mut gpu = Offscreen::new(16, 9, &pillar_scene()).unwrap();
     gpu.set_flat_ambient(false);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
     gpu
 }
 
@@ -533,6 +543,9 @@ fn follow(day_seconds: f64, start: f64) -> (f64, f64, f64) {
         gpu.draw_upscaled(&camera);
     }
     let drifted = gpu.primary_image();
+    // Each renderer is let go once its image is taken: three of them at once hold the scene, the
+    // traced buffers and the caches three times over (#476).
+    drop(gpu);
     // Settled: the end time put there (a jump) and left for 60 frames, and a few more for the floor.
     let mut settled_gpu = new_gpu();
     warm(&mut settled_gpu, end);
@@ -541,6 +554,7 @@ fn follow(day_seconds: f64, start: f64) -> (f64, f64, f64) {
         settled_gpu.draw_upscaled(&camera);
     }
     let again = settled_gpu.primary_image();
+    drop(settled_gpu);
     // Stale: warmed at the start, then one frame at the end, with nothing to say the sun moved.
     let mut stale_gpu = new_gpu();
     warm(&mut stale_gpu, start);
@@ -582,8 +596,9 @@ fn the_cache_keeps_up_with_a_drifting_sun_at_the_games_pace_and_at_a_sped_up_one
 #[test]
 fn the_exposure_aims_lower_when_the_sky_is_dark_so_a_night_stays_dark() {
     // The same lit floor under the legacy look (no atmosphere, so nothing but the night level
-    // differs): the metered exposure settles lower by the log2 of the grey's share (0.65 at half night: 0.62 stops; 1.74 at full
-    // night, which this scene's bright floor would take under the range's -3 stops).
+    // differs): the metered exposure settles lower by the log2 of the grey's share. The night's share is 0.42
+    // since the camera of #486 (it was 0.3: the camera's night limit now does part of that work), so
+    // at half night the share is 0.71: 0.49 stops (1.25 at full night).
     let camera = Camera::looking_at([4.0, 60.0, 40.0], [4.0, 0.0, 4.0]);
     let stops = |night: f32| {
         let mut gpu = small_gpu();
@@ -599,7 +614,7 @@ fn the_exposure_aims_lower_when_the_sky_is_dark_so_a_night_stays_dark() {
         f64::from(gpu.exposure_stops(false).expect("metered"))
     };
     let (day, night) = (stops(0.0), stops(0.5));
-    let want = 0.65f64.log2();
+    let want = 0.71f64.log2();
     assert!(
         (night - day - want).abs() < 0.02,
         "day {day}, night {night}: {} stops, wanted {want}",
@@ -629,11 +644,18 @@ fn key_lights(from: f64, to: f64, steps: u32) -> Vec<(f64, bool, f32, [f32; 3])>
         .collect()
 }
 
-/// Across the handoff of the key light, in steps of 1e-5 of a day (the clock at 30 times the
-/// default day's pace, about 3 frames of a sped-up one), the key's radiance is
-/// continuous and has gone to about nothing in the frame the shadows turn to the other light.
+/// The frames of one day of the game's clock (30 minutes at 60 frames a second).
+const DAY_FRAMES: f64 = 108_000.0;
+
+/// Across the handoff of the key light, one game frame at a time, the key's radiance has gone to
+/// about nothing in the frame the shadows turn to the other light, and no frame's change of it is a
+/// jump. Both are held against the key of noon: the frame at the swap under a thousandth of it, and
+/// a frame's step under a four-hundredth (the fastest is the sun's disc going under the horizon,
+/// which the fade of #486 does not stretch: a low sun is not dimmed to hide it).
 fn assert_handoff_is_dark(from: f64, to: f64, name: &str) {
-    let keys = key_lights(from, to, ((to - from) / 1e-5).round() as u32);
+    let noon = key_lights(0.5, 0.5 + 1.0 / DAY_FRAMES, 1)[0].2;
+    let frames = ((to - from) * DAY_FRAMES).round() as u32;
+    let keys = key_lights(from, from + f64::from(frames) / DAY_FRAMES, frames);
     let swap = keys
         .windows(2)
         .position(|w| w[1].1 != w[0].1)
@@ -643,14 +665,25 @@ fn assert_handoff_is_dark(from: f64, to: f64, name: &str) {
     let turn: f32 = (0..3).map(|a| before.3[a] * after.3[a]).sum();
     assert!(turn < 0.0, "{name}: the light turns by cos {turn}");
     for key in [before, after] {
-        assert!(key.2 < 5e-4, "{name}: the key at the swap is {}", key.2);
+        assert!(
+            key.2 < noon / 1000.0,
+            "{name}: the key at the swap is {}, noon's {noon}",
+            key.2
+        );
     }
-    // No step of its light, anywhere in the window, is more than what a smooth fade makes.
+    // No frame's step of its light, anywhere in the window, is a jump.
     let step = keys
         .windows(2)
         .map(|w| (w[1].2 - w[0].2).abs())
         .fold(0.0f32, f32::max);
-    assert!(step < 5e-4, "{name}: the key's light steps by {step}");
+    eprintln!(
+        "{name}: the key at the swap {} then {}, its greatest step in a frame {step}, noon's {noon}",
+        before.2, after.2
+    );
+    assert!(
+        step < noon / 400.0,
+        "{name}: the key's light steps by {step} in a frame, noon's is {noon}"
+    );
 }
 
 #[test]

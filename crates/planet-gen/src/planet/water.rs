@@ -136,16 +136,19 @@ impl Planet {
         let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
             std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] })
         });
-        let (_, highest) = self.ground_range(&corners, 1.0);
+        let (_, highest) = self.ground_range(&corners, width);
         if sea + highest - near + SLACK > 0.0 {
             return false;
         }
         far < sea - ICE_THICKNESS
-            || self.map.ground_over(&corners).is_some_and(|set| {
-                set.biomes()
-                    .iter()
-                    .all(|&id| !biomes::table().get(id).sea_ice)
-            })
+            || self
+                .map
+                .ground_over_sized(&corners, width)
+                .is_some_and(|set| {
+                    set.biomes()
+                        .iter()
+                        .all(|&id| !biomes::table().get(id).sea_ice)
+                })
     }
 
     /// Whether some part of the brick at `coord` of mip `level` is within the reach (the tier's D,
@@ -244,19 +247,26 @@ mod tests {
             for j in 0..map.size() {
                 for i in 0..map.size() {
                     let t = map.texel(f, i, j);
-                    if t.lake != NO_LAKE || (t.drainage >= 112 && t.receiver != NO_RECEIVER) {
+                    if t.lake != NO_LAKE
+                        || (t.drainage >= map.river_threshold() && t.receiver != NO_RECEIVER)
+                    {
                         texels.push((f, i, j));
                     }
                 }
             }
         }
         let size = f64::from(BRICK_SIZE << level);
+        let voxel = f64::from(1u32 << level);
         (0..count as i32)
             .map(|k| {
                 let h = |n: i32| crate::hash(SEED ^ 0x366, [k, n, salt]);
                 let (f, i, j) = texels[h(0) as usize % texels.len()];
                 let spread = std::f64::consts::FRAC_PI_2 / f64::from(map.size()) * 0.5;
-                let middle = map.texel_direction(f, i, j);
+                // The map is read at the shared warp's place (#417): the physical ground of a
+                // river or lake texel is where the warp moves a point to that texel, so invert it.
+                let middle = map
+                    .warp()
+                    .inverse_direction(map.texel_direction(f, i, j), voxel);
                 let shifted: [f64; 3] = std::array::from_fn(|a| {
                     middle[a] + ((h(1 + a as i32) % 2001) as f64 / 1000.0 - 1.0) * spread
                 });
@@ -361,9 +371,20 @@ mod tests {
                     if t.lake == NO_LAKE {
                         continue;
                     }
+                    // Deep in the lake, away from the inflow and outflow where a river edge can
+                    // still reach the brick with its fall (the lake's shore and streams).
+                    if (0..8).any(|slot| {
+                        map.neighbour8(f, i, j, slot)
+                            .is_none_or(|(nf, ni, nj)| map.texel(nf, ni, nj).lake != t.lake)
+                    }) {
+                        continue;
+                    }
                     let level = map.lake_level(t.lake);
-                    let d = map.texel_direction(f, i, j);
-                    let d = d.map(|c| c / distance(d));
+                    // The map is read at the shared warp's place (#417): the physical ground of
+                    // a lake texel is where the warp moves a point to that texel, so invert it.
+                    let d = map
+                        .warp()
+                        .inverse_direction(map.texel_direction(f, i, j), 1.0);
                     let at = |radius: f64| {
                         let voxel = d.map(|c| (c * radius).round() as i32);
                         let coord = brick_store::VoxelCoord(voxel).brick();
@@ -524,5 +545,5 @@ mod tests {
     /// (#389, #334) moved the river's ground and junction water, so the entries of the bricks
     /// near them changed; the reused junction cap and fall edges of the round-3 review moved
     /// them again.
-    const PINNED_ENTRY_HASH: u64 = 0x7937_fb80_49d2_ae11;
+    const PINNED_ENTRY_HASH: u64 = 0xb2a1_47ad_a616_de27;
 }

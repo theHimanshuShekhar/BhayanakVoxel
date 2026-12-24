@@ -68,8 +68,9 @@ fn load_hit(pixel: vec2<u32>) -> Hit {
     hit.normal = face_normal(g.y >> 24u);
     hit.voxel = bitcast<vec3<i32>>(s.xyz);
     hit.material = s.w;
+    hit.level = g.w & 0xffu;
     hit.water = select(NO_WATER, g.z, hit.hit);
-    hit.too_coarse = select(0u, g.w, hit.hit);
+    hit.too_coarse = select(0u, (g.w >> 8u) & 7u, hit.hit);
     return hit;
 }
 
@@ -105,8 +106,10 @@ fn sun_sample(pixel: vec2<u32>, sample: u32) -> vec2<f32> {
     return sample_group(pixel_hash(pixel, SUN_SEED), sample, 0u, false).zw;
 }
 
-// The sun's light at the hit of each pixel (ADR 0005, "Sun and shadows"): the share of the sun that can
-// be seen from the hit, weighed by the surface's cosine to it. What can be seen is `frame.light.w`
+// The sun's light at the hit of each pixel (ADR 0005, "Sun and shadows" and "Leaf translucency"):
+// the share of the sun that can be seen from the hit, weighed by the surface's cosine to it on the
+// face's side, or for a foliage Material by the diffuse transmission lobe's cosine on the far side
+// (`leaf_lobe`, #402), with the shadow ray's transmittance through foliage (`occluded`). What can be seen is `frame.light.w`
 // shadow rays (2 by default, `tracer::DEFAULT_SHADOW_RAYS`), from the **geometric face**, each towards
 // its own point of the sun's disc, through trace(): the same disc as the Reference's. The points are
 // consecutive samples of one Owen-scrambled Sobol sequence, frame * rays + ray, so that the rays of a
@@ -142,43 +145,67 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let per_sample = frame.gi.z == 1u;
         // lighting: Sun and shadows
-        let centre = dot(normal, normalize(frame.sun.xyz));
+        let sun_dir = normalize(frame.sun.xyz);
+        // lighting: Sun and shadows
+        let centre = dot(normal, sun_dir);
+        // lighting: Leaf translucency
+        let leaf = transmission(hit.material) > 0.0;
         // Rays that no point of the disc can have a cosine above 0 for are not cast: nothing would
         // be lit. (The centre-cosine weight is zero at the centre's own 0; the per-sample weight
-        // reaches the cone's angular radius further.)
+        // reaches the cone's angular radius further.) A foliage Material also receives light from
+        // the far side of its face, through the leaf (leaf_lobe, #402), so its rays are always cast.
         // lighting: Sun and shadows
         let reach = sqrt(max(1.0 - frame.sun.w * frame.sun.w, 0.0));
         let diffuse = max(centre, 0.0);
         let rays = max(frame.light.w, 1u);
-        var seen = 0u;
+        var through = 0.0;
         var lit = 0.0;
-        for (var k = 0u; select(diffuse > 0.0, centre > -reach, per_sample) && k < rays; k++) {
+        for (var k = 0u; (leaf || select(diffuse > 0.0, centre > -reach, per_sample)) && k < rays; k++) {
             // lighting: Sun and shadows
             let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, sun_sample(id.xy, frame.light.x * rays + k));
             let facing = dot(normal, to_sun);
-            let face_ok = is_water(hit.material) || dot(hit.normal, to_sun) > 0.0;
-            let facing_ok = facing > 0.0 || !per_sample;
-            if face_ok && facing_ok {
-                // A water surface's body is lit as its still plane: a shadow ray that finds a step
-                // of its own staircase continues past it, as a mirror does (water.wgsl, #386).
-                var blocked = false;
-                if is_water(hit.material) {
-                    // lighting: Sun and shadows
-                    blocked = trace_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38).hit.hit;
+            // The opaque path is unchanged from #52/#55 (the centre-cosine switch keeps its
+            // original counting); a foliage Material's lobe is the diffuse back-side one too
+            // (#402), and one transmittance check serves both.
+            var shoot = false;
+            var lobe = 0.0;
+            var water_shadow = false;
+            if leaf {
+                // lighting: Leaf translucency
+                lobe = leaf_lobe(normal, hit.normal, to_sun, true);
+                shoot = lobe > 0.0;
+            } else if is_water(hit.material) {
+                // #409's water rule: the body is lit as its still plane, and a shadow ray skips a
+                // step of its own staircase (water.wgsl, #386).
+                shoot = facing > 0.0 || !per_sample;
+                lobe = max(facing, 0.0);
+                water_shadow = true;
+            } else if dot(hit.normal, to_sun) > 0.0 && (facing > 0.0 || !per_sample) {
+                shoot = true;
+                lobe = max(facing, 0.0);
+            }
+            if shoot {
+                // lighting: Sun and shadows
+                // lighting: Leaf translucency
+                var vis = 0.0;
+                if water_shadow {
+                    vis = occluded_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38, frame.gi.w);
                 } else {
-                    // lighting: Sun and shadows
-                    blocked = occluded(leave(ray, hit, to_sun), 3.4e38);
+                    vis = occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w);
                 }
-                if !blocked {
-                    seen += 1u;
-                    lit += max(facing, 0.0);
+                if vis > 0.0 {
+                    lit += lobe * vis;
+                    through += vis;
                 }
             }
         }
         // lighting: Sun and shadows
         let own = lit / (0.5 * (1.0 + frame.sun.w) * f32(rays));
         // lighting: Sun and shadows
-        weight = select(diffuse * f32(seen) / f32(rays), own, per_sample);
+        // lighting: Leaf translucency
+        let legacy = select(diffuse * through / f32(rays), own, leaf);
+        // lighting: Sun and shadows
+        weight = select(legacy, own, per_sample);
     }
     textureStore(sun_weights_out, id.xy, vec4<f32>(weight, 0.0, 0.0, 0.0));
 }
@@ -355,7 +382,7 @@ fn traced_mirror(ray: Ray, hit: Hit, surface: WaterSurface, uv: vec2<f32>, pixel
     // A water mirror that finds its own staircase step traces past it, so a cliff or a fall behind
     // the step still shows (#386).
     // lighting: Water
-    let traced = trace_past_stairs(start, hit, GI_REACH);
+    let traced = trace_past_stairs(start, hit, frame.gi_reach.x);
     var mirror = traced.ray;
     let landed = traced.hit;
     if !landed.hit {

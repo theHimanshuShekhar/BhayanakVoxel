@@ -49,8 +49,9 @@ use brick_store::{Brick, BrickCoord, BrickStore, BrickView, TableSize};
 
 use super::select::{self, Selection};
 use super::{
-    Bound, Level, MAX_LEVELS, REGION_BRICKS, REGION_FIRST_REF, REGION_VOXELS, REGION_WORDS,
-    SOLID_FLAG, Scene, SceneMemory, SceneUpdate, bit_of, encode_view, region_of,
+    Bound, DEFAULT_BRICKS_PAGE_WORDS, Level, MAX_LEVELS, REGION_BRICKS, REGION_FIRST_REF,
+    REGION_VOXELS, REGION_WORDS, SOLID_FLAG, Scene, SceneMemory, SceneUpdate, bit_of, encode_view,
+    region_of,
 };
 use crate::lod::{AHEAD, Bands, Horizon, LEVELS, Margins, Reach};
 use crate::tracer::SceneHeader;
@@ -131,6 +132,9 @@ struct Pool {
     /// Never empty blocks; in address order, and so are the ranges in them. Ranges never touch:
     /// ones that touch are one range.
     blocks: Vec<Block>,
+    /// When nonzero, a page boundary: an allocation may not cross a multiple of this many words
+    /// (#438). Zero is no boundary (the `brick_refs` pool, which is not paged).
+    page_words: usize,
 }
 
 /// Most ranges a block of a [`Pool`] holds before it is split in two.
@@ -156,13 +160,59 @@ impl Block {
 }
 
 impl Pool {
-    fn new(capacity: usize) -> Self {
+    fn new(capacity: usize, page_words: usize) -> Self {
         let blocks = if capacity > 0 {
             vec![Block::new(std::iter::once(0..capacity).collect())]
         } else {
             Vec::new()
         };
-        Self { blocks }
+        Self { blocks, page_words }
+    }
+
+    /// Marks the first `len` words of a fresh pool as in use, whatever the page boundaries (the
+    /// live words of a scene being given its room, which are already laid out page by page).
+    fn use_prefix(&mut self, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let block = &mut self.blocks[0];
+        if block.ranges[0].len() == len {
+            block.ranges.remove(0);
+            if block.ranges.is_empty() {
+                self.blocks.remove(0);
+            } else {
+                block.measure();
+            }
+        } else {
+            block.ranges[0].start += len;
+            block.measure();
+        }
+    }
+
+    /// The first start in `range` at which `len` words fit without crossing a page boundary.
+    fn fit_in_range(&self, range: &Range<usize>, len: usize) -> Option<usize> {
+        if range.len() < len {
+            return None;
+        }
+        if self.page_words == 0 {
+            return Some(range.start);
+        }
+        if len > self.page_words {
+            return None;
+        }
+        let mut page = (range.start / self.page_words) * self.page_words;
+        loop {
+            let lo = range.start.max(page);
+            let hi = range.end.min(page.saturating_add(self.page_words));
+            if hi.saturating_sub(lo) >= len {
+                return Some(lo);
+            }
+            let next = page.saturating_add(self.page_words);
+            if next >= range.end || next <= page {
+                return None;
+            }
+            page = next;
+        }
     }
 
     /// One past the last word in use of the `capacity` the pool was made for: where the free range
@@ -180,21 +230,54 @@ impl Pool {
     }
 
     /// The start of `len` words that are free, which are now taken, if there are that many in a
-    /// row.
+    /// row within one page.
     fn take(&mut self, len: usize) -> Option<usize> {
-        let bi = self.blocks.iter().position(|b| b.longest >= len)?;
-        let block = &mut self.blocks[bi];
-        let at = block.ranges.iter().position(|r| r.len() >= len)?;
-        let start = block.ranges[at].start;
-        if block.ranges[at].len() == len {
-            block.ranges.remove(at);
-        } else {
-            block.ranges[at].start += len;
+        let mut found = None;
+        for bi in 0..self.blocks.len() {
+            let block = &self.blocks[bi];
+            if block.longest < len {
+                continue;
+            }
+            for (ri, range) in block.ranges.iter().enumerate() {
+                if let Some(start) = self.fit_in_range(range, len) {
+                    found = Some((bi, ri, start));
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
         }
-        if block.ranges.is_empty() {
+        let (bi, ri, start) = found?;
+        let block = &mut self.blocks[bi];
+        let old_end = block.ranges[ri].end;
+        let old_start = block.ranges[ri].start;
+        let end = start + len;
+        if start == old_start {
+            if end == old_end {
+                block.ranges.remove(ri);
+            } else {
+                block.ranges[ri].start = end;
+            }
+        } else {
+            block.ranges[ri].end = start;
+            if end < old_end {
+                block.ranges.insert(ri + 1, end..old_end);
+            }
+        }
+        if self.blocks[bi].ranges.is_empty() {
             self.blocks.remove(bi);
         } else {
+            let mut block = self.blocks.remove(bi);
             block.measure();
+            if block.ranges.len() > BLOCK {
+                let upper = block.ranges.split_off(BLOCK / 2);
+                block.measure();
+                self.blocks.insert(bi, block);
+                self.blocks.insert(bi + 1, Block::new(upper));
+            } else {
+                self.blocks.insert(bi, block);
+            }
         }
         Some(start)
     }
@@ -308,11 +391,16 @@ pub(super) struct Rings {
     rebuilt: Option<Rebuild>,
     /// The lengths of the buffers that the last patch said (see [`RingPatch::sizes`]).
     reported: Lengths,
-    /// The most words a buffer may have (see [`Scene::set_buffer_limit`]).
+    /// The most words an unpaged buffer (table, regions, brick refs) may have (see
+    /// [`Scene::set_buffer_limit`]).
     limit_words: usize,
     /// Whether the last update packed only the records of drawn bricks whose levels too coarse
     /// changed with their waiting membership.
     last_only_recounted: bool,
+    /// The most words the bricks buffer may have across its pages (see [`Scene::set_limits`]).
+    bricks_limit_words: usize,
+    /// The word interval the bricks' records are laid out not to straddle (#438): a power of two.
+    page_words: usize,
 }
 
 /// The room [`Scene::reserve`] was asked to make in the selection, and the bands' `d0` it was for.
@@ -589,6 +677,7 @@ pub struct PatchCopy {
     levels: Vec<Level>,
     bound: Option<Bound>,
     coarsest: Option<usize>,
+    bricks_page_words: Option<usize>,
 }
 
 /// `ranges` in ascending order, with those that overlap or touch made one.
@@ -674,6 +763,10 @@ fn grow_by(len: usize, needed: usize, limit: usize) -> Option<usize> {
     (needed <= room).then(|| needed.max(len / 4).max(GROW_LEAST).min(room))
 }
 
+/// The least room over the words in use that a buffer with an expected size is made with (see
+/// [`Scene::make_room`]).
+const RESERVED_SPARE: f64 = 1.25;
+
 /// Regions of bricks read on the threads before they are packed.
 const PREFETCH_REGIONS: usize = 256;
 
@@ -709,6 +802,20 @@ impl Scene {
         bands: Bands,
         bound: Bound,
     ) -> Result<Scene, RingsFull> {
+        Scene::rings_with_page_words(store, camera, bands, bound, DEFAULT_BRICKS_PAGE_WORDS)
+    }
+
+    /// [`Scene::rings`] with the bricks laid out not to straddle pages of `page_words` words (a
+    /// power of two, for tests of paging and for a device whose page is smaller than the default
+    /// layout).
+    pub fn rings_with_page_words(
+        store: &BrickStore,
+        camera: [f64; 3],
+        bands: Bands,
+        bound: Bound,
+        page_words: usize,
+    ) -> Result<Scene, RingsFull> {
+        assert!(page_words.is_power_of_two() && page_words >= 1024);
         Scene::rings_sized(
             store,
             camera,
@@ -717,6 +824,8 @@ impl Scene {
             Sizing::Fitted(2.0, (0, 0)),
             None,
             Reach::NONE,
+            page_words,
+            (usize::MAX, usize::MAX),
         )
     }
 
@@ -739,6 +848,34 @@ impl Scene {
             Sizing::Fitted(2.0, (refs, words)),
             None,
             Reach::NONE,
+            DEFAULT_BRICKS_PAGE_WORDS,
+            (usize::MAX, usize::MAX),
+        )
+    }
+
+    /// [`Scene::rings_reserving`] under a horizon cap (`horizon`, see [`Scene::set_horizon`]):
+    /// only what the camera over the Planet can see is selected from the start, so a still view
+    /// that has no loader behind it does not look at the whole shell first. For the bench's
+    /// full-planet convergence views (#399).
+    pub fn rings_reserving_capped(
+        store: &BrickStore,
+        camera: [f64; 3],
+        bands: Bands,
+        bound: Bound,
+        refs: usize,
+        words: usize,
+        horizon: Option<Horizon>,
+    ) -> Result<Scene, RingsFull> {
+        Scene::rings_sized(
+            store,
+            camera,
+            bands,
+            bound,
+            Sizing::Fitted(2.0, (refs, words)),
+            horizon,
+            Reach::NONE,
+            DEFAULT_BRICKS_PAGE_WORDS,
+            (usize::MAX, usize::MAX),
         )
     }
 
@@ -759,9 +896,12 @@ impl Scene {
             Sizing::Given(room),
             None,
             Reach::NONE,
+            DEFAULT_BRICKS_PAGE_WORDS,
+            (usize::MAX, usize::MAX),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn rings_sized(
         store: &BrickStore,
         camera: [f64; 3],
@@ -770,12 +910,14 @@ impl Scene {
         sizing: Sizing,
         horizon: Option<Horizon>,
         reach: Reach,
+        page_words: usize,
+        limits: (usize, usize),
     ) -> Result<Scene, RingsFull> {
         let top = select::top_level(store);
         let roots = select::top_bricks(store, top, Some((bound.centre, bound.radius)));
         let (selection, _) =
             Selection::new_reached(store, camera, bands, top, roots, horizon, reach);
-        Scene::pack_rings(store, selection, bound, sizing)
+        Scene::pack_rings(store, selection, bound, sizing, page_words, limits)
     }
 
     /// A scene of rings that shows `selection`, with buffers sized as `sizing` says.
@@ -784,6 +926,8 @@ impl Scene {
         selection: Selection,
         bound: Bound,
         sizing: Sizing,
+        page_words: usize,
+        limits: (usize, usize),
     ) -> Result<Scene, RingsFull> {
         let by_region = group(selection.bricks());
         let levels = selection.top() + 1;
@@ -819,7 +963,9 @@ impl Scene {
             ),
         };
         let fitted = matches!(sizing, Sizing::Fitted(..));
-        let mut scene = Scene::empty_rings(selection, bound, sizing, capacity, refs, words);
+        let mut scene = Scene::empty_rings(
+            selection, bound, sizing, capacity, refs, words, page_words, limits,
+        );
         // Reading the bricks is what takes the time (they may be generated), so a chunk of regions
         // is read on all the threads, and then packed.
         let regions: Vec<_> = by_region.into_iter().collect();
@@ -837,12 +983,27 @@ impl Scene {
         if let (true, Sizing::Fitted(headroom, at_least)) = (fitted, sizing) {
             scene.make_room(headroom, at_least);
         }
+        for (part, needed, limit) in [
+            (Part::Table, scene.table.len(), limits.0),
+            (Part::Regions, scene.regions.len(), limits.0),
+            (Part::BrickRefs, scene.brick_refs.len(), limits.0),
+            (Part::Bricks, scene.bricks.len(), limits.1),
+        ] {
+            if needed > limit {
+                return Err(RingsFull::BufferLimit {
+                    part,
+                    needed,
+                    limit,
+                });
+            }
+        }
         scene.sync_header();
         scene.take_patch();
         Ok(scene)
     }
 
     /// A scene of rings with nothing listed yet.
+    #[allow(clippy::too_many_arguments)]
     fn empty_rings(
         selection: Selection,
         bound: Bound,
@@ -850,6 +1011,8 @@ impl Scene {
         capacity: Vec<usize>,
         refs: usize,
         words: usize,
+        page_words: usize,
+        limits: (usize, usize),
     ) -> Scene {
         let levels = capacity.len();
         let mut base = 0;
@@ -871,7 +1034,9 @@ impl Scene {
         // Fitted rings pack into buffers that grow, with room taken from the pools as if there
         // were no end to them.
         let unbounded = matches!(sizing, Sizing::Fitted(..));
-        let pool = |words: usize| Pool::new(if unbounded { usize::MAX / 4 } else { words });
+        let pool = |words: usize, page_words: usize| {
+            Pool::new(if unbounded { usize::MAX / 4 } else { words }, page_words)
+        };
         Scene {
             levels: level_headers,
             table: vec![0; base * 4],
@@ -879,13 +1044,14 @@ impl Scene {
             brick_refs: vec![0; refs],
             bricks: vec![0; words],
             bound: Some(bound),
+            bricks_page_words: Some(page_words),
             rings: Some(Rings {
                 sizing,
                 free: (0..records).rev().collect(),
                 capacity,
                 listed: vec![0; levels],
-                refs: pool(refs),
-                data: pool(words),
+                refs: pool(refs, 0),
+                data: pool(words, page_words),
                 scratch: Vec::new(),
                 patch: Patch::default(),
                 selection,
@@ -894,7 +1060,9 @@ impl Scene {
                 reserved: None,
                 rebuilt: None,
                 reported: Lengths::default(),
-                limit_words: usize::MAX,
+                limit_words: limits.0,
+                bricks_limit_words: limits.1,
+                page_words,
                 last_only_recounted: false,
             }),
             ..Scene::default()
@@ -902,19 +1070,32 @@ impl Scene {
     }
 
     /// Makes the buffers of a scene that was packed into growing ones the size they will stay:
-    /// what is used, and `headroom` times as much, but not less than `at_least`.
+    /// what is used, and `headroom` times as much, but not less than `at_least`. A part that was
+    /// given its expected size (`at_least` over zero) is made that size, and larger only when its
+    /// words come within [`RESERVED_SPARE`] of it: a scene made again while it is full (a change
+    /// of the speed's depth, a jump) must not take twice its words for it (#494).
     fn make_room(&mut self, headroom: f64, at_least: (usize, usize)) {
         let rings = self.rings.as_mut().expect("a scene of rings");
-        let room =
-            |used: usize, least: usize| ((used as f64 * headroom) as usize + 4096).max(least);
+        let room = |used: usize, least: usize| {
+            let times = if least > 0 {
+                headroom.min(RESERVED_SPARE)
+            } else {
+                headroom
+            };
+            ((used as f64 * times) as usize + 4096).max(least)
+        };
         let (refs, words) = (
-            room(self.brick_refs.len(), at_least.0),
-            room(self.bricks.len(), at_least.1),
+            room(self.brick_refs.len(), at_least.0)
+                .min(rings.limit_words)
+                .max(self.brick_refs.len()),
+            room(self.bricks.len(), at_least.1)
+                .min(rings.bricks_limit_words)
+                .max(self.bricks.len()),
         );
-        rings.refs = Pool::new(refs);
-        rings.refs.take(self.brick_refs.len());
-        rings.data = Pool::new(words);
-        rings.data.take(self.bricks.len());
+        rings.refs = Pool::new(refs, 0);
+        rings.refs.use_prefix(self.brick_refs.len());
+        rings.data = Pool::new(words, rings.page_words);
+        rings.data.use_prefix(self.bricks.len());
         self.brick_refs = extended(&self.brick_refs, refs);
         self.bricks = extended(&self.bricks, words);
     }
@@ -929,9 +1110,16 @@ impl Scene {
             (sizing, _) => sizing,
         };
         let bound = self.bound.is_some().then_some(rings.ball);
-        let mut scene = Scene::pack_rings(store, rings.selection.clone(), rings.ball, sizing)?;
+        let mut scene = Scene::pack_rings(
+            store,
+            rings.selection.clone(),
+            rings.ball,
+            sizing,
+            rings.page_words,
+            (rings.limit_words, rings.bricks_limit_words),
+        )?;
         scene.bound = bound;
-        scene.set_buffer_limit(rings.limit_words);
+        scene.set_limits(rings.limit_words, rings.bricks_limit_words);
         Ok(scene)
     }
 
@@ -939,6 +1127,30 @@ impl Scene {
     /// room: what the scene should show, with the words in order.
     pub fn rebuilt_rings(&self, store: &BrickStore) -> Result<Scene, RingsFull> {
         self.repacked(store, None)
+    }
+
+    /// Rebuilds a scene that ran out of buffer room with other LOD `bands`, keeping its ball,
+    /// horizon, reach and page layout (#438). Used by the scene thread to lower detail instead of
+    /// failing when a device's buffer limit is reached.
+    pub fn rebuild_after_limit(
+        &mut self,
+        store: &BrickStore,
+        camera: [f64; 3],
+        bands: Bands,
+    ) -> Result<SceneUpdate, RingsFull> {
+        let rings = self.rings.as_ref().ok_or(RingsFull::Room)?;
+        let (ball, sizing, clipped) = (rings.ball, rings.sizing, self.bound.is_some());
+        let reach = rings.selection.reach();
+        let horizon = rings.selection.horizon();
+        let page_words = rings.page_words;
+        let limits = (rings.limit_words, rings.bricks_limit_words);
+        let changed = self.changed;
+        *self = Scene::rings_sized(
+            store, camera, bands, ball, sizing, horizon, reach, page_words, limits,
+        )?;
+        self.changed = changed;
+        self.bound = clipped.then_some(ball);
+        Ok(SceneUpdate::Rebuilt)
     }
 
     /// The ball the selection of a scene of rings looks in, which a scene made again starts from.
@@ -979,6 +1191,7 @@ impl Scene {
             shown_coarsest: rings.selection.coarsest(),
             shown_rebuilt: rings.rebuilt,
             shown_filled: Some(self.filled_words()),
+            bricks_page_words: Some(rings.page_words),
             ..Scene::default()
         }
     }
@@ -1035,6 +1248,7 @@ impl Scene {
         copy.levels.clone_from(&self.levels);
         copy.bound = self.bound;
         copy.coarsest = self.coarsest_drawn();
+        copy.bricks_page_words = self.bricks_page_words;
         copy.patch = patch;
         copy
     }
@@ -1086,6 +1300,7 @@ impl Scene {
         }
         self.levels.clone_from(&copy.levels);
         self.bound = copy.bound;
+        self.bricks_page_words = copy.bricks_page_words;
         self.shown_coarsest = copy.coarsest;
         lengthened
     }
@@ -1095,8 +1310,15 @@ impl Scene {
     /// its slack, if need be), and a scene that needs more is [`RingsFull::BufferLimit`], not a
     /// buffer that the GPU cannot make. A scene made again from this one has it too.
     pub fn set_buffer_limit(&mut self, words: usize) {
+        self.set_limits(words, words);
+    }
+
+    /// Sets the most words an unpaged buffer (table, regions, brick refs) may have, and the most
+    /// words the paged bricks may address (#438). A scene made again from this one keeps both.
+    pub fn set_limits(&mut self, single_words: usize, bricks_words: usize) {
         if let Some(rings) = &mut self.rings {
-            rings.limit_words = words;
+            rings.limit_words = single_words;
+            rings.bricks_limit_words = bricks_words;
         }
     }
 
@@ -1191,10 +1413,23 @@ impl Scene {
         let (ball, sizing, clipped) = (rings.ball, rings.sizing, self.bound.is_some());
         let (reserved, reach) = (rings.reserved, rings.selection.reach());
         let horizon = rings.selection.horizon();
+        let page_words = rings.page_words;
+        let (limit_words, bricks_limit_words) = (rings.limit_words, rings.bricks_limit_words);
         let changed = self.changed;
         // The margins and the lead are in force for the first selection, so that what is packed
         // is what the next update would leave (the cap is the raised camera's).
-        *self = Scene::rings_sized(store, camera, bands, ball, sizing, horizon, reach)?;
+        *self = Scene::rings_sized(
+            store,
+            camera,
+            bands,
+            ball,
+            sizing,
+            horizon,
+            reach,
+            page_words,
+            (limit_words, bricks_limit_words),
+        )?;
+        self.set_limits(limit_words, bricks_limit_words);
         self.changed = changed;
         self.bound = clipped.then_some(ball);
         if let (Some(reserved), Some(rings)) = (reserved, &mut self.rings) {
@@ -1288,6 +1523,18 @@ impl Scene {
                     })
             }),
         }
+    }
+
+    /// The level of the brick that stands for the Voxel of level 0 at `voxel`, drawn or air: where
+    /// [`Scene::level_at`] is `None`, the level of an air brick that is there in place of the
+    /// bricks under it (a stand-in that is empty, as the Plants' levels end at the 8th).
+    pub fn whole_level_at(&self, voxel: [i32; 3]) -> Option<usize> {
+        let rings = self.rings.as_ref()?;
+        (0..self.levels.len()).find(|&level| {
+            rings
+                .selection
+                .is_whole(level, BrickCoord(voxel.map(|v| v >> (level + 3))))
+        })
     }
 
     /// Whether a scene of rings splits the brick at `coord` of `level` into the eight bricks
@@ -1496,11 +1743,39 @@ impl Scene {
     }
 
     /// Bricks that are split in the selection although the bricks under them are not resident in
-    /// `store`: the scene draws their children, and the store does not hold them, so a ray that
+    /// the store: the scene draws their children, and the store does not hold them, so a ray that
     /// reaches the brick finds nothing where there is ground. Zero unless eviction took what the
     /// scene still draws, which it never does (see [`BrickStore::evict_children`]).
-    pub fn holes(&self, store: &BrickStore) -> usize {
-        self.rings.as_ref().map_or(0, |r| r.selection.holes(store))
+    ///
+    /// **Incremental:** the selection keeps the count as nodes are made or unmade split and as
+    /// residency changes ([`Scene::arrived`], [`Scene::sync_evictions`]), so a publish reads it
+    /// with no pass over the nodes (which costs hundreds of milliseconds at full size:
+    /// [`Scene::look_for_holes`]).
+    pub fn holes(&self) -> usize {
+        self.rings.as_ref().map_or(0, |r| r.selection.holes())
+    }
+
+    /// Drains the units that eviction has taken from `store` since the last call
+    /// ([`BrickStore::take_evicted`]) into the selection, keeping [`Scene::holes`] exact. Called
+    /// by the scene thread before each publish, so no caller of [`BrickStore::evict_children`] has
+    /// to tell the scene. A unit that became resident again before the drain is not a hole.
+    pub fn sync_evictions(&mut self, store: &mut BrickStore) {
+        let evicted = store.take_evicted();
+        if evicted.is_empty() {
+            return;
+        }
+        if let Some(rings) = &mut self.rings {
+            rings.selection.sync_evictions(store, &evicted);
+        }
+    }
+
+    /// The full look for holes: a pass over every split brick against `store`, which agrees with
+    /// [`Scene::holes`] (the incremental count). Kept for the sampled diagnostic look and tests;
+    /// it is not what a publish reads.
+    pub fn look_for_holes(&self, store: &BrickStore) -> usize {
+        self.rings
+            .as_ref()
+            .map_or(0, |r| r.selection.look_for_holes(store))
     }
 
     /// How many bricks drawn have come or gone in the selections that packed this scene since it
@@ -2060,15 +2335,45 @@ impl Scene {
             Part::BrickRefs => (&mut rings.refs, &mut self.brick_refs),
             Part::Table | Part::Regions => unreachable!("not handed out by a pool"),
         };
+        let limit = if part == Part::Bricks {
+            rings.bricks_limit_words
+        } else {
+            rings.limit_words
+        };
+        let page = if part == Part::Bricks {
+            rings.page_words
+        } else {
+            0
+        };
+        if page > 0 && len > page {
+            return Err(RingsFull::BufferLimit {
+                part,
+                needed: len,
+                limit: page,
+            });
+        }
         let at = match pool.take(len) {
             Some(at) => at,
             None if matches!(rings.sizing, Sizing::Fitted(..)) => {
                 let old = buffer.len();
-                // The words free at the end of the buffer count towards the `len` in a row.
-                let by = grow_by(old, len, rings.limit_words).ok_or(RingsFull::BufferLimit {
+                // The words free at the end of the buffer count towards the `len` in a row. A
+                // paged bricks buffer that is not at a page boundary may need to skip the rest of
+                // its page before the `len` words fit, if the rest of the page is too short.
+                let pad = if page > 0 {
+                    let in_page = page - old % page;
+                    if in_page < len && in_page < page {
+                        in_page
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                let needed = len + pad;
+                let by = grow_by(old, needed, limit).ok_or(RingsFull::BufferLimit {
                     part,
                     needed: old + len,
-                    limit: rings.limit_words,
+                    limit,
                 })?;
                 buffer.resize(old + by, 0);
                 // The words it adds join the free ones at its end, so that there are `len` in a row.
@@ -2552,6 +2857,20 @@ mod tests {
 
     fn rings_at(camera: [f64; 3]) -> Scene {
         Scene::rings(ground(), camera, bands(), bound()).unwrap()
+    }
+
+    #[test]
+    fn a_scene_made_again_keeps_the_size_it_was_given_while_its_words_have_room_in_it() {
+        let words = rings_at(ABOVE).filled_words().1;
+        assert!(words > 32_768, "{words}");
+        // Half as much again as the words: less than the two times a scene that was given no size
+        // is made with.
+        let mut scene =
+            Scene::rings_reserving(ground(), ABOVE, bands(), bound(), 0, words * 3 / 2).unwrap();
+        let given = scene.bricks.len();
+        assert_eq!(given, words * 3 / 2);
+        scene.rebuild_after_limit(ground(), ABOVE, bands()).unwrap();
+        assert_eq!(scene.bricks.len(), given);
     }
 
     #[test]
@@ -3081,6 +3400,62 @@ mod tests {
     }
 
     #[test]
+    fn packing_or_rebuilding_beyond_the_bricks_limit_is_a_buffer_limit_error() {
+        let normal = rings_at(ABOVE);
+        let used = normal.filled_words().1;
+        assert!(used > 1000, "{used}");
+        let limit = used / 2;
+        // A scene packed with a bricks limit below what its bricks need is not cut off: the
+        // packer says which part passed the limit (#438).
+        let packed = Scene::rings_sized(
+            ground(),
+            ABOVE,
+            bands(),
+            bound(),
+            Sizing::Fitted(2.0, (0, 0)),
+            None,
+            Reach::NONE,
+            DEFAULT_BRICKS_PAGE_WORDS,
+            (usize::MAX, limit),
+        );
+        assert!(
+            matches!(
+                packed,
+                Err(RingsFull::BufferLimit {
+                    part: Part::Bricks,
+                    ..
+                })
+            ),
+            "{:?}",
+            packed.err()
+        );
+        // A rebuild checks the same limit, and a failed one leaves the scene as it was.
+        let mut scene = rings_at(ABOVE);
+        scene.set_limits(usize::MAX, limit);
+        let before = Lengths::of(&scene);
+        let rebuilt = scene.rebuild_after_limit(ground(), ABOVE, bands());
+        assert!(
+            matches!(
+                rebuilt,
+                Err(RingsFull::BufferLimit {
+                    part: Part::Bricks,
+                    ..
+                })
+            ),
+            "{:?}",
+            rebuilt.err()
+        );
+        assert_eq!(Lengths::of(&scene), before);
+        // A limit that holds the bricks lets the rebuild through.
+        scene.set_limits(usize::MAX, normal.filled_words().1 + 4096);
+        assert_eq!(
+            scene.rebuild_after_limit(ground(), ABOVE, bands()),
+            Ok(SceneUpdate::Rebuilt)
+        );
+        assert!(scene.bricks.len() <= normal.filled_words().1 + 4096);
+    }
+
+    #[test]
     fn another_bias_selects_other_bricks() {
         let mut scene = rings_at(ABOVE);
         assert_eq!(scene.set_bands(ground(), bands()), Ok(None));
@@ -3249,7 +3624,7 @@ mod tests {
 
     #[test]
     fn a_pool_hands_out_words_in_a_row_and_joins_what_comes_back() {
-        let mut pool = Pool::new(100);
+        let mut pool = Pool::new(100, 0);
         let (a, b, c) = (pool.take(30), pool.take(30), pool.take(30));
         assert_eq!((a, b, c), (Some(0), Some(30), Some(60)));
         assert_eq!(pool.take(20), None, "only ten words are left");
@@ -3307,7 +3682,7 @@ mod tests {
         };
         let capacity = 400_000;
         let (mut pool, mut linear) = (
-            Pool::new(capacity),
+            Pool::new(capacity, 0),
             Linear(std::iter::once(0..capacity).collect()),
         );
         let mut held: Vec<(usize, usize)> = Vec::new();
@@ -3705,5 +4080,102 @@ mod tests {
             shown(&Scene::rings(&store, camera, bands, bound).unwrap()),
             "the scene after the Plant pass is what a fresh one packs"
         );
+    }
+
+    #[test]
+    fn a_paged_pool_never_hands_out_words_across_a_page_boundary() {
+        let mut pool = Pool::new(3 * 1024, 1024);
+        let mut held = Vec::new();
+        for len in [600, 400, 600, 400, 600, 400] {
+            let start = pool.take(len).expect("room in the pages");
+            assert_eq!(
+                start / 1024,
+                (start + len - 1) / 1024,
+                "{start}..{}",
+                start + len
+            );
+            held.push((start, len));
+        }
+        assert_eq!(
+            held,
+            vec![
+                (0, 600),
+                (600, 400),
+                (1024, 600),
+                (1624, 400),
+                (2048, 600),
+                (2648, 400)
+            ]
+        );
+        assert_eq!(pool.take(25), None, "24 words are left in each page");
+        let mut bigger = Pool::new(2048, 1024);
+        assert_eq!(bigger.take(1000), Some(0));
+        assert_eq!(
+            bigger.take(1000),
+            Some(1024),
+            "skips the 24 words left in the first page"
+        );
+        assert_eq!(bigger.take(25), None);
+    }
+
+    #[test]
+    fn rings_laid_out_in_tiny_pages_never_let_a_brick_record_straddle_a_page() {
+        let mut store = BrickStore::new();
+        for x in -2..=2 {
+            for y in 10..=12 {
+                for z in -2..=2 {
+                    let mut brick = brick_store::Brick::AIR;
+                    for vx in 0..8u8 {
+                        for vy in 0..8u8 {
+                            for vz in 0..8u8 {
+                                if (vx + vy + vz) % 2 == 0 {
+                                    let material = if (vx / 3 + vy / 3 + vz / 3) % 2 == 0 {
+                                        Material(1)
+                                    } else {
+                                        Material(2)
+                                    };
+                                    brick.set([vx, vy, vz], Some(material));
+                                }
+                            }
+                        }
+                    }
+                    store.insert(BrickCoord([x, y, z]), brick);
+                }
+            }
+        }
+        store.build_lod(2);
+        let bound = Bound {
+            centre: [0; 3],
+            radius: 256,
+        };
+        let page = 1024;
+        let scene = Scene::rings_with_page_words(
+            &store,
+            [0.0, 100.0, 0.0],
+            Bands::with_d0(64.0),
+            bound,
+            page,
+        )
+        .unwrap();
+        let pages = scene.bricks.len().div_ceil(page);
+        assert!(pages >= 2, "the test rings span {pages} pages");
+        let mut records = 0;
+        for index in scene.live_refs() {
+            let entry = scene.brick_refs[index];
+            if entry & SOLID_FLAG != 0 {
+                continue;
+            }
+            let start = entry as usize;
+            let len = scene.mixed_words(entry);
+            assert!(len > 0);
+            assert_eq!(
+                start / page,
+                (start + len - 1) / page,
+                "brick {index} at {start}..{} straddles a page",
+                start + len
+            );
+            records += 1;
+        }
+        assert!(records > 0);
     }
 }

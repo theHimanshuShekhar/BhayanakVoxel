@@ -173,7 +173,6 @@ pub(super) fn forest_floor(t: &Tour) -> Result<Found, String> {
         target: Spot::At(add(tree.anchor, mul(tree.up, 4.0 * M))),
         site: Spot::At(tree.anchor),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.02),
         cave: false,
     })
 }
@@ -215,7 +214,6 @@ pub(super) fn snowy_conifers(t: &Tour) -> Result<Found, String> {
         target: Spot::At(add(tree.anchor, mul(tree.up, tree.height * 0.5))),
         site: Spot::At(tree.anchor),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -245,7 +243,6 @@ pub(super) fn jungle_canopy(t: &Tour) -> Result<Found, String> {
         target: Spot::Eye(d, 0.0),
         site: Spot::Eye(d, 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -314,7 +311,6 @@ pub(super) fn forest_edge(t: &Tour) -> Result<Found, String> {
         target: Spot::Map(d, 0.0),
         site: Spot::Eye(camera, 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.002),
         cave: false,
     })
 }

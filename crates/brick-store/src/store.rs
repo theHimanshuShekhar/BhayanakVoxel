@@ -63,6 +63,10 @@ pub struct BrickStore {
     /// still to come (#431). An Edit or eviction of one clears its entry, so that the Plant pass,
     /// which is made from the source, never overwrites an Edit.
     plant_pending: HashSet<(usize, BrickCoord)>,
+    /// Units whose children [`Self::evict_children`] took since [`Self::take_evicted`] was last
+    /// called, in the order they were taken: what a scene drains to keep its hole count exact
+    /// without every caller having to tell it.
+    evicted_units: Vec<(usize, BrickCoord)>,
 }
 
 /// How much a store that streams may hold, counted as [`BrickStore::streamed_len`] does. Eviction
@@ -851,6 +855,18 @@ impl BrickStore {
         }
     }
 
+    /// Makes room for `water[level]` more water entries at each level, as [`Self::reserve`] does
+    /// for the bricks.
+    pub fn reserve_water(&mut self, water: &[usize]) {
+        for (level, &n) in water.iter().enumerate() {
+            if level == 0 {
+                self.water.reserve(n);
+            } else if let Some(store) = self.coarse.get_mut(level - 1) {
+                store.water.reserve(n);
+            }
+        }
+    }
+
     /// Makes room for `resident` more bricks whose children are resident, as [`Self::reserve`]
     /// does for the bricks held. Before the store streams, the room is kept for the resident set
     /// that [`Self::stream_from`] starts.
@@ -1174,7 +1190,15 @@ impl BrickStore {
         let s = self.streaming.as_mut().expect("it was streaming");
         s.resident.remove(&(level, coord));
         s.evicted += removed as u64;
+        self.evicted_units.push((level, coord));
         Some(removed)
+    }
+
+    /// The units whose children [`Self::evict_children`] has taken since this was last called,
+    /// in the order they were taken, and forgets them. Small: a few entries between eviction and
+    /// the next scene publish.
+    pub fn take_evicted(&mut self) -> Vec<(usize, BrickCoord)> {
+        std::mem::take(&mut self.evicted_units)
     }
 
     /// Holds the bricks of `bricks` as the bricks under the brick at `coord` of `level` (at least

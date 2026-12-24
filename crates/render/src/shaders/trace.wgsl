@@ -47,7 +47,39 @@ struct SceneHeader {
 @group(0) @binding(1) var<storage, read> table: array<u32>;
 @group(0) @binding(2) var<storage, read> regions: array<u32>;
 @group(0) @binding(3) var<storage, read> brick_refs: array<u32>;
-@group(0) @binding(4) var<storage, read> bricks: array<u32>;
+// BEGIN BRICK PAGES
+// The default: four pages of 2^28 words (1 GiB in bytes), selected by the high bits of a brick's
+// word offset (#438). `shaders::paged` replaces this block for the device's page count and page
+// size; the text here is what the shader tests validate.
+@group(0) @binding(4) var<storage, read> bricks_0: array<u32>;
+@group(0) @binding(5) var<storage, read> bricks_1: array<u32>;
+@group(0) @binding(6) var<storage, read> bricks_2: array<u32>;
+@group(0) @binding(7) var<storage, read> bricks_3: array<u32>;
+
+fn brick_word(at: u32) -> u32 {
+    let page = at >> 28u;
+    let index = at & 268435455u;
+    if page == 0u {
+        return bricks_0[index];
+    }
+    if page == 1u {
+        return bricks_1[index];
+    }
+    if page == 2u {
+        return bricks_2[index];
+    }
+    if page == 3u {
+        return bricks_3[index];
+    }
+    return 0u;
+}
+// END BRICK PAGES
+
+// The Material table (materials.toml), one record per id: four vec4s each. It lives here because
+// the walk's shadow transmittance reads a Material's `transmission` from it (#402); the layout is
+// documented in `common.wgsl` and `gpu_materials.rs`. Keep `RECORD_VEC4S` in step with both.
+const RECORD_VEC4S = 4u;
+@group(1) @binding(4) var<storage, read> materials: array<vec4<f32>>;
 
 const REGION_WORDS = 17u;
 const SOLID_FLAG = 0x80000000u;
@@ -79,6 +111,10 @@ struct Hit {
     // inside it that the hit is in: on the face the ray entered through.
     voxel: vec3<i32>,
     material: u32,
+    // The LOD level of the Voxel that was hit (0 for level 0's Voxels, and for a miss): the smooth
+    // normal reads the window of Voxels round the hit at this level (ADR 0005), and the shadow-ray
+    // pass-through rebuilds the Voxel's box from it (`hit_exit_t`, #402).
+    level: u32,
     // The water entry of the brick the hit is in (`water_entry`, #366): the four bytes that
     // `WaterEntry::pack` makes, or NO_WATER for a brick without one (or a hit in a region or a brick of
     // one Material). A look only: nothing in the walk reads it.
@@ -219,24 +255,24 @@ fn header_box_high(header: u32) -> vec3<i32> {
 // Voxels (#380), so a Voxel's slot is its rank: the count of mask bits set before its bit. A brick
 // of one palette entry has no indices at all.
 fn mixed_material(at: u32, bit: u32) -> u32 {
-    let header = bricks[at + 16u];
+    let header = brick_word(at + 16u);
     let palette_len = header_palette_len(header);
     let palette = at + 17u;
     if palette_len == 1u {
-        return bricks[palette] & 0xffffu;
+        return brick_word(palette) & 0xffffu;
     }
     let bits = header_bits(header);
     let word = bit >> 5u;
     let rem = bit & 31u;
     let lower = select(0u, (1u << rem) - 1u, rem > 0u);
-    var rank = countOneBits(bricks[at + word] & lower);
+    var rank = countOneBits(brick_word(at + word) & lower);
     for (var j = 0u; j < word; j++) {
-        rank += countOneBits(bricks[at + j]);
+        rank += countOneBits(brick_word(at + j));
     }
     let indices = palette + (palette_len + 1u) / 2u;
     let position = rank * bits;
-    let index = (bricks[indices + position / 32u] >> (position % 32u)) & ((1u << bits) - 1u);
-    return (bricks[palette + index / 2u] >> ((index % 2u) * 16u)) & 0xffffu;
+    let index = (brick_word(indices + position / 32u) >> (position % 32u)) & ((1u << bits) - 1u);
+    return (brick_word(palette + index / 2u) >> ((index % 2u) * 16u)) & 0xffffu;
 }
 
 // The entry a water face reads: `word` (a `Hit.water`) if it is one, else the sea's if the face is
@@ -252,7 +288,7 @@ fn water_read(word: u32, metres_over_sea: f32) -> u32 {
 // The water entry of the mixed brick at `at` in `bricks`, or NO_WATER: the word after the palette's
 // indices, which cover only the set Voxels (none for a one-entry palette).
 fn water_entry(at: u32) -> u32 {
-    let header = bricks[at + 16u];
+    let header = brick_word(at + 16u);
     if (header & WATER_FLAG) == 0u {
         return NO_WATER;
     }
@@ -261,23 +297,24 @@ fn water_entry(at: u32) -> u32 {
     if palette_len > 1u {
         var count = 0u;
         for (var j = 0u; j < 16u; j++) {
-            count += countOneBits(bricks[at + j]);
+            count += countOneBits(brick_word(at + j));
         }
         index_words = (count * header_bits(header) + 31u) / 32u;
     }
     let indices = at + 17u + (palette_len + 1u) / 2u;
-    return bricks[indices + index_words];
+    return brick_word(indices + index_words);
 }
 
 fn miss() -> Hit {
     var h: Hit;
     h.hit = false;
+    h.level = 0u;
     h.water = NO_WATER;
     h.too_coarse = 0u;
     return h;
 }
 
-fn hit_at(ray: Ray, t: f32, normal: vec3<f32>, voxel: vec3<i32>, material: u32, too_coarse: u32) -> Hit {
+fn hit_at(ray: Ray, t: f32, normal: vec3<f32>, voxel: vec3<i32>, material: u32, too_coarse: u32, level: u32) -> Hit {
     var h: Hit;
     h.hit = true;
     h.t = t;
@@ -285,6 +322,7 @@ fn hit_at(ray: Ray, t: f32, normal: vec3<f32>, voxel: vec3<i32>, material: u32, 
     h.normal = normal;
     h.voxel = voxel;
     h.material = material;
+    h.level = level;
     h.water = NO_WATER;
     h.too_coarse = too_coarse;
     return h;
@@ -297,7 +335,7 @@ fn hit_level_voxel(ray: Ray, w: Walk, level: u32, t: f32, normal: vec3<f32>, vox
     let high = low + (1i << level) - 1;
     let at = clamp(voxel_at(ray, w, t), low, high);
     let inner = select(select(at, high, normal > vec3<f32>(0.0)), low, normal < vec3<f32>(0.0));
-    return hit_at(ray, t, normal, inner, material, too_coarse);
+    return hit_at(ray, t, normal, inner, material, too_coarse, level);
 }
 
 // The ray with what every level of the walk needs. `d` is the direction with zeros nudged off
@@ -347,11 +385,11 @@ fn walk_brick(ray: Ray, w: Walk, level: u32, entry: u32, brick: vec3<i32>, first
     let delta = abs(w.inv * size);
     var t = t_in;
     var normal = normal_in;
-    let too_coarse = header_too_coarse(bricks[entry + 16u]);
+    let too_coarse = header_too_coarse(brick_word(entry + 16u));
     for (var i = 0; i < BLOCK_STEPS; i++) {
         let local = vec3<u32>(voxel - origin);
         let bit = local.x | (local.y << 3u) | (local.z << 6u);
-        if ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u {
+        if ((brick_word(entry + (bit >> 5u)) >> (bit & 31u)) & 1u) != 0u {
             var h = hit_level_voxel(ray, w, level, t, normal, voxel, mixed_material(entry, bit), too_coarse);
             h.water = water_entry(entry);
             return h;
@@ -379,7 +417,7 @@ fn hit_brick(ray: Ray, w: Walk, level: u32, entry: u32, brick: vec3<i32>, t_in: 
         let voxel = clamp(voxel_at(ray, w, t_in) >> vec3<u32>(level), first, first + 7);
         return hit_level_voxel(ray, w, level, t_in, normal_in, voxel, entry & 0xffffu, (entry >> 16u) & 7u);
     }
-    let header = bricks[entry + 16u];
+    let header = brick_word(entry + 16u);
     let low = first + header_box_low(header);
     let high = first + header_box_high(header) + 1;
     let span = box_span(ray, w, level, low, high);
@@ -522,16 +560,139 @@ fn trace(ray: Ray) -> Hit {
     return trace_within(ray, 3.4e38);
 }
 
-// Whether anything solid is in the ray's way within `reach_t`: the shadow rays' question, which does
-// not need the nearest hit. The hardware backend answers it with a ray query that ends at the first
-// hit it finds (trace_hw.wgsl).
-fn occluded(ray: Ray, reach_t: f32) -> bool {
-    return trace_within(ray, reach_t).hit;
+// The transmission of a Material (#402): the share of direct light that passes through one Voxel
+// of it, 0 if the table does not define it or it is opaque.
+fn transmission(material: u32) -> f32 {
+    let at = material * RECORD_VEC4S;
+    if at + 3u >= arrayLength(&materials) || materials[at + 3u].z == 0.0 {
+        return 0.0;
+    }
+    return clamp(materials[at + 2u].w, 0.0, 1.0);
+}
+
+// How far a shadow ray that passes through a foliage Voxel steps past its exit face, in Voxels.
+const TRANSMISSION_NUDGE = 1e-3;
+
+// The distance along `ray` at which it leaves the Voxel it hit at `hit`, for the pass-through of a
+// foliage Voxel (#402). The coarse Voxel's box is rebuilt from the level-0 Voxel on the entry face
+// and the level's size, so it works at every level.
+fn hit_exit_t(ray: Ray, hit: Hit) -> f32 {
+    let size_i = 1i << hit.level;
+    let mask = size_i - 1i;
+    let op = hit.voxel - vec3<i32>(mask);
+    let aligned = hit.voxel & vec3<i32>(~mask);
+    let low = select(
+        select(aligned, hit.voxel, hit.normal < vec3<f32>(0.0)),
+        op,
+        hit.normal > vec3<f32>(0.0),
+    );
+    let high = low + vec3<i32>(size_i);
+    let inv = 1.0 / select(ray.dir, vec3<f32>(TINY), abs(ray.dir) < vec3<f32>(TINY));
+    let moving = abs(ray.dir) >= vec3<f32>(TINY);
+    let plane = select(low, high, ray.dir > vec3<f32>(0.0));
+    let tc = (vec3<f32>(plane - ray.cell) - ray.origin) * inv;
+    var t_exit = 1.0e30;
+    for (var a = 0u; a < 3u; a++) {
+        if moving[a] {
+            t_exit = min(t_exit, max(tc[a], hit.t));
+        }
+    }
+    return t_exit;
+}
+
+// `ray` moved `distance` Voxels forward along its direction, with its cell and origin kept small
+// (origin in 0..1) so the next walk stays exact far from the origin.
+fn advance_ray(ray: Ray, distance: f32) -> Ray {
+    var next: Ray;
+    next.dir = ray.dir;
+    let p = ray.origin + ray.dir * distance;
+    let whole = vec3<i32>(floor(p));
+    next.cell = ray.cell + whole;
+    next.origin = p - vec3<f32>(whole);
+    return next;
+}
+
+// What a shadow ray found along its way: the first opaque hit (if any), and the share of the light
+// that got through the foliage Voxels before it. `crossed` counts those foliage Voxels: the
+// emitter estimators use it to tell a path that the bounce sampling could not have found from one
+// it could.
+struct Through {
+    hit: Hit,
+    transmittance: f32,
+    crossed: u32,
+}
+
+// A shadow ray's walk through foliage (#402): a Voxel whose Material transmits goes on through it,
+// losing its `transmission` share per level-0 Voxel crossed (a level-L Voxel is 2^L of them, so
+// share^(2^L)), up to `max_depth` level-0 Voxels; an opaque Voxel, or foliage that would pass the
+// bound, stops it. Both backends use this walk (`trace_within` is the hardware one on ray-query
+// adapters), so both views agree exactly.
+fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
+    var r = ray;
+    var remaining = reach_t;
+    var trans = 1.0;
+    var passed = 0u;
+    var moved = 0.0;
+    loop {
+        let found = trace_within(r, remaining);
+        if !found.hit {
+            var out: Through;
+            out.hit = found;
+            out.transmittance = trans;
+            out.crossed = passed;
+            return out;
+        }
+        let share = transmission(found.material);
+        // A level-L Voxel is 2^L level-0 Voxels across: it loses the share of each, and the depth
+        // cap counts level-0 Voxels, so far foliage does not get lighter at the coarse levels.
+        let voxels = 1u << found.level;
+        if share <= 0.0 || passed + voxels > max_depth {
+            // The first opaque hit: the transmittance is what got through the foliage before it
+            // (for an emitter that the hit is), while `occluded` treats any hit as blocked. Return
+            // it relative to the original ray's cell and start, so `hit_in_box` reads its place
+            // correctly after the ray has been moved past foliage.
+            var h = found;
+            h.t += moved;
+            h.position += vec3<f32>(r.cell - ray.cell);
+            var blocked: Through;
+            blocked.hit = h;
+            blocked.transmittance = trans;
+            blocked.crossed = passed;
+            return blocked;
+        }
+        trans *= pow(share, f32(voxels));
+        passed += voxels;
+        let advance = hit_exit_t(r, found) + TRANSMISSION_NUDGE;
+        if advance >= remaining {
+            var ended: Through;
+            ended.hit = miss();
+            ended.transmittance = trans;
+            ended.crossed = passed;
+            return ended;
+        }
+        moved += advance;
+        remaining -= advance;
+        r = advance_ray(r, advance);
+    }
+    var none: Through;
+    none.hit = miss();
+    none.transmittance = 0.0;
+    none.crossed = passed;
+    return none;
+}
+
+// Whether anything solid is in the ray's way within `reach_t`, and the share of the light that gets
+// through foliage on the way (#402): 1 clear, 0 blocked, a foliage Material's share per Voxel
+// crossed up to `max_depth`. The hardware backend answers the same question with ray queries
+// (`occluded_any_hit` in trace_hw.wgsl).
+fn occluded(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {
+    let through = trace_through(ray, reach_t, max_depth);
+    return select(through.transmittance, 0.0, through.hit.hit);
 }
 
 // `trace`, looking no further than `reach` along the ray: what is past it is not found (a miss), and
 // the levels that only have such space to look in are skipped at once. For the rays of Primary's GI,
-// which are the long incoherent ones (gi.wgsl, `GI_REACH`).
+// which are the long incoherent ones (gi.wgsl, `frame.gi_reach.x`).
 fn trace_within(ray: Ray, reach_t: f32) -> Hit {
     var w: Walk;
     w.d = select(ray.dir, vec3<f32>(TINY), abs(ray.dir) < vec3<f32>(TINY));
@@ -579,10 +740,9 @@ fn trace_within(ray: Ray, reach_t: f32) -> Hit {
 // it may touch one along an edge or at a corner, and can hold air there, so a Voxel counted as air
 // in an unlisted brick may be solid. Next to a surface that is off by a few Voxels of the window
 // at a concave notch, which tilts the normal there by up to about 7 degrees (ADR 0005's ledger).
-// Level 0 only reaches so far: the shading stops before its end (`smooth_limit`, tracer.rs), where
-// the bricks past it are another level's and read as air here. For the shading, which asks about
-// the Voxels round one that was hit: it is not part of the walk. The last brick looked up is kept
-// in `cache`, because the Voxels asked about one after another are mostly in the same brick.
+// The smooth normal asks about a window at the hit's own level instead ([`solid_at_drawn`]); the
+// level is 0 unless `cache_at_level` sets another (the water's bed). The last brick looked up is
+// kept in `cache`, because the Voxels asked about one after another are mostly in the same brick.
 struct BrickCache {
     brick: vec3<i32>,
     // The brick's entry in `brick_refs`: SOLID_FLAG and its Material if it is one, else the word of
@@ -654,7 +814,165 @@ fn solid_at(voxel: vec3<i32>, cache: ptr<function, BrickCache>) -> bool {
     }
     let local = vec3<u32>(voxel - brick * 8);
     let bit = local.x | (local.y << 3u) | (local.z << 6u);
-    return ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u;
+    return ((brick_word(entry + (bit >> 5u)) >> (bit & 31u)) & 1u) != 0u;
+}
+
+// What `solid_at_drawn` remembers for the brick of the hit's level that the 5 x 5 x 5 window is
+// currently in. The window touches at most eight of its bricks, so a brick's coarse lookup and
+// whether any finer level can reach it are worked out once, not once per sample.
+struct SampleBrick {
+    brick: vec3<i32>,
+    // The coarser level that lists a brick covering this whole brick, or 0 if none does.
+    coarse: u32,
+    // Whether a finer level's occupied box overlaps this brick's box (false: nothing finer can be
+    // there, so the brick is air or buried and every sample is air).
+    finer: bool,
+    valid: bool,
+}
+
+// Whether a level-`level` brick (in its own coordinates) can overlap a listed brick of `l`: its
+// box in level-0 Voxels against that level's occupied box, less the part wholly in its hole.
+fn level_box_overlaps(l: u32, low: vec3<i32>, high: vec3<i32>) -> bool {
+    let lv = scene.levels[l];
+    let shift = 6u + l;
+    if any(lv.occupied_end << vec3<u32>(shift) <= low) || any(lv.occupied_first << vec3<u32>(shift) >= high) {
+        return false;
+    }
+    if all(lv.hole_end > lv.hole_first)
+        && all(low >= lv.hole_first << vec3<u32>(shift))
+        && all(high <= lv.hole_end << vec3<u32>(shift)) {
+        return false;
+    }
+    return true;
+}
+
+// Whether a point `at` (level-0 Voxels) can be inside a listed brick of level `l`: in its occupied
+// box and not in its hole, the box where no brick of the level is.
+fn level_can_hold(l: u32, at: vec3<i32>) -> bool {
+    let lv = scene.levels[l];
+    let shift = 6u + l;
+    if any(at < lv.occupied_first << vec3<u32>(shift)) || any(at >= lv.occupied_end << vec3<u32>(shift)) {
+        return false;
+    }
+    if all(lv.hole_end > lv.hole_first)
+        && all(at >= lv.hole_first << vec3<u32>(shift))
+        && all(at < lv.hole_end << vec3<u32>(shift)) {
+        return false;
+    }
+    return true;
+}
+
+// Whether the Voxel at `voxel` of `level` (in the level's own coordinates) is solid as the drawn
+// level at that place has it. When the LOD cut from the hit's level to a neighbour's falls across
+// a 5 x 5 x 5 window of the hit's level, reading only the hit's level would count the other
+// level's bricks as air and tilt the normal. The selector is a cut through the pyramid, so
+// exactly one level lists a brick at a place (or none does, for air): the hit's own level answers
+// where it has a listed brick, and `solid_at_drawn` reads the neighbour at the level it is
+// actually drawn at. `own` caches the hit's level's last brick; `fine` and `coarse` cache the
+// finer and coarser neighbour levels, so moving between a finer and a coarser candidate does not
+// reset either. A neighbour can be any coarser level: a brick stays whole until the bricks under
+// it are resident, and the horizon cap leaves bricks whole too, so a hit at level L can border a
+// brick at L + 2 or coarser (a soft miss, in the fill). Finer neighbours are any level below L;
+// the adjacent finer level (L - 1) is read by the coarse half-solid rule, and a deeper finer
+// neighbour at its child at the sample's centre.
+fn solid_at_drawn(
+    voxel: vec3<i32>,
+    level: u32,
+    own: ptr<function, BrickCache>,
+    fine: ptr<function, BrickCache>,
+    coarse: ptr<function, BrickCache>,
+    sample: ptr<function, SampleBrick>,
+) -> bool {
+    let brick = voxel >> vec3<u32>(3u);
+    if any(brick != (*own).brick) {
+        look_up_brick(own, brick);
+    }
+    if (*own).held {
+        return solid_at(voxel, own);
+    }
+    if !(*sample).valid || any((*sample).brick != brick) {
+        (*sample).brick = brick;
+        (*sample).valid = true;
+        (*sample).coarse = 0u;
+        (*sample).finer = false;
+        let low = brick << vec3<u32>(level + 3u);
+        let high = low + (vec3<i32>(1) << vec3<u32>(level + 3u));
+        let mid = low + (vec3<i32>(1) << vec3<u32>(level + 2u));
+        let top = scene.level_count - 1u;
+        for (var l = level + 1u; l <= top; l++) {
+            if !level_can_hold(l, mid) {
+                continue;
+            }
+            if (*coarse).level != l {
+                cache_at_level(coarse, l);
+            }
+            let at = mid >> vec3<u32>(l);
+            let at_brick = at >> vec3<u32>(3u);
+            if any(at_brick != (*coarse).brick) {
+                look_up_brick(coarse, at_brick);
+            }
+            if (*coarse).held {
+                (*sample).coarse = l;
+                break;
+            }
+        }
+        if (*sample).coarse == 0u {
+            for (var l = 0u; l < level; l++) {
+                if level_box_overlaps(l, low, high) {
+                    (*sample).finer = true;
+                    break;
+                }
+            }
+        }
+    }
+    // The centre of this level's Voxel, in level 0's coordinates.
+    var centre = voxel << vec3<u32>(level);
+    if level > 0u {
+        centre += vec3<i32>(1) << vec3<u32>(level - 1u);
+    }
+    if (*sample).coarse > 0u {
+        let l = (*sample).coarse;
+        if (*coarse).level != l {
+            cache_at_level(coarse, l);
+        }
+        return solid_at(centre >> vec3<u32>(l), coarse);
+    }
+    if !(*sample).finer {
+        return false;
+    }
+    for (var l = 0u; l < level; l++) {
+        if !level_can_hold(l, centre) {
+            continue;
+        }
+        if (*fine).level != l {
+            cache_at_level(fine, l);
+        }
+        let at = centre >> vec3<u32>(l);
+        let at_brick = at >> vec3<u32>(3u);
+        if any(at_brick != (*fine).brick) {
+            look_up_brick(fine, at_brick);
+        }
+        if (*fine).held {
+            if l + 1u == level {
+                // The adjacent finer level: the coarse rule of ADR 0002, solid when at least half
+                // of the 8 children are (not the single (+, +, +) child at the centre).
+                var count = 0u;
+                let base = voxel << vec3<u32>(1u);
+                for (var dz = 0; dz < 2; dz++) {
+                    for (var dy = 0; dy < 2; dy++) {
+                        for (var dx = 0; dx < 2; dx++) {
+                            if solid_at(base + vec3<i32>(dx, dy, dz), fine) {
+                                count += 1u;
+                            }
+                        }
+                    }
+                }
+                return count >= 4u;
+            }
+            return solid_at(at, fine);
+        }
+    }
+    return false;
 }
 
 // What `material_at` returns for a brick that the scene does not list (all water under the surface,
@@ -680,7 +998,7 @@ fn material_at(voxel: vec3<i32>, cache: ptr<function, BrickCache>) -> u32 {
     }
     let local = vec3<u32>(voxel - brick * 8);
     let bit = local.x | (local.y << 3u) | (local.z << 6u);
-    if ((bricks[entry + (bit >> 5u)] >> (bit & 31u)) & 1u) == 0u {
+    if ((brick_word(entry + (bit >> 5u)) >> (bit & 31u)) & 1u) == 0u {
         return AIR_MATERIAL;
     }
     return mixed_material(entry, bit);
