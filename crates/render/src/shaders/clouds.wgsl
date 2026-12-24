@@ -1164,7 +1164,8 @@ fn composite_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let c = acc / wsum;
     // lighting: Clouds
-    textureStore(output, id.xy, vec4<f32>(c.xyz + c.w * lit.xyz, lit.w));
+    // Both are stored pre-exposed (#488); their sum is held in a half float too.
+    textureStore(output, id.xy, vec4<f32>(min(c.xyz + c.w * lit.xyz, vec3<f32>(65504.0)), lit.w));
 }
 
 // ------------------------------------------------------------------------------------------

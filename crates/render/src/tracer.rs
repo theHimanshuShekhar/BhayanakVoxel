@@ -3587,13 +3587,21 @@ impl Tracer {
     /// frame's pre-exposure: before the frame's uniforms are written.
     fn light_camera(&mut self, camera: &Camera, sun: &Sun, key: &KeyLight) {
         let mut light = self.camera_light(camera, sun);
-        light.pre_exposure = self.pre_exposure_pin.unwrap_or_else(|| {
-            camera_exposure::pre_exposure_stops(
-                light.ev100,
-                key.radiance,
-                key.light.angular_radius(),
-            )
-        });
+        // A debug view's colours are not light and are drawn as they are, so its frames are not
+        // pre-exposed: what reads them back reads the colours. (The history length is drawn over
+        // the lit image.)
+        let lit = matches!(self.debug_view, DebugView::Lit | DebugView::HistoryLength);
+        light.pre_exposure = if lit {
+            self.pre_exposure_pin.unwrap_or_else(|| {
+                camera_exposure::pre_exposure_stops(
+                    light.ev100,
+                    key.radiance,
+                    key.light.angular_radius(),
+                )
+            })
+        } else {
+            0
+        };
         self.post.set_light(light);
     }
 
