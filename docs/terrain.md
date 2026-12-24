@@ -868,6 +868,17 @@ The wave lands **after #397** (the 100 km Planet) and **before the showcase**. E
 - **Fjords**: the largest glacial valleys that reach the sea are cut below it, deepest inland, with a sill at the mouth.
 - **Glaciers** (`CONTEXT.md`) lie where today's Climate keeps ice, from a mass balance along the valleys: an ice Material on the Relief, filling cirques and valleys, ending in a tongue, a lake or the sea. They do not move.
 
+Settled with you on 2026-12-24 (#418):
+
+- **Where fjords are.** Mostly in fjordland Provinces, which get whole fjord coasts; a rare single one where a big valley of another cold range meets the sea. A typical one is 10 to 25 km long and 0.6 to 2 km wide, with water 150 to 400 m deep inland and walls 500 to 1,200 m high.
+- **Carved walls stand at 45 to 60 degrees**, bare rock over a flat floor, in U-valleys and fjords alike. Carved valleys therefore have their own slope limit: the thermal pass's would flatten them to about 11 degrees on low ground. A wall that is a bug (a seam, a texel edge, a step in the water) is still a defect.
+- **Hanging valleys.** A side valley is carved less deeply than the main one, so its river falls over the wall: several falls a fjord, wherever a real side river meets it.
+- **Ice lakes are common in icy Provinces**: small ones in cirques, long ones in every few big valleys. Their count is recorded against the map without them.
+- **Glaciers fill valleys and cirques only.** Flat polar land stays snow over ground; an ice cap waits for the Frozen plateau Biome. The largest tongues reach about 1 km below today's snowline, into green land.
+- **A Glacier's surface** is snow on its upper part and bare blue ice on its tongue, with dark stripes of rubble along its edges. Crevasses are real gaps, 0.5 to 2 m wide and up to about 10 m deep, in groups across the flow where the ice bends or steepens. They are never hidden under snow.
+- **Its end.** In the sea or a lake it is an ice cliff 20 to 40 m high standing on the bed. On land the valley's river starts at the tongue; there is no open water on, in or under the ice.
+- **Not in this wave:** icebergs, meltwater tunnels, ice caps and ice sheets.
+
 ### The gully pass
 
 - **Stream-power erosion with no uplift on an 8 m grid**, in **1 km tiles with 256 m margins**, keeping only its high-pass result (the change minus its blur), so it never moves the map's valleys or rivers. It reads the hardness, so badlands get ribs and hard rock stays clean.
