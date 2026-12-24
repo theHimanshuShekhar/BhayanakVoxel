@@ -184,6 +184,9 @@ pub(crate) struct Cache {
     /// The corners of the octaves of the Biomes' mixing noise (4) and the reef's patches (2)
     /// (`planet::surface`, #294, #362).
     pub(crate) mix: [Option<Corners>; 6],
+    /// The corners of the octaves of the noise that fades layered rock in at a Province border
+    /// (`planet::surface`, #418).
+    pub(crate) fade: [Option<Corners>; 2],
     /// The lattice cells and, for a level-0 brick, the lattice points of the shared map warp
     /// (#417).
     pub(crate) warp: crate::world_map::WarpCache,

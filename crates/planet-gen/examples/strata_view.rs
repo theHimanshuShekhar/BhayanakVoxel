@@ -8,7 +8,9 @@
 //!
 //! With no place names it makes all three pairs of pictures in `OUT_DIR`
 //! (`strata-{canyon,badlands,alpine}-{top,ground}.png`). `--search-only` prints the places the
-//! search finds and stops without rendering.
+//! search finds and stops without rendering. Each place also gets `strata-{name}-rock.png`: the
+//! ground view at strength 1 in the real colours of the Materials the generator puts there, so the
+//! rock's colour bands show as they do from outside.
 
 // The view's colours, camera and text are a picture, not generator output.
 #![allow(clippy::disallowed_methods)]
@@ -18,7 +20,8 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use brick_store::VOXELS_PER_METRE;
+use brick_store::{VOXELS_PER_METRE, VoxelCoord};
+use materials::MaterialTable;
 use planet_gen::planet::{PictureGround, Planet, tangents};
 use planet_gen::provinces::{ProvinceKind, table};
 use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, WorldMap, cache, scaling};
@@ -606,7 +609,13 @@ fn sky_color(dir: [f64; 3]) -> [f64; 3] {
     mix(HORIZON, ZENITH, (dir[1] * 1.8).clamp(0.0, 1.0))
 }
 
-fn render_ground(grid: &[f64], cam: &Camera, threads: usize) -> Vec<[u8; 3]> {
+/// The ground view, coloured by `base(x, z, height, slope)`.
+fn render_ground(
+    grid: &[f64],
+    cam: &Camera,
+    threads: usize,
+    base: &(dyn Fn(f64, f64, f64, f64) -> [f64; 3] + Sync),
+) -> Vec<[u8; 3]> {
     let mut pixels = vec![[0u8; 3]; GROUND_W * GROUND_H];
     let sun = norm(SUN);
     let max_h = grid.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -668,8 +677,7 @@ fn render_ground(grid: &[f64], cam: &Camera, threads: usize) -> Vec<[u8; 3]> {
                     let z = cam.pos[2] + dir[2] * t;
                     let h = grid_at(grid, x, z);
                     let (normal, slope) = slope_and_normal(grid, x, z);
-                    let base = ground_color(h, slope);
-                    let lit_c = lit(base, normal, sun);
+                    let lit_c = lit(base(x, z, h, slope), normal, sun);
                     let raw = [lit_c[0] / 255.0, lit_c[1] / 255.0, lit_c[2] / 255.0];
                     let fog = smoothstep((t - 1400.0) / 900.0) * 0.88;
                     mix(raw, HORIZON, fog)
@@ -881,7 +889,11 @@ fn render_place(base: &Planet, place: &Place, out: &Path, threads: usize) {
     let top: Vec<Vec<[u8; 3]>> = grids.iter().map(|grid| render_top(grid, threads)).collect();
     let ground: Vec<Vec<[u8; 3]>> = grids
         .iter()
-        .map(|grid| render_ground(grid, &camera, threads))
+        .map(|grid| {
+            render_ground(grid, &camera, threads, &|_, _, h, slope| {
+                ground_color(h, slope)
+            })
+        })
         .collect();
     eprintln!(
         "{}: rendered in {:.1}s; camera at ({:.0}, {:.0}) m, eye {:.1} m above sea",
@@ -895,6 +907,24 @@ fn render_place(base: &Planet, place: &Place, out: &Path, threads: usize) {
     let ground_path = out.join(format!("strata-{}-ground.png", place.name));
     write_composite(&top_path, &top, TOP_PANEL, TOP_PANEL, &LABELS, 4);
     write_composite(&ground_path, &ground, GROUND_W, GROUND_H, &LABELS, 2);
+    let bare = base.clone().without_plants();
+    let materials = MaterialTable::built_in();
+    let rock = render_ground(&grids[2], &camera, threads, &|x, z, _, _| {
+        let up = norm(point_at(place.dir, right, north, x, z, radius_m));
+        let top = bare.sea_radius() + bare.ground_height(up);
+        // The first solid Voxel at or under the ground there.
+        (0..60)
+            .find_map(|down| {
+                let at = up.map(|u| (u * (top - 0.5 - f64::from(down))).floor() as i32);
+                bare.voxel(VoxelCoord(at))
+            })
+            .and_then(|material| materials.get(material))
+            .map_or([1.0, 0.0, 1.0], |m| {
+                m.colour.map(|c| f64::from(c).powf(1.0 / 2.2))
+            })
+    });
+    let rock_path = out.join(format!("strata-{}-rock.png", place.name));
+    write_composite(&rock_path, &[rock], GROUND_W, GROUND_H, &["1x"], 1);
 }
 
 fn main() {

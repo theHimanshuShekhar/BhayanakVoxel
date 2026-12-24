@@ -324,6 +324,22 @@ fn radii_of_box(low: [f64; 3], high: [f64; 3]) -> (f64, f64) {
     (near, far)
 }
 
+/// The Biomes over a brick and whether its rock may take the beds' layers (#418).
+#[derive(Clone, Copy, Debug)]
+struct BrickLayers {
+    set: GroundSet,
+    layered: surface::Layered,
+}
+
+/// What [`GroundBounds`] keeps of a brick's layers: its Biomes, how deep the top rules reach and
+/// whether its rock takes the beds' layers.
+#[derive(Clone, Copy, Debug)]
+struct GroundLayers {
+    set: GroundSet,
+    top: f64,
+    layered: surface::Layered,
+}
+
 /// What is known of the ground under a brick's Voxels, from the corners of the box that holds
 /// the points sampled (see [`Planet::generate`]): the ground there, with its detail, is between
 /// `low` and `high` above sea level and of the Biomes of `set`, so that most of the Voxels are
@@ -336,9 +352,10 @@ struct GroundBounds {
     /// infinity with none): air is above it as well as above the ground.
     water: f64,
     cell: Option<ElevationCell>,
-    /// The Biomes that can weigh over the brick and how deep the rules for the top of the ground
-    /// can reach, if the ground is all land or all sea floor and in a few texels.
-    layers: Option<(GroundSet, f64)>,
+    /// The Biomes that can weigh over the brick, how deep the rules for the top of the ground
+    /// can reach and whether its rock takes the beds' layers, if the ground is all land or all sea
+    /// floor and in a few texels.
+    layers: Option<GroundLayers>,
     /// The added Formation shapes that can cover the brick's Voxels, none for nearly every brick
     /// (see [`Planet::adds_near`]).
     adds: Vec<Arc<dyn formation::Shape>>,
@@ -369,12 +386,13 @@ impl GroundBounds {
         {
             return None;
         }
-        if let Some((set, top)) = &self.layers
-            && shallow > *top
+        if let Some(layers) = &self.layers
+            && shallow > layers.top
             && let Some(material) = surface::one_layer_in(
                 Cover {
-                    biomes: set.biomes(),
-                    top: *top,
+                    biomes: layers.set.biomes(),
+                    top: layers.top,
+                    layered: layers.layered,
                 },
                 shallow,
                 deep,
@@ -395,7 +413,7 @@ impl GroundBounds {
         let only = self
             .layers
             .as_ref()
-            .and_then(|(set, _)| <[BiomeId; 1]>::try_from(set.biomes()).ok())
+            .and_then(|layers| <[BiomeId; 1]>::try_from(layers.set.biomes()).ok())
             .map(|[id]| id);
         planet.ground_below(point, radius, fields, &blend, only, size, &self.adds, cache)
     }
@@ -687,6 +705,7 @@ impl Planet {
         Column::new(
             &blend,
             &self.mixer,
+            self,
             point,
             distance(point),
             size,
@@ -1072,6 +1091,7 @@ impl Planet {
         let mut column = Column::new(
             blend,
             &self.mixer,
+            self,
             point,
             radius,
             size,
@@ -1081,7 +1101,7 @@ impl Planet {
             cache,
         );
         if let Some(below_top) = added {
-            return Some(column.material(below_top));
+            return Some(column.material_added(below_top));
         }
         if depth <= 0.0 {
             // Below sea level: water, and ice on a polar sea.
@@ -1193,8 +1213,9 @@ impl Planet {
         }
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
-        // The Biomes over the brick, found once if the shortcuts or the Voxels ask for them.
-        let layers = OnceCell::new();
+        // The Biomes over the brick and whether its rock takes the beds' layers, found once if
+        // the shortcuts or the Voxels ask for them.
+        let layers: OnceCell<Option<BrickLayers>> = OnceCell::new();
         // The rivers and lakes that can reach the brick's Voxels, and the ones beside them (#292),
         // found once: a brick with none near costs the scan of the texels.
         let river =
@@ -1257,9 +1278,12 @@ impl Planet {
                 // that can weigh over the brick has the same one there, below what the rules for
                 // the top of the ground (the banks, snow, reef and bare rock) can reach.
                 if let Some(layers) =
-                    layers.get_or_init(|| self.layers_over(&corners, samples.size))
+                    layers.get_or_init(|| self.brick_layers(&corners, samples.size))
                 {
-                    let cover = Cover::new(layers, river.is_some(), low, high, self.mixer.rock().0);
+                    let cover = Cover {
+                        layered: layers.layered,
+                        ..Cover::new(&layers.set, river.is_some(), low, high, self.mixer.rock().0)
+                    };
                     if let Some(material) = surface::one_layer_in(cover, shallowest, deepest) {
                         return Brick::solid(material);
                     }
@@ -1362,7 +1386,7 @@ impl Planet {
         carvers: &[Carver],
         adds: Vec<Arc<dyn formation::Shape>>,
         river: Option<Rc<Near>>,
-        layers: &OnceCell<Option<GroundSet>>,
+        layers: &OnceCell<Option<BrickLayers>>,
     ) -> Brick {
         EVALUATED.with(|made| made.set(made.get() + 1));
         let bounds = self.ground_bounds(samples, river.as_deref(), layers, adds);
@@ -1404,7 +1428,7 @@ impl Planet {
             let (near, far) = samples.radii();
             let spans_sea = near < self.shape.sea && far + samples.size >= self.shape.sea;
             let over = match layers.get() {
-                Some(set) => *set,
+                Some(layers) => layers.map(|layers| layers.set),
                 None if spans_sea => {
                     let corners: [[f64; 3]; 8] =
                         std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
@@ -1445,12 +1469,47 @@ impl Planet {
         })
     }
 
+    /// The Biomes over the brick and whether its rock may take the beds' layers (#418), or `None`
+    /// if the map says nothing of them.
+    fn brick_layers(&self, corners: &[[f64; 3]; 8], size: f64) -> Option<BrickLayers> {
+        let set = self.layers_over(corners, size)?;
+        let layered = self.layered_over(corners, size, &set);
+        Some(BrickLayers { set, layered })
+    }
+
+    /// Whether the brick's rock can take the beds' colour bands (#418) over the box of `corners`,
+    /// for the Biomes `set`: none if the layers are too thin anywhere, or no candidate Biome has
+    /// bands, so most bricks pay only two comparisons.
+    fn layered_over(
+        &self,
+        corners: &[[f64; 3]; 8],
+        size: f64,
+        set: &GroundSet,
+    ) -> surface::Layered {
+        if !self.strata.bands_visible(size)
+            || !set
+                .biomes()
+                .iter()
+                .any(|&id| !biomes::table().get(id).bands.is_empty())
+        {
+            return surface::Layered::NONE;
+        }
+        let over = self.strata.layered_over(
+            &self.map,
+            corners,
+            size,
+            || self.mixer.fade_range(corners, size),
+            &mut strata::Cache::default(),
+        );
+        surface::Layered::from_over(&over, &self.strata, set.biomes())
+    }
+
     /// What is known of the ground under every Voxel of the brick sampled at `samples`.
     fn ground_bounds(
         &self,
         samples: &Samples,
         near: Option<&Near>,
-        layers: &OnceCell<Option<GroundSet>>,
+        layers: &OnceCell<Option<BrickLayers>>,
         adds: Vec<Arc<dyn formation::Shape>>,
     ) -> GroundBounds {
         let corners: [[f64; 3]; 8] =
@@ -1463,11 +1522,15 @@ impl Planet {
             ..
         } = self.brick_range_water(&corners, samples.size, near);
         let layers = (low >= 0.0 || high < 0.0)
-            .then(|| *layers.get_or_init(|| self.layers_over(&corners, samples.size)))
+            .then(|| *layers.get_or_init(|| self.brick_layers(&corners, samples.size)))
             .flatten()
-            .map(|set| {
-                let top = Cover::new(&set, reached, low, high, self.mixer.rock().0).top;
-                (set, top)
+            .map(|layers| {
+                let top = Cover::new(&layers.set, reached, low, high, self.mixer.rock().0).top;
+                GroundLayers {
+                    set: layers.set,
+                    top,
+                    layered: layers.layered,
+                }
             });
         GroundBounds {
             low,
@@ -2615,11 +2678,13 @@ mod tests {
         }
         // Nothing the world map decides is inside the interior.
         // The test Planet's: 40 km, less the 4 km trench, the detail's 500 Voxels (the octaves'
-        // reach down, 21.95 m, and the channels' 3 m) and the strata.
-        assert_eq!(planet().interior_radius(), 800_000 - 80_000 - 500 - 960);
+        // reach down, 21.95 m, and the channels' 3 m), the beds' step (40 m, 800 Voxels) and the
+        // strata. Slice 1 added the step to `DETAIL_REACH_DOWN` and missed this number.
+        let down = 500 + strata::STEP_REACH as i32;
+        assert_eq!(planet().interior_radius(), 800_000 - 80_000 - down - 960);
         assert_eq!(
             interior_radius(WORLD_RADIUS),
-            2_000_000 - 80_000 - 500 - 960
+            2_000_000 - 80_000 - down - 960
         );
         assert_eq!(planet().molten_radius(), 160_000);
         assert!(planet().molten_radius() < planet().interior_radius());
@@ -4661,6 +4726,7 @@ mod tests {
         }
     }
 
+    mod bands_tests;
     mod border_tests;
     mod cave_tests;
     mod formation_tests;

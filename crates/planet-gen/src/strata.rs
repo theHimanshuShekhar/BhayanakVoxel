@@ -116,6 +116,8 @@ pub(crate) struct Bed {
     pub thickness: f64,
     /// How strongly they step the Relief: 0 (not at all) to [`MOST_STRENGTH`].
     pub strength: f64,
+    /// Whether the rock's colour bands follow these beds' layers (#418).
+    pub bands: bool,
     /// The dip: the plane's height at the unit direction `up` is `dot(up, tilt)` Voxels.
     tilt: [f64; 3],
     /// The hash the layers are drawn from.
@@ -125,6 +127,8 @@ pub(crate) struct Bed {
 /// One pair of layers: half a soft layer, a hard one, half a soft one.
 #[derive(Clone, Copy, Debug)]
 struct Pair {
+    /// Its index: the hash picks its colour bands from the Biome row's list (#418).
+    index: i32,
     /// Its bottom and top, in pairs ([`Bed::thickness`]).
     from: f64,
     to: f64,
@@ -186,6 +190,7 @@ impl Bed {
             to
         };
         Pair {
+            index,
             from,
             to,
             soft: SOFT_LEAST + (SOFT_MOST - SOFT_LEAST) * corner_value(self.key, [index, 1, 0]),
@@ -241,6 +246,52 @@ impl Bed {
     fn size_fade(&self, size: f64) -> f64 {
         (2.0 * self.thickness / (WHOLE_FROM_VOXELS * size) - 1.0).clamp(0.0, 1.0)
     }
+
+    /// Whether the layers are thick enough for Voxels `size` wide to show them (#418): the same
+    /// threshold as the step's fade, so the colour bands and the step agree at every level.
+    pub(crate) fn layers_visible(&self, size: f64) -> bool {
+        self.size_fade(size) > 0.0
+    }
+
+    /// The layer at the final layer coordinate `w` (Voxels above the sea less [`Bed::plane`]):
+    /// `(pair index, is the layer hard)` (#418). In stepped space the hard layer is
+    /// `soft / 2 .. 1 - soft / 2` of its pair, which is where the remap ([`Pair::remap`]) takes
+    /// the ground inside it.
+    pub(crate) fn layer(&self, w: f64) -> (i32, bool) {
+        let t = w / self.thickness;
+        let pair = self.pair(t);
+        let u = (t - pair.from) / (pair.to - pair.from);
+        let half = pair.soft / 2.0;
+        (pair.index, u >= half && u <= 1.0 - half)
+    }
+
+    /// The one layer that includes every layer coordinate in `from..=to`, if one does: the pair
+    /// and whether it is hard (#418). Used to decide a brick or Voxel in one Material.
+    pub(crate) fn one_layer(&self, from: f64, to: f64) -> Option<(i32, bool)> {
+        let (pair, hard) = self.layer(from);
+        if self.layer(to) != (pair, hard) {
+            return None;
+        }
+        if hard {
+            // The hard part of a pair is one interval, so both ends in it bound the whole of it.
+            return Some((pair, true));
+        }
+        let p = self.pair(from / self.thickness);
+        let length = p.to - p.from;
+        let u0 = (from / self.thickness - p.from) / length;
+        let u1 = (to / self.thickness - p.from) / length;
+        let half = p.soft / 2.0;
+        // Both ends soft in the same pair: either both below or both above the hard interval.
+        (u1 < half || u0 > 1.0 - half).then_some((pair, false))
+    }
+
+    /// The index of the colour band pair that pair `pair` takes from a row's list of `count`
+    /// pairs (#418): a hash of the bed's key and the pair's index, so it is not a ruler of two
+    /// colours.
+    pub(crate) fn band_pick(&self, pair: i32, count: usize) -> usize {
+        debug_assert!(count > 0);
+        (crate::hash(self.key ^ 0x6261_6e64_5f70_6169, [pair, 0, 0]) % count as u64) as usize
+    }
 }
 
 /// Room for rounding in the bounds, in Voxels.
@@ -293,6 +344,25 @@ pub(crate) struct Stepped {
     pub up: f64,
 }
 
+/// What [`Strata::layered_over`] finds over a box: whether the Beds' colour bands (#418) can
+/// apply, whether they apply at every point, and, if all of them are in one layer, which.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct LayerOver {
+    /// Whether some point of the box can take its rock's colour bands from its Bed.
+    pub possible: bool,
+    /// Whether every point of the box takes them from a Bed with bands.
+    pub certain: bool,
+    /// If every point where they can apply is in one layer of one Bed: `(site, pair, hard)`.
+    pub one: Option<(usize, i32, bool)>,
+}
+
+/// The least and greatest distance from the centre of the box from `low` to `high`.
+fn box_radii(low: [f64; 3], high: [f64; 3]) -> (f64, f64) {
+    let near = length(std::array::from_fn(|a| 0f64.clamp(low[a], high[a])));
+    let far = length(std::array::from_fn(|a| low[a].abs().max(high[a].abs())));
+    (near, far)
+}
+
 /// The step of the beds at one direction ([`Strata::at`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Steps<'a> {
@@ -326,6 +396,8 @@ pub(crate) struct Strata {
     beds: Vec<Bed>,
     /// Voxels this wide or wider have no step anywhere.
     none_from: f64,
+    /// Voxels this wide or wider see no layered rock bands anywhere (#418).
+    bands_none_from: f64,
     /// The most the step moves the ground anywhere on the Planet, in Voxels.
     most: f64,
 }
@@ -371,9 +443,11 @@ impl Strata {
                 let slope = tangent_of(dip * (std::f64::consts::PI / 180.0));
                 let tilt = std::array::from_fn(|k| (a * e1[k] + b * e2[k]) / l * slope * sea);
                 let contrast = ((hard - soft) / 0.5).clamp(0.0, 1.0);
+                let row = table.get(site.kind);
                 Bed {
                     thickness: thickness_m * VOXELS_PER_METRE,
-                    strength: table.get(site.kind).step * contrast,
+                    strength: row.step * contrast,
+                    bands: row.bands,
                     tilt,
                     key,
                 }
@@ -382,6 +456,11 @@ impl Strata {
         let none_from = beds
             .iter()
             .filter(|b| b.strength > 0.0)
+            .map(|b| 2.0 * b.thickness / WHOLE_FROM_VOXELS)
+            .fold(0.0, f64::max);
+        let bands_none_from = beds
+            .iter()
+            .filter(|b| b.bands)
             .map(|b| 2.0 * b.thickness / WHOLE_FROM_VOXELS)
             .fold(0.0, f64::max);
         let most = beds
@@ -394,6 +473,7 @@ impl Strata {
             cell,
             beds,
             none_from,
+            bands_none_from,
             most,
         }
     }
@@ -430,6 +510,16 @@ impl Strata {
             .map(|b| b.strength * b.thickness * MOST_SHARE + ROUNDING)
             .fold(0.0, f64::max);
         out
+    }
+
+    /// Whether Voxels `size` wide can show layered rock bands anywhere on this Planet (#418).
+    pub fn bands_visible(&self, size: f64) -> bool {
+        size < self.bands_none_from
+    }
+
+    /// The bed of the Province `site`.
+    pub(crate) fn bed(&self, site: usize) -> &Bed {
+        &self.beds[site]
     }
 
     /// The cell at `index`, from the brick's cache, the thread's, or worked out.
@@ -702,6 +792,172 @@ impl Strata {
         found.unwrap_or(wide)
     }
 
+    /// What the beds' colour bands (#418) can do over the box of `corners` (Voxels from the
+    /// centre), for Voxels `size` wide, where the noise that fades them in at a Province border is
+    /// between `fade.0` and `fade.1`: whether they can apply at some point, whether they apply at
+    /// every point, and which one layer they are in if all of them are in one. A point takes them
+    /// where its Bed has them, its layers are thick enough for the Voxels, and it is inside its
+    /// Province enough (or the fade noise is under its inside share).
+    pub fn layered_over<F: FnOnce() -> (f64, f64)>(
+        &self,
+        map: &WorldMap,
+        corners: &[[f64; 3]; 8],
+        size: f64,
+        fade: F,
+        cache: &mut Cache,
+    ) -> LayerOver {
+        let none = LayerOver::default();
+        if !self.bands_visible(size) {
+            return none;
+        }
+        // If the box is too wide to tell, or its directions spread too far, be conservative: the
+        // bands may apply anywhere in it, in any layer.
+        let wide = LayerOver {
+            possible: true,
+            certain: false,
+            one: None,
+        };
+        let ups: Vec<[f64; 3]> = corners
+            .iter()
+            .map(|&c| {
+                let l = length(c);
+                c.map(|c| c / l)
+            })
+            .collect();
+        let sum: [f64; 3] = std::array::from_fn(|a| ups.iter().map(|u| u[a]).sum());
+        let l = length(sum);
+        if l.is_nan() || l <= 0.0 {
+            return wide;
+        }
+        let middle = sum.map(|c| c / l);
+        let spread = ups
+            .iter()
+            .map(|u| length(std::array::from_fn(|a| u[a] - middle[a])))
+            .fold(0.0, f64::max);
+        if spread.is_nan() || spread >= 0.5 {
+            return wide;
+        }
+        let bulge = spread * spread;
+        let scale = self.lattice / self.cell;
+        let low_dir: [f64; 3] = std::array::from_fn(|a| {
+            (ups.iter().map(|u| u[a]).fold(f64::INFINITY, f64::min) - bulge) * scale
+        });
+        let high_dir: [f64; 3] = std::array::from_fn(|a| {
+            (ups.iter().map(|u| u[a]).fold(f64::NEG_INFINITY, f64::max) + bulge) * scale
+        });
+        let (first, last) = (low_dir.map(floor_i32), high_dir.map(floor_i32));
+        if (0..3).any(|a| last[a] - first[a] > 1) {
+            return wide;
+        }
+        let low: [f64; 3] =
+            std::array::from_fn(|a| corners.iter().map(|c| c[a]).fold(f64::INFINITY, f64::min));
+        let high: [f64; 3] = std::array::from_fn(|a| {
+            corners
+                .iter()
+                .map(|c| c[a])
+                .fold(f64::NEG_INFINITY, f64::max)
+        });
+        let (near, far) = box_radii(low, high);
+        let sea = f64::from(map.radius());
+        let mut possible = false;
+        let mut certain = true;
+        let mut found = false;
+        let mut one: Option<(usize, i32, bool)> = None;
+        let mut split = false;
+        // Worked out only if a candidate Bed can show its bands somewhere under the box, and
+        // then only if the box is not wholly inside the Province: most bricks never ask.
+        let mut fade_range: Option<(f64, f64)> = None;
+        let mut fade_fn = Some(fade);
+        for x in first[0]..=last[0] {
+            for y in first[1]..=last[1] {
+                for z in first[2]..=last[2] {
+                    let index = [x, y, z];
+                    let cell = self.cell(map, index, cache);
+                    let lo: [f64; 3] =
+                        std::array::from_fn(|a| (low_dir[a] - f64::from(index[a])).max(0.0));
+                    let hi: [f64; 3] =
+                        std::array::from_fn(|a| (high_dir[a] - f64::from(index[a])).min(1.0));
+                    let q = cell.at(std::array::from_fn(|a| (lo[a] + hi[a]) / 2.0));
+                    let moved: f64 = (0..3)
+                        .map(|a| cell.slope[a] * (hi[a] - lo[a]) / 2.0 * self.cell)
+                        .sum();
+                    let (_, nearest, _) = self.nearest(map, &cell.near, q);
+                    for &i in &cell.near {
+                        let site = usize::from(i);
+                        let at = map.provinces().sites()[site].at();
+                        let d = length(std::array::from_fn(|k| q[k] - at[k]));
+                        if d - moved > nearest + moved {
+                            continue;
+                        }
+                        found = true;
+                        let others = cell
+                            .near
+                            .iter()
+                            .filter(|&&j| j != i)
+                            .map(|&j| {
+                                let at = map.provinces().sites()[usize::from(j)].at();
+                                length(std::array::from_fn(|k| q[k] - at[k]))
+                            })
+                            .fold(f64::INFINITY, f64::min);
+                        let inside = (
+                            smoothstep((others - d - 2.0 * moved) / RAMP_KM),
+                            smoothstep((others - d + 2.0 * moved) / RAMP_KM),
+                        );
+                        let bed = &self.beds[site];
+                        let visible = bed.bands && bed.layers_visible(size);
+                        let can = visible
+                            && (inside.1 >= 1.0
+                                || (inside.1 > 0.0
+                                    && fade_range
+                                        .get_or_insert_with(|| fade_fn.take().expect("fade once")())
+                                        .0
+                                        < inside.1));
+                        let all = visible
+                            && (inside.0 >= 1.0
+                                || (inside.0 > 0.0
+                                    && fade_range
+                                        .get_or_insert_with(|| fade_fn.take().expect("fade once")())
+                                        .1
+                                        < inside.0));
+                        if !all {
+                            certain = false;
+                        }
+                        if !can {
+                            continue;
+                        }
+                        possible = true;
+                        let room = length(bed.tilt) * bulge + ROUNDING;
+                        let planes = ups.iter().map(|&u| bed.plane(u));
+                        let plane_lo = planes.clone().fold(f64::INFINITY, f64::min) - room;
+                        let plane_hi = planes.fold(f64::NEG_INFINITY, f64::max) + room;
+                        let w_from = near - sea - plane_hi - ROUNDING;
+                        let w_to = far - sea - plane_lo + ROUNDING;
+                        match bed.one_layer(w_from, w_to) {
+                            Some((pair, hard)) => {
+                                let key = (site, pair, hard);
+                                if split || one.is_some_and(|old| old != key) {
+                                    split = true;
+                                    one = None;
+                                } else if one.is_none() {
+                                    one = Some(key);
+                                }
+                            }
+                            None => {
+                                split = true;
+                                one = None;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        LayerOver {
+            possible,
+            certain: possible && found && certain,
+            one: if possible && !split { one } else { None },
+        }
+    }
+
     /// [`Strata::range`] for one bed, at a strength within `strength`.
     fn range_of(
         &self,
@@ -797,12 +1053,164 @@ mod tests {
     }
 
     #[test]
+    fn the_hard_band_is_the_riser_and_the_soft_bands_are_the_benches() {
+        let mut rng = Rng(11);
+        for _ in 0..80 {
+            let bed = Bed {
+                thickness: rng.range(5.0, 60.0) * VOXELS_PER_METRE,
+                strength: 1.0,
+                bands: true,
+                tilt: [0.0; 3],
+                key: (rng.next() * 1e15) as u64,
+            };
+            for index in -3..=3 {
+                // The boundary jitter leaves `index + 0.5` well inside pair `index`.
+                let mid = f64::from(index) + 0.5;
+                let pair = bed.pair(mid);
+                assert_eq!(pair.index, index);
+                let (p1, p2) = pair.knots();
+                let half = pair.soft / 2.0;
+                // The remap takes the input knots to the hard band's ends, which are the same
+                // share of each pair in the final layer coordinate.
+                assert!((pair.remap(p1) - half).abs() < 1e-12);
+                assert!((pair.remap(p2) - (1.0 - half)).abs() < 1e-12);
+                let length = pair.to - pair.from;
+                let input_w = |u: f64| (pair.from + u * length) * bed.thickness;
+                let final_w = |u: f64| {
+                    let w = input_w(u);
+                    w + bed.shift(w)
+                };
+                // At strength 1 the final coordinate is the remap; where the ground is steep
+                // (between the knots) the final layer coordinate is the hard layer, and outside
+                // it is the soft layer, all in the same pair.
+                for sample in 0..=64 {
+                    let u = f64::from(sample) / 64.0;
+                    let t_final = final_w(u) / bed.thickness;
+                    assert!(
+                        (t_final - (pair.from + pair.remap(u) * length)).abs() < 1e-10,
+                        "u {u}: {t_final}"
+                    );
+                    let (at_pair, hard) = bed.layer(final_w(u));
+                    let should_be_hard = u > p1 + 1e-9 && u < p2 - 1e-9;
+                    let at_boundary = (u - p1).abs() < 1e-9 || (u - p2).abs() < 1e-9;
+                    if !at_boundary {
+                        // At the very top the rounding can leave the pair or cross into the
+                        // next one's soft bottom; both are soft.
+                        if sample > 0 && sample < 64 {
+                            assert_eq!(at_pair, pair.index, "u {u} at pair {at_pair}");
+                        }
+                        assert_eq!(hard, should_be_hard, "u {u}");
+                    }
+                }
+                // Just inside each knot is the hard layer; just outside is soft.
+                let eps = 1e-6;
+                for (u, want) in [
+                    (p1 - eps, false),
+                    (p1 + eps, true),
+                    (p2 - eps, true),
+                    (p2 + eps, false),
+                ] {
+                    let w = final_w(u);
+                    let (_, hard) = bed.layer(w);
+                    assert_eq!(hard, want, "u {u}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_layer_says_whether_a_span_stays_in_one_layer() {
+        let mut rng = Rng(13);
+        let mut some = 0;
+        let mut none = 0;
+        for _ in 0..60 {
+            let bed = Bed {
+                thickness: rng.range(5.0, 60.0) * VOXELS_PER_METRE,
+                strength: 1.0,
+                bands: false,
+                tilt: [0.0; 3],
+                key: (rng.next() * 1e15) as u64,
+            };
+            for _ in 0..40 {
+                let from = rng.range(-4.0, 4.0) * bed.thickness;
+                let to = from + rng.range(0.0, 2.5) * bed.thickness;
+                let got = bed.one_layer(from, to);
+                // What the layer is at every point of the span.
+                let one = bed.layer(from);
+                // A span that samples one layer must be in one layer; a span whose ends are in
+                // one layer is either truly in it or looks like one because the ends are on its
+                // boundary (the test is conservative about the pair's top edge).
+                if let Some((pair, hard)) = got {
+                    assert!((pair, hard) == one);
+                    for sample in 0..=400 {
+                        let w = from + (to - from) * f64::from(sample) / 400.0;
+                        assert_eq!(bed.layer(w), (pair, hard), "w {w} in {from}..{to}");
+                    }
+                    some += 1;
+                } else {
+                    none += 1;
+                }
+            }
+        }
+        assert!(some > 100 && none > 100, "{some} some, {none} none");
+        // A single pair's hard interval is always one layer when its ends are in it, and a span
+        // from one soft side across the hard layer is not.
+        let bed = Bed {
+            thickness: 20.0 * VOXELS_PER_METRE,
+            strength: 1.0,
+            bands: false,
+            tilt: [0.0; 3],
+            key: 7,
+        };
+        let pair = bed.pair(1.5);
+        let length = pair.to - pair.from;
+        let at = |u: f64| (pair.from + u * length) * bed.thickness;
+        let half = pair.soft / 2.0;
+        assert!(
+            bed.one_layer(at(half + 1e-4), at(1.0 - half - 1e-4))
+                .is_some()
+        );
+        assert!(bed.one_layer(at(0.0), at(half - 1e-4)).is_some());
+        assert!(
+            bed.one_layer(at(1.0 - half + 1e-4), at(1.0 - 1e-5))
+                .is_some()
+        );
+        // The top of a pair is the next pair's bottom: both ends there are not one layer.
+        assert!(bed.one_layer(at(1.0 - half - 0.01), at(1.0)).is_none());
+        assert!(bed.one_layer(at(0.1), at(0.9)).is_none());
+        assert!(bed.one_layer(at(0.4), at(1.1)).is_none());
+    }
+
+    #[test]
+    fn the_band_pick_is_a_hash_of_the_pair_and_stays_in_range() {
+        let mut picks = std::collections::BTreeSet::new();
+        for key in [0u64, 1, 0x1234_5678, u64::MAX] {
+            let bed = Bed {
+                thickness: 20.0 * VOXELS_PER_METRE,
+                strength: 1.0,
+                bands: true,
+                tilt: [0.0; 3],
+                key,
+            };
+            assert_eq!(bed.band_pick(0, 1), 0);
+            for pair in -20..20 {
+                let pick = bed.band_pick(pair, 3);
+                assert!(pick < 3);
+                picks.insert(pick);
+                assert_eq!(pick, bed.band_pick(pair, 3));
+            }
+        }
+        assert_eq!(picks.len(), 3);
+    }
+
+    #[test]
     fn the_remap_rises_and_stays_within_its_reach() {
         let mut rng = Rng(7);
         for _ in 0..400 {
             let bed = Bed {
                 thickness: rng.range(2.0, 70.0) * VOXELS_PER_METRE,
                 strength: MOST_STRENGTH,
+                bands: false,
                 tilt: [0.0; 3],
                 key: (rng.next() * 1e15) as u64,
             };

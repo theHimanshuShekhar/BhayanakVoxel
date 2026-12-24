@@ -3245,6 +3245,7 @@ impl Planet {
         let mut column = Column::new(
             blend,
             &self.mixer,
+            self,
             anchor,
             radius,
             1.0,
@@ -3256,8 +3257,8 @@ impl Planet {
         let biome = column.biome();
         let top = column.material(0.5);
         let row = biomes::table().get(biome);
-        // Steep ground shows the Biome's bedrock in place of its surface, and nothing grows in it.
-        if top == row.bedrock && row.surface != row.bedrock {
+        // Steep ground shows bare rock in place of the Biome's surface, and nothing grows in it.
+        if row.surface != row.bedrock && column.bare(0.5) {
             return None;
         }
         let moisture = biomes::moisture_share(self.map.warped_texel(up).moisture);
@@ -4248,6 +4249,7 @@ impl Planet {
         let mut column = Column::new(
             &blend,
             &self.mixer,
+            self,
             point,
             radius,
             size,
