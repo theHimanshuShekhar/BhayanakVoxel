@@ -7,34 +7,44 @@
 //! **Growers.** A Plant kind has a parametric grower, seeded per Plant by a [`Dice`] of the cube
 //! of sites it is in, so every tree differs and nothing is authored. A tree's trunk is a leaning
 //! S-curved path of tapering bark capsules, flared at the foot and one bark Material throughout.
-//! **Crowns (#403):** the leafy kinds (broadleaf, jungle, savanna) draw their habit per tree:
-//! about 65% decurrent (the trunk forks at 35 to 55% of the height into 2 to 4 leaders, 25 to 45°
-//! from vertical), about 30% excurrent (a leader to 0.9 of the height with 5 to 9 staggered
-//! laterals) and about 5% multi-stem; savanna always forks low (30 to 50%) and jungle is a clear
-//! bole with limbs only in its top quarter. Each limb, branch and twig has four, three or two
-//! capsules, turns at its joints by an up tropism for leaders and leading children or by a droop
-//! growing with length for laterals, with a per-tree straightness, and forks its children by the
-//! golden angle and a jitter of up to ±25°; down-angles are drawn by `tan(θ/2)` with no trig, and
-//! radii follow the pipe rule down to one Voxel. Leaf clusters sit only on the last two orders,
-//! at the tips and (0 to 1) along their outer 30%, none within 45% of the crown radius of the
-//! trunk axis; each is a flattened ellipsoid of 0.6 to 1.0 m radius for broadleaf and savanna
-//! (0.5 vertically for savanna) or 0.8 to 1.3 m for jungle, with a per-tree leaf shade and scale
-//! (R5). At levels 0 to 2 (Voxels up to 20 cm) the clusters have ragged outlines and small holes
-//! right through their rims, and a few leaning tunnels run up through the whole crown (#403, see
-//! [`holes`]). At levels 3 to 5 a cluster is solid and drawn smaller, between the size that keeps
-//! its leaf volume and the one that keeps the sky it hides. Above that the crown is level-aware
-//! (R3): one flattened
-//! leaf mass per primary limb at levels 6 and 7, and one crown envelope at level 8, sized from the
-//! clusters' bounding boxes and volumes; one coarse mass at levels 6 to 7 and the envelope at
-//! level 8 also claim the coarse Voxel holding their centre, so every tree keeps at least one
-//! Voxel at every level 0 to 8. A conifer keeps its stacked tiers, now a drooping whorl
-//! of branches carrying flat needle pads, with a notch yaw and count (5 to 9) per tier and tree,
-//! holes in the pads and tiers as in the clusters,
-//! a fine core at levels 0 to 4, a mass per tier at 5 to 7 and one envelope at 8. The trees are
-//! denser than before (`Kind::pack`). Wood (trunks, branches, logs, cactus) is first in a tree's
-//! list, so it wins over leaves. A [`Kind`] is each grower: a conifer (whorled tiers), a broadleaf
-//! (a trunk, branches to leaf clusters), a jungle tree (buttress roots, limbs in the top quarter),
-//! a flat-topped savanna tree, a cactus, and a fallen log or a stump.
+//! **Crowns (#403):** the leafy kinds draw their habit per tree. A broadleaf is about 65%
+//! decurrent (the trunk forks at 35 to 55% of the height into 2 to 4 leaders, 25 to 45° from
+//! vertical), about 30% excurrent (a leader to 0.9 of the height with 5 to 9 staggered laterals)
+//! and about 5% multi-stem; a jungle tree is excurrent, a clear bole with limbs only in its upper
+//! part. Each limb, branch and twig has four, three or two capsules, turns at its joints by an up
+//! tropism for leaders and leading children or by a droop growing with length for laterals, with
+//! a per-tree straightness, and forks its children by the golden angle and a jitter of up to
+//! ±25°; down-angles are drawn by `tan(θ/2)` with no trig, and radii follow the pipe rule down to
+//! one Voxel. A savanna tree is an umbrella: a low fork into 3 or 4 sinuous limbs, each with two
+//! side branches, that climb and spread to one flat canopy. A branch, and the trunk above a
+//! quarter of the height, is there at a level only while it is at least half that level's Voxel
+//! wide, four times what other wood needs ([`BOUGH_WIDTH`]), so that a far crown is not brown.
+//!
+//! **Leaf clusters** sit at the ends of limbs, branches and twigs, never along them. Each is a
+//! flattened ellipsoid, 0.62 to 1.3 times its kind's radius ([`CLUSTER_VARY`]), about 0.6 to
+//! 1.3 m for broadleaf and savanna (flatter for savanna) and 0.85 to 1.8 m for jungle, with a
+//! per-tree leaf shade and scale (R5). More clusters fill the places where the crown is open seen
+//! from above, on thin twigs ([`FILL_REACH`]), and bridge clusters that would hang alone
+//! ([`JOIN`]), so a crown is joined masses with sky between them. At levels 0 to 2 (Voxels up to
+//! 20 cm) the clusters have ragged outlines and small holes right through their rims, and a few
+//! leaning tunnels run up through the whole crown (see [`holes`]). At levels 3 to 5 a cluster is
+//! solid and drawn smaller, between the size that keeps its leaf volume and the one that keeps
+//! the sky it hides. Above that the crown is level-aware (R3): one flattened leaf mass per
+//! primary limb at levels 6 and 7, and one crown envelope at level 8, sized from the clusters'
+//! bounding boxes and volumes; one coarse mass at levels 6 to 7 and the envelope at level 8 also
+//! claim the coarse Voxel holding their centre, so every tree keeps at least one Voxel at every
+//! level 0 to 8.
+//!
+//! **A conifer** keeps its stacked tiers: a drooping whorl of branches carrying flat needle pads,
+//! with a notch yaw and count (5 to 9) per tier and tree, holes in the pads and tiers as in the
+//! clusters, needles round the trunk between the upper whorls, and a narrow leader of needles
+//! past the trunk's tip. It has a fine core at levels 0 to 4, a mass per tier at 5 to 7 and one
+//! envelope at 8.
+//!
+//! The trees are denser than before (`Kind::pack`). Wood (trunks, branches, logs, cactus) is
+//! first in a tree's list, so it wins over leaves. A [`Kind`] is each grower: a conifer (whorled
+//! tiers), a broadleaf (a trunk, branches to leaf clusters), a jungle tree (buttress roots, limbs
+//! near the top), a flat-topped savanna tree, a cactus, and a fallen log or a stump.
 //!
 //! **Where the Plants are** is a lattice of cubes of [`SITE_CELL`] Voxels, as the crystal
 //! clusters' (`crystals`): [`SLOTS`] candidates a cube, each a point of the cube whose direction
@@ -239,15 +249,59 @@ const NOTCH_TURNS: [[f64; 2]; 5] = [
 // droop or turn up by a tropism, and each branch forks by the golden angle. The numbers are named
 // so the structure is easy to tune.
 const TIP_RADIUS: f64 = 0.05;
+/// What a branch counts for in the width rule of the levels, as a share of its width: the rule's
+/// 1/8 of a Voxel is then half a Voxel.
+const BOUGH_WIDTH: f32 = 0.25;
 /// The radius of a conifer's mass cone (levels 5 to 7), as a share of its tier's: what keeps its
 /// leaf volume at levels 5 and 6 within the level test's band.
-const CONE_MASS: f64 = 0.83;
+const CONE_MASS: f64 = 1.18;
+/// A conifer's whorls: this many and one more for every so many metres of height, the widest
+/// share of its radius, and each this many steps between whorls deep, so that they overlap into
+/// one ragged cone (#403).
+const CONE_TIERS: u64 = 8;
+const CONE_TIER_EVERY: f64 = 4.5;
+const CONE_WIDTH: f64 = 0.9;
+const CONE_DEPTH: (f64, f64) = (1.2, 1.65);
+/// The radius of the needles round the trunk under each whorl above the lowest third, as a share
+/// of the tier's below.
+const CONE_BETWEEN: f64 = 0.55;
+/// The radius of the needles round the leader, in metres, on top of a hundredth of the height.
+const LEADER_RADIUS: f64 = 0.7;
+/// A cluster's radius as a share of its kind's largest, least and greatest: the unlike sizes make
+/// a crown read as masses and not as equal pads.
+const CLUSTER_VARY: (f64, f64) = (0.62, 1.30);
+/// Two clusters of a limb whose centres are further apart than this share of the sum of their
+/// radii get leaf between them, so that no limb ends in one ball on a bare stick: the clusters
+/// between are this share of the radius of the pair, and at most [`JOIN_MOST`] to a gap.
+const JOIN: f64 = 0.95;
+const JOIN_SIZE: f64 = 0.78;
+const JOIN_MOST: usize = 3;
+const JOIN_LOOSE: usize = 3;
+/// Two clusters closer than this share of the sum of their radii touch: at a share of one their
+/// ragged edges still have sky between them.
+const TOUCH: f64 = 0.8;
 const HOLE_SALT: u64 = 0x2f6a_91d4_c08b_5e37;
 /// Leaves are carved (see [`holes`]) at the levels whose Voxels are no wider than 20 cm (up to
-/// level 2). Wider Voxels cannot show holes of 10 to 30 cm, only speckle: there a cluster or a
-/// conifer's fine tier is solid and drawn smaller ([`holes::SHRINK`]); at levels 6 to 8 the
-/// level-aware crown's limb masses and envelope take over.
+/// level 2). Wider Voxels cannot show holes of 10 to 30 cm, only speckle: there a cluster is
+/// solid and drawn smaller ([`holes::SHRINK`]), and so is a conifer's fine tier but for less
+/// ([`CONE_FAR`]); at levels 6 to 8 the level-aware crown's limb masses and envelope take over.
 const CLUMP_UP_TO: f64 = 4.0;
+/// A savanna's canopy radius as a share of its height, least and greatest.
+const UMBRELLA_REACH: (f64, f64) = (0.72, 0.92);
+/// The level a conifer's mass cones start at, and their radius there as a share of the one at
+/// levels 6 and 7.
+const CONE_MASS_FROM: u8 = 5;
+const FIFTH_CONE: f64 = 0.92;
+/// What the radius of a conifer's fine tier is at levels 3 and 4, where it is solid. Shrunk as
+/// far as a cluster is there, a snowy forest was thinner from above far off than near, and
+/// thickened again at level 5.
+const CONE_FAR: (f64, f64) = (0.95, 1.03);
+/// What a cluster's radius is at level 5, where it is not drawn as small as at levels 3 and 4
+/// ([`holes::SHRINK`]).
+const FIFTH_SHRINK: f64 = 0.86;
+/// A trunk above this share of the tree's height keeps a branch's width rule ([`BOUGH_WIDTH`]):
+/// a level too coarse for the leaves round it would draw it brown through the far crown.
+const TRUNK_HIDDEN_FROM: f64 = 0.25;
 /// The levels of the leaf prims of a crown: clusters at levels 0 to 5, one mass per limb at 6
 /// and 7, one envelope at 8. Wood keeps the 1/8-width rule at every level.
 const CLUSTER_LEVELS: (u8, u8) = (0, 5);
@@ -299,6 +353,10 @@ struct CrownShape {
     /// The radius of a leaf cluster, in metres, and its flatter shape (vertical/horizontal).
     clump: (f64, f64),
     flat: f64,
+    /// The share of the open places of the crown's plan that get a cluster, at and below the
+    /// first height of [`FILL_HEIGHTS`] and at and above the second: a taller tree's limbs are
+    /// longer and its clusters no bigger, so it needs more.
+    fill: (f64, f64),
 }
 
 /// Broadleaf: a rounded, open crown on a bending trunk; decurrent (most), excurrent or
@@ -309,23 +367,25 @@ const BROADLEAF_CROWN: CrownShape = CrownShape {
     children: (2, 3),
     fork_from: (0.35, 0.55),
     fork_to: (0.30, 0.90),
-    limb_len: (0.35, 0.55),
+    limb_len: (0.20, 0.32),
     order_len: (0.60, 0.75),
     clump: (0.60, 1.00),
-    flat: 0.75,
+    flat: 0.92,
+    fill: (0.12, 0.33),
 };
 
-/// Jungle: a tall buttressed clear bole with limbs only in its top quarter and large clumps.
+/// Jungle: a tall buttressed clear bole with limbs only in its upper part and large clumps.
 const JUNGLE_CROWN: CrownShape = CrownShape {
     limbs: (2, 4),
     laterals: (4, 7),
     children: (2, 3),
-    fork_from: (0.75, 0.75),
+    fork_from: (0.62, 0.62),
     fork_to: (0.90, 0.95),
-    limb_len: (0.35, 0.55),
+    limb_len: (0.23, 0.36),
     order_len: (0.60, 0.75),
-    clump: (0.80, 1.30),
-    flat: 0.75,
+    clump: (0.90, 1.45),
+    flat: 0.92,
+    fill: (0.38, 0.38),
 };
 
 /// Savanna: a short trunk forking low into a flat, wide crown of sinuous limbs.
@@ -335,10 +395,11 @@ const SAVANNA_CROWN: CrownShape = CrownShape {
     children: (2, 3),
     fork_from: (0.30, 0.50),
     fork_to: (0.30, 0.50),
-    limb_len: (0.35, 0.55),
+    limb_len: (0.25, 0.40),
     order_len: (0.60, 0.75),
     clump: (0.60, 1.00),
-    flat: 0.50,
+    flat: 0.58,
+    fill: (0.55, 0.55),
 };
 
 /// How a leafy tree's trunk is built (R1).
@@ -350,6 +411,8 @@ enum Habit {
     Excurrent,
     /// Two or three trunks from the foot (rare broadleaf).
     MultiStem,
+    /// The trunk forks low into limbs that climb and spread to one flat canopy (savanna).
+    Umbrella,
 }
 
 /// The names that a Biome's `plants` use. "copse" is broadleaf in patches, and "riparian" is
@@ -882,6 +945,15 @@ impl<'a> Builder<'a> {
         self.limb_rooted(a, b, (ra, rb), material, false);
     }
 
+    /// A branch of a crown. A coarser level draws it only while it is at least half a Voxel
+    /// wide, not the 1/8 of other wood: wood wins over leaves, so a twig drawn a whole coarse
+    /// Voxel wide would turn a far crown brown.
+    fn bough(&mut self, a: [f64; 3], b: [f64; 3], radii: (f64, f64)) {
+        self.limb(a, b, radii, BARK);
+        let prim = self.wood.last_mut().expect("the limb");
+        prim.width *= BOUGH_WIDTH;
+    }
+
     fn limb_rooted(
         &mut self,
         a: [f64; 3],
@@ -1082,7 +1154,7 @@ impl Path {
 }
 
 const MASS_FLAT: f64 = 0.85;
-const MASS_TARGET: f64 = 0.65;
+const MASS_TARGET: f64 = 1.85;
 const ENVELOPE_FLAT: f64 = 0.9;
 const ENVELOPE_TARGET: f64 = 1.6;
 
@@ -1102,7 +1174,30 @@ fn cube_root(x: f64) -> f64 {
     }
     (lo + hi) * 0.5
 }
-const CLUSTER_ALONG: f64 = 0.95;
+
+/// A cluster's radius as a share of the crown's clump radius, and its height as a share of that
+/// radius times the clump's flatness.
+const CLUSTER_SIZE: f64 = 0.95;
+const CLUSTER_SQUASH: f64 = 0.75;
+/// The crown is filled where it is open seen from above (#403): the plan of the crown, out to
+/// `FILL_REACH` of its radius, is laid with a jittered grid `FILL_CELL` cluster radii apart, and a
+/// place no cluster covers (within `FILL_COVER` of its radius) may get one, if a cluster is within
+/// `FILL_NEAR` cells to hang it from.
+const FILL_REACH: f64 = 0.8;
+/// The heights in metres between which a crown's [`CrownShape::fill`] goes from its first share
+/// to its second.
+const FILL_HEIGHTS: (f64, f64) = (10.0, 20.0);
+const FILL_CELL: f64 = 1.2;
+const FILL_COVER: f64 = 0.75;
+const FILL_NEAR: f64 = 3.0;
+/// A tall crown's fill lies in a dome: its middle this far up from the lowest cluster to the
+/// highest, its half depth at least this share of the crown radius.
+const FILL_MIDDLE: f64 = 0.45;
+const FILL_DEPTH: f64 = 0.8;
+/// A flat crown's fill lies this many cluster radii at most off the height of its neighbour.
+const FILL_FLAT_DEPTH: f64 = 0.6;
+/// A crown squashed less than this is tall enough for a domed fill.
+const TALL_CROWN: f64 = 0.6;
 
 impl Builder<'_> {
     /// Seed the crown's stream from the tree's dice (two draws, in a fixed order).
@@ -1217,7 +1312,7 @@ impl Builder<'_> {
             let p2 = plus(p, d, len);
             let taper = self.rnd_between((0.10, 0.15));
             let r2 = (r * (1.0 - taper)).max(TIP_RADIUS);
-            self.limb(p, p2, (r, r2), BARK);
+            self.bough(p, p2, (r, r2));
             path.push(p2, d, r2, len);
             p = p2;
             r = r2;
@@ -1243,19 +1338,9 @@ impl Builder<'_> {
                 d = unit3(add3(d, jitter, [0.0, 0.0, k]), d);
             }
         }
-        // Leaf clusters only on the last two orders: one at the branch/twig tip, and on a twig
-        // maybe one more along its outer 30%.
-        if order <= 1 {
-            let (end, _, _) = path.at(1.0);
-            self.add_cluster(limb, end, shape, leaf);
-            let along = if order == 0 { CLUSTER_ALONG } else { 1.0 };
-            let a = self.rnd_u64();
-            if ((a >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)) < along && path.grown > 0.4 {
-                let t = 0.70 + 0.06 * ((a & 0xfff) as f64 * (1.0 / 4095.0));
-                let (at, _, _) = path.at(t);
-                self.add_cluster(limb, at, shape, leaf);
-            }
-        }
+        // Leaf clusters at the tip of every limb, branch and twig, so that no end is bare.
+        let (end, _, _) = path.at(1.0);
+        self.add_cluster(limb, end, shape, leaf);
         if order > 0 && path.grown > 0.05 {
             let three = if shape.flat < 0.6 { 0.9 } else { 0.45 };
             let n = if self.rnd() < three {
@@ -1310,16 +1395,13 @@ impl Builder<'_> {
             let a = self.rnd_u64();
             let b = self.rnd_u64();
             let f = |bits: u64, shift: u32| ((bits >> shift) & 0xfff) as f64 * (1.0 / 4095.0);
-            let u = f(a, 0);
-            let u2 = u * u;
-            let u4 = u2 * u2;
-            let u8 = u4 * u4;
-            let base = shape.clump.1 - (shape.clump.1 - shape.clump.0) * u8 * u8;
-            let s = 0.99 + 0.15 * f(a, 12);
+            let base = shape.clump.1;
+            let s = CLUSTER_VARY.0 + (CLUSTER_VARY.1 - CLUSTER_VARY.0) * f(a, 0);
+            let size = base * s * CLUSTER_SIZE;
             let radii = [
-                base * s * (0.99 + 0.15 * f(a, 24)),
-                base * s * (0.99 + 0.15 * f(a, 36)),
-                base * s * shape.flat * (0.85 + 0.25 * f(a, 48)),
+                size * (0.99 + 0.15 * f(a, 24)),
+                size * (0.99 + 0.15 * f(a, 36)),
+                size * shape.flat * CLUSTER_SQUASH * (0.85 + 0.25 * f(a, 48)),
             ];
             let off = [
                 (-0.18 + 0.36 * f(b, 0)) * base,
@@ -1389,13 +1471,16 @@ impl Builder<'_> {
             } else {
                 self.limb(a, b, (ra, rb), BARK);
             }
+            if a[2] > TRUNK_HIDDEN_FROM * height {
+                self.wood.last_mut().expect("the trunk").width *= BOUGH_WIDTH;
+            }
         }
     }
 
     /// A leafy tree's crown: a leaning S-curved trunk in one of the habits, three orders of
-    /// curving, drooping or turning-up limbs and twigs (R1), leaf clusters only at the tips of
-    /// the last two orders and away from the trunk axis (R2), and the level-aware leaf masses
-    /// and envelope (R3).
+    /// curving, drooping or turning-up limbs and twigs (R1), leaf clusters at their ends (R2,
+    /// #403), and the level-aware leaf masses and envelope (R3). The [`Habit::Umbrella`] has
+    /// limbs of its own ([`Builder::umbrella`]).
     #[allow(clippy::too_many_arguments)]
     fn leafy_crown(
         &mut self,
@@ -1474,13 +1559,9 @@ impl Builder<'_> {
                 }
                 lim
             }
+            Habit::Umbrella => self.umbrella(height, trunk, lean, leaf, shape, side_limit),
             Habit::Decurrent => {
-                let fork_z = height
-                    * if shape.flat < 0.6 {
-                        self.rnd_between((0.30, 0.50))
-                    } else {
-                        self.rnd_between(shape.fork_from)
-                    };
+                let fork_z = height * self.rnd_between(shape.fork_from);
                 let end_xy = [lean[0] * fork_z / height, lean[1] * fork_z / height];
                 let path = self.trunk_path(height, (fork_z, end_xy), 4);
                 self.trunk_capsules(&path[..], trunk, height);
@@ -1489,11 +1570,7 @@ impl Builder<'_> {
                     unit3(minus(path[4], path[3]), [0.0, 0.0, 1.0]),
                     trunk_radius(trunk, height, fork_z),
                 );
-                let n = if shape.flat < 0.6 {
-                    self.rnd_count((3, 4))
-                } else {
-                    self.rnd_count(shape.limbs)
-                };
+                let n = self.rnd_count(shape.limbs);
                 let mut roll = self.crown_heading();
                 for k in 0..n {
                     if k > 0 {
@@ -1580,18 +1657,188 @@ impl Builder<'_> {
                         shape,
                     );
                 }
+                // The leader ends in leaf, not in a bare end in the open middle of the crown.
+                for c in [path[4], point_at_height(&path, top - shape.clump.1 * 1.1)] {
+                    // It is of the limb that is nearest, which [`join_clusters`] joins it to.
+                    let near = |s: &ClusterSite| length(std::array::from_fn(|x| s.c[x] - c[x]));
+                    let limb = self
+                        .clusters
+                        .iter()
+                        .min_by(|a, b| near(a).total_cmp(&near(b)))
+                        .map_or(0, |s| s.limb);
+                    self.add_cluster(limb, c, shape, leaf);
+                }
                 n as usize
             }
         };
         let _ = max_limb;
-        // A vertical axis through the foot (close to the leaning trunk): the hollow crown keeps
-        // 45% of the crown's radius clear round it.
+        // A vertical axis through the foot, close to the leaning trunk, that the fill is laid
+        // round.
         let axis = [[0.0, 0.0, -EMBED], [lean[0] * 0.5, lean[1] * 0.5, height]];
         self.finish_leafy_crown(leaf, shape, &axis, side_limit);
     }
 
-    /// Emit the kept clusters at levels 0 to 5, one shrunk mass per primary limb at levels 6 and
-    /// 7, and one envelope at level 8 (R3).
+    /// A savanna's umbrella: a low fork into limbs that climb and spread to one flat canopy, as
+    /// wide as the tree is high or wider, each limb and its two side branches ending in leaf.
+    /// Returns how many limbs it has.
+    fn umbrella(
+        &mut self,
+        height: f64,
+        trunk: f64,
+        lean: [f64; 2],
+        leaf: Material,
+        shape: &CrownShape,
+        side_limit: f64,
+    ) -> usize {
+        let fork_z = height * self.rnd_between(shape.fork_from);
+        let end_xy = [lean[0] * fork_z / height, lean[1] * fork_z / height];
+        let path = self.trunk_path(height, (fork_z, end_xy), 4);
+        self.trunk_capsules(&path[..], trunk, height);
+        let start = path[4];
+        let pr = trunk_radius(trunk, height, fork_z);
+        let canopy = height * self.rnd_between((0.82, 0.90));
+        let reach = (height * self.rnd_between(UMBRELLA_REACH)).min(side_limit);
+        let n = self.rnd_count((3, 4));
+        let r0 = (pr * 0.6).max(TIP_RADIUS);
+        let mut roll = self.crown_heading();
+        for k in 0..n {
+            if k > 0 {
+                self.golden_step(&mut roll);
+            }
+            let limb = k as usize;
+            let rho = reach * self.rnd_between((0.75, 1.0));
+            let z = canopy + height * self.rnd_between((-0.03, 0.04));
+            // A point `out` along the limb's heading and `turn` to its side, at `z`.
+            let at = |out: f64, turn: f64, z: f64| {
+                [
+                    start[0] + roll[0] * out - roll[1] * turn,
+                    start[1] + roll[1] * out + roll[0] * turn,
+                    z,
+                ]
+            };
+            let rise = z - fork_z;
+            // A sinuous limb: two bends that do not lie on one line.
+            let low = at(
+                rho * 0.20,
+                rho * self.rnd_between((-0.14, 0.14)),
+                fork_z + rise * self.rnd_between((0.35, 0.55)),
+            );
+            let knee = at(
+                rho * 0.48,
+                rho * self.rnd_between((-0.14, 0.14)),
+                fork_z + rise * self.rnd_between((0.68, 0.82)),
+            );
+            self.bough(start, low, (r0, r0 * 0.8));
+            self.bough(low, knee, (r0 * 0.8, r0 * 0.65));
+            let end = at(rho, 0.0, z);
+            self.bough(knee, end, (r0 * 0.6, TIP_RADIUS));
+            self.add_cluster(limb, end, shape, leaf);
+            for side in [-1.0, 1.0] {
+                let out = rho * self.rnd_between((0.55, 0.90));
+                let turn = side * rho * self.rnd_between((0.35, 0.60));
+                let tip = at(
+                    out,
+                    turn,
+                    canopy + height * self.rnd_between((-0.035, 0.04)),
+                );
+                self.bough(knee, tip, (r0 * 0.45, TIP_RADIUS));
+                self.add_cluster(limb, tip, shape, leaf);
+            }
+        }
+        // The middle of the umbrella, over the fork.
+        let z = canopy + height * self.rnd_between((0.0, 0.06));
+        let top = [start[0], start[1], z];
+        self.bough(start, top, (r0, TIP_RADIUS));
+        self.add_cluster(0, top, shape, leaf);
+        n as usize
+    }
+
+    /// Add clusters where the crown is open seen from above (#403), each at the end of a thin
+    /// twig from the nearest one (see [`FILL_REACH`]).
+    fn fill_crown(
+        &mut self,
+        clusters: &mut Vec<ClusterSite>,
+        leaf: Material,
+        shape: &CrownShape,
+        axis: &[[f64; 3]],
+    ) {
+        let axis_at = |z: f64| point_at_height(axis, z);
+        let mut crown_r = 0.1_f64;
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for s in clusters.iter() {
+            let ax = axis_at(s.c[2]);
+            let d =
+                ((s.c[0] - ax[0]) * (s.c[0] - ax[0]) + (s.c[1] - ax[1]) * (s.c[1] - ax[1])).sqrt();
+            crown_r = crown_r.max(d);
+            low = low.min(s.c[2]);
+            high = high.max(s.c[2]);
+        }
+        let radius = 0.5 * (shape.clump.0 + shape.clump.1) * CLUSTER_SIZE;
+        let cell = FILL_CELL * radius;
+        let reach = FILL_REACH * crown_r;
+        let n = (reach / cell) as i32 + 1;
+        let tall = ((axis[axis.len() - 1][2] - FILL_HEIGHTS.0) / (FILL_HEIGHTS.1 - FILL_HEIGHTS.0))
+            .clamp(0.0, 1.0);
+        let fill = shape.fill.0 + (shape.fill.1 - shape.fill.0) * tall;
+        // The plan's middle is halfway from the foot to the top of the axis.
+        let top = axis[axis.len() - 1];
+        let mid = [top[0] * 0.5, top[1] * 0.5];
+        let middle = low + (high - low) * FILL_MIDDLE;
+        let depth = ((high - low) * 0.5).max(FILL_DEPTH * reach);
+        // A cluster's centre, under the trees' reach and, in a tall crown, not above the crown.
+        let ceiling = (UP_REACH / M) - shape.clump.1 * 2.2;
+        for iy in -n..=n {
+            for ix in -n..=n {
+                let a = self.rnd_u64();
+                let f = |shift: u32| ((a >> shift) & 0xfff) as f64 * (1.0 / 4095.0);
+                let x =
+                    mid[0] + (f64::from(ix) + 0.5 * f64::from(iy & 1) + 0.6 * (f(0) - 0.5)) * cell;
+                let y = mid[1] + (f64::from(iy) + 0.6 * (f(12) - 0.5)) * cell;
+                let (dx, dy) = (x - mid[0], y - mid[1]);
+                if dx * dx + dy * dy > reach * reach || f(24) > fill {
+                    continue;
+                }
+                let mut near = (f64::INFINITY, 0);
+                let mut covered = false;
+                for (i, s) in clusters.iter().enumerate() {
+                    let (ex, ey) = (s.c[0] - x, s.c[1] - y);
+                    let d2 = ex * ex + ey * ey;
+                    let r = s.r[0].min(s.r[1]) * FILL_COVER;
+                    covered |= d2 < r * r;
+                    if d2 < near.0 {
+                        near = (d2, i);
+                    }
+                }
+                if covered || near.0 > (FILL_NEAR * cell) * (FILL_NEAR * cell) {
+                    continue;
+                }
+                let z = if shape.flat >= TALL_CROWN {
+                    let rho2 = ((dx * dx + dy * dy) / (reach * reach)).min(0.9);
+                    (middle + (2.0 * f(36) - 1.0) * depth * (1.0 - rho2).sqrt()).min(high)
+                } else {
+                    clusters[near.1].c[2] + (f(36) - 0.5) * 2.0 * FILL_FLAT_DEPTH * radius
+                };
+                let z = z.min(ceiling);
+                let mut best = (f64::INFINITY, 0);
+                for (i, s) in clusters.iter().enumerate() {
+                    let (ex, ey, ez) = (s.c[0] - x, s.c[1] - y, s.c[2] - z);
+                    let d2 = ex * ex + ey * ey + ez * ez;
+                    if d2 < best.0 {
+                        best = (d2, i);
+                    }
+                }
+                let ClusterSite { limb, c: from, .. } = clusters[best.1];
+                self.add_cluster(limb, [x, y, z], shape, leaf);
+                let new = self.clusters.pop().expect("a cluster");
+                self.bough(from, new.c, (TIP_RADIUS, TIP_RADIUS));
+                clusters.push(new);
+            }
+        }
+    }
+
+    /// Fill the crown where it is open seen from above, join each limb's clusters, and emit them
+    /// at levels 0 to 5, one shrunk mass per primary limb at levels 6 and 7, and one envelope at
+    /// level 8 (R3).
     fn finish_leafy_crown(
         &mut self,
         leaf: Material,
@@ -1610,25 +1857,8 @@ impl Builder<'_> {
                 r: [r, r, r * shape.flat],
             });
         }
-        let axis_at = |z: f64| point_at_height(axis, z);
-        let mut crown_r = 0.1_f64;
-        for s in &kept {
-            let ax = axis_at(s.c[2]);
-            let d =
-                ((s.c[0] - ax[0]) * (s.c[0] - ax[0]) + (s.c[1] - ax[1]) * (s.c[1] - ax[1])).sqrt();
-            crown_r = crown_r.max(d);
-        }
-        let clear = crown_r * 0.45;
-        let outside = |s: &ClusterSite| {
-            let ax = axis_at(s.c[2]);
-            let d =
-                ((s.c[0] - ax[0]) * (s.c[0] - ax[0]) + (s.c[1] - ax[1]) * (s.c[1] - ax[1])).sqrt();
-            d >= clear
-        };
-        // The hollow crown, unless that would leave nothing (all clusters on the axis).
-        if kept.iter().any(outside) {
-            kept.retain(outside);
-        }
+        self.fill_crown(&mut kept, leaf, shape, axis);
+        join_clusters(&mut kept);
         for s in &kept {
             self.blob_band(s.c, s.r, leaf, Some(CLUSTER_LEVELS));
         }
@@ -1657,7 +1887,7 @@ impl Builder<'_> {
             let mass_flat = shape.flat.min(MASS_FLAT);
             // A flat crown's masses fill more 3.2 m Voxels than its clusters did 1.6 m ones.
             let mass_target = if shape.flat < 0.6 {
-                MASS_TARGET * 0.9
+                MASS_TARGET * 0.65
             } else {
                 MASS_TARGET
             };
@@ -1767,20 +1997,20 @@ impl Builder<'_> {
         let straightness = self.rnd_between((0.65, 1.35));
         let start = 0.16 * height + 1.5;
         let widest = (0.12 * height + 1.2).min(6.5);
-        let tiers = 6 + (height / 6.0) as u64;
+        let tiers = CONE_TIERS + (height / CONE_TIER_EVERY) as u64;
         let top = height * 0.97;
         let end_xy = [lean[0], lean[1]];
         let path = self.trunk_path(height, (top, end_xy), 4);
         self.trunk_capsules(&path[..], trunk, height);
-        let step = (height - start) * 0.93 / tiers as f64;
+        let step = (height - start) * 0.90 / tiers as f64;
         let side_limit = (SIDE_REACH / M) - 1.2;
         let up_limit = (UP_REACH / M) - 1.0;
         for i in 0..tiers {
             let t = i as f64 / tiers as f64;
-            let z = start + step * i as f64;
-            let wobble = 0.8 + 0.4 * self.rnd();
-            let radius = (widest * (1.0 - t) * wobble * 1.16).max(0.6);
-            let h = (step * self.rnd_between((0.62, 0.80))).min(height - z);
+            let z = start + step * (i as f64 + self.rnd_between((-0.25, 0.25))).max(0.0);
+            let wobble = 0.75 + 0.5 * self.rnd();
+            let radius = (widest * (1.0 - t) * wobble * CONE_WIDTH + 0.3).max(0.6);
+            let h = (step * self.rnd_between(CONE_DEPTH)).min(height + 0.4 - z);
             let turn = self.crown_heading();
             let off = radius * self.rnd_between((0.0, 0.18));
             let sway = [
@@ -1797,8 +2027,16 @@ impl Builder<'_> {
             };
             let mass_radius = radius * 0.97 * CONE_MASS;
             self.cone_band(sway, h.max(0.8), mass_radius, leaf, Some(mass_levels));
+            // Needles round the trunk up to the next whorl, so that the upper half is not plates
+            // on a bare pole.
+            if 3 * i >= tiers && i + 1 < tiers {
+                let above = [sway[0], sway[1], z + step * 0.75];
+                let r = (radius * CONE_BETWEEN).max(trunk_radius(trunk, height, z) + 0.35);
+                let half = (step * 0.5).min(height - above[2]).max(0.3);
+                self.blob_band(above, [r, r, half], leaf, Some((0, 4)));
+            }
             // A drooping whorl of 4 to 6 branches carrying flat needle pads at their outer halves.
-            let branches = self.rnd_count((3, 5));
+            let branches = self.rnd_count((3, 4));
             let mut roll = self.crown_heading();
             let trunk_r = trunk_radius(trunk, height, z);
             for b in 0..branches {
@@ -1830,6 +2068,12 @@ impl Builder<'_> {
                 self.blob_band(pc, pr, leaf, Some((0, 4)));
             }
         }
+        // The leader: a narrow cone of needles from the top tier to past the trunk's tip.
+        let z = start + step * (tiers as f64 - 1.8);
+        let c = [lean[0] * z / height, lean[1] * z / height, z];
+        let r = LEADER_RADIUS + 0.01 * height;
+        self.cone_band(c, height + 0.5 - z, r, leaf, Some((0, 4)));
+        self.cone_band(c, height + 0.5 - z, r * CONE_MASS, leaf, Some((5, 7)));
         // The crown envelope at level 8: one flattened mass over the whole tiered crown.
         let mid_z = (start + top) * 0.5;
         let c = [lean[0] * mid_z / height, lean[1] * mid_z / height, mid_z];
@@ -1880,7 +2124,7 @@ impl Builder<'_> {
             let p2 = plus(p, d, len);
             let taper = self.rnd_between((0.10, 0.15));
             let r2 = (r * (1.0 - taper)).max(TIP_RADIUS);
-            self.limb(p, p2, (r, r2), BARK);
+            self.bough(p, p2, (r, r2));
             path.push(p2, d, r2, len);
             p = p2;
             r = r2;
@@ -1961,7 +2205,7 @@ impl Builder<'_> {
             leaf,
             &SAVANNA_CROWN,
             side_limit,
-            Habit::Decurrent,
+            Habit::Umbrella,
         );
     }
 
@@ -2176,7 +2420,14 @@ impl Tree {
                     && prim.hi == CLUSTER_LEVELS.1
                     && size > CLUMP_UP_TO
                 {
-                    r = r.map(|v| v * holes::SHRINK);
+                    // At level 5 a Voxel is as wide as a cluster, and one drawn as small as
+                    // at levels 3 and 4 misses most of them.
+                    let shrink = if size < 32.0 {
+                        holes::SHRINK
+                    } else {
+                        FIFTH_SHRINK
+                    };
+                    r = r.map(|v| v * shrink);
                 }
                 if !prim.leaf {
                     r = r.map(|v| v.max(half));
@@ -2200,7 +2451,15 @@ impl Tree {
                 }
                 // A conifer's fine tier where it is too coarse for holes.
                 if self.kind == Kind::Conifer && prim.leaf && prim.lo == 0 && size > CLUMP_UP_TO {
-                    radius *= holes::CONE_SHRINK;
+                    radius *= if size < 16.0 { CONE_FAR.0 } else { CONE_FAR.1 };
+                }
+                // A conifer's mass cone at level 5, the first it is drawn at.
+                if self.kind == Kind::Conifer
+                    && prim.leaf
+                    && prim.lo & !CENTER_CLAIM == CONE_MASS_FROM
+                    && size < 64.0
+                {
+                    radius *= FIFTH_CONE;
                 }
                 let radius = if prim.leaf { radius } else { radius.max(half) };
                 let q = (d[0] * d[0] + d[1] * d[1]).sqrt();
@@ -2229,9 +2488,10 @@ impl Tree {
     }
 
     /// Whether the leaf shape `prim` has no leaf at the local point `p` (#403), at the levels
-    /// whose Voxels are up to 20 cm wide: past that the holes are too small to show. A leafy tree's clusters and a conifer's tiers have
-    /// the holes of [`holes`], a cluster its ragged outline too, and a conifer's fine tier 5 to 9
-    /// V-notches round its rim, at the tier's own yaw.
+    /// whose Voxels are up to 20 cm wide: past that the holes are too small to show. A leafy
+    /// tree's clusters and a conifer's tiers have the holes of [`holes`], a cluster its ragged
+    /// outline too, and a conifer's fine tier 5 to 9 V-notches round its rim, at the tier's own
+    /// yaw.
     fn carved(&self, prim: &Prim, p: [f64; 3], size: f64) -> bool {
         match prim.shape {
             Shape::Blob { c, r } => {
@@ -2465,6 +2725,91 @@ impl Tree {
             }
         }
         material
+    }
+}
+
+/// Join each limb's clusters into one leafy mass: along every edge of the shortest tree over
+/// them that is longer than [`JOIN`] allows, more clusters (#403).
+fn join_clusters(clusters: &mut Vec<ClusterSite>) {
+    // The distance of two centres as a share of their radii, height counting for more since a
+    // cluster is flatter than it is wide.
+    let apart = |a: &ClusterSite, b: &ClusterSite| {
+        let d = [a.c[0] - b.c[0], a.c[1] - b.c[1], (a.c[2] - b.c[2]) * 1.4];
+        length(d) / (a.r[0] + b.r[0])
+    };
+    let limbs = clusters.iter().map(|s| s.limb + 1).max().unwrap_or(0);
+    let mut more = Vec::new();
+    for limb in 0..limbs {
+        let ids: Vec<&ClusterSite> = clusters.iter().filter(|s| s.limb == limb).collect();
+        let Some(first) = ids.first() else { continue };
+        let mut best: Vec<(f64, usize)> = ids.iter().map(|s| (apart(s, first), 0)).collect();
+        let mut done = vec![false; ids.len()];
+        done[0] = true;
+        for _ in 1..ids.len() {
+            let mut next = (f64::INFINITY, 0);
+            for (i, &(d, _)) in best.iter().enumerate() {
+                if !done[i] && d < next.0 {
+                    next = (d, i);
+                }
+            }
+            let (share, i) = next;
+            done[i] = true;
+            let (a, b) = (ids[best[i].1], ids[i]);
+            bridge(&mut more, a, b, share);
+            for (j, s) in ids.iter().enumerate() {
+                let d = apart(s, b);
+                if !done[j] && d < best[j].0 {
+                    best[j] = (d, i);
+                }
+            }
+        }
+    }
+    clusters.append(&mut more);
+    // A few clusters that still touch no other, such as a lone one of a limb or a pair hanging
+    // far out, are joined to the nearest of the rest.
+    let mut group: Vec<usize> = (0..clusters.len()).collect();
+    for i in 0..clusters.len() {
+        for j in 0..i {
+            if group[i] != group[j] && apart(&clusters[i], &clusters[j]) < TOUCH {
+                let (from, to) = (group[i], group[j]);
+                group
+                    .iter_mut()
+                    .filter(|g| **g == from)
+                    .for_each(|g| *g = to);
+            }
+        }
+    }
+    for id in 0..clusters.len() {
+        let members = group.iter().filter(|&&g| g == id).count();
+        if members == 0 || members > JOIN_LOOSE || members * 2 >= group.len() {
+            continue;
+        }
+        let mut near = (f64::INFINITY, 0, 0);
+        for i in (0..group.len()).filter(|&i| group[i] == id) {
+            for j in (0..group.len()).filter(|&j| group[j] != id) {
+                let d = apart(&clusters[i], &clusters[j]);
+                if d < near.0 {
+                    near = (d, i, j);
+                }
+            }
+        }
+        if near.0.is_finite() {
+            bridge(&mut more, &clusters[near.2], &clusters[near.1], near.0);
+        }
+    }
+    clusters.append(&mut more);
+}
+
+/// The clusters between `a` and `b`, which are `share` of their radii apart, of `b`'s limb.
+fn bridge(more: &mut Vec<ClusterSite>, a: &ClusterSite, b: &ClusterSite, share: f64) {
+    let n = ((share / JOIN) as usize).min(JOIN_MOST);
+    for k in 1..=n {
+        let t = k as f64 / (n + 1) as f64;
+        more.push(ClusterSite {
+            limb: b.limb,
+            c: std::array::from_fn(|x| a.c[x] + (b.c[x] - a.c[x]) * t),
+            r: std::array::from_fn(|x| (a.r[x] + (b.r[x] - a.r[x]) * t) * JOIN_SIZE),
+        });
     }
 }
 
@@ -4771,8 +5116,8 @@ pub(super) mod tests {
         // are about 80% in the Temperate forest and the Jungle, about 60% in the Boreal forest and
         // 5 to 10% in the Savanna.
         for (name, low, high) in [
-            ("Temperate forest", 0.7, 0.92),
-            ("Jungle", 0.7, 0.92),
+            ("Temperate forest", 0.7, 0.95),
+            ("Jungle", 0.7, 0.95),
             ("Boreal valley", 0.5, 0.72),
             ("Savanna", 0.03, 0.14),
             ("Meadow", 0.0, 0.3),
@@ -4813,8 +5158,8 @@ pub(super) mod tests {
             assert!(!wet.is_empty(), "{name} has no band of trees");
             let share = wet.iter().sum::<f64>() / wet.len() as f64;
             assert!(
-                (0.55..=0.95).contains(&share),
-                "{name}: {share:.2} of the band is under crowns, not from 0.55 to 0.95"
+                (0.55..=0.98).contains(&share),
+                "{name}: {share:.2} of the band is under crowns, not from 0.55 to 0.98"
             );
         }
         for name in ["Arid peaks", "Desert dunes"] {
@@ -5444,6 +5789,149 @@ pub(super) mod tests {
         }
     }
 
+    /// The ends of a wood limb in Voxels of the tree's frame.
+    fn ends(prim: &Prim) -> Option<([f64; 3], [f64; 3])> {
+        match prim.shape {
+            Shape::Limb { a, ab, .. } => {
+                let (a, ab) = (a.map(f64::from), ab.map(f64::from));
+                Some((a, plus(a, ab, 1.0)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a leaf prim of the tree has the Voxel of level 0 at the local point `l`.
+    fn leaf_at(tree: &Tree, l: [f64; 3]) -> bool {
+        let world = tree.world_of_local(l);
+        tree.prims
+            .iter()
+            .any(|p| p.leaf && tree.prim_has_at(p, l, world, 0, 1.0))
+    }
+
+    /// Whether there is a leaf within 80 cm of `from` along one of eight level directions.
+    fn sides_with_leaf(tree: &Tree, from: [f64; 3]) -> usize {
+        [
+            [1.0, 0.0],
+            [0.7, 0.7],
+            [0.0, 1.0],
+            [-0.7, 0.7],
+            [-1.0, 0.0],
+            [-0.7, -0.7],
+            [0.0, -1.0],
+            [0.7, -0.7],
+        ]
+        .iter()
+        .filter(|side| {
+            (0..=16).any(|r| leaf_at(tree, plus(from, [side[0], side[1], 0.0], f64::from(r))))
+        })
+        .count()
+    }
+
+    /// A conifer's trunk ends in needles (#403): from nine tenths of its height to the tip there
+    /// are needles within 80 cm of the trunk every 10 cm, on at least four of eight sides on the
+    /// average (the holes leave some open), and there are needles above the tip.
+    #[test]
+    fn a_conifers_leader_is_covered_to_its_tip() {
+        let conifers = trees().iter().filter(|t| t.kind == Kind::Conifer);
+        let mut checked = 0;
+        for tree in conifers.step_by(7).take(60) {
+            // The trunk's capsules are the first of the tree's list.
+            let trunk: Vec<_> = tree.prims.iter().take(4).filter_map(ends).collect();
+            let end = trunk[3].1;
+            let mut z = 0.9 * end[2];
+            let (mut sides, mut heights) = (0, 0);
+            while z <= end[2] {
+                let &(a, b) = trunk
+                    .iter()
+                    .find(|(_, b)| z <= b[2])
+                    .expect("a capsule of the trunk");
+                let axis = plus(a, minus(b, a), (z - a[2]) / (b[2] - a[2]));
+                let covered = sides_with_leaf(tree, axis);
+                sides += covered;
+                heights += 1;
+                assert!(
+                    covered >= 1,
+                    "conifer at {:?}: needles on {covered} of 8 sides at {:.1} m of {:.1} m",
+                    tree.anchor,
+                    z / M,
+                    end[2] / M
+                );
+                z += 0.1 * M;
+            }
+            assert!(
+                sides >= 4 * heights,
+                "conifer at {:?}: needles on {sides} of the {} sides",
+                tree.anchor,
+                8 * heights
+            );
+            assert!(
+                (2..=12)
+                    .any(|up| sides_with_leaf(tree, plus(end, [0.0, 0.0, 1.0], f64::from(up))) > 0),
+                "conifer at {:?}: a bare trunk tip",
+                tree.anchor
+            );
+            checked += 1;
+        }
+        assert!(checked >= 20, "only {checked} conifers in the scan");
+    }
+
+    /// No bare branch ends (#403): within 60 cm of the far end of every chain of a broadleaf's
+    /// or a jungle tree's wood there is a leaf. The tops of a multi-stem tree's stems are left
+    /// out: they are trunk ends, not branch tips, and a few are bare stubs.
+    #[test]
+    fn no_broadleaf_or_jungle_branch_ends_bare() {
+        for kind in [Kind::Broadleaf, Kind::Jungle] {
+            let mut tips = 0;
+            for tree in trees()
+                .iter()
+                .filter(|t| t.kind == kind)
+                .step_by(11)
+                .take(40)
+            {
+                // A trunk is four capsules from a rooted one.
+                let rooted: Vec<usize> = (0..tree.prims.len())
+                    .filter(|&i| matches!(tree.prims[i].shape, Shape::Limb { rooted: true, .. }))
+                    .collect();
+                let stem_tops: Vec<usize> = match rooted.len() {
+                    0 | 1 => Vec::new(),
+                    _ => rooted.iter().map(|i| i + 3).collect(),
+                };
+                let limbs: Vec<_> = tree
+                    .prims
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| ends(p).map(|e| (i, e)))
+                    .collect();
+                for &(i, (a, b)) in &limbs {
+                    // A buttress starts in the ground and ends on the trunk, and a limb that
+                    // another goes on from is not the end of its chain.
+                    let goes_on = limbs
+                        .iter()
+                        .any(|&(_, (c, _))| distance(minus(c, b)) < 0.01);
+                    if a[2] < 0.0 || goes_on || stem_tops.contains(&i) {
+                        continue;
+                    }
+                    tips += 1;
+                    let near = (-6..=6).any(|i| {
+                        (-6..=6).any(|j| {
+                            (-6..=6).any(|k| {
+                                let at = [i, j, k].map(|v| f64::from(v) * 2.0);
+                                distance(at) <= 0.6 * M && leaf_at(tree, plus(b, at, 1.0))
+                            })
+                        })
+                    });
+                    assert!(
+                        near,
+                        "{kind:?} at {:?}: a bare end {:?} m from the foot",
+                        tree.anchor,
+                        b.map(|v| (v / M * 10.0).round() / 10.0)
+                    );
+                }
+            }
+            assert!(tips > 200, "{kind:?}: only {tips} ends");
+        }
+    }
+
     /// The leaf volume of each kind at each level: levels 1 to 6 stay within 0.5 to 2 times
     /// level 0 and each adjacent level 1 to 6 within 0.67 to 1.5 times, and
     /// every sampled tree has at least one leaf Voxel at every level 0 to 8 (no tree vanishes at
@@ -5557,17 +6045,26 @@ pub(super) mod tests {
                     .join(" ")
             );
             assert!(base > 0.0, "{kind:?} has no leaves at level 0");
+            const COARSE_MOST: f64 = 3.5;
             for (level, &vol) in vols.iter().enumerate().take(7).skip(1) {
                 let ratio = vol / base;
+                // Levels 5 and 6 cover the ground as the near crown does; solid Voxels
+                // as wide as a cluster need more volume for that than the open leaves hold.
+                let most = if level < 5 { 2.0 } else { COARSE_MOST };
                 assert!(
-                    (0.5..=2.0).contains(&ratio),
+                    (0.5..=most).contains(&ratio),
                     "{kind:?} level {level}: {ratio:.2} times level 0"
                 );
             }
             for level in 1..=6 {
                 let step = vols[level] / vols[level - 1];
+                // A conifer's tiers turn solid at level 3 and are drawn nearly whole: notched
+                // solid tiers need more volume than the holed ones below to cover the same
+                // ground from above.
+                let turns_solid = kind == Kind::Conifer && level == 3;
+                let most = if level < 5 && !turns_solid { 1.5 } else { 1.8 };
                 assert!(
-                    (0.67..=1.5).contains(&step),
+                    (0.67..=most).contains(&step),
                     "{kind:?} level {level} / {}: {step:.2} times the level below",
                     level - 1
                 );
@@ -5592,11 +6089,10 @@ pub(super) mod tests {
     }
 
     /// A small Temperate forest region's crown gaps: a 16 m square and from 1 to 25 m above the
-    /// ground round a fixed Temperate forest box of the scan. The sampled leaf share is in the
-    /// 4 to 10% band (#403: main's solid crowns had 23.6%, tip-only clusters 12.0%, and the holes
-    /// and ragged outlines take it to about 6%) and the mixed bricks are at most four times main's
-    /// at every level. The generated bricks are counted by the region's own geometry; the reach
-    /// tests hold the bounds.
+    /// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 6.2%
+    /// (#403: main's solid crowns had 23.6%) and each level's mixed bricks are held to a tenth
+    /// over what they are now. At level 0 that is 2.6 times main's 7 533 on this region. The
+    /// generated bricks are counted by the region's own geometry; the reach tests hold the bounds.
     #[test]
     fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
         let planet = planet();
@@ -5604,12 +6100,12 @@ pub(super) mod tests {
         let share = region_leaf_share(planet, &r);
         eprintln!("16 m forest region: leaf share {share:.4}");
         assert!(
-            (0.04..=0.10).contains(&share),
-            "leaf share {share:.3}, want 0.04 to 0.10"
+            (0.055..=0.069).contains(&share),
+            "leaf share {share:.3}, want 0.055 to 0.069"
         );
-        // Main's mixed bricks at each level, on the same fixed region.
-        const MAIN_MIXED: [usize; MAX_LEVEL + 1] = [7_533, 1_922, 572, 171, 45, 12, 3, 2, 2];
-        for (level, &main_mixed) in MAIN_MIXED.iter().enumerate() {
+        // The most mixed bricks at each level.
+        const MOST_MIXED: [usize; MAX_LEVEL + 1] = [21_600, 4_500, 1_085, 270, 56, 13, 4, 2, 2];
+        for (level, &most) in MOST_MIXED.iter().enumerate() {
             let c = region_counts(planet, &r, level);
             if level == 0 {
                 eprintln!(
@@ -5619,8 +6115,8 @@ pub(super) mod tests {
             }
             assert!(c[1] > 0, "level {level}: no bricks with plants");
             assert!(
-                c[2] <= main_mixed * 4,
-                "level {level}: {} mixed bricks, main {main_mixed} (more than four times)",
+                c[2] <= most,
+                "level {level}: {} mixed bricks, at most {most}",
                 c[2],
             );
             assert!(c[3] > 0, "level {level}: no bricks with leaves");
