@@ -36,6 +36,8 @@ pub const TRIM_UP_NIGHT_STOPS: f32 = 3.5;
 pub const TRIM_UP_FADE_DEGREES: [f32; 2] = [3.0, 6.0];
 /// How far the pixels may close the camera below the light's setting, in stops.
 pub const TRIM_DOWN_STOPS: f32 = 2.5;
+/// The EV100 of clear air with the sun overhead: the setting for the Planet's sunlit face.
+pub const SUNLIT_FACE_EV100: f32 = 15.0;
 /// The share of the sky (`post.wgsl`'s probe) at which the camera counts itself fully outdoors.
 /// Under this it goes over to the night limit, smoothly, down to none at all.
 pub const OPEN_SKY_SHARE: f32 = 0.25;
@@ -125,6 +127,14 @@ pub fn trim_up_stops(elevation_degrees: f32) -> f32 {
     TRIM_UP_NIGHT_STOPS + (TRIM_UP_STOPS - TRIM_UP_NIGHT_STOPS) * x * x * (3.0 - 2.0 * x)
 }
 
+/// How far the pixels may close the camera below the setting for `ev100`, in stops, where `air` (1
+/// on the ground, 0 from the top of the air up: `post::lift_in_the_air`) of the air is over it.
+/// From space the Planet's sunlit face is in the picture whatever the hour under the camera, so
+/// there it closes [`TRIM_DOWN_STOPS`] below that face's setting.
+pub fn trim_down_stops(ev100: f32, air: f32) -> f32 {
+    TRIM_DOWN_STOPS + (1.0 - air) * (SUNLIT_FACE_EV100 - ev100).max(0.0)
+}
+
 /// The stops the camera may be at, least and most, for the outdoor setting `day_stops`, the
 /// daylight's weight `daylight` and the hour's `trim_up` ([`trim_up_stops`]). In the open it is
 /// from [`TRIM_DOWN_STOPS`] below the light's own setting to `trim_up` above it, and never past
@@ -184,7 +194,7 @@ struct SkyTable {
 
 /// The sky's light on level ground divided by π, in U, for a sun at the cosine `mu_s` from the up
 /// in air whose Mie layer is `haze` times a clear day's. From the table, which the first call
-/// makes (some tens of milliseconds on every core of the machine).
+/// makes (on every core of the machine).
 pub fn sky_light(mu_s: f32, haze: f32) -> f32 {
     let table = table();
     let elevation = mu_s.clamp(-1.0, 1.0).asin().to_degrees();
@@ -541,6 +551,18 @@ mod tests {
                     assert!(upper <= limit && lower <= upper, "{day} {daylight}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn from_space_the_camera_can_close_to_the_planets_sunlit_face_at_any_hour() {
+        let overhead = clear_day_ev100(90.0);
+        assert!((overhead - SUNLIT_FACE_EV100).abs() < 0.1, "{overhead}");
+        for elevation in [-90.0, -2.0, 6.0, 60.0] {
+            let here = clear_day_ev100(elevation);
+            assert_eq!(trim_down_stops(here, 1.0), TRIM_DOWN_STOPS);
+            let lowest = here + trim_down_stops(here, 0.0);
+            assert!(lowest >= SUNLIT_FACE_EV100 + TRIM_DOWN_STOPS - 1e-3);
         }
     }
 

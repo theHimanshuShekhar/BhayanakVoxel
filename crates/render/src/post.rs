@@ -331,7 +331,10 @@ pub(crate) struct CameraLight {
     /// How far the pixels may open the camera past the setting, in stops
     /// ([`camera_exposure::trim_up_stops`]).
     pub trim_up: f32,
-    /// How much of the shadow lift there is at the camera's height ([`lift_in_the_air`]).
+    /// How far they may close it below the setting ([`camera_exposure::trim_down_stops`]).
+    pub trim_down: f32,
+    /// How much of the shadow lift there is at the camera's height ([`lift_in_the_air`]), and how
+    /// much black pixels count in the metering.
     pub lift: f32,
 }
 
@@ -343,6 +346,7 @@ impl Default for CameraLight {
             night_level: 0.0,
             golden: 0.0,
             trim_up: camera_exposure::TRIM_UP_STOPS,
+            trim_down: camera_exposure::TRIM_DOWN_STOPS,
             lift: 1.0,
         }
     }
@@ -356,7 +360,7 @@ impl CameraLight {
     /// `params.w`).
     fn trim_down(&self) -> f32 {
         match self.ev100 {
-            Some(_) => camera_exposure::TRIM_DOWN_STOPS,
+            Some(_) => self.trim_down,
             None => {
                 let [low, high] = METERED_ALONE_STOPS;
                 (high - low) / 2.0
@@ -414,7 +418,7 @@ impl Scratch {
             quarter,
             partials: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("exposure partial sums"),
-                size: u64::from(partial_count.max(1)) * 4,
+                size: u64::from(partial_count.max(1)) * 8,
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }),
@@ -555,7 +559,10 @@ impl Post {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
-            exposure: pipeline("exposure", &[uniform, texture(1, false), buffer(2)]),
+            exposure: pipeline(
+                "exposure",
+                &[uniform, texture(1, false), buffer(2), read(16)],
+            ),
             adapt: pipeline("exposure_adapt", &[uniform, buffer(2), buffer(3), read(16)]),
             down: pipeline("bloom_down", &[uniform, texture(1, false), storage(4, hdr)]),
             blur_h: pipeline(
@@ -701,7 +708,12 @@ impl Post {
                     &self.exposure,
                     group(
                         &self.exposure,
-                        &[uniform.clone(), view(1, hdr), buffer(2, &scratch.partials)],
+                        &[
+                            uniform.clone(),
+                            view(1, hdr),
+                            buffer(2, &scratch.partials),
+                            buffer(16, &self.sky_share),
+                        ],
                     ),
                     scratch.size,
                     EXPOSURE_TILE,
@@ -811,6 +823,106 @@ mod tests {
             assert!(now < before && before - now < 0.02, "{before} to {now}");
             before = now;
         }
+    }
+
+    /// The bits of `v` as a 16-bit float: 0, a normal one, or not a number.
+    fn half_bits(v: f32) -> u16 {
+        if v.is_nan() {
+            0x7e00
+        } else if v == 0.0 {
+            0
+        } else {
+            ((v.to_bits() >> 13) - ((127 - 15) << 10)) as u16
+        }
+    }
+
+    /// The stops metered on 64 x 64 pixels in the open under `light`: of each 16 in a row, the first
+    /// `black` are black (every other one is not a number), and the rest grey of `lit`.
+    fn metered(light: CameraLight, black: usize, lit: f32, view: Exposed) -> f32 {
+        const SIZE: (u32, u32) = (64, 64);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .unwrap();
+        let hdr = Plane::new(&device, "hdr", SIZE, HDR_FORMAT);
+        let pixels: Vec<u16> = (0..SIZE.0 as usize * SIZE.1 as usize)
+            .flat_map(|k| {
+                let value = match (k % 16 < black, k % 2) {
+                    (true, 0) => 0.0,
+                    (true, _) => f32::NAN,
+                    (false, _) => lit,
+                };
+                [value, value, value, 1.0].map(half_bits)
+            })
+            .collect();
+        queue.write_texture(
+            hdr.texture.as_image_copy(),
+            bytemuck::cast_slice(&pixels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIZE.0 * 8),
+                rows_per_image: None,
+            },
+            hdr.texture.size(),
+        );
+        let shown = Plane::new(&device, "shown", SIZE, wgpu::TextureFormat::Rgba8Unorm);
+        let scratch = Scratch::new(&device, SIZE);
+        let mut post = Post::new(&device);
+        post.set_light(light);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        post.encode(
+            &device,
+            &queue,
+            &mut Profiler::new(&device, &queue),
+            &mut encoder,
+            &hdr,
+            &scratch,
+            &shown,
+            Stages {
+                exposure: true,
+                ..Stages::NONE
+            },
+            false,
+            view,
+            Metering::Adapt(1.0),
+        );
+        let bytes = crate::read_buffer(&device, &queue, encoder, post.state(view), 16);
+        f32::from_le_bytes(bytes[..4].try_into().unwrap())
+    }
+
+    #[test]
+    fn black_pixels_open_the_camera_a_little_on_the_ground_and_not_at_all_in_space() {
+        let noon = CameraLight::default();
+        let [setting, _, _, up] = noon.window();
+        let sunlit = 0.18 * (-setting).exp2();
+        let near = |got: f32, want: f32| assert!((got - want).abs() < 0.02, "{got}, not {want}");
+        near(metered(noon, 0, sunlit, Exposed::Primary), setting);
+        near(metered(noon, 16, sunlit, Exposed::Primary), setting + up);
+        // A quarter black: each asks for the most there is and three stops, so together for 2.
+        near(metered(noon, 4, sunlit, Exposed::Primary), setting + 2.0);
+        near(metered(noon, 4, 0.0, Exposed::Reference), setting + up);
+
+        // Space over the dawn: the sunlit face on a sixteenth of the picture.
+        let dawn = CameraLight {
+            ev100: Some(5.0),
+            trim_down: camera_exposure::trim_down_stops(5.0, 0.0),
+            lift: 0.0,
+            ..noon
+        };
+        near(metered(dawn, 15, sunlit, Exposed::Primary), setting);
+        // Nothing but space: all the way open.
+        near(
+            metered(dawn, 16, 0.0, Exposed::Primary),
+            dawn.window()[0] + up,
+        );
     }
 
     #[test]

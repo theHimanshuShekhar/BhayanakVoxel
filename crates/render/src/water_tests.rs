@@ -687,6 +687,13 @@ fn the_shaders_water_numbers_are_the_rust_ones() {
         "water.wgsl's WATER_MATERIAL is not brick_store's"
     );
     assert!(
+        include_str!("shaders/sky_probe.wgsl").contains(&format!(
+            "const PROBE_WATER = {}u;",
+            brick_store::WATER_MATERIAL.0
+        )),
+        "sky_probe.wgsl's PROBE_WATER is not brick_store's"
+    );
+    assert!(
         waves.contains(&format!(
             "const WATER_VOXELS_PER_M = {:.1};",
             brick_store::VOXELS_PER_METRE

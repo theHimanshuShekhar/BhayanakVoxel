@@ -29,7 +29,8 @@ struct Post {
     // light's setting.
     params: vec4<f32>,
     // The three bloom blurs' standard deviations, in pixels of the bloom images; then how
-    // much of the shadow lift there is at the camera's height (post.rs `lift_in_the_air`).
+    // much of the shadow lift there is at the camera's height (post.rs `lift_in_the_air`), which is
+    // also how much a black pixel counts in the metering: fully on the ground, not at all in space.
     sigmas: vec4<f32>,
     // The number of partial sums (the workgroups of `exposure`); 1 if the exposure is metered on
     // 4 x 4 boxes of pixels (the Reference view's), 0 if on pixels; then two unused.
@@ -44,8 +45,8 @@ struct Post {
 
 @group(0) @binding(0) var<uniform> post: Post;
 @group(0) @binding(1) var source: texture_2d<f32>;
-// One partial sum of the log luminance for each workgroup of `exposure`.
-@group(0) @binding(2) var<storage, read_write> partials: array<f32>;
+// One partial sum for each workgroup of `exposure`: the weighted log luminance and the weight.
+@group(0) @binding(2) var<storage, read_write> partials: array<vec2<f32>>;
 // The exposure's state: x is the exposure in stops (log2), y the exposure, z is 1 once it has been
 // set (the first frame sets it at once).
 @group(0) @binding(3) var<storage, read_write> exposure_state: array<f32>;
@@ -66,8 +67,13 @@ struct Post {
 
 // The grey that the exposure puts the image's mean at.
 const MIDDLE_GREY = 0.18;
-// The least luminance the metering looks at: an unlit cave reaches the night limit.
-const BLACK = 1e-6;
+// How far past the widest the camera may open a pixel's own wish still counts, in stops. A pixel
+// darker than that counts as this dark: otherwise a black cave mouth on a quarter of a noon picture
+// opens the camera all the way and burns out the rest of it.
+const PAST_THE_WINDOW = 3.0;
+// In space, where black pixels do not count, a pixel's weight rises from none at the darkest the
+// metering looks at to all of it this many stops above.
+const SPACE_FADE_STOPS = 2.0;
 
 // The Lottes curve (post.rs `Lottes`): contrast, shoulder, the most light it holds, and the grey
 // it takes to what grey.
@@ -96,10 +102,10 @@ fn daylight_weight() -> f32 {
     return smoothstep(0.0, post.light.z, sky_share[0]);
 }
 
-// The stops the exposure aims at: what puts the mean of the log luminance at middle grey, held
-// within what the light allows (camera_exposure.rs `exposure_window`). Outdoors that is a trim
-// about the light's own setting; with no sky the pixels alone set it, up to the night limit.
-fn settled_stops(mean_log_luminance: f32) -> f32 {
+// The least and the most stops the light allows (camera_exposure.rs `exposure_window`). Outdoors
+// that is a trim about the light's own setting; with no sky the pixels alone set it, up to the night
+// limit.
+fn stops_window() -> vec2<f32> {
     let day = post.camera.x;
     let night = post.camera.y;
     let brightest = post.camera.z;
@@ -108,11 +114,28 @@ fn settled_stops(mean_log_luminance: f32) -> f32 {
     let w = daylight_weight();
     let upper = min(mix(night, day, w) + up, night);
     let lower = min(mix(brightest, min(day - down, night), w), upper);
-    let grey = mix(post.light.y, post.light.x, w);
-    return clamp(log2(MIDDLE_GREY * grey) - mean_log_luminance / log(2.0), lower, upper);
+    return vec2<f32>(lower, upper);
 }
 
-var<workgroup> sums: array<f32, 256>;
+// The luminance the exposure puts the image's mean at.
+fn grey_luminance() -> f32 {
+    return MIDDLE_GREY * mix(post.light.y, post.light.x, daylight_weight());
+}
+
+// A pixel's log2 luminance times its weight in the mean, and that weight.
+fn metered(pixel: f32) -> vec2<f32> {
+    let darkest = log2(grey_luminance()) - stops_window().y - PAST_THE_WINDOW;
+    var value = darkest;
+    // False for a pixel that is not a number, which counts as black.
+    if pixel > 0.0 {
+        value = max(log2(pixel), darkest);
+    }
+    let lit = smoothstep(0.0, SPACE_FADE_STOPS, value - darkest);
+    let weight = mix(lit, 1.0, post.sigmas.w);
+    return vec2<f32>(value * weight, weight);
+}
+
+var<workgroup> sums: array<vec2<f32>, 256>;
 
 @compute @workgroup_size(16, 16)
 fn exposure(
@@ -121,7 +144,7 @@ fn exposure(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(num_workgroups) groups: vec3<u32>,
 ) {
-    var value = 0.0;
+    var value = vec2<f32>(0.0);
     if id.x < post.sizes.x && id.y < post.sizes.y {
         let boxes = post.counts.y != 0u;
         // Metered on boxes, the thread at a box's corner takes the box's mean and the rest of the
@@ -140,11 +163,7 @@ fn exposure(
             } else {
                 c = textureLoad(source, vec2<i32>(id.xy), 0).rgb;
             }
-            // A pixel that is black or not a number counts as the darkest the exposure looks at.
-            value = log(max(luminance(c), BLACK));
-            if value != value {
-                value = log(BLACK);
-            }
+            value = metered(luminance(c));
         }
     }
     sums[local] = value;
@@ -162,7 +181,7 @@ fn exposure(
 
 @compute @workgroup_size(256)
 fn exposure_adapt(@builtin(local_invocation_index) local: u32) {
-    var sum = 0.0;
+    var sum = vec2<f32>(0.0);
     for (var i = local; i < post.counts.x; i += 256u) {
         sum += partials[i];
     }
@@ -175,11 +194,14 @@ fn exposure_adapt(@builtin(local_invocation_index) local: u32) {
         workgroupBarrier();
     }
     if local == 0u {
-        var pixels = f32(post.sizes.x) * f32(post.sizes.y);
-        if post.counts.y != 0u {
-            pixels = f32(post.sizes.z) * f32(post.sizes.w);
+        // What puts the mean of the log luminance at middle grey, held within the window. With
+        // nothing lit to meter (empty space) the camera opens all the way.
+        let window = stops_window();
+        var target_stops = window.y;
+        if sums[0].y > 0.0 {
+            let mean = sums[0].x / sums[0].y;
+            target_stops = clamp(log2(grey_luminance()) - mean, window.x, window.y);
         }
-        let target_stops = settled_stops(sums[0] / pixels);
         // The eye adapts in stops, so a step of N stops takes the same time to cross whether the
         // image went brighter or darker. The first frame has nothing to adapt from.
         var stops = target_stops;

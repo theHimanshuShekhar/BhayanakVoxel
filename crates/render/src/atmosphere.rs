@@ -851,6 +851,53 @@ mod tests {
     }
 
     #[test]
+    fn the_air_scales_with_the_radius_so_the_same_sky_holds_at_50_100_and_200_km() {
+        let home = Atmosphere::PHYSICAL;
+        for radius in [50_000.0f32, 100_000.0, 200_000.0] {
+            let air = home.at_radius(radius);
+            let k = radius / PLANET_RADIUS_M;
+            assert_eq!(air.ground_radius, radius);
+            // The air's thickness relative to the Planet is the home Planet's at every radius,
+            // and its optical depth at a corresponding height is the same.
+            assert!((air.top_height / radius - home.top_height / PLANET_RADIUS_M).abs() < 1e-6);
+            assert!(
+                (air.rayleigh_height / radius - home.rayleigh_height / PLANET_RADIUS_M).abs()
+                    < 1e-6
+            );
+            for height in [0.0, 2_000.0, 20_000.0] {
+                let here = home.extinction(height);
+                let there = air.extinction(height * f64::from(k));
+                for c in 0..3 {
+                    // The extinction per metre scales by 1/k, and the path by k, so the optical
+                    // depth over the same fraction of the air is the same.
+                    let scaled = there[c] * f64::from(k);
+                    assert!(
+                        (scaled - here[c]).abs() <= 1e-12 + here[c].abs() * 1e-9,
+                        "{radius} m at {height} m, channel {c}: {} against {}",
+                        scaled,
+                        here[c]
+                    );
+                }
+            }
+            // The sun's transmittance at corresponding heights matches, and the reddening at a low
+            // sun is the same.
+            let noon = air.sun_transmittance(2.0 * k, 1.0);
+            let low = air.sun_transmittance(2.0 * k, 0.139);
+            let home_noon = home.sun_transmittance(2.0, 1.0);
+            assert!(
+                (0..3).all(|c| (noon[c] - home_noon[c]).abs() < 1e-3),
+                "{radius} m: {noon:?} against {home_noon:?}"
+            );
+            let home_low = home.sun_transmittance(2.0, 0.139);
+            assert!(
+                (0..3).all(|c| (low[c] - home_low[c]).abs() < 1e-3)
+                    && low[0] / low[2] > noon[0] / noon[2],
+                "{radius} m: {low:?} against {home_low:?}, noon {noon:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_clear_day_half_fades_at_about_32_km_and_the_dawn_at_about_16_km() {
         let clear = half_fade(&Atmosphere::PHYSICAL);
         assert!((31_000.0..33_000.0).contains(&clear), "{clear}");
