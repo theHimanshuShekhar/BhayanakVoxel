@@ -760,6 +760,10 @@ fn grow_by(len: usize, needed: usize, limit: usize) -> Option<usize> {
     (needed <= room).then(|| needed.max(len / 4).max(GROW_LEAST).min(room))
 }
 
+/// The least room over the words in use that a buffer with an expected size is made with (see
+/// [`Scene::make_room`]).
+const RESERVED_SPARE: f64 = 1.25;
+
 /// Regions of bricks read on the threads before they are packed.
 const PREFETCH_REGIONS: usize = 256;
 
@@ -1062,11 +1066,20 @@ impl Scene {
     }
 
     /// Makes the buffers of a scene that was packed into growing ones the size they will stay:
-    /// what is used, and `headroom` times as much, but not less than `at_least`.
+    /// what is used, and `headroom` times as much, but not less than `at_least`. A part that was
+    /// given its expected size (`at_least` over zero) is made that size, and larger only when its
+    /// words come within [`RESERVED_SPARE`] of it: a scene made again while it is full (a change
+    /// of the speed's depth, a jump) must not take twice its words for it (#494).
     fn make_room(&mut self, headroom: f64, at_least: (usize, usize)) {
         let rings = self.rings.as_mut().expect("a scene of rings");
-        let room =
-            |used: usize, least: usize| ((used as f64 * headroom) as usize + 4096).max(least);
+        let room = |used: usize, least: usize| {
+            let times = if least > 0 {
+                headroom.min(RESERVED_SPARE)
+            } else {
+                headroom
+            };
+            ((used as f64 * times) as usize + 4096).max(least)
+        };
         let (refs, words) = (
             room(self.brick_refs.len(), at_least.0)
                 .min(rings.limit_words)
@@ -2774,6 +2787,20 @@ mod tests {
 
     fn rings_at(camera: [f64; 3]) -> Scene {
         Scene::rings(ground(), camera, bands(), bound()).unwrap()
+    }
+
+    #[test]
+    fn a_scene_made_again_keeps_the_size_it_was_given_while_its_words_have_room_in_it() {
+        let words = rings_at(ABOVE).filled_words().1;
+        assert!(words > 32_768, "{words}");
+        // Half as much again as the words: less than the two times a scene that was given no size
+        // is made with.
+        let mut scene =
+            Scene::rings_reserving(ground(), ABOVE, bands(), bound(), 0, words * 3 / 2).unwrap();
+        let given = scene.bricks.len();
+        assert_eq!(given, words * 3 / 2);
+        scene.rebuild_after_limit(ground(), ABOVE, bands()).unwrap();
+        assert_eq!(scene.bricks.len(), given);
     }
 
     #[test]

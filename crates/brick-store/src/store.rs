@@ -758,6 +758,18 @@ impl BrickStore {
         }
     }
 
+    /// Makes room for `water[level]` more water entries at each level, as [`Self::reserve`] does
+    /// for the bricks.
+    pub fn reserve_water(&mut self, water: &[usize]) {
+        for (level, &n) in water.iter().enumerate() {
+            if level == 0 {
+                self.water.reserve(n);
+            } else if let Some(store) = self.coarse.get_mut(level - 1) {
+                store.water.reserve(n);
+            }
+        }
+    }
+
     /// Makes room for `resident` more bricks whose children are resident, as [`Self::reserve`]
     /// does for the bricks held. Before the store streams, the room is kept for the resident set
     /// that [`Self::stream_from`] starts.
