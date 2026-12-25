@@ -336,6 +336,9 @@ pub(crate) struct CameraLight {
     /// How much of the shadow lift there is at the camera's height ([`lift_in_the_air`]), and how
     /// much black pixels count in the metering.
     pub lift: f32,
+    /// The stops of pre-exposure the frame's half-float images are stored at
+    /// ([`camera_exposure::pre_exposure_stops`]).
+    pub pre_exposure: u32,
 }
 
 impl Default for CameraLight {
@@ -348,6 +351,7 @@ impl Default for CameraLight {
             trim_up: camera_exposure::TRIM_UP_STOPS,
             trim_down: camera_exposure::TRIM_DOWN_STOPS,
             lift: 1.0,
+            pre_exposure: 0,
         }
     }
 }
@@ -479,6 +483,11 @@ impl Post {
     /// Says what light the camera is in, for the frames that follow.
     pub fn set_light(&mut self, light: CameraLight) {
         self.light = light;
+    }
+
+    /// The light last given to [`Post::set_light`].
+    pub fn light(&self) -> CameraLight {
+        self.light
     }
 
     /// The buffer of the sky's share that the camera sees (its first `f32`).
@@ -637,6 +646,8 @@ impl Post {
         passthrough: bool,
         view: Exposed,
         exposure: Metering,
+        // The stops of pre-exposure that `hdr` holds its light at.
+        pre_exposure: u32,
     ) {
         let (width, height) = scratch.size;
         let sigmas = bloom_sigmas(width).map(|s| s / BLOOM_DOWN as f32);
@@ -661,7 +672,10 @@ impl Post {
                 counts: [
                     scratch.partial_count,
                     u32::from(view == Exposed::Reference),
-                    0,
+                    // What a read of `hdr` is multiplied by to be light again (an f32's bits).
+                    camera_exposure::pre_exposure_scale(pre_exposure)
+                        .recip()
+                        .to_bits(),
                     0,
                 ],
                 camera: self.light.window(),
@@ -893,6 +907,7 @@ mod tests {
             false,
             view,
             Metering::Adapt(1.0),
+            0,
         );
         let bytes = crate::read_buffer(&device, &queue, encoder, post.state(view), 16);
         f32::from_le_bytes(bytes[..4].try_into().unwrap())

@@ -54,8 +54,8 @@ const CACHE_PROBE = 8u;
 // it.
 const CACHE_DROPPED = 2u;
 // A sample's channel is at most this: a sun-lit face is at most 4.87 and an emitter's light 10 to 12 (a
-// lamp, the molten core), and one emitter sample of a cell with several emitters is that times how
-// many times its pick was less likely than the bounce's (the list's total over its weight), up to
+// lamp, the molten core), and one emitter sample of a scene with many emitters is that times how
+// many times its pick was less likely than the bounce's (the tree's total over its weight), up to
 // a few times 10 near a lamp: a lower cap clips the light close to the emitters, where most of it
 // is. The cap is for the rare firefly. The fixed-point scale of a sum is 1/CACHE_FIXED, so a word
 // holds 65 thousand samples of the most (a cell a frame has a few thousand at the most).

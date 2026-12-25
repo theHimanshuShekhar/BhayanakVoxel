@@ -569,11 +569,10 @@ walk_through = false
 id = 27
 name = "water"
 category = "natural"
-# The water's deep colour: variant D of the water look board (2026-12-12), lifted a little toward the
-# pastel, hazy look (#386) from #062f45 to #224857, in linear light; the rest of the look (the shallows,
-# the per-body leans toward A and C) is in water_waves.wgsl (`water_look`). The hue varies by a hair,
-# not by a turn: the water is one colour.
-colour = [0.016, 0.0648, 0.0953]
+# The water's deep colour: variant D of the water look board (2026-12-12), #062f45 in linear light; the
+# rest of the look (the shallows, the per-body leans toward A and C) is in water_waves.wgsl
+# (`water_look`). The hue varies by a hair, not by a turn: the water is one colour.
+colour = [0.0018, 0.0284, 0.0595]
 noise_scale = 4.0
 hue_jitter = 0.08
 value_jitter = 0.04

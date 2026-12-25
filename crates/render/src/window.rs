@@ -91,6 +91,9 @@ pub struct Renderer {
     /// The sky of the world clock's time of day (see [`Renderer::set_day_sky`]); it replaces the
     /// sun above while there is one.
     day_sky: Option<DaySky>,
+    /// The Moon body that drives the Moon's direction, size and phase (#405), in place of the
+    /// stand-in sky's moon when #398's Moon body is wired in.
+    moon_body: Option<crate::daylight::MoonBody>,
     /// Copies the images to the surface, mixing the Reference view over Primary's as it fades in.
     composite: Composite,
     /// What `composite` reads: the upscaled image and the reference image.
@@ -200,6 +203,7 @@ impl Renderer {
                 crate::sun::DEFAULT_ANGULAR_RADIUS,
             )),
             day_sky: None,
+            moon_body: None,
             composite,
             composite_group,
             began: Instant::now(),
@@ -509,6 +513,12 @@ impl Renderer {
         self.local_sun = None;
     }
 
+    /// Sets the Moon body that drives the Moon's direction, its size and its phase (#405), or
+    /// `None` for the stand-in sky's moon. #398's Moon body will call this with its body.
+    pub fn set_moon_body(&mut self, body: Option<crate::daylight::MoonBody>) {
+        self.moon_body = body;
+    }
+
     /// Sets the water time, in seconds of the shown World clock (docs/water.md, "The water time"):
     /// both views read it from the frame uniform. 0 until it is set, so an offscreen render and a
     /// golden that never set it draw the water at time 0.
@@ -538,7 +548,11 @@ impl Renderer {
     fn sky_for(&self, camera: &Camera) -> (Sun, Night, f32) {
         if let Some(sky) = &self.day_sky {
             let frame = LocalFrame::of(camera);
-            return (sky.sun_in(&frame), sky.night_in(&frame), sky.dawn_haze());
+            let night = match self.moon_body {
+                Some(body) => sky.night_in(&frame).with_moon_body(body),
+                None => sky.night_in(&frame),
+            };
+            return (sky.sun_in(&frame), night, sky.dawn_haze());
         }
         let sun = match self.local_sun {
             Some((azimuth, elevation, radius)) => Sun::local(camera, azimuth, elevation, radius),

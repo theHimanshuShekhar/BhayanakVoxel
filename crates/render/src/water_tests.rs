@@ -838,8 +838,8 @@ fn a_deeper_tier_sees_further_through_the_same_water() {
 
 #[test]
 fn the_bodies_lean_from_d_toward_the_chosen_secondaries_and_d_stays_the_base() {
-    // D is the base (still water and an Edit's water): its deep was lifted from #062f45 toward the
-    // pastel look (#386), and is the Material's deep colour and transparency.
+    // D is the base (still water and an Edit's water): its deep is #062f45 again, the deep cool
+    // teal (#487), and is the Material's deep colour and transparency.
     let (d_deep, d_glint) = look_of(STILL, 0);
     let (d_shallow, d_transparency) = look_of(STILL, 1);
     let table = materials::MaterialTable::built_in();
@@ -852,17 +852,17 @@ fn the_bodies_lean_from_d_toward_the_chosen_secondaries_and_d_stays_the_base() {
         );
     }
     assert!((d_transparency - material.transparency).abs() < 1e-5);
-    let old_luma = 0.2126 * 0.0018 + 0.7152 * 0.0284 + 0.0722 * 0.0595;
-    let d_luma = 0.2126 * d_deep[0] + 0.7152 * d_deep[1] + 0.0722 * d_deep[2];
-    assert!(
-        d_luma > 1.5 * old_luma,
-        "D deep is not lighter: {d_luma} vs {old_luma}"
-    );
-    assert!((d_shallow[0] - 0.027321).abs() < 1e-4);
-    assert!((d_glint - 0.35).abs() < 1e-5);
+    for (got, want) in d_deep.iter().zip([0.001821, 0.028426, 0.059511]) {
+        assert!(
+            (got - want).abs() < 1e-4,
+            "D deep is not #062f45: {d_deep:?}"
+        );
+    }
+    assert!((d_shallow[0] - 0.020289).abs() < 1e-4);
+    assert!((d_glint - 1.0).abs() < 1e-5);
 
     // Rivers and the sea lean toward A; lakes and falls toward C; the parts of a body's look move
-    // together, and glints stay below the full variants' (restrained).
+    // together, and every body's glint is at the sun's real strength (#487).
     for (a, b) in [(SEA, RIVER), (LAKE, FALL)] {
         for which in 0..3 {
             let (p, q) = (look_of(a, which), look_of(b, which));
@@ -876,20 +876,20 @@ fn the_bodies_lean_from_d_toward_the_chosen_secondaries_and_d_stays_the_base() {
         (
             SEA,
             "sea",
-            [0.01189, 0.08135, 0.11255],
-            4.33333,
-            0.53333,
-            0.56667,
-            0.66667,
+            [0.002192, 0.045628, 0.077014],
+            4.0,
+            0.52,
+            1.0,
+            0.64,
         ),
         (
             LAKE,
             "lake",
-            [0.01066, 0.10581, 0.15096],
-            5.0,
+            [0.001457, 0.060305, 0.100059],
+            4.4,
             0.5,
-            0.68333,
-            0.7,
+            1.0,
+            0.66,
         ),
     ] {
         let (deep, glint) = look_of(kind, 0);
@@ -918,7 +918,10 @@ fn the_bodies_lean_from_d_toward_the_chosen_secondaries_and_d_stays_the_base() {
             (transparency - want_transparency).abs() < 2e-4,
             "{name}: transparency {transparency}"
         );
-        assert!(glint < 1.0, "{name}: glint is not restrained: {glint}");
+        assert!(
+            (glint - 1.0).abs() < 1e-5,
+            "{name}: glint is not the sun's: {glint}"
+        );
         assert!(deep.iter().zip(d_deep).any(|(a, b)| (a - b).abs() > 1e-3));
     }
     // A river's and a lake's deep colours differ, and the lake's is the more turquoise.

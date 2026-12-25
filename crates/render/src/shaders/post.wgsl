@@ -33,7 +33,9 @@ struct Post {
     // also how much a black pixel counts in the metering: fully on the ground, not at all in space.
     sigmas: vec4<f32>,
     // The number of partial sums (the workgroups of `exposure`); 1 if the exposure is metered on
-    // 4 x 4 boxes of pixels (the Reference view's), 0 if on pixels; then two unused.
+    // 4 x 4 boxes of pixels (the Reference view's), 0 if on pixels; then what a texel of `source`
+    // is multiplied by to be light (an f32's bits: the inverse of the frame's pre-exposure, #488);
+    // then one unused.
     counts: vec4<u32>,
     // The stops of the light outdoors; the stops of the night limit; the stops of the most the
     // camera closes; how many stops the pixels may open it past the light's setting.
@@ -95,6 +97,13 @@ const GOLDEN_SLOPE = vec3<f32>(1.175, 0.99, 0.81);
 
 fn luminance(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// The light that `source` or a bloom image holds: they are stored pre-exposed, to keep the detail
+// of dim light in half floats (camera_exposure.rs `pre_exposure_scale`). A debug view's colours are
+// not light, and are not stored so.
+fn light_of(stored: vec3<f32>) -> vec3<f32> {
+    return stored * bitcast<f32>(post.counts.z);
 }
 
 // How much of the camera's setting is the daylight's (camera_exposure.rs `daylight_weight`).
@@ -163,7 +172,7 @@ fn exposure(
             } else {
                 c = textureLoad(source, vec2<i32>(id.xy), 0).rgb;
             }
-            value = metered(luminance(c));
+            value = metered(luminance(light_of(c)));
         }
     }
     sums[local] = value;
@@ -362,6 +371,8 @@ fn tone(@builtin(global_invocation_id) id: vec3<u32>) {
     if post.stages.z != 0u {
         colour = mix(colour, textureSampleLevel(bloom_in, bloom_sampler, uv, 0.0).rgb, post.params.x);
     }
+    // The bloom is linear and is stored as the image is, so the two are unscaled together.
+    colour = light_of(colour);
     if post.stages.y != 0u {
         colour *= exposure_state[1];
     }

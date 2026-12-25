@@ -1682,3 +1682,139 @@ The worst first brick of a run at L0 (and part of its mean) holds the one-time s
   - The constants sized from the test planet (`TEST_PLANET_BRICKS_PER_D0_SQUARED`, `TEST_PLANET_STREAMED_PER_D0_SQUARED`) and the full-size stream bench on the 4090; the client's full-size constants were last measured before the Plants.
   - The scene's memory and the gated views on the 4090, against 4 GiB and, on the low-end profile, 512 MiB.
   - The far levels' generation: at levels 7 and 8 a brick holds many trees, more than before, and each is a much costlier tree to grow. At the default budget the first pass's mean is 1.4 to 3.1 times `main`'s and the worst level-8 brick takes 92 ms of one loader thread (66 on `main`); at level 8 in the temperate forest the second pass is still about 2.8 times `main`'s (5.07 against 1.82 ms, and 8.74 against 2.99 at the low-end budget). The bricks are generated in parallel and off the frame thread; the stream bench, on the default and the low-end profile, says whether cold fill and settle still pass. Growing only what a far level draws cannot help, since the masses of levels 6 and 7 and the envelope of level 8 are sized from all of a tree's clusters, so the whole tree is grown for them. A far form of each cube (the masses and the envelope alone) cached apart from the fine one would keep many more cubes in the same bytes; not tried.
+
+## Fast fill: coarse Plants as a second pass, and a coarse cache (#431)
+
+Measured locally on the dev box (Ryzen 7 5800X, 16 logical CPUs, 32 GiB RAM), release. The 4090
+real-time run (`client bench --streaming --real-time` on the default and low-end profiles) and
+per-thread CPU samples of a full cold fill are not run here and are left for the user; this section
+records the generator and cache measurements that were run.
+
+- **Which levels take the second pass.** Warm `plant_level_cost --levels 5..8 --half 1 --runs 3
+  --biomes "Temperate forest"`, mean µs a brick with/without Plants: level 5 **645/569** (1.13×),
+  level 6 **560/405** (1.38×), level 7 **999/418** (2.39×), level 8 **3050/340** (8.97×). The
+  Plants dominate from level 7, so `PLANT_PASS_FROM = 7`: levels 7 and 8 are made in two passes
+  when the Planet has Plants at that level (`Planet::two_pass`), and the low-end profile
+  (`plant_levels = 2`) makes none of them. The ground pass (`Planet::terrain`) is held and drawn
+  as a valid ground-only brick, then the Plant pass (`Planet::plant_layer`) rewrites it and it is
+  uploaded again. The final brick is bit-identical to the one-pass brick: `GENERATOR_VERSION` (24)
+  and the generator goldens are unchanged; `PLANT_PASS_FROM` is above `CRYSTAL_MAX_LEVEL` and
+  `COVER_MAX_LEVEL`, and the Guard (level 13 and up) is above `PLANT_MAX_LEVEL`, so no Guard brick
+  takes two passes.
+- **Loader order and counts.** In #430's key (with #459's near bubble) a Plant job ranks after
+  ground jobs of the same class and levels too coarse, before distance. On the branch base
+  (generator 24) the stepped run re-recorded at `4e6891e451f0b12d` (speed scale off
+  `0bdf0a3c1c768d32`). Merged onto main's #403 crowns and generator 27, the stepped run's
+  `Arrival` and upload counts change (more ground arrivals and re-uploads, same final scene; the
+  air-ground bricks with Plants are queued for their Plant pass): the re-recorded stepped hash is
+  `4973d5f0b7bc7391` (`streaming-counts.golden`) and the speed-scale-off hash is
+  `c10634e46adadda5`; the final scene's words and brick counts are unchanged. The branch's
+  `gen_cost` figures above were taken at generator 24; after the merge the generator goldens
+  (`golden_generator_version` 27, all brick/plant/world-map hashes) pass unchanged, and
+  `the_coarse_plant_levels_are_made_in_two_passes_and_end_as_the_one_pass_brick` holds the two-pass
+  brick equal to the one-pass brick bit for bit.
+- **Coarse-level cache.** The cache in `crates/planet-gen/src/planet/trees.rs` holds, for each
+  `4×4×4`-cube block, the non-empty cubes' Plants in cube order, in 64 shards shared by every
+  brick and thread (a lossless cache; `the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_count`
+  checks the same boxes at 1, 4 and all threads with the cache off, at its floor and at its
+  ceiling). `CoarseBudget::of` is `profile.memory / 128` clamped to `COARSE_CACHE_MEMORY = (16 MiB,
+  256 MiB)`: **16 MiB floor, 40 MiB on the low-end reference (5 GiB), 256 MiB ceiling**. On the
+  test boxes the retained coarse bytes were **4 021 984 bytes (3 981 024 entry bytes) at the
+  low-end floor and 4 388 976 bytes (4 126 832 entry bytes) at the ceiling**; the entry bytes stay
+  within each budget, and `site_cache_bytes()` includes it (the bench's site breakdown reports it
+  under `sites_trees_mib` / `sites_cover_mib`). The cache saves work only; output is the same with
+  it off, at the floor and at the ceiling.
+- **Generator cost (`gen_cost --json`, seed 3030886828, generator 24, one thread, 5 runs, stride 1,
+  median µs a brick and run range):** spawn ring **9.884** (8.703–10.546, 2 262 598 bricks), range
+  **8.431** (7.990–10.190, 1 403 441), coast **7.994** (7.124–10.035, 4 519 226), river **25.324**
+  (25.245–25.584, 2 160 918, 83 237 water entries), border **8.219** (8.124–8.348, 2 172 684),
+  forest **38.995** (30.682–43.487, 2 665 742), meadow **14.045** (9.860–15.209, 2 213 113),
+  steep **51.371** (50.944–79.540, 25 014). Spawn coarse levels 11 to 17 (27 bricks each): 121.752,
+  109.611, 93.781, 124.226, 214.644, 416.133 and 1 119.452. Recorded, not gating; the forest set is
+  38.995 µs a brick (30.682 least).
+- **Not measured here / follow-ups for the 4090 run (not cheap, owner decides):** per-thread CPU
+  samples of a full cold fill split by level and ground vs Plants before/after, the re-check of
+  whether the single scene thread still bounds the fill (#269), the `fill_s` reached on the 4090
+  default and low end, `far_ring_within_*`, soft misses and upload MiB/s. The scene thread's serial
+  `follow` / `reband` remains the known candidate if those samples show it bound; the coarse cache
+  is one 64-shard lock per block and could be sharded or leaf-sized differently if profiling shows
+  its lock or eviction cost. Existing `streaming-counts` test covers the loader order and arrivals;
+  the timed shots and bench are the user's run.
+
+## Fill veil: bricks drawn too coarse (#432)
+
+- **Where the count lives (no new scene bytes).** Each drawn brick's existing record carries how
+  many levels too coarse it is (the brick's level less the bands' level at its distance, clamped to
+  0) in 3 bits: bits 28 to 30 of a mixed brick's header word, bits 16 to 18 of a solid brick's
+  `brick_refs` entry, and the same bits of a one-Material region's first-ref word. The count is at
+  most `MAX_TOO_COARSE = 7`, which covers the full veil at 5 or more. To fit the 3 bits without
+  another word, the mixed header's palette length is 9 bits (`MAX_PALETTE = 511`; the Material table
+  has 79 entries today) and its tight box is packed base 36 into 16 bits (36 `lo <= hi` pairs an
+  axis, `36^3 = 46 656` combinations) at bits 12 to 27; a brick record still takes the same words,
+  so the scene grows by **about 0 MiB**. `scene_used_peak_mib` is expected to stay within noise;
+  the 4090 run's figure is left for the user.
+- **Which bricks get it.** Only drawn whole bricks whose children the bands want and are not
+  resident (a soft miss) have a non-zero count; settled, split, stuck or margin-only bricks read 0.
+  `Selection::recounted` records bricks whose waiting membership changed and the scene repacks
+  those drawn records on `rewrite`, `refresh` and ring updates; `Selection::levels_too_coarse`
+  computes the current count on demand for tests. `Hit.too_coarse` carries it from the compute
+  and hardware walkers and the CPU reference; the probe reads it too.
+- **The veil.** `veil_strength` is a smoothstep from exactly 0 at 1 level too coarse or fewer to 1
+  at 5 or more: `t = clamp((count - 1) / 4, 0, 1)`, `t * t * (3 - 2 * t)` (0.5 at 3 levels).
+  `shade()` multiplies the surface light by `1 - veil_strength(hit.too_coarse)` before calling
+  `hazed` along the ray, so at full veil only the air's in-scatter along the ray remains. The
+  CPU twin is `atmosphere::veil_strength`; the WGSL is `shade.wgsl`'s `veil_strength`. Both are
+  tested to be 0 at 0 and 1, to rise with the count, to reach 1 at 5 or more, and to leave a
+  settled scene (no count over 1) exactly unchanged. No settled golden or convergence view moves.
+- **Reference view.** The Reference does not draw the veil: it is a stand-in for detail on its
+  way, not light in the world, and drawing it would bias the convergence estimate. ADR 0005's
+  feature table records it as Primary only (amended 2026-12-19).
+- **Costs and what is left to the 4090 run.** Per hit the shade pass adds one smoothstep (a
+  compare, multiply, square, cubic blend and multiply) before the existing `hazed` call; the
+  record packing adds base-36 arithmetic at pack/read. The GPU `shade` ms and the compute
+  tracer's frame time on `--profile low-end` are not measured here and are recorded, not gated,
+  by the user's 4090 run. The veil board (2–3 curves beside main at Spawn cold start, t = 5, 15,
+  30 s after control, bearing 128° and level) and timed cold-start shots at t = 5, 15, 30, 60 s
+  need the real-time window/bench run and are likewise left for the user. The shipped default is
+  the recommended smoothstep above; the code is ready to swap the curve after the board pick.
+
+## The water mirror's sky table (#487)
+
+Clouds reflected in water are read from a table of their own on strong machines (`WaterTier::mirror_sky`, by `cloud_cache::MachineClass`): 64 × 32 at the floor (the views' own table: nothing made, nothing marched), 256 × 64 at mid and 512 × 128 at big. It is filled every frame that draws clouds, one march a texel, on the GPU.
+
+**Measured** on the 4090, a 256 × 144 view, the ceiling's cloud tier, cover 0.6, the compute tracer, the median of 60 frames of the whole `cloud_sky` pass (which also builds the sky's sampling distribution):
+
+| Regime | floor 64 × 32 | mid 256 × 64 | big 512 × 128 |
+| --- | --- | --- | --- |
+| Cumulus | 0.69 ms | 1.01 ms (+0.33) | 1.06 ms (+0.37) |
+| Deck | 0.39 ms | 0.63 ms (+0.24) | 0.76 ms (+0.36) |
+| Tower | 1.22 ms | 1.86 ms (+0.63) | 1.90 ms (+0.68) |
+
+Memory is 0.1 MiB at mid and 0.5 MiB at big.
+
+**Follow-up (not done):** the table is marched whole every frame. Filling it over several frames, as the shadow map is filled, or only in frames where water is on screen, would take most of the +0.2 to +0.7 ms back.
+
+## Many lamps: the emitter light tree (#405)
+
+The tree (`emitters.rs`, `emitters.wgsl`) replaces the list of 8 boxes a 3.2 m cell and its 26 neighbours. It holds every emitter box of level 0 up to the machine's budget, and both views sample it.
+
+- **Budget, by threads** (`EmitterBudget::for_machine`): 16 384 boxes at 4 threads or fewer (the low end) to 131 072 at 16 or more, linear between. Over it, boxes are ranked by emitted power over squared distance to the camera, and ranked again when the camera has moved 10 m.
+- **Memory:** 112 bytes a box (two nodes of 10 words less one, 8 words a box): 1.8 MiB at the floor, 14 MiB at the ceiling, in one storage buffer.
+- **Build** (release, dev box, 14 threads and shared with other work; best of 7 runs of `time_the_build`). The nodes of one depth are split in parallel, the words are packed in fixed pieces of 4 096, and the tree is the same at 1, 4 and all threads.
+
+  | boxes | 1 thread | 4 threads | 14 threads |
+  |---:|---:|---:|---:|
+  | 1 024 | 0.19 ms | 0.20 ms | 0.19 ms |
+  | 4 096 | 0.83 ms | 0.58 ms | 0.55 ms |
+  | 10 000 | 2.37 ms | 1.34 ms | 1.11 ms |
+  | 16 384 | 5.38 ms | 3.72 ms | 3.28 ms |
+  | 131 072 | 60.53 ms | 33.33 ms | 25.32 ms |
+
+  A second run, on a busier box, took 88.9 / 55.0 / 48.7 ms at 131 072. Up to 4 096 boxes the tree is built in line; above that it is built, and its GPU buffer filled, on its own thread and swapped in, so no frame waits for it.
+- **The frame thread when a lamp is added** (release, dev box, lavapipe, five updates each): 0.21–0.25 ms in the update and about 9 µs to swap the tree in at 10 200 boxes; 1.6–4.0 ms in the update and 9 µs to 1.3 ms to swap at 102 400 boxes. With the buffer filled on the frame thread the swap was 0.3–1.3 ms and 2.8–13.7 ms.
+- **Noise at equal work against the old lists** (measured by #448 on the base before #486's light, not measured again): a 4 m closed room, a bright lamp 4 m up beyond the old lists' reach and up to 10 000 dim emitters over 420 m, 32×24, 16-sample Reference with three seeds. Mean-luminance spread across seeds 0.00226 → 0.00016, floor-centre spread 0.01062 → 0.00076, per-pixel RMSE between seeds 0.0785 → 0.0112. Wall time 0.51–0.58 s → 0.53–0.66 s (about 1.0× at 100 and 1 000 boxes, 1.3× at 10 000).
+- **Owed to the 4090 run:** `passes[gi]` and the other passes, the night streaming run on both profiles (`update_times.emitters`, `scene_emitters`, box and node counts, frame-thread max) and the settled FLIP.
+- **Not cheap, on the follow-up list:**
+  - A sample reads a path of the tree, about log₂ N nodes of two children each, where it read one short list. `emitter_hit_pdf` visits every node whose box holds the hit and reads both its children, so overlapping boxes cost more; watch `passes[gi]`.
+  - What is left on the frame thread when lamps change: the index's update and a copy of its region map. A rebuilt scene (`SceneUpdate::Rebuilt`) still rescans all of level 0 there, as before #405.
+  - The tree is rebuilt whole after any change to an emitter. A tree kept per region, under a small top tree, would rebuild only what changed.

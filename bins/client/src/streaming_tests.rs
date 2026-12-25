@@ -3565,6 +3565,10 @@ struct Uploaded {
     cost: render::UploadCost,
     listed: u64,
     gaps: u64,
+    /// The most bytes joining ranges into copies may put between them: each join of two
+    /// consecutive ranges is a gap of [`render::scene::COPY_GAP`] words or less, and there is one
+    /// join for every range beyond the first of its copy.
+    max_gaps: u64,
 }
 
 impl Uploaded {
@@ -3576,10 +3580,18 @@ impl Uploaded {
         let copied: u64 = patch.copies().iter().map(|(_, r)| r.len() as u64 * 4).sum();
         let header = cost.bytes - copied;
         let listed = patch.words() as u64 * 4 + header;
+        let nonempty =
+            |ranges: &[std::ops::Range<usize>]| ranges.iter().filter(|r| !r.is_empty()).count();
+        let ranges = nonempty(&patch.bricks)
+            + nonempty(&patch.brick_refs)
+            + patch.regions.len()
+            + patch.table.len();
+        let joins = ranges.saturating_sub(patch.copies().len()) as u64;
         Self {
             cost,
             listed,
             gaps: cost.bytes - listed,
+            max_gaps: joins * render::scene::COPY_GAP as u64 * 4,
         }
     }
 }
@@ -3637,7 +3649,12 @@ fn fill_checked(budget: render::UploadCost) -> Filled {
             };
             grew = patch.sizes.is_some();
             // What the patch lists, once each: the bytes before words are put between copies.
-            let Uploaded { cost, listed, gaps } = Uploaded::of(world.scene(), update);
+            let Uploaded {
+                cost,
+                listed,
+                gaps,
+                max_gaps,
+            } = Uploaded::of(world.scene(), update);
             let excess = world.stats().excess_ops;
             assert!(
                 listed <= budget.bytes + excess.bytes,
@@ -3655,8 +3672,8 @@ fn fill_checked(budget: render::UploadCost) -> Filled {
                 excess.writes
             );
             assert!(
-                gaps <= u64::from(cost.writes) * render::scene::COPY_GAP as u64 * 4,
-                "frame {frame}: {gaps} bytes between copies"
+                gaps <= max_gaps,
+                "frame {frame}: {gaps} bytes between copies, over the {max_gaps} the joins may put"
             );
             if cost.bytes > budget.bytes || cost.writes > budget.writes {
                 filled.frames_over += 1;
@@ -3808,7 +3825,7 @@ fn an_edit_made_while_a_backlog_waits_is_taken_as_soon_as_one_made_without_a_bac
 /// What each update of a flight cost: what the patch lists (bytes), its copies, and the bytes
 /// between joined ranges. Printed as a count.
 #[derive(Default)]
-struct Uploads(Vec<(u64, u32, u64)>);
+struct Uploads(Vec<(u64, u32, u64, u64)>);
 
 impl std::fmt::Debug for Uploads {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -3921,10 +3938,15 @@ fn fly_counting_world(
         match &update {
             Some(SceneUpdate::Rebuilt) => flown.rebuilds += 1,
             Some(update) => {
-                let Uploaded { cost, listed, gaps } = Uploaded::of(world.scene(), update);
+                let Uploaded {
+                    cost,
+                    listed,
+                    gaps,
+                    max_gaps,
+                } = Uploaded::of(world.scene(), update);
                 flown.worst.bytes = flown.worst.bytes.max(cost.bytes);
                 flown.worst.writes = flown.worst.writes.max(cost.writes);
-                flown.uploads.0.push((listed, cost.writes, gaps));
+                flown.uploads.0.push((listed, cost.writes, gaps, max_gaps));
             }
             None => {}
         }
@@ -4402,15 +4424,16 @@ fn a_flight_over_ground_that_is_still_loading_has_follow_steps_within_the_budget
         budget.bytes + crossing.bytes + first.bytes,
         budget.writes + crossing.writes + first.writes,
     );
-    for (frame, &(listed, writes, gaps)) in flown.uploads.0.iter().enumerate() {
+    for (frame, &(listed, writes, gaps, max_gaps)) in flown.uploads.0.iter().enumerate() {
         assert!(
             listed <= bound.0 && writes <= bound.1,
             "the throttled flight's update {frame}: {listed} bytes, {writes} copies, over {bound:?} \
              (the budget {budget:?}, and the operations {crossing:?}, {first:?})"
         );
         assert!(
-            gaps <= u64::from(writes) * render::scene::COPY_GAP as u64 * 4,
-            "the throttled flight's update {frame}: {gaps} bytes between copies"
+            gaps <= max_gaps,
+            "the throttled flight's update {frame}: {gaps} bytes between copies, over the {max_gaps} \
+             the joins may put"
         );
     }
 }
@@ -4456,7 +4479,7 @@ fn a_reband_in_a_flight_at_fifty_metres_a_second_has_no_hole_and_uploads_inside_
         budget.bytes + 2 * on.largest_batch.bytes.max(budget.bytes / 4),
         budget.writes + 2 * on.largest_batch.writes.max(budget.writes / 4),
     );
-    for (frame, &(listed, writes, _)) in on.uploads.0.iter().enumerate() {
+    for (frame, &(listed, writes, _, _)) in on.uploads.0.iter().enumerate() {
         assert!(
             listed <= bound.0 && writes <= bound.1,
             "update {frame}: {listed} bytes, {writes} copies, over {bound:?}"
