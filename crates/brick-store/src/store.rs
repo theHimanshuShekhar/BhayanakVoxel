@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::brick::{Brick, BrickView, Material};
 use crate::coord::{BrickCoord, VoxelCoord};
-use crate::lod::{BrickSource, downsample};
+use crate::lod::{BrickSource, downsample, fold_sea_plants};
 use crate::water::WaterEntry;
 
 /// The Planet's bricks. A brick that is absent reads as air.
@@ -1593,7 +1593,9 @@ impl BrickStore {
                     BrickCoord([0, 1, 2].map(|a| children[0].0[a] + at[a])),
                 )
             };
-            downsample(read_children.each_ref().map(|c| &**c), around)
+            let mut brick = downsample(read_children.each_ref().map(|c| &**c), around);
+            fold_sea_plants(level, &mut brick);
+            brick
         });
         self.plant_pending.remove(&(level, coord));
         let coarse = &mut self.coarse[level - 1];

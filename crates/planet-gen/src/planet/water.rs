@@ -29,7 +29,7 @@
 
 use brick_store::{Brick, BrickCoord, BrickView, FLOW_STEP, WaterEntry, is_wet};
 
-use super::{ICE_THICKNESS, Planet, SLACK, Samples, WATER, distance, radii_of_box};
+use super::{ICE_THICKNESS, Planet, SLACK, Samples, distance, radii_of_box};
 use crate::biomes;
 use crate::rivers::{Near, WaterAt};
 use crate::world_map::NO_LAKE;
@@ -247,6 +247,7 @@ fn has_water_above(brick: &Brick, samples: &Samples, sea: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::WATER;
     use super::*;
     use crate::planet::tests::planet;
     use crate::world_map::NO_RECEIVER;

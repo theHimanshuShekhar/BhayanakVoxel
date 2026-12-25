@@ -8,7 +8,7 @@ use std::fmt::Debug;
 
 use crate::brick::{BRICK_VOXELS, Brick, BrickView, Material};
 use crate::coord::BrickCoord;
-use crate::water::WaterEntry;
+use crate::water::{WATER_MATERIAL, WaterEntry, is_waterlogged};
 
 /// What a brick reads as where the store holds none, at any mip level. Without one, that is
 /// air. The store asks it for the level 0 bricks that it does not hold, and for the children
@@ -393,6 +393,32 @@ impl BrickSource for Interior {
 
     fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
         coord.beyond_ball_at(level, self.radius)
+    }
+}
+
+/// The coarsest level at which a sea Plant (#531) is still a shape (docs/plants.md, section 8):
+/// there its Voxels fold into their parents as any solid ones do, and beyond it they are water.
+const SEA_PLANT_SHAPE_LEVELS: usize = 2;
+
+/// What a brick of `level` made by [`downsample`] keeps of the sea Plants under it: the shape up
+/// to [`SEA_PLANT_SHAPE_LEVELS`], and water beyond.
+pub(crate) fn fold_sea_plants(level: usize, brick: &mut Brick) {
+    if level <= SEA_PLANT_SHAPE_LEVELS {
+        return;
+    }
+    match brick.view() {
+        BrickView::Solid(material) if is_waterlogged(material) => {
+            *brick = Brick::solid(WATER_MATERIAL);
+        }
+        BrickView::Mixed { palette, .. } if palette.iter().any(|&m| is_waterlogged(m)) => {
+            for i in 0..BRICK_VOXELS {
+                let at = [i & 7, i >> 3 & 7, i >> 6].map(|a| a as u8);
+                if brick.get(at).is_some_and(is_waterlogged) {
+                    brick.set(at, Some(WATER_MATERIAL));
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -814,6 +840,73 @@ mod tests {
         assert!(!made_rows(&near, -2).contains(&-3));
     }
 
+    /// [`Sea`] with sea Plants in row -3 (#531): still seen through, no longer only water.
+    #[derive(Debug)]
+    struct Weeds(Sea);
+
+    impl BrickSource for Weeds {
+        fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            let mut brick = self.0.brick(level, coord);
+            if coord.0[1] == -3 {
+                brick.set([0, 0, 0], Some(crate::water::SEAGRASS_MATERIAL));
+            }
+            brick
+        }
+        fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
+            self.0.solid_below(level, coord)
+        }
+        fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
+            self.0.air_below(level, coord)
+        }
+        fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+            coord.0[1] != -3 && self.0.clear_water(level, coord)
+        }
+        fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
+            self.0.clear_water(level, coord)
+        }
+        fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+            self.0.water_in_reach(level, coord)
+        }
+    }
+
+    #[test]
+    fn burial_asks_whether_a_neighbour_is_seen_through_and_whether_a_brick_is_only_water() {
+        // The bed under the Plants is made, as they are seen through; and the Plants' own brick is
+        // made beside water, as it is not only water.
+        let source = Weeds(Sea { reach: -3 });
+        let mut made: Vec<i32> =
+            children_to_generate(&source, 2, BrickCoord([0, -2, 0]), |_| false)
+                .iter()
+                .map(|c| c.0[1])
+                .collect();
+        made.sort_unstable();
+        made.dedup();
+        assert_eq!(made, [-4, -3]);
+
+        // The same of a memo, and of a store, for a brick that is held and one that is not.
+        let memo = crate::Memoized::new(Weeds(Sea { reach: -3 }));
+        let weeds = BrickCoord([0, -3, 0]);
+        for _ in 0..2 {
+            assert!(memo.see_through(0, weeds) && !memo.clear_water(0, weeds));
+        }
+        let mut store = crate::BrickStore::new();
+        store.set_source(Weeds(Sea { reach: -3 }));
+        store.stream_from(3);
+        for held in [false, true] {
+            if held {
+                store.hold(0, weeds, source.brick(0, weeds), true);
+            }
+            assert!(store.is_see_through(0, weeds), "held {held}");
+            assert!(store.is_see_through_water_in_reach(0, weeds), "held {held}");
+            assert!(!store.is_clear_water(0, weeds), "held {held}");
+        }
+        // A brick with rock in it is neither.
+        let mut rocky = source.brick(0, weeds);
+        rocky.set([1, 0, 0], Some(ROCK));
+        store.hold(0, weeds, rocky, true);
+        assert!(!store.is_see_through(0, weeds) && !store.is_clear_water(0, weeds));
+    }
+
     #[test]
     fn a_source_with_no_reach_buries_the_bed_as_before() {
         // The default of a source that says nothing of water in reach: nothing changes.
@@ -832,6 +925,33 @@ mod tests {
         }
         let plain = Plain(Sea { reach: -3 });
         assert!(children_to_generate(&plain, 2, BrickCoord([0, -2, 0]), |_| false).is_empty());
+    }
+
+    #[test]
+    fn a_sea_plant_is_a_shape_to_level_2_and_water_beyond() {
+        // A bed of seagrass half a block thick, under water, and a solid brick of it.
+        use crate::water::SEAGRASS_MATERIAL;
+        let mut bed = Brick::solid(WATER_MATERIAL);
+        for i in 0..BRICK_VOXELS {
+            let at = [i & 7, i >> 3 & 7, i >> 6].map(|a| a as u8);
+            if at[0] < 4 || at[1] == 0 {
+                bed.set(at, Some(SEAGRASS_MATERIAL));
+            }
+        }
+        for level in [1, 2, 3, 5] {
+            let mut folded = bed.clone();
+            fold_sea_plants(level, &mut folded);
+            let kept = if level <= 2 {
+                SEAGRASS_MATERIAL
+            } else {
+                WATER_MATERIAL
+            };
+            assert_eq!(folded.get([0, 0, 0]), Some(kept), "level {level}");
+            assert_eq!(folded.get([7, 7, 7]), Some(WATER_MATERIAL), "level {level}");
+            let mut solid = Brick::solid(SEAGRASS_MATERIAL);
+            fold_sea_plants(level, &mut solid);
+            assert_eq!(solid.view(), Brick::solid(kept).view(), "level {level}");
+        }
     }
 
     #[test]

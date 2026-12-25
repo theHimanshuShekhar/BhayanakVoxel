@@ -81,6 +81,20 @@ fn a_brick_proven_clear_water_is_all_water_and_solid_below_and_there_are_many() 
 }
 
 #[test]
+fn no_sea_plant_stands_anywhere_yet_so_what_is_seen_through_is_only_water() {
+    // #531: the planting task turns this on, and with it these two answers part.
+    for level in [0, 3] {
+        for coord in bricks(level) {
+            assert!(!planet().sea_plants_may_stand(level, coord));
+            assert_eq!(
+                planet().see_through(level, coord),
+                planet().clear_water(level, coord)
+            );
+        }
+    }
+}
+
+#[test]
 fn clear_water_does_not_depend_on_the_reach() {
     for level in 0..4 {
         for coord in bricks(level) {
