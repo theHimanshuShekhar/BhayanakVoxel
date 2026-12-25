@@ -954,6 +954,66 @@ The cost is in the **bricks of the ground and of the air within 2.8 m of it, at 
 - **The low-end profile run** (`--profile low-end --streaming --real-time`, the cold fill and the stop after a flight) and the 4090's default run are the owner's; the figures above are the single-thread cost.
 - **The landscape goldens** (`bins/client/golden/landscape_*.png`) and the look-dev tour's shots of a meadow, a forest floor and a savanna at eye height and from 50 m need the GPU; they are not remade in this PR (see its description).
 
+## Grass blades and flowers (#434): what they cost, and what is not cheap
+
+Blades of grass on the grassy Biomes' ground: Voxels at levels 0 and 1, a tint of the ground's surface Voxel at level 2, nothing above (`planet/trees/blades.rs`; `docs/terrain.md`). Generator 31. No image golden was re-recorded and no 4090 or low-end run was made (no gates until the showcase); the streaming, frame-time and FLIP runs are owed at the final run.
+
+### Generator cost: the bricks that hold blades (over the doubling line)
+
+One thread of the dev box (shared, in use), release, the median of 7 alternated rounds after a warm one, the same Planet with and without its blades (`without_blades()`), on a patch of bricks on the ground round the Spawn meadow (-36.3331, 142.9814; about 7,800 bricks a level). A throwaway example, not committed.
+
+| level (Voxel) | bricks | without, µs a brick | with, µs a brick | ratio |
+|---|---|---|---|---|
+| 0 (5 cm), bricks the blades change | 4,989 | 87.99 (86.3 to 96.4) | 287.62 (281 to 324) | **3.27** |
+| 0, all bricks with anything in them | 7,085 | 90.37 | 231.84 | **2.57** |
+| 1 (10 cm), bricks the blades change | 4,111 | 245.01 | 433.85 | 1.77 |
+| 2 (20 cm), bricks the blades change | 3,982 | 371.65 (279 to 461) | 566.59 (434 to 676) | 1.52 |
+
+**Level 0 on grassy ground is more than double**, the line that #434's brief said to stop and report at. Averaged over whole sets of bricks, most of them sky and rock, it is far smaller:
+
+`gen_cost --runs 3 --stride 4` (every 4th brick of a 20 m ring, level 0, one thread), `main` and the branch in turn, twice; both built on the same base (`5b3edfb2`), before the later merge of `main`:
+
+| set | `main`, median µs a brick (two rounds) | branch, round 1 | branch, round 2 (loaded) |
+|---|---|---|---|
+| spawn ring (Meadow, gated figure) | 15.66, 14.26 | 18.64 | 27.41 |
+| forest | 43.74, 46.32 | 42.62 | 68.99 |
+| meadow | 13.36, 13.45 | 25.91 | 37.07 |
+
+The machine was busy, and in the branch's second round every set ran about 1.5 times slower, the forest too, which the blades barely touch, so round 1 is the fair one: **meadow ×1.9, spawn ring ×1.25, forest unchanged**.
+
+**Where it goes** (from the code, not profiled: the dev box has no `perf`). A level-0 brick is 8 columns wide, but a brick asks every column within 9.4 Voxels of its middle's radial line, about 280, and for each that passes the 0.9 chance ceiling evaluates the Biome and the ground height afresh (`Planet::blade`). Neighbouring and stacked bricks evaluate the same columns again.
+
+**Cheap options, none built; the ratios are estimates from the geometry, not measurements:**
+
+| option | what changes | level 0, changed bricks (now 3.27) | output |
+|---|---|---|---|
+| Test each column against the brick's box, not a sphere round it | about 280 columns a brick to about 170 | about 2.4 | the same, bit for bit |
+| Cache the columns by tile (8 × 8 columns), shared between bricks like the cubes of Plants; needs a byte budget from `machine::profile()` with a floor and a ceiling | each column is evaluated once | about 1.3 to 1.6 | the same, bit for bit |
+| Evaluate the ground once for 2 × 2 columns | a quarter of the ground evaluations | about 1.6 | blades' feet move; goldens again |
+| Blades at level 0 only as far as half of level 0's reach, a tint beyond | fewer bricks pay | the same per brick | a second transition to hide |
+
+A lower density does not help much: the ground is evaluated for every column under the 0.9 ceiling, whatever the Biome's own chance is.
+
+### The scene's memory (the hard floor)
+
+*Estimate, not a 4090 figure.* The render probe `print_the_scenes_size_with_and_without_plants` (squeezed bands), here with and without the blades, at 4 m over the ground:
+
+| | without | with | change |
+|---|---|---|---|
+| Meadow, level 0, bricks / words | 3,622 / 81,732 | 3,999 / 115,125 | +10% / +41% |
+| Meadow, level 1, bricks / words | 4,056 / 90,991 | 4,212 / 119,446 | +4% / +31% |
+| Meadow, level 2, bricks / words | 6,441 / 134,855 | 6,441 / 147,831 | 0 / +10% |
+| Meadow, level 3 and up | | | none |
+| Meadow, the scene | 4,710 KiB | 5,004 KiB | **+294 KiB, +6.2%** |
+| Temperate forest, the scene | 6,106 KiB | 6,357 KiB | +251 KiB, +4.1% |
+
+At 50 m over the ground the scene is the same with and without. +6.2% of the recorded 491 MiB full-size scene would be about +30 MiB; the worst case, a whole scene of Meadow reckoned with the word changes above on the older 646 MiB scene's levels 0 to 2 (86, 93 and 79 MiB), is +72 MiB. Both are far under 4 GiB, and under 512 MiB on the low-end profile (279 MiB recorded, and it thins the blades by the cover's density, down to 0.35).
+
+### Not cheap, on the follow-up list (we decide)
+
+- The per-column ground evaluation above, and the options for it.
+- `air_below` now answers "not air" for bricks within 8 Voxels (40 cm) of grassy ground, so the loader makes a few more bricks in the band over the ground. It is in the scene figures above; its wall time is the stream bench's.
+
 ## What the 4090 run has to report
 
 For the `needs-stream-bench` run, on **the default profile and on `--profile low-end`** (the same
