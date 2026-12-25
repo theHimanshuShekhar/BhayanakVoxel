@@ -50,9 +50,12 @@
 //!    no river or lake: the ring of ground cover, which only a generator with it has in it. A
 //!    meadow has the densest cover (grass, flowers and bushes) and few trees.
 //!
-//! 9. **the Spawn's coarse levels 11 to 17** (#334 item 3): the 27 bricks in the 3 by 3 by 3 block
-//!    round the brick holding the Spawn, at each level (`Planet::coarse_brick`), which is the
-//!    coarse work the client does at start-up around the Spawn.
+//! 9. **a glacier** (#418), on the middle one of the thick ice on dry land, where the map has any:
+//!    the ring of a Glacier's surface.
+//!
+//! 10. **the Spawn's coarse levels 11 to 17** (#334 item 3): the 27 bricks in the 3 by 3 by 3 block
+//!     round the brick holding the Spawn, at each level (`Planet::coarse_brick`), which is the
+//!     coarse work the client does at start-up around the Spawn.
 //!
 //! The others are fixed by the map and not gated (spec, "Decided with the owner"
 //! 8). A build ticket that makes a cost depend on where the ring is reads them all.
@@ -616,6 +619,25 @@ fn main() {
         },
         ("steep", steep_at, steep_bricks, 0),
     ];
+    // On a Glacier (#418), at the middle one of the thick ice on dry land, where there is any.
+    let iced: Vec<[f64; 3]> = {
+        let map = planet.map();
+        map.glaciers()
+            .texels()
+            .filter(|&(f, i, j, top)| {
+                let texel = map.texel(f, i, j);
+                let thick = i32::from(top) - i32::from(texel.elevation);
+                texel.lake == NO_LAKE && texel.elevation > 0 && thick > 30 * 4
+            })
+            .map(|(f, i, j, _)| map.texel_direction(f, i, j))
+            .collect()
+    };
+    if let Some(&d) = iced.get(iced.len() / 2) {
+        let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let radius = planet.sea_radius() + planet.map().fields_at(d).ice;
+        let at = d.map(|c| c / length * radius);
+        places.push(("glacier", at, ring(at), 0));
+    }
     let spawn_names = [
         "spawn 11", "spawn 12", "spawn 13", "spawn 14", "spawn 15", "spawn 16", "spawn 17",
     ];
