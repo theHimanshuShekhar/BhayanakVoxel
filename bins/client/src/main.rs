@@ -245,8 +245,8 @@ const SPAWN_HEIGHT: f64 = 4.0 * VOXELS_PER_METRE;
 /// cores and 7.7 s on the first measure, at 5 cm; a ring of half the radius is a quarter of the
 /// bricks). The player has control when this ring is there (ADR 0009); the loader generates the
 /// rest of what the LOD bands draw, nearest first, to 40 m and then the shell (#86). The character
-/// does not walk on the ring: it walks on the ground that the predictor makes around it (see
-/// [`sim::Ground`]), which the Leash confines it to.
+/// does not walk on the ring: it walks on the loader's bricks, and on those that its ticks find
+/// lacking and make (see [`sim::Ground`]), inside the server's Leash.
 const SPAWN_REACH: i32 = (20.0 * VOXELS_PER_METRE) as i32;
 /// How far from the Spawn a camera may go before the Guard is complete, in Voxels (#220): 2 km. The
 /// part of the Guard that the window waits for is every cell that a camera anywhere within this
@@ -1800,10 +1800,8 @@ impl App {
         let Some(world) = &mut self.world else {
             return Ok(());
         };
-        let (span, fills) = (self.cpu.start(), world.full_fills());
+        let span = self.cpu.start();
         let update = world.poll()?;
-        self.cpu
-            .add(Row::FullFills, (world.full_fills() - fills) as f64);
         let resim = world.take_resim().as_secs_f64() * 1e3;
         self.cpu.add(Row::Resim, resim);
         let shown = self.show(update);

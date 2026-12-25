@@ -1844,3 +1844,15 @@ The tree (`emitters.rs`, `emitters.wgsl`) replaces the list of 8 boxes a 3.2 m c
   17), publishing (19), coarsen and relax (16). Workers still wait about 1 000 worker-s with jobs
   queued although few frames are at the cap; by elimination this is mostly the queue's re-sort,
   which the other workers wait out, and it was not timed.
+
+## The client's ground (#544)
+
+The client used to make a ball of ground of its own around the character, 8 m in radius, on the frame thread, though its store already held nearly all of those bricks from the loader. Every time the ball was moved, one tick made up to 1 345 bricks. Now a tick makes only the bricks that it touches and neither the store nor its ground holds, and is run again from where it began (`sim::ground`, "The client makes only what a tick touches"). The server keeps its ball: its Leash is what it has made.
+
+`cargo run --release -p sim --example ground_fill_cost`, 60 s of steady walk on the dev box (14 threads, busy with other builds), with **no** loader store at all, which is the worst case:
+
+| | Before | After |
+|---|---|---|
+| Most bricks in one tick | 1 345 | 67 (74 at a run) |
+| Slowest fill in one tick | 200 to 230 ms | 4.3 ms (5.6 ms at a run) |
+| Ticks over 4 ms, of 3 600 | 737 | 2 (11 at a run) |

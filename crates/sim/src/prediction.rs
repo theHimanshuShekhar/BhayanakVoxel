@@ -8,6 +8,7 @@
 //! client arrives ahead of the pending ones in the server's order, so it is applied under them
 //! in the same way.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -208,6 +209,34 @@ impl Drop for Warmer {
     }
 }
 
+/// Runs a tick of `character` on `store` and `ground`, making in `ground` whatever it asks for that
+/// neither holds, and running it again from where it began until it asks for nothing missing: so it
+/// ends as it would on a ground that held everything. Returns the time spent making bricks.
+///
+/// It ends: every run that misses adds a brick, and a tick reaches a few metres, far inside the
+/// ground's window.
+fn tick_making(
+    store: &BrickStore,
+    ground: &mut Ground,
+    character: &mut Character,
+    input: &MoveInput,
+) -> Duration {
+    let mut spent = Duration::ZERO;
+    let began = character.clone();
+    loop {
+        let missed = RefCell::new(Vec::new());
+        character.tick(&Footing::recording(store, ground, &missed), input);
+        let missed = missed.into_inner();
+        if missed.is_empty() {
+            return spent;
+        }
+        let making = Instant::now();
+        ground.make(store, missed);
+        spent += making.elapsed();
+        *character = began.clone();
+    }
+}
+
 pub struct Predictor {
     store: SharedStore,
     next_client_seq: u64,
@@ -219,17 +248,14 @@ pub struct Predictor {
     next_input_seq: u64,
     pending_inputs: VecDeque<PendingInput>,
     body_desyncs: u64,
-    /// Times a desync had the ground made whole at once: see [`Predictor::full_fills`].
-    full_fills: u64,
-    /// Time spent in the ground's fill in [`Predictor::walk`] since [`Predictor::take_fill_time`].
-    /// Only written to, for the client's frame breakdown: nothing here reads it.
+    /// Time spent making ground since [`Predictor::take_fill_time`]. Only written to, for the
+    /// client's frame breakdown: nothing here reads it.
     fill_time: Duration,
-    /// The ground around the character, generated here from the store's source.
+    /// The bricks that the character's ticks have asked for and the store did not hold, made here
+    /// from the store's source.
     ground: Ground,
     /// The server's leashes that still matter, each with the input it first holds for.
     leashes: VecDeque<(u64, Leash)>,
-    /// The leash last found to be covered by the ground, so that it is looked for once.
-    covered: Option<Leash>,
     /// How many times the character has been spawned: the number of the current spawn, which the
     /// server's words about the character carry.
     spawns: u64,
@@ -267,11 +293,9 @@ impl Predictor {
             next_input_seq: 0,
             pending_inputs: VecDeque::new(),
             body_desyncs: 0,
-            full_fills: 0,
             fill_time: Duration::ZERO,
             ground,
             leashes: VecDeque::new(),
-            covered: None,
             spawns: 0,
             budget: EditBudget::full(),
             cache: BrickCache::new(),
@@ -290,22 +314,10 @@ impl Predictor {
         self.lod_deferred = true;
     }
 
-    /// Generates at most `rate` bricks of ground per tick, instead of the usual.
-    pub fn with_ground_rate(mut self, rate: usize) -> Self {
-        self.ground = Ground::new(read(&self.store).source()).with_rate(rate);
-        self
-    }
-
-    /// Lets the character's speed make the ground at most `ceiling` bricks per tick instead of
-    /// what this machine can ([`Ground::ceiling_for`]), and makes it on `threads` threads if
-    /// given: for a test that is to be the same on every machine.
-    pub fn with_ground_limits(mut self, ceiling: Option<usize>, threads: Option<usize>) -> Self {
-        if let Some(ceiling) = ceiling {
-            self.ground = self.ground.with_ceiling(ceiling);
-        }
-        if let Some(threads) = threads {
-            self.ground = self.ground.with_threads(threads);
-        }
+    /// Makes the ground on `threads` threads instead of the machine's: it is the same at any
+    /// number.
+    pub fn with_ground_threads(mut self, threads: usize) -> Self {
+        self.ground = self.ground.with_threads(threads);
         self
     }
 
@@ -324,14 +336,8 @@ impl Predictor {
         self.body_desyncs
     }
 
-    /// Times that running inputs again after a desync had to make the rest of the ground at once,
-    /// which takes as long as a whole ball of bricks.
-    pub fn full_fills(&self) -> u64 {
-        self.full_fills
-    }
-
-    /// The time that [`Predictor::walk`] has spent making ground since the last call. It is
-    /// wall-clock time, for reporting only, and no result of the simulation depends on it.
+    /// The time that has been spent making ground since the last call. It is wall-clock time,
+    /// for reporting only, and no result of the simulation depends on it.
     pub fn take_fill_time(&mut self) -> Duration {
         std::mem::take(&mut self.fill_time)
     }
@@ -344,8 +350,6 @@ impl Predictor {
         self.next_input_seq = 0;
         self.pending_inputs.clear();
         self.leashes.clear();
-        self.covered = None;
-        self.ground.reset(position);
         self.spawns += 1;
         ClientMessage::Spawn {
             spawn: self.spawns,
@@ -354,62 +358,26 @@ impl Predictor {
     }
 
     /// Runs one tick of the character on the local Planet, which shows it at once. Returns the
-    /// request to send to the server, or `None` if the character has not spawned, or waits: for
-    /// the server's word on how far it may go, or for the ground that word reaches (this client
-    /// makes it, as the server does). A tick that waits is not an input, and the server does not
-    /// hear of it. The ground around the character is filled either way.
+    /// request to send to the server, or `None` if the character has not spawned, or waits for the
+    /// server's word on how far it may go. A tick that waits is not an input, and the server does
+    /// not hear of it. The bricks that the tick asks for and the store does not hold are made
+    /// first: the character never waits for ground here.
     pub fn walk(&mut self, input: MoveInput) -> Option<ClientMessage> {
         // Every call is a tick, which gives the Edit allowance its credit, as the server's does.
         self.budget.refill();
         let character = self.character.as_mut()?;
         let seq = self.next_input_seq;
-        // Whether this tick's fill has been made already, in making a leash's ground.
-        let mut filled = false;
         let leash = leash_at(&self.leashes, seq)
-            .filter(|_| self.pending_inputs.len() < MAX_PENDING_INPUTS)
-            .filter(|leash| {
-                if self.covered != Some(*leash) {
-                    if !self.ground.covers(leash) {
-                        // Not made yet: make it now, ahead of the input that needs it and with
-                        // this tick's fill, even if the character is somewhere else. The server
-                        // decides a leash when its own ball is ready, which is about as the
-                        // client's is but not at the same Voxel of the walk, so its centre is
-                        // a brick or two from the client's (measured: one brick on the way
-                        // out, in the first 40 inputs); the bricks that the new centre lacks are a
-                        // crescent of a few hundred to a thousand, which one fill makes, so that
-                        // the input is not lost to a tick of waiting.
-                        self.ground.centre_on(leash);
-                        let filling = Instant::now();
-                        self.ground.fill();
-                        self.fill_time += filling.elapsed();
-                        filled = true;
-                        if !self.ground.covers(leash) {
-                            return false;
-                        }
-                    }
-                    self.covered = Some(*leash);
-                }
-                true
-            });
-        let request = leash.map(|leash| {
-            character.set_leash(Some(leash));
-            character.tick(&Footing::new(&read(&self.store), &self.ground), &input);
-            self.next_input_seq += 1;
-            self.pending_inputs.push_back(PendingInput {
-                seq,
-                input,
-                after: *character.state(),
-            });
-            ClientMessage::Input { seq, input }
+            .filter(|_| self.pending_inputs.len() < MAX_PENDING_INPUTS)?;
+        character.set_leash(Some(leash));
+        self.fill_time += tick_making(&read(&self.store), &mut self.ground, character, &input);
+        self.next_input_seq += 1;
+        self.pending_inputs.push_back(PendingInput {
+            seq,
+            input,
+            after: *character.state(),
         });
-        self.ground
-            .follow_moving(character.state().position, character.state().velocity);
-        if !filled {
-            let filling = Instant::now();
-            self.ground.fill();
-            self.fill_time += filling.elapsed();
-        }
-        request
+        Some(ClientMessage::Input { seq, input })
     }
 
     /// Takes in where the server has the character after `applied` inputs. If that is not where
@@ -437,7 +405,6 @@ impl Predictor {
         if applied == 0 && predicted.is_none() {
             if self.pending_inputs.is_empty() && !character.state().identical(&state) {
                 character.set_state(state);
-                self.ground.reset(state.position);
             }
             return;
         }
@@ -446,28 +413,10 @@ impl Predictor {
         }
         self.body_desyncs += 1;
         character.set_state(state);
+        let store = read(&self.store);
         for pending in &mut self.pending_inputs {
-            let leash = leash_at(&self.leashes, pending.seq);
-            if let Some(leash) = leash
-                && self.covered != Some(leash)
-            {
-                // Run again under a leash that the ground here does not reach yet: make the
-                // ground (this is rare, and the one time that a tick is spent on it) so that the
-                // inputs meet what the server's did.
-                if !self.ground.covers(&leash) {
-                    self.ground.centre_on(&leash);
-                    self.full_fills += 1;
-                    while !self.ground.is_complete() {
-                        self.ground.fill();
-                    }
-                }
-                self.covered = Some(leash);
-            }
-            character.set_leash(leash);
-            character.tick(
-                &Footing::new(&read(&self.store), &self.ground),
-                &pending.input,
-            );
+            character.set_leash(leash_at(&self.leashes, pending.seq));
+            self.fill_time += tick_making(&store, &mut self.ground, character, &pending.input);
             pending.after = *character.state();
         }
     }
@@ -1319,34 +1268,50 @@ mod tests {
         }
     }
 
+    /// A ground that holds the whole ball around `position`, made before anything asks of it:
+    /// what the server's is, and what the client's must end as.
+    fn whole_ground(store: &BrickStore, position: [f64; 3]) -> Ground {
+        let mut ground = Ground::new(store.source());
+        ground.follow(position);
+        while !ground.is_complete() {
+            ground.fill();
+        }
+        ground
+    }
+
     #[test]
-    fn the_character_waits_for_the_servers_leash_and_then_for_the_ground_it_reaches() {
+    fn the_character_waits_for_the_servers_leash_and_never_for_its_ground() {
         let mut client = Predictor::new(flat_store());
         assert!(client.walk(forward()).is_none(), "not spawned");
         client.spawn(START);
         assert!(client.walk(forward()).is_none(), "no leash yet");
+        assert_eq!(client.ground().generated(), 0, "made ground while waiting");
         client.receive(ServerMessage::Leash {
             spawn: 1,
             from: 0,
             leash: ball(f64::from(crate::ground::REACH)),
         });
-        // The ground is made by the client, a little at a time, and then it goes: with the first
-        // input, whatever number of ticks it waited.
-        let mut waited = 0;
-        let first = loop {
-            assert_eq!(client.character().unwrap().state().position, START);
-            match client.walk(forward()) {
-                Some(request) => break request,
-                None => waited += 1,
-            }
-            assert!(waited < 200, "never went");
-        };
-        assert!((10..100).contains(&waited), "waited {waited} ticks");
-        assert!(matches!(first, ClientMessage::Input { seq: 0, .. }));
+        // The first tick goes, making what it touches and no more.
+        assert!(matches!(
+            client.walk(forward()),
+            Some(ClientMessage::Input { seq: 0, .. })
+        ));
+        let made = client.ground().generated();
+        assert!((1..200).contains(&made), "made {made} bricks");
+        let mut reference = Character::spawn(
+            Movement::default(),
+            START,
+            Some(ball(f64::from(crate::ground::REACH))),
+        );
+        let store = client.store();
+        let ground = whole_ground(&store, START);
+        reference.tick(&Footing::new(&store, &ground), &forward());
         assert!(
             client
-                .ground()
-                .covers(&ball(f64::from(crate::ground::REACH)))
+                .character()
+                .unwrap()
+                .state()
+                .identical(reference.state())
         );
     }
 
@@ -1361,7 +1326,8 @@ mod tests {
             let applied = 10;
             let mut character = Character::spawn(Movement::default(), START, Some(ball(80.0)));
             let store = client.store();
-            let footing = Footing::new(&store, client.ground());
+            let ground = whole_ground(&store, START);
+            let footing = Footing::new(&store, &ground);
             for input in &inputs[..applied] {
                 character.tick(&footing, input);
             }
@@ -1422,7 +1388,7 @@ mod tests {
         assert!(client.character().unwrap().state().identical(&put));
         // Not a desync, which is a prediction that was wrong.
         assert_eq!(client.body_desyncs(), 0);
-        // The ground is made around the place, and the walk goes on from it.
+        // The ground is made at the place, and the walk goes on from it.
         client.receive(ServerMessage::Leash {
             spawn: 1,
             from: 0,
@@ -1431,11 +1397,9 @@ mod tests {
                 radius: 80.0,
             },
         });
-        assert!((0..300).any(|_| client.walk(forward()).is_some()));
-        assert!(client.ground().covers(&Leash {
-            centre: [10.0, 3.0, 0.0],
-            radius: 80.0,
-        }));
+        assert!(client.walk(forward()).is_some());
+        let under = VoxelCoord([10, -1, 0]).brick();
+        assert!(client.ground().get(under).is_some());
     }
 
     #[test]
@@ -1498,7 +1462,7 @@ mod tests {
     }
 
     #[test]
-    fn inputs_run_again_under_a_leash_the_ground_does_not_reach_yet_make_the_ground_first() {
+    fn inputs_run_again_where_the_ground_is_not_held_make_only_what_they_touch_first() {
         let mut client = Predictor::new(flat_store());
         client.spawn(START);
         client.receive(ServerMessage::Leash {
@@ -1506,34 +1470,49 @@ mod tests {
             from: 0,
             leash: ball(24.0),
         });
-        let mut sent = 0;
-        while sent < 6 {
-            sent += i32::from(client.walk(forward()).is_some());
+        for _ in 0..6 {
+            assert!(client.walk(forward()).is_some());
         }
-        // The server turned out to have moved the leash a long way, from the fourth input.
+        client.take_fill_time();
+        let made = client.ground().generated();
+        // The server turned out to have moved the character and its leash a long way, from the
+        // third input.
         let far = Leash {
             centre: [200.0, 4.0, 4.0],
             radius: 40.0,
         };
         client.receive(ServerMessage::Leash {
             spawn: 1,
-            from: 3,
+            from: 2,
             leash: far,
         });
-        assert!(!client.ground().covers(&far));
         let mut elsewhere = *client.character().unwrap().state();
-        elsewhere.position[0] += 1.0;
+        elsewhere.position = [200.0, 3.0, 0.0];
         client.receive(ServerMessage::Body {
             spawn: 1,
             applied: 2,
             state: elsewhere,
         });
         assert_eq!(client.body_desyncs(), 1);
-        assert_eq!(client.full_fills(), 1);
-        // The ground made in ticks was timed; taking the time empties it.
+        let made = client.ground().generated() - made;
+        assert!((1..200).contains(&made), "made {made} bricks");
+        // The ground made was timed; taking the time empties it.
         assert!(client.take_fill_time() > Duration::ZERO);
         assert_eq!(client.take_fill_time(), Duration::ZERO);
-        assert!(client.ground().covers(&far));
+        let mut reference = Character::spawn(Movement::default(), START, Some(far));
+        reference.set_state(elsewhere);
+        let store = client.store();
+        let ground = whole_ground(&store, elsewhere.position);
+        for _ in 2..6 {
+            reference.tick(&Footing::new(&store, &ground), &forward());
+        }
+        assert!(
+            client
+                .character()
+                .unwrap()
+                .state()
+                .identical(reference.state())
+        );
     }
 
     /// Stone below y = 0 and a rough top at y = 0: a brick that the source makes, as the store
