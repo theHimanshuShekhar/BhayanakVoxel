@@ -1112,6 +1112,31 @@ preemption**; the shares are what to read.
 - **Order.** Held-back time was small (26 worker-s; 45 of 3 749 frames at `MAX_AHEAD`), so in this
   stage the workers, not the scene thread, bound the fill.
 
+### The split at the default budget, and what the first cut took (#544)
+
+Temporary counters again, after the coarse-first load order (#548): standing still,
+`BHAYANAK_MEMORY_MIB=10000`, 14 logical processors shared with other work (load 23 to 43).
+
+- **Bricks.** 1 733 889 jobs to "near 200 m complete" generated 11.85 million bricks and kept
+  2.02 million (17%): 9.86 million were air (83%), 0.33 million uniform, 1.72 million mixed. 76% of
+  the jobs kept nothing. Level 0 alone was 1.12 million jobs and 8.03 million bricks, 7.0 million
+  of them air. The two-pass levels had 156 Plant jobs, so skipping proved-empty ground there is
+  worth next to nothing.
+- **Time** (inclusive worker wall seconds inside the job's ground half, 3 464 in all): `air_below`
+  1 251, `solid_below` 537, making bricks 1 368 (terrain 711, trees 635, cover 38, crystals 4), the
+  children's answers 40, water 3.
+- **The cut.** `solid_below` and `air_below` now say "not solid" or "not air" from the ground height
+  at the box's middle, before any bound over the whole box. The answers are the same as the bounds
+  alone give (tested over every Biome, water and tree line, levels 0 to 9). A replay of 200 000
+  recorded jobs on 12 threads gave the same output hash and went from about 200 to about 155 CPU
+  seconds (about 860 µs to 660 µs a level 1 job).
+- **What is left**, on a 60 000 job replay with timers (inclusive, so they overlap): making bricks
+  about 55% and `air_below` about 37%. Inside them: `Detail::bounds` (36% of its calls ask for a
+  lattice box already asked for, so a per-thread memo is bit-identical), the exact warped box (2
+  square roots and 6 divides a lattice point: a structure-of-arrays loop), the river `Near::build`,
+  and the trees' query, placing and reach. Columns cannot be shared between sibling bricks
+  bit-identically: a brick's points are on radial columns, not on the job's axis-aligned footprint.
+
 ## Rules this file keeps
 
 - Every budget derived from the machine has a floor (the low end degrades and never fails) and a
