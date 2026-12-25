@@ -2586,6 +2586,17 @@ struct Course {
     radius: f64,
 }
 
+/// The CPU time the process's threads have used, ended ones included, in seconds: from
+/// `/proc/self/stat` on Linux, whose ticks are a hundredth of a second; 0 elsewhere.
+fn process_cpu_s() -> f64 {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    // The fields after the command's name, which may hold spaces: the 12th and 13th of them are
+    // the user and system ticks.
+    let after = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
+    let ticks = after.split_whitespace().skip(11).take(2);
+    ticks.filter_map(|t| t.parse::<f64>().ok()).sum::<f64>() / 100.0
+}
+
 fn norm(v: [f64; 3]) -> f64 {
     v.iter().map(|c| c * c).sum::<f64>().sqrt()
 }
@@ -3085,6 +3096,7 @@ impl<'a> Session<'a> {
         setup: &Setup,
         script: &Script,
     ) -> Result<(ColdStart, PathReport), Box<dyn Error>> {
+        let cpu_from = process_cpu_s();
         self.step = "cold start".to_string();
         let began = Instant::now();
         // A path's first frame has no frame before it, so its `before_ms` is 0.
@@ -3122,9 +3134,10 @@ impl<'a> Session<'a> {
             {
                 near[near_next] = Some((setup.load + began.elapsed() - from).as_secs_f64());
                 eprintln!(
-                    "near {} m complete at {:.1} s",
+                    "near {} m complete at {:.1} s ({:.0} CPU s of the process since control)",
                     NEAR_RADII_M[near_next],
-                    near[near_next].unwrap_or_default()
+                    near[near_next].unwrap_or_default(),
+                    process_cpu_s() - cpu_from
                 );
                 near_next += 1;
                 self.world
