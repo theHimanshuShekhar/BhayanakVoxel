@@ -2,9 +2,13 @@
 //! map is built with and without it, the lakes are counted in both, and an icy mountain Province
 //! is drawn before and after as a hill-shaded map window. With `--ground`, the first seed also
 //! gets ground views (the real per-brick heights) along a carved valley, into a cirque and across
-//! a scoured lake, and `section.csv`, a cross-section of the valley.
+//! a scoured lake, and `section.csv`, a cross-section of the valley. Each seed's fjords (slice 2b)
+//! are measured on the map and the streams that fall into them counted; `--ground` also draws the
+//! first seed's longest fjord from its mouth and from its rim, a hanging valley's fall, the river
+//! bed below a big fall, and sections along and across the fjord.
 //!
-//! `cargo run --release -p planet-gen --example ice_view -- OUT_DIR [--size N] [--ground] SEED...`
+//! `cargo run --release -p planet-gen --example ice_view -- OUT_DIR [--size N] [--ground]
+//! [--cirque FACE,I,J] [--valley FACE,I,J] SEED...` (the places replace the picked ones).
 
 // The view's colours, camera and text are a picture, not generator output.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
@@ -17,21 +21,19 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use brick_store::VOXELS_PER_METRE;
+use brick_store::{VOXELS_PER_METRE, VoxelCoord, WATER_MATERIAL};
 use planet_gen::planet::{PictureGround, Planet, tangents};
 use planet_gen::provinces::ProvinceKind;
 use planet_gen::world_map::routing::{NO_LAKE, NO_RECEIVER};
-use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, Texel, WorldMap, scaling};
+use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, FjordReport, Texel, WorldMap, scaling};
 
 const RADIUS_KM: u32 = 100;
 /// The side of the map windows, in metres.
 const MAP_WINDOW_M: f64 = 14_000.0;
 const MAP_PANEL: usize = 800;
-/// The ground views' patch of ground and its grid.
-const WINDOW_M: f64 = 4000.0;
-const HALF_M: f64 = WINDOW_M / 2.0;
+/// The ground views' grid over their patch of ground, and the usual half side of the patch.
 const GRID: usize = 1025;
-const GRID_STEP_M: f64 = WINDOW_M / (GRID - 1) as f64;
+const HALF_M: f64 = 2000.0;
 const GROUND_W: usize = 800;
 const GROUND_H: usize = 500;
 const LABEL_H: usize = 28;
@@ -136,6 +138,7 @@ fn icy(kind: ProvinceKind) -> bool {
 struct Built {
     map: WorldMap,
     texels: Vec<Texel>,
+    fjords: Vec<FjordReport>,
 }
 
 fn all_texels(map: &WorldMap) -> Vec<Texel> {
@@ -174,7 +177,12 @@ fn build(seed: u64, size: u32, ice: bool) -> Built {
         times.ice_cirques,
     );
     let texels = all_texels(&map);
-    Built { map, texels }
+    let fjords = times.fjords;
+    Built {
+        map,
+        texels,
+        fjords,
+    }
 }
 
 fn report_lakes(seed: u64, built: &Built, label: &str) -> Vec<Vec<u32>> {
@@ -264,6 +272,38 @@ fn glyph(ch: char) -> [u8; 7] {
         't' => [
             0b01000, 0b01000, 0b11100, 0b01000, 0b01000, 0b01001, 0b00110,
         ],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+        ],
+        '3' => [
+            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+        ],
+        '-' => [0, 0, 0, 0b11111, 0, 0, 0],
+        'm' => [0, 0, 0b11010, 0b10101, 0b10101, 0b10101, 0b10101],
         _ => [0; 7],
     }
 }
@@ -411,17 +451,27 @@ fn local(map: &WorldMap, frame: (V3, V3, V3), direction: V3) -> [f64; 2] {
 /// A patch of ground: heights and water levels in metres above the sea (no water where the level
 /// is below the ground).
 struct Patch {
+    half: f64,
     ground: Vec<f64>,
     water: Vec<f64>,
 }
 
 impl Patch {
-    fn of(planet: &Planet, texels: &[Texel], frame: (V3, V3, V3)) -> Patch {
+    /// The patch `half` metres each way from the frame's middle. With `rivers`, the water is read
+    /// from the Planet's own Voxels as well, rivers and falls included.
+    fn of(
+        planet: &Planet,
+        texels: &[Texel],
+        frame: (V3, V3, V3),
+        half: f64,
+        rivers: bool,
+    ) -> Patch {
         let map = planet.map();
         let radius = planet.sea_radius() / VOXELS_PER_METRE;
+        let step = 2.0 * half / (GRID - 1) as f64;
         let direction = |k: usize| {
-            let x = -HALF_M + (k % GRID) as f64 * GRID_STEP_M;
-            let z = -HALF_M + (k / GRID) as f64 * GRID_STEP_M;
+            let x = -half + (k % GRID) as f64 * step;
+            let z = -half + (k / GRID) as f64 * step;
             norm(std::array::from_fn(|a| {
                 frame.0[a] + frame.1[a] * x / radius + frame.2[a] * z / radius
             }))
@@ -440,22 +490,43 @@ impl Patch {
         machine::par_fill(&mut water, 4 * GRID, machine::threads(), |k| {
             let (face, i, j) = map.locate(direction(k));
             let own = texels[flat.index(face, i, j)].lake;
-            if own != NO_LAKE {
-                return metres(own);
+            let lake = if own != NO_LAKE {
+                metres(own)
+            } else {
+                (0..8)
+                    .filter_map(|slot| map.neighbour8(face, i, j, slot))
+                    .map(|(f, a, b)| texels[flat.index(f, a, b)].lake)
+                    .filter(|&lake| lake != NO_LAKE && ground[k] > metres(lake) - 8.0)
+                    .map(metres)
+                    .fold(0.0, f64::max)
+            };
+            if !rivers {
+                return lake;
             }
-            (0..8)
-                .filter_map(|slot| map.neighbour8(face, i, j, slot))
-                .map(|(f, a, b)| texels[flat.index(f, a, b)].lake)
-                .filter(|&lake| lake != NO_LAKE && ground[k] > metres(lake) - 8.0)
-                .map(metres)
-                .fold(0.0, f64::max)
+            // The Voxels over the ground, up to the first that is not water.
+            let voxel = |up_m: f64| {
+                let r = planet.sea_radius() + up_m * VOXELS_PER_METRE;
+                planet.voxel(VoxelCoord(direction(k).map(|c| (c * r).round() as i32)))
+            };
+            let mut top = ground[k] + 0.25;
+            let mut wet = false;
+            while top < ground[k] + 12.0 && voxel(top) == Some(WATER_MATERIAL) {
+                wet = true;
+                top += 0.25;
+            }
+            if wet { lake.max(top - 0.25) } else { lake }
         });
-        Patch { ground, water }
+        Patch {
+            half,
+            ground,
+            water,
+        }
     }
 
-    fn at(grid: &[f64], x: f64, z: f64) -> f64 {
-        let u = ((x + HALF_M) / GRID_STEP_M).clamp(0.0, (GRID - 1) as f64);
-        let v = ((z + HALF_M) / GRID_STEP_M).clamp(0.0, (GRID - 1) as f64);
+    fn read(&self, grid: &[f64], x: f64, z: f64) -> f64 {
+        let step = 2.0 * self.half / (GRID - 1) as f64;
+        let u = ((x + self.half) / step).clamp(0.0, (GRID - 1) as f64);
+        let v = ((z + self.half) / step).clamp(0.0, (GRID - 1) as f64);
         let (i, j) = ((u as usize).min(GRID - 2), (v as usize).min(GRID - 2));
         let (fx, fz) = (u - i as f64, v - j as f64);
         let a = grid[j * GRID + i] + (grid[j * GRID + i + 1] - grid[j * GRID + i]) * fx;
@@ -465,7 +536,8 @@ impl Patch {
     }
 
     fn surface(&self, x: f64, z: f64) -> f64 {
-        Patch::at(&self.ground, x, z).max(Patch::at(&self.water, x, z))
+        self.read(&self.ground, x, z)
+            .max(self.read(&self.water, x, z))
     }
 
     fn view(&self, eye: V3, target: V3) -> Vec<[u8; 3]> {
@@ -474,6 +546,8 @@ impl Patch {
         let up = norm(cross(forward, right));
         let tan_v = (0.5 * FOV_DEG.to_radians()).tan();
         let aspect = GROUND_W as f64 / GROUND_H as f64;
+        let step = (self.half / 700.0).min(3.0);
+        let slope_step = (2.0 * self.half / (GRID - 1) as f64).max(1.0);
         let mut pixels = vec![[0u8; 3]; GROUND_W * GROUND_H];
         machine::par_chunks(
             &mut pixels,
@@ -489,13 +563,13 @@ impl Patch {
                     let along = |t: f64| -> V3 { std::array::from_fn(|k| eye[k] + dir[k] * t) };
                     let mut t = 1.0;
                     let mut hit = None;
-                    while t < 6000.0 {
+                    while t < 3.0 * self.half {
                         let p = along(t);
-                        if p[0].abs() > HALF_M || p[2].abs() > HALF_M {
+                        if p[0].abs() > self.half || p[2].abs() > self.half {
                             break;
                         }
                         if p[1] <= self.surface(p[0], p[2]) {
-                            let (mut low, mut high) = ((t - 3.0).max(0.0), t);
+                            let (mut low, mut high) = ((t - step).max(0.0), t);
                             for _ in 0..8 {
                                 let mid = 0.5 * (low + high);
                                 let p = along(mid);
@@ -508,26 +582,28 @@ impl Patch {
                             hit = Some(high);
                             break;
                         }
-                        t += 3.0;
+                        t += step;
                     }
                     let sky = mix(HORIZON, ZENITH, dir[1] * 1.8);
                     let color = match hit {
                         Some(t) => {
                             let p = along(t);
                             let (x, z) = (p[0], p[2]);
-                            let ground = Patch::at(&self.ground, x, z);
-                            let shaded = if Patch::at(&self.water, x, z) > ground {
+                            let ground = self.read(&self.ground, x, z);
+                            let e = slope_step;
+                            let shaded = if self.read(&self.water, x, z) > ground + 0.05 {
                                 lit(WATER, [0.0, 1.0, 0.0])
                             } else {
-                                let e = 4.0;
                                 let g = &self.ground;
-                                let dx = (Patch::at(g, x + e, z) - Patch::at(g, x - e, z)) / 8.0;
-                                let dz = (Patch::at(g, x, z + e) - Patch::at(g, x, z - e)) / 8.0;
+                                let dx =
+                                    (self.read(g, x + e, z) - self.read(g, x - e, z)) / (2.0 * e);
+                                let dz =
+                                    (self.read(g, x, z + e) - self.read(g, x, z - e)) / (2.0 * e);
                                 let slope = (dx * dx + dz * dz).sqrt();
                                 lit(ground_color(ground, slope), norm([-dx, 1.0, -dz]))
                             };
                             let color = shaded.map(|c| f64::from(c) / 255.0);
-                            mix(color, HORIZON, (t - 2500.0) / 4000.0)
+                            mix(color, HORIZON, (t - 1.25 * self.half) / (2.0 * self.half))
                         }
                         None => sky,
                     };
@@ -535,6 +611,29 @@ impl Patch {
                 }
             },
         );
+        pixels
+    }
+
+    /// The patch from above, hill shaded, north up.
+    fn top(&self, side: usize) -> Vec<[u8; 3]> {
+        let step = 2.0 * self.half / side as f64;
+        let mut pixels = vec![[0u8; 3]; side * side];
+        for (k, slot) in pixels.iter_mut().enumerate() {
+            let x = -self.half + ((k % side) as f64 + 0.5) * step;
+            let z = self.half - ((k / side) as f64 + 0.5) * step;
+            let ground = self.read(&self.ground, x, z);
+            *slot = if self.read(&self.water, x, z) > ground + 0.05 {
+                lit(WATER, [0.0, 1.0, 0.0])
+            } else {
+                let g = &self.ground;
+                let dx = (self.read(g, x + step, z) - self.read(g, x - step, z)) / (2.0 * step);
+                let dz = (self.read(g, x, z + step) - self.read(g, x, z - step)) / (2.0 * step);
+                lit(
+                    ground_color(ground, (dx * dx + dz * dz).sqrt()),
+                    norm([-dx, 1.0, -dz]),
+                )
+            };
+        }
         pixels
     }
 }
@@ -610,6 +709,17 @@ fn valley_place(before: &Built, after: &Built) -> [usize; 3] {
     best.1
 }
 
+const WAYS: [[f64; 2]; 8] = [
+    [1.0, 0.0],
+    [0.7, 0.7],
+    [0.0, 1.0],
+    [-0.7, 0.7],
+    [-1.0, 0.0],
+    [-0.7, -0.7],
+    [0.0, -1.0],
+    [0.7, -0.7],
+];
+
 /// The place of a cirque: a lowered floor at a head with high ground around most of it. Returns
 /// the texel and the compass step (in texels) of its open side.
 fn cirque_place(before: &Built, after: &Built) -> (usize, [f64; 2]) {
@@ -618,16 +728,7 @@ fn cirque_place(before: &Built, after: &Built) -> (usize, [f64; 2]) {
     };
     let out = (400.0 / texel_metres(&after.map)) as i64;
     let most = after.map.size() as i64 - 1;
-    let ways: [[f64; 2]; 8] = [
-        [1.0, 0.0],
-        [0.7, 0.7],
-        [0.0, 1.0],
-        [-0.7, 0.7],
-        [-1.0, 0.0],
-        [-0.7, -0.7],
-        [0.0, -1.0],
-        [0.7, -0.7],
-    ];
+    let ways = WAYS;
     let mut best = (f64::NEG_INFINITY, 0, [1.0, 0.0]);
     for k in (0..after.texels.len()).step_by(3) {
         let t = after.texels[k];
@@ -663,6 +764,22 @@ fn cirque_place(before: &Built, after: &Built) -> (usize, [f64; 2]) {
     (best.1, best.2)
 }
 
+/// The compass step (in texels) from `k` to its lowest side.
+fn open_side(built: &Built, k: usize) -> [f64; 2] {
+    let flat = Flat {
+        size: built.map.size() as usize,
+    };
+    let out = (400.0 / texel_metres(&built.map)) as i64;
+    let most = built.map.size() as i64 - 1;
+    let (face, i, j) = flat.split(k);
+    let height = |w: [f64; 2]| {
+        let a = (i64::from(i) + (w[0] * out as f64) as i64).clamp(0, most);
+        let b = (i64::from(j) + (w[1] * out as f64) as i64).clamp(0, most);
+        built.texels[flat.index(face, a as u32, b as u32)].elevation
+    };
+    *WAYS.iter().min_by_key(|&&w| height(w)).expect("eight ways")
+}
+
 /// The biggest lake body of at most 2 km² that the ice scoured.
 fn lake_place<'a>(before: &Built, after: &Built, bodies: &'a [Vec<u32>]) -> Option<&'a Vec<u32>> {
     let texel_m = texel_metres(&after.map);
@@ -683,7 +800,507 @@ fn lake_place<'a>(before: &Built, after: &Built, bodies: &'a [Vec<u32>]) -> Opti
         .max_by_key(|body| body.len())
 }
 
-fn ground_views(out: &Path, seed: u64, before: Built, after: Built, bodies: &[Vec<u32>]) {
+#[derive(Clone, Copy, Default)]
+struct Places {
+    cirque: Option<(usize, u32, u32)>,
+    valley: Option<(usize, u32, u32)>,
+}
+
+/// The land texel that drains the most straight into `k`.
+fn largest_donor(built: &Built, flat: Flat, k: usize) -> Option<usize> {
+    let (face, i, j) = flat.split(k);
+    (0..8)
+        .filter_map(|slot| built.map.neighbour8(face, i, j, slot))
+        .map(|(f, a, b)| flat.index(f, a, b))
+        .filter(|&n| downstream(built, flat, n) == Some(k))
+        .max_by_key(|&n| (built.texels[n].drainage, std::cmp::Reverse(n)))
+}
+
+/// The `direction` `east` and `north` metres away, or along `way`.
+fn moved(map: &WorldMap, direction: V3, way: V3, metres: f64) -> V3 {
+    let radius = f64::from(map.radius()) / VOXELS_PER_METRE;
+    norm(std::array::from_fn(|k| {
+        direction[k] + way[k] * metres / radius
+    }))
+}
+
+fn texel_of(built: &Built, direction: V3) -> Texel {
+    let flat = Flat {
+        size: built.map.size() as usize,
+    };
+    let (face, i, j) = built.map.locate(direction);
+    built.texels[flat.index(face, i, j)]
+}
+
+/// A fjord as it came out on the map.
+struct Measured {
+    /// The distance along its path to each point, in metres.
+    run: Vec<f64>,
+    /// The unit way across it at each point.
+    side: Vec<V3>,
+    /// The points from the mouth up that are under the sea without a break.
+    wet: usize,
+    /// The water's width, the lower wall and the higher one at each of those, in metres.
+    width: Vec<f64>,
+    walls: Vec<[f64; 2]>,
+    /// The deepest floor along the path, in metres under the sea.
+    depth: f64,
+}
+
+fn measure(built: &Built, fjord: &FjordReport) -> Measured {
+    let radius = f64::from(built.map.radius()) / VOXELS_PER_METRE;
+    let path = &fjord.path;
+    let mut run = vec![0.0];
+    for w in path.windows(2) {
+        let d: V3 = std::array::from_fn(|k| (w[1][k] - w[0][k]) * radius);
+        run.push(run[run.len() - 1] + dot(d, d).sqrt());
+    }
+    let side: Vec<V3> = (0..path.len())
+        .map(|k| {
+            let (a, b) = (path[k.saturating_sub(4)], path[(k + 4).min(path.len() - 1)]);
+            norm(cross(path[k], std::array::from_fn(|c| b[c] - a[c])))
+        })
+        .collect();
+    let wet = path
+        .iter()
+        .position(|&d| texel_of(built, d).elevation >= 0)
+        .unwrap_or(path.len());
+    let step = texel_metres(&built.map);
+    let mut width = Vec::new();
+    let mut walls = Vec::new();
+    for k in 0..wet {
+        let mut across = 0.0;
+        let mut high = [0.0f64; 2];
+        for (s, way) in [1.0, -1.0].into_iter().enumerate() {
+            let at = |d: f64| {
+                metres(texel_of(built, moved(&built.map, path[k], side[k], way * d)).elevation)
+            };
+            let mut shore = step;
+            while shore < 2000.0 && at(shore) < 0.0 {
+                shore += step;
+            }
+            across += shore - 0.5 * step;
+            let mut d = shore;
+            while d < shore + 1200.0 {
+                high[s] = high[s].max(at(d));
+                d += step;
+            }
+        }
+        width.push(across);
+        walls.push([high[0].min(high[1]), high[0].max(high[1])]);
+    }
+    let depth = path
+        .iter()
+        .map(|&d| -metres(texel_of(built, d).elevation))
+        .fold(0.0, f64::max);
+    Measured {
+        run,
+        side,
+        wet,
+        width,
+        walls,
+        depth,
+    }
+}
+
+fn median(values: impl Iterator<Item = f64>) -> f64 {
+    let mut values: Vec<f64> = values.collect();
+    values.sort_by(f64::total_cmp);
+    values.get(values.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// A stream's fall into a fjord.
+struct Fall {
+    /// The last land texel over the water.
+    texel: usize,
+    fjord: usize,
+    /// The height of the stream's bed 4 texels (about 150 m) up.
+    drop: f64,
+    drainage: u8,
+}
+
+/// The texels of a catchment of 6.5 km², the smallest river's, as a drainage code.
+fn river_code(map: &WorldMap) -> u8 {
+    let radius_km = f64::from(map.radius()) / VOXELS_PER_METRE / 1000.0;
+    let area =
+        4.0 * std::f64::consts::PI * radius_km * radius_km / (6.0 * f64::from(map.size()).powi(2));
+    (16.0 * (6.544_984_694_978_736 / area).log2())
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
+/// The streams of river size, and the smaller ones too from `least`, that fall 30 m or more into
+/// a fjord's water.
+fn falls(built: &Built, measured: &[Measured], least: u8) -> Vec<Fall> {
+    let flat = Flat {
+        size: built.map.size() as usize,
+    };
+    let radius = f64::from(built.map.radius()) / VOXELS_PER_METRE;
+    let mut falls = Vec::new();
+    for k in 0..built.texels.len() {
+        let t = built.texels[k];
+        if t.elevation < 0 || t.drainage < least || t.lake != NO_LAKE {
+            continue;
+        }
+        let Some(r) = downstream(built, flat, k) else {
+            continue;
+        };
+        if built.texels[r].elevation >= 0 {
+            continue;
+        }
+        let (face, i, j) = flat.split(r);
+        let at = built.map.texel_direction(face, i, j);
+        let near = built.fjords.iter().zip(measured).position(|(f, m)| {
+            f.path[..m.wet].iter().any(|&p| {
+                let d: V3 = std::array::from_fn(|c| (p[c] - at[c]) * radius);
+                dot(d, d) < 800.0 * 800.0
+            })
+        });
+        let Some(fjord) = near else {
+            continue;
+        };
+        let mut up = k;
+        for _ in 0..4 {
+            match largest_donor(built, flat, up) {
+                Some(n) => up = n,
+                None => break,
+            }
+        }
+        let drop = metres(built.texels[up].elevation);
+        if drop >= 30.0 {
+            falls.push(Fall {
+                texel: k,
+                fjord,
+                drop,
+                drainage: t.drainage,
+            });
+        }
+    }
+    falls
+}
+
+fn report_fjords(seed: u64, built: &Built) -> (Vec<Measured>, Vec<Fall>) {
+    let measured: Vec<Measured> = built.fjords.iter().map(|f| measure(built, f)).collect();
+    let code = river_code(&built.map);
+    // Streams from a tenth of a river's catchment make a fall that can be seen.
+    let streams = falls(built, &measured, code.saturating_sub(53));
+    let rivers = streams.iter().filter(|f| f.drainage >= code).count();
+    println!(
+        "seed {seed:#x}: {} fjords ({} rare); {} falls of 30 m or more into them from streams of \
+         0.65 km2 or more, {rivers} of them rivers",
+        built.fjords.len(),
+        built.fjords.iter().filter(|f| f.rare).count(),
+        streams.len(),
+    );
+    for (n, (f, m)) in built.fjords.iter().zip(&measured).enumerate() {
+        let own: Vec<&Fall> = streams.iter().filter(|fall| fall.fjord == n).collect();
+        let (face, i, j) = built.map.locate(f.path[0]);
+        println!(
+            "seed {seed:#x} fjord {n}{}: mouth face {face} ({i}, {j}); path {:.1} km, water {:.1} km; \
+             width {:.0} m; depth {:.0} m (planned {:.0}); walls {:.0} and {:.0} m; {} falls \
+             (highest {:.0} m)",
+            if f.rare { " (rare)" } else { "" },
+            m.run[m.run.len() - 1] / 1000.0,
+            if m.wet > 0 {
+                m.run[m.wet - 1] / 1000.0
+            } else {
+                0.0
+            },
+            median(m.width.iter().copied()),
+            m.depth,
+            f.depth_m,
+            median(m.walls.iter().map(|w| w[0])),
+            median(m.walls.iter().map(|w| w[1])),
+            own.len(),
+            own.iter().map(|f| f.drop).fold(0.0, f64::max),
+        );
+    }
+    (measured, streams)
+}
+
+/// A line plot: each series as `(x, y)`, with grid lines labelled every `every` metres.
+fn plot(path: &Path, series: &[(V3, Vec<(f64, f64)>)], every: [f64; 2]) {
+    const W: usize = 1600;
+    const H: usize = 600;
+    let all = || series.iter().flat_map(|s| s.1.iter());
+    let x0 = all().map(|p| p.0).fold(f64::MAX, f64::min);
+    let x1 = all().map(|p| p.0).fold(f64::MIN, f64::max);
+    let y0 = all().map(|p| p.1).fold(f64::MAX, f64::min) - 50.0;
+    let y1 = all().map(|p| p.1).fold(f64::MIN, f64::max) + 50.0;
+    let px = |x: f64| 70 + ((x - x0) / (x1 - x0) * (W - 90) as f64) as usize;
+    let py = |y: f64| H - 30 - ((y - y0) / (y1 - y0) * (H - 50) as f64) as usize;
+    let mut pixels = vec![[250u8, 250, 250]; W * H];
+    let text = |pixels: &mut Vec<[u8; 3]>, at: (usize, usize), words: &str| {
+        for (c, ch) in words.chars().enumerate() {
+            for (ry, bits) in glyph(ch).iter().enumerate() {
+                for rx in 0..5 {
+                    if bits & (1 << (4 - rx)) != 0 {
+                        for (sx, sy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let x = at.0 + c * 12 + rx * 2 + sx;
+                            let y = at.1 + ry * 2 + sy;
+                            if x < W && y < H {
+                                pixels[y * W + x] = [30, 30, 30];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let mut y = (y0 / every[1]).ceil() * every[1];
+    while y <= y1 {
+        for x in 70..W - 20 {
+            pixels[py(y) * W + x] = if y == 0.0 {
+                [90, 130, 200]
+            } else {
+                [210, 210, 210]
+            };
+        }
+        text(
+            &mut pixels,
+            (4, py(y).saturating_sub(7)),
+            &format!("{y:.0}"),
+        );
+        y += every[1];
+    }
+    let mut x = (x0 / every[0]).ceil() * every[0];
+    while x <= x1 {
+        for y in 20..H - 30 {
+            pixels[y * W + px(x)] = [225, 225, 225];
+        }
+        text(
+            &mut pixels,
+            (px(x).saturating_sub(20), H - 22),
+            &format!("{x:.0}"),
+        );
+        x += every[0];
+    }
+    for (color, points) in series {
+        let color = color.map(|c| (c * 255.0) as u8);
+        for w in points.windows(2) {
+            let (a, b) = ((px(w[0].0), py(w[0].1)), (px(w[1].0), py(w[1].1)));
+            let steps = a.0.abs_diff(b.0).max(a.1.abs_diff(b.1)).max(1);
+            for s in 0..=steps {
+                let t = s as f64 / steps as f64;
+                let x = (a.0 as f64 + (b.0 as f64 - a.0 as f64) * t) as usize;
+                let y = (a.1 as f64 + (b.1 as f64 - a.1 as f64) * t) as usize;
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1)] {
+                    pixels[(y + dy).min(H - 1) * W + (x + dx).min(W - 1)] = color;
+                }
+            }
+        }
+    }
+    let file = BufWriter::new(File::create(path).expect("create plot"));
+    let mut encoder = png::Encoder::new(file, W as u32, H as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .expect("png header")
+        .write_image_data(&pixels.concat())
+        .expect("png data");
+    println!("wrote {}", path.display());
+}
+
+/// The fjord views and sections of the longest fjord outside the rare ones, the highest fall into
+/// any and the river bed under a big fall elsewhere.
+fn fjord_views(
+    out: &Path,
+    seed: u64,
+    before: &Built,
+    after: &Built,
+    measured: &[Measured],
+    streams: &[Fall],
+) -> Vec<Shot> {
+    let flat = Flat {
+        size: after.map.size() as usize,
+    };
+    let mut shots = Vec::new();
+    let longest = (0..after.fjords.len())
+        .filter(|&n| measured[n].wet > 20)
+        .max_by_key(|&n| (!after.fjords[n].rare, measured[n].wet));
+    if let Some(n) = longest {
+        let (f, m) = (&after.fjords[n], &measured[n]);
+        let at = |run: f64| {
+            m.run
+                .iter()
+                .position(|&r| r >= run)
+                .unwrap_or(m.run.len() - 1)
+                .min(m.wet - 1)
+        };
+        let water = m.run[m.wet - 1];
+        println!("seed {seed:#x}: the fjord views are of fjord {n}");
+        // Along it from its mouth.
+        let middle = at(2800.0_f64.min(0.5 * water));
+        shots.push(Shot {
+            name: "fjord-mouth",
+            middle: f.path[middle],
+            half: 4200.0,
+            eye: (f.path[0], Height::Sea(260.0)),
+            target: (f.path[at(5500.0_f64.min(water))], Height::Sea(60.0)),
+            rivers: false,
+        });
+        // Into it from the higher side's rim.
+        let k = at(0.55 * water);
+        let width = m.width[k];
+        let rim = |way: f64| {
+            moved(
+                &after.map,
+                f.path[k],
+                m.side[k],
+                way * (0.5 * width + 420.0),
+            )
+        };
+        let way = if texel_of(after, rim(1.0)).elevation >= texel_of(after, rim(-1.0)).elevation {
+            1.0
+        } else {
+            -1.0
+        };
+        shots.push(Shot {
+            name: "fjord-rim",
+            middle: f.path[k],
+            half: 2500.0,
+            eye: (rim(way), Height::Ground(90.0)),
+            target: (f.path[at(m.run[k] - 900.0)], Height::Sea(0.0)),
+            rivers: false,
+        });
+        // Sections: along from the mouth to the head, and across at the same place.
+        let floor: Vec<(f64, f64)> = f
+            .path
+            .iter()
+            .zip(&m.run)
+            .map(|(&d, &r)| (r, metres(texel_of(after, d).elevation)))
+            .collect();
+        let old: Vec<(f64, f64)> = f
+            .path
+            .iter()
+            .zip(&m.run)
+            .map(|(&d, &r)| (r, metres(texel_of(before, d).elevation)))
+            .collect();
+        let wall = |k: usize| -> Vec<(f64, f64)> {
+            (0..m.wet).map(|p| (m.run[p], m.walls[p][k])).collect()
+        };
+        let surface = vec![(0.0, 0.0), (water, 0.0)];
+        plot(
+            &out.join(format!("section-along-{seed:x}.png")),
+            &[
+                ([0.6, 0.6, 0.6], old),
+                ([0.1, 0.1, 0.1], floor),
+                ([0.2, 0.4, 0.8], surface),
+                ([0.8, 0.4, 0.1], wall(0)),
+                ([0.7, 0.1, 0.1], wall(1)),
+            ],
+            [1000.0, 100.0],
+        );
+        let across = |built: &Built| -> Vec<(f64, f64)> {
+            (-200..=200)
+                .map(|s| {
+                    let d = f64::from(s) * 10.0;
+                    let at = moved(&built.map, f.path[k], m.side[k], d);
+                    (d, built.map.elevation_at(at) / VOXELS_PER_METRE)
+                })
+                .collect()
+        };
+        plot(
+            &out.join(format!("section-across-{seed:x}.png")),
+            &[
+                ([0.6, 0.6, 0.6], across(before)),
+                ([0.1, 0.1, 0.1], across(after)),
+                (
+                    [0.2, 0.4, 0.8],
+                    vec![(-0.5 * width, 0.0), (0.5 * width, 0.0)],
+                ),
+            ],
+            [500.0, 200.0],
+        );
+    }
+    // The highest fall with the most water into any fjord, from over the water.
+    if let Some(fall) = streams.iter().max_by(|a, b| {
+        let score = |f: &Fall| f.drop.min(220.0) * f64::from(f.drainage).powi(2);
+        score(a).total_cmp(&score(b))
+    }) {
+        let (face, i, j) = flat.split(fall.texel);
+        let lip = after.map.texel_direction(face, i, j);
+        let f = &after.fjords[fall.fjord];
+        let nearest = f.path[..measured[fall.fjord].wet]
+            .iter()
+            .copied()
+            .max_by(|&a, &b| dot(a, lip).total_cmp(&dot(b, lip)))
+            .expect("a wet point");
+        let out_way = norm(std::array::from_fn(|k| nearest[k] - lip[k]));
+        println!(
+            "seed {seed:#x} hanging fall: face {face} ({i}, {j}) into fjord {}, {:.0} m, drainage {}",
+            fall.fjord, fall.drop, fall.drainage
+        );
+        shots.push(Shot {
+            name: "hanging-fall",
+            middle: lip,
+            half: 1500.0,
+            eye: (
+                moved(&after.map, lip, out_way, 650.0),
+                Height::Sea(fall.drop * 0.6 + 40.0),
+            ),
+            target: (lip, Height::Sea(fall.drop * 0.4)),
+            rivers: true,
+        });
+    }
+    shots
+}
+
+/// The biggest fall of a river on land, away from the sea and lakes: its lip and the texel below.
+fn river_fall(built: &Built) -> Option<(usize, usize, f64)> {
+    let flat = Flat {
+        size: built.map.size() as usize,
+    };
+    let code = river_code(&built.map);
+    (0..built.texels.len())
+        .filter_map(|k| {
+            let t = built.texels[k];
+            if t.drainage < code || t.lake != NO_LAKE || t.elevation < 0 {
+                return None;
+            }
+            let r = downstream(built, flat, k)?;
+            let below = built.texels[r];
+            if below.lake != NO_LAKE || below.elevation < 200 {
+                return None;
+            }
+            let drop = metres(t.elevation - below.elevation);
+            (drop >= 25.0).then_some((k, r, drop))
+        })
+        .max_by(|a, b| {
+            let score =
+                |f: &(usize, usize, f64)| f.2.min(80.0) * f64::from(built.texels[f.0].drainage);
+            score(a).total_cmp(&score(b)).then(b.0.cmp(&a.0))
+        })
+}
+
+/// The height of an eye or a target.
+#[derive(Clone, Copy)]
+enum Height {
+    Sea(f64),
+    Ground(f64),
+}
+
+/// A view of the fjords' own: before and after from one camera.
+struct Shot {
+    name: &'static str,
+    middle: V3,
+    half: f64,
+    eye: (V3, Height),
+    target: (V3, Height),
+    rivers: bool,
+}
+
+fn ground_views(
+    out: &Path,
+    seed: u64,
+    before: Built,
+    after: Built,
+    bodies: &[Vec<u32>],
+    places: Places,
+    measured: &[Measured],
+    streams: &[Fall],
+) {
     let flat = Flat {
         size: after.map.size() as usize,
     };
@@ -691,8 +1308,24 @@ fn ground_views(out: &Path, seed: u64, before: Built, after: Built, bodies: &[Ve
         let (face, i, j) = flat.split(k);
         built.map.texel_direction(face, i, j)
     };
-    let [valley_start, valley, valley_end] = valley_place(&before, &after);
-    let (cirque, open) = cirque_place(&before, &after);
+    let index = |(face, i, j): (usize, u32, u32)| flat.index(face, i, j);
+    let [valley_start, valley, valley_end] = match places.valley.map(index) {
+        // The given middle, 800 m up its largest branches and 800 m down.
+        Some(middle) => {
+            let reach = (800.0 / texel_metres(&after.map)) as usize;
+            let (mut start, mut end) = (middle, middle);
+            for _ in 0..reach {
+                start = largest_donor(&after, flat, start).unwrap_or(start);
+                end = downstream(&after, flat, end).unwrap_or(end);
+            }
+            [start, middle, end]
+        }
+        None => valley_place(&before, &after),
+    };
+    let (cirque, open) = match places.cirque.map(index) {
+        Some(k) => (k, open_side(&after, k)),
+        None => cirque_place(&before, &after),
+    };
     let lake = lake_place(&before, &after, bodies);
 
     // Each view: its name, the middle of its patch, and the eye and target made from the patches.
@@ -752,21 +1385,99 @@ fn ground_views(out: &Path, seed: u64, before: Built, after: Built, bodies: &[Ve
             metres(before.texels[k].elevation - after.texels[k].elevation)
         );
     }
-    let frames: Vec<(V3, V3, V3)> = views
+    let mut frames: Vec<(V3, V3, V3)> = views
         .iter()
         .map(|v| frame(direction(&after, v.1)))
         .collect();
+    let mut sizes: Vec<(f64, bool)> = frames.iter().map(|_| (HALF_M, false)).collect();
+    let shots = fjord_views(out, seed, &before, &after, measured, streams);
+    for shot in &shots {
+        frames.push(frame(shot.middle));
+        sizes.push((shot.half, shot.rivers));
+    }
+    let big = river_fall(&after);
+    let below = big.map(|(lip, next, drop)| {
+        let (a, b) = (direction(&after, lip), direction(&after, next));
+        println!(
+            "seed {seed:#x} river fall: lip face/texel {:?}, {drop:.0} m, drainage {}",
+            flat.split(lip),
+            after.texels[lip].drainage
+        );
+        // The patch's middle a third of the way down the reach below the fall.
+        (
+            a,
+            b,
+            frame(norm(std::array::from_fn(|k| b[k] + (b[k] - a[k]) * 0.3))),
+        )
+    });
     // The Planet takes the map; the texels stay beside it.
-    let patches = |built: Built| -> Vec<Patch> {
-        let Built { map, texels } = built;
+    let patches = |built: Built| -> (Vec<Patch>, Planet, Vec<Texel>) {
+        let Built { map, texels, .. } = built;
         let planet = Planet::new(map).without_plants();
-        frames
+        let patches = frames
             .iter()
-            .map(|&f| Patch::of(&planet, &texels, f))
-            .collect()
+            .zip(&sizes)
+            .map(|(&f, &(half, rivers))| Patch::of(&planet, &texels, f, half, rivers))
+            .collect();
+        (patches, planet, texels)
     };
-    let before = patches(before);
-    let after = patches(after);
+    let (before, ..) = patches(before);
+    let (after, planet, texels) = patches(after);
+    if let Some((_, _, f)) = below {
+        let patch = Patch::of(&planet, &texels, f, 130.0, true);
+        write_panels(
+            &out.join(format!("river-fall-top-{seed:x}.png")),
+            &[patch.top(800)],
+            800,
+            800,
+            &[""],
+        );
+        // From low over the far end of the patch, back up at the fall.
+        let (a, b, _) = below.expect("the fall");
+        let lip = local(planet.map(), f, a);
+        let next = local(planet.map(), f, b);
+        let l = ((next[0] - lip[0]).powi(2) + (next[1] - lip[1]).powi(2))
+            .sqrt()
+            .max(1.0);
+        let way = [(next[0] - lip[0]) / l, (next[1] - lip[1]) / l];
+        let middle = [lip[0] * 0.5 + next[0] * 0.5, lip[1] * 0.5 + next[1] * 0.5];
+        let clamp = |p: [f64; 2]| p.map(|c| c.clamp(-125.0, 125.0));
+        let eye = clamp([middle[0] + way[0] * 90.0, middle[1] + way[1] * 90.0]);
+        let target = clamp([middle[0] - way[0] * 40.0, middle[1] - way[1] * 40.0]);
+        write_panels(
+            &out.join(format!("river-fall-{seed:x}.png")),
+            &[patch.view(
+                [eye[0], patch.surface(eye[0], eye[1]) + 45.0, eye[1]],
+                [target[0], patch.surface(target[0], target[1]), target[1]],
+            )],
+            GROUND_W,
+            GROUND_H,
+            &[""],
+        );
+    }
+    let count = views.len();
+    for (shot, (old, new)) in shots
+        .iter()
+        .zip(before[count..].iter().zip(&after[count..]))
+    {
+        let f = frame(shot.middle);
+        let at = |(direction, height): (V3, Height)| {
+            let p = local(planet.map(), f, direction);
+            let y = match height {
+                Height::Sea(y) => y,
+                Height::Ground(up) => old.surface(p[0], p[1]).max(new.surface(p[0], p[1])) + up,
+            };
+            [p[0], y, p[1]]
+        };
+        let (eye, target) = (at(shot.eye), at(shot.target));
+        write_panels(
+            &out.join(format!("{}-{seed:x}.png", shot.name)),
+            &[old.view(eye, target), new.view(eye, target)],
+            GROUND_W,
+            GROUND_H,
+            &["before", "after"],
+        );
+    }
     for (((name, _, eye, target, above, aim), old), new) in views.into_iter().zip(before).zip(after)
     {
         // One camera for both: above whichever ground is higher there.
@@ -804,8 +1515,8 @@ fn ground_views(out: &Path, seed: u64, before: Built, after: Built, bodies: &[Ve
                 writeln!(
                     csv,
                     "{d},{:.2},{:.2}",
-                    Patch::at(&old.ground, x, z),
-                    Patch::at(&new.ground, x, z)
+                    old.read(&old.ground, x, z),
+                    new.read(&new.ground, x, z)
                 )
                 .expect("write");
             }
@@ -819,8 +1530,17 @@ fn main() {
     let mut size = 4096;
     let mut ground = false;
     let mut seeds = Vec::new();
+    let mut places = Places::default();
     while let Some(arg) = args.next() {
+        let mut place = || {
+            let text = args.next().expect("FACE,I,J");
+            let mut parts = text.split(',').map(|p| p.parse::<u32>().expect("FACE,I,J"));
+            let mut next = || parts.next().expect("FACE,I,J");
+            (next() as usize, next(), next())
+        };
         match arg.as_str() {
+            "--cirque" => places.cirque = Some(place()),
+            "--valley" => places.valley = Some(place()),
             "--size" => size = args.next().and_then(|s| s.parse().ok()).expect("--size N"),
             "--ground" => ground = true,
             seed => seeds.push(
@@ -834,6 +1554,7 @@ fn main() {
         let after = build(seed, size, true);
         report_lakes(seed, &before, "without ice");
         let bodies = report_lakes(seed, &after, "with ice");
+        let (measured, streams) = report_fjords(seed, &after);
         let (face, i0, j0, side) = icy_window(&before, &after);
         println!("seed {seed:#x} window: face {face} from ({i0}, {j0}), {side} texels");
         write_panels(
@@ -847,7 +1568,9 @@ fn main() {
             &["before", "after"],
         );
         if ground && n == 0 {
-            ground_views(&out, seed, before, after, &bodies);
+            ground_views(
+                &out, seed, before, after, &bodies, places, &measured, &streams,
+            );
         }
     }
 }
