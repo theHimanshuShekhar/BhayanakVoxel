@@ -144,7 +144,7 @@ pub struct DaySky {
     pub sun: [f32; 3],
     pub moon: [f32; 3],
     /// How dark the sky is, 0 (day) to 1 (night): the share of the night sky's own light (the
-    /// lilac floor that the atmosphere adds, `atmosphere::Atmosphere::night_floor`) that is there. It
+    /// faint glow that the atmosphere adds, `atmosphere::Atmosphere::night_floor`) that is there. It
     /// follows the sun's elevation, and is 0 while any of the sun's light is in the air.
     pub night: f32,
     /// How visible the stars are, 0 to 1: they come out as the twilight goes.

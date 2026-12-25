@@ -115,7 +115,7 @@ fn air_segment(r: f32, mu: f32) -> vec2<f32> {
 // the air has all of it, and a graze of the limb a part.
 const NIGHT_AIR_SCALE = 15000.0;
 
-// The night sky's own light along the ray (r, mu): a lilac gradient by the elevation (its sine),
+// The night sky's own light along the ray (r, mu): a faint gradient by the elevation (its sine),
 // as much of it as the night level says and as the ray has air. Added to the sky wherever the sky
 // is made, so the sky and what a surface sees of it hold it, and both views read it from the
 // tables.
