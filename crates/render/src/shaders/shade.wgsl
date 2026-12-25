@@ -346,6 +346,57 @@ fn glossy_surroundings(face: vec3<f32>, dir: vec3<f32>, alpha: f32, bounce_env: 
     return mix(surfaces, sky, open * window);
 }
 
+// The cache's cell as a glossy surface reads it (`glossy_surroundings`): its sky share and its
+// surfaces' light blended between the four cells of the face's plane nearest to the hit. A cell is
+// 40 cm across or more, and a rough metal that took one cell a pixel showed each as a flat block.
+// A cell the table does not have yet leaves its share to the others.
+fn glossy_cell(ray: Ray, hit: Hit) -> CacheCell {
+    // lighting: Bounce light
+    var cell = cache_incident(hit.voxel, hit.normal, hit.t);
+    let side = 8 << cache_level(hit.t);
+    let inside = clamp(hit.position - vec3<f32>(hit.voxel - ray.cell), vec3<f32>(0.0), vec3<f32>(1.0));
+    let axis = cache_face(hit.normal) >> 1u;
+    let along = vec2<u32>((axis + 1u) % 3u, (axis + 2u) % 3u);
+    // Which neighbour along each of the face's axes, and how much of it.
+    var toward = vec2<i32>(0);
+    var share = vec2<f32>(0.0);
+    for (var i = 0u; i < 2u; i++) {
+        let a = along[i];
+        let from_centre = (f32(hit.voxel[a] & (side - 1)) + inside[a]) / f32(side) - 0.5;
+        toward[i] = select(side, -side, from_centre < 0.0);
+        share[i] = abs(from_centre);
+    }
+    var sky = 0.0;
+    var surfaces = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        var voxel = hit.voxel;
+        var weight = 1.0;
+        for (var i = 0u; i < 2u; i++) {
+            if (k & (1u << i)) != 0u {
+                voxel[along[i]] += toward[i];
+                weight *= share[i];
+            } else {
+                weight *= 1.0 - share[i];
+            }
+        }
+        var found = cell;
+        if k != 0u {
+            // lighting: Bounce light
+            found = cache_incident(voxel, hit.normal, hit.t);
+        }
+        if found.known {
+            sky += weight * found.sky;
+            surfaces += weight * found.surfaces;
+            total += weight;
+        }
+    }
+    cell.known = total > 0.0;
+    cell.sky = sky / max(total, 1e-6);
+    cell.surfaces = surfaces / max(total, 1e-6);
+    return cell;
+}
+
 // Primary's indirect glossy reflection (#404): the lobe's share of the surrounding light
 // (`specular_dfg`) times that light. The surroundings are `glossy_surroundings` along the lobe's
 // dominant direction, which leans from the mirror toward the normal as the lobe widens; the
@@ -371,7 +422,7 @@ fn glossy_indirect(ray: Ray, hit: Hit, colour: vec3<f32>, normal: vec3<f32>, vie
     var surroundings = reflected_sky(dir);
     if frame.light.y == 1u {
         // lighting: Bounce light
-        let cell = cache_incident(hit.voxel, hit.normal, hit.t);
+        let cell = glossy_cell(ray, hit);
         surroundings = glossy_surroundings(hit.normal, dir, alpha, bounce_env, cell);
     }
     // The widest lobes reach all round: their light is the hemisphere's mean.

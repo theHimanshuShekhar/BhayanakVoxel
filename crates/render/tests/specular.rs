@@ -619,14 +619,14 @@ fn the_specular_light_is_the_same_at_two_pre_exposures() {
 fn a_rough_metal_wall_takes_the_light_of_what_it_mirrors() {
     // (Material, sun's elevation, Primary over the Reference in red, green and blue).
     let cases = [
-        (WALL_METALS[0], 55.0, [0.995, 0.896, 0.743]),
-        (WALL_METALS[0], 10.0, [0.871, 0.623, 0.495]),
+        (WALL_METALS[0], 55.0, [0.995, 0.897, 0.745]),
+        (WALL_METALS[0], 10.0, [0.866, 0.621, 0.495]),
         (WALL_METALS[1], 55.0, [0.839, 0.807, 0.748]),
-        (WALL_METALS[1], 10.0, [1.298, 0.864, 0.663]),
-        (WALL_METALS[2], 55.0, [0.840, 0.808, 0.748]),
-        (WALL_METALS[2], 10.0, [1.288, 0.865, 0.663]),
-        (WALL_METALS[3], 55.0, [0.841, 0.808, 0.748]),
-        (WALL_METALS[3], 10.0, [1.286, 0.864, 0.664]),
+        (WALL_METALS[1], 10.0, [1.286, 0.859, 0.661]),
+        (WALL_METALS[2], 55.0, [0.840, 0.807, 0.748]),
+        (WALL_METALS[2], 10.0, [1.277, 0.860, 0.661]),
+        (WALL_METALS[3], 55.0, [0.840, 0.807, 0.748]),
+        (WALL_METALS[3], 10.0, [1.275, 0.859, 0.662]),
         // The widest lobe takes the bounce light, and the fit of the lobe's integral holds there.
         (
             ("fully rough", [0.5, 0.5, 0.5], 1.0),
