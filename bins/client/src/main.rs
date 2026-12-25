@@ -1256,6 +1256,8 @@ fn world_map_for_reported(
             }
         }
     }
+    // Which fallback step chose the Spawn, so a dropped safety rule is seen (#550).
+    eprintln!("Spawn: {}", made.map.spawn().step);
     let took = made.took;
     (made.map, took)
 }
