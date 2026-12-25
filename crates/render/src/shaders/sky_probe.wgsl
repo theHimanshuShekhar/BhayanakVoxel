@@ -55,7 +55,8 @@ fn sky_probe(@builtin(local_invocation_index) k: u32) {
     ray.origin = probe_camera.origin.xyz;
     ray.dir = sky_direction(k, normalize(probe_view.up.xyz));
     let hit = trace(ray);
-    if !hit.hit || transmission(hit.material) > 0.0 || hit.material == PROBE_WATER {
+    if !hit.hit || transmission(hit.material) > 0.0 || hit.material == PROBE_WATER
+        || is_waterlogged(hit.material) {
         atomicAdd(&open_rays, 1u);
     }
     workgroupBarrier();

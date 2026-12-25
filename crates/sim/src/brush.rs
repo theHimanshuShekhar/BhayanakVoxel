@@ -27,7 +27,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ops::Deref;
 use std::sync::Arc;
 
-use brick_store::{BRICK_SIZE, Brick, BrickCoord, BrickStore, Material, VoxelCoord, VoxelMask};
+use brick_store::{
+    BRICK_SIZE, Brick, BrickCoord, BrickStore, BrickView, Material, VoxelCoord, VoxelMask,
+    WATER_MATERIAL, is_waterlogged, is_wet,
+};
 use net::{Alignment, EditMode, EditOp, Shape};
 
 use crate::Ground;
@@ -691,14 +694,48 @@ fn smoothed(snapshot: &Snapshot, voxel: Vec3, now: Option<Material>) -> Option<M
     })
 }
 
+/// The Voxels of a brick that are water, and those that stand in water (#531): a Dig leaves the
+/// first where they are, and cutting one of the second leaves water behind.
+#[derive(Clone, Copy, Debug, Default)]
+struct WetMasks {
+    water: VoxelMask,
+    logged: VoxelMask,
+}
+
+impl WetMasks {
+    /// The masks of `brick`. A brick with neither, which is what one away from the water is, costs
+    /// a look at its palette.
+    fn of(brick: &Brick) -> Self {
+        let mut wet = Self::default();
+        match brick.view() {
+            BrickView::Solid(WATER_MATERIAL) => wet.water = [u64::MAX; 8],
+            BrickView::Solid(material) if is_waterlogged(material) => wet.logged = [u64::MAX; 8],
+            BrickView::Mixed { palette, .. } if palette.iter().any(|&m| is_wet(m)) => {
+                for i in 0..BRICK_SIZE.pow(3) {
+                    let local = [i % 8, i / 8 % 8, i / 64].map(|v| v as u8);
+                    let (layer, bit) = ((i / 64) as usize, 1u64 << (i % 64));
+                    match brick.get(local) {
+                        Some(WATER_MATERIAL) => wet.water[layer] |= bit,
+                        Some(m) if is_waterlogged(m) => wet.logged[layer] |= bit,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        wet
+    }
+}
+
 /// What an Edit does to one brick: the Voxels that become air, and the Voxels that become each
 /// Material, as masks over the brick. Every Voxel in them differs from what it is now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrickChange {
     pub coord: BrickCoord,
     pub cleared: VoxelMask,
-    /// The Voxels that become solid, for each Material that any of them becomes: a Dig has none,
-    /// a Place and a Flatten one, and a Smooth as many as it takes the Materials of its neighbours.
+    /// The Voxels that become solid, for each Material that any of them becomes: a Dig has none
+    /// but the water that cut sea Plants leave (#531), a Place and a Flatten one, and a Smooth as
+    /// many as it takes the Materials of its neighbours.
     pub filled: Vec<(Material, VoxelMask)>,
 }
 
@@ -930,10 +967,18 @@ pub fn plan_bricks_from(reads: &mut Reads, op: &EditOp) -> Plan {
                 // The Brush holds the whole of what is looked at of this brick, so that no Voxel
                 // of it needs the test of the shape.
                 let inside = footprint.holds(low, high);
-                // The Voxels that can change: the solid ones for a Dig and the air ones for a
-                // Place, a word of them to a layer of the brick, and any for the others.
+                // A Dig leaves the water, and what it cuts that stood in it becomes water.
+                let wet = match (op.mode, &brick) {
+                    (EditMode::Dig, Some(brick)) => WetMasks::of(brick),
+                    _ => WetMasks::default(),
+                };
+                // The Voxels that can change: the solid ones but water for a Dig and the air ones
+                // for a Place, a word of them to a layer of the brick, and any for the others.
                 let candidates = match (op.mode, &brick) {
-                    (EditMode::Dig, Some(brick)) => brick.solid_mask(),
+                    (EditMode::Dig, Some(brick)) => {
+                        let solid = brick.solid_mask();
+                        std::array::from_fn(|layer| solid[layer] & !wet.water[layer])
+                    }
                     (EditMode::Place, Some(brick)) => brick.solid_mask().map(|word| !word),
                     _ => [u64::MAX; 8],
                 };
@@ -996,6 +1041,13 @@ pub fn plan_bricks_from(reads: &mut Reads, op: &EditOp) -> Plan {
                                     }
                                 }
                             };
+                            // A sea Plant that is cut leaves the water it stood in.
+                            let to = match to {
+                                Some(None) if cuts_a_sea_plant(&brick, &snapshot, at, local) => {
+                                    Some(Some(WATER_MATERIAL))
+                                }
+                                to => to,
+                            };
                             match to {
                                 None => {}
                                 Some(None) => change.cleared[usize::from(lz)] |= bit,
@@ -1015,7 +1067,15 @@ pub fn plan_bricks_from(reads: &mut Reads, op: &EditOp) -> Plan {
                     }
                 }
                 match op.mode {
-                    EditMode::Dig => change.cleared = changed,
+                    EditMode::Dig => {
+                        change.cleared =
+                            std::array::from_fn(|layer| changed[layer] & !wet.logged[layer]);
+                        let cut: VoxelMask =
+                            std::array::from_fn(|layer| changed[layer] & wet.logged[layer]);
+                        if cut != [0; 8] {
+                            change.filled.push((WATER_MATERIAL, cut));
+                        }
+                    }
                     EditMode::Place if changed != [0; 8] => {
                         change.filled.push((op.material, changed));
                     }
@@ -1028,6 +1088,21 @@ pub fn plan_bricks_from(reads: &mut Reads, op: &EditOp) -> Plan {
         }
     }
     plan
+}
+
+/// Whether the Voxel at `at` (at `local` of the brick read), which a Flatten or a Smooth is about
+/// to remove, stands in water.
+fn cuts_a_sea_plant(
+    brick: &Option<BrickRef>,
+    snapshot: &Option<Snapshot>,
+    at: Vec3,
+    local: [u8; 3],
+) -> bool {
+    let now = match snapshot {
+        Some(snapshot) => snapshot.get(at),
+        None => brick.as_ref().and_then(|brick| brick.get(local)),
+    };
+    now.is_some_and(is_waterlogged)
 }
 
 #[cfg(test)]
@@ -1811,6 +1886,54 @@ mod tests {
         );
         // Together they are the sphere's 33 Voxels, none twice.
         assert_eq!(dig.len() + place.len(), 33);
+    }
+
+    #[test]
+    fn a_dig_leaves_the_water_and_a_cut_sea_plant_becomes_water() {
+        use brick_store::SEAGRASS_MATERIAL;
+        // A sea Plant and a Voxel of water on the slab, and more water over them.
+        let mut store = slab();
+        for (voxel, material) in [
+            ([0, 0, 0], SEAGRASS_MATERIAL),
+            ([1, 0, 0], WATER_MATERIAL),
+            ([0, 1, 0], WATER_MATERIAL),
+        ] {
+            store.set(VoxelCoord(voxel), Some(material));
+        }
+        let dig = plan(&store, &op(EditMode::Dig, Shape::Sphere, 2, [0, 0, 0]));
+        for change in &dig {
+            let want = (change.voxel.0 == [0, 0, 0]).then_some(WATER_MATERIAL);
+            assert_eq!(change.to, want, "{change:?}");
+            assert!(
+                ![[1, 0, 0], [0, 1, 0]].contains(&change.voxel.0),
+                "{change:?}"
+            );
+        }
+        assert!(dig.iter().any(|c| c.voxel.0 == [0, 0, 0]));
+        assert!(
+            dig.iter()
+                .any(|c| c.voxel.0 == [0, -1, 0] && c.to.is_none())
+        );
+
+        // Flatten and Smooth shave it off the slab as they would a spike, and leave water too.
+        for mode in [EditMode::Flatten, EditMode::Smooth] {
+            let mut store = slab();
+            store.set(VoxelCoord([0, 0, 0]), Some(SEAGRASS_MATERIAL));
+            // In the world's frame, so that up is +y for the Flatten.
+            let op = EditOp {
+                alignment: Alignment::World,
+                ..op(mode, Shape::Sphere, 4, [0, -1, 0])
+            };
+            let changes = plan(&store, &op);
+            assert_eq!(
+                changes,
+                [Change {
+                    voxel: VoxelCoord([0, 0, 0]),
+                    to: Some(WATER_MATERIAL)
+                }],
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]
