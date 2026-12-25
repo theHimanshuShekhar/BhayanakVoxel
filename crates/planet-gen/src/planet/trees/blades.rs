@@ -21,7 +21,7 @@
 //!
 //! The floats are `+ - * /`, `sqrt` and comparisons only (ADR 0003).
 
-use brick_store::Material;
+use brick_store::{Material, VoxelMask};
 
 use super::super::crystals::{dot, unit};
 use super::super::*;
@@ -65,15 +65,39 @@ pub(in crate::planet) struct Mark {
     on: Option<Material>,
 }
 
-/// Puts the `marks` of a box of 8 cubed Voxels into its brick.
+/// Puts the `marks` of a box of 8 cubed Voxels into its brick, the first that a Voxel takes
+/// winning: the same brick as setting them one by one, in one go (`Brick::set` moves every later
+/// Voxel's index up for each Voxel that it adds).
 fn apply(marks: Vec<Mark>, brick: &mut Brick) {
+    let solid = brick.solid_mask();
+    // The Voxels a mark has taken, which are no longer air nor ground: no blade's Material is a
+    // ground's surface.
+    let mut taken: VoxelMask = [0; 8];
+    // In the order of each Material's first mark, which is the order of the brick's palette.
+    let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
     for mark in marks {
-        let local = [mark.at % 8, mark.at / 8 % 8, mark.at / 64].map(|c| c as u8);
-        let now = brick.get(local);
-        if mark.on.map_or(now.is_none(), |on| now == Some(on)) {
-            brick.set(local, Some(mark.material));
+        let (word, bit) = (mark.at / 64, 1u64 << (mark.at % 64));
+        let fits = taken[word] & bit == 0
+            && match mark.on {
+                None => solid[word] & bit == 0,
+                on => {
+                    brick.get([mark.at % 8, mark.at / 8 % 8, mark.at / 64].map(|c| c as u8)) == on
+                }
+            };
+        if !fits {
+            continue;
+        }
+        taken[word] |= bit;
+        match masks.iter_mut().find(|(held, _)| *held == mark.material) {
+            Some((_, mask)) => mask[word] |= bit,
+            None => {
+                let mut mask = [0; 8];
+                mask[word] = bit;
+                masks.push((mark.material, mask));
+            }
         }
     }
+    brick.fill_masks(&masks);
 }
 
 /// One column's blade.
@@ -147,7 +171,8 @@ impl Planet {
         }
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
-        let (low, high) = self.ground_range(&corners, samples.size);
+        // The loose bound: it only prunes (here and in the carvers), and is much cheaper.
+        let (low, high) = self.ground_range_loose(&corners, samples.size);
         // Wholly over the blades' tips, or wholly under the ground they stand on.
         let slack = BLADE_REACH + 2.0 * samples.size + SLACK;
         if near > sea + high + slack || far < sea + low - slack {
@@ -172,7 +197,7 @@ impl Planet {
         let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
             std::array::from_fn(|a| point[a] + if i >> a & 1 == 0 { -0.5 } else { 0.5 } * size)
         });
-        let (low, high) = self.ground_range(&corners, size);
+        let (low, high) = self.ground_range_loose(&corners, size);
         let radius = distance(point);
         let slack = BLADE_REACH + 2.0 * size + SLACK;
         if radius > self.shape.sea + high + slack || radius < self.shape.sea + low - slack {
@@ -208,6 +233,17 @@ impl Planet {
             least.map(|c| c - w / 2.0 - MARGIN),
             most.map(|c| c + w / 2.0 + MARGIN),
         );
+        // What it must pass through for any lean to bring its tip in: a lean moves the tip by a
+        // Voxel at most along an axis, and rounding it by half of one.
+        let near = (
+            least.map(|c| c - 2.0 - MARGIN),
+            most.map(|c| c + 2.0 + MARGIN),
+        );
+        // How far from the centre the nearest and the farthest of those middles are.
+        let radii = (
+            distance(std::array::from_fn(|a| 0.0f64.max(least[a]).min(most[a]))),
+            distance(std::array::from_fn(|a| least[a].abs().max(most[a].abs()))),
+        );
         // What only the box asks, found when a column first needs it.
         let mut trees = None;
         let mut carvers = None;
@@ -222,14 +258,16 @@ impl Planet {
                     .flatten()
             };
             if !meets(up, holds.0, holds.1)
-                && !lean().is_some_and(|lean| {
-                    // The tip is the Voxel of the line, moved by the lean and rounded again.
-                    meets(
-                        up,
-                        std::array::from_fn(|a| least[a] - 1.0 - lean[a] - MARGIN),
-                        std::array::from_fn(|a| most[a] + 1.0 - lean[a] + MARGIN),
-                    )
-                })
+                && !(level == 0
+                    && meets(up, near.0, near.1)
+                    && lean().is_some_and(|lean| {
+                        // The tip is the Voxel of the line, moved by the lean and rounded again.
+                        meets(
+                            up,
+                            std::array::from_fn(|a| least[a] - 1.0 - lean[a] - MARGIN),
+                            std::array::from_fn(|a| most[a] + 1.0 - lean[a] + MARGIN),
+                        )
+                    }))
             {
                 return;
             }
@@ -255,9 +293,15 @@ impl Planet {
                 return;
             };
             let anchor = up.map(|u| u * eval.radius);
+            let ground = distance(anchor);
+            // `draw` marks nothing farther than the tip, nor three Voxels of the level under the
+            // ground: a blade wholly to one side of the box's distances is not drawn.
+            if ground + f64::from(eval.height) + w < radii.0 || ground - 3.0 * w - 1.0 > radii.1 {
+                return;
+            }
             let blade = Blade {
                 up,
-                ground: distance(anchor),
+                ground,
                 height: u64::from(eval.height),
                 lean: lean(),
                 body: eval.body,
@@ -518,12 +562,14 @@ fn draw(blade: &Blade, level: usize, first: [f64; 3], n: usize, marks: &mut Vec<
     let w = f64::from(1u32 << level);
     // The middle of the Voxel of the level that `p` is in.
     let offset = (w - 1.0) / 2.0;
+    // `w` is a power of two, so this is exactly the division by it.
+    let per = 1.0 / w;
     let middle =
-        |p: [f64; 3]| p.map(|c| f64::from(crate::round_i32((c - offset) / w)) * w + offset);
+        |p: [f64; 3]| p.map(|c| f64::from(crate::round_i32((c - offset) * per)) * w + offset);
     let index = |v: [f64; 3]| {
         let mut at = 0;
         for a in (0..3).rev() {
-            let c = (v[a] - first[a]) / w;
+            let c = (v[a] - first[a]) * per;
             if !(0.0..n as f64).contains(&c) {
                 return None;
             }
@@ -682,7 +728,15 @@ mod tests {
                 draw(&blade, level, first, 8, &mut marks);
             }
         });
-        apply(marks, &mut brick);
+        // One by one, the first to a Voxel winning: the reference for `apply`.
+        for mark in marks {
+            let local = [mark.at % 8, mark.at / 8 % 8, mark.at / 64].map(|c| c as u8);
+            if mark.on.map_or(brick.get(local).is_none(), |on| {
+                brick.get(local) == Some(on)
+            }) {
+                brick.set(local, Some(mark.material));
+            }
+        }
         brick
     }
 
@@ -1048,8 +1102,11 @@ mod tests {
                         })
                     });
                     for ((made, expected), at) in made.iter().zip(&expected).zip(&coords) {
+                        // The stored bytes too: the palette's order, its bits and the indices.
+                        let stored =
+                            |b: &[Brick; 2]| format!("{:?} {:?}", b[0].view(), b[1].view());
                         assert!(
-                            made == expected,
+                            made == expected && stored(made) == stored(expected),
                             "{at:?} at {threads} threads, {bytes} bytes, {pass}"
                         );
                     }
