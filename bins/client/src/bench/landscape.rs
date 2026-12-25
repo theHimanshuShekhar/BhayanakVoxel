@@ -298,6 +298,7 @@ fn render(planet: &Planet) -> Vec<(&'static str, Image)> {
         // The water's up is the Planet's, which the sea's radius says.
         gpu.set_planet_radius(planet.sea_radius());
         gpu.set_water_tier(render::WaterTier::FLOOR);
+        gpu.set_specular_tier(render::SpecularTier::FLOOR);
         gpu.set_water_wind(Some([6.0, 0.0, 2.0]));
         gpu.set_water_time(0.0);
         // Primary's own sun before #202 was a flat 0.75 (use_legacy_light's is the Reference's 1.6).

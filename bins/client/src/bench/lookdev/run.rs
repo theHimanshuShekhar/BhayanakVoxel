@@ -126,6 +126,8 @@ Planet's frame, a light breeze if not given) and --weather-time S (seconds, held
 --water-wind X,Z (#368): the wind the water's waves are weighted by, metres a second in the Planet's frame (the\n  \
 Weather's, a light breeze under a clear sky, if not given); --water-tier floor|ceiling: the tier the water is\n  \
 drawn at (the machine's if not given)\n  \
+--specular-tier floor|ceiling (#404): whether very smooth surfaces get the traced mirror ray (the machine's\n  \
+if not given)\n  \
 --d0-shift LEVELS: test only, draw every level LEVELS coarser (d0 / 2^LEVELS; 0 to 10, default 0)\n  \
 --cold T[,T...] (#432): instead of all of the above, the cold start's look: a cold start at the Spawn, level,\n  \
 and at each T seconds of loading after control the frozen fill settled, then the last state (board.png, a PNG\n  \
@@ -224,6 +226,8 @@ pub struct Options {
     pub water_wind: Option<[f32; 3]>,
     /// The tier the water is drawn at (`--water-tier`, #368): the machine's if none.
     pub water_tier: Option<render::WaterTier>,
+    /// The specular tier (`--specular-tier`, #404): the machine's if none.
+    pub specular_tier: Option<render::SpecularTier>,
     /// A pinned Primary bounce reach (`--gi-reach`, #406): the machine's for the active backend
     /// if none.
     pub gi_reach: Option<render::GiReach>,
@@ -259,6 +263,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         water_time: 0.0,
         water_wind: None,
         water_tier: None,
+        specular_tier: None,
         gi_reach: None,
         at: super::at::Request::default(),
         d0_shift: 0,
@@ -385,6 +390,17 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                     other => {
                         return Err(format!(
                             "--water-tier is floor or ceiling, not {other}\n{USAGE}"
+                        ));
+                    }
+                });
+            }
+            "--specular-tier" => {
+                options.specular_tier = Some(match value("floor|ceiling")?.as_str() {
+                    "floor" => render::SpecularTier::FLOOR,
+                    "ceiling" => render::SpecularTier::CEILING,
+                    other => {
+                        return Err(format!(
+                            "--specular-tier is floor or ceiling, not {other}\n{USAGE}"
                         ));
                     }
                 });
@@ -852,6 +868,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         gpu.set_water_time(options.water_time);
         gpu.set_water_wind(options.water_wind);
         gpu.pin_water_tier(options.water_tier);
+        gpu.pin_specular_tier(options.specular_tier);
         if options.gi {
             let camera = still_camera(shot);
             gpu.set_sun(sun_for(&camera));
@@ -1672,6 +1689,8 @@ mod tests {
         assert_eq!(o.water_tier, Some(render::WaterTier::FLOOR));
         let o = parse(args(&["--out", "d", "--water-tier", "ceiling"])).unwrap();
         assert_eq!(o.water_tier, Some(render::WaterTier::CEILING));
+        let o = parse(args(&["--out", "d", "--specular-tier", "floor"])).unwrap();
+        assert_eq!(o.specular_tier, Some(render::SpecularTier::FLOOR));
         for bad in [
             ["--water-wind", "3"],
             ["--water-wind", "a,b"],

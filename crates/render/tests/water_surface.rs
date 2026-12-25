@@ -24,7 +24,9 @@ const SNOW: Material = Material(14);
 /// The glint's scale (`WATER_D_GLINT` in `water_waves.wgsl`): the sun's disc in the mirror, at its real strength (#487).
 const GLINT: f64 = 1.0;
 
-/// The built-in table plus `POND`, a copy of the water.
+/// The built-in table plus `POND`, a Material of the water's colour that is not water. It is at
+/// roughness 1.0, because a later hit on water is an ordinary diffuse surface (ADR 0005's first-hit
+/// rule, #404).
 fn table() -> MaterialTable {
     let built_in = MaterialTable::built_in();
     let water = built_in.by_name("water").expect("the water Material");
@@ -52,7 +54,7 @@ fn table() -> MaterialTable {
          hue_jitter = 0.0\nvalue_jitter = 0.0\nroughness = {}\nmetalness = 0.0\n\
          emissive = [0.0, 0.0, 0.0]\nemissive_intensity = 0.0\ntransparency = {}\ntransmission = 0.0\nior = {}\n\
          hardness = 1.0\ndensity = 1000.0\nfluid = \"none\"\nwalk_through = false\n",
-        POND.0, water.colour, water.roughness, water.transparency, water.ior
+        POND.0, water.colour, 1.0, water.transparency, water.ior
     ));
     MaterialTable::parse(&source).unwrap()
 }
@@ -68,6 +70,7 @@ fn offscreen(scene: &Scene, size: u32) -> Offscreen {
     // Nothing is left to the machine: the floor's tier and a calm sea, so that the surface is the
     // flat one whose answer is worked out.
     offscreen.set_water_tier(WaterTier::FLOOR);
+    offscreen.set_specular_tier(render::SpecularTier::FLOOR);
     offscreen.set_water_wind(Some([0.0; 3]));
     offscreen.set_water_time(0.0);
     offscreen
@@ -393,6 +396,7 @@ fn the_waves_the_glints_and_the_foam_are_in_the_approved_golden_images() {
     let (scene, camera) = the_golden_shore();
     let mut gpu = Offscreen::new(192, 108, &scene).unwrap();
     gpu.set_water_tier(WaterTier::FLOOR);
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu.set_water_wind(Some([9.0, 0.0, 3.0]));
     gpu.set_water_time(137.0);
     gpu.set_sun(Sun::from_angles(2.6, 0.3, 0.04));
