@@ -49,6 +49,7 @@ pub mod reference;
 mod sampling_tests;
 pub mod scene;
 mod shaders;
+pub mod specular;
 pub mod still;
 pub mod sun;
 pub mod timing;
@@ -64,7 +65,7 @@ use std::error::Error;
 pub use camera::Camera;
 pub use cloud_control::CloudQuality;
 pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride};
-pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, Night};
+pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, MoonBody, Night};
 pub use debug_view::DebugView;
 pub use denoise::Denoise;
 pub use gi::{GiReach, set_process_gi_reach};
@@ -80,6 +81,7 @@ pub use scene::{
     Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneMemory, SceneUpdate,
     UploadCost,
 };
+pub use specular::SpecularTier;
 pub use sun::Sun;
 pub use timing::Timings;
 pub use tracer::{

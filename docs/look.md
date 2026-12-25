@@ -96,22 +96,22 @@ The Grade changes how the image is shown, never the light.
 
 ## Shine
 
-**Decided, not built yet** ([Specular](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/404)).
-
-- **Only polished things shine:** crystals, ice, packed ice, obsidian, marble, the metals and mud. The shine is gone by roughness **0.6**, so rock, snow, sand, wood and leaves are matte in both views. Metals keep theirs at any roughness.
-- **Traced mirrors** are for very smooth surfaces only, fading out between roughness **0.05 and 0.2**. Rougher ones reflect a soft sky and the bounce light.
+- **Only polished things shine:** crystals, ice, packed ice, obsidian, marble, the metals and mud. A non-metal's shine fades from roughness **0.4** and is gone by **0.6**, so rock, snow, sand, wood and leaves are matte in both views. Metals keep theirs at any roughness. Glass has none while it is drawn opaque. Lava (0.7) and the molten core (0.8) are matte.
+- **Traced mirrors** are for very smooth surfaces only, on machines with ray queries and the video memory for them, fading out between roughness **0.05 and 0.2**. Elsewhere and for rougher surfaces a soft sky shows where the place sees the sky, and the light of the surfaces around where it does not.
 - **Steady:** the Primary view uses one fixed mirror ray and a sun highlight from a formula, with no random rays. The Reference view stays exact.
+- **Two shortcuts to judge by eye:** how much sky a place sees comes from the light cache, so it changes in blocks and settles over a few frames; and a rough reflection of the sky does not show clouds.
+- A rough metal takes one average of the light around it, not the light from the one direction it mirrors, so it is still bluer than the Reference, most at golden hour.
 - Water keeps its own mirror (ADR 0014).
 
 ## Night
 
-**Decided, not built yet** ([The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490), after [Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)). No night has been rendered under the new light, so these are starting points to settle by eye.
+**Decided, not built yet, except pre-exposure** ([The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490)). No night has been rendered under the new light, so these are starting points to settle by eye.
 
 Until then `main` draws a **stopgap**, all of it in `night_stopgap.rs`: the Moon's light, disc and night sky floor from before, none of them physical; the camera counts the night's light 15 times over; and at full night the trim aims at 0.42 of middle grey, so night in open land is about as bright on screen as it was. Under dense trees it stays below that aim: the trim's +3.5-stop limit after sunset holds it, not the night limit.
 
 - **Dark but readable:** a violet sky over silver-blue ground. The night limit above sets how dark.
 - **The Moon** gives about **0.16 lux** (about 7e-6 U). Its radius is 0.03 rad, larger than life, until its orbit sets the size.
-- **Pre-exposure:** light this weak loses precision in half-float images, so they store light already scaled by the Camera exposure.
+- **Pre-exposure** (built, [Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)): light this weak loses precision in half-float images, so they store light already scaled by the Camera exposure, by its whole stops, from none by day to at most 10 (×1024). It changes nothing you can see.
 - **No Moon:** the ground is nearly black, and the skyline shows against the faint starry sky.
 - **Emitters** have real strengths, per Material:
   - a 20 cm lamp matches full moonlight at about 15 m (about 900 cd/m²)

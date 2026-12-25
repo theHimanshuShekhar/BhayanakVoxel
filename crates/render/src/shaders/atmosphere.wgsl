@@ -298,6 +298,12 @@ fn view_sky(r: f32, angle: f32, mu_s: f32, dphi: f32) -> vec3<f32> {
     return sky;
 }
 
+// A table's light as it is stored (#488): `ground.w` is the pre-exposure. (The transmittance and
+// multiple-scattering tables are shares of the light, not light, and are stored as they are.)
+fn to_table(light: vec3<f32>) -> vec3<f32> {
+    return min(light * atmo.ground.w, vec3<f32>(65504.0));
+}
+
 @compute @workgroup_size(8, 8)
 fn sky_view_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= u32(SKY_VIEW_SIZE.x) || id.y >= u32(SKY_VIEW_SIZE.y) {
@@ -308,7 +314,7 @@ fn sky_view_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let angles = sky_view_params(r, unit);
     let mu_s = clamp(dot(atmo.sun_dir.xyz, atmo.up.xyz), -1.0, 1.0);
     let angle = acos(clamp(angles.x, -1.0, 1.0));
-    textureStore(sky_view_out, id.xy, vec4<f32>(view_sky(r, angle, mu_s, angles.y), 1.0));
+    textureStore(sky_view_out, id.xy, vec4<f32>(to_table(view_sky(r, angle, mu_s, angles.y)), 1.0));
 }
 
 // The sun-free table: the sky as a surface sees it, over the sky's half of the sphere, in texels
@@ -324,12 +330,17 @@ fn ground_sky_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let mu = (f32(id.y) + 0.5) / f32(GROUND_SKY_H);
     let mu_s = clamp(dot(atmo.sun_dir.xyz, atmo.up.xyz), -1.0, 1.0);
     let nu = cos_between(mu, mu_s, dphi);
-    let sky = vec4<f32>(integrate_ray(r, mu, mu_s, nu, SKY_STEPS) + night_floor(r, mu), 1.0);
+    let sky = vec4<f32>(to_table(integrate_ray(r, mu, mu_s, nu, SKY_STEPS) + night_floor(r, mu)), 1.0);
     textureStore(ground_sky_out, id.xy, sky);
     textureStore(ground_sky_clear_out, id.xy, sky);
 }
 
 var<workgroup> row_sums: array<f32, 32>;
+
+// The weight of a texel of the sun-free table as it is stored.
+fn stored_weight(i: u32, j: u32) -> f32 {
+    return table_weight(textureLoad(ground_sky_in, vec2<u32>(i, j), 0).xyz / atmo.ground.w);
+}
 
 // The sampling distribution of the sun-free table, as two cumulative tables in `sky_cdf_out`: [0, 32)
 // the share of the rows up to and including each, then for each row its 64 texels' share of it.
@@ -339,12 +350,12 @@ fn cdf_kernel(@builtin(local_invocation_id) lid: vec3<u32>) {
     let j = lid.x;
     var sum = 0.0;
     for (var i = 0u; i < GROUND_SKY_W; i++) {
-        sum += table_weight(textureLoad(ground_sky_in, vec2<u32>(i, j), 0).xyz);
+        sum += stored_weight(i, j);
     }
     row_sums[j] = sum;
     var run = 0.0;
     for (var i = 0u; i < GROUND_SKY_W; i++) {
-        run += table_weight(textureLoad(ground_sky_in, vec2<u32>(i, j), 0).xyz);
+        run += stored_weight(i, j);
         sky_cdf_out[GROUND_SKY_H + j * GROUND_SKY_W + i] = run / sum;
     }
     workgroupBarrier();
@@ -414,7 +425,7 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
         let added = state.l + floor_light * (vec3<f32>(1.0) - state.t) - unlit;
-        textureStore(aerial_scatter_out, vec3<u32>(id.x, id.y, k), vec4<f32>(added, 0.0));
+        textureStore(aerial_scatter_out, vec3<u32>(id.x, id.y, k), vec4<f32>(to_table(added), 0.0));
         textureStore(aerial_transmittance_out, vec3<u32>(id.x, id.y, k), vec4<f32>(state.t, 1.0));
         prev = next;
     }

@@ -294,6 +294,12 @@ fn batch_size(left: Duration, cost: Duration) -> Option<usize> {
     Some(most as usize)
 }
 
+/// What one batch of arrivals added: the sum of its patches, the ground's and the Plant
+/// rewrite's (#431), or `None` if it made neither.
+fn added(costs: [Option<UploadCost>; 2]) -> Option<UploadCost> {
+    costs.into_iter().flatten().reduce(UploadCost::plus)
+}
+
 /// How far the camera has to be from the scene, as a fraction of `d0` at the scale of the far
 /// levels ([`Bands::cost_scale`]), for a long slice of taking in to stop for it
 /// ([`Engine::frame_waiting`]).
@@ -2816,10 +2822,6 @@ impl Engine {
         let teleported = self.jumping(camera);
         self.teleported = false;
         let started = self.clock.now();
-        // A step that only refreshes the records of drawn bricks whose levels too coarse changed
-        // with their waiting membership does not stop following: the camera walks on until a
-        // step changes what is drawn, as it did before the counts were recorded (#432).
-        let mut only_recounted = matches!(self.changes, Changes::None);
         loop {
             let target = if teleported {
                 camera
@@ -2840,7 +2842,6 @@ impl Engine {
             } else {
                 self.scene.recentre(&store, target)?
             };
-            let recount_only = update.is_some() && self.scene.last_update_only_recounted();
             drop(store);
             if let Some(began) = step_began {
                 let nanos = u64::try_from(self.clock.since(began).as_nanos()).unwrap_or(u64::MAX);
@@ -2882,9 +2883,6 @@ impl Engine {
                     self.largest_follow.writes = self.largest_follow.writes.max(cost.writes);
                 }
             }
-            if update.is_some() && !recount_only {
-                only_recounted = false;
-            }
             let distance = (0..3)
                 .map(|a| (target[a] - from[a]).powi(2))
                 .sum::<f64>()
@@ -2898,7 +2896,7 @@ impl Engine {
             if self.camera == Some(camera) && !self.scene.absorbing() && !self.scene.tidying() {
                 break;
             }
-            if self.over_budget() && !only_recounted {
+            if self.over_budget() {
                 self.throttled = true;
                 break;
             }
@@ -3152,15 +3150,15 @@ impl Engine {
             };
             drop(store);
             self.note(Cause::Arrival, rooted);
-            for update in [&update, &rewrite] {
-                if let Some(SceneUpdate::Rings(patch)) = update {
-                    let cost = patch.cost();
-                    self.batch_cost = cost;
-                    #[cfg(test)]
-                    {
-                        self.largest_batch.bytes = self.largest_batch.bytes.max(cost.bytes);
-                        self.largest_batch.writes = self.largest_batch.writes.max(cost.writes);
-                    }
+            if let Some(cost) = added([&update, &rewrite].map(|update| match update {
+                Some(SceneUpdate::Rings(patch)) => Some(patch.cost()),
+                _ => None,
+            })) {
+                self.batch_cost = cost;
+                #[cfg(test)]
+                {
+                    self.largest_batch.bytes = self.largest_batch.bytes.max(cost.bytes);
+                    self.largest_batch.writes = self.largest_batch.writes.max(cost.writes);
                 }
             }
             self.work.pack_steps += 1;
@@ -3836,6 +3834,28 @@ mod tests {
         assert_eq!((share as f64 / FOLLOW_MIN_COST.0) as u64, 64);
         let writes = u64::from(UPLOAD_BUDGET.writes) * FOLLOW_SHARE.0 / FOLLOW_SHARE.1;
         assert_eq!((writes as f64 / FOLLOW_MIN_COST.1) as u64, 256);
+    }
+
+    #[test]
+    fn a_batch_with_an_update_and_a_plant_rewrite_costs_both() {
+        let ground = UploadCost {
+            bytes: 100,
+            writes: 3,
+        };
+        let plants = UploadCost {
+            bytes: 40,
+            writes: 2,
+        };
+        assert_eq!(
+            added([Some(ground), Some(plants)]),
+            Some(UploadCost {
+                bytes: 140,
+                writes: 5,
+            })
+        );
+        assert_eq!(added([Some(ground), None]), Some(ground));
+        assert_eq!(added([None, Some(plants)]), Some(plants));
+        assert_eq!(added([None, None]), None);
     }
 
     #[test]

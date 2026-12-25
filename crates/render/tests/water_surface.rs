@@ -20,10 +20,13 @@ const WATER: Material = Material(27);
 const POND: Material = Material(200);
 /// The molten core: a Material that lights (emissive), so that a bank of it is seen in a mirror by its own light.
 const LAMP: Material = Material(16);
-/// The glint's scale (`WATER_D_GLINT` in `water_waves.wgsl`, the water look board's variant D): the sun's disc in the mirror.
-const GLINT: f64 = 0.35;
+const SNOW: Material = Material(14);
+/// The glint's scale (`WATER_D_GLINT` in `water_waves.wgsl`): the sun's disc in the mirror, at its real strength (#487).
+const GLINT: f64 = 1.0;
 
-/// The built-in table plus `POND`, a copy of the water.
+/// The built-in table plus `POND`, a Material of the water's colour that is not water. It is at
+/// roughness 1.0, because a later hit on water is an ordinary diffuse surface (ADR 0005's first-hit
+/// rule, #404).
 fn table() -> MaterialTable {
     let built_in = MaterialTable::built_in();
     let water = built_in.by_name("water").expect("the water Material");
@@ -51,7 +54,7 @@ fn table() -> MaterialTable {
          hue_jitter = 0.0\nvalue_jitter = 0.0\nroughness = {}\nmetalness = 0.0\n\
          emissive = [0.0, 0.0, 0.0]\nemissive_intensity = 0.0\ntransparency = {}\ntransmission = 0.0\nior = {}\n\
          hardness = 1.0\ndensity = 1000.0\nfluid = \"none\"\nwalk_through = false\n",
-        POND.0, water.colour, water.roughness, water.transparency, water.ior
+        POND.0, water.colour, 1.0, water.transparency, water.ior
     ));
     MaterialTable::parse(&source).unwrap()
 }
@@ -67,6 +70,7 @@ fn offscreen(scene: &Scene, size: u32) -> Offscreen {
     // Nothing is left to the machine: the floor's tier and a calm sea, so that the surface is the
     // flat one whose answer is worked out.
     offscreen.set_water_tier(WaterTier::FLOOR);
+    offscreen.set_specular_tier(render::SpecularTier::FLOOR);
     offscreen.set_water_wind(Some([0.0; 3]));
     offscreen.set_water_time(0.0);
     offscreen
@@ -108,7 +112,7 @@ fn schlick(facing: f64, ior: f64) -> f64 {
 fn a_mirror_under_the_sun_is_counted_once_in_the_reference() {
     assert!(
         include_str!("../src/shaders/water_waves.wgsl")
-            .contains(&format!("const WATER_D_GLINT: f32 = {GLINT};")),
+            .contains(&format!("const WATER_D_GLINT: f32 = {GLINT:?};")),
         "GLINT is not the shader's"
     );
     // Flat still water and a wall of rock side by side, a sun whose mirror image is in the water's
@@ -392,6 +396,7 @@ fn the_waves_the_glints_and_the_foam_are_in_the_approved_golden_images() {
     let (scene, camera) = the_golden_shore();
     let mut gpu = Offscreen::new(192, 108, &scene).unwrap();
     gpu.set_water_tier(WaterTier::FLOOR);
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu.set_water_wind(Some([9.0, 0.0, 3.0]));
     gpu.set_water_time(137.0);
     gpu.set_sun(Sun::from_angles(2.6, 0.3, 0.04));
@@ -652,12 +657,14 @@ fn the_traced_mirror_shows_a_lamp_bank_in_primary_as_in_the_reference_and_the_fl
 
 #[test]
 fn the_traced_mirror_lights_a_sunlit_bank_from_the_cache_as_the_reference_does() {
-    // A rock bank in the sun: what the mirror shows of it is its colour times the light on it (the sun's and
+    // A snow bank in the sun: what the mirror shows of it is its colour times the light on it (the sun's and
     // the sky's, from the radiance cache in Primary, from the path in the Reference). The picture changes
-    // with the bank as the Reference's does, to the cache's and the estimators' differences.
-    let (reference, ceiling, floor) = what_the_bank_changes(ROCK, Sun::from_angles(-1.2, 0.5, 0.1));
+    // with the bank as the Reference's does, to the cache's and the estimators' differences. Snow, so that
+    // the change is large: with the deep water of #487 a rock bank changes the picture too little to
+    // measure.
+    let (reference, ceiling, floor) = what_the_bank_changes(SNOW, Sun::from_angles(-1.2, 0.5, 0.1));
     eprintln!(
-        "a sunlit rock bank changes the water's mirror (mean green): the Reference {reference:.4}, Primary at \
+        "a sunlit snow bank changes the water's mirror (mean green): the Reference {reference:.4}, Primary at \
          the ceiling {ceiling:.4}, at the floor {floor:.4}"
     );
     assert!(
@@ -735,5 +742,98 @@ fn a_near_range_sea_staircase_has_no_dark_mirror_or_sun_stripes() {
     assert!(
         worst < 1.0,
         "a dark stair pixel at {worst_at:?} is {worst:.2} levels below its neighbours"
+    );
+}
+
+/// A sea one to three Voxels deep over a bed is not the shore: only a neighbouring column that is
+/// dry is. The bed here is the water's twin, so that only foam can make the picture white (#521).
+#[test]
+fn shallow_water_over_a_bed_has_no_foam() {
+    let mut store = BrickStore::new();
+    slab(&mut store, WATER, -40, 40, 1);
+    for x in -40..40 {
+        for z in -40..40 {
+            for y in -6..0 {
+                store.set(VoxelCoord([x, y, z]), Some(POND));
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let size = 64;
+    let mut image = offscreen(&scene, size);
+    let mut camera = Camera::looking_at([0.0, 13.0, 0.001], [0.0, 1.0, 0.0]);
+    camera.fov_y = 70f64.to_radians();
+    for _ in 0..16 {
+        image.reference_sample(&camera);
+    }
+    let pixels = image.read_accumulation();
+    let size = size as usize;
+    let mut all: Vec<f64> = (0..size * size).map(|i| whiteness(&pixels, i)).collect();
+    all.sort_by(f64::total_cmp);
+    let (median, most) = (all[all.len() / 2], all[all.len() - 1]);
+    let white = all.iter().filter(|&&w| w > 0.5).count() as f64 / all.len() as f64;
+    eprintln!(
+        "whiteness in open shallow water: median {median:.3}, most {most:.3}, white share {white:.3}"
+    );
+    assert!(median < 0.4, "foam in open shallow water: {median}");
+}
+
+/// The sea's staircase over a bright bed: a grazing ray that leaves a tread comes out over a lower
+/// step before it reaches the bed, and the bed must still be seen there. Without that, the near
+/// sea is striped, bed and deep water by turns (#521).
+#[test]
+fn a_near_sea_staircase_shows_its_bed_without_stripes() {
+    const R: i32 = 100_000;
+    const STEP: i32 = 8;
+    let mut store = BrickStore::new();
+    for x in -32i32..257 {
+        let top = R + x.div_euclid(STEP).rem_euclid(2);
+        for z in -64..64 {
+            for y in (R - 8)..=top {
+                let material = if y > R - 3 { WATER } else { SNOW };
+                store.set(VoxelCoord([x, y, z]), Some(material));
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let (w, h) = (128u32, 72u32);
+    let mut gpu = Offscreen::with_materials(Resolution::native(w, h), &scene, &table()).unwrap();
+    gpu.use_legacy_light();
+    gpu.set_stages(Stages {
+        smooth_normals: true,
+        ..Stages::NONE
+    });
+    gpu.set_ground_level(f64::from(R));
+    gpu.set_water_tier(WaterTier::CEILING);
+    gpu.set_water_wind(Some([0.0, 0.0, 0.0]));
+    gpu.set_water_time(0.0);
+    gpu.set_sun(Sun::from_angles(0.5, 0.9, 0.1));
+    let mut camera =
+        Camera::looking_at([-20.0, f64::from(R) + 20.0, 0.0], [60.0, f64::from(R), 0.0]);
+    camera.fov_y = 0.1;
+    let image = gpu.render(&camera);
+    // The mean luma of each row, which is one distance along the staircase.
+    let rows: Vec<f64> = (0..h)
+        .map(|y| {
+            (0..w)
+                .map(|x| {
+                    let i = ((y * w + x) * 4) as usize;
+                    (3.0 * f64::from(image.rgba[i])
+                        + 6.0 * f64::from(image.rgba[i + 1])
+                        + f64::from(image.rgba[i + 2]))
+                        / 10.0
+                })
+                .sum::<f64>()
+                / f64::from(w)
+        })
+        .collect();
+    let jump = rows
+        .windows(2)
+        .map(|r| (r[1] - r[0]).abs())
+        .fold(0.0f64, f64::max);
+    eprintln!("greatest step between rows: {jump:.2} levels; rows {rows:.0?}");
+    assert!(
+        jump < 8.0,
+        "the near sea is striped: {jump:.2} levels between rows"
     );
 }

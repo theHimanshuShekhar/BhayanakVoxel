@@ -52,3 +52,4 @@ We chose it because the owner wants rivers that flow, a sea that moves and falls
 - **The curtain changes brick content.** It bumps `GENERATOR_VERSION` and remakes the terrain goldens, in the falls ticket.
 - **The Material table's `ior` and `transparency` get their first readers.** M1b-2's glass and full water transport (refraction, transparent shadows, the view from under water) build on this model and replace parts of it.
 - **The mist needs the cloud pass to run when a fall is near,** even under a clear sky.
+- **Sea Plants stand in the water** (decided 2026-12-23, #501; built with #531 and #532). The water look treats their Voxels as under water, and the shore foam skips them. See [`docs/plants.md`](../plants.md), section 8.

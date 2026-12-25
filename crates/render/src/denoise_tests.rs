@@ -203,7 +203,7 @@ impl Rig {
         let camera: CameraUniform = self.camera.uniform();
         let shift: [f32; 4] = {
             let delta = [0, 1, 2].map(|a| (self.camera.position[a] - previous.position[a]) as f32);
-            [delta[0], delta[1], delta[2], 0.0]
+            [delta[0], delta[1], delta[2], 1.0]
         };
         let ([lx, ly, lz], [hx, hy, hz]) = inputs.boost.unwrap_or(([0; 3], [0; 3]));
         let frame = Frame {

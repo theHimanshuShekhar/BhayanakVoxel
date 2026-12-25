@@ -109,13 +109,17 @@ One body of an Ore in the ground, whatever its shape: a seam along the strata, a
 _Avoid_: Deposit, node, lode
 
 **Plant**:
-One generated growth of Voxels that a Biome places: a tree, shrub, grass tuft, flower, fern, vine or fallen log, each grown differently from the seed. Its Voxels are ordinary Voxels, so digging cuts it like anything else, and the Planet does not remember which Voxels belong to which Plant. Part of the generated terrain, not an Edit.
+One generated growth of Voxels that a Biome places: a tree, shrub, grass tuft, flower, fern, vine, kelp strand or fallen tree, each grown differently from the seed. Its Voxels are ordinary Voxels, so digging cuts it like anything else, and the Planet does not remember which Voxels belong to which Plant. Part of the generated terrain, not an Edit.
 Ground cover and undergrowth (grass tufts, flowers, ferns, bushes, shrubs and mushrooms, #273) are grown in clumps: a clump of tufts or stems is one Plant, of one kind of a Biome's `cover` list, and what stands on open ground leaves the grassy Materials as they are.
 _Avoid_: Species, foliage, flora, vegetation (the informal name for Plants together)
 
 **Plant kind**:
-A template that grows Plants, such as a conifer, a broadleaf tree or a fern, with its shape and Materials. Each Biome lists the Plant kinds it grows and how densely.
+A template that grows Plants, such as an oak, a spruce, kelp or a fern, with its shape and Materials. Each Biome lists the Plant kinds it grows and how densely.
 _Avoid_: Species, tree type
+
+**Old forest**:
+A patch of a forest, 100 to 300 m across, where very old trees and dead wood are common. Part of its Biome, not a Biome of its own.
+_Avoid_: Ancient forest, old growth
 
 **Crystal cluster**:
 A few radiating hexagonal prisms with pointed tips, of one of eight emissive crystal Materials, that the generator grows from a sunlit slope or the wall of a Cave, along the surface's normal. Part of the generated terrain (it fills air only), not an Edit. Each Cave has a dominant hue.
