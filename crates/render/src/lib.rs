@@ -61,7 +61,6 @@ mod window;
 
 use std::error::Error;
 
-pub use atmosphere::Veil;
 pub use camera::Camera;
 pub use cloud_control::CloudQuality;
 pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride};

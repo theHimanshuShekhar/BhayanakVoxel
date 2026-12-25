@@ -1146,7 +1146,7 @@ fn cave_view(planet: &Planet, d: V3) -> Option<(f64, CaveView)> {
 
 // The run ------------------------------------------------------------------------------------
 
-pub use sheet::{Row, Tone, contact_sheet, draw_text};
+pub use sheet::{Row, Tone, contact_sheet};
 #[cfg(test)]
 pub use shoot::build;
 /// The place of a shot, built and ready to draw: see [`shoot::place`].

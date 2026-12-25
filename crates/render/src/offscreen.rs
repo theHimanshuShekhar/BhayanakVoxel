@@ -963,11 +963,6 @@ impl Offscreen {
         self.tracer.set_stages(stages);
     }
 
-    /// Sets what the fill veil fades toward (#432; see [`Veil`](crate::Veil)).
-    pub fn set_veil(&mut self, veil: crate::Veil) {
-        self.tracer.set_veil(veil);
-    }
-
     /// The light and display the renderer had before #202: [`Look::LEGACY`](crate::Look::LEGACY),
     /// no stage of the art direction ([`Stages::NONE`](crate::Stages::NONE)) and the old default
     /// sun (high, 0.04 rad), so that the lit image is the sRGB encoding of the light of the old
@@ -1447,30 +1442,6 @@ impl Offscreen {
             gpu,
         };
         submitted
-    }
-
-    /// How many levels too coarse each pixel's hit was drawn (#432: what the fill veil goes by), of
-    /// the last frame of primary visibility, rows from the top; 0 where it hit nothing.
-    pub fn too_coarse(&mut self) -> Vec<u8> {
-        let (width, height) = self.target.resolution().internal;
-        let encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let words = read_texture(
-            &self.device,
-            &self.queue,
-            encoder,
-            &self.target.gbuffer().texture,
-            (width, height),
-            16,
-        );
-        // The fourth word is the hit's level, and in its bits 8 to 10 how much too coarse it is.
-        words
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .map(|texel| texel[13] & 7)
-            .collect()
     }
 
     /// The G-buffer of the last frame of primary visibility ([`Offscreen::render`] or

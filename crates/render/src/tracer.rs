@@ -10,7 +10,7 @@ use materials::MaterialTable;
 use wgpu::util::DeviceExt;
 
 use crate::accumulation::Accumulator;
-use crate::atmosphere::{AtmosphereTables, AtmosphereView, Veil};
+use crate::atmosphere::{AtmosphereTables, AtmosphereView};
 use crate::batch::max_samples;
 use crate::camera::{Camera, CameraUniform};
 use crate::camera_exposure::{self, Outdoors};
@@ -49,9 +49,7 @@ pub const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// direction). The normals are along the axes, so a byte holds them exactly. The third is the
 /// water entry of the brick the hit is in (`Hit.water`: `NO_WATER` for none, which is also what a
 /// miss has), which the lit image reads to shade water (#368); the fourth is the hit's level
-/// in bits 0 to 7 (`Hit.level`, 0 for a miss), which the smooth normals read their window at
-/// (#433), and the levels too coarse the hit's brick was drawn in bits 8 to 10 (`Hit.too_coarse`,
-/// #432, for the fill veil).
+/// (`Hit.level`, 0 for a miss), which the smooth normals read their window at (#433).
 pub const GBUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
 /// Format of what primary visibility writes beside the G-buffer: the absolute Voxel that was hit
@@ -341,8 +339,8 @@ struct FrameUniform {
     look_up: [f32; 4],
     /// The light's palette (see [`Look`]).
     look: LookUniform,
-    /// 1 if natural Materials are shaded with smooth computed normals; what the fill veil fades
-    /// toward ([`Veil`]); the weight of the face's normal that the smooth normal is kept to the face's side with (an f32's bits); 1 if
+    /// 1 if natural Materials are shaded with smooth computed normals; unused; the weight of the
+    /// face's normal that the smooth normal is kept to the face's side with (an f32's bits); 1 if
     /// the sky and the air are the atmosphere's (0: the gradient sky).
     flags: [u32; 4],
     /// The frame of Primary's sun samples; whether the view has GI (0 no, 1 yes, 2 Primary's flat
@@ -998,8 +996,6 @@ pub struct Tracer {
     /// The light's palette, and which stages of the art direction are on.
     look: Look,
     stages: Stages,
-    /// What the fill veil fades toward (#432).
-    veil: Veil,
     /// The time of the last frame of [`Tracer::encode_frame`], for how far the exposure adapts.
     last_frame_at: Option<std::time::Duration>,
     upscale: UpscalePass,
@@ -2533,7 +2529,6 @@ impl Tracer {
             unshadowed: crate::clouds::unshadowed(device),
             look: Look::default(),
             stages: Stages::default(),
-            veil: Veil::default(),
             last_frame_at: None,
             upscale: UpscalePass::new(device),
             still: Still::new(),
@@ -4034,15 +4029,6 @@ impl Tracer {
         }
     }
 
-    /// Sets what the fill veil fades a too coarse brick toward (#432): for the pick board and
-    /// look-dev. The Reference never draws the veil, so its image is not restarted.
-    pub fn set_veil(&mut self, veil: Veil) {
-        if veil != self.veil {
-            self.veil = veil;
-            self.history.reset();
-        }
-    }
-
     pub fn stages(&self) -> Stages {
         self.stages
     }
@@ -4219,7 +4205,7 @@ impl Tracer {
             },
             flags: [
                 u32::from(self.stages.smooth_normals),
-                self.veil.uniform(),
+                0,
                 self.stages.normal_bias.weight().to_bits(),
                 u32::from(self.look.atmosphere.is_some()),
             ],
@@ -5209,7 +5195,6 @@ impl Tracer {
                     // A real entry's top byte has its three reserved bits clear, NO_WATER's does not.
                     water: (c[3][0] != u32::MAX).then(|| WaterEntry::unpack(c[3][0])),
                     level: c[3][2],
-                    too_coarse: c[3][3],
                 });
                 (hit, read)
             })

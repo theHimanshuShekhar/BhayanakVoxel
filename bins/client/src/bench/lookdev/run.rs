@@ -127,10 +127,10 @@ Planet's frame, a light breeze if not given) and --weather-time S (seconds, held
 Weather's, a light breeze under a clear sky, if not given); --water-tier floor|ceiling: the tier the water is\n  \
 drawn at (the machine's if not given)\n  \
 --d0-shift LEVELS: test only, draw every level LEVELS coarser (d0 / 2^LEVELS; 0 to 10, default 0)\n  \
---cold T[,T...] (#432): instead of all of the above, the fill veil's pick board: a cold start at the Spawn, level,\n  \
-and at each T seconds of loading after control the frozen fill drawn with no veil, the veil as built and a veil\n  \
-to the sky at the horizon, then the settled view (board.png, a PNG each, stats.txt); --cold-hour H: the time of\n  \
-day (the game's start, the morning's golden hour, if not given). On the 4090: client.exe lookdev --cold 5,15,30 --out DIR";
+--cold T[,T...] (#432): instead of all of the above, the cold start's look: a cold start at the Spawn, level,\n  \
+and at each T seconds of loading after control the frozen fill settled, then the last state (board.png, a PNG\n  \
+each, stats.txt); --cold-hour H: the time of day (the game's start, the morning's golden hour, if not given).\n  \
+On the 4090: client.exe lookdev --cold 5,15,30 --out DIR";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,10 +232,10 @@ pub struct Options {
     /// Test-only: divide `d0` by 2^this many levels, so every level is drawn that many levels
     /// coarser (look-dev's view of the coarse fill, #433).
     pub d0_shift: u32,
-    /// The veil's pick board (#432, `lookdev::cold`), in place of everything else: the times after
+    /// The cold start's captures (#432, `lookdev::cold`), in place of everything else: the times after
     /// control, in seconds of loading, to draw the frozen fill at. Empty: not asked.
     pub cold: Vec<u32>,
-    /// The board's time of day in hours (`--cold-hour`): the game's start if none.
+    /// The capture's time of day in hours (`--cold-hour`): the game's start if none.
     pub cold_hour: Option<f64>,
 }
 
@@ -467,7 +467,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             || options.at.is_asked())
     {
         return Err(format!(
-            "--cold is a board of its own: only with --out, --size and --cold-hour\n{USAGE}"
+            "--cold is a capture of its own: only with --out, --size and --cold-hour\n{USAGE}"
         ));
     }
     if options.cold_hour.is_some() && options.cold.is_empty() {
