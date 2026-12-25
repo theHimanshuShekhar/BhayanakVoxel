@@ -71,7 +71,9 @@ fn shown(gpu: &mut Offscreen) -> Shown {
     let image = gpu.primary_image();
     let levels: f64 = image
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2]))
         .sum();
     Shown {
@@ -172,7 +174,7 @@ fn shadow_map_after(before: u32, from: f32, to: f32, frames: u32) -> Vec<Vec<[f3
         WeatherOverride::new(Regime::Deck).with_cover(0.9),
     ));
     gpu.set_cloud_tier(CloudTier::FLOOR);
-    let mut draw = |gpu: &mut Offscreen, elevation: f32, count: u32| {
+    let draw = |gpu: &mut Offscreen, elevation: f32, count: u32| {
         gpu.set_local_sun(0.0, elevation.to_radians(), DEFAULT_ANGULAR_RADIUS);
         for _ in 0..count {
             gpu.draw_upscaled(&camera);
