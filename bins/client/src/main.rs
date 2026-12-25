@@ -12,6 +12,7 @@ mod loader;
 mod mapbuild;
 mod priority;
 mod scene_worker;
+mod seed;
 mod settings;
 mod showcase;
 #[cfg(test)]
@@ -44,6 +45,7 @@ use render::overlay::{self, Controls, DayControls, Hud, HudEvent, LodInfo, Scene
 use render::scene::Bound;
 use render::tracer::View;
 use render::{Camera, Mode, Renderer, RingsFull, RtBackend, Scene, SceneUpdate};
+use seed::seed_from_text;
 use settings::{RayTracing, Settings};
 use sim::{
     DEFAULT_DAY_LENGTH_SECONDS, FixedTimestep, Predictor, ServerHandle, TICK_RATE_HZ, WorldClock,
@@ -98,8 +100,19 @@ impl PlanetFlags {
             };
             match name.as_str() {
                 "--seed" => {
+                    // A seed is any text, but the next flag is not one: `--seed --radius-km 40`
+                    // is a seed that was left out.
+                    let next_is_a_flag =
+                        inline.is_none() && args.get(i + 1).is_some_and(|a| a.starts_with("--"));
+                    if next_is_a_flag {
+                        return Err(format!("{name} needs a value"));
+                    }
                     let v = value(&mut i)?;
-                    flags.seed = Some(parse_seed(&v)?);
+                    flags.seed =
+                        Some(seed_from_text(&v).ok_or("--seed needs a number or some text")?);
+                    if let Some(note) = seed::hashed_note(&v) {
+                        eprintln!("{note}");
+                    }
                 }
                 "--radius-km" => {
                     let v = value(&mut i)?;
@@ -149,19 +162,6 @@ impl PlanetFlags {
             .unwrap_or_else(|| planet_gen::world_map::radius_km_from_seed(seed));
         PlanetConfig::from_km(seed, radius_km)
     }
-}
-
-fn parse_seed(text: &str) -> Result<u64, String> {
-    let trimmed = text.trim();
-    let parsed = if let Some(hex) = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-    {
-        u64::from_str_radix(hex, 16)
-    } else {
-        trimmed.parse()
-    };
-    parsed.map_err(|_| format!("--seed {text:?} is not a number (decimal or 0x hex)"))
 }
 
 /// A fresh random seed for a launch with neither seed nor radius (#397): the clock's nanoseconds
@@ -1278,7 +1278,10 @@ struct Gui {
 /// fields hold its text, and `requested` asks the frame loop to make it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PlanetPanel {
+    /// What was typed: any text ([`seed_from_text`]), kept as it was typed.
     seed: String,
+    /// The seed drawn when an empty field was applied, shown beside it.
+    drawn: Option<u64>,
     radius_km: String,
     error: Option<String>,
     requested: bool,
@@ -1288,14 +1291,25 @@ impl PlanetPanel {
     fn of(planet: PlanetConfig) -> Self {
         Self {
             seed: format!("{:#x}", planet.seed),
+            drawn: None,
             radius_km: planet.radius_km().to_string(),
             error: None,
             requested: false,
         }
     }
 
+    /// The seed the field means, as it is shown beside it: hex, or "random" for an empty field
+    /// that has not been applied.
+    fn seed_hex(&self) -> String {
+        seed_from_text(&self.seed)
+            .or(self.drawn)
+            .map_or_else(|| "random".to_string(), |s| format!("{s:#x}"))
+    }
+
+    /// The Planet the fields ask for. An empty seed draws a random one, as a launch without a
+    /// seed does.
     fn parse(&self) -> Result<PlanetConfig, String> {
-        let seed = parse_seed(&self.seed)?;
+        let seed = seed_from_text(&self.seed).unwrap_or_else(random_seed);
         let km: u32 = self
             .radius_km
             .trim()
@@ -2275,6 +2289,7 @@ impl App {
                                     egui::TextEdit::singleline(&mut panel.seed)
                                         .desired_width(110.0),
                                 );
+                                ui.label(panel.seed_hex());
                             });
                             ui.horizontal(|ui| {
                                 ui.label("radius km");
@@ -2355,13 +2370,22 @@ impl App {
         if panel.requested {
             panel.requested = false;
             match panel.parse() {
-                Ok(planet) => self.start_planet(planet),
+                Ok(planet) => {
+                    panel.drawn = seed_from_text(&panel.seed).is_none().then_some(planet.seed);
+                    if let Some(note) = seed::hashed_note(&panel.seed) {
+                        eprintln!("{note}");
+                    }
+                    self.start_planet(planet);
+                }
                 Err(error) => panel.error = Some(error),
             }
         } else if panel.seed != self.planet_panel.seed
             || panel.radius_km != self.planet_panel.radius_km
         {
             panel.error = None;
+            if panel.seed != self.planet_panel.seed {
+                panel.drawn = None;
+            }
         }
         self.planet_panel = panel;
         Some(output)
@@ -2921,8 +2945,11 @@ mod tests {
             vec!["--radius-km", "24"],
             vec!["--radius-km", "201"],
             vec!["--radius-km", "abc"],
-            vec!["--seed", "nope"],
             vec!["--seed"],
+            vec!["--seed", ""],
+            vec!["--seed="],
+            vec!["--seed", "  "],
+            vec!["--seed", "--radius-km", "40"],
         ] {
             let mut args: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
             assert!(PlanetFlags::take(&mut args).is_err(), "{bad:?}");
@@ -2949,6 +2976,33 @@ mod tests {
             panel.parse().unwrap_err(),
             "the radius must be 25 to 200 km"
         );
+    }
+
+    #[test]
+    fn the_panel_and_the_seed_flag_read_any_text_the_same() {
+        for text in [
+            "7",
+            "0xB4A7A9AC",
+            "Dragon",
+            "éclair au café",
+            "-5",
+            "99999999999999999999",
+            "0xzz",
+        ] {
+            let mut args = vec![format!("--seed={text}")];
+            let flag = PlanetFlags::take(&mut args).unwrap().seed.unwrap();
+            let mut panel = PlanetPanel::of(PlanetConfig::pinned());
+            panel.seed = text.to_string();
+            assert_eq!(panel.parse().unwrap().seed, flag, "{text:?}");
+            // The panel keeps the text as typed and shows the hex beside it.
+            assert_eq!(panel.seed, text);
+            assert_eq!(panel.seed_hex(), format!("{flag:#x}"));
+        }
+        // An empty field draws a random seed, as a launch without one does.
+        let mut panel = PlanetPanel::of(PlanetConfig::pinned());
+        panel.seed = "  ".to_string();
+        assert_eq!(panel.seed_hex(), "random");
+        assert_ne!(panel.parse().unwrap().seed, panel.parse().unwrap().seed);
     }
 
     #[test]

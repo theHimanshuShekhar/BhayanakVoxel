@@ -19,6 +19,7 @@ At 320 km one Planet is 1.3 million km² and 11 hours around at 50 m/s. A save o
 - **Two lower limits.** A player can set a radius of **25 to 200 km** (`--radius-km`, the Planet panel). A seed alone still draws **50 to 200 km**, the same radius as before for every seed.
 - **The curves run on below 50 km**: continent size and the Climate's bands stay at their 50 km clamps, and peak height goes on falling with the square root of the radius. Nothing at 50 km or above changes, and neither does the test fixture, so there is no new `GENERATOR_VERSION`.
 - **The 40 km test fixture is one exact Voxel radius** and stays unscaled. A player's 40 km Planet is one Voxel (5 cm) bigger and gets the curves.
+- **The seed can be any text.** A whole number or `0x` hex means what it did; anything else is hashed, trimmed and in lower case, with a fixed hash (FNV-1a 64 and a splitmix64 finaliser) that is the same on every machine and in every version.
 
 ## What stays from ADR 0008
 

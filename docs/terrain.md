@@ -734,7 +734,10 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   with no flags draws a random seed and the radius from it; `--seed N` and `--radius-km R` (on the
   client, before or after a tool subcommand) set either alone, and the in-game Planet panel shows
   the drawn pair and makes another Planet from entered values. The seed and radius are printed on
-  launch (`planet: seed 0x…, radius … km`) so a fresh draw can be repeated with the flags.
+  launch (`planet: seed 0x…, radius … km`) so a fresh draw can be repeated with the flags. Since #543
+  the seed can be any text, in the panel and in `--seed`: a whole number or `0x` hex means itself,
+  and anything else is hashed, trimmed and in lower case, with a fixed hash
+  (`bins/client/src/seed.rs`); the log prints the hex.
 - **The three radius curves and clamps** (`world_map/scaling.rs`). The 40 km test fixture alone
   has them all at 1 and runs the landform model on its own radius, so it is main's ground
   untouched. Below 50 km, where only a player can set a radius (down to 25 km, #543, ADR 0015's
