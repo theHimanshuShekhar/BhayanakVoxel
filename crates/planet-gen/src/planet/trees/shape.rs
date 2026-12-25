@@ -1,0 +1,163 @@
+//! The solids that a Plant is made of, and the levels at which each is drawn.
+
+use super::*;
+
+// ---- The shapes ---------------------------------------------------------------------------
+
+/// One solid of a Plant, in the tree's local frame: Voxels along the frame's ahead, across and
+/// up from the anchor. The coordinates are `f32` so that a tree's shapes stay small in the sites
+/// cache (a tree reaches at most about 840 Voxels from its anchor, which an `f32` holds to a
+/// ten-thousandth of a Voxel); the arithmetic that tests them is `f64` after the conversion.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Shape {
+    /// A capsule whose radius goes from `ra` at `a` to `rb` at `a + ab`.
+    Limb {
+        a: [f32; 3],
+        ab: [f32; 3],
+        ra: f32,
+        rb: f32,
+        /// A trunk's base goes down by a Voxel of a coarse level, to the ground that the level
+        /// has under it.
+        rooted: bool,
+    },
+    /// An ellipsoid of leaves, along the tree's frame.
+    Blob { c: [f32; 3], r: [f32; 3] },
+    /// A cone of leaves, apex up: its base's middle, its height and its base's radius.
+    Cone {
+        base: [f32; 3],
+        height: f32,
+        radius: f32,
+    },
+}
+
+pub(super) fn as_f32(l: [f64; 3]) -> [f32; 3] {
+    l.map(|c| c as f32)
+}
+
+impl Shape {
+    /// A sphere (centre, radius) in the tree's local frame that holds the shape at level 0.
+    pub(super) fn sphere(&self) -> ([f64; 3], f64) {
+        match *self {
+            Shape::Limb { a, ab, ra, rb, .. } => {
+                let (a, ab) = (a.map(f64::from), ab.map(f64::from));
+                (
+                    plus(a, ab, 0.5),
+                    0.5 * distance(ab) + f64::from(ra).max(f64::from(rb)),
+                )
+            }
+            Shape::Blob { c, r } => {
+                let (c, r) = (c.map(f64::from), r.map(f64::from));
+                (c, r[0].max(r[1]).max(r[2]))
+            }
+            // The least sphere on the axis that holds the apex and the base's rim: through both
+            // where the cone is taller than wide, and the base's own where it is not.
+            Shape::Cone {
+                base,
+                height,
+                radius,
+            } => {
+                let (base, height, radius) =
+                    (base.map(f64::from), f64::from(height), f64::from(radius));
+                if height > radius {
+                    let z = (height * height - radius * radius) / (2.0 * height);
+                    (plus(base, [0.0, 0.0, 1.0], z), height - z)
+                } else {
+                    (base, radius)
+                }
+            }
+        }
+    }
+}
+
+/// The level of a Voxel `size` Voxels wide, which is a power of two: the exponent of the `f64`.
+pub(super) fn level_of(size: f64) -> u8 {
+    let bits = size.max(1.0).to_bits();
+    (((bits >> 52) & 0x7ff) as i64 - 1023).clamp(0, 31) as u8
+}
+
+/// The highest level at which a part `width` Voxels wide is at least 1/8 of a Voxel across (or
+/// level 0, which always shows): the old width rule, kept for wood and for ground cover's leaves.
+pub(super) fn band_for_width(width: f32) -> u8 {
+    let limit = f64::from(width) * 8.0;
+    let mut hi = 0;
+    for level in 1..=MAX_LEVEL as u8 {
+        if f64::from(1u32 << level) <= limit {
+            hi = level;
+        } else {
+            break;
+        }
+    }
+    hi
+}
+
+impl Prim {
+    pub(super) fn new(shape: Shape, material: Material, leaf: bool, width: f64) -> Prim {
+        let width = width as f32;
+        let hi = if leaf {
+            band_for_width(width)
+        } else {
+            MAX_LEVEL as u8
+        };
+        Prim {
+            shape,
+            material,
+            leaf,
+            lo: 0,
+            hi,
+            width,
+        }
+    }
+
+    /// The same prim with an explicit band of levels at which a leaf is drawn.
+    pub(super) fn banded(mut self, (lo, hi): (u8, u8)) -> Prim {
+        self.lo = lo;
+        self.hi = hi;
+        self
+    }
+
+    /// Whether the prim is there at `level`: a leaf by its band, wood by its width (1/8 of a
+    /// Voxel, and always at level 0).
+    pub(super) fn shows(&self, level: u8) -> bool {
+        if self.leaf {
+            self.lo & !CENTER_CLAIM <= level && level <= self.hi
+        } else {
+            let size = f64::from(1u32 << level);
+            level == 0 || f64::from(self.width) * 8.0 >= size
+        }
+    }
+
+    /// Whether the prim claims the coarse Voxel holding its centre at levels 6 to 8.
+    pub(super) fn claims_center(&self) -> bool {
+        self.leaf && self.lo & CENTER_CLAIM != 0
+    }
+
+    /// The centre of a leaf prim in the tree's local frame, if it has one.
+    pub(super) fn center_local(&self) -> Option<[f64; 3]> {
+        match self.shape {
+            Shape::Blob { c, .. } => Some(c.map(f64::from)),
+            Shape::Cone { base, height, .. } => {
+                let mut c = base.map(f64::from);
+                c[2] += f64::from(height) * 0.5;
+                Some(c)
+            }
+            Shape::Limb { .. } => None,
+        }
+    }
+
+    /// The sphere that holds the prim in the tree's local frame.
+    pub(super) fn sphere(&self) -> ([f64; 3], f64) {
+        self.shape.sphere()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Prim {
+    pub(super) shape: Shape,
+    pub(super) material: Material,
+    pub(super) leaf: bool,
+    /// The levels at which a leaf prim is drawn: inclusive `lo` and `hi`.
+    pub(super) lo: u8,
+    pub(super) hi: u8,
+    /// How wide the part is, in Voxels (the wood width rule, and the hash).
+    pub(super) width: f32,
+}
