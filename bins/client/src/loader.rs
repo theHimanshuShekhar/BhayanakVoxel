@@ -1276,7 +1276,25 @@ fn put_in_order<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Mut
     let reserve: Vec<Job> = std::iter::from_fn(|| old.pop()).take(keep).collect();
     shared.lock().queue.extend(reserve);
     shared.wake.notify_all();
+    let (n, sorting) = (old.len(), Instant::now());
     let mut queue = reordered(old.into_vec(), camera, bands, reach);
+    // TEMPORARY (#544), to drop before a PR.
+    {
+        static DIAG: Mutex<(u32, f64, Option<Instant>)> = Mutex::new((0, 0.0, None));
+        let mut d = DIAG.lock().expect("diag");
+        d.0 += 1;
+        d.1 += sorting.elapsed().as_secs_f64();
+        if d.2.is_none_or(|at| at.elapsed().as_secs() >= 5) {
+            d.2 = Some(Instant::now());
+            eprintln!(
+                "DIAG resort {} times {:.1} s in all; queue {n}, this one {:.0} ms, reserve {keep}; ahead {}",
+                d.0,
+                d.1,
+                sorting.elapsed().as_secs_f64() * 1e3,
+                shared.ahead.load(Atomic::Relaxed)
+            );
+        }
+    }
     let mut state = shared.lock();
     // What is left of the old order, and what was asked for meanwhile, join it.
     queue.append(&mut state.queue);
