@@ -80,6 +80,10 @@ const LAKE_REACH: f64 = 1.25;
 /// How deep the bank Material goes, in Voxels: 50 cm. The Material is the Biome's own `bank` (#294).
 pub(crate) const BANK_DEPTH: f64 = 0.5 * VPM;
 
+/// How steeply a river's own ledge falls from the lip of its fall, in metres a metre: under the
+/// cliff tests' 5.
+const LEDGE_SLOPE: f64 = 4.0;
+
 /// The slope of a river's surface along its edge (metres of fall a metre along) from which a
 /// stretch is a fall (#366, `docs/water.md` "Falls"): the water at 0.3 falls a metre in three, a
 /// gorge's cascade. Where a river reaches a cliff coast the channel cuts down to the sea along
@@ -1120,6 +1124,7 @@ impl Near {
             let wall = (8.0 / (2.0 * hw)).clamp(0.35, 2.5);
             let floor = if s < hw_e {
                 let q = s / hw_e;
+                water = water.max(w);
                 w - hd * (1.0 - q * q)
             } else {
                 w + wall * (s - hw_e)
@@ -1200,16 +1205,6 @@ impl Near {
         let flows = |a: &Reach, b: &Reach| {
             chord(self.edges[a.edge].pts[PARTS], self.edges[b.edge].pts[0]) < 1e-9
         };
-        // A channel's water stops where its own river goes on below it (the next edge is as near):
-        // past the lip of a fall the water is the lower edge's, not a column held up over it.
-        for r in all() {
-            if r.s < r.half
-                && !all()
-                    .any(|q| q.water < r.water && q.s < q.half && q.s <= r.s + 1e-6 && flows(r, q))
-            {
-                water = water.max(r.water);
-            }
-        }
         let mut cut = 0.0_f64;
         for r in all() {
             cut = cut.min(r.fade * (r.floor - base).min(0.0));
@@ -1247,9 +1242,7 @@ impl Near {
             // cap may stand above the lower water (a dry ledge, #370).
             let mut floor = r.floor;
             for q in all() {
-                // A river does not cap its own next or last edge: the cap would dam the bed
-                // below each of its falls.
-                if std::ptr::eq(r, q) || q.water <= r.floor || flows(q, r) || flows(r, q) {
+                if std::ptr::eq(r, q) || q.water <= r.floor {
                     continue;
                 }
                 let gap = q.water - r.water;
@@ -1286,7 +1279,15 @@ impl Near {
                 } else {
                     1.0
                 };
-                floor = floor.max(r.floor + diff * near * bank * gate);
+                // A river's own fall: its ledge drops from the lip at a fixed slope. The eased
+                // ledge alone grows as the bed below falls away, and dammed it for tens of
+                // metres.
+                let rise = if flows(q, r) {
+                    (diff - LEDGE_SLOPE * (q.s - q.half).max(0.0)).clamp(0.0, diff * near)
+                } else {
+                    diff * near
+                };
+                floor = floor.max(r.floor + rise * bank * gate);
             }
             if let Some((_, _, _, rim)) = lake
                 && rim > floor
