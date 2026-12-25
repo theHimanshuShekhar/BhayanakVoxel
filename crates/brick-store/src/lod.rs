@@ -950,7 +950,10 @@ mod tests {
             assert_eq!(folded.get([7, 7, 7]), Some(WATER_MATERIAL), "level {level}");
             let mut solid = Brick::solid(SEAGRASS_MATERIAL);
             fold_sea_plants(level, &mut solid);
-            assert_eq!(solid.view(), Brick::solid(kept).view(), "level {level}");
+            assert!(
+                matches!(solid.view(), BrickView::Solid(m) if m == kept),
+                "level {level}"
+            );
         }
     }
 
