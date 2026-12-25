@@ -30,6 +30,9 @@
 //! (Without the bound the workers finish far faster than a frame can take bricks in, and what is
 //! finished piles up in the channel in the order it was asked for.)
 //!
+//! The queue is millions of jobs in a fill, so it is kept in shards ([`Queue`]) that the workers
+//! put in order one each, taking jobs from the others meanwhile (#544).
+//!
 //! **Only what can be drawn.** A job generates the children that the source does not prove air
 //! or buried ([`brick_store::children_to_generate`]); those read as they would if generated, but
 //! cost nothing, which at 5 cm is most of a split's eight (#142).
@@ -71,18 +74,16 @@ pub const MAX_AHEAD: usize = 512;
 /// How many jobs given up on the loader lets pile up before it takes them out of the queue.
 const PRUNE_FROM: usize = 256;
 
-/// While a worker puts the queue in order again the others go on with the nearest jobs of the old
-/// order (#544): this many are kept out of the sort for each worker, or half of a shorter queue.
-const RESERVE_PER_WORKER: usize = 1024;
+/// How many jobs a shard of the queue holds at most ([`Queue`]): the piece that one worker puts in
+/// order at a time, a few milliseconds of work. A fixed size, so the order in which jobs are taken
+/// does not depend on the number of threads.
+const SHARD: usize = 32 * 1024;
 
-/// After a sort the next one waits this many times as long as it took, so that a camera that never
-/// stops does not keep a worker sorting the whole queue back to back (#544). A stepped loader does
-/// not wait: it sorts when it is stale, so that it makes the same bricks every time.
-const REST_AFTER_SORT: u32 = 3;
-
-/// How many jobs a piece of the sort's distances and classes holds. A fixed size: the order does
-/// not depend on the number of threads.
-const SORT_PIECE: usize = 4096;
+/// At most one part in this many of the workers' time goes into putting the queue in order,
+/// however often the camera moves: the next time waits for this many times what the last one
+/// took them, shared among them (#544). A stepped loader does not wait: it orders when it is
+/// stale, so that it makes the same bricks every time.
+const PASS_SHARE: u32 = 4;
 
 /// The Guard: the whole Planet at the levels from `first` to the top of `store`'s pyramid, held
 /// in it; from then on the store streams, and a brick of level `first` is split when its children
@@ -350,8 +351,130 @@ fn near(bands: Bands, distance: f64) -> bool {
     distance < bands.floor(2) / NEAR_SHARE
 }
 
+/// The queue: max-heaps of at most [`SHARD`] jobs each. The greatest of their tops is the next job,
+/// so jobs are taken in the order that one heap would give them, whatever is in which shard.
+///
+/// Shards so that the queue of millions of jobs that a fill makes is never one thread's to put in
+/// order (#544): every worker takes a shard of its own ([`Queue::take_stale`]), and the next job
+/// is taken from the others meanwhile.
+#[derive(Default)]
+struct Queue {
+    /// In order for the camera that the last [`Pass`] was for, or asked for since. Jobs are
+    /// pushed to the last one.
+    shards: Vec<BinaryHeap<Job>>,
+    /// Shards that the pass in progress has not come to. Jobs are taken from them too.
+    stale: Vec<BinaryHeap<Job>>,
+    /// Jobs in the queue, with those of the shards that workers have out.
+    len: usize,
+}
+
+impl Queue {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The jobs that there is room for: those of the shards held here, and no fewer than there
+    /// are, for the ones that workers have out.
+    fn capacity(&self) -> usize {
+        let held: usize = self
+            .shards
+            .iter()
+            .chain(&self.stale)
+            .map(BinaryHeap::capacity)
+            .sum();
+        held.max(self.len)
+    }
+
+    fn extend(&mut self, jobs: impl IntoIterator<Item = Job>) {
+        let mut jobs = jobs.into_iter().peekable();
+        while jobs.peek().is_some() {
+            if self.shards.last().is_none_or(|shard| shard.len() >= SHARD) {
+                self.shards.push(BinaryHeap::new());
+            }
+            let shard = self.shards.last_mut().expect("one was just made");
+            let before = shard.len();
+            shard.extend(jobs.by_ref().take(SHARD - before));
+            self.len += shard.len() - before;
+        }
+    }
+
+    /// Takes the greatest job of all the shards that are here: none if there is none, which may be
+    /// while workers have shards out.
+    fn pop(&mut self) -> Option<Job> {
+        let (_, stale, at) = [&self.shards, &self.stale]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(stale, list)| {
+                list.iter()
+                    .enumerate()
+                    .filter_map(move |(at, shard)| Some((shard.peek()?, stale == 1, at)))
+            })
+            .max_by(|a, b| a.0.cmp(b.0))?;
+        let list = if stale {
+            &mut self.stale
+        } else {
+            &mut self.shards
+        };
+        let job = list[at].pop();
+        if list[at].is_empty() {
+            // `remove` and not `swap_remove`: the last shard stays the one that is pushed to.
+            list.remove(at);
+        }
+        self.len -= 1;
+        job
+    }
+
+    /// Every shard is to be put in order again.
+    fn mark_stale(&mut self) {
+        self.stale.append(&mut self.shards);
+    }
+
+    /// Takes a shard that is to be put in order, and with it those after it that fit in one: the
+    /// small ones are joined, so that the queue does not end up in thousands of them. Empty if
+    /// there is none left.
+    fn take_stale(&mut self) -> Vec<BinaryHeap<Job>> {
+        let mut taken: Vec<BinaryHeap<Job>> = Vec::new();
+        let mut jobs = 0;
+        while let Some(shard) = self.stale.pop_if(|shard| {
+            jobs += shard.len();
+            jobs <= SHARD || taken.is_empty()
+        }) {
+            taken.push(shard);
+        }
+        taken
+    }
+
+    /// Puts back what became of the shards that [`Queue::take_stale`] gave, `dropped` jobs
+    /// fewer. In front, so that the shard that is pushed to stays the last one.
+    fn put_back(&mut self, shard: BinaryHeap<Job>, dropped: usize) {
+        self.len -= dropped;
+        if !shard.is_empty() {
+            self.shards.insert(0, shard);
+        }
+    }
+}
+
+/// The queue being gone through, shard by shard, by the workers ([`work_on_queue`]).
+struct Pass {
+    /// The camera, bands and reach that it is put in order for; none if the pass only takes out
+    /// the jobs given up on.
+    order: Option<([f64; 3], Bands, Reach)>,
+    /// Tickets given up on before the pass: their jobs are taken out as their shards are come to,
+    /// and are not run if they come to the front first.
+    cancelled: Arc<HashSet<u64>>,
+    /// Workers that have a shard out.
+    out: usize,
+    began: Instant,
+    /// The workers' time on the shards that are back.
+    busy: Duration,
+}
+
 struct State {
-    queue: BinaryHeap<Job>,
+    queue: Queue,
     camera: [f64; 3],
     bands: Bands,
     reach: Reach,
@@ -359,11 +482,11 @@ struct State {
     ordered_for: [f64; 3],
     /// Set when the camera has gone far enough that the queue is no longer in order.
     stale: bool,
-    /// A worker has the queue, to put it in order without the lock held (see [`reordered`]). The
-    /// others go on with what is in `queue` meanwhile: the nearest jobs of the old order, kept out
-    /// of the sort, and what was asked for since. The queue is not pruned or forgotten meanwhile.
-    reordering: bool,
-    /// Until when a stale queue is not put in order again (see [`REST_AFTER_SORT`]).
+    /// Set when so many of the queue's jobs are given up on that they are to be taken out.
+    prune: bool,
+    /// The pass that the workers are making through the queue, if one is: one at a time.
+    pass: Option<Pass>,
+    /// Until when a stale queue is not put in order again (see [`PASS_SHARE`]).
     rest_until: Option<Instant>,
     /// Tickets of jobs that were given up on: skipped when they come to the front. A ticket of a
     /// job that had gone to a worker already stays until the queue is empty.
@@ -732,13 +855,14 @@ impl Loader {
     ) -> Parts {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                queue: BinaryHeap::new(),
+                queue: Queue::default(),
                 camera,
                 bands,
                 reach: Reach::NONE,
                 ordered_for: camera,
                 stale: false,
-                reordering: false,
+                prune: false,
+                pass: None,
                 rest_until: None,
                 cancelled: HashSet::new(),
                 shutdown: false,
@@ -803,13 +927,12 @@ impl Loader {
         );
     }
 
-    /// Makes room for `n` bricks asked for at once, in the tables and the queue, so that they do
-    /// not double in the middle of a frame.
+    /// Makes room for `n` bricks asked for at once in the tables, so that they do not double in
+    /// the middle of a frame. The queue grows a shard at a time ([`SHARD`]) and needs none.
     pub fn reserve(&mut self, n: usize) {
         self.requested.reserve(n);
         self.plant_requested.reserve(n / 8);
         self.outbox.reserve(n.min(1 << 16));
-        self.shared.lock().queue.reserve(n);
     }
 
     /// The size of the tables [`Loader::reserve`] makes room in: the bricks asked for, and the
@@ -1032,9 +1155,9 @@ impl Loader {
             .map(|a| (camera[a] - state.ordered_for[a]).powi(2))
             .sum::<f64>()
             .sqrt();
-        // Moving only puts the work in another order: the queue is sorted again by a worker once
-        // the camera has gone a little way, not on every Voxel.
-        let queued = !state.queue.is_empty() || !self.outbox.is_empty() || state.reordering;
+        // Moving only puts the work in another order: the workers sort the queue again once the
+        // camera has gone a little way, not on every Voxel.
+        let queued = !state.queue.is_empty() || !self.outbox.is_empty();
         if (reclass || moved > bands.d0() / 16.0) && queued {
             state.stale = true;
         }
@@ -1043,15 +1166,12 @@ impl Loader {
         // are as far ahead as they may be: so what was given up on is taken out of the queue
         // once it is a share of it, in time that is a share of what was queued since. A ticket
         // of a job that a worker has taken is of no use any more either.
-        if !state.reordering
+        // Going through millions of jobs is not for the frame thread: the workers do it (#544).
+        if state.pass.is_none()
             && state.cancelled.len() >= PRUNE_FROM
             && state.cancelled.len() * 4 >= state.queue.len()
         {
-            let State {
-                queue, cancelled, ..
-            } = &mut *state;
-            queue.retain(|job| !cancelled.contains(&job.ticket));
-            cancelled.clear();
+            state.prune = true;
         }
         let pushed = !self.outbox.is_empty() || !self.guard_outbox.is_empty();
         let queued_before = state.queue.len() + self.outbox.len();
@@ -1061,8 +1181,17 @@ impl Loader {
             .extend(self.outbox.drain(..).map(|job| Job { synced, ..job }));
         state.guard.extend(self.guard_outbox.drain(..));
         state.peak_queue = state.peak_queue.max(queued_before.max(state.queue.len()));
+        let prune = state.prune;
+        // A stepped loader has no workers to leave it to, and may not be stepped again for a
+        // while.
+        if prune && self.shared.stepped {
+            start_pass(&mut state, false);
+            while state.pass.is_some() {
+                state = work_on_queue(&self.shared, state);
+            }
+        }
         drop(state);
-        if pushed {
+        if pushed || prune {
             self.shared.wake.notify_all();
         }
     }
@@ -1242,25 +1371,18 @@ impl Drop for Loader {
     }
 }
 
-/// `jobs` in order for `camera` (see [`Job`]'s order). Working out the classes of a million jobs takes long enough that a worker
-/// does it with the lock let go of.
+/// `jobs` in order for `camera` (see [`Job`]'s order): a shard of the queue, which a worker does
+/// with the lock let go of.
 fn reordered(mut jobs: Vec<Job>, camera: [f64; 3], bands: Bands, reach: Reach) -> BinaryHeap<Job> {
     let at = reach.from(camera);
-    machine::par_chunks(
-        &mut jobs,
-        SORT_PIECE,
-        machine::bulk_threads(),
-        |_, piece| {
-            for job in piece {
-                let (level, coord) = order_key(job);
-                job.distance = brick_distance(camera, level, coord);
-                job.too_coarse = too_coarse(bands, level, job.distance);
-                // One that nothing wants now keeps the class it had: a worker drops it.
-                job.class = at.class(bands, level, coord).unwrap_or(job.class);
-                job.near = near(bands, job.distance);
-            }
-        },
-    );
+    for job in &mut jobs {
+        let (level, coord) = order_key(job);
+        job.distance = brick_distance(camera, level, coord);
+        job.too_coarse = too_coarse(bands, level, job.distance);
+        // One that nothing wants now keeps the class it had: a worker drops it.
+        job.class = at.class(bands, level, coord).unwrap_or(job.class);
+        job.near = near(bands, job.distance);
+    }
     BinaryHeap::from(jobs)
 }
 
@@ -1279,54 +1401,110 @@ enum Next<'a> {
     Shutdown,
 }
 
-/// Puts the queue in order for the camera, with the lock let go of. The nearest jobs of the old
-/// order stay in `queue` for the other workers meanwhile (#544): a camera that moves all the time
-/// makes the queue stale all the time, and workers that waited for each sort would make nothing.
-fn put_in_order<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
-    state.stale = false;
-    state.reordering = true;
-    state.ordered_for = state.camera;
-    let mut old = std::mem::take(&mut state.queue);
-    let (camera, bands, reach) = (state.camera, state.bands, state.reach);
-    drop(state);
-    let began = Instant::now();
-    let keep = (old.len() / 2).min(shared.workers * RESERVE_PER_WORKER);
-    let reserve: Vec<Job> = std::iter::from_fn(|| old.pop()).take(keep).collect();
-    shared.lock().queue.extend(reserve);
-    shared.wake.notify_all();
-    let mut queue = reordered(old.into_vec(), camera, bands, reach);
-    let mut state = shared.lock();
-    // What is left of the old order, and what was asked for meanwhile, join it.
-    queue.append(&mut state.queue);
-    state.queue = queue;
-    state.reordering = false;
-    state.rest_until =
-        (!shared.stepped).then(|| Instant::now() + began.elapsed() * REST_AFTER_SORT);
-    shared.wake.notify_all();
+/// Starts a pass through the queue: to put it in order for where the camera is now, if `order`,
+/// and to take out the jobs given up on, if that is asked ([`State::prune`]).
+fn start_pass(state: &mut State, order: bool) {
+    let order = order.then(|| {
+        state.stale = false;
+        state.ordered_for = state.camera;
+        (state.camera, state.bands, state.reach)
+    });
+    let cancelled = if state.prune {
+        std::mem::take(&mut state.cancelled)
+    } else {
+        HashSet::new()
+    };
+    state.prune = false;
+    state.queue.mark_stale();
+    state.pass = Some(Pass {
+        order,
+        cancelled: Arc::new(cancelled),
+        out: 0,
+        began: Instant::now(),
+        busy: Duration::ZERO,
+    });
+}
+
+/// One worker's part of the pass in progress: a shard of the queue gone through, with the lock let
+/// go of, and put back. Ends the pass when the last is back.
+fn work_on_queue<'a>(
+    shared: &'a Shared,
+    mut state: MutexGuard<'a, State>,
+) -> MutexGuard<'a, State> {
+    if state.pass.is_none() {
+        return state;
+    }
+    let mut shards = state.queue.take_stale();
+    if !shards.is_empty() {
+        let pass = state.pass.as_mut().expect("there is one");
+        pass.out += 1;
+        let (order, cancelled) = (pass.order, Arc::clone(&pass.cancelled));
+        drop(state);
+        let began = Instant::now();
+        let mut jobs = shards.swap_remove(0).into_vec();
+        for shard in shards {
+            jobs.append(&mut shard.into_vec());
+        }
+        let before = jobs.len();
+        if !cancelled.is_empty() {
+            jobs.retain(|job| !cancelled.contains(&job.ticket));
+        }
+        let dropped = before - jobs.len();
+        let shard = match order {
+            Some((camera, bands, reach)) => reordered(jobs, camera, bands, reach),
+            None => BinaryHeap::from(jobs),
+        };
+        let busy = began.elapsed();
+        state = shared.lock();
+        state.queue.put_back(shard, dropped);
+        let pass = state.pass.as_mut().expect("the pass goes on");
+        pass.out -= 1;
+        pass.busy += busy;
+        // The next job may have been in the shard.
+        shared.wake.notify_all();
+    }
+    let pass = state.pass.as_ref().expect("the pass goes on");
+    if pass.out == 0 && state.queue.stale.is_empty() {
+        if pass.order.is_some() && !shared.stepped {
+            let workers = u32::try_from(shared.workers.max(1)).unwrap_or(u32::MAX);
+            state.rest_until = Some(pass.began + pass.busy * PASS_SHARE / workers);
+        }
+        state.pass = None;
+    }
     state
 }
 
 /// What a worker does when it looks at the queue with `state` locked: the queue is put in order
-/// again if the camera has gone far enough, and else the nearest job is taken, if the frame thread
-/// is not too far behind. This is the whole of a worker's deciding. A thread calls it and waits on
+/// again if the camera has gone far enough, and the nearest job is taken, if the frame thread is
+/// not too far behind. This is the whole of a worker's deciding. A thread calls it and waits on
 /// [`Next::Idle`]; a stepped loader (see [`Loader::step`]) calls it on the calling thread and stops.
+///
+/// While the queue is being put in order a worker does a shard of it and then takes a job, so that
+/// bricks go on being made (#544), and does more of it while it has no job to take. A stepped
+/// loader does all of it before a job, so that it takes its jobs in the same order every time.
 fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
+    // Whether it has done its shard of the pass, so that a job comes next.
+    let mut sorted = false;
     loop {
         if state.shutdown {
             return Next::Shutdown;
         }
-        if state.stale
-            && !state.reordering
-            && state.rest_until.is_none_or(|at| Instant::now() >= at)
-        {
-            state = put_in_order(shared, state);
+        if state.pass.is_none() {
+            let order = state.stale && state.rest_until.is_none_or(|at| Instant::now() >= at);
+            if order || state.prune {
+                start_pass(&mut state, order);
+                // The others help.
+                shared.wake.notify_all();
+            }
+        }
+        if state.pass.is_some() && (!sorted || shared.stepped) {
+            state = work_on_queue(shared, state);
+            sorted = true;
             continue;
         }
         if state.queue.is_empty() && state.guard.is_empty() {
-            // Whatever is left was for jobs that are gone, unless a worker has them to sort.
-            if !state.reordering {
-                state.cancelled.clear();
-            }
+            // Whatever is left was for jobs that are gone.
+            state.cancelled.clear();
         } else if shared.ahead.load(Atomic::Relaxed) < MAX_AHEAD {
             // The Guard has [`GUARD_WORKERS`] while there is other work, and all but one when
             // there is not ([`guard_may_start`]).
@@ -1334,7 +1512,7 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
                 && guard_may_start(
                     shared.workers,
                     shared.guarding.load(Atomic::Relaxed),
-                    state.queue.is_empty() && !state.reordering,
+                    state.queue.is_empty(),
                     state.since_guard,
                 )
             {
@@ -1345,13 +1523,17 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
                 shared.ahead.fetch_add(1, Atomic::AcqRel);
                 return Next::Guard(job);
             }
-            if state.queue.is_empty() {
-                // Only cells of the Guard are left, and the workers it may have are on them.
+            let Some(job) = state.queue.pop() else {
+                // Only cells of the Guard are left, and the workers it may have are on them, or
+                // the rest of the queue is in shards that workers have out.
                 return Next::Idle(state);
-            }
+            };
             state.since_guard += 1;
-            let job = state.queue.pop().expect("it is not empty");
-            if state.cancelled.remove(&job.ticket) {
+            let given_up = state
+                .pass
+                .as_ref()
+                .is_some_and(|pass| pass.cancelled.contains(&job.ticket));
+            if state.cancelled.remove(&job.ticket) || given_up {
                 continue;
             }
             // In flight before ahead, so that no one who sees the job counted in
@@ -1359,6 +1541,11 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
             shared.working.fetch_add(1, Atomic::AcqRel);
             shared.ahead.fetch_add(1, Atomic::AcqRel);
             return Next::Job(job, state.camera, state.bands, state.reach);
+        }
+        // No job to take: there is time for more of the pass.
+        if state.pass.is_some() && !state.queue.stale.is_empty() {
+            sorted = false;
+            continue;
         }
         return Next::Idle(state);
     }
@@ -1489,8 +1676,9 @@ fn work(shared: &Shared, arrivals: &Sender<Sent>) {
                     }
                     Next::Shutdown => return,
                     Next::Idle(idle) => {
-                        // Waiting with jobs queued is waiting for the frame thread to take in.
-                        let held_back = !idle.queue.is_empty();
+                        // Waiting with jobs queued is waiting for the frame thread to take in,
+                        // unless it is for shards that other workers have out.
+                        let held_back = idle.pass.is_none() && !idle.queue.is_empty();
                         let began = Instant::now();
                         state = shared
                             .wake
@@ -1556,13 +1744,14 @@ mod tests {
     #[test]
     fn the_nearest_job_is_taken_first_and_a_new_camera_puts_the_queue_in_order_again() {
         let mut state = State {
-            queue: BinaryHeap::from([job(300.0, 30), job(10.0, 1), job(100.0, 10)]),
+            queue: Queue::default(),
             camera: [0.0; 3],
             bands: Bands::with_d0(64.0),
             reach: Reach::NONE,
             ordered_for: [0.0; 3],
             stale: false,
-            reordering: false,
+            prune: false,
+            pass: None,
             rest_until: None,
             cancelled: HashSet::new(),
             shutdown: false,
@@ -1570,9 +1759,9 @@ mod tests {
             since_guard: 0,
             peak_queue: 0,
         };
-        let order: Vec<i32> = state
-            .queue
-            .clone()
+        let jobs = [job(300.0, 30), job(10.0, 1), job(100.0, 10)];
+        state.queue.extend(jobs.clone());
+        let order: Vec<i32> = BinaryHeap::from(jobs.clone())
             .into_sorted_vec()
             .iter()
             .rev()
@@ -1581,8 +1770,10 @@ mod tests {
         assert_eq!(order, [1, 10, 30]);
         // The camera went to brick 30: it is now the nearest (a level 3 brick is 64 Voxels).
         state.camera = [30.0 * 64.0, 0.0, 0.0];
-        let jobs = std::mem::take(&mut state.queue).into_vec();
-        state.queue = reordered(jobs, state.camera, state.bands, state.reach);
+        let jobs = std::iter::from_fn(|| state.queue.pop()).collect();
+        state
+            .queue
+            .extend(reordered(jobs, state.camera, state.bands, state.reach));
         let nearest = state.queue.pop().unwrap();
         assert_eq!(nearest.key.1.0[0], 30);
         assert!(nearest.near, "the reorder worked out the near bubble");
@@ -1891,20 +2082,160 @@ mod tests {
     }
 
     #[test]
-    fn the_workers_go_on_with_the_old_order_while_the_queue_is_put_in_order_again() {
+    fn the_workers_take_other_jobs_while_a_shard_is_out_to_be_put_in_order() {
         let loader = loader_without_its_threads(8);
         let shared = loader.shared.clone();
-        // A worker has the queue to sort, and left these behind; the camera has moved again.
-        {
+        // Another worker has the only shard out, the camera has moved again, and a job has come.
+        let _out = {
             let mut state = shared.lock();
-            state.reordering = true;
+            start_pass(&mut state, true);
+            state.pass.as_mut().expect("just started").out = 1;
+            let out = state.queue.take_stale();
+            state.queue.extend([Job {
+                ticket: 1000,
+                ..job(5.0, 1000)
+            }]);
             state.stale = true;
-        }
-        assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
-        assert!(
-            shared.lock().reordering,
-            "the sort is still the other worker's"
+            out
+        };
+        let Next::Job(job, ..) = poll(&shared, shared.lock()) else {
+            panic!("the job that came is there to take");
+        };
+        assert_eq!(job.ticket, 1000);
+        // The rest are out: there is nothing to do but wait for them.
+        assert!(matches!(poll(&shared, shared.lock()), Next::Idle(_)));
+        let state = shared.lock();
+        assert!(state.pass.is_some(), "the pass is the other worker's");
+        assert_eq!(state.queue.len(), 8);
+    }
+
+    /// Jobs of different tickets, keys and distances, in no order.
+    fn many_jobs(n: usize) -> Vec<Job> {
+        (0..n)
+            .map(|i| {
+                // 2 654 435 761 is prime, so this visits every distance below n once.
+                let distance = (i as u64 * 2_654_435_761 % n as u64) as f64;
+                Job {
+                    ticket: i as u64,
+                    ..job(distance, i as i32)
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_shards_give_the_jobs_in_the_order_one_heap_would() {
+        let jobs = many_jobs(3 * SHARD + 100);
+        let (first, later) = jobs.split_at(2 * SHARD + 50);
+        let mut queue = Queue::default();
+        let mut heap = BinaryHeap::new();
+        queue.extend(first.iter().cloned());
+        heap.extend(first.iter().cloned());
+        let tickets = |jobs: &[Option<Job>]| -> Vec<u64> {
+            jobs.iter().flatten().map(|j| j.ticket).collect()
+        };
+        let pop = |queue: &mut Queue, n: usize| -> Vec<Option<Job>> {
+            (0..n).map(|_| queue.pop()).collect()
+        };
+        let from_heap = |heap: &mut BinaryHeap<Job>, n: usize| -> Vec<Option<Job>> {
+            (0..n).map(|_| heap.pop()).collect()
+        };
+        assert_eq!(
+            tickets(&pop(&mut queue, 500)),
+            tickets(&from_heap(&mut heap, 500))
         );
+        // Jobs that come between pops, and then a pass that leaves every shard as it was.
+        queue.extend(later.iter().cloned());
+        heap.extend(later.iter().cloned());
+        queue.mark_stale();
+        assert_eq!(
+            tickets(&pop(&mut queue, 500)),
+            tickets(&from_heap(&mut heap, 500))
+        );
+        loop {
+            let shards = queue.take_stale();
+            if shards.is_empty() {
+                break;
+            }
+            let joined: Vec<Job> = shards.into_iter().flat_map(BinaryHeap::into_vec).collect();
+            assert!(joined.len() <= SHARD);
+            queue.put_back(BinaryHeap::from(joined), 0);
+        }
+        assert_eq!(queue.len(), heap.len());
+        let n = heap.len();
+        assert_eq!(
+            tickets(&pop(&mut queue, n)),
+            tickets(&from_heap(&mut heap, n))
+        );
+        assert!(queue.is_empty() && queue.pop().is_none());
+    }
+
+    /// Workers put a queue of several shards in order again and again, and take jobs given up on
+    /// out of it, while they run it: every job that was not given up on is run once.
+    #[test]
+    fn no_job_is_lost_or_run_twice_while_the_queue_is_put_in_order_and_pruned() {
+        let count = 3 * SHARD as i32;
+        let key = |x: i32| (0, BrickCoord([x % 256, 0, x / 256]));
+        let workers = 4;
+        let (shared, sender, arrivals) = Loader::parts(
+            Arc::new(Counting::default()),
+            [0.0; 3],
+            bands(),
+            workers,
+            false,
+        );
+        let mut loader = Loader::with(shared.clone(), arrivals, Vec::new(), bands());
+        loader.request(&BrickStore::new(), (0..count).map(key), [0.0; 3]);
+        loader.sync([0.0; 3], bands());
+        let asked = shared.lock().queue.len();
+        assert_eq!(asked, count as usize);
+        // Given up on before any worker: enough to have them pruned.
+        let given_up: HashSet<Key> = (0..count).step_by(3).map(key).collect();
+        loader.cancel(given_up.iter().copied());
+        loader.sync([0.0; 3], bands());
+        assert!(shared.lock().prune);
+        let mut run: HashMap<Key, u32> = HashMap::new();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let (shared, sender) = (shared.clone(), sender.clone());
+                scope.spawn(move || work(&shared, &sender));
+            }
+            let began = Instant::now();
+            let mut frame = 0.0;
+            loop {
+                // Further than a sixteenth of d0 each frame, to and fro, so that the queue is
+                // stale all the time and no brick is left behind.
+                frame += 1.0;
+                let camera = [8.0 * f64::from(frame as u32 % 2), 0.0, 0.0];
+                loader.sync(camera, bands());
+                for arrival in loader.receive(usize::MAX) {
+                    let key = match arrival {
+                        Arrival::Children { key, .. } | Arrival::Dropped(key) => key,
+                        _ => panic!("no Plant or Guard was asked for"),
+                    };
+                    *run.entry(key).or_default() += 1;
+                }
+                let state = shared.lock();
+                if state.queue.is_empty() && state.pass.is_none() && loader.in_flight() == 0 {
+                    break;
+                }
+                drop(state);
+                assert!(began.elapsed().as_secs() < 120, "the queue does not empty");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            for arrival in loader.receive(usize::MAX) {
+                if let Arrival::Children { key, .. } | Arrival::Dropped(key) = arrival {
+                    *run.entry(key).or_default() += 1;
+                }
+            }
+            shared.lock().shutdown = true;
+            shared.wake.notify_all();
+        });
+        for x in 0..count {
+            let key = key(x);
+            let expected = u32::from(!given_up.contains(&key));
+            assert_eq!(run.get(&key).copied().unwrap_or(0), expected, "{key:?}");
+        }
     }
 
     #[test]
@@ -1929,7 +2260,7 @@ mod tests {
         assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
         let state = shared.lock();
         assert_eq!(state.ordered_for, [8000.0, 0.0, 0.0]);
-        assert!(!state.stale && !state.reordering && state.rest_until.is_some());
+        assert!(!state.stale && state.pass.is_none() && state.rest_until.is_some());
         assert_eq!(state.queue.len(), before - 1, "the sort loses no job");
     }
 
@@ -2179,8 +2510,7 @@ mod tests {
             loader.request(&BrickStore::new(), keys.iter().copied().take(200), [0.0; 3]);
             loader.sync([0.0; 3], bands());
             let shared = loader.shared.clone();
-            let mut expected = shared.lock().queue.clone().into_sorted_vec();
-            expected.reverse();
+            let expected = shared.lock().queue.in_order();
             assert!(!expected.is_empty());
             for (n, job) in expected.iter().enumerate() {
                 shared.guarding.store(n % (workers + 1), Atomic::Relaxed);
@@ -2215,6 +2545,24 @@ mod tests {
         // Beside the queue on 14 workers, four are on cells and the fifth waits.
         assert!(guard_may_start(14, 3, false, 0));
         assert!(!guard_may_start(14, 4, false, 0));
+    }
+
+    impl Queue {
+        fn clear(&mut self) {
+            *self = Self::default();
+        }
+
+        /// The jobs, the next one first.
+        fn in_order(&self) -> Vec<Job> {
+            let mut jobs: Vec<Job> = self
+                .shards
+                .iter()
+                .chain(&self.stale)
+                .flat_map(|shard| shard.iter().cloned())
+                .collect();
+            jobs.sort_unstable_by(|a, b| b.cmp(a));
+            jobs
+        }
     }
 
     /// Solid bricks from any level, counting what it was asked for.
@@ -2833,46 +3181,62 @@ mod tests {
     #[ignore = "a measurement, not a test"]
     fn the_cost_of_a_long_queue() {
         let bands = Bands::standard(1.0);
-        let queue = long_queue(bands);
+        let jobs = long_queue(bands).into_vec();
         println!(
             "{} jobs of {} bytes; load {}",
-            queue.len(),
+            jobs.len(),
             std::mem::size_of::<Job>(),
             load_average()
         );
-        let camera = on_the_planet(1.0);
-        let reach = walking_reach(camera);
+        let source = Arc::new(Counting::default());
+        let (shared, _sender, _arrivals) =
+            Loader::parts(source, on_the_planet(0.0), bands, 1, false);
+        shared.lock().queue.extend(jobs);
         for cores in [1, 4, machine::threads()] {
-            machine::with_cores(cores, || {
-                for _ in 0..3 {
-                    let jobs = queue.clone().into_vec();
-                    let began = Instant::now();
-                    let sorted = reordered(jobs, camera, bands, reach);
-                    println!("{cores} threads: in order in {:.1} ms", ms(began));
-                    std::hint::black_box(sorted);
+            for _ in 0..3 {
+                {
+                    let mut state = shared.lock();
+                    state.camera = on_the_planet(1.0);
+                    state.reach = walking_reach(on_the_planet(1.0));
+                    start_pass(&mut state, true);
                 }
-            });
+                let began = Instant::now();
+                let longest: Vec<f64> = std::thread::scope(|scope| {
+                    let workers: Vec<_> = (0..workers_for(cores))
+                        .map(|_| {
+                            scope.spawn(|| {
+                                let mut longest = 0.0f64;
+                                let mut state = shared.lock();
+                                while state.pass.is_some() && !state.queue.stale.is_empty() {
+                                    let piece = Instant::now();
+                                    state = work_on_queue(&shared, state);
+                                    longest = longest.max(ms(piece));
+                                }
+                                longest
+                            })
+                        })
+                        .collect();
+                    workers
+                        .into_iter()
+                        .map(|w| w.join().expect("a worker"))
+                        .collect()
+                });
+                println!(
+                    "{cores} threads: in order in {:.1} ms, longest piece {:.1} ms",
+                    ms(began),
+                    longest.iter().copied().fold(0.0, f64::max)
+                );
+                assert!(shared.lock().pass.is_none());
+            }
         }
-        // The steps done by one thread, or with the lock held.
-        let mut heap = reordered(queue.clone().into_vec(), camera, bands, reach);
+        // What is done with the lock held.
+        let mut state = shared.lock();
+        println!("{} shards", state.queue.shards.len());
         let began = Instant::now();
-        let jobs = heap.clone().into_vec();
-        println!("copy of the queue {:.1} ms", ms(began));
-        let began = Instant::now();
-        let built = BinaryHeap::from(jobs);
-        println!("BinaryHeap::from, nearly in order, {:.1} ms", ms(began));
-        drop(built);
-        let began = Instant::now();
-        let first: Vec<Job> = std::iter::from_fn(|| heap.pop()).take(14 * 1024).collect();
+        for _ in 0..14 * 1024 {
+            std::hint::black_box(state.queue.pop());
+        }
         println!("popping 14 336 jobs {:.1} ms", ms(began));
-        let mut late = BinaryHeap::from(first);
-        let began = Instant::now();
-        heap.append(&mut late);
-        println!("appending them again {:.1} ms", ms(began));
-        let cancelled: HashSet<u64> = (0..heap.len() as u64).step_by(4).collect();
-        let began = Instant::now();
-        heap.retain(|job| !cancelled.contains(&job.ticket));
-        println!("pruning a quarter of them {:.1} ms", ms(began));
     }
 
     /// Workers that sleep a millisecond for each job, as long as one takes, and a frame thread
@@ -2898,12 +3262,12 @@ mod tests {
         let workers = workers_for(cores);
         let start = on_the_planet(0.0);
         let source = Arc::new(Counting::default());
-        let (shared, _sender, arrivals) = Loader::parts(source, start, bands, workers);
+        let (shared, _sender, arrivals) = Loader::parts(source, start, bands, workers, false);
         let mut loader = Loader::with(shared.clone(), arrivals, Vec::new(), bands);
         loader.set_reach(walking_reach(start));
         {
             let mut state = shared.lock();
-            state.queue = queue;
+            state.queue.extend(queue.into_vec());
             state.reach = walking_reach(start);
         }
         let mut sorts = 0;
