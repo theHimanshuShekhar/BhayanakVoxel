@@ -47,7 +47,7 @@ use machine::{par_chunks, par_pieces};
 use super::*;
 use crate::GENERATOR_VERSION;
 
-const MAGIC: [u8; 8] = *b"BVXWMAP8";
+const MAGIC: [u8; 8] = *b"BVXWMAP9";
 /// The header: magic, version, build, seed, size and radius.
 const KEY_HEADER: usize = 8 + 4 + 8 + 8 + 4 + 4;
 /// The Spawn kept after the texels: a fixed record, covered by the checksum with them.
@@ -143,7 +143,7 @@ pub fn path_in(dir: &Path, seed: u64, radius: i32) -> PathBuf {
 /// the relief). Part of [`build_key`]; the rest of the build is in the tiny
 /// map that it hashes.
 pub fn params_hash() -> u64 {
-    let numbers: [u64; 20] = [
+    let numbers: [u64; 21] = [
         u64::from(CLIMATE_CELL),
         u64::from(PATCH_CELL),
         landform::OCEAN_SHARE.to_bits(),
@@ -170,6 +170,8 @@ pub fn params_hash() -> u64 {
         // that read it (site count, blend band).
         crate::provinces::key(),
         super::ice::key(),
+        // #418: the Glaciers' rules.
+        super::glacier::key(),
     ];
     numbers.into_iter().fold(0xcbf2_9ce4_8422_2325u64, mix)
 }
@@ -377,7 +379,8 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         .metadata()
         .map_err(|e| Miss::Corrupt(format!("has no length: {e}")))?
         .len();
-    if length != (KEY_HEADER + expected + SPAWN_BYTES + 8) as u64 {
+    // After the Spawn: the Glaciers' tiles, as many as there are, and then the checksum.
+    if length < (KEY_HEADER + expected + SPAWN_BYTES + 4 + 8) as u64 {
         return Err(corrupt("is not as long as its map"));
     }
     // Map the whole file once: the texels are decoded from it on access and held nowhere else
@@ -389,13 +392,18 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     let spawn_bytes: [u8; SPAWN_BYTES] = mmap[spawn_at..spawn_at + SPAWN_BYTES]
         .try_into()
         .map_err(|_| corrupt("has no Spawn"))?;
-    let sum_bytes: [u8; 8] = mmap[spawn_at + SPAWN_BYTES..spawn_at + SPAWN_BYTES + 8]
+    let sum_at = mmap.len() - 8;
+    let sum_bytes: [u8; 8] = mmap[sum_at..]
         .try_into()
         .map_err(|_| corrupt("has no checksum"))?;
-    let sum = checksum_on(threads, &mmap[KEY_HEADER..spawn_at + SPAWN_BYTES]);
+    let sum = checksum_on(threads, &mmap[KEY_HEADER..sum_at]);
     if sum != u64::from_le_bytes(sum_bytes) {
         return Err(corrupt("its checksum is wrong"));
     }
+    let Some(glaciers) = super::Glaciers::decode(size, &mmap[spawn_at + SPAWN_BYTES..sum_at])
+    else {
+        return Err(corrupt("has Glaciers that cannot be"));
+    };
     // Every texel must decode: checked as the blocks are made of them, in fixed pieces, in
     // parallel.
     let Some(mut blocks) = super::blocks::Blocks::build(
@@ -440,6 +448,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         size,
         radius,
         relief: Relief::DEFAULT,
+        glaciers,
         stretch: (1.0, 1.0),
         drama: drama::current(),
         river,
@@ -497,9 +506,10 @@ pub fn store_on(threads: usize, dir: &Path, map: &WorldMap) -> io::Result<()> {
         let spawn_bytes = map.spawn().encode();
         out.write_all(&spawn_bytes)?;
         tail.extend_from_slice(&spawn_bytes);
-        if !tail.is_empty() {
-            pieces.push(piece_hash(&tail));
-        }
+        let glaciers = map.glaciers().encode();
+        out.write_all(&glaciers)?;
+        tail.extend_from_slice(&glaciers);
+        pieces.extend(tail.chunks(CHECKSUM_PIECE).map(piece_hash));
         let sum = pieces.into_iter().fold(0x6a09_e667_f3bc_c908, mix);
         out.write_all(&sum.to_le_bytes())?;
         out.flush()?;

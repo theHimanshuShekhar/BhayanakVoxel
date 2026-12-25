@@ -906,6 +906,7 @@ mod tests {
             elevation: 40_000.0,
             rough,
             drainage: 0.0,
+            ice: f64::NEG_INFINITY,
         };
         let (mut seen, mut ratio) = (0, 0.0f64);
         for at in points() {
@@ -1003,6 +1004,7 @@ mod tests {
             elevation,
             rough,
             drainage,
+            ice: f64::NEG_INFINITY,
         };
         let map = map();
         let h = |f: Fields| detail.height(&map, at, radius, f, 1.0, &mut Cache::default());
@@ -1044,6 +1046,7 @@ mod tests {
                         elevation,
                         rough,
                         drainage: 0.0,
+                        ice: f64::NEG_INFINITY,
                     };
                     let (low, high) = Detail::height_bounds_at(fields);
                     assert!(low <= 0.0 && high >= 0.0, "{low} {high}");
@@ -1086,6 +1089,7 @@ mod tests {
                         elevation,
                         rough,
                         drainage: 0.0,
+                        ice: f64::NEG_INFINITY,
                     };
                     let mut cache = Cache::default();
                     let (low, high) =
@@ -1143,6 +1147,7 @@ mod tests {
                         elevation,
                         rough,
                         drainage,
+                        ice: f64::NEG_INFINITY,
                     };
                     let (low, high) = detail.bounds(&map, &corners, size, range);
                     assert!(low <= high);
@@ -1157,6 +1162,7 @@ mod tests {
                                 elevation: mix(elevation),
                                 rough: mix(rough),
                                 drainage: mix(drainage),
+                                ice: f64::NEG_INFINITY,
                             };
                             let h = detail.height(
                                 &map,
@@ -1285,6 +1291,7 @@ mod tests {
             elevation: (elevation, elevation),
             rough: (rough, rough),
             drainage: (drainage, drainage),
+            ice: f64::NEG_INFINITY,
         };
         let (low, high) = detail.bounds(&map, &corners, 1.0, still(10_000.0, 1.0, 0.0));
         assert!(high - low < 30.0 * VOXELS_PER_METRE, "{low} {high}");

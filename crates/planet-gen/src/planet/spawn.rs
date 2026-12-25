@@ -802,7 +802,9 @@ fn least_relief(planet: &Planet, threads: usize) -> Spawn {
         let direction = map.texel_direction(face, i, j);
         let texel = map.texel(face, i, j);
         let height = planet.ground_height(direction);
-        let land = texel.elevation >= SEA_LEVEL && height >= 0.0;
+        // Not on a Glacier (#418).
+        let iced = map.fields_at(direction).ice > height;
+        let land = texel.elevation >= SEA_LEVEL && height >= 0.0 && !iced;
         let point = direction.map(|c| c * (planet.shape.sea + height));
         let relief = if land {
             let (low, high) = planet.heights_near(point, SPAWN_REACH);

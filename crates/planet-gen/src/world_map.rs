@@ -52,6 +52,7 @@ pub mod climate;
 pub mod climate_grid;
 pub mod drama;
 mod erosion;
+mod glacier;
 mod grid;
 mod ice;
 mod landform;
@@ -68,6 +69,7 @@ pub use crate::planet::spawn::{Spawn, SpawnStep, View};
 pub use climate_grid::{ClimateCell, ClimateGrid, ClimateGridPlan};
 pub use drama::Strength;
 pub use erosion::{Change, ErosionMode, StreamParts};
+pub use glacier::{GlacierReport, Glaciers};
 pub use ice::FjordReport;
 pub use province_map::{PROVINCE_BLEND_KM, PlateSetting, ProvinceSample, ProvinceSite, Provinces};
 pub use routing::{NO_LAKE, NO_RECEIVER};
@@ -357,6 +359,9 @@ pub struct Fields {
     pub rough: f64,
     /// [`Texel::drainage`], in `[0, 1]`.
     pub drainage: f64,
+    /// The top of a Glacier's ice over the sea, in Voxels (as `elevation`): negative infinity
+    /// where there is none. The ice is what lies between the ground and it ([`Glaciers`]).
+    pub ice: f64,
 }
 
 /// What the ridged detail layer reads of the ground at a place (#295): see [`WorldMap::grain_at`].
@@ -375,6 +380,8 @@ pub struct FieldRange {
     pub elevation: (f64, f64),
     pub rough: (f64, f64),
     pub drainage: (f64, f64),
+    /// The highest [`Fields::ice`] may be over the box: negative infinity with no Glacier there.
+    pub ice: f64,
 }
 
 impl Texel {
@@ -643,6 +650,7 @@ impl ElevationCell {
                 elevation,
                 rough,
                 drainage,
+                ice: map.ice_in_cell(face, i, j, fx, fy),
             },
             Blend::new(corners, fx, fy),
         ))
@@ -685,6 +693,8 @@ pub struct BuildTimes {
     pub ice_cirques: u64,
     /// The fjords it cut.
     pub fjords: Vec<FjordReport>,
+    /// The Glaciers it laid.
+    pub glaciers: GlacierReport,
     /// Thermal erosion, the slope limit that follows it.
     pub erode: Duration,
     /// The lakes: the basin graph and the fill (#291).
@@ -968,6 +978,8 @@ pub struct WorldMap {
     spawn: Spawn,
     /// The Provinces the land was shaped under (#417): their sites and blended fields, not
     /// stored in the cache file (a pure function of the seed and radius, rebuilt on load).
+    /// The Glaciers' ice, beside the texels (they have no room for it).
+    glaciers: Glaciers,
     provinces: Provinces,
 }
 
@@ -1285,6 +1297,7 @@ impl WorldMap {
         let mut routed = routing::route(&eroded, size, &weights, threads);
         drop(weights);
         ice::dry_slivers(&mut eroded, &mut routed.lake, &carved.mask, size, threads);
+        let glaciated = glacier::carved_cells(&carved.mask, size, threads);
         drop(carved);
         lap();
         // The Climate runs once, on the land that is left (#293): the winds' moisture on a grid
@@ -1350,6 +1363,15 @@ impl WorldMap {
         let climate_grid_took = lap();
         report("Running the rivers", 0.96);
         drop(wind);
+        let (glaciers, glacier_report) = glacier::build(&glacier::Land {
+            texel: &|i| texels[i],
+            carved: &glaciated,
+            size,
+            radius: f64::from(radius) / VOXELS_PER_METRE,
+            band_scale: scaling_now.climate,
+            threads,
+        });
+        drop(glaciated);
         let (river, wet) = derived_water(size, radius, &|i| texels[i], threads);
         let mut blocks = blocks::Blocks::build(size, &|i| Some(texels[i]), threads)
             .expect("every texel of a fresh map is one");
@@ -1362,6 +1384,7 @@ impl WorldMap {
             relief: Relief::DEFAULT,
             stretch: (1.0, 1.0),
             drama: strength,
+            glaciers,
             river,
             blocks: OnceLock::from(blocks),
             wet,
@@ -1385,6 +1408,7 @@ impl WorldMap {
             ice_carved,
             ice_cirques,
             fjords,
+            glaciers: glacier_report,
             erode: erode_took,
             lakes: routed.lakes,
             drainage: routed.drainage_took,
@@ -2009,7 +2033,32 @@ impl WorldMap {
             elevation,
             rough,
             drainage,
+            ice: self.ice_in_cell(face, i, j, fx, fy),
         }
+    }
+
+    /// [`Fields::ice`] at `(fx, fy)` in the cell `(i, j)` of `face`.
+    #[inline]
+    fn ice_in_cell(&self, face: usize, i: i32, j: i32, fx: f64, fy: f64) -> f64 {
+        self.glaciers
+            .sample(face, i, j, fx, fy)
+            .map_or(f64::NEG_INFINITY, |units| self.ice_height(units))
+    }
+
+    /// A height of ice in the map's units as Voxels over the sea, stretched with the Relief.
+    fn ice_height(&self, units: f64) -> f64 {
+        let voxels = units * VOXELS_PER_UNIT;
+        voxels
+            * if voxels >= 0.0 {
+                self.stretch.0
+            } else {
+                self.stretch.1
+            }
+    }
+
+    /// The Glaciers' ice.
+    pub fn glaciers(&self) -> &Glaciers {
+        &self.glaciers
     }
 
     /// A texel's nominal width in Voxels: a quarter of a great circle over a face's texels, as the
@@ -2120,7 +2169,9 @@ impl WorldMap {
         let (x, y) = (x - 0.5, y - 0.5);
         let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
         let (fx, fy) = (x - f64::from(i), y - f64::from(j));
-        Self::blended(self.cell_corners(face, i, j), fx, fy)
+        let (mut fields, blend) = Self::blended(self.cell_corners(face, i, j), fx, fy);
+        fields.ice = self.ice_in_cell(face, i, j, fx, fy);
+        (fields, blend)
     }
 
     /// The four corners of the cell `(i, j)` of `face`: at `(i, j)`, `(i + 1, j)`, `(i, j + 1)`
@@ -2167,6 +2218,7 @@ impl WorldMap {
                 elevation,
                 rough,
                 drainage,
+                ice: f64::NEG_INFINITY,
             },
             Blend::new(corners, fx, fy),
         )
@@ -2465,6 +2517,11 @@ impl WorldMap {
             elevation: (-f64::from(self.relief.trench), f64::from(self.relief.peak)),
             rough: (0.0, 1.0),
             drainage: (0.0, 1.0),
+            ice: if self.glaciers.is_empty() {
+                f64::NEG_INFINITY
+            } else {
+                f64::from(self.relief.peak)
+            },
         };
         let Some((unit_low, unit_high)) = warp::direction_box(directions) else {
             return full;
@@ -2533,6 +2590,10 @@ impl WorldMap {
             elevation: (low[0], high[0]),
             rough: (low[1], high[1]),
             drainage: (low[2], high[2]),
+            ice: self
+                .glaciers
+                .highest(face, (i0, i1), (j0, j1))
+                .map_or(f64::NEG_INFINITY, |top| self.ice_height(f64::from(top))),
         }
     }
 
@@ -2545,6 +2606,7 @@ impl WorldMap {
             elevation: (-f64::from(self.relief.trench), f64::from(self.relief.peak)),
             rough: (0.0, 1.0),
             drainage: (0.0, 1.0),
+            ice: f64::NEG_INFINITY,
         };
         let mut places = directions.iter().map(|&d| position(self.size, d));
         let (face, x, y) = places.next().expect("directions must not be empty");
@@ -2604,6 +2666,7 @@ impl WorldMap {
             elevation: (low[0], high[0]),
             rough: (low[1], high[1]),
             drainage: (low[2], high[2]),
+            ice: f64::NEG_INFINITY,
         }
     }
 
@@ -2730,7 +2793,10 @@ impl WorldMap {
                 l1,
             ]
         });
-        for byte in self.size.to_le_bytes().into_iter().chain(texels) {
+        // The Glaciers' ice (#418), where there is any.
+        let ice = (!self.glaciers.is_empty()).then(|| self.glaciers.content_hash().to_le_bytes());
+        let bytes = self.size.to_le_bytes().into_iter().chain(texels);
+        for byte in bytes.chain(ice.into_iter().flatten()) {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
         }
         hash
@@ -3805,6 +3871,14 @@ mod tests {
 
         let (after, times) = WorldMap::with_threads(SEED, size, radius, all);
         assert!(times.ice_carved > 0);
+        // Today's Glaciers on the carved land (#418, slice 3a): some, the same at any threads.
+        assert!(times.glaciers.count > 0, "{:?}", times.glaciers);
+        println!("{:?}, {} bytes", times.glaciers, after.glaciers().bytes());
+        for threads in [1, 4] {
+            let (other, told) = WorldMap::with_threads(SEED, size, radius, threads);
+            assert_eq!(told.glaciers, times.glaciers, "{threads} threads");
+            assert_eq!(other.glaciers(), after.glaciers(), "{threads} threads");
+        }
         let without = check_the_routing(&before);
         let with = check_the_routing(&after);
         println!("lakes and lake texels: {without:?} without the ice, {with:?} with it");

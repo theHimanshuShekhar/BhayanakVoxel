@@ -71,13 +71,14 @@ fn add_mask(masks: &mut Vec<(Material, VoxelMask)>, at: usize, material: Materia
 }
 
 pub use crate::SOIL;
-use crate::biomes::{self, BiomeId};
+use crate::biomes::{self, BiomeId, SNOW_DEPTH};
 use crate::caves::{self, Caves, Tube};
 use crate::cost::ExtraCost;
 use crate::detail::{self, Detail};
 use crate::formation::{self, Carver, Effect, Formations, Kind};
 use crate::rivers::{self, Near};
 use crate::strata::{self, Strata};
+use crate::world_map::climate::LAPSE_RATE;
 use crate::world_map::{
     Blend, ElevationCell, FieldRange, Fields, GroundSet, Relief, SEA_LEVEL, WORLD_RADIUS, WorldMap,
     voxels,
@@ -124,6 +125,8 @@ pub const OBSIDIAN: Material = Material(12);
 pub const DEEP_ROCK: Material = Material(13);
 pub const SNOW: Material = Material(14);
 pub const ICE: Material = Material(15);
+/// The ice of a Glacier (#418): packed ice, which is not seen through.
+pub const GLACIER_ICE: Material = Material(65);
 /// The one Material of the terrain that gives off light.
 pub const MOLTEN_CORE: Material = Material(16);
 pub const WATER: Material = brick_store::WATER_MATERIAL;
@@ -375,6 +378,25 @@ struct GroundBounds {
     /// The added Formation shapes that can cover the brick's Voxels, none for nearly every brick
     /// (see [`Planet::adds_near`]).
     adds: Vec<Arc<dyn formation::Shape>>,
+}
+
+/// Whether a Glacier whose top is `ice` covers the column whose ground is `height` and whose
+/// river or lake, if any, stands at `water`, all in Voxels above the sea: the top is over all of
+/// them, and over the sea where the ground is under it.
+pub(crate) fn glacier_covers(ice: f64, height: f64, water: f64) -> bool {
+    ice > height && ice > water && (height >= 0.0 || ice > 0.0)
+}
+
+/// A Glacier's Material `below` Voxels under its top, where it is `thick` Voxels over the ground
+/// whose yearly temperature is `temperature` °C: snow on top where the top is above the snowline,
+/// else ice.
+fn glacier_material(below: f64, thick: f64, temperature: f64) -> Material {
+    let top = temperature - LAPSE_RATE * thick / VOXELS_PER_METRE / 1000.0;
+    if below < f64::from(SNOW_DEPTH) && top < 0.0 {
+        SNOW
+    } else {
+        GLACIER_ICE
+    }
 }
 
 impl GroundBounds {
@@ -858,7 +880,8 @@ impl Planet {
         near: Option<&Near>,
     ) -> (f64, f64) {
         let b = self.ground_range_water(corners, size, near);
-        (b.low, b.high)
+        // A Glacier's ice is ground to whatever asks how high the ground can be.
+        (b.low, b.high.max(b.ice))
     }
 
     /// [`Planet::ground_range_near`], and the highest the water of a river or lake can be over
@@ -904,8 +927,12 @@ impl Planet {
         // The channels damp the detail and the step together.
         let detail = (below + stepped.down, above + stepped.up);
         match near.map(|near| near.bounds(corners, fields.elevation, detail)) {
-            Some(b) if b.reached => b,
+            Some(b) if b.reached => rivers::Bounds {
+                ice: fields.ice,
+                ..b
+            },
             _ => rivers::Bounds {
+                ice: fields.ice,
                 reached: false,
                 low: stepped.low,
                 high: stepped.high,
@@ -1102,6 +1129,19 @@ impl Planet {
         } else {
             None
         };
+        // A Glacier's ice (#418) stands on the ground up to its top, over whatever water would be
+        // there: no water is on it, in it or under it.
+        if depth <= 0.0
+            && added.is_none()
+            && glacier_covers(fields.ice, height, relief.water)
+            && radius <= sea + fields.ice
+        {
+            return Some(glacier_material(
+                sea + fields.ice - radius,
+                fields.ice - height,
+                blend.temperature,
+            ));
+        }
         if depth <= 0.0 && radius >= sea && added.is_none() {
             // Above the ground and the sea: air, or the water that a river or lake holds above
             // the ground, up to its surface.
@@ -1288,6 +1328,7 @@ impl Planet {
             low,
             high,
             water: river_water,
+            ice,
             ..
         } = self.brick_range_water(&corners, samples.size, river.as_deref());
         // The brick's Voxels are between these many Voxels below the ground.
@@ -1309,7 +1350,7 @@ impl Planet {
             // All above the ground: sky, or sea if it is below sea level, or the water of a river
             // or lake that is near; unless an added Formation is.
             if adds.is_empty() {
-                if (low >= 0.0 || near >= sea) && near > sea + river_water + SLACK {
+                if (low >= 0.0 || near >= sea) && near > sea + river_water.max(ice) + SLACK {
                     return Brick::AIR;
                 }
                 // All water, unless it reaches the ice on a polar sea. A coarse brick near the
@@ -1318,6 +1359,7 @@ impl Planet {
                 // the rule is unchanged.
                 let margin = samples.size - 1.0;
                 if far < sea
+                    && ice == f64::NEG_INFINITY
                     && (far + margin < sea - ICE_THICKNESS
                         || self
                             .map
@@ -1596,6 +1638,7 @@ impl Planet {
             low,
             high,
             water,
+            ice,
             ..
         } = self.brick_range_water(&corners, samples.size, near);
         let layers = (low >= 0.0 || high < 0.0)
@@ -1612,7 +1655,7 @@ impl Planet {
         GroundBounds {
             low,
             high,
-            water,
+            water: water.max(ice),
             cell: self.map.elevation_cell_sized(&corners, samples.size),
             layers,
             adds,
@@ -1729,6 +1772,8 @@ impl Planet {
         let sea = self.shape.sea;
         let ground =
             sea + fields.elevation + self.relief_at(point, radius, fields, size, cache).offset;
+        // A Glacier's top is the ground where it is over it.
+        let ground = ground.max(sea + fields.ice);
         let below_ground = ground > radius;
         if !below_ground && (!sea_ice || radius >= sea) {
             return None;
@@ -2170,7 +2215,7 @@ impl Planet {
         let bounds = self.ground_range_water(corners, 1.0, river.as_ref());
         // A lake's or a river's surface can sit above the ground under it, so the highest
         // surface under the box is the higher of the ground and the water.
-        let highest = bounds.high.max(bounds.water);
+        let highest = bounds.high.max(bounds.water).max(bounds.ice);
         near >= self.shape.sea + highest + reach + SLACK
     }
 

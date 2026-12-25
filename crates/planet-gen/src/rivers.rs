@@ -381,6 +381,9 @@ pub(crate) struct Bounds {
     /// has the upper pool's surface and the lower one's, and the bed under the lower one is within
     /// the reach of that one (`Planet::water_surface_in_reach`).
     pub water_low: f64,
+    /// The highest the top of a Glacier's ice can be there (#418), negative infinity if there is
+    /// none: what the map says, filled in by `Planet`, not by the channels.
+    pub ice: f64,
 }
 
 /// What the rivers and lakes do at a point.
@@ -906,6 +909,7 @@ impl Near {
         if !reached {
             return Bounds {
                 reached,
+                ice: f64::NEG_INFINITY,
                 low: (elev_lo + detail_lo) * VPM,
                 high: (elev_hi + detail_hi) * VPM,
                 water,
@@ -943,6 +947,7 @@ impl Near {
         }
         Bounds {
             reached,
+            ice: f64::NEG_INFINITY,
             low: (base_lo + pull).min(core_floor) * VPM,
             high: high * VPM,
             water,

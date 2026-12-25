@@ -157,7 +157,8 @@ impl Planet {
     ) -> Option<Spot> {
         let (relief, steepening) = self.relief_and_steepening(up, 1.0, fields, 1.0, cache);
         let height = fields.elevation + relief.offset;
-        if height < LAND_MIN || relief.water > height {
+        // No Plant on a Glacier (#418).
+        if height < LAND_MIN || relief.water > height || fields.ice > height {
             return None;
         }
         let radius = self.shape.sea + height;

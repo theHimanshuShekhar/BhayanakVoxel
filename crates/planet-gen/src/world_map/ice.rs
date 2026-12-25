@@ -412,7 +412,7 @@ fn highest_near(least: &[i32], grid: Grid, passes: usize, threads: usize) -> Vec
 /// The ice that passes through each texel, in [`UNIT`]ths of an average texel of full
 /// accumulation: summed down the river trees from their leaves. `melting(t, arriving)` is the
 /// texel's own share of it.
-fn flux(
+pub(super) fn flux(
     surface: &[i32],
     receiver: &[u32],
     grid: Grid,

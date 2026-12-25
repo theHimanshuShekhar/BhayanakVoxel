@@ -7,7 +7,10 @@
 //! first seed's longest fjord from its mouth and from its rim, a hanging valley's fall, the river
 //! bed below a big fall, and sections along and across the fjord.
 //!
-//! `cargo run --release -p planet-gen --example ice_view -- OUT_DIR [--size N] [--ground]
+//! With `--glaciers`, each seed gets instead the pictures of its Glaciers (slice 3a): a map of the
+//! ice on the six faces, a tongue, one from above, a cirque, an end at water and two sections.
+//!
+//! `cargo run --release -p planet-gen --example ice_view -- OUT_DIR [--size N] [--ground] [--glaciers]
 //! [--cirque FACE,I,J] [--valley FACE,I,J] SEED...` (the places replace the picked ones).
 
 // The view's colours, camera and text are a picture, not generator output.
@@ -25,7 +28,9 @@ use brick_store::{VOXELS_PER_METRE, VoxelCoord, WATER_MATERIAL};
 use planet_gen::planet::{PictureGround, Planet, tangents};
 use planet_gen::provinces::ProvinceKind;
 use planet_gen::world_map::routing::{NO_LAKE, NO_RECEIVER};
-use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, FjordReport, Texel, WorldMap, scaling};
+use planet_gen::world_map::{
+    ELEVATION_UNITS_PER_METRE, FjordReport, GlacierReport, Texel, WorldMap, scaling,
+};
 
 const RADIUS_KM: u32 = 100;
 /// The side of the map windows, in metres.
@@ -139,6 +144,7 @@ struct Built {
     map: WorldMap,
     texels: Vec<Texel>,
     fjords: Vec<FjordReport>,
+    glaciers: GlacierReport,
 }
 
 fn all_texels(map: &WorldMap) -> Vec<Texel> {
@@ -182,6 +188,7 @@ fn build(seed: u64, size: u32, ice: bool) -> Built {
         map,
         texels,
         fjords,
+        glaciers: times.glaciers,
     }
 }
 
@@ -454,7 +461,15 @@ struct Patch {
     half: f64,
     ground: Vec<f64>,
     water: Vec<f64>,
+    /// The top of a Glacier's ice, far under the ground where there is none.
+    ice: Vec<f64>,
 }
+
+/// Where a patch has no ice.
+const NO_ICE: f64 = -1.0e6;
+
+/// The colour of a Glacier's top in these pictures: one blue, to tell it from snow on rock.
+const ICE_BLUE: V3 = [0.55, 0.76, 0.93];
 
 impl Patch {
     /// The patch `half` metres each way from the frame's middle. With `rivers`, the water is read
@@ -516,10 +531,20 @@ impl Patch {
             }
             if wet { lake.max(top - 0.25) } else { lake }
         });
+        let mut ice = vec![NO_ICE; GRID * GRID];
+        machine::par_fill(&mut ice, 4 * GRID, machine::threads(), |k| {
+            let top = map.fields_at(direction(k)).ice / VOXELS_PER_METRE;
+            if top > ground[k] && top > water[k].max(if ground[k] < 0.0 { 0.0 } else { NO_ICE }) {
+                top
+            } else {
+                NO_ICE
+            }
+        });
         Patch {
             half,
             ground,
             water,
+            ice,
         }
     }
 
@@ -538,6 +563,23 @@ impl Patch {
     fn surface(&self, x: f64, z: f64) -> f64 {
         self.read(&self.ground, x, z)
             .max(self.read(&self.water, x, z))
+            .max(self.read(&self.ice, x, z))
+    }
+
+    /// The shading of the ice at `(x, z)`, where it is what is on top there.
+    fn iced(&self, x: f64, z: f64, e: f64) -> Option<[u8; 3]> {
+        let top = self.read(&self.ice, x, z);
+        if top <= self.read(&self.ground, x, z) || top <= self.read(&self.water, x, z) {
+            return None;
+        }
+        // The slope of the top, with the ground standing in where there is no ice beside.
+        let at = |x: f64, z: f64| {
+            self.read(&self.ice, x, z)
+                .max(self.read(&self.ground, x, z))
+        };
+        let dx = (at(x + e, z) - at(x - e, z)) / (2.0 * e);
+        let dz = (at(x, z + e) - at(x, z - e)) / (2.0 * e);
+        Some(lit(ICE_BLUE, norm([-dx, 1.0, -dz])))
     }
 
     fn view(&self, eye: V3, target: V3) -> Vec<[u8; 3]> {
@@ -591,7 +633,9 @@ impl Patch {
                             let (x, z) = (p[0], p[2]);
                             let ground = self.read(&self.ground, x, z);
                             let e = slope_step;
-                            let shaded = if self.read(&self.water, x, z) > ground + 0.05 {
+                            let shaded = if let Some(ice) = self.iced(x, z, e) {
+                                ice
+                            } else if self.read(&self.water, x, z) > ground + 0.05 {
                                 lit(WATER, [0.0, 1.0, 0.0])
                             } else {
                                 let g = &self.ground;
@@ -622,7 +666,9 @@ impl Patch {
             let x = -self.half + ((k % side) as f64 + 0.5) * step;
             let z = self.half - ((k / side) as f64 + 0.5) * step;
             let ground = self.read(&self.ground, x, z);
-            *slot = if self.read(&self.water, x, z) > ground + 0.05 {
+            *slot = if let Some(ice) = self.iced(x, z, step) {
+                ice
+            } else if self.read(&self.water, x, z) > ground + 0.05 {
                 lit(WATER, [0.0, 1.0, 0.0])
             } else {
                 let g = &self.ground;
@@ -1537,11 +1583,372 @@ fn ground_views(
     }
 }
 
+/// The Glaciers as the pictures find them: the texels whose ice is over their ground, in
+/// connected pieces, the largest first.
+fn ice_pieces(built: &Built, flat: Flat) -> Vec<Vec<usize>> {
+    let mut ice: Vec<usize> = built
+        .map
+        .glaciers()
+        .texels()
+        .map(|(face, i, j, top)| (flat.index(face, i, j), top))
+        .filter(|&(k, top)| top > built.texels[k].elevation)
+        .map(|(k, _)| k)
+        .collect();
+    ice.sort_unstable();
+    let mut seen = vec![false; ice.len()];
+    let mut pieces = Vec::new();
+    for first in 0..ice.len() {
+        if std::mem::replace(&mut seen[first], true) {
+            continue;
+        }
+        let mut piece = vec![ice[first]];
+        let mut next = 0;
+        while next < piece.len() {
+            let (face, i, j) = flat.split(piece[next]);
+            next += 1;
+            for slot in 0..8 {
+                let Some((f, a, b)) = built.map.neighbour8(face, i, j, slot) else {
+                    continue;
+                };
+                if let Ok(at) = ice.binary_search(&flat.index(f, a, b))
+                    && !std::mem::replace(&mut seen[at], true)
+                {
+                    piece.push(ice[at]);
+                }
+            }
+        }
+        pieces.push(piece);
+    }
+    pieces.sort_by_key(|p| (std::cmp::Reverse(p.len()), p[0]));
+    pieces
+}
+
+/// The sea or a lake.
+fn wet(texel: Texel) -> bool {
+    texel.lake != NO_LAKE || texel.elevation < 0
+}
+
+/// The map of the ice: the six faces, the ice in magenta.
+fn ice_map(built: &Built, path: &Path) {
+    const FACE: usize = 520;
+    let flat = Flat {
+        size: built.map.size() as usize,
+    };
+    let block = built.map.size() as f64 / FACE as f64;
+    let texel_m = texel_metres(&built.map);
+    let mut iced = vec![false; 6 * FACE * FACE];
+    for (face, i, j, top) in built.map.glaciers().texels() {
+        if top > built.texels[flat.index(face, i, j)].elevation {
+            let at = |v: u32| ((f64::from(v) / block) as usize).min(FACE - 1);
+            iced[(face * FACE + at(j)) * FACE + at(i)] = true;
+        }
+    }
+    let mut pixels = vec![[0u8; 3]; 6 * FACE * FACE];
+    machine::par_fill(&mut pixels, 4 * FACE, machine::threads(), |k| {
+        if iced[k] {
+            return [235, 40, 190];
+        }
+        let (face, px, py) = (k / (FACE * FACE), k % FACE, (k / FACE) % FACE);
+        let at = |x: usize, y: usize| {
+            let v = |p: usize| (((p as f64 + 0.5) * block) as u32).min(built.map.size() - 1);
+            built.texels[flat.index(face, v(x), v(y))]
+        };
+        let texel = at(px, py);
+        if wet(texel) {
+            return lit(WATER, [0.0, 1.0, 0.0]);
+        }
+        let h = |x, y| metres(at(x, y).elevation);
+        let run = 2.0 * block * texel_m;
+        let dx = (h((px + 1).min(FACE - 1), py) - h(px.saturating_sub(1), py)) / run;
+        let dy = (h(px, (py + 1).min(FACE - 1)) - h(px, py.saturating_sub(1))) / run;
+        lit(
+            ground_color(h(px, py), (dx * dx + dy * dy).sqrt()),
+            norm([-dx, 1.0, -dy]),
+        )
+    });
+    let panels: Vec<Vec<[u8; 3]>> = pixels.chunks(FACE * FACE).map(<[_]>::to_vec).collect();
+    write_panels(path, &panels, FACE, FACE, &[""; 6]);
+}
+
+/// The pictures of one seed's Glaciers: a map, a tongue from down its valley, one from above, a
+/// cirque, an end at water, and sections along and across.
+fn glacier_views(out: &Path, seed: u64, built: Built) {
+    let flat = Flat {
+        size: built.map.size() as usize,
+    };
+    ice_map(&built, &out.join(format!("ice-map-{seed:x}.png")));
+    let pieces = ice_pieces(&built, flat);
+    if pieces.is_empty() {
+        println!("seed {seed:#x}: no ice");
+        return;
+    }
+    let texel_m = texel_metres(&built.map);
+    let ground = |k: usize| metres(built.texels[k].elevation);
+    let direction = |k: usize| {
+        let (face, i, j) = flat.split(k);
+        built.map.texel_direction(face, i, j)
+    };
+    let low = |p: &[usize]| {
+        *p.iter()
+            .min_by_key(|&&k| built.texels[k].elevation)
+            .unwrap()
+    };
+    let high = |p: &[usize]| {
+        *p.iter()
+            .max_by_key(|&&k| built.texels[k].elevation)
+            .unwrap()
+    };
+    let wet_cells = |p: &[usize]| -> Vec<usize> {
+        p.iter()
+            .copied()
+            .filter(|&k| wet(built.texels[k]))
+            .collect()
+    };
+    let big = pieces
+        .iter()
+        .find(|p| wet_cells(p).is_empty())
+        .unwrap_or(&pieces[0]);
+    // A small piece under the highest wall.
+    let wall = |p: &[usize]| {
+        let head = high(p);
+        let (face, i, j) = flat.split(head);
+        let reach = (400.0 / texel_m) as i64;
+        let most = built.map.size() as i64 - 1;
+        let mut top = ground(head);
+        for dj in -reach..=reach {
+            for di in -reach..=reach {
+                let a = (i64::from(i) + di).clamp(0, most) as u32;
+                let b = (i64::from(j) + dj).clamp(0, most) as u32;
+                top = top.max(ground(flat.index(face, a, b)));
+            }
+        }
+        top - ground(head)
+    };
+    let cell_km2 = texel_m * texel_m / 1e6;
+    let cirque = pieces
+        .iter()
+        .filter(|p| (0.05..0.5).contains(&(p.len() as f64 * cell_km2)) && wet_cells(p).is_empty())
+        .max_by(|a, b| wall(a).total_cmp(&wall(b)));
+    let water = pieces.iter().find(|p| wet_cells(p).len() > 8);
+
+    // The frames to draw, before the Planet takes the map.
+    let map = &built.map;
+    let centre = |f: (V3, V3, V3), cells: &[usize]| -> [f64; 2] {
+        let mut sum = [0.0; 2];
+        for &k in cells {
+            let p = local(map, f, direction(k));
+            sum = [sum[0] + p[0], sum[1] + p[1]];
+        }
+        sum.map(|s| s / cells.len().max(1) as f64)
+    };
+    let unit = |v: [f64; 2]| {
+        let l = (v[0] * v[0] + v[1] * v[1]).sqrt().max(1e-9);
+        [v[0] / l, v[1] / l]
+    };
+    let near = |cells: &[usize], of: usize, metres_near: f64| -> Vec<usize> {
+        let f = frame(direction(of));
+        cells
+            .iter()
+            .copied()
+            .filter(|&k| {
+                let p = local(map, f, direction(k));
+                p[0].hypot(p[1]) < metres_near
+            })
+            .collect()
+    };
+    let describe = |name: &str, piece: &[usize]| {
+        let (lo, hi) = (low(piece), high(piece));
+        println!(
+            "seed {seed:#x} {name}: {} texels ({:.2} km²), tongue at face/i/j {:?} {:.0} m, head \
+             {:?} {:.0} m, {} texels over water",
+            piece.len(),
+            piece.len() as f64 * cell_km2,
+            flat.split(lo),
+            ground(lo),
+            flat.split(hi),
+            ground(hi),
+            wet_cells(piece).len()
+        );
+    };
+    // Each view: its name, its frame, its half width, eye and target in the frame's metres, and
+    // the eye's and target's height above what is there.
+    let mut views: Vec<(&str, (V3, V3, V3), f64, [f64; 2], [f64; 2], f64, f64)> = Vec::new();
+    {
+        describe("tongue", big);
+        let tongue = low(big);
+        let f = frame(direction(tongue));
+        let at = local(map, f, direction(tongue));
+        let up = centre(f, &near(big, tongue, 1200.0));
+        let way = unit([up[0] - at[0], up[1] - at[1]]);
+        let step = |d: f64| [at[0] + way[0] * d, at[1] + way[1] * d];
+        views.push(("tongue", f, 1600.0, step(-700.0), step(350.0), 180.0, 0.0));
+    }
+    let above = {
+        let f = frame(direction(big[big.len() / 2]));
+        let middle = centre(f, big);
+        let f = frame(norm(std::array::from_fn(|a| {
+            let radius = f64::from(map.radius()) / VOXELS_PER_METRE;
+            f.0[a] + f.1[a] * middle[0] / radius + f.2[a] * middle[1] / radius
+        })));
+        let extent = big
+            .iter()
+            .map(|&k| {
+                let p = local(map, f, direction(k));
+                p[0].abs().max(p[1].abs())
+            })
+            .fold(0.0, f64::max);
+        (f, (extent + 300.0).clamp(1200.0, 4000.0))
+    };
+    if let Some(piece) = cirque {
+        describe("cirque", piece);
+        let head = high(piece);
+        let f = frame(direction(head));
+        let at = local(map, f, direction(head));
+        let to = centre(f, piece);
+        let way = unit([to[0] - at[0], to[1] - at[1]]);
+        let step = |d: f64| [to[0] + way[0] * d, to[1] + way[1] * d];
+        views.push(("cirque", f, 1200.0, step(550.0), step(-100.0), 220.0, 0.0));
+    } else {
+        println!("seed {seed:#x}: no cirque of ice");
+    }
+    if let Some(piece) = water {
+        describe("water", piece);
+        let cells = wet_cells(piece);
+        let middle = cells[cells.len() / 2];
+        let f = frame(direction(middle));
+        let cliff = centre(f, &near(&cells, middle, 300.0));
+        // Out over the water: toward the water near by with no ice.
+        let (face, i, j) = flat.split(middle);
+        let reach = (500.0 / texel_m) as i64;
+        let most = map.size() as i64 - 1;
+        let mut open = Vec::new();
+        for dj in -reach..=reach {
+            for di in -reach..=reach {
+                let a = (i64::from(i) + di).clamp(0, most) as u32;
+                let b = (i64::from(j) + dj).clamp(0, most) as u32;
+                let k = flat.index(face, a, b);
+                if wet(built.texels[k]) && piece.binary_search(&k).is_err() && !piece.contains(&k) {
+                    open.push(k);
+                }
+            }
+        }
+        let out_at = centre(f, &open);
+        let way = unit([out_at[0] - cliff[0], out_at[1] - cliff[1]]);
+        let step = |d: f64| [cliff[0] + way[0] * d, cliff[1] + way[1] * d];
+        views.push(("water", f, 1200.0, step(450.0), step(-50.0), 90.0, 10.0));
+    } else {
+        println!("seed {seed:#x}: no Glacier ends at water");
+    }
+    // The line down the largest Glacier: from its head along the routing, past its end.
+    let mut line = vec![high(big)];
+    let mut past = 0;
+    while past < 20 && line.len() < 4000 {
+        let Some(next) = downstream(&built, flat, *line.last().unwrap()) else {
+            break;
+        };
+        past += usize::from(!big.contains(&next));
+        line.push(next);
+    }
+    let line: Vec<V3> = line.iter().map(|&k| direction(k)).collect();
+
+    let Built { map, texels, .. } = built;
+    let planet = Planet::new(map).without_plants();
+    for (name, f, half, eye, target, above_m, aim) in views {
+        let patch = Patch::of(&planet, &texels, f, half, name != "cirque");
+        let at = |p: [f64; 2], up: f64| [p[0], patch.surface(p[0], p[1]) + up, p[1]];
+        write_panels(
+            &out.join(format!("{name}-{seed:x}.png")),
+            &[patch.view(at(eye, above_m), at(target, aim))],
+            GROUND_W,
+            GROUND_H,
+            &[""],
+        );
+    }
+    let patch = Patch::of(&planet, &texels, above.0, above.1, false);
+    write_panels(
+        &out.join(format!("above-{seed:x}.png")),
+        &[patch.top(900)],
+        900,
+        900,
+        &[""],
+    );
+
+    // Sections: the ground and the ice's top, in metres above the sea.
+    let radius = planet.sea_radius() / VOXELS_PER_METRE;
+    let mut cache = PictureGround::default();
+    let mut sample = |d: V3| {
+        let ground = planet.ground_height_cached(d, &mut cache) / VOXELS_PER_METRE;
+        let ice = planet.map().fields_at(d).ice / VOXELS_PER_METRE;
+        (ground, (ice > ground).then_some(ice))
+    };
+    const GROUND: V3 = [0.45, 0.33, 0.22];
+    const ICE: V3 = [0.15, 0.50, 0.90];
+    let mut section = |name: &str, points: &[(f64, V3)]| {
+        let (mut ground, mut ice) = (Vec::new(), Vec::new());
+        let mut thick = 0.0f64;
+        for &(x, d) in points {
+            let (g, top) = sample(d);
+            ground.push((x, g));
+            if let Some(top) = top {
+                ice.push((x, top));
+                thick = thick.max(top - g);
+            }
+        }
+        println!("seed {seed:#x} {name}: thickest {thick:.0} m");
+        let span = points.last().map_or(1.0, |p| p.0) - points[0].0;
+        let every = [if span > 3000.0 { 500.0 } else { 100.0 }, 50.0];
+        plot(
+            &out.join(format!("{name}-{seed:x}.png")),
+            &[(GROUND, ground), (ICE, ice)],
+            every,
+        );
+    };
+    let mut along = Vec::new();
+    let mut run = 0.0;
+    for pair in line.windows(2) {
+        let gone = (0..3)
+            .map(|a| (pair[1][a] - pair[0][a]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+            * radius;
+        for s in 0..8 {
+            let t = f64::from(s) / 8.0;
+            let d = norm(std::array::from_fn(|a| {
+                pair[0][a] + (pair[1][a] - pair[0][a]) * t
+            }));
+            along.push((run + gone * t, d));
+        }
+        run += gone;
+    }
+    if along.len() > 1 {
+        section("section-along", &along);
+    }
+    // Across, a third of the way up from the end, at right angles to the line there.
+    if line.len() > 30 {
+        let k = (line.len() - 20) * 2 / 3;
+        let f = frame(line[k]);
+        let tangent = |d: V3| [dot(d, f.1) / dot(d, f.0), dot(d, f.2) / dot(d, f.0)];
+        let (a, b) = (tangent(line[k - 6]), tangent(line[k + 6]));
+        let way = unit([b[0] - a[0], b[1] - a[1]]);
+        let across: Vec<(f64, V3)> = (-250..=250)
+            .map(|s| {
+                let x = f64::from(s) * 2.0;
+                let d = norm(std::array::from_fn(|n| {
+                    f.0[n] + (f.1[n] * -way[1] + f.2[n] * way[0]) * x / radius
+                }));
+                (x, d)
+            })
+            .collect();
+        section("section-across", &across);
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let out = PathBuf::from(args.next().expect("OUT_DIR"));
     let mut size = 4096;
     let mut ground = false;
+    let mut glaciers = false;
     let mut seeds = Vec::new();
     let mut places = Places::default();
     while let Some(arg) = args.next() {
@@ -1556,6 +1963,7 @@ fn main() {
             "--valley" => places.valley = Some(place()),
             "--size" => size = args.next().and_then(|s| s.parse().ok()).expect("--size N"),
             "--ground" => ground = true,
+            "--glaciers" => glaciers = true,
             seed => seeds.push(
                 u64::from_str_radix(seed.trim_start_matches("0x"), 16).expect("a seed in hex"),
             ),
@@ -1563,6 +1971,16 @@ fn main() {
     }
     std::fs::create_dir_all(&out).expect("OUT_DIR");
     for (n, &seed) in seeds.iter().enumerate() {
+        if glaciers {
+            let after = build(seed, size, true);
+            println!(
+                "seed {seed:#x}: {:?}, {} bytes",
+                after.glaciers,
+                after.map.glaciers().bytes()
+            );
+            glacier_views(&out, seed, after);
+            continue;
+        }
         let before = build(seed, size, false);
         let after = build(seed, size, true);
         report_lakes(seed, &before, "without ice");
