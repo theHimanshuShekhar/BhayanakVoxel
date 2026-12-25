@@ -99,10 +99,7 @@ impl CoarseEntry {
             .iter()
             .map(|cube| {
                 (cube.capacity() * std::mem::size_of::<Tree>())
-                    + cube
-                        .iter()
-                        .map(|t| t.prims.capacity() * std::mem::size_of::<Prim>())
-                        .sum::<usize>()
+                    + cube.iter().map(Tree::heap_bytes).sum::<usize>()
             })
             .sum();
         (std::mem::size_of::<CoarseEntry>()
@@ -237,7 +234,7 @@ pub(super) struct Sites {
 pub(super) fn cube_bytes(trees: &[Tree]) -> usize {
     trees
         .iter()
-        .map(|t| t.prims.capacity() * std::mem::size_of::<Prim>() + std::mem::size_of::<Tree>())
+        .map(|t| t.heap_bytes() + std::mem::size_of::<Tree>())
         .sum()
 }
 

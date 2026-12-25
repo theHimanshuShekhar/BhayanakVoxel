@@ -1197,18 +1197,17 @@ impl Planet {
                 (first.max(0.0) as i32, last.clamp(-1.0, 7.0) as i32)
             };
             let bound = [0, 1, 2].map(|a| range(tree.anchor[a], reach, a));
-            // The shapes in order, each over the Voxels in its own sphere (a part is at most a
-            // Voxel and a half further out than the sphere that holds it at level 0, see
-            // `Shape::sphere`): a Voxel is the first shape's that has it, as it is when each Voxel
+            // The shapes in order, each over the Voxels in its own sphere (and the margin past it
+            // that the kind of shape can reach, see `Prim::margin`): a Voxel is the first shape's that has it, as it is when each Voxel
             // asks the shapes in turn, and most Voxels are in none of a crown's hundreds of shapes.
             claimed.fill(None);
             for &k in &live {
                 let prim = &tree.prims[k];
                 let (local_c, r) = prim.sphere();
                 let c = tree.world_of_local(local_c);
-                let margin = r + 2.0 * size;
+                let within = r + prim.margin(size);
                 let [sx, sy, sz] = [0, 1, 2].map(|a| {
-                    let own = range(c[a], margin, a);
+                    let own = range(c[a], within, a);
                     (own.0.max(bound[a].0), own.1.min(bound[a].1))
                 });
                 for z in sz.0..=sz.1 {
@@ -1220,6 +1219,10 @@ impl Planet {
                                 continue;
                             }
                             let p = samples.at(local);
+                            let off = minus(p, c);
+                            if dot(off, off) > within * within {
+                                continue;
+                            }
                             let d = minus(p, tree.anchor);
                             if dot(d, d) > reach * reach {
                                 continue;

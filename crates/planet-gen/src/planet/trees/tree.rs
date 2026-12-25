@@ -15,11 +15,54 @@ pub(crate) struct Tree {
     pub(super) shell: f64,
     pub(super) seed: u64,
     pub(super) prims: Vec<Prim>,
+    /// A box in the local frame round the spheres of each run of [`RUN`] shapes, and one round
+    /// all of them: [`Tree::shapes_in`] leaves out a whole run, or the whole tree, by it.
+    runs: Vec<Bounds>,
+    whole: Bounds,
     /// How far from the anchor any Voxel of the Plant is at level 0.
     pub(super) bound: f64,
     /// How high above the anchor and how far to its side the Plant reaches, in Voxels.
     pub(super) height: f64,
     pub(super) width: f64,
+}
+
+/// How many shapes one of [`Tree::runs`] is round: the builder adds a branch's shapes together,
+/// so a run is small.
+const RUN: usize = 8;
+
+/// A box of a tree's local frame, its least corner and its greatest, in Voxels.
+#[derive(Clone, Copy, Debug)]
+struct Bounds([f32; 3], [f32; 3]);
+
+impl Bounds {
+    const NONE: Bounds = Bounds([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+
+    /// The box round the spheres of `prims`, rounded outward.
+    fn of(prims: &[Prim]) -> Bounds {
+        prims.iter().fold(Bounds::NONE, |b, prim| {
+            let (c, r) = prim.sphere();
+            let low = c.map(|v| (v - r - 0.01) as f32);
+            let high = c.map(|v| (v + r + 0.01) as f32);
+            b.join(&Bounds(low, high))
+        })
+    }
+
+    fn join(self, other: &Bounds) -> Bounds {
+        Bounds(
+            std::array::from_fn(|a| self.0[a].min(other.0[a])),
+            std::array::from_fn(|a| self.1[a].max(other.1[a])),
+        )
+    }
+
+    /// Whether the local point `p` is within `near` of the box.
+    fn within(&self, p: [f64; 3], near: f64) -> bool {
+        let off: [f64; 3] = std::array::from_fn(|a| {
+            (f64::from(self.0[a]) - p[a])
+                .max(p[a] - f64::from(self.1[a]))
+                .max(0.0)
+        });
+        dot(off, off) <= near * near
+    }
 }
 
 /// A Plant as the tools and the tests see it.
@@ -128,6 +171,8 @@ impl Tree {
         let mut prims = Vec::with_capacity(wood.len() + leaves.len());
         prims.extend(wood);
         prims.extend(leaves);
+        let runs: Vec<Bounds> = prims.chunks(RUN).map(Bounds::of).collect();
+        let whole = runs.iter().fold(Bounds::NONE, Bounds::join);
         Tree {
             anchor,
             frame,
@@ -136,10 +181,18 @@ impl Tree {
             shell,
             seed,
             prims,
+            runs,
+            whole,
             bound: extents.bound,
             height: extents.high,
             width: extents.side,
         }
+    }
+
+    /// The bytes its lists hold on the heap, as the sites caches count them.
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.prims.capacity() * std::mem::size_of::<Prim>()
+            + self.runs.capacity() * std::mem::size_of::<Bounds>()
     }
 
     pub(super) fn site(&self) -> PlantSite {
@@ -481,15 +534,27 @@ impl Tree {
         live.clear();
         let level = level_of(size);
         let slack = 3.0 * size;
-        for (k, prim) in self.prims.iter().enumerate() {
-            if !prim.shows(level) {
+        // A sphere in the tree's frame that holds the box: a run of shapes farther from it than
+        // the slack has no shape near the box.
+        let middle = self.local_of(plus(low, minus(high, low), 0.5));
+        let near = slack + 0.5 * distance(minus(high, low)) + 0.01;
+        if !self.whole.within(middle, near) {
+            return;
+        }
+        for (run, (bounds, prims)) in self.runs.iter().zip(self.prims.chunks(RUN)).enumerate() {
+            if !bounds.within(middle, near) {
                 continue;
             }
-            let (local_c, r) = prim.sphere();
-            let c = self.world_of_local(local_c);
-            let near = distance(std::array::from_fn(|a| c[a].clamp(low[a], high[a]) - c[a]));
-            if near <= r + slack {
-                live.push(k);
+            for (k, prim) in prims.iter().enumerate() {
+                if !prim.shows(level) {
+                    continue;
+                }
+                let (local_c, r) = prim.sphere();
+                let c = self.world_of_local(local_c);
+                let off = distance(std::array::from_fn(|a| c[a].clamp(low[a], high[a]) - c[a]));
+                if off <= r + slack {
+                    live.push(run * RUN + k);
+                }
             }
         }
     }
