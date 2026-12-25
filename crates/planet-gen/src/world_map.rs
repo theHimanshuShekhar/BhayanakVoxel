@@ -1258,7 +1258,6 @@ impl WorldMap {
         drop(uplift);
         drop(young);
         let (ice_carved, ice_cirques) = (carved.texels, carved.cirques);
-        drop(carved);
         let erode_took = lap();
         report("Draining the rivers", 0.77);
         let blank = Texel {
@@ -1276,8 +1275,10 @@ impl WorldMap {
             flow: 0,
             lake: NO_LAKE,
         };
-        let routed = routing::route(&eroded, size, &weights, threads);
+        let mut routed = routing::route(&eroded, size, &weights, threads);
         drop(weights);
+        ice::dry_slivers(&mut eroded, &mut routed.lake, &carved.mask, size, threads);
+        drop(carved);
         lap();
         // The Climate runs once, on the land that is left (#293): the winds' moisture on a grid
         // of the sphere, then every texel's temperature, moisture and Biome.
@@ -3766,6 +3767,28 @@ mod tests {
             assert!(was >= 0 || is == was, "sea texel {k} moved");
             assert!(is >= was.min(floor), "texel {k} carved from {was} to {is}");
             assert!(mask[k] == 0 || is < was, "texel {k} marked and not lowered");
+        }
+        // A carved wall stands no steeper than its limit towards any of its eight neighbours.
+        let metres = |k: usize| {
+            let (face, i, j) = split(size, k);
+            let at = centre(size, face, i, j);
+            at.map(|c| c * f64::from(radius) / brick_store::VOXELS_PER_METRE)
+        };
+        for k in (0..carved.len()).filter(|&k| mask[k] != 0) {
+            for n in ice::around(size, k)
+                .into_iter()
+                .filter(|&n| n != usize::MAX)
+            {
+                let (p, q) = (metres(k), metres(n));
+                let apart: [f64; 3] = std::array::from_fn(|a| p[a] - q[a]);
+                let run = apart.iter().map(|a| a * a).sum::<f64>().sqrt();
+                let rise = f64::from(carved[k] - carved[n].max(floor))
+                    / f64::from(ELEVATION_UNITS_PER_METRE);
+                assert!(
+                    rise <= ice::WALL_LIMIT * run,
+                    "texel {k}: {rise} m over {run} m"
+                );
+            }
         }
 
         let (after, times) = WorldMap::with_threads(SEED, size, radius, all);

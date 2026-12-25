@@ -11,11 +11,14 @@
 //! the Province's `past_ice` and the relief around it (ice on a flat does not cut a valley).
 //!
 //! **What it carves.** Each length of valley with ice is a segment with a floor height, a half
-//! width and a wall slope, and each head a round cirque. The ground is lowered to the lower
-//! envelope of all of their cross-sections (a flat floor, a short round foot, then straight walls
-//! of 47 to 57°), so it is continuous and has no seams: nothing raises the ground, and the sea is
-//! not touched. The carved texels are marked for the thermal pass, which lets them stand at up to
-//! [`WALL_TALUS_MILLI`].
+//! width and a wall slope, and each head a cirque. The ground is lowered to the lower envelope of
+//! all of their cross-sections (a flat floor, a short round foot, then straight walls of 47 to
+//! 57°), so it is continuous and has no seams: nothing raises the ground, and the sea is not
+//! touched. The envelope picks each place's sections on the coarse grid, and each of the map's
+//! texels reads them at its own point, its distance to them roughened by position-seeded noise so
+//! that walls and cirques are not clean curves. The carved walls are then held to [`WALL_LIMIT`]
+//! towards all eight neighbours, and their texels marked for the thermal pass, which lets them
+//! stand at up to [`WALL_TALUS_MILLI`].
 //!
 //! Everything is a pass in pieces of a fixed size or a round of a river tree with integer sums, so
 //! the map is the same at any number of threads (ADR 0003).
@@ -33,7 +36,7 @@ use super::climate;
 use super::grid::{Grid, NONE};
 use super::province_map::Provinces;
 use super::routing::{self, Scratch, Share, rounds};
-use super::{ELEVATION_UNITS_PER_METRE, PIECE, area_weights, centre, join, split, step};
+use super::{ELEVATION_UNITS_PER_METRE, NO_LAKE, PIECE, area_weights, centre, join, split, step};
 use crate::{noise, value_noise};
 
 /// The coarse grid's texels a face that the carving aims at.
@@ -118,6 +121,23 @@ const TARNS: f64 = 0.35;
 const FEEDS_M: f64 = 1200.0;
 const FEEDS: i64 = 3;
 
+/// The cells of the two noises that roughen the outlines (about 390 m and 100 m), in lattice
+/// points, and the share of the first.
+const ROUGH_CELLS: [i32; 2] = [1 << 12, 1 << 10];
+const ROUGH_FIRST: f64 = 0.65;
+/// How far the noise moves a trough's walls in and out, in metres, and the distance from the
+/// floor's edge over which that comes in (the floor keeps its width).
+const WALL_ROUGH: f64 = 60.0;
+const WALL_ROUGH_FROM: f64 = 80.0;
+/// The share of the distance from a cirque's middle that the noise adds or takes.
+const CIRQUE_ROUGH: f64 = 0.45;
+/// A texel this far below every section picked around it is not read any closer, in metres.
+const SKIP_METRES: f64 = 250.0;
+
+/// The rise over run that a carved wall holds to each of its eight neighbours: between two of
+/// those directions it is at most 1.082 times it, which is 58°.
+pub(super) const WALL_LIMIT: f64 = 1.45;
+
 /// How far a texel must be lowered to stand at the carved walls' own slope limit, in metres.
 const MARKED_METRES: f64 = 2.0;
 /// The slope that carved rock holds, as rise over run in thousandths: 60°.
@@ -170,6 +190,14 @@ pub(super) fn key() -> u64 {
         BLEND,
         MARKED_METRES,
         f64::from(WALL_TALUS_MILLI),
+        f64::from(ROUGH_CELLS[0]),
+        f64::from(ROUGH_CELLS[1]),
+        ROUGH_FIRST,
+        WALL_ROUGH,
+        WALL_ROUGH_FROM,
+        CIRQUE_ROUGH,
+        SKIP_METRES,
+        WALL_LIMIT,
     ];
     numbers.iter().fold(0xcbf2_9ce4_8422_2325, |hash, n| {
         (hash ^ n.to_bits()).wrapping_mul(0x0000_0100_0000_01b3)
@@ -219,8 +247,9 @@ struct Seed {
     bowl: f32,
 }
 
-/// The height, in metres above the sea, of the cross-section of `seed` at the point `p`.
-fn section(seed: &Seed, p: [f64; 3]) -> f64 {
+/// The height, in metres above the sea, of the cross-section of `seed` at the point `p`, where the
+/// outlines' noise is `rough` (in `[-1, 1)`, 0 for a clean section).
+fn section(seed: &Seed, p: [f64; 3], rough: f64) -> f64 {
     let a = seed.a.map(f64::from);
     let along: [f64; 3] = std::array::from_fn(|k| f64::from(seed.b[k]) - a[k]);
     let from: [f64; 3] = std::array::from_fn(|k| p[k] - a[k]);
@@ -231,10 +260,15 @@ fn section(seed: &Seed, p: [f64; 3]) -> f64 {
         0.0
     };
     let off: [f64; 3] = std::array::from_fn(|k| from[k] - t * along[k]);
-    let d = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
+    let mut d = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
     let lerp = |v: [f32; 2]| f64::from(v[0]) + (f64::from(v[1]) - f64::from(v[0])) * t;
     let mut floor = lerp(seed.floor);
     let half = lerp(seed.half_width);
+    if seed.radius > 0.0 {
+        d *= 1.0 + CIRQUE_ROUGH * rough;
+    } else {
+        d += WALL_ROUGH * rough * smooth((d - half) / WALL_ROUGH_FROM);
+    }
     if seed.radius > 0.0 {
         let r = d / f64::from(seed.radius);
         floor -= f64::from(seed.bowl) * (1.0 - r * r).max(0.0);
@@ -622,8 +656,28 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
         return Carved::default();
     }
     let envelope = envelope(&seeds, grid, radius, texel, threads);
-    drop(seeds);
-    let (mask, texels) = apply(heights, size, &envelope, coarse.size, threads);
+    let rough_salt = noise::salt(seed, 0x6963_6572);
+    let rough = |up: [f64; 3]| {
+        let point = lattice(up);
+        ROUGH_FIRST * value_noise(rough_salt, point, ROUGH_CELLS[0], &mut None)
+            + (1.0 - ROUGH_FIRST) * value_noise(rough_salt ^ 1, point, ROUGH_CELLS[1], &mut None)
+    };
+    let carving = Carving {
+        seeds: &seeds,
+        envelope: &envelope,
+        coarse: coarse.size,
+        radius,
+    };
+    let mut mask = apply(heights, size, &carving, rough, threads);
+    drop((envelope, seeds));
+    limit_walls(heights, &mut mask, size, radius, threads);
+    let texels = par_pieces(mask.len().div_ceil(PIECE), threads, |piece| {
+        let from = piece * PIECE;
+        let part = &mask[from..(from + PIECE).min(mask.len())];
+        part.iter().map(|&m| u64::from(m)).sum::<u64>()
+    })
+    .iter()
+    .sum();
     Carved {
         mask,
         texels,
@@ -631,8 +685,8 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
     }
 }
 
-/// The lower envelope of the cross-sections at each texel of the coarse grid, in metres
-/// ([`f32::MAX`] beyond their reach): each texel takes the lowest of its neighbours' sections at
+/// The lower envelope of the cross-sections at each texel of the coarse grid, as the height in
+/// metres and the section's index ([`f32::MAX`] and [`NONE`] beyond their reach): each texel takes the lowest of its neighbours' sections at
 /// its own point, pass by pass outward. `seeds` are in the order of their texels.
 fn envelope(
     seeds: &[(u32, Seed)],
@@ -640,7 +694,7 @@ fn envelope(
     radius: f64,
     texel: f64,
     threads: usize,
-) -> Vec<f32> {
+) -> Vec<(f32, u32)> {
     let count = grid.count();
     let point = |t: usize| {
         let (face, i, j) = split(grid.size, t);
@@ -648,7 +702,7 @@ fn envelope(
     };
     // Each texel's lowest section so far: its height and its seed, or NONE.
     let better = |best: &mut (f32, u32), seed: u32, p: [f64; 3]| {
-        let z = section(&seeds[seed as usize].1, p) as f32;
+        let z = section(&seeds[seed as usize].1, p, 0.0) as f32;
         if z < best.0 || (z == best.0 && seed < best.1) {
             *best = (z, seed);
         }
@@ -687,86 +741,272 @@ fn envelope(
         });
         std::mem::swap(&mut lowest, &mut next);
     }
-    drop(next);
-    let mut out = vec![0f32; count];
-    par_fill(&mut out, PIECE, threads, |t| lowest[t].0);
-    out
+    lowest
 }
 
-/// Lowers the land of the map to the envelope, interpolated between the coarse texels' centres
-/// over the faces' edges. Returns the texels lowered by more than [`MARKED_METRES`] as a mask, and
-/// how many.
+/// The sections picked on the coarse grid.
+struct Carving<'a> {
+    seeds: &'a [(u32, Seed)],
+    envelope: &'a [(f32, u32)],
+    /// The coarse grid's texels a face.
+    coarse: u32,
+    radius: f64,
+}
+
+/// Lowers each land texel of the map to the lowest of the sections picked at the nine coarse
+/// texels around it, read at its own point (over the faces' edges), its outlines roughened by
+/// `rough`. Returns the texels lowered by more than [`MARKED_METRES`] as a mask.
 fn apply(
     heights: &mut [i16],
     size: u32,
-    envelope: &[f32],
-    coarse: u32,
+    carving: &Carving<'_>,
+    rough: impl Fn([f64; 3]) -> f64 + Sync,
     threads: usize,
-) -> (Vec<u8>, u64) {
+) -> Vec<u8> {
+    let Carving {
+        seeds,
+        envelope,
+        coarse,
+        radius,
+    } = *carving;
     let width = size as usize;
-    let f = i64::from(size / coarse);
-    // The coarse coordinate of the map's texel `k` is (2k + 1 - f) / (2 f).
-    let split_at = |k: usize| -> (i32, f64) {
-        let num = 2 * k as i64 + 1 - f;
-        let i0 = num.div_euclid(2 * f);
-        (i0 as i32, (num - i0 * 2 * f) as f64 / (2 * f) as f64)
-    };
+    let f = (size / coarse) as usize;
     let last = coarse as i32 - 1;
-    // Beyond the sections' reach counts as this high, so that it can be interpolated.
-    let none = 20_000.0;
-    let read = |face: usize, i: i32, j: i32| -> f64 {
-        let (ci, cj) = (i.clamp(0, last), j.clamp(0, last));
-        let at =
-            |(f, a, b): (usize, u32, u32)| f64::from(envelope[join(coarse, f, a, b)]).min(none);
-        let inner = at((face, ci as u32, cj as u32));
-        let across = |side: usize| at(step(coarse, face, ci as u32, cj as u32, side));
-        match (i != ci, j != cj) {
-            (false, false) => inner,
-            (true, false) => across(usize::from(i > 0)),
-            (false, true) => across(2 + usize::from(j > 0)),
-            (true, true) => {
-                (inner + across(usize::from(i > 0)) + across(2 + usize::from(j > 0))) / 3.0
-            }
-        }
-    };
     let per_metre = f64::from(ELEVATION_UNITS_PER_METRE);
     let marked = (MARKED_METRES * per_metre) as i32;
-    let mut lowered = vec![0i16; heights.len()];
-    let before: &[i16] = heights;
-    par_chunks(&mut lowered, PIECE, threads, |from, chunk| {
-        for (k, slot) in chunk.iter_mut().enumerate() {
-            let index = from + k;
-            let here = before[index];
-            *slot = here;
-            if here < 0 {
-                continue;
-            }
-            let (face, rest) = (index / (width * width), index % (width * width));
-            let ((i0, fx), (j0, fy)) = (split_at(rest % width), split_at(rest / width));
-            let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-            let z = lerp(
-                lerp(read(face, i0, j0), read(face, i0 + 1, j0), fx),
-                lerp(read(face, i0, j0 + 1), read(face, i0 + 1, j0 + 1), fx),
-                fy,
-            );
-            let z = (z.max(FLOOR_METRES) * per_metre + 0.5) as i32;
-            *slot = i32::from(here).min(z) as i16;
+    let lowest = |index: usize| -> i16 {
+        let here = heights[index];
+        if here < 0 {
+            return here;
         }
-    });
+        let (face, rest) = (index / (width * width), index % (width * width));
+        let (i, j) = (rest % width, rest / width);
+        let (ci, cj) = ((i / f) as i32, (j / f) as i32);
+        let mut near = [NONE; 9];
+        let mut found = 0;
+        let mut least = f32::MAX;
+        for (di, dj) in (-1..=1).flat_map(|dj| (-1..=1).map(move |di| (di, dj))) {
+            let (a, b) = (ci + di, cj + dj);
+            let (a_in, b_in) = (a.clamp(0, last), b.clamp(0, last));
+            let inside = (face, a_in as u32, b_in as u32);
+            let (f, x, y) = match (a != a_in, b != b_in) {
+                (false, false) => inside,
+                (true, false) => step(coarse, face, inside.1, inside.2, usize::from(a > 0)),
+                (false, true) => step(coarse, face, inside.1, inside.2, 2 + usize::from(b > 0)),
+                // Off a corner of the face: the two edges' texels are enough.
+                (true, true) => continue,
+            };
+            let (z, seed) = envelope[join(coarse, f, x, y)];
+            if seed != NONE && !near[..found].contains(&seed) {
+                near[found] = seed;
+                found += 1;
+                least = least.min(z);
+            }
+        }
+        let here_m = f64::from(here) / per_metre;
+        if found == 0 || f64::from(least) > here_m + SKIP_METRES {
+            return here;
+        }
+        let up = centre(size, face, i as u32, j as u32);
+        let p = up.map(|c| c * radius);
+        let rough = rough(up);
+        let z = near[..found].iter().fold(f64::MAX, |z, &seed| {
+            z.min(section(&seeds[seed as usize].1, p, rough))
+        });
+        let z = (z.clamp(FLOOR_METRES, 20_000.0) * per_metre + 0.5) as i32;
+        i32::from(here).min(z) as i16
+    };
+    let mut lowered = vec![0i16; heights.len()];
+    par_fill(&mut lowered, PIECE, threads, lowest);
     let mut mask = vec![0u8; heights.len()];
     let before: &[i16] = heights;
     par_fill(&mut mask, PIECE, threads, |t| {
         u8::from(i32::from(before[t]) - i32::from(lowered[t]) > marked)
     });
-    let texels = par_pieces(mask.len().div_ceil(PIECE), threads, |piece| {
-        let from = piece * PIECE;
-        let part = &mask[from..(from + PIECE).min(mask.len())];
-        part.iter().map(|&m| u64::from(m)).sum::<u64>()
-    })
-    .iter()
-    .sum();
     par_chunks(heights, PIECE, threads, |from, chunk| {
         chunk.copy_from_slice(&lowered[from..from + chunk.len()]);
     });
-    (mask, texels)
+    mask
+}
+
+/// The eight neighbours of a texel of the map, [`usize::MAX`] for the diagonals that would cross a
+/// face's edge.
+pub(super) fn around(size: u32, t: usize) -> [usize; 8] {
+    let (face, i, j) = split(size, t);
+    let last = i64::from(size) - 1;
+    const OFFSETS: [(i64, i64); 8] = [
+        (-1, 0),
+        (1, 0),
+        (0, -1),
+        (0, 1),
+        (-1, -1),
+        (1, -1),
+        (-1, 1),
+        (1, 1),
+    ];
+    std::array::from_fn(|side| {
+        let (di, dj) = OFFSETS[side];
+        let (a, b) = (i64::from(i) + di, i64::from(j) + dj);
+        if (0..=last).contains(&a) && (0..=last).contains(&b) {
+            join(size, face, a as u32, b as u32)
+        } else if side < 4 {
+            let (f, a, b) = step(size, face, i, j, side);
+            join(size, f, a, b)
+        } else {
+            usize::MAX
+        }
+    })
+}
+
+/// Lowers the carved walls (the texels of `mask` and those against them) until none stands more
+/// than [`WALL_LIMIT`] over any of its eight neighbours, and marks what it lowers. Round by round,
+/// each from the last round's heights, so the result is the same at any number of threads.
+fn limit_walls(heights: &mut [i16], mask: &mut [u8], size: u32, radius: f64, threads: usize) {
+    let per_metre = f64::from(ELEVATION_UNITS_PER_METRE);
+    let floor = (FLOOR_METRES * per_metre) as i32;
+    let position = |t: usize| {
+        let (face, i, j) = split(size, t);
+        centre(size, face, i, j).map(|c| c * radius)
+    };
+    let mut active: Vec<u32> = par_pieces(mask.len().div_ceil(PIECE), threads, |piece| {
+        let from = piece * PIECE;
+        (from..(from + PIECE).min(mask.len()))
+            .filter(|&t| {
+                mask[t] != 0
+                    || around(size, t)
+                        .iter()
+                        .any(|&n| n != usize::MAX && mask[n] != 0)
+            })
+            .map(|t| t as u32)
+            .collect::<Vec<_>>()
+    })
+    .concat();
+    while !active.is_empty() {
+        let last: &[i16] = heights;
+        let changed: Vec<(u32, i16)> = par_pieces(active.len().div_ceil(PIECE), threads, |piece| {
+            let from = piece * PIECE;
+            let part = &active[from..(from + PIECE).min(active.len())];
+            let limited = part.iter().filter_map(|&t| {
+                let here = i32::from(last[t as usize]);
+                if here <= floor {
+                    return None;
+                }
+                let p = position(t as usize);
+                let mut z = here;
+                for n in around(size, t as usize) {
+                    if n == usize::MAX {
+                        continue;
+                    }
+                    // The least that the bound can be: the neighbours are over a metre apart.
+                    let base = i32::from(last[n]).max(floor);
+                    if base >= z {
+                        continue;
+                    }
+                    let q = position(n);
+                    let apart: [f64; 3] = std::array::from_fn(|k| p[k] - q[k]);
+                    let d = apart.iter().map(|a| a * a).sum::<f64>().sqrt();
+                    z = z.min(base + (WALL_LIMIT * d * per_metre) as i32);
+                }
+                (z < here).then_some((t, z as i16))
+            });
+            limited.collect::<Vec<_>>()
+        })
+        .concat();
+        for &(t, z) in &changed {
+            heights[t as usize] = z;
+            mask[t as usize] = 1;
+        }
+        active = changed
+            .iter()
+            .flat_map(|&(t, _)| around(size, t as usize))
+            .filter(|&n| n != usize::MAX)
+            .map(|n| n as u32)
+            .collect();
+        active.sort_unstable();
+        active.dedup();
+    }
+}
+
+/// Dries the slivers of lake that the carving left: the lakes that touch carved ground and are
+/// nowhere three texels wide are filled to their own level, so the water still crosses them.
+/// Returns the texels filled.
+pub(super) fn dry_slivers(
+    heights: &mut [i16],
+    lake: &mut [i16],
+    mask: &[u8],
+    size: u32,
+    threads: usize,
+) -> u64 {
+    if mask.is_empty() {
+        return 0;
+    }
+    let grid = Grid::new(size);
+    let level: &[i16] = lake;
+    let same = |t: usize| {
+        grid.neighbours(t)
+            .into_iter()
+            .filter(move |&n| n != NONE && level[n as usize] == level[t])
+            .map(|n| n as usize)
+    };
+    // 0 for dry ground, 1 for a lake's texel, 2 for one with lake on every side of it.
+    let mut state = vec![0u8; level.len()];
+    par_fill(&mut state, PIECE, threads, |t| {
+        if level[t] == NO_LAKE {
+            return 0;
+        }
+        let all = grid.neighbours(t).iter().filter(|&&n| n != NONE).count();
+        1 + u8::from(same(t).count() == all)
+    });
+    // The lakes that are wide somewhere reach out from there: only their shores are walked.
+    let mut wide: Vec<usize> = par_pieces(state.len().div_ceil(PIECE), threads, |piece| {
+        let from = piece * PIECE;
+        (from..(from + PIECE).min(state.len()))
+            .filter(|&t| state[t] == 1 && same(t).any(|n| state[n] == 2))
+            .collect::<Vec<_>>()
+    })
+    .concat();
+    for &t in &wide {
+        state[t] = 2;
+    }
+    while let Some(t) = wide.pop() {
+        for n in same(t) {
+            if state[n] == 1 {
+                state[n] = 2;
+                wide.push(n);
+            }
+        }
+    }
+    let thin: Vec<usize> = par_pieces(state.len().div_ceil(PIECE), threads, |piece| {
+        let from = piece * PIECE;
+        (from..(from + PIECE).min(state.len()))
+            .filter(|&t| state[t] == 1)
+            .collect::<Vec<_>>()
+    })
+    .concat();
+    let mut dried = Vec::new();
+    for &first in &thin {
+        if state[first] != 1 {
+            continue;
+        }
+        state[first] = 0;
+        let mut body = vec![first];
+        let mut k = 0;
+        while k < body.len() {
+            for n in same(body[k]) {
+                if state[n] == 1 {
+                    state[n] = 0;
+                    body.push(n);
+                }
+            }
+            k += 1;
+        }
+        if body.iter().any(|&t| mask[t] != 0) {
+            dried.append(&mut body);
+        }
+    }
+    for &t in &dried {
+        heights[t] = heights[t].max(lake[t]);
+        lake[t] = NO_LAKE;
+    }
+    dried.len() as u64
 }
