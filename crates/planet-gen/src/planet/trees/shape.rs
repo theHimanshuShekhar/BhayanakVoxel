@@ -105,6 +105,7 @@ impl Prim {
             lo: 0,
             hi,
             width,
+            trunk: false,
         }
     }
 
@@ -160,4 +161,6 @@ pub(super) struct Prim {
     pub(super) hi: u8,
     /// How wide the part is, in Voxels (the wood width rule, and the hash).
     pub(super) width: f32,
+    /// A trunk's wood, which a coarse level keeps thick enough to be one piece.
+    pub(super) trunk: bool,
 }

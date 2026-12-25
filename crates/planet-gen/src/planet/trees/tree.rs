@@ -199,7 +199,11 @@ impl Tree {
                 } else {
                     0.0
                 };
-                let r = (ra + (rb - ra) * t).max(half);
+                let mut r = (ra + (rb - ra) * t).max(half);
+                // Half a Voxel in radius leaves gaps in a thin trunk (#522).
+                if prim.trunk && size > 1.0 {
+                    r = r.max(size * SOLID);
+                }
                 let q = distance(minus(p, plus(a, ab, t)));
                 (q <= r).then_some(r - q)
             }
@@ -292,6 +296,11 @@ impl Tree {
                 let key = self.hole_key(c);
                 let d: [f64; 3] = std::array::from_fn(|a| (p[a] - c[a]) / r[a]);
                 let rho2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                // A species' cluster is whole round its middle, where its wood ends: a hole there
+                // cut its leaves loose from the tree (#522).
+                if self.kind.form().is_some() && rho2 < HEART {
+                    return false;
+                }
                 holes::hole(p, key, self.tunnel_key(), rho2) || holes::past_outline(p, key, rho2)
             }
             Shape::Cone {

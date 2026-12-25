@@ -448,7 +448,9 @@ impl Builder<'_> {
             self.rnd_between((-0.02, 0.02)) * g.height,
         ];
         let path = self.trunk_path(g.height, (top, lean), 4);
+        let first = self.wood.len();
         self.trunk_capsules(&path, g.trunk_r, g.height);
+        self.wood[first..].iter_mut().for_each(|p| p.trunk = true);
         (path, lean)
     }
 
@@ -464,6 +466,7 @@ impl Builder<'_> {
             flat: f.flat,
             fill: (fill, fill),
             mass: f.mass,
+            twigs: true,
             ..BROADLEAF_CROWN
         };
         let leader = if young { 0.85 } else { f.leader };
@@ -631,6 +634,7 @@ impl Builder<'_> {
                         limb: tier(c[2]),
                         c: [c[0], c[1], c[2] - hang],
                         r: [wide, wide, (size * f.flat).max(0.12)],
+                        at: c,
                     });
                 }
             }
@@ -654,6 +658,7 @@ impl Builder<'_> {
                     limb: 3,
                     c: q,
                     r: [c, c, c * f.flat],
+                    at: q,
                 });
             }
         } else {
@@ -664,6 +669,7 @@ impl Builder<'_> {
                     limb: 3,
                     c: [tip[0], tip[1], top - f64::from(i) * c * 0.6 * s],
                     r: [size * 0.8, size * 0.8, size],
+                    at: [tip[0], tip[1], top - f64::from(i) * c * 0.6 * s],
                 });
             }
         }
@@ -678,6 +684,7 @@ impl Builder<'_> {
                 limb: 3,
                 c: p,
                 r: [shoot, shoot, shoot],
+                at: p,
             });
             lz += shoot;
         }
@@ -703,6 +710,7 @@ impl Builder<'_> {
                 (r * 0.28, r * 0.5),
                 BARK,
             );
+            self.wood.last_mut().expect("the flare").trunk = true;
         }
     }
 }

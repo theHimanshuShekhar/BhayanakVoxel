@@ -113,6 +113,8 @@ use crate::detail::Detail;
 use crate::rivers::Near;
 
 mod build;
+#[cfg(test)]
+mod connected;
 mod cover;
 mod crown;
 mod grow;
@@ -348,6 +350,12 @@ pub(super) const FIFTH_SHRINK: f64 = 0.86;
 /// A trunk above this share of the tree's height keeps a branch's width rule ([`BOUGH_WIDTH`]):
 /// a level too coarse for the leaves round it would draw it brown through the far crown.
 pub(super) const TRUNK_HIDDEN_FROM: f64 = 0.25;
+/// The least radius of a trunk at a coarse level, as a share of a Voxel: half the diagonal of a
+/// Voxel, so that every Voxel the trunk's axis crosses is of it and the trunk is one piece.
+pub(super) const SOLID: f64 = 0.87;
+/// A species' leaf cluster has no holes within this square of its distance from its middle (as
+/// a share of its radius there).
+pub(super) const HEART: f64 = 0.12;
 /// The levels of the leaf prims of a crown: clusters at levels 0 to 5, one mass per limb at 6
 /// and 7, one envelope at 8. Wood keeps the 1/8-width rule at every level.
 pub(super) const CLUSTER_LEVELS: (u8, u8) = (0, 5);
