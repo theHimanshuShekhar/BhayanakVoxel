@@ -16,18 +16,17 @@
 //! split yet, the margin about the camera and, at the lowest priority, the places it is going. A job
 //! is of the class of what wants it ([`render::lod::Class`]): the bricks the bands split first,
 //! then the margin, then prefetch. Within a class the bricks in the near bubble (where the bands
-//! want levels 0 and 1, so the ground under the camera) come first, nearest first (#459); the rest
-//! come coarsest first, by how many whole levels too coarse the brick is drawn against the bands at
-//! its distance, and then the nearest, so that a fill is coarse to fine everywhere (#430). A steady
-//! walk or flight keeps the nearest first order it had, because its drawn bricks are all about one
-//! level too coarse.
+//! want levels 0 and 1, so the ground under the camera) come first, nearest first (#459). Outside
+//! it, bricks drawn more than [`COARSE_FIRST_OVER`] whole levels too coarse against the bands at
+//! their distance come coarsest first (#430), and all the rest nearest first (#544): so the whole
+//! world is roughly there early, and then finishes outward from the player. A steady walk or
+//! flight keeps the nearest first order it had, because its drawn bricks are all about one level
+//! too coarse.
 //!
 //! **Coarse to fine, end to end.** The workers run only [`MAX_AHEAD`] jobs ahead of what the frame
-//! thread has taken in. Past that they wait, and the jobs stay in the queue, which is ordered by
-//! the near bubble's bricks nearest first and the rest by the coarsest brick and then distance
-//! from the camera, and put in order again as it moves. So a
-//! brick that is wanted newly and is coarse is generated within a few frames, not after everything
-//! that was asked for before.
+//! thread has taken in. Past that they wait, and the jobs stay in the queue, which is in the order
+//! above and put in order again as the camera moves. So a brick that is wanted newly and is near or
+//! far too coarse is generated within a few frames, not after everything that was asked for before.
 //! (Without the bound the workers finish far faster than a frame can take bricks in, and what is
 //! finished piles up in the channel in the order it was asked for.)
 //!
@@ -263,23 +262,33 @@ impl PartialOrd for Job {
     }
 }
 
-/// The most urgent class, and in it the near bubble nearest first, or outside the bubble the most
-/// levels too coarse and then the nearest, is greatest, for the max-heap that [`BinaryHeap`] is
-/// (#430, #459). The view's direction is not in it: it would order refinement, and the loader is
-/// not told it. A Plant pass (#431) comes after the ground jobs of the same class and levels too
-/// coarse, whatever their distance.
+/// How many whole levels too coarse a brick outside the near bubble may be drawn and still wait
+/// its turn by distance alone (#544). A brick coarser than that is far from what the bands ask,
+/// and is refined first, coarsest first (#430); one within it is ordered nearest first, so that the
+/// ground a few hundred metres out does not wait for the whole far ring to come within a level.
+/// A count of band levels, not a distance, so it follows the speed and the machine's profile.
+pub const COARSE_FIRST_OVER: u8 = 2;
+
+/// The levels by which `job` is coarser than [`COARSE_FIRST_OVER`] allows: what orders it
+/// coarsest first. None for a brick in the near bubble, which is by distance alone (#459).
+fn coarse_rank(job: &Job) -> u8 {
+    if job.near {
+        0
+    } else {
+        job.too_coarse.saturating_sub(COARSE_FIRST_OVER)
+    }
+}
+
+/// The most urgent class, in it the near bubble, then the highest [`coarse_rank`], then the
+/// nearest, is greatest, for the max-heap that [`BinaryHeap`] is (#430, #459, #544). The view's
+/// direction is not in it: it would order refinement, and the loader is not told it. A Plant pass
+/// (#431) comes after the ground jobs of the same class and coarse rank, whatever their distance.
 impl Ord for Job {
     fn cmp(&self, other: &Self) -> Ordering {
         self.class
             .cmp(&other.class)
             .then_with(|| self.near.cmp(&other.near))
-            .then_with(|| {
-                if self.near {
-                    Ordering::Equal
-                } else {
-                    self.too_coarse.cmp(&other.too_coarse)
-                }
-            })
+            .then_with(|| coarse_rank(self).cmp(&coarse_rank(other)))
             .then_with(|| self.plant.cmp(&other.plant).reverse())
             .then_with(|| other.distance.total_cmp(&self.distance))
             .then_with(|| other.key.cmp(&self.key))
@@ -1194,8 +1203,7 @@ impl Drop for Loader {
     }
 }
 
-/// `jobs` in order for `camera`: in each class the near bubble nearest first, the rest coarsest
-/// first, then nearest. Working out the classes of a million jobs takes long enough that a worker
+/// `jobs` in order for `camera` (see [`Job`]'s order). Working out the classes of a million jobs takes long enough that a worker
 /// does it with the lock let go of.
 fn reordered(mut jobs: Vec<Job>, camera: [f64; 3], bands: Bands, reach: Reach) -> BinaryHeap<Job> {
     let at = reach.from(camera);
@@ -1591,25 +1599,47 @@ mod tests {
     }
 
     #[test]
-    fn the_far_ring_does_not_wait_behind_the_level_two_band() {
+    fn a_far_brick_more_than_two_levels_too_coarse_does_not_wait_behind_the_level_two_band() {
         // The low end's bands (bias 1.95): `floor(2)` is 105 m, `floor(3)` 211 m. A level-3 brick
-        // at 150 m is 1 level too coarse, in the level-2 band; a level-8 brick of the far ring at
-        // 2 km is 2 levels too coarse, and comes before it. Ground in the level-1 band (90 m)
+        // at 150 m is 1 level too coarse, in the level-2 band; a level-9 brick of the far ring at
+        // 2 km is 3 levels too coarse, and comes before it. Ground in the level-1 band (90 m)
         // comes before both (#459).
         let bands = Bands::standard(1.95);
         let ground = job_for(bands, Class::Drawn, 2, 90.0 * 20.0, 1);
         let middle = job_for(bands, Class::Drawn, 3, 150.0 * 20.0, 2);
-        let far = job_for(bands, Class::Drawn, 8, 2_000.0 * 20.0, 3);
+        let far = job_for(bands, Class::Drawn, 9, 2_000.0 * 20.0, 3);
         assert_eq!(bands.level_at(ground.distance, LEVELS - 1), 1);
         assert_eq!(bands.level_at(middle.distance, LEVELS - 1), 2);
         assert_eq!(middle.too_coarse, 1);
-        assert_eq!(far.too_coarse, 2);
+        assert_eq!(far.too_coarse, 3);
         assert!(ground.near && !middle.near && !far.near);
         let mut queue = BinaryHeap::from([middle, far, ground]);
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
             .map(|j| j.key.1.0[0])
             .collect();
         assert_eq!(order, [1, 3, 2]);
+    }
+
+    #[test]
+    fn ground_within_two_levels_of_its_band_comes_nearest_first_outside_the_bubble() {
+        // With the real bands, 300 m is level 2's and 2 km level 5's. A level-3 brick at 300 m
+        // (1 level too coarse) comes before a level-7 brick at 2 km (2 too coarse), so the middle
+        // distance does not wait for the far ring to come within a level (#544); a level-8 brick
+        // at 2 km (3 too coarse) is still refined first.
+        let bands = Bands::standard(1.0);
+        let middle = job_for(bands, Class::Drawn, 3, 300.0 * 20.0, 1);
+        let two = job_for(bands, Class::Drawn, 7, 2_000.0 * 20.0, 2);
+        let three = job_for(bands, Class::Drawn, 8, 2_000.0 * 20.0, 3);
+        assert_eq!(
+            (middle.too_coarse, two.too_coarse, three.too_coarse),
+            (1, 2, 3)
+        );
+        assert!(!middle.near && !two.near && !three.near);
+        let mut queue = BinaryHeap::from([two, middle, three]);
+        let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
+            .map(|j| j.key.1.0[0])
+            .collect();
+        assert_eq!(order, [3, 1, 2]);
     }
 
     #[test]
@@ -1846,23 +1876,20 @@ mod tests {
         let mut loader = Loader::stepped(source.clone(), [0.0; 3], bands());
         let mut keys = near_the_origin();
         // The order the queue is documented to have: in the near bubble nearest first, outside it
-        // coarsest first then nearest, and the key for a tie.
+        // coarsest first down to `COARSE_FIRST_OVER` levels and nearest first from there, and the
+        // key for a tie.
         keys.sort_by(|a, b| {
             let order = |&(l, c): &Key| {
                 let d = brick_distance([0.0; 3], l, c);
-                (near(bands(), d), too_coarse(bands(), l, d), d)
+                let near = near(bands(), d);
+                let over = too_coarse(bands(), l, d).saturating_sub(COARSE_FIRST_OVER);
+                (near, if near { 0 } else { over }, d)
             };
             let (a_order, b_order) = (order(a), order(b));
             b_order
                 .0
                 .cmp(&a_order.0)
-                .then_with(|| {
-                    if a_order.0 {
-                        Ordering::Equal
-                    } else {
-                        b_order.1.cmp(&a_order.1)
-                    }
-                })
+                .then_with(|| b_order.1.cmp(&a_order.1))
                 .then_with(|| a_order.2.total_cmp(&b_order.2))
                 .then_with(|| a.cmp(b))
         });
