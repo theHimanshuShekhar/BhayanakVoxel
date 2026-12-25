@@ -42,6 +42,52 @@ pub const SUNLIT_FACE_EV100: f32 = 15.0;
 /// Under this it goes over to the night limit, smoothly, down to none at all.
 pub const OPEN_SKY_SHARE: f32 = 0.25;
 
+/// The most light is multiplied by before it is stored ([`pre_exposure_stops`]), as a power of
+/// two: what the brightest Material gives (12 U) is still far under half a float's end (65504).
+pub const PRE_EXPOSURE_MAX_STOPS: u32 = 10;
+
+/// The greatest value of a half float.
+const HALF_MAX: f32 = 65_504.0;
+/// The greatest glint scale of a water body (`water_waves.wgsl`), which the sun's disc in a
+/// mirror is multiplied by.
+const DISC_GLINT_MAX: f32 = 1.0;
+
+/// **Pre-exposure** (#488): every half-float image that holds light stores it multiplied by two to
+/// this power, and every read of one divides by it, so that moonlight (7e-6 U) is not lost in the
+/// steps of a half float. It is the whole stops of the camera's setting for `ev100` (the light's,
+/// not the pixels' trim), never under 0, so that by day nothing changes, and never over
+/// [`PRE_EXPOSURE_MAX_STOPS`]. A look with no atmosphere (`ev100` none) has no physical unit and
+/// is stored as it is.
+///
+/// It also leaves room for the brightest thing a frame can hold, the key light's disc as a water
+/// mirror shows it (`key_radiance` on a surface that faces it, over the solid angle of a disc of
+/// `key_angular_radius`): at dusk that is thousands of U while the camera is already open, and it
+/// is not to be clipped.
+///
+/// This is the one place that defines the scale.
+pub fn pre_exposure_stops(
+    ev100: Option<f32>,
+    key_radiance: [f32; 3],
+    key_angular_radius: f32,
+) -> u32 {
+    let Some(ev100) = ev100 else {
+        return 0;
+    };
+    let wanted = exposure_stops_for_ev100(ev100)
+        .floor()
+        .clamp(0.0, PRE_EXPOSURE_MAX_STOPS as f32);
+    let disc = key_radiance.into_iter().fold(0.0, f32::max) * DISC_GLINT_MAX
+        / (2.0 * (1.0 - key_angular_radius.cos()).max(1e-6));
+    let room = (HALF_MAX / disc.max(1.0)).log2().floor().max(0.0);
+    wanted.min(room) as u32
+}
+
+/// What light is multiplied by when it is stored, at `stops` of pre-exposure. A power of two, so
+/// that multiplying and dividing by it are exact.
+pub fn pre_exposure_scale(stops: u32) -> f32 {
+    (1u32 << stops.min(PRE_EXPOSURE_MAX_STOPS)) as f32
+}
+
 /// The camera's stops (the power of two that linear radiance in U is multiplied by) at `ev100`:
 /// an exposure of `1 / (1.2 · 2^EV100)` on radiance in cd/m².
 pub fn exposure_stops_for_ev100(ev100: f32) -> f32 {
@@ -615,6 +661,31 @@ mod tests {
     fn the_air_takes_the_same_share_of_sky_for_open_as_the_camera() {
         let line = format!("const OPEN_SKY_SHARE = {OPEN_SKY_SHARE:?};");
         assert!(crate::shaders::ATMOSPHERE.contains(&line), "{line}");
+    }
+
+    #[test]
+    fn pre_exposure_is_the_cameras_whole_stops_and_leaves_room_for_the_keys_disc() {
+        let moon = 0.03;
+        // No physical unit, or a day: stored as it is.
+        assert_eq!(pre_exposure_stops(None, [0.0; 3], moon), 0);
+        assert_eq!(pre_exposure_stops(Some(14.85), [10.0; 3], 0.0047), 0);
+        // The night limit: all the stops there are.
+        assert_eq!(
+            pre_exposure_stops(Some(-1.0), [7e-6; 3], moon),
+            PRE_EXPOSURE_MAX_STOPS
+        );
+        assert_eq!(pre_exposure_stops(Some(8.0), [0.0; 3], moon), 4);
+        // A low sun with the camera already open: its disc in a mirror stays in a half float.
+        let (key, radius) = ([0.5_f32, 0.3, 0.1], 0.0047_f32);
+        let stops = pre_exposure_stops(Some(-1.0), key, radius);
+        let disc = 0.5 * DISC_GLINT_MAX / (2.0 * (1.0 - radius.cos()));
+        assert!(stops < PRE_EXPOSURE_MAX_STOPS, "{stops}");
+        assert!(disc * pre_exposure_scale(stops) <= HALF_MAX, "{stops}");
+        let glint = format!("const WATER_C_GLINT: f32 = {DISC_GLINT_MAX:?};");
+        assert!(
+            include_str!("shaders/water_waves.wgsl").contains(&glint),
+            "{glint}"
+        );
     }
 
     #[test]

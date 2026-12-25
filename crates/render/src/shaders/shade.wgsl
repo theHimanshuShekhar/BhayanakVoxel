@@ -39,7 +39,8 @@
 
 // The incident light at `pixel`, from the denoiser's result.
 fn denoised_gi(pixel: vec2<u32>) -> vec3<f32> {
-    return textureLoad(denoised_light, pixel, 0).xyz;
+    // A half-float plane holds it pre-exposed, a 32-bit one as it is: `z` says which.
+    return textureLoad(denoised_light, pixel, 0).xyz * frame.pre_exposure.z;
 }
 
 // The sun's weight at `pixel`, from the denoiser's result.
@@ -307,6 +308,7 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
             colour = water_body(textureLoad(water_albedo, id.xy, 0).xyz, water);
             // lighting: Water
             traced = textureLoad(water_mirror, id.xy, 0);
+            traced = vec4<f32>(from_stored(traced.xyz), traced.w);
         } else {
             // lighting: Per-Voxel colour variation
             colour = surface_albedo(hit, false);
@@ -322,7 +324,7 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         sun *= cloud_shadow_at(cloud_shadow_place(ray, hit)).x;
     }
     let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
-    textureStore(output, id.xy, vec4<f32>(shade(ray, hit, colour, sun, gi, uv, water, traced), 1.0));
+    textureStore(output, id.xy, vec4<f32>(to_stored(shade(ray, hit, colour, sun, gi, uv, water, traced)), 1.0));
 }
 
 // How the water's pixels are seen (#369, ADR 0005's "Water" row), in a pass of its own, `water`, so
@@ -369,7 +371,7 @@ fn water_pass(@builtin(global_invocation_id) id: vec3<u32>) {
             traced = traced_mirror(ray, hit, surface, (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size), pixel_hash(id.xy, WATER_SEED));
         }
     }
-    textureStore(water_mirror_out, id.xy, traced);
+    textureStore(water_mirror_out, id.xy, vec4<f32>(to_stored(traced.xyz), traced.w));
 }
 
 // The mirror ray's hit, lit and hazed, with 1 in w; or 0 in w where the ray found the sky.

@@ -279,6 +279,9 @@ pub struct AtmosphereView {
     pub aspect: f32,
     /// How much of the night sky's floor there is, 0 to 1 (see [`NightFloor`]).
     pub night_level: f32,
+    /// The stops of pre-exposure that the tables which hold light are stored at
+    /// ([`crate::camera_exposure::pre_exposure_stops`]).
+    pub pre_exposure: u32,
 }
 
 impl AtmosphereView {
@@ -346,7 +349,10 @@ impl Atmosphere {
             sun_direction: v3(view.sun_direction, self.ozone_half_width),
             up: v3(view.up, self.observer_height),
             sun_light: v3(self.sun_light, 0.0),
-            ground: v3(self.ground_albedo, 0.0),
+            ground: v3(
+                self.ground_albedo,
+                crate::camera_exposure::pre_exposure_scale(view.pre_exposure),
+            ),
             night_horizon: v3(self.night_floor.horizon, view.night_level),
             night_zenith: v3(self.night_floor.zenith, 0.0),
         }
@@ -376,7 +382,7 @@ pub struct AtmosphereTables {
     kernels: Kernels,
     /// What the once-only and the slow tables were filled for: the air, and the sun's cosine.
     filled_for: Option<Atmosphere>,
-    ground_filled_for: Option<(Atmosphere, u32, u32)>,
+    ground_filled_for: Option<(Atmosphere, u32, u32, u32)>,
 }
 
 /// A table's texture and a view of all of it.
@@ -588,6 +594,7 @@ impl AtmosphereTables {
                 device,
                 "cdf_kernel",
                 &[
+                    uniform_entry(0),
                     sampled(11, D2),
                     layout_entry(
                         12,
@@ -729,7 +736,12 @@ impl AtmosphereTables {
     ) {
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&air.uniform(view)));
         let once = self.filled_for != Some(*air);
-        let ground_key = (*air, view.mu_s().to_bits(), view.night_level.to_bits());
+        let ground_key = (
+            *air,
+            view.mu_s().to_bits(),
+            view.night_level.to_bits(),
+            view.pre_exposure,
+        );
         let ground = once || self.ground_filled_for != Some(ground_key);
         self.filled_for = Some(*air);
         self.ground_filled_for = Some(ground_key);
@@ -786,6 +798,7 @@ impl AtmosphereTables {
         let cdf = group(
             &k.cdf,
             &[
+                entry(0, uniform.clone()),
                 entry(11, tex(&self.ground_sky.view)),
                 entry(12, self.cdf.as_entire_binding()),
             ],
@@ -874,6 +887,10 @@ impl AtmosphereTables {
             label: None,
             layout: &self.kernels.cdf.layout,
             entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.as_entire_binding(),
+                },
                 wgpu::BindGroupEntry {
                     binding: 11,
                     resource: wgpu::BindingResource::TextureView(&self.ground_sky.view),
