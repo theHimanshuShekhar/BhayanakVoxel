@@ -317,7 +317,7 @@ _Avoid_: Idle, paused
 ### Walking
 
 **Ground**:
-The part of the Planet around a character that both client and server have generated, which the character stands on and touches. It follows the character; what lies beyond it is not yet known.
+The part of the Planet around a character that has been generated for it, which the character stands on and touches. It follows the character. The server makes a ball of it in advance, and its Leash is inside that ball; the client makes in advance none of it, and only the bricks that a tick touches and the loader does not hold (#544).
 _Avoid_: Terrain cache, collision set
 
 **Leash**:

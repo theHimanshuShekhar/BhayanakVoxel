@@ -1009,7 +1009,7 @@ impl World {
     }
 
     /// Runs one tick of the character on `input` here and on the server. Does nothing before
-    /// the character has spawned, and while it waits for its ground.
+    /// the character has spawned, and while it waits for the server's word on how far it may go.
     pub fn walk(&mut self, input: MoveInput) -> Result<(), Stopped> {
         if let Some(request) = self.predictor.walk(input) {
             self.link.send(request)?;
@@ -1020,11 +1020,6 @@ impl World {
     /// Bricks the character's ground has generated so far.
     pub fn ground_generated(&self) -> u64 {
         self.predictor.ground().generated()
-    }
-
-    /// Times resimulating after a desync has made a whole ball of ground at once.
-    pub fn full_fills(&self) -> u64 {
-        self.predictor.full_fills()
     }
 
     /// The time spent running inputs again after a desync since the last call.
