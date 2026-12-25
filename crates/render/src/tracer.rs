@@ -942,6 +942,8 @@ pub struct Tracer {
     /// Frames from here in which a pixel's own light of an earlier frame is from before a jump of
     /// the light (#509): `gi.wgsl` shows none of it.
     own_light_stale: u32,
+    /// The world clock said it jumped since the last upscaled frame ([`Tracer::clock_jumped`]).
+    clock_jumped: bool,
     /// Off only for a test's control of what stale light looks like ([`Tracer::set_jump_drop`]).
     jump_drop: bool,
     history_sun_epoch: u64,
@@ -2518,6 +2520,7 @@ impl Tracer {
             light_watch: LightWatch::default(),
             light_drops: 0,
             own_light_stale: 0,
+            clock_jumped: false,
             jump_drop: true,
             history_sun_epoch: 0,
             night: Night::NONE,
@@ -2765,10 +2768,15 @@ impl Tracer {
         let key = self.settle_key(camera, sun);
         self.note_clouds(camera, &key, target.resolution.internal);
         self.light_camera(camera, sun, &key);
-        // A jump of the light drops everything of the old one (#509), and the eye does not adapt
-        // from it: the exposure is set at once, as for a first frame.
+        // A jump of the light drops everything of the old one (#509). If it is the clock that
+        // jumped, the eye does not adapt from the old time either: the exposure is set at once, as
+        // for a first frame.
         let dropped = self.drop_stale_light(encoder, sun);
-        let rate = if dropped { 1.0 } else { rate };
+        let rate = if std::mem::take(&mut self.clock_jumped) && dropped {
+            1.0
+        } else {
+            rate
+        };
         // A new sun starts the history over, whatever else is the same: the lit image's shadows
         // are the sun's, and nothing of the old sun's is to be carried into the new one.
         if dropped || self.history_sun_epoch != self.sun_epoch {
@@ -3733,6 +3741,11 @@ impl Tracer {
             }
         }
         jumped
+    }
+
+    /// The world clock was set, or stepped far ([`crate::daylight::Daylight::step`]'s `jumped`).
+    pub(crate) fn clock_jumped(&mut self) {
+        self.clock_jumped = true;
     }
 
     /// Whether a jump of the light drops what was gathered under the old one (on, but for a test
