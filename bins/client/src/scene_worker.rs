@@ -36,7 +36,9 @@
 //! changes the Voxels (other players' Edits) is still waited for: [`SceneWorker::edit`].
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
@@ -255,6 +257,8 @@ const SOFT_MISSES_SHARE: u32 = 20;
 /// How often the cold-start far ring (1–5 km) is measured, when the real-time bench asks for it
 /// (#430): the metric is in seconds, and the scan early-exits while the ring is too coarse.
 const FAR_RING_EVERY: Duration = Duration::from_millis(250);
+/// How often a near radius is looked at (#544): the resolution of its time.
+const NEAR_EVERY: Duration = Duration::from_millis(100);
 /// The near and far edges of the cold-start far ring, in metres (#430).
 const FAR_RING_NEAR_M: f64 = 1000.0;
 const FAR_RING_FAR_M: f64 = 5000.0;
@@ -410,6 +414,9 @@ pub struct Stats {
     /// `(tolerance, within)`, or `None` when it is not being measured (see
     /// [`SceneWorker::measure_far_ring`]).
     pub far_ring_pass: Option<(u8, bool)>,
+    /// The last measurement of the near radius being looked at ([`SceneWorker::measure_near`], #544):
+    /// the radius in metres, and whether every drawn brick within it is at its band's level.
+    pub near_pass: Option<(u16, bool)>,
     pub holes: usize,
     /// What the thread has done, by category, since the start.
     pub work: Done,
@@ -628,6 +635,7 @@ impl Stats {
         self.waiting == other.waiting
             && self.soft_misses == other.soft_misses
             && self.far_ring_pass == other.far_ring_pass
+            && self.near_pass == other.near_pass
             && (self.rebanding > 0) == (other.rebanding > 0)
             && self.speed_releasing == other.speed_releasing
             && self.coarsening == other.coarsening
@@ -658,6 +666,7 @@ fn stats_of(scene: &Scene, loader: &Loader, slow: &Arc<Slow>, eviction: Eviction
         soft_misses: 0,
         soft_misses_by_level: [0; LEVELS],
         far_ring_pass: None,
+        near_pass: None,
         holes: scene.holes(),
         work: Done::default(),
         throttled: false,
@@ -857,6 +866,8 @@ struct Shared {
     /// The tolerance the cold-start far ring is measured against, 0 when off (a diagnostic: see
     /// [`SceneWorker::measure_far_ring`], #430).
     measure_far_ring: AtomicU8,
+    /// The radius in metres of [`SceneWorker::measure_near`] (0 is off).
+    measure_near: AtomicU16,
     /// Whether the soft misses and the holes are counted at every publish, not a few times a second
     /// (see [`SceneWorker::count_exactly`]).
     count_exactly: AtomicBool,
@@ -1030,6 +1041,7 @@ impl SceneWorker {
             paused: AtomicBool::new(false),
             count_soft_misses: AtomicBool::new(false),
             measure_far_ring: AtomicU8::new(0),
+            measure_near: AtomicU16::new(0),
             count_exactly: AtomicBool::new(false),
             count_holes: AtomicBool::new(false),
             time_work: AtomicBool::new(false),
@@ -1102,6 +1114,9 @@ impl SceneWorker {
             #[cfg(test)]
             counts: 0,
             far_ring_pass: None,
+            near_pass: None,
+            near_radius: 0,
+            near_at: clock.now(),
             far_ring_tolerance: 0,
             far_ring_at: clock.now(),
             holes_at: clock.now(),
@@ -1523,6 +1538,16 @@ impl SceneWorker {
             .store(tolerance.unwrap_or(0), Ordering::Relaxed);
     }
 
+    /// Has the thread measure, a few times a second, whether every drawn brick within `metres` of
+    /// the camera is at its band's level (see [`Stats::near_pass`]), or stop with `None` (#544): a
+    /// diagnostic of the real-time bench. A Plant pass (#431) starts at level 7, which no band
+    /// within reach of the radii asks for, so it says the same of the ground alone.
+    pub fn measure_near(&self, metres: Option<u16>) {
+        self.shared
+            .measure_near
+            .store(metres.unwrap_or(0), Ordering::Relaxed);
+    }
+
     /// Has the thread look at every split brick for a hole every [`HOLES_EVERY`] (or not), and add
     /// the holes found to [`Done::holes_found`]: the sampled diagnostic of `client flythrough`
     /// (and tests). The real-time bench does not use it: the scene counts holes incrementally at
@@ -1927,6 +1952,11 @@ struct Engine {
     far_ring_pass: Option<(u8, bool)>,
     far_ring_tolerance: u8,
     far_ring_at: Instant,
+    /// The last measurement of the near radius ([`Stats::near_pass`], #544), for which radius,
+    /// and when it was made.
+    near_pass: Option<(u16, bool)>,
+    near_radius: u16,
+    near_at: Instant,
     /// When every split brick was last looked at for a hole (see [`HOLES_EVERY`]).
     holes_at: Instant,
     /// A [`Job::Look`] is waiting to be done in the next publish: the count of the soft misses, and
@@ -3727,6 +3757,24 @@ impl Engine {
             self.far_ring_pass = Some((tolerance, pass));
         }
         stats.far_ring_pass = self.far_ring_pass;
+        let radius = self.shared.measure_near.load(Ordering::Relaxed);
+        if radius != self.near_radius {
+            self.near_radius = radius;
+            self.near_pass = None;
+        }
+        if radius > 0 && (self.near_pass.is_none() || self.clock.since(self.near_at) >= NEAR_EVERY)
+        {
+            self.near_at = self.clock.now();
+            let began = self.began();
+            // A scan stops at the first brick that fails, so only the one that passes a radius
+            // looks at them all.
+            let pass = self
+                .scene
+                .far_ring_within(0.0, f64::from(radius) * VOXELS_PER_METRE, 0);
+            self.spend(Part::FarRing, began);
+            self.near_pass = Some((radius, pass));
+        }
+        stats.near_pass = self.near_pass;
         let changes = std::mem::replace(&mut self.changes, Changes::None);
         let causes = std::mem::take(&mut self.causes);
         if matches!(changes, Changes::None)
