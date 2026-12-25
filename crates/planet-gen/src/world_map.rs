@@ -52,6 +52,7 @@ pub mod climate;
 pub mod climate_grid;
 pub mod drama;
 mod erosion;
+mod fray;
 mod grid;
 mod landform;
 mod plates;
@@ -67,6 +68,7 @@ pub use crate::planet::spawn::{Spawn, SpawnStep, View};
 pub use climate_grid::{ClimateCell, ClimateGrid, ClimateGridPlan};
 pub use drama::Strength;
 pub use erosion::{Change, ErosionMode, StreamParts};
+pub use fray::BAND as BIOME_BAND;
 pub use province_map::{PROVINCE_BLEND_KM, PlateSetting, ProvinceSample, ProvinceSite, Provinces};
 pub use routing::{NO_LAKE, NO_RECEIVER};
 
@@ -408,8 +410,10 @@ pub struct ElevationCell {
 /// centre and about it; and the temperature there. See `planet::surface`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Blend {
-    /// The Biomes of the texels at `(i, j)`, `(i + 1, j)`, `(i, j + 1)` and `(i + 1, j + 1)`
-    /// (two of them may be one Biome).
+    /// The Biomes of the four texels whose centres surround the place, in the order of their
+    /// ids (two of them may be one Biome). The order is the order that the mixing noise picks
+    /// them in, so it must not depend on which corner of the cell a Biome's texel is: picked in
+    /// corner order, a border stepped from each cell to the next (#362, a sawtooth of 40 m).
     pub biomes: [BiomeId; 4],
     /// The weights of the four, which sum to 1.
     pub weights: [f64; 4],
@@ -451,9 +455,39 @@ impl GroundSet {
         set.len = ids.len();
         set
     }
+
+    /// The Biomes a column over a box can take, of those it weighs at its own place (`own`) and
+    /// at the place the Biomes' own warp moves it to (`frayed`): the moved place's, unless that
+    /// or its own place's is a sea floor, when its own place's (`Column::biome`). The rest of the
+    /// set is `own`'s. `None` if they are more than a set holds.
+    pub(crate) fn with_frayed(own: GroundSet, frayed: Option<&GroundSet>) -> Option<GroundSet> {
+        let Some(frayed) = frayed else {
+            return Some(own);
+        };
+        let sea_moved = frayed.biomes().iter().any(|&id| is_sea_floor(id));
+        let mut set = GroundSet {
+            ids: [BiomeId(0); 16],
+            len: 0,
+            cell: None,
+            ..own
+        };
+        let own_ids = own
+            .biomes()
+            .iter()
+            .filter(|&&id| sea_moved || is_sea_floor(id));
+        let moved_ids = frayed.biomes().iter().filter(|&&id| !is_sea_floor(id));
+        for &id in own_ids.chain(moved_ids) {
+            if !set.biomes().contains(&id) {
+                *set.ids.get_mut(set.len)? = id;
+                set.len += 1;
+            }
+        }
+        Some(set)
+    }
 }
 
-/// What the four texels of a cell weigh over a box in the cell ([`GroundSet::cell`]): for each,
+/// What the four texels of a cell weigh over a box in the cell ([`GroundSet::cell`]), in the
+/// order of [`Blend::biomes`]: for each,
 /// the least and the greatest of what it keeps of its bilinear weight ([`BLEND_FLOOR`]) at the
 /// corners of the box, which bound it over all of the box (it is bilinear in the cell, and the
 /// floor is monotone). The weights [`Blend::weights`] are these scaled to sum to 1.
@@ -490,7 +524,11 @@ impl CellBox {
                 // The last Biome with a weight has no end: it takes all above the sum.
                 let last = self.kept_least[k + 1..].iter().all(|&l| l <= 0.0);
                 let end = if last { f64::INFINITY } else { end_most };
-                if high >= start_least - 1e-9 && low < end + 1e-9 {
+                // Two corners of one Biome are one after the other: it is named once.
+                if high >= start_least - 1e-9
+                    && low < end + 1e-9
+                    && !found.0[..found.1].contains(&self.biomes[k])
+                {
                     found.0[found.1] = self.biomes[k];
                     found.1 += 1;
                 }
@@ -534,6 +572,18 @@ fn bilinear_weights(fx: f64, fy: f64) -> [f64; 4] {
     ]
 }
 
+/// The four corners of a cell in the order of their Biomes' ids ([`Blend::biomes`]).
+fn by_biome(biomes: [BiomeId; 4]) -> [usize; 4] {
+    let mut order = [0, 1, 2, 3];
+    order.sort_unstable_by_key(|&k| biomes[k].0);
+    order
+}
+
+/// Whether `biome` is a row of the sea floor, which the Biomes' own warp leaves alone.
+pub(crate) fn is_sea_floor(biome: BiomeId) -> bool {
+    biomes::table().get(biome).family == Family::Ocean
+}
+
 /// What each texel weighs at `(fx, fy)` before the four are scaled to sum to 1: the bilinear
 /// weight less [`BLEND_FLOOR`], not below 0.
 fn kept_weights(fx: f64, fy: f64) -> [f64; 4] {
@@ -546,6 +596,8 @@ fn kept_weights(fx: f64, fy: f64) -> [f64; 4] {
 #[derive(Default)]
 pub struct WarpCache {
     inner: warp::Cache,
+    /// The same for the Biomes' own warp (`fray`).
+    fray: fray::Cache,
 }
 
 impl WarpCache {
@@ -553,6 +605,7 @@ impl WarpCache {
     pub(crate) fn for_brick(size: f64) -> WarpCache {
         WarpCache {
             inner: warp::Cache::for_brick(size),
+            fray: fray::Cache::for_brick(size),
         }
     }
 
@@ -580,9 +633,10 @@ impl Blend {
         let total: f64 = kept.iter().sum();
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
         let [s00, s10, s01, s11] = corners.map(|c| c.3);
+        let order = by_biome(corners.map(|c| c.1));
         Blend {
-            biomes: corners.map(|c| c.1),
-            weights: kept.map(|w| w / total),
+            biomes: order.map(|k| corners[k].1),
+            weights: order.map(|k| kept[k] / total),
             temperature: biomes::TEMPERATURE_MIN
                 + byte * (biomes::TEMPERATURE_MAX - biomes::TEMPERATURE_MIN) / 255.0,
             slope: lerp(lerp(s00, s10, fx), lerp(s01, s11, fx), fy),
@@ -936,6 +990,8 @@ pub struct WorldMap {
     /// texels, and the ridged layer and the bare rock read the rest from here. Not stored: the
     /// cache's key holds the process's (`drama::key`), so a loaded map is the process's.
     drama: Strength,
+    /// The band over which the Biomes' ground interleaves, in metres ([`BIOME_BAND`]).
+    band: (f64, f64),
     /// Face by face, each row by row (`i` fastest): owned for a fresh build, or memory-mapped
     /// from the cache file (#417).
     texels: MapTexels,
@@ -1296,6 +1352,7 @@ impl WorldMap {
             relief: Relief::DEFAULT,
             stretch: (1.0, 1.0),
             drama: strength,
+            band: fray::BAND,
             river,
             blocks: OnceLock::from(blocks),
             wet,
@@ -1326,6 +1383,17 @@ impl WorldMap {
             threads,
         };
         (map, times)
+    }
+
+    /// This map with the band over which two Biomes' ground interleaves from `narrowest` to
+    /// `widest` metres in place of [`BIOME_BAND`]: for the tools that show one against another
+    /// (`examples/border_view.rs`). The game's Planet has the default.
+    #[doc(hidden)]
+    pub fn with_biome_band(mut self, narrowest: f64, widest: f64) -> WorldMap {
+        assert!(0.0 <= narrowest && narrowest <= widest);
+        self.uid = next_uid();
+        self.band = (narrowest, widest);
+        self
     }
 
     /// This map with the ground stretched to `relief` (#242, the bench's cost proxy for a taller
@@ -2102,6 +2170,22 @@ impl WorldMap {
         )
     }
 
+    /// The Biomes' own warp (#362): see [`fray`].
+    fn fray(&self) -> fray::Fray {
+        fray::Fray::new(self.seed, self.radius, self.band)
+    }
+
+    /// The blend at the place that the Biomes' own warp moves `point` to, on top of the shared
+    /// warp (#362), for Voxels `size` wide: its Biomes and weights are what a column's Biome is
+    /// picked from (`planet::surface`). The ground's height, slope and temperature are not read
+    /// here but at the shared warp's place, [`WorldMap::fields_and_blend_sized`].
+    pub(crate) fn frayed_blend(&self, point: [f64; 3], size: f64, cache: &mut WarpCache) -> Blend {
+        let moved = self.warped_direction(point, size, cache);
+        let fray = self.fray().displacement(point, size, &mut cache.fray);
+        self.fields_and_blend_on_map(std::array::from_fn(|a| moved[a] + fray[a]))
+            .1
+    }
+
     /// The face and texel coordinates that `direction` is over after the shared map warp (#417):
     /// the categorical layers that follow the Relief and the Biome (a Formation's allowance, the
     /// crystals, the Plants) read this, not the unwarped [`WorldMap::locate`].
@@ -2123,22 +2207,48 @@ impl WorldMap {
     }
 
     /// [`WorldMap::ground_over`] for Voxels `size` Voxels wide (#417): the Biomes of the texels
-    /// that the points' warped places (the shared warp) can be between, bounded by the warp's
-    /// range over the box; its temperature and slope are those of the warped places too.
+    /// that the points' warped places (the shared warp, and the Biomes' own on top of it) can be
+    /// between, bounded by the warps' ranges over the box; its temperature and slope are those of
+    /// the shared warp's places.
     pub fn ground_over_sized(&self, directions: &[[f64; 3]], size: f64) -> Option<GroundSet> {
+        let (own, frayed) = self.ground_parts_over(directions, size)?;
+        GroundSet::with_frayed(own, frayed.as_ref())
+    }
+
+    /// The two sets that [`WorldMap::ground_over_sized`] is made of, for a caller that narrows
+    /// each by its own cell ([`GroundSet::cell`]): what the points weigh at their own places, and
+    /// at the places the Biomes' own warp moves them to (`None` where that cannot matter).
+    pub(crate) fn ground_parts_over(
+        &self,
+        directions: &[[f64; 3]],
+        size: f64,
+    ) -> Option<(GroundSet, Option<GroundSet>)> {
         let (unit_low, unit_high) = warp::direction_box(directions)?;
         let warp = self.warp();
         // The texels it finds are a window of the map's, not a bound to the Voxel: a bound that is
         // a Voxel or two wide of the tightest takes in a neighbour only where a Voxel is at an edge.
         let (warped_low, warped_high) = warp.warped_box_quick(unit_low, unit_high, size);
         let FaceBox { face, x, y } = self.hull_of_box((warped_low, warped_high))?;
-        let set = self.set_over(face, x, y, true)?;
+        let mut set = self.set_over(face, x, y, true)?;
         // A window of texels round everything the warp can move the box to is of one Biome: the
         // ground is that Biome's wherever the points are warped to.
         if self.one_biome_in(face, x, y) {
-            return Some(GroundSet { cell: None, ..set });
+            set.cell = None;
         }
-        Some(set)
+        // A column of the sea floor keeps its own place's Biome.
+        if set.biomes().iter().all(|&id| is_sea_floor(id)) {
+            return Some((set, None));
+        }
+        let (least, most) = self.fray().range(unit_low, unit_high, size);
+        let FaceBox { face, x, y } = self.hull_of_box((
+            std::array::from_fn(|a| warped_low[a] + least[a]),
+            std::array::from_fn(|a| warped_high[a] + most[a]),
+        ))?;
+        let mut frayed = self.set_over(face, x, y, false)?;
+        if self.one_biome_in(face, x, y) {
+            frayed.cell = None;
+        }
+        Some((set, Some(frayed)))
     }
 
     /// The face and the box in it, in cells' coordinates (a texel's centre is a whole number), that
@@ -2256,8 +2366,11 @@ impl WorldMap {
             let (fy0, fy1) = (y0 - f64::from(j0), y1 - f64::from(j0));
             let at =
                 [(fx0, fy0), (fx1, fy0), (fx0, fy1), (fx1, fy1)].map(|(x, y)| kept_weights(x, y));
+            let biomes = [c00.1, c10.1, c01.1, c11.1];
+            let order = by_biome(biomes);
+            let at = at.map(|w| order.map(|k| w[k]));
             set.cell = Some(CellBox {
-                biomes: [c00.1, c10.1, c01.1, c11.1],
+                biomes: order.map(|k| biomes[k]),
                 kept_least: std::array::from_fn(|k| {
                     at.iter().map(|w| w[k]).fold(f64::INFINITY, f64::min)
                 }),

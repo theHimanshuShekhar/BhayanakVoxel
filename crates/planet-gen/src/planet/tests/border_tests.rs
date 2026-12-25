@@ -61,6 +61,15 @@ fn top_voxel(direction: [f64; 3]) -> Option<Material> {
     })
 }
 
+/// The Biomes that the column at `point`, for Voxels `size` wide, may be picked from: those of
+/// the blend at its own place and at the place the Biomes' own warp moves it to (#362).
+fn biomes_there(point: [f64; 3], size: f64) -> Vec<BiomeId> {
+    let map = planet().map();
+    let (_, own) = map.fields_and_blend_sized(point, size, &mut Default::default());
+    let frayed = map.frayed_blend(point, size, &mut Default::default());
+    own.biomes.into_iter().chain(frayed.biomes).collect()
+}
+
 /// A direction `s` and `t` Voxels from `direction` along the ground.
 fn offset(direction: [f64; 3], s: f64, t: f64) -> [f64; 3] {
     let length = direction.iter().map(|d| d * d).sum::<f64>().sqrt();
@@ -196,9 +205,10 @@ fn the_surface_at_a_border_is_a_biomes_of_the_blend_there_and_both_show() {
                 if Near::build(map, &[d], 1.0).is_some() {
                     continue;
                 }
-                let (_, blend) = map.fields_and_blend_at(d);
-                let tops: Vec<Option<Material>> = blend
-                    .biomes
+                // The column is weighed where the Biomes' own warp moves the point to (#362),
+                // or at the point itself where either is sea floor.
+                let biomes = biomes_there(d, 1.0);
+                let tops: Vec<Option<Material>> = biomes
                     .iter()
                     .map(|&id| Some(table.get(id).strata[0].1))
                     .collect();
@@ -216,7 +226,7 @@ fn the_surface_at_a_border_is_a_biomes_of_the_blend_there_and_both_show() {
                 // or the bedrock of steep ground (a warped scan can reach the coast or a slope).
                 let overridden = top == Some(surface::REEF)
                     || top == Some(SNOW)
-                    || blend.biomes.iter().any(|&id| {
+                    || biomes.iter().any(|&id| {
                         let row = table.get(id);
                         top == Some(row.bank) || top == Some(row.bedrock)
                     });
@@ -251,16 +261,15 @@ fn a_coarse_voxel_at_a_border_takes_the_surface_of_one_of_the_biomes_there() {
     let borders = some_borders(10);
     assert!(borders.len() > 10, "{} borders", borders.len());
     for border in &borders {
-        let (_, blend) = planet().map().fields_and_blend_at(border.middle);
         // At levels 3 and 4 a coarse Voxel's middle can be below the surface layer (its surface
         // is 8 to 20 Voxels thick), so any layer of one of the Biomes there is enough; the
         // material must be one of the Biomes the blend holds and of no other.
-        let layers: Vec<Option<Material>> = blend
-            .biomes
-            .iter()
-            .flat_map(|&id| table.get(id).strata.iter().map(|&(_, m)| Some(m)))
-            .collect();
         for level in 1..=4 {
+            let layers: Vec<Option<Material>> =
+                biomes_there(border.middle, f64::from(1u32 << level))
+                    .iter()
+                    .flat_map(|&id| table.get(id).strata.iter().map(|&(_, m)| Some(m)))
+                    .collect();
             let top = top_of_the_ground(border.middle, level);
             assert!(
                 layers.contains(&top),
@@ -467,6 +476,7 @@ fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
                     let at = samples.at(local);
                     let (_, blend) = map.fields_and_blend_at(at);
                     let mut column = Column::new(
+                        map,
                         &blend,
                         &planet().mixer,
                         at,

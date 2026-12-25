@@ -28,6 +28,17 @@
 //! coarse octaves are kept at level 11, so a coarse border is a band of both Biomes and not only
 //! the line where the weights are even.
 //!
+//! **The wide ragged band** (#362, `docs/terrain.md`, "Built in #362"). That blend is one texel
+//! wide at most, 30 m on the game's map, so from 500 m the edge read as a hard line. The column is
+//! therefore weighed by the blend of the place that the Biomes' own warp
+//! ([`crate::world_map::BIOME_BAND`]) moves it to, on top of the shared warp: the two Biomes
+//! interleave in patches, islands and tongues over tens to hundreds of metres. Only the Biome
+//! moves; the height, slope and temperature are the shared warp's place's. The sea floor keeps its
+//! own place (a column whose Biome is a sea row, at either place, takes its own). The weights are
+//! summed in the order of the Biomes' ids and not of the texels' corners, so which Biome a noise
+//! value picks does not flip from one texel to the next (that drew a sawtooth on diagonal
+//! borders). Ground, cover and trees all ask [`Column::biome`], so they agree.
+//!
 //! **The ground of a column** is its Biome's layers (the surface Material, a subsoil of the
 //! row's depth, its strata bands, then the bedrock to [`STRATA_DEPTH`], deep rock below), and
 //! four rules that come first, in this order:
@@ -54,7 +65,7 @@ use crate::detail::Cache;
 use crate::rivers;
 use crate::value_noise;
 use crate::world_map::warp::noise_range;
-use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT};
+use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT, WorldMap, is_sea_floor};
 
 use super::{DEEP_ROCK, SNOW, STRATA_DEPTH};
 
@@ -271,7 +282,10 @@ impl Mixer {
 /// The ground at one point: what the Material of a depth in its column is. See the module
 /// documentation.
 pub(super) struct Column<'a> {
+    /// What the map weighs at the column's own place.
     pub blend: &'a Blend,
+    /// The map, for what it weighs where the Biomes' own warp moves the column to.
+    map: &'a WorldMap,
     /// The ground's height above the sea, in Voxels, and whether a river or a lake's bank is here.
     pub height: f64,
     pub bank: bool,
@@ -288,6 +302,7 @@ pub(super) struct Column<'a> {
 impl<'a> Column<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
+        map: &'a WorldMap,
         blend: &'a Blend,
         mixer: &'a Mixer,
         point: [f64; 3],
@@ -299,6 +314,7 @@ impl<'a> Column<'a> {
         cache: &'a mut Cache,
     ) -> Column<'a> {
         Column {
+            map,
             blend,
             height,
             bank,
@@ -338,23 +354,39 @@ impl<'a> Column<'a> {
         )
     }
 
-    /// The Biome of the column: the first of the four whose cumulative weight is above the mixing
-    /// noise.
+    /// The Biome of the column: the one that the mixing noise picks of the blend where the
+    /// Biomes' own warp moves the column (#362), or of the blend at its own place if either of
+    /// the two is a sea floor.
     pub fn biome(&mut self) -> BiomeId {
         if let Some(id) = self.biome {
             return id;
         }
-        let [a, b, c, d] = self.blend.biomes;
-        let positive = self.blend.weights.iter().filter(|&&w| w > 0.0).count();
-        let id = if a == b && b == c && c == d {
+        let own = self.pick(self.blend);
+        let id = if is_sea_floor(own) {
+            own
+        } else {
+            let frayed = self
+                .map
+                .frayed_blend(self.point, self.size, &mut self.cache.warp);
+            let moved = self.pick(&frayed);
+            if is_sea_floor(moved) { own } else { moved }
+        };
+        *self.biome.insert(id)
+    }
+
+    /// The first Biome of `blend` whose cumulative weight is above the mixing noise.
+    fn pick(&mut self, blend: &Blend) -> BiomeId {
+        let [a, b, c, d] = blend.biomes;
+        let positive = blend.weights.iter().filter(|&&w| w > 0.0).count();
+        if a == b && b == c && c == d {
             a
         } else if positive <= 1 {
             // Only one Biome has any weight, so the mixing noise cannot pick another (its sum is
             // 1, and a noise in [0, 1] is never above it). Skip the noise.
-            self.blend
+            blend
                 .biomes
                 .into_iter()
-                .zip(self.blend.weights)
+                .zip(blend.weights)
                 .find_map(|(id, w)| (w > 0.0).then_some(id))
                 .unwrap_or(d)
         } else {
@@ -362,7 +394,7 @@ impl<'a> Column<'a> {
             let mut total = 0.0;
             // The last Biome with a weight, if the noise is above the sum (it is below 1).
             let mut chosen = d;
-            for (id, weight) in self.blend.biomes.into_iter().zip(self.blend.weights) {
+            for (id, weight) in blend.biomes.into_iter().zip(blend.weights) {
                 if weight > 0.0 {
                     chosen = id;
                     total += weight;
@@ -372,8 +404,7 @@ impl<'a> Column<'a> {
                 }
             }
             chosen
-        };
-        *self.biome.insert(id)
+        }
     }
 
     /// The Material at `depth` Voxels below the ground, which is more than 0.

@@ -668,6 +668,7 @@ impl Planet {
             .map
             .fields_and_blend_sized(point, size, &mut cache.warp);
         Column::new(
+            &self.map,
             &blend,
             &self.mixer,
             point,
@@ -1006,6 +1007,7 @@ impl Planet {
             return (radius <= sea + relief.water).then_some(WATER);
         }
         let mut column = Column::new(
+            &self.map,
             blend,
             &self.mixer,
             point,
@@ -1412,15 +1414,20 @@ impl Planet {
     /// (`CellBox::picked`). In the band where Biomes mix that is mostly one, and the brick is
     /// decided like any other.
     fn layers_over(&self, corners: &[[f64; 3]; 8], size: f64) -> Option<GroundSet> {
-        let set = self.map.ground_over_sized(corners, size)?;
-        Some(match set.cell {
+        let (own, frayed) = self.map.ground_parts_over(corners, size)?;
+        let mut range = None;
+        let mut narrow = |set: GroundSet| match set.cell {
             Some(cell) if size == 1.0 && set.biomes().len() >= 2 => {
-                let (low, high) = self.mixer.mixing_range(corners, size);
+                let (low, high) =
+                    *range.get_or_insert_with(|| self.mixer.mixing_range(corners, size));
                 let (ids, n) = cell.picked(low, high);
                 if n == 0 { set } else { set.narrowed(&ids[..n]) }
             }
             _ => set,
-        })
+        };
+        let own = narrow(own);
+        let frayed = frayed.map(&mut narrow);
+        GroundSet::with_frayed(own, frayed.as_ref())
     }
 
     /// What is known of the ground under every Voxel of the brick sampled at `samples`.
@@ -2521,6 +2528,11 @@ mod tests {
     }
 
     fn find(pick: impl Fn(&Texel) -> bool) -> [f64; 3] {
+        find_where(pick, |_| true)
+    }
+
+    /// [`find`], of a direction that `at` holds of as well.
+    fn find_where(pick: impl Fn(&Texel) -> bool, at: impl Fn([f64; 3]) -> bool) -> [f64; 3] {
         let map = planet().map();
         (0..6)
             .flat_map(|f| {
@@ -2528,7 +2540,7 @@ mod tests {
             })
             .filter(|&(f, i, j)| pick(&map.texel(f, i, j)))
             .map(|(f, i, j)| map.texel_direction(f, i, j))
-            .find(|&d| Near::build(map, &[d], 1.0).is_none())
+            .find(|&d| Near::build(map, &[d], 1.0).is_none() && at(d))
             .expect("the test map has such a texel")
     }
 
@@ -2647,7 +2659,22 @@ mod tests {
 
     #[test]
     fn a_column_on_temperate_land_goes_deep_rock_limestone_clay_soil_grass_then_air() {
-        let d = find(|t| t.biome == named("Meadow") && (120..240).contains(&t.elevation));
+        let meadow = named("Meadow");
+        // Well inside the Meadow: near a border the column can be a neighbour's (#362).
+        let inside = |d: [f64; 3]| {
+            let map = planet().map();
+            let point = d.map(|c| c * planet().sea_radius());
+            let (_, own) = map.fields_and_blend_sized(point, 1.0, &mut Default::default());
+            let frayed = map.frayed_blend(point, 1.0, &mut Default::default());
+            own.biomes
+                .into_iter()
+                .chain(frayed.biomes)
+                .all(|b| b == meadow)
+        };
+        let d = find_where(
+            |t| t.biome == meadow && (120..240).contains(&t.elevation),
+            inside,
+        );
         let surface = planet().ground_height(d);
         let runs = column(d, surface - 1040.0, surface + 40.0);
         let found: Vec<_> = runs.iter().map(|r| r.1).collect();

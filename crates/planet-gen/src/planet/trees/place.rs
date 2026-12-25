@@ -163,6 +163,7 @@ impl Planet {
             }
         }
         let mut column = Column::new(
+            &self.map,
             blend,
             &self.mixer,
             anchor,
@@ -693,9 +694,13 @@ impl Planet {
         }
         let (fields, blend) = self.map.fields_and_blend_on_map(moved);
         let table = biomes::table();
+        // The Biomes that the column there can take: at its own place, and where the Biomes' own
+        // warp moves it (#362).
+        let frayed = self.map.frayed_blend(up, 1.0, &mut cache.warp);
         let most = blend
             .biomes
             .iter()
+            .chain(&frayed.biomes)
             .map(|&id| {
                 layer_entries(layer, table.get(id))
                     .map(|(kind, _, d)| d * kind.pack())
@@ -1278,6 +1283,7 @@ impl Planet {
             .map
             .fields_and_blend_sized(point, size, &mut cache.warp);
         let mut column = Column::new(
+            &self.map,
             &blend,
             &self.mixer,
             point,
