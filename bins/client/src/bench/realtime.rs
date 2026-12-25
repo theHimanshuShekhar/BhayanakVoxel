@@ -1904,6 +1904,13 @@ pub(crate) struct Setup {
     pub(crate) map: Arc<WorldMap>,
 }
 
+impl Setup {
+    /// How long `load` took: the client has control when it returns.
+    pub(crate) fn load(&self) -> Duration {
+        self.load
+    }
+}
+
 /// The Planet of the client, at full size: made as `main.rs` makes it.
 pub(crate) fn build_full(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
     eprintln!("real time: making the world map (read from the cache if it is there)...");

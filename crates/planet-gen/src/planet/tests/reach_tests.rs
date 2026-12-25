@@ -81,6 +81,20 @@ fn a_brick_proven_clear_water_is_all_water_and_solid_below_and_there_are_many() 
 }
 
 #[test]
+fn no_sea_plant_stands_anywhere_yet_so_what_is_seen_through_is_only_water() {
+    // #531: the planting task turns this on, and with it these two answers part.
+    for level in [0, 3] {
+        for coord in bricks(level) {
+            assert!(!planet().sea_plants_may_stand(level, coord));
+            assert_eq!(
+                planet().see_through(level, coord),
+                planet().clear_water(level, coord)
+            );
+        }
+    }
+}
+
+#[test]
 fn clear_water_does_not_depend_on_the_reach() {
     for level in 0..4 {
         for coord in bricks(level) {
@@ -476,7 +490,7 @@ fn edits_beside_the_bed(kind: Kind) {
                 assert!(store.is_clear_water(0, coord), "{metres} m {coord:?}");
                 let in_reach = at_reach(metres).water_surface_in_reach(0, coord);
                 assert_eq!(
-                    store.is_clear_water_in_reach(0, coord),
+                    store.is_see_through_water_in_reach(0, coord),
                     in_reach,
                     "{metres} m {coord:?}"
                 );
@@ -485,7 +499,7 @@ fn edits_beside_the_bed(kind: Kind) {
                     !store.is_clear_water(0, coord),
                     "{metres} m {coord:?} with rock"
                 );
-                assert!(!store.is_clear_water_in_reach(0, coord));
+                assert!(!store.is_see_through_water_in_reach(0, coord));
                 assert_eq!(store.voxel_at(0, water_voxel), Some(Material(7)));
                 dug += 1;
                 filled += 1;

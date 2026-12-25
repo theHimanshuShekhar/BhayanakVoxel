@@ -72,7 +72,7 @@ Every Milestone is **done** only when all of the following hold:
   - The world-map pass: elevation, erosion, biomes and sea level.
   - Core terrain: 4 biomes, caves and overhangs, strata and the core, oceans as static water.
   - **Coarse LOD generation to orbit.**
-  - The Planet at its size: coarse world map, detail at generation (ADR 0008), and since ADR 0015 a 100 km home Planet on the pinned seed, a seed and a radius of 50 to 200 km drawn on each launch, and radius-aware continents, peaks and Climate bands. The shrink (#397) lands before the visual showcase, after #394, #392 and #362 merge.
+  - The Planet at its size: coarse world map, detail at generation (ADR 0008), and since ADR 0015 a 100 km home Planet on the pinned seed, a seed and a radius of 50 to 200 km drawn on each launch (a player can set 25 km and up, #543), and radius-aware continents, peaks and Climate bands. The shrink (#397) lands before the visual showcase, after #394, #392 and #362 merge.
 - **Rendering**
   - The brick LOD rings, the 360° shell and the Guard (ADR 0004), and speed-scaled LOD (ADR 0009).
   - The hardware RT `trace()` (#50): the default where the adapter has ray queries, with the compute `trace()` as the player's setting and the fallback.
